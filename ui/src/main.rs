@@ -4,6 +4,7 @@ mod actions;
 mod arrangement;
 mod editor;
 mod extensions;
+mod icon;
 mod layout;
 mod panels;
 mod preferences;
@@ -72,6 +73,7 @@ fn style(ctx: &Context) {
     }
     theme::Theme::default().apply(ctx);
 }
+
 fn main() -> eframe::Result {
     let mut args = std::env::args().skip(1);
     let port = match args.next().as_deref() {
@@ -90,7 +92,7 @@ fn main() -> eframe::Result {
         }
     };
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
+        viewport: icon::viewport()
             .with_title("Velto")
             .with_inner_size([1360., 850.])
             .with_min_inner_size([780., 540.]),
@@ -100,6 +102,8 @@ fn main() -> eframe::Result {
         "Velto",
         options,
         Box::new(move |cc| {
+            #[cfg(windows)]
+            icon::install_taskbar_icon(cc);
             style(&cc.egui_ctx);
             Ok(Box::new(Application {
                 studio: Studio::default(),
@@ -343,7 +347,7 @@ impl Studio {
             } else {
                 WindowLevel::Normal
             };
-            let mut build = ViewportBuilder::default()
+            let mut build = icon::viewport()
                 .with_title(format!("Velto  /  {}", tr(zh, p.name())))
                 .with_inner_size(window.size)
                 .with_min_inner_size([245., if p == Panel::Transport { 86. } else { 168. }])
