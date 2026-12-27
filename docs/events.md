@@ -54,7 +54,7 @@ try {
 | `track`, `clip`, `note` | A successful install changed track properties or order, clip placements, or note instances. Each affected topic reports `count` and up to 16 added, changed or removed `ids`. If `more` is true, refresh the whole set. Use track IDs, clip `uid` values and note occurrence IDs with `query`. Each note ID has a matching entry in `source_ids` for the underlying pattern note, even after deletion. Preview and rejected edits emit no project changes. |
 | `selection`, `focus` | Shared track or clip selection changed, or a desktop window reported a selection or focus transition. Window selections include a note count and up to 16 note IDs. Use `get_context` for that window. |
 | `action`, `ui`, `registry` | An Action is `running`, `completed`, `failed` or `cancelled`, a script requested a desktop change, or the approved catalog changed. Use `get_actions_status` for authorized job details. |
-| `export` | WAV reports `running` and then `completed` or `failed` for the original snapshot revision. A rejected request reports `failed`. Synchronous MIDI export reports its final state. Read `status.export` for WAV progress. |
+| `export` | Each accepted WAV attempt reports `queued`, followed by `completed`, `cancelled` or `failed` for the original snapshot. Match `id` and `attempt` against `status.exports` for progress. Rejected requests report `failed`. Synchronous MIDI export reports its final state. |
 | `transport`, `settings` | A transport or settings command succeeded. Read `status` or `get_settings` for current values. |
 
 ## Recover from a gap

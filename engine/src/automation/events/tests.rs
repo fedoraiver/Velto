@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::ExportStatus;
+use crate::model::{ExportJob, ExportState};
 
 fn session() -> (tempfile::TempDir, Session) {
     let directory = tempfile::tempdir().unwrap();
@@ -13,22 +13,40 @@ fn session() -> (tempfile::TempDir, Session) {
 fn completion_uses_export_snapshot_and_emits_once() {
     // Supply terminal status directly. No renderer or audio device is started.
     let (_directory, mut s) = session();
-    for (error, state) in [(None, "completed"), (Some("private path".into()), "failed")] {
+    for state in [
+        ExportState::Completed,
+        ExportState::Failed,
+        ExportState::Cancelled,
+    ] {
         let cause = s.automation.cause("cli", "export_wav");
         let revision = s.doc.revision;
-        s.automation.export = Some((cause.clone(), revision));
-        s.automation
-            .record(&cause, "export", json!({"state":"running"}));
-        s.doc.revision += 1;
-        s.state.export = Some(ExportStatus {
-            path: "private path".into(),
+        s.automation.submitting = Some(cause.clone());
+        let mut job = ExportJob {
+            id: 1,
+            attempt: 1,
+            state: ExportState::Queued,
+            priority: 0,
+            project: "private project".into(),
+            revision,
+            source: None,
+            through_master: true,
+            master_gain: 0.,
+            start: 0.,
+            end: 1.,
+            sample_rate: 48000,
+            first_frame: 0,
             frames: 1,
-            written: 1,
-            done: true,
-            error,
-        });
-        s.poll_export();
-        s.poll_export();
+            written: 0,
+            path: "private path".into(),
+            error: None,
+        };
+        s.automation.export_event(&job);
+        s.automation.submitting = None;
+        s.doc.revision += 1;
+        job.state = state;
+        job.error = Some("private detail".into());
+        s.automation.export_event(&job);
+        s.automation.export_event(&job);
         let page = s
             .automation
             .changes(Some(cause.id), None, None, None, false)
@@ -39,7 +57,7 @@ fn completion_uses_export_snapshot_and_emits_once() {
         assert_eq!(events[0]["origin"], "cli");
         assert_eq!(
             events[0]["data"],
-            json!({"revision":revision,"format":"wav","state":state})
+            json!({"revision":revision,"format":"wav","state":state,"id":1,"attempt":1})
         );
     }
 }

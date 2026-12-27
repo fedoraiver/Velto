@@ -3,9 +3,8 @@ mod graph;
 #[cfg(test)]
 mod graph_tests;
 pub(crate) mod live;
-mod wav;
+pub(crate) mod wav;
 use graph::{BLOCK, Graph, Stereo};
-pub(crate) use wav::{Export, start_export};
 
 use crate::model::{Project, Sound, Status};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};

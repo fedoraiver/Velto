@@ -132,7 +132,7 @@ The CLI accepts `velto [--port N] <operation> [JSON|-]`. The argument defaults t
 
 ### Operation reference
 
-All three clients share 44 operations. Run `describe` to get the name, description, and JSON Schema for each operation in `result.tools`. A `?` marks an optional argument in the table.
+All three clients share the operation catalog. Run `describe` to get the name, description, and JSON Schema for each operation in `result.tools`. A `?` marks an optional argument in the table.
 
 | Operation | Arguments | Successful `result` or effect |
 | --- | --- | --- |
@@ -173,7 +173,10 @@ All three clients share 44 operations. Run `describe` to get the name, descripti
 | `seek` | `beat` | Moves to an absolute beat offset from 0 through the project length in beats, inclusive. Fractional beats are allowed. |
 | `loop` | `enabled` | Enable or disable the current loop region. The default region covers the project. |
 | `set_transport` | `metronome?, loop_start?, loop_end?, master_gain?` | Supply at least one value. Set the metronome on or off, the loop boundaries in beats, or the master gain from −90 to +12 dB. Set `loop_end` to 0 to follow the project end. |
-| `export_wav` | `path` | Start a background stereo mixdown and check `status.export` for progress. |
+| `export_wav` | `path` | Queue the whole mix at 48 kHz. |
+| `queue_exports` | `revision, outputs, start?, end?, sample_rate?, priority?` | Queue one aligned WAV per output. Read the returned `jobs` IDs in request order. |
+| `cancel_export` | `job` | Cancel one pending job before the worker begins publishing its file. |
+| `retry_export` | `job, path?, priority?` | Retry a failed or cancelled job using the same ID, snapshot and range. |
 | `import_midi` | `revision, path` | Replace the current project text with imported MIDI notes. One undo step restores the previous version. |
 | `export_midi` | `path` | Write all tracks to a new Standard MIDI File. |
 | `midi_input` | `action, source, window?, trigger_id?, target?, note?, velocity?, channel?` | Play or release live notes on this connection. Required fields depend on the action. |
@@ -261,7 +264,34 @@ Relative paths in engine commands start in the current project's directory. Use 
 
 - **MIDI import overwrites the current arrangement.** Make a copy first with `save_copy` if needed. Import requires a valid open project. It accepts format 0 or 1 with ticks per quarter note, one supported time signature, and one fixed tempo. Limits are 4 MiB, 500,000 events, and 100,000 notes. Each track/channel pair with notes becomes a full-length clip on a separate track. The engine uses the triangle sound, stops playback, and returns to beat 0. Controller data, sustain, program changes, and device messages are omitted.
 - **MIDI export** writes format 1 at 480 ticks per quarter note. It includes names, tempo, meter, and notes from all tracks, including muted tracks. The mix and synthesizer settings stay in the Velto project.
-- **WAV export** renders a snapshot of the complete arrangement at 48 kHz, stereo, 16-bit PCM, including routing, track mix, and master gain. Looping and the metronome are excluded. No playback device is needed. One render can run at a time, up to the 4 GiB RIFF limit. Check `status.export.written` against `frames` and wait for `done` with `error: null` before using the file. Keep the engine running until the render finishes.
+- **WAV export** writes stereo 16-bit PCM without a playback device, preview click or loop. Each file must fit the 4 GiB RIFF limit. Keep the engine running until the queue finishes.
+
+### Export aligned stems and manage the queue
+
+In **File → Export WAV**, choose **Full mix** or **Tracks and buses**. Pick a folder, edit the individual names, select a range and sample rate, then click **Add to queue**. To export two tracks and their bus, select all three. Each file starts at the same project time, even if the first note occurs later. The bus already contains its inputs, so playing all three together can double those signals.
+
+For the same operation from a client, supply the current revision and the actual track IDs. This example assumes that `keys` and `pad` feed `group`.
+
+```json
+{
+  "op": "queue_exports",
+  "revision": 17,
+  "start": 0,
+  "end": 16,
+  "sample_rate": 48000,
+  "outputs": [
+    {"source": "keys", "path": "01-keys.wav"},
+    {"source": "pad", "path": "02-pad.wav"},
+    {"source": "group", "path": "03-group.wav", "through_master": true}
+  ]
+}
+```
+
+- **Range.** Use zero-based beats in the meter's denominator unit. The start is inclusive and the end exclusive. Omit both for the entire project. Each boundary rounds to the nearest absolute sample frame at 44100, 48000 (default) or 96000 Hz. The worker preserves leading silence and notes already sounding at the start.
+- **Signal.** Omit `source` for the complete mix including master gain. A stem includes the selected channel's own clips and upstream inputs, with their gain and pan. **After channel fader** (default) stops there. **Through master** (`through_master: true`) adds downstream bus gain and pan and the saved master gain, excluding siblings and downstream instruments. Both paths apply the original mute and solo rules first, so even a downstream mute can silence the file. The 64-voice limit applies separately to each isolated render.
+- **Order and lifetime.** One worker runs at a time. Higher `priority` (−128 to 127, default 0) runs first without interrupting a running job. Ties follow submission order. The session retains up to 128 jobs, discarding the oldest finished entries as space is needed. Jobs keep their original project revision, text and mix across edits and project switches. Restarting the engine clears the queue. These operations leave project history unchanged.
+- **Results.** Match `jobs` against `status.exports[].id`. Check `state`, `written` out of `frames`, `path`, `attempt` and `error`. Only `completed` confirms publication. The `export` event topic reports each terminal job. A running cancellation passes through `cancelling` before `cancelled`. The shorter `status.export` summarizes the active or most recently processed file.
+- **Failures.** An invalid range, unknown ID, stale revision or duplicate pending path rejects the request. A disk error or existing file fails that job while others continue. In **Retry**, edit the path if needed and click **Queue again**. Relative retry paths use the original project's folder. Existing files are never replaced.
 
 ### Saving, conflicts, and hot reload
 

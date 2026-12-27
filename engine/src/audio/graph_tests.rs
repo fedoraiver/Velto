@@ -1,5 +1,4 @@
 use super::*;
-use std::sync::atomic::AtomicU64;
 
 const SOURCE: &str = r#"velto 1
 title "Bus test"
@@ -106,7 +105,13 @@ fn live_unisons_release_independently_and_never_enter_a_wav_plan() {
     assert_eq!(samples[2000], baseline[1000][0]);
     let mut wav_plan = playback(&p);
     let mut bytes = vec![];
-    wav::render(&mut wav_plan, &mut bytes, &AtomicU64::new(0)).unwrap();
+    wav::render(
+        &mut wav_plan,
+        &mut bytes,
+        RATE as u32,
+        &wav::Progress::default(),
+    )
+    .unwrap();
     for (pcm, sample) in bytes[44..].chunks_exact(2).zip(baseline.iter().flatten()) {
         assert_eq!(pcm, i16::from_sample_(*sample).to_le_bytes());
     }
@@ -262,7 +267,13 @@ fn device_matches_wav_sample_for_sample_with_irregular_buffers() {
     let p = crate::format::parse(SOURCE).unwrap();
     let mut offline = playback(&p);
     let mut bytes = Vec::new();
-    wav::render(&mut offline, &mut bytes, &AtomicU64::new(0)).unwrap();
+    wav::render(
+        &mut offline,
+        &mut bytes,
+        RATE as u32,
+        &wav::Progress::default(),
+    )
+    .unwrap();
     let (mut audio, mut device) = Audio::pair(RATE);
     audio
         .update(

@@ -102,9 +102,23 @@ pub enum Command {
         master_gain: Option<f32>,
     },
     #[schemars(
-        description = "Start a background render of the project to a new stereo 48 kHz 16-bit WAV file. Read status.export to monitor progress."
+        description = "Queue the whole mix as a new stereo 48 kHz 16-bit WAV. Follow the returned job ID in status.exports."
     )]
     ExportWav { path: String },
+    #[schemars(
+        description = "Queue one stereo PCM16 WAV per output on one project snapshot. Returns job IDs in request order. Read status.exports for progress and subscribe to export for completion. No undo or overwrite."
+    )]
+    QueueExports(ExportBatch),
+    #[schemars(description = "Cancel one queued or running WAV job before publication. No undo.")]
+    CancelExport { job: u64 },
+    #[schemars(
+        description = "Requeue a failed or cancelled WAV job with its original ID and snapshot. Optionally change its path (relative to the original project) or priority."
+    )]
+    RetryExport {
+        job: u64,
+        path: Option<String>,
+        priority: Option<i8>,
+    },
     #[schemars(
         description = "Replace the current arrangement with notes from a metrical format 0 or 1 MIDI file (4 MiB maximum, fixed tempo and meter). One undo step restores the original source. Relative paths use the project directory."
     )]
@@ -320,6 +334,37 @@ pub struct NoteEdit {
     pub length: Option<f64>,
     pub velocity: Option<u8>,
     pub grid: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportBatch {
+    pub revision: u64,
+    #[schemars(description = "One job per output, up to 128. Every path must be distinct.")]
+    pub outputs: Vec<ExportOutput>,
+    #[schemars(description = "Inclusive start in zero-based project beats, default 0.")]
+    pub start: Option<f64>,
+    #[schemars(description = "Exclusive end in project beats, default project end.")]
+    pub end: Option<f64>,
+    #[schemars(description = "44100, 48000 (default) or 96000 Hz.")]
+    pub sample_rate: Option<u32>,
+    #[schemars(description = "Higher priorities run first. Equal priorities use FIFO. Default 0.")]
+    pub priority: Option<i8>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportOutput {
+    #[schemars(description = "New .wav path relative to the project directory or absolute.")]
+    pub path: String,
+    #[schemars(
+        description = "Track or bus ID including its audible inputs. Omit for the full mix."
+    )]
+    pub source: Option<String>,
+    #[schemars(
+        description = "Include downstream bus gain, pan and master gain. Defaults to false for stems and is required to be true for the full mix. Both paths honor the original mute and solo routing."
+    )]
+    pub through_master: Option<bool>,
 }
 
 pub fn describe() -> Value {

@@ -18,7 +18,7 @@ INDEX_LIMIT = 4 * 1024 * 1024
 TRUSTED = "trusted.json"
 PERMISSIONS = {
     "project.read", "selection.read", "project.write", "transport.read", "transport.write",
-    "ui.read", "ui.write", "graph.read", "events.read", "actions.invoke",
+    "ui.read", "ui.write", "graph.read", "events.read", "actions.invoke", "exports.write",
 }
 FIELDS = {
     "id", "name", "description", "category", "when", "permissions", "expose_to_mcp",

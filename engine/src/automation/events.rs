@@ -342,6 +342,8 @@ impl Session {
             Seek { .. } => "seek",
             SetTransport { .. } => "set_transport",
             ExportWav { .. } => "export_wav",
+            QueueExports(_) => "queue_exports",
+            RetryExport { .. } => "retry_export",
             ExportMidi { .. } => "export_midi",
             SetSettings { .. } => "set_settings",
             _ => return self.execute_from(cmd, source),
@@ -353,7 +355,7 @@ impl Session {
         use Command::*;
         let before = self.before_change();
         let export = match &cmd {
-            ExportWav { .. } => Some("wav"),
+            ExportWav { .. } | QueueExports(_) | RetryExport { .. } => Some("wav"),
             ExportMidi { .. } => Some("midi"),
             _ => None,
         };
@@ -362,14 +364,17 @@ impl Session {
             cmd,
             Play {} | Stop {} | Pause {} | Loop { .. } | SetTransport { .. } | Seek { .. }
         );
+        if export == Some("wav") {
+            self.automation.submitting = Some(cause.clone());
+        }
         let result = self.execute_from(cmd, cause.source);
+        self.automation.submitting = None;
         let revision = self.doc.revision;
-        if let Some(format) = export {
+        if let Some(format) = export
+            && (result.is_err() || format == "midi")
+        {
             let state = if result.is_err() {
                 "failed"
-            } else if format == "wav" {
-                self.automation.export = Some((cause.clone(), revision));
-                "running"
             } else {
                 "completed"
             };
@@ -445,23 +450,32 @@ impl Session {
             );
         }
     }
+}
 
-    pub(in crate::session) fn poll_export(&mut self) {
-        self.export.poll(&mut self.state);
-        if let Some(status) = &self.state.export
-            && status.done
-            && let Some((cause, revision)) = self.automation.export.take()
-        {
-            let state = if status.error.is_some() {
-                "failed"
-            } else {
-                "completed"
+impl Runtime {
+    pub(in crate::session) fn export_event(&mut self, job: &crate::model::ExportJob) {
+        // Keep the request's origin until this attempt reaches a terminal state.
+        // Filenames, project paths and error details stay out of the event stream.
+        let cause = if job.state.finished() {
+            let Some(cause) = self.exports.remove(&job.id) else {
+                return;
             };
-            self.automation.record(
-                &cause,
-                "export",
-                json!({"revision":revision,"format":"wav","state":state}),
-            );
-        }
+            cause
+        } else {
+            let cause = self
+                .submitting
+                .clone()
+                .unwrap_or_else(|| self.cause("engine", "queue_exports"));
+            self.exports.insert(job.id, cause.clone());
+            cause
+        };
+        self.record(
+            &cause,
+            "export",
+            json!({
+                "revision":job.revision, "format":"wav", "id":job.id,
+                "attempt":job.attempt, "state":job.state
+            }),
+        );
     }
 }

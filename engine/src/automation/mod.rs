@@ -35,13 +35,14 @@ const PERMISSIONS: &[&str] = &[
     "graph.read",
     "events.read",
     "actions.invoke",
+    "exports.write",
 ];
 
 pub(super) fn capabilities() -> Value {
     json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
     "query":["tracks","clips","patterns","notes","nodes","actions"],"scopes":["instance","pattern"],
     "limits":{"page":500,"edits":8192,"events":events::HISTORY,"event_reads":scripts::events::MAX_READS,
-        "script_event_page":scripts::events::MAX_PAGE,"concurrent_jobs":4,"live_voices":crate::audio::live::POLYPHONY},"workers":["python"]})
+        "script_event_page":scripts::events::MAX_PAGE,"concurrent_jobs":4,"export_jobs":crate::model::MAX_EXPORT_JOBS,"concurrent_exports":1,"live_voices":crate::audio::live::POLYPHONY},"workers":["python"]})
 }
 fn denied() -> (&'static str, String) {
     ("denied", "Action unavailable or permission denied.".into())
@@ -77,7 +78,8 @@ pub(super) struct Runtime {
     reload_at: Instant,
     events: VecDeque<events::Record>,
     delta: Vec<(&'static str, Value)>,
-    export: Option<(events::Cause, u64)>,
+    submitting: Option<events::Cause>,
+    exports: HashMap<u64, events::Cause>,
     subscriptions: HashMap<u64, events::Subscription>,
     pub(super) cursor: u64,
     next: u64,
@@ -96,7 +98,8 @@ impl Default for Runtime {
             reload_at: Instant::now(),
             events: VecDeque::new(),
             delta: Vec::new(),
-            export: None,
+            submitting: None,
+            exports: HashMap::new(),
             subscriptions: HashMap::new(),
             cursor: 0,
             next: 0,
@@ -304,14 +307,15 @@ impl Session {
         let revision = t.status["revision"].as_u64().unwrap();
         let mut edits: Vec<Value> =
             serde_json::from_value(reply["edits"].take()).map_err(|e| invalid(e.to_string()))?;
-        let calls = reply["actions"].as_array().ok_or_else(denied)?;
+        let calls = reply["actions"].take();
+        let calls = calls.as_array().ok_or_else(denied)?;
         // A read-only observer may have seen a newer revision during its run.
         if edits.is_empty() && calls.is_empty() && has(&t.info, "events.read") {
             return Ok(());
         }
         self.check(revision)?;
         let mut ui = Vec::new();
-        let mut transport = None;
+        let mut effect = None;
         for call in calls {
             let action = call["id"].as_str().ok_or_else(denied)?;
             let arguments = &call["arguments"];
@@ -333,17 +337,29 @@ impl Session {
                     let op = target["handler"].as_str().ok_or_else(denied)?;
                     match op {
                         "play" | "stop" | "pause" | "seek" | "loop" | "select"
-                        | "set_transport"
-                            if has(&t.info, "transport.write") =>
+                        | "set_transport" | "export_wav" | "queue_exports" | "cancel_export"
+                        | "retry_export"
+                            if target["kind"] == "builtin" =>
                         {
-                            if transport.is_some() {
+                            let export = has(&target, "exports.write");
+                            if (export
+                                && !(has(&t.info, "exports.write")
+                                    && has(&t.info, "actions.invoke")))
+                                || (!export && !has(&t.info, "transport.write"))
+                            {
+                                return Err(denied());
+                            }
+                            if effect.is_some() {
                                 return Err(invalid(
-                                    "Only one transport side effect per action is supported",
+                                    "Request a single transport or export operation per action.",
                                 ));
                             }
-                            let request =
+                            let mut request =
                                 crate::model::command(op, arguments.clone()).map_err(invalid)?;
-                            transport = Some(
+                            if op == "queue_exports" && request.get("revision").is_none() {
+                                request["revision"] = json!(revision);
+                            }
+                            effect = Some(
                                 serde_json::from_value(request)
                                     .map_err(|e| invalid(e.to_string()))?,
                             );
@@ -373,15 +389,18 @@ impl Session {
             if !has(&t.info, "project.write") {
                 return Err(denied());
             }
-            if transport.is_some() {
+            if effect.is_some() {
                 return Err(invalid(
-                    "Separate transport side effects from project edits",
+                    "Separate transport and export operations from project edits.",
                 ));
             }
             self.command_events(Command::Transaction { revision, edits }, &t.cause)?;
         }
-        if let Some(cmd) = transport {
-            self.command_events(cmd, &t.cause)?;
+        if let Some(cmd) = effect {
+            let result = self.command_events(cmd, &t.cause)?;
+            if let Some(jobs) = result.get("jobs") {
+                reply["export_jobs"] = jobs.clone();
+            }
         }
         for mut data in ui {
             data["revision"] = self.doc.revision.into();
@@ -417,6 +436,9 @@ impl Session {
             let result = result.map_err(|msg| ("worker", msg)).and_then(|mut reply| {
                 t.status["logs"] = reply["logs"].take();
                 self.complete(&t, &mut reply)?;
+                if let Some(jobs) = reply.get("export_jobs") {
+                    t.status["export_jobs"] = jobs.clone();
+                }
                 t.status["result"] = reply["result"].take();
                 Ok(())
             });

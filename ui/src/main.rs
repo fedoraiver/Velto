@@ -3,6 +3,7 @@
 mod actions;
 mod arrangement;
 mod editor;
+mod exports;
 mod extensions;
 mod icon;
 mod keyboard;
@@ -40,6 +41,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/steps.zh-CN.json"),
             include_str!("../../assets/locales/extensions.zh-CN.json"),
             include_str!("../../assets/locales/keyboard.zh-CN.json"),
+            include_str!("../../assets/locales/exports.zh-CN.json"),
         ] {
             table.extend(
                 serde_json::from_str::<HashMap<String, String>>(text)
@@ -178,6 +180,7 @@ struct Studio {
     error: bool,
     file_action: Option<Action>,
     file_path: String,
+    exports: exports::Dialog,
 }
 impl Studio {
     fn fail(&mut self, s: String) {

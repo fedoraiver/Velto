@@ -410,11 +410,13 @@ impl Studio {
 
     pub(super) fn file_dialog(&mut self, ctx: &Context, doc: &Document) -> Option<Value> {
         let a = self.file_action?;
+        if a == Export {
+            return self.export_dialog(ctx, doc);
+        }
         let (op, ext) = match a {
             Open => ("open_project", "velto"),
             New => ("new_project", "velto"),
             Copy => ("save_copy", "velto"),
-            Export => ("export_wav", "wav"),
             ImportMidi => ("import_midi", "mid"),
             ExportMidi => ("export_midi", "mid"),
             _ => return None,
@@ -482,7 +484,7 @@ impl Studio {
                     .clicked()
                 {
                     let mut value = json!({"op":op,"path":self.file_path.trim()});
-                    if !matches!(a, Export | ExportMidi) {
+                    if a != ExportMidi {
                         value["revision"] = json!(doc.revision);
                     }
                     request = Some(value);
@@ -515,7 +517,20 @@ impl Studio {
         } else if !self.notice.is_empty() {
             self.notice.clone()
         } else if let Some(status) = &self.state.export {
-            if let Some(e) = &status.error {
+            let failed = self
+                .state
+                .exports
+                .iter()
+                .filter(|j| j.state == velto_protocol::ExportState::Failed)
+                .count();
+            if status.done && failed > 0 && self.state.exports.len() > 1 {
+                warning = true;
+                format!(
+                    "{}  ·  {}  {failed}",
+                    tr(zh, "Export queue"),
+                    tr(zh, "Failed")
+                )
+            } else if let Some(e) = &status.error {
                 warning = true;
                 e.clone()
             } else if status.done {

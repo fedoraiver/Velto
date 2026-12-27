@@ -108,7 +108,7 @@ export interface Capabilities {
   conditions: string[];
   query: (keyof Rows)[];
   scopes: string[];
-  limits: { page: number; edits: number; events: number; event_reads: number; script_event_page: number; concurrent_jobs: number; live_voices: number };
+  limits: { page: number; edits: number; events: number; event_reads: number; script_event_page: number; concurrent_jobs: number; live_voices: number; export_jobs: number; concurrent_exports: number };
   workers: string[];
 }
 
