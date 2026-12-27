@@ -176,7 +176,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `export_wav` | `path` | 启动后台立体声混音导出，通过 `status.export` 查看进度 |
 | `import_midi` | `revision, path` | 用导入的 MIDI 音符替换当前工程文本，可通过一次撤销恢复原版本 |
 | `export_midi` | `path` | 将所有轨道写入新的标准 MIDI 文件 |
-| `midi_input` | `action, source, window?, trigger_id?, target?, note?, velocity?, channel?` | 在当前连接上实时演奏或释放音符，必填字段取决于操作类型 |
+| `midi_input` | `action, source, window?, trigger_id?, target?, targets?, channel?, note?, notes?, velocity?, controller?, value?, release_value?, program?` | 在当前连接上发送实时音符和控制消息，必填字段取决于操作类型 |
 
 在 `get`、`sync`、`get_settings` 和 `set_settings` 的返回值中，`result.settings.language` 给出当前语言，设置文件加载成功时 `result.settings_error` 为 `null`。
 
@@ -245,15 +245,30 @@ $preview.result.source
 ```jsonl
 {"op":"midi_input","action":"note_on","source":"keyboard","window":"main","trigger_id":"press-1","target":"selected_track","note":60,"velocity":100,"channel":1}
 {"op":"midi_input","action":"note_off","source":"keyboard","window":"main","trigger_id":"press-1"}
+{"op":"midi_input","action":"sustain","source":"keyboard","window":"main","trigger_id":"pedal","targets":["keys","pad"],"channel":1}
+{"op":"midi_input","action":"chord","source":"keyboard","window":"main","trigger_id":"press-2","targets":["keys","pad"],"notes":[60,64,67],"velocity":95,"channel":1}
+{"op":"midi_input","action":"note_off","source":"keyboard","window":"main","trigger_id":"press-2"}
+{"op":"midi_input","action":"note_off","source":"keyboard","window":"main","trigger_id":"pedal"}
 {"op":"midi_input","action":"panic","source":"keyboard","window":"main"}
 ```
 
-- 发送 `note_on` 时，指定轨道 ID 或 `selected_track`，并提供 MIDI 音高 0–127、力度 1–127 和通道 1–16。内置乐器在各通道使用同一轨道音色。响应包含解析后的 `target`、`trigger_id`、`channel`、`note`、`velocity` 和 `repeated`。
-- 每次按键都用新的字符串 ID，同音高也不例外。在同一连接、输入源和窗口内重复发送仍按住的 ID，会返回原来的音符。切换选轨后仍用原来的标识释放。`source`、`window` 和 `trigger_id` 必须是非空白字符串，最长 128 个 UTF-8 字节，不能包含控制字符。
-- 窗口失焦或关闭时，对该窗口发送 `panic`。省略 `window` 会释放当前连接上该输入源所有窗口的音符。两种释放操作均返回计数 `released`，可以为零。断开连接会释放该连接的所有音符。切换工程会清空实时输入。重载时按轨道 ID 保留按住的音符，原轨道消失的音符会被释放。
-- 实时演奏和工程回放各有 64 个声部。队列或声部用满时，新按键会收到 `busy`，释放事件仍有预留位置。客户端无法发送释放消息时，应关闭演奏专用连接。演奏无需调用 `sync`。
+每次按下时，发送 `source`、`window`、新的 `trigger_id`、`channel`（1–16）和目标。目标二选一，填写 `target` 或非空数组 `targets`。可以使用轨道 ID 或 `selected_track`。引擎只在按下时解析选轨。轨道不存在或解析后目标重复时，整条消息都会被拒绝。响应包含解析后的目标或目标列表、触发 ID、通道、消息参数和 `repeated`。
 
-通过 `list_actions` 可找到 `midi.note`（默认为 `note_on`）、`midi.note_on`、`midi.note_off` 和 `midi.panic`。后三项使用对应参数，省略 `action`。这些会话操作使用 `transport.write` 权限。MCP 桥接为每个标准输入输出会话保留一条 MIDI 连接。单次 CLI 调用收到响应后即关闭连接，持续按键请使用长连接客户端。
+| 操作 | 附加字段及对实时输入的影响 |
+| --- | --- |
+| `note_on`、`chord` | 单音使用 `note`，和弦使用非空数组 `notes`，音高为互不重复的整数（0–127）。两者都要提供 `velocity`（1–127）。一个触发 ID 即可释放原来所有轨道上的全部音高。 |
+| `cc` | 将 `controller` 指定的控制器设为 `value`，两者范围都是 0–127。如果提供 `release_value`（0–127），松开时会改为该值，否则保持原值。内置乐器使用 CC 7 控制音量，11 控制表情，64 控制延音（达到 64 时开启）。其他 CC 会保留数值，暂未映射到声音。 |
+| `program_change` | 用 `program`（0–127）为之后的实时音符选择音色。0–4 依次为正弦波、三角波、锯齿波、方波和噪声。更高的编号使用轨道音色。 |
+| `pitch_bend` | 有符号的 `value` 范围为 −8192 至 8191，以 0 为中心，向上和向下各可弯音两个半音。松开时回到中心。 |
+| `aftertouch` | 用 `value`（0–127）设置通道触后压力。压力越大，增益越高。松开时归零。 |
+| `sustain` | 按住延音踏板，松开的音符会持续到踏板抬起。上例中的和弦在释放 `pedal` 时结束。 |
+
+- 控制消息只影响同一连接、输入源、窗口、轨道和通道。多个按键同时按住同一控制器时，最近按下且仍未释放的值生效，最后一个键松开时才重置。单独发送控制消息不会打开音频设备。
+- 释放任何按住的操作时，在原连接上发送 `note_off`，只需附上原来的 `source`、`window` 和 `trigger_id`。这些标识必须是非空白字符串，最长 128 个 UTF-8 字节，不能包含控制字符。重复发送仍按住的 ID 会返回最初的按下信息。响应的 `released` 会统计所有目标上释放的音高或控制器数量，即使踏板仍在延音也计入。重复释放返回零。
+- 窗口失焦或关闭时，对该窗口发送 `panic`。省略 `window` 会清空当前连接上该输入源的所有窗口。`panic` 和断连都会清除相应的音符、踏板和持续生效的控制器值。切换工程会清空实时输入。重载时仅保留轨道 ID 仍然存在的目标。
+- 所有客户端共享 64 个实时声部和 128 条控制记录。三个音高发往两条轨道时使用六个声部。容量或队列用满时返回 `busy`，整条消息都不生效。释放事件有预留位置。客户端无法发送释放消息时，应关闭演奏专用连接。演奏无需调用 `sync`。
+
+用 `list_actions` 和 `describe_action` 查找对应的 `midi.*` 操作。例如，通过 `execute_action` 调用 `midi.chord` 时，使用相同的参数并省略 `action`。别名 `midi.note` 默认为 `note_on`。这些会话操作使用 `transport.write` 权限。MCP 桥接在每个标准输入输出会话中为直接调用的 `midi_input` 和 MIDI 操作共用一条连接。CLI 也接受 `velto midi.cc` 等操作 ID，但收到一次响应后即关闭连接。持续按键请使用长连接客户端。
 
 ### 工程文件、MIDI 与 WAV
 
@@ -306,7 +321,7 @@ MCP 桥接程序通过标准输入输出逐行收发 JSON-RPC 消息。工具请
 
 ## 当前限制
 
-- **音频**使用内置合成器。当前版本尚未提供第三方插件宿主、外接 MIDI 设备和音频录制。首次调用 `play` 或实时发送 `note_on` 时打开音频设备。如果设备不可用，可以查看 `status.audio_error`，恢复设备后重试。
+- **音频**使用内置合成器。当前版本尚未提供第三方插件宿主、外接 MIDI 设备和音频录制。首次调用 `play`、`note_on` 或 `chord` 时打开音频设备。如果设备不可用，可以查看 `status.audio_error`，恢复设备后重试。
 - **工程大小**上限为单文件 4 MiB，单行 16 KiB。工程最多包含 1,024 条轨道、20,000 个片段。音型中的源音符和编排展开后的音符各自最多 100,000 个。
 - **持久化**仅涵盖工程原文和独立的本机设置文件。会话状态保存在内存中。如上文所述，外部写入仍可能与最终的文件替换发生冲突。
 

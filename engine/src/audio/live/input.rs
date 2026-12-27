@@ -1,0 +1,336 @@
+//! Control-thread ownership and admission. One entry represents one resolved
+//! track. The device receives only prepared voices and bounded slot masks.
+use super::{Event, Input, Note, POLYPHONY, Project, Sound, TrackId, Voice};
+use crate::model::live::{MidiAction, MidiInput};
+use ringbuf::traits::{Observer, Producer};
+
+const CONTROLS: usize = 128;
+
+pub(crate) struct Held {
+    pub connection: u64,
+    pub input: MidiInput,
+    list: bool,
+    slots: u64,
+    deferred: bool,
+}
+
+impl Held {
+    fn matches(&self, connection: u64, input: &MidiInput) -> bool {
+        self.connection == connection
+            && self.input.source == input.source
+            && self.input.window == input.window
+            && self.input.trigger_id == input.trigger_id
+            && !self.deferred
+            && self.input.held()
+    }
+
+    fn same_route(&self, other: &Self) -> bool {
+        self.connection == other.connection
+            && self.input.source == other.input.source
+            && self.input.window == other.input.window
+            && self.input.channel == other.input.channel
+            && self.input.target == other.input.target
+    }
+
+    fn controller(&self) -> Option<u8> {
+        if self.input.action == MidiAction::Sustain {
+            Some(64)
+        } else {
+            self.input.controller
+        }
+    }
+
+    fn same_control(&self, other: &Self) -> bool {
+        self.same_route(other)
+            && match self.controller() {
+                Some(controller) => other.controller() == Some(controller),
+                None => self.input.action == other.input.action,
+            }
+    }
+
+    fn count(&self) -> usize {
+        self.slots.count_ones().max(1) as usize
+    }
+}
+
+#[derive(Default)]
+struct ChannelState {
+    slots: u64,
+    sustain: bool,
+    program: Option<u8>,
+    bend: i16,
+    pressure: i16,
+    volume: Option<i16>,
+    expression: Option<i16>,
+}
+
+impl ChannelState {
+    fn sound(&self, track: Sound) -> Sound {
+        match self.program {
+            Some(0) => Sound::Sine,
+            Some(1) => Sound::Triangle,
+            Some(2) => Sound::Saw,
+            Some(3) => Sound::Square,
+            Some(4) => Sound::Noise,
+            _ => track,
+        }
+    }
+
+    fn pitch(&self) -> f64 {
+        2f64.powf(f64::from(self.bend) / (8192. * 6.))
+    }
+
+    fn gain(&self) -> f32 {
+        (self.volume.unwrap_or(127) as f32 / 127.)
+            * (self.expression.unwrap_or(127) as f32 / 127.)
+            * (1. + self.pressure as f32 / 127.)
+    }
+}
+
+impl Input {
+    // Controllers work before a stream exists. No device events are needed
+    // until the first live note, which reads the current channel state.
+    pub(crate) fn attach(&mut self, pending: &mut Self) {
+        debug_assert!(pending.events.is_none() && pending.slots() == 0);
+        self.held.append(&mut pending.held);
+    }
+
+    fn slots(&self) -> u64 {
+        self.held.iter().fold(0, |bits, h| bits | h.slots)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.slots().count_ones() as usize
+    }
+
+    #[cfg(test)]
+    pub(crate) fn controls(&self) -> impl Iterator<Item = &MidiInput> {
+        self.held.iter().filter(|h| h.slots == 0).map(|h| &h.input)
+    }
+
+    pub(crate) fn repeated(&self, connection: u64, input: &MidiInput) -> Option<MidiInput> {
+        let mut entries = self.held.iter().filter(|h| h.matches(connection, input));
+        let first = entries.next()?;
+        let mut result = first.input.clone();
+        if first.list {
+            result.targets = Some(
+                result
+                    .target
+                    .take()
+                    .into_iter()
+                    .chain(entries.filter_map(|h| h.input.target.clone()))
+                    .collect(),
+            );
+        }
+        Some(result)
+    }
+
+    fn state(&self, route: &Held) -> ChannelState {
+        let mut state = ChannelState::default();
+        for h in self.held.iter().filter(|h| h.same_route(route)) {
+            let m = &h.input;
+            state.slots |= h.slots;
+            match m.action {
+                MidiAction::Cc => match m.controller {
+                    Some(7) => state.volume = m.value,
+                    Some(11) => state.expression = m.value,
+                    Some(64) => state.sustain = m.value >= Some(64),
+                    _ => {}
+                },
+                MidiAction::Sustain => state.sustain = true,
+                MidiAction::ProgramChange => state.program = m.program,
+                MidiAction::PitchBend => state.bend = m.value.unwrap(),
+                MidiAction::Aftertouch => state.pressure = m.value.unwrap(),
+                _ => {}
+            }
+        }
+        state
+    }
+
+    fn publish(&mut self, batch: &[Event]) {
+        // A single ring-buffer write publishes the whole batch to the callback.
+        // Only this producer reduces vacant_len. Every hold reserves its stop.
+        if let Some(events) = &mut self.events {
+            assert_eq!(events.push_slice(batch), batch.len());
+        }
+    }
+
+    pub(crate) fn press(
+        &mut self,
+        connection: u64,
+        input: &MidiInput,
+        targets: &[(String, Sound)],
+    ) -> Result<(), &'static str> {
+        let mut used = self.slots();
+        let notes = input.pitches().len() * targets.len();
+        if self.len() + notes > POLYPHONY {
+            return Err("Live voice limit reached.");
+        }
+        let mut entries: Vec<_> = targets
+            .iter()
+            .map(|(track, _)| {
+                let mut message = input.clone();
+                message.targets = None;
+                message.target = Some(track.clone());
+                Held {
+                    connection,
+                    input: message,
+                    list: input.targets.is_some(),
+                    slots: 0,
+                    deferred: false,
+                }
+            })
+            .collect();
+        if !input.action.is_note() {
+            let additional = entries
+                .iter()
+                .filter(|e| {
+                    input.held()
+                        || !self
+                            .held
+                            .iter()
+                            .any(|h| !h.input.held() && h.same_control(e))
+                })
+                .count();
+            if self.held.iter().filter(|h| h.slots == 0).count() + additional > CONTROLS {
+                return Err("Live control limit reached.");
+            }
+        }
+        let reserved = self.held.iter().filter(|h| h.input.held()).count();
+        let starts = notes.max(targets.len());
+        let stops = if input.held() { targets.len() } else { 0 };
+        if self
+            .events
+            .as_ref()
+            .is_some_and(|events| events.vacant_len() < reserved + starts + stops)
+        {
+            return Err("Live input queue full.");
+        }
+        let mut batch = Vec::with_capacity(starts);
+        for (mut entry, (track, sound)) in entries.drain(..).zip(targets) {
+            if !input.action.is_note() {
+                if !input.held() {
+                    self.held
+                        .retain(|h| h.input.held() || !h.same_control(&entry));
+                }
+                self.held.push(entry);
+                self.adjust(self.held.last().unwrap(), &mut batch);
+                continue;
+            }
+            let state = self.state(&entry);
+            for &pitch in input.pitches() {
+                let slot = used.trailing_ones() as usize;
+                used |= 1 << slot;
+                entry.slots |= 1 << slot;
+                let mut note = Note::new(
+                    0,
+                    u64::MAX,
+                    pitch,
+                    input.velocity.unwrap(),
+                    state.sound(*sound),
+                    self.rate,
+                );
+                let base_pitch = note.cycles_per_frame;
+                let base_gain = note.gain;
+                note.cycles_per_frame *= state.pitch();
+                note.gain *= state.gain();
+                batch.push(Event::Start(
+                    slot,
+                    Voice {
+                        track: TrackId::new(track),
+                        route: None,
+                        note,
+                        age: 0,
+                        base_pitch,
+                        base_gain,
+                    },
+                ));
+            }
+            self.held.push(entry);
+        }
+        self.flush_deferred(&mut batch);
+        self.publish(&batch);
+        Ok(())
+    }
+
+    fn adjust(&self, route: &Held, batch: &mut Vec<Event>) {
+        let state = self.state(route);
+        batch.push(Event::Adjust {
+            slots: state.slots,
+            pitch: state.pitch(),
+            gain: state.gain(),
+        });
+    }
+
+    fn flush_deferred(&mut self, batch: &mut Vec<Event>) {
+        for i in (0..self.held.len()).rev() {
+            let h = &self.held[i];
+            if h.deferred && !self.state(h).sustain {
+                batch.push(Event::Stop(self.held.remove(i).slots));
+            }
+        }
+    }
+
+    pub(crate) fn lift(&mut self, connection: u64, input: &MidiInput) -> usize {
+        let mut batch = vec![];
+        let mut released = 0;
+        let controls: Vec<_> = self
+            .held
+            .extract_if(.., |h| {
+                if !h.matches(connection, input) {
+                    return false;
+                }
+                released += h.count();
+                h.deferred = h.slots != 0;
+                !h.deferred
+            })
+            .collect();
+        for mut control in controls {
+            if let Some(value) = control.input.release_value.take()
+                && !self
+                    .held
+                    .iter()
+                    .any(|h| h.input.held() && h.same_control(&control))
+            {
+                self.held
+                    .retain(|h| h.input.held() || !h.same_control(&control));
+                control.input.value = Some(value.into());
+                self.held.push(control);
+                self.adjust(self.held.last().unwrap(), &mut batch);
+            } else {
+                self.adjust(&control, &mut batch);
+            }
+        }
+        self.flush_deferred(&mut batch);
+        self.publish(&batch);
+        released
+    }
+
+    // Panic, disconnect and removed tracks clear entire routes, including
+    // latched values and pedal-held voices, regardless of controller state.
+    pub(crate) fn release(&mut self, matches: impl Fn(&Held) -> bool) -> usize {
+        let mut slots = 0;
+        let mut released = 0;
+        self.held.retain(|h| {
+            if !matches(h) {
+                return true;
+            }
+            slots |= h.slots;
+            released += h.count();
+            false
+        });
+        if slots != 0 {
+            self.publish(&[Event::Stop(slots)]);
+        }
+        released
+    }
+
+    pub(crate) fn reconcile(&mut self, project: &Project) {
+        self.release(|h| {
+            !project
+                .tracks
+                .iter()
+                .any(|t| Some(&t.id) == h.input.target.as_ref())
+        });
+    }
+}

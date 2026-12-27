@@ -173,9 +173,30 @@ fn registry_actions_share_the_socket_and_cannot_override_their_handler() {
     let schema = &tools.iter().find(|t| t["name"] == "midi_input").unwrap()["inputSchema"];
     assert_eq!(
         schema["properties"]["action"]["enum"],
-        json!(["note_on", "note_off", "panic"])
+        json!([
+            "note_on",
+            "note_off",
+            "panic",
+            "chord",
+            "cc",
+            "program_change",
+            "pitch_bend",
+            "aftertouch",
+            "sustain"
+        ])
     );
-    for action in ["midi.note", "midi.note_on", "midi.note_off", "midi.panic"] {
+    for action in [
+        "midi.note",
+        "midi.note_on",
+        "midi.note_off",
+        "midi.panic",
+        "midi.chord",
+        "midi.cc",
+        "midi.program_change",
+        "midi.pitch_bend",
+        "midi.aftertouch",
+        "midi.sustain",
+    ] {
         let info = ok(
             &mut s,
             1,
@@ -184,6 +205,22 @@ fn registry_actions_share_the_socket_and_cannot_override_their_handler() {
         assert_eq!(info["handler"], "midi_input");
         assert_eq!(info["undo"], "session");
         assert_eq!(info["permissions"], json!(["transport.write"]));
+        if !matches!(action, "midi.note" | "midi.note_off" | "midi.panic") {
+            let schema = &info["inputSchema"];
+            assert_eq!(
+                schema["oneOf"],
+                json!([{"required":["target"]},{"required":["targets"]}])
+            );
+            assert!(schema["properties"].get("action").is_none());
+            assert_eq!(
+                schema["properties"].get("notes").is_some(),
+                action == "midi.chord"
+            );
+            assert_eq!(
+                schema["properties"].get("release_value").is_some(),
+                action == "midi.cc"
+            );
+        }
     }
     let mut args = press("held");
     args.as_object_mut().unwrap().remove("op");
@@ -215,4 +252,211 @@ fn reload_rebinds_by_track_id_and_releases_removed_targets() {
     assert_eq!(count(&s), 1);
     assert_eq!(ok(&mut s, 1, release("a"))["released"], 0);
     assert_eq!(ok(&mut s, 2, release("b"))["released"], 1);
+}
+
+fn performance(action: &str, id: &str, args: Value) -> Value {
+    let mut message = json!({"op":"midi_input","action":action,"source":"keyboard","window":"main",
+        "trigger_id":id,"channel":16,"targets":["selected_track","pad"]});
+    message
+        .as_object_mut()
+        .unwrap()
+        .extend(args.as_object().unwrap().clone());
+    message
+}
+
+#[test]
+fn one_chord_owns_every_pitch_and_route_even_after_selection_and_reload() {
+    let (_dir, mut s) = fixture();
+    let chord = performance("chord", "a", json!({"notes":[67,60,64],"velocity":99}));
+    let mut first = ok(&mut s, 1, chord.clone());
+    assert_eq!(first["targets"], json!(["keys", "pad"]));
+    assert_eq!(first["notes"], json!([67, 60, 64]));
+    assert_eq!(count(&s), 6);
+    ok(&mut s, 2, json!({"op":"select","track":"bass"}));
+    first["repeated"] = json!(true);
+    assert_eq!(ok(&mut s, 1, chord.clone()), first);
+    ok(&mut s, 2, chord.clone());
+    assert_eq!(count(&s), 12);
+    let mut project = s.project().unwrap().clone();
+    project.tracks.retain(|track| track.id != "pad");
+    s.install(project);
+    assert_eq!(ok(&mut s, 1, chord)["targets"], json!(["keys"]));
+    assert_eq!(ok(&mut s, 1, release("a"))["released"], 3);
+    assert_eq!(ok(&mut s, 1, release("a"))["released"], 0);
+    assert_eq!(count(&s), 3);
+    s.disconnect(2);
+    assert_eq!(count(&s), 0);
+}
+
+#[test]
+fn invalid_payloads_and_unresolved_targets_leave_the_whole_batch_untouched() {
+    let (_dir, mut s) = fixture();
+    s.audio = None;
+    for (action, args) in [
+        ("chord", json!({"notes":[],"velocity":100})),
+        ("chord", json!({"notes":[60,60],"velocity":100})),
+        ("chord", json!({"notes":[60,128],"velocity":100})),
+        ("chord", json!({"notes":[60],"velocity":100,"note":60})),
+        (
+            "chord",
+            json!({"notes":(0..33).collect::<Vec<_>>(),"velocity":100}),
+        ),
+        ("cc", json!({"controller":128,"value":0})),
+        ("cc", json!({"controller":7,"value":0,"release_value":128})),
+        ("cc", json!({"controller":7,"value":-1})),
+        ("cc", json!({"controller":7})),
+        ("pitch_bend", json!({"value":8192})),
+        ("pitch_bend", json!({"value":-8193})),
+        ("aftertouch", json!({"value":128})),
+        ("program_change", json!({"program":128})),
+        ("sustain", json!({"controller":64})),
+        ("sustain", json!({"target":"keys"})),
+        ("sustain", json!({"targets":[]})),
+        ("sustain", json!({"targets":["keys","selected_track"]})),
+        ("sustain", json!({"targets":["keys","missing"]})),
+        ("sustain", json!({"targets":["keys","keys"]})),
+        ("note_off", json!({})),
+    ] {
+        let request = performance(action, "a", args);
+        assert_eq!(
+            send(&mut s, 1, request.clone())["code"],
+            "invalid",
+            "{request}"
+        );
+    }
+    assert!(s.audio.is_none());
+    assert_eq!(s.live_input().controls().count(), 0);
+}
+
+#[test]
+fn control_actions_share_socket_ownership_and_need_no_device_or_project_edits() {
+    let (_dir, mut s) = fixture();
+    s.audio = None;
+    let revision = s.doc.revision;
+    for (action, args, held) in [
+        (
+            "cc",
+            json!({"controller":11,"value":5,"release_value":96}),
+            true,
+        ),
+        ("cc", json!({"controller":77,"value":127}), false),
+        ("program_change", json!({"program":127}), false),
+        ("pitch_bend", json!({"value":-8192}), true),
+        ("aftertouch", json!({"value":127}), true),
+        ("sustain", json!({}), true),
+    ] {
+        let mut arguments = performance(action, action, args);
+        for field in ["op", "action", "window"] {
+            arguments.as_object_mut().unwrap().remove(field);
+        }
+        let command = json!({"op":"execute_action","id":format!("midi.{action}"),"window":"main","arguments":arguments,"origin":"mcp"});
+        assert_eq!(ok(&mut s, 1, command.clone())["repeated"], false);
+        assert_eq!(ok(&mut s, 1, command.clone())["repeated"], held);
+        assert_eq!(ok(&mut s, 2, release(action))["released"], 0);
+        assert_eq!(
+            ok(&mut s, 1, release(action))["released"],
+            if held { 2 } else { 0 }
+        );
+        let mut spoof = command;
+        spoof["arguments"]["action"] = json!("panic");
+        assert_eq!(send(&mut s, 1, spoof)["code"], "invalid");
+    }
+    assert_eq!(s.live_input().controls().count(), 6);
+    assert_eq!(
+        s.live_input()
+            .controls()
+            .filter(|m| m.controller == Some(11) && m.value == Some(96))
+            .count(),
+        2
+    );
+    let detached = serde_json::from_value(performance("sustain", "other", json!({}))).unwrap();
+    assert_eq!(s.execute(detached).unwrap_err().0, "invalid");
+    s.disconnect(1);
+    assert_eq!(s.live_input().controls().count(), 0);
+    assert!(s.audio.is_none());
+    assert_eq!(s.doc.revision, revision);
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+    assert_eq!(s.read().unwrap(), s.doc.source);
+}
+
+#[test]
+fn pedal_defers_only_its_own_route_and_overlapping_pedals_release_independently() {
+    let (_dir, mut s) = fixture();
+    s.audio = None;
+    ok(&mut s, 1, performance("sustain", "p", json!({})));
+    ok(&mut s, 1, performance("sustain", "q", json!({})));
+    let mut audio = Audio::input_only();
+    audio.live.attach(&mut s.pending_midi);
+    s.audio = Some(audio);
+    for (connection, field, value) in [
+        (2, "source", json!("keyboard")),
+        (1, "channel", json!(15)),
+        (1, "window", json!("second")),
+        (1, "source", json!("pads")),
+        (1, "target", json!("bass")),
+    ] {
+        let mut on = press("a");
+        on[field] = value.clone();
+        let mut off = release("a");
+        if matches!(field, "source" | "window") {
+            off[field] = value;
+        }
+        ok(&mut s, connection, on);
+        ok(&mut s, connection, off);
+        assert_eq!(count(&s), 0);
+    }
+    ok(
+        &mut s,
+        1,
+        performance("chord", "a", json!({"notes":[60,64],"velocity":90})),
+    );
+    assert_eq!(ok(&mut s, 1, release("a"))["released"], 4);
+    assert_eq!(ok(&mut s, 1, release("a"))["released"], 0);
+    assert_eq!(count(&s), 4);
+    ok(&mut s, 1, release("q"));
+    assert_eq!(count(&s), 4);
+    ok(&mut s, 1, release("p"));
+    assert_eq!(count(&s), 0);
+    let pedal = performance(
+        "cc",
+        "p",
+        json!({"controller":64,"value":127,"release_value":0}),
+    );
+    ok(&mut s, 1, pedal);
+    ok(&mut s, 1, press("a"));
+    ok(&mut s, 1, release("a"));
+    assert_eq!(count(&s), 1);
+    ok(&mut s, 1, release("p"));
+    assert_eq!(count(&s), 0);
+}
+
+#[test]
+fn full_queue_rejects_chords_and_control_fanout_without_partial_changes() {
+    let (_dir, mut s) = fixture();
+    let chord = performance("chord", "a", json!({"notes":[60,64,67],"velocity":100}));
+    for i in 0..POLYPHONY - 5 {
+        ok(&mut s, 1, press(&i.to_string()));
+    }
+    assert_eq!(send(&mut s, 2, chord.clone())["code"], "busy");
+    assert_eq!(count(&s), POLYPHONY - 5);
+    s.disconnect(1);
+    ok(&mut s, 2, performance("sustain", "p", json!({})));
+    ok(&mut s, 2, chord.clone());
+    ok(&mut s, 2, release("a"));
+    let control = performance("aftertouch", "pressure", json!({"value":42}));
+    let once = performance("program_change", "set", json!({"program":1}));
+    for _ in 0..256 {
+        if send(&mut s, 1, once.clone())["code"] == "busy" {
+            assert_eq!(send(&mut s, 1, control)["code"], "busy");
+            assert_eq!(send(&mut s, 1, chord)["code"], "busy");
+            assert_eq!(s.live_input().controls().count(), 4);
+            assert_eq!(count(&s), 6);
+            assert_eq!(ok(&mut s, 2, release("p"))["released"], 2);
+            assert_eq!(count(&s), 0);
+            s.disconnect(1);
+            assert_eq!(s.live_input().controls().count(), 0);
+            return;
+        }
+    }
+    panic!("The unconsumed queue should have filled");
 }

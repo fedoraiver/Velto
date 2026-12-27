@@ -68,6 +68,7 @@ impl Session {
         let file = path.to_string_lossy().into_owned();
         let previous = std::mem::replace(&mut self.doc.file, file);
         self.audio = None;
+        self.pending_midi = Default::default();
         self.state = Status {
             export: self.state.export.take(),
             ..Default::default()

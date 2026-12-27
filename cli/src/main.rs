@@ -57,7 +57,16 @@ fn run() -> Result<Option<Value>, String> {
     };
     let args = serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("Invalid JSON arguments ({e})"))?;
-    Ok(Some(forward(port, command(&op, args)?, "cli")))
+    Ok(Some(forward(port, cli_command(&op, args)?, "cli")))
+}
+
+fn cli_command(op: &str, args: Value) -> Result<Value, &'static str> {
+    let mut request = command(op, args)?;
+    if op.starts_with("midi.") {
+        request.as_object_mut().unwrap().remove("op");
+        return Ok(json!({"op":"execute_action","id":op,"arguments":request,"origin":"cli"}));
+    }
+    Ok(request)
 }
 
 fn forward(port: u16, request: Value, source: &'static str) -> Value {

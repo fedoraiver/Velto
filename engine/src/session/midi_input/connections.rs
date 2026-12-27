@@ -135,3 +135,54 @@ fn close_eof_and_reconnect_release_only_the_owning_socket() {
     third.join().unwrap();
     assert_eq!(held(&session), 0);
 }
+
+#[test]
+#[ignore = "requires the egui control trace from tools/e2e.py --no-audio --gui"]
+fn replay_keyboard_control_trace() {
+    let trace: [Value; 13] =
+        serde_json::from_str(&std::env::var("VELTO_CONTROL_TRACE").unwrap()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.velto");
+    std::fs::write(&path, include_str!("../../../../examples/Sketch.velto")).unwrap();
+    let mut session = Session::open(path, dir.path().join("settings.json"));
+    session.audio = Some(Audio::input_only());
+    let revision = session.doc.revision;
+    let (tx, rx) = mpsc::sync_channel(1);
+    let (mut socket, worker) = connect(tx, 1);
+    for (index, packet) in trace.into_iter().enumerate() {
+        if index == 6 {
+            request(
+                &mut socket,
+                &mut session,
+                &rx,
+                json!({"op":"select","track":"bass"}),
+            );
+        }
+        let result = request(&mut socket, &mut session, &rx, packet);
+        if (6..=10).contains(&index) {
+            assert_eq!(result["released"], if index == 6 { 6 } else { 2 });
+        } else {
+            assert_eq!(
+                result["targets"],
+                if index < 6 {
+                    json!(["keys", "pad"])
+                } else {
+                    json!(["bass", "pad"])
+                }
+            );
+        }
+        let live = session.live_input();
+        assert_eq!(live.len(), [0, 0, 6, 6, 6, 6, 6, 6, 6, 6, 0, 0, 6][index]);
+        assert_eq!(
+            live.controls().count(),
+            [2, 4, 4, 6, 8, 10, 10, 8, 6, 6, 4, 6, 6][index]
+        );
+    }
+    drop(socket);
+    receive(&rx).handle(&mut session);
+    worker.join().unwrap();
+    assert_eq!(session.live_input().len(), 0);
+    assert_eq!(session.live_input().controls().count(), 0);
+    assert_eq!(session.doc.revision, revision);
+    assert!(session.undo.is_empty() && session.redo.is_empty());
+}

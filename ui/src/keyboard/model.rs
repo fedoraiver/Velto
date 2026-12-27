@@ -2,7 +2,10 @@ use crate::actions::{self, Binding, Keymap, Trigger};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use velto_protocol::conditions;
+use velto_protocol::{
+    conditions,
+    live::{MidiAction, MidiInput, valid_targets},
+};
 
 pub const BASE: &str = "default";
 
@@ -44,6 +47,12 @@ pub const COMMANDS: &[&str] = &[
     "midi.note",
     "midi.note_on",
     "midi.note_off",
+    "midi.chord",
+    "midi.cc",
+    "midi.program_change",
+    "midi.pitch_bend",
+    "midi.aftertouch",
+    "midi.sustain",
     "midi.octave",
     "midi.transpose",
     "midi.velocity",
@@ -64,7 +73,10 @@ pub enum Fallback {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Midi {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub targets: Option<Vec<String>>,
     pub channel: u8,
     pub velocity: u8,
     pub octave: i16,
@@ -75,6 +87,7 @@ impl Default for Midi {
     fn default() -> Self {
         Self {
             target: "selected_track".into(),
+            targets: None,
             channel: 1,
             velocity: 100,
             octave: 0,
@@ -83,13 +96,87 @@ impl Default for Midi {
     }
 }
 
+pub fn performance(command: &str) -> Option<MidiAction> {
+    Some(match command {
+        "midi.note" | "midi.note_on" => MidiAction::NoteOn,
+        "midi.chord" => MidiAction::Chord,
+        "midi.cc" => MidiAction::Cc,
+        "midi.program_change" => MidiAction::ProgramChange,
+        "midi.pitch_bend" => MidiAction::PitchBend,
+        "midi.aftertouch" => MidiAction::Aftertouch,
+        "midi.sustain" => MidiAction::Sustain,
+        _ => return None,
+    })
+}
+
 impl Midi {
+    pub fn input(
+        &self,
+        action: MidiAction,
+        args: &Value,
+        window: &str,
+        id: &str,
+    ) -> Result<MidiInput, String> {
+        let mut message = if args.is_null() {
+            json!({})
+        } else {
+            args.clone()
+        };
+        let fields = message.as_object_mut().ok_or("Expected a JSON object")?;
+        if fields.iter().any(|(key, value)| {
+            value.is_null()
+                || !(action.fields().contains(&key.as_str())
+                    || matches!(key.as_str(), "channel" | "target" | "targets"))
+        }) {
+            return Err("Unexpected or null MIDI binding field".into());
+        }
+        if !fields.contains_key("target") && !fields.contains_key("targets") {
+            if let Some(targets) = &self.targets {
+                fields.insert("targets".into(), json!(targets));
+            } else {
+                fields.insert(
+                    "target".into(),
+                    json!(if self.target.is_empty() {
+                        "selected_track"
+                    } else {
+                        &self.target
+                    }),
+                );
+            }
+        }
+        fields.entry("channel").or_insert(json!(self.channel));
+        if action.is_note() {
+            fields.entry("velocity").or_insert(json!(self.velocity));
+        }
+        message["action"] = json!(action);
+        message["source"] = json!("keyboard");
+        message["window"] = json!(window);
+        message["trigger_id"] = json!(id);
+        let mut input: MidiInput = serde_json::from_value(message).map_err(|e| e.to_string())?;
+        input.validate()?;
+        for note in input
+            .note
+            .iter_mut()
+            .chain(input.notes.iter_mut().flatten())
+        {
+            let pitch = i16::from(*note) + self.octave * 12 + self.transpose;
+            if !(0..=127).contains(&pitch) {
+                return Err("Transposition would put a pitch outside 0 to 127".into());
+            }
+            *note = pitch as u8;
+        }
+        Ok(input)
+    }
+
     pub fn valid(&self) -> bool {
         (1..=16).contains(&self.channel)
             && (1..=127).contains(&self.velocity)
             && (-10..=10).contains(&self.octave)
             && (-127..=127).contains(&self.transpose)
-            && !self.target.trim().is_empty()
+            && match &self.targets {
+                Some(targets) => self.target.is_empty() && valid_targets(targets),
+                None => self.target.is_empty() || valid_targets(std::slice::from_ref(&self.target)),
+            }
     }
 
     pub fn pitch(&self, args: &Value) -> Option<u8> {
@@ -117,9 +204,10 @@ impl Midi {
             "midi.velocity" => self.velocity = adjust(self.velocity.into(), 1, 127) as u8,
             "midi.channel" => self.channel = adjust(self.channel.into(), 1, 16) as u8,
             "midi.target" => {
-                if let Some(target) = args["target"].as_str().filter(|s| !s.trim().is_empty()) {
-                    self.target = target.into()
-                }
+                self.target = args["target"].as_str().unwrap_or_default().into();
+                self.targets = args
+                    .get("targets")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
             }
             _ => {}
         }
@@ -260,6 +348,11 @@ pub fn check_args(b: &Binding) -> Result<(), String> {
         return Err("Expected a JSON object".into());
     }
     let a = &b.args;
+    if let Some(action) = performance(&b.command) {
+        return Midi::default()
+            .input(action, a, "main", "check")
+            .map(|_| ());
+    }
     let number = |field: &str, min, max| {
         if a[field].as_i64().is_some_and(|n| (min..=max).contains(&n)) {
             Ok(())
@@ -281,21 +374,16 @@ pub fn check_args(b: &Binding) -> Result<(), String> {
             }
             text("layer")
         }
-        "midi.note" | "midi.note_on" => {
-            number("note", 0, 127)?;
-            if a.get("velocity").is_some() {
-                number("velocity", 1, 127)?;
-            }
-            if a.get("channel").is_some() {
-                number("channel", 1, 16)?;
-            }
-            if a.get("target").is_some() {
-                text("target")?;
-            }
-            Ok(())
-        }
         "midi.note_off" if a.get("note").is_some() => number("note", 0, 127),
-        "midi.target" => text("target"),
+        "midi.target" => {
+            if a.get("target").is_none() && a.get("targets").is_none() {
+                return Err("Specify target or targets".into());
+            }
+            Midi::default()
+                .input(MidiAction::Sustain, a, "main", "check")
+                .map(|_| ())
+        }
+
         "midi.octave" | "midi.transpose" | "midi.velocity" | "midi.channel" => {
             if a.get("delta").is_some() {
                 if a.get("value").is_some() {

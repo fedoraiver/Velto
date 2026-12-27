@@ -140,6 +140,7 @@ def verify(path, server, args, bridge, options):
     if options.no_audio:
         # This path deliberately excludes transport, audio scheduling and rendering.
         cli("select", track="keys", clip="a")
+        verify_midi_controls(cli, mcp)
         verify_automation(path, cli, mcp, rpc, include_transport=False)
         verify_transactions(path, cli, mcp)
         assert path.read_bytes() == SOURCE.encode()
@@ -290,11 +291,23 @@ def verify(path, server, args, bridge, options):
     print(f"PASS: {len(manifest['tools'])} CLI/MCP tools, hot reload, recovery, edits, conflicts, history, transport")
 
 
+def verify_midi_controls(cli, mcp):
+    """Only controllers and release messages. No note requests or audio device."""
+    key = dict(source="keyboard", window="main", trigger_id="pedal")
+    route = dict(**key, targets=["selected_track"], channel=1)
+    assert cli("midi.cc", controller=11, value=100, **route)["targets"] == ["keys"]
+    assert not mcp("midi.sustain", **route)["repeated"]
+    assert mcp("midi_input", action="sustain", **route)["repeated"]
+    assert cli("midi.note_off", **key)["released"] == 0
+    assert mcp("execute_action", id="midi.note_off", arguments=key)["released"] == 1
+    assert mcp("midi_input", action="note_off", **key)["released"] == 0
+
+
 def verify_keyboard():
     """Replay egui's real messages on a loopback socket with an input-only session."""
     def test(package, name, *args, env=None):
         result = subprocess.run(
-            ["cargo", "test", "--locked", "-p", package, name, "--", "--exact",
+            ["cargo", "test", "--locked", "-j", "1", "-p", package, "--bin", package, name, "--", "--exact",
              "--nocapture", *args], cwd=ROOT, check=True, env=env,
             stdout=subprocess.PIPE, encoding="utf-8")
         print(result.stdout, end="")
@@ -302,12 +315,14 @@ def verify_keyboard():
             raise RuntimeError(f"Expected to run {name}")
         return result.stdout
 
-    output = test("velto-ui", "keyboard::tests::keyboard_layer_trace")
-    prefix = "VELTO_KEYBOARD_TRACE="
-    trace, = (line.split(prefix, 1)[1] for line in output.splitlines() if prefix in line)
-    test("velto-engine", "session::midi_input::connections::replay_keyboard_layer_trace",
-         "--ignored", env=dict(os.environ, VELTO_KEYBOARD_TRACE=trace))
-    print("PASS: keyboard layer changes, track switch, releases and disconnect")
+    for name, variable in (("keyboard_layer_trace", "VELTO_KEYBOARD_TRACE"),
+                           ("keyboard_control_trace", "VELTO_CONTROL_TRACE")):
+        output = test("velto-ui", f"keyboard::tests::{name}")
+        prefix = f"{variable}="
+        trace, = (line.split(prefix, 1)[1] for line in output.splitlines() if prefix in line)
+        test("velto-engine", f"session::midi_input::connections::replay_{name}",
+             "--ignored", env={**os.environ, variable: trace})
+    print("PASS: keyboard layers, live controls, track switches, releases and disconnect")
 
 
 def verify_gui(port, *, no_audio):

@@ -49,43 +49,9 @@ pub(in crate::session) fn builtin() -> Catalog {
     for tool in api::describe()["tools"].as_array().unwrap() {
         let op = tool["name"].as_str().unwrap();
         if op == "midi_input" {
-            for action in ["note", "note_on", "note_off", "panic"] {
-                let id = format!("midi.{action}");
-                let mut schema = tool["inputSchema"].clone();
-                let properties = schema["properties"].as_object_mut().unwrap();
-                let description = match action {
-                    "note" => "Play or release a live note. The default action is note_on.",
-                    "note_on" => "Start a live note on the selected track or a track ID.",
-                    "note_off" => "Release the original press on this connection.",
-                    _ => "Release a source on this connection, optionally in one window.",
-                };
-                if action != "note" {
-                    properties.remove("action");
-                    if action != "note_on" {
-                        properties.retain(|k, _| {
-                            matches!(k.as_str(), "source" | "window")
-                                || (action == "note_off" && k == "trigger_id")
-                        });
-                    }
-                }
-                schema["required"] = match action {
-                    "note_on" => json!([
-                        "source",
-                        "window",
-                        "trigger_id",
-                        "note",
-                        "velocity",
-                        "channel",
-                        "target"
-                    ]),
-                    "note_off" => json!(["source", "window", "trigger_id"]),
-                    _ => json!(["source"]),
-                };
-                let info = json!({"id":id,"name":id,"kind":"builtin","handler":op,
-                    "category":"MIDI","description":description,"inputSchema":schema,"when":"",
-                    "permissions":["transport.write"],"undo":"session","expose_to_mcp":true});
+            for info in super::super::midi_input::registry::descriptors(tool) {
                 entries.insert(
-                    id,
+                    info["id"].as_str().unwrap().to_owned(),
                     Action {
                         info,
                         source: None,

@@ -1,4 +1,5 @@
 //! One operation type defines dispatch, CLI arguments, the GUI palette and MCP tools.
+use crate::model::live::MidiInput;
 use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -114,7 +115,7 @@ pub enum Command {
     )]
     ExportMidi { path: String },
     #[schemars(
-        description = "Play live notes on this connection without editing the project. Use note_on with window, trigger_id, target, note, velocity and channel. Release with note_off using the original source, window and trigger_id. Panic releases a source in one window or all its windows."
+        description = "Send live notes or controls without editing the project. Supply source, window, trigger_id, channel and either target or targets. Use note_on with note or chord with notes, both with velocity. Use cc with controller, value and optional release_value, program_change with program, pitch_bend or aftertouch with value, or sustain. Release with note_off using the original source, window and trigger_id. Panic takes source and an optional window."
     )]
     MidiInput(MidiInput),
     #[schemars(description = "Get the current app settings.")]
@@ -210,34 +211,6 @@ pub enum Command {
     },
     #[schemars(description = "Release a change subscription.")]
     UnsubscribeEvents { subscription: u64 },
-}
-
-#[derive(Debug, Deserialize, JsonSchema, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum MidiAction {
-    NoteOn,
-    NoteOff,
-    Panic,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MidiInput {
-    pub action: MidiAction,
-    #[schemars(description = "Input source, for example keyboard. Scoped to this connection.")]
-    pub source: String,
-    #[schemars(description = "Window ID. Omit only for source-wide panic.")]
-    pub window: Option<String>,
-    #[schemars(description = "Unique string per press, reused for its release.")]
-    pub trigger_id: Option<String>,
-    #[schemars(description = "selected_track or an explicit track ID.")]
-    pub target: Option<String>,
-    #[schemars(range(min = 0, max = 127))]
-    pub note: Option<u8>,
-    #[schemars(range(min = 1, max = 127))]
-    pub velocity: Option<u8>,
-    #[schemars(range(min = 1, max = 16))]
-    pub channel: Option<u8>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, PartialEq)]

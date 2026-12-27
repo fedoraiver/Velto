@@ -10,7 +10,7 @@ The [workspace](../../Cargo.toml) uses Rust 2024 and Cargo resolver 3. All four 
 
 | Package | Output | Direct dependencies and their jobs |
 | --- | --- | --- |
-| [velto-protocol](../../protocol/Cargo.toml) | Shared library crate | `serde` and `serde_json` encode data and commands. `tungstenite` carries text messages over WebSocket. |
+| [velto-protocol](../../protocol/Cargo.toml) | Shared library crate | `serde` and `serde_json` encode data and commands. `schemars` describes live MIDI input for the engine catalog. `tungstenite` carries text messages over WebSocket. |
 | [velto-engine](../../engine/Cargo.toml) | Project server | Uses the protocol crate, Serde, JSON, and `tungstenite`. `schemars` generates command schemas, `tempfile` stages writes, and `cpal` 0.18.2 drives audio output. `ringbuf` queues live events and `triple_buffer` exchanges playback plans and reports. `midly` processes MIDI files. `sha2` verifies trusted script digests. Python 3.10+ runs scripts in separate processes. |
 | [velto-ui](../../ui/Cargo.toml) | Desktop window | egui and eframe 0.36.2 render native windows through wgpu. Serde and the protocol library carry settings and snapshots. Windows file dialogs use `rfd`. |
 | [velto](../../cli/Cargo.toml) | CLI and MCP stdio bridge | Uses the protocol crate and `serde_json` for both modes. One executable handles both. |
@@ -26,7 +26,7 @@ cargo build --workspace --locked
 
 1. [Start-Velto.ps1](../../tools/Start-Velto.ps1) looks for three programs in `target/debug`. If any is missing, it builds the workspace. Build explicitly after source changes because the script checks for file existence.
 2. The [engine](../../engine/src/main.rs) requires an existing `.velto` file and a settings path ending in `.json`. It binds a loopback port and opens a session. The launcher starts the GUI only after a successful CLI `status` probe while the engine is still running. The probe can succeed with invalid project text or settings. Check `result.document.error` and `result.settings_error` in `get`.
-3. The [GUI](../../ui/src/main.rs) starts its network worker, creates the main window and renders egui panels. Detached panels have separate native windows. The first `play` or live `note_on` with a valid arrangement attempts to open the default output device. You can inspect and edit without one.
+3. The [GUI](../../ui/src/main.rs) starts its network worker, creates the main window and renders egui panels. Detached panels have separate native windows. The first `play`, `note_on` or `chord` with a valid arrangement attempts to open the default output device. You can inspect and edit without one.
 
 ## Configuration and development tools
 

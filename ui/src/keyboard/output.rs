@@ -120,7 +120,7 @@ impl Drop for Output {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keyboard::{Midi, Sender};
+    use crate::keyboard::{Midi, MidiAction, Sender};
     use serde_json::json;
     use std::net::{Ipv4Addr, TcpListener};
     use tungstenite::{
@@ -137,7 +137,9 @@ mod tests {
             serial: 0,
         };
         let midi = Midi::default();
-        let first = sender.start("main", &midi, &json!({"note":60})).unwrap();
+        let first = sender
+            .start("main", &midi, MidiAction::NoteOn, &json!({"note":60}))
+            .unwrap();
         let (stream, _) = listener.accept().unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(4)))
@@ -147,7 +149,9 @@ mod tests {
         assert_eq!(packet["trigger_id"], first.id);
         // Stall the response so the worker cannot drain any queued messages.
         for note in 0..64 {
-            sender.start("main", &midi, &json!({"note":note})).unwrap();
+            sender
+                .start("main", &midi, MidiAction::NoteOn, &json!({"note":note}))
+                .unwrap();
         }
         sender.stop("main", first);
         assert!(sender.output.as_ref().unwrap().error.is_some());
@@ -202,8 +206,13 @@ mod tests {
         };
         let read = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
         let on = |s: &mut Sender| {
-            s.start("main", &Midi::default(), &json!({"note":60}))
-                .unwrap()
+            s.start(
+                "main",
+                &Midi::default(),
+                MidiAction::NoteOn,
+                &json!({"note":60}),
+            )
+            .unwrap()
         };
         let first = on(&mut sender);
         assert_eq!(read()["trigger_id"], first.id);
