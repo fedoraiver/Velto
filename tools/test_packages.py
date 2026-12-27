@@ -334,6 +334,16 @@ class PackageTests(unittest.TestCase):
                                "--actions", self.trusted], cwd=self.cwd) as server:
             try:
                 wait_for({self.example["id"]: self.example["description"]})
+                response = subprocess.run([CLI, *port, "list_capabilities"], cwd=self.cwd,
+                                          capture_output=True, timeout=10, check=True)
+                capabilities = json.loads(response.stdout)["result"]
+                self.assertEqual(set(capabilities["permissions"]), packages.PERMISSIONS)
+                for key in capabilities["conditions"]:
+                    # Exercise the actual parser against every key the engine exposes.
+                    expression = f"{key} == 'piano'" if key in ("panel", "window", "tool") else key
+                    if key == "grid":
+                        expression = "grid == 0.5"
+                    packages.condition(expression)
                 self.write(dict(self.example, description="Updated action",
                                 when="notesSelected && (!playing || panel == 'piano')"))
                 command("upgrade", "notes", "2.0.0", relative, *self.approval())
