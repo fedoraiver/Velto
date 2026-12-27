@@ -1,0 +1,531 @@
+use super::*;
+use crate::{
+    Action, Document, Studio,
+    layout::{Panel, Side, Workspace},
+};
+use egui::*;
+use std::{cell::RefCell, rc::Rc};
+use velto_protocol::Project;
+
+fn catalog() -> Vec<Value> {
+    vec![
+        json!({"kind":"builtin","id":"velto.tap_tempo","name":"TAP","when":"hasProject","inputSchema":{"type":"object","properties":{}}}),
+        json!({"kind":"script","id":"user.shape","name":"Shape notes","when":"trackSelected","permissions":["selection.read"],
+            "inputSchema":{"type":"object","properties":{"amount":{"type":"integer","default":4,"minimum":1,"maximum":9}},"required":["amount"]}}),
+    ]
+}
+
+fn studio() -> Studio {
+    let mut s = Studio {
+        doc: Some(Box::new(Document {
+            file: "in-memory.velto".into(),
+            revision: 42,
+            source: String::new(),
+            error: None,
+            project: Some(Project {
+                title: "Untitled".into(),
+                tempo: 120.,
+                meter: (4, 4),
+                bars: 8,
+                sections: vec![],
+                tracks: vec![],
+            }),
+        })),
+        ..Default::default()
+    };
+    s.extensions.registry = catalog();
+    s.state.track = Some("keys".into());
+    for p in Panel::ALL {
+        s.desktop.workspace.apply(Op::Hide(p));
+    }
+    s
+}
+
+fn button(command: &str, key: &str, args: Value) -> Kind {
+    Kind::Button {
+        binding: Binding {
+            command: command.into(),
+            key: key.into(),
+            when: "hasProject".into(),
+            ..Default::default()
+        },
+        arguments: args,
+    }
+}
+
+fn sample(s: &mut Studio) -> Panel {
+    let p = s.desktop.create_panel(None, false).unwrap();
+    s.focus = Some(p);
+    let panel = s.desktop.panels.items.get_mut(&1).unwrap();
+    panel.name = "Session tools".into();
+    panel.add(Kind::Number(Number::Tempo));
+    panel.add(button("velto.tap_tempo", "", json!({})));
+    panel.add(button("velto.export", "", json!({})));
+    panel.add(button("user.shape", "ctrl+k ctrl+j", json!({"amount":7})));
+    panel.add(Kind::Status("track".into()));
+    p
+}
+
+fn frame(ctx: &Context, s: &mut Studio, events: Vec<Event>) -> (FullOutput, Option<Value>) {
+    frame_at(ctx, s, events, None)
+}
+
+fn frame_at(
+    ctx: &Context,
+    s: &mut Studio,
+    events: Vec<Event>,
+    time: Option<f64>,
+) -> (FullOutput, Option<Value>) {
+    let mut command = None;
+    let mut output = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 820.))),
+            focused: true,
+            time,
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            if let Some(request) = s.draw(ui, 0) {
+                assert!(command.replace(request).is_none());
+            }
+        },
+    );
+    output.textures_delta.clear();
+    (output, command)
+}
+
+fn find(output: &FullOutput, label: &str) -> Pos2 {
+    let labels: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| {
+            if let Shape::Text(text) = &shape.shape {
+                Some((
+                    text.galley.text(),
+                    text.pos + text.galley.rect.center().to_vec2(),
+                ))
+            } else {
+                None
+            }
+        })
+        .collect();
+    labels
+        .iter()
+        .rev()
+        .find(|(name, _)| *name == label)
+        .unwrap_or_else(|| panic!("Missing {label:?} in {labels:?}"))
+        .1
+}
+
+fn locate(ctx: &Context, s: &mut Studio, label: &str) -> Pos2 {
+    for _ in 0..4 {
+        assert!(frame(ctx, s, vec![]).1.is_none());
+    }
+    find(&frame(ctx, s, vec![]).0, label)
+}
+
+fn pointer(pos: Pos2, pressed: bool) -> Vec<Event> {
+    vec![
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        },
+    ]
+}
+
+fn click(ctx: &Context, s: &mut Studio, label: &str) -> Option<Value> {
+    let pos = locate(ctx, s, label);
+    let down = frame(ctx, s, pointer(pos, true)).1;
+    let up = frame(ctx, s, pointer(pos, false)).1;
+    down.or(up)
+}
+
+#[test]
+fn create_configure_copy_and_delete_with_pointer_input() {
+    let ctx = Context::default();
+    let mut s = studio();
+    for label in [
+        "View",
+        "Manage panels",
+        "New panel",
+        "+ Number",
+        "+ Button",
+        "Choose action",
+        "TAP",
+        "+ Fader",
+        "+ Switch",
+        "+ Read-only status",
+        "Earlier",
+        "+ Button",
+        "Choose action",
+        "Export WAV",
+        "+ Button",
+        "Choose action",
+        "Shape notes",
+        "Copy panel",
+    ] {
+        assert_eq!(click(&ctx, &mut s, label), None);
+    }
+    let copy = &s.desktop.panels.items[&2];
+    assert_eq!(copy.controls.len(), 7);
+    assert!(
+        matches!(&copy.controls[1].kind,Kind::Button{binding,..} if binding.command=="velto.tap_tempo")
+    );
+    assert!(matches!(&copy.controls[3].kind, Kind::Status(_)));
+    assert!(
+        matches!(&copy.controls[5].kind,Kind::Button{binding,..} if binding.command=="velto.export")
+    );
+    assert!(
+        matches!(&copy.controls[6].kind,Kind::Button{binding,arguments} if binding.command=="user.shape" && arguments["amount"]==4)
+    );
+    assert_eq!(click(&ctx, &mut s, "Remove control"), None);
+    assert_eq!(s.desktop.panels.items[&2].controls.len(), 6);
+    assert_eq!(s.desktop.panels.items[&1].controls.len(), 7);
+    for label in ["Delete panel", "Delete from all layouts"] {
+        assert_eq!(click(&ctx, &mut s, label), None);
+    }
+    assert_eq!(s.desktop.panels.items.len(), 1);
+    assert_eq!(s.doc.as_ref().unwrap().revision, 42);
+    assert!(!s.state.can_undo);
+}
+
+#[test]
+fn live_catalog_controls_clicks_shortcuts_and_restored_permissions() {
+    let ctx = Context::default();
+    let mut s = studio();
+    let p = sample(&mut s);
+    let saved = serde_json::to_value(&s.desktop).unwrap();
+    assert!(!saved.to_string().contains("permissions"));
+    let tap = click(&ctx, &mut s, "TAP").unwrap();
+    assert_eq!(tap["id"], "velto.tap_tempo");
+    assert_eq!(tap["op"], "execute_action");
+    assert_eq!(tap["revision"], 42);
+    assert_eq!(tap["input"]["source"], "pointer");
+    assert!(tap["input"]["time_us"].as_u64().is_some());
+    assert_eq!(tap["ui"]["panel"], p.id());
+    let script = click(&ctx, &mut s, "Shape notes").unwrap();
+    assert_eq!(script["id"], "user.shape");
+    assert_eq!(script["arguments"], json!({"amount":7}));
+    let key = |s: &mut Studio, k| {
+        let event = |pressed| Event::Key {
+            key: k,
+            physical_key: Some(k),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            },
+        };
+        frame(&ctx, s, vec![event(true), event(false)]).1
+    };
+    assert!(key(&mut s, Key::K).is_none());
+    assert_eq!(
+        key(&mut s, Key::J).unwrap()["arguments"],
+        script["arguments"]
+    );
+    s.state.track = None;
+    assert!(click(&ctx, &mut s, "Shape notes").is_none());
+    s.state.track = Some("lead".into());
+    locate(&ctx, &mut s, "track   lead");
+    s.extensions.registry[1]["inputSchema"]["properties"]["amount"]["maximum"] = json!(5);
+    assert!(click(&ctx, &mut s, "Shape notes").is_none());
+    s.extensions.registry.clear();
+    s.desktop = Desktop::load(saved).unwrap();
+    assert!(click(&ctx, &mut s, "user.shape").is_none());
+    assert!(key(&mut s, Key::K).is_none());
+    assert!(key(&mut s, Key::J).is_none());
+    assert!(s.extensions.pending.is_none());
+    assert!(click(&ctx, &mut s, "Export WAV").is_none());
+    assert_eq!(s.file_action, Some(Action::Export));
+}
+
+#[test]
+fn layout_conditions_only_narrow_the_live_descriptor() {
+    let mut s = studio();
+    sample(&mut s);
+    let view = json!({"panel":"custom.1", "hasProject":true, "trackSelected":true});
+    let c = &mut s.desktop.panels.items.get_mut(&1).unwrap().controls[3];
+    let registry = &mut s.extensions.registry;
+    assert!(c.invoke(registry, &view).is_ok());
+    registry[1]["trusted"] = json!(false);
+    assert!(c.invoke(registry, &view).is_err());
+    registry[1]["trusted"] = json!(true);
+    registry[1]["when"] = json!("!trackSelected");
+    assert!(c.invoke(registry, &view).is_err());
+    registry[1]["when"] = json!("trackSelected");
+    c.kind = button("user.shape", "", json!({"amount":7}));
+    if let Kind::Button { binding, .. } = &mut c.kind {
+        binding.when = "true) || true || (false".into();
+    }
+    assert!(c.invoke(registry, &view).is_err());
+    for bad in [
+        json!({}),
+        json!({"amount":"7"}),
+        json!({"amount":0}),
+        json!({"amount":7,"extra":1}),
+        json!({"amount":7.5}),
+    ] {
+        c.kind = button("user.shape", "", bad);
+        assert!(c.invoke(registry, &view).is_err());
+    }
+}
+
+#[test]
+fn panel_management_can_replace_every_builtin_then_restore_defaults() {
+    let ctx = Context::default();
+    let mut s = studio();
+    let panel = sample(&mut s);
+    s.desktop.workspace = Workspace::default();
+    s.panel_editor.select(Panel::Transport);
+    for p in Panel::ALL {
+        s.panel_editor.select(p);
+        assert!(click(&ctx, &mut s, "Enabled").is_none());
+        assert!(s.desktop.workspace.disabled.contains(&p));
+    }
+    assert!(s.desktop.workspace.root.is_none());
+    s.panel_editor.select(panel);
+    assert!(click(&ctx, &mut s, "Visible").is_none());
+    assert!(s.desktop.workspace.active(panel));
+    assert!(click(&ctx, &mut s, "Reset workspace").is_none());
+    assert!(s.desktop.workspace == Workspace::default());
+    assert!(s.desktop.panels.contains(panel));
+}
+
+#[test]
+fn number_drag_commits_once_and_the_snapshot_updates_both_panels() {
+    let ctx = Context::default();
+    let mut s = studio();
+    sample(&mut s);
+    s.desktop.workspace.apply(Op::Show(Panel::Transport));
+    let start = locate(&ctx, &mut s, "120.0");
+    assert_eq!(start.y, locate(&ctx, &mut s, "BPM").y);
+    assert!(frame(&ctx, &mut s, pointer(start, true)).1.is_none());
+    let end = start + vec2(30., 0.);
+    for step in [15., 30.] {
+        assert!(
+            frame(
+                &ctx,
+                &mut s,
+                vec![Event::PointerMoved(start + vec2(step, 0.))]
+            )
+            .1
+            .is_none()
+        );
+    }
+    let edit = frame(&ctx, &mut s, pointer(end, false)).1.unwrap();
+    assert_eq!(edit["op"], "set_tempo");
+    assert_eq!(edit["revision"], 42);
+    assert!(edit["tempo"].as_f64().unwrap() > 120.);
+    let doc = s.doc.as_mut().unwrap();
+    doc.revision += 1;
+    doc.project.as_mut().unwrap().tempo = 137.;
+    let output = frame(&ctx, &mut s, vec![]).0;
+    for label in [" BPM", "BPM"] {
+        let row = find(&output, label).y;
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape,Shape::Text(t)
+            if t.galley.text()=="137.0" && (t.pos.y + t.galley.rect.center().y - row).abs() < 1.))
+        );
+    }
+}
+
+#[test]
+fn fader_stages_until_release_and_uses_the_current_project_revision() {
+    let ctx = Context::default();
+    let mut s = studio();
+    s.desktop.create_panel(None, false);
+    let panel = s.desktop.panels.items.get_mut(&1).unwrap();
+    panel.add(Kind::Fader(Number::Tempo));
+    panel.add(Kind::Switch(Switch::Loop));
+    let label = locate(&ctx, &mut s, "BPM");
+    let start = label + vec2(58., 0.);
+    let end = label + vec2(116., 0.);
+    assert!(frame(&ctx, &mut s, pointer(start, true)).1.is_none());
+    assert!(
+        frame(&ctx, &mut s, vec![Event::PointerMoved(end)])
+            .1
+            .is_none()
+    );
+    let edit = frame(&ctx, &mut s, pointer(end, false)).1.unwrap();
+    assert_eq!(edit["op"], "set_tempo");
+    assert_eq!(edit["revision"], 42);
+    assert!(edit["tempo"].as_f64().unwrap() > 120.);
+    assert!(frame(&ctx, &mut s, vec![]).1.is_none());
+    assert_eq!(
+        click(&ctx, &mut s, "Loop"),
+        Some(json!({"op":"loop","enabled":true}))
+    );
+    s.doc.as_mut().unwrap().project = None;
+    locate(&ctx, &mut s, "Unavailable");
+}
+
+#[test]
+fn ids_disabling_reset_and_deletion_keep_saved_layouts_consistent() {
+    let mut s = studio();
+    let p = sample(&mut s);
+    let d = &mut s.desktop;
+    let copy = d.create_panel(Some(p), false).unwrap();
+    assert_ne!(p, copy);
+    let old = copy.viewport();
+    d.panels.items.get_mut(&2).unwrap().name = "Second".into();
+    d.workspace.apply(Op::Move(copy, Some(p), Side::Right));
+    assert!(d.workspace.active(p) && d.workspace.active(copy));
+    d.workspace.apply(Op::Move(copy, Some(p), Side::Center));
+    d.workspace.apply(Op::Detach(p));
+    d.layouts.insert("Mix".into(), d.workspace.clone());
+    d.workspace.apply(Op::Hide(copy));
+    d.workspace.disabled.push(copy);
+    d.workspace.apply(Op::Show(copy));
+    assert!(!d.workspace.visible(copy));
+    let restored = Desktop::load(serde_json::to_value(&*d).unwrap()).unwrap();
+    assert_eq!(restored.panels.title(2, false), "Second");
+    assert_eq!(restored.workspace.disabled, vec![copy]);
+    d.delete_panel(2);
+    assert_eq!(d.layouts["Mix"].windows[0].previous_tab, None);
+    assert!(d.layouts["Mix"].valid(&d.panels));
+    d.workspace = Workspace::default();
+    assert!(d.panels.contains(p));
+    assert!(!d.workspace.visible(p));
+    let new = d.create_panel(Some(Panel::Transport), false).unwrap();
+    assert_ne!(new.viewport(), old);
+    assert_eq!(d.panels.items[&3].base, Some(Panel::Transport));
+    d.workspace.apply(Op::Show(copy));
+    assert!(Desktop::load(serde_json::to_value(&*d).unwrap()).is_err());
+}
+
+#[test]
+fn detached_windows_restore_geometry_and_independent_pin_after_restart() {
+    let mut s = studio();
+    let panel = sample(&mut s);
+    let other = s.desktop.create_panel(Some(panel), false).unwrap();
+    for p in [panel, other] {
+        s.desktop.workspace.apply(Op::Detach(p));
+    }
+    let ctx = Context::default();
+    ctx.set_embed_viewports(false);
+    let input = Rc::new(RefCell::new(Vec::<Event>::new()));
+    let queue = input.clone();
+    let builds = Rc::new(RefCell::new(std::collections::HashMap::new()));
+    let windows = builds.clone();
+    let pin = Rc::new(RefCell::new(Pos2::ZERO));
+    let location = pin.clone();
+    let pos = pos2(40., 60.);
+    let size = vec2(554., 322.);
+    Context::set_immediate_viewport_renderer(move |ctx, viewport| {
+        let id = viewport.ids.this;
+        windows.borrow_mut().insert(id, viewport.builder);
+        let mut raw = RawInput {
+            viewport_id: id,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            focused: id == panel.viewport(),
+            ..Default::default()
+        };
+        let info = raw.viewports.entry(id).or_default();
+        info.parent = Some(ViewportId::ROOT);
+        info.inner_rect = Some(Rect::from_min_size(pos, size));
+        info.outer_rect = info.inner_rect;
+        if id == panel.viewport() {
+            raw.events = std::mem::take(&mut *queue.borrow_mut());
+        }
+        let mut output = ctx.run_ui(raw, viewport.viewport_ui_cb);
+        output.textures_delta.clear();
+        if id == panel.viewport() {
+            *location.borrow_mut() = find(&output, "Always on top");
+        }
+    });
+    for _ in 0..3 {
+        assert!(frame(&ctx, &mut s, vec![]).1.is_none());
+    }
+    for pressed in [true, false] {
+        *input.borrow_mut() = pointer(*pin.borrow(), pressed);
+        assert!(frame(&ctx, &mut s, vec![]).1.is_none());
+    }
+    let settings = serde_json::to_vec(&s.desktop).unwrap();
+    let mut fresh = studio();
+    fresh.desktop = Desktop::load(serde_json::from_slice(&settings).unwrap()).unwrap();
+    let restarted = Context::default();
+    restarted.set_embed_viewports(false);
+    builds.borrow_mut().clear();
+    assert!(frame(&restarted, &mut fresh, vec![]).1.is_none());
+    let builds = builds.borrow();
+    let first = &builds[&panel.viewport()];
+    assert_eq!(first.title.as_deref(), Some("Velto  /  Session tools"));
+    assert_eq!(first.inner_size, Some(size));
+    assert_eq!(first.position, Some(pos));
+    assert_eq!(first.window_level, Some(WindowLevel::AlwaysOnTop));
+    assert_eq!(
+        builds[&other.viewport()].window_level,
+        Some(WindowLevel::Normal)
+    );
+    assert!(
+        fresh
+            .views
+            .iter()
+            .any(|v| v["window"] == "detached:custom.1")
+    );
+}
+
+/// Run inside the isolated desktop E2E session after loading the real action catalog.
+pub(crate) fn live_panel_taps(client: &mut velto_protocol::Client) {
+    let request = |client: &mut velto_protocol::Client, value| {
+        let reply = client.request(value).unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["result"].clone()
+    };
+    let initial = request(client, json!({"op":"get"}));
+    let mut s = studio();
+    s.doc = Some(Box::new(
+        serde_json::from_value(initial["document"].clone()).unwrap(),
+    ));
+    let catalog = request(client, json!({"op":"list_actions"}));
+    s.extensions.registry = catalog["actions"].as_array().unwrap().clone();
+    let panel = sample(&mut s);
+    s.desktop = Desktop::load(serde_json::to_value(&s.desktop).unwrap()).unwrap();
+    let ctx = Context::default();
+    let label = s
+        .extensions
+        .registry
+        .iter()
+        .find(|a| a["id"] == velto_protocol::TAP_TEMPO)
+        .unwrap()["name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pos = locate(&ctx, &mut s, &label);
+    let start = ctx.input(|i| i.time) + 0.25;
+    for i in 0..5 {
+        let at = start + f64::from(i) * 0.5;
+        let down = frame_at(&ctx, &mut s, pointer(pos, true), Some(at)).1;
+        let up = frame_at(&ctx, &mut s, pointer(pos, false), Some(at + 0.03)).1;
+        let tap = down.or(up).unwrap();
+        assert_eq!(tap["ui"]["panel"], panel.id());
+        assert_eq!(tap["input"]["time_us"], (at * 1e6).round() as u64);
+        let preview = request(client, tap);
+        assert_eq!(preview["revision"], initial["revision"]);
+        assert_eq!(preview["count"], i + 1);
+        if i > 0 {
+            assert!((preview["bpm"].as_f64().unwrap() - 120.).abs() < 0.01);
+        }
+        s.tap.receive(&preview);
+    }
+    let apply = click(&ctx, &mut s, "Apply").unwrap();
+    assert_eq!(apply["arguments"]["mode"], "apply");
+    let result = request(client, apply);
+    let revision = initial["revision"].as_u64().unwrap();
+    assert_eq!(result["revision"], revision + 1);
+    request(client, json!({"op":"undo","revision":revision + 1}));
+    let restored = request(client, json!({"op":"get"}));
+    assert_eq!(
+        restored["document"]["source"],
+        initial["document"]["source"]
+    );
+}

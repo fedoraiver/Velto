@@ -62,6 +62,10 @@ impl Preview {
         {
             *pending = Some(tap());
         }
+        self.confirmation(ui, zh, revision, pending);
+    }
+
+    pub fn confirmation(&self, ui: &mut Ui, zh: bool, revision: u64, pending: &mut Option<Value>) {
         let Some((at, preview)) = &self.latest else {
             return;
         };

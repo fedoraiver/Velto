@@ -12,9 +12,11 @@ mod engine {
     pub mod i18n;
     pub mod reload;
     pub mod scripts;
-    pub mod session;
     pub mod settings;
 }
+#[path = "../src/session.rs"]
+#[allow(dead_code)]
+mod session;
 use engine::*;
 use serde_json::{Value, json};
 use session::Session;

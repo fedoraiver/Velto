@@ -1,6 +1,7 @@
 use crate::{
     actions::{self, Action, Keymap},
     arrangement::Gestures,
+    custom_panels::Library,
     extensions::{Extensions, Placement},
     keyboard,
     layout::{Panel, Workspace},
@@ -17,6 +18,7 @@ use std::collections::BTreeMap;
 pub struct Desktop {
     pub theme: Theme,
     pub workspace: Workspace,
+    pub panels: Library,
     pub layouts: BTreeMap<String, Workspace>,
     pub keys: Keymap,
     pub layers: Vec<keyboard::Layer>,
@@ -31,6 +33,7 @@ impl Default for Desktop {
         Self {
             theme: Default::default(),
             workspace: Default::default(),
+            panels: Default::default(),
             layouts: Default::default(),
             keys: keyboard::keys(),
             layers: keyboard::layers(),
@@ -53,7 +56,10 @@ impl Desktop {
         for layer in &mut result.layers {
             keyboard::identify(&mut layer.bindings)?;
         }
-        if !result.workspace.valid() || result.layouts.values().any(|w| !w.valid()) {
+        if !result.panels.valid()
+            || !result.workspace.valid(&result.panels)
+            || result.layouts.values().any(|w| !w.valid(&result.panels))
+        {
             return Err("Invalid workspace".into());
         }
         result.theme.normalize();

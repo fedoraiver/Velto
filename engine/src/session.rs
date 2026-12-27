@@ -6,6 +6,7 @@ mod exports;
 mod files;
 #[path = "midi.rs"]
 mod midi;
+#[path = "session/midi_input.rs"]
 mod midi_input;
 #[path = "templates.rs"]
 mod templates;

@@ -288,6 +288,7 @@ fn live_gui_parity() {
     assert!(click(&ctx, &mut studio, port, &actions).is_none());
     assert!(studio.desktop.workspace.active(crate::layout::Panel::Api));
     if no_audio {
+        crate::custom_panels::tests::live_panel_taps(&mut direct);
         return;
     }
     studio.palette.index = studio

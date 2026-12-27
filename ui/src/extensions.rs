@@ -49,7 +49,7 @@ fn text<'a>(a: &'a Value, k: &str) -> &'a str {
 fn installed(a: &Value) -> bool {
     matches!(text(a, "kind"), "script" | "macro") && text(a, "id").starts_with("user.")
 }
-fn defaults_for(action: &Value) -> Value {
+pub(crate) fn defaults_for(action: &Value) -> Value {
     let mut values = json!({});
     if let Some(props) = action["inputSchema"]["properties"].as_object() {
         for (name, prop) in props {
@@ -155,6 +155,7 @@ impl Extensions {
             self.keyboard.cancel(window);
             return None;
         }
+        let mut buttons = d.panel_shortcuts(&self.registry, context);
         let mut action = None;
         ctx.input_mut(|input| {
             input.events.retain(|event| {
@@ -190,7 +191,13 @@ impl Extensions {
                     let (groups, block) = self.keyboard.groups(d, context);
                     let keys: Vec<_> = groups
                         .into_iter()
-                        .map(|group| self.bindings(d, context, group))
+                        .map(|group| {
+                            let mut keys = self.bindings(d, context, group);
+                            if std::ptr::eq(group, &d.keys) {
+                                keys.extend(buttons.iter().map(|(b, _)| b.clone()));
+                            }
+                            keys
+                        })
                         .collect();
                     let Some(matches) = self.chords.press(
                         &keys,
@@ -203,10 +210,12 @@ impl Extensions {
                     };
                     self.keyboard.down(d, context, physical, matches)
                 };
-                if let Some(b) = binding
-                    && self.allowed(&b, context)
-                {
-                    if let Some(local) = actions::resolve(&b.command) {
+                if let Some(b) = binding {
+                    if let Some(index) = buttons.iter().position(|(k, _)| k.command == b.command) {
+                        action = buttons.remove(index).1.dispatch(self, context);
+                    } else if !self.allowed(&b, context) {
+                        return false;
+                    } else if let Some(local) = actions::resolve(&b.command) {
                         action = Some(local);
                     } else if b.args.is_null() {
                         self.queue(&b.command);

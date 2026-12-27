@@ -1,7 +1,9 @@
 //! Live performance is scoped to the transport connection and never saved.
 #[cfg(test)]
+#[path = "midi_input/connections.rs"]
 mod connections;
 #[cfg(test)]
+#[path = "midi_input/tests.rs"]
 mod tests;
 use super::{Outcome, Session, Value, invalid, json};
 use crate::{

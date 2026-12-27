@@ -2,6 +2,7 @@
 
 mod actions;
 mod arrangement;
+mod custom_panels;
 mod editor;
 mod exports;
 mod extensions;
@@ -43,6 +44,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/extensions.zh-CN.json"),
             include_str!("../../assets/locales/keyboard.zh-CN.json"),
             include_str!("../../assets/locales/exports.zh-CN.json"),
+            include_str!("../../assets/locales/panels.zh-CN.json"),
         ] {
             table.extend(
                 serde_json::from_str::<HashMap<String, String>>(text)
@@ -137,7 +139,16 @@ impl eframe::App for Application {
             .frame(Frame::new().fill(s.desktop.theme.bg))
             .show(ui, |ui| s.draw(ui, self.remote.port))
             .inner;
-        self.remote.publish(&s.views);
+        // Keep the focused window in the engine's bounded sync list.
+        const MAX_SYNC_VIEWS: usize = 10;
+        if s.views.len() > MAX_SYNC_VIEWS
+            && let Some(i) = s.views.iter().position(|v| v["windowFocus"] == true)
+            && i >= MAX_SYNC_VIEWS
+        {
+            s.views.swap(MAX_SYNC_VIEWS - 1, i);
+        }
+        self.remote
+            .publish(&s.views[..s.views.len().min(MAX_SYNC_VIEWS)]);
         if s.offline.is_none() {
             if let Some(cmd) = request
                 && let Err(e) = self.remote.send(cmd)
@@ -162,6 +173,7 @@ impl eframe::App for Application {
 }
 #[derive(Default)]
 struct Studio {
+    panel_editor: custom_panels::Editor,
     extensions: extensions::Extensions,
     tap: tap_tempo::Preview,
     focus: Option<Panel>,
@@ -339,10 +351,10 @@ impl Studio {
             ),
             &doc,
         );
-        let jobs = self
-            .desktop
-            .workspace
-            .draw(ui, work, &t, zh, &mut self.dock);
+        let jobs =
+            self.desktop
+                .workspace
+                .draw(ui, work, &t, zh, &self.desktop.panels, &mut self.dock);
         if let Some(point) = ui.input(|i| {
             i.pointer
                 .any_pressed()
@@ -355,6 +367,12 @@ impl Studio {
         let focus = self
             .focus
             .filter(|p| jobs.iter().any(|(panel, _)| panel == p))
+            .or_else(|| {
+                jobs.iter()
+                    .find(|(p, _)| *p == Panel::Arrangement)
+                    .map(|j| j.0)
+            })
+            .or_else(|| jobs.first().map(|j| j.0))
             .unwrap_or(Panel::Arrangement);
         if let Some(a) = self.shortcut(ui.ctx(), &doc, focus, "main") {
             action = Some(a);
@@ -383,7 +401,7 @@ impl Studio {
                 WindowLevel::Normal
             };
             let mut build = icon::viewport()
-                .with_title(format!("Velto  /  {}", tr(zh, p.name())))
+                .with_title(format!("Velto  /  {}", p.title(zh, &self.desktop.panels)))
                 .with_inner_size(window.size)
                 .with_min_inner_size([245., if p == Panel::Transport { 86. } else { 168. }])
                 .with_window_level(level);
@@ -393,7 +411,7 @@ impl Studio {
             let mut dock_drop = None;
             ui.ctx()
                 .show_viewport_immediate(p.viewport(), build, |child, class| {
-                    let window = format!("detached:{p:?}").to_ascii_lowercase();
+                    let window = format!("detached:{}", p.id());
                     if class != ViewportClass::EmbeddedWindow {
                         child.ctx().input(|i| {
                             let info = i.viewport();
@@ -547,6 +565,7 @@ impl Studio {
             out = Some(run);
         }
         self.extensions.keyboard.retain_windows(&self.desktop);
+        self.manage_panels(ui.ctx());
         let mut bar = layout::child(
             ui,
             footer.shrink2(vec2(10., 0.)),
@@ -573,6 +592,7 @@ impl Studio {
             Panel::Arrangement => self.canvas.arrangement(ui, doc, s, zh, &t, grid, t.row),
             Panel::Piano => self.canvas.piano(ui, doc, s, zh, &t, grid),
             Panel::Transport => self.transport(ui, doc, action),
+            Panel::Custom(id) => self.custom_panel(ui, id, doc, action),
             _ => {
                 Frame::new()
                     .inner_margin(8)

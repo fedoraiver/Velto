@@ -317,7 +317,18 @@ fn script_overlay_requires_permission_and_does_not_write_the_project() {
     let events = events["events"].as_array().unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["data"]["revision"], revision);
-    assert_eq!(events[0]["data"]["arguments"]["marks"][0]["midi"], 60);
+    assert!(events[0]["data"].get("arguments").is_none());
+    let sync = run(
+        &mut s,
+        json!({"op":"sync","view":{"window":"main"},"cursor":0}),
+    );
+    let overlay = sync["automation"]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["topic"] == "ui")
+        .unwrap();
+    assert_eq!(overlay["data"]["arguments"]["marks"][0]["midi"], 60);
     assert!(s.undo.is_empty());
     assert_eq!(s.doc.revision, revision);
     assert_eq!(fs::read_to_string(&s.path).unwrap(), original);

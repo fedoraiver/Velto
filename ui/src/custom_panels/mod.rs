@@ -1,0 +1,210 @@
+//! Panel definitions live in desktop preferences. Layouts only place their stable IDs.
+mod buttons;
+mod editor;
+mod render;
+
+use crate::{
+    actions::{self, Binding},
+    layout::{Op, Panel},
+    preferences::Desktop,
+    tr,
+};
+use egui::Color32;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashSet};
+
+pub use editor::Editor;
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Library {
+    last_id: u64,
+    items: BTreeMap<u64, Definition>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Definition {
+    name: String,
+    columns: usize,
+    base: Option<Panel>,
+    last_control: u64,
+    controls: Vec<Control>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Control {
+    id: u64,
+    label: String,
+    width: u16,
+    height: u16,
+    color: Option<Color32>,
+    kind: Kind,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    Button { binding: Binding, arguments: Value },
+    Number(Number),
+    Fader(Number),
+    Switch(Switch),
+    Status(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Number {
+    Tempo,
+    MasterGain,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Switch {
+    Loop,
+    Metronome,
+}
+
+impl Library {
+    pub fn all(&self) -> impl Iterator<Item = Panel> + '_ {
+        Panel::ALL
+            .into_iter()
+            .chain(self.items.keys().copied().map(Panel::Custom))
+    }
+
+    pub fn contains(&self, panel: Panel) -> bool {
+        match panel {
+            Panel::Custom(id) => self.items.contains_key(&id),
+            _ => true,
+        }
+    }
+
+    pub fn title(&self, id: u64, zh: bool) -> String {
+        self.items
+            .get(&id)
+            .map(|p| p.name.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{} {id}", tr(zh, "Custom panel")))
+    }
+
+    pub fn valid(&self) -> bool {
+        self.items.iter().all(|(&id, p)| {
+            let mut ids = HashSet::new();
+            (1..=self.last_id).contains(&id)
+                && (1..=12).contains(&p.columns)
+                && !matches!(p.base, Some(Panel::Custom(_)))
+                && p.controls.iter().all(|c| {
+                    (1..=p.last_control).contains(&c.id)
+                        && ids.insert(c.id)
+                        && (64..=800).contains(&c.width)
+                        && (24..=240).contains(&c.height)
+                })
+        })
+    }
+}
+
+impl Desktop {
+    fn create_panel(&mut self, template: Option<Panel>, zh: bool) -> Option<Panel> {
+        let id = self.panels.last_id.checked_add(1)?;
+        let mut definition = match template {
+            Some(Panel::Custom(source)) => self.panels.items.get(&source)?.clone(),
+            _ => Definition {
+                name: String::new(),
+                columns: 3,
+                base: template,
+                last_control: 0,
+                controls: vec![],
+            },
+        };
+        if let Some(source) = template {
+            definition.name = format!("{} ({})", source.title(zh, &self.panels), tr(zh, "Copy"));
+        }
+        self.panels.last_id = id;
+        self.panels.items.insert(id, definition);
+        let panel = Panel::Custom(id);
+        self.workspace.apply(Op::Show(panel));
+        Some(panel)
+    }
+
+    fn delete_panel(&mut self, id: u64) {
+        self.panels.items.remove(&id);
+        self.workspace.forget(Panel::Custom(id));
+        for layout in self.layouts.values_mut() {
+            layout.forget(Panel::Custom(id));
+        }
+    }
+}
+
+impl Definition {
+    fn add(&mut self, kind: Kind) -> Option<u64> {
+        self.last_control = self.last_control.checked_add(1)?;
+        self.controls.push(Control {
+            id: self.last_control,
+            label: String::new(),
+            width: if matches!(kind, Kind::Fader(_)) {
+                220
+            } else {
+                144
+            },
+            height: 32,
+            color: None,
+            kind,
+        });
+        Some(self.last_control)
+    }
+}
+
+impl Kind {
+    fn choices() -> [Self; 5] {
+        [
+            Self::Button {
+                binding: Binding::default(),
+                arguments: json!({}),
+            },
+            Self::Number(Number::Tempo),
+            Self::Fader(Number::MasterGain),
+            Self::Switch(Switch::Metronome),
+            Self::Status("track".into()),
+        ]
+    }
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Button { .. } => "Button",
+            Self::Number(_) => "Number",
+            Self::Fader(_) => "Fader",
+            Self::Switch(_) => "Switch",
+            Self::Status(_) => "Read-only status",
+        }
+    }
+}
+
+impl Control {
+    fn title(&self, registry: &[Value], zh: bool) -> String {
+        if !self.label.trim().is_empty() {
+            return self.label.clone();
+        }
+        match &self.kind {
+            Kind::Button { binding, .. } => {
+                if let Some(a) = buttons::local_action(&binding.command) {
+                    return tr(zh, a.name());
+                }
+                if binding.command.is_empty() {
+                    return tr(zh, "Choose action");
+                }
+                registry
+                    .iter()
+                    .find(|a| a["id"] == binding.command)
+                    .and_then(|a| a["name"].as_str())
+                    .unwrap_or(&binding.command)
+                    .to_owned()
+            }
+            Kind::Number(p) | Kind::Fader(p) => tr(zh, p.name()),
+            Kind::Switch(p) => tr(zh, p.name()),
+            Kind::Status(key) => tr(zh, key),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

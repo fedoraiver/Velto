@@ -10,7 +10,7 @@ impl Studio {
         panel: Panel,
         window: &str,
     ) -> Option<Action> {
-        let name = format!("{panel:?}").to_ascii_lowercase();
+        let name = panel.id();
         let mut view = actions::context(
             ctx,
             doc,
@@ -46,25 +46,27 @@ impl Studio {
         view["layout"] = json!(self.desktop.workspace);
         view["snap"] = json!(self.desktop.grid > 0.);
         tap_tempo::remember_press(ctx, &view);
-        let mut result =
-            if self.settings.open || self.file_action.is_some() || self.offline.is_some() {
-                self.extensions.clear_pending();
-                if self.settings.open && ctx.input(|i| i.focused && !i.viewport().close_requested())
-                {
-                    self.extensions.keyboard.suspend(window);
-                } else {
-                    self.extensions.keyboard.cancel(window);
-                }
-                None
-            } else if self.extensions.pending.is_some() {
-                None
+        let mut result = if self.settings.open
+            || self.file_action.is_some()
+            || self.offline.is_some()
+            || self.panel_editor.open
+        {
+            self.extensions.clear_pending();
+            if self.settings.open && ctx.input(|i| i.focused && !i.viewport().close_requested()) {
+                self.extensions.keyboard.suspend(window);
             } else {
-                let result = self.extensions.shortcut(ctx, &self.desktop, &view);
-                if let Some(cmd) = &mut self.extensions.pending {
-                    tap_tempo::stamp(ctx, &view, cmd, true);
-                }
-                result
-            };
+                self.extensions.keyboard.cancel(window);
+            }
+            None
+        } else if self.extensions.pending.is_some() {
+            None
+        } else {
+            let result = self.extensions.shortcut(ctx, &self.desktop, &view);
+            if let Some(cmd) = &mut self.extensions.pending {
+                tap_tempo::stamp(ctx, &view, cmd, true);
+            }
+            result
+        };
         if result == Some(TapTempo) {
             let mut cmd = tap_tempo::tap();
             tap_tempo::stamp(ctx, &view, &mut cmd, true);
@@ -106,8 +108,9 @@ impl Studio {
             match data["id"].as_str() {
                 Some("ui.piano_overlay") => self.canvas.set_piano_overlay(data),
                 Some("ui.show_panel") => {
-                    if let Some(p) = Panel::ALL.into_iter().find(|p| {
-                        data["arguments"]["panel"] == format!("{p:?}").to_ascii_lowercase()
+                    if let Some(p) = self.desktop.panels.all().find(|p| {
+                        data["arguments"]["panel"] == p.id()
+                            && !self.desktop.workspace.disabled.contains(p)
                     }) {
                         self.desktop.workspace.apply(Op::Show(p));
                         self.focus = Some(p);
@@ -142,6 +145,9 @@ impl Studio {
         let s = &self.state;
         let rev = doc.revision;
         if let Some(p) = action.panel() {
+            if self.desktop.workspace.disabled.contains(&p) {
+                return None;
+            }
             if self.desktop.workspace.windows.iter().any(|w| w.panel == p) {
                 ctx.send_viewport_cmd_to(p.viewport(), ViewportCommand::Focus);
             }
@@ -262,27 +268,41 @@ impl Studio {
             });
         }
         ui.menu_button(t("View"), |ui| {
-            for p in Panel::ALL {
-                let active = self.desktop.workspace.active(p);
-                ui.horizontal(|ui| {
-                    if ui.selectable_label(active, t(p.name())).clicked() {
-                        if self.desktop.workspace.windows.iter().any(|w| w.panel == p) {
-                            ui.ctx()
-                                .send_viewport_cmd_to(p.viewport(), ViewportCommand::Focus);
-                        }
-                        self.dock.op = Some(Op::Show(p));
-                        ui.close();
-                    }
-                    if ui.small_button("↗").on_hover_text(t("Detach")).clicked() {
-                        self.dock.op = Some(Op::Detach(p));
-                        ui.close();
-                    }
-                    if ui.small_button("×").on_hover_text(t("Hide")).clicked() {
-                        self.dock.op = Some(Op::Hide(p));
-                        ui.close();
-                    }
-                });
+            if ui.button(t("Manage panels")).clicked() {
+                self.panel_editor.open = true;
+                ui.close();
             }
+            ui.separator();
+            ScrollArea::vertical().max_height(400.).show(ui, |ui| {
+                for p in self.desktop.panels.all() {
+                    if self.desktop.workspace.disabled.contains(&p) {
+                        continue;
+                    }
+                    let active = self.desktop.workspace.active(p);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(active, p.title(zh, &self.desktop.panels))
+                            .on_hover_text(p.id())
+                            .clicked()
+                        {
+                            if self.desktop.workspace.windows.iter().any(|w| w.panel == p) {
+                                ui.ctx()
+                                    .send_viewport_cmd_to(p.viewport(), ViewportCommand::Focus);
+                            }
+                            self.dock.op = Some(Op::Show(p));
+                            ui.close();
+                        }
+                        if ui.small_button("↗").on_hover_text(t("Detach")).clicked() {
+                            self.dock.op = Some(Op::Detach(p));
+                            ui.close();
+                        }
+                        if ui.small_button("×").on_hover_text(t("Hide")).clicked() {
+                            self.dock.op = Some(Op::Hide(p));
+                            ui.close();
+                        }
+                    });
+                }
+            });
         });
         if self
             .extensions

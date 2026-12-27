@@ -231,7 +231,7 @@ impl Keyboard {
                 || d.workspace
                     .windows
                     .iter()
-                    .any(|window| format!("detached:{:?}", window.panel).eq_ignore_ascii_case(name))
+                    .any(|window| format!("detached:{}", window.panel.id()) == *name)
             {
                 return true;
             }
