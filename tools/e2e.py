@@ -103,7 +103,14 @@ def verify(path, server, args, bridge):
         assert zh["name"] == en["name"] and zh["inputSchema"] == en["inputSchema"]
         assert zh["description"] != en["description"]
     assert "第" in mcp("validate", success=False, source="bad")["error"]
-    assert cli("sync", since=initial["revision"])["settings"]["language"] == "zh"
+    snapshot = cli("get")
+    assert snapshot["settings"]["language"] == "zh"
+    assert cli("sync", since=initial["revision"]) == {**snapshot, "document": None}
+    assert mcp("sync") == snapshot
+    for catalog in (manifest, localized):
+        sync = next(tool for tool in catalog["tools"] if tool["name"] == "sync")
+        for field in (*snapshot, "since", "null"):
+            assert field in sync["description"], (field, sync["description"])
     assert cli("set_settings", success=False, language="fr")["code"] == "bad_request"
 
     def wait_config(language, invalid):
@@ -191,6 +198,7 @@ def verify(path, server, args, bridge):
     assert cli("sync", since=status["revision"])["status"] == state
 
     cli("apply", revision=status["revision"], source=SOURCE)
+    assert mcp("sync", since=status["revision"]) == cli("get")
     assert mcp("source")["source"] == SOURCE
     assert path.read_bytes().decode() == SOURCE
     mcp("replace", revision=cli("source")["revision"], **{"from": "E2E", "to": "aaa"})

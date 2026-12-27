@@ -28,8 +28,8 @@ pub enum Command {
     ))]
     Status {},
     #[schemars(description = tr(
-        "获取指定版本以来的更新。若 since 与当前版本号相同，只返回运行状态。",
-        "Get updates since the given revision. Return only runtime status if the revision is current.",
+        "始终返回 revision、status、settings、settings_file 和 settings_error。若 since 与 revision 相同，document 为 null，否则包含完整文档。",
+        "Always return revision, status, settings, settings_file, and settings_error. If since matches revision, document is null. Otherwise it contains the full document.",
     ))]
     Sync { since: Option<u64> },
     #[schemars(description = tr(
