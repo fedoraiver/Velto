@@ -60,6 +60,7 @@ pub struct Session {
     read_error: Option<String>,
     state: Status,
     audio: Option<Audio>,
+    pending_midi: crate::audio::live::Input,
     connection: Option<u64>,
     undo: Vec<String>,
     redo: Vec<String>,
@@ -90,6 +91,7 @@ impl Session {
             read_error: None,
             state: Status::default(),
             audio: None,
+            pending_midi: Default::default(),
             connection: None,
             undo: vec![],
             redo: vec![],
@@ -142,6 +144,7 @@ impl Session {
         }
     }
     fn install(&mut self, p: Project) {
+        self.pending_midi.reconcile(&p);
         self.doc.error = None;
         self.clamp_region(p.beats());
         self.state.beat = self.state.beat.min(p.beats());
@@ -564,12 +567,16 @@ impl Session {
                 let project = self.project()?;
                 let unit = project.seconds_per_beat();
                 let length = project.beats() * unit;
-                let audio = match &self.audio {
+                let audio = match &mut self.audio {
                     Some(audio) => audio,
-                    None => self.audio.insert(Audio::new().map_err(|e| {
-                        self.state.audio_error = Some(e.clone());
-                        ("audio", e)
-                    })?),
+                    None => {
+                        let audio = self.audio.insert(Audio::new().map_err(|e| {
+                            self.state.audio_error = Some(e.clone());
+                            ("audio", e)
+                        })?);
+                        audio.live.attach(&mut self.pending_midi);
+                        audio
+                    }
                 };
                 self.state.audio_error = None;
                 if audio.at_end(self.state.beat * unit, length) {

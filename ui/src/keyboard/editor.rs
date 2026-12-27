@@ -567,7 +567,34 @@ fn layer_settings(ui: &mut Ui, layers: &mut [Layer], index: usize, zh: bool) {
     ui.horizontal_wrapped(|ui| {
         let m = &mut l.midi;
         ui.label(t("Target"));
-        ui.add(TextEdit::singleline(&mut m.target).desired_width(117.));
+        if let Some(targets) = &mut m.targets {
+            let mut remove = None;
+            for (i, target) in targets.iter_mut().enumerate() {
+                ui.add(TextEdit::singleline(target).desired_width(117.));
+                if ui.small_button("−").on_hover_text(t("Remove")).clicked() {
+                    remove = Some(i);
+                }
+            }
+            if let Some(i) = remove {
+                targets.remove(i);
+                if targets.len() <= 1 {
+                    m.target = targets.pop().unwrap_or_else(|| "selected_track".into());
+                    m.targets = None;
+                }
+            }
+        } else {
+            ui.add(TextEdit::singleline(&mut m.target).desired_width(117.));
+        }
+        if ui
+            .small_button("+")
+            .on_hover_text(t("Add target"))
+            .clicked()
+        {
+            let targets = m
+                .targets
+                .get_or_insert_with(|| vec![std::mem::take(&mut m.target)]);
+            targets.push(String::new());
+        }
         ui.label(t("Channel"));
         ui.add(DragValue::new(&mut m.channel).range(1..=16));
         ui.label(t("Velocity"));
@@ -585,6 +612,11 @@ fn example(command: &str) -> String {
             r#"{"layer":"piano"}"#
         }
         "midi.note" | "midi.note_on" | "midi.note_off" => r#"{"note":60}"#,
+        "midi.chord" => r#"{"notes":[60,64,67]}"#,
+        "midi.cc" => r#"{"controller":11,"value":96,"release_value":127}"#,
+        "midi.program_change" => r#"{"program":0}"#,
+        "midi.pitch_bend" => r#"{"value":2048}"#,
+        "midi.aftertouch" => r#"{"value":64}"#,
         "midi.octave" | "midi.transpose" | "midi.velocity" | "midi.channel" => r#"{"delta":1}"#,
         "midi.target" => r#"{"target":"selected_track"}"#,
         _ => "",

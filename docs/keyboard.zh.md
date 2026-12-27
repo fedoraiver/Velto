@@ -56,7 +56,10 @@
       "mapping":{"scale":"major","root":2,"octave":3,"layout":"home_row"},
       "midi":{"target":"selected_track","channel":1,"velocity":100},
       "bindings":[
-        {"id":"middle-c","key":"s","physical":true,"command":"midi.note","args":{"note":60},"label":"C4","color":[90,150,175]},
+        {"id":"middle-c","key":"a","physical":true,"command":"midi.note","args":{"note":60},"label":"C4","color":[90,150,175]},
+        {"id":"triad","key":"s","command":"midi.chord","trigger":"hold","args":{"notes":[60,64,67],"targets":["keys","pad"]}},
+        {"id":"pedal","key":"d","command":"midi.sustain","args":{"targets":["keys","pad"]}},
+        {"id":"expression","key":"f","command":"midi.cc","args":{"controller":11,"value":55,"release_value":127}},
         {"id":"up","key":"x","command":"midi.octave","args":{"delta":1}},
         {"id":"quiet","key":"f12","command":"midi.panic"}
       ]
@@ -69,5 +72,7 @@
 - **条件。** 绑定和层都遵循[快捷键规则](studio.zh.md)。查找时跳过条件不成立的层。快捷键可以向[已安装的操作](automation.zh.md)传入参数对象。操作本身的条件以及引擎的信任和权限检查仍然有效。
 - **查找。** 从栈顶开始。`inherit` 先查找 `extends` 指定的父层，再查找栈中更低的层和默认层。循环继承和未知父层无效。未匹配时遇到 `block` 就拦截该键，遇到 `passthrough` 就将按键留给界面控件。Esc 始终可用。
 - **层命令。** `layer.activate` 替换层栈，`layer.push` 压入一层，`layer.toggle` 添加或移除栈顶的指定层，`layer.hold` 在松开时移除自己压入的那一层。以上命令均用 `{"layer":"lead"}` 指定目标 ID。`layer.pop`、`layer.reset`、`layer.next` 和 `layer.previous` 无需参数。循环切换时包括默认层。
-- **音符。** `midi.note` 和 `midi.note_on` 接收 `note`（0–127），可选参数 `velocity`（1–127）、`channel`（1–16）或 `target`（`selected_track` 或轨道 ID）会覆盖默认值。两者都会自动释放。仅在松键时触发的音符会短暂发声。配对的 `midi.note_off` 使用原触发 ID。若单独绑定到另一个键，则结束指定音高的持续音符，省略 `note` 时结束本窗口所有按住的音符。`midi.panic` 释放本窗口所有键盘发声。
-- **调整。** 向 `midi.octave`（−10 至 10 个八度）、`midi.transpose`（−127 至 127 个半音）、`midi.velocity` 或 `midi.channel` 传入绝对值 `value` 或相对变化量 `delta`。调整到达上下限时停止。移调后超出 0–127 的音符会跳过。`midi.target` 接收字符串参数 `target`。这些调整只影响本窗口当前层随后演奏的音符。
+- **路由。** 在层的 `midi` 默认值或逐键 `args` 中设置 `channel`（1–16），用 `target` 指定一个目标，或用 `targets` 数组指定多个不同的目标。目标可以是 `selected_track` 或轨道 ID。在**层设置**里，用**目标**旁的 **+** 添加轨道 ID，用 **−** 移除。逐键设置会覆盖层的默认路由。在示例工程中按 F8，按住 D，再按下并松开 S，即可让 keys 和 pad 两条轨道上的和弦持续到 D 松开。
+- **音符。** `midi.note` 和 `midi.note_on` 接收 `note`（0–127），`midi.chord` 接收非空的整数数组 `notes`，每个音高只能出现一次。可选参数 `velocity`（1–127）会覆盖力度。松键时整组自动释放。仅在松键时触发的音符会短暂发声。配对的 `midi.note_off` 使用原触发 ID。若单独绑定到另一个键，则释放包含指定音高的整个按键，省略 `note` 时释放本窗口所有按住的音符。`midi.panic` 清除本窗口的音符和控制器值。
+- **控制器。** `midi.sustain` 按住时延音。`midi.cc` 接收 `controller` 和 `value`，可用 `release_value` 指定松键时的值。`midi.program_change` 用 `program` 选择之后音符的音色。`midi.pitch_bend` 和 `midi.aftertouch` 接收 `value`，松开时复位。范围和内置乐器映射见[实时演奏](guide.zh.md)。
+- **调整。** 向 `midi.octave`（−10 至 10 个八度）、`midi.transpose`（−127 至 127 个半音）、`midi.velocity` 或 `midi.channel` 传入绝对值 `value` 或相对变化量 `delta`。调整到达上下限时停止。若移调后有音高超出 0–127，整次按键都会跳过。`midi.target` 接收 `target` 或 `targets`。这些调整只影响本窗口当前层后续发送的消息。

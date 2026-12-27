@@ -44,6 +44,7 @@
   "Inherit": "继承",
   "Block": "拦截",
   "Passthrough": "透传",
+  "Add target": "添加目标",
   "Target": "目标",
   "Channel": "通道",
   "Velocity": "力度",

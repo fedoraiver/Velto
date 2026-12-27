@@ -182,7 +182,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `retry_export` | `job, path?, priority?` | Retry a failed or cancelled job using the same ID, snapshot and range. |
 | `import_midi` | `revision, path` | Replace the current project text with imported MIDI notes. One undo step restores the previous version. |
 | `export_midi` | `path` | Write all tracks to a new Standard MIDI File. |
-| `midi_input` | `action, source, window?, trigger_id?, target?, note?, velocity?, channel?` | Play or release live notes on this connection. Required fields depend on the action. |
+| `midi_input` | `action, source, window?, trigger_id?, target?, targets?, channel?, note?, notes?, velocity?, controller?, value?, release_value?, program?` | Send live notes and controls on this connection. Required fields depend on the action. |
 
 In `get`, `sync`, `get_settings`, and `set_settings`, `result.settings.language` is the current language and `result.settings_error` is `null` when the settings file loaded successfully.
 
@@ -262,15 +262,30 @@ Keep one WebSocket open at `/v1`. Send each line as a separate text message. You
 ```jsonl
 {"op":"midi_input","action":"note_on","source":"keyboard","window":"main","trigger_id":"press-1","target":"selected_track","note":60,"velocity":100,"channel":1}
 {"op":"midi_input","action":"note_off","source":"keyboard","window":"main","trigger_id":"press-1"}
+{"op":"midi_input","action":"sustain","source":"keyboard","window":"main","trigger_id":"pedal","targets":["keys","pad"],"channel":1}
+{"op":"midi_input","action":"chord","source":"keyboard","window":"main","trigger_id":"press-2","targets":["keys","pad"],"notes":[60,64,67],"velocity":95,"channel":1}
+{"op":"midi_input","action":"note_off","source":"keyboard","window":"main","trigger_id":"press-2"}
+{"op":"midi_input","action":"note_off","source":"keyboard","window":"main","trigger_id":"pedal"}
 {"op":"midi_input","action":"panic","source":"keyboard","window":"main"}
 ```
 
-- For `note_on`, supply a track ID or `selected_track`, MIDI note 0–127, velocity 1–127 and channel 1–16. The built-in instrument uses the track sound for every channel. The reply includes the resolved `target`, `trigger_id`, `channel`, `note`, `velocity` and `repeated`.
-- Use a fresh string ID per press, even for the same pitch. Repeating a held ID on the same connection, source and window returns the original note. Release with those same identifiers after changing selection. The fields `source`, `window` and `trigger_id` accept nonblank strings up to 128 UTF-8 bytes without control characters.
-- On focus loss or window close, send `panic` for that window. Omit `window` to release all windows of that source on this connection. Both release operations return `released`, a count that can be zero. Disconnecting releases every note on that socket. Changing projects clears live input. A reload preserves held notes by track ID and releases those whose tracks disappeared.
-- There are 64 live voices in addition to the 64 arrangement voices. A full queue or voice pool returns `busy` for new presses. Releases have reserved space. If a client cannot send a release, close its dedicated connection. No `sync` call is required.
+For each press, send `source`, `window`, a fresh `trigger_id`, `channel` (1–16) and either `target` or a nonempty `targets` array. Use track IDs or `selected_track`. The engine resolves the selection once. An unknown track or duplicate destination rejects the entire message. The reply includes the resolved destination or list, trigger ID, channel, message parameters and `repeated`.
 
-Use `list_actions` to find `midi.note` (defaults to `note_on`), `midi.note_on`, `midi.note_off` and `midi.panic`. The fixed actions take the corresponding arguments without `action`. These session actions use `transport.write`. The MCP bridge keeps one MIDI connection per stdio session. A single CLI invocation closes its connection after the reply, so use a persistent client for held notes.
+| Action | Additional fields and effect on live input |
+| --- | --- |
+| `note_on`, `chord` | Supply `note` or a nonempty `notes` array of distinct integers (0–127), respectively, and `velocity` (1–127). One trigger releases all pitches on all original tracks. |
+| `cc` | Set `controller` to `value`. Both range from 0 to 127. With `release_value` (0–127), release sets that value. Otherwise the setting persists. The built-in instrument uses CC 7 for volume, 11 for expression and 64 for sustain (on at 64 or above). Other CCs retain their values without a sound mapping. |
+| `program_change` | Set `program` (0–127) for subsequent live notes. Programs 0–4 select sine, triangle, saw, square and noise in order. Higher programs use the track sound. |
+| `pitch_bend` | Set signed `value` from −8192 to 8191, centered at 0, with a range of two semitones each way. Release returns to center. |
+| `aftertouch` | Set channel pressure with `value` (0–127). Higher pressure increases gain. Release returns to zero. |
+| `sustain` | Hold the pedal. Released notes continue until the pedal lifts. In the example above the chord ends when you release `pedal`. |
+
+- Controls affect only the same connection, source, window, track and channel. For overlapping holds of one control, the latest active value wins. Only the last release resets it. Control messages alone do not open an audio device.
+- Release any hold with `note_off` and just its original `source`, `window` and `trigger_id` on the same connection. These IDs accept nonblank strings up to 128 UTF-8 bytes without control characters. Repeating a held ID returns the original press. The release reply counts released pitches or controls across targets in `released`, even when sustain defers the sound ending. Releasing again returns zero.
+- On focus loss or window close, send `panic` for that window. Omit `window` to clear all windows of that source on this connection. Panic and disconnect clear affected notes, pedals and persistent controls. Changing projects clears live input. A reload keeps only destinations whose track IDs still exist.
+- The engine accepts up to 64 live voices and 128 control entries across clients. Three notes on two tracks use six voices. A full pool or queue returns `busy` without applying part of the message. Releases have reserved space. If a client cannot send a release, close its dedicated connection. No `sync` call is required.
+
+Use `list_actions` and `describe_action` to discover the corresponding `midi.*` actions. For example, call `midi.chord` through `execute_action` with the same arguments except `action`. The alias `midi.note` defaults to `note_on`. These session actions use `transport.write`. The MCP bridge keeps one MIDI connection per stdio session for direct `midi_input` and action calls. The CLI also accepts action IDs such as `velto midi.cc`, but closes its connection after one reply. Use a persistent client for held input.
 
 ### Project templates
 
@@ -358,7 +373,7 @@ The MCP bridge reads and writes one JSON-RPC message per line. Include a string 
 
 ## Current limits
 
-- **Audio** uses the built-in synthesizer. Plugin hosting, external MIDI devices and audio recording are unavailable. The first `play` or live `note_on` opens the audio device. If the device is unavailable, check `status.audio_error` and retry after restoring the device.
+- **Audio** uses the built-in synthesizer. Plugin hosting, external MIDI devices and audio recording are unavailable. The first `play`, `note_on` or `chord` opens the audio device. If the device is unavailable, check `status.audio_error` and retry after restoring the device.
 - **Project size** is limited to 4 MiB per file and 16 KiB per line. A project can hold up to 1,024 tracks and 20,000 clips. The source patterns and the expanded arrangement each have a limit of 100,000 notes.
 - **Persistence** covers the project text and a separate local settings file. Session state lives in memory, and external writers can still race the final file replacement as described above.
 

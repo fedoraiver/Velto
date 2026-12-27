@@ -245,6 +245,13 @@ impl Session {
                 if id == "midi.note" {
                     if request.get("action").is_none() {
                         request["action"] = json!("note_on");
+                    } else if !matches!(
+                        request["action"].as_str(),
+                        Some("note_on" | "note_off" | "panic")
+                    ) {
+                        return Err(invalid(
+                            "Expected note_on, note_off or panic for midi.note.",
+                        ));
                     }
                 } else {
                     if request.get("action").is_some() {

@@ -4,27 +4,13 @@ use super::{Graph, Note, Sound, graph::Channel};
 use crate::{format::MAX_ID_BYTES, model::Project};
 use ringbuf::{
     HeapCons, HeapProd, HeapRb,
-    traits::{Consumer, Observer, Producer, Split},
+    traits::{Consumer, Observer, Split},
 };
 
-pub(crate) const POLYPHONY: usize = 64;
+mod input;
+pub(crate) use crate::model::live::MAX_VOICES as POLYPHONY;
+use input::Held;
 const CAPACITY: usize = POLYPHONY * 4;
-
-#[derive(PartialEq, Eq)]
-pub(crate) struct Trigger {
-    pub connection: u64,
-    pub source: String,
-    pub window: String,
-    pub id: String,
-}
-
-pub(crate) struct Held {
-    pub trigger: Trigger,
-    pub track: String,
-    pub channel: u8,
-    pub note: u8,
-    pub velocity: u8,
-}
 
 // Project identifiers are bounded ASCII without NUL. Copy the ID into
 // the event so a newer plan can resolve it even after a track reorder.
@@ -45,16 +31,21 @@ struct Voice {
     route: Option<usize>,
     note: Note,
     age: u64,
+    base_pitch: f64,
+    base_gain: f32,
 }
 
-struct Event {
-    slot: usize,
-    start: Option<Voice>,
+#[derive(Clone, Copy)]
+enum Event {
+    Start(usize, Voice),
+    Stop(u64),
+    Adjust { slots: u64, pitch: f64, gain: f32 },
 }
 
+#[derive(Default)]
 pub(crate) struct Input {
-    held: [Option<Held>; POLYPHONY],
-    events: HeapProd<Event>,
+    held: Vec<Held>,
+    events: Option<HeapProd<Event>>,
     rate: f64,
 }
 
@@ -67,8 +58,8 @@ pub(super) fn queue(rate: f64) -> (Input, Voices) {
     let (events, receiver) = HeapRb::new(CAPACITY).split();
     (
         Input {
-            held: std::array::from_fn(|_| None),
-            events,
+            held: vec![],
+            events: Some(events),
             rate,
         },
         Voices {
@@ -76,59 +67,6 @@ pub(super) fn queue(rate: f64) -> (Input, Voices) {
             events: receiver,
         },
     )
-}
-
-impl Input {
-    pub(crate) fn len(&self) -> usize {
-        self.held.iter().flatten().count()
-    }
-
-    pub(crate) fn held(&self, trigger: &Trigger) -> Option<&Held> {
-        self.held.iter().flatten().find(|h| h.trigger == *trigger)
-    }
-
-    pub(crate) fn press(&mut self, held: Held, sound: Sound) -> Result<&Held, &'static str> {
-        let slot = self
-            .held
-            .iter()
-            .position(Option::is_none)
-            .ok_or("Live voice limit reached.")?;
-        // Only this producer can reduce vacant_len. Each held trigger owns
-        // one future queue entry, including when the consumer has stalled.
-        if self.events.vacant_len() < self.len() + 2 {
-            return Err("Live input queue full.");
-        }
-        let voice = Voice {
-            track: TrackId::new(&held.track),
-            route: None,
-            note: Note::new(0, u64::MAX, held.note, held.velocity, sound, self.rate),
-            age: 0,
-        };
-        self.events
-            .try_push(Event {
-                slot,
-                start: Some(voice),
-            })
-            .map_err(|_| "Live input queue full.")?;
-        Ok(self.held[slot].insert(held))
-    }
-
-    pub(crate) fn release(&mut self, matches: impl Fn(&Held) -> bool) -> usize {
-        let mut released = 0;
-        for (slot, item) in self.held.iter_mut().enumerate() {
-            if item.as_ref().is_some_and(&matches) {
-                // Space was reserved at admission and is never offered to another press.
-                assert!(self.events.try_push(Event { slot, start: None }).is_ok());
-                *item = None;
-                released += 1;
-            }
-        }
-        released
-    }
-
-    pub(super) fn reconcile(&mut self, project: &Project) {
-        self.release(|h| !project.tracks.iter().any(|t| t.id == h.track));
-    }
 }
 
 impl Voices {
@@ -147,12 +85,28 @@ impl Voices {
             let Some(event) = self.events.try_pop() else {
                 break;
             };
-            let slot = &mut self.slots[event.slot];
-            if let Some(mut voice) = event.start {
-                voice.route = graph.routes.get(&voice.track).copied();
-                *slot = Some(voice);
-            } else if let Some(voice) = slot {
-                voice.note.end = voice.age + (0.012 * rate).round().max(1.) as u64;
+            match event {
+                Event::Start(slot, mut voice) => {
+                    voice.route = graph.routes.get(&voice.track).copied();
+                    self.slots[slot] = Some(voice);
+                }
+                Event::Stop(slots) => self.for_slots(slots, |voice| {
+                    voice.note.end = voice.age + (0.012 * rate).round().max(1.) as u64;
+                }),
+                Event::Adjust { slots, pitch, gain } => self.for_slots(slots, |voice| {
+                    voice.note.cycles_per_frame = voice.base_pitch * pitch;
+                    voice.note.gain = voice.base_gain * gain;
+                }),
+            }
+        }
+    }
+
+    fn for_slots(&mut self, mut slots: u64, mut apply: impl FnMut(&mut Voice)) {
+        while slots != 0 {
+            let slot = slots.trailing_zeros() as usize;
+            slots &= slots - 1;
+            if let Some(voice) = &mut self.slots[slot] {
+                apply(voice);
             }
         }
     }

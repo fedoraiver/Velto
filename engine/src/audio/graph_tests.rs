@@ -29,19 +29,15 @@ finish"#;
 const RATE: f64 = 48000.;
 
 fn live_press(audio: &mut Audio, id: u64, track: &str) {
-    let held = live::Held {
-        trigger: live::Trigger {
-            connection: id,
-            source: "keyboard".into(),
-            window: "main".into(),
-            id: "a".into(),
-        },
-        track: track.into(),
-        note: 69,
-        velocity: 100,
-        channel: 1,
-    };
-    audio.live.press(held, Sound::Square).unwrap();
+    let input = serde_json::from_value(serde_json::json!({
+        "action":"note_on", "source":"keyboard", "window":"main", "trigger_id":"a",
+        "target":track, "note":69, "velocity":100, "channel":1
+    }))
+    .unwrap();
+    audio
+        .live
+        .press(id, &input, &[(track.into(), Sound::Square)])
+        .unwrap();
 }
 
 #[test]
@@ -120,7 +116,7 @@ fn live_unisons_release_independently_and_never_enter_a_wav_plan() {
     {
         assert_eq!(*pcm, i16::from_sample_(*sample).to_le_bytes());
     }
-    audio.live.release(|h| h.trigger.connection == 1);
+    audio.live.release(|h| h.connection == 1);
     device.write(&mut samples, 2, RATE);
     let one = (samples[2001] - baseline[2024][1]).abs();
     assert!((2. * one - both).abs() < 1e-5);

@@ -376,3 +376,149 @@ fn overflow_and_reload_invalidate_previous_connection_ownership() {
     r.empty();
     assert_eq!(r.active(), BASE);
 }
+
+#[test]
+fn keyboard_control_trace() {
+    let mut r = Rig::new(24);
+    for (key, command, args) in [
+        ("a", "midi.chord", json!({"notes":[60,64,67]})),
+        ("s", "midi.sustain", json!({})),
+        (
+            "d",
+            "midi.cc",
+            json!({"controller":11,"value":127,"release_value":35}),
+        ),
+        ("f", "midi.program_change", json!({"program":2})),
+        ("g", "midi.pitch_bend", json!({"value":-8192})),
+        ("h", "midi.aftertouch", json!({"value":64})),
+        (
+            "q",
+            "midi.target",
+            json!({"targets":["selected_track","pad"]}),
+        ),
+        ("w", "midi.transpose", json!({"delta":12})),
+    ] {
+        r.bind(json!({"key":key,"command":command,"args":args,"trigger":"hold"}));
+    }
+    r.frame(vec![
+        press(Key::Q),
+        press(Key::W),
+        press(Key::F),
+        release(Key::F),
+        press(Key::S),
+        press(Key::A),
+        press(Key::D),
+        press(Key::G),
+        press(Key::H),
+    ]);
+    r.frame(vec![
+        press(Key::A),
+        press(Key::F9),
+        release(Key::A),
+        release(Key::G),
+        release(Key::H),
+        release(Key::D),
+        release(Key::S),
+        release(Key::F9),
+        press(Key::S),
+        press(Key::A),
+    ]);
+    let trace: Vec<_> = r.messages.try_iter().map(|(_, _, packet)| packet).collect();
+    assert_eq!(trace.len(), 13);
+    for (packet, action) in trace.iter().zip([
+        "program_change",
+        "sustain",
+        "chord",
+        "cc",
+        "pitch_bend",
+        "aftertouch",
+    ]) {
+        assert_eq!(packet["action"], action);
+        assert_eq!(packet["targets"], json!(["selected_track", "pad"]));
+        assert!(packet.get("target").is_none());
+        assert_eq!(packet["channel"], 1);
+    }
+    assert_eq!(trace[2]["notes"], json!([72, 76, 79]));
+    assert_eq!(trace[3]["release_value"], 35);
+    for (release, press) in [(6, 2), (7, 4), (8, 5), (9, 3), (10, 1)] {
+        assert_eq!(trace[release]["action"], "note_off");
+        assert_eq!(trace[release]["trigger_id"], trace[press]["trigger_id"]);
+        assert!(trace[release].get("targets").is_none());
+    }
+    assert!(r.e.pending.is_none());
+    println!("VELTO_CONTROL_TRACE={}", json!(trace));
+}
+
+#[test]
+fn layer_routes_per_key_overrides_and_latched_controls_clear_on_blur() {
+    let mut r = Rig::new(16);
+    let midi = json!({"targets":["keys","bass"],"channel":9,"velocity":75});
+    r.desktop.layers[0].midi = serde_json::from_value(midi).unwrap();
+    let mut saved = json!(r.desktop);
+    r.desktop = Desktop::load(saved.clone()).unwrap();
+    saved["layers"][0]["midi"]["target"] = json!("keys");
+    assert!(Desktop::load(saved).is_err());
+    r.bind(json!({"key":"f1","command":"midi.cc","args":{"controller":64,"value":127,"target":"bass"}}));
+    r.bind(json!({"key":"f2","command":"midi.chord","args":{"notes":[60,69],"velocity":66,"channel":3}}));
+    r.frame(vec![
+        press(Key::F8),
+        press(Key::F2),
+        press(Key::F1),
+        release(Key::F1),
+        release(Key::F2),
+    ]);
+    let (chord, control, off) = (r.read(), r.read(), r.read());
+    assert_eq!(chord["targets"], json!(["keys", "bass"]));
+    assert_eq!(chord["channel"], 3);
+    assert_eq!(chord["velocity"], 66);
+    assert_eq!(control["channel"], 9);
+    assert_eq!(control["target"], "bass");
+    assert!(control.get("targets").is_none());
+    assert_eq!(off["trigger_id"], chord["trigger_id"]);
+    r.empty();
+    r.frame(vec![Event::WindowFocused(false)]);
+    assert_eq!(r.read()["action"], "panic");
+    r.frame(vec![Event::WindowFocused(false)]);
+    r.empty();
+}
+
+#[test]
+fn invalid_bindings_and_out_of_range_chords_never_send_partial_presses() {
+    for (command, args) in [
+        ("midi.chord", json!({"notes":[1,"2"]})),
+        ("midi.chord", json!({"notes":[1,1]})),
+        ("midi.chord", json!({"notes":[60,60.5]})),
+        (
+            "midi.cc",
+            json!({"controller":1,"value":1,"release_value":-1}),
+        ),
+        (
+            "midi.cc",
+            json!({"controller":7,"value":2,"source":"other"}),
+        ),
+        ("midi.target", json!({"targets":[]})),
+        ("midi.pitch_bend", json!({"value":8192})),
+        ("midi.aftertouch", json!({"value":0,"trigger_id":"x"})),
+        ("midi.sustain", json!({"window":"other"})),
+        (
+            "midi.program_change",
+            json!({"program":1,"target":"keys","targets":["pad"]}),
+        ),
+    ] {
+        let binding =
+            serde_json::from_value(json!({"command":command,"key":"a","args":args})).unwrap();
+        assert!(check_binding(&binding).is_err(), "{command}");
+    }
+    let mut r = Rig::new(8);
+    r.bind(json!({"key":"q","command":"midi.chord","args":{"notes":[60,127]}}));
+    r.bind(json!({"key":"q","command":"midi.note_off","trigger":"release"}));
+    r.frame(vec![
+        press(Key::F8),
+        press(Key::X),
+        press(Key::A),
+        press(Key::Q),
+        release(Key::Q),
+    ]);
+    assert_eq!(r.read()["note"], 72);
+    r.empty();
+}

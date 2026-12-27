@@ -25,7 +25,7 @@ use std::{
     collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
-use velto_protocol::conditions;
+use velto_protocol::{conditions, live::MidiAction};
 
 #[derive(Default)]
 pub struct Keyboard {
@@ -45,6 +45,7 @@ struct Window {
     held: HashMap<Key, Held>,
     midi: HashMap<String, Midi>,
     previews: Vec<(Instant, Voice)>,
+    latched: bool,
 }
 
 struct Entry {
@@ -70,27 +71,38 @@ struct Held {
 struct Voice {
     id: String,
     epoch: u64,
-    pitch: u8,
+    pitches: Vec<u8>,
+    release: bool,
 }
 
 impl Sender {
-    fn start(&mut self, window: &str, midi: &Midi, args: &Value) -> Option<Voice> {
-        let pitch = midi.pitch(args)?;
+    fn start(
+        &mut self,
+        window: &str,
+        midi: &Midi,
+        action: MidiAction,
+        args: &Value,
+    ) -> Option<Voice> {
         let output = self.output.as_mut()?;
         let epoch = output.epoch();
         self.serial += 1;
         let id = format!("{epoch}-{}", self.serial);
-        let message = json!({
-            "op":"midi_input","action":"note_on","source":"keyboard","window":window,"trigger_id":id,
-            "note":pitch,"target":args["target"].as_str().unwrap_or(&midi.target),
-            "velocity":args["velocity"].as_u64().unwrap_or(midi.velocity.into()),
-            "channel":args["channel"].as_u64().unwrap_or(midi.channel.into()),
-        });
-        output
-            .send(epoch, message)
-            .then_some(Voice { id, epoch, pitch })
+        let input = midi.input(action, args, window, &id).ok()?;
+        let mut message = json!(input);
+        message.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+        message["op"] = json!("midi_input");
+        output.send(epoch, message).then(|| Voice {
+            id,
+            epoch,
+            pitches: input.pitches().to_vec(),
+            release: input.held(),
+        })
     }
+
     fn stop(&mut self, window: &str, voice: Voice) {
+        if !voice.release {
+            return;
+        }
         if let Some(output) = &mut self.output {
             output.send(
                 voice.epoch,
@@ -180,13 +192,17 @@ impl Window {
     fn panic(&mut self, sender: &mut Sender, window: &str) {
         sender.panic(window);
         self.previews.clear();
+        self.latched = false;
         for held in self.held.values_mut() {
             held.voice = None;
         }
     }
 
     fn cancel(&mut self, sender: &mut Sender, window: &str) {
-        if !self.previews.is_empty() || self.held.values().any(|h| h.voice.is_some()) {
+        if self.latched
+            || !self.previews.is_empty()
+            || self.held.values().any(|h| h.voice.is_some())
+        {
             self.panic(sender, window);
         }
         self.held.clear();
@@ -244,7 +260,7 @@ impl Keyboard {
         if self
             .windows
             .get(window)
-            .is_some_and(|w| !w.held.is_empty() || w.has_once())
+            .is_some_and(|w| w.latched || !w.held.is_empty() || w.has_once())
         {
             self.cancel(window);
         }
@@ -265,7 +281,8 @@ impl Keyboard {
     }
     pub fn reset(&mut self, window: &str) -> bool {
         if let Some(mut w) = self.windows.remove(window) {
-            let active = !w.stack.is_empty() || !w.held.is_empty() || !w.previews.is_empty();
+            let active =
+                w.latched || !w.stack.is_empty() || !w.held.is_empty() || !w.previews.is_empty();
             w.cancel(&mut self.sender, window);
             return active;
         }
@@ -413,7 +430,7 @@ impl Keyboard {
             && !(b.command == "midi.note_off"
                 && down
                     .as_ref()
-                    .is_some_and(|d| matches!(d.command.as_str(), "midi.note" | "midi.note_on")))
+                    .is_some_and(|d| model::performance(&d.command).is_some()))
         {
             let held = w.held.entry(key).or_default();
             held.once_layer.clone_from(&once_layer);
@@ -469,29 +486,30 @@ impl Keyboard {
                 .midi
                 .entry(layer.map_or(BASE, |l| &l.id).into())
                 .or_insert_with(|| layer.map(|l| l.midi.clone()).unwrap_or_default());
-            match command {
-                "midi.note" | "midi.note_on" => {
-                    if let Some(voice) = self.sender.start(window, midi, &b.args) {
-                        if b.trigger == Trigger::Release {
+            if let Some(action) = model::performance(command) {
+                if let Some(voice) = self.sender.start(window, midi, action, &b.args) {
+                    w.latched |= matches!(action, MidiAction::Cc | MidiAction::ProgramChange);
+                    if b.trigger == Trigger::Release {
+                        if voice.release {
                             w.preview(voice);
-                        } else {
-                            w.held.entry(key).or_default().voice = Some(voice);
                         }
+                    } else {
+                        w.held.entry(key).or_default().voice = Some(voice);
                     }
                 }
-                "midi.note_off" => {
-                    let pitch = midi.pitch(&b.args);
-                    for held in w.held.values_mut() {
-                        if held
-                            .voice
-                            .as_ref()
-                            .is_some_and(|v| b.args.get("note").is_none() || Some(v.pitch) == pitch)
-                        {
-                            self.sender.stop(window, held.voice.take().unwrap());
-                        }
+            } else if command == "midi.note_off" {
+                let pitch = midi.pitch(&b.args);
+                for held in w.held.values_mut() {
+                    if held.voice.as_ref().is_some_and(|v| {
+                        !v.pitches.is_empty()
+                            && (b.args.get("note").is_none()
+                                || pitch.is_some_and(|n| v.pitches.contains(&n)))
+                    }) {
+                        self.sender.stop(window, held.voice.take().unwrap());
                     }
                 }
-                _ => midi.change(command, &b.args),
+            } else {
+                midi.change(command, &b.args);
             }
         }
         None
@@ -499,7 +517,7 @@ impl Keyboard {
 
     fn audition(&mut self, midi: &Midi, b: &Binding) {
         if check_binding(b).is_ok()
-            && let Some(voice) = self.sender.start("main", midi, &b.args)
+            && let Some(voice) = self.sender.start("main", midi, MidiAction::NoteOn, &b.args)
         {
             self.windows
                 .entry("main".into())
