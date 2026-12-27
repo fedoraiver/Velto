@@ -1,0 +1,18 @@
+/manage-local-action-packages:
+  en: 5e8f0c09cfe1fcb8
+  zh: 3840f073a4a0c5f8
+/manage-local-action-packages/inspect-a-temporary-package:
+  en: f620fea6d766bd66
+  zh: 1e18d2507f60cd33
+/manage-local-action-packages/install-and-check:
+  en: a7e4b3598ffb8d16
+  zh: f01be4621170f0a6
+/manage-local-action-packages/disable-upgrade-enable-and-remove:
+  en: 42be49ee69af2922
+  zh: b1f2f236b5d53a0b
+/manage-local-action-packages/limits-and-recovery:
+  en: 42f1316b89fb5e1e
+  zh: 0d6fec90f80f9779
+/manage-local-action-packages/verify-the-workflow:
+  en: d8030bb04cd3da54
+  zh: 2ccac377bad68ed5
