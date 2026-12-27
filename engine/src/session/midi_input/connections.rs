@@ -42,6 +42,50 @@ fn request(
 }
 
 #[test]
+#[ignore = "requires the egui key trace from tools/e2e.py --no-audio --gui"]
+fn replay_keyboard_layer_trace() {
+    let trace: [Value; 5] =
+        serde_json::from_str(&std::env::var("VELTO_KEYBOARD_TRACE").unwrap()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.velto");
+    std::fs::write(&path, include_str!("../../../../examples/Sketch.velto")).unwrap();
+    let mut session = Session::open(path, dir.path().join("settings.json"));
+    session.audio = Some(Audio::input_only());
+    let revision = session.doc.revision;
+    let (tx, rx) = mpsc::sync_channel(1);
+    let (mut socket, worker) = connect(tx, 1);
+    for (index, packet) in trace.into_iter().enumerate() {
+        assert_eq!(packet["op"], "midi_input");
+        if index == 1 {
+            request(
+                &mut socket,
+                &mut session,
+                &rx,
+                json!({"op":"select","track":"pad"}),
+            );
+        }
+        let reply = request(&mut socket, &mut session, &rx, packet);
+        if matches!(index, 2 | 3) {
+            assert_eq!(reply["released"], 1);
+        } else {
+            assert_eq!(reply["target"], if index == 0 { "keys" } else { "pad" });
+            assert_eq!(reply["note"], if index == 1 { 37 } else { 60 });
+            assert_eq!(reply["channel"], if index == 1 { 10 } else { 1 });
+        }
+        assert_eq!(
+            session.audio.as_ref().unwrap().live.len(),
+            [1, 2, 1, 0, 1][index]
+        );
+    }
+    drop(socket);
+    receive(&rx).handle(&mut session);
+    worker.join().unwrap();
+    assert_eq!(session.audio.as_ref().unwrap().live.len(), 0);
+    assert_eq!(session.doc.revision, revision);
+    assert!(session.undo.is_empty());
+}
+
+#[test]
 fn close_eof_and_reconnect_release_only_the_owning_socket() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.velto");

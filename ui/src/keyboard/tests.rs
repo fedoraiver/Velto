@@ -73,6 +73,34 @@ impl Rig {
 }
 
 #[test]
+fn keyboard_layer_trace() {
+    let mut r = Rig::new(8);
+    r.frame(vec![press(Key::F8), press(Key::A)]);
+    assert_eq!(r.active(), "piano");
+    let first = r.read();
+    r.frame(vec![press(Key::F9), press(Key::S)]);
+    assert_eq!(r.active(), "drums");
+    let second = r.read();
+    r.frame(vec![release(Key::A)]);
+    let off = r.read();
+    assert_eq!(off["trigger_id"], first["trigger_id"]);
+    assert_eq!(r.active(), "drums");
+    r.frame(vec![release(Key::F9)]);
+    assert_eq!(r.active(), "piano");
+    r.frame(vec![release(Key::S), press(Key::A)]);
+    let last = r.read();
+    assert_eq!(last["trigger_id"], second["trigger_id"]);
+    let held = r.read();
+    assert_ne!(held["trigger_id"], first["trigger_id"]);
+    r.empty();
+    // Leave one key down so the engine test can exercise socket cleanup.
+    println!(
+        "VELTO_KEYBOARD_TRACE={}",
+        json!([first, second, off, last, held])
+    );
+}
+
+#[test]
 fn piano_and_drums_release_the_original_physical_key_across_layers_and_octaves() {
     let mut r = Rig::new(32);
     r.frame(vec![

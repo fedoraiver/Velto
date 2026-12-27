@@ -12,11 +12,9 @@ mod engine {
     pub mod i18n;
     pub mod reload;
     pub mod scripts;
+    pub mod session;
     pub mod settings;
 }
-#[path = "../src/session.rs"]
-#[allow(dead_code)]
-mod session;
 use engine::*;
 use serde_json::{Value, json};
 use session::Session;
@@ -86,7 +84,7 @@ fn parsing(run: &Run) {
 // Request construction, response decoding and correctness checks stay outside.
 fn dispatch(session: &mut Session, request: &Value) -> (u128, Value) {
     let command = serde_json::from_value(request.clone()).unwrap();
-    let (ns, text) = timed(|| session.dispatch(command));
+    let (ns, text) = timed(|| session.dispatch_from(1, command));
     let mut reply: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(reply["ok"], true, "{}", reply["error"]);
     (ns, reply["result"].take())

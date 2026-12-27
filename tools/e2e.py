@@ -285,7 +285,29 @@ def verify(path, server, args, bridge, options):
     print(f"PASS: {len(manifest['tools'])} CLI/MCP tools, hot reload, recovery, edits, conflicts, history, transport")
 
 
+def verify_keyboard():
+    """Replay egui's real messages on a loopback socket with an input-only session."""
+    def test(package, name, *args, env=None):
+        result = subprocess.run(
+            ["cargo", "test", "--locked", "-p", package, name, "--", "--exact",
+             "--nocapture", *args], cwd=ROOT, check=True, env=env,
+            stdout=subprocess.PIPE, encoding="utf-8")
+        print(result.stdout, end="")
+        if "1 passed" not in result.stdout:
+            raise RuntimeError(f"Expected to run {name}")
+        return result.stdout
+
+    output = test("velto-ui", "keyboard::tests::keyboard_layer_trace")
+    prefix = "VELTO_KEYBOARD_TRACE="
+    trace, = (line.split(prefix, 1)[1] for line in output.splitlines() if prefix in line)
+    test("velto-engine", "session::midi_input::connections::replay_keyboard_layer_trace",
+         "--ignored", env=dict(os.environ, VELTO_KEYBOARD_TRACE=trace))
+    print("PASS: keyboard layer changes, track switch, releases and disconnect")
+
+
 def verify_gui(port, *, no_audio):
+    if no_audio:
+        verify_keyboard()
     env = dict(os.environ, VELTO_TEST_PORT=port, VELTO_TEST_NO_AUDIO=str(int(no_audio)))
     subprocess.run(["cargo", "test", "--locked", "-p", "velto-ui", "live_gui_parity", "--",
                     "--ignored", "--nocapture"], env=env, cwd=ROOT, check=True)
