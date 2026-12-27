@@ -123,7 +123,7 @@ impl Session {
         }
         let mut ctx = json!({"revision":revision,"project":p.map(|p|json!({"id":self.doc.file,"title":p.title,"tempo":p.tempo,"meter":p.meter,"bars":p.bars,"sections":p.sections})),
             "transport":self.state,"selection":{"track":track,"clip":clip,"notes":notes,"note_ids":sel["note_ids"].as_array().cloned().unwrap_or_default(),"range":sel["range"]},
-            "ui":view,"graph":null,"trigger":{"origin":origin,"window":view["window"],"panel":view["panel"]},
+            "ui":view,"graph":null,"trigger":{"origin":origin,"window":window.or_else(|| view["window"].as_str()),"panel":view["panel"]},
             "capabilities":capabilities(),"events":{"cursor":self.automation.cursor}});
         if fields.is_none_or(|v| v.iter().any(|s| s == "graph")) {
             ctx["graph"] = p.map_or(Value::Null, graph);
@@ -221,7 +221,8 @@ pub(super) fn condition(ctx: &Value, when: &str) -> Outcome<()> {
     let mut keys = json!({});
     for &k in crate::model::conditions::KEYS {
         keys[k] = ctx["ui"].get(k).cloned().unwrap_or_else(|| match k {
-            "tool" | "window" | "panel" => json!(""),
+            "window" => json!(ctx["trigger"]["window"].as_str().unwrap_or_default()),
+            "tool" | "panel" => json!(""),
             "grid" => json!(0),
             _ => json!(false),
         });

@@ -12,6 +12,7 @@ mod panels;
 mod preferences;
 mod remote;
 mod steps;
+mod tap_tempo;
 mod theme;
 mod widgets;
 mod workbench;
@@ -162,6 +163,7 @@ impl eframe::App for Application {
 #[derive(Default)]
 struct Studio {
     extensions: extensions::Extensions,
+    tap: tap_tempo::Preview,
     focus: Option<Panel>,
     views: Vec<Value>,
     settings: Preferences,
@@ -235,6 +237,7 @@ impl Studio {
                 }
                 Event::Automation(meta) => self.automation(meta),
                 Event::Offline(msg) => {
+                    self.tap = Default::default();
                     self.extensions.clear_pending();
                     self.extensions.keyboard.reload();
                     self.offline = Some(msg);
@@ -276,6 +279,7 @@ impl Studio {
                             self.file_action = None;
                         }
                     }
+                    self.tap.receive(&reply["result"]);
                     if let Some(tasks) = reply["result"]["tasks"].as_array() {
                         self.extensions.tasks = tasks.clone();
                     }
@@ -369,6 +373,7 @@ impl Studio {
                 out = Some(cmd);
             }
         }
+        self.stamp_pending(ui.ctx(), "main");
         self.dock.overlay(ui, &t);
         for window in self.desktop.workspace.windows.clone() {
             let p = window.panel;
@@ -388,6 +393,7 @@ impl Studio {
             let mut dock_drop = None;
             ui.ctx()
                 .show_viewport_immediate(p.viewport(), build, |child, class| {
+                    let window = format!("detached:{p:?}").to_ascii_lowercase();
                     if class != ViewportClass::EmbeddedWindow {
                         child.ctx().input(|i| {
                             let info = i.viewport();
@@ -415,12 +421,7 @@ impl Studio {
                                 }
                             }
                         });
-                        if let Some(a) = self.shortcut(
-                            child.ctx(),
-                            &doc,
-                            p,
-                            &format!("detached:{p:?}").to_ascii_lowercase(),
-                        ) {
+                        if let Some(a) = self.shortcut(child.ctx(), &doc, p, &window) {
                             action = Some(a);
                         }
                     }
@@ -511,6 +512,7 @@ impl Studio {
                                 out = Some(cmd);
                             }
                         });
+                    self.stamp_pending(child.ctx(), &window);
                     child.ctx().request_repaint_after(Duration::from_millis(
                         if self.state.playing { 20 } else { 80 },
                     ));
@@ -540,7 +542,8 @@ impl Studio {
         {
             out = Some(cmd);
         }
-        if let Some(run) = self.extension_request(&doc) {
+        self.stamp_pending(ui.ctx(), "main");
+        if let Some(run) = self.extension_request() {
             out = Some(run);
         }
         self.extensions.keyboard.retain_windows(&self.desktop);

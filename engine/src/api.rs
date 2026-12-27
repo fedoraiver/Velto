@@ -1,7 +1,25 @@
 //! One operation type defines dispatch, CLI arguments, the GUI palette and MCP tools.
 use schemars::{JsonSchema, generate::SchemaSettings};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InputSource {
+    Pointer,
+    Keyboard,
+    Client,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ActionInput {
+    #[schemars(
+        description = "Monotonic microseconds at input, on one clock per window. Never use delivery or worker completion time."
+    )]
+    pub time_us: u64,
+    pub source: InputSource,
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -193,10 +211,11 @@ pub enum Command {
     #[schemars(description = "Describe one registered Action by stable ID.")]
     DescribeAction { id: String, origin: Option<String> },
     #[schemars(
-        description = "Invoke an installed Action. Scripts start asynchronously and return a job number. Supply a revision and selection {track,clip,note_ids} for headless edits."
+        description = "Invoke an installed Action. Scripts return a job number. Supply revision and selection {track,clip,note_ids} for headless edits. For velto.tap_tempo specify a window and input {time_us,source} per tap. Use arguments.mode reset, status or apply (requires revision) for the same window."
     )]
     ExecuteAction {
         id: String,
+        input: Option<ActionInput>,
         arguments: Option<Value>,
         revision: Option<u64>,
         selection: Option<Value>,

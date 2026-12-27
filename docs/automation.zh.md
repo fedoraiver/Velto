@@ -98,6 +98,24 @@ def run(ctx, velocity=96):
 
 脚本进程接受的源码最大为 256 KiB，请求最大为 32 MiB，响应最大为 1 MiB。每次响应最多可提出 4,096 项编辑和 64 个延后执行的操作。引擎校验可能采用更严格的限制。脚本可使用标准库和内嵌 SDK。隔离的解释器不会从第三方包目录或工程目录导入模块。
 
+## 记录操作输入和点拍测速
+
+桌面端在收到输入的那一帧，使用同一个单调时钟记录鼠标按下和快捷键按下的时刻。每次 `execute_action` 都可以携带 `input`，其中 `time_us` 是以微秒为单位的整数，`source` 为 `pointer`、`keyboard` 或 `client`。不同输入时钟应使用不同的 `window` ID，无界面客户端也一样。提供桌面快照时，快照里的窗口必须与之相符。
+
+获准使用 `ui.read` 的脚本可以读取 `ctx.trigger.id`、`origin`、`window` 和 `panel`。带时间戳的调用还会提供 `source`、`time_us` 和只读的 `history`。记录从早到晚排列，包含本次输入。每条记录都有来源、输入时刻和引擎用自身时钟记录的 `received_us`。计算间隔只使用输入时刻。两个时钟的起点不同，无法通过相减测量网络延迟。未获 `ui.read` 权限时，触发信息只包含操作 ID 和调用来源。
+
+引擎按调用来源、窗口和操作分别保留当前工程版本的最近九次输入，最多保留 128 组，空闲 30 秒后过期。输入时间戳必须递增。通过 CLI 或 MCP 测速时，每个四分音符调用一次 `execute_action`，传入以下参数，并在每次按下时更新 `time_us`。
+
+```json
+{"id":"velto.tap_tempo","window":"pad","input":{"source":"client","time_us":1000000}}
+```
+
+`arguments.mode` 默认为 `tap`。返回值包含 `window`、`revision`、`count`、`last_time_us` 和 `bpm`（第二次点拍前为 null）。间隔短于 150 毫秒会被拒绝，超过三秒会重新起拍。引擎取最近至多八个间隔的平均值，达到四个间隔后先去掉最短和最长的各一个，最终速度四舍五入到 0.01 BPM。
+
+保持 ID 和窗口不变，省略 `input`，将 `arguments.mode` 设为 `status`、`reset` 或 `apply`。应用时在顶层传入预览的 `revision`，并通过 `arguments.last_time_us` 防止后来的点拍改变待确认的结果。发生冲突时文件保持原样。应用成功后，引擎通过 `set_tempo` 设置速度并清空预览。
+
+拥有 `ui.read` 和 `actions.invoke` 权限的脚本可以单独调用 `ctx.actions.invoke("velto.tap_tempo")`。即使工作进程稍后才完成，引擎也会使用原始触发信息。确认应用时传入 `mode="apply"`，还需要 `project.write` 权限。延迟执行的结果可从任务的 `tap_tempo` 字段读取。
+
 ## 通过 MCP 调用
 
 运行示例时，在桌面端选中音符，调用已开放的 `user.humanize_notes` 工具，传入 `amount` 和 `seed`。需要显式指定选区时，使用上述 PowerShell 请求中的字段调用 `execute_action`。随后用 `get_actions_status` 查看进度。MCP 客户端可以调用已批准且对其开放的操作。安装新脚本仍需使用本机清单。

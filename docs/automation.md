@@ -98,6 +98,24 @@ def run(ctx, velocity=96):
 
 The worker accepts up to 256 KiB of source, a 32 MiB request, and a 1 MiB response. A response can propose at most 4,096 edits and 64 deferred actions. Engine validation can impose tighter limits. The worker uses the standard library and the embedded SDK. Its isolated interpreter skips site packages and project-directory imports.
 
+## Capture action input and tap tempo
+
+The desktop timestamps pointer presses and shortcut key presses on the same monotonic clock in the input frame. Each `execute_action` can carry `input` with an integer `time_us` in microseconds and a `source` of `pointer`, `keyboard` or `client`. Use a distinct `window` ID for each independent input clock, including headless clients. When a desktop snapshot is present its window must match.
+
+A script granted `ui.read` can read `ctx.trigger.id`, `origin`, `window` and `panel`. For timestamped invocations it also gets `source`, `time_us` and an immutable `history` including the current input, oldest first. Each entry has the source, input time and `received_us` on the engine's separate clock. Compute intervals from input times alone. The clocks have different origins, so subtracting them cannot measure network latency. Without `ui.read`, the trigger contains only the action ID and origin.
+
+The engine keeps up to nine samples per origin, window and action for the current revision, with at most 128 histories and a 30-second idle limit. Input times must increase. To measure tempo from the CLI or MCP, send the following arguments to `execute_action` once per quarter note, updating `time_us` at each press.
+
+```json
+{"id":"velto.tap_tempo","window":"pad","input":{"source":"client","time_us":1000000}}
+```
+
+The default `arguments.mode` is `tap`. The result includes `window`, `revision`, `count`, `last_time_us` and `bpm` (null until the second tap). Intervals shorter than 150 ms are rejected. A gap over three seconds starts a new sequence. The estimate averages up to eight intervals, dropping the shortest and longest once there are four, and rounds to 0.01 BPM.
+
+Keep the ID and window. Omit `input` and send `arguments.mode` set to `status`, `reset` or `apply`. To apply, include the preview's top-level `revision` and pass `arguments.last_time_us` to guard against another tap. A conflict leaves the file unchanged. A successful application uses `set_tempo` and clears the preview.
+
+With `ui.read` and `actions.invoke`, a script can call `ctx.actions.invoke("velto.tap_tempo")` alone. The engine uses the original trigger, even if the worker finishes later. Pass `mode="apply"` to confirm with `project.write`. Read the deferred result in the job's `tap_tempo` field.
+
 ## Use MCP
 
 For the example, select notes in the desktop and invoke the exposed `user.humanize_notes` tool with `amount` and `seed`. For explicit selection, call `execute_action` with the same fields as in the PowerShell request. Follow up with `get_actions_status`. MCP exposure lets a client invoke an approved action. Installing a new script still requires the local manifest.

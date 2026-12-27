@@ -176,6 +176,15 @@ pub(in crate::session) fn builtin() -> Catalog {
             },
         );
     }
+    entries.insert(
+        crate::model::TAP_TEMPO.into(),
+        Action {
+            info: super::tap_tempo::descriptor(),
+            source: None,
+            edits: vec![],
+            timeout: 0,
+        },
+    );
     entries
 }
 fn bounded(path: &Path, max: u64) -> Result<String, String> {
