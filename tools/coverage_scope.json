@@ -1,0 +1,88 @@
+{
+  "cli": {
+    "target": "src/main.rs",
+    "sources": ["main.rs", "mcp.rs"],
+    "tests": [
+      "mcp::tests::lists_only_engine_descriptors",
+      "mcp::tests::notifications_and_op_overrides_never_reach_backend",
+      "mcp::tests::routes_future_tools_and_preserves_errors"
+    ]
+  },
+  "engine": {
+    "target": "src/main.rs",
+    "sources": [
+      "edit.rs", "edit/clips.rs", "edit/notes.rs", "files.rs", "format.rs",
+      "main.rs", "midi.rs", "reload.rs", "scripts.rs", "settings.rs", "transaction.rs"
+    ],
+    "tests": [
+      "edit::tests::adjacent_comments_preserved_at_values_and_block_boundaries",
+      "edit::tests::scoped_updates_preserve_source",
+      "format::tests::bounds_identifiers_and_defaults",
+      "format::tests::diagnostics_identify_the_invalid_field",
+      "format::tests::forward_refs_and_relative_beats",
+      "format::tests::points_to_the_source_line_on_bad_edits",
+      "reload::tests::observes_rewrites_replacement_and_recovery",
+      "scripts::tests::example_returns_deterministic_selection_only_changes_at_both_limits",
+      "scripts::tests::replies_are_bounded_and_exceptions_include_the_action_line",
+      "scripts::tests::timeout_cancellation_and_drop_release_the_supervisor",
+      "session::edit_tests::additions_after_a_delete_do_not_reuse_an_id_from_an_earlier_stage",
+      "session::edit_tests::coincident_legacy_notes_keep_their_ids_and_unrelated_source_bytes",
+      "session::edit_tests::edits_reject_invalid_requests_stale_revisions_and_external_races",
+      "session::edit_tests::expanded_multi_note_edit_detaches_once_and_keeps_other_placements",
+      "session::edit_tests::many_note_changes_take_one_stage_and_keep_source_identities",
+      "session::edit_tests::move_duplicate_resize_and_split_placements",
+      "session::edit_tests::occurrence_ids_survive_detachment_sorting_insertions_deletions_and_cross_track_moves",
+      "session::edit_tests::only_affected_step_and_chord_lines_are_expanded",
+      "session::edit_tests::pattern_scope_addresses_original_in_all_placements",
+      "session::edit_tests::rename_reorder_duplicate_and_delete_keep_comments_and_selection",
+      "session::files::tests::switch_retains_revision_order_and_never_clobbers",
+      "session::midi::tests::files_round_trip_meter_names_duration_and_history",
+      "session::midi::tests::invalid_files_leave_original_and_history_untouched",
+      "session::midi::tests::type_zero_channels_and_zero_velocity_note_off",
+      "session::tests::bundled_project",
+      "settings::tests::creates_defaults_and_reopens_saved_preferences",
+      "settings::tests::invalid_startup_does_not_overwrite_the_original_file",
+      "settings::tests::rejects_stale_writes_and_survives_invalid_external_edits"
+    ]
+  },
+  "protocol": {
+    "target": "src/lib.rs",
+    "sources": ["conditions.rs"],
+    "tests": [
+      "conditions::tests::boolean_precedence_and_typed_comparisons",
+      "conditions::tests::unknown_keys_never_activate_a_binding"
+    ]
+  },
+  "ui": {
+    "target": "src/main.rs",
+    "sources": [
+      "editor.rs", "layout.rs", "preferences.rs", "remote.rs", "steps.rs", "theme.rs"
+    ],
+    "tests": [
+      "actions::tests::distinct_delete_commands_respect_focus_and_invalid_context",
+      "actions::tests::longer_prefix_wins_and_continuation_is_consumed_once",
+      "actions::tests::pending_sequences_recheck_context_and_cancel_on_focus_or_timeout",
+      "arrangement::tests::change_of_revision_cancels_an_in_progress_drag",
+      "arrangement::tests::changing_clip_without_changing_revision_cancels_note_drag",
+      "arrangement::tests::drag_clip_between_lanes_and_snap_on_release",
+      "arrangement::tests::draw_and_resize_in_clip_relative_beats",
+      "arrangement::tests::marquee_targets_multiple_notes_and_clears_on_revision_change",
+      "arrangement::tests::selection_follows_identity_when_note_order_changes",
+      "arrangement::tests::velocity_drag_and_secondary_erase_address_the_clicked_note",
+      "editor::tests::remote_changes_keep_unsaved_text_bound_to_its_base_version",
+      "extensions::tests::binding_cannot_bypass_the_installed_condition",
+      "extensions::tests::custom_bindings_and_placements_survive_settings_roundtrip",
+      "extensions::tests::engine_actions_do_not_alias_editor_tools_or_appear_as_scripts",
+      "extensions::tests::escape_is_consumed_only_when_waiting",
+      "extensions::tests::held_and_repressed_modifiers_do_not_consume_a_prefix",
+      "extensions::tests::inactive_windows_input_controls_and_repeats_do_not_fire",
+      "layout::tests::dragging_a_tab_splits_then_merges_a_group",
+      "layout::tests::every_panel_roundtrips_through_a_pinned_window",
+      "layout::tests::returning_to_previous_group_restores_layout",
+      "layout::tests::splits_collapse_and_hidden_panels_reopen",
+      "steps::tests::clicking_a_pad_edits_the_corresponding_pitch_and_beat",
+      "steps::tests::last_step_stays_inside_clip_and_midi_range",
+      "steps::tests::toggles_are_relative_to_clip_and_respect_odd_meters_and_triplets"
+    ]
+  }
+}
