@@ -1,6 +1,7 @@
 //! The engine owns the trusted action registry. UI preferences only reference IDs.
 use crate::{
     actions::{self, Action, Binding, Chords, Keymap},
+    keyboard::Keyboard,
     preferences::Desktop,
     tr,
 };
@@ -37,9 +38,9 @@ pub struct Extensions {
     pub tasks: Vec<Value>,
     arguments: BTreeMap<String, String>,
     chords: Chords,
+    pub keyboard: Keyboard,
     search: String,
     message: String,
-    filter: String,
 }
 
 fn text<'a>(a: &'a Value, k: &str) -> &'a str {
@@ -96,77 +97,127 @@ impl Extensions {
             }
         }
     }
-    fn bindings(&self, d: &Desktop, context: &Value) -> Keymap {
-        let mut bindings = Vec::new();
-        for a in self.registry.iter().filter(|a| installed(a)) {
-            let command = text(a, "id");
-            if text(a, "shortcut").is_empty()
-                || !d
-                    .placements
-                    .get(command)
-                    .cloned()
-                    .unwrap_or_default()
-                    .use_default_shortcut
-            {
-                continue;
-            }
-            bindings.push(Binding {
-                command: command.to_owned(),
-                key: text(a, "shortcut").to_owned(),
-                when: text(a, "when").into(),
-            });
+    fn allowed(&self, b: &Binding, context: &Value) -> bool {
+        if !b.enabled || (!b.args.is_null() && !b.args.is_object()) {
+            return false;
         }
-        for b in &d.keys {
-            if let Some(a) = self.registry.iter().find(|a| text(a, "id") == b.command) {
-                // A binding may narrow an installed command's condition but
-                // cannot override it, even with malformed parentheses.
-                if conditions::evaluate(text(a, "when"), context) != Ok(true) {
+        if Keyboard::local(&b.command) {
+            return crate::keyboard::check_args(b).is_ok();
+        }
+        if let Some(a) = self.registry.iter().find(|a| text(a, "id") == b.command) {
+            // A binding may narrow an installed command's condition, never replace it.
+            conditions::evaluate(text(a, "when"), context) == Ok(true)
+        } else {
+            actions::resolve(&b.command).is_some()
+        }
+    }
+
+    fn bindings(&self, d: &Desktop, context: &Value, group: &Keymap) -> Keymap {
+        let mut bindings = Vec::new();
+        if std::ptr::eq(group, &d.keys) {
+            for a in self.registry.iter().filter(|a| installed(a)) {
+                let command = text(a, "id");
+                if text(a, "shortcut").is_empty()
+                    || !d
+                        .placements
+                        .get(command)
+                        .cloned()
+                        .unwrap_or_default()
+                        .use_default_shortcut
+                {
                     continue;
                 }
-            } else if actions::resolve(&b.command).is_none() {
-                continue;
+                bindings.push(Binding {
+                    command: command.into(),
+                    key: text(a, "shortcut").into(),
+                    when: text(a, "when").into(),
+                    ..Default::default()
+                });
             }
-            bindings.push(b.clone());
         }
+        bindings.extend(group.iter().filter(|b| self.allowed(b, context)).cloned());
         bindings
     }
+
     pub fn shortcut(&mut self, ctx: &Context, d: &Desktop, context: &Value) -> Option<Action> {
+        let window = context["window"].as_str()?;
         let time = ctx.input(|i| i.time);
-        self.chords.dispatch(&Vec::new(), context, time, None);
-        let strokes = actions::strokes(ctx);
-        if strokes.is_empty() {
+        self.chords.tick(context, time);
+        if !actions::enabled(context)
+            || ctx.input(|i| {
+                i.viewport().close_requested()
+                    || i.events
+                        .iter()
+                        .any(|e| matches!(e, Event::WindowFocused(false)))
+            })
+        {
+            self.chords.cancel(window);
+            self.keyboard.cancel(window);
             return None;
         }
-        let keys = self.bindings(d, context);
-        for key in strokes {
-            if key.rsplit('+').next() == Some("escape")
-                && self.waiting().is_some()
-                && context["windowFocus"] == true
-            {
-                ctx.input_mut(|i| {
-                    i.events.retain(|e| {
-                        !matches!(
-                            e,
-                            Event::Key {
-                                key: Key::Escape,
-                                pressed: true,
-                                ..
-                            }
-                        )
-                    })
-                });
-                self.clear_pending();
-                return None;
-            }
-            if let Some(command) = self.chords.dispatch(&keys, context, time, Some(&key)) {
-                if let Some(action) = actions::resolve(&command) {
-                    return Some(action);
+        let mut action = None;
+        ctx.input_mut(|input| {
+            input.events.retain(|event| {
+                let Event::Key {
+                    key,
+                    physical_key,
+                    modifiers,
+                    pressed,
+                    repeat,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                if actions::is_modifier(*key) {
+                    return true;
                 }
-                self.queue(&command);
-                return None;
-            }
-        }
-        None
+                let physical = physical_key.unwrap_or(*key);
+                let binding = if !pressed {
+                    if !self.keyboard.held(window, physical) {
+                        return true;
+                    }
+                    self.keyboard.up(d, context, physical)
+                } else if *repeat || self.keyboard.held(window, physical) {
+                    return !self.keyboard.held(window, physical);
+                } else if *key == Key::Escape {
+                    if self.waiting().is_some() {
+                        self.chords.cancel(window);
+                        return false;
+                    }
+                    return !self.keyboard.reset(window);
+                } else {
+                    let (groups, block) = self.keyboard.groups(d, context);
+                    let keys: Vec<_> = groups
+                        .into_iter()
+                        .map(|group| self.bindings(d, context, group))
+                        .collect();
+                    let Some(matches) = self.chords.press(
+                        &keys,
+                        context,
+                        time,
+                        &actions::chord(*key, *modifiers),
+                        &actions::chord(physical, *modifiers),
+                    ) else {
+                        return !block;
+                    };
+                    self.keyboard.down(d, context, physical, matches)
+                };
+                if let Some(b) = binding
+                    && self.allowed(&b, context)
+                {
+                    if let Some(local) = actions::resolve(&b.command) {
+                        action = Some(local);
+                    } else if b.args.is_null() {
+                        self.queue(&b.command);
+                    } else {
+                        self.pending = Some(json!({"id":b.command,"arguments":b.args}));
+                    }
+                }
+                false
+            });
+        });
+        action
     }
 
     pub fn context_actions(&self, d: &Desktop) -> Vec<(String, String)> {
@@ -216,19 +267,16 @@ impl Extensions {
                     continue;
                 }
                 found = true;
-                let key = d.keys.iter().rev().find(|b| b.command == id).map_or_else(
-                    || {
-                        if d.placements
-                            .get(id)
-                            .is_some_and(|p| !p.use_default_shortcut)
-                        {
-                            ""
-                        } else {
-                            text(a, "shortcut")
-                        }
-                    },
-                    |b| b.key.as_str(),
-                );
+                let key = actions::shortcut_hint(&d.keys, id).unwrap_or_else(|| {
+                    if d.placements
+                        .get(id)
+                        .is_some_and(|p| !p.use_default_shortcut)
+                    {
+                        ""
+                    } else {
+                        text(a, "shortcut")
+                    }
+                });
                 if ui
                     .add(Button::new(name).shortcut_text(key))
                     .on_hover_text(format!("{id}\n{}", text(a, "description")))
@@ -392,169 +440,18 @@ impl Extensions {
         cmd
     }
 
-    pub fn keys(
-        &mut self,
-        ui: &mut Ui,
-        d: &mut Desktop,
-        zh: bool,
-        capture: &mut Option<Recording>,
-    ) {
-        if let Some(recording) = capture {
-            let mut cancel = false;
-            for stroke in actions::strokes(ui.ctx()) {
-                if stroke == "escape" {
-                    cancel = true;
-                    break;
-                }
-                if recording.steps.len() < 8 {
-                    recording.steps.push(stroke);
-                }
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tr(zh, "Recording keys"));
-                ui.monospace(recording.steps.join(" "));
-                if ui
-                    .add_enabled(!recording.steps.is_empty(), Button::new(tr(zh, "Apply")))
-                    .clicked()
-                {
-                    if let Some(b) = d.keys.get_mut(recording.row) {
-                        b.key = recording.steps.join(" ");
-                    }
-                    cancel = true;
-                }
-                if ui.button(tr(zh, "Cancel")).clicked() {
-                    cancel = true;
-                }
-            });
-            if cancel {
-                *capture = None;
-            }
-            return;
-        }
-        ui.label(tr(
-            zh,
-            "Use spaces between chords. Longer sequences win, then the last matching binding.",
-        ));
-        ui.collapsing(tr(zh, "Context keys"), |ui| {
-            ui.monospace(conditions::KEYS.join(", "));
-            ui.monospace("pianoRollFocus && notesSelected && !textInputFocus");
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                TextEdit::singleline(&mut self.filter)
-                    .hint_text(tr(zh, "Find an action"))
-                    .desired_width(135.),
-            );
-            if ui.button(tr(zh, "Add binding")).clicked() {
-                d.keys.push(Binding {
-                    key: String::new(),
-                    command: Action::Play.id().into(),
-                    when: "windowFocus && !textInputFocus".into(),
-                });
-                self.filter.clear();
-            }
-            if ui.button(tr(zh, "Reset shortcuts")).clicked() {
-                d.keys = actions::defaults();
-            }
-        });
-        let names: Vec<_> = actions::CATALOG
+    pub fn commands(&self, zh: bool) -> Vec<(String, String)> {
+        actions::CATALOG
             .iter()
-            .map(|(a, n, _)| (a.id(), tr(zh, n)))
+            .map(|(a, n, _)| (a.id().into(), tr(zh, n)))
             .chain(
                 self.registry
                     .iter()
                     .filter(|a| actions::resolve(text(a, "id")).is_none())
-                    .map(|a| (text(a, "id"), text(a, "name").to_owned())),
+                    .map(|a| (text(a, "id").into(), text(a, "name").into())),
             )
-            .collect();
-        let term = self.filter.to_lowercase();
-        let mut remove = None;
-        let mut clone = None;
-        let mut swap = None;
-        let size = d.keys.len();
-        for (i, b) in d.keys.iter_mut().enumerate() {
-            let name = names
-                .iter()
-                .find(|(id, _)| *id == b.command)
-                .map_or_else(|| b.command.clone(), |(_, n)| n.clone());
-            if !format!("{name} {} {} {}", b.command, b.key, b.when)
-                .to_lowercase()
-                .contains(&term)
-            {
-                continue;
-            }
-            ui.push_id(i, |ui| {
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    ComboBox::from_id_salt("command")
-                        .width(140.)
-                        .selected_text(name)
-                        .show_ui(ui, |ui| {
-                            for (id, title) in &names {
-                                ui.selectable_value(&mut b.command, (*id).to_owned(), title)
-                                    .on_hover_text(*id);
-                            }
-                        });
-                    ui.add(
-                        TextEdit::singleline(&mut b.key)
-                            .desired_width(130.)
-                            .hint_text("ctrl+k ctrl+s"),
-                    );
-                    if ui.small_button(tr(zh, "Record")).clicked() {
-                        *capture = Some(Recording {
-                            row: i,
-                            steps: Vec::new(),
-                        });
-                    }
-                    if ui
-                        .small_button("+")
-                        .on_hover_text(tr(zh, "Duplicate binding"))
-                        .clicked()
-                    {
-                        clone = Some(i);
-                    }
-                    if ui.add_enabled(i > 0, Button::new("↑")).clicked() {
-                        swap = Some((i, i - 1));
-                    }
-                    if ui.add_enabled(i + 1 < size, Button::new("↓")).clicked() {
-                        swap = Some((i, i + 1));
-                    }
-                    if ui.small_button("×").clicked() {
-                        remove = Some(i);
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.monospace(&b.command);
-                    ui.label("when");
-                    ui.add(
-                        TextEdit::singleline(&mut b.when)
-                            .desired_width(f32::INFINITY)
-                            .code_editor(),
-                    );
-                });
-                if let Err(e) =
-                    actions::normalize(&b.key).and_then(|_| conditions::validate(&b.when))
-                {
-                    ui.colored_label(d.theme.warning, e);
-                }
-                if !names.iter().any(|(id, _)| *id == b.command) {
-                    ui.colored_label(d.theme.warning, tr(zh, "Command unavailable"));
-                }
-            });
-        }
-        if let Some(i) = remove {
-            d.keys.remove(i);
-        } else if let Some(i) = clone {
-            d.keys.insert(i + 1, d.keys[i].clone());
-        } else if let Some((i, j)) = swap {
-            d.keys.swap(i, j);
-        }
+            .collect()
     }
-}
-
-pub struct Recording {
-    row: usize,
-    steps: Vec<String>,
 }
 
 #[cfg(test)]
@@ -615,11 +512,13 @@ mod tests {
             key: "ctrl+s".into(),
             command: "velto.stop".into(),
             when: String::new(),
+            ..Default::default()
         });
         d.keys.push(Binding {
             key: "ctrl+k ctrl+m".into(),
             command: "velto.mixer".into(),
             when: String::new(),
+            ..Default::default()
         });
         (e, d)
     }
@@ -732,6 +631,7 @@ mod tests {
             key: "ctrl+r ctrl+j".into(),
             command: "user.humanize_notes".into(),
             when: "true".into(),
+            ..Default::default()
         });
         dispatch(&mut e, &d, &c, vec![key(Key::R, true, true, false)]);
         assert!(e.waiting().is_none());
@@ -756,6 +656,7 @@ mod tests {
                 key: "ctrl+r".into(),
                 command: id.into(),
                 when: String::new(),
+                ..Default::default()
             });
             assert_eq!(
                 dispatch(&mut e, &d, &input(), vec![key(Key::R, true, true, false)]),
@@ -778,16 +679,23 @@ mod tests {
             },
         );
         d.keys.push(Binding {
+            id: "custom-humanize".into(),
             key: "ctrl+k ctrl+h".into(),
             command: "user.humanize_notes".into(),
             when: "!terminalFocus && notesSelected".into(),
+            ..Default::default()
         });
+        crate::keyboard::identify(&mut d.keys).unwrap();
         let restored = Desktop::load(serde_json::to_value(&d).unwrap()).unwrap();
         assert_eq!(restored.keys, d.keys);
         assert_eq!(restored.placements, d.placements);
         assert_eq!(e.context_actions(&restored).len(), 1);
         assert_eq!(
-            actions::lookup(&e.bindings(&restored, &input()), "ctrl+k ctrl+s", &input()),
+            actions::lookup(
+                &e.bindings(&restored, &input(), &restored.keys),
+                "ctrl+k ctrl+s",
+                &input()
+            ),
             None
         );
         let events = vec![

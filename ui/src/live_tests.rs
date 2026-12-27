@@ -123,6 +123,7 @@ fn shortcut_roundtrip(studio: &mut Studio, port: u16, remote: &Remote) {
         key: "ctrl+k ctrl+s".into(),
         command: "user.humanize_notes".into(),
         when: "pianoRollFocus && notesSelected".into(),
+        ..Default::default()
     });
     assert!(press(&ctx, studio, port, Key::K, ctrl).is_none());
     assert_eq!(studio.extensions.waiting(), Some("ctrl+k"));

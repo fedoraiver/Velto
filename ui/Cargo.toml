@@ -13,3 +13,6 @@ eframe = { version = "=0.36.2", default-features = false, features = ["default_f
 
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.17", default-features = false }
+
+[dev-dependencies]
+tungstenite.workspace = true

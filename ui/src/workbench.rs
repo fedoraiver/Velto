@@ -33,8 +33,13 @@ impl Studio {
         view["cursor"] = json!({"beat":self.state.beat});
         view["layout"] = json!(self.desktop.workspace);
         view["snap"] = json!(self.desktop.grid > 0.);
-        let result = if self.settings.open || self.file_action.is_some() {
+        let result = if self.settings.open || self.file_action.is_some() || self.offline.is_some() {
             self.extensions.clear_pending();
+            if self.settings.open && ctx.input(|i| i.focused && !i.viewport().close_requested()) {
+                self.extensions.keyboard.suspend(window);
+            } else {
+                self.extensions.keyboard.cancel(window);
+            }
             None
         } else {
             self.extensions.shortcut(ctx, &self.desktop, &view)
@@ -489,12 +494,16 @@ impl Studio {
         }
         request
     }
-    pub(super) fn status_bar(&self, ui: &mut Ui, doc: &Document, port: u16) {
+    pub(super) fn status_bar(&mut self, ui: &mut Ui, doc: &Document, port: u16) {
         let t = self.desktop.theme;
         let zh = self.settings.zh;
+        if let Some(view) = self.views.first() {
+            self.extensions.keyboard.status(ui, &self.desktop, view, zh);
+        }
         let error = self
             .offline
             .as_ref()
+            .or(self.extensions.keyboard.error())
             .or(doc.error.as_ref())
             .or(self.settings.error.as_ref())
             .or(self.state.audio_error.as_ref());

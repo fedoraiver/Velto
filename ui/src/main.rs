@@ -4,6 +4,7 @@ mod actions;
 mod arrangement;
 mod editor;
 mod extensions;
+mod keyboard;
 mod layout;
 mod panels;
 mod preferences;
@@ -37,6 +38,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/canvas.zh-CN.json"),
             include_str!("../../assets/locales/steps.zh-CN.json"),
             include_str!("../../assets/locales/extensions.zh-CN.json"),
+            include_str!("../../assets/locales/keyboard.zh-CN.json"),
         ] {
             table.extend(
                 serde_json::from_str::<HashMap<String, String>>(text)
@@ -101,8 +103,10 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             style(&cc.egui_ctx);
+            let mut studio = Studio::default();
+            studio.extensions.keyboard.connect(port);
             Ok(Box::new(Application {
-                studio: Studio::default(),
+                studio,
                 remote: Remote::start(port),
                 last_save: Instant::now(),
             }))
@@ -202,11 +206,18 @@ impl Studio {
                     match Desktop::load(desktop) {
                         Ok(d) => {
                             if self.saved.as_ref() != Some(&d) && self.in_flight.is_none() {
+                                if d.keys != self.desktop.keys || d.layers != self.desktop.layers {
+                                    self.extensions.keyboard.reload();
+                                    self.extensions.clear_pending();
+                                    self.settings.keyboard = Default::default();
+                                }
                                 self.desktop = d.clone();
                                 self.saved = Some(d);
                             }
                         }
                         Err(e) => {
+                            self.extensions.keyboard.reload();
+                            self.extensions.clear_pending();
                             self.settings.error = Some(e);
                             self.saved = None;
                         }
@@ -215,6 +226,7 @@ impl Studio {
                 Event::Automation(meta) => self.automation(meta),
                 Event::Offline(msg) => {
                     self.extensions.clear_pending();
+                    self.extensions.keyboard.reload();
                     self.offline = Some(msg);
                     self.in_flight = None;
                 }
@@ -223,6 +235,8 @@ impl Studio {
                     self.state = status;
                     if let Some(doc) = doc {
                         if self.doc.as_ref().is_some_and(|d| d.file != doc.file) {
+                            self.extensions.keyboard.reload();
+                            self.extensions.clear_pending();
                             self.canvas = Canvas::default();
                         }
                         self.draft.update(&doc);
@@ -265,6 +279,7 @@ impl Studio {
         }
     }
     fn draw(&mut self, ui: &mut Ui, port: u16) -> Option<Value> {
+        self.extensions.keyboard.poll();
         let Some(doc) = self.doc.take() else {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.4);
@@ -394,6 +409,11 @@ impl Studio {
                         .frame(Frame::new().fill(t.bg))
                         .show(child, |ui| {
                             ui.horizontal(|ui| {
+                                if class != ViewportClass::EmbeddedWindow
+                                    && let Some(view) = self.views.last()
+                                {
+                                    self.extensions.keyboard.status(ui, &self.desktop, view, zh);
+                                }
                                 if ui.input(|i| i.focused)
                                     && let Some(prefix) = self.extensions.waiting()
                                 {
@@ -504,6 +524,7 @@ impl Studio {
         if let Some(run) = self.extension_request(&doc) {
             out = Some(run);
         }
+        self.extensions.keyboard.retain_windows(&self.desktop);
         let mut bar = layout::child(
             ui,
             footer.shrink2(vec2(10., 0.)),
