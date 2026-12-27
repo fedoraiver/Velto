@@ -5,7 +5,7 @@ mod piano;
 mod tests;
 mod timeline;
 
-use crate::{theme::Theme, tr};
+use crate::{Action, actions::Hints, theme::Theme, tr};
 use egui::*;
 use marquee::NoteChange;
 use serde::{Deserialize, Serialize};
@@ -89,8 +89,11 @@ fn label(p: &Painter, r: Rect, text: impl ToString, size: f32, color: Color32) {
     }
 }
 
-fn menu_item(ui: &mut Ui, zh: bool, title: &str) -> bool {
-    if ui.button(tr(zh, title)).clicked() {
+fn menu_item(ui: &mut Ui, zh: bool, title: &str, keys: impl Into<String>) -> bool {
+    if ui
+        .add(Button::new(tr(zh, title)).shortcut_text(keys.into()))
+        .clicked()
+    {
         ui.close();
         true
     } else {
@@ -130,13 +133,16 @@ impl Canvas {
         view
     }
 
-    fn extension_menu(&mut self, ui: &mut Ui) {
+    fn extension_menu(&mut self, ui: &mut Ui, hints: &Hints) {
         if self.context_actions.is_empty() {
             return;
         }
         ui.separator();
         for (id, name) in &self.context_actions {
-            if ui.button(name).clicked() {
+            if ui
+                .add(Button::new(name).shortcut_text(hints.command(id)))
+                .clicked()
+            {
                 self.pending_action = Some(id.clone());
                 ui.close();
             }
@@ -239,6 +245,7 @@ impl Canvas {
         theme: &Theme,
         grid: f64,
         track_height: f32,
+        hints: &Hints,
     ) -> Option<Value> {
         let project = doc.project.as_ref()?;
         let left = (ui.available_width() * 0.19)
@@ -423,19 +430,19 @@ impl Canvas {
                 t.response.context_menu(|ui| {
                     match target {
                         Hit::Clip(track,clip,_) => {
-                            if menu_item(ui,zh,"Duplicate clip") {
+                            if menu_item(ui,zh,"Duplicate clip", hints.action(Action::Duplicate)) {
                                 result = Some(clip_request(doc.revision,"duplicate",track,clip));
                             }
                             let at = t.snapped(t.beat(pos.x));
                             let end = clip.start + clip.length;
                             if at > clip.start && at < end {
-                                if menu_item(ui,zh,"Split here") {
+                                if menu_item(ui,zh,"Split here", "") {
                                     let mut request = clip_request(doc.revision,"split",track,clip);
                                     request["at"] = json!(at);
                                     result = Some(request);
                                 }
                                 for (label,start,end) in [("Trim start here",at,end),("Trim end here",clip.start,at)] {
-                                    if menu_item(ui,zh,label) {
+                                    if menu_item(ui,zh,label, "") {
                                         let mut request = clip_request(doc.revision,"trim",track,clip);
                                         request["start"] = json!(start);
                                         request["end"] = json!(end);
@@ -443,33 +450,33 @@ impl Canvas {
                                     }
                                 }
                             }
-                            if menu_item(ui,zh,"Delete clip") {
+                            if menu_item(ui,zh,"Delete clip", hints.action(Action::DeleteClip)) {
                                 result = Some(clip_request(doc.revision,"delete",track,clip));
                             }
                         }
                         Hit::Space(track) => {
-                            if menu_item(ui,zh,"Add clip") {
+                            if menu_item(ui,zh,"Add clip", hints.action(Action::AddClip)) {
                                 let (start,_) = new_clip(&t,pos.x,pos.x);
                                 result = Some(json!({"op":"edit_clip","revision":doc.revision,"action":"add",
                                     "track":track.id,"start":start}));
                             }
                         }
                         Hit::Header(track) | Hit::Toggle(track,..) => {
-                            if menu_item(ui,zh,"Duplicate track") {
+                            if menu_item(ui,zh,"Duplicate track", "") {
                                 result = Some(json!({"op":"edit_track","revision":doc.revision,"action":"duplicate","track":track.id}));
                             }
-                            if project.tracks.len() > 1 && menu_item(ui,zh,"Delete track") {
+                            if project.tracks.len() > 1 && menu_item(ui,zh,"Delete track", "") {
                                 result = Some(json!({"op":"edit_track","revision":doc.revision,"action":"delete","track":track.id}));
                             }
                         }
                         Hit::None => {
-                            if menu_item(ui,zh,"Add track") {
+                            if menu_item(ui,zh,"Add track", hints.action(Action::AddTrack)) {
                                 result = Some(json!({"op":"edit_track","revision":doc.revision,"action":"add"}));
                             }
                         }
                     }
-                    if menu_item(ui,zh,"Fit timeline") { self.tracks.fit(); }
-                    self.extension_menu(ui);
+                    if menu_item(ui,zh,"Fit timeline", hints.action(Action::Fit)) { self.tracks.fit(); }
+                    self.extension_menu(ui, hints);
                 });
             }
         }

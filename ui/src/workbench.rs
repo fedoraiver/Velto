@@ -59,6 +59,7 @@ impl Studio {
             }
             None
         } else if self.extensions.pending.is_some() {
+            self.extensions.hints = actions::Hints::default();
             None
         } else {
             let result = self.extensions.shortcut(ctx, &self.desktop, &view);
@@ -253,7 +254,7 @@ impl Studio {
         ] {
             ui.menu_button(t(name), |ui| {
                 for &a in items {
-                    let hint = actions::hint(&self.desktop.keys, a);
+                    let hint = self.extensions.hints.action(a);
                     let enabled = match a {
                         Undo => self.state.can_undo,
                         Redo => self.state.can_redo,
@@ -294,7 +295,10 @@ impl Studio {
                     let active = self.desktop.workspace.active(p);
                     ui.horizontal(|ui| {
                         if ui
-                            .selectable_label(active, p.title(zh, &self.desktop.panels))
+                            .add(
+                                Button::selectable(active, p.title(zh, &self.desktop.panels))
+                                    .shortcut_text(self.extensions.hints.panel(p)),
+                            )
                             .on_hover_text(p.id())
                             .clicked()
                         {
@@ -339,7 +343,15 @@ impl Studio {
         )
         .on_hover_text(&doc.file);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button(t("Settings")).clicked() {
+            if ui
+                .button(t("Settings"))
+                .on_hover_text(
+                    self.extensions
+                        .hints
+                        .tooltip(Settings.id(), t(Settings.name())),
+                )
+                .clicked()
+            {
                 pending = Some(Settings);
             }
             let (r, _) = ui.allocate_exact_size(vec2(10., 12.), Sense::hover());
@@ -375,16 +387,17 @@ impl Studio {
             .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
+                    let tooltip = |a: Action| self.extensions.hints.tooltip(a.id(), t(a.name()));
                     ui.spacing_mut().item_spacing.x = 5.;
                     ui.add_space(3.);
                     if widgets::transport(ui, true, s.playing, theme)
-                        .on_hover_text(t(Play.name()))
+                        .on_hover_text(tooltip(Play))
                         .clicked()
                     {
                         *action = Some(Play);
                     }
                     if widgets::transport(ui, false, false, theme)
-                        .on_hover_text(t(Stop.name()))
+                        .on_hover_text(tooltip(Stop))
                         .clicked()
                     {
                         *action = Some(Stop);
@@ -393,7 +406,7 @@ impl Studio {
                     {
                         if ui
                             .selectable_label(on, t(name))
-                            .on_hover_text(t(a.name()))
+                            .on_hover_text(tooltip(a))
                             .clicked()
                         {
                             *action = Some(a);
@@ -427,8 +440,13 @@ impl Studio {
                             command =
                                 Some(json!({"op":"set_tempo","tempo":n,"revision":doc.revision}));
                         }
-                        self.tap
-                            .controls(ui, zh, doc.revision, &mut self.extensions.pending);
+                        self.tap.controls(
+                            ui,
+                            zh,
+                            doc.revision,
+                            &mut self.extensions.pending,
+                            tooltip(TapTempo),
+                        );
                         ui.colored_label(theme.muted, format!("{}/{}", p.meter.0, p.meter.1));
                     }
                     ui.separator();
@@ -471,10 +489,9 @@ impl Studio {
                             ZoomOut => "-".into(),
                             _ => t(a.name()),
                         };
-                        let hint = actions::hint(&self.desktop.keys, *a);
                         if ui
                             .add_enabled(enabled, Button::selectable(selected, name))
-                            .on_hover_text(format!("{}   {}", t(a.name()), hint))
+                            .on_hover_text(tooltip(*a))
                             .clicked()
                         {
                             if *a == TapTempo {
@@ -629,7 +646,9 @@ impl Studio {
         let t = self.desktop.theme;
         let zh = self.settings.zh;
         if let Some(view) = self.views.first() {
-            self.extensions.keyboard.status(ui, &self.desktop, view, zh);
+            self.extensions
+                .keyboard
+                .status(ui, &self.desktop, view, zh, &self.extensions.hints);
         }
         let error = self
             .offline
@@ -639,8 +658,8 @@ impl Studio {
             .or(self.settings.error.as_ref())
             .or(self.state.audio_error.as_ref());
         let mut warning = error.is_some() || self.error;
-        let message = if let Some(prefix) = self.extensions.waiting() {
-            format!("{prefix} ...     Esc  {}", tr(zh, "Cancel"))
+        let message = if let Some(label) = self.extensions.pending_label("main", zh) {
+            label
         } else if let Some(e) = error {
             e.clone()
         } else if !self.notice.is_empty() {

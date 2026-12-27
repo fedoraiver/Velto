@@ -4,6 +4,7 @@ use super::*;
 use crate::{Action, extensions::Extensions};
 use velto_protocol::conditions;
 
+#[derive(Clone, Copy)]
 pub(crate) enum Invocation<'a> {
     Local(Action),
     Engine(&'a str, &'a Value),
@@ -22,14 +23,8 @@ impl Invocation<'_> {
 }
 
 pub(super) fn registered(a: &Value) -> bool {
-    let id = a["id"].as_str().unwrap_or_default();
-    a["trusted"] != false
-        && a["enabled"] != false
-        && match a["kind"].as_str() {
-            Some("script" | "macro") => id.starts_with("user."),
-            Some("builtin") => id.starts_with("velto."),
-            _ => false,
-        }
+    crate::extensions::registered(a)
+        && (a["kind"] != "builtin" || a["id"].as_str().is_some_and(|id| id.starts_with("velto.")))
 }
 
 pub(super) fn required(schema: &Value, key: &str) -> bool {
@@ -98,6 +93,10 @@ pub(super) fn local_action(id: &str) -> Option<Action> {
 }
 
 impl Control {
+    pub(super) fn shortcut_id(&self, panel: u64) -> String {
+        format!("custom.{panel}.button.{}", self.id)
+    }
+
     pub(super) fn invoke(
         &self,
         registry: &[Value],
@@ -167,12 +166,20 @@ impl Desktop {
                 let Kind::Button { binding, .. } = &c.kind else {
                     return None;
                 };
-                if binding.key.trim().is_empty() {
+                if !binding.enabled
+                    || binding.key.trim().is_empty()
+                    || velto_protocol::keyboard::check_binding(binding).is_err()
+                {
                     return None;
                 }
                 let action = c.invoke(registry, view).ok()?;
+                if let Invocation::Local(a) = action
+                    && actions::panel(a).is_some_and(|p| self.workspace.disabled.contains(&p))
+                {
+                    return None;
+                }
                 let mut key = binding.as_ref().clone();
-                key.command = format!("custom.{id}.button.{}", c.id);
+                key.command = c.shortcut_id(id);
                 Some((key, action))
             })
             .collect()

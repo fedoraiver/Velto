@@ -59,7 +59,7 @@ In the arrangement or piano roll, **Ctrl+D** duplicates the selection, **Delete*
 - Use **File → Save as template** to name a reusable snapshot. Choose **File → New from template**, select the name, enter a new `.velto` path and click **Create project**. Use **File → New project** for a blank project.
 - **Import MIDI** replaces the current arrangement and can be undone. **Export MIDI** writes note data.
 - **Export WAV** opens the [export queue](guide.md). Choose the full mix or select tracks and buses, set the folder, names, beat range, signal path and sample rate, then click **Add to queue**. Reopen this window to check paths and progress, cancel a job or retry a failure under a new name.
-- **Settings → Appearance** controls colors, font size, spacing, corners, track and key heights, the velocity lane and mixer dimensions. Copy the theme as JSON or paste it and use **Apply JSON**.
+- In **Settings → Appearance**, use **Interface zoom** to scale the entire desktop from 75% to 200%. This setting leaves the timeline zoom unchanged. You can also adjust colors, font size, spacing, corners, track and key heights, the velocity lane and mixer dimensions. Copy the theme as JSON or paste it and use **Apply JSON**.
 - **Settings → Toolbar** lets you add, remove and reorder actions. **Mouse** controls zoom direction, right-click erase, double-click drawing, Shift snap bypass and drag sensitivity.
 - Desktop preferences save outside the project and its undo history. **Settings → General** switches the interface language. Engine diagnostics, command names and operation descriptions stay in English.
 
@@ -69,6 +69,8 @@ In the arrangement or piano roll, **Ctrl+D** duplicates the selection, **Delete*
 2. Type a key sequence, or choose **Record**, press the keys and click **Use keys**. Esc cancels recording. Separate up to eight combinations with spaces. For `ctrl+k ctrl+s`, press Ctrl+K, then Ctrl+S. You can keep Ctrl down or release it between steps.
 3. Edit `when` to limit where the shortcut works. Expand **Context keys** for the available names. Use `!`, `&&`, `||`, parentheses, `==` and `!=`. For example, `panel == piano && notesSelected && !playing` requires selected piano-roll notes and stopped or paused playback. An empty condition adds no restriction. An invalid expression or unknown key such as `!terminalFoucs` shows an error and disables that binding.
 4. Set **Priority** and click **Apply**. For identical sequences, the last matching binding at the highest priority wins. A longer enabled sequence takes priority over a shorter prefix. The status bar shows the pending keys.
+
+Menus and tooltips show the shortcuts available in the focused window for the current panel, layer and selection. Multiple sequences for one command appear separated by `/`. Click a panel tab to give it focus. After changing or removing a binding, close Settings to see the updated shortcuts. To replace a script's manifest shortcut, also turn off **Use default** under **Extensions**.
 
 The settings file stores an ordered array in `desktop.keys`. These example rows use the two default Delete bindings and add a shortcut to open Settings.
 

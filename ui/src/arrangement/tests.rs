@@ -106,11 +106,26 @@ impl Harness {
             self.viewport = ui.available_rect_before_wrap();
             let theme = Theme::default();
             command = if self.piano {
-                self.canvas
-                    .piano(ui, &self.doc, &self.status, false, &theme, 0.25)
+                self.canvas.piano(
+                    ui,
+                    &self.doc,
+                    &self.status,
+                    false,
+                    &theme,
+                    0.25,
+                    &Hints::default(),
+                )
             } else {
-                self.canvas
-                    .arrangement(ui, &self.doc, &self.status, false, &theme, 0.25, 60.)
+                self.canvas.arrangement(
+                    ui,
+                    &self.doc,
+                    &self.status,
+                    false,
+                    &theme,
+                    0.25,
+                    60.,
+                    &Hints::default(),
+                )
             };
         });
         output.textures_delta.clear();

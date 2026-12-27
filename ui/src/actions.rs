@@ -2,7 +2,7 @@ use crate::arrangement::{Canvas, Tool};
 use crate::layout::Panel;
 use egui::{Context, Event, Key, Modifiers};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use velto_protocol::{Document, Status, conditions};
 
 use Action::*;
@@ -24,14 +24,129 @@ pub fn panel(action: Action) -> Option<Panel> {
         _ => return None,
     })
 }
-pub fn hint(keys: &Keymap, action: Action) -> &str {
-    shortcut_hint(keys, action.id()).unwrap_or_default()
+
+/// Both dispatch and hints use the eligible bindings in layer order. Normalize
+/// the working copy only, preserving the user's spelling in the editor.
+pub struct Shortcuts(Vec<Keymap>);
+
+impl Shortcuts {
+    pub fn new(mut groups: Vec<Keymap>, context: &Value) -> Self {
+        for group in &mut groups {
+            group.retain_mut(|b| {
+                if !b.enabled || conditions::evaluate(&b.when, context) != Ok(true) {
+                    return false;
+                }
+                let Ok(key) = normalize(&b.key) else {
+                    return false;
+                };
+                if key
+                    .split_whitespace()
+                    .any(|s| s.rsplit('+').next() == Some("escape"))
+                {
+                    return false;
+                }
+                b.key = key;
+                true
+            });
+        }
+        Self(groups)
+    }
+
+    pub fn hints(&self) -> Hints {
+        // The first layer matching a stroke owns all its continuations.
+        let mut taken = HashSet::new();
+        let mut hints = Hints::default();
+        for group in &self.0 {
+            let mut sequences = HashMap::<&str, Matches>::new();
+            let mut prefixes = HashSet::new();
+            for b in group {
+                let key = b.key.as_str();
+                if taken.contains(key.split_whitespace().next().unwrap()) {
+                    continue;
+                }
+                for (i, _) in key.match_indices(' ') {
+                    prefixes.insert(&key[..i]);
+                }
+                sequences.entry(key).or_default().include(b);
+            }
+            for b in group {
+                let key = b.key.as_str();
+                taken.insert(key.split_whitespace().next().unwrap());
+                if !prefixes.contains(key)
+                    && let Some(m) = sequences.remove(key)
+                {
+                    for winner in m.winners() {
+                        let keys = hints.0.entry(winner.command.clone()).or_default();
+                        if keys.last().is_none_or(|last| last != key) {
+                            keys.push(key.into());
+                        }
+                    }
+                }
+            }
+        }
+        hints
+    }
 }
-pub fn shortcut_hint<'a>(keys: &'a Keymap, command: &str) -> Option<&'a str> {
-    keys.iter()
-        .filter(|b| b.enabled && b.command == command)
-        .max_by_key(|b| b.priority)
-        .map(|b| b.key.as_str())
+
+#[derive(Default)]
+pub struct Hints(HashMap<String, Vec<String>>);
+
+impl Hints {
+    pub fn command(&self, id: &str) -> String {
+        self.0
+            .get(id)
+            .map(|keys| keys.join(" / "))
+            .unwrap_or_default()
+    }
+
+    pub fn action(&self, action: Action) -> String {
+        self.command(action.id())
+    }
+
+    pub fn panel(&self, p: Panel) -> String {
+        CATALOG
+            .iter()
+            .find(|(a, _, _)| panel(*a) == Some(p))
+            .map(|(a, _, _)| self.action(*a))
+            .unwrap_or_default()
+    }
+
+    pub fn tooltip(&self, id: &str, title: impl Into<String>) -> String {
+        let title = title.into();
+        let keys = self.command(id);
+        if keys.is_empty() {
+            title
+        } else {
+            format!("{title}   {keys}")
+        }
+    }
+}
+
+// Press and hold compete for the same edge. A tap-hold also owns key-up.
+#[derive(Default)]
+struct Matches<'a> {
+    down: Option<&'a Binding>,
+    release: Option<&'a Binding>,
+}
+
+impl<'a> Matches<'a> {
+    fn include(&mut self, b: &'a Binding) {
+        let edge = if b.trigger == Trigger::Release {
+            &mut self.release
+        } else {
+            &mut self.down
+        };
+        if edge.is_none_or(|prior| b.priority >= prior.priority) {
+            *edge = Some(b);
+        }
+    }
+
+    fn winners(self) -> impl Iterator<Item = &'a Binding> {
+        let release = self
+            .release
+            .filter(|_| self.down.is_none_or(|b| b.tap_hold.is_none()));
+        self.down.into_iter().chain(release)
+    }
 }
 pub fn toolbar() -> Vec<Action> {
     vec![Undo, Redo, AddTrack, Select, Draw, Erase, Fit, Quantize]
@@ -140,8 +255,12 @@ impl Chords {
     pub fn clear(&mut self) {
         self.pending.clear();
     }
+    #[cfg(test)]
     pub fn waiting(&self) -> Option<&str> {
         self.pending.values().map(|p| p.prefix.as_str()).next()
+    }
+    pub fn prefix(&self, window: &str) -> Option<&str> {
+        self.pending.get(window).map(|p| p.prefix.as_str())
     }
     pub fn waiting_in(&self, window: &str) -> bool {
         self.pending.contains_key(window)
@@ -166,7 +285,7 @@ impl Chords {
     // continuation can only narrow the original candidates.
     pub fn press(
         &mut self,
-        groups: &[Keymap],
+        shortcuts: &Shortcuts,
         context: &Value,
         time: f64,
         logical: &str,
@@ -180,26 +299,21 @@ impl Chords {
         let step = prior
             .as_ref()
             .map_or(0, |p| p.prefix.split_whitespace().count());
-        for group in groups {
+        for group in &shortcuts.0 {
             let mut longer = vec![];
-            let mut exact = vec![];
+            let mut exact = Matches::default();
             for b in group {
-                if !b.enabled || prior.as_ref().is_some_and(|p| !p.candidates.contains(b)) {
+                if prior.as_ref().is_some_and(|p| !p.candidates.contains(b)) {
                     continue;
                 }
-                let Ok(sequence) = normalize(&b.key) else {
-                    continue;
-                };
-                let mut keys = sequence.split_whitespace();
-                if keys.nth(step) != Some(if b.physical { physical } else { logical })
-                    || conditions::evaluate(&b.when, context) != Ok(true)
-                {
+                let mut keys = b.key.split_whitespace();
+                if keys.nth(step) != Some(if b.physical { physical } else { logical }) {
                     continue;
                 }
                 if keys.next().is_some() {
                     longer.push(b.clone())
                 } else {
-                    exact.push(b.clone())
+                    exact.include(b)
                 }
             }
             if !longer.is_empty() {
@@ -217,9 +331,8 @@ impl Chords {
                 );
                 return Some(vec![]);
             }
-            if !exact.is_empty() {
-                exact.sort_by_key(|b| b.priority);
-                return Some(exact);
+            if exact.down.is_some() || exact.release.is_some() {
+                return Some(exact.winners().cloned().collect());
             }
         }
         prior.map(|_| vec![])
@@ -238,9 +351,15 @@ impl Chords {
             return None;
         }
         let key = normalize(stroke?).ok()?;
-        self.press(std::slice::from_ref(keys), context, time, &key, &key)?
-            .pop()
-            .map(|b| b.command)
+        self.press(
+            &Shortcuts::new(vec![keys.clone()], context),
+            context,
+            time,
+            &key,
+            &key,
+        )?
+        .pop()
+        .map(|b| b.command)
     }
 }
 

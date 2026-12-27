@@ -281,6 +281,9 @@ impl Node {
                         if r.clicked() {
                             *active = p;
                         }
+                        if r.hovered() || r.clicked() {
+                            state.tab = Some((p, r.clone()));
+                        }
                         if r.drag_started() {
                             state.drag = Some(p);
                         }
@@ -391,12 +394,14 @@ struct Render<'a> {
     zones: Vec<(Rect, Vec<Panel>)>,
     op: Option<Op>,
     drag: Option<Panel>,
+    tab: Option<(Panel, Response)>,
 }
 #[derive(Default)]
 pub struct Interaction {
     pub drag: Option<Panel>,
     pub zones: Vec<(Rect, Vec<Panel>)>,
     pub op: Option<Op>,
+    pub tab: Option<(Panel, Response)>,
 }
 impl Workspace {
     pub fn preset(focus: Panel) -> Self {
@@ -622,6 +627,7 @@ impl Workspace {
             zones: vec![],
             op: None,
             drag: state.drag,
+            tab: None,
         };
         if let Some(root) = &mut self.root {
             if let Some(p) = self.maximized
@@ -645,6 +651,7 @@ impl Workspace {
             state.op = Some(op);
         }
         state.drag = render.drag;
+        state.tab = render.tab;
         state.zones = render.zones;
         render.jobs
     }

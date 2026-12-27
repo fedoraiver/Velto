@@ -1,6 +1,6 @@
 //! The engine owns the trusted action registry. UI preferences only reference IDs.
 use crate::{
-    actions::{self, Action, Binding, Chords, Keymap},
+    actions::{self, Action, Binding, Chords, Hints, Keymap, Shortcuts},
     keyboard::Keyboard,
     preferences::Desktop,
     tr,
@@ -38,6 +38,7 @@ pub struct Extensions {
     pub tasks: Vec<Value>,
     arguments: BTreeMap<String, String>,
     chords: Chords,
+    pub hints: Hints,
     pub keyboard: Keyboard,
     search: String,
     message: String,
@@ -46,8 +47,18 @@ pub struct Extensions {
 fn text<'a>(a: &'a Value, k: &str) -> &'a str {
     a[k].as_str().unwrap_or_default()
 }
+pub(crate) fn registered(a: &Value) -> bool {
+    let id = text(a, "id");
+    a["trusted"] != false
+        && a["enabled"] != false
+        && match text(a, "kind") {
+            "script" | "macro" => id.starts_with("user."),
+            "builtin" => !id.is_empty() && !id.starts_with("user."),
+            _ => false,
+        }
+}
 fn installed(a: &Value) -> bool {
-    matches!(text(a, "kind"), "script" | "macro") && text(a, "id").starts_with("user.")
+    matches!(text(a, "kind"), "script" | "macro") && registered(a)
 }
 pub(crate) fn defaults_for(action: &Value) -> Value {
     let mut values = json!({});
@@ -76,8 +87,20 @@ pub(crate) fn defaults_for(action: &Value) -> Value {
 }
 
 impl Extensions {
+    #[cfg(test)]
     pub fn waiting(&self) -> Option<&str> {
         self.chords.waiting()
+    }
+    pub fn prefix(&self, window: &str) -> Option<&str> {
+        self.chords.prefix(window)
+    }
+    pub fn pending_label(&self, window: &str, zh: bool) -> Option<String> {
+        let prefix = self.prefix(window)?;
+        Some(format!(
+            "{prefix} ...     {}  {}",
+            Key::Escape.symbol_or_name(),
+            tr(zh, "Cancel")
+        ))
     }
     pub fn activate_layer(&mut self, d: &Desktop, window: &str, layer: &str) {
         self.chords.cancel(window);
@@ -85,9 +108,14 @@ impl Extensions {
     }
     pub fn clear_pending(&mut self) {
         self.chords.clear();
+        self.hints = Hints::default();
     }
     pub fn queue(&mut self, id: &str) {
-        if let Some(a) = self.registry.iter().find(|a| text(a, "id") == id) {
+        if let Some(a) = self
+            .registry
+            .iter()
+            .find(|a| text(a, "id") == id && registered(a))
+        {
             let parsed = self
                 .arguments
                 .get(id)
@@ -110,7 +138,11 @@ impl Extensions {
         }
         if let Some(a) = self.registry.iter().find(|a| text(a, "id") == b.command) {
             // A binding may narrow an installed command's condition, never replace it.
-            conditions::evaluate(text(a, "when"), context) == Ok(true)
+            registered(a)
+                && a.get("when").is_none_or(|rule| {
+                    rule.as_str()
+                        .is_some_and(|s| conditions::evaluate(s, context) == Ok(true))
+                })
         } else {
             actions::resolve(&b.command).is_some()
         }
@@ -122,6 +154,7 @@ impl Extensions {
             for a in self.registry.iter().filter(|a| installed(a)) {
                 let command = text(a, "id");
                 if text(a, "shortcut").is_empty()
+                    || a.get("when").is_some_and(|v| !v.is_string())
                     || !d
                         .placements
                         .get(command)
@@ -139,11 +172,33 @@ impl Extensions {
                 });
             }
         }
-        bindings.extend(group.iter().filter(|b| self.allowed(b, context)).cloned());
+        bindings.extend(
+            group
+                .iter()
+                .filter(|b| {
+                    self.allowed(b, context)
+                        && actions::resolve(&b.command)
+                            .and_then(actions::panel)
+                            .is_none_or(|p| !d.workspace.disabled.contains(&p))
+                })
+                .cloned(),
+        );
         bindings
     }
 
+    fn shortcuts(&self, d: &Desktop, context: &Value, buttons: &Keymap) -> (Shortcuts, bool) {
+        let (groups, block) = self.keyboard.groups(d, context, |group| {
+            let mut keys = self.bindings(d, context, group);
+            if std::ptr::eq(group, &d.keys) {
+                keys.extend_from_slice(buttons);
+            }
+            keys
+        });
+        (Shortcuts::new(groups, context), block)
+    }
+
     pub fn shortcut(&mut self, ctx: &Context, d: &Desktop, context: &Value) -> Option<Action> {
+        self.hints = Hints::default();
         let window = context["window"].as_str()?;
         let time = ctx.input(|i| i.time);
         let continuing = self.chords.waiting_in(window);
@@ -163,7 +218,8 @@ impl Extensions {
             self.keyboard.cancel(window);
             return None;
         }
-        let mut buttons = d.panel_shortcuts(&self.registry, context);
+        let buttons = d.panel_shortcuts(&self.registry, context);
+        let button_keys = buttons.iter().map(|(b, _)| b.clone()).collect();
         self.keyboard.advance_holds(d, context, time, false);
         let mut action = None;
         ctx.input_mut(|input| {
@@ -199,13 +255,7 @@ impl Extensions {
                     return !self.keyboard.reset(window);
                 } else {
                     self.keyboard.advance_holds(d, context, time, true);
-                    let (keys, block) = self.keyboard.groups(d, context, |group| {
-                        let mut keys = self.bindings(d, context, group);
-                        if std::ptr::eq(group, &d.keys) {
-                            keys.extend(buttons.iter().map(|(b, _)| b.clone()));
-                        }
-                        keys
-                    });
+                    let (keys, block) = self.shortcuts(d, context, &button_keys);
                     let Some(matches) = self.chords.press(
                         &keys,
                         context,
@@ -222,8 +272,9 @@ impl Extensions {
                     self.keyboard.down(d, context, physical, matches, time)
                 };
                 if let Some(b) = binding {
-                    if let Some(index) = buttons.iter().position(|(k, _)| k.command == b.command) {
-                        action = buttons.remove(index).1.dispatch(self, context);
+                    if let Some((_, button)) = buttons.iter().find(|(k, _)| k.command == b.command)
+                    {
+                        action = button.dispatch(self, context);
                     } else if !self.allowed(&b, context) {
                         return false;
                     } else if let Some(local) = actions::resolve(&b.command) {
@@ -240,6 +291,8 @@ impl Extensions {
         if let Some(delay) = self.keyboard.next_hold(window, time) {
             ctx.request_repaint_after(delay);
         }
+        // A down, release or tap-hold may have changed the active layer.
+        self.hints = self.shortcuts(d, context, &button_keys).0.hints();
         action
     }
 
@@ -257,7 +310,7 @@ impl Extensions {
             if d.placements.get(id).is_some_and(|p| p.toolbar)
                 && ui
                     .button(text(a, "name"))
-                    .on_hover_text(text(a, "description"))
+                    .on_hover_text(self.hints.tooltip(id, text(a, "description")))
                     .clicked()
             {
                 run = Some(id.to_owned());
@@ -290,18 +343,8 @@ impl Extensions {
                     continue;
                 }
                 found = true;
-                let key = actions::shortcut_hint(&d.keys, id).unwrap_or_else(|| {
-                    if d.placements
-                        .get(id)
-                        .is_some_and(|p| !p.use_default_shortcut)
-                    {
-                        ""
-                    } else {
-                        text(a, "shortcut")
-                    }
-                });
                 if ui
-                    .add(Button::new(name).shortcut_text(key))
+                    .add(Button::new(name).shortcut_text(self.hints.command(id)))
                     .on_hover_text(format!("{id}\n{}", text(a, "description")))
                     .clicked()
                 {
@@ -470,7 +513,7 @@ impl Extensions {
             .chain(
                 self.registry
                     .iter()
-                    .filter(|a| actions::resolve(text(a, "id")).is_none())
+                    .filter(|a| registered(a) && actions::resolve(text(a, "id")).is_none())
                     .map(|a| (text(a, "id").into(), text(a, "name").into())),
             )
             .collect()
@@ -544,6 +587,129 @@ mod tests {
             ..Default::default()
         });
         (e, d)
+    }
+
+    #[test]
+    fn every_desktop_command_and_panel_follows_the_current_window_bindings() {
+        let mut e = Extensions::default();
+        let mut d = Desktop::default();
+        let mut view = input();
+        view["window"] = json!("detached:piano");
+        let ctrl = |k| key(k, true, true, false);
+        for &(a, _, _) in actions::CATALOG {
+            d.keys = vec![Binding {
+                key: "Ctrl+K Ctrl+J".into(),
+                command: a.id().into(),
+                when: "window == 'detached:piano' && pianoRollFocus".into(),
+                ..Default::default()
+            }];
+            assert_eq!(dispatch(&mut e, &d, &input(), vec![ctrl(Key::K)]), None);
+            assert_eq!(e.hints.action(a), "");
+            assert_eq!(e.prefix("main"), None);
+            assert_eq!(dispatch(&mut e, &d, &view, vec![ctrl(Key::K)]), None);
+            assert_eq!(e.prefix("detached:piano"), Some("ctrl+k"));
+            assert_eq!(e.prefix("main"), None);
+            assert_eq!(e.hints.action(a), "ctrl+k ctrl+j");
+            if let Some(p) = actions::panel(a) {
+                assert_eq!(e.hints.panel(p), "ctrl+k ctrl+j");
+            }
+            assert_eq!(dispatch(&mut e, &d, &view, vec![ctrl(Key::J)]), Some(a));
+            d.keys.clear();
+            assert_eq!(
+                dispatch(&mut e, &d, &view, vec![ctrl(Key::K), ctrl(Key::J)]),
+                None
+            );
+            assert_eq!(e.hints.tooltip(a.id(), a.name()), a.name());
+            assert!(e.pending.is_none());
+        }
+    }
+
+    #[test]
+    fn hints_follow_layer_precedence_prefixes_conditions_and_release_ownership() {
+        let mut e = Extensions::default();
+        let mut d = Desktop {
+            keys: serde_json::from_value(json!([
+                {"key":"f7","command":"layer.hold","args":{"layer":"mix"}},
+                {"key":"j","command":"velto.mixer"},
+                {"key":"q w","command":"velto.mixer"},
+                {"key":"j k","command":"velto.piano","when":"notesSelected"},
+                {"key":"u","command":"velto.mixer","enabled":false},
+                {"key":"u","command":"velto.mixer","when":"!misspelled"},
+                {"key":"a","command":"velto.mixer","priority":1},
+                {"key":"a","command":"velto.piano","priority":1},
+                {"key":"a","command":"velto.mixer","trigger":"release"},
+                {"key":"s","command":"velto.mixer","tap_hold":{"layer":"mix"}},
+                {"key":"s","command":"velto.piano","trigger":"release"}
+            ]))
+            .unwrap(),
+            layers: serde_json::from_value(json!([{"id":"mix","bindings":[
+                {"key":"q e","command":"velto.browser"}
+            ]}]))
+            .unwrap(),
+            ..Default::default()
+        };
+        let mut view = input();
+        let down = |k| key(k, false, true, false);
+        let up = |k| key(k, false, false, false);
+        assert_eq!(
+            dispatch(&mut e, &d, &view, vec![down(Key::A)]),
+            Some(Action::Piano)
+        );
+        assert_eq!(e.hints.action(Action::Mixer), "q w / a / s");
+        assert_eq!(e.hints.action(Action::Piano), "j k / a");
+        assert_eq!(
+            dispatch(&mut e, &d, &view, vec![up(Key::A)]),
+            Some(Action::Mixer)
+        );
+        assert_eq!(dispatch(&mut e, &d, &view, vec![down(Key::F7)]), None);
+        assert_eq!(e.hints.action(Action::Mixer), "a / s");
+        assert_eq!(e.hints.action(Action::Browser), "q e");
+        assert_eq!(
+            dispatch(&mut e, &d, &view, vec![down(Key::Q), down(Key::W)]),
+            None
+        );
+        view["notesSelected"] = json!(false);
+        dispatch(&mut e, &d, &view, vec![up(Key::F7)]);
+        assert_eq!(e.hints.action(Action::Mixer), "j / q w / a / s");
+        assert_eq!(e.hints.action(Action::Browser), "");
+        d.workspace
+            .apply(crate::layout::Op::Hide(crate::Panel::Mixer));
+        d.workspace.disabled.push(crate::Panel::Mixer);
+        assert_eq!(dispatch(&mut e, &d, &view, vec![down(Key::J)]), None);
+        assert_eq!(e.hints.action(Action::Mixer), "");
+    }
+
+    #[test]
+    fn manifest_and_custom_shortcuts_share_conditions_and_revocation() {
+        let (mut e, mut d) = setup();
+        let id = "user.humanize_notes";
+        let c = input();
+        let ctrl = |k| key(k, true, true, false);
+        d.keys.push(Binding {
+            command: id.into(),
+            key: "ctrl+h".into(),
+            ..Default::default()
+        });
+        dispatch(&mut e, &d, &c, vec![]);
+        assert_eq!(e.hints.command(id), "ctrl+k ctrl+s / ctrl+h");
+        d.placements
+            .entry(id.into())
+            .or_default()
+            .use_default_shortcut = false;
+        dispatch(&mut e, &d, &c, vec![ctrl(Key::K), ctrl(Key::S)]);
+        assert_eq!(e.hints.command(id), "ctrl+h");
+        assert!(e.pending.is_none());
+        dispatch(&mut e, &d, &c, vec![ctrl(Key::H)]);
+        assert_eq!(e.pending.take().unwrap()["id"], id);
+        d.placements.clear();
+        for flag in ["enabled", "trusted"] {
+            dispatch(&mut e, &d, &c, vec![ctrl(Key::K)]);
+            e.registry[0][flag] = json!(false);
+            dispatch(&mut e, &d, &c, vec![ctrl(Key::S), ctrl(Key::H)]);
+            assert!(e.pending.is_none());
+            assert_eq!(e.hints.command(id), "");
+            e.registry[0][flag] = json!(true);
+        }
     }
 
     #[test]

@@ -13,6 +13,19 @@ struct Config {
     layers: Vec<Layer>,
 }
 
+fn binding_title(b: &Binding, command: &str) -> String {
+    let mut title = command.to_owned();
+    if b.command.starts_with("layer.")
+        && let Some(layer) = b.args["layer"].as_str()
+    {
+        title.push_str(&format!(" → {layer}"));
+    }
+    if let Some(hold) = &b.tap_hold {
+        title.push_str(&format!(" / layer.hold → {}", hold.layer));
+    }
+    title
+}
+
 impl Config {
     fn read(d: &Desktop) -> Self {
         Self {
@@ -161,7 +174,7 @@ impl Editor {
             });
         } else {
             ui.weak(t(
-                "F8 toggles Piano. Hold F9 for Drums. Esc returns to Default.",
+                "Select a key to edit its bindings. Choose a layer command to switch layers.",
             ));
         }
         ui.separator();
@@ -301,12 +314,8 @@ impl Editor {
                         .iter()
                         .find(|(id, _)| *id == b.command)
                         .map_or(&b.command, |(_, n)| n);
-                    let hold = b
-                        .tap_hold
-                        .as_ref()
-                        .map_or(String::new(), |h| format!(" / layer.hold → {}", h.layer));
-                    let label =
-                        format!("{}    {}{}    {}   {}", b.key, name, hold, b.label, b.when);
+                    let name = binding_title(b, name);
+                    let label = format!("{}    {}    {}   {}", b.key, name, b.label, b.when);
                     if !format!("{label} {} {}", b.command, b.id)
                         .to_lowercase()
                         .contains(&term)
@@ -439,9 +448,9 @@ impl Editor {
                                 tr(zh, "Right-click to audition")
                             ));
                         } else {
-                            response
-                                .clone()
-                                .on_hover_text(b.map_or(key, |b| b.command.as_str()));
+                            response.clone().on_hover_text(
+                                b.map_or_else(|| key.to_owned(), |b| binding_title(b, &b.command)),
+                            );
                         }
                         if response.clicked() {
                             let mut edit = Edit::new(bindings, &key.to_lowercase(), index);
@@ -706,7 +715,7 @@ impl Edit {
             ui.add(
                 TextEdit::singleline(&mut b.key)
                     .desired_width(128.)
-                    .hint_text("ctrl+k ctrl+s"),
+                    .hint_text(t("Key sequence")),
             );
             ui.selectable_value(&mut b.physical, true, t("Physical"));
             ui.selectable_value(&mut b.physical, false, t("Logical"));

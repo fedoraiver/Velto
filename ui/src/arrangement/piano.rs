@@ -142,6 +142,7 @@ impl Canvas {
         Some(request)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn piano(
         &mut self,
         ui: &mut Ui,
@@ -150,6 +151,7 @@ impl Canvas {
         zh: bool,
         theme: &Theme,
         grid: f64,
+        hints: &Hints,
     ) -> Option<Value> {
         let Some((track, clip)) = selected(doc, status) else {
             self.opened = None;
@@ -360,7 +362,8 @@ impl Canvas {
                             } else {
                                 std::slice::from_ref(&index)
                             };
-                            if menu_item(ui, zh, "Duplicate notes") {
+                            if menu_item(ui, zh, "Duplicate notes", hints.action(Action::Duplicate))
+                            {
                                 result = Some(note_request(
                                     doc.revision,
                                     "duplicate",
@@ -369,7 +372,8 @@ impl Canvas {
                                     indices,
                                 ));
                             }
-                            if menu_item(ui, zh, "Delete notes") {
+                            if menu_item(ui, zh, "Delete notes", hints.action(Action::DeleteNotes))
+                            {
                                 result = Some(note_request(
                                     doc.revision,
                                     "delete",
@@ -378,14 +382,21 @@ impl Canvas {
                                     indices,
                                 ));
                             }
-                            if grid > 0. && menu_item(ui, zh, "Quantize notes") {
+                            if grid > 0.
+                                && menu_item(
+                                    ui,
+                                    zh,
+                                    "Quantize notes",
+                                    hints.action(Action::Quantize),
+                                )
+                            {
                                 let mut cmd =
                                     note_request(doc.revision, "quantize", track, clip, indices);
                                 cmd["grid"] = json!(grid);
                                 result = Some(cmd);
                             }
                         }
-                        Target::Space if menu_item(ui, zh, "Add note") => {
+                        Target::Space if menu_item(ui, zh, "Add note", "") => {
                             result = Some(add_note(
                                 doc.revision,
                                 track,
@@ -395,13 +406,13 @@ impl Canvas {
                         }
                         _ => (),
                     }
-                    if menu_item(ui, zh, "Select all notes") {
+                    if menu_item(ui, zh, "Select all notes", hints.action(Action::SelectAll)) {
                         self.select_all(doc, status);
                     }
-                    if menu_item(ui, zh, "Fit piano roll") {
+                    if menu_item(ui, zh, "Fit piano roll", hints.action(Action::Fit)) {
                         self.opened = None;
                     }
-                    self.extension_menu(ui);
+                    self.extension_menu(ui, hints);
                 });
             }
         }
