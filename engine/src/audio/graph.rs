@@ -1,7 +1,7 @@
 //! Resolve track connections on the control thread, then compile a serial
 //! schedule. Every node owns its state and destination indices remain stable
 //! until the entire playback plan is replaced.
-use super::{Click, MAX_VOICES, Note, Project, Status, frame_at, live};
+use super::{Click, MAX_VOICES, Note, Project, Status, live};
 use crate::model::Track;
 use std::collections::BTreeMap;
 
@@ -238,7 +238,6 @@ impl Graph {
             .iter()
             .map(|&i| Channel::new(i, &p.tracks[i], routing.outputs[i].map(|j| slots[j])))
             .collect();
-        let unit = p.seconds_per_beat();
         let mut routes = BTreeMap::new();
         let mut notes = Vec::new();
         for &index in &order {
@@ -249,8 +248,8 @@ impl Graph {
             routes.insert(live::TrackId::new(&t.id), slots[index]);
             for clip in &t.clips {
                 for note in &clip.notes {
-                    let start = frame_at((clip.start + note.start) * unit, rate);
-                    let end = frame_at((clip.start + note.start + note.length) * unit, rate);
+                    let start = p.frame_at(clip.start + note.start, rate);
+                    let end = p.frame_at(clip.start + note.start + note.length, rate);
                     if end <= start || note.velocity == 0 {
                         continue;
                     }
@@ -283,10 +282,7 @@ impl Graph {
         }
         let master = Master {
             gain: 10f32.powf(state.master_gain / 20.),
-            click: state.metronome.then_some(Click {
-                frames_per_beat: unit * rate,
-                beats_per_bar: p.meter.0,
-            }),
+            click: state.metronome.then(|| Click::compile(p, rate)),
         };
         let schedule = SerialSchedule::compile(&channels);
         Ok(Self {

@@ -9,6 +9,7 @@ fn studio() -> Studio {
             source: String::new(),
             error: None,
             project: Some(velto_protocol::Project {
+                time_map: Default::default(),
                 title: "Example".into(),
                 tempo: 108.,
                 meter: (4, 4),

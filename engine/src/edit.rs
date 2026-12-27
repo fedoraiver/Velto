@@ -1,9 +1,11 @@
 //! Narrow source edits keep comments, CRLF, property order and untouched blocks byte-for-byte.
 mod clips;
 mod notes;
+mod time_map;
 
 pub use clips::clip;
 pub use notes::{note, note_batch};
+pub use time_map::time_map;
 
 use crate::{
     api::{TrackAction, TrackEdit},
@@ -86,6 +88,11 @@ impl<'a> Text<'a> {
 // The first token and the last argument on unquoted commands end before a comment.
 fn code(line: &str) -> &str {
     line.split_once("//").map_or(line, |(head, _)| head).trim()
+}
+
+fn project_position(project: &Project, start: f64) -> String {
+    let (bar, beat) = project.bar_position(start);
+    format!("{bar}:{beat}")
 }
 
 fn replace_body(line: &str, body: &str) -> String {

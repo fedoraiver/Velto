@@ -56,6 +56,21 @@ class Snapshot(Mapping):
         raise AttributeError("Snapshots are read-only.")
 
 
+def _read(method, params):
+    request = dict(jsonrpc="2.0", id=2, method=method, params=params)
+    wire = json.dumps(request, allow_nan=False).encode()
+    if len(wire) > 4096:
+        raise ValueError("Script query exceeds 4096 bytes")
+    # Regular stdout is captured for logs during run().
+    output = sys.__stdout__.buffer
+    output.write(wire + b"\n")
+    output.flush()
+    response = json.loads(sys.stdin.buffer.readline())
+    if "error" in response:
+        raise ValueError(response["error"]["message"])
+    return Snapshot(response["result"])
+
+
 class Events(Snapshot):
     """Read live notifications independently of the immutable project snapshot."""
 
@@ -66,18 +81,7 @@ class Events(Snapshot):
             raise ValueError("Use a list of event topics")
         params = dict(since=self.cursor if since is None else since, limit=limit,
                       topics=topics, exclude_origin=exclude_origin)
-        request = dict(jsonrpc="2.0", id=2, method="events/read", params=params)
-        wire = json.dumps(request, allow_nan=False).encode()
-        if len(wire) > 4096:
-            raise ValueError("Event query exceeds 4096 bytes")
-        # Regular stdout is captured for logs during run().
-        output = sys.__stdout__.buffer
-        output.write(wire + b"\n")
-        output.flush()
-        response = json.loads(sys.stdin.buffer.readline())
-        if "error" in response:
-            raise ValueError(response["error"]["message"])
-        return Snapshot(response["result"])
+        return _read("events/read", params)
 
     def subscribe(self, *, topics=None, since=None, exclude_origin=None, min_interval_ms=0):
         """Create a local cursor. Only poll() uses a read from this job's budget."""
@@ -287,6 +291,12 @@ class Context(Snapshot):
         object.__setattr__(self, "_queue", queue)
         object.__setattr__(self, "_logs", [])
         object.__setattr__(self, "_active", False)
+
+    def convert_time(self, **position):
+        """Convert a position against this invocation's project revision."""
+        if "project" not in self:
+            raise PermissionError("Time conversion requires project.read and a valid project.")
+        return _read("time/convert", position)
 
     @contextmanager
     def transaction(self, label="Script edits"):

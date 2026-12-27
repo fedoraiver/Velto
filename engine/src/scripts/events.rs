@@ -1,5 +1,5 @@
-//! A script can request a page on its existing private pipes. The only
-//! intermediate RPC is events/read. The control thread owns all filtering.
+//! Scripts can request bounded reads on their private pipes. The control
+//! thread checks the permission for each method before returning data.
 use super::*;
 use serde::Deserialize;
 use std::io::{BufRead, BufReader};
@@ -17,8 +17,13 @@ pub struct Query {
     pub limit: usize,
 }
 
+pub enum ReadQuery {
+    Events(Query),
+    Time(crate::api::TimeQuery),
+}
+
 pub struct Request {
-    pub query: Query,
+    pub query: ReadQuery,
     pub reply: SyncSender<Value>,
 }
 
@@ -42,13 +47,14 @@ pub(super) fn exchange(
             return Ok(line);
         }
         let mut rpc: Value = serde_json::from_slice(&line)?;
-        if rpc["method"] != "events/read" {
-            return Ok(line);
-        }
+        let query = match rpc["method"].as_str() {
+            Some("events/read") => ReadQuery::Events(serde_json::from_value(rpc["params"].take())?),
+            Some("time/convert") => ReadQuery::Time(serde_json::from_value(rpc["params"].take())?),
+            _ => return Ok(line),
+        };
         if n == MAX_READS || rpc["jsonrpc"] != "2.0" || rpc["id"] != 2 {
-            return Err(io::Error::other("Invalid or excessive event reads"));
+            return Err(io::Error::other("Invalid or excessive script reads"));
         }
-        let query = serde_json::from_value(rpc["params"].take())?;
         let (reply, rx) = mpsc::sync_channel(1);
         requests
             .try_send(Request { query, reply })

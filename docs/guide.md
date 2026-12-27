@@ -106,7 +106,8 @@ Write one command per line. Blank lines, indentation, and `//` comments outside 
 | --- | --- |
 | Header | Start with `velto 1`. Write `title`, `tempo`, `meter`, and `bars` once each in any order. Tempo ranges from 20 to 400 BPM. The meter numerator ranges from 1 to 32 and the denominator must be 1, 2, 4, 8, or 16. A project spans 1 to 4,096 bars. |
 | Section | `section start_bar "name"` places a marker at the start of a bar. Each bar can have one marker. |
-| Pattern | Open a block of `note` and `step` commands with `pattern id bars` (1 to 4,096 whole bars) or `pattern id beats length` (a positive beat count up to 4,096 bars). For example, `pattern fill beats 2.75` lasts 2¾ beats. Close the block with `end`. |
+| Time map | `tempo_point id bar:beat bpm [curve]` uses `step` or `linear`. `meter_point id bar numerator/denominator` starts a new meter on a bar boundary. Both follow the header limits. |
+| Pattern | Open a block of `note` and `step` commands with `pattern id bars` (1 to 4,096 whole bars) or `pattern id beats length` (a positive beat count up to 131,072). For example, `pattern fill beats 2.75` lasts 2¾ beats. Close the block with `end`. |
 | Note | `note bar:beat pitch duration [velocity] [id key]` accepts a pitch such as `C4`, `F#3`, `Bb2`, or a MIDI number from 0 to 127. Join pitches with `+` to play them together. Duration is a positive number of beats. The note must end within the pattern. |
 | Step sequence | `step pitch "x... .... .... ...." [velocity] [id key]` divides the entire pattern into equal cells, ignoring whitespace. Each `x` plays for half a cell and each `.` is a rest. Both `note` and `step` accept velocities from 1 to 127, defaulting to 96. |
 | Track | Open with `track id "name"` and close with `end`. Each optional property can appear once on its own line. Choose `sine`, `triangle`, `saw`, `square`, or `noise` for `sound`. Use `#RRGGBB` for `color`. Set `gain` from −90 to +12 dB, `pan` from −1 to 1, and `mute` or `solo` to `true` or `false`. |
@@ -163,7 +164,9 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `validate` | `source` | Checks the text without writing it. Returns `valid: true`, the track count in `tracks`, and the bar count in `bars`. |
 | `apply` | `revision, source` | Validates and saves the complete source. Use it to repair a file that failed to parse on first load. |
 | `replace` | `revision, from, to` | Replaces a literal string. `from` must be nonempty and occur exactly once. |
-| `set_tempo` | `revision, tempo` | Sets the tempo to 20–400 BPM. |
+| `set_tempo` | `revision, tempo` | Sets the initial tempo to 20–400 BPM. |
+| `edit_time_map` | `revision, changes` | Adds, updates or deletes tempo and meter points in one undo step. |
+| `convert_time` | `beat?, seconds?, frame?, bar?, beat_in_bar?, sample_rate?` | Converts one position without changing the playhead or project. |
 | `set_track` | `revision, track, mute?, solo?, gain?, pan?` | Supply at least one mix setting for the track ID. Use Booleans for `mute` and `solo`, −90 to +12 dB for `gain`, and −1 to 1 for `pan`. |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | Add, update, duplicate, or delete a track. The final track position is zero-based. Use `@master` to restore direct master output. |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?` | Add, update, duplicate, delete, trim or split a clip. Move or copy across tracks with `target_track`. Apply relative transposition in semitones. |
@@ -189,6 +192,38 @@ In `get`, `sync`, `get_settings`, and `set_settings`, `result.settings.language`
 Successful project edits, selections, and playback commands return the same fields as `status`. The `status` object reports `beat`, `playing`, `looping`, `loop_start`, `loop_end`, `metronome`, `master_gain`, `track`, `clip`, `can_undo`, `can_redo`, and `audio_error`. Stereo levels appear in `peaks` for the master and `track_peaks` in project track order. The `document` object contains the file path in `file`, the `revision`, the text in `source`, the last valid project in `project`, and any diagnostic in `error`.
 
 Add `-Actions <manifest>` to the launcher or pass `--actions <manifest>` directly to the engine after reviewing the code. The `extensions` field of `describe` lists approved MCP tools. The desktop publishes focus and selection for each window via `sync.view` and requests changes using `cursor` and `catalog`. The MCP bridge sets the origin to `mcp` and rejects desktop snapshots. See [Automation](automation.md) for examples and limits.
+
+### Tempo ramps and meter changes
+
+Open **Transport → Time map**. The graph shows the saved tempo against quarter notes, with vertical lines at meter changes and the playhead. Use **+ Tempo point** to set a target BPM, bar and beat. Check **Linear ramp** to reach that BPM gradually. Leave it clear for a jump. Use **+ Meter change** to choose a bar and time signature. **Apply time map** commits the draft in one undo step. The editable BPM and Tap Tempo still set the initial tempo. The second BPM readout follows the playhead.
+
+Try these top-level lines in a project with at least four bars, an initial tempo of 120 BPM and a 4/4 header.
+
+```text
+tempo_point rise 2:1 180 linear
+meter_point compound 3 6/8
+tempo_point return 4:1 120 step
+```
+
+The first four beats accelerate from 120 to 180 BPM. Bar 3 starts at beat 8. Its six eighth notes span three quarter notes, so bar 4 starts at beat 14 and quarter note 11. At this boundary the tempo returns to 120 BPM. A ramp varies BPM linearly with quarter-note distance, including across denominator changes. Elapsed seconds integrate the changing beat duration. A step holds the previous BPM until the target. The final tempo continues to the end.
+
+- **Positions.** Meter changes take effect on the first beat of bars 2 through `bars`. Tempo points must follow `1:1` and may reach beat 1 of the bar just past the last bar. IDs are unique across both kinds. Use at most 16,384 points, one per kind at a given position. Sections, tempo points and clip starts stay at their written bar positions. A meter edit fails if it invalidates a position or leaves a clip past the project end.
+- **Patterns.** A reusable pattern always counts local bars using the header numerator. Its notes and repeats retain their lengths in beats. At each placement, the active denominator determines how long each beat lasts. For `edit_clip`, `bars` sums the widths of consecutive project bars starting with the bar containing the placement. Use `length` for an exact beat count.
+- **Conversion.** Pass exactly one of `beat`, `seconds`, `frame` or `bar` to `convert_time`. Only `bar` accepts `beat_in_bar` (default 1). Offsets in beats, seconds, frames and quarter notes start at zero. The response includes all positions, `revision`, `sample_rate`, `quarter`, `tempo` and `meter`. The sample rate defaults to 48000 Hz. Choose 1–768000 Hz with at least one frame in the project. Frames round to the nearest absolute sample. A frame at a whole beat or tempo change maps back to that boundary, including the exact end. Other frames use seconds equal to the frame index divided by the rate. Negative, nonfinite and out-of-project inputs fail.
+- **Editing.** Send 1–16,384 changes with distinct IDs. Use `add` with `bar` and either `meter` or `tempo`. A tempo point accepts `beat_in_bar` and `curve` (default `step`). Use `update` with the ID and changed fields, or `delete` with only the ID. The engine checks the final map, so a single request can move a point and change its bar's meter. A failed or unchanged edit adds no undo step.
+- **Scripts.** With `project.read`, inspect `ctx.project.time_map` and call `ctx.convert_time(bar=3)` on the invocation revision. Time conversions and event pages share a limit of 64 reads per job. With `project.write`, call `tx.edit("edit_time_map", changes=changes)` inside a transaction.
+
+The CLI and MCP take the same arguments. For example, apply the following to a fresh copy of the four-bar project before adding the lines above.
+
+```powershell
+$revision = (& $velto get | ConvertFrom-Json).result.revision
+@{ revision = $revision; changes = @(
+    @{ action = 'add'; id = 'rise'; bar = 2; tempo = 180; curve = 'linear' }
+    @{ action = 'add'; id = 'compound'; bar = 3; meter = @(6,8) }
+    @{ action = 'add'; id = 'return'; bar = 4; tempo = 120 }
+) } | ConvertTo-Json -Depth 5 -Compress | & $velto edit_time_map -
+'{"bar":4,"sample_rate":44100}' | & $velto convert_time -
+```
 
 ### Tap tempo
 
@@ -231,7 +266,7 @@ A muted bus silences its inputs. Soloing a bus includes its routed inputs. Soloi
 
 ### Previewing and committing a batch
 
-Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Supported operations are `edit_note`, `edit_clip`, `edit_track`, `set_track`, and `set_tempo`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
+Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Supported operations are `edit_note`, `edit_clip`, `edit_track`, `edit_time_map`, `set_track`, and `set_tempo`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
 
 On the example copy, preview a velocity edit and a pan adjustment together.
 
@@ -304,7 +339,7 @@ The engine stores `project-<id>.velto-template` files in the `templates` directo
 Relative paths in engine commands start in the current project's directory. Use `.velto` for projects, `.mid` or `.midi` for MIDI, and `.wav` for audio. New files, copies, and exports require unused paths. Opening or creating a project switches the shared session, stops playback, and resets selection and undo history. Check the new path with `get`.
 
 - **MIDI import overwrites the current arrangement.** Make a copy first with `save_copy` if needed. Import requires a valid open project. It accepts format 0 or 1 with ticks per quarter note, one supported time signature, and one fixed tempo. Limits are 4 MiB, 500,000 events, and 100,000 notes. Each track/channel pair with notes becomes a full-length clip on a separate track. The engine uses the triangle sound, stops playback, and returns to beat 0. Controller data, sustain, program changes, and device messages are omitted.
-- **MIDI export** writes format 1 at 480 ticks per quarter note. It includes names, tempo, meter, and notes from all tracks, including muted tracks. The mix and synthesizer settings stay in the Velto project.
+- **MIDI export** writes format 1 at 480 ticks per quarter note. It includes names, tempo and meter changes, and notes from all tracks, including muted tracks. Ramps become a sequence of tempo steps. The fixed-tempo importer cannot restore a changing time map. The mix and synthesizer settings stay in the Velto project.
 - **WAV export** writes stereo 16-bit PCM without a playback device, preview click or loop. Each file must fit the 4 GiB RIFF limit. Keep the engine running until the queue finishes.
 
 ### Export aligned stems and manage the queue

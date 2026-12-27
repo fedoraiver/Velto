@@ -15,6 +15,7 @@ mod remote;
 mod steps;
 mod tap_tempo;
 mod theme;
+mod time_map;
 mod widgets;
 mod workbench;
 
@@ -45,6 +46,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/keyboard.zh-CN.json"),
             include_str!("../../assets/locales/exports.zh-CN.json"),
             include_str!("../../assets/locales/panels.zh-CN.json"),
+            include_str!("../../assets/locales/time-map.zh-CN.json"),
         ] {
             table.extend(
                 serde_json::from_str::<HashMap<String, String>>(text)
@@ -176,6 +178,7 @@ struct Studio {
     panel_editor: custom_panels::Editor,
     extensions: extensions::Extensions,
     tap: tap_tempo::Preview,
+    time_map: Option<time_map::Editor>,
     focus: Option<Panel>,
     views: Vec<Value>,
     settings: Preferences,
@@ -284,6 +287,9 @@ impl Studio {
                     }
                 }
                 Event::Response(op, reply) => {
+                    if op == "edit_time_map" && reply["ok"] == true {
+                        self.time_map = None;
+                    }
                     if op == "list_templates" && self.file_action == Some(Action::NewFromTemplate) {
                         self.template_ids =
                             serde_json::from_value(reply["result"]["templates"].clone()).ok();
@@ -551,6 +557,9 @@ impl Studio {
             out = Some(cmd);
         }
         if let Some(cmd) = self.file_dialog(ui.ctx(), &doc) {
+            out = Some(cmd);
+        }
+        if let Some(cmd) = self.time_map_dialog(ui.ctx(), &doc) {
             out = Some(cmd);
         }
         if self.settings.open

@@ -10,6 +10,8 @@ mod midi;
 mod midi_input;
 #[path = "templates.rs"]
 mod templates;
+#[path = "session/time_map.rs"]
+mod time_map;
 #[path = "transaction.rs"]
 mod transaction;
 #[path = "audio/transport.rs"]
@@ -414,6 +416,12 @@ impl Session {
             EditTrack(e) => self.arrange(e.revision, |p, s| edit::track(p, s, e))?,
             EditClip(e) => self.arrange(e.revision, |p, s| edit::clip(p, s, e))?,
             EditNote(e) => self.arrange(e.revision, |p, s| edit::note(p, s, e))?,
+            EditTimeMap { revision, changes } => {
+                self.arrange(revision, |p, s| edit::time_map(p, s, changes))?
+            }
+            ConvertTime(query) => {
+                return time_map::convert(self.project()?, current, query).map_err(invalid);
+            }
             SetTransport {
                 metronome,
                 loop_start,
@@ -588,9 +596,11 @@ impl Session {
                 self.state.clip = clip;
             }
             Play {} => {
-                let project = self.project()?;
-                let unit = project.seconds_per_beat();
-                let length = project.beats() * unit;
+                let project = self
+                    .doc
+                    .project
+                    .as_ref()
+                    .ok_or_else(|| invalid("Fix the source before using this project."))?;
                 let audio = match &mut self.audio {
                     Some(audio) => audio,
                     None => {
@@ -603,7 +613,7 @@ impl Session {
                     }
                 };
                 self.state.audio_error = None;
-                if audio.at_end(self.state.beat * unit, length) {
+                if audio.at_end(project, self.state.beat) {
                     self.state.beat = 0.0;
                 }
                 self.state.playing = true;

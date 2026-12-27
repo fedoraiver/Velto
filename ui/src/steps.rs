@@ -59,8 +59,10 @@ impl Page {
     }
 
     fn grid(self, clip: &Clip, beats: usize) -> Grid {
-        let columns = beats * self.division;
         let offset = ((self.bar - 1) * beats) as f64;
+        // A project bar can fill only part of the last pattern-local page.
+        let remaining = (clip.length - offset).min(beats as f64);
+        let columns = (remaining * self.division as f64).ceil().max(1.) as usize;
         let mut cells = vec![Cell::default(); columns * ROWS];
         // A fractional onset remains untouched when toggling a nearby grid point.
         for note in &clip.notes {
@@ -86,6 +88,7 @@ impl Page {
         }
         Grid {
             page: self,
+            length: clip.length,
             offset,
             columns,
             cells,
@@ -109,6 +112,7 @@ struct Cell {
 
 struct Grid {
     page: Page,
+    length: f64,
     columns: usize,
     offset: f64,
     cells: Vec<Cell>,
@@ -121,8 +125,9 @@ impl Grid {
         if cell.note_ids.is_empty() {
             cmd["action"] = json!("add");
             cmd["midi"] = json!(self.page.base as usize + row);
-            cmd["start"] = json!(self.offset + col as f64 / self.page.division as f64);
-            cmd["length"] = json!(0.5 / self.page.division as f64);
+            let start = self.offset + col as f64 / self.page.division as f64;
+            cmd["start"] = json!(start);
+            cmd["length"] = json!((0.5 / self.page.division as f64).min(self.length - start));
             cmd["velocity"] = json!(if accent { 127 } else { self.page.velocity });
         } else if accent {
             cmd["action"] = json!("update");
@@ -276,7 +281,7 @@ pub fn draw(ui: &mut Ui, doc: &Document, s: &Status, zh: bool, t: &Theme) -> Opt
         .data(|d| d.get_temp::<Page>(id))
         .unwrap_or_else(|| Page::new(clip));
     let beats = project.meter.0 as usize;
-    let bars = (clip.length / beats as f64).round().max(1.) as usize;
+    let bars = (clip.length / beats as f64).ceil().max(1.) as usize;
     page.bar = page.bar.clamp(1, bars);
     page.controls(ui, bars, zh, t);
     ui.data_mut(|d| d.insert_temp(id, page));
@@ -354,6 +359,21 @@ mod tests {
         assert_eq!(remove["note_ids"], json!(["note-2"]));
         assert_eq!(grid.edit(5, 1, true)["velocity"], 127);
     }
+    #[test]
+    fn shorter_final_pattern_page_limits_the_last_cell() {
+        let mut clip = clip();
+        clip.length = 5.0625;
+        let page = Page {
+            bar: 2,
+            ..Page::new(&clip)
+        };
+        let grid = page.grid(&clip, 4);
+        assert_eq!(grid.columns, 5);
+        let cmd = grid.edit(2, 4, false);
+        assert_eq!(cmd["start"], 5.);
+        assert_eq!(cmd["length"], 0.0625);
+    }
+
     #[test]
     fn last_step_stays_inside_clip_and_midi_range() {
         let clip = clip();

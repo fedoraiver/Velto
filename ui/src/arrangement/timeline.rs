@@ -365,35 +365,41 @@ impl Timeline {
         ));
     }
 
-    pub fn ruler(&self, theme: &Theme) {
+    pub fn ruler(&self, theme: &Theme, project: Option<&velto_protocol::Project>) {
         let top = self.body.top() - 22.;
         let p = self.p.with_clip_rect(Rect::from_min_max(
             pos2(self.body.left(), top),
             self.view.max,
         ));
-        let width = self.scale * self.bar as f32;
-        // Thin the ruler for long sessions instead of painting every off-screen beat.
-        let stride = ((28. / width).ceil() as usize).next_power_of_two();
-        let first = (self.beat(self.body.left()) / self.bar) as usize / stride * stride;
-        let last = (self.beat(self.body.right()) / self.bar).ceil() as usize;
+        // Patterns keep a fixed local ruler even when their placements span meter changes.
+        let left = self.beat(self.body.left());
+        let right = self.beat(self.body.right());
+        let mut bar =
+            project.map_or_else(|| (left / self.bar) as u32 + 1, |p| p.bar_position(left).0);
+        let start =
+            |bar: u32| project.map_or_else(|| self.bar * f64::from(bar - 1), |p| p.bar_start(bar));
         let step = if self.grid > 0. && self.grid < 1. && self.scale * self.grid as f32 >= 7. {
             self.grid
         } else {
             1.
         };
-        for bar in (first..last).step_by(stride) {
-            let x = self.x(self.bar * bar as f64);
+        while start(bar) < right {
+            let beat = start(bar);
+            let beats = start(bar + 1) - beat;
+            let width = self.scale * beats as f32;
+            let stride = ((28. / width).ceil() as u32).max(1).next_power_of_two();
+            let x = self.x(beat);
             let available = width * stride as f32;
             p.vline(x, top..=self.view.bottom(), (1., theme.line));
             label(
                 &p,
                 Rect::from_min_size(pos2(x + 5., top), vec2(available - 6., 20.)),
-                bar + 1,
+                bar,
                 11.,
                 theme.muted,
             );
             if self.scale >= 7. && stride == 1 {
-                for i in 1..(self.bar / step).ceil() as usize {
+                for i in 1..(beats / step).ceil() as usize {
                     let beat = i as f64 * step;
                     let x = x + self.scale * beat as f32;
                     let strong = (beat - beat.round()).abs() < 0.0001;
@@ -408,6 +414,13 @@ impl Timeline {
                     }
                 }
             }
+            let next = bar + stride - (bar - 1) % stride;
+            bar = project.map_or(next, |p| {
+                let meters = &p.time_map.meters;
+                meters
+                    .get(meters.partition_point(|m| m.bar <= bar))
+                    .map_or(next, |m| next.min(m.bar))
+            });
         }
         self.p
             .vline(self.body.left(), self.view.y_range(), (1., theme.line));

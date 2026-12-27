@@ -2,6 +2,7 @@
 pub mod conditions;
 pub mod keyboard;
 pub mod live;
+pub mod time_map;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -164,6 +165,8 @@ pub struct Project {
     pub tempo: f64,
     pub meter: (u32, u32),
     pub bars: u32,
+    #[serde(default)]
+    pub time_map: time_map::TimeMap,
     pub sections: Vec<(u32, String)>,
     pub tracks: Vec<Track>,
 }
@@ -261,8 +264,9 @@ pub struct Routing {
 
 impl Project {
     pub fn beats(&self) -> f64 {
-        f64::from(self.bars * self.meter.0)
+        self.bar_start(self.bars + 1)
     }
+    /// Duration of the initial beat at the header tempo. Use seconds_at for positions.
     pub fn seconds_per_beat(&self) -> f64 {
         60.0 / self.tempo * 4.0 / f64::from(self.meter.1)
     }

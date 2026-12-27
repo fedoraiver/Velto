@@ -23,6 +23,7 @@ fn studio() -> Studio {
             source: String::new(),
             error: None,
             project: Some(Project {
+                time_map: Default::default(),
                 title: "Untitled".into(),
                 tempo: 120.,
                 meter: (4, 4),

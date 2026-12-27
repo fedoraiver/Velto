@@ -64,8 +64,21 @@ pub enum Command {
         from: String,
         to: String,
     },
-    #[schemars(description = "Set the tempo in quarter notes per minute (20 to 400 BPM).")]
+    #[schemars(
+        description = "Set the initial tempo in quarter notes per minute (20 to 400 BPM). Keep later tempo points."
+    )]
     SetTempo { revision: u64, tempo: f64 },
+    #[schemars(
+        description = "Add, update or delete tempo and meter points by stable ID in one undo step. Use one-based bar and beat_in_bar. Add requires bar and either tempo or meter. A linear curve arrives from the preceding tempo. Supply only changed fields on update and only action and id on delete."
+    )]
+    EditTimeMap {
+        revision: u64,
+        changes: Vec<TimeChange>,
+    },
+    #[schemars(
+        description = "Convert one position (zero-based beat, seconds, frame or one-based bar with optional beat_in_bar) to all units, quarter notes, active tempo and meter. Includes the project end. Read-only."
+    )]
+    ConvertTime(TimeQuery),
     #[schemars(
         description = "Set one or more mix parameters by track ID. Gain is in dB and pan ranges from -1 to 1."
     )]
@@ -239,7 +252,7 @@ pub enum Command {
     )]
     PreviewTransaction { revision: u64, edits: Vec<Value> },
     #[schemars(
-        description = "Commit ordered edit_track, edit_clip, edit_note, set_track and set_tempo commands in one undo step. Supply op in each edit and revision once at the top level."
+        description = "Commit ordered edit_track, edit_clip, edit_note, edit_time_map, set_track and set_tempo commands in one undo step. Supply op in each edit and revision once at the top level."
     )]
     Transaction { revision: u64, edits: Vec<Value> },
     #[schemars(
@@ -406,6 +419,46 @@ pub struct ExportOutput {
         description = "Include downstream bus gain, pan and master gain. Defaults to false for stems and is required to be true for the full mix. Both paths honor the original mute and solo routing."
     )]
     pub through_master: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TimeQuery {
+    pub beat: Option<f64>,
+    pub seconds: Option<f64>,
+    pub frame: Option<u64>,
+    pub bar: Option<u32>,
+    pub beat_in_bar: Option<f64>,
+    #[schemars(description = "Frames per second, 1 to 768000. Defaults to 48000.")]
+    pub sample_rate: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeAction {
+    Add,
+    Update,
+    Delete,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TimeChange {
+    pub action: TimeAction,
+    #[schemars(description = "Project identifier shared across tempo and meter points.")]
+    pub id: String,
+    #[schemars(description = "One-based target bar. Meter changes begin at bar 2 or later.")]
+    pub bar: Option<u32>,
+    #[schemars(
+        description = "One-based, fractional beat within the bar. Tempo points only. Default 1."
+    )]
+    pub beat_in_bar: Option<f64>,
+    #[schemars(description = "Target tempo in quarter notes per minute, 20 to 400.")]
+    pub tempo: Option<f64>,
+    #[schemars(description = "Incoming curve, step (default) or linear in quarter notes.")]
+    pub curve: Option<String>,
+    #[schemars(description = "Numerator 1 to 32 and denominator 1, 2, 4, 8 or 16.")]
+    pub meter: Option<(u32, u32)>,
 }
 
 pub fn describe() -> Value {

@@ -80,7 +80,7 @@ def run(ctx):
     return []
 ```
 
-`ctx.events.cursor` 表示调用时的快照游标。`ctx.events.read(topics=["note"])` 和 `ctx.events.subscribe()` 默认从这个游标开始，均可传入 `since` 和 `exclude_origin`。订阅在本地维护游标，直到调用 `cancel()` 或退出 `with` 块。每个任务在设定的超时时间内最多请求 64 页，每页 1–32 条。引擎自动排除脚本自身的动作 ID。事件不会自动启动脚本。任务取消、超时或授权被撤销时，尚未提交的编辑不会生效。
+`ctx.events.cursor` 表示调用时的快照游标。`ctx.events.read(topics=["note"])` 和 `ctx.events.subscribe()` 默认从这个游标开始，均可传入 `since` 和 `exclude_origin`。订阅在本地维护游标，直到调用 `cancel()` 或退出 `with` 块。每页有 1–32 条事件。每个任务在设定的超时时间内，事件分页读取和 `ctx.convert_time()` 调用合计最多 64 次。引擎自动排除脚本自身的动作 ID。事件不会自动启动脚本。任务取消、超时或授权被撤销时，尚未提交的编辑不会生效。
 
 没有 `events.read` 权限时，上下文不会提供事件读取接口。查看相应主题的详情还需要 `project.read`、`selection.read`、`ui.read` 或 `transport.read`。MCP 和脚本无法查看未公开动作的动作事件和界面事件。这些动作引起的其他变更会将来源显示为 `private`。事件页不包含代码、参数、日志、错误文本或脚本结果。Python 仍然拥有当前系统账户的访问权限，请只运行受信代码。
 

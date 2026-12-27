@@ -47,9 +47,10 @@ The [parser](../../engine/src/format.rs) reads pattern definitions and track pla
 
 ```text
 project_beat = clip.start + note.start
-seconds_per_beat = 60 / tempo * 4 / meter_denominator
-frame = round(project_beat * seconds_per_beat * sample_rate)
+frame = round(project.seconds_at(project_beat) * sample_rate)
 ```
+
+The [time map](../../protocol/src/time_map.rs) resolves meter changes before placing clips. It counts beats in the current denominator and stores the cumulative quarter notes at each meter change. Tempo points store cumulative seconds. A linear ramp integrates 60 divided by BPM over quarter notes. The inverse maps a device frame back to the playhead beat. The control thread prepares note and metronome frames, including downbeats, before publishing a plan. Loop boundaries and WAV ranges use the same absolute rounding.
 
 In [Glass Tide](../../examples/Sketch.velto), `Coda` starts at bar 15 in 4/4, so `clip.start` is 56. Its first note starts at offset 0. At 108 BPM, that onset is about 31.11 seconds into the song. The piano roll subtracts the clip start to draw its local playhead. Seeking inside the clip adds it back.
 

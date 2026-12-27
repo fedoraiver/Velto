@@ -546,7 +546,8 @@ impl Session {
                                     .map_err(|e| invalid(e.to_string()))?,
                             );
                         }
-                        "edit_note" | "edit_track" | "edit_clip" | "set_tempo" | "set_track"
+                        "edit_note" | "edit_track" | "edit_clip" | "edit_time_map"
+                        | "set_tempo" | "set_track"
                             if has(&t.info, "project.write") =>
                         {
                             edits.push(
@@ -630,6 +631,8 @@ impl Session {
                     &self.automation.events,
                     self.automation.cursor,
                     &task.info,
+                    &self.doc,
+                    &task.status["base_revision"],
                     request,
                 );
                 continue;

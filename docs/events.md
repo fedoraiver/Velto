@@ -80,7 +80,7 @@ def run(ctx):
     return []
 ```
 
-`ctx.events.cursor` marks the invocation snapshot. Both `ctx.events.read(topics=["note"])` and `ctx.events.subscribe()` default to that cursor. Both accept `since` and `exclude_origin`. A subscription keeps a local cursor until `cancel()` or the end of its `with` block. Each job can request up to 64 pages of 1–32 events each, within its configured timeout. The engine automatically excludes the script's own Action ID. Events never start a script. Cancellation, timeout or revoked approval prevents pending edits from committing.
+`ctx.events.cursor` marks the invocation snapshot. Both `ctx.events.read(topics=["note"])` and `ctx.events.subscribe()` default to that cursor. Both accept `since` and `exclude_origin`. A subscription keeps a local cursor until `cancel()` or the end of its `with` block. Each page holds 1–32 events. Event pages and `ctx.convert_time()` calls share a limit of 64 reads per job within its configured timeout. The engine automatically excludes the script's own Action ID. Events never start a script. Cancellation, timeout or revoked approval prevents pending edits from committing.
 
 Without `events.read`, the context has no event reader. Details require `project.read`, `selection.read`, `ui.read` or `transport.read` for their respective topics. MCP and scripts cannot see private Action or UI events. Other changes from those Actions show `private` as their origin. Event pages omit code, arguments, logs, error text and script results. Only run trusted code because Python retains your operating system account's access.
 

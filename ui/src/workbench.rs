@@ -179,7 +179,7 @@ impl Studio {
             AddTrack => return Some(json!({"op":"edit_track","action":"add","revision":rev})),
             AddClip => {
                 let project = doc.project.as_ref()?;
-                let start = s.beat.min(project.beats() - project.meter.0 as f64);
+                let start = s.beat.min(project.bar_start(project.bars));
                 return Some(
                     json!({"op":"edit_clip","action":"add","revision":rev,"track":s.track.as_ref()?,"start":start}),
                 );
@@ -400,11 +400,11 @@ impl Studio {
                         }
                     }
                     if let Some(p) = &doc.project {
-                        let beats = p.meter.0 as f64;
+                        let (bar, beat) = p.bar_position(s.beat);
                         let at = format!(
                             "{:03}.{:02}.{:02}",
-                            (s.beat / beats) as usize + 1,
-                            (s.beat % beats) as usize + 1,
+                            bar,
+                            beat as usize,
                             (s.beat.fract() * 100.) as usize
                         );
                         Frame::new()
@@ -429,7 +429,15 @@ impl Studio {
                         }
                         self.tap
                             .controls(ui, zh, doc.revision, &mut self.extensions.pending);
-                        ui.colored_label(theme.muted, format!("{}/{}", p.meter.0, p.meter.1));
+                        let (n, d) = p.meter_at(s.beat);
+                        ui.colored_label(theme.muted, format!("{n}/{d}"));
+                        if !p.time_map.tempos.is_empty() {
+                            ui.label(format!("{:.2} BPM", p.tempo_at(s.beat)))
+                                .on_hover_text(t("Tempo at playhead"));
+                        }
+                        if ui.button(t("Time map")).clicked() {
+                            self.time_map = Some(crate::time_map::Editor::new(doc.revision, p));
+                        }
                     }
                     ui.separator();
                     let options = [

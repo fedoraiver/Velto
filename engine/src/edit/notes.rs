@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 impl Text<'_> {
     fn pattern_header(&self, id: &str, length: f64) -> String {
         let beats = f64::from(self.beats);
-        if length % beats == 0. {
+        if length % beats == 0. && length / beats <= 4096. {
             format!("pattern {id} {}", length / beats)
         } else {
             format!("pattern {id} beats {length}")
@@ -383,7 +383,7 @@ pub fn note_batch(project: &Project, source: &str, edits: &[NoteEdit]) -> Result
                     &format!(
                         "clip {} {} {pattern}{}",
                         clip.id,
-                        text.position(clip.start),
+                        super::project_position(project, clip.start),
                         uid_suffix(clip, track, &clip.id)
                     ),
                 );
