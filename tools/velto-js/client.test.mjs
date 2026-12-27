@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { connect } from "./index.mjs";
+
+// Control reply timing without opening a port or contacting an existing session.
+async function socketFixture(t, options) {
+  const original = globalThis.WebSocket;
+  t.after(() => { globalThis.WebSocket = original; });
+  let socket;
+  globalThis.WebSocket = class {
+    sent = [];
+    constructor(url) {
+      socket = this;
+      this.url = url;
+      queueMicrotask(() => this.onopen());
+    }
+    send(text) { this.sent.push(JSON.parse(text)); }
+    close() { this.closed = true; }
+    reply(data) { this.onmessage({ data }); }
+  };
+  const client = await connect(options);
+  return { client, socket };
+}
+
+test("capture arguments at call time and serialize replies even after an engine error", async t => {
+  const { client, socket } = await socketFixture(t);
+  assert.equal(socket.url, "ws://127.0.0.1:47351/v1");
+  const first = client.get();
+  const fields = ["id"];
+  const second = client.query("notes", { fields });
+  fields.push("velocity");
+  await Promise.resolve();
+  assert.deepEqual(socket.sent, [{ op: "get" }]);
+  socket.reply('{"ok":false,"code":"invalid","error":"Example","revision":2}');
+  await assert.rejects(first, { code: "invalid", message: "Example", revision: 2 });
+  assert.deepEqual(socket.sent[1], { op: "query", entity: "notes", fields: ["id"] });
+  socket.reply('{"ok":true,"result":{"items":[]}}');
+  assert.deepEqual(await second, { items: [] });
+  client.close();
+  client.close();
+  await assert.rejects(client.get(), { code: "closed" });
+});
+
+for (const code of ["timeout", "transport", "protocol", "closed"]) {
+  test(`${code} rejects pending and queued requests without replay`, async t => {
+    const { client, socket } = await socketFixture(t, { timeoutMs: 50 });
+    const requests = [client.get(), client.undo(1)];
+    await Promise.resolve();
+    if (code === "transport") socket.onclose();
+    if (code === "protocol") socket.reply("invalid JSON");
+    if (code === "closed") client.close();
+    await Promise.all(requests.map(request => assert.rejects(request, { code })));
+    assert.ok(socket.closed);
+    assert.deepEqual(socket.sent, [{ op: "get" }]);
+  });
+}
+
+test("invalid local inputs cannot change the endpoint, operation or revision guard", async t => {
+  const { client, socket } = await socketFixture(t);
+  await assert.rejects(connect({ port: "47351/other" }), RangeError);
+  await assert.rejects(connect({ timeoutMs: 0 }), RangeError);
+  await assert.rejects(client.getContext({ op: "undo", revision: 1 }), TypeError);
+  await assert.rejects(client.executeAction("velto.undo", { revision: NaN }), TypeError);
+  await assert.rejects(client.waitForAction(undefined), RangeError);
+  assert.deepEqual(socket.sent, []);
+  client.close();
+});

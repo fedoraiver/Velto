@@ -1,0 +1,181 @@
+import { setTimeout as delay } from "node:timers/promises";
+
+export class VeltoError extends Error {
+  constructor(code, message, revision) {
+    super(message);
+    this.name = "VeltoError";
+    this.code = code;
+    this.revision = revision;
+  }
+}
+
+/** Open one connection to a local engine. Always close it in a finally block. */
+export async function connect({ port = 47351, timeoutMs = 8000 } = {}) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new RangeError("Expected a port from 1 to 65535");
+  }
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647) {
+    throw new RangeError("Expected a positive 32-bit timeout in milliseconds");
+  }
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/v1`);
+  return Client.open(socket, timeoutMs);
+}
+
+class Client {
+  #socket;
+  #timeoutMs;
+  #pending;
+  #failure;
+  #tail = Promise.resolve();
+
+  static async open(socket, timeoutMs) {
+    const client = new Client();
+    client.#socket = socket;
+    client.#timeoutMs = timeoutMs;
+    socket.onopen = () => client.#pending?.resolve();
+    socket.onmessage = ({ data }) => client.#receive(data);
+    socket.onerror = () => client.#stop("transport", `WebSocket error at ${socket.url}`);
+    socket.onclose = () => client.#stop("transport", "Engine disconnected");
+    await client.#exchange();
+    return client;
+  }
+
+  #stop(code, message) {
+    if (this.#failure) return;
+    this.#failure = new VeltoError(code, message);
+    this.#pending?.reject(this.#failure);
+    this.#socket.close();
+  }
+
+  close() {
+    this.#stop("closed", "Client closed");
+  }
+
+  #receive(data) {
+    if (!this.#pending) return this.#stop("protocol", "Unexpected engine message");
+    let reply;
+    try {
+      reply = JSON.parse(data);
+    } catch {
+      return this.#stop("protocol", "Expected a JSON text reply");
+    }
+    if (reply?.ok === true && Object.hasOwn(reply, "result")) {
+      this.#pending.resolve(reply.result);
+    } else if (reply?.ok === false && typeof reply.code === "string" && typeof reply.error === "string") {
+      this.#pending.reject(new VeltoError(reply.code, reply.error, reply.revision));
+    } else {
+      this.#stop("protocol", "Invalid engine reply");
+    }
+  }
+
+  async #exchange(body) {
+    if (this.#failure) throw this.#failure;
+    this.#pending = Promise.withResolvers();
+    const timer = setTimeout(() => this.#stop("timeout", "Engine timed out"), this.#timeoutMs);
+    try {
+      if (body !== undefined) {
+        try {
+          this.#socket.send(body);
+        } catch (error) {
+          this.#stop("transport", error.message);
+        }
+      }
+      return await this.#pending.promise;
+    } finally {
+      clearTimeout(timer);
+      this.#pending = undefined;
+    }
+  }
+
+  async #request(op, args = {}) {
+    if (!args || typeof args !== "object" || Array.isArray(args) || "op" in args || "toJSON" in args) {
+      throw new TypeError("Expected an options object without op or toJSON");
+    }
+    // Capture the arguments now. Replies have no request IDs, so send one at a time.
+    const body = JSON.stringify({ op, ...args }, (key, value) => {
+      // JSON would silently turn NaN and infinities into null, dropping optional guards.
+      if (typeof value === "number" && !Number.isFinite(value)) {
+        throw new TypeError(`Expected a finite number for ${key}`);
+      }
+      return value;
+    });
+    const result = this.#tail.then(() => this.#exchange(body));
+    // An engine rejection leaves the socket usable. A lost reply invalidates the queue.
+    this.#tail = result.catch(() => {});
+    return result;
+  }
+
+  get() {
+    return this.#request("get");
+  }
+
+  listCapabilities() {
+    return this.#request("list_capabilities");
+  }
+
+  listActions() {
+    return this.#request("list_actions");
+  }
+
+  describeAction(id) {
+    return this.#request("describe_action", { id });
+  }
+
+  executeAction(id, options) {
+    return this.#request("execute_action", { origin: "node", ...options, id });
+  }
+
+  getActionsStatus(job) {
+    return this.#request("get_actions_status", { job });
+  }
+
+  cancelAction(job) {
+    return this.#request("cancel_action", { job });
+  }
+
+  /** Poll a script job. Failed and cancelled jobs are terminal results. */
+  async waitForAction(job) {
+    if (!Number.isSafeInteger(job) || job < 1) throw new RangeError("Expected a job number");
+    for (;;) {
+      const { tasks } = await this.getActionsStatus(job);
+      if (tasks[0].state !== "running") return tasks[0];
+      await delay(50);
+    }
+  }
+
+  getContext(options) {
+    return this.#request("get_context", options);
+  }
+
+  query(entity, options) {
+    return this.#request("query", { ...options, entity });
+  }
+
+  previewTransaction(revision, edits) {
+    return this.#request("preview_transaction", { revision, edits });
+  }
+
+  transaction(revision, edits) {
+    return this.#request("transaction", { revision, edits });
+  }
+
+  undo(revision) {
+    return this.#request("undo", { revision });
+  }
+
+  redo(revision) {
+    return this.#request("redo", { revision });
+  }
+
+  subscribeEvents(options) {
+    return this.#request("subscribe_events", options);
+  }
+
+  getChanges(options) {
+    return this.#request("get_changes", options);
+  }
+
+  unsubscribeEvents(subscription) {
+    return this.#request("unsubscribe_events", { subscription });
+  }
+}
