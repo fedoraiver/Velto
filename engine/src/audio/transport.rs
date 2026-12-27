@@ -1,7 +1,5 @@
-//! Session commands for shared transport state and asynchronous mixdown.
-use super::{Outcome, Session, Value, invalid, json};
-use crate::audio;
-pub(super) use crate::audio::Export;
+//! Session commands for shared transport state.
+use super::{Outcome, Session, invalid};
 
 impl Session {
     pub(super) fn clamp_region(&mut self, beats: f64) {
@@ -73,21 +71,6 @@ impl Session {
         self.update_audio();
         Ok(())
     }
-
-    pub(super) fn export_wav(&mut self, path: String) -> Outcome<Value> {
-        if self.export.running() {
-            return Err(invalid("A WAV export is already running."));
-        }
-        if let Some(error) = &self.doc.error {
-            return Err(invalid(error));
-        }
-        let path = self.path.parent().unwrap().join(path);
-        let (job, progress) = audio::start_export(self.project()?, self.state.master_gain, path)
-            .map_err(|e| ("export", e))?;
-        self.export = job;
-        self.state.export = Some(progress);
-        Ok(json!({"revision":self.doc.revision,"status":self.state}))
-    }
 }
 
 #[cfg(test)]
@@ -142,10 +125,10 @@ mod tests {
         s.state.beat = 1.5;
         assert!(s.export_wav("wrong.mp3".into()).is_err());
         s.export_wav("mix.wav".into()).unwrap();
-        assert!(s.export_wav("parallel.wav".into()).is_err());
+        assert!(s.export_wav("mix.wav".into()).is_err());
         s.doc.project.as_mut().unwrap().tracks[0].mute = true;
         let deadline = Instant::now() + Duration::from_secs(5);
-        while s.export.running() {
+        while s.state.exports.iter().any(|job| !job.state.finished()) {
             s.refresh();
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(1));

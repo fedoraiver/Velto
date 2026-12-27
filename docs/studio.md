@@ -32,7 +32,7 @@ Use **View** to show a panel or focus its detached window. The default layout pu
 | Arrangement | **Ctrl+T** adds a track. Drag its header to reorder. Draw in an empty lane to add a clip, or double-click empty space with Select. Drag a clip across tracks to move it, Ctrl-drag to copy, or drag its right edge to resize in whole bars. Shortening a clip trims notes at the new end. Right-click inside a multi-bar clip near an internal bar line to split. |
 | Inspector | Edit the selected track's name, color, sound, gain, pan and output. Adjust clip start, bar count and transposition. Select a note in Piano roll to edit pitch, velocity, start or length. |
 | Steps (F4) | Choose the bar within the clip, steps per beat and lowest MIDI key for the 12 rows. Click a pad to add or remove a note. Right-click for an accent. A dot marks an off-grid onset that toggling the pad preserves. |
-| Mixer (F3) | **M** mutes a track and **S** solos it. Drag the pan knob or gain fader. Double-click either to reset it to zero. Route a track to another track or the master output. The master fader controls session gain for playback and WAV rendering. |
+| Mixer (F3) | **M** mutes a track and **S** solos it. Drag the pan knob or gain fader. Double-click either to reset it to zero. Route a track to another track or the master output. The master fader affects playback and files exported through the master. |
 | Source (F5) | **Validate** checks the local draft. **Save project** submits the text with its starting revision. If the project changed, copy your edits before discarding the draft and merging into the new text. |
 | Actions (F6) | Choose an engine operation, edit its JSON arguments and click **Run**. **Load current values** replaces the arguments with a fresh template. The other columns show the schema and response. |
 
@@ -41,7 +41,8 @@ In the arrangement or piano roll, **Ctrl+D** duplicates the selection, **Delete*
 ## Manage files and preferences
 
 - **File** lets you create or open a project, revisit recent files and save a copy without switching projects. Relative paths start in the current project folder. Switching projects clears the session history for all connected clients. Save or discard any draft first.
-- **Import MIDI** replaces the current arrangement and can be undone. **Export MIDI** writes note data. **Export WAV** renders audio in the background. Check the status bar for progress or errors. Choose a new path for each export.
+- **Import MIDI** replaces the current arrangement and can be undone. **Export MIDI** writes note data.
+- **Export WAV** opens the [export queue](guide.md). Choose the full mix or select tracks and buses, set the folder, names, beat range, signal path and sample rate, then click **Add to queue**. Reopen this window to check paths and progress, cancel a job or retry a failure under a new name.
 - **Settings → Appearance** controls colors, font size, spacing, corners, track and key heights, the velocity lane and mixer dimensions. Copy the theme as JSON or paste it and use **Apply JSON**.
 - **Settings → Toolbar** lets you add, remove and reorder actions. **Mouse** controls zoom direction, right-click erase, double-click drawing, Shift snap bypass and drag sensitivity.
 - Desktop preferences save outside the project and its undo history. **Settings → General** switches the interface language. Engine diagnostics, command names and operation descriptions stay in English.

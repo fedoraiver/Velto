@@ -73,6 +73,9 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "replace"
                 | "import_midi"
                 | "export_wav"
+                | "queue_exports"
+                | "cancel_export"
+                | "retry_export"
                 | "export_midi"
                 | "open_project"
                 | "new_project"
@@ -94,7 +97,10 @@ pub(in crate::session) fn builtin() -> Catalog {
             "edit_note" | "edit_track" | "edit_clip" | "set_tempo" | "set_track" | "apply"
             | "replace" | "transaction" | "import_midi" => ("Edit", "project.write", "single"),
             "undo" | "redo" => ("History", "project.write", "history"),
-            "new_project" | "open_project" | "save_copy" | "export_midi" | "export_wav" => {
+            "export_wav" | "queue_exports" | "cancel_export" | "retry_export" => {
+                ("File", "exports.write", "external")
+            }
+            "new_project" | "open_project" | "save_copy" | "export_midi" => {
                 ("File", "files.write", "external")
             }
             "set_settings" => ("Settings", "settings.write", "external"),

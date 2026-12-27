@@ -107,6 +107,7 @@ fn template(tool: &Value, doc: &Document, state: &Status) -> Value {
                 "tempo" => json!(doc.project.as_ref().map_or(120., |p| p.tempo)),
                 "beat" => json!(state.beat),
                 "enabled" => json!(!state.looping),
+                "outputs" if tool["name"] == "queue_exports" => json!([{"path":"mix.wav"}]),
                 _ if desc["enum"].is_array() => desc["enum"][0].clone(),
                 _ => match desc["type"].as_str() {
                     Some("boolean") => json!(false),
@@ -239,7 +240,7 @@ impl Palette {
 
 #[cfg(test)]
 #[path = "live_tests.rs"]
-mod live_tests;
+pub(crate) mod live_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -22,7 +22,7 @@ fn wait_for(studio: &mut Studio, remote: &Remote, ready: impl Fn(&Studio) -> boo
     }
 }
 
-fn click(ctx: &Context, studio: &mut Studio, port: u16, label: &str) -> Option<Value> {
+pub(crate) fn click(ctx: &Context, studio: &mut Studio, port: u16, label: &str) -> Option<Value> {
     let mut request = None;
     let mut frame = |events| {
         let input = RawInput {

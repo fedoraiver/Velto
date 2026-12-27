@@ -1,0 +1,300 @@
+//! Queue and planning tests only. No device, DSP or WAV writer is involved.
+use super::*;
+use crate::{api::Command, format};
+use std::{
+    fs, thread,
+    time::{Duration, Instant},
+};
+
+const SOURCE: &str = r#"velto 1
+title "Queue"
+tempo 120
+meter 4/4
+bars 4
+track left "Keys"
+    gain -3
+    output bus
+    clip c 2:1 p
+end
+track right "Keys"
+    output bus
+    clip d 3:1 p
+end
+track bus "Group"
+    output sum
+    gain -6
+    clip e 1:1 p
+end
+track sum "Sum"
+    clip f 1:1 p
+end
+pattern p 1
+    note 1:1 A4 1
+end
+finish"#;
+
+fn fake(source: &str, job: &ExportJob, progress: &Progress) -> Result<(), String> {
+    assert_eq!(source, SOURCE);
+    progress.written.store(7, Ordering::Relaxed);
+    if job.path.ends_with("wait.wav") {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !progress.cancelled() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    if job.path.ends_with("fail.wav") {
+        return Err("Simulated write failure".into());
+    }
+    progress.begin_publication()
+}
+
+fn fixture() -> (tempfile::TempDir, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.velto");
+    fs::write(&path, SOURCE).unwrap();
+    let mut s = Session::open(path, dir.path().join("settings.json"));
+    s.export.render = fake;
+    assert!(s.doc.error.is_none(), "{:?}", s.doc.error);
+    (dir, s)
+}
+
+fn submit(s: &mut Session, outputs: Value) -> Outcome<Value> {
+    let cmd = serde_json::from_value(json!({
+        "op":"queue_exports","revision":s.doc.revision,
+        "start":0.25,"end":12.75,"sample_rate":44100,"outputs":outputs
+    }))
+    .unwrap();
+    s.run_command(cmd)
+}
+
+fn wait_for(s: &mut Session, ready: impl Fn(&[ExportJob]) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready(&s.state.exports) {
+        assert!(Instant::now() < deadline, "{:?}", s.state.exports);
+        s.poll_exports();
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn three_files_align_and_only_the_failure_retries_on_the_original_snapshot() {
+    let (dir, mut s) = fixture();
+    let revision = s.doc.revision;
+    s.state.master_gain = -5.;
+    let reply = submit(
+        &mut s,
+        json!([
+            {"source":"left","path":"left.wav"},
+            {"source":"right","path":"fail.wav","through_master":true},
+            {"source":"bus","path":"group.wav"}
+        ]),
+    )
+    .unwrap();
+    let ids: Vec<u64> = serde_json::from_value(reply["jobs"].clone()).unwrap();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(
+        s.state
+            .exports
+            .iter()
+            .filter(|j| j.state == Running)
+            .count(),
+        1
+    );
+    for job in &s.state.exports {
+        assert_eq!((job.first_frame, job.frames), (5513, 275625));
+        assert_eq!((job.start, job.end), (0.25, 12.75));
+        assert_eq!(job.master_gain, -5.);
+    }
+    assert_eq!(s.doc.revision, revision);
+    assert!(s.undo.is_empty());
+    fs::create_dir(dir.path().join("other")).unwrap();
+    s.execute(Command::NewProject {
+        revision,
+        path: "other/new.velto".into(),
+    })
+    .unwrap();
+    wait_for(&mut s, |jobs| jobs.iter().all(|j| j.state.finished()));
+    let jobs = &s.state.exports;
+    assert_eq!(
+        (jobs[0].state, jobs[1].state, jobs[2].state),
+        (Completed, Failed, Completed)
+    );
+    assert_eq!(jobs[1].error.as_deref(), Some("Simulated write failure"));
+    assert!(s.retry_export(ids[0], None, None).is_err());
+    // A directory at the destination exercises no-clobber without creating a WAV.
+    fs::create_dir(dir.path().join("left.wav")).unwrap();
+    assert!(
+        s.retry_export(ids[1], Some("left.wav".into()), None)
+            .is_err()
+    );
+    s.retry_export(ids[1], Some("again.wav".into()), None)
+        .unwrap();
+    wait_for(&mut s, |jobs| jobs.iter().all(|j| j.state.finished()));
+    let jobs = &s.state.exports;
+    assert_eq!(
+        jobs.iter().map(|j| j.attempt).collect::<Vec<_>>(),
+        [1, 1, 2]
+    );
+    assert!(
+        jobs.iter()
+            .all(|j| j.state == Completed && j.frames == j.written)
+    );
+    assert_eq!(jobs[2].id, ids[1]);
+    assert_eq!(jobs[2].revision, revision);
+    assert_eq!(jobs[2].master_gain, -5.);
+    assert_eq!(Path::new(&jobs[2].path), dir.path().join("again.wav"));
+    assert!(s.export.snapshots.is_empty());
+    let events = s
+        .execute(Command::GetChanges {
+            since: Some(0),
+            topics: Some(vec!["export".into()]),
+            subscription: None,
+            limit: None,
+        })
+        .unwrap();
+    assert_eq!(events["events"].as_array().unwrap().len(), 4);
+    assert_eq!(events["events"][3]["data"]["id"], ids[1]);
+    assert_eq!(events["events"][3]["data"]["state"], "completed");
+}
+
+#[test]
+fn cancellation_and_priority_work_across_batches_without_preemption() {
+    let (_dir, mut s) = fixture();
+    submit(
+        &mut s,
+        json!([{"path":"wait.wav"},{"path":"second.wav"},{"path":"third.wav"}]),
+    )
+    .unwrap();
+    wait_for(&mut s, |jobs| jobs[0].written == 7);
+    let high = serde_json::from_value(json!({"op":"queue_exports","revision":s.doc.revision,
+        "priority":5, "outputs":[{"path":"first.wav"}]}))
+    .unwrap();
+    s.run_command(high).unwrap();
+    let ids: Vec<_> = s.state.exports.iter().map(|j| j.id).collect();
+    s.cancel_export(ids[1]).unwrap();
+    assert_eq!(s.state.exports[1].state, Cancelled);
+    s.cancel_export(ids[0]).unwrap();
+    assert_eq!(s.state.exports[0].state, Cancelling);
+    wait_for(&mut s, |jobs| jobs[0].state == Cancelled);
+    assert_eq!(s.state.exports[3].state, Running);
+    assert_eq!(s.state.exports[2].state, Queued);
+    s.retry_export(ids[1], None, None).unwrap();
+    wait_for(&mut s, |jobs| jobs.iter().all(|j| j.state.finished()));
+    assert_eq!(s.state.exports.last().unwrap().attempt, 2);
+    assert!(s.cancel_export(ids[3]).is_err());
+    let progress = Progress::default();
+    progress.begin_publication().unwrap();
+    assert!(!progress.cancel());
+}
+
+#[test]
+fn invalid_requests_are_atomic_and_do_not_start_a_worker() {
+    let (_dir, mut s) = fixture();
+    for outputs in [
+        json!([]),
+        json!([{"path":"a.wav"},{"source":"missing","path":"b.wav"}]),
+        json!([{"path":"a.wav"},{"path":"a.wav"}]),
+        json!([{"path":"a.wav"},{"path":"./a.wav"}]),
+        json!([{"path":"x.txt"}]),
+        json!([{"path":"mix.wav","through_master":false}]),
+        json!(vec![json!({"path":"file.wav"}); LIMIT + 1]),
+    ] {
+        assert!(submit(&mut s, outputs).is_err());
+    }
+    let p = s.project().unwrap();
+    for (start, end, rate) in [
+        (0., 2., 8000),
+        (-1., 2., 48000),
+        (2., 2., 44100),
+        (0., 17., 96000),
+        (0., 1e-10, 48000),
+    ] {
+        assert!(wav::frame_range(p, start, end, rate).is_err());
+    }
+    let cmd = serde_json::from_value(json!({"op":"queue_exports","revision":s.doc.revision-1,
+        "outputs":[{"path":"x.wav"}]}))
+    .unwrap();
+    assert_eq!(s.execute(cmd).unwrap_err().0, "conflict");
+    assert!(s.state.exports.is_empty() && s.export.active.is_none());
+}
+
+#[test]
+fn routing_plan_preserves_leading_silence_and_original_mute_and_solo_masks() {
+    let p = format::parse(SOURCE).unwrap();
+    let mut left = p.clone();
+    wav::isolate(&mut left, "left", false).unwrap();
+    assert_eq!(left.tracks[0].clips[0].start, 4.);
+    assert_eq!(left.tracks[0].gain_db, -3.);
+    assert!(left.tracks[0].output.is_none());
+    assert!(left.tracks[1..].iter().all(|t| t.clips.is_empty()));
+    let mut bus = p.clone();
+    wav::isolate(&mut bus, "bus", true).unwrap();
+    assert_eq!(bus.tracks[2].output.as_deref(), Some("sum"));
+    assert_eq!(bus.tracks[2].gain_db, -6.);
+    assert!(bus.tracks[..3].iter().all(|t| t.clips.len() == 1));
+    assert!(bus.tracks[3].clips.is_empty());
+    let mut solo = p.clone();
+    solo.tracks[0].solo = true;
+    wav::isolate(&mut solo, "bus", false).unwrap();
+    assert_eq!(solo.tracks[0].clips.len(), 1);
+    assert!(solo.tracks[1..].iter().all(|t| t.clips.is_empty()));
+    let mut muted = p;
+    muted.tracks[3].mute = true;
+    wav::isolate(&mut muted, "left", false).unwrap();
+    assert!(muted.tracks.iter().all(|t| t.clips.is_empty()));
+}
+
+#[test]
+fn only_authorized_scripts_can_submit_named_outputs_and_priority() {
+    use sha2::{Digest, Sha256};
+    let (dir, mut s) = fixture();
+    let source = r#"def run(ctx):
+    outputs = [{"source": t.id, "path": t.id + "-custom.wav"} for t in ctx.project.tracks[:2]]
+    ctx.actions.invoke("velto.queue_exports", outputs=outputs, priority=12)
+"#;
+    fs::write(dir.path().join("export.py"), source).unwrap();
+    let manifest = dir.path().join("actions.json");
+    for allowed in [false, true] {
+        let mut permissions = vec!["actions.invoke", "project.read", "transport.write"];
+        if allowed {
+            permissions.push("exports.write");
+        }
+        let entry = json!({"id":"user.batch","name":"Batch","description":"Test export permissions",
+            "path":"export.py","sha256":format!("{:x}",Sha256::digest(source.as_bytes())),
+            "permissions":permissions,"timeout_ms":15000});
+        fs::write(&manifest, json!({"actions":[entry]}).to_string()).unwrap();
+        s.trust_actions(manifest.clone()).unwrap();
+        let cmd = serde_json::from_value(json!({"op":"execute_action","id":"user.batch"})).unwrap();
+        let action = s.run_command(cmd).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let result = loop {
+            s.poll_automation();
+            let status = s
+                .execute(Command::GetActionsStatus {
+                    job: action["job"].as_u64(),
+                    origin: None,
+                })
+                .unwrap();
+            let task = &status["tasks"][0];
+            if task["state"] != "running" {
+                break task.clone();
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        };
+        if allowed {
+            assert_eq!(result["state"], "completed", "{result}");
+            assert_eq!(result["export_jobs"].as_array().unwrap().len(), 2);
+            wait_for(&mut s, |jobs| jobs.iter().all(|j| j.state.finished()));
+            assert!(
+                s.state
+                    .exports
+                    .iter()
+                    .all(|j| j.priority == 12 && j.path.ends_with("-custom.wav"))
+            );
+        } else {
+            assert_eq!(result["code"], "denied", "{result}");
+            assert!(s.state.exports.is_empty());
+        }
+    }
+}

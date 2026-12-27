@@ -11,6 +11,7 @@ use tungstenite::{Message, WebSocket};
 
 pub const DEFAULT_PORT: u16 = 47351;
 pub const ENDPOINT: &str = "/v1";
+pub const MAX_EXPORT_JOBS: usize = 128;
 
 /// Shared by the command palette, CLI and MCP. The selected operation owns the tag.
 pub fn command(op: &str, mut args: Value) -> Result<Value, &'static str> {
@@ -77,6 +78,8 @@ pub struct Status {
     /// Stereo peaks in project track order, before applying the master gain.
     pub track_peaks: Vec<[f32; 2]>,
     pub export: Option<ExportStatus>,
+    #[serde(default)]
+    pub exports: Vec<ExportJob>,
     pub track: Option<String>,
     pub clip: Option<String>,
     pub can_undo: bool,
@@ -90,6 +93,45 @@ pub struct ExportStatus {
     pub frames: u64,
     pub written: u64,
     pub done: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportState {
+    Queued,
+    Running,
+    Cancelling,
+    Cancelled,
+    Failed,
+    Completed,
+}
+
+impl ExportState {
+    pub fn finished(self) -> bool {
+        matches!(self, Self::Cancelled | Self::Failed | Self::Completed)
+    }
+}
+
+/// One file in the session queue. Frame offsets are absolute, written is relative.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportJob {
+    pub id: u64,
+    pub attempt: u32,
+    pub state: ExportState,
+    pub priority: i8,
+    pub project: String,
+    pub revision: u64,
+    pub source: Option<String>,
+    pub through_master: bool,
+    pub master_gain: f32,
+    pub start: f64,
+    pub end: f64,
+    pub sample_rate: u32,
+    pub first_frame: u64,
+    pub frames: u64,
+    pub written: u64,
+    pub path: String,
     pub error: Option<String>,
 }
 

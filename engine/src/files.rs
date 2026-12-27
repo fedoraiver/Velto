@@ -70,6 +70,7 @@ impl Session {
         self.audio = None;
         self.state = Status {
             export: self.state.export.take(),
+            exports: std::mem::take(&mut self.state.exports),
             ..Default::default()
         };
         self.watcher = Watcher::start(path.clone());

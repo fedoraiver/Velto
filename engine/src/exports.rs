@@ -1,0 +1,337 @@
+//! A session owns one bounded queue. Only the worker parses the frozen source
+//! again, so queued stems share text instead of retaining expanded note lists.
+use super::{Outcome, Session, Value, invalid, io_error, json};
+use crate::{
+    api::{ExportBatch, ExportOutput},
+    audio::wav::{self, Progress},
+    model::{ExportJob, ExportState::*, ExportStatus, MAX_EXPORT_JOBS as LIMIT},
+};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::{Arc, atomic::Ordering},
+    thread::{Builder, JoinHandle},
+};
+
+#[cfg(test)]
+#[path = "exports/tests.rs"]
+mod tests;
+
+struct Worker {
+    id: u64,
+    progress: Arc<Progress>,
+    handle: JoinHandle<Result<(), String>>,
+}
+
+pub(super) struct Queue {
+    next: u64,
+    snapshots: HashMap<u64, Arc<str>>,
+    active: Option<Worker>,
+    render: fn(&str, &ExportJob, &Progress) -> Result<(), String>,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Self {
+            next: 0,
+            snapshots: HashMap::new(),
+            active: None,
+            render: wav::write_file,
+        }
+    }
+}
+
+fn destination(project: &str, path: &str) -> Outcome<String> {
+    let path = Path::new(project).with_file_name(path);
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+        || path.as_os_str().len() > 4096
+        || path.to_string_lossy().contains('\0')
+    {
+        return Err(invalid("Expected a valid .wav destination."));
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn path_key(path: &str) -> String {
+    let normalized: std::path::PathBuf = Path::new(path).components().collect();
+    let path = normalized.to_string_lossy();
+    if cfg!(windows) {
+        path.replace('/', "\\").to_lowercase()
+    } else {
+        path.into_owned()
+    }
+}
+
+fn summary(job: &ExportJob) -> ExportStatus {
+    ExportStatus {
+        path: job.path.clone(),
+        written: job.written,
+        frames: job.frames,
+        done: job.state.finished(),
+        error: if job.state == Cancelled {
+            Some("Export cancelled.".into())
+        } else {
+            job.error.clone()
+        },
+    }
+}
+
+impl Session {
+    pub(super) fn export_wav(&mut self, path: String) -> Outcome<Value> {
+        let target = destination(&self.doc.file, &path)?;
+        if Path::new(&target).try_exists().map_err(io_error)? {
+            return Err(invalid(
+                "The destination already exists. Choose a new file.",
+            ));
+        }
+        self.queue_exports(ExportBatch {
+            revision: self.doc.revision,
+            outputs: vec![ExportOutput {
+                path,
+                source: None,
+                through_master: None,
+            }],
+            start: None,
+            end: None,
+            sample_rate: None,
+            priority: None,
+        })
+    }
+
+    pub(super) fn queue_exports(&mut self, batch: ExportBatch) -> Outcome<Value> {
+        self.check(batch.revision)?;
+        if let Some(error) = &self.doc.error {
+            return Err(invalid(error));
+        }
+        let p = self.project()?;
+        let start = batch.start.unwrap_or(0.);
+        let end = batch.end.unwrap_or_else(|| p.beats());
+        let rate = batch.sample_rate.unwrap_or(48000);
+        let (first_frame, frames) = wav::frame_range(p, start, end, rate).map_err(invalid)?;
+        let mut paths: HashSet<_> = self
+            .state
+            .exports
+            .iter()
+            .filter(|j| !j.state.finished())
+            .map(|j| path_key(&j.path))
+            .collect();
+        if batch.outputs.is_empty() || batch.outputs.len() + paths.len() > LIMIT {
+            return Err(invalid(
+                "Supply at least one output and keep at most 128 exports pending.",
+            ));
+        }
+
+        // Reject malformed batches before consuming IDs or evicting history.
+        // Filesystem failures belong to individual attempts.
+        let mut jobs = Vec::new();
+        for output in batch.outputs {
+            let path = destination(&self.doc.file, &output.path)?;
+            if !paths.insert(path_key(&path)) {
+                return Err(invalid("Each pending export needs a distinct path."));
+            }
+            if let Some(id) = &output.source
+                && !p.tracks.iter().any(|t| t.id == *id)
+            {
+                return Err(invalid(format!("Unknown export source '{id}'.")));
+            }
+            let through_master = output.through_master.unwrap_or(output.source.is_none());
+            if !through_master && output.source.is_none() {
+                return Err(invalid("The full mix must include the master."));
+            }
+            jobs.push(ExportJob {
+                id: self.export.next + jobs.len() as u64 + 1,
+                attempt: 1,
+                state: Queued,
+                priority: batch.priority.unwrap_or(0),
+                project: self.doc.file.clone(),
+                revision: batch.revision,
+                source: output.source,
+                through_master,
+                master_gain: self.state.master_gain,
+                start,
+                end,
+                sample_rate: rate,
+                first_frame,
+                frames,
+                written: 0,
+                path,
+                error: None,
+            });
+        }
+
+        let ids: Vec<_> = jobs.iter().map(|j| j.id).collect();
+        self.export.next += ids.len() as u64;
+        let mut evict = (self.state.exports.len() + jobs.len()).saturating_sub(LIMIT);
+        self.state.exports.retain(|j| {
+            if evict > 0 && j.state.finished() {
+                evict -= 1;
+                false
+            } else {
+                true
+            }
+        });
+        self.export
+            .snapshots
+            .entry(batch.revision)
+            .or_insert_with(|| Arc::from(self.doc.source.as_str()));
+        self.state.exports.extend(jobs);
+        self.release_snapshots();
+        self.start_next_export();
+        Ok(json!({"revision":batch.revision,"jobs":ids,"status":self.state}))
+    }
+
+    fn release_snapshots(&mut self) {
+        self.export.snapshots.retain(|revision, _| {
+            self.state
+                .exports
+                .iter()
+                .any(|j| j.revision == *revision && j.state != Completed)
+        });
+    }
+
+    pub(super) fn cancel_export(&mut self, id: u64) -> Outcome<Value> {
+        let job = self
+            .state
+            .exports
+            .iter_mut()
+            .find(|j| j.id == id)
+            .ok_or_else(|| invalid("Unknown export job."))?;
+        match job.state {
+            Queued => {
+                job.state = Cancelled;
+                self.automation.emit("export", "engine", json!(job));
+            }
+            Running => {
+                let active = self.export.active.as_ref().unwrap();
+                if !active.progress.cancel() {
+                    return Err(invalid("The export is already being published."));
+                }
+                job.state = Cancelling;
+            }
+            _ => return Err(invalid("Only queued or running exports can be cancelled.")),
+        }
+        Ok(json!({"job":job}))
+    }
+
+    pub(super) fn retry_export(
+        &mut self,
+        id: u64,
+        path: Option<String>,
+        priority: Option<i8>,
+    ) -> Outcome<Value> {
+        let jobs = &mut self.state.exports;
+        let index = jobs
+            .iter()
+            .position(|j| j.id == id)
+            .ok_or_else(|| invalid("Unknown export job."))?;
+        let job = &jobs[index];
+        if !matches!(job.state, Cancelled | Failed) {
+            return Err(invalid("Only a failed or cancelled export can be retried."));
+        }
+        let path = match path {
+            Some(path) => destination(&job.project, &path)?,
+            None => job.path.clone(),
+        };
+        let key = path_key(&path);
+        if jobs
+            .iter()
+            .any(|j| !j.state.finished() && key == path_key(&j.path))
+        {
+            return Err(invalid("Another pending export uses this path."));
+        }
+        if Path::new(&path).try_exists().map_err(io_error)? {
+            return Err(invalid(
+                "The destination already exists. Choose a new file.",
+            ));
+        }
+        let mut job = jobs.remove(index);
+        job.attempt += 1;
+        job.state = Queued;
+        job.written = 0;
+        job.error = None;
+        job.priority = priority.unwrap_or(job.priority);
+        job.path = path;
+        jobs.push(job);
+        self.start_next_export();
+        Ok(json!({"job":self.state.exports.last()}))
+    }
+
+    fn start_next_export(&mut self) {
+        if self.export.active.is_some() {
+            return;
+        }
+        let Some(job) = self
+            .state
+            .exports
+            .iter_mut()
+            .filter(|j| j.state == Queued)
+            .min_by_key(|j| Reverse(j.priority))
+        else {
+            return;
+        };
+        let source = self.export.snapshots[&job.revision].clone();
+        let progress = Arc::new(Progress::default());
+        let control = progress.clone();
+        let render = self.export.render;
+        job.state = Running;
+        let plan = job.clone();
+        match Builder::new()
+            .name("velto-wav".into())
+            .spawn(move || render(&source, &plan, &control))
+        {
+            Ok(handle) => {
+                self.export.active = Some(Worker {
+                    id: job.id,
+                    handle,
+                    progress,
+                })
+            }
+            Err(e) => {
+                job.state = Failed;
+                job.error = Some(e.to_string());
+                self.automation.emit("export", "engine", json!(job));
+            }
+        }
+        self.state.export = Some(summary(job));
+    }
+
+    pub(super) fn poll_exports(&mut self) {
+        if let Some(worker) = &self.export.active {
+            let job = self
+                .state
+                .exports
+                .iter_mut()
+                .find(|j| j.id == worker.id)
+                .unwrap();
+            job.written = worker.progress.written.load(Ordering::Relaxed);
+            if !worker.handle.is_finished() {
+                self.state.export.as_mut().unwrap().written = job.written;
+                return;
+            }
+            let result = self
+                .export
+                .active
+                .take()
+                .unwrap()
+                .handle
+                .join()
+                .unwrap_or_else(|_| Err("The export worker stopped unexpectedly.".into()));
+            if job.state == Cancelling {
+                job.state = Cancelled;
+            } else if let Err(error) = result {
+                job.state = Failed;
+                job.error = Some(error);
+            } else {
+                job.written = job.frames;
+                job.state = Completed;
+            }
+            self.state.export = Some(summary(job));
+            self.automation.emit("export", "engine", json!(job));
+            self.release_snapshots();
+        }
+        self.start_next_export();
+    }
+}

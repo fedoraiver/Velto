@@ -1,5 +1,4 @@
 use super::*;
-use std::sync::atomic::AtomicU64;
 
 const SOURCE: &str = r#"velto 1
 title "Bus test"
@@ -169,7 +168,13 @@ fn device_matches_wav_sample_for_sample_with_irregular_buffers() {
     let p = crate::format::parse(SOURCE).unwrap();
     let mut offline = playback(&p);
     let mut bytes = Vec::new();
-    wav::render(&mut offline, &mut bytes, &AtomicU64::new(0)).unwrap();
+    wav::render(
+        &mut offline,
+        &mut bytes,
+        RATE as u32,
+        &wav::Progress::default(),
+    )
+    .unwrap();
     let mut device = Device::new();
     let feed = Shared::default();
     feed.publish(playback(&p), RATE);

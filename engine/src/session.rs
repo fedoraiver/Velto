@@ -1,5 +1,7 @@
 #[path = "automation/mod.rs"]
 mod automation;
+#[path = "exports.rs"]
+mod exports;
 #[path = "files.rs"]
 mod files;
 #[path = "midi.rs"]
@@ -47,7 +49,7 @@ enum Change {
 pub struct Session {
     settings: SettingsStore,
     automation: automation::Runtime,
-    export: transport::Export,
+    export: exports::Queue,
     path: PathBuf,
     watcher: Watcher,
     doc: Document,
@@ -93,6 +95,7 @@ impl Session {
         reload::read_text(&self.path, String::new())
     }
     pub fn poll(&mut self) {
+        self.poll_exports();
         self.settings.poll();
         self.poll_automation();
         let Some(update) = self.watcher.poll() else {
@@ -157,7 +160,7 @@ impl Session {
         self.update_audio();
     }
     fn refresh(&mut self) {
-        self.export.poll(&mut self.state);
+        self.poll_exports();
         if let (Some(a), Some(p)) = (&self.audio, &self.doc.project) {
             self.state.beat = (a.position() / p.seconds_per_beat()).min(p.beats());
             self.state.playing = a.playing();
@@ -360,6 +363,13 @@ impl Session {
                 self.set_transport(metronome, loop_start, loop_end, master_gain)?;
             }
             ExportWav { path } => return self.export_wav(path),
+            QueueExports(batch) => return self.queue_exports(batch),
+            CancelExport { job } => return self.cancel_export(job),
+            RetryExport {
+                job,
+                path,
+                priority,
+            } => return self.retry_export(job, path, priority),
             ImportMidi { revision, path } => self.import_midi(revision, &path)?,
             ExportMidi { path } => self.export_midi(&path)?,
             GetSettings {} => return Ok(self.settings.describe()),
