@@ -55,7 +55,7 @@ pub const CATALOG: &[(Action, &str, &str)] = &[
     (SaveTemplate, "Save as template", ""),
     (Open, "Open project", "Ctrl+O"),
     (Copy, "Save copy", "Ctrl+Shift+S"),
-    (Export, "Export WAV", "Ctrl+Shift+R"),
+    (Export, "Export audio", "Ctrl+Shift+R"),
     (ImportMidi, "Import MIDI", "Ctrl+Alt+I"),
     (ExportMidi, "Export MIDI", "Ctrl+Alt+E"),
     (Play, "Play / pause", "Space"),

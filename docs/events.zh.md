@@ -54,7 +54,7 @@ try {
 | `track`、`clip`、`note` | 新编曲改变了轨道属性或顺序、片段放置情况或音符实例。每个受影响的主题会报告总数 `count`，并在 `ids` 中列出最多 16 个新增、修改或删除的对象 ID。`more` 为真时应刷新整个集合。调用 `query` 时使用轨道 ID、片段 `uid` 和音符实例 ID。`source_ids` 按相同顺序列出原音型中的音符 ID，即使实例已删除也能核对。预览和被拒绝的编辑不会产生工程变更事件。 |
 | `selection`、`focus` | 共享的轨道或片段选区发生变化，或桌面窗口报告选区或焦点变化。窗口选区包括音符总数和最多 16 个音符 ID。用 `get_context` 读取该窗口的上下文。 |
 | `action`、`ui`、`registry` | 动作状态变为 `running`、`completed`、`failed` 或 `cancelled`，脚本请求更改桌面界面，或已批准的动作目录发生变化。用 `get_actions_status` 查看有权访问的任务详情。 |
-| `export` | 每次受理的 WAV 导出先报告 `queued`，再针对原始快照报告 `completed`、`cancelled` 或 `failed`。通过 `id` 和 `attempt` 在 `status.exports` 中查看进度。请求被拒绝时报告 `failed`。同步 MIDI 导出报告最终状态。 |
+| `export` | 每次受理的音频导出先报告 `format`、`bit_depth` 和 `queued` 状态，再针对原始快照报告 `completed`、`cancelled` 或 `failed`。通过 `id` 和 `attempt` 在 `status.exports` 中查看进度。请求被拒绝时报告 `failed`。同步 MIDI 导出报告最终状态。 |
 | `transport`、`settings` | 播放控制或设置命令执行成功。用 `status` 或 `get_settings` 读取当前值。 |
 
 ## 在事件缺失后恢复

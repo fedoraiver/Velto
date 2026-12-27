@@ -1,7 +1,33 @@
 //! The dialog only builds public requests. The engine owns paths and job state.
 use super::*;
 use std::{collections::HashSet, path::Path};
-use velto_protocol::{ExportJob, ExportState, MAX_EXPORT_JOBS, Project};
+use velto_protocol::{
+    EXPORT_SAMPLE_RATES, ExportFormat, ExportJob, ExportState, MAX_EXPORT_JOBS, Project,
+    default_export_bit_depth,
+};
+
+fn format_label(format: ExportFormat) -> &'static str {
+    match format {
+        ExportFormat::Wav => "WAV",
+        ExportFormat::Aiff => "AIFF",
+    }
+}
+
+fn depth_label(bits: u8) -> &'static str {
+    match bits {
+        16 => "16-bit PCM",
+        24 => "24-bit PCM",
+        32 => "32-bit float",
+        _ => "Unsupported bit depth",
+    }
+}
+
+fn extension_error(format: ExportFormat) -> &'static str {
+    match format {
+        ExportFormat::Wav => "Use .wav for WAV files.",
+        ExportFormat::Aiff => "Use .aiff or .aif for AIFF files.",
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Dialog {
@@ -16,6 +42,8 @@ pub(super) struct Dialog {
     end: f64,
     project_end: f64,
     rate: u32,
+    format: ExportFormat,
+    bit_depth: u8,
     retry: Option<(u64, String)>,
 }
 
@@ -27,6 +55,7 @@ impl Dialog {
                 directory: ".".into(),
                 mix: "mix.wav".into(),
                 rate: 48000,
+                bit_depth: default_export_bit_depth(),
                 end: p.beats(),
                 ..Default::default()
             };
@@ -36,10 +65,29 @@ impl Dialog {
         }
         self.project_end = p.beats();
         for (i, track) in p.tracks.iter().enumerate() {
-            self.names
-                .entry(track.id.clone())
-                .or_insert_with(|| format!("{:02}-{}.wav", i + 1, track.id));
+            self.names.entry(track.id.clone()).or_insert_with(|| {
+                format!("{:02}-{}.{}", i + 1, track.id, self.format.extensions()[0])
+            });
         }
+    }
+
+    fn set_format(&mut self, format: ExportFormat) {
+        if format == self.format {
+            return;
+        }
+        for name in std::iter::once(&mut self.mix).chain(self.names.values_mut()) {
+            let path = Path::new(name.trim());
+            if self.format.matches_path(path) {
+                *name = path
+                    .with_extension(format.extensions()[0])
+                    .to_string_lossy()
+                    .into_owned();
+            }
+        }
+        if !format.bit_depths().contains(&self.bit_depth) {
+            self.bit_depth = *format.bit_depths().last().unwrap();
+        }
+        self.format = format;
     }
 
     fn request(&self, revision: u64, p: &Project) -> Result<Value, &'static str> {
@@ -53,10 +101,11 @@ impl Dialog {
             if name.is_empty() || name.contains(['/', '\\', ':']) || matches!(name, "." | "..") {
                 return Err("Enter a file name without a folder.");
             }
-            let name = if name.to_lowercase().ends_with(".wav") {
-                name.to_owned()
-            } else {
-                format!("{name}.wav")
+            let path = Path::new(name);
+            let name = match path.extension() {
+                None => format!("{name}.{}", self.format.extensions()[0]),
+                Some(_) if self.format.matches_path(path) => name.to_owned(),
+                Some(_) => return Err(extension_error(self.format)),
             };
             if !paths.insert(name.to_lowercase()) {
                 return Err("Choose a different file name for each source.");
@@ -83,24 +132,41 @@ impl Dialog {
         }
         Ok(
             json!({"op":"queue_exports","revision":revision,"start":self.start,
-            "end":self.end,"sample_rate":self.rate,"outputs":outputs}),
+            "end":self.end,"sample_rate":self.rate,"format":self.format,
+            "bit_depth":self.bit_depth,"outputs":outputs}),
         )
     }
 
     fn settings(&mut self, ui: &mut Ui, p: &Project, zh: bool) {
         let t = |key: &str| tr(zh, key);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.stems, false, t("Full mix"));
             ui.selectable_value(&mut self.stems, true, t("Tracks and buses"));
             ui.separator();
-            ui.label(t("Stereo PCM16"));
+            ui.label(t("Stereo"));
             ComboBox::from_id_salt("export_rate")
                 .selected_text(format!("{} Hz", self.rate))
                 .show_ui(ui, |ui| {
-                    for rate in [44100, 48000, 96000] {
+                    for rate in EXPORT_SAMPLE_RATES {
                         ui.selectable_value(&mut self.rate, rate, format!("{rate} Hz"));
                     }
                 });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(t("Format"));
+            for format in ExportFormat::ALL {
+                if ui
+                    .selectable_label(self.format == format, format_label(format))
+                    .clicked()
+                {
+                    self.set_format(format);
+                }
+            }
+            ui.separator();
+            ui.label(t("Bit depth"));
+            for &bits in self.format.bit_depths() {
+                ui.selectable_value(&mut self.bit_depth, bits, t(depth_label(bits)));
+            }
         });
         ui.horizontal(|ui| {
             ui.label(t("Folder"));
@@ -243,6 +309,11 @@ impl Dialog {
                         });
                         ui.horizontal(|ui| {
                             ui.label(format!("#{}  ·  {state}", job.id));
+                            ui.label(format!(
+                                "{}  {}",
+                                format_label(job.format),
+                                t(depth_label(job.bit_depth))
+                            ));
                             ui.add(
                                 ProgressBar::new(job.written as f32 / job.frames.max(1) as f32)
                                     .show_percentage()
@@ -283,12 +354,19 @@ impl Dialog {
                                     TextEdit::singleline(path)
                                         .desired_width(ui.available_width() - 140.),
                                 );
-                                if ui.button(t("Queue again")).clicked() {
+                                let valid = job.format.matches_path(Path::new(path.trim()));
+                                if ui
+                                    .add_enabled(valid, Button::new(t("Queue again")))
+                                    .clicked()
+                                {
                                     request = Some(
                                         json!({"op":"retry_export","job":id,"path":path.trim()}),
                                     );
                                 }
                             });
+                            if !job.format.matches_path(Path::new(path.trim())) {
+                                ui.small(t(extension_error(job.format)));
+                            }
                         }
                     });
                 }
@@ -304,7 +382,7 @@ impl Studio {
         let t = |key: &str| tr(zh, key);
         let mut open = true;
         let mut request = None;
-        egui::Window::new(t("Export WAV"))
+        egui::Window::new(t("Export audio"))
             .id(Id::new("exports"))
             .open(&mut open)
             .collapsible(false)
@@ -383,16 +461,61 @@ mod tests {
             file_action: Some(Action::Export),
             ..Default::default()
         };
-        for label in ["Tracks and buses", "Select all", "Through master"] {
+        for label in [
+            "Tracks and buses",
+            "Select all",
+            "Through master",
+            "AIFF",
+            "24-bit PCM",
+        ] {
             assert!(click(&ctx, &mut studio, 0, label).is_none());
         }
         let cmd = click(&ctx, &mut studio, 0, "Add to queue").unwrap();
         assert_eq!(cmd["op"], "queue_exports");
+        assert_eq!(cmd["format"], "aiff");
+        assert_eq!(cmd["bit_depth"], 24);
         let outputs = cmd["outputs"].as_array().unwrap();
         assert_eq!(outputs.len(), 3);
         assert!(outputs.iter().all(|o| o["through_master"] == true));
+        assert!(
+            outputs
+                .iter()
+                .all(|o| o["path"].as_str().unwrap().ends_with(".aiff"))
+        );
         assert_eq!(outputs[2]["source"], "group");
         assert_eq!(studio.file_action, Some(Action::Export));
+    }
+
+    #[test]
+    fn format_switch_keeps_names_and_rejects_conflicting_extensions() {
+        let doc = document();
+        let p = doc.project.as_ref().unwrap();
+        let mut dialog = Dialog::default();
+        dialog.sync_project(&doc, p);
+        dialog.mix = "rough.v2.WAV".into();
+        dialog.bit_depth = 32;
+        let float = dialog.request(doc.revision, p).unwrap();
+        assert_eq!(float["format"], "wav");
+        assert_eq!(float["bit_depth"], 32);
+        dialog.set_format(ExportFormat::Aiff);
+        assert_eq!(dialog.bit_depth, 24);
+        assert_eq!(dialog.mix, "rough.v2.aiff");
+        assert!(dialog.names.values().all(|name| name.ends_with(".aiff")));
+        for conflict in ["mix.wav", "mix.mp3", "mix."] {
+            dialog.mix = conflict.into();
+            assert!(dialog.request(doc.revision, p).is_err());
+        }
+        dialog.mix = "rough".into();
+        let short = dialog.request(doc.revision, p).unwrap();
+        assert_eq!(
+            short["outputs"][0]["path"],
+            json!(Path::new(".").join("rough.aiff"))
+        );
+        dialog.mix = "rough.AIF".into();
+        assert!(dialog.request(doc.revision, p).is_ok());
+        dialog.set_format(ExportFormat::Wav);
+        assert_eq!(dialog.mix, "rough.wav");
+        assert_eq!(dialog.bit_depth, 24);
     }
 
     #[test]
@@ -402,6 +525,8 @@ mod tests {
         let mut dialog = Dialog::default();
         dialog.sync_project(&doc, &p);
         let mix = dialog.request(doc.revision, &p).unwrap();
+        assert_eq!(mix["format"], "wav");
+        assert_eq!(mix["bit_depth"], 16);
         assert!(mix["outputs"][0]["source"].is_null());
         assert_eq!(mix["outputs"][0]["through_master"], true);
         dialog.stems = true;

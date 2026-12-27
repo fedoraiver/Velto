@@ -1,4 +1,4 @@
-//! Queue and planning tests only. No device, DSP or WAV writer is involved.
+//! Queue and planning tests only. No device, DSP or audio writer is involved.
 use super::*;
 use crate::{api::Command, format};
 use std::{
@@ -77,6 +77,142 @@ fn wait_for(s: &mut Session, ready: impl Fn(&[ExportJob]) -> bool) {
 }
 
 #[test]
+fn formats_keep_aligned_frames_and_retry_the_original_options() {
+    let (_dir, mut s) = fixture();
+    let revision = s.doc.revision;
+    for (format, bits, suffix) in [
+        ("wav", 16, "wav"),
+        ("wav", 24, "WAV"),
+        ("wav", 32, "wav"),
+        ("aiff", 16, "aif"),
+        ("aiff", 24, "AIFF"),
+    ] {
+        let cmd = serde_json::from_value(json!({
+            "op":"queue_exports","revision":revision,"format":format,"bit_depth":bits,
+            "start":0.25,"end":12.75,"sample_rate":44100,
+            "outputs":[
+                {"path":format!("mix-{bits}.{suffix}")},
+                {"source":"bus","path":format!("bus-{bits}.{suffix}"),"through_master":true}
+            ]
+        }))
+        .unwrap();
+        let reply = s.run_command(cmd, "client").unwrap();
+        for job in reply["status"]["exports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .take(2)
+        {
+            assert_eq!(job["format"], format);
+            assert_eq!(job["bit_depth"], bits);
+            assert_eq!(job["first_frame"], 5513);
+            assert_eq!(job["frames"], 275625);
+        }
+    }
+    // No polling yet, so only the first job could have started.
+    let id = s.state.exports.last().unwrap().id;
+    s.cancel_export(id).unwrap();
+    let retry = |path: &str| Command::RetryExport {
+        job: id,
+        path: Some(path.into()),
+        priority: None,
+    };
+    assert!(s.run_command(retry("new.wav"), "client").is_err());
+    let job = s.state.exports.last().unwrap();
+    assert_eq!((job.attempt, job.state), (1, Cancelled));
+    s.run_command(retry("new.AIF"), "client").unwrap();
+    wait_for(&mut s, |jobs| jobs.iter().all(|j| j.state.finished()));
+    let job = s.state.exports.last().unwrap();
+    assert_eq!((job.id, job.attempt, job.state), (id, 2, Completed));
+    assert_eq!((job.format, job.bit_depth), (ExportFormat::Aiff, 24));
+    assert_eq!(
+        (job.first_frame, job.frames, job.written),
+        (5513, 275625, 275625)
+    );
+    assert!(job.through_master && job.source.as_deref() == Some("bus"));
+    let page = s
+        .execute(Command::GetChanges {
+            since: Some(0),
+            topics: Some(vec!["export".into()]),
+            subscription: None,
+            limit: Some(100),
+        })
+        .unwrap();
+    let events = page["events"].as_array().unwrap();
+    for state in ["queued", "cancelled", "failed", "completed"] {
+        assert!(
+            events.iter().any(|e| {
+                let data = &e["data"];
+                data["format"] == "aiff"
+                    && data["bit_depth"] == 24
+                    && data["state"] == state
+                    && (state == "failed" || data["id"] == id)
+            }),
+            "{events:?}"
+        );
+    }
+    assert!(!page.to_string().contains("new."));
+    assert!(s.undo.is_empty());
+    assert_eq!(s.doc.revision, revision);
+}
+
+#[test]
+fn invalid_formats_and_mismatched_paths_reject_the_entire_batch() {
+    let (_dir, mut s) = fixture();
+    for (format, bits, first, second) in [
+        ("wav", 8, "a.wav", "b.wav"),
+        ("wav", 24, "a.wav", "b.aif"),
+        ("aiff", 32, "a.aif", "b.aiff"),
+        ("aiff", 24, "a.aiff", "b.wav"),
+        ("aiff", 16, "a.aiff", "b.aifc"),
+        ("wav", 32, "a.wav", "b"),
+    ] {
+        let cmd = serde_json::from_value(json!({
+            "op":"queue_exports","revision":s.doc.revision,"format":format,"bit_depth":bits,
+            "outputs":[{"path":first},{"path":second}]
+        }))
+        .unwrap();
+        assert_eq!(s.run_command(cmd, "client").unwrap_err().0, "invalid");
+    }
+    assert!(
+        s.state.exports.is_empty() && s.export.active.is_none() && s.export.snapshots.is_empty()
+    );
+    assert_eq!(s.export.next, 0);
+    let reply = s.export_wav("legacy.wav".into()).unwrap();
+    let mut legacy = reply["status"]["exports"][0].clone();
+    assert_eq!(legacy["format"], "wav");
+    assert_eq!(legacy["bit_depth"], 16);
+    assert_eq!(legacy["sample_rate"], 48000);
+    legacy.as_object_mut().unwrap().remove("format");
+    legacy.as_object_mut().unwrap().remove("bit_depth");
+    let restored = serde_json::from_value::<ExportJob>(legacy).unwrap();
+    assert_eq!(
+        (restored.format, restored.bit_depth),
+        (ExportFormat::Wav, 16)
+    );
+    wait_for(&mut s, |jobs| jobs[0].state == Completed);
+}
+
+#[test]
+fn frame_limits_include_the_selected_container_and_stereo_frame_size() {
+    use ExportFormat::*;
+    for (format, bits, limit, overhead) in [
+        (Wav, 16, u32::MAX, 36),
+        (Wav, 24, u32::MAX, 36),
+        (Wav, 32, u32::MAX, 50),
+        (Aiff, 16, i32::MAX as u32, 46),
+        (Aiff, 24, i32::MAX as u32, 46),
+    ] {
+        let max = u64::from(limit - overhead) / (u64::from(bits) / 8 * 2);
+        assert!(FileSpec::new(format, bits, max).is_ok());
+        for bad in [0, max + 1, u64::MAX] {
+            assert!(FileSpec::new(format, bits, bad).is_err());
+        }
+    }
+}
+
+#[test]
 fn three_files_align_and_only_the_failure_retries_on_the_original_snapshot() {
     let (dir, mut s) = fixture();
     let revision = s.doc.revision;
@@ -101,6 +237,7 @@ fn three_files_align_and_only_the_failure_retries_on_the_original_snapshot() {
         1
     );
     for job in &s.state.exports {
+        assert_eq!((job.format, job.bit_depth), (ExportFormat::Wav, 16));
         assert_eq!((job.first_frame, job.frames), (5513, 275625));
         assert_eq!((job.start, job.end), (0.25, 12.75));
         assert_eq!(job.master_gain, -5.);
@@ -257,8 +394,8 @@ fn only_authorized_scripts_can_submit_named_outputs_and_priority() {
     use sha2::{Digest, Sha256};
     let (dir, mut s) = fixture();
     let source = r#"def run(ctx):
-    outputs = [{"source": t.id, "path": t.id + "-custom.wav"} for t in ctx.project.tracks[:2]]
-    ctx.actions.invoke("velto.queue_exports", outputs=outputs, priority=12)
+    outputs = [{"source": t.id, "path": t.id + "-custom.aiff"} for t in ctx.project.tracks[:2]]
+    ctx.actions.invoke("velto.queue_exports", outputs=outputs, priority=12, format="aiff", bit_depth=24)
 "#;
     fs::write(dir.path().join("export.py"), source).unwrap();
     let manifest = dir.path().join("actions.json");
@@ -294,12 +431,10 @@ fn only_authorized_scripts_can_submit_named_outputs_and_priority() {
             assert_eq!(result["state"], "completed", "{result}");
             assert_eq!(result["export_jobs"].as_array().unwrap().len(), 2);
             wait_for(&mut s, |jobs| jobs.iter().all(|j| j.state.finished()));
-            assert!(
-                s.state
-                    .exports
-                    .iter()
-                    .all(|j| j.priority == 12 && j.path.ends_with("-custom.wav"))
-            );
+            assert!(s.state.exports.iter().all(|j| j.priority == 12
+                && j.path.ends_with("-custom.aiff")
+                && j.format == ExportFormat::Aiff
+                && j.bit_depth == 24));
         } else {
             assert_eq!(result["code"], "denied", "{result}");
             assert!(s.state.exports.is_empty());

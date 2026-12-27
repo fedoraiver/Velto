@@ -14,8 +14,8 @@
   en: a400f891756e2fe8
   zh: a344c6747461a790
 /velto/one-operation-across-three-clients/operation-reference:
-  en: 9153acc9a7590d7d
-  zh: 2aef0a5c68324b86
+  en: eabe39d31c1d3918
+  zh: e323282b2ab4953e
 /velto/one-operation-across-three-clients/tempo-ramps-and-meter-changes:
   en: 1f2c493d937a032c
   zh: 53ba2a4b779d99fe
@@ -29,17 +29,17 @@
   en: 61bacdb4b910ebae
   zh: ffbd3df9cedd1346
 /velto/one-operation-across-three-clients/playing-live-notes:
-  en: 1d781b9f90d52924
-  zh: d27ff0621f4a3881
+  en: 29abf64bdc91895f
+  zh: 7b4188e5b0e58c80
 /velto/one-operation-across-three-clients/project-templates:
   en: f7e153ae085d61da
   zh: 4d06970411eba7b1
-/velto/one-operation-across-three-clients/project-files-midi-and-wav:
-  en: e4f49c0f84f8c0ab
-  zh: 13e23bad9c6710e3
+/velto/one-operation-across-three-clients/project-files-midi-and-audio:
+  en: 97044844cdd30322
+  zh: 6489ae30649af339
 /velto/one-operation-across-three-clients/export-aligned-stems-and-manage-the-queue:
-  en: eedd3d9cbdb3b10f
-  zh: 50efaedce9991c5b
+  en: 220d3e8666cf2bc9
+  zh: d398ceab29051c55
 /velto/one-operation-across-three-clients/saving-conflicts-and-hot-reload:
   en: d3f77b1d67a6d844
   zh: 1bbcaceecf0f7c9b

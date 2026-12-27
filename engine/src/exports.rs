@@ -3,8 +3,12 @@
 use super::{Outcome, Session, Value, invalid, io_error, json};
 use crate::{
     api::{ExportBatch, ExportOutput},
+    audio::export_format::FileSpec,
     audio::wav::{self, Progress},
-    model::{ExportJob, ExportState::*, ExportStatus, MAX_EXPORT_JOBS as LIMIT},
+    model::{
+        ExportFormat, ExportJob, ExportState::*, ExportStatus, MAX_EXPORT_JOBS as LIMIT,
+        default_export_bit_depth,
+    },
 };
 use std::{
     cmp::Reverse,
@@ -42,15 +46,16 @@ impl Default for Queue {
     }
 }
 
-fn destination(project: &str, path: &str) -> Outcome<String> {
+fn destination(project: &str, path: &str, format: ExportFormat) -> Outcome<String> {
+    if !format.matches_path(Path::new(path)) {
+        return Err(invalid(match format {
+            ExportFormat::Wav => "WAV exports require a .wav destination.",
+            ExportFormat::Aiff => "AIFF exports require an .aiff or .aif destination.",
+        }));
+    }
     let path = Path::new(project).with_file_name(path);
-    if !path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
-        || path.as_os_str().len() > 4096
-        || path.to_string_lossy().contains('\0')
-    {
-        return Err(invalid("Expected a valid .wav destination."));
+    if path.as_os_str().len() > 4096 || path.to_string_lossy().contains('\0') {
+        return Err(invalid("Expected a valid export destination."));
     }
     Ok(path.to_string_lossy().into_owned())
 }
@@ -81,7 +86,7 @@ fn summary(job: &ExportJob) -> ExportStatus {
 
 impl Session {
     pub(super) fn export_wav(&mut self, path: String) -> Outcome<Value> {
-        let target = destination(&self.doc.file, &path)?;
+        let target = destination(&self.doc.file, &path, ExportFormat::Wav)?;
         if Path::new(&target).try_exists().map_err(io_error)? {
             return Err(invalid(
                 "The destination already exists. Choose a new file.",
@@ -97,6 +102,8 @@ impl Session {
             start: None,
             end: None,
             sample_rate: None,
+            format: ExportFormat::Wav,
+            bit_depth: default_export_bit_depth(),
             priority: None,
         })
     }
@@ -111,6 +118,7 @@ impl Session {
         let end = batch.end.unwrap_or_else(|| p.beats());
         let rate = batch.sample_rate.unwrap_or(48000);
         let (first_frame, frames) = wav::frame_range(p, start, end, rate).map_err(invalid)?;
+        FileSpec::new(batch.format, batch.bit_depth, frames).map_err(invalid)?;
         let mut paths: HashSet<_> = self
             .state
             .exports
@@ -128,7 +136,7 @@ impl Session {
         // Filesystem failures belong to individual attempts.
         let mut jobs = Vec::new();
         for output in batch.outputs {
-            let path = destination(&self.doc.file, &output.path)?;
+            let path = destination(&self.doc.file, &output.path, batch.format)?;
             if !paths.insert(path_key(&path)) {
                 return Err(invalid("Each pending export needs a distinct path."));
             }
@@ -154,6 +162,8 @@ impl Session {
                 start,
                 end,
                 sample_rate: rate,
+                format: batch.format,
+                bit_depth: batch.bit_depth,
                 first_frame,
                 frames,
                 written: 0,
@@ -235,7 +245,7 @@ impl Session {
             return Err(invalid("Only a failed or cancelled export can be retried."));
         }
         let path = match path {
-            Some(path) => destination(&job.project, &path)?,
+            Some(path) => destination(&job.project, &path, job.format)?,
             None => job.path.clone(),
         };
         let key = path_key(&path);
@@ -283,7 +293,7 @@ impl Session {
         job.state = Running;
         let plan = job.clone();
         match Builder::new()
-            .name("velto-wav".into())
+            .name("velto-export".into())
             .spawn(move || render(&source, &plan, &control))
         {
             Ok(handle) => {

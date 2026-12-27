@@ -374,9 +374,23 @@ impl Session {
     pub(super) fn command_events(&mut self, cmd: Command, cause: &Cause) -> Outcome<Value> {
         use Command::*;
         let before = self.before_change();
+        let midi_export = matches!(cmd, ExportMidi { .. });
         let export = match &cmd {
-            ExportWav { .. } | QueueExports(_) | RetryExport { .. } => Some("wav"),
-            ExportMidi { .. } => Some("midi"),
+            ExportWav { .. } => Some(json!({"format":"wav", "bit_depth":16})),
+            QueueExports(batch) => {
+                Some(json!({"format":batch.format, "bit_depth":batch.bit_depth}))
+            }
+            RetryExport { job, .. } => Some(
+                self.state
+                    .exports
+                    .iter()
+                    .find(|j| j.id == *job)
+                    .map_or_else(
+                        || json!({}),
+                        |j| json!({"format":j.format, "bit_depth":j.bit_depth}),
+                    ),
+            ),
+            ExportMidi { .. } => Some(json!({"format":"midi"})),
             _ => None,
         };
         let settings = matches!(cmd, SetSettings { .. });
@@ -384,28 +398,27 @@ impl Session {
             cmd,
             Play {} | Stop {} | Pause {} | Loop { .. } | SetTransport { .. } | Seek { .. }
         );
-        if export == Some("wav") {
+        let is_export = export.is_some();
+        if is_export && !midi_export {
             self.automation.submitting = Some(cause.clone());
         }
         let result = self.execute_from(cmd, cause.source);
         self.automation.submitting = None;
         let revision = self.doc.revision;
-        if let Some(format) = export
-            && (result.is_err() || format == "midi")
+        if let Some(mut data) = export
+            && (result.is_err() || midi_export)
         {
             let state = if result.is_err() {
                 "failed"
             } else {
                 "completed"
             };
-            self.automation.record(
-                cause,
-                "export",
-                json!({"revision":revision,"format":format,"state":state}),
-            );
+            data["revision"] = json!(revision);
+            data["state"] = json!(state);
+            self.automation.record(cause, "export", data);
         }
         let mut value = result?;
-        if before.0 != revision || export.is_some() {
+        if before.0 != revision || is_export {
             value["change_id"] = json!(cause.id);
         }
         self.publish(cause, before);
@@ -493,7 +506,7 @@ impl Runtime {
             &cause,
             "export",
             json!({
-                "revision":job.revision, "format":"wav", "id":job.id,
+                "revision":job.revision, "format":job.format, "bit_depth":job.bit_depth, "id":job.id,
                 "attempt":job.attempt, "state":job.state
             }),
         );

@@ -1,4 +1,5 @@
 //! One operation type defines dispatch, CLI arguments, the GUI palette and MCP tools.
+use crate::model::{ExportFormat, default_export_bit_depth};
 use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -137,13 +138,19 @@ pub enum Command {
     )]
     ExportWav { path: String },
     #[schemars(
-        description = "Queue one stereo PCM16 WAV per output on one project snapshot. Returns job IDs in request order. Read status.exports for progress and subscribe to export for completion. No undo or overwrite."
+        description = "Queue aligned stereo outputs from one snapshot. Choose WAV (PCM 16/24 or float 32) or AIFF (PCM 16/24) per batch. Returns job IDs in request order. Read status.exports for progress and subscribe to export for completion. No undo or overwrite.",
+        extend(
+            "if" = {"required":["format"], "properties":{"format":{"const":ExportFormat::Aiff}}},
+            "then" = {"properties":{"bit_depth":{"enum":ExportFormat::Aiff.bit_depths()}}}
+        )
     )]
     QueueExports(ExportBatch),
-    #[schemars(description = "Cancel one queued or running WAV job before publication. No undo.")]
+    #[schemars(
+        description = "Cancel one queued or running audio export before publication. No undo."
+    )]
     CancelExport { job: u64 },
     #[schemars(
-        description = "Requeue a failed or cancelled WAV job with its original ID and snapshot. Optionally change its path (relative to the original project) or priority."
+        description = "Requeue a failed or cancelled export with its original ID, snapshot, format and bit depth. Optionally change its path (relative to the original project, same format) or priority. No undo."
     )]
     RetryExport {
         job: u64,
@@ -429,6 +436,12 @@ pub struct ExportBatch {
     pub end: Option<f64>,
     #[schemars(description = "44100, 48000 (default) or 96000 Hz.")]
     pub sample_rate: Option<u32>,
+    #[serde(default)]
+    #[schemars(with = "String", description = "Container for all outputs. Defaults to wav. Use .wav for wav and .aiff or .aif for aiff.", extend("enum" = ExportFormat::ALL))]
+    pub format: ExportFormat,
+    #[serde(default = "default_export_bit_depth")]
+    #[schemars(description = "Signed PCM 16 (default) or 24 for either format. IEEE float 32 for WAV only.", extend("enum" = ExportFormat::Wav.bit_depths()))]
+    pub bit_depth: u8,
     #[schemars(description = "Higher priorities run first. Equal priorities use FIFO. Default 0.")]
     pub priority: Option<i8>,
 }
@@ -436,7 +449,9 @@ pub struct ExportBatch {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportOutput {
-    #[schemars(description = "New .wav path relative to the project directory or absolute.")]
+    #[schemars(
+        description = "Unused path relative to the project directory or absolute. Extension must match format (.wav, .aiff or .aif)."
+    )]
     pub path: String,
     #[schemars(
         description = "Track or bus ID including its audible inputs. Omit for the full mix."
@@ -524,6 +539,41 @@ pub fn describe() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_catalog_exposes_defaults_and_format_limits() {
+        let manifest = describe();
+        let tool = manifest["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "queue_exports")
+            .unwrap();
+        let schema = &tool["inputSchema"];
+        let props = &schema["properties"];
+        assert_eq!(props["format"]["enum"], json!(["wav", "aiff"]));
+        assert_eq!(props["format"]["default"], "wav");
+        assert_eq!(props["bit_depth"]["enum"], json!([16, 24, 32]));
+        assert_eq!(props["bit_depth"]["default"], 16);
+        assert_eq!(schema["if"]["properties"]["format"]["const"], "aiff");
+        assert_eq!(
+            schema["then"]["properties"]["bit_depth"]["enum"],
+            json!([16, 24])
+        );
+        for option in [
+            json!({"format":"mp3"}),
+            json!({"bit_depth":"24"}),
+            json!({"encoding":"float"}),
+        ] {
+            let mut request =
+                json!({"op":"queue_exports","revision":1,"outputs":[{"path":"mix.wav"}]});
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(option.as_object().unwrap().clone());
+            assert!(serde_json::from_value::<Command>(request).is_err());
+        }
+    }
 
     #[test]
     fn every_schema_dispatches() {
