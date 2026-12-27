@@ -224,6 +224,21 @@ fn live_catalog_controls_clicks_shortcuts_and_restored_permissions() {
         };
         frame(&ctx, s, vec![event(true), event(false)]).1
     };
+    s.desktop.keys.push(Binding {
+        id: "panel-once".into(),
+        key: "ctrl+f7".into(),
+        command: "layer.oneshot".into(),
+        args: json!({"layer":"drums"}),
+        ..Default::default()
+    });
+    assert!(key(&mut s, Key::F7).is_none());
+    assert!(key(&mut s, Key::K).is_none());
+    assert!(s.extensions.waiting().is_some());
+    assert!(key(&mut s, Key::Escape).is_none());
+    assert!(s.extensions.waiting().is_none());
+    assert!(key(&mut s, Key::J).is_none());
+    assert!(s.extensions.pending.is_none());
+    assert!(key(&mut s, Key::F7).is_none());
     assert!(key(&mut s, Key::K).is_none());
     assert_eq!(
         key(&mut s, Key::J).unwrap()["arguments"],

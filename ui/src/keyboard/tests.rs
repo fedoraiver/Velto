@@ -4,6 +4,8 @@ use crate::{actions::Action, extensions::Extensions};
 use egui::{Context, Event, Modifiers, RawInput};
 use std::sync::mpsc::Receiver;
 
+mod layers;
+
 fn key(logical: Key, physical: Key, pressed: bool) -> Event {
     Event::Key {
         key: logical,
@@ -39,9 +41,13 @@ impl Rig {
         }
     }
     fn frame(&mut self, events: Vec<Event>) -> (Option<Action>, Vec<Event>) {
+        self.frame_at(0., events)
+    }
+    fn frame_at(&mut self, time: f64, events: Vec<Event>) -> (Option<Action>, Vec<Event>) {
         let mut out = (None, vec![]);
         let mut output = Context::default().run_ui(
             RawInput {
+                time: Some(time),
                 events,
                 ..Default::default()
             },

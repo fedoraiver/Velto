@@ -24,6 +24,20 @@
 3. 选择命令，编辑 JSON 参数并指定触发方式、优先级、条件、标签和颜色。切换层时，可以从列表中选择目标层。条件不同的绑定可以共用按键。右键点击键盘图中已绑定的音符可试听原设置，点击**试听**则试用编辑后的参数。点击**应用**保存绑定。**复制绑定**会创建带独立 ID 的草稿。
 4. 用**导出到剪贴板**备份配置。**编辑 JSON**打开当前配置，**导入 JSON**打开空白输入框供粘贴。**应用 JSON**会在验证通过后替换两份列表。**恢复默认**会重置两份列表。桌面偏好单独保存，不影响工程版本或撤销历史。重启后，活动层和临时调整的 MIDI 参数会重置。
 
+## 映射音阶
+
+在**键盘与层**中选择钢琴层 Piano 或新建一层，启用**音阶映射**。选择**大调**，将根音设为 **D**、起始八度设为 **3**，再选择**主键行**。键盘图会立即更新。A、S、D 分别对应 MIDI 音高 50、52、54，K 从下一个八度的 62 开始。层内的八度和移调调整仍然会作用于这些音高。
+
+- **钢琴键序**沿用默认钢琴层的物理键顺序。**主键行**使用 A 到 L，**三行排列**接着向上使用 Q 到 P 和 1 到 0。**自定义键序**接受 1 至 64 个互不重复、用空格分隔的物理键名，不含修饰键和 Esc。映射最高到 MIDI 音高 127。
+- **单独改一个键。** 点击 S，修改音符或另选命令，点击**应用**。更换音阶时该绑定会保留，移除它即可恢复音阶映射。只要条件匹配，现有绑定就会优先于音阶映射，包括旧配置中的音符绑定。较长的按键序列仍然优先。关闭映射会保留手工设置的绑定。
+- **设置字段。** 层用 `mapping` 对象保存映射。`root` 是从 0（C）到 11（B）的音级编号，`octave` 采用 C4 = 60 的约定。每个键依次升高一个音阶级数。`scale` 可选 `chromatic`、`major`、`natural_minor`、`harmonic_minor`、`dorian`、`mixolydian`、`major_pentatonic`、`minor_pentatonic` 和 `blues`。`layout` 可选 `piano`、`home_row`、`rows` 和 `custom`。选择 `custom` 时在 `keys` 中填写键序，例如 `"a s d f g h j k"`。
+
+## 为一次快捷键或长按临时切层
+
+- **单次切层。** 将一个键绑定到 `layer.oneshot`，再选择目标层。按下并松开切换键后，当前窗口显示**单次**，直到下一次快捷键匹配完成、未匹配或被取消。修饰键和自动重复按键不计入次数，多步快捷键算作一次。即使已经回到上一层，松键时仍会释放原先的音符。
+- **短按与长按。** 在默认层的键盘图中选择空格，保留**播放 / 暂停**，选择**短按与长按**，将目标层设为 Piano 并点击**应用**。在阈值前松开可播放或暂停，按住达到阈值则临时进入钢琴层，直到松开空格。启用**按下其他键时立即切层**后，即使快速按下空格和 A，也会先切到钢琴层再查找 A。关闭该选项即可只按时长判断。未启用此功能时，默认空格绑定仍在按下时立即执行。
+- **计时与取消。** 给按下绑定添加 `tap_hold`，其中 `layer` 指定临时层，阈值为 1 至 5000 毫秒（默认 200），`on_other_key` 默认为 true。多步序列从最后一步开始计时。短按与长按会接管按下和松开两个事件。短按执行前会再次检查绑定和已安装操作的条件。Esc 优先取消等待中的序列，否则清除本窗口的层和待判定的短按。失去焦点会取消临时切层，不触发短按。
+
 ## 绑定和层规则
 
 基础绑定保存在 `desktop.keys`，具名层保存在 `desktop.layers`。下方是完整的小型配置，会替换现有键盘绑定。请先导出备份。通过程序修改时，先用 `get_settings` 读取设置，调用 `set_settings` 时保留其他桌面字段。
@@ -32,14 +46,17 @@
 {
   "keys": [
     {"id":"lead-switch","key":"f8","command":"layer.toggle","args":{"layer":"lead"}},
+    {"id":"lead-once","key":"f7","command":"layer.oneshot","args":{"layer":"lead"}},
+    {"id":"play-or-lead","key":"space","command":"velto.play","tap_hold":{"layer":"lead","threshold_ms":200,"on_other_key":true}},
     {"id":"settings","key":"ctrl+k ctrl+s","command":"velto.settings","when":"windowFocus"}
   ],
   "layers": [
     {
       "id":"lead","name":"Lead","icon":"L","fallback":"inherit",
+      "mapping":{"scale":"major","root":2,"octave":3,"layout":"home_row"},
       "midi":{"target":"selected_track","channel":1,"velocity":100},
       "bindings":[
-        {"id":"middle-c","key":"a","physical":true,"command":"midi.note","args":{"note":60},"label":"C4","color":[90,150,175]},
+        {"id":"middle-c","key":"s","physical":true,"command":"midi.note","args":{"note":60},"label":"C4","color":[90,150,175]},
         {"id":"up","key":"x","command":"midi.octave","args":{"delta":1}},
         {"id":"quiet","key":"f12","command":"midi.panic"}
       ]

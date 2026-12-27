@@ -1,6 +1,8 @@
 //! Keyboard layers and physical key ownership live in the viewport that
 //! received the down event. Only the output worker ever owns a socket.
 mod editor;
+mod gestures;
+mod mapping;
 mod model;
 mod output;
 #[cfg(test)]
@@ -47,13 +49,22 @@ struct Window {
 
 struct Entry {
     id: String,
-    owner: Option<Key>,
+    mode: Mode,
+}
+
+#[derive(PartialEq, Eq)]
+enum Mode {
+    Persistent,
+    Held(Key),
+    Once,
 }
 
 #[derive(Default)]
 struct Held {
     voice: Option<Voice>,
     release: Option<Binding>,
+    tap: Option<gestures::Tap>,
+    once_layer: Option<String>,
 }
 
 struct Voice {
@@ -100,11 +111,15 @@ impl Sender {
 
 impl Window {
     fn active<'a>(&self, d: &'a Desktop, context: &Value) -> Option<&'a Layer> {
-        self.stack.iter().rev().find_map(|entry| {
-            d.layers
-                .iter()
-                .find(|l| l.id == entry.id && conditions::evaluate(&l.when, context) == Ok(true))
-        })
+        self.stack
+            .iter()
+            .rev()
+            .take_while(|e| e.id != BASE)
+            .find_map(|entry| {
+                d.layers.iter().find(|l| {
+                    l.id == entry.id && conditions::evaluate(&l.when, context) == Ok(true)
+                })
+            })
     }
 
     fn switch(&mut self, d: &Desktop, b: &Binding, key: Key, context: &Value) {
@@ -132,15 +147,19 @@ impl Window {
         } else {
             b.args["layer"].as_str().unwrap_or(BASE)
         };
-        if target == BASE {
-            self.stack.clear();
+        if target != BASE && !d.layers.iter().any(|l| l.id == target) {
             return;
         }
-        if !d.layers.iter().any(|l| l.id == target) {
-            return;
-        }
-        let hold = command == "layer.hold" || b.trigger == Trigger::Hold;
-        if !hold {
+        let mode = if command == "layer.oneshot" {
+            self.stack.retain(|e| e.mode != Mode::Once);
+            Mode::Once
+        } else if command == "layer.hold" || b.trigger == Trigger::Hold {
+            Mode::Held(key)
+        } else {
+            if target == BASE {
+                self.stack.clear();
+                return;
+            }
             if command == "layer.toggle" && self.stack.last().is_some_and(|e| e.id == target) {
                 self.stack.pop();
                 return;
@@ -148,11 +167,12 @@ impl Window {
             if command != "layer.push" && command != "layer.toggle" {
                 self.stack.clear();
             }
-        }
+            Mode::Persistent
+        };
         if self.stack.len() < 64 {
             self.stack.push(Entry {
                 id: target.into(),
-                owner: hold.then_some(key),
+                mode,
             });
         }
     }
@@ -170,7 +190,7 @@ impl Window {
             self.panic(sender, window);
         }
         self.held.clear();
-        self.stack.retain(|e| e.owner.is_none());
+        self.stack.retain(|e| e.mode == Mode::Persistent);
     }
 
     fn preview(&mut self, voice: Voice) {
@@ -221,7 +241,11 @@ impl Keyboard {
         }
     }
     pub fn suspend(&mut self, window: &str) {
-        if self.windows.get(window).is_some_and(|w| !w.held.is_empty()) {
+        if self
+            .windows
+            .get(window)
+            .is_some_and(|w| !w.held.is_empty() || w.has_once())
+        {
             self.cancel(window);
         }
     }
@@ -250,10 +274,31 @@ impl Keyboard {
     pub fn status(&mut self, ui: &mut Ui, d: &Desktop, view: &Value, zh: bool) {
         let window = view["window"].as_str().unwrap_or("main");
         let layer = self.windows.get(window).and_then(|w| w.active(d, view));
-        let name = layer.map_or_else(
+        let mut name = layer.map_or_else(
             || tr(zh, "Default"),
             |l| format!("{} {}", l.icon, l.title()).trim().to_owned(),
         );
+        if let Some(w) = self.windows.get(window) {
+            if let Some(l) = layer
+                && let Some(mapping) = &l.mapping
+            {
+                let midi = w.midi.get(&l.id).unwrap_or(&l.midi);
+                let pitch = mapping.tonic() + midi.octave * 12 + midi.transpose;
+                if (0..=127).contains(&pitch) {
+                    name.push_str(&format!(
+                        " · {} {}",
+                        mapping::note_name(pitch as u8),
+                        tr(zh, mapping.scale.name())
+                    ));
+                }
+            }
+            if w.has_once() {
+                name.push_str(&format!(" · {}", tr(zh, "Once")));
+            }
+            if w.held.values().any(|h| h.tap.is_some()) {
+                name.push_str(&format!(" · {}…", tr(zh, "Tap-Hold")));
+            }
+        }
         let active = self
             .windows
             .get(window)
@@ -276,7 +321,12 @@ impl Keyboard {
 
     // Explicit parents precede stack fallback. A block consumes unmatched
     // events, while passthrough leaves them available to egui.
-    pub fn groups<'a>(&self, d: &'a Desktop, context: &Value) -> (Vec<&'a Keymap>, bool) {
+    pub fn groups(
+        &self,
+        d: &Desktop,
+        context: &Value,
+        resolve: impl Fn(&Keymap) -> Keymap,
+    ) -> (Vec<Keymap>, bool) {
         let mut groups = vec![];
         let mut visited = HashSet::new();
         if let Some(w) = context["window"].as_str().and_then(|s| self.windows.get(s)) {
@@ -284,7 +334,7 @@ impl Keyboard {
                 let mut next = Some(entry.id.as_str());
                 while let Some(id) = next {
                     if id == BASE {
-                        groups.push(&d.keys);
+                        groups.push(resolve(&d.keys));
                         return (groups, false);
                     }
                     let Some(layer) = d.layers.iter().find(|l| l.id == id) else {
@@ -294,7 +344,12 @@ impl Keyboard {
                     {
                         break;
                     }
-                    groups.push(&layer.bindings);
+                    let mut keys = layer
+                        .mapping
+                        .as_ref()
+                        .map_or_else(Vec::new, |m| m.bindings());
+                    keys.extend(resolve(&layer.bindings));
+                    groups.push(keys);
                     match layer.fallback {
                         Fallback::Block => return (groups, true),
                         Fallback::Passthrough => return (groups, false),
@@ -303,7 +358,7 @@ impl Keyboard {
                 }
             }
         }
-        groups.push(&d.keys);
+        groups.push(resolve(&d.keys));
         (groups, false)
     }
 
@@ -318,20 +373,39 @@ impl Keyboard {
         context: &Value,
         key: Key,
         mut matches: Keymap,
+        time: f64,
     ) -> Option<Binding> {
         let window = context["window"].as_str()?;
         let w = self.windows.entry(window.into()).or_default();
         if w.held.contains_key(&key) {
             return None;
         }
+        // Consume before running the command so a new one-shot can rearm.
+        // Keep the original MIDI defaults for deferred taps and releases.
+        let once_layer = w.has_once().then(|| {
+            let id = w.active(d, context).map_or(BASE, |l| &l.id).to_owned();
+            w.finish_once();
+            id
+        });
         let release = matches
             .iter()
             .rposition(|b| b.trigger == Trigger::Release)
             .map(|i| matches.remove(i));
-        let down = matches
+        let mut down = matches
             .into_iter()
             .rev()
             .find(|b| b.trigger != Trigger::Release);
+        if let Some(settings) = down.as_mut().and_then(|b| b.tap_hold.take()) {
+            // Tap-Hold owns both edges, including any competing release.
+            let held = w.held.entry(key).or_default();
+            held.once_layer = once_layer;
+            held.tap = Some(gestures::Tap {
+                deadline: time + f64::from(settings.threshold_ms) / 1000.,
+                binding: down?,
+                settings,
+            });
+            return None;
+        }
         // An explicit paired note_off is fulfilled by the captured voice.
         // Never reinterpret it as a pitch-wide stop after a failed attack,
         // a panic, or a connection change.
@@ -341,22 +415,36 @@ impl Keyboard {
                     .as_ref()
                     .is_some_and(|d| matches!(d.command.as_str(), "midi.note" | "midi.note_on")))
         {
-            w.held.entry(key).or_default().release = Some(b);
+            let held = w.held.entry(key).or_default();
+            held.once_layer.clone_from(&once_layer);
+            held.release = Some(b);
         }
-        self.run(d, context, key, down?)
+        self.run(d, context, key, down?, once_layer.as_deref())
     }
     pub fn up(&mut self, d: &Desktop, context: &Value, key: Key) -> Option<Binding> {
         let window = context["window"].as_str()?;
         let w = self.windows.get_mut(window)?;
         let held = w.held.remove(&key)?;
-        w.stack.retain(|e| e.owner != Some(key));
+        w.stack.retain(|e| e.mode != Mode::Held(key));
         if let Some(voice) = held.voice {
             self.sender.stop(window, voice);
         }
-        self.run(d, context, key, held.release?)
+        let release = if let Some(tap) = held.tap {
+            tap.release(context)?
+        } else {
+            held.release?
+        };
+        self.run(d, context, key, release, held.once_layer.as_deref())
     }
 
-    fn run(&mut self, d: &Desktop, context: &Value, key: Key, b: Binding) -> Option<Binding> {
+    fn run(
+        &mut self,
+        d: &Desktop,
+        context: &Value,
+        key: Key,
+        b: Binding,
+        once_layer: Option<&str>,
+    ) -> Option<Binding> {
         if !Self::local(&b.command) {
             return Some(b);
         }
@@ -367,13 +455,16 @@ impl Keyboard {
             self.reset(window);
         } else if command.starts_with("layer.") {
             w.switch(d, &b, key, context);
-            if w.stack.iter().any(|e| e.owner == Some(key)) {
+            if w.stack.iter().any(|e| e.mode == Mode::Held(key)) {
                 w.held.entry(key).or_default();
             }
         } else if command == "midi.panic" {
             w.panic(&mut self.sender, window);
         } else {
-            let layer = w.active(d, context);
+            let layer = match once_layer {
+                Some(id) => d.layers.iter().find(|l| l.id == id),
+                None => w.active(d, context),
+            };
             let midi = w
                 .midi
                 .entry(layer.map_or(BASE, |l| &l.id).into())
