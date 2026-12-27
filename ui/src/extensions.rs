@@ -48,7 +48,7 @@ fn text<'a>(a: &'a Value, k: &str) -> &'a str {
 fn installed(a: &Value) -> bool {
     matches!(text(a, "kind"), "script" | "macro") && text(a, "id").starts_with("user.")
 }
-fn defaults_for(action: &Value) -> Value {
+pub(crate) fn defaults_for(action: &Value) -> Value {
     let mut values = json!({});
     if let Some(props) = action["inputSchema"]["properties"].as_object() {
         for (name, prop) in props {
@@ -137,7 +137,9 @@ impl Extensions {
         if strokes.is_empty() {
             return None;
         }
-        let keys = self.bindings(d, context);
+        let mut keys = self.bindings(d, context);
+        let buttons = d.panel_shortcuts(&self.registry, context);
+        keys.extend(buttons.iter().map(|(b, _)| b.clone()));
         for key in strokes {
             if key.rsplit('+').next() == Some("escape")
                 && self.waiting().is_some()
@@ -159,6 +161,9 @@ impl Extensions {
                 return None;
             }
             if let Some(command) = self.chords.dispatch(&keys, context, time, Some(&key)) {
+                if let Some((_, button)) = buttons.into_iter().find(|(b, _)| b.command == command) {
+                    return button.dispatch(self, context);
+                }
                 if let Some(action) = actions::resolve(&command) {
                     return Some(action);
                 }

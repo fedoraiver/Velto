@@ -14,6 +14,19 @@ Use **View** to show a panel or focus its detached window. The default layout pu
 - **Detach and pin.** Double-click a tab or choose **Detach** from its context menu. Turn on **Always on top** to keep the window visible over other windows. Use **Dock** or close the detached window to return the panel to the main window. You can also drag **Dock** to a target in the main window or choose a position from the adjacent menu.
 - **Save a layout.** Open **Layout**, enter a name and click **Save layout**. Choose a saved name or try **Compose**, **Mix** or **Code**. Use **Settings → General → Reset workspace** to recover the default arrangement of panels.
 
+## Build a panel
+
+Open **View → Manage panels**. Select **New panel** to start empty, or select a panel and choose **Copy panel**. A copy of a built-in panel keeps its original content below your controls. You can remove that content. Give the panel a name, then choose how many controls fit on a row with **Columns**.
+
+1. Choose **+ Number** and leave **BPM** selected. Drag the value or click to type. Transport and the new panel show the same project tempo. One completed edit adds one undo step.
+2. Choose **+ Button → Choose action**. Find an action by name or ID. For example, choose `velto.export` to open the export dialog. When `velto.tap_tempo` is registered, add another button for it and set **Label** to **TAP**.
+3. For a script button, select an action installed through the [trusted manifest](automation.md). Adjust its arguments and optionally enter a `when` condition and **Panel shortcut** such as `ctrl+k ctrl+j`. The shortcut works while the panel has focus. The action's own condition still applies. A missing action, invalid arguments or a false condition disables the button. Loading a panel never authorizes a script.
+4. Add a **Fader** for tempo or master gain, a **Switch** for Loop or Metronome, or **Read-only status** for the selected track, beat or another context value. Select a numbered control to change its label, size, text color or order. Leave **Text color** off to follow the theme.
+
+**Visible** hides or shows a panel. Turn off **Enabled** to remove it from **View** and prevent it from reopening in this workspace. You can disable all built-in panels. Double-click a custom tab to detach it and turn on **Always on top** in that window. The desktop saves the arrangement, window positions, sizes and individual pin settings locally for the next launch.
+
+Named layouts share panel definitions. Renaming a panel preserves its ID. **Reset workspace** restores the built-in arrangement and keeps your panels available in **View**. **Delete panel → Delete from all layouts** removes that definition and its placements from local settings. Panel management leaves the project and its undo history unchanged.
+
 ## Edit a clip and play it back
 
 1. In **Arrangement**, click the first clip, `Ripple`, on **Glass Keys**. **Browser** also lets you select tracks and clips, or jump to a section by name.

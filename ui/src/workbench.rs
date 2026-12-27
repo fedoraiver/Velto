@@ -10,7 +10,7 @@ impl Studio {
         panel: Panel,
         window: &str,
     ) -> Option<Action> {
-        let name = format!("{panel:?}").to_ascii_lowercase();
+        let name = panel.id();
         let mut view = actions::context(
             ctx,
             doc,
@@ -33,7 +33,7 @@ impl Studio {
         view["cursor"] = json!({"beat":self.state.beat});
         view["layout"] = json!(self.desktop.workspace);
         view["snap"] = json!(self.desktop.grid > 0.);
-        let result = if self.settings.open || self.file_action.is_some() {
+        let result = if self.settings.open || self.file_action.is_some() || self.panel_editor.open {
             self.extensions.clear_pending();
             None
         } else {
@@ -50,11 +50,12 @@ impl Studio {
         cmd["op"] = json!("execute_action");
         cmd["origin"] = json!("gui");
         cmd["revision"] = json!(doc.revision);
-        if let Some(view) = self
-            .views
-            .iter()
-            .find(|v| v["windowFocus"] == true)
-            .or(self.views.first())
+        if cmd.get("ui").is_none()
+            && let Some(view) = self
+                .views
+                .iter()
+                .find(|v| v["windowFocus"] == true)
+                .or(self.views.first())
         {
             cmd["ui"] = view.clone();
         }
@@ -74,8 +75,9 @@ impl Studio {
             let data = &event["data"];
             match data["id"].as_str() {
                 Some("ui.show_panel") => {
-                    if let Some(p) = Panel::ALL.into_iter().find(|p| {
-                        data["arguments"]["panel"] == format!("{p:?}").to_ascii_lowercase()
+                    if let Some(p) = self.desktop.panels.all().find(|p| {
+                        data["arguments"]["panel"] == p.id()
+                            && !self.desktop.workspace.disabled.contains(p)
                     }) {
                         self.desktop.workspace.apply(Op::Show(p));
                         self.focus = Some(p);
@@ -110,6 +112,9 @@ impl Studio {
         let s = &self.state;
         let rev = doc.revision;
         if let Some(p) = action.panel() {
+            if self.desktop.workspace.disabled.contains(&p) {
+                return None;
+            }
             if self.desktop.workspace.windows.iter().any(|w| w.panel == p) {
                 ctx.send_viewport_cmd_to(p.viewport(), ViewportCommand::Focus);
             }
@@ -214,27 +219,41 @@ impl Studio {
             });
         }
         ui.menu_button(t("View"), |ui| {
-            for p in Panel::ALL {
-                let active = self.desktop.workspace.active(p);
-                ui.horizontal(|ui| {
-                    if ui.selectable_label(active, t(p.name())).clicked() {
-                        if self.desktop.workspace.windows.iter().any(|w| w.panel == p) {
-                            ui.ctx()
-                                .send_viewport_cmd_to(p.viewport(), ViewportCommand::Focus);
-                        }
-                        self.dock.op = Some(Op::Show(p));
-                        ui.close();
-                    }
-                    if ui.small_button("↗").on_hover_text(t("Detach")).clicked() {
-                        self.dock.op = Some(Op::Detach(p));
-                        ui.close();
-                    }
-                    if ui.small_button("×").on_hover_text(t("Hide")).clicked() {
-                        self.dock.op = Some(Op::Hide(p));
-                        ui.close();
-                    }
-                });
+            if ui.button(t("Manage panels")).clicked() {
+                self.panel_editor.open = true;
+                ui.close();
             }
+            ui.separator();
+            ScrollArea::vertical().max_height(400.).show(ui, |ui| {
+                for p in self.desktop.panels.all() {
+                    if self.desktop.workspace.disabled.contains(&p) {
+                        continue;
+                    }
+                    let active = self.desktop.workspace.active(p);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(active, p.title(zh, &self.desktop.panels))
+                            .on_hover_text(p.id())
+                            .clicked()
+                        {
+                            if self.desktop.workspace.windows.iter().any(|w| w.panel == p) {
+                                ui.ctx()
+                                    .send_viewport_cmd_to(p.viewport(), ViewportCommand::Focus);
+                            }
+                            self.dock.op = Some(Op::Show(p));
+                            ui.close();
+                        }
+                        if ui.small_button("↗").on_hover_text(t("Detach")).clicked() {
+                            self.dock.op = Some(Op::Detach(p));
+                            ui.close();
+                        }
+                        if ui.small_button("×").on_hover_text(t("Hide")).clicked() {
+                            self.dock.op = Some(Op::Hide(p));
+                            ui.close();
+                        }
+                    });
+                }
+            });
         });
         if self
             .extensions

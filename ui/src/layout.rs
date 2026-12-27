@@ -1,5 +1,5 @@
 //! Dock tree independent of the native windows. A panel can occur in exactly one place.
-use crate::{theme::Theme, tr};
+use crate::{custom_panels::Library, theme::Theme, tr};
 use egui::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -15,6 +15,7 @@ pub enum Panel {
     Steps,
     Source,
     Api,
+    Custom(u64),
 }
 use self::Panel::*;
 impl Panel {
@@ -29,8 +30,14 @@ impl Panel {
         Source,
         Api,
     ];
-    pub fn name(self) -> &'static str {
+    pub fn id(self) -> String {
         match self {
+            Custom(id) => format!("custom.{id}"),
+            _ => format!("{self:?}").to_ascii_lowercase(),
+        }
+    }
+    pub fn title(self, zh: bool, library: &Library) -> String {
+        let name = match self {
             Transport => "Transport",
             Arrangement => "Arrangement",
             Inspector => "Inspector",
@@ -40,7 +47,9 @@ impl Panel {
             Steps => "Steps",
             Source => "Source",
             Api => "Actions",
-        }
+            Custom(id) => return library.title(id, zh),
+        };
+        tr(zh, name)
     }
     pub fn viewport(self) -> ViewportId {
         ViewportId::from_hash_of(("studio", self))
@@ -103,6 +112,12 @@ impl Node {
             Self::Split { first, second, .. } => {
                 first.containing(p).or_else(|| second.containing(p))
             }
+        }
+    }
+    fn contains(&self, p: Panel) -> bool {
+        match self {
+            Self::Group { tabs, .. } => tabs.contains(&p),
+            Self::Split { first, second, .. } => first.contains(p) || second.contains(p),
         }
     }
     fn remove(&mut self, p: Panel) -> bool {
@@ -230,7 +245,7 @@ impl Node {
                         let text = if slim {
                             String::new()
                         } else {
-                            tr(zh, p.name())
+                            p.title(zh, state.library)
                         };
                         let label = RichText::new(text).size(t.font).color(if p == *active {
                             t.text
@@ -348,6 +363,8 @@ pub struct Detached {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
     #[serde(default)]
+    pub disabled: Vec<Panel>,
+    #[serde(default)]
     pub maximized: Option<Panel>,
     pub root: Option<Node>,
     pub windows: Vec<Detached>,
@@ -366,6 +383,7 @@ pub enum Op {
     Return(Panel),
 }
 struct Render<'a> {
+    library: &'a Library,
     theme: &'a Theme,
     maximized: bool,
     zh: bool,
@@ -398,12 +416,13 @@ impl Workspace {
         );
         let center = Node::split(false, 0.175, Node::tabs(&[Inspector, Browser]), center);
         Self {
+            disabled: vec![],
             maximized: None,
             root: Some(Node::split(true, 0.05, Node::tabs(&[Transport]), center)),
             windows: vec![],
         }
     }
-    pub fn valid(&self) -> bool {
+    pub fn valid(&self, library: &Library) -> bool {
         let mut seen = HashSet::new();
         self.root.as_ref().is_none_or(|n| n.valid(&mut seen))
             && self.windows.iter().all(|w| {
@@ -412,7 +431,28 @@ impl Workspace {
                     && w.size.x > 0.
                     && w.size.y > 0.
                     && w.pos.is_none_or(|p| p.is_finite())
+                    && w.previous_tab.is_none_or(|p| library.contains(p))
             })
+            && self.disabled.iter().all(|p| seen.insert(*p))
+            && seen.iter().all(|p| library.contains(*p))
+            && self
+                .maximized
+                .is_none_or(|p| self.root.as_ref().is_some_and(|n| n.contains(p)))
+    }
+    pub fn visible(&self, p: Panel) -> bool {
+        self.root.as_ref().is_some_and(|n| n.contains(p))
+            || self.windows.iter().any(|w| w.panel == p)
+    }
+    pub fn forget(&mut self, p: Panel) {
+        if self.visible(p) {
+            self.apply(Op::Hide(p));
+        }
+        self.disabled.retain(|other| *other != p);
+        for w in &mut self.windows {
+            if w.previous_tab == Some(p) {
+                w.previous_tab = None;
+            }
+        }
     }
     pub fn active(&mut self, p: Panel) -> bool {
         matches!(self.root.as_mut().and_then(|n|n.containing(p)),Some(Node::Group{active,..}) if *active==p)
@@ -427,6 +467,9 @@ impl Workspace {
             | Op::Return(p)
             | Op::Maximize(p) => p,
         };
+        if self.disabled.contains(&panel) {
+            return;
+        }
         if let Op::Maximize(p) = action {
             if let Some(Node::Group { active, .. }) =
                 self.root.as_mut().and_then(|n| n.containing(p))
@@ -507,6 +550,7 @@ impl Workspace {
                 let size = match panel {
                     Transport => vec2(980., 96.),
                     Inspector | Browser => vec2(300., 600.),
+                    Custom(_) => vec2(420., 240.),
                     _ => vec2(860., 440.),
                 };
                 self.windows.push(Detached {
@@ -566,9 +610,11 @@ impl Workspace {
         rect: Rect,
         theme: &Theme,
         zh: bool,
+        library: &Library,
         state: &mut Interaction,
     ) -> Vec<(Panel, Rect)> {
         let mut render = Render {
+            library,
             theme,
             maximized: self.maximized.is_some(),
             zh,
@@ -685,7 +731,14 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    workspace.draw(ui, viewport, &theme, false, &mut interaction);
+                    workspace.draw(
+                        ui,
+                        viewport,
+                        &theme,
+                        false,
+                        &Library::default(),
+                        &mut interaction,
+                    );
                     interaction.overlay(ui, &theme);
                     if let Some(op) = interaction.op.take() {
                         workspace.apply(op);
@@ -693,7 +746,7 @@ mod tests {
                 },
             );
             output.textures_delta.clear();
-            assert!(workspace.valid());
+            assert!(workspace.valid(&Library::default()));
             interaction.zones.clone()
         };
         let zones = frame(vec![]);
@@ -744,9 +797,9 @@ mod tests {
             d.windows[0].pinned = true;
             let json = serde_json::to_string(&d).unwrap();
             d = serde_json::from_str(&json).unwrap();
-            assert!(d.windows[0].pinned && d.valid());
+            assert!(d.windows[0].pinned && d.valid(&Library::default()));
             d.apply(Op::Move(p, None, Side::Left));
-            assert!(d.windows.is_empty() && d.valid() && d.active(p));
+            assert!(d.windows.is_empty() && d.valid(&Library::default()) && d.active(p));
         }
     }
     #[test]
@@ -764,7 +817,7 @@ mod tests {
         assert_eq!(d.maximized, Some(Mixer));
         d.apply(Op::Maximize(Mixer));
         assert!(d.maximized.is_none());
-        assert!(d.valid());
+        assert!(d.valid(&Library::default()));
     }
     #[test]
     fn splits_collapse_and_hidden_panels_reopen() {
@@ -775,7 +828,7 @@ mod tests {
         assert!(d.root.is_none());
         for p in Panel::ALL {
             d.apply(Op::Show(p));
-            assert!(d.valid());
+            assert!(d.valid(&Library::default()));
         }
     }
 }

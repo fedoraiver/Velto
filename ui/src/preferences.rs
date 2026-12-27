@@ -1,6 +1,7 @@
 use crate::{
     actions::{self, Action, Keymap},
     arrangement::Gestures,
+    custom_panels::Library,
     extensions::{Extensions, Placement, Recording},
     layout::{Panel, Workspace},
     theme::Theme,
@@ -16,6 +17,7 @@ use std::collections::BTreeMap;
 pub struct Desktop {
     pub theme: Theme,
     pub workspace: Workspace,
+    pub panels: Library,
     pub layouts: BTreeMap<String, Workspace>,
     pub keys: Keymap,
     pub placements: BTreeMap<String, Placement>,
@@ -29,6 +31,7 @@ impl Default for Desktop {
         Self {
             theme: Default::default(),
             workspace: Default::default(),
+            panels: Default::default(),
             layouts: Default::default(),
             keys: actions::defaults(),
             placements: Default::default(),
@@ -45,7 +48,10 @@ impl Desktop {
             return Ok(Self::default());
         }
         let mut result: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
-        if !result.workspace.valid() || result.layouts.values().any(|w| !w.valid()) {
+        if !result.panels.valid()
+            || !result.workspace.valid(&result.panels)
+            || result.layouts.values().any(|w| !w.valid(&result.panels))
+        {
             return Err("Invalid workspace".into());
         }
         result.theme.normalize();
