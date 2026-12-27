@@ -218,7 +218,9 @@ fn multi_target_preflight_chord_repeat_release_and_isolated_disconnect() {
 fn monitor_is_bounded_typed_and_independent_of_audio_or_routing() {
     let (_dir, mut s, fake) = fixture();
     allow(&mut s);
+    assert_eq!(s.control_timeout(), Duration::from_millis(25));
     connect(&mut s, IN, &[]);
+    assert_eq!(s.control_timeout(), Duration::from_millis(2));
     for bad in [
         &[][..],
         &[0xf8],

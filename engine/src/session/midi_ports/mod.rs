@@ -383,7 +383,7 @@ impl Session {
         }
     }
 
-    pub(crate) fn control_timeout(&self) -> Duration {
+    pub(super) fn midi_port_poll_interval(&self) -> Duration {
         Duration::from_millis(if self.ports.inputs.is_empty() { 25 } else { 2 })
     }
 }

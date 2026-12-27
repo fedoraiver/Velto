@@ -99,7 +99,10 @@ impl Session {
             .iter()
             .map(|n| if n.active { n.end } else { n.start })
             .min();
-        Duration::from_micros(next.map_or(25_000, |t| t.saturating_sub(now).min(25_000)))
+        let interval = self.midi_port_poll_interval();
+        next.map_or(interval, |deadline| {
+            interval.min(Duration::from_micros(deadline.saturating_sub(now)))
+        })
     }
 
     pub(in crate::session) fn stop_timed(&mut self) {
