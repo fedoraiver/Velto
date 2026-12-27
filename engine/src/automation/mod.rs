@@ -28,6 +28,9 @@ const PERMISSIONS: &[&str] = &[
     "project.read",
     "selection.read",
     "project.write",
+    "templates.read",
+    "templates.write",
+    "files.write",
     "transport.read",
     "transport.write",
     "ui.read",
@@ -283,6 +286,9 @@ impl Session {
             }
         }
         ctx["capabilities"] = info["permissions"].clone();
+        if has(&info, "templates.read") {
+            ctx["templates"] = json!(self.template_ids()?);
+        }
         ctx["trigger"]["id"] = json!(id);
         let worker =
             scripts::launch(source.clone(), ctx, arguments, entry.timeout).map_err(invalid)?;
@@ -336,6 +342,28 @@ impl Session {
                     let target = self.automation.describe(action, t.cause.source == "mcp")?;
                     let op = target["handler"].as_str().ok_or_else(denied)?;
                     match op {
+                        "save_template" | "new_from_template" => {
+                            if !target["permissions"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .all(|p| has(&t.info, p.as_str().unwrap()))
+                            {
+                                return Err(denied());
+                            }
+                            if calls.len() != 1 || !edits.is_empty() {
+                                return Err(invalid(
+                                    "Run a template operation separately from other actions and edits.",
+                                ));
+                            }
+                            let mut request =
+                                crate::model::command(op, arguments.clone()).map_err(invalid)?;
+                            request["revision"] = json!(revision);
+                            let cmd = serde_json::from_value(request)
+                                .map_err(|e| invalid(e.to_string()))?;
+                            self.command_events(cmd, &t.cause)?;
+                            return Ok(());
+                        }
                         "play" | "stop" | "pause" | "seek" | "loop" | "select"
                         | "set_transport" | "export_wav" | "queue_exports" | "cancel_export"
                         | "retry_export"

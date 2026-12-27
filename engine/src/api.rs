@@ -152,6 +152,20 @@ pub enum Command {
         description = "Save a validated project copy to a new .velto path without switching projects or overwriting files."
     )]
     SaveCopy { revision: u64, path: String },
+    #[schemars(description = "List the sorted user template IDs in templates. No project changes.")]
+    ListTemplates {},
+    #[schemars(
+        description = "Save the current validated source under a new template ID without switching or changing history. Use letters, numbers, spaces, hyphens or underscores (1-120 UTF-8 bytes, no outer spaces)."
+    )]
+    SaveTemplate { revision: u64, id: String },
+    #[schemars(
+        description = "Copy a template ID from list_templates to an unused .velto path and switch all clients to it with a fresh history. Relative paths start in the current project folder."
+    )]
+    NewFromTemplate {
+        revision: u64,
+        id: String,
+        path: String,
+    },
     #[schemars(
         description = "Read a consistent snapshot. Optional fields: project, transport, selection, graph, ui, trigger, capabilities, events. Use selection {track,clip,note_ids} without a GUI."
     )]

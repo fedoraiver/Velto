@@ -7,6 +7,8 @@ mod files;
 #[path = "midi.rs"]
 mod midi;
 mod midi_input;
+#[path = "templates.rs"]
+mod templates;
 #[path = "transaction.rs"]
 mod transaction;
 #[path = "audio/transport.rs"]
@@ -192,6 +194,12 @@ impl Session {
             Ok(())
         }
     }
+    fn verify_source(&self) -> Outcome<()> {
+        if self.read().as_ref() != Ok(&self.doc.source) {
+            return Err(conflict());
+        }
+        Ok(())
+    }
     fn save(&mut self, mut text: String, change: Change) -> Outcome<()> {
         if text.starts_with('\u{feff}') {
             text.remove(0);
@@ -201,16 +209,10 @@ impl Session {
         let mut temp = NamedTempFile::new_in(self.path.parent().unwrap()).map_err(io_error)?;
         temp.write_all(text.as_bytes()).map_err(io_error)?;
         temp.as_file().sync_all().map_err(io_error)?;
-        let verify = || {
-            if self.read().as_ref() != Ok(&self.doc.source) {
-                return Err(conflict());
-            }
-            Ok(())
-        };
         if !renamed {
-            return verify();
+            return self.verify_source();
         }
-        reload::replace(temp, &self.path, verify, io_error)?;
+        reload::replace(temp, &self.path, || self.verify_source(), io_error)?;
         self.watcher.saved(&text);
         let previous = std::mem::replace(&mut self.doc.source, text);
         match change {
@@ -418,6 +420,11 @@ impl Session {
             }
             SaveCopy { revision, path } => {
                 self.project_file(revision, path, files::Action::Copy)?
+            }
+            ListTemplates {} => return Ok(json!({"templates":self.template_ids()?})),
+            SaveTemplate { revision, id } => self.save_template(revision, &id)?,
+            NewFromTemplate { revision, id, path } => {
+                self.project_file(revision, path, files::Action::Template(id))?
             }
             SetSettings { language, desktop } => {
                 if language.is_none() && desktop.is_none() {

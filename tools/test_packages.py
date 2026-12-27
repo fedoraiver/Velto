@@ -196,7 +196,7 @@ class PackageTests(unittest.TestCase):
         for change in (
             {"id": "velto.play"}, {"name": None}, {"when": "!unknown"},
             {"when": "playing || (grid == NaN)"}, {"when": "panel"},
-            {"permissions": ["files.write"]}, {"permissions": "project.write"},
+            {"permissions": ["files.execute"]}, {"permissions": "project.write"},
             {"expose_to_mcp": 1}, {"sha256": "X" * 64}, {"timeout_ms": True},
             {"inputSchema": {"type": "array"}}, {"edits": [{}]}, {"approve": True},
         ):

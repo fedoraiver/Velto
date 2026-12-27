@@ -1,5 +1,5 @@
 //! Exercise the real egui controls and WebSocket worker against the isolated
-//! engine created by tools/e2e.py. No window, physical input or sound required.
+//! engines created by tools/e2e.py and tools/template_tests.py.
 use super::*;
 use crate::{Remote, Studio};
 use std::time::{Duration, Instant};
@@ -95,6 +95,71 @@ fn press(
         output.textures_delta.clear();
     }
     request
+}
+
+#[test]
+#[ignore = "python tools/template_tests.py --gui supplies a private engine"]
+fn live_template_menu() {
+    let port = std::env::var("VELTO_TEMPLATE_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let remote = Remote::start(port);
+    let mut studio = Studio::default();
+    let ctx = Context::default();
+    wait_for(&mut studio, &remote, |s| s.doc.is_some());
+    let doc = studio.doc.as_ref().unwrap();
+    let revision = doc.revision;
+    let source = doc.source.clone();
+    let menu = |studio: &mut Studio, item| {
+        assert!(click(&ctx, studio, port, "File").is_none());
+        click(&ctx, studio, port, item)
+    };
+    assert!(menu(&mut studio, "New project").is_none());
+    assert_eq!(studio.file_action, Some(crate::Action::New));
+    assert!(press(&ctx, &mut studio, port, Key::Escape, Modifiers::NONE).is_none());
+    assert!(studio.file_action.is_none());
+    assert!(menu(&mut studio, "Save as template").is_none());
+    studio.template_id = "Menu fixture".into();
+    studio.draft.dirty = true;
+    assert!(click(&ctx, &mut studio, port, "Save template").is_none());
+    studio.draft.dirty = false;
+    let save = click(&ctx, &mut studio, port, "Save template").unwrap();
+    assert_eq!(
+        save,
+        json!({"op":"save_template","id":"Menu fixture","revision":revision})
+    );
+    remote.send(save).unwrap();
+    wait_for(&mut studio, &remote, |s| s.notice == "Template saved");
+    for cancel in [true, false] {
+        let list = menu(&mut studio, "New from template").unwrap();
+        assert_eq!(list, json!({"op":"list_templates"}));
+        remote.send(list).unwrap();
+        wait_for(&mut studio, &remote, |s| s.template_ids.is_some());
+        assert!(click(&ctx, &mut studio, port, "Menu fixture").is_none());
+        assert_eq!(studio.template_id, "Menu fixture");
+        studio.file_path = "menu.velto".into();
+        if cancel {
+            studio.template_revision -= 1;
+            assert!(click(&ctx, &mut studio, port, "Create project").is_none());
+            assert!(press(&ctx, &mut studio, port, Key::Escape, Modifiers::NONE).is_none());
+            assert!(studio.file_action.is_none());
+            assert_eq!(studio.doc.as_ref().unwrap().revision, revision);
+        }
+    }
+    let create = click(&ctx, &mut studio, port, "Create project").unwrap();
+    assert_eq!(
+        create,
+        json!({"op":"new_from_template","id":"Menu fixture","revision":revision,"path":"menu.velto"})
+    );
+    remote.send(create).unwrap();
+    wait_for(&mut studio, &remote, |s| {
+        s.doc.as_ref().unwrap().revision > revision
+    });
+    let doc = studio.doc.as_ref().unwrap();
+    assert!(doc.file.ends_with("menu.velto"));
+    assert_eq!(doc.source, source);
+    assert!(!studio.state.can_undo);
 }
 
 fn shortcut_roundtrip(studio: &mut Studio, port: u16, remote: &Remote) {

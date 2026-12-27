@@ -138,9 +138,16 @@ impl Studio {
                     json!({"op":"edit_clip","action":"add","revision":rev,"track":s.track.as_ref()?,"start":start}),
                 );
             }
-            New | Open | Copy | Export | ImportMidi | ExportMidi => {
+            New | Open | Copy | Export | ImportMidi | ExportMidi | SaveTemplate
+            | NewFromTemplate => {
                 self.file_action = Some(action);
-                self.file_path = String::new();
+                self.file_path.clear();
+                self.template_revision = rev;
+                self.template_id.clear();
+                self.template_ids = None;
+                if action == NewFromTemplate {
+                    return Some(json!({"op":"list_templates"}));
+                }
             }
             DeleteNotes => return self.canvas.delete_notes(doc, s),
             DeleteClip => return self.canvas.delete_clip(doc, s),
@@ -174,7 +181,16 @@ impl Studio {
         for (name, items) in [
             (
                 "File",
-                &[New, Open, Copy, ImportMidi, ExportMidi, Export][..],
+                &[
+                    New,
+                    NewFromTemplate,
+                    Open,
+                    Copy,
+                    SaveTemplate,
+                    ImportMidi,
+                    ExportMidi,
+                    Export,
+                ][..],
             ),
             (
                 "Edit",
@@ -416,6 +432,8 @@ impl Studio {
         let (op, ext) = match a {
             Open => ("open_project", "velto"),
             New => ("new_project", "velto"),
+            NewFromTemplate => ("new_from_template", "velto"),
+            SaveTemplate => ("save_template", ""),
             Copy => ("save_copy", "velto"),
             ImportMidi => ("import_midi", "mid"),
             ExportMidi => ("export_midi", "mid"),
@@ -425,7 +443,9 @@ impl Studio {
         let t = |k: &str| tr(zh, k);
         let mut open = true;
         let mut request = None;
-        let switch = matches!(a, New | Open | ImportMidi);
+        let template = matches!(a, SaveTemplate | NewFromTemplate);
+        let dirty = (template || matches!(a, New | Open | ImportMidi)) && self.draft.dirty;
+        let stale = template && doc.revision != self.template_revision;
         let mut submitted = false;
         egui::Window::new(t(a.name()))
             .id(Id::new("files"))
@@ -435,8 +455,33 @@ impl Studio {
             .resizable(true)
             .default_width(512.)
             .show(ctx, |ui| {
-                ui.label(t("Relative paths use the current project folder."));
+                if a == NewFromTemplate {
+                    match &self.template_ids {
+                        None => {
+                            ui.spinner();
+                        }
+                        Some(ids) if ids.is_empty() => {
+                            ui.label(t("No templates yet. Use File > Save as template first."));
+                        }
+                        Some(ids) => {
+                            ScrollArea::vertical().max_height(150.).show(ui, |ui| {
+                                for id in ids {
+                                    ui.selectable_value(&mut self.template_id, id.clone(), id);
+                                }
+                            });
+                        }
+                    }
+                }
+                ui.label(t(if a == SaveTemplate {
+                    "Template name"
+                } else {
+                    "Relative paths use the current project folder."
+                }));
                 ui.horizontal(|ui| {
+                    if a == SaveTemplate {
+                        ui.text_edit_singleline(&mut self.template_id);
+                        return;
+                    }
                     ui.add(
                         TextEdit::singleline(&mut self.file_path)
                             .hint_text(format!("name.{ext}"))
@@ -470,20 +515,38 @@ impl Studio {
                         t("Import replaces the current arrangement. Undo restores it."),
                     );
                 }
-                if switch && self.draft.dirty {
+                if stale {
                     ui.colored_label(
                         self.desktop.theme.warning,
-                        t("Save or discard the source draft before switching."),
+                        t("Project changed. Reopen this dialog."),
+                    );
+                } else if dirty {
+                    ui.colored_label(
+                        self.desktop.theme.warning,
+                        t(if a == SaveTemplate {
+                            "Save or discard the source draft first."
+                        } else {
+                            "Save or discard the source draft before switching."
+                        }),
                     );
                 }
-                if ui
-                    .add_enabled(
-                        !(self.file_path.trim().is_empty() || switch && self.draft.dirty),
-                        Button::new(t(a.name())),
-                    )
-                    .clicked()
-                {
-                    let mut value = json!({"op":op,"path":self.file_path.trim()});
+                let ready = !dirty
+                    && !stale
+                    && (a == SaveTemplate || !self.file_path.trim().is_empty())
+                    && (!template || !self.template_id.trim().is_empty());
+                let submit = match a {
+                    SaveTemplate => "Save template",
+                    NewFromTemplate => "Create project",
+                    _ => a.name(),
+                };
+                if ui.add_enabled(ready, Button::new(t(submit))).clicked() {
+                    let mut value = json!({"op":op});
+                    if a != SaveTemplate {
+                        value["path"] = json!(self.file_path.trim());
+                    }
+                    if template {
+                        value["id"] = json!(self.template_id.trim());
+                    }
                     if a != ExportMidi {
                         value["revision"] = json!(doc.revision);
                     }

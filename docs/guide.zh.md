@@ -154,6 +154,9 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `new_project` | `revision, path` | 新建一份 16 小节的工程并切换到该工程 |
 | `open_project` | `revision, path` | 校验并打开已有工程，所有已连接的客户端一起切换 |
 | `save_copy` | `revision, path` | 校验并保存副本，继续使用当前工程 |
+| `save_template` | `revision, id` | 将当前工程源码保存为新名称的模板 |
+| `list_templates` | 无 | 在 `templates` 中返回排好序的模板 ID 数组 |
+| `new_from_template` | `revision, id, path` | 校验模板，在未占用的 `.velto` 路径创建并打开独立副本 |
 | `source` | 无 | 读取 `source`、`revision` 和 `error`，适合编辑前获取原文 |
 | `status` | 无 | `revision` 和 `status` |
 | `sync` | `since?, view?, cursor?, catalog?` | 返回与 `get` 相同的字段。`since` 与当前版本号相同时，`document` 为 `null`，仍返回 `revision`、`cursor`、`status`、`settings`、`settings_file` 和 `settings_error`。省略 `since` 或传入不同的版本号时返回完整文档 |
@@ -257,6 +260,14 @@ $preview.result.source
 - 实时演奏和工程回放各有 64 个声部。队列或声部用满时，新按键会收到 `busy`，释放事件仍有预留位置。客户端无法发送释放消息时，应关闭演奏专用连接。演奏无需调用 `sync`。
 
 通过 `list_actions` 可找到 `midi.note`（默认为 `note_on`）、`midi.note_on`、`midi.note_off` 和 `midi.panic`。后三项使用对应参数，省略 `action`。这些会话操作使用 `transport.write` 权限。MCP 桥接为每个标准输入输出会话保留一条 MIDI 连接。单次 CLI 调用收到响应后即关闭连接，持续按键请使用长连接客户端。
+
+### 工程模板
+
+1. 设置要复用的轨道、音色、路由和混音参数。保存源码草稿，再选择**文件 → 另存为模板**。模板名称就是稳定的模板 ID，可用字母、数字、连字符、下划线和非首尾空格，最长 120 个 UTF-8 字节。保存后，当前文件、版本号和撤销历史均保持不变。
+2. 选择**文件 → 从模板新建**，选中模板名称，输入尚未占用的路径，例如 `first.velto`。可以使用绝对路径，也可以使用相对于当前工程目录的路径，路径中不能含有 `..` 分量。按 Esc 取消。**文件 → 新建工程**仍可创建空白工程。
+3. 用同一模板再创建 `second.velto`。每个文件都独立保存完整源码，包括注释和对象 ID。修改其中一个文件，另一个文件、模板和原工程均保持不变。新建工程会切换所有客户端的当前工程，并清空撤销和重做历史。撤销不能删除模板或工程文件。
+
+引擎把 `project-<id>.velto-template` 文件存放在当前设置文件旁的 `templates` 目录中。使用不同的设置目录即可隔离模板集合。引擎不会覆盖模板。若名称或目标路径已被占用，请换一个。版本过期、模板缺失或无效、写入失败时，当前工程保持打开。模板只包含工程文本，不能授予权限或启动脚本。如需初始化，请在创建后另行运行[受信任的初始化动作](automation.zh.md)。
 
 ### 工程文件、MIDI 与 WAV
 

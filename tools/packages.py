@@ -19,6 +19,7 @@ TRUSTED = "trusted.json"
 PERMISSIONS = {
     "project.read", "selection.read", "project.write", "transport.read", "transport.write",
     "ui.read", "ui.write", "graph.read", "events.read", "actions.invoke", "exports.write",
+    "templates.read", "templates.write", "files.write",
 }
 FIELDS = {
     "id", "name", "description", "category", "when", "permissions", "expose_to_mcp",

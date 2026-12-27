@@ -9,6 +9,8 @@ use velto_protocol::{Document, Status, conditions};
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum Action {
     New,
+    NewFromTemplate,
+    SaveTemplate,
     Open,
     Copy,
     Export,
@@ -48,6 +50,8 @@ pub enum Action {
 use Action::*;
 pub const CATALOG: &[(Action, &str, &str)] = &[
     (New, "New project", "Ctrl+N"),
+    (NewFromTemplate, "New from template", ""),
+    (SaveTemplate, "Save as template", ""),
     (Open, "Open project", "Ctrl+O"),
     (Copy, "Save copy", "Ctrl+Shift+S"),
     (Export, "Export WAV", "Ctrl+Shift+R"),
@@ -108,6 +112,8 @@ impl Action {
             DeleteNotes => "note.delete",
             DeleteClip => "clip.delete",
             New => "velto.new",
+            NewFromTemplate => "velto.new_from_template",
+            SaveTemplate => "velto.save_template",
             Open => "velto.open",
             Copy => "velto.copy",
             Export => "velto.export",

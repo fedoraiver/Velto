@@ -128,6 +128,9 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "open_project"
                 | "new_project"
                 | "save_copy"
+                | "list_templates"
+                | "save_template"
+                | "new_from_template"
                 | "get_settings"
                 | "set_settings"
                 | "transaction"
@@ -145,6 +148,9 @@ pub(in crate::session) fn builtin() -> Catalog {
             "edit_note" | "edit_track" | "edit_clip" | "set_tempo" | "set_track" | "apply"
             | "replace" | "transaction" | "import_midi" => ("Edit", "project.write", "single"),
             "undo" | "redo" => ("History", "project.write", "history"),
+            "list_templates" => ("File", "templates.read", "none"),
+            "save_template" => ("File", "templates.write", "external"),
+            "new_from_template" => ("File", "files.write", "external"),
             "export_wav" | "queue_exports" | "cancel_export" | "retry_export" => {
                 ("File", "exports.write", "external")
             }
@@ -154,7 +160,12 @@ pub(in crate::session) fn builtin() -> Catalog {
             "set_settings" => ("Settings", "settings.write", "external"),
             _ => ("Read", "project.read", "none"),
         };
-        let info = json!({"id":id,"name":op,"kind":"builtin","handler":op,"category":category,"description":tool["description"],"inputSchema":tool["inputSchema"],"when":"","permissions":[permission],"undo":undo,"expose_to_mcp":true});
+        let permissions = match op {
+            "save_template" => vec![permission, "project.read"],
+            "new_from_template" => vec![permission, "templates.read"],
+            _ => vec![permission],
+        };
+        let info = json!({"id":id,"name":op,"kind":"builtin","handler":op,"category":category,"description":tool["description"],"inputSchema":tool["inputSchema"],"when":"","permissions":permissions,"undo":undo,"expose_to_mcp":true});
         entries.insert(
             id,
             Action {
@@ -237,10 +248,21 @@ pub(in crate::session) fn load(path: &Path) -> Result<(Catalog, String), String>
             }
         };
         let timeout = entry.timeout_ms.unwrap_or(5000).clamp(50, 60000);
+        let undo = if entry
+            .permissions
+            .iter()
+            .any(|p| matches!(p.as_str(), "templates.write" | "files.write"))
+        {
+            "external"
+        } else if entry.permissions.iter().any(|p| p == "project.write") {
+            "single"
+        } else {
+            "none"
+        };
         let info = json!({"name":entry.name,"id":entry.id,"category":entry.category,"kind":kind,
             "handler":if kind=="script"{"python"}else{"transaction"},"description":entry.description,
             "inputSchema":schema,"permissions":entry.permissions,"when":entry.when,"shortcut":entry.shortcut,
-            "expose_to_mcp":entry.expose_to_mcp,"undo":if entry.permissions.iter().any(|p|p=="project.write"){"single"}else{"none"},"panel":entry.panel});
+            "expose_to_mcp":entry.expose_to_mcp,"undo":undo,"panel":entry.panel});
         catalog.insert(
             entry.id,
             Action {

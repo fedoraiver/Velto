@@ -108,6 +108,10 @@ pub struct SettingsStore {
 }
 
 impl SettingsStore {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn open(path: PathBuf) -> Self {
         let path = std::path::absolute(&path).unwrap_or(path);
         let initial = initialize(&path).and_then(|_| read(&path));

@@ -334,6 +334,7 @@ impl Session {
             ImportMidi { .. } => "import_midi",
             OpenProject { .. } => "open_project",
             NewProject { .. } => "new_project",
+            NewFromTemplate { .. } => "new_from_template",
             Select { .. } => "select",
             Play {} => "play",
             Pause {} => "pause",
