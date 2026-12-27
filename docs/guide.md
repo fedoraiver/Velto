@@ -104,7 +104,7 @@ Write one command per line. Blank lines, indentation, and `//` comments outside 
 
 | Element | Syntax and rules |
 | --- | --- |
-| Header | Start with `velto 1`. Write `title`, `tempo`, `meter`, and `bars` once each in any order. Tempo ranges from 20 to 400 BPM. The meter numerator ranges from 1 to 32 and the denominator must be 1, 2, 4, 8, or 16. A project spans 1 to 4,096 bars. |
+| Header | Start with `velto 1` or `velto 1 id project_id`. Write `title`, `tempo`, `meter`, and `bars` once each in any order. Tempo ranges from 20 to 400 BPM. The meter numerator ranges from 1 to 32 and the denominator must be 1, 2, 4, 8, or 16. A project spans 1 to 4,096 bars. |
 | Section | `section start_bar "name"` places a marker at the start of a bar. Each bar can have one marker. |
 | Time map | `tempo_point id bar:beat bpm [curve]` uses `step` or `linear`. `meter_point id bar numerator/denominator` starts a new meter on a bar boundary. Both follow the header limits. |
 | Pattern | Open a block of `note` and `step` commands with `pattern id bars` (1 to 4,096 whole bars) or `pattern id beats length` (a positive beat count up to 131,072). For example, `pattern fill beats 2.75` lasts 2¾ beats. Close the block with `end`. |
@@ -155,7 +155,8 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `set_settings` | `language?, desktop?` | Set the language (`"en"` or `"zh"`), replace the desktop preferences object, or both. Returns the same fields as `get_settings`. |
 | `new_project` | `revision, path` | Create and switch to a new 16-bar project. |
 | `open_project` | `revision, path` | Validate and open an existing project for all connected clients. |
-| `save_copy` | `revision, path` | Save a validated copy and keep the current project open. |
+| `save_copy` | `revision, path` | Save a validated copy with a fresh project ID and keep the current project open. |
+| `persist_project_id` | `revision` | Save the current temporary ID in the header. Leave an existing ID unchanged. |
 | `save_template` | `revision, id` | Save the current project source under a new template name. |
 | `list_templates` | None | Return the sorted array of template IDs in `templates`. |
 | `new_from_template` | `revision, id, path` | Validate a template and open an independent copy at an unused `.velto` path. |
@@ -197,6 +198,13 @@ Successful project edits, selections, and playback commands return the same fiel
 
 Add `-Actions <manifest>` to the launcher or pass `--actions <manifest>` directly to the engine after reviewing the code. The `extensions` field of `describe` lists approved MCP tools. The desktop publishes focus and selection for each window via `sync.view` and requests changes using `cursor` and `catalog`. The MCP bridge sets the origin to `mcp` and rejects desktop snapshots. See [Automation](automation.md) for examples and limits.
 
+### Project identity
+
+Read `project.id` and `project.id_persisted` from `get_context` or the same fields under `get` → `document.project`. The path is in `document.file`. A header such as `velto 1 id demo_42` keeps the ID across renames, moves and restarts. Preserve the header when replacing the full source. Changing or deleting its ID changes the identity reported by the engine.
+
+With plain `velto 1`, the engine assigns a temporary ID for this open document. Reads, previews and ordinary edits leave the ID out of the file. The ID stays the same across edits and reloads, but reopening after a switch or restart generates another one. To keep it, choose **File → Save project ID** or call `persist_project_id` with the current revision. Undo removes the added ID and redo restores it. Repeating the operation still checks for conflicts and adds no undo step.
+
+`new_project`, `new_from_template` and `save_copy` each write a fresh project ID. A copy keeps the original track IDs, clip UIDs and note IDs. Include the project ID when storing references to these objects across projects. Copying a file outside Velto preserves any ID in its text. IDs do not grant permissions.
 ### Tempo ramps and meter changes
 
 Open **Transport → Time map**. The graph shows the saved tempo against quarter notes, with vertical lines at meter changes and the playhead. Use **+ Tempo point** to set a target BPM, bar and beat. Check **Linear ramp** to reach that BPM gradually. Leave it clear for a jump. Use **+ Meter change** to choose a bar and time signature. **Apply time map** commits the draft in one undo step. The editable BPM and Tap Tempo still set the initial tempo. The second BPM readout follows the playhead.
@@ -278,7 +286,7 @@ A muted bus silences its inputs. Soloing a bus includes its routed inputs. Soloi
 
 ### Previewing and committing a batch
 
-Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Supported operations are `edit_note`, `edit_clip`, `edit_track`, `edit_time_map`, `set_track`, `set_parameter`, `edit_automation`, and `set_tempo`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
+Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Supported operations are `edit_note`, `edit_clip`, `edit_track`, `edit_time_map`, `persist_project_id`, `set_track`, `set_parameter`, `edit_automation`, and `set_tempo`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
 
 On the example copy, preview a velocity edit and a pan adjustment together.
 
@@ -342,7 +350,7 @@ Use `keyboard.create_layer` and `keyboard.bind` to save local shortcuts. Use `ke
 
 1. Set up the tracks, sounds, routing and mix you want to reuse. Save any Source draft, then choose **File → Save as template**. The name is the stable template ID. Use letters, numbers, hyphens, underscores and internal spaces, up to 120 UTF-8 bytes. Saving leaves the current file, revision and undo history unchanged.
 2. Choose **File → New from template**, select the name and enter an unused path such as `first.velto`. Use an absolute path or a path relative to the current project directory without `..` components. Press Esc to cancel. **File → New project** still starts a blank project.
-3. Repeat with `second.velto`. Each file has its own copy of the full source, including comments and object IDs. Edits in one file leave the other file, the template and the original project unchanged. Creating a project switches all clients and clears undo and redo. Undo cannot remove a template or a project file.
+3. Repeat with `second.velto`. Each file gets a fresh project ID and keeps the template's comments and internal object IDs. Edits in one file leave the other file, the template and the original project unchanged. Creating a project switches all clients and clears undo and redo. Undo cannot remove a template or a project file.
 
 The engine stores `project-<id>.velto-template` files in the `templates` directory beside the active settings file. Choose another settings directory for a separate collection. The engine never overwrites a template. If a name or destination is taken, choose another. A stale revision, a missing or invalid template, or a failed write leaves the current project open. Templates contain project text only. They cannot grant permissions or launch scripts. Run any [trusted initialization action](automation.md) separately after creation.
 

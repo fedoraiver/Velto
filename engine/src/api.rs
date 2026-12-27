@@ -194,13 +194,17 @@ pub enum Command {
     )]
     OpenProject { revision: u64, path: String },
     #[schemars(
-        description = "Create and open a new .velto project. Never overwrites an existing file."
+        description = "Create and open a new .velto project with a fresh ID. Never overwrites an existing file."
     )]
     NewProject { revision: u64, path: String },
     #[schemars(
-        description = "Save a validated project copy to a new .velto path without switching projects or overwriting files."
+        description = "Save a validated copy with a fresh project ID to a new .velto path without switching projects or overwriting files."
     )]
     SaveCopy { revision: u64, path: String },
+    #[schemars(
+        description = "Write the current temporary project ID into the version line in one undoable edit. An existing project ID is unchanged. Read project.id and project.id_persisted with get_context."
+    )]
+    PersistProjectId { revision: u64 },
     #[schemars(description = "List the sorted user template IDs in templates. No project changes.")]
     ListTemplates {},
     #[schemars(
@@ -208,7 +212,7 @@ pub enum Command {
     )]
     SaveTemplate { revision: u64, id: String },
     #[schemars(
-        description = "Copy a template ID from list_templates to an unused .velto path and switch all clients to it with a fresh history. Relative paths start in the current project folder."
+        description = "Copy a template from list_templates to an unused .velto path with a fresh project ID and switch all clients to it with a fresh history. Relative paths start in the current project folder."
     )]
     NewFromTemplate {
         revision: u64,
@@ -269,7 +273,7 @@ pub enum Command {
     )]
     PreviewTransaction { revision: u64, edits: Vec<Value> },
     #[schemars(
-        description = "Commit ordered edit_track, edit_clip, edit_note, edit_time_map, set_track, set_tempo, set_parameter and edit_automation commands in one undo step. Supply op in each edit and revision once at the top level."
+        description = "Commit ordered edit_track, edit_clip, edit_note, edit_time_map, set_track, set_tempo, set_parameter, edit_automation and persist_project_id commands in one undo step. Supply op in each edit and revision once at the top level."
     )]
     Transaction { revision: u64, edits: Vec<Value> },
     #[schemars(

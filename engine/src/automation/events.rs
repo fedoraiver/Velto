@@ -347,6 +347,7 @@ impl Session {
             EditAutomation(_) => "edit_automation",
             SetTempo { .. } => "set_tempo",
             EditTimeMap { .. } => "edit_time_map",
+            PersistProjectId { .. } => "persist_project_id",
             Transaction { .. } => "transaction",
             Apply { .. } => "apply",
             Replace { .. } => "replace",

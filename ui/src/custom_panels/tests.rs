@@ -24,6 +24,8 @@ fn studio() -> Studio {
             error: None,
             project: Some(Project {
                 time_map: Default::default(),
+                id: "example".into(),
+                id_persisted: false,
                 title: "Untitled".into(),
                 tempo: 120.,
                 meter: (4, 4),

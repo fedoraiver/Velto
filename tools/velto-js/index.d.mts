@@ -98,6 +98,8 @@ interface Track {
 }
 
 interface Arrangement {
+  id: string;
+  id_persisted: boolean;
   title: string;
   tempo: number;
   meter: [number, number];
@@ -177,7 +179,7 @@ export interface Selection extends Region {
 
 export interface Context {
   revision: number;
-  project: (Arrangement & { id: string }) | null;
+  project: Arrangement | null;
   transport: Status;
   selection: Required<Selection> & { notes: Rows["notes"][] };
   graph: {
@@ -225,6 +227,7 @@ export type Edit =
   | { op: "set_parameter"; address: string; value: number | boolean; record_at?: number }
   | { op: "edit_automation"; address: string; action: "add" | "update" | "delete";
       point_id?: string; beat?: number; value?: number; curve?: "linear" | "hold" }
+  | { op: "persist_project_id" }
   | { op: "set_track"; track: string; mute?: boolean; solo?: boolean; gain?: number; pan?: number }
   | {
       op: "edit_track"; action: Change; track?: string; name?: string; color?: string;

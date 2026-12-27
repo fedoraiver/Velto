@@ -104,7 +104,7 @@ finish
 
 | 位置 | 写法与约束 |
 | --- | --- |
-| 文件头 | 第一条命令为 `velto 1`。接下来 `title`、`tempo`、`meter`、`bars` 各一行，顺序任选。速度为 20–400 BPM，拍号分子为 1–32，分母为 1、2、4、8 或 16，工程长度为 1–4096 小节。 |
+| 文件头 | 第一条命令为 `velto 1` 或 `velto 1 id project_id`。接下来 `title`、`tempo`、`meter`、`bars` 各一行，顺序任选。速度为 20–400 BPM，拍号分子为 1–32，分母为 1、2、4、8 或 16，工程长度为 1–4096 小节。 |
 | 段落 | `section 起始小节 "名称"`。同一小节最多一个段落标记。 |
 | 速度与拍号 | `tempo_point id bar:beat bpm [curve]` 的曲线可选 `step` 或 `linear`。`meter_point id bar numerator/denominator` 在小节起点变换拍号。速度和拍号的取值范围与文件头相同。 |
 | 音型 | 用 `pattern id bars`（1–4096 个整小节）或 `pattern id beats length`（正拍数，最长 131,072 拍）开始一个包含 `note` 和 `step` 的代码块。例如 `pattern fill beats 2.75` 的长度为 2.75 拍。用 `end` 结束。 |
@@ -155,7 +155,8 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `set_settings` | `language?, desktop?` | 可以设置语言（`"en"` 或 `"zh"`）、替换整个桌面偏好对象，或同时修改两项。返回与 `get_settings` 相同的字段 |
 | `new_project` | `revision, path` | 新建一份 16 小节的工程并切换到该工程 |
 | `open_project` | `revision, path` | 校验并打开已有工程，所有已连接的客户端一起切换 |
-| `save_copy` | `revision, path` | 校验并保存副本，继续使用当前工程 |
+| `save_copy` | `revision, path` | 校验并保存具有新工程 ID 的副本，继续使用当前工程 |
+| `persist_project_id` | `revision` | 将当前临时 ID 写入文件头，已有 ID 保持不变 |
 | `save_template` | `revision, id` | 将当前工程源码保存为新名称的模板 |
 | `list_templates` | 无 | 在 `templates` 中返回排好序的模板 ID 数组 |
 | `new_from_template` | `revision, id, path` | 校验模板，在未占用的 `.velto` 路径创建并打开独立副本 |
@@ -197,6 +198,13 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 
 在启动命令中添加 `-Actions <清单路径>`，或直接给引擎传入 `--actions <清单路径>`。请先审查代码。`describe` 的 `extensions` 列出允许 MCP 使用的扩展。桌面端通过 `sync.view` 发布各窗口的焦点和选区，`cursor` 与 `catalog` 用于获取增量。MCP 桥接程序固定来源为 `mcp`，禁止提交桌面快照。完整流程和限制见[脚本与自动化](automation.zh.md)。
 
+### 工程身份
+
+通过 `get_context` 读取 `project.id` 和 `project.id_persisted`，也可以在 `get` 返回的 `document.project` 下读取这两个字段。文件路径在 `document.file` 中。如果文件头写有 ID，例如 `velto 1 id demo_42`，重命名、移动文件或重启引擎后 ID 仍然不变。替换整份源码时请保留文件头。修改或删除其中的 ID 会改变引擎报告的工程身份。
+
+如果文件头只有 `velto 1`，引擎会为本次打开的工程分配临时 ID。读取、预览和常规编辑都不会把 ID 写入文件。编辑和热重载期间临时 ID 保持不变，切换到其他工程或重启后再打开则会重新分配。要保留它，请选择**文件 → 保存工程 ID**，或用当前版本号调用 `persist_project_id`。撤销会移除新增的 ID，重做会恢复它。重复执行仍会检查冲突，且不会增加撤销记录。
+
+`new_project`、`new_from_template` 和 `save_copy` 都会写入新的工程 ID。副本会保留原有的轨道 ID、片段 UID 和音符 ID。跨工程保存这些对象的引用时，请同时记录工程 ID。在 Velto 外部复制文件会保留文本中已有的 ID。ID 不会授予权限。
 ### 速度渐变与变拍号
 
 打开**播放控制 → 速度与拍号**。图中横轴以四分音符计，曲线显示已保存的速度，竖线标出拍号变化和播放头的位置。点击**+ 速度点**，设置目标 BPM、小节和拍位。勾选**线性渐变**可逐渐到达目标速度，留空则在该位置立即切换。点击**+ 拍号变化**选择小节和拍号。点击**应用速度与拍号**提交草稿，整批修改可一次撤销。可编辑的 BPM 和点拍测速仍设置初始速度。第二个 BPM 读数显示播放头处的速度。
@@ -278,7 +286,7 @@ if (-not $bus.ok) { throw $bus.error }
 
 ### 预览与提交一批修改
 
-在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。支持 `edit_note`、`edit_clip`、`edit_track`、`edit_time_map`、`set_track`、`set_parameter`、`edit_automation` 和 `set_tempo`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
+在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。支持 `edit_note`、`edit_clip`、`edit_track`、`edit_time_map`、`persist_project_id`、`set_track`、`set_parameter`、`edit_automation` 和 `set_tempo`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
 
 在示例副本中同时预览一次力度调整和一次声像调整。
 
@@ -342,7 +350,7 @@ $preview.result.source
 
 1. 设置要复用的轨道、音色、路由和混音参数。保存源码草稿，再选择**文件 → 另存为模板**。模板名称就是稳定的模板 ID，可用字母、数字、连字符、下划线和非首尾空格，最长 120 个 UTF-8 字节。保存后，当前文件、版本号和撤销历史均保持不变。
 2. 选择**文件 → 从模板新建**，选中模板名称，输入尚未占用的路径，例如 `first.velto`。可以使用绝对路径，也可以使用相对于当前工程目录的路径，路径中不能含有 `..` 分量。按 Esc 取消。**文件 → 新建工程**仍可创建空白工程。
-3. 用同一模板再创建 `second.velto`。每个文件都独立保存完整源码，包括注释和对象 ID。修改其中一个文件，另一个文件、模板和原工程均保持不变。新建工程会切换所有客户端的当前工程，并清空撤销和重做历史。撤销不能删除模板或工程文件。
+3. 用同一模板再创建 `second.velto`。每个文件都有新的工程 ID，并保留模板中的注释和内部对象 ID。修改其中一个文件，另一个文件、模板和原工程均保持不变。新建工程会切换所有客户端的当前工程，并清空撤销和重做历史。撤销不能删除模板或工程文件。
 
 引擎把 `project-<id>.velto-template` 文件存放在当前设置文件旁的 `templates` 目录中。使用不同的设置目录即可隔离模板集合。引擎不会覆盖模板。若名称或目标路径已被占用，请换一个。版本过期、模板缺失或无效、写入失败时，当前工程保持打开。模板只包含工程文本，不能授予权限或启动脚本。如需初始化，请在创建后另行运行[受信任的初始化动作](automation.zh.md)。
 

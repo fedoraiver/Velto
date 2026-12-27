@@ -3,6 +3,7 @@ mod audio;
 mod edit;
 mod format;
 mod i18n;
+mod identity;
 mod reload;
 mod scripts;
 mod session;

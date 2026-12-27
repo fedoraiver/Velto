@@ -362,6 +362,7 @@ mod tests {
             })
             .collect();
         let p: Project = serde_json::from_value(json!({
+            "id":"example","id_persisted":false,
             "title":"Export","tempo":100,"meter":[4,4],"bars":8,"sections":[],"tracks":tracks
         }))
         .unwrap();

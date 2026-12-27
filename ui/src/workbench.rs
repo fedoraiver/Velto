@@ -3,6 +3,12 @@ use actions::Action::*;
 use arrangement::Tool;
 
 impl Studio {
+    fn can_persist_project_id(&self, doc: &Document) -> bool {
+        !self.draft.dirty
+            && doc.error.is_none()
+            && doc.project.as_ref().is_some_and(|p| !p.id_persisted)
+    }
+
     pub(super) fn shortcut(
         &mut self,
         ctx: &Context,
@@ -176,6 +182,11 @@ impl Studio {
             Undo | Redo => {
                 return Some(json!({"op":if action==Undo{"undo"}else{"redo"},"revision":rev}));
             }
+            PersistProjectId => {
+                return self
+                    .can_persist_project_id(doc)
+                    .then(|| json!({"op":"persist_project_id","revision":rev}));
+            }
             AddTrack => return Some(json!({"op":"edit_track","action":"add","revision":rev})),
             AddClip => {
                 let project = doc.project.as_ref()?;
@@ -233,6 +244,7 @@ impl Studio {
                     Open,
                     Copy,
                     SaveTemplate,
+                    PersistProjectId,
                     ImportMidi,
                     ExportMidi,
                     Export,
@@ -257,6 +269,7 @@ impl Studio {
                     let enabled = match a {
                         Undo => self.state.can_undo,
                         Redo => self.state.can_redo,
+                        PersistProjectId => self.can_persist_project_id(doc),
                         _ => true,
                     };
                     if ui

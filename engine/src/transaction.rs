@@ -38,6 +38,7 @@ fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
                         | "set_track"
                         | "set_parameter"
                         | "edit_automation"
+                        | "persist_project_id"
                 )
             ) {
                 return Err(invalid(format!(
@@ -109,6 +110,7 @@ impl Session {
                     }
                     edit::note_batch(project, &source, &batch).map_err(invalid)?
                 }
+                Command::PersistProjectId { .. } => crate::identity::persist(project, source),
                 Command::SetTempo { tempo, .. } => {
                     edit::property(&mut source, None, "tempo", &tempo.to_string());
                     edit::Edit {
@@ -138,7 +140,7 @@ impl Session {
                 _ => return Err(invalid("Unsupported transaction operation.")),
             };
             source = result.source;
-            let parsed = format::parse(&source).map_err(invalid)?;
+            let parsed = format::parse_with_id(&source, &self.temporary_id).map_err(invalid)?;
             if result.select.is_some() {
                 selected = result.select;
             }

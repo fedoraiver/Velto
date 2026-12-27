@@ -98,6 +98,51 @@ fn press(
 }
 
 #[test]
+fn save_project_id_uses_the_visible_revision_and_guards_drafts() {
+    let mut studio = Studio {
+        doc: Some(Box::new(Document {
+            file: "legacy.velto".into(),
+            revision: 73,
+            source: String::new(),
+            error: None,
+            project: Some(velto_protocol::Project {
+                time_map: Default::default(),
+                id: "temporary".into(),
+                id_persisted: false,
+                title: "Legacy".into(),
+                tempo: 120.,
+                meter: (4, 4),
+                bars: 8,
+                sections: vec![],
+                tracks: vec![],
+            }),
+        })),
+        ..Default::default()
+    };
+    let save = |studio: &mut Studio| {
+        let ctx = Context::default();
+        assert!(click(&ctx, studio, 0, "File").is_none());
+        click(&ctx, studio, 0, "Save project ID")
+    };
+    studio.draft.dirty = true;
+    assert!(save(&mut studio).is_none());
+    studio.draft.dirty = false;
+    assert_eq!(
+        save(&mut studio),
+        Some(json!({"op":"persist_project_id","revision":73}))
+    );
+    studio
+        .doc
+        .as_mut()
+        .unwrap()
+        .project
+        .as_mut()
+        .unwrap()
+        .id_persisted = true;
+    assert!(save(&mut studio).is_none());
+}
+
+#[test]
 #[ignore = "python tools/template_tests.py --gui supplies a private engine"]
 fn live_template_menu() {
     let port = std::env::var("VELTO_TEMPLATE_PORT")
@@ -110,6 +155,8 @@ fn live_template_menu() {
     wait_for(&mut studio, &remote, |s| s.doc.is_some());
     let doc = studio.doc.as_ref().unwrap();
     let revision = doc.revision;
+    let project = doc.project.as_ref().unwrap();
+    let id = project.id.clone();
     let source = doc.source.clone();
     let menu = |studio: &mut Studio, item| {
         assert!(click(&ctx, studio, port, "File").is_none());
@@ -158,7 +205,10 @@ fn live_template_menu() {
     });
     let doc = studio.doc.as_ref().unwrap();
     assert!(doc.file.ends_with("menu.velto"));
-    assert_eq!(doc.source, source);
+    let instance = doc.project.as_ref().unwrap();
+    assert!(instance.id_persisted);
+    assert_ne!(id, instance.id);
+    assert_eq!(doc.source, source.replacen(&id, &instance.id, 1));
     assert!(!studio.state.can_undo);
 }
 

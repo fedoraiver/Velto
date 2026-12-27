@@ -124,7 +124,9 @@ impl Session {
     pub(super) fn instantiate_template(&self, revision: u64, id: &str, path: &Path) -> Outcome<()> {
         self.check(revision)?;
         let source = self.read_template(id)?;
-        files::write_new(path, &source, || {
+        // Reject a malformed template before replacing its ID in the new file.
+        format::parse(&source).map_err(invalid)?;
+        files::write_new(path, &identity::independent(&source), || {
             self.verify_source()?;
             if self.read_template(id).as_ref() != Ok(&source) {
                 return Err(("conflict", "Template changed. Select it again.".into()));
@@ -190,9 +192,14 @@ mod tests {
         assert_eq!(s.undo.len(), 1);
         s.execute(create(r, ID, "first.velto")).unwrap();
         assert_eq!(s.doc.revision, r + 1);
-        assert_eq!(s.doc.source, text);
+        let first = s.project().unwrap().id.clone();
+        let first_source = text.replacen("velto 1", &format!("velto 1 id {first}"), 1);
+        assert_eq!(s.doc.source, first_source);
         assert!(s.undo.is_empty() && s.redo.is_empty());
         s.execute(create(r + 1, ID, "second.velto")).unwrap();
+        let second = s.project().unwrap().id.clone();
+        assert_ne!(first, second);
+        assert_eq!(s.doc.source, first_source.replacen(&first, &second, 1));
         s.execute(Command::SetTempo {
             revision: s.doc.revision,
             tempo: 98.,
@@ -205,12 +212,13 @@ mod tests {
             dir.path().join("prefs/settings.json"),
         );
         assert_eq!(s.doc.project.as_ref().unwrap().tempo, 98.);
+        assert_eq!(s.project().unwrap().id, second);
         assert_eq!(s.template_ids().unwrap(), [ID]);
         assert_eq!(s.read_template(ID).unwrap(), text);
         assert_eq!(fs::read_to_string(original).unwrap(), text);
         assert_eq!(
             fs::read_to_string(dir.path().join("first.velto")).unwrap(),
-            text
+            first_source
         );
         let other = Session::open(s.path.clone(), dir.path().join("other/settings.json"));
         assert!(other.template_ids().unwrap().is_empty());

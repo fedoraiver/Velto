@@ -527,11 +527,20 @@ fn track(
     }
 }
 
-fn read(r: &mut Reader) -> Parsed<Project> {
+fn read(r: &mut Reader, temporary_id: &str) -> Parsed<Project> {
     let lines = r.lines.clone();
     if r.next()? != Some("velto") || r.word("version number")? != "1" {
         return Err("The first command must be 'velto 1'.".into());
     }
+    let id_persisted = r.more();
+    let id = if id_persisted {
+        if r.word("project option")? != "id" {
+            return Err("Expected 'velto 1' or 'velto 1 id identifier'.".into());
+        }
+        r.id()?
+    } else {
+        temporary_id.to_owned()
+    };
     let (mut title, mut tempo, mut meter, mut bars) = (None, None, None, None);
     for _ in 0..4 {
         match r.next()? {
@@ -554,6 +563,8 @@ fn read(r: &mut Reader) -> Parsed<Project> {
         }
     }
     let mut project = Project {
+        id,
+        id_persisted,
         title: title.ok_or("Missing 'title'.")?,
         tempo: tempo.ok_or("Missing 'tempo'.")?,
         meter: meter.ok_or("Missing 'meter'.")?,
@@ -709,6 +720,10 @@ fn read(r: &mut Reader) -> Parsed<Project> {
 }
 
 pub fn parse(source: &str) -> Result<Project, String> {
+    parse_with_id(source, &crate::identity::fresh())
+}
+
+pub fn parse_with_id(source: &str, temporary_id: &str) -> Result<Project, String> {
     if source.len() > 4 * 1024 * 1024 {
         return Err("Line 1: Project file exceeds 4 MiB.".into());
     }
@@ -717,7 +732,7 @@ pub fn parse(source: &str) -> Result<Project, String> {
         at: 0,
         rest: "",
     };
-    read(&mut r).map_err(|message| format!("Line {}: {message}", r.at.max(1)))
+    read(&mut r, temporary_id).map_err(|message| format!("Line {}: {message}", r.at.max(1)))
 }
 
 #[cfg(test)]

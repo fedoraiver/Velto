@@ -156,8 +156,9 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(len(list(self.store.glob("*.py"))), 1)
         self.cli("uninstall", "notes")
         self.assertEqual(self.installed()[0]["id"], "user.other")
-        macro = {"id": "user.macro", "name": "Macro", "description": "Set the project tempo",
-                 "permissions": ["project.write"], "edits": [{"op": "set_tempo", "tempo": 120}]}
+        macro = {"id": "user.macro", "name": "Macro", "description": "Save the ID and set the tempo",
+                 "permissions": ["project.write"],
+                 "edits": [{"op": "persist_project_id"}, {"op": "set_tempo", "tempo": 120}]}
         self.write(macro)
         self.cli("install", "tempo", "1.0.0", self.manifest, "--approve", sha(self.manifest.read_bytes()),
                  "--allow", "project.write")

@@ -20,7 +20,7 @@ mod transport;
 use crate::{
     api::{self, Command},
     audio::Audio,
-    edit, format,
+    edit, format, identity,
     model::{Document, Project, Status},
     reload::{self, Watcher},
     settings::SettingsStore,
@@ -59,6 +59,7 @@ pub struct Session {
     path: PathBuf,
     watcher: Watcher,
     doc: Document,
+    temporary_id: String,
     read_error: Option<String>,
     state: Status,
     audio: Option<Audio>,
@@ -83,6 +84,7 @@ impl Session {
             export: Default::default(),
             path,
             watcher,
+            temporary_id: identity::fresh(),
             doc: Document {
                 file,
                 revision,
@@ -135,7 +137,7 @@ impl Session {
             Err(e) => self.doc.error = Some(e),
             Ok(source) => {
                 self.doc.source = source;
-                match format::parse(&self.doc.source) {
+                match format::parse_with_id(&self.doc.source, &self.temporary_id) {
                     Ok(p) => {
                         self.refresh();
                         self.install(p);
@@ -212,14 +214,13 @@ impl Session {
         if text.starts_with('\u{feff}') {
             text.remove(0);
         }
-        let project = format::parse(&text).map_err(invalid)?;
-        let renamed = text != self.doc.source;
+        let project = format::parse_with_id(&text, &self.temporary_id).map_err(invalid)?;
+        if text == self.doc.source {
+            return self.verify_source();
+        }
         let mut temp = NamedTempFile::new_in(self.path.parent().unwrap()).map_err(io_error)?;
         temp.write_all(text.as_bytes()).map_err(io_error)?;
         temp.as_file().sync_all().map_err(io_error)?;
-        if !renamed {
-            return self.verify_source();
-        }
         reload::replace(temp, &self.path, || self.verify_source(), io_error)?;
         self.watcher.saved(&text);
         let previous = std::mem::replace(&mut self.doc.source, text);
@@ -451,6 +452,9 @@ impl Session {
             SaveCopy { revision, path } => {
                 self.project_file(revision, path, files::Action::Copy)?
             }
+            PersistProjectId { revision } => {
+                self.arrange(revision, |p, s| Ok(identity::persist(p, s.to_owned())))?;
+            }
             ListTemplates {} => return Ok(json!({"templates":self.template_ids()?})),
             SaveTemplate { revision, id } => self.save_template(revision, &id)?,
             NewFromTemplate { revision, id, path } => {
@@ -646,6 +650,10 @@ impl Session {
 #[cfg(test)]
 #[path = "edit/tests.rs"]
 mod edit_tests;
+
+#[cfg(test)]
+#[path = "identity/tests.rs"]
+mod identity_tests;
 
 #[cfg(test)]
 mod tests {

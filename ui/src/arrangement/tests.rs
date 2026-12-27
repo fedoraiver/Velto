@@ -53,6 +53,8 @@ fn document() -> (Document, Status) {
         error: None,
         project: Some(Project {
             time_map: Default::default(),
+            id: "example".into(),
+            id_persisted: false,
             title: "Test".into(),
             tempo: 120.,
             meter: (4, 4),

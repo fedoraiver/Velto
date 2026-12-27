@@ -8,14 +8,17 @@
   en: 61eec0d1bbd75e21
   zh: 38230e0008e69c38
 /velto/a-complete-velto-1-project:
-  en: 7d682d74463de01a
-  zh: 7b18326693c0a9e1
+  en: 06e48e4db211331c
+  zh: 2064f4cccaff6d92
 /velto/one-operation-across-three-clients:
   en: a400f891756e2fe8
   zh: a344c6747461a790
 /velto/one-operation-across-three-clients/operation-reference:
-  en: 6bbb4c94aa902441
-  zh: 681cf14860753c58
+  en: 7f3f72e58c1c5b73
+  zh: e2d7be22b3e1f86d
+/velto/one-operation-across-three-clients/project-identity:
+  en: 167b677686585985
+  zh: 4c4fa1ab74e74700
 /velto/one-operation-across-three-clients/tempo-ramps-and-meter-changes:
   en: 1f2c493d937a032c
   zh: 53ba2a4b779d99fe
@@ -29,14 +32,14 @@
   en: b83261558076fcb1
   zh: 97f3269dac198745
 /velto/one-operation-across-three-clients/previewing-and-committing-a-batch:
-  en: e28ce3358ba25ca3
-  zh: f49eb5273fe949c0
+  en: 25baf0b94efd93bc
+  zh: c874f42e094ffd6f
 /velto/one-operation-across-three-clients/playing-live-notes:
   en: a4f75391d9222be1
   zh: a7dda0a932c3b576
 /velto/one-operation-across-three-clients/project-templates:
-  en: f7e153ae085d61da
-  zh: 4d06970411eba7b1
+  en: a3dc7fba70f4c9e6
+  zh: fc86c7226ed1654c
 /velto/one-operation-across-three-clients/project-files-midi-and-wav:
   en: e4f49c0f84f8c0ab
   zh: 13e23bad9c6710e3

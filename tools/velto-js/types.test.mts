@@ -22,7 +22,10 @@ async function checkClient(client: VeltoClient) {
     edits.push({ op: "set_parameter", address, value, record_at: 1.5 });
     edits.push({ op: "edit_automation", address, action: "add", beat: 2, value, curve: "hold" });
   }
+  const { project } = await client.getContext({ fields: ["project"] });
+  if (project && !project.id_persisted) edits.push({ op: "persist_project_id" });
   const preview = await client.previewTransaction(ctx.revision, edits);
+  if (project && project.id !== preview.project.id) throw new Error("Unexpected project ID");
   if (preview.project.tracks.length && preview.changed) {
     const result = await client.transaction(preview.revision, edits);
     await client.undo(result.revision);
