@@ -145,8 +145,9 @@ def verify(directory):
         assert (directory / "first.velto").read_bytes() == template.read_bytes() == original.read_bytes() == SOURCE
         print("CLI, MCP, two independent projects and restart passed")
 
-        def action(name, error=None, mode=None):
-            job = cli("execute_action", id="user." + name, arguments={"mode": mode or name})["job"]
+        def action(name, error=None, mode=None, *, preview=False):
+            job = cli("execute_action", id="user." + name, preview=preview,
+                      arguments={"mode": mode or name})["job"]
             deadline = time.monotonic() + 15
             while True:
                 task = cli("get_actions_status", job=job)["tasks"][0]
@@ -161,8 +162,11 @@ def verify(directory):
         assert cli("cancel_action", job=cancel["job"])["state"] == "cancelled"
         action("denied", "denied")
         action("save", "invalid", "mixed")
+        action("save", "invalid", preview=True)
         assert cli("list_templates") == {"templates": ["Band"]}
         action("save")
+        action("new", "invalid", preview=True)
+        assert not (directory / "script.velto").exists()
         action("new")
         instance = directory / "script.velto"
         snapshot = instance.read_bytes()
