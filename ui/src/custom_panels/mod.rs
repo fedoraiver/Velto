@@ -13,6 +13,7 @@ use egui::Color32;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
+use velto_protocol::parameters::Parameter;
 
 pub use editor::Editor;
 
@@ -54,18 +55,20 @@ enum Kind {
     Status(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Number {
     Tempo,
     MasterGain,
+    Track(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Switch {
     Loop,
     Metronome,
+    Track(String),
 }
 
 impl Library {
@@ -182,6 +185,23 @@ impl Kind {
     }
 }
 
+fn binding_label(address: &str, zh: bool) -> String {
+    let Some((id, key)) = address
+        .strip_prefix("track:")
+        .and_then(|s| s.split_once(':'))
+    else {
+        return address.to_owned();
+    };
+    let name = match Parameter::from_key(key) {
+        Some(Parameter::Gain) => "Gain (dB)",
+        Some(Parameter::Pan) => "Pan",
+        Some(Parameter::Mute) => "Mute",
+        Some(Parameter::Solo) => "Solo",
+        None => return address.to_owned(),
+    };
+    format!("{id} · {}", tr(zh, name))
+}
+
 impl Control {
     fn title(&self, registry: &[Value], zh: bool) -> String {
         if !self.label.trim().is_empty() {
@@ -202,6 +222,9 @@ impl Control {
                     .unwrap_or(&binding.command)
                     .to_owned()
             }
+            Kind::Number(Number::Track(address))
+            | Kind::Fader(Number::Track(address))
+            | Kind::Switch(Switch::Track(address)) => binding_label(address, zh),
             Kind::Number(p) | Kind::Fader(p) => tr(zh, p.name()),
             Kind::Switch(p) => tr(zh, p.name()),
             Kind::Status(key) => tr(zh, key),

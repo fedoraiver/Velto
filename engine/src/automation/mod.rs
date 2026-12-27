@@ -54,7 +54,7 @@ const PERMISSIONS: &[&str] = &[
 
 pub(super) fn capabilities() -> Value {
     json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
-    "query":["tracks","clips","patterns","notes","nodes","actions"],"scopes":["instance","pattern"],
+    "query":["tracks","clips","patterns","notes","nodes","actions","parameters","automation"],"scopes":["instance","pattern"],
     "selection":selection::FIELDS,"script_preview":true,
     "keyboard":{"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind"],
         "read":"ui.read","activate":"ui.write","persist":"keyboard.write"},
@@ -338,6 +338,7 @@ impl Session {
             && has(&info, "project.read")
         {
             ctx["project"]["tracks"] = json!(p.tracks);
+            ctx["project"]["parameters"] = Value::Array(context::parameters(p).collect());
         }
         if !has(&info, "ui.read") {
             ctx["trigger"] = json!({"origin":origin});
@@ -547,7 +548,7 @@ impl Session {
                             );
                         }
                         "edit_note" | "edit_track" | "edit_clip" | "edit_time_map"
-                        | "set_tempo" | "set_track"
+                        | "set_tempo" | "set_track" | "set_parameter" | "edit_automation"
                             if has(&t.info, "project.write") =>
                         {
                             edits.push(

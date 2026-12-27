@@ -4,30 +4,38 @@ use egui::*;
 use std::ops::RangeInclusive;
 
 impl Number {
-    pub(super) fn name(self) -> &'static str {
+    pub(super) fn name(&self) -> &str {
         match self {
             Self::Tempo => "BPM",
             Self::MasterGain => "Master gain (dB)",
+            Self::Track(address) => address,
         }
     }
-    fn read(self, doc: &Document, state: &Status) -> Option<(f64, RangeInclusive<f64>)> {
+    fn read(&self, doc: &Document, state: &Status) -> Option<(f64, RangeInclusive<f64>, f64)> {
         match self {
-            Self::Tempo => Some((doc.project.as_ref()?.tempo, 20.0..=400.0)),
-            Self::MasterGain => Some((state.master_gain as f64, -90.0..=12.0)),
+            Self::Tempo => Some((doc.project.as_ref()?.tempo, 20.0..=400.0, 0.25)),
+            Self::MasterGain => Some((state.master_gain as f64, -90.0..=12.0, 0.25)),
+            Self::Track(address) => {
+                let (track, key) = Parameter::resolve(doc.project.as_ref()?, address)?;
+                let speed = if key == Parameter::Pan { 0.01 } else { 0.2 };
+                Some((key.value(track).as_f64()?, key.range()?, speed))
+            }
         }
     }
-    fn write(self, doc: &Document, value: f64) -> Value {
+    fn write(&self, doc: &Document, value: f64) -> Value {
         match self {
             Self::Tempo => json!({"op":"set_tempo","tempo":value,"revision":doc.revision}),
             Self::MasterGain => json!({"op":"set_transport","master_gain":value}),
+            Self::Track(address) => crate::panels::write_parameter(doc, address, json!(value)),
         }
     }
 }
 
 impl Switch {
-    pub(super) fn name(self) -> &'static str {
+    pub(super) fn name(&self) -> &str {
         match self {
             Self::Loop => "Loop",
+            Self::Track(address) => address,
             Self::Metronome => "Metronome",
         }
     }
@@ -142,31 +150,56 @@ impl Studio {
                                             ui.add(Label::new(&text).truncate())
                                                 .on_hover_text(text);
                                         }
+                                        Kind::Switch(Switch::Track(address)) => {
+                                            let Some(mut on) = doc.project.as_ref()
+                                                .and_then(|p| Parameter::resolve(p, address))
+                                                .and_then(|(t, k)| k.value(t).as_bool())
+                                            else {
+                                                ui.weak(tr(zh, "Unavailable")).on_hover_text(address);
+                                                continue;
+                                            };
+                                            let check = Checkbox::new(&mut on, label);
+                                            if ui.add_enabled(doc.error.is_none(), check)
+                                                .on_hover_text(address).changed()
+                                            {
+                                                cmd = Some(crate::panels::write_parameter(
+                                                    doc, address, json!(on),
+                                                ));
+                                            }
+                                        }
                                         Kind::Switch(param) => {
                                             let (mut on, a) = match param {
                                                 Switch::Metronome => {
                                                     (self.state.metronome, Action::Click)
                                                 }
                                                 Switch::Loop => (self.state.looping, Action::Loop),
+                                                Switch::Track(_) => unreachable!(),
                                             };
                                             if ui.checkbox(&mut on, label).changed() {
                                                 *action = Some(a);
                                             }
                                         }
                                         Kind::Number(param) | Kind::Fader(param) => {
-                                            let Some((value, range)) = param.read(doc, &self.state)
+                                            let Some((value, range, speed)) = param.read(doc, &self.state)
                                             else {
                                                 ui.weak(tr(zh, "Unavailable"));
                                                 continue;
                                             };
-                                            if *param == Number::Tempo && doc.error.is_some() {
+                                            if *param != Number::MasterGain && doc.error.is_some() {
                                                 ui.disable();
                                             }
                                             let next = ui
                                                 .push_id(
                                                     (doc.file.as_str(), doc.revision, param.name()),
                                                     |ui| {
-                                                        ui.label(label);
+                                                        if let Number::Track(address) = param {
+                                                            ui.add_sized(
+                                                                [ui.available_width() * 0.4, size.y],
+                                                                Label::new(label).truncate(),
+                                                            ).on_hover_text(address);
+                                                        } else {
+                                                            ui.label(label);
+                                                        }
                                                         if matches!(c.kind, Kind::Fader(_)) {
                                                             slider(ui, value, range)
                                                         } else {
@@ -174,8 +207,7 @@ impl Studio {
                                                                 ui,
                                                                 value,
                                                                 range,
-                                                                self.desktop.sensitivity as f64
-                                                                    * 0.25,
+                                                                self.desktop.sensitivity as f64 * speed,
                                                                 2,
                                                                 "",
                                                             )

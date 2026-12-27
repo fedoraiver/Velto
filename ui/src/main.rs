@@ -574,7 +574,7 @@ impl Studio {
             out = Some(run);
         }
         self.extensions.keyboard.retain_windows(&self.desktop);
-        self.manage_panels(ui.ctx());
+        self.manage_panels(ui.ctx(), doc.project.as_ref());
         let mut bar = layout::child(
             ui,
             footer.shrink2(vec2(10., 0.)),

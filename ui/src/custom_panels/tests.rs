@@ -42,6 +42,19 @@ fn studio() -> Studio {
     s
 }
 
+fn track_studio() -> Studio {
+    let mut s = studio();
+    let p = s.doc.as_mut().unwrap().project.as_mut().unwrap();
+    p.tracks.push(
+        serde_json::from_value(json!({
+            "id":"keys","name":"Keys","color":[80,90,100],"line":1,"sound":"sine",
+            "gain_db":-6.0,"pan":0.0,"mute":false,"solo":false,"clips":[]
+        }))
+        .unwrap(),
+    );
+    s
+}
+
 fn button(command: &str, key: &str, args: Value) -> Kind {
     Kind::Button {
         binding: Box::new(Binding {
@@ -382,6 +395,99 @@ fn fader_stages_until_release_and_uses_the_current_project_revision() {
     );
     s.doc.as_mut().unwrap().project = None;
     locate(&ctx, &mut s, "Unavailable");
+}
+
+#[test]
+fn choose_a_track_parameter_in_the_panel_editor() {
+    let ctx = Context::default();
+    let mut s = track_studio();
+    for label in [
+        "View",
+        "Manage panels",
+        "New panel",
+        "+ Number",
+        "Track parameter",
+        "Keys · keys · Pan",
+    ] {
+        assert!(click(&ctx, &mut s, label).is_none());
+    }
+    let control = &s.desktop.panels.items[&1].controls[0];
+    assert!(
+        matches!(&control.kind, Kind::Number(Number::Track(address)) if address=="track:keys:pan")
+    );
+}
+
+#[test]
+fn track_parameter_bindings_survive_reload_and_never_fall_back_to_selection() {
+    let ctx = Context::default();
+    let mut s = track_studio();
+    s.desktop.create_panel(None, false);
+    let panel = s.desktop.panels.items.get_mut(&1).unwrap();
+    panel.add(Kind::Fader(Number::Track("track:keys:pan".into())));
+    panel.controls[0].label = "Balance".into();
+    panel.add(Kind::Switch(Switch::Track("track:keys:mute".into())));
+    panel.controls[1].label = "Silence".into();
+    panel.add(Kind::Number(Number::Tempo));
+    let saved = serde_json::to_string(&s.desktop.panels).unwrap();
+    s.desktop.panels = serde_json::from_str(&saved).unwrap();
+    s.state.track = Some("other".into());
+    assert_eq!(
+        click(&ctx, &mut s, "Silence"),
+        Some(json!({"op":"set_parameter","address":"track:keys:mute","revision":42,"value":true}))
+    );
+    let label = locate(&ctx, &mut s, "Balance");
+    let start = label + vec2(74., 0.);
+    let end = label + vec2(98., 0.);
+    assert!(frame(&ctx, &mut s, pointer(start, true)).1.is_none());
+    assert!(
+        frame(&ctx, &mut s, vec![Event::PointerMoved(end)])
+            .1
+            .is_none()
+    );
+    let cmd = frame(&ctx, &mut s, pointer(end, false)).1.unwrap();
+    assert_eq!(cmd["op"], "set_parameter");
+    assert_eq!(cmd["address"], "track:keys:pan");
+    assert_eq!(cmd["revision"], 42);
+    assert!((-1.0..=1.0).contains(&cmd["value"].as_f64().unwrap()));
+    s.doc.as_mut().unwrap().project.as_mut().unwrap().tracks[0].id = "other".into();
+    locate(&ctx, &mut s, "Unavailable");
+    locate(&ctx, &mut s, "BPM");
+    assert_eq!(serde_json::to_string(&s.desktop.panels).unwrap(), saved);
+}
+
+#[test]
+fn inspector_point_commands_use_the_selected_address_and_project_beat() {
+    let ctx = Context::default();
+    let mut s = track_studio();
+    s.desktop.workspace.apply(Op::Show(Panel::Inspector));
+    s.state.beat = 3.25;
+    assert!(click(&ctx, &mut s, "Automation").is_none());
+    assert!(click(&ctx, &mut s, "Pan").is_none());
+    let edit = click(&ctx, &mut s, "Add point at playhead").unwrap();
+    assert_eq!(
+        edit,
+        json!({"op":"edit_automation","address":"track:keys:pan","revision":42,"action":"add","beat":3.25,"value":0.})
+    );
+    let doc = s.doc.as_mut().unwrap();
+    doc.revision = 43;
+    doc.project.as_mut().unwrap().tracks[0]
+        .automation
+        .push(velto_protocol::parameters::Point {
+            parameter: Parameter::Pan,
+            id: "stable".into(),
+            beat: 3.25,
+            value: 0.,
+            curve: velto_protocol::parameters::Curve::Linear,
+        });
+    let change = click(&ctx, &mut s, "Hold value").unwrap();
+    assert_eq!(
+        change,
+        json!({"op":"edit_automation","address":"track:keys:pan","revision":43,"action":"update","point_id":"stable","curve":"hold"})
+    );
+    assert_eq!(
+        click(&ctx, &mut s, "Delete point").unwrap()["point_id"],
+        "stable"
+    );
 }
 
 #[test]

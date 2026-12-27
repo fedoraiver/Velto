@@ -151,6 +151,10 @@ class Client {
     return this.#request("query", { ...options, entity });
   }
 
+  getParameter(address, beat) {
+    return this.#request("get_parameter", { address, beat });
+  }
+
   previewTransaction(revision, edits) {
     return this.#request("preview_transaction", { revision, edits });
   }

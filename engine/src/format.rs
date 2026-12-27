@@ -1,6 +1,7 @@
 //! Velto 1. Read one complete revision, then resolve references before publishing it.
 mod time_map;
-use crate::model::{Clip, Note, Project, Sound, Track};
+use crate::model::parameters::{Curve, Parameter, Point};
+use crate::model::{BeatRange, Clip, Note, Project, Sound, Track};
 use std::collections::{HashMap, HashSet};
 use std::str::{FromStr, Lines};
 
@@ -356,6 +357,7 @@ fn track(
     id: String,
     bars: u32,
     count: &mut usize,
+    point_count: &mut usize,
 ) -> Parsed<(Track, Vec<Placement>)> {
     let mut track = Track {
         id,
@@ -368,10 +370,12 @@ fn track(
         mute: false,
         solo: false,
         output: None,
+        automation: Vec::new(),
         clips: Vec::new(),
     };
     let mut seen = HashSet::new();
     let mut ids = HashSet::new();
+    let mut point_ids = HashSet::new();
     let mut placements = Vec::new();
     loop {
         let Some(key) = r.next()? else {
@@ -380,11 +384,54 @@ fn track(
                 track.line
             ));
         };
-        if key != "clip" && !seen.insert(key) {
+        if !matches!(key, "clip" | "point") && !seen.insert(key) {
             return Err(format!("Duplicate track property '{key}'."));
         }
         match key {
-            "end" => return Ok((track, placements)),
+            "end" => {
+                track.automation.sort_by(|a, b| {
+                    a.parameter
+                        .cmp(&b.parameter)
+                        .then_with(|| a.beat.total_cmp(&b.beat))
+                });
+                if track.automation.windows(2).any(|w| {
+                    w[0].parameter == w[1].parameter && BeatRange::same_beat(w[0].beat, w[1].beat)
+                }) {
+                    return Err("Use one point per beat on each parameter.".into());
+                }
+                return Ok((track, placements));
+            }
+            "point" => {
+                *point_count += 1;
+                if *point_count > 20_000 {
+                    return Err("Project exceeds the limit of 20,000 automation points.".into());
+                }
+                let parameter = Parameter::from_key(r.word("parameter")?)
+                    .filter(|p| p.range().is_some())
+                    .ok_or("Choose gain or pan for automation.")?;
+                let id = r.id()?;
+                if !point_ids.insert((parameter, id.clone())) {
+                    return Err(format!(
+                        "Duplicate point ID '{id}' for {}.",
+                        parameter.key()
+                    ));
+                }
+                let beat = r.number("Point beat", 0., f64::MAX)?;
+                let range = parameter.range().unwrap();
+                let value = r.number(parameter.key(), *range.start(), *range.end())?;
+                let curve = match r.word("curve")? {
+                    "linear" => Curve::Linear,
+                    "hold" => Curve::Hold,
+                    _ => return Err("Choose linear or hold for the outgoing curve.".into()),
+                };
+                track.automation.push(Point {
+                    parameter,
+                    id,
+                    beat,
+                    value,
+                    curve,
+                });
+            }
             "gain" => track.gain_db = r.number("Gain (dB)", -90.0, 12.0)?,
             "pan" => track.pan = r.number("Pan", -1.0, 1.0)?,
             "output" => {
@@ -519,7 +566,7 @@ fn read(r: &mut Reader) -> Parsed<Project> {
     let mut timing = time_map::Points::default();
     let (mut patterns, mut tracks) = (HashMap::new(), Vec::new());
     let (mut ids, mut sections) = (HashSet::new(), HashSet::new());
-    let (mut note_count, mut clip_count) = (0, 0);
+    let (mut note_count, mut clip_count, mut point_count) = (0, 0, 0);
     loop {
         match r.next()? {
             Some(kind @ ("tempo_point" | "meter_point")) => timing.read(r, kind, project.bars)?,
@@ -545,7 +592,13 @@ fn read(r: &mut Reader) -> Parsed<Project> {
                 if !ids.insert(id.clone()) {
                     return Err(format!("Duplicate track ID '{id}'."));
                 }
-                tracks.push(track(r, id, project.bars, &mut clip_count)?);
+                tracks.push(track(
+                    r,
+                    id,
+                    project.bars,
+                    &mut clip_count,
+                    &mut point_count,
+                )?);
             }
             Some("finish") => break,
             Some(other) => {
@@ -568,7 +621,16 @@ fn read(r: &mut Reader) -> Parsed<Project> {
     // Resolve forward references in a second pass. A repeated pattern is a single selectable clip.
     let mut total = 0;
     let mut placements_seen = HashSet::new();
+    let end = project.beats();
     for (mut track, placements) in tracks {
+        // Later meter declarations can change the last valid automation beat.
+        if let Some(point) = track.automation.iter().find(|p| p.beat > end) {
+            r.at = track.line;
+            return Err(format!(
+                "Automation point '{}' is past the end of the project.",
+                point.id
+            ));
+        }
         for p in placements {
             r.at = p.line;
             if !placements_seen.insert(p.uid.clone()) {
@@ -682,6 +744,23 @@ pattern motif 1
     step 35 "x. .x" 72
 end
 finish"#;
+
+    #[test]
+    fn automation_bounds_follow_meter_changes_after_the_track() {
+        let song = |meter: &str, beat: f64| {
+            SOURCE
+                .replace(
+                    "    gain -12.5",
+                    &format!("    gain -12.5\n    point gain fade {beat} -6 linear"),
+                )
+                .replace("finish", &format!("meter_point change 3 {meter}\nfinish"))
+        };
+        let long = parse(&song("6/8", 18.0)).unwrap();
+        assert_eq!(long.beats(), 18.);
+        assert_eq!(long.tracks[0].automation[0].beat, long.beats());
+        let short = parse(&song("2/8", 11.)).unwrap_err();
+        assert!(short.contains("Automation point 'fade'"), "{short}");
+    }
 
     #[test]
     fn forward_refs_and_relative_beats() {

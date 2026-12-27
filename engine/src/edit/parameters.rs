@@ -1,0 +1,212 @@
+//! Base parameter edits and beat-addressed automation share the existing save and transaction paths.
+use super::{Edit, Text, code, find_track, new_id, property};
+use crate::{
+    api::{AutomationEdit, ParameterValue, PointAction},
+    format::identifier,
+    model::{
+        BeatRange, Project, Track,
+        parameters::{Curve, Parameter, Point},
+    },
+};
+
+fn resolve<'a>(project: &'a Project, address: &str) -> Result<(&'a Track, Parameter), String> {
+    Parameter::resolve(project, address).ok_or_else(|| "Unknown parameter address.".into())
+}
+
+fn base(
+    source: &mut String,
+    track: &Track,
+    parameter: Parameter,
+    value: ParameterValue,
+) -> Result<(), String> {
+    let text = match (parameter.range(), value) {
+        (Some(range), ParameterValue::Number(n)) if range.contains(&n) => {
+            let n = n as f32;
+            if parameter.value(track).as_f64() == Some(f64::from(n)) {
+                return Ok(());
+            }
+            n.to_string()
+        }
+        (None, ParameterValue::Switch(b)) => {
+            if parameter.value(track) == b {
+                return Ok(());
+            }
+            b.to_string()
+        }
+        _ => return Err(format!("Invalid type or range for {}.", parameter.key())),
+    };
+    property(source, Some(track.line), parameter.key(), &text);
+    Ok(())
+}
+
+pub fn mix(
+    project: &Project,
+    source: &str,
+    track: &str,
+    mute: Option<bool>,
+    solo: Option<bool>,
+    gain: Option<f32>,
+    pan: Option<f32>,
+) -> Result<Edit, String> {
+    let track = find_track(project, track)?;
+    if mute.is_none() && solo.is_none() && gain.is_none() && pan.is_none() {
+        return Err("Specify at least one mix parameter.".into());
+    }
+    let mut source = source.to_owned();
+    for (parameter, value) in [
+        (Parameter::Mute, mute.map(ParameterValue::Switch)),
+        (Parameter::Solo, solo.map(ParameterValue::Switch)),
+        (
+            Parameter::Gain,
+            gain.map(|n| ParameterValue::Number(n.into())),
+        ),
+        (
+            Parameter::Pan,
+            pan.map(|n| ParameterValue::Number(n.into())),
+        ),
+    ] {
+        if let Some(value) = value {
+            base(&mut source, track, parameter, value)?;
+        }
+    }
+    Ok(Edit {
+        source,
+        select: None,
+    })
+}
+
+pub fn set(
+    project: &Project,
+    source: &str,
+    revision: u64,
+    address: String,
+    value: ParameterValue,
+    record_at: Option<f64>,
+) -> Result<Edit, String> {
+    let (track, parameter) = resolve(project, &address)?;
+    if let Some(beat) = record_at {
+        let ParameterValue::Number(value) = value else {
+            return Err("Record a numeric gain or pan value.".into());
+        };
+        if !(0.0..=project.beats()).contains(&beat) {
+            return Err("Recording beat out of range.".into());
+        }
+        let existing = parameter
+            .points(track)
+            .iter()
+            .find(|p| BeatRange::same_beat(p.beat, beat));
+        return automation(
+            project,
+            source,
+            AutomationEdit {
+                revision,
+                address,
+                action: if existing.is_some() {
+                    PointAction::Update
+                } else {
+                    PointAction::Add
+                },
+                point_id: existing.map(|p| p.id.clone()),
+                beat: existing.is_none().then_some(beat),
+                value: Some(value),
+                curve: None,
+            },
+        );
+    }
+    let mut source = source.to_owned();
+    base(&mut source, track, parameter, value)?;
+    Ok(Edit {
+        source,
+        select: None,
+    })
+}
+
+pub fn automation(project: &Project, source: &str, edit: AutomationEdit) -> Result<Edit, String> {
+    use PointAction::*;
+    let (track, parameter) = resolve(project, &edit.address)?;
+    let range = parameter
+        .range()
+        .ok_or("Only gain and pan support automation.")?;
+    let points = parameter.points(track);
+    let mut text = Text::new(source, project);
+    let (point, line) = if edit.action == Add {
+        let id = edit.point_id.unwrap_or_else(|| {
+            new_id(
+                &format!("p{}_", edit.revision),
+                points.iter().map(|p| p.id.as_str()),
+            )
+        });
+        if !identifier(&id) || points.iter().any(|p| p.id == id) {
+            return Err("Use a new point identifier for this parameter.".into());
+        }
+        (
+            Point {
+                parameter,
+                id,
+                beat: edit.beat.ok_or("Specify a point beat.")?,
+                value: edit.value.ok_or("Specify a point value.")?,
+                curve: edit.curve.unwrap_or(Curve::Linear),
+            },
+            None,
+        )
+    } else {
+        let id = edit.point_id.ok_or("Specify point_id.")?;
+        let original = points
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or("Unknown point ID.")?;
+        let line = (track.line + 1..text.end(track.line))
+            .find(|&i| {
+                let mut words = code(text.lines[i]).split_whitespace();
+                words.next() == Some("point")
+                    && words.next() == Some(parameter.key())
+                    && words.next() == Some(id.as_str())
+            })
+            .ok_or("Point missing from source.")?;
+        let changed = edit.beat.is_some() || edit.value.is_some() || edit.curve.is_some();
+        if edit.action == Delete {
+            if changed {
+                return Err("Delete only accepts the point ID and address.".into());
+            }
+            text.replace(line, "");
+            return Ok(text.finish(None));
+        }
+        if !changed {
+            return Err("Specify a beat, value or curve to update.".into());
+        }
+        let mut point = original.clone();
+        point.beat = edit.beat.unwrap_or(point.beat);
+        point.value = edit.value.unwrap_or(point.value);
+        point.curve = edit.curve.unwrap_or(point.curve);
+        if point == *original {
+            return Ok(text.finish(None));
+        }
+        (point, Some(line))
+    };
+    if !(0.0..=project.beats()).contains(&point.beat) || !range.contains(&point.value) {
+        return Err("Automation beat or value out of range.".into());
+    }
+    if points
+        .iter()
+        .any(|p| p.id != point.id && BeatRange::same_beat(p.beat, point.beat))
+    {
+        return Err("A point already exists at this beat.".into());
+    }
+    let curve = match point.curve {
+        Curve::Linear => "linear",
+        Curve::Hold => "hold",
+    };
+    let body = format!(
+        "point {} {} {} {} {curve}",
+        parameter.key(),
+        point.id,
+        point.beat,
+        point.value
+    );
+    if let Some(line) = line {
+        text.replace(line, &body);
+    } else {
+        text.insert(text.end(track.line), format!("  {body}{}", text.newline));
+    }
+    Ok(text.finish(None))
+}

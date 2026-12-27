@@ -82,6 +82,7 @@ fn same_track((i, a): (usize, &Track), (j, b): (usize, &Track)) -> bool {
         && a.color == b.color
         && a.gain_db == b.gain_db
         && a.pan == b.pan
+        && a.automation == b.automation
         && a.mute == b.mute
         && a.solo == b.solo
         && a.output == b.output

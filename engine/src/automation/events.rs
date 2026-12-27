@@ -343,6 +343,8 @@ impl Session {
             EditNote(_) => "edit_note",
             EditClip(_) => "edit_clip",
             SetTrack { .. } => "set_track",
+            SetParameter { .. } => "set_parameter",
+            EditAutomation(_) => "edit_automation",
             SetTempo { .. } => "set_tempo",
             EditTimeMap { .. } => "edit_time_map",
             Transaction { .. } => "transaction",

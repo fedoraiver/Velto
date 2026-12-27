@@ -91,6 +91,23 @@ pub enum Command {
         pan: Option<f32>,
     },
     #[schemars(
+        description = "Read one address from query entity parameters. Return the base value or evaluate its automation at a zero-based project beat. No audio or project changes."
+    )]
+    GetParameter { address: String, beat: Option<f64> },
+    #[schemars(
+        description = "Set a track parameter by address. Supply a number for gain (dB) or pan (-1 to 1), a Boolean for mute or solo. With record_at, write a gain or pan point at that project beat and preserve the base value. Batch with transaction."
+    )]
+    SetParameter {
+        revision: u64,
+        address: String,
+        value: ParameterValue,
+        record_at: Option<f64>,
+    },
+    #[schemars(
+        description = "Add, update or delete a gain or pan point. Add requires beat and value. Update and delete require point_id. Beats run from zero through project end. The outgoing curve is linear (default) or hold."
+    )]
+    EditAutomation(AutomationEdit),
+    #[schemars(
         description = "Add, duplicate, delete or update a track. Omit track for add. Changes can rename, set color (#RRGGBB), choose a sound, route output or reorder at a zero-based position."
     )]
     EditTrack(TrackEdit),
@@ -208,7 +225,7 @@ pub enum Command {
         selection: Option<Value>,
     },
     #[schemars(
-        description = "Page through tracks, clips, patterns, notes, nodes or actions. Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
+        description = "Page through tracks, clips, patterns, notes, nodes, actions, parameters or automation points (entity automation). Filter parameters and automation by address, e.g. track:keys:gain. Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
     )]
     Query {
         entity: String,
@@ -252,7 +269,7 @@ pub enum Command {
     )]
     PreviewTransaction { revision: u64, edits: Vec<Value> },
     #[schemars(
-        description = "Commit ordered edit_track, edit_clip, edit_note, edit_time_map, set_track and set_tempo commands in one undo step. Supply op in each edit and revision once at the top level."
+        description = "Commit ordered edit_track, edit_clip, edit_note, edit_time_map, set_track, set_tempo, set_parameter and edit_automation commands in one undo step. Supply op in each edit and revision once at the top level."
     )]
     Transaction { revision: u64, edits: Vec<Value> },
     #[schemars(
@@ -391,6 +408,38 @@ pub struct NoteEdit {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ParameterValue {
+    Number(f64),
+    Switch(bool),
+}
+
+#[derive(Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum PointAction {
+    Add,
+    Update,
+    Delete,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationEdit {
+    pub revision: u64,
+    pub address: String,
+    pub action: PointAction,
+    #[schemars(description = "Identifier within this address. Omit on add to allocate one.")]
+    pub point_id: Option<String>,
+    pub beat: Option<f64>,
+    pub value: Option<f64>,
+    #[schemars(
+        with = "Option<String>",
+        description = "Outgoing curve, linear or hold."
+    )]
+    pub curve: Option<crate::model::parameters::Curve>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportBatch {
     pub revision: u64,
@@ -515,7 +564,11 @@ mod tests {
             for key in args["required"].as_array().unwrap() {
                 let k = key.as_str().unwrap();
                 let property = &args["properties"][k];
-                request[k] = match property["type"].as_str().unwrap() {
+                request[k] = match property["type"]
+                    .as_str()
+                    .or_else(|| property["anyOf"][0]["type"].as_str())
+                    .unwrap()
+                {
                     "string" => property["enum"]
                         .get(0)
                         .cloned()

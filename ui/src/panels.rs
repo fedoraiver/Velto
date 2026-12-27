@@ -1,3 +1,5 @@
+mod automation;
+
 use crate::{
     theme::Theme,
     tr,
@@ -11,13 +13,15 @@ fn color(track: &Track) -> Color32 {
     let [r, g, b] = track.color;
     Color32::from_rgb(r, g, b)
 }
-fn update(doc: &Document, track: &Track, prop: &str, value: Value) -> Value {
-    let mix = matches!(prop, "gain" | "pan" | "mute" | "solo");
-    let mut v = json!({"op":if mix{"set_track"}else{"edit_track"},"track":track.id,"revision":doc.revision,(prop):value});
-    if !mix {
-        v["action"] = json!("update");
+pub(crate) fn write_parameter(doc: &Document, address: &str, value: Value) -> Value {
+    json!({"op":"set_parameter","address":address,"value":value,"revision":doc.revision})
+}
+
+pub(crate) fn update(doc: &Document, track: &Track, prop: &str, value: Value) -> Value {
+    if let Some(key) = velto_protocol::parameters::Parameter::from_key(prop) {
+        return write_parameter(doc, &key.address(&track.id), value);
     }
-    v
+    json!({"op":"edit_track","action":"update","track":track.id,"revision":doc.revision,(prop):value})
 }
 
 fn route(ui: &mut Ui, doc: &Document, p: &Project, track: &Track, zh: bool) -> Option<Value> {
@@ -198,6 +202,7 @@ pub fn inspector(
     };
     let clip = track.clips.iter().find(|a| Some(&a.id) == s.clip.as_ref());
     let sp = sensitivity as f64;
+    let automation_id = ui.id().with(("automation", &doc.file, &track.id));
     ScrollArea::vertical().id_salt(("inspector",doc.revision,&track.id,&s.clip,note)).show(ui,|ui|{
         ui.set_width(ui.available_width());
         ui.horizontal(|ui|{
@@ -241,6 +246,7 @@ pub fn inspector(
                 ui.label(text(label));
             });
         }
+        if let Some(cmd)=automation::inspector(ui,automation_id,doc,track,s.beat,zh){out=Some(cmd);}
         ui.colored_label(t.muted,text("Output"));
         if let Some(v)=route(ui,doc,project,track,zh){out=Some(v);}
         ui.separator();

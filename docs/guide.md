@@ -111,13 +111,14 @@ Write one command per line. Blank lines, indentation, and `//` comments outside 
 | Note | `note bar:beat pitch duration [velocity] [id key]` accepts a pitch such as `C4`, `F#3`, `Bb2`, or a MIDI number from 0 to 127. Join pitches with `+` to play them together. Duration is a positive number of beats. The note must end within the pattern. |
 | Step sequence | `step pitch "x... .... .... ...." [velocity] [id key]` divides the entire pattern into equal cells, ignoring whitespace. Each `x` plays for half a cell and each `.` is a rest. Both `note` and `step` accept velocities from 1 to 127, defaulting to 96. |
 | Track | Open with `track id "name"` and close with `end`. Each optional property can appear once on its own line. Choose `sine`, `triangle`, `saw`, `square`, or `noise` for `sound`. Use `#RRGGBB` for `color`. Set `gain` from −90 to +12 dB, `pan` from −1 to 1, and `mute` or `solo` to `true` or `false`. |
+| Automation point | Inside a track, put each point on its own line, for example `point gain fade 1.5 -12 linear`. Specify `gain` or `pan`, point ID, zero-based project beat, value and outgoing curve (`linear` or `hold`). A project can hold up to 20,000 points. |
 | Output | Inside a track, use `output @master` for the master bus (the default) or `output id` to send the signal to another track. A destination can mix incoming tracks with its own clips. Forward references are valid. Missing targets, self-connections, and cycles are rejected. |
 | Clip | Inside a track, write `clip id bar:beat pattern_id [repeat count] [transpose semitones] [uid origin_track:origin_clip]`. The count ranges from 1 to 256 and includes the first play. Transposition ranges from −127 to 127 semitones. The full clip must fit within the project and all transposed pitches must stay within the MIDI range. |
 | End of file | Include at least one track. End the project with `finish`. |
 
 Brackets mark optional arguments. A clip accepts `repeat` and `transpose` once each in either order. Track IDs must be unique across tracks, and pattern IDs across patterns. Clip IDs must be unique within their track. A track can reference a pattern defined later in the file.
 
-**File positions start at one. API beat offsets start at zero.** The file uses `bar:beat` positions such as `1:1` and `1:2.5`. A note's position is relative to its pattern, and a clip's position is relative to the project. In 4/4, the beat must be at least 1 and less than 5. The start of bar 2 (`2:1`) corresponds to `{"beat":4}` for `seek`. In the parsed project, `clip.start` counts beats from the project start and `note.start` counts from the clip start, including repeats. The meter denominator sets the beat unit. Tempo always counts quarter notes per minute, so at 120 BPM in 6/8 each beat lasts 0.25 seconds.
+**Bar and beat numbers start at one. Automation points and API beat offsets start at zero.** The file uses `bar:beat` positions such as `1:1` and `1:2.5`. A note's position is relative to its pattern, and a clip's position is relative to the project. In 4/4, the beat must be at least 1 and less than 5. The start of bar 2 (`2:1`) corresponds to `{"beat":4}` for `seek`. In the parsed project, `clip.start` counts beats from the project start and `note.start` counts from the clip start, including repeats. The meter denominator sets the beat unit. Tempo always counts quarter notes per minute, so at 120 BPM in 6/8 each beat lasts 0.25 seconds.
 
 ## One operation across three clients
 
@@ -139,7 +140,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | --- | --- | --- |
 | `describe` | None | Returns `version` and `tools`. |
 | `get_context` | `fields?, window?, selection?` | Read an immutable snapshot for one window or an explicit selection. |
-| `query` | `entity, filter?, fields?, offset?, limit?` | Page through tracks, clips, placed patterns, notes, nodes or exposed actions. |
+| `query` | `entity, filter?, fields?, offset?, limit?` | Page through tracks, clips, placed patterns, notes, nodes, parameters, automation points or exposed actions. |
 | `list_capabilities` | None | Discover permissions, condition keys, topics and limits. |
 | `list_actions` | `origin?` | List registered actions and their argument schemas. |
 | `describe_action` | `id, origin?` | Inspect an action by ID. |
@@ -168,6 +169,9 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `edit_time_map` | `revision, changes` | Adds, updates or deletes tempo and meter points in one undo step. |
 | `convert_time` | `beat?, seconds?, frame?, bar?, beat_in_bar?, sample_rate?` | Converts one position without changing the playhead or project. |
 | `set_track` | `revision, track, mute?, solo?, gain?, pan?` | Supply at least one mix setting for the track ID. Use Booleans for `mute` and `solo`, −90 to +12 dB for `gain`, and −1 to 1 for `pan`. |
+| `get_parameter` | `address, beat?` | Returns `revision`, `parameter` including its base value, `beat` and `value`. At a specified beat, `value` follows the curve. |
+| `set_parameter` | `revision, address, value, record_at?` | Set the base value. Supply `record_at` to record a point at that project beat and leave the base value unchanged. |
+| `edit_automation` | `revision, address, action, point_id?, beat?, value?, curve?` | Use `add`, `update` or `delete` on a gain or pan point. |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | Add, update, duplicate, or delete a track. The final track position is zero-based. Use `@master` to restore direct master output. |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?` | Add, update, duplicate, delete, trim or split a clip. Move or copy across tracks with `target_track`. Apply relative transposition in semitones. |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | Add, update, duplicate, delete, or quantize notes in one placement or the shared pattern. |
@@ -231,6 +235,14 @@ Click **TAP** beside the BPM value or press **T** once per quarter note. The est
 
 The CLI and MCP use `execute_action` with the same ID. Supply a window ID and an input timestamp from the same monotonic clock for each tap. [Automation](automation.md) covers the request, preview, script permissions and confirmation.
 
+### Track parameters and automation
+
+Call `query` with `{"entity":"parameters","filter":{"track":"keys"}}`. Each row lists a stable address, type, unit, range, base value and flags for writing and automation. `track:keys:gain` follows the track ID through renames and reordering. Use dB for `gain`, −1 (left) to 1 (right) for `pan`, and Booleans for `mute` and `solo`. Combine several `set_parameter` and `edit_automation` requests in one `transaction` for a single undo step. Writing the current value back to a parameter or an existing point preserves the original text, revision and redo history.
+
+Call `query` with `{"entity":"automation","filter":{"address":"track:keys:gain"}}` to list points in beat order. Add a point with `beat` and `value`. Omit `point_id` to allocate one. Both IDs and beats must be unique within the address. Beats run from zero through the project end, inclusive. To update a point, supply `point_id` and the fields to change. To delete one, supply only the point ID alongside the address and operation. `linear` (default) interpolates to the next point and `hold` keeps the current value. Before the first point the base value applies. After the last point its value holds.
+
+For a read, call `get_parameter` with `{"address":"track:keys:gain","beat":2}`. To record, pass `record_at` explicitly to `set_parameter`. Writing at an existing beat updates the value and keeps the point ID and curve. **Automation currently supports editing and beat-based reads only.** Playback and export continue to use track base values.
+
 ### Editing the arrangement and routing audio
 
 Read the current `get` result for IDs and the revision. Each clip has a track-local `id` and a project-wide `uid`. A cross-track move keeps the UID even if a name collision changes the local ID. For `edit_note` and `edit_clip`, pass the current track ID and either clip identifier.
@@ -266,7 +278,7 @@ A muted bus silences its inputs. Soloing a bus includes its routed inputs. Soloi
 
 ### Previewing and committing a batch
 
-Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Supported operations are `edit_note`, `edit_clip`, `edit_track`, `edit_time_map`, `set_track`, and `set_tempo`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
+Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Supported operations are `edit_note`, `edit_clip`, `edit_track`, `edit_time_map`, `set_track`, `set_parameter`, `edit_automation`, and `set_tempo`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
 
 On the example copy, preview a velocity edit and a pan adjustment together.
 

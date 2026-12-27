@@ -47,7 +47,9 @@ Calls return the engine's `result`. A rejected operation throws `VeltoError` wit
 
 ## Query, preview and undo
 
-`query` supports `tracks`, `clips`, `patterns`, `notes`, `nodes` and MCP-exposed `actions`. Use `filter` for exact matches, `fields` for columns and `offset` with `limit` (1–500) for paging. Restart a project query if its revision changes between pages. `getContext` always returns the revision. Supply `selection` explicitly without a window.
+`query` supports `tracks`, `clips`, `patterns`, `notes`, `nodes`, `parameters`, `automation` and MCP-exposed `actions`. Use `filter` for exact matches, `fields` for columns and `offset` with `limit` (1–500) for paging. Restart a project query if its revision changes between pages. `getContext` always returns the revision. Supply `selection` explicitly without a window.
+
+Use `client.getParameter(address, beat)` to read the curve value at a project beat. Omit `beat` for the base value. Include `set_parameter` and `edit_automation` in the same batch to preview and commit them together.
 
 ```js
 const page = await client.query("notes", { limit: 1 });
