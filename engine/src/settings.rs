@@ -273,6 +273,27 @@ mod tests {
     }
 
     #[test]
+    fn restarting_preserves_custom_and_empty_keyboard_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for desktop in [
+            json!({"keys":[{"id":"hold","key":"ctrl+k ctrl+m","command":"layer.activate",
+                "when":"!textInputFocus","trigger":"hold","args":{"layer":"stage"}}],
+                "layers":[{"id":"stage","bindings":[]}]}),
+            json!({"keys":[],"layers":[]}),
+        ] {
+            let mut store = SettingsStore::open(path.clone());
+            store.update(None, Some(desktop.clone()), None).unwrap();
+            drop(store);
+            let mut restored = SettingsStore::open(path.clone());
+            assert_eq!(restored.desktop(), Some(&desktop));
+            restored.set_language(Lang::Zh).unwrap();
+            drop(restored);
+            assert_eq!(SettingsStore::open(path.clone()).desktop(), Some(&desktop));
+        }
+    }
+
+    #[test]
     fn invalid_startup_does_not_overwrite_the_original_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");

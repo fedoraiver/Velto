@@ -2,6 +2,12 @@
 
 English | [中文](keyboard.zh.md)
 
+## Change or remove a shortcut
+
+Open **Settings → Keyboard & Layers** and select **Default** or a named layer. Edit the key or sequence, command, target layer, trigger and condition, then apply the change. For example, replace the Piano toggle with a two-step sequence, change its target to a layer you created, or use **Remove** to leave the keys free. A held layer ends on the original physical key's release or when the window loses focus.
+
+The [factory bindings](../assets/keyboard.json) and [key orders](../assets/keyboard-layouts.json) supply the initial configuration. Saved binding and layer lists each replace their defaults, including empty lists. Use **Restore defaults** to bring them back. The shortcuts in the table below describe the factory preset.
+
 ## Play from the computer keyboard
 
 Select a track in the [studio](studio.md). Close Settings and click outside any text field. The current layer appears in the status bar or at the top of a detached window.

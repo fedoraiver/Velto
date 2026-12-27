@@ -1,0 +1,373 @@
+{
+  "keys": [
+    {
+      "id": "velto.new",
+      "key": "ctrl+n",
+      "command": "velto.new",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.open",
+      "key": "ctrl+o",
+      "command": "velto.open",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.copy",
+      "key": "ctrl+shift+s",
+      "command": "velto.copy",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.export",
+      "key": "ctrl+shift+r",
+      "command": "velto.export",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.import_midi",
+      "key": "ctrl+alt+i",
+      "command": "velto.import_midi",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.export_midi",
+      "key": "ctrl+alt+e",
+      "command": "velto.export_midi",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.play",
+      "key": "space",
+      "command": "velto.play",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.stop",
+      "key": "home",
+      "command": "velto.stop",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.loop",
+      "key": "l",
+      "command": "velto.loop",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.click",
+      "key": "m",
+      "command": "velto.click",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.tap_tempo",
+      "key": "t",
+      "command": "velto.tap_tempo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.undo",
+      "key": "ctrl+z",
+      "command": "velto.undo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.redo",
+      "key": "ctrl+shift+z",
+      "command": "velto.redo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.add_track",
+      "key": "ctrl+t",
+      "command": "velto.add_track",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.add_clip",
+      "key": "ctrl+i",
+      "command": "velto.add_clip",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.duplicate",
+      "key": "ctrl+d",
+      "command": "velto.duplicate",
+      "when": "(pianoRollFocus && notesSelected) || (arrangementFocus && clipSelected)"
+    },
+    {
+      "id": "note.delete",
+      "key": "delete",
+      "command": "note.delete",
+      "when": "pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "clip.delete",
+      "key": "delete",
+      "command": "clip.delete",
+      "when": "arrangementFocus && clipSelected"
+    },
+    {
+      "id": "velto.select_all",
+      "key": "ctrl+a",
+      "command": "velto.select_all",
+      "when": "pianoRollFocus && clipSelected"
+    },
+    {
+      "id": "velto.quantize",
+      "key": "q",
+      "command": "velto.quantize",
+      "when": "pianoRollFocus && clipSelected"
+    },
+    {
+      "id": "velto.up",
+      "key": "up",
+      "command": "velto.up",
+      "when": "(pianoRollFocus && notesSelected) || (arrangementFocus && clipSelected)"
+    },
+    {
+      "id": "velto.down",
+      "key": "down",
+      "command": "velto.down",
+      "when": "(pianoRollFocus && notesSelected) || (arrangementFocus && clipSelected)"
+    },
+    {
+      "id": "velto.tool_select",
+      "key": "1",
+      "command": "velto.tool_select",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.draw",
+      "key": "2",
+      "command": "velto.draw",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.erase",
+      "key": "3",
+      "command": "velto.erase",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.fit",
+      "key": "f",
+      "command": "velto.fit",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.zoom_in",
+      "key": "equals",
+      "command": "velto.zoom_in",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.zoom_out",
+      "key": "minus",
+      "command": "velto.zoom_out",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.piano",
+      "key": "f2",
+      "command": "velto.piano",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.mixer",
+      "key": "f3",
+      "command": "velto.mixer",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.steps",
+      "key": "f4",
+      "command": "velto.steps",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.show_source",
+      "key": "f5",
+      "command": "velto.show_source",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.api",
+      "key": "f6",
+      "command": "velto.api",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.inspector",
+      "key": "i",
+      "command": "velto.inspector",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.browser",
+      "key": "b",
+      "command": "velto.browser",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "velto.settings",
+      "key": "ctrl+comma",
+      "command": "velto.settings",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "switch-piano",
+      "key": "f8",
+      "command": "layer.toggle",
+      "when": "",
+      "args": {
+        "layer": "piano"
+      },
+      "trigger": "press"
+    },
+    {
+      "id": "switch-drums",
+      "key": "f9",
+      "command": "layer.hold",
+      "when": "",
+      "args": {
+        "layer": "drums"
+      },
+      "trigger": "hold"
+    }
+  ],
+  "layers": [
+    {
+      "id": "piano",
+      "name": "Piano",
+      "mapping": {
+        "scale": "chromatic",
+        "root": 0,
+        "octave": 4,
+        "layout": "piano"
+      },
+      "bindings": [
+        {
+          "id": "octave-z",
+          "key": "z",
+          "command": "midi.octave",
+          "when": "",
+          "args": {
+            "delta": -1
+          },
+          "physical": true
+        },
+        {
+          "id": "octave-x",
+          "key": "x",
+          "command": "midi.octave",
+          "when": "",
+          "args": {
+            "delta": 1
+          },
+          "physical": true
+        }
+      ]
+    },
+    {
+      "id": "drums",
+      "name": "Drums",
+      "midi": {
+        "channel": 10
+      },
+      "bindings": [
+        {
+          "id": "drums-a",
+          "key": "a",
+          "command": "midi.note",
+          "when": "",
+          "args": {
+            "note": 36
+          },
+          "physical": true
+        },
+        {
+          "id": "drums-s",
+          "key": "s",
+          "command": "midi.note",
+          "when": "",
+          "args": {
+            "note": 37
+          },
+          "physical": true
+        },
+        {
+          "id": "drums-d",
+          "key": "d",
+          "command": "midi.note",
+          "when": "",
+          "args": {
+            "note": 38
+          },
+          "physical": true
+        },
+        {
+          "id": "drums-f",
+          "key": "f",
+          "command": "midi.note",
+          "when": "",
+          "args": {
+            "note": 39
+          },
+          "physical": true
+        },
+        {
+          "id": "drums-g",
+          "key": "g",
+          "command": "midi.note",
+          "when": "",
+          "args": {
+            "note": 40
+          },
+          "physical": true
+        },
+        {
+          "id": "drums-h",
+          "key": "h",
+          "command": "midi.note",
+          "when": "",
+          "args": {
+            "note": 41
+          },
+          "physical": true
+        },
+        {
+          "id": "drums-j",
+          "key": "j",
+          "command": "midi.note",
+          "when": "",
+          "args": {
+            "note": 42
+          },
+          "physical": true
+        },
+        {
+          "id": "drums-k",
+          "key": "k",
+          "command": "midi.note",
+          "when": "",
+          "args": {
+            "note": 43
+          },
+          "physical": true
+        },
+        {
+          "id": "drums-l",
+          "key": "l",
+          "command": "midi.note",
+          "when": "",
+          "args": {
+            "note": 44
+          },
+          "physical": true
+        }
+      ]
+    }
+  ]
+}

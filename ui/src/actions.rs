@@ -6,11 +6,11 @@ use std::collections::HashMap;
 use velto_protocol::{Document, Status, conditions};
 
 use Action::*;
-#[cfg(test)]
-use velto_protocol::keyboard::actions::defaults;
 pub use velto_protocol::keyboard::actions::{
     Action, Binding, CATALOG, Keymap, TapHold, Trigger, resolve,
 };
+#[cfg(test)]
+use velto_protocol::keyboard::keys as defaults;
 pub use velto_protocol::keyboard::normalize;
 pub fn panel(action: Action) -> Option<Panel> {
     Some(match action {
@@ -275,7 +275,7 @@ mod tests {
         for b in &keys {
             normalize(&b.key).unwrap();
             conditions::validate(&b.when).unwrap();
-            assert!(resolve(&b.command).is_some());
+            assert!(resolve(&b.command).is_some() || crate::keyboard::Keyboard::local(&b.command));
         }
         assert_eq!(lookup(&keys, "Delete", &c).as_deref(), Some("note.delete"));
         c["pianoRollFocus"] = json!(false);

@@ -606,10 +606,17 @@ fn layer_settings(ui: &mut Ui, layers: &mut [Layer], index: usize, zh: bool) {
     });
 }
 
-fn example(command: &str) -> String {
+fn suggested_layer(targets: &[(String, String)]) -> &str {
+    targets
+        .iter()
+        .find(|(id, _)| id != BASE)
+        .map_or(BASE, |(id, _)| id.as_str())
+}
+
+fn example(command: &str, targets: &[(String, String)]) -> String {
     match command {
         "layer.activate" | "layer.toggle" | "layer.hold" | "layer.push" | "layer.oneshot" => {
-            r#"{"layer":"piano"}"#
+            return json!({"layer":suggested_layer(targets)}).to_string();
         }
         "midi.note" | "midi.note_on" | "midi.note_off" => r#"{"note":60}"#,
         "midi.chord" => r#"{"notes":[60,64,67]}"#,
@@ -727,7 +734,7 @@ impl Edit {
                             .on_hover_text(id)
                             .changed()
                         {
-                            self.args = example(id);
+                            self.args = example(id, targets);
                         }
                     }
                 });
@@ -749,7 +756,10 @@ impl Edit {
                 .clicked()
             {
                 b.trigger = Trigger::Press;
-                b.tap_hold.get_or_insert_with(TapHold::default);
+                b.tap_hold.get_or_insert_with(|| TapHold {
+                    layer: suggested_layer(targets).into(),
+                    ..Default::default()
+                });
             }
             ui.label(t("Priority"));
             ui.add(DragValue::new(&mut b.priority));

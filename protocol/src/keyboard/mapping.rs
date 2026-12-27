@@ -111,12 +111,25 @@ impl Default for Mapping {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Orders {
+    piano: String,
+    home_row: String,
+    rows: String,
+}
+
+static ORDERS: std::sync::LazyLock<Orders> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../assets/keyboard-layouts.json"))
+        .expect("Invalid bundled keyboard layouts")
+});
+
 impl Mapping {
     pub fn order(&self) -> &str {
         match self.layout {
-            Layout::Piano => "a w s e d f t g y h u j k o l p",
-            Layout::HomeRow => "a s d f g h j k l",
-            Layout::Rows => "a s d f g h j k l q w e r t y u i o p 1 2 3 4 5 6 7 8 9 0",
+            Layout::Piano => &ORDERS.piano,
+            Layout::HomeRow => &ORDERS.home_row,
+            Layout::Rows => &ORDERS.rows,
             Layout::Custom => &self.keys,
         }
     }

@@ -241,58 +241,26 @@ impl Layer {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FactoryKeyboard {
+    keys: Keymap,
+    layers: Vec<Layer>,
+}
+
+// Read this preset only when creating settings or explicitly restoring defaults.
+// A saved list, including an empty one, always replaces the entire preset.
+static FACTORY: std::sync::LazyLock<FactoryKeyboard> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../assets/keyboard.json"))
+        .expect("Invalid bundled keyboard preset")
+});
+
 pub fn keys() -> Keymap {
-    let mut keys = actions::defaults();
-    for (key, command, layer, trigger) in [
-        ("f8", "layer.toggle", "piano", Trigger::Press),
-        ("f9", "layer.hold", "drums", Trigger::Hold),
-    ] {
-        keys.push(Binding {
-            id: format!("switch-{layer}"),
-            key: key.into(),
-            command: command.into(),
-            args: json!({"layer":layer}),
-            trigger,
-            ..Default::default()
-        });
-    }
-    keys
+    FACTORY.keys.clone()
 }
 
 pub fn layers() -> Vec<Layer> {
-    let mut piano = Layer {
-        id: "piano".into(),
-        name: "Piano".into(),
-        mapping: Some(Mapping::default()),
-        ..Default::default()
-    };
-    let mut drums = Layer {
-        id: "drums".into(),
-        name: "Drums".into(),
-        ..Default::default()
-    };
-    drums.midi.channel = 10;
-    for (offset, key) in "asdfghjkl".chars().enumerate() {
-        drums.bindings.push(Binding {
-            id: format!("drums-{key}"),
-            key: key.to_string(),
-            command: "midi.note".into(),
-            args: json!({"note":36+offset}),
-            physical: true,
-            ..Default::default()
-        });
-    }
-    for (key, delta) in [("z", -1), ("x", 1)] {
-        piano.bindings.push(Binding {
-            id: format!("octave-{key}"),
-            key: key.into(),
-            command: "midi.octave".into(),
-            args: json!({"delta":delta}),
-            physical: true,
-            ..Default::default()
-        });
-    }
-    vec![piano, drums]
+    FACTORY.layers.clone()
 }
 
 pub fn validate(keys: &Keymap, layers: &[Layer]) -> Result<(), String> {
@@ -342,10 +310,13 @@ pub fn validate(keys: &Keymap, layers: &[Layer]) -> Result<(), String> {
 
 pub fn check_targets(b: &Binding, exists: impl Fn(&str) -> bool) -> Result<(), String> {
     let hold = b.tap_hold.as_ref().map(|t| t.layer.as_str());
-    let once = b.args["layer"]
-        .as_str()
-        .filter(|_| b.command == "layer.oneshot");
-    for id in hold.into_iter().chain(once) {
+    let switch = b.args["layer"].as_str().filter(|_| {
+        matches!(
+            b.command.as_str(),
+            "layer.activate" | "layer.toggle" | "layer.push" | "layer.hold" | "layer.oneshot"
+        )
+    });
+    for id in hold.into_iter().chain(switch) {
         if !exists(id) {
             return Err(format!("Unknown layer '{id}'"));
         }

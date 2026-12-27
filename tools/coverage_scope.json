@@ -79,7 +79,8 @@
       "session::tests::bundled_project",
       "settings::tests::creates_defaults_and_reopens_saved_preferences",
       "settings::tests::invalid_startup_does_not_overwrite_the_original_file",
-      "settings::tests::rejects_stale_writes_and_survives_invalid_external_edits"
+      "settings::tests::rejects_stale_writes_and_survives_invalid_external_edits",
+      "settings::tests::restarting_preserves_custom_and_empty_keyboard_settings"
     ]
   },
   "protocol": {
@@ -142,6 +143,8 @@
       "extensions::tests::escape_is_consumed_only_when_waiting",
       "extensions::tests::held_and_repressed_modifiers_do_not_consume_a_prefix",
       "extensions::tests::inactive_windows_input_controls_and_repeats_do_not_fire",
+      "keyboard::tests::customization::custom_layer_names_and_trigger_modes_work_without_factory_layers",
+      "keyboard::tests::customization::factory_keys_are_editable_and_clearing_them_survives_restart",
       "keyboard::tests::inheritance_conditions_priorities_and_escape_survive_blocking_layers",
       "keyboard::tests::keyboard_layer_trace",
       "keyboard::tests::layer_stack_restores_only_the_held_entry_and_cycles_through_default",
