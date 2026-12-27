@@ -24,6 +24,20 @@ Live input requires an engine with `midi_input`. The GUI uses a dedicated persis
 3. Choose a command, edit its JSON arguments and set the trigger, priority, condition, label and color. For a layer switch, choose the destination from the list. Different conditions can share a key. Right-click a mapped note in the diagram to hear it, or click **Audition** to try the edited parameters. **Apply** saves the binding. **Duplicate binding** creates a draft with a separate ID.
 4. Use **Export to clipboard** for a backup. **Edit JSON** opens the current configuration. **Import JSON** opens a blank field for pasted data. **Apply JSON** replaces both lists after validation. **Restore defaults** resets both lists. Desktop preferences save independently of the project revision and undo history. Active layers and temporary MIDI adjustments reset on restart.
 
+## Map a scale
+
+Select Piano or a new layer in **Keyboard & Layers**. Turn on **Scale mapping**, choose **Major**, root **D**, starting octave **3** and **Home row**. The diagram updates immediately. A, S and D now start at MIDI notes 50, 52 and 54. K starts the next octave at 62. The layer's octave and transpose adjustments still apply to these pitches.
+
+- **Piano keys** uses the physical order in the default Piano layer. **Home row** uses A through L. **Three rows** continues up to Q through P and then 1 through 0. **Custom order** accepts 1–64 different physical key names separated by spaces. Leave out modifiers and Esc. Mapping stops at MIDI note 127.
+- **Override one key.** Click S, change its note or choose another command and click **Apply**. Changing the scale keeps the override. Remove it to follow the scale again. Existing bindings, including notes from older configurations, take precedence whenever their conditions match. Longer sequences still have priority. Turning off the mapping leaves your explicit bindings in place.
+- **Settings.** The layer stores a `mapping` object. Its `root` is a pitch class from 0 (C) to 11 (B), and `octave` uses C4 = 60. Each key advances one scale degree. The `scale` options are `chromatic`, `major`, `natural_minor`, `harmonic_minor`, `dorian`, `mixolydian`, `major_pentatonic`, `minor_pentatonic` and `blues`. The `layout` options are `piano`, `home_row`, `rows` and `custom`. For `custom`, supply the order in `keys`, for example `"a s d f g h j k"`.
+
+## Switch for one shortcut or while holding a key
+
+- **One shortcut.** Assign `layer.oneshot` to a key and choose a layer. Press and release the switch. **Once** stays visible in this window until the next shortcut completes, misses or is canceled. Modifiers and repeats do not count. A multi-step shortcut counts as one. A note keeps its original release even after the previous layer returns.
+- **Tap-Hold.** In Default, select Space in the diagram. Keep **Play / pause**, choose **Tap-Hold**, select Piano and click **Apply**. Release before the threshold to play or pause. Hold through the threshold to use Piano until you release Space. **Hold on another key press** activates Piano before looking up the other key, even during a quick Space+A. Disable this option for timing alone. The default Space binding still runs immediately until you opt in.
+- **Timing and cancellation.** Add `tap_hold` to a press binding. Its `layer` names the temporary layer. The threshold is 1–5000 ms (default 200) and `on_other_key` defaults to true. Timing starts on the last step of a sequence. Tap-Hold owns both press and release. The tap rechecks the binding and installed action conditions. Esc cancels a pending sequence first, otherwise it clears the window's layers and pending taps. Losing focus cancels temporary switches without firing a tap.
+
 ## Binding and layer rules
 
 The base list lives in `desktop.keys` and the named layers in `desktop.layers`. The following complete example replaces the keyboard with a small set of bindings. Export your current configuration first. For programmatic changes, read `get_settings` and preserve the other desktop fields when calling `set_settings`.
@@ -32,14 +46,17 @@ The base list lives in `desktop.keys` and the named layers in `desktop.layers`. 
 {
   "keys": [
     {"id":"lead-switch","key":"f8","command":"layer.toggle","args":{"layer":"lead"}},
+    {"id":"lead-once","key":"f7","command":"layer.oneshot","args":{"layer":"lead"}},
+    {"id":"play-or-lead","key":"space","command":"velto.play","tap_hold":{"layer":"lead","threshold_ms":200,"on_other_key":true}},
     {"id":"settings","key":"ctrl+k ctrl+s","command":"velto.settings","when":"windowFocus"}
   ],
   "layers": [
     {
       "id":"lead","name":"Lead","icon":"L","fallback":"inherit",
+      "mapping":{"scale":"major","root":2,"octave":3,"layout":"home_row"},
       "midi":{"target":"selected_track","channel":1,"velocity":100},
       "bindings":[
-        {"id":"middle-c","key":"a","physical":true,"command":"midi.note","args":{"note":60},"label":"C4","color":[90,150,175]},
+        {"id":"middle-c","key":"s","physical":true,"command":"midi.note","args":{"note":60},"label":"C4","color":[90,150,175]},
         {"id":"up","key":"x","command":"midi.octave","args":{"delta":1}},
         {"id":"quiet","key":"f12","command":"midi.panic"}
       ]

@@ -48,7 +48,7 @@ impl Desktop {
             return Ok(Self::default());
         }
         let mut result: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
-        keyboard::validate(&result.layers)?;
+        keyboard::validate(&result.keys, &result.layers)?;
         keyboard::identify(&mut result.keys)?;
         for layer in &mut result.layers {
             keyboard::identify(&mut layer.bindings)?;

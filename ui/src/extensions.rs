@@ -98,11 +98,11 @@ impl Extensions {
         }
     }
     fn allowed(&self, b: &Binding, context: &Value) -> bool {
-        if !b.enabled || (!b.args.is_null() && !b.args.is_object()) {
+        if !b.enabled || crate::keyboard::check_args(b).is_err() {
             return false;
         }
         if Keyboard::local(&b.command) {
-            return crate::keyboard::check_args(b).is_ok();
+            return true;
         }
         if let Some(a) = self.registry.iter().find(|a| text(a, "id") == b.command) {
             // A binding may narrow an installed command's condition, never replace it.
@@ -142,7 +142,11 @@ impl Extensions {
     pub fn shortcut(&mut self, ctx: &Context, d: &Desktop, context: &Value) -> Option<Action> {
         let window = context["window"].as_str()?;
         let time = ctx.input(|i| i.time);
+        let continuing = self.chords.waiting_in(window);
         self.chords.tick(context, time);
+        if continuing && !self.chords.waiting_in(window) {
+            self.keyboard.finish_once(window);
+        }
         if !actions::enabled(context)
             || ctx.input(|i| {
                 i.viewport().close_requested()
@@ -155,6 +159,7 @@ impl Extensions {
             self.keyboard.cancel(window);
             return None;
         }
+        self.keyboard.advance_holds(d, context, time, false);
         let mut action = None;
         ctx.input_mut(|input| {
             input.events.retain(|event| {
@@ -181,17 +186,17 @@ impl Extensions {
                 } else if *repeat || self.keyboard.held(window, physical) {
                     return !self.keyboard.held(window, physical);
                 } else if *key == Key::Escape {
-                    if self.waiting().is_some() {
+                    if self.chords.waiting_in(window) {
                         self.chords.cancel(window);
+                        self.keyboard.finish_once(window);
                         return false;
                     }
                     return !self.keyboard.reset(window);
                 } else {
-                    let (groups, block) = self.keyboard.groups(d, context);
-                    let keys: Vec<_> = groups
-                        .into_iter()
-                        .map(|group| self.bindings(d, context, group))
-                        .collect();
+                    self.keyboard.advance_holds(d, context, time, true);
+                    let (keys, block) = self
+                        .keyboard
+                        .groups(d, context, |group| self.bindings(d, context, group));
                     let Some(matches) = self.chords.press(
                         &keys,
                         context,
@@ -199,9 +204,13 @@ impl Extensions {
                         &actions::chord(*key, *modifiers),
                         &actions::chord(physical, *modifiers),
                     ) else {
+                        self.keyboard.finish_once(window);
                         return !block;
                     };
-                    self.keyboard.down(d, context, physical, matches)
+                    if self.chords.waiting_in(window) {
+                        return false;
+                    }
+                    self.keyboard.down(d, context, physical, matches, time)
                 };
                 if let Some(b) = binding
                     && self.allowed(&b, context)
@@ -217,6 +226,9 @@ impl Extensions {
                 false
             });
         });
+        if let Some(delay) = self.keyboard.next_hold(window, time) {
+            ctx.request_repaint_after(delay);
+        }
         action
     }
 

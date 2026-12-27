@@ -1,5 +1,9 @@
+use super::mapping::{Layout as KeyLayout, Mapping, ROOTS, Scale};
 use super::*;
-use crate::{actions, extensions::Extensions};
+use crate::{
+    actions::{self, TapHold},
+    extensions::Extensions,
+};
 use egui::*;
 use serde::{Deserialize, Serialize};
 
@@ -38,19 +42,24 @@ impl Config {
 
     fn remove(&mut self, i: usize) {
         let id = self.layers.remove(i).id;
-        let cleanup = |b: &Binding| !(b.command.starts_with("layer.") && b.args["layer"] == id);
-        self.keys.retain(cleanup);
+        let cleanup = |b: &mut Binding| {
+            if b.tap_hold.as_ref().is_some_and(|tap| tap.layer == id) {
+                b.tap_hold = None;
+            }
+            !(b.command.starts_with("layer.") && b.args["layer"] == id)
+        };
+        self.keys.retain_mut(cleanup);
         for l in &mut self.layers {
             if l.extends.as_ref() == Some(&id) {
                 l.extends = None;
             }
-            l.bindings.retain(cleanup);
+            l.bindings.retain_mut(cleanup);
         }
     }
 
     fn import(text: &str) -> Result<Self, String> {
         let mut file: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        validate(&file.layers)?;
+        validate(&file.keys, &file.layers)?;
         for keys in
             std::iter::once(&mut file.keys).chain(file.layers.iter_mut().map(|l| &mut l.bindings))
         {
@@ -148,6 +157,7 @@ impl Editor {
                 ui.collapsing(t("Layer settings"), |ui| {
                     layer_settings(ui, &mut config.layers, i, zh)
                 });
+                mapping_settings(ui, &mut config.layers[i], zh);
             });
         } else {
             ui.weak(t(
@@ -160,10 +170,15 @@ impl Editor {
             .selected
             .map(|i| config.layers[i].midi.clone())
             .unwrap_or_default();
-        if let Some(note) = self.grid(ui, bindings, d, zh)
+        let mapped = self
+            .selected
+            .and_then(|i| config.layers[i].mapping.as_ref())
+            .filter(|m| m.validate().is_ok())
+            .map_or_else(Vec::new, Mapping::bindings);
+        if let Some(note) = self.grid(ui, bindings, &mapped, d, zh)
             && midi.valid()
         {
-            extensions.keyboard.audition(&midi, &bindings[note]);
+            extensions.keyboard.audition(&midi, &note);
         }
         let mut commands = extensions.commands(zh);
         commands.extend(COMMANDS.iter().map(|c| (c.to_string(), c.to_string())));
@@ -262,7 +277,7 @@ impl Editor {
         if !self.message.is_empty() {
             ui.colored_label(d.theme.warning, &self.message);
         }
-        if let Err(error) = validate(&config.layers) {
+        if let Err(error) = validate(&config.keys, &config.layers) {
             ui.colored_label(d.theme.warning, error);
         } else if config.layers != d.layers || config.keys != d.keys {
             d.layers.clone_from(&config.layers);
@@ -284,7 +299,12 @@ impl Editor {
                         .iter()
                         .find(|(id, _)| *id == b.command)
                         .map_or(&b.command, |(_, n)| n);
-                    let label = format!("{}    {}    {}   {}", b.key, name, b.label, b.when);
+                    let hold = b
+                        .tap_hold
+                        .as_ref()
+                        .map_or(String::new(), |h| format!(" / layer.hold → {}", h.layer));
+                    let label =
+                        format!("{}    {}{}    {}   {}", b.key, name, hold, b.label, b.when);
                     if !format!("{label} {} {}", b.command, b.id)
                         .to_lowercase()
                         .contains(&term)
@@ -306,7 +326,14 @@ impl Editor {
             });
     }
 
-    fn grid(&mut self, ui: &mut Ui, bindings: &Keymap, d: &Desktop, zh: bool) -> Option<usize> {
+    fn grid(
+        &mut self,
+        ui: &mut Ui,
+        bindings: &Keymap,
+        mapped: &Keymap,
+        d: &Desktop,
+        zh: bool,
+    ) -> Option<Binding> {
         let mut audition = None;
         ui.input(|input| {
             for event in &input.events {
@@ -339,6 +366,7 @@ impl Editor {
                 (0.4, "Q W E R T Y U I O P OpenBracket CloseBracket"),
                 (0.7, "A S D F G H J K L Semicolon Quote"),
                 (1.1, "Z X C V B N M Comma Period Slash"),
+                (3.2, "Space"),
             ] {
                 ui.horizontal(|ui| {
                     ui.add_space(width * offset);
@@ -349,7 +377,10 @@ impl Editor {
                             .filter(|(_, b)| b.key.eq_ignore_ascii_case(key))
                             .max_by_key(|(_, b)| (b.enabled, b.priority))
                             .map(|(i, _)| i);
-                        let b = index.map(|i| &bindings[i]);
+                        let generated = mapped.iter().find(|b| b.key.eq_ignore_ascii_case(key));
+                        let explicit = index.map(|i| &bindings[i]);
+                        let override_binding = explicit.filter(|b| b.enabled);
+                        let b = override_binding.or(generated).or(explicit);
                         let selected = self
                             .edit
                             .as_ref()
@@ -364,13 +395,21 @@ impl Editor {
                                 label.extend(binding.label.chars().take(4));
                             } else if let Some(note) = binding.args["note"].as_i64() {
                                 label.push_str(&format!("\n{note}"));
+                            } else if binding.tap_hold.is_some() {
+                                label.push_str(&format!("\n{}", tr(zh, "Tap-Hold")));
+                            } else if binding.command == "layer.oneshot" {
+                                label.push_str("\n1×");
                             }
                         }
                         let mut button = Button::new(RichText::new(label).size(11.)).wrap();
                         if let Some(b) = b.filter(|b| b.enabled) {
-                            let color = b
-                                .color
-                                .map_or(d.theme.accent, |[r, g, b]| Color32::from_rgb(r, g, b));
+                            let base = if override_binding.is_none() {
+                                d.theme.success
+                            } else {
+                                d.theme.accent
+                            };
+                            let color =
+                                b.color.map_or(base, |[r, g, b]| Color32::from_rgb(r, g, b));
                             button = button.fill(color.gamma_multiply(0.35));
                         }
                         if pressed {
@@ -379,16 +418,22 @@ impl Editor {
                         if selected {
                             button = button.stroke(Stroke::new(1.5, d.theme.accent));
                         }
-                        let response = ui.add_sized([width, 31.], button);
+                        let key_width = if key == "Space" { width * 6. } else { width };
+                        let response = ui.add_sized([key_width, 31.], button);
                         if let Some(b) = b.filter(|b| {
                             b.enabled && matches!(b.command.as_str(), "midi.note" | "midi.note_on")
                         }) {
                             if response.secondary_clicked() {
-                                audition = index;
+                                audition = Some(b.clone());
                             }
+                            let pitch = b.args["note"]
+                                .as_u64()
+                                .filter(|&n| n <= 127)
+                                .map_or_else(String::new, |n| mapping::note_name(n as u8));
                             response.clone().on_hover_text(format!(
-                                "{} · {}",
+                                "{} {} · {}",
                                 b.command,
+                                pitch,
                                 tr(zh, "Right-click to audition")
                             ));
                         } else {
@@ -397,7 +442,14 @@ impl Editor {
                                 .on_hover_text(b.map_or(key, |b| b.command.as_str()));
                         }
                         if response.clicked() {
-                            self.edit = Some(Edit::new(bindings, &key.to_lowercase(), index));
+                            let mut edit = Edit::new(bindings, &key.to_lowercase(), index);
+                            if index.is_none()
+                                && let Some(note) = generated
+                            {
+                                edit.b.args = note.args.clone();
+                                edit.args = note.args.to_string();
+                            }
+                            self.edit = Some(edit);
                         }
                     }
                 });
@@ -405,6 +457,64 @@ impl Editor {
         });
         audition
     }
+}
+
+fn mapping_settings(ui: &mut Ui, layer: &mut Layer, zh: bool) {
+    let t = |s: &str| tr(zh, s);
+    let mut enabled = layer.mapping.is_some();
+    if ui.checkbox(&mut enabled, t("Scale mapping")).changed() {
+        layer.mapping = enabled.then(Mapping::default);
+    }
+    let Some(m) = &mut layer.mapping else { return };
+    ui.horizontal_wrapped(|ui| {
+        ComboBox::from_id_salt("scale")
+            .width(110.)
+            .selected_text(t(m.scale.name()))
+            .show_ui(ui, |ui| {
+                for scale in Scale::ALL {
+                    ui.selectable_value(&mut m.scale, scale, t(scale.name()));
+                }
+            });
+        ui.label(t("Root"));
+        ComboBox::from_id_salt("root")
+            .width(38.)
+            .selected_text(ROOTS[usize::from(m.root)])
+            .show_ui(ui, |ui| {
+                for (i, root) in ROOTS.iter().enumerate() {
+                    ui.selectable_value(&mut m.root, i as u8, *root);
+                }
+            });
+        ui.label(t("Starting octave"));
+        ui.add(DragValue::new(&mut m.octave).range(-1..=9));
+        ComboBox::from_id_salt("key_order")
+            .width(95.)
+            .selected_text(t(m.layout.name()))
+            .show_ui(ui, |ui| {
+                for layout in KeyLayout::ALL {
+                    let prior = m.order().to_string();
+                    if ui
+                        .selectable_value(&mut m.layout, layout, t(layout.name()))
+                        .changed()
+                        && layout == KeyLayout::Custom
+                        && m.keys.is_empty()
+                    {
+                        m.keys = prior;
+                    }
+                }
+            });
+    });
+    if m.layout == KeyLayout::Custom {
+        ui.add(
+            TextEdit::singleline(&mut m.keys)
+                .desired_width(f32::INFINITY)
+                .hint_text(t("Physical keys separated by spaces")),
+        );
+    } else {
+        ui.monospace(m.order().to_ascii_uppercase());
+    }
+    ui.weak(t(
+        "Select a scale key to override it. Remove the binding to restore the scale.",
+    ));
 }
 
 fn layer_settings(ui: &mut Ui, layers: &mut [Layer], index: usize, zh: bool) {
@@ -469,7 +579,9 @@ fn layer_settings(ui: &mut Ui, layers: &mut [Layer], index: usize, zh: bool) {
 
 fn example(command: &str) -> String {
     match command {
-        "layer.activate" | "layer.toggle" | "layer.hold" | "layer.push" => r#"{"layer":"piano"}"#,
+        "layer.activate" | "layer.toggle" | "layer.hold" | "layer.push" | "layer.oneshot" => {
+            r#"{"layer":"piano"}"#
+        }
         "midi.note" | "midi.note_on" | "midi.note_off" => r#"{"note":60}"#,
         "midi.octave" | "midi.transpose" | "midi.velocity" | "midi.channel" => r#"{"delta":1}"#,
         "midi.target" => r#"{"target":"selected_track"}"#,
@@ -481,6 +593,61 @@ fn example(command: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_guide_configuration_roundtrips_and_layer_deletion_preserves_the_tap() {
+        let guide = include_str!("../../../docs/keyboard.md");
+        let text = guide
+            .split_once("```json")
+            .unwrap()
+            .1
+            .split_once("```")
+            .unwrap()
+            .0;
+        let mut cfg = Config::import(text).unwrap();
+        let d = Desktop::load(json!(cfg)).unwrap();
+        assert_eq!(d.layers, cfg.layers);
+        assert_eq!(d.keys, cfg.keys);
+        assert_eq!(
+            d.layers[0].mapping.as_ref().unwrap().bindings()[0].args["note"],
+            50
+        );
+        assert_eq!(d.keys[2].tap_hold.as_ref().unwrap().threshold_ms, 200);
+        cfg.remove(0);
+        assert_eq!(cfg.keys.len(), 2);
+        assert_eq!(cfg.keys[0].command, "velto.play");
+        assert!(cfg.keys[0].tap_hold.is_none());
+        assert!(Config::import(&json!(cfg).to_string()).is_ok());
+    }
+
+    #[test]
+    fn import_and_desktop_loading_reject_invalid_scale_and_gesture_settings() {
+        let reject = |config: Value| {
+            assert!(Config::import(&config.to_string()).is_err(), "{config}");
+            assert!(Desktop::load(config.clone()).is_err(), "{config}");
+        };
+        for mapping in [
+            json!({"root":12}),
+            json!({"octave":-2}),
+            json!({"scale":"unknown"}),
+            json!({"layout":"custom","keys":""}),
+            json!({"layout":"custom","keys":"a A"}),
+            json!({"layout":"custom","keys":"escape"}),
+            json!({"layout":"custom","keys":"ctrl+s"}),
+        ] {
+            reject(json!({"keys":[],"layers":[{"id":"lead","mapping":mapping}]}));
+        }
+        for b in [
+            json!({"key":"a","command":"layer.oneshot","args":{"layer":"missing"}}),
+            json!({"key":"a","command":"velto.play","tap_hold":{"layer":"missing"}}),
+            json!({"key":"a","command":"velto.play","tap_hold":{"threshold_ms":0}}),
+            json!({"key":"a","command":"velto.play","tap_hold":{"threshold_ms":5001}}),
+            json!({"key":"a","command":"velto.play","tap_hold":{},"trigger":"release"}),
+            json!({"key":"escape","command":"velto.play","tap_hold":{}}),
+        ] {
+            reject(json!({"keys":[b],"layers":[{"id":"piano"}]}));
+        }
+    }
 
     #[test]
     fn import_validates_before_installing_and_persists_layer_and_binding_identity() {
@@ -515,6 +682,68 @@ mod tests {
         ] {
             assert!(Config::import(&invalid.to_string()).is_err());
         }
+    }
+
+    #[test]
+    fn diagram_edits_a_generated_note_and_opts_space_into_tap_hold() {
+        let mut editor = Editor::default();
+        let mut desktop = Desktop::default();
+        let mut extensions = Extensions::default();
+        let ctx = Context::default();
+        let mut click = |editor: &mut Editor, label: &str| {
+            let mut frame = |events| {
+                let mut output = ctx.run_ui(
+                    RawInput {
+                        events,
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 1100.))),
+                        ..Default::default()
+                    },
+                    |ui| editor.draw(ui, &mut desktop, false, &mut extensions),
+                );
+                output.textures_delta.clear();
+                output.shapes
+            };
+            frame(vec![]);
+            let pos = frame(vec![])
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.pos + text.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing control '{label}'"));
+            for pressed in [true, false] {
+                frame(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+        };
+        click(&mut editor, Key::Space.symbol_or_name());
+        click(&mut editor, "Tap-Hold");
+        click(&mut editor, "Hold on another key press");
+        click(&mut editor, "Apply");
+        editor.select(Some(0));
+        click(&mut editor, "S\n62");
+        let draft = editor.edit.as_mut().unwrap();
+        assert!(draft.index.is_none());
+        assert_eq!(draft.b.args["note"], 62);
+        draft.args = json!({"note":77}).to_string();
+        click(&mut editor, "Apply");
+        let saved = Desktop::load(json!(desktop)).unwrap();
+        let note = saved.layers[0].bindings.last().unwrap();
+        assert_eq!(note.key, "s");
+        assert_eq!(note.args["note"], 77);
+        assert!(note.physical);
+        let space = saved.keys.iter().find(|b| b.key == "space").unwrap();
+        assert_eq!(space.command, "velto.play");
+        assert!(!space.tap_hold.as_ref().unwrap().on_other_key);
     }
 
     #[test]
@@ -731,16 +960,65 @@ impl Edit {
                 (Trigger::Release, "Release"),
                 (Trigger::Hold, "Hold"),
             ] {
-                ui.selectable_value(&mut b.trigger, trigger, t(name));
+                if ui
+                    .selectable_label(b.tap_hold.is_none() && b.trigger == trigger, t(name))
+                    .clicked()
+                {
+                    b.tap_hold = None;
+                    b.trigger = trigger;
+                }
+            }
+            if ui
+                .selectable_label(b.tap_hold.is_some(), t("Tap-Hold"))
+                .clicked()
+            {
+                b.trigger = Trigger::Press;
+                b.tap_hold.get_or_insert_with(TapHold::default);
             }
             ui.label(t("Priority"));
             ui.add(DragValue::new(&mut b.priority));
         });
+        if let Some(tap) = &mut b.tap_hold {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t("Tap runs the command. Hold for"));
+                ComboBox::from_id_salt("hold_layer")
+                    .width(90.)
+                    .selected_text(
+                        targets
+                            .iter()
+                            .find(|(id, _)| id == &tap.layer)
+                            .map_or_else(|| t("Choose a layer"), |(_, name)| name.clone()),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (id, name) in targets {
+                            ui.selectable_value(&mut tap.layer, id.clone(), name)
+                                .on_hover_text(id);
+                        }
+                    });
+                ui.label(t("Threshold"));
+                ui.add(
+                    DragValue::new(&mut tap.threshold_ms)
+                        .range(1..=5000)
+                        .suffix(" ms"),
+                );
+                ui.checkbox(&mut tap.on_other_key, t("Hold on another key press"));
+            });
+        }
         ui.horizontal(|ui| {
             ui.label(t("Arguments"));
+            if matches!(b.command.as_str(), "midi.note" | "midi.note_on")
+                && let Ok(mut args) = serde_json::from_str::<Value>(&self.args)
+                && let Some(mut note) = args["note"].as_u64().filter(|&n| n <= 127)
+            {
+                if ui.add(DragValue::new(&mut note).range(0..=127)).changed() {
+                    args["note"] = json!(note);
+                    self.args = args.to_string();
+                }
+                ui.monospace(mapping::note_name(note as u8));
+            }
             if matches!(
                 b.command.as_str(),
-                "layer.activate" | "layer.toggle" | "layer.push" | "layer.hold"
+                "layer.activate" | "layer.toggle" | "layer.push" | "layer.hold" | "layer.oneshot"
             ) {
                 let args = serde_json::from_str::<Value>(&self.args).unwrap_or_default();
                 let name = targets.iter().find(|(id, _)| args["layer"] == *id);
@@ -787,7 +1065,8 @@ impl Edit {
             } else {
                 serde_json::from_str(&self.args).map_err(|e| e.to_string())?
             };
-            check_binding(b)
+            check_binding(b)?;
+            model::check_targets(b, |id| targets.iter().any(|(target, _)| target == id))
         })();
         let warning = ui.visuals().warn_fg_color;
         if name.is_none() {

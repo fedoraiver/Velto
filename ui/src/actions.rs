@@ -161,6 +161,24 @@ pub enum Trigger {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TapHold {
+    pub layer: String,
+    pub threshold_ms: u16,
+    pub on_other_key: bool,
+}
+
+impl Default for TapHold {
+    fn default() -> Self {
+        Self {
+            layer: "piano".into(),
+            threshold_ms: 200,
+            on_other_key: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Binding {
     pub id: String,
@@ -169,6 +187,8 @@ pub struct Binding {
     pub when: String,
     pub args: Value,
     pub trigger: Trigger,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tap_hold: Option<TapHold>,
     pub priority: i32,
     pub enabled: bool,
     pub physical: bool,
@@ -184,6 +204,7 @@ impl Default for Binding {
             when: String::new(),
             args: Value::Null,
             trigger: Trigger::Press,
+            tap_hold: None,
             priority: 0,
             enabled: true,
             physical: false,
@@ -368,6 +389,9 @@ impl Chords {
     }
     pub fn waiting(&self) -> Option<&str> {
         self.pending.values().map(|p| p.prefix.as_str()).next()
+    }
+    pub fn waiting_in(&self, window: &str) -> bool {
+        self.pending.contains_key(window)
     }
     pub fn cancel(&mut self, window: &str) {
         self.pending.remove(window);

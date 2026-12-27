@@ -1,3 +1,4 @@
+use super::mapping::Mapping;
 use crate::actions::{self, Binding, Keymap, Trigger};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,6 +37,7 @@ pub const COMMANDS: &[&str] = &[
     "layer.activate",
     "layer.toggle",
     "layer.hold",
+    "layer.oneshot",
     "layer.push",
     "layer.pop",
     "layer.reset",
@@ -136,6 +138,8 @@ pub struct Layer {
     pub fallback: Fallback,
     pub when: String,
     pub midi: Midi,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) mapping: Option<Mapping>,
     pub bindings: Keymap,
 }
 
@@ -171,6 +175,7 @@ pub fn layers() -> Vec<Layer> {
     let mut piano = Layer {
         id: "piano".into(),
         name: "Piano".into(),
+        mapping: Some(Mapping::default()),
         ..Default::default()
     };
     let mut drums = Layer {
@@ -179,20 +184,15 @@ pub fn layers() -> Vec<Layer> {
         ..Default::default()
     };
     drums.midi.channel = 10;
-    for (layer, chars, first) in [
-        (&mut piano, "awsedftgyhujkolp", 60),
-        (&mut drums, "asdfghjkl", 36),
-    ] {
-        for (offset, key) in chars.chars().enumerate() {
-            layer.bindings.push(Binding {
-                id: format!("{}-{key}", layer.id),
-                key: key.to_string(),
-                command: "midi.note".into(),
-                args: json!({"note":first+offset}),
-                physical: true,
-                ..Default::default()
-            });
-        }
+    for (offset, key) in "asdfghjkl".chars().enumerate() {
+        drums.bindings.push(Binding {
+            id: format!("drums-{key}"),
+            key: key.to_string(),
+            command: "midi.note".into(),
+            args: json!({"note":36+offset}),
+            physical: true,
+            ..Default::default()
+        });
     }
     for (key, delta) in [("z", -1), ("x", 1)] {
         piano.bindings.push(Binding {
@@ -207,7 +207,7 @@ pub fn layers() -> Vec<Layer> {
     vec![piano, drums]
 }
 
-pub fn validate(layers: &[Layer]) -> Result<(), String> {
+pub fn validate(keys: &Keymap, layers: &[Layer]) -> Result<(), String> {
     let mut parents = HashMap::new();
     for layer in layers {
         if layer.id.trim().is_empty()
@@ -222,8 +222,17 @@ pub fn validate(layers: &[Layer]) -> Result<(), String> {
         if !layer.midi.valid() {
             return Err(format!("Invalid MIDI defaults for '{}'", layer.id));
         }
+        if let Some(mapping) = &layer.mapping {
+            mapping.validate()?;
+        }
     }
     let mut checked = HashSet::from([BASE]);
+    for b in keys.iter().chain(layers.iter().flat_map(|l| &l.bindings)) {
+        if b.tap_hold.is_some() || b.command == "layer.oneshot" {
+            check_binding(b)?;
+            check_targets(b, |id| id == BASE || parents.contains_key(id))?;
+        }
+    }
     for layer in layers {
         let mut path = HashSet::new();
         let mut next = Some(layer.id.as_str());
@@ -243,6 +252,19 @@ pub fn validate(layers: &[Layer]) -> Result<(), String> {
     Ok(())
 }
 
+pub fn check_targets(b: &Binding, exists: impl Fn(&str) -> bool) -> Result<(), String> {
+    let hold = b.tap_hold.as_ref().map(|t| t.layer.as_str());
+    let once = b.args["layer"]
+        .as_str()
+        .filter(|_| b.command == "layer.oneshot");
+    for id in hold.into_iter().chain(once) {
+        if !exists(id) {
+            return Err(format!("Unknown layer '{id}'"));
+        }
+    }
+    Ok(())
+}
+
 pub fn check_binding(b: &Binding) -> Result<(), String> {
     let key = actions::normalize(&b.key)?;
     if key
@@ -256,6 +278,14 @@ pub fn check_binding(b: &Binding) -> Result<(), String> {
 }
 
 pub fn check_args(b: &Binding) -> Result<(), String> {
+    if let Some(tap) = &b.tap_hold {
+        if b.trigger != Trigger::Press || b.command == "layer.hold" {
+            return Err("Tap-Hold needs a press binding with a valid tap action".into());
+        }
+        if tap.layer.trim().is_empty() || !(1..=5000).contains(&tap.threshold_ms) {
+            return Err("Choose a hold layer and a threshold from 1 to 5000 ms".into());
+        }
+    }
     if !b.args.is_null() && !b.args.is_object() {
         return Err("Expected a JSON object".into());
     }
@@ -275,7 +305,7 @@ pub fn check_args(b: &Binding) -> Result<(), String> {
         }
     };
     match b.command.as_str() {
-        "layer.activate" | "layer.toggle" | "layer.push" | "layer.hold" => {
+        "layer.activate" | "layer.toggle" | "layer.push" | "layer.hold" | "layer.oneshot" => {
             if b.trigger == Trigger::Release && b.command == "layer.hold" {
                 return Err("Layer hold needs a key press".into());
             }
