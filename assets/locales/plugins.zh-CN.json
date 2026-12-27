@@ -1,0 +1,20 @@
+{
+  "Plug-ins": "插件",
+  "Discover plug-ins": "查找插件",
+  "Refresh list": "刷新列表",
+  "Waiting for approval or scan results": "正在等待确认或扫描结果",
+  "Discovery reads files only. Scanning a module runs its code after local confirmation.": "查找时只读取文件。扫描单个模块会在本机确认后运行其代码。",
+  "Find name, path or class ID": "搜索名称、路径或类 ID",
+  "processors": "个处理器",
+  "Problems": "异常项",
+  "No VST3 modules found": "未找到 VST3 模块",
+  "Metadata": "元数据",
+  "Factory": "工厂枚举",
+  "Cached result": "缓存结果",
+  "Scan…": "扫描…",
+  "Rescan…": "重新扫描…",
+  "Details": "详情",
+  "Duplicate class": "重复的类",
+  "Trust this plug-in for one scan? Its code will run with your Windows account privileges in a separate process. This is not a sandbox.": "是否信任此插件并允许扫描一次？插件代码会在独立进程中以你的 Windows 账户权限运行。此进程没有沙箱保护。",
+  "Allow Velto to read the user and system VST3 folders and share discovery results with connected clients for this session? This will not run plug-in code.": "是否允许 Velto 在本次会话中读取用户和系统 VST3 目录，并与已连接的客户端共享查找结果？此操作不会运行插件代码。"
+}

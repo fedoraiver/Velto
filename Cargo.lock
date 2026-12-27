@@ -2883,6 +2883,7 @@ dependencies = [
  "triple_buffer",
  "tungstenite",
  "velto-protocol",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

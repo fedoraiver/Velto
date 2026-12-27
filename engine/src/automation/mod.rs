@@ -34,6 +34,7 @@ const PERMISSIONS: &[&str] = &[
     "selection.read",
     "project.write",
     "templates.read",
+    "plugins.read",
     "templates.write",
     "files.write",
     "transport.read",
@@ -50,6 +51,8 @@ pub(super) fn capabilities() -> Value {
     json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
     "query":["tracks","clips","patterns","notes","nodes","actions"],"scopes":["instance","pattern"],
     "selection":selection::FIELDS,"script_preview":true,
+    "plugin_discovery":{"format":"vst3","supported":cfg!(all(windows,target_arch="x86_64")),
+        "operations":["list_plugins","discover_plugins","scan_plugin"],"native_scan":"local_confirmation"},
     "piano_overlay":{"action":"ui.piano_overlay","permission":"ui.write","max_marks":crate::model::MAX_PIANO_MARKS},
     "limits":{"page":500,"edits":8192,"events":events::HISTORY,"event_reads":scripts::events::MAX_READS,
         "script_event_page":scripts::events::MAX_PAGE,"concurrent_jobs":4,"export_jobs":crate::model::MAX_EXPORT_JOBS,"concurrent_exports":1,"live_voices":crate::audio::live::POLYPHONY},"workers":["python"]})
@@ -327,6 +330,9 @@ impl Session {
         ctx["capabilities"] = info["permissions"].clone();
         if has(&info, "templates.read") {
             ctx["templates"] = json!(self.template_ids()?);
+        }
+        if has(&info, "plugins.read") {
+            ctx["plugins"] = self.plugins.list();
         }
         ctx["trigger"]["id"] = json!(id);
         let worker =

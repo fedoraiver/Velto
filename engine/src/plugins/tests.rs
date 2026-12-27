@@ -1,0 +1,368 @@
+use super::*;
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+
+const CID: &str = "00112233445566778899AABBCCDDEEFF";
+
+fn stub(path: &Path) {
+    let mut bytes = [0u8; 96];
+    bytes[..2].copy_from_slice(b"MZ");
+    bytes[60] = 64;
+    bytes[64..70].copy_from_slice(b"PE\0\0\x64\x86");
+    bytes[87..90].copy_from_slice(&[0x20, 11, 2]);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
+fn package(root: &Path, name: &str) -> PathBuf {
+    let contents = root.join(name).join("Contents");
+    stub(&contents.join("x86_64-win").join(name));
+    contents
+}
+
+fn metadata(name: &str) -> String {
+    let mut doc = json!({"Factory Info":{"Vendor":"Fixture"},"Classes":[
+        {"Name":"Controller","Category":"Component Controller Class"},
+        {"Name":name, "Category":PROCESSOR,"CID":CID.to_lowercase()}
+    ]})
+    .to_string();
+    doc.pop();
+    doc.push_str(",}");
+    doc
+}
+
+#[test]
+fn static_files_packages_legacy_metadata_and_per_module_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    let a = package(&root, "A.vst3");
+    let b = package(&root, "B.vst3");
+    let c = package(&root, "C.vst3");
+    package(&root, "D.vst3");
+    stub(&root.join("nested").join("E.VST3"));
+    fs::write(root.join("wrong.vst3"), "invalid").unwrap();
+    fs::create_dir(root.join("missing.vst3")).unwrap();
+    fs::create_dir(a.join("Resources")).unwrap();
+    fs::write(a.join("Resources/moduleinfo.json"), metadata("Modern \",}")).unwrap();
+    fs::write(a.join("moduleinfo.json"), "wrong").unwrap();
+    fs::write(b.join("moduleinfo.json"), metadata("Legacy")).unwrap();
+    fs::write(c.join("moduleinfo.json"), "{").unwrap();
+    let cache = Cache(dir.path().join("cache"));
+    let catalog = discovery::discover(&[root.clone(), root.join("nested")], &cache);
+    assert_eq!(catalog.modules.len(), 7);
+    let find = |name: &str| {
+        catalog
+            .modules
+            .iter()
+            .find(|m| m.path.ends_with(name))
+            .unwrap()
+    };
+    let modern = find("A.vst3");
+    assert_eq!(modern.source, PluginSource::ModuleInfo);
+    assert_eq!(modern.classes.len(), 1);
+    assert_eq!(modern.classes[0].name, "Modern \",}");
+    assert_eq!(modern.classes[0].cid, CID);
+    assert_eq!(modern.classes[0].vendor, "Fixture");
+    assert_eq!(find("B.vst3").classes[0].name, "Legacy");
+    assert!(find("C.vst3").error.is_some() && find("C.vst3").fingerprint.is_some());
+    for name in ["D.vst3", "E.VST3"] {
+        let m = find(name);
+        assert!(m.error.is_none() && m.fingerprint.is_some() && m.classes.is_empty());
+    }
+    for name in ["wrong.vst3", "missing.vst3"] {
+        assert!(find(name).fingerprint.is_none());
+    }
+    let manager = Manager {
+        catalog,
+        ..Default::default()
+    };
+    let view: PluginCatalog = serde_json::from_value(manager.list()).unwrap();
+    assert_eq!(
+        view.modules.iter().map(|m| m.classes.len()).sum::<usize>(),
+        1
+    );
+    assert_eq!(
+        view.modules
+            .iter()
+            .find(|m| m.path.ends_with("B.vst3"))
+            .unwrap()
+            .duplicates,
+        [CID]
+    );
+}
+
+#[test]
+fn cache_cannot_select_a_path_or_authorize_replaced_deleted_or_volatile_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("modules");
+    let path = root.join("Fixture.vst3");
+    stub(&path);
+    let cache = Cache(dir.path().join("cache"));
+    let read = || discovery::discover(std::slice::from_ref(&root), &cache).modules;
+    let mut m = read().pop().unwrap();
+    let hash = m.fingerprint.clone().unwrap();
+    scan_one(&mut m, &cache, hash.clone(), |_, _| Err("Timed out".into())).unwrap();
+    assert_eq!(read()[0].error.as_deref(), Some("Timed out"));
+    scan_one(&mut m, &cache, hash.clone(), |_, _| {
+        Ok(Scan {
+            classes: vec![],
+            discardable: true,
+        })
+    })
+    .unwrap();
+    assert_eq!(read()[0].source, PluginSource::File);
+    let cache_file = cache.0.join(&m.id);
+    fs::write(&cache_file,json!({"fingerprint":hash,"trusted":true,"path":"unknown","result":{"Ok":{"classes":[],"discardable":false}}}).to_string()).unwrap();
+    let cached = read().pop().unwrap();
+    assert_eq!(cached.path, m.path);
+    assert_eq!(cached.source, PluginSource::Cache);
+    fs::write(cache_file, "{").unwrap();
+    assert_eq!(read()[0].source, PluginSource::File);
+    scan_one(&mut m, &cache, hash.clone(), |_, _| {
+        Ok(Scan {
+            classes: vec![],
+            discardable: false,
+        })
+    })
+    .unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[95] = 1;
+    fs::write(&path, bytes).unwrap();
+    assert!(scan_one(&mut m, &cache, hash, |_, _| panic!("stale consent")).is_err());
+    assert!(m.fingerprint.is_none() && m.error.is_some());
+    assert_eq!(read()[0].source, PluginSource::File);
+    fs::remove_file(path).unwrap();
+    assert!(read().is_empty());
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn finish(m: &mut Manager) {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while m.job.is_some() {
+        m.poll();
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn only_local_confirmation_can_authorize_native_scans_even_after_cache_hits() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("modules");
+    let settings = SettingsStore::open(dir.path().join("settings.json"));
+    let mut m = Manager::default();
+    for client in ["mcp", "script", "client"] {
+        assert_eq!(m.start(None, client, &settings).unwrap_err().0, "denied");
+    }
+    stub(&root.join("Mock.vst3"));
+    m.set_roots(vec![root]);
+    assert_eq!(m.start(None, "cli", &settings).unwrap()["busy"], true);
+    assert_eq!(m.start(None, "cli", &settings).unwrap_err().0, "busy");
+    finish(&mut m);
+    let module = &mut m.catalog.modules[0];
+    let hash = module.fingerprint.clone().unwrap();
+    let request = Some((module.id.clone(), hash.clone()));
+    let cache = Cache(settings.path().with_extension("vst3-cache-v1"));
+    scan_one(module, &cache, hash, |_, _| {
+        Ok(Scan {
+            classes: vec![],
+            discardable: false,
+        })
+    })
+    .unwrap();
+    m.start(None, "mcp", &settings).unwrap();
+    finish(&mut m);
+    assert_eq!(m.catalog.modules[0].source, PluginSource::Cache);
+    for client in ["mcp", "script", "client"] {
+        assert_eq!(
+            m.start(request.clone(), client, &settings).unwrap_err().0,
+            "denied"
+        );
+    }
+    m.start_with(request, "gui", &settings, |_, m| {
+        assert!(m.is_some());
+        false
+    })
+    .unwrap();
+    finish(&mut m);
+    assert_eq!(
+        m.catalog.error.as_deref(),
+        Some("Local permission was not granted")
+    );
+    assert_eq!(m.catalog.modules[0].source, PluginSource::Cache);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn isolated_mock_factory_enumerates_processors_and_survives_crash_and_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("modules");
+    fs::create_dir(&root).unwrap();
+    let dll = dir.path().join("fixture.dll");
+    let status = std::process::Command::new("rustc")
+        .args(["--edition=2024", "--crate-type=cdylib", "-Cdebuginfo=0"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugins/fixtures/factory.rs"))
+        .arg("-o")
+        .arg(&dll)
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    for name in ["Crash.vst3", "Timeout.vst3", "Volatile.vst3"] {
+        fs::copy(&dll, root.join(name)).unwrap();
+    }
+    let contents = package(&root, "Good.vst3");
+    fs::copy(&dll, contents.join("x86_64-win/Good.vst3")).unwrap();
+    let settings = SettingsStore::open(dir.path().join("settings.json"));
+    let mut m = Manager::default();
+    m.set_roots(vec![root]);
+    m.start(None, "cli", &settings).unwrap();
+    finish(&mut m);
+    let module = |m: &Manager, name: &str| {
+        m.catalog
+            .modules
+            .iter()
+            .position(|item| item.path.ends_with(name))
+            .unwrap()
+    };
+    for (name, error) in [
+        ("Crash.vst3", "unexpectedly"),
+        ("Timeout.vst3", "timed out"),
+        ("Volatile.vst3", ""),
+        ("Good.vst3", ""),
+    ] {
+        let index = module(&m, name);
+        let item = &m.catalog.modules[index];
+        let request = Some((item.id.clone(), item.fingerprint.clone().unwrap()));
+        m.start_with(request, "gui", &settings, |_, m| m.is_some())
+            .unwrap();
+        finish(&mut m);
+        let item = &m.catalog.modules[index];
+        assert_eq!(item.source, PluginSource::Factory, "{item:?}");
+        if !error.is_empty() {
+            assert!(item.error.as_ref().unwrap().contains(error), "{item:?}");
+        } else {
+            assert_eq!(item.classes.len(), 2, "{item:?}");
+            assert_eq!(item.classes[0].vendor, "Fixture");
+            assert_eq!(item.classes[0].cid, CID);
+            assert_eq!(item.classes[1].name, "Processor 2");
+            assert_eq!(item.classes[1].cid, "00112233445566778899AABBCCDDEEFD");
+        }
+    }
+    m.start(None, "cli", &settings).unwrap();
+    finish(&mut m);
+    assert_eq!(
+        m.catalog.modules[module(&m, "Volatile.vst3")].source,
+        PluginSource::File
+    );
+    let good = &m.catalog.modules[module(&m, "Good.vst3")];
+    assert_eq!(good.source, PluginSource::Cache);
+    assert_eq!(good.classes.len(), 2);
+    assert!(m.catalog.modules[module(&m, "Crash.vst3")].error.is_some());
+}
+
+#[test]
+fn command_schema_and_session_reject_trust_or_path_injection() {
+    use crate::{
+        api::{self, Command},
+        session::Session,
+    };
+    let catalog = api::describe();
+    for op in ["discover_plugins", "list_plugins", "scan_plugin"] {
+        let schema = catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == op)
+            .unwrap();
+        assert_eq!(schema["inputSchema"]["additionalProperties"], false);
+        assert!(
+            serde_json::from_value::<Command>(
+                json!({"op":op,"id":"x","fingerprint":"x","trust":true,"path":"mock.vst3"})
+            )
+            .is_err()
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("test.velto");
+    fs::write(&project, include_str!("../../../examples/Sketch.velto")).unwrap();
+    let mut s = Session::open(project, dir.path().join("settings.json"));
+    let mut call = |req: Value| -> Value {
+        serde_json::from_str(&s.dispatch_from(1, serde_json::from_value(req).unwrap(), "mcp"))
+            .unwrap()
+    };
+    let original = call(json!({"op":"get"}))["result"]["revision"].clone();
+    assert_eq!(
+        call(json!({"op":"set_settings","desktop":{"plugins":{"trusted":true}}}))["ok"],
+        true
+    );
+    assert_ne!(call(json!({"op":"discover_plugins"}))["ok"], true);
+    assert_ne!(
+        call(json!({"op":"scan_plugin","id":"x","fingerprint":"x"}))["ok"],
+        true
+    );
+    assert_ne!(
+        call(json!({"op":"execute_action","id":"velto.scan_plugin","origin":"gui"}))["ok"],
+        true
+    );
+    let list = call(json!({"op":"list_plugins"}));
+    assert_eq!(list["result"]["discovered"], false);
+    assert_eq!(list["result"]["modules"], json!([]));
+    assert_eq!(call(json!({"op":"get"}))["result"]["revision"], original);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn discovery_keeps_the_project_redo_step_and_never_restores_trust() {
+    use crate::session::Session;
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("history.velto");
+    let root = dir.path().join("modules");
+    stub(&root.join("Mock.vst3"));
+    fs::write(&project, include_str!("../../../examples/Sketch.velto")).unwrap();
+    let mut s = Session::open(project, dir.path().join("settings.json"));
+    s.plugins.set_roots(vec![root]);
+    let call = |s: &mut Session, req: Value| -> Value {
+        serde_json::from_str(&s.dispatch_from(1, serde_json::from_value(req).unwrap(), "mcp"))
+            .unwrap()
+    };
+    let original = call(&mut s, json!({"op":"get"}));
+    let edit = call(
+        &mut s,
+        json!({"op":"set_tempo","revision":original["result"]["revision"],"tempo":123}),
+    );
+    let undone = call(
+        &mut s,
+        json!({"op":"undo","revision":edit["result"]["revision"]}),
+    );
+    assert_eq!(undone["result"]["status"]["can_redo"], true);
+    assert_eq!(
+        call(&mut s, json!({"op":"discover_plugins"}))["result"]["busy"],
+        true
+    );
+    finish(&mut s.plugins);
+    let list = call(&mut s, json!({"op":"list_plugins"}));
+    let entry = &list["result"]["modules"][0];
+    assert!(entry["fingerprint"].is_string());
+    let current = call(&mut s, json!({"op":"get"}));
+    assert_eq!(current["result"]["revision"], undone["result"]["revision"]);
+    assert_eq!(current["result"]["status"]["can_redo"], true);
+    assert_eq!(current["result"]["status"]["can_undo"], false);
+    assert_eq!(
+        call(
+            &mut s,
+            json!({"op":"redo","revision":current["result"]["revision"]})
+        )["ok"],
+        true
+    );
+    assert_eq!(
+        call(
+            &mut s,
+            json!({"op":"scan_plugin","id":entry["id"],"fingerprint":entry["fingerprint"]})
+        )["code"],
+        "denied"
+    );
+}

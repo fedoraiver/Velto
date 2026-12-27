@@ -51,6 +51,7 @@ enum Change {
 }
 
 pub struct Session {
+    pub(crate) plugins: crate::plugins::Manager,
     settings: SettingsStore,
     automation: automation::Runtime,
     export: exports::Queue,
@@ -75,6 +76,7 @@ impl Session {
             .unwrap_or_default()
             .as_micros() as u64;
         let mut session = Self {
+            plugins: Default::default(),
             settings,
             automation: Default::default(),
             export: Default::default(),
@@ -101,6 +103,7 @@ impl Session {
         reload::read_text(&self.path, String::new())
     }
     pub fn poll(&mut self) {
+        self.plugins.poll();
         self.poll_exports();
         self.settings.poll();
         self.poll_automation();
@@ -416,6 +419,13 @@ impl Session {
             ImportMidi { revision, path } => self.import_midi(revision, &path)?,
             ExportMidi { path } => self.export_midi(&path)?,
             MidiInput(input) => return self.midi_input(input),
+            ListPlugins {} => return Ok(self.plugins.list()),
+            DiscoverPlugins {} => return self.plugins.start(None, client, &self.settings),
+            ScanPlugin { id, fingerprint } => {
+                return self
+                    .plugins
+                    .start(Some((id, fingerprint)), client, &self.settings);
+            }
             GetSettings {} => return Ok(self.settings.describe()),
             OpenProject { revision, path } => {
                 self.project_file(revision, path, files::Action::Open)?

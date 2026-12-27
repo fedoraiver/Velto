@@ -155,7 +155,6 @@ impl SettingsStore {
         }
     }
 
-    #[cfg(test)]
     pub fn language(&self) -> Lang {
         self.current.language
     }

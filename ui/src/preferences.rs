@@ -70,6 +70,7 @@ impl Desktop {
 }
 #[derive(Default)]
 pub struct Preferences {
+    pub plugins: crate::plugins::Manager,
     pub open: bool,
     pub zh: bool,
     pub file: String,
@@ -145,7 +146,7 @@ impl Preferences {
         let mut request = None;
         egui::Window::new(t("Settings")).id(Id::new("preferences")).open(&mut open).collapsible(false).default_size(vec2(544.,430.)).min_width(420.).anchor(Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
             ui.horizontal_wrapped(|ui|{
-                for (i,name) in ["General","Appearance","Keyboard & Layers","Toolbar","Mouse","Extensions"].iter().enumerate(){
+                for (i,name) in ["General","Appearance","Keyboard & Layers","Toolbar","Mouse","Extensions","Plug-ins"].iter().enumerate(){
                     if ui.selectable_value(&mut self.page,i,t(name)).clicked() {self.keyboard.cancel();self.message.clear();}
                 }
             });
@@ -205,6 +206,7 @@ impl Preferences {
                     }
                     2=>self.keyboard.draw(ui,d,zh,extensions),
                     5=>request=extensions.settings(ui,d,zh),
+                    6=>request=self.plugins.draw(ui,zh),
                     3=>{
                         if ui.button(t("Reset toolbar")).clicked(){d.toolbar=actions::toolbar();}
                         for (i,a) in d.toolbar.clone().into_iter().enumerate(){

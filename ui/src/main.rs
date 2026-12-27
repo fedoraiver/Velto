@@ -10,6 +10,7 @@ mod icon;
 mod keyboard;
 mod layout;
 mod panels;
+mod plugins;
 mod preferences;
 mod remote;
 mod steps;
@@ -45,6 +46,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/keyboard.zh-CN.json"),
             include_str!("../../assets/locales/exports.zh-CN.json"),
             include_str!("../../assets/locales/panels.zh-CN.json"),
+            include_str!("../../assets/locales/plugins.zh-CN.json"),
         ] {
             table.extend(
                 serde_json::from_str::<HashMap<String, String>>(text)
@@ -249,6 +251,7 @@ impl Studio {
                 }
                 Event::Automation(meta) => self.automation(meta),
                 Event::Offline(msg) => {
+                    self.settings.plugins = Default::default();
                     self.tap = Default::default();
                     self.extensions.clear_pending();
                     self.extensions.keyboard.reload();
@@ -284,6 +287,7 @@ impl Studio {
                     }
                 }
                 Event::Response(op, reply) => {
+                    self.settings.plugins.receive(&op, &reply);
                     if op == "list_templates" && self.file_action == Some(Action::NewFromTemplate) {
                         self.template_ids =
                             serde_json::from_value(reply["result"]["templates"].clone()).ok();
