@@ -45,6 +45,6 @@ export function report(root, session) {
     incomplete: incomplete.map(d => d.path), independentMissing: independentMissing.map(d => d.path), unresolvedConstraints: constraints, unresolvedUnverified,
     baseline: { head: session.baseline.head, branch: session.baseline.branch, base: session.baseline.base, initialStatus: session.baseline.initialStatus }, comparisonBase: comparisonBase(root, session.baseline),
     current: { head: identity(root).head, status: status(root) }, changesSinceInit,
-    interpretation: '机械检查只验证可解析性；内容、身份、模型调用、阅读完成情况由具名记录申报，工具不提供执行证明。未声明的隐含依据影响无法自动判定，依据变化后须具名重新确认。',
+    interpretation: 'Mechanical checks verify only that inputs can be parsed. Named records declare content review, identity, model calls and reading completion. The tool cannot prove execution or infer the impact of undeclared evidence. A named reviewer must reconfirm after evidence changes.',
     historyEvents: session.events.length };
 }

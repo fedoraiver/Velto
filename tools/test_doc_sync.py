@@ -9,6 +9,15 @@ import unittest
 import doc_sync
 
 
+class SourceLanguageTests(unittest.TestCase):
+    def test_chinese_text_belongs_in_resources(self):
+        root = Path(__file__).resolve().parents[1]
+        for folder in ("cli", "protocol", "engine", "ui", "tools"):
+            for path in (root / folder).rglob("*"):
+                if path.suffix in {".rs", ".py", ".ps1"}:
+                    self.assertNotRegex(path.read_text("utf-8"), r"[\u3400-\u9fff]", str(path))
+
+
 class DocSyncTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -20,9 +29,9 @@ class DocSyncTests(unittest.TestCase):
         self.pair()
 
     def pair(self, en="", zh=""):
-        self.en.write_text("# Guide\n\nEnglish | [中文](guide.zh.md)\n\n## Use\n\n" + en,
+        self.en.write_text("# Guide\n\nEnglish | [" + doc_sync.LANGUAGE_LABEL + "](guide.zh.md)\n\n## Use\n\n" + en,
                            encoding="utf-8")
-        self.zh.write_text("# 手册\n\n[English](guide.md) | 中文\n\n## 用法\n\n" + zh,
+        self.zh.write_text("# Manual\n\n[English](guide.md) | " + doc_sync.LANGUAGE_LABEL + "\n\n## Usage\n\n" + zh,
                            encoding="utf-8")
 
     def check(self, *args, status=0):
@@ -43,10 +52,10 @@ class DocSyncTests(unittest.TestCase):
         self.assertIn("other.zh.md", self.check(status=1))
 
     def test_changes_report_section_and_language(self):
-        self.pair("One\n\n## Use\n\nTwo", "一\n\n## 用法\n\n二")
+        self.pair("One\n\n## Use\n\nTwo", "A\n\n## Usage\n\nB")
         self.check("--write", "--all")
         before = self.meta.read_bytes()
-        self.pair("New\n\n## Use\n\nTwo", "一\n\n## 用法\n\n第二")
+        self.pair("New\n\n## Use\n\nTwo", "A\n\n## Usage\n\nSecond")
         output = self.check(status=1)
         self.assertIn("/guide/use (en)", output)
         self.assertIn("/guide/use~2 (zh)", output)
@@ -68,13 +77,13 @@ class DocSyncTests(unittest.TestCase):
 
     def test_structural_mismatches_block_confirmation(self):
         for en, zh in [
-            ("## One", "### 一"),
-            ("- A\n- B", "- 甲"),
-            ("1. First", "2. 第一"),
-            ("1. First", "- 第一"),
-            ("| A | B |\n|---|---|", "| 甲 |\n|---|"),
-            ("| A |\n|---|\n| 1 |", "| 甲 |\n|---|"),
-            ("[A](https://example.org?a#b)", "[甲](https://example.org?a#c)"),
+            ("## One", "### A"),
+            ("- A\n- B", "- X"),
+            ("1. First", "2. First"),
+            ("1. First", "- First"),
+            ("| A | B |\n|---|---|", "| X |\n|---|"),
+            ("| A |\n|---|\n| 1 |", "| X |\n|---|"),
+            ("[A](https://example.org?a#b)", "[X](https://example.org?a#c)"),
             ("```rust\n```", "```text\n```"),
         ]:
             with self.subTest(en=en, zh=zh):
@@ -83,14 +92,14 @@ class DocSyncTests(unittest.TestCase):
                 self.assertFalse(self.meta.exists())
 
     def test_switchers_and_local_links(self):
-        self.pair("[Use](guide.md#use)", "[用法](guide.zh.md#use)")
+        self.pair("[Use](guide.md#use)", "[Usage](guide.zh.md#use)")
         self.check("--write", "--all")
-        self.pair("[Use](guide.md#use)", "[用法](guide.md#use)")
+        self.pair("[Use](guide.md#use)", "[Usage](guide.md#use)")
         self.assertIn("wrong language", self.check("--write", "--all", status=1))
-        self.pair("[Use](missing.md)", "[用法](missing.zh.md)")
+        self.pair("[Use](missing.md)", "[Usage](missing.zh.md)")
         self.assertIn("broken local link", self.check(status=1))
         self.pair()
-        self.zh.write_text("# 手册\n\n[English](other.md) | 中文\n", encoding="utf-8")
+        self.zh.write_text("# Manual\n\n[English](other.md) | " + doc_sync.LANGUAGE_LABEL + "\n", encoding="utf-8")
         self.assertIn("expected an H1", self.check(status=1))
 
     def test_missing_or_invalid_record_and_orphans(self):
@@ -111,8 +120,8 @@ class DocSyncTests(unittest.TestCase):
         zh = skill / "SKILL.zh.md"
         header = "---\nname: review-docs\ndescription: Review\n---\n"
         body = "\n\n```text\n# Shared\n```\n"
-        en.write_text(header + "# Review\n\nEnglish | [中文](SKILL.zh.md)" + body, encoding="utf-8")
-        zh.write_text("# 审查\n\n[English](SKILL.md) | 中文" + body, encoding="utf-8")
+        en.write_text(header + "# Review\n\nEnglish | [" + doc_sync.LANGUAGE_LABEL + "](SKILL.zh.md)" + body, encoding="utf-8")
+        zh.write_text("# Review\n\n[English](SKILL.md) | " + doc_sync.LANGUAGE_LABEL + body, encoding="utf-8")
         self.check("--write", "--all")
         self.check()
         en.write_text(en.read_text(encoding="utf-8").replace("description: Review", "description: Edit"),

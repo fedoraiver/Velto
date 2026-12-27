@@ -2,43 +2,73 @@
 
 English | [中文](studio.zh.md)
 
-[Documentation](README.md) · [User guide](guide.md) · [Module map](codebase/STRUCTURE.md)
+[Documentation](README.md) · [User guide](guide.md) · [Project home](../README.md)
 
-Open a copy of **Glass Tide** with the [quick start](../README.md). The [example project](../examples/Sketch.velto) has five tracks, 16 bars, and four sections. Saving the source or toggling mute or solo writes directly to the open file.
+Follow the [quick start](../README.md) to open a **copy** of [Glass Tide](../examples/Sketch.velto). Edits to clips, notes, tempo and track settings write straight to the open project. The shortcuts below assume the default key bindings.
 
-## Read the window from top to bottom
+## Set up the workspace
 
-| Area | What you see | What you can do |
-| --- | --- | --- |
-| Toolbar | Project title, position, BPM, meter, and connection status when space permits | Play, pause, stop and rewind, loop the whole project, or open Settings. Undo and Redo also appear when there is room. Space toggles playback when Settings is closed and no control needs keyboard input. |
-| Arrangement | Section names and a bar ruler above colored clips. Each row is a track. | Click the ruler to seek. Click the track name or empty space in its row to select just the track and clear the clip selection. Click a clip to select both. |
-| Track headers | Name, gain in dB, **M** and **S** | **M** toggles mute. **S** toggles solo. With any solo enabled, only unmuted solo tracks sound. Edit gain and pan with `set_track` in Actions or in the source. |
-| Lower panel | Piano roll, Source, and Actions tabs. A selected clip shows its ID, note count, and source line. | Switch tabs to inspect notes, edit a draft, or run a command. The line number points to the `clip` placement. |
-| Footer | File name, engine endpoint, and `rev`. Warnings take precedence over normal status. | Hover over a truncated warning for details. If several problems occur, the window shows connection, project, settings, then audio errors in priority order. |
+Use **View** to show a panel or focus its detached window. The default layout puts Transport at the top, Inspector and Browser on the left, Arrangement on the right, and the editors below Arrangement.
 
-## Follow one clip through the tabs
+- **Dock and split.** Drag a tab to the middle of a panel to group the tabs. Drop at an edge to split the space. Drag the divider to resize. Use the vertical dots to move Transport. Press Esc to cancel a tab drag. Right-click an editor tab to maximize or restore its group.
+- **Detach and pin.** Double-click a tab or choose **Detach** from its context menu. Turn on **Always on top** to keep the window visible over other windows. Use **Dock** or close the detached window to return the panel to the main window. You can also drag **Dock** to a target in the main window or choose a position from the adjacent menu.
+- **Save a layout.** Open **Layout**, enter a name and click **Save layout**. Choose a saved name or try **Compose**, **Mix** or **Code**. Use **Settings → General → Reset workspace** to recover the default arrangement of panels.
 
-For the exact toolbar position and `beat` value shown below, start a fresh engine and complete these steps before any client calls `play`. Once the audio stream opens, the engine rounds positions to audio frames, so both readings can differ slightly even while paused.
+## Edit a clip and play it back
 
-1. **Arrangement.** Select `Ripple` on the first track, `Glass Keys`. The track ID used by the API is `keys`. The clip starts at bar 1 and occupies four bars.
-2. **Piano roll.** You see 14 notes. The two-bar pattern `ripple` contains seven notes and plays twice. Click the time grid to move the shared playhead. To change a note, use Source. The piano roll currently displays notes and supports seeking.
-3. **Source.** Find `clip Ripple 1:1 ripple repeat 2` and then `pattern ripple 2`. The first line places the clip. The second starts the reusable note definition. Editing the definition changes both passes of `Ripple` and also `Coda`, which uses the same pattern an octave lower.
-4. **Actions.** If playback is running, pause it first. Choose `seek`, enter the arguments below in the left column, and click **Run**. The middle column shows the parameter schema and the right column shows the reply. The toolbar reads `002.01.00` at the start of bar 2 in this 4/4 project.
+1. In **Arrangement**, click the first clip, `Ripple`, on **Glass Keys**. **Browser** also lets you select tracks and clips, or jump to a section by name.
+2. Click the ruler to seek. Drag across it to set a loop range, then press **L** to enable looping. **Inspector → Loop range** offers **Use clip** and **Entire song**. Press **Space** for play or pause, **Home** to stop and rewind, and **M** for the metronome.
+3. In **Transport**, choose **Grid**. Values are in beats, so **1/4** divides each beat into four steps. Hold Shift while dragging to bypass snapping. Use the wheel to scroll, Shift+wheel to scroll horizontally, Ctrl+wheel to zoom under the pointer, or drag with the middle button to pan. Press **F** to fit the timelines.
+4. Press **2** for Draw. In **Piano roll** (F2), click an empty cell to insert a note, or drag across cells to choose its length. Drag a note to move it and drag its right edge to change its length. The bottom lane edits velocity. If it is hidden, make the panel taller and check **Settings → Appearance**.
+5. Press **1** for Select. Drag a rectangle through several notes, Shift-click to toggle individual notes, or click a piano key to select all notes of that pitch. **Q** quantizes selected starts to the current grid. With no notes selected it quantizes the entire clip. **3** selects Erase.
+6. Press **Ctrl+Z** to undo a change or **Ctrl+Shift+Z** to redo it. A drag previews locally and commits once on release. Any client connected to this session can undo the last edit.
+
+**Clip edits and pattern edits have different scopes.** `Ripple` repeats a two-bar pattern twice. Editing a note through the piano roll or step editor targets the displayed occurrence. The engine gives the clip its own pattern when needed, so another placement such as `Coda` keeps its notes. To change all references together, edit the shared pattern in **Source** before detaching it.
+
+## Arrange, sequence and mix
+
+| Panel | Controls |
+| --- | --- |
+| Arrangement | **Ctrl+T** adds a track. Drag its header to reorder. Draw in an empty lane to add a clip, or double-click empty space with Select. Drag a clip across tracks to move it, Ctrl-drag to copy, or drag its right edge to resize in whole bars. Shortening a clip trims notes at the new end. Right-click inside a multi-bar clip near an internal bar line to split. |
+| Inspector | Edit the selected track's name, color, sound, gain, pan and output. Adjust clip start, bar count and transposition. Select a note in Piano roll to edit pitch, velocity, start or length. |
+| Steps (F4) | Choose the bar within the clip, steps per beat and lowest MIDI key for the 12 rows. Click a pad to add or remove a note. Right-click for an accent. A dot marks an off-grid onset that toggling the pad preserves. |
+| Mixer (F3) | **M** mutes a track and **S** solos it. Drag the pan knob or gain fader. Double-click either to reset it to zero. Route a track to another track or the master output. The master fader controls session gain for playback and WAV rendering. |
+| Source (F5) | **Validate** checks the local draft. **Save project** submits the text with its starting revision. If the project changed, copy your edits before discarding the draft and merging into the new text. |
+| Actions (F6) | Choose an engine operation, edit its JSON arguments and click **Run**. **Load current values** replaces the arguments with a fresh template. The other columns show the schema and response. |
+
+In the arrangement or piano roll, **Ctrl+D** duplicates the selection, **Delete** removes it and the up and down arrows transpose by semitones. The piano roll follows selected notes by ID when edits change their order. Deleted notes drop out of the selection.
+
+## Manage files and preferences
+
+- **File** lets you create or open a project, revisit recent files and save a copy without switching projects. Relative paths start in the current project folder. Switching projects clears the session history for all connected clients. Save or discard any draft first.
+- **Import MIDI** replaces the current arrangement and can be undone. **Export MIDI** writes note data. **Export WAV** renders audio in the background. Check the status bar for progress or errors. Choose a new path for each export.
+- **Settings → Appearance** controls colors, font size, spacing, corners, track and key heights, the velocity lane and mixer dimensions. Copy the theme as JSON or paste it and use **Apply JSON**.
+- **Settings → Toolbar** lets you add, remove and reorder actions. **Mouse** controls zoom direction, right-click erase, double-click drawing, Shift snap bypass and drag sensitivity.
+- Desktop preferences save outside the project and its undo history. **Settings → General** switches the interface language. Engine diagnostics, command names and operation descriptions stay in English.
+
+## Customize shortcuts
+
+1. Open **Settings → Shortcuts** and search by name, command ID, key or condition. Use **Add binding** to choose a command, or **+** to copy a row and assign another shortcut to the same command.
+2. Type a key sequence, or choose **Record**, press the keys and click **Apply**. Esc cancels recording. Separate up to eight combinations with spaces. For `ctrl+k ctrl+s`, press Ctrl+K, then Ctrl+S. You can keep Ctrl down or release it between steps.
+3. Edit `when` to limit where the shortcut works. Expand **Context keys** for the available names. Use `!`, `&&`, `||`, parentheses, `==` and `!=`. For example, `panel == piano && notesSelected && !playing` requires selected piano-roll notes and stopped or paused playback. An empty condition adds no restriction. An invalid expression or unknown key such as `!terminalFoucs` shows an error and disables that binding.
+4. Use the arrows to change priority or **×** to remove a row. For identical sequences the last matching binding wins. A longer enabled sequence takes priority over a shorter prefix. The status bar shows the pending keys.
+
+The settings file stores an ordered array in `desktop.keys`. These example rows use the two default Delete bindings and add a shortcut to open Settings.
 
 ```json
-{"beat":4}
+[
+  {"key":"delete","command":"note.delete","when":"pianoRollFocus && notesSelected"},
+  {"key":"delete","command":"clip.delete","when":"arrangementFocus && clipSelected"},
+  {"key":"ctrl+k ctrl+s","command":"velto.settings","when":"windowFocus && !textInputFocus"}
+]
 ```
 
-Run `status` from the repository root in a second terminal. If you chose a different port, insert `--port N` before `status` with the engine's port number. Look for `track: "keys"`, `clip: "Ripple"`, and `beat: 4` in `result.status`. Seeking and selecting leave `revision` unchanged.
+Text fields keep their own editing keys. The app checks conditions at each step and ignores key repeats. Press Esc, switch panels or windows, or wait two seconds to cancel a sequence. An unmatched continuation also cancels the sequence. Its key never triggers a second shortcut on its own.
 
-```powershell
-.\target\debug\velto.exe status
-```
+## Run scripts and macros
 
-## Know what gets saved
+Open **Settings → Extensions** to inspect actions loaded from the engine's trusted manifest. The [automation guide](automation.md) walks through installing the example on a project copy.
 
-- **Source** shows an asterisk for an unsaved draft. **Validate** checks the text without writing. **Save project** submits the full draft with the revision it started from. If a newer revision arrives with different text, the window keeps the draft and disables saving. Copy the edits you want to keep before using **Discard draft and reload**, then merge them into the new text.
-- **Actions** builds argument templates from the latest engine snapshot, independent of the Source draft. Changing operations or clicking **Load current values** replaces the argument text, including any old revision. A successful edit here or an **M** or **S** click can put an open draft in conflict.
-- **Settings → Language** saves the local preference immediately. **Copy path** copies the settings file path. Windows using that file follow its language. This change stays outside project undo.
-
-For the code behind these controls, follow [a mute click through the engine](codebase/ARCHITECTURE.md). If the window still shows an old arrangement after a save, see [troubleshooting](codebase/CONCERNS.md).
+- **Choose where to run it.** Enable **Menu**, **Toolbar** or **Context menu** for each action. Turn off **Use default** to disable its manifest shortcut. In **Shortcuts**, you can bind the same action ID to a different sequence. The action's own condition must still hold.
+- **Set arguments.** Adjust the controls that the action provides or edit the JSON object in **Arguments**. Click **Run**. For the example `user.humanize_notes`, select notes in Piano roll first.
+- **Check progress.** Click **Refresh** under **Jobs and logs** to see the job state, output and errors. **Cancel** requests cancellation of a running job.

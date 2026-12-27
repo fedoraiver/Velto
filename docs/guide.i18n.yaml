@@ -1,30 +1,39 @@
 /velto:
-  en: b950b4db4ceda2fe
-  zh: 5725129f3071f57a
+  en: 1009862c986f9cc9
+  zh: 49ad2622c61e991f
 /velto/start-velto-in-powershell:
-  en: 4c50f48719d922d9
-  zh: a11df76183630eb9
+  en: 48d758d5b36ce19d
+  zh: 8e600e0f8b5ae49e
 /velto/local-settings:
-  en: 90a479d5d3c9b270
-  zh: 829f97fe08279438
+  en: 61eec0d1bbd75e21
+  zh: 38230e0008e69c38
 /velto/a-complete-velto-1-project:
-  en: dc1ed94bc34073de
-  zh: 98eca84695508ff6
+  en: 715e3d3c0584e2f9
+  zh: 6473b5ba65976f4d
 /velto/one-operation-across-three-clients:
   en: a400f891756e2fe8
   zh: a344c6747461a790
 /velto/one-operation-across-three-clients/operation-reference:
-  en: f77cf24d3211095d
-  zh: 8531f26ae148b311
+  en: 23f520c660fca097
+  zh: 1ae72f10220816bc
+/velto/one-operation-across-three-clients/editing-the-arrangement-and-routing-audio:
+  en: b0be22dea7f0a9ab
+  zh: 30f92eb4187c5f67
+/velto/one-operation-across-three-clients/previewing-and-committing-a-batch:
+  en: c1447f7ab2ac3954
+  zh: 59bcceef0db5b986
+/velto/one-operation-across-three-clients/project-files-midi-and-wav:
+  en: 08149cbfec94ac6a
+  zh: 52f9dca1548364aa
 /velto/one-operation-across-three-clients/saving-conflicts-and-hot-reload:
   en: d3f77b1d67a6d844
   zh: 1bbcaceecf0f7c9b
 /velto/one-operation-across-three-clients/websocket-and-mcp:
-  en: 8c534de256c07fb3
-  zh: 34c2d64700c07af6
+  en: 31be5dc1b7644109
+  zh: a607177b3060552d
 /velto/current-limits:
-  en: c09bcc980b47e7cf
-  zh: 6091da7ed25b2279
+  en: 93b74a587478e853
+  zh: a8308875d688e5b5
 /velto/tests:
   en: c6bf9988431f2e14
   zh: d386ff7b29aea471

@@ -1,0 +1,550 @@
+use super::*;
+use actions::Action::*;
+use arrangement::Tool;
+
+impl Studio {
+    pub(super) fn shortcut(
+        &mut self,
+        ctx: &Context,
+        doc: &Document,
+        panel: Panel,
+        window: &str,
+    ) -> Option<Action> {
+        let name = format!("{panel:?}").to_ascii_lowercase();
+        let mut view = actions::context(
+            ctx,
+            doc,
+            &self.state,
+            &name,
+            window,
+            &self.canvas,
+            self.desktop.grid,
+        );
+        let mut canvas = self.canvas.context(doc, &self.state);
+        if canvas["panel"] != name || !ctx.input(|i| i.pointer.hover_pos().is_some()) {
+            canvas["mouse"] = Value::Null;
+        }
+        for key in ["mouse", "zoom", "tool", "note_ids"] {
+            view[key] = canvas[key].take();
+        }
+        view["track"] = json!(self.state.track);
+        view["clip"] = json!(self.state.clip);
+        view["revision"] = json!(doc.revision);
+        view["cursor"] = json!({"beat":self.state.beat});
+        view["layout"] = json!(self.desktop.workspace);
+        view["snap"] = json!(self.desktop.grid > 0.);
+        let result = if self.settings.open || self.file_action.is_some() {
+            self.extensions.clear_pending();
+            None
+        } else {
+            self.extensions.shortcut(ctx, &self.desktop, &view)
+        };
+        self.views.push(view);
+        result
+    }
+    pub(super) fn extension_request(&mut self, doc: &Document) -> Option<Value> {
+        if let Some(id) = self.canvas.pending_action.take() {
+            self.extensions.queue(&id);
+        }
+        let mut cmd = self.extensions.pending.take()?;
+        cmd["op"] = json!("execute_action");
+        cmd["origin"] = json!("gui");
+        cmd["revision"] = json!(doc.revision);
+        if let Some(view) = self
+            .views
+            .iter()
+            .find(|v| v["windowFocus"] == true)
+            .or(self.views.first())
+        {
+            cmd["ui"] = view.clone();
+        }
+        Some(cmd)
+    }
+    pub(super) fn automation(&mut self, mut meta: Value) {
+        if let Some(reg) = meta["actions"].as_array_mut() {
+            self.extensions.registry = std::mem::take(reg);
+        }
+        if let Some(tasks) = meta["tasks"].as_array_mut() {
+            self.extensions.tasks = std::mem::take(tasks);
+        }
+        if let Some(error) = meta["error"].as_str() {
+            self.fail(error.to_string());
+        }
+        for event in meta["events"].as_array().into_iter().flatten() {
+            let data = &event["data"];
+            match data["id"].as_str() {
+                Some("ui.show_panel") => {
+                    if let Some(p) = Panel::ALL.into_iter().find(|p| {
+                        data["arguments"]["panel"] == format!("{p:?}").to_ascii_lowercase()
+                    }) {
+                        self.desktop.workspace.apply(Op::Show(p));
+                        self.focus = Some(p);
+                    }
+                }
+                Some("ui.set_tool") => match data["arguments"]["tool"].as_str() {
+                    Some("select") => self.canvas.tool = Tool::Select,
+                    Some("draw") => self.canvas.tool = Tool::Draw,
+                    Some("erase") => self.canvas.tool = Tool::Erase,
+                    _ => {}
+                },
+                _ => {
+                    if data["state"] == "failed"
+                        && let Some(t) = self
+                            .extensions
+                            .tasks
+                            .iter()
+                            .find(|t| t["job"] == data["job"])
+                    {
+                        self.fail(t["error"].as_str().unwrap_or("Operation failed").into());
+                    }
+                }
+            }
+        }
+    }
+    pub(super) fn execute(
+        &mut self,
+        action: Action,
+        doc: &Document,
+        ctx: &Context,
+    ) -> Option<Value> {
+        let s = &self.state;
+        let rev = doc.revision;
+        if let Some(p) = action.panel() {
+            if self.desktop.workspace.windows.iter().any(|w| w.panel == p) {
+                ctx.send_viewport_cmd_to(p.viewport(), ViewportCommand::Focus);
+            }
+            self.desktop.workspace.apply(Op::Show(p));
+            self.focus = Some(p);
+            return None;
+        }
+        match action {
+            Play => return Some(json!({"op":if s.playing{"pause"}else{"play"}})),
+            Stop => return Some(json!({"op":"stop"})),
+            Loop => return Some(json!({"op":"loop","enabled":!s.looping})),
+            Click => return Some(json!({"op":"set_transport","metronome":!s.metronome})),
+            Undo | Redo => {
+                return Some(json!({"op":if action==Undo{"undo"}else{"redo"},"revision":rev}));
+            }
+            AddTrack => return Some(json!({"op":"edit_track","action":"add","revision":rev})),
+            AddClip => {
+                let project = doc.project.as_ref()?;
+                let start = s.beat.min(project.beats() - project.meter.0 as f64);
+                return Some(
+                    json!({"op":"edit_clip","action":"add","revision":rev,"track":s.track.as_ref()?,"start":start}),
+                );
+            }
+            New | Open | Copy | Export | ImportMidi | ExportMidi => {
+                self.file_action = Some(action);
+                self.file_path = String::new();
+            }
+            DeleteNotes => return self.canvas.delete_notes(doc, s),
+            DeleteClip => return self.canvas.delete_clip(doc, s),
+            Delete => return self.canvas.delete(doc, s),
+            Duplicate => return self.canvas.duplicate(doc, s),
+            Up | Down => {
+                return self
+                    .canvas
+                    .transpose(doc, s, if action == Up { 1 } else { -1 });
+            }
+            Quantize => return self.canvas.quantize(doc, s, self.desktop.grid),
+            SelectAll => self.canvas.select_all(doc, s),
+            Select => self.canvas.tool = Tool::Select,
+            Draw => self.canvas.tool = Tool::Draw,
+            Erase => self.canvas.tool = Tool::Erase,
+            Fit => self.canvas.fit(),
+            ZoomIn => self.canvas.zoom(1.4),
+            ZoomOut => self.canvas.zoom(1. / 1.4),
+            Settings => self.settings.open = true,
+            _ => {}
+        }
+        None
+    }
+    pub(super) fn header(&mut self, ui: &mut Ui, doc: &Document) -> Option<Action> {
+        let zh = self.settings.zh;
+        let t = |k: &str| tr(zh, k);
+        let theme = self.desktop.theme;
+        let mut pending = None;
+        ui.label(RichText::new("Velto").size(17.).strong());
+        ui.add_space(6.);
+        for (name, items) in [
+            (
+                "File",
+                &[New, Open, Copy, ImportMidi, ExportMidi, Export][..],
+            ),
+            (
+                "Edit",
+                &[
+                    Undo, Redo, AddTrack, AddClip, Duplicate, Delete, SelectAll, Quantize, Up, Down,
+                ][..],
+            ),
+            (
+                "Tools",
+                &[
+                    Select, Draw, Erase, Fit, ZoomIn, ZoomOut, Play, Stop, Loop, Click,
+                ][..],
+            ),
+        ] {
+            ui.menu_button(t(name), |ui| {
+                for &a in items {
+                    let hint = actions::hint(&self.desktop.keys, a);
+                    let enabled = match a {
+                        Undo => self.state.can_undo,
+                        Redo => self.state.can_redo,
+                        _ => true,
+                    };
+                    if ui
+                        .add_enabled(enabled, Button::new(t(a.name())).shortcut_text(hint))
+                        .clicked()
+                    {
+                        pending = Some(a);
+                        ui.close();
+                    }
+                }
+                if name == "File" && !self.settings.recent.is_empty() {
+                    ui.separator();
+                    ui.label(t("Recent projects"));
+                    for path in &self.settings.recent {
+                        if ui.button(path).clicked() {
+                            self.file_action = Some(Open);
+                            self.file_path = path.clone();
+                            ui.close();
+                        }
+                    }
+                }
+            });
+        }
+        ui.menu_button(t("View"), |ui| {
+            for p in Panel::ALL {
+                let active = self.desktop.workspace.active(p);
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(active, t(p.name())).clicked() {
+                        if self.desktop.workspace.windows.iter().any(|w| w.panel == p) {
+                            ui.ctx()
+                                .send_viewport_cmd_to(p.viewport(), ViewportCommand::Focus);
+                        }
+                        self.dock.op = Some(Op::Show(p));
+                        ui.close();
+                    }
+                    if ui.small_button("↗").on_hover_text(t("Detach")).clicked() {
+                        self.dock.op = Some(Op::Detach(p));
+                        ui.close();
+                    }
+                    if ui.small_button("×").on_hover_text(t("Hide")).clicked() {
+                        self.dock.op = Some(Op::Hide(p));
+                        ui.close();
+                    }
+                });
+            }
+        });
+        if self
+            .extensions
+            .registry
+            .iter()
+            .any(|a| a["kind"] != "builtin")
+        {
+            ui.menu_button(t("Scripts"), |ui| {
+                self.extensions.menu(ui, &self.desktop, zh)
+            });
+        }
+        ui.menu_button(t("Layout"), |ui| {
+            self.settings.layouts(ui, &mut self.desktop)
+        });
+        ui.separator();
+        let title = doc.project.as_ref().map_or("Velto", |p| p.title.as_str());
+        let modified = if self.draft.dirty { " *" } else { "" };
+        ui.add_sized(
+            [(ui.available_width() - 166.).max(40.), 24.],
+            Label::new(RichText::new(format!("{title}{modified}")).strong()).truncate(),
+        )
+        .on_hover_text(&doc.file);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button(t("Settings")).clicked() {
+                pending = Some(Settings);
+            }
+            let (r, _) = ui.allocate_exact_size(vec2(10., 12.), Sense::hover());
+            ui.painter().circle_filled(
+                r.center(),
+                3.,
+                if self.offline.is_some() {
+                    theme.warning
+                } else {
+                    theme.success
+                },
+            );
+        });
+        pending
+    }
+
+    pub(super) fn transport(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Document,
+        action: &mut Option<Action>,
+    ) -> Option<Value> {
+        let zh = self.settings.zh;
+        let t = |s: &str| tr(zh, s);
+        let theme = self.desktop.theme;
+        let theme = &theme;
+        let s = &self.state;
+        let mut command = None;
+        ui.painter()
+            .rect_filled(ui.available_rect_before_wrap(), 0, theme.panel);
+        ScrollArea::horizontal()
+            .id_salt("transport")
+            .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.;
+                    ui.add_space(3.);
+                    if widgets::transport(ui, true, s.playing, theme)
+                        .on_hover_text(t(Play.name()))
+                        .clicked()
+                    {
+                        *action = Some(Play);
+                    }
+                    if widgets::transport(ui, false, false, theme)
+                        .on_hover_text(t(Stop.name()))
+                        .clicked()
+                    {
+                        *action = Some(Stop);
+                    }
+                    for (a, on, name) in [(Loop, s.looping, "Loop"), (Click, s.metronome, "Click")]
+                    {
+                        if ui
+                            .selectable_label(on, t(name))
+                            .on_hover_text(t(a.name()))
+                            .clicked()
+                        {
+                            *action = Some(a);
+                        }
+                    }
+                    if let Some(p) = &doc.project {
+                        let beats = p.meter.0 as f64;
+                        let at = format!(
+                            "{:03}.{:02}.{:02}",
+                            (s.beat / beats) as usize + 1,
+                            (s.beat % beats) as usize + 1,
+                            (s.beat.fract() * 100.) as usize
+                        );
+                        Frame::new()
+                            .fill(theme.bg)
+                            .inner_margin(Margin::symmetric(9, 4))
+                            .corner_radius(theme.radius)
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(at).monospace().size(16.).color(theme.accent),
+                                );
+                            });
+                        if let Some(n) = widgets::number(
+                            ui,
+                            p.tempo,
+                            20.0..=400.,
+                            self.desktop.sensitivity as f64 * 0.25,
+                            2,
+                            " BPM",
+                        ) {
+                            command =
+                                Some(json!({"op":"set_tempo","tempo":n,"revision":doc.revision}));
+                        }
+                        ui.colored_label(theme.muted, format!("{}/{}", p.meter.0, p.meter.1));
+                    }
+                    ui.separator();
+                    let options = [
+                        (0., "Off"),
+                        (0.125, "1/8"),
+                        (0.25, "1/4"),
+                        (1. / 3., "1/3"),
+                        (0.5, "1/2"),
+                        (1., "1"),
+                        (2., "2"),
+                        (4., "4"),
+                    ];
+                    let current = options
+                        .iter()
+                        .find(|(v, _)| *v == self.desktop.grid)
+                        .map_or("Custom", |(_, s)| *s);
+                    ComboBox::from_id_salt("grid")
+                        .width(87.)
+                        .selected_text(format!("{}  {}", t("Grid"), t(current)))
+                        .show_ui(ui, |ui| {
+                            ui.label(t("Snap in beats"));
+                            for (v, label) in options {
+                                ui.selectable_value(&mut self.desktop.grid, v, t(label));
+                            }
+                        });
+                    for a in &self.desktop.toolbar {
+                        let selected = matches!(
+                            (a, self.canvas.tool),
+                            (Select, Tool::Select) | (Draw, Tool::Draw) | (Erase, Tool::Erase)
+                        );
+                        let enabled = match a {
+                            Undo => s.can_undo,
+                            Redo => s.can_redo,
+                            _ => true,
+                        };
+                        let name = match a {
+                            AddTrack => format!("+ {}", t("Track")),
+                            ZoomIn => "+".into(),
+                            ZoomOut => "-".into(),
+                            _ => t(a.name()),
+                        };
+                        let hint = actions::hint(&self.desktop.keys, *a);
+                        if ui
+                            .add_enabled(enabled, Button::selectable(selected, name))
+                            .on_hover_text(format!("{}   {}", t(a.name()), hint))
+                            .clicked()
+                        {
+                            *action = Some(*a);
+                        }
+                    }
+                    self.extensions.toolbar(ui, &self.desktop, zh);
+                });
+            });
+        command
+    }
+
+    pub(super) fn file_dialog(&mut self, ctx: &Context, doc: &Document) -> Option<Value> {
+        let a = self.file_action?;
+        let (op, ext) = match a {
+            Open => ("open_project", "velto"),
+            New => ("new_project", "velto"),
+            Copy => ("save_copy", "velto"),
+            Export => ("export_wav", "wav"),
+            ImportMidi => ("import_midi", "mid"),
+            ExportMidi => ("export_midi", "mid"),
+            _ => return None,
+        };
+        let zh = self.settings.zh;
+        let t = |k: &str| tr(zh, k);
+        let mut open = true;
+        let mut request = None;
+        let switch = matches!(a, New | Open | ImportMidi);
+        let mut submitted = false;
+        egui::Window::new(t(a.name()))
+            .id(Id::new("files"))
+            .open(&mut open)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(512.)
+            .show(ctx, |ui| {
+                ui.label(t("Relative paths use the current project folder."));
+                ui.horizontal(|ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut self.file_path)
+                            .hint_text(format!("name.{ext}"))
+                            .desired_width(ui.available_width() - 88.),
+                    );
+                    #[cfg(windows)]
+                    if ui.button(t("Browse")).clicked() {
+                        let mut dialog = rfd::FileDialog::new().add_filter(
+                            ext,
+                            if ext == "mid" {
+                                &["mid", "midi"][..]
+                            } else {
+                                std::slice::from_ref(&ext)
+                            },
+                        );
+                        if let Some(dir) = std::path::Path::new(&doc.file).parent() {
+                            dialog = dialog.set_directory(dir);
+                        }
+                        if let Some(path) = if matches!(a, Open | ImportMidi) {
+                            dialog.pick_file()
+                        } else {
+                            dialog.save_file()
+                        } {
+                            self.file_path = path.to_string_lossy().into_owned();
+                        }
+                    }
+                });
+                if a == ImportMidi {
+                    ui.colored_label(
+                        self.desktop.theme.warning,
+                        t("Import replaces the current arrangement. Undo restores it."),
+                    );
+                }
+                if switch && self.draft.dirty {
+                    ui.colored_label(
+                        self.desktop.theme.warning,
+                        t("Save or discard the source draft before switching."),
+                    );
+                }
+                if ui
+                    .add_enabled(
+                        !(self.file_path.trim().is_empty() || switch && self.draft.dirty),
+                        Button::new(t(a.name())),
+                    )
+                    .clicked()
+                {
+                    let mut value = json!({"op":op,"path":self.file_path.trim()});
+                    if !matches!(a, Export | ExportMidi) {
+                        value["revision"] = json!(doc.revision);
+                    }
+                    request = Some(value);
+                    submitted = true;
+                }
+            });
+        if !open || submitted || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.file_action = None;
+        }
+        request
+    }
+    pub(super) fn status_bar(&self, ui: &mut Ui, doc: &Document, port: u16) {
+        let t = self.desktop.theme;
+        let zh = self.settings.zh;
+        let error = self
+            .offline
+            .as_ref()
+            .or(doc.error.as_ref())
+            .or(self.settings.error.as_ref())
+            .or(self.state.audio_error.as_ref());
+        let mut warning = error.is_some() || self.error;
+        let message = if let Some(prefix) = self.extensions.waiting() {
+            format!("{prefix} ...     Esc  {}", tr(zh, "Cancel"))
+        } else if let Some(e) = error {
+            e.clone()
+        } else if !self.notice.is_empty() {
+            self.notice.clone()
+        } else if let Some(status) = &self.state.export {
+            if let Some(e) = &status.error {
+                warning = true;
+                e.clone()
+            } else if status.done {
+                format!("{}  ·  {}", tr(zh, "Exported"), status.path)
+            } else {
+                format!(
+                    "{}  {:.0}%",
+                    tr(zh, "Export WAV"),
+                    100. * status.written as f64 / status.frames.max(1) as f64
+                )
+            }
+        } else {
+            doc.file
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let width = (ui.available_width() - 270.).max(60.);
+        ui.add_sized(
+            [width, 20.],
+            Label::new(RichText::new(&message).size(12.).color(if warning {
+                t.warning
+            } else {
+                t.muted
+            }))
+            .truncate(),
+        )
+        .on_hover_text(if warning { &message } else { &doc.file });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.colored_label(t.muted, format!("127.0.0.1:{port}"));
+            ui.separator();
+            if let Some(a) = &self.state.track {
+                ui.colored_label(
+                    t.muted,
+                    format!("{}  /  {}", a, self.state.clip.as_deref().unwrap_or("—")),
+                );
+            }
+        });
+    }
+}

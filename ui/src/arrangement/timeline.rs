@@ -1,0 +1,417 @@
+//! Shared beat coordinates, pinned headers and revision-bound gestures.
+use super::{Gestures, Theme, label};
+use egui::*;
+use serde_json::{Value, json};
+use velto_protocol::Status;
+
+#[derive(Default)]
+pub(super) struct View {
+    offset: Vec2,
+    scale: Option<f32>,
+    center_row: Option<f32>,
+    row_metrics: Option<(f32, f32)>,
+    zoom: Option<f32>,
+    press: Option<(Pos2, u64)>,
+    menu: Option<(Pos2, u64)>,
+}
+
+pub(super) struct Geometry {
+    pub header: Vec2,
+    pub footer: f32,
+    pub rows: usize,
+    pub row: f32,
+    pub keep_center: bool,
+    pub length: f64,
+    pub bar: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Gesture {
+    pub origin: Pos2,
+    pub point: Pos2,
+    pub drag: bool,
+    pub commit: bool,
+    pub double: bool,
+    pub modifiers: Modifiers,
+}
+
+pub(super) struct Timeline {
+    pub p: Painter,
+    pub view: Rect,
+    pub body: Rect,
+    pub row: f32,
+    pub length: f64,
+    pub bar: f64,
+    pub scale: f32,
+    pub hover: Option<Pos2>,
+    pub gesture: Option<Gesture>,
+    pub response: Response,
+    pub menu: Option<Pos2>,
+    pub grid: f64,
+    origin: Pos2,
+}
+
+fn scrollbar(ui: &mut Ui, axis: usize, rect: Rect, value: &mut f32, max: f32, theme: &Theme) {
+    if max <= 0. || !rect.is_positive() {
+        return;
+    }
+    let length = rect.size()[axis];
+    let size = (length * length / (length + max))
+        .max(18.)
+        .min(length * 0.95);
+    let scale = (length - size) / max;
+    let response = ui.interact(
+        rect,
+        ui.id().with(("scroll", axis)),
+        Sense::click_and_drag(),
+    );
+    if response.dragged() {
+        *value += response.drag_delta()[axis] / scale;
+    } else if response.clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        *value = (pos[axis] - rect.min[axis] - size / 2.) / scale;
+    }
+    *value = value.clamp(0., max);
+    let mut thumb = rect;
+    thumb.min[axis] += *value * scale;
+    thumb.max[axis] = thumb.min[axis] + size;
+    let color = if response.hovered() || response.dragged() {
+        theme.muted
+    } else {
+        theme.line
+    };
+    ui.painter().rect_filled(thumb.shrink(1.), 3, color);
+}
+
+impl View {
+    pub fn zoom(&mut self, multiplier: f32) {
+        self.zoom = Some(multiplier);
+    }
+
+    pub fn center(&mut self, row: f32) {
+        self.center_row = Some(row);
+    }
+
+    pub fn fit(&mut self) {
+        self.scale = None;
+        self.offset.x = 0.;
+        self.zoom = None;
+    }
+
+    pub fn open(
+        &mut self,
+        ui: &mut Ui,
+        geometry: Geometry,
+        revision: u64,
+        grid: f64,
+        gestures: Gestures,
+        theme: &Theme,
+    ) -> Option<Timeline> {
+        let Geometry {
+            header,
+            row,
+            rows,
+            keep_center,
+            length,
+            bar,
+            footer,
+        } = geometry;
+        let (outer, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        ui.painter().rect_filled(outer, 0, theme.panel);
+        let view = Rect::from_min_max(outer.min, outer.max - Vec2::splat(8.));
+        let body = Rect::from_min_max(view.min + header, view.max - vec2(0., footer));
+        if body.width() < 16. || body.height() < 8. || length <= 0. {
+            return None;
+        }
+        let response = ui.interact(view, ui.id().with("surface"), Sense::click_and_drag());
+        let old_metrics = self.row_metrics.replace((row, body.height()));
+        // Preserve the pitch at the center while resizing a dock or changing key height.
+        if keep_center
+            && let Some((old_row, old_height)) = old_metrics
+            && (row != old_row || body.height() != old_height)
+        {
+            let center = (self.offset.y + old_height * 0.5) / old_row;
+            self.offset.y = center * row - body.height() * 0.5;
+        }
+        let hover = response.hover_pos();
+        let (modifiers, point, pressed, cancel) = ui.input(|i| {
+            (
+                i.modifiers,
+                i.pointer.interact_pos(),
+                i.pointer.primary_pressed(),
+                i.key_pressed(Key::Escape),
+            )
+        });
+        if pressed && response.is_pointer_button_down_on() {
+            self.press = point.map(|p| (p, revision));
+        }
+        if cancel {
+            self.press = None;
+        }
+        if response.secondary_clicked() {
+            self.menu = point.map(|p| (p, revision));
+        }
+        let gesture = self.press.and_then(|(origin, rev)| {
+            let drag = response.dragged_by(PointerButton::Primary)
+                || response.drag_stopped_by(PointerButton::Primary);
+            if rev != revision || !(response.clicked() || drag) {
+                return None;
+            }
+            Some(Gesture {
+                origin,
+                point: point?,
+                drag,
+                commit: response.clicked() || response.drag_stopped_by(PointerButton::Primary),
+                double: response.double_clicked(),
+                modifiers,
+            })
+        });
+        if gesture.is_some_and(|g| g.commit) {
+            self.press = None;
+        }
+
+        // Keep the beat under the pointer stationary when zooming.
+        let fit = body.width() / length as f32;
+        let scale = self.scale.unwrap_or(fit);
+        let mut multiplier = self.zoom.take().unwrap_or(1.);
+        let mut pivot = body.width() * 0.5;
+        if let Some(cursor) = hover.filter(|_| gesture.is_none()) {
+            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta()));
+            if zoom != 1. {
+                pivot = (cursor.x - body.left()).clamp(0., body.width());
+                multiplier *= if gestures.reverse_zoom {
+                    zoom.recip()
+                } else {
+                    zoom
+                };
+            }
+            if modifiers.shift && scroll.x == 0. {
+                self.offset.x -= scroll.y;
+            } else {
+                self.offset -= scroll;
+            }
+        }
+        if response.dragged_by(PointerButton::Middle) {
+            self.offset -= response.drag_delta();
+            ui.set_cursor_icon(CursorIcon::Grabbing);
+        }
+        let new_scale = (scale * multiplier).clamp(fit, 512_f32.max(fit * 4.));
+        if new_scale != scale {
+            self.offset.x = (self.offset.x + pivot) * new_scale / scale - pivot;
+        }
+        self.scale = (new_scale > fit).then_some(new_scale);
+        if let Some(center) = self.center_row.take() {
+            self.offset.y = (center + 0.5) * row - body.height() * 0.5;
+        }
+        let max =
+            (vec2(length as f32 * new_scale, row * rows as f32) - body.size()).max(Vec2::ZERO);
+        self.offset = self.offset.clamp(Vec2::ZERO, max);
+        scrollbar(
+            ui,
+            0,
+            Rect::from_min_max(
+                pos2(body.left(), view.bottom()),
+                pos2(view.right(), outer.bottom()),
+            ),
+            &mut self.offset.x,
+            max.x,
+            theme,
+        );
+        scrollbar(
+            ui,
+            1,
+            Rect::from_min_max(body.right_top(), pos2(outer.right(), body.bottom())),
+            &mut self.offset.y,
+            max.y,
+            theme,
+        );
+        let p = ui.painter_at(view);
+        p.rect_filled(body, 0, theme.bg);
+        Some(Timeline {
+            p,
+            view,
+            body,
+            row,
+            length,
+            bar: bar as f64,
+            scale: new_scale,
+            origin: body.min - self.offset,
+            hover,
+            gesture,
+            response,
+            menu: self
+                .menu
+                .filter(|(_, rev)| *rev == revision)
+                .map(|(pos, _)| pos),
+            grid: if modifiers.shift && gestures.shift_bypass_snap {
+                0.
+            } else {
+                grid
+            },
+        })
+    }
+}
+
+impl Timeline {
+    pub fn x(&self, beat: f64) -> f32 {
+        self.origin.x + beat as f32 * self.scale
+    }
+
+    pub fn y(&self, row: usize) -> f32 {
+        self.origin.y + row as f32 * self.row
+    }
+
+    pub fn row_at(&self, y: f32) -> usize {
+        ((y - self.origin.y) / self.row).floor() as usize
+    }
+
+    pub fn beat(&self, x: f32) -> f64 {
+        f64::from((x - self.origin.x) / self.scale).clamp(0., self.length)
+    }
+
+    pub fn snapped(&self, beat: f64) -> f64 {
+        if self.grid > 0. {
+            (beat / self.grid).round() * self.grid
+        } else {
+            beat
+        }
+    }
+
+    pub fn cell(&self, x: f32) -> f64 {
+        let beat = self.beat(x);
+        if self.grid > 0. {
+            (beat / self.grid).floor() * self.grid
+        } else {
+            beat
+        }
+    }
+
+    pub fn transport(&self, start: f64, status: &Status, theme: &Theme) -> Option<Value> {
+        if status.looping || status.loop_start > 0. || status.loop_end > 0. {
+            let first = (status.loop_start - start).max(0.);
+            let last = if status.loop_end == 0. {
+                self.length
+            } else {
+                (status.loop_end - start).min(self.length)
+            };
+            if first < last {
+                let color = if status.looping {
+                    theme.accent
+                } else {
+                    theme.muted
+                };
+                self.loop_region(first, last, color);
+            }
+        }
+        let gesture = self.gesture?;
+        if gesture.origin.x < self.body.left() || gesture.origin.y >= self.body.top() {
+            return None;
+        }
+        let beat = self.beat(gesture.point.x);
+        if gesture.drag {
+            let origin = self.beat(gesture.origin.x);
+            let first = self.snapped(origin.min(beat)).clamp(0., self.length);
+            let last = self.snapped(origin.max(beat)).clamp(0., self.length);
+            if last - first > 1e-6 {
+                self.loop_region(first, last, theme.accent);
+                return gesture.commit.then(
+                    || json!({"op":"set_transport","loop_start":start+first,"loop_end":start+last}),
+                );
+            }
+        }
+        gesture
+            .commit
+            .then(|| json!({"op":"seek","beat":start + beat}))
+    }
+
+    fn loop_region(&self, first: f64, last: f64, color: Color32) {
+        let top = self.body.top() - 22.;
+        let p = self.p.with_clip_rect(Rect::from_min_max(
+            pos2(self.body.left(), top),
+            self.body.max,
+        ));
+        let a = self.x(first);
+        let b = self.x(last);
+        p.rect_filled(
+            Rect::from_min_max(pos2(a, top), pos2(b, self.body.top())),
+            0,
+            color.gamma_multiply(0.12),
+        );
+        p.hline(a..=b, top + 1., (2., color));
+        for x in [a, b] {
+            p.vline(x, top..=self.body.top(), (1., color));
+            p.vline(x, self.body.y_range(), (1., color.gamma_multiply(0.45)));
+        }
+    }
+
+    pub fn playhead(&self, beat: f64, theme: &Theme) {
+        let x = self.x(beat);
+        if beat < 0. || beat > self.length || x < self.body.left() || x > self.body.right() {
+            return;
+        }
+        let top = self.view.top();
+        self.p.vline(x, self.view.y_range(), (1.2, theme.accent));
+        self.p.add(Shape::convex_polygon(
+            vec![
+                pos2(x - 4., top),
+                pos2(x + 4., top),
+                pos2(x + 4., top + 5.),
+                pos2(x, top + 9.),
+                pos2(x - 4., top + 5.),
+            ],
+            theme.accent,
+            Stroke::NONE,
+        ));
+    }
+
+    pub fn ruler(&self, theme: &Theme) {
+        let top = self.body.top() - 22.;
+        let p = self.p.with_clip_rect(Rect::from_min_max(
+            pos2(self.body.left(), top),
+            self.view.max,
+        ));
+        let width = self.scale * self.bar as f32;
+        // Thin the ruler for long sessions instead of painting every off-screen beat.
+        let stride = ((28. / width).ceil() as usize).next_power_of_two();
+        let first = (self.beat(self.body.left()) / self.bar) as usize / stride * stride;
+        let last = (self.beat(self.body.right()) / self.bar).ceil() as usize;
+        let step = if self.grid > 0. && self.grid < 1. && self.scale * self.grid as f32 >= 7. {
+            self.grid
+        } else {
+            1.
+        };
+        for bar in (first..last).step_by(stride) {
+            let x = self.x(self.bar * bar as f64);
+            let available = width * stride as f32;
+            p.vline(x, top..=self.view.bottom(), (1., theme.line));
+            label(
+                &p,
+                Rect::from_min_size(pos2(x + 5., top), vec2(available - 6., 20.)),
+                bar + 1,
+                11.,
+                theme.muted,
+            );
+            if self.scale >= 7. && stride == 1 {
+                for i in 1..(self.bar / step).ceil() as usize {
+                    let beat = i as f64 * step;
+                    let x = x + self.scale * beat as f32;
+                    let strong = (beat - beat.round()).abs() < 0.0001;
+                    let alpha = if strong { 0.23 } else { 0.10 };
+                    p.vline(
+                        x,
+                        self.body.top()..=self.view.bottom(),
+                        (1., theme.muted.gamma_multiply(alpha)),
+                    );
+                    if strong {
+                        p.vline(x, self.body.top() - 4. ..=self.body.top(), (1., theme.line));
+                    }
+                }
+            }
+        }
+        self.p
+            .vline(self.body.left(), self.view.y_range(), (1., theme.line));
+        self.p
+            .hline(self.view.x_range(), self.body.top(), (1., theme.line));
+    }
+}

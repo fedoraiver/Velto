@@ -1,7 +1,9 @@
 //! Wire data and a synchronous JSON client. No filesystem, audio or GUI dependency.
+pub mod conditions;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    collections::{BTreeSet, HashMap},
     net::{Ipv4Addr, TcpStream},
     time::Duration,
 };
@@ -65,11 +67,30 @@ pub struct Status {
     pub beat: f64,
     pub playing: bool,
     pub looping: bool,
+    pub metronome: bool,
+    pub loop_start: f64,
+    /// Zero follows the project end, including after a length change.
+    pub loop_end: f64,
+    /// Stereo bus gain in dB, shared by preview and offline render.
+    pub master_gain: f32,
+    pub peaks: [f32; 2],
+    /// Stereo peaks in project track order, before applying the master gain.
+    pub track_peaks: Vec<[f32; 2]>,
+    pub export: Option<ExportStatus>,
     pub track: Option<String>,
     pub clip: Option<String>,
     pub can_undo: bool,
     pub can_redo: bool,
     pub audio_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportStatus {
+    pub path: String,
+    pub frames: u64,
+    pub written: u64,
+    pub done: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,12 +123,15 @@ pub struct Track {
     pub pan: f32,
     pub mute: bool,
     pub solo: bool,
+    pub output: Option<String>,
     pub clips: Vec<Clip>,
     pub line: usize,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Clip {
+    /// Project-wide placement identity, retained when moving to a different track.
+    pub uid: String,
     pub id: String,
     pub pattern: String,
     pub line: usize,
@@ -117,12 +141,25 @@ pub struct Clip {
     pub notes: Vec<Note>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
 pub struct Note {
+    /// Opaque identity of this occurrence, including its placement and repeat.
+    pub id: String,
+    /// Opaque identity of the underlying pattern event shared by occurrences.
+    pub source_id: String,
     pub start: f64,
     pub length: f64,
     pub midi: u8,
     pub velocity: u8,
+}
+
+/// Indices refer to project tracks. The engine compiles the resolved edges
+/// into DSP nodes. Clients can use the same solo and mute rules for display.
+pub struct Routing {
+    pub outputs: Vec<Option<usize>>,
+    pub order: Vec<usize>,
+    pub sources: Vec<bool>,
+    pub channels: Vec<bool>,
 }
 
 impl Project {
@@ -132,7 +169,88 @@ impl Project {
     pub fn seconds_per_beat(&self) -> f64 {
         60.0 / self.tempo * 4.0 / f64::from(self.meter.1)
     }
+    pub fn routing(&self) -> Result<Routing, (usize, String)> {
+        let tracks = &self.tracks;
+        let ids: HashMap<_, _> = tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.id.as_str(), i))
+            .collect();
+        let mut outputs = Vec::with_capacity(tracks.len());
+        let mut dependencies = vec![0usize; tracks.len()];
+        for t in tracks {
+            outputs.push(match t.output.as_deref() {
+                None => None,
+                Some(id) => {
+                    let &target = ids
+                        .get(id)
+                        .ok_or_else(|| (t.line, format!("Unknown output track '{id}'.")))?;
+                    dependencies[target] += 1;
+                    Some(target)
+                }
+            });
+        }
+        // Break ties by stable identity so floating-point summation is
+        // deterministic when the arrangement view is reordered.
+        let mut ready: BTreeSet<_> = tracks
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| dependencies[*i] == 0)
+            .map(|(i, t)| (&t.id, i))
+            .collect();
+        let mut order = Vec::with_capacity(tracks.len());
+        while let Some((_, i)) = ready.pop_first() {
+            order.push(i);
+            if let Some(target) = outputs[i] {
+                dependencies[target] -= 1;
+                if dependencies[target] == 0 {
+                    ready.insert((&tracks[target].id, target));
+                }
+            }
+        }
+        if let Some(i) = dependencies.iter().position(|&n| n > 0) {
+            let t = &tracks[i];
+            return Err((
+                t.line,
+                format!("Output routing creates a cycle at '{}'.", t.id),
+            ));
+        }
+        let solo = tracks.iter().any(|t| t.solo);
+        let mut to_master = vec![true; tracks.len()];
+        let mut sources = vec![false; tracks.len()];
+        for &i in order.iter().rev() {
+            to_master[i] = !tracks[i].mute && outputs[i].is_none_or(|target| to_master[target]);
+            sources[i] = to_master[i]
+                && (!solo || tracks[i].solo || outputs[i].is_some_and(|target| sources[target]));
+        }
+        // A soloed source keeps its destination buses open without unmuting
+        // their own instruments or other sources feeding the same buses.
+        let mut channels = sources.clone();
+        for &i in &order {
+            if channels[i]
+                && let Some(target) = outputs[i]
+            {
+                channels[target] = true;
+            }
+        }
+        Ok(Routing {
+            outputs,
+            order,
+            sources,
+            channels,
+        })
+    }
+
+    pub fn audibility(&self) -> Vec<bool> {
+        self.routing()
+            .map(|r| r.channels)
+            .unwrap_or_else(|_| vec![false; self.tracks.len()])
+    }
+
     pub fn audible(&self, track: &Track) -> bool {
-        !track.mute && (track.solo || !self.tracks.iter().any(|t| t.solo))
+        self.tracks
+            .iter()
+            .position(|t| t.id == track.id)
+            .is_some_and(|i| self.audibility()[i])
     }
 }

@@ -10,18 +10,18 @@ import { report } from './report.mjs';
 
 export async function main(argv) {
   const [command, ...args] = argv;
-  if (!['init', 'check', 'record', 'report'].includes(command)) fail('命令必须为 init/check/record/report');
+  if (!['init', 'check', 'record', 'report'].includes(command)) fail('Expected init, check, record or report.');
   const opts = { scope: [] };
   const allowed = { init: ['workspace', 'scope', 'base'], check: ['workspace', 'session', 'record'], record: ['workspace', 'session', 'input'], report: ['workspace', 'session', 'require-complete'] }[command];
   for (let i = 0; i < args.length; i++) {
     const key = args[i].replace(/^--/, '');
-    if (!args[i].startsWith('--') || !allowed.includes(key)) fail(`未知参数: ${args[i]}`);
-    if (['record', 'require-complete'].includes(key)) { if (opts[key]) fail(`参数重复: ${key}`); opts[key] = true; }
+    if (!args[i].startsWith('--') || !allowed.includes(key)) fail(`Unknown argument: ${args[i]}`);
+    if (['record', 'require-complete'].includes(key)) { if (opts[key]) fail(`Duplicate argument: ${key}`); opts[key] = true; }
     else {
       const value = args[++i];
-      if (!value || value.startsWith('--')) fail(`参数缺值: --${key}`);
+      if (!value || value.startsWith('--')) fail(`Missing value for --${key}`);
       if (key === 'scope') opts.scope.push(path.resolve(value));
-      else { if (opts[key]) fail(`参数重复: ${key}`); opts[key] = value; }
+      else { if (opts[key]) fail(`Duplicate argument: ${key}`); opts[key] = value; }
     }
   }
   const root = identity(path.resolve(opts.workspace || defaultWorkspace)).root;
@@ -36,7 +36,7 @@ export async function main(argv) {
       return { code: result.status === 'pass' ? 0 : 1, output: { ...common, ...result, recorded: Boolean(event), eventId: event?.id } };
     }
     if (command === 'record') {
-      if (!opts.input) fail('--input JSON 文件必填');
+      if (!opts.input) fail('Specify a JSON file with --input.');
       const input = JSON.parse(fs.readFileSync(path.resolve(opts.input), 'utf8').replace(/^\uFEFF/, ''));
       const event = record(root, session, input);
       return { code: 0, output: { ...common, event } };

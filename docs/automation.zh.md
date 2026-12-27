@@ -1,0 +1,100 @@
+# Velto 自动化
+
+[English](automation.md) | 中文
+
+[文档首页](README.zh.md) · [用户手册](guide.zh.md) · [界面导览](studio.zh.md)
+
+每个操作都有稳定的 ID、参数定义和处理程序。同一个操作可以在桌面端或命令行执行。在清单中明确开启 MCP 访问后，用户操作也会出现在 MCP 工具列表中。可以从[示例操作](../examples/actions/humanize_notes.py)开始，它只会修改选中音符的力度。
+
+## 在工程副本上运行示例
+
+**运行前先确认代码可信。** 请一起检查 Python 源码和[清单](../examples/actions/trusted.json)。引擎会启动独立的解释器，并隔离模块导入路径。脚本仍持有当前操作系统账户的权限。清单中的权限控制引擎向 SDK 提供哪些数据、接受哪些操作，无法阻止 Python 代码直接访问本机文件或网络。
+
+1. 安装 Python 3.10 或更高版本，并将其加入 `PATH`。在仓库根目录打开 PowerShell，构建程序，用临时工程和设置文件运行示例。请选择空闲端口，两个终端使用相同的端口号。
+
+```powershell
+cargo build --workspace --locked
+$demo = Join-Path $env:TEMP "Velto-$([guid]::NewGuid())"
+Copy-Item -LiteralPath .\examples\Sketch.velto -Destination "$demo.velto"
+.\tools\Start-Velto.ps1 -Project "$demo.velto" -Settings "$demo.json" -Port 47352 -Actions .\examples\actions\trusted.json
+```
+
+2. 在钢琴卷帘中选中片段里的音符，按 **Ctrl+Alt+H**。`notesSelected` 条件要求已有音符选区。示例默认最多改变 6 个力度单位，随机种子为 0。新力度在 1 到 127 之间，且与原值不同。一次撤销即可还原整批修改。
+3. 如果想脱离界面选区运行，在仓库根目录打开另一个 PowerShell 终端。下面的命令先查看操作定义，查询第一个音符及其工程版本，再显式传入该音符的 ID。请使用同一次查询返回的版本和 ID。
+
+```powershell
+$cli = '.\target\debug\velto.exe'
+$port = 47352
+& $cli --port $port list_actions
+'{"id":"user.humanize_notes"}' | & $cli --port $port describe_action -
+$query = '{"entity":"notes","fields":["id","track","clip"],"limit":1}'
+$page = $query | & $cli --port $port query - | ConvertFrom-Json
+if (!$page.ok) { throw $page.error }
+$note = $page.result.items[0]
+if (!$note) { throw "The project has no notes." }
+$request = @{
+    id = "user.humanize_notes"
+    revision = $page.result.revision
+    selection = @{track = $note.track; clip = $note.clip; note_ids = @($note.id)}
+    arguments = @{amount = 5; seed = 42}
+}
+$start = $request | ConvertTo-Json -Depth 6 -Compress | & $cli --port $port execute_action - | ConvertFrom-Json
+if (!$start.ok) { throw $start.error }
+$job = @{job = $start.result.job} | ConvertTo-Json -Compress
+do {
+    Start-Sleep -Milliseconds 100
+    $reply = $job | & $cli --port $port get_actions_status - | ConvertFrom-Json
+    if (!$reply.ok) { throw $reply.error }
+    $task = $reply.result.tasks[0]
+} while ($task.state -eq "running")
+$task | ConvertTo-Json -Depth 6
+```
+
+收到任务号表示任务已启动。请查看最终状态、结果、日志和错误。向 `cancel_action` 传入正在运行的任务号，可以取消任务。如果出现版本冲突，请重新读取选区和版本后再试。回到第一个终端按 Ctrl+C 可以停止示例引擎。
+
+## 选择要安装的操作
+
+引擎加载由 `--actions` 或启动脚本的 `-Actions` 指定的清单。打开工程不会授权执行其中的脚本。脚本相对路径从清单所在目录解析。一个清单最多包含 128 个用户操作，大小不得超过 512 KiB。
+
+| 字段 | 含义 |
+| --- | --- |
+| `id`、`name`、`description` | 使用以 `user.` 开头的唯一 ID，最多 96 个字符，只允许 ASCII 字母、数字、点、下划线和连字符。请为用户提供操作名称和说明。 |
+| `path`、`sha256` | Python 处理程序必须用小写 SHA-256 摘要指定经审阅的 UTF-8 源码字节。引擎运行的是这份已批准的快照。 |
+| `edits` | 定义宏时提供非空的编辑命令列表，省略 Python 处理程序。 |
+| `permissions`、`expose_to_mcp` | 只申请需要的权限。MCP 访问默认关闭。示例申请了 `selection.read` 和 `project.write`，并明确开启 MCP 访问。 |
+| `when`、`shortcut`、`category` | 设置可用条件、默认快捷键和分组。示例使用 `notesSelected` 和 `Ctrl+Alt+H`。 |
+| `inputSchema`、`panel` | 用对象声明命名参数。示例把整数滑块绑定到 `amount`，还接受整数 `seed`。引擎检查必填项、声明的类型、枚举值和数值范围。 |
+| `timeout_ms` | 默认 5,000 毫秒。引擎会将设定值限制在 50 至 60,000 毫秒之间。 |
+
+仅更改换行符也会改变脚本摘要。请先审阅更新后的代码，再替换已批准的哈希值。可以在 PowerShell 中运行以下命令查看示例的摘要。
+
+```powershell
+(Get-FileHash -Algorithm SHA256 -LiteralPath .\examples\actions\humanize_notes.py).Hash.ToLowerInvariant()
+```
+
+## 编写 Python 操作
+
+定义 `run(ctx, **kwargs)`，也可以直接声明接受的参数名。返回值必须能表示为 JSON。[Python SDK](../tools/velto_sdk/__init__.py) 提供只读快照，支持通过属性或键读取，数组会转换为元组。引擎按授予的权限提供数据。脚本进程不会持有引擎中工程对象的实时引用。
+
+```python
+def run(ctx, velocity=96):
+    notes = ctx.selection.notes
+    if not notes:
+        raise ValueError("Select notes first.")
+    with ctx.transaction("Set velocities") as tx:
+        for note in notes:
+            tx.update_note(note, velocity=velocity)
+    ctx.log(f"Processed {len(notes)} notes.")
+    return {"count": len(notes)}
+```
+
+- **查看快照。** 可按权限使用 `ctx.revision`、`ctx.selection`、`ctx.project`、`ctx.transport`、`ctx.mixer`、`ctx.graph`、`ctx.ui`、`ctx.trigger`、`ctx.capabilities` 和 `ctx.events`。音符的 `id` 定位当前实例，`source_id` 指向底层音型中的音符。
+- **提出编辑。** 在事务中使用 `tx.update_note`、`tx.add_note`、`tx.delete_note`、`tx.set_track`、`tx.route` 或 `tx.edit(op, **fields)`。抛出异常会回滚当前事务块。不支持嵌套事务。脚本进程把所有成功的事务块合为一批编辑建议，由引擎校验后保存。
+- **安排操作。** `ctx.actions.invoke("velto.seek", beat=4)` 与 `ctx.actions.seek(4)` 会提交相同的请求。其他辅助方法有 `play()`、`pause()`、`stop()` 和 `select(track, clip)`。要操作桌面界面，可以通过 `ctx.ui.show_panel(panel)` 和 `ctx.ui.set_tool(tool)` 提交请求。这些调用会延后执行，并且需要相应权限。
+- **报告结果。** 使用 `ctx.log(message)` 或 `print()`。[脚本进程](../engine/src/scripts.rs)最多返回 64 条日志，每条最多 512 个字符。任务失败、取消或超时时，引擎会丢弃未提交的脚本编辑。
+
+脚本进程接受的源码最大为 256 KiB，请求最大为 32 MiB，响应最大为 1 MiB。每次响应最多可提出 4,096 项编辑和 64 个延后执行的操作。引擎校验可能采用更严格的限制。脚本可使用标准库和内嵌 SDK。隔离的解释器不会从第三方包目录或工程目录导入模块。
+
+## 通过 MCP 调用
+
+运行示例时，在桌面端选中音符，调用已开放的 `user.humanize_notes` 工具，传入 `amount` 和 `seed`。需要显式指定选区时，使用上述 PowerShell 请求中的字段调用 `execute_action`。随后用 `get_actions_status` 查看进度。MCP 客户端可以调用已批准且对其开放的操作。安装新脚本仍需使用本机清单。

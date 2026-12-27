@@ -1,10 +1,9 @@
 //! Each connection reads the server catalog before the first snapshot.
 //! No file handles, optimistic mutations or command replay in the view.
-use bevy::prelude::Resource;
 use serde_json::{Value, json};
 use std::{
     sync::{
-        Mutex,
+        Arc, Mutex,
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     thread,
@@ -14,20 +13,24 @@ use velto_protocol::{Client, Document, Status};
 
 pub enum Event {
     Preferences {
-        tools: Vec<Value>,
+        tools: Option<Vec<Value>>,
         zh: bool,
+        desktop: Value,
+        recent: Vec<String>,
         file: String,
         error: Option<String>,
     },
+    Automation(Value),
     Snapshot(Option<Box<Document>>, Status),
     Response(Value),
+    DeskSaved(Value),
     Offline(String),
 }
 
-#[derive(Resource)]
 pub struct Remote {
     pub port: u16,
-    tx: SyncSender<Value>,
+    views: Arc<Mutex<Value>>,
+    tx: SyncSender<(Value, bool)>,
     rx: Mutex<Receiver<Event>>,
 }
 
@@ -35,11 +38,10 @@ impl Remote {
     pub fn start(port: u16) -> Self {
         let (tx, requests) = mpsc::sync_channel(16);
         let (events, rx) = mpsc::sync_channel(16);
+        let views = Arc::new(Mutex::new(json!({"window":"main"})));
+        let shared = views.clone();
         thread::spawn(move || {
-            loop {
-                let Err(e) = connected(port, &requests, &events) else {
-                    break;
-                };
+            while let Err(e) = connected(port, &requests, &events, &shared) {
                 if events.send(Event::Offline(e)).is_err() {
                     break;
                 }
@@ -50,13 +52,26 @@ impl Remote {
         });
         Self {
             port,
+            views,
             tx,
             rx: Mutex::new(rx),
         }
     }
+    pub fn publish(&self, views: &[Value]) {
+        if !views.is_empty()
+            && let Ok(mut v) = self.views.try_lock()
+        {
+            *v = json!({"windows":views});
+        }
+    }
     pub fn send(&self, request: Value) -> Result<(), String> {
         self.tx
-            .try_send(request)
+            .try_send((request, false))
+            .map_err(|_| "Request queue unavailable".to_string())
+    }
+    pub fn save_desktop(&self, desktop: &crate::preferences::Desktop) -> Result<(), String> {
+        self.tx
+            .try_send((json!({"op":"set_settings","desktop":desktop}), true))
             .map_err(|_| "Request queue unavailable".to_string())
     }
     pub fn receive(&self) -> Option<Event> {
@@ -66,43 +81,74 @@ impl Remote {
 
 fn connected(
     port: u16,
-    requests: &Receiver<Value>,
+    requests: &Receiver<(Value, bool)>,
     events: &SyncSender<Event>,
+    views: &Mutex<Value>,
 ) -> Result<(), String> {
     let mut client = Client::connect(port)?;
     let mut revision = None;
+    let mut manifest = client.request(json!({"op":"describe"}))?;
+    let mut catalog = Some(std::mem::take(
+        manifest["result"]["tools"]
+            .as_array_mut()
+            .ok_or("Missing operation catalog")?,
+    ));
     let mut last_preferences = None;
+    let (mut cursor, mut generation) = (None::<u64>, None::<u64>);
     loop {
-        let mut reply = client.request(json!({"op":"sync","since":revision}))?;
+        let view = views.lock().unwrap().clone();
+        let mut reply = client.request(
+            json!({"op":"sync","since":revision,"view":view,"cursor":cursor,"catalog":generation}),
+        )?;
+        if reply["ok"] != true {
+            return Err(reply["error"]
+                .as_str()
+                .unwrap_or("Invalid sync response")
+                .into());
+        }
+        let mut meta = reply["result"]["automation"].take();
+        let changed = meta["events"].as_array().is_some_and(|v| !v.is_empty());
+        let initial = generation != meta["catalog"].as_u64();
+        cursor = meta["cursor"].as_u64();
+        generation = meta["catalog"].as_u64();
+        if initial || changed {
+            if (changed
+                || meta["actions"]
+                    .as_array()
+                    .is_some_and(|v| v.iter().any(|a| a["kind"] == "script")))
+                && let Ok(mut status) = client.request(json!({"op":"get_actions_status"}))
+            {
+                meta["tasks"] = status["result"]["tasks"].take();
+            }
+            if events.send(Event::Automation(meta)).is_err() {
+                return Ok(());
+            }
+        }
         let result = &mut reply["result"];
         let zh = result["settings"]["language"] == "zh";
         let error = result["settings_error"].as_str().map(str::to_string);
-        if last_preferences.as_ref() != Some(&(zh, error.clone())) {
-            let mut manifest =
-                client.request(json!({"op":"describe","lang":if zh{"zh"}else{"en"}}))?;
-            let tools = manifest["result"]["tools"]
-                .as_array_mut()
-                .ok_or("Missing operation catalog")?;
+        let desktop = result["settings"]["desktop"].take();
+        let recent: Vec<String> =
+            serde_json::from_value(result["settings"]["recent"].take()).unwrap_or_default();
+        let prefs = (zh, error.clone(), desktop.clone(), recent.clone());
+        if last_preferences.as_ref() != Some(&prefs) {
             let file = result["settings_file"]
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
-            last_preferences = Some((zh, error.clone()));
+            last_preferences = Some(prefs);
             if events
                 .send(Event::Preferences {
-                    tools: std::mem::take(tools),
+                    tools: catalog.take(),
                     zh,
+                    desktop,
+                    recent,
                     file,
                     error,
                 })
                 .is_err()
             {
                 return Ok(());
-            }
-            // Diagnostics in the new language may change without changing the project revision.
-            if result["document"].is_null() {
-                revision = None;
-                continue;
             }
         }
         let status: Status =
@@ -115,9 +161,14 @@ fn connected(
             return Ok(());
         }
         match requests.recv_timeout(Duration::from_millis(delay)) {
-            Ok(request) => {
+            Ok((request, autosave)) => {
                 let response = client.request(request)?;
-                if events.send(Event::Response(response)).is_err() {
+                let event = if autosave {
+                    Event::DeskSaved(response)
+                } else {
+                    Event::Response(response)
+                };
+                if events.send(event).is_err() {
                     return Ok(());
                 }
             }

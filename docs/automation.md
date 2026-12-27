@@ -1,0 +1,100 @@
+# Automating Velto
+
+English | [中文](automation.zh.md)
+
+[Documentation](README.md) · [User guide](guide.md) · [Studio tour](studio.md)
+
+An action has a stable ID, an input schema, and a handler. Run the same action from the desktop or CLI. A user action can also appear as a tool in MCP when its manifest explicitly enables it. Start with the [example action](../examples/actions/humanize_notes.py), which changes only the velocities of selected notes.
+
+## Run the example on a copy
+
+**Trust the code before you run it.** Review the Python source and the [manifest](../examples/actions/trusted.json) together. The engine starts a separate interpreter with isolated imports. The script still runs with your operating system account's access. Manifest permissions govern what the engine provides and accepts through the SDK. They cannot prevent arbitrary Python code from accessing local files or the network.
+
+1. Install Python 3.10 or newer on `PATH`. In PowerShell at the repository root, build the programs and run the example on a temporary project and settings file. Choose an unused port and use it in both terminals.
+
+```powershell
+cargo build --workspace --locked
+$demo = Join-Path $env:TEMP "Velto-$([guid]::NewGuid())"
+Copy-Item -LiteralPath .\examples\Sketch.velto -Destination "$demo.velto"
+.\tools\Start-Velto.ps1 -Project "$demo.velto" -Settings "$demo.json" -Port 47352 -Actions .\examples\actions\trusted.json
+```
+
+2. In the piano roll, select notes in a clip and press **Ctrl+Alt+H**. The `notesSelected` condition requires a selection. The example uses a maximum velocity change of 6 and seed 0 by default. Each new velocity is between 1 and 127 and differs from the original. A single undo restores the batch.
+3. To run without a GUI selection, open another PowerShell terminal at the repository root. The commands below inspect the action, query the first note and its revision, and pass that note's ID explicitly. Use the revision returned by the same query that supplied the IDs.
+
+```powershell
+$cli = '.\target\debug\velto.exe'
+$port = 47352
+& $cli --port $port list_actions
+'{"id":"user.humanize_notes"}' | & $cli --port $port describe_action -
+$query = '{"entity":"notes","fields":["id","track","clip"],"limit":1}'
+$page = $query | & $cli --port $port query - | ConvertFrom-Json
+if (!$page.ok) { throw $page.error }
+$note = $page.result.items[0]
+if (!$note) { throw "The project has no notes." }
+$request = @{
+    id = "user.humanize_notes"
+    revision = $page.result.revision
+    selection = @{track = $note.track; clip = $note.clip; note_ids = @($note.id)}
+    arguments = @{amount = 5; seed = 42}
+}
+$start = $request | ConvertTo-Json -Depth 6 -Compress | & $cli --port $port execute_action - | ConvertFrom-Json
+if (!$start.ok) { throw $start.error }
+$job = @{job = $start.result.job} | ConvertTo-Json -Compress
+do {
+    Start-Sleep -Milliseconds 100
+    $reply = $job | & $cli --port $port get_actions_status - | ConvertFrom-Json
+    if (!$reply.ok) { throw $reply.error }
+    $task = $reply.result.tasks[0]
+} while ($task.state -eq "running")
+$task | ConvertTo-Json -Depth 6
+```
+
+A job number confirms that work started. Check the final state, result, logs, and error. To cancel a running job, send its number to `cancel_action`. On a revision conflict, read the selection and revision again before retrying. Stop the example engine with Ctrl+C in the first terminal.
+
+## Choose what to install
+
+The engine loads the manifest specified by `--actions` or by the launcher's `-Actions`. Opening a project does not authorize scripts inside it. Relative script paths resolve from the manifest directory. A manifest can include up to 128 user actions and must fit in 512 KiB.
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `name`, `description` | Use a unique `user.` ID of at most 96 ASCII letters, digits, dots, underscores, and hyphens. Name and describe the action for users. |
+| `path`, `sha256` | For a Python handler, pin the exact UTF-8 source bytes with a lowercase SHA-256 digest. The engine runs the approved snapshot. |
+| `edits` | For a macro, provide a nonempty list of edit commands in place of the Python handler. |
+| `permissions`, `expose_to_mcp` | Request only necessary capabilities. MCP exposure defaults to false. The example requests `selection.read` and `project.write` and explicitly enables MCP. |
+| `when`, `shortcut`, `category` | Set the availability condition, default shortcut, and grouping. The example uses `notesSelected` and `Ctrl+Alt+H`. |
+| `inputSchema`, `panel` | Declare an object of named arguments. The example maps an integer slider to `amount` and accepts an integer `seed`. The engine checks required keys, declared types, enumerations, and numeric bounds. |
+| `timeout_ms` | The default is 5,000 ms. Configured timeouts are clamped to 50–60,000 ms. |
+
+Changing even line endings changes the script digest. Review the updated code before replacing the approved hash. To inspect the example digest in PowerShell, run the following command.
+
+```powershell
+(Get-FileHash -Algorithm SHA256 -LiteralPath .\examples\actions\humanize_notes.py).Hash.ToLowerInvariant()
+```
+
+## Write a Python action
+
+Define `run(ctx, **kwargs)` or declare the accepted arguments by name. Return a JSON-compatible value. The [Python SDK](../tools/velto_sdk/__init__.py) provides immutable snapshots with attribute and key access. Arrays become tuples. The engine supplies data according to the granted permissions. No worker has a live reference to the engine's project.
+
+```python
+def run(ctx, velocity=96):
+    notes = ctx.selection.notes
+    if not notes:
+        raise ValueError("Select notes first.")
+    with ctx.transaction("Set velocities") as tx:
+        for note in notes:
+            tx.update_note(note, velocity=velocity)
+    ctx.log(f"Processed {len(notes)} notes.")
+    return {"count": len(notes)}
+```
+
+- **Inspect the snapshot.** Use `ctx.revision`, `ctx.selection`, `ctx.project`, `ctx.transport`, `ctx.mixer`, `ctx.graph`, `ctx.ui`, `ctx.trigger`, `ctx.capabilities`, and `ctx.events` as available. Use a note's `id` to address that instance. Its `source_id` refers to the underlying pattern note.
+- **Propose edits.** Within a transaction use `tx.update_note`, `tx.add_note`, `tx.delete_note`, `tx.set_track`, `tx.route`, or `tx.edit(op, **fields)`. An exception rolls back that block. Nested blocks are unsupported. The worker returns all successful blocks as one proposed batch, which the engine checks before saving.
+- **Schedule actions.** `ctx.actions.invoke("velto.seek", beat=4)` and `ctx.actions.seek(4)` enqueue the same request. Other helpers include `play()`, `pause()`, `stop()`, and `select(track, clip)`. For desktop changes, `ctx.ui.show_panel(panel)` and `ctx.ui.set_tool(tool)` request UI actions. These calls are deferred and require the corresponding permissions.
+- **Report results.** Use `ctx.log(message)` or `print()`. The [worker](../engine/src/scripts.rs) returns up to 64 log entries of 512 characters each. The engine discards uncommitted script edits on failure, cancellation, or timeout.
+
+The worker accepts up to 256 KiB of source, a 32 MiB request, and a 1 MiB response. A response can propose at most 4,096 edits and 64 deferred actions. Engine validation can impose tighter limits. The worker uses the standard library and the embedded SDK. Its isolated interpreter skips site packages and project-directory imports.
+
+## Use MCP
+
+For the example, select notes in the desktop and invoke the exposed `user.humanize_notes` tool with `amount` and `seed`. For explicit selection, call `execute_action` with the same fields as in the PowerShell request. Follow up with `get_actions_status`. MCP exposure lets a client invoke an approved action. Installing a new script still requires the local manifest.

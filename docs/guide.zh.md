@@ -6,7 +6,7 @@
 
 Velto 是一个用 Rust 编写的 DAW 原型。一个 UTF-8 文本文件保存整份工程，包括速度、拍号、段落、音符、编排、音色和混音参数。用编辑器修改 `.velto` 并保存，运行中的引擎会重新加载，GUI 随之更新。
 
-**GUI、CLI 和 MCP 共享同一套工程操作和同一份运行状态。** 每份打开的工程对应一个 `velto-engine` 进程。引擎负责读写、校验、撤销、播放和选择。Bevy 图形界面、命令行和 MCP 客户端都向它发请求。可以只开引擎，用命令行或 AI 编辑和试听。
+**GUI、CLI 和 MCP 共享同一套工程操作和同一个会话。** 每个 `velto-engine` 进程一次管理一份工程，负责文件读写、校验、撤销、播放和选择。原生 egui 桌面应用通过 eframe 运行，与命令行和 MCP 桥接程序向引擎发送相同的命令。即使关闭桌面窗口，也可以用命令行或 AI 编辑和试听。
 
 ## 在 PowerShell 中启动
 
@@ -29,7 +29,7 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination "$demo.velto"
 .\target\debug\velto-ui.exe --port 47351
 ```
 
-GUI 首次启动时默认使用英文。在右上角打开 **Settings → Language**（中文界面为 **设置 → 语言**），即可在简体中文和英文之间切换。使用同一份本机设置的窗口会同步切换语言。语言偏好独立于工程文件。
+GUI 默认使用英文。打开 **Settings → General → Language**（中文界面为 **设置 → 常规 → 语言**）即可在简体中文和英文之间切换。共用同一份设置文件的窗口会同步切换语言。桌面界面的译文来自 [assets/locales](../assets/locales/) 中的资源文件。API 参数说明和引擎诊断使用英文。
 
 在第三个终端查看状态并移动播放头。`47351` 是默认端口，三个程序都可省略 `--port 47351`。同时打开其他工程时，给每个引擎分配不同端口，并让对应客户端连接相同端口。
 
@@ -63,7 +63,9 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 '{"language":"zh"}' | & $velto set_settings -
 ```
 
-引擎运行期间，如果设置文件失效或被删除，引擎会保留上一次有效的语言。请查看 `result.settings_error`，在 `result.settings_file` 指定的路径修复或恢复文件，等引擎重新加载后再切换语言。
+工作区、自定义布局、工具栏、快捷键、主题、网格和鼠标操作的改动会自动保存在 `settings.desktop` 中。调用 `set_settings` 并传入 `desktop` 会替换整个对象。若想保留其中的部分字段，请先读取当前值。切换工程时，引擎还会在 `settings.recent` 中记录最近使用的工程路径，最多十条。这些设置独立于工程版本和撤销历史。
+
+引擎运行期间，如果设置文件失效或被删除，引擎会保留上一次有效的设置。请查看 `result.settings_error`，在 `result.settings_file` 指定的路径修复或恢复文件，等引擎重新加载后再修改设置。
 
 若要在不同会话中沿用同一份设置，可用 `--settings` 指定固定路径。例如，将第一个终端中的引擎启动命令换成下面这条。
 
@@ -105,10 +107,11 @@ finish
 | 文件头 | 第一条命令为 `velto 1`。接下来 `title`、`tempo`、`meter`、`bars` 各一行，顺序任选。速度为 20–400 BPM，拍号分子为 1–32，分母为 1、2、4、8 或 16，工程长度为 1–4096 小节。 |
 | 段落 | `section 起始小节 "名称"`。同一小节最多一个段落标记。 |
 | 音型 | `pattern ID 小节数` 到 `end`。长度为 1–4096 小节。内部可写 `note` 和 `step`。 |
-| 音符 | `note 小节:拍 音高 拍数 [力度]`。音高可用 `C4`、`F#3`、`Bb2` 或 MIDI 数字 0–127。用 `+` 连写同时发声的音高。时长必须为正，不能超出音型。 |
-| 步进 | `step 音高 "x... .... .... ...." [力度]`。忽略空白，将整个音型等分。`x` 发声半格，`.` 休止。两种写法的力度均为 1–127，省略时为 96。 |
+| 音符 | `note 小节:拍 音高 拍数 [力度] [id 标识符]`。音高可用 `C4`、`F#3`、`Bb2` 或 MIDI 数字 0–127。用 `+` 连写同时发声的音高。时长必须为正，不能超出音型。 |
+| 步进 | `step 音高 "x... .... .... ...." [力度] [id 标识符]`。忽略空白，将整个音型等分。`x` 发声半格，`.` 休止。两种写法的力度均为 1–127，省略时为 96。 |
 | 轨道 | `track ID "名称"` 到 `end`。可选属性各占一行，且各写一次。`sound` 可选 `sine`、`triangle`、`saw`、`square`、`noise`。`color` 用 `#RRGGBB`。`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1，`mute` 和 `solo` 为 `true` 或 `false`。 |
-| 片段 | 在轨道内写 `clip ID 小节:拍 音型ID [repeat 次数] [transpose 半音数]`。次数为 1–256，包含首次播放。移调为 −127 至 127 半音。片段不能超过工程末尾，移调后音高必须仍在 MIDI 范围内。 |
+| 输出 | 在轨道内写 `output @master` 输出到主总线（默认），或写 `output ID` 将信号送到另一条轨道。目标轨道可以混合输入信号和自身片段，也可以在文件后面定义。引擎会拒绝指向不存在的轨道、自身或形成环路的连接。 |
+| 片段 | 在轨道内写 `clip ID 小节:拍 音型ID [repeat 次数] [transpose 半音数] [uid 原轨道ID:原片段ID]`。次数为 1–256，包含首次播放。移调为 −127 至 127 半音。片段不能超过工程末尾，移调后音高必须仍在 MIDI 范围内。 |
 | 文件尾 | 至少有一条轨道。最后一条命令为 `finish`。 |
 
 方括号表示可选参数。片段的 `repeat` 和 `transpose` 顺序任选，各自最多写一次。轨道 ID 和音型 ID 各自在工程内唯一，片段 ID 在所属轨道内唯一。可以先写轨道，后定义它引用的音型。
@@ -129,31 +132,118 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 
 ### 操作清单
 
-三种入口共享 20 项操作。`describe` 返回的 `result.tools` 提供每项操作的名称、说明和参数 JSON Schema。下表用 `?` 表示可省略的参数。
+三种入口共享 43 项操作。`describe` 返回的 `result.tools` 提供每项操作的名称、说明和参数 JSON Schema。下表用 `?` 表示可省略的参数。
 
 | 操作 | 参数 | 成功时的 `result` 或效果 |
 | --- | --- | --- |
 | `describe` | 无 | `version` 和 `tools` |
+| `get_context` | `fields?, window?, selection?` | 读取指定窗口或显式选区的不可变快照。 |
+| `query` | `entity, filter?, fields?, offset?, limit?` | 按页查询轨道、片段、已放置的音型、音符、节点或已公开的动作。 |
+| `list_capabilities` | 无 | 查看权限、条件键、事件主题和数量限制。 |
+| `list_actions` | `origin?` | 列出注册的动作和参数结构。 |
+| `describe_action` | `id, origin?` | 按 ID 查看动作。 |
+| `execute_action` | `id, arguments?, revision?, selection?, window?, ui?, origin?` | 调用内置命令、宏或受信脚本。脚本返回任务编号。 |
+| `get_actions_status` | `job?, origin?` | 读取近期任务、结果、错误和日志。 |
+| `cancel_action` | `job, origin?` | 取消尚未完成的任务并放弃暂存编辑。 |
+| `get_changes` | `since?, topics?, subscription?, limit?` | 读取游标后的事件或轮询订阅。 |
+| `subscribe_events` | `topics?, exclude_origin?, min_interval_ms?` | 订阅事件，可按主题、来源和最短间隔筛选。 |
+| `unsubscribe_events` | `subscription` | 取消订阅。 |
 | `get` | 无 | `revision`、`document`、`status`、`settings`、`settings_file` 和 `settings_error` |
 | `get_settings` | 无 | 读取本机配置 `settings`、实际路径 `settings_file` 和诊断 `settings_error` |
-| `set_settings` | `language` | 将 `language` 设置为 `"zh"` 或 `"en"`，返回与 `get_settings` 相同的字段 |
+| `set_settings` | `language?, desktop?` | 可以设置语言（`"en"` 或 `"zh"`）、替换整个桌面偏好对象，或同时修改两项。返回与 `get_settings` 相同的字段 |
+| `new_project` | `revision, path` | 新建一份 16 小节的工程并切换到该工程 |
+| `open_project` | `revision, path` | 校验并打开已有工程，所有已连接的客户端一起切换 |
+| `save_copy` | `revision, path` | 校验并保存副本，继续使用当前工程 |
 | `source` | 无 | 读取 `source`、`revision` 和 `error`，适合编辑前获取原文 |
 | `status` | 无 | `revision` 和 `status` |
-| `sync` | `since?` | 返回与 `get` 相同的字段。`since` 与当前版本号相同时，`document` 为 `null`，仍返回 `revision`、`status`、`settings`、`settings_file` 和 `settings_error`。省略 `since` 或传入不同的版本号时返回完整文档 |
+| `sync` | `since?, view?, cursor?, catalog?` | 返回与 `get` 相同的字段。`since` 与当前版本号相同时，`document` 为 `null`，仍返回 `revision`、`status`、`settings`、`settings_file` 和 `settings_error`。省略 `since` 或传入不同的版本号时返回完整文档 |
 | `validate` | `source` | 校验文本，成功返回 `valid: true`、轨道数 `tracks` 和小节数 `bars`，不写盘 |
 | `apply` | `revision, source` | 校验并写入完整源码，也可用于修复首次加载时解析失败的文件 |
 | `replace` | `revision, from, to` | 按字面替换一处文本。`from` 必须非空且恰好出现一次 |
 | `set_tempo` | `revision, tempo` | 将工程速度设为 20–400 BPM 范围内的值 |
 | `set_track` | `revision, track, mute?, solo?, gain?, pan?` | 按轨道 ID 提供至少一个混音参数。`mute` 和 `solo` 用布尔值，`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1 |
+| `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | 新增、修改、复制或删除轨道。调整后的轨道位置从 0 起算。将输出设为 `@master` 可恢复直连主总线 |
+| `edit_clip` | `revision, action, track, clip?, start?, bars?, target_track?, transpose?` | 新增、修改、复制、删除或分割片段。通过 `target_track` 跨轨移动或复制。移调值为相对当前音高的半音数 |
+| `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | 在一个片段实例或共享音型中新增、修改、复制、删除或量化音符 |
+| `preview_transaction` | `revision, edits` | 校验整批修改，返回拟写入的 `source` 和 `project`，不保存 |
+| `transaction` | `revision, edits` | 整批保存，支持一次撤销 |
 | `undo`、`redo` | `revision` | 撤销、重做 |
 | `select` | `track, clip?` | 按 ID 选择轨道，也可同时选中该轨道上的片段。省略 `clip` 会清空片段选区 |
 | `play`、`pause`、`stop` | 无 | `play` 从当前位置播放，已到工程末尾时从头播放。`pause` 暂停并保留位置。`stop` 停止并回到开头 |
 | `seek` | `beat` | 移动到从工程起点算起的绝对拍位。范围从 0 到工程总拍数，含两端，支持分数拍 |
-| `loop` | `enabled` | 用布尔值开关整份工程的循环播放 |
+| `loop` | `enabled` | 开关当前区间的循环播放。默认区间覆盖整份工程 |
+| `set_transport` | `metronome?, loop_start?, loop_end?, master_gain?` | 至少提供一项。开关节拍器，以拍为单位设置循环边界，或调整主总线增益（−90 至 +12 dB）。`loop_end` 设为 0 时，循环终点跟随工程末尾 |
+| `export_wav` | `path` | 启动后台立体声混音导出，通过 `status.export` 查看进度 |
+| `import_midi` | `revision, path` | 用导入的 MIDI 音符替换当前工程文本，可通过一次撤销恢复原版本 |
+| `export_midi` | `path` | 将所有轨道写入新的标准 MIDI 文件 |
 
 在 `get`、`sync`、`get_settings` 和 `set_settings` 的返回值中，`result.settings.language` 给出当前语言，设置文件加载成功时 `result.settings_error` 为 `null`。
 
-工程编辑、选择和播放控制成功时返回与 `status` 相同的结果。`status` 对象包含 `beat`、`playing`、`looping`、`track`、`clip`、`can_undo`、`can_redo` 和 `audio_error`。`document` 含文件路径 `file`、版本 `revision`、文本 `source`、最近一次有效的解析结果 `project` 和诊断 `error`。
+工程编辑、选择和播放控制成功时返回与 `status` 相同的结果。`status` 对象包含 `beat`、`playing`、`looping`、`loop_start`、`loop_end`、`metronome`、`master_gain`、`track`、`clip`、`can_undo`、`can_redo` 和 `audio_error`。`peaks` 表示主总线的左右声道电平，`track_peaks` 按工程中的轨道顺序列出各轨左右声道电平。`document` 含文件路径 `file`、版本 `revision`、文本 `source`、最近一次有效的解析结果 `project` 和诊断 `error`。
+
+在启动命令中添加 `-Actions <清单路径>`，或直接给引擎传入 `--actions <清单路径>`。请先审查代码。`describe` 的 `extensions` 列出允许 MCP 使用的扩展。桌面端通过 `sync.view` 发布各窗口的焦点和选区，`cursor` 与 `catalog` 用于获取增量。MCP 桥接程序固定来源为 `mcp`，禁止提交桌面快照。完整流程和限制见[脚本与自动化](automation.zh.md)。
+
+### 编排编辑与音频路由
+
+从最新的 `get` 结果中读取 ID 和版本号。每个片段都有轨道内唯一的 `id` 和工程内唯一的 `uid`。跨轨移动时，即使目标轨道内有同名片段而必须更换局部 ID，UID 仍保持不变。调用 `edit_note` 或 `edit_clip` 时，传入当前轨道 ID 和任意一种片段标识符。
+
+- **轨道。** 使用 `action: add` 时省略 `track`。使用 `update`、`duplicate` 或 `delete` 时提供已有轨道的 ID。创建、修改或复制时可以设置名称、音色、颜色、位置和输出。删除总线前，先把接入它的轨道改接到其他输出。工程中至少要保留一条轨道。
+- **片段。** 使用 `add` 并省略 `clip` 来新建空片段，默认从第 0 拍开始，长度为一小节。`update` 或 `duplicate` 需要提供已有片段的 ID。`start` 从工程起点按拍计算。副本默认紧接原片段末尾。长度以整小节为单位，缩短片段会截短或移除超出新终点的音符。使用 `split` 时用 `bars` 指定左侧长度，跨越分割点的音符会分成两枚。使用 `delete` 时，除操作类型和版本号外只需指定轨道与片段 ID。
+- **音符。** 使用 `add` 时，提供以拍为单位的 `start` 和音高 `midi`。默认时长为一拍，力度为 96。使用 `update`、`duplicate` 或 `delete` 时，提供单个 `note_id` 或非空且无重复的 `note_ids` 数组。从 0 起算的 `index` 和 `indices` 取决于音符在 `clip.notes` 中的当前顺序，编辑后可能变化。批量修改或复制时，其他音符按所选首个音符的变化量同步调整。使用 `quantize` 时，以拍为单位指定正数网格间距 `grid`。省略选择参数可量化目标中的全部音符。
+- **实例编辑。** 默认使用 `scope: "instance"`，传入界面所示音符的 `id`、音高和相对片段起点的拍位。每次重复中的音符都有不同的 ID。若片段引用了共享音型、包含重复或移调，编辑时会为其创建独立音型。实例 ID 保持不变，`source_id` 改为指向新音型。
+- **音型编辑。** 将 `scope` 设为 `"pattern"` 后，修改会作用于所有引用和重复。可以把界面所示音符的 `id` 或 `source_id` 传给 `note_id`。拍位相对音型起点计算，音高使用移调前的值。只要有一个片段的音高超出范围，整次修改就会被拒绝。
+
+加载工程文本时，引擎会自动推算缺失的 ID。手工编辑时请保留已有的 `uid` 和 `id` 标记。例如，`note 1:1 A4 1 80 id lead` 将局部标识符固定为 `lead`。同一音型内各个源音符的标识符必须唯一。对于和弦和步进序列，Velto 会为展开的每个音符分配标识符。通过接口移动音符、改变音高或力度时，其 ID 不变。直接修改文本可能改变推算出的 ID，请始终从引擎获取当前值。
+
+在示例副本上试试下面的命令。它会新增一条总线，把 `keys` 接入这条总线，打开节拍器，并将循环区间设为第 2 小节开头至第 4 小节开头。
+
+```powershell
+$session = (& $velto get | ConvertFrom-Json).result
+if ($session.document.error) { throw $session.document.error }
+$bus = @{ revision = $session.revision; action = 'add'; name = 'Bus' } |
+    ConvertTo-Json -Compress | & $velto edit_track - | ConvertFrom-Json
+if (-not $bus.ok) { throw $bus.error }
+@{ revision = $bus.result.revision; action = 'update'; track = 'keys'; output = $bus.result.status.track } |
+    ConvertTo-Json -Compress | & $velto edit_track -
+'{"metronome":true,"loop_start":4,"loop_end":12,"master_gain":-3}' | & $velto set_transport -
+'{"enabled":true}' | & $velto loop -
+```
+
+静音总线会同时静音接入它的轨道。独奏总线时可听到接入它的轨道。若只独奏一条信号源轨道，它的输出路径会保持畅通，接入同一总线的其他轨道须单独开启独奏才能听到。
+
+### 预览与提交一批修改
+
+在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。支持 `edit_note`、`edit_clip`、`edit_track`、`set_track` 和 `set_tempo`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
+
+在示例副本中同时预览一次力度调整和一次声像调整。
+
+```powershell
+$snapshot = (& $velto get | ConvertFrom-Json).result
+$track = $snapshot.document.project.tracks[0]
+$clip = $track.clips[0]
+$batch = @{
+    revision = $snapshot.revision
+    edits = @(
+        @{ op = 'edit_note'; action = 'update'; track = $track.id; clip = $clip.uid; note_id = $clip.notes[0].id; velocity = 101 }
+        @{ op = 'set_track'; track = $track.id; pan = 0.2 }
+    )
+} | ConvertTo-Json -Compress -Depth 8
+$preview = $batch | & $velto preview_transaction - | ConvertFrom-Json
+if (-not $preview.ok) { throw $preview.error }
+$preview.result.source
+```
+
+确认预览结果后，用 `$batch | & $velto transaction -` 提交相同的请求。两种响应都包含 `revision`、`preview`、`changed`、`count` 和 `status`。预览返回当前版本号，提交改变了文本的修改只递增一次版本号。若两次调用之间文件已变化，请先获取新快照再重试。
+
+每次请求支持 1 至 8,192 项修改。将同一片段、同一作用范围内按 ID 修改音符的操作连续排列，引擎即可一次处理。暂存过程最多执行 128 轮，累计处理的源码不超过 64 MiB，各轮展开的音符合计不超过 200 万个。
+
+### 工程文件、MIDI 与 WAV
+
+引擎命令中的相对路径从当前工程所在目录算起。工程文件使用 `.velto`，MIDI 文件使用 `.mid` 或 `.midi`，音频文件使用 `.wav`。新建文件、保存副本和导出都要求目标路径尚未被占用。打开或新建工程会切换共享会话、停止播放，并重置选区和撤销历史。可以通过 `get` 查看新路径。
+
+- **导入 MIDI 会覆盖当前编排。** 如有需要，请先用 `save_copy` 保存副本。导入前须确保当前工程有效。支持按四分音符划分时钟、采用单一受支持拍号和固定速度的格式 0 或 1 文件。上限为 4 MiB、500,000 个事件、100,000 个音符。每个含音符的轨道与通道组合都会生成独立轨道及覆盖全曲的片段。引擎使用三角波音色，停止播放并回到第 0 拍。控制器、延音踏板、音色切换和设备消息会被忽略。
+- **导出 MIDI** 使用格式 1，每个四分音符 480 个时钟。文件包含名称、速度、拍号和所有轨道的音符，包括静音轨道。混音与合成器设置保留在 Velto 工程中。
+- **导出 WAV** 使用开始导出时的完整编排、音频路由、各轨混音参数和主总线增益，以 48 kHz、立体声、16 位 PCM 渲染。导出忽略循环和节拍器，无需播放设备。一次只能执行一个导出任务，文件大小受 RIFF 的 4 GiB 上限约束。对照 `status.export.written` 和 `frames` 查看进度，等 `done` 为真且 `error: null` 后再使用文件。导出结束前请保持引擎运行。
 
 ### 写入、冲突与热重载
 
@@ -177,7 +267,7 @@ if ($read.result.error) { throw $read.result.error }
 
 引擎只监听本机回环接口，默认地址为 `ws://127.0.0.1:47351/v1`。引擎拒绝所有带 `Origin` 请求头的连接，包括浏览器发起的 WebSocket 连接。每个 WebSocket 文本消息承载一个 JSON 对象，如 `{"op":"get"}`。
 
-操作默认使用当前生效的语言设置。每个 WebSocket 请求都可以在顶层附带 `lang` 字段，取值为 `en` 或 `zh`。例如，`{"op":"describe","lang":"zh"}` 只为本次请求返回中文操作说明，不会更改共享设置。CLI 和 MCP 无需指定 `lang`。
+用 `set_settings` 修改桌面界面语言。命令参数以 `describe` 列出的字段为准，顶层的 `lang` 参数无效。
 
 CLI 每次输出一行 JSON。成功时 `ok` 为 `true`，数据在 `result`。失败时 `ok` 为 `false`，包含 `code` 和 `error`。只有引擎会话返回的错误带 `revision`。参数错误（`cli`）、连接错误（`transport`）和请求解码错误（`bad_request`）都不带这个字段。CLI 失败时退出码非零。
 
@@ -198,7 +288,7 @@ MCP 桥接程序通过标准输入输出逐行收发 JSON-RPC 消息。工具请
 
 ## 当前限制
 
-- **音频**仅支持用内置合成器试听，同时发声上限为 64。当前版本尚未提供第三方插件宿主、音频录制或音频文件导出。首次调用 `play` 时才打开音频设备。如果设备不可用，可以查看 `status.audio_error`，恢复设备后再次调用 `play`。
+- **音频**使用内置合成器，同时发声上限为 64。当前版本尚未提供第三方插件宿主、实时 MIDI 设备输入和音频录制。首次调用 `play` 时才打开音频设备。如果设备不可用，可以查看 `status.audio_error`，恢复设备后再次调用 `play`。
 - **工程大小**上限为单文件 4 MiB，单行 16 KiB。工程最多包含 1,024 条轨道、20,000 个片段。音型中的源音符和编排展开后的音符各自最多 100,000 个。
 - **持久化**仅涵盖工程原文和独立的本机设置文件。会话状态保存在内存中。如上文所述，外部写入仍可能与最终的文件替换发生冲突。
 

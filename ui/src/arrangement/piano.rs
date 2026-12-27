@@ -1,0 +1,660 @@
+use super::timeline::Gesture;
+use super::*;
+use std::collections::HashSet;
+use velto_protocol::Note;
+
+// An expanded note's index is valid only for the document and placement it came from.
+#[derive(Default)]
+pub(super) struct Selection {
+    revision: u64,
+    track: String,
+    clip: String,
+    ids: Vec<usize>,
+    stable: Vec<String>,
+    placement: String,
+}
+
+impl Selection {
+    pub(super) fn refresh(&mut self, doc: &Document, status: &Status) {
+        if self.stable.is_empty() || doc.revision == self.revision {
+            return;
+        }
+        let Some((track, clip)) =
+            selected(doc, status).filter(|(_, clip)| clip.uid == self.placement)
+        else {
+            *self = Self::default();
+            return;
+        };
+        let by_id: std::collections::HashMap<_, _> = clip
+            .notes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.id.as_str(), i))
+            .collect();
+        let indices = self
+            .stable
+            .iter()
+            .filter_map(|id| by_id.get(id.as_str()).copied())
+            .collect();
+        self.set(doc.revision, track, clip, indices);
+    }
+    pub(super) fn indices(&self, doc: &Document, status: &Status) -> &[usize] {
+        if doc.revision == self.revision
+            && status.track.as_ref() == Some(&self.track)
+            && status.clip.as_ref() == Some(&self.clip)
+        {
+            &self.ids
+        } else {
+            &[]
+        }
+    }
+
+    fn set(&mut self, revision: u64, track: &Track, clip: &Clip, ids: Vec<usize>) {
+        self.revision = revision;
+        self.track.clone_from(&track.id);
+        self.clip.clone_from(&clip.id);
+        self.placement.clone_from(&clip.uid);
+        self.stable = ids.iter().map(|&i| clip.notes[i].id.clone()).collect();
+        self.ids = ids;
+    }
+}
+
+pub(super) fn note_request(
+    revision: u64,
+    action: &str,
+    track: &Track,
+    clip: &Clip,
+    indices: &[usize],
+) -> Value {
+    let mut request = json!({"op":"edit_note","revision":revision,"action":action,"track":track.id,"clip":clip.id});
+    match indices {
+        [] => (),
+        [idx] => request["note_id"] = json!(clip.notes[*idx].id),
+        _ => {
+            request["note_ids"] = json!(
+                indices
+                    .iter()
+                    .map(|&i| &clip.notes[i].id)
+                    .collect::<Vec<_>>()
+            )
+        }
+    }
+    request
+}
+
+impl Canvas {
+    pub fn selected_note(&self, doc: &Document, status: &Status) -> Option<usize> {
+        self.selection.indices(doc, status).first().copied()
+    }
+
+    pub fn select_all(&mut self, doc: &Document, status: &Status) {
+        if let Some((track, clip)) = selected(doc, status) {
+            self.piano_focus = true;
+            self.selection
+                .set(doc.revision, track, clip, (0..clip.notes.len()).collect());
+        }
+    }
+
+    pub fn quantize(&self, doc: &Document, status: &Status, grid: f64) -> Option<Value> {
+        let (track, clip) = selected(doc, status)?;
+        if grid <= 0. || clip.notes.is_empty() {
+            return None;
+        }
+        let mut request = note_request(
+            doc.revision,
+            "quantize",
+            track,
+            clip,
+            self.selection.indices(doc, status),
+        );
+        request["grid"] = json!(grid);
+        Some(request)
+    }
+
+    pub fn piano(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Document,
+        status: &Status,
+        zh: bool,
+        theme: &Theme,
+        grid: f64,
+    ) -> Option<Value> {
+        let Some((track, clip)) = selected(doc, status) else {
+            self.opened = None;
+            self.clear_note_selection();
+            let (r, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+            ui.painter().rect_filled(r, 0, theme.bg);
+            ui.painter_at(r).text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                tr(zh, "Select a clip to edit its notes"),
+                FontId::proportional(13.),
+                theme.muted,
+            );
+            return None;
+        };
+        let footer = if theme.velocity_lane && ui.available_height() >= 138. {
+            (ui.available_height() * 0.18).clamp(36., 70.)
+        } else {
+            0.
+        };
+        if !self
+            .opened
+            .as_ref()
+            .is_some_and(|(a, b)| *a == track.id && *b == clip.id)
+        {
+            let lo = clip.notes.iter().map(|n| n.midi).min().unwrap_or(60);
+            let hi = clip.notes.iter().map(|n| n.midi).max().unwrap_or(60);
+            self.roll = View::default();
+            self.roll
+                .center(127. - (f32::from(hi) + f32::from(lo)) * 0.5);
+            self.opened = Some((track.id.clone(), clip.id.clone()));
+        }
+        let geometry = Geometry {
+            header: vec2(64., 22.),
+            footer,
+            rows: 128,
+            row: theme.piano_row.clamp(10., 30.),
+            keep_center: true,
+            length: clip.length,
+            bar: doc.project.as_ref()?.meter.0,
+        };
+        let t = ui
+            .push_id("piano", |ui| {
+                self.roll
+                    .open(ui, geometry, doc.revision, grid, self.gestures, theme)
+            })
+            .inner?;
+        self.selection.refresh(doc, status);
+        if let Some(pos) = t.hover {
+            self.hovered_panel = "piano";
+            self.zoom_factor = t.scale * t.length as f32 / t.body.width();
+            let target = hit(&t, clip, pos);
+            let note_id = if let Target::Note(i, _) = target {
+                Some(&clip.notes[i].id)
+            } else {
+                None
+            };
+            self.mouse = json!({"beat":clip.start+t.beat(pos.x),"clip_beat":t.beat(pos.x),"track":track.id,"clip":clip.id,
+                "clip_uid":clip.uid,"note_id":note_id,"midi":t.body.contains(pos).then(||midi_at(&t,pos.y)),
+                "x":pos.x,"y":pos.y});
+        }
+        let ids = self.selection.indices(doc, status);
+        draw(&t, track, clip, ids, theme, zh);
+        let mut result = t.transport(clip.start, status, theme);
+        if let Some(pos) = t.hover {
+            ui.set_cursor_icon(match hit(&t, clip, pos) {
+                Target::Note(_, Part::Velocity) => CursorIcon::ResizeVertical,
+                Target::Note(_, Part::Length) if self.tool != Tool::Erase => {
+                    CursorIcon::ResizeHorizontal
+                }
+                Target::Note(..) if self.tool == Tool::Erase => CursorIcon::PointingHand,
+                Target::Note(..) => CursorIcon::Grab,
+                Target::Space => CursorIcon::Crosshair,
+                _ => CursorIcon::Default,
+            });
+        }
+        if let Some(g) = t.gesture {
+            self.piano_focus = true;
+            let target = hit(&t, clip, g.origin);
+            match target {
+                Target::Note(index, part) => {
+                    let mut indices = ids.to_vec();
+                    if self.tool == Tool::Erase && part != Part::Velocity {
+                        if g.commit {
+                            result =
+                                Some(note_request(doc.revision, "delete", track, clip, &[index]));
+                        }
+                    } else if !g.drag && g.modifiers.shift && part != Part::Velocity {
+                        if let Some(i) = indices.iter().position(|&i| i == index) {
+                            indices.remove(i);
+                        } else {
+                            indices.insert(0, index);
+                        }
+                        self.selection.set(doc.revision, track, clip, indices);
+                    } else {
+                        if let Some(i) = indices.iter().position(|&i| i == index) {
+                            indices.swap(0, i);
+                        } else {
+                            indices = vec![index];
+                        }
+                        if g.drag || part == Part::Velocity {
+                            let copy =
+                                part == Part::Move && (g.modifiers.ctrl || g.modifiers.command);
+                            let mut request = note_request(
+                                doc.revision,
+                                if copy { "duplicate" } else { "update" },
+                                track,
+                                clip,
+                                &indices,
+                            );
+                            if preview_change(&t, clip, &indices, part, g, theme, &mut request)
+                                && g.commit
+                            {
+                                result = Some(request);
+                            }
+                        } else if !g.modifiers.shift {
+                            indices = vec![index];
+                        }
+                        self.selection.set(doc.revision, track, clip, indices);
+                    }
+                }
+                Target::Space
+                    if self.tool == Tool::Draw || (g.double && self.gestures.double_click_draw) =>
+                {
+                    let note = create_note(&t, g.origin, g.point);
+                    ghost(&t, &note, theme);
+                    if g.commit {
+                        self.selection = Selection::default();
+                        result = Some(add_note(doc.revision, track, clip, note));
+                    }
+                }
+                Target::Space if g.drag => {
+                    let marquee = Rect::from_two_pos(g.origin, t.body.clamp(g.point));
+                    let p = t.p.with_clip_rect(t.body);
+                    p.rect_filled(marquee, 0, theme.accent.gamma_multiply(0.10));
+                    p.rect_stroke(marquee, 0, (1., theme.accent), StrokeKind::Inside);
+                    let mut indices = if g.modifiers.shift {
+                        ids.iter().copied().collect()
+                    } else {
+                        HashSet::new()
+                    };
+                    for (i, note) in clip.notes.iter().enumerate() {
+                        if marquee.intersects(note_rect(&t, note)) {
+                            indices.insert(i);
+                            ghost(&t, note, theme);
+                        }
+                    }
+                    if g.commit {
+                        let mut indices = Vec::from_iter(indices);
+                        indices.sort_unstable();
+                        self.selection.set(doc.revision, track, clip, indices);
+                    }
+                }
+                Target::Space if g.commit => {
+                    self.selection = Selection::default();
+                    result = Some(json!({"op":"seek","beat":clip.start+t.beat(g.point.x)}));
+                }
+                Target::Key(midi) if g.commit => {
+                    let indices = clip
+                        .notes
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, n)| (n.midi == midi).then_some(i))
+                        .collect();
+                    self.selection.set(doc.revision, track, clip, indices);
+                }
+                _ => (),
+            }
+        }
+        if let Some(pos) = t.menu {
+            let target = hit(&t, clip, pos);
+            if t.response.secondary_clicked() {
+                self.piano_focus = true;
+            }
+            if let Target::Note(index, _) = target
+                && self.gestures.right_erase
+            {
+                if t.response.secondary_clicked() {
+                    result = Some(note_request(doc.revision, "delete", track, clip, &[index]));
+                }
+            } else {
+                t.response.context_menu(|ui| {
+                    match target {
+                        Target::Note(index, _) => {
+                            let ids = self.selection.indices(doc, status);
+                            let indices = if ids.contains(&index) {
+                                ids
+                            } else {
+                                std::slice::from_ref(&index)
+                            };
+                            if menu_item(ui, zh, "Duplicate notes") {
+                                result = Some(note_request(
+                                    doc.revision,
+                                    "duplicate",
+                                    track,
+                                    clip,
+                                    indices,
+                                ));
+                            }
+                            if menu_item(ui, zh, "Delete notes") {
+                                result = Some(note_request(
+                                    doc.revision,
+                                    "delete",
+                                    track,
+                                    clip,
+                                    indices,
+                                ));
+                            }
+                            if grid > 0. && menu_item(ui, zh, "Quantize notes") {
+                                let mut cmd =
+                                    note_request(doc.revision, "quantize", track, clip, indices);
+                                cmd["grid"] = json!(grid);
+                                result = Some(cmd);
+                            }
+                        }
+                        Target::Space if menu_item(ui, zh, "Add note") => {
+                            result = Some(add_note(
+                                doc.revision,
+                                track,
+                                clip,
+                                create_note(&t, pos, pos),
+                            ));
+                        }
+                        _ => (),
+                    }
+                    if menu_item(ui, zh, "Select all notes") {
+                        self.select_all(doc, status);
+                    }
+                    if menu_item(ui, zh, "Fit piano roll") {
+                        self.opened = None;
+                    }
+                    self.extension_menu(ui);
+                });
+            }
+        }
+        t.playhead(status.beat - clip.start, theme);
+        result
+    }
+}
+
+fn note_rect(t: &Timeline, note: &Note) -> Rect {
+    Rect::from_min_size(
+        pos2(t.x(note.start), t.y(127 - note.midi as usize) + 0.5),
+        vec2((note.length as f32 * t.scale - 0.8).max(2.5), t.row - 1.),
+    )
+}
+
+fn velocity_bounds(t: &Timeline) -> Rect {
+    Rect::from_min_max(
+        t.body.left_bottom() + vec2(0., 6.),
+        t.view.max - vec2(0., 4.),
+    )
+}
+
+fn velocity_y(t: &Timeline, velocity: u8) -> f32 {
+    let lane = velocity_bounds(t);
+    lane.bottom() - f32::from(velocity) / 127. * lane.height()
+}
+
+fn midi_at(t: &Timeline, y: f32) -> u8 {
+    (127 - t.row_at(y).min(127)) as u8
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Length,
+    Move,
+    Velocity,
+}
+
+enum Target {
+    Note(usize, Part),
+    Key(u8),
+    Space,
+    None,
+}
+
+fn hit(t: &Timeline, clip: &Clip, pos: Pos2) -> Target {
+    if pos.y < t.body.top() {
+        return Target::None;
+    }
+    if pos.y >= t.body.bottom() {
+        if !velocity_bounds(t).is_positive() || pos.x < t.body.left() {
+            return Target::None;
+        }
+        let nearest = clip
+            .notes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| (pos.x - t.x(n.start) - 2.).abs() <= 6.)
+            .min_by(|(_, a), (_, b)| {
+                (velocity_y(t, a.velocity) - pos.y)
+                    .abs()
+                    .total_cmp(&(velocity_y(t, b.velocity) - pos.y).abs())
+            });
+        return nearest.map_or(Target::None, |(i, _)| Target::Note(i, Part::Velocity));
+    }
+    if pos.x < t.body.left() {
+        return Target::Key(midi_at(t, pos.y));
+    }
+    for (index, note) in clip.notes.iter().enumerate().rev() {
+        let r = note_rect(t, note);
+        if r.contains(pos) {
+            let end = (r.width() * 0.33).min(7.);
+            return Target::Note(
+                index,
+                if pos.x >= r.right() - end {
+                    Part::Length
+                } else {
+                    Part::Move
+                },
+            );
+        }
+    }
+    Target::Space
+}
+
+fn create_note(t: &Timeline, start: Pos2, end: Pos2) -> Note {
+    let unit = if t.grid > 0. { t.grid } else { 0.25 };
+    let beat = t.cell(start.x.min(end.x)).min((t.length - unit).max(0.));
+    let length = (t.snapped(t.beat(end.x.max(start.x))) - beat)
+        .max(unit)
+        .min(t.length - beat);
+    Note {
+        id: String::new(),
+        source_id: String::new(),
+        start: beat,
+        midi: midi_at(t, start.y),
+        length,
+        velocity: 96,
+    }
+}
+
+fn add_note(revision: u64, track: &Track, clip: &Clip, note: Note) -> Value {
+    let mut request = note_request(revision, "add", track, clip, &[]);
+    request["start"] = json!(note.start);
+    request["length"] = json!(note.length);
+    request["midi"] = json!(note.midi);
+    request["velocity"] = json!(note.velocity);
+    request
+}
+
+fn ghost(t: &Timeline, note: &Note, theme: &Theme) {
+    let r = note_rect(t, note);
+    let p = t.p.with_clip_rect(t.body);
+    p.rect_filled(r, 1, theme.accent.gamma_multiply(0.48));
+    p.rect_stroke(r, 1, (1., theme.text), StrokeKind::Inside);
+}
+
+// Constrain the entire selection as a unit. The command addresses the first
+// index and the engine applies that same delta to every selected note.
+fn preview_change(
+    t: &Timeline,
+    clip: &Clip,
+    indices: &[usize],
+    part: Part,
+    g: Gesture,
+    theme: &Theme,
+    request: &mut Value,
+) -> bool {
+    let anchor = &clip.notes[indices[0]];
+    let dx = f64::from((g.point.x - g.origin.x) / t.scale);
+    let mut dt = 0.;
+    let mut dp = 0_i16;
+    let mut dl = 0.;
+    let mut dv = 0_i16;
+    match part {
+        Part::Length => {
+            let unit = if t.grid > 0. { t.grid } else { 1. / 960. };
+            dl = t.snapped(anchor.length + dx).max(unit) - anchor.length;
+        }
+        Part::Velocity => {
+            let bounds = velocity_bounds(t);
+            let v = ((bounds.bottom() - g.point.y) / bounds.height() * 127.).round();
+            dv = v.clamp(1., 127.) as i16 - i16::from(anchor.velocity);
+        }
+        Part::Move => {
+            dt = t.snapped(anchor.start + dx) - anchor.start;
+            dp = i16::from(midi_at(t, g.point.y)) - i16::from(midi_at(t, g.origin.y));
+        }
+    }
+    for &i in indices {
+        let n = &clip.notes[i];
+        let room = (clip.length - n.start - n.length).max(0.);
+        dt = dt.clamp(-n.start, room);
+        dl = dl.clamp((1. / 960_f64).min(n.length) - n.length, room);
+        dp = dp.clamp(-i16::from(n.midi), 127 - i16::from(n.midi));
+        dv = dv.clamp(1 - i16::from(n.velocity), 127 - i16::from(n.velocity));
+    }
+    for &i in indices {
+        let mut n = clip.notes[i].clone();
+        n.start += dt;
+        n.length += dl;
+        n.midi = (i16::from(n.midi) + dp) as u8;
+        n.velocity = (i16::from(n.velocity) + dv) as u8;
+        if part == Part::Velocity {
+            let x = t.x(n.start) + 2.;
+            let y = velocity_y(t, n.velocity);
+            let p = t.p.with_clip_rect(velocity_bounds(t).expand(3.));
+            p.vline(x, y..=velocity_bounds(t).bottom(), (3., theme.accent));
+            p.circle_filled(pos2(x, y), 3., theme.text);
+            p.text(
+                pos2(x + 6., y),
+                Align2::LEFT_CENTER,
+                n.velocity,
+                FontId::monospace(11.),
+                theme.text,
+            );
+        } else {
+            ghost(t, &n, theme);
+        }
+    }
+    // Without an explicit start, duplicate defaults to placing notes after the selection.
+    if dt.abs() > 1e-8 || request["action"] == "duplicate" {
+        request["start"] = json!(anchor.start + dt);
+    }
+    if dp != 0 {
+        request["midi"] = json!(i16::from(anchor.midi) + dp);
+    }
+    if dl.abs() > 1e-8 {
+        request["length"] = json!(anchor.length + dl);
+    }
+    if dv != 0 {
+        request["velocity"] = json!(i16::from(anchor.velocity) + dv);
+    }
+    dt.abs() > 1e-8 || dp != 0 || dl.abs() > 1e-8 || dv != 0
+}
+
+fn draw(t: &Timeline, track: &Track, clip: &Clip, ids: &[usize], theme: &Theme, zh: bool) {
+    let selected: HashSet<_> = ids.iter().copied().collect();
+    let hover = t.hover.map(|p| hit(t, clip, p));
+    let key_range = Rect::from_min_max(pos2(t.view.left(), t.body.top()), t.body.left_bottom());
+    let keys = t.p.with_clip_rect(key_range);
+    let grid = t.p.with_clip_rect(t.body);
+    let ink = track_color(track).lerp_to_gamma(theme.text, 0.18);
+    label(
+        &t.p,
+        Rect::from_min_max(t.view.min + vec2(6., 0.), t.body.min),
+        &clip.id,
+        11.,
+        theme.muted,
+    );
+    for i in t.row_at(t.body.top())..=t.row_at(t.body.bottom()).min(127) {
+        let key = 127 - i;
+        let black = matches!(key % 12, 1 | 3 | 6 | 8 | 10);
+        let root = key % 12 == 0;
+        let y = t.y(i);
+        let r = Rect::from_min_size(pos2(t.view.left(), y), vec2(key_range.width(), t.row - 0.5));
+        keys.rect_filled(
+            r,
+            0,
+            if matches!(hover,Some(Target::Key(m)) if m as usize == key) {
+                theme.accent
+            } else if black {
+                theme.bg
+            } else {
+                theme.raised
+            },
+        );
+        if !black {
+            grid.rect_filled(
+                Rect::from_min_size(pos2(t.body.left(), y), vec2(t.body.width(), t.row)),
+                0,
+                theme.muted.gamma_multiply(if root { 0.13 } else { 0.055 }),
+            );
+        }
+        if root || (!black && t.row >= 12.) {
+            let name = ["C", "", "D", "", "E", "F", "", "G", "", "A", "", "B"][key % 12];
+            keys.text(
+                r.right_center() - vec2(9., 0.),
+                Align2::RIGHT_CENTER,
+                format!("{}{}", name, key as i32 / 12 - 1),
+                FontId::proportional(t.row.clamp(9., 11.)),
+                if root { theme.text } else { theme.muted },
+            );
+        }
+        grid.hline(
+            t.body.x_range(),
+            y + t.row,
+            (
+                1.,
+                theme.muted.gamma_multiply(if root { 0.26 } else { 0.06 }),
+            ),
+        );
+    }
+    let velocity = velocity_bounds(t);
+    if velocity.is_positive() {
+        t.p.hline(t.view.x_range(), t.body.bottom(), (1., theme.line));
+        label(
+            &t.p,
+            Rect::from_min_max(
+                pos2(t.view.left() + 6., velocity.top()),
+                velocity.left_bottom(),
+            ),
+            tr(zh, "Velocity"),
+            11.,
+            theme.muted,
+        );
+    }
+    t.ruler(theme);
+    for (i, n) in clip.notes.iter().enumerate() {
+        let r = note_rect(t, n);
+        if r.right() < t.body.left() || r.left() > t.body.right() {
+            continue;
+        }
+        let focused = selected.contains(&i);
+        let over = matches!(hover,Some(Target::Note(index,_)) if index==i);
+        let fill = if focused {
+            theme.accent
+        } else if over {
+            theme.text
+        } else {
+            theme
+                .bg
+                .lerp_to_gamma(ink, 0.50 + 0.47 * f32::from(n.velocity) / 127.)
+        };
+        if t.body.intersects(r) {
+            grid.rect_filled(r, theme.radius.min(3), fill);
+            if focused {
+                grid.rect_stroke(r, theme.radius.min(3), (1., theme.text), StrokeKind::Inside);
+            }
+            if r.width() >= 18. {
+                grid.vline(
+                    r.right() - 3.,
+                    r.top() + 2. ..=r.bottom() - 2.,
+                    (1., theme.bg.gamma_multiply(0.38)),
+                );
+            }
+        }
+        if velocity.is_positive() {
+            let x = t.x(n.start) + 2.;
+            if x >= t.body.left() {
+                let y = velocity_y(t, n.velocity);
+                t.p.vline(x, y..=velocity.bottom(), (2., fill));
+                t.p.circle_filled(pos2(x, y), 2.5, fill);
+            }
+        }
+    }
+}

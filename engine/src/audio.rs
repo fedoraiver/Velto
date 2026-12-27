@@ -1,5 +1,12 @@
-//! Optional instrument preview. All transport positions at the API boundary are seconds.
-use crate::{i18n::tr, model::Sound};
+//! The device preview and offline renderer share one sample mixer.
+mod graph;
+#[cfg(test)]
+mod graph_tests;
+mod wav;
+use graph::{BLOCK, Graph, Stereo};
+pub(crate) use wav::{Export, start_export};
+
+use crate::model::{Project, Sound, Status};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use std::sync::{
@@ -9,25 +16,19 @@ use std::sync::{
 
 const MAX_VOICES: usize = 64;
 
-fn frame_at(seconds: f64, rate: f64) -> u64 {
-    (seconds * rate).round() as u64
+pub fn validate_routing(project: &Project) -> Result<(), (usize, String)> {
+    project.routing().map(|_| ())
 }
 
-pub struct Tone {
-    pub start: f64,
-    pub end: f64,
-    pub midi: u8,
-    pub velocity: u8,
-    pub gain_db: f32,
-    pub pan: f32,
-    pub sound: Sound,
+fn frame_at(seconds: f64, rate: f64) -> u64 {
+    (seconds * rate).round() as u64
 }
 
 struct Note {
     start: u64,
     end: u64,
     cycles_per_frame: f64,
-    gains: [f32; 2],
+    gain: f32,
     sound: Sound,
 }
 
@@ -58,104 +59,96 @@ impl Note {
     }
 }
 
-// Nonoverlapping notes on each voice. A seek uses binary search off the audio thread.
-#[derive(Default)]
-struct Voice {
-    notes: Vec<Note>,
-    next: usize,
+struct Click {
+    frames_per_beat: f64,
+    beats_per_bar: u32,
+}
+
+impl Click {
+    fn sample(&self, frame: u64, rate: f64) -> f32 {
+        // Always derive beat boundaries from absolute time to avoid rounding drift.
+        let beat = ((frame as f64 + 0.5) / self.frames_per_beat).floor();
+        let age = (frame as f64 - (beat * self.frames_per_beat).round()) / rate;
+        if !(0.0..0.03).contains(&age) {
+            return 0.;
+        }
+        let downbeat = (beat as u64).is_multiple_of(self.beats_per_bar as u64);
+        let (frequency, level) = if downbeat {
+            (1600., 0.26)
+        } else {
+            (1100., 0.17)
+        };
+        let envelope = (age / 0.001).min(1.) * (1. - age / 0.03).powi(3);
+        (level * envelope * (age * frequency * std::f64::consts::TAU).sin()) as f32
+    }
 }
 
 #[derive(Default)]
 struct Playback {
-    voices: Vec<Voice>,
+    graph: Graph,
     frame: u64,
     length: u64,
     playing: bool,
     looping: bool,
+    loop_start: u64,
+    loop_end: u64,
 }
 
 impl Playback {
-    fn prepare(
-        mut tones: Vec<Tone>,
-        rate: f64,
-        length: f64,
-        position: f64,
-        playing: bool,
-        looping: bool,
-    ) -> Self {
-        let length = frame_at(length, rate);
-        let frame = frame_at(position, rate).min(length);
-        let mut voices: Vec<Voice> = Vec::new();
-        tones.sort_by(|a, b| a.start.total_cmp(&b.start));
-        for t in tones {
-            let start = frame_at(t.start, rate);
-            let end = frame_at(t.end, rate).min(length);
-            if end <= start || t.velocity == 0 {
-                continue;
+    fn project(p: &Project, state: &Status, rate: f64) -> Result<Self, String> {
+        let unit = p.seconds_per_beat();
+        let length = frame_at(p.beats() * unit, rate).max(1);
+        let mut frame = frame_at(state.beat * unit, rate).min(length);
+        let mut loop_start = 0;
+        let mut loop_end = length;
+        if state.looping && (state.loop_start > 0. || state.loop_end > 0.) {
+            if state.loop_end > 0. {
+                loop_end = frame_at(state.loop_end * unit, rate).clamp(1, length);
             }
-            let i = voices
-                .iter()
-                .position(|v| v.notes.last().is_none_or(|n| n.end <= start))
-                .unwrap_or(voices.len());
-            if i == MAX_VOICES {
-                continue;
+            loop_start = frame_at(state.loop_start * unit, rate).min(loop_end - 1);
+            if state.playing && !(loop_start..loop_end).contains(&frame) {
+                frame = loop_start;
             }
-            if i == voices.len() {
-                voices.push(Voice::default());
-            }
-            let gain = 0.18 * (t.velocity as f32 / 127.) * 10f32.powf(t.gain_db / 20.);
-            let (right, left) =
-                ((t.pan.clamp(-1., 1.) + 1.) * std::f32::consts::FRAC_PI_4).sin_cos();
-            voices[i].notes.push(Note {
-                start,
-                end,
-                cycles_per_frame: 440. * 2f64.powf((t.midi as f64 - 69.) / 12.) / rate,
-                gains: [gain * left, gain * right],
-                sound: t.sound,
-            });
         }
-        for v in &mut voices {
-            v.next = v.notes.partition_point(|n| n.end <= frame);
-        }
-        Self {
-            voices,
-            length,
+        let graph = Graph::compile(p, state, rate, frame, loop_start)?;
+        Ok(Self {
+            graph,
             frame,
-            playing: playing && frame < length,
-            looping,
-        }
+            length,
+            playing: state.playing && frame < length,
+            looping: state.looping,
+            loop_start,
+            loop_end,
+        })
     }
 
-    fn step(&mut self, rate: f64) -> [f32; 2] {
-        let mut mix = [0.; 2];
-        if !self.playing {
-            return mix;
-        }
-        for v in &mut self.voices {
-            let Some(n) = v.notes.get(v.next) else {
-                continue;
-            };
-            if n.start <= self.frame {
-                let x = n.sample(self.frame, rate);
-                mix[0] += x * n.gains[0];
-                mix[1] += x * n.gains[1];
-                if self.frame + 1 == n.end {
-                    v.next += 1;
+    /// Split on exact sample boundaries even if a single block crosses a loop
+    /// more than once. No audio-device assumptions enter the graph scheduler.
+    fn render(&mut self, rate: f64, mut out: &mut [Stereo]) {
+        self.graph.begin_block(out.len(), rate);
+        while self.playing && !out.is_empty() {
+            let frames = (self.loop_end - self.frame).min(BLOCK as u64) as usize;
+            let (part, rest) = out.split_at_mut(frames.min(out.len()));
+            self.graph.render(self.frame, rate, part);
+            self.frame += part.len() as u64;
+            if self.frame == self.loop_end {
+                if self.looping {
+                    self.frame = self.loop_start;
+                    self.graph.rewind();
+                } else {
+                    self.playing = false;
                 }
             }
+            out = rest;
         }
-        self.frame += 1;
-        if self.frame == self.length {
-            if self.looping {
-                self.frame = 0;
-                for v in &mut self.voices {
-                    v.next = 0;
-                }
-            } else {
-                self.playing = false;
-            }
-        }
-        mix.map(|x| x.clamp(-1., 1.))
+        out.fill([0.; 2]);
+    }
+
+    #[cfg(test)]
+    fn step(&mut self, rate: f64) -> Stereo {
+        let mut sample = [[0.; 2]];
+        self.render(rate, &mut sample);
+        sample[0]
     }
 }
 
@@ -167,6 +160,8 @@ struct Mailbox {
     pending: bool,
     position: f64,
     playing: bool,
+    peaks: [f32; 2],
+    tracks: Vec<Stereo>,
 }
 
 #[derive(Default)]
@@ -177,9 +172,14 @@ struct Shared {
 
 impl Shared {
     fn publish(&self, mut plan: Playback, rate: f64) {
+        let tracks = vec![[0.; 2]; plan.graph.peaks().len()];
         let mut m = self.mailbox.lock().unwrap();
+        m.tracks = tracks;
         m.position = plan.frame as f64 / rate;
         m.playing = plan.playing;
+        if !m.playing {
+            m.peaks = [0.; 2];
+        }
         std::mem::swap(&mut m.slot, &mut plan);
         m.pending = true;
     }
@@ -195,12 +195,72 @@ impl Shared {
         false
     }
 
-    fn report(&self, playback: &Playback, rate: f64) {
+    fn report(&self, playback: &Playback, rate: f64, peaks: [f32; 2]) {
         if let Ok(mut m) = self.mailbox.try_lock()
             && !m.pending
         {
             m.position = playback.frame as f64 / rate;
             m.playing = playback.playing;
+            m.peaks = if playback.playing { peaks } else { [0.; 2] };
+            m.tracks.copy_from_slice(playback.graph.peaks());
+        }
+    }
+}
+
+/// The device swaps plans only before a block. Crossfade hot edits and seeks
+/// from the previous rendered frame without retaining or dropping the old graph.
+struct Device {
+    plan: Playback,
+    buffer: [Stereo; BLOCK],
+    last: Stereo,
+    from: Stereo,
+    fade: f32,
+    peaks: Stereo,
+}
+
+impl Device {
+    fn new() -> Self {
+        Self {
+            plan: Playback::default(),
+            buffer: [[0.; 2]; BLOCK],
+            last: [0.; 2],
+            from: [0.; 2],
+            fade: 0.,
+            peaks: [0.; 2],
+        }
+    }
+
+    fn write<T: SizedSample + FromSample<f32>>(
+        &mut self,
+        feed: &Shared,
+        out: &mut [T],
+        channels: usize,
+        rate: f64,
+    ) {
+        for block in out.chunks_mut(BLOCK * channels) {
+            let count = block.len() / channels;
+            let release = (-6. * count as f32 / rate as f32).exp();
+            self.peaks = self.peaks.map(|x| x * release);
+            if feed.take_update(&mut self.plan) {
+                self.from = self.last;
+                self.fade = if self.last == [0.; 2] { 0. } else { 1. };
+            }
+            self.plan.render(rate, &mut self.buffer[..count]);
+            for (frame, &new) in block.chunks_exact_mut(channels).zip(&self.buffer) {
+                self.fade = (self.fade - 1. / (rate as f32 * 0.004)).max(0.);
+                for (i, sample) in new.into_iter().enumerate() {
+                    self.last[i] = self.from[i] * self.fade + sample * (1. - self.fade);
+                    self.peaks[i] = self.peaks[i].max(self.last[i].abs());
+                }
+                if channels == 1 {
+                    frame[0] = T::from_sample((self.last[0] + self.last[1]) * 0.5);
+                } else {
+                    frame[0] = T::from_sample(self.last[0]);
+                    frame[1] = T::from_sample(self.last[1]);
+                    frame[2..].fill(T::EQUILIBRIUM);
+                }
+            }
+            feed.report(&self.plan, rate, self.peaks);
         }
     }
 }
@@ -220,22 +280,18 @@ impl Audio {
             rate,
         };
         let feed = audio.shared.clone();
-        let mut playback = Playback::default();
-        let step = move || {
-            feed.take_update(&mut playback);
-            playback.step(rate);
-            feed.report(&playback, rate);
-        };
+        let mut device = Device::new();
+        let step = move || device.write(&feed, &mut [0f32; 2], 2, rate);
         (audio, step)
     }
 
     pub fn new() -> Result<Self, String> {
         let device = cpal::default_host()
             .default_output_device()
-            .ok_or_else(|| tr("未找到音频输出设备", "No audio output device found").to_string())?;
+            .ok_or_else(|| "No audio output device found".to_string())?;
         let config = device.default_output_config().map_err(|e| e.to_string())?;
         if config.channels() == 0 || config.sample_rate() == 0 {
-            return Err(tr("音频设备配置无效", "Invalid audio device configuration").into());
+            return Err("Invalid audio device configuration".into());
         }
         match config.sample_format() {
             SampleFormat::F32 => Self::open::<f32>(device, config.into()),
@@ -244,10 +300,7 @@ impl Audio {
             SampleFormat::I24 => Self::open::<cpal::I24>(device, config.into()),
             SampleFormat::I32 => Self::open::<i32>(device, config.into()),
             SampleFormat::U16 => Self::open::<u16>(device, config.into()),
-            other => Err(format!(
-                "{} {other:?}",
-                tr("不支持的音频采样格式", "Unsupported audio sample format")
-            )),
+            other => Err(format!("Unsupported audio sample format {other:?}")),
         }
     }
 
@@ -260,35 +313,11 @@ impl Audio {
         let shared = Arc::new(Shared::default());
         let feed = shared.clone();
         let error = shared.clone();
-        let mut playback = Playback::default();
-        let mut last = [0.; 2];
-        let mut from = last;
-        let mut fade = 0f32;
+        let mut renderer = Device::new();
         let stream = device
             .build_output_stream(
                 config,
-                move |out: &mut [T], _| {
-                    if feed.take_update(&mut playback) {
-                        from = last;
-                        fade = 1.;
-                    }
-                    for frame in out.chunks_exact_mut(channels) {
-                        let new = playback.step(rate);
-                        // Smooth abrupt changes (seeks, pauses and hot reloads) over 4 ms.
-                        fade = (fade - 1. / (rate as f32 * 0.004)).max(0.);
-                        for i in 0..2 {
-                            last[i] = from[i] * fade + new[i] * (1. - fade);
-                        }
-                        if channels == 1 {
-                            frame[0] = T::from_sample((last[0] + last[1]) * 0.5);
-                        } else {
-                            frame[0] = T::from_sample(last[0]);
-                            frame[1] = T::from_sample(last[1]);
-                            frame[2..].fill(T::EQUILIBRIUM);
-                        }
-                    }
-                    feed.report(&playback, rate);
-                },
+                move |out: &mut [T], _| renderer.write(&feed, out, channels, rate),
                 move |e| {
                     if !matches!(
                         e.kind(),
@@ -308,16 +337,19 @@ impl Audio {
         })
     }
 
-    pub fn update(
-        &self,
-        tones: Vec<Tone>,
-        length: f64,
-        position: f64,
-        playing: bool,
-        looping: bool,
-    ) {
-        let plan = Playback::prepare(tones, self.rate, length, position, playing, looping);
+    pub fn update(&self, p: &Project, state: &Status) -> Result<(), String> {
+        let plan = Playback::project(p, state, self.rate)?;
         self.shared.publish(plan, self.rate);
+        Ok(())
+    }
+
+    pub fn meters(&self, status: &mut Status) {
+        let mailbox = self.shared.mailbox.lock().unwrap();
+        status.peaks = mailbox.peaks;
+        status.track_peaks.clear();
+        if mailbox.playing {
+            status.track_peaks.extend_from_slice(&mailbox.tracks);
+        }
     }
 
     pub fn at_end(&self, position: f64, length: f64) -> bool {
@@ -340,23 +372,90 @@ impl Audio {
 mod tests {
     use super::*;
 
-    fn tone(start: f64, end: f64) -> Tone {
-        Tone {
-            start,
-            end,
-            midi: 69,
-            velocity: 100,
-            gain_db: 0.,
-            pan: -1.,
-            sound: Sound::Square,
+    fn project() -> Project {
+        crate::format::parse("velto 1\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 1\npattern p 1\nnote 1:1 A4 1\nnote 1:2 B4 2\nend\ntrack t \"T\"\nsound square\npan -1\nclip c 1:1 p\nend\nfinish").unwrap()
+    }
+
+    #[test]
+    fn regional_loop_enters_sustained_note_and_repeats_the_same_samples() {
+        let state = Status {
+            playing: true,
+            looping: true,
+            loop_start: 1.5,
+            loop_end: 1.75,
+            ..Default::default()
+        };
+        let mut plan = Playback::project(&project(), &state, 1000.).unwrap();
+        assert_eq!(plan.frame, 750);
+        assert_eq!(plan.graph.voice_count(), 1);
+        let first: Vec<_> = (0..125).map(|_| plan.step(1000.)).collect();
+        assert!(first.iter().any(|s| s[0] != 0.));
+        assert_eq!(plan.frame, 750);
+        for frame in first {
+            assert_eq!(frame, plan.step(1000.));
         }
+        assert!(plan.playing);
+    }
+
+    #[test]
+    fn click_marks_beats_without_metering_muted_tracks() {
+        let mut p = project();
+        p.tracks[0].mute = true;
+        let state = Status {
+            playing: true,
+            metronome: true,
+            ..Default::default()
+        };
+        let mut plan = Playback::project(&p, &state, 48000.).unwrap();
+        let samples: Vec<_> = (0..26000).map(|_| plan.step(48000.)[0].abs()).collect();
+        let peak = |i| samples[i..i + 1440].iter().copied().fold(0., f32::max);
+        assert!(peak(0) > peak(24000));
+        assert!(peak(24000) > 0.08);
+        assert!(samples[1440..24000].iter().all(|v| *v == 0.));
+    }
+
+    #[test]
+    fn master_gain_changes_output_after_track_meter() {
+        let (audio, mut step) = Audio::without_device(48000.);
+        let project = project();
+        let mut state = Status {
+            playing: true,
+            master_gain: -6.,
+            beat: 0.5,
+            ..Default::default()
+        };
+        audio.update(&project, &state).unwrap();
+        step();
+        audio.meters(&mut state);
+        assert_eq!(state.track_peaks.len(), 1);
+        assert!(state.track_peaks[0][0] > 0.);
+        assert!((state.peaks[0] / state.track_peaks[0][0] - 0.501187).abs() < 0.0001);
+        assert_eq!(state.peaks[1], 0.);
+        state.playing = false;
+        audio.update(&project, &state).unwrap();
+        step();
+        audio.meters(&mut state);
+        assert_eq!(state.peaks, [0.; 2]);
+        assert!(state.track_peaks.is_empty());
     }
 
     #[test]
     fn hot_reload_uses_latest_snapshot_and_skips_busy_mailbox() {
         let feed = Shared::default();
         let mut current = Playback::default();
-        let plan = |pos| Playback::prepare(vec![tone(0., 1.)], 1000., 1., pos, true, true);
+        let plan = |pos| {
+            Playback::project(
+                &project(),
+                &Status {
+                    beat: pos * 2.,
+                    playing: true,
+                    looping: true,
+                    ..Default::default()
+                },
+                1000.,
+            )
+            .unwrap()
+        };
         feed.publish(plan(0.1), 1000.);
         feed.publish(plan(0.2), 1000.);
         let guard = feed.mailbox.lock().unwrap();
@@ -373,29 +472,44 @@ mod tests {
 
     #[test]
     fn seek_into_note_and_loop_across_end() {
-        let mut p = Playback::prepare(
-            vec![tone(0.3, 0.4), tone(0., 0.1)],
+        let mut source = project();
+        source.tracks[0].clips[0].notes[1].length = 3.;
+        let mut p = Playback::project(
+            &source,
+            &Status {
+                beat: 3.9,
+                playing: true,
+                looping: true,
+                ..Default::default()
+            },
             1000.,
-            0.4,
-            0.35,
-            true,
-            true,
-        );
-        assert_eq!(p.voices.len(), 1);
+        )
+        .unwrap();
+        assert_eq!(p.graph.voice_count(), 1);
         let [l, r] = p.step(1000.);
         assert!(l.abs() > 0.01 && r == 0.);
         for _ in 1..50 {
             p.step(1000.);
         }
         assert_eq!(p.frame, 0);
-        assert_eq!(p.voices[0].next, 0);
+
         assert_eq!(p.step(1000.), [0., 0.]);
         assert_ne!(p.step(1000.), [0., 0.]);
     }
 
     #[test]
     fn pause_and_end_do_not_advance() {
-        let mut p = Playback::prepare(vec![], 48000., 1., 0.5, false, false);
+        let mut source = project();
+        source.meter = (2, 4);
+        let mut p = Playback::project(
+            &source,
+            &Status {
+                beat: 1.,
+                ..Default::default()
+            },
+            48000.,
+        )
+        .unwrap();
         p.step(48000.);
         assert_eq!(p.frame, 24000);
         p.playing = true;
@@ -408,12 +522,23 @@ mod tests {
 
     #[test]
     fn chords_are_bounded_and_silence_gap_is_preserved() {
-        let notes = (0..90)
-            .map(|_| tone(0., 0.1))
-            .chain([tone(0.2, 0.3)])
-            .collect();
-        let mut p = Playback::prepare(notes, 1000., 1., 0., true, false);
-        assert_eq!(p.voices.len(), 64);
+        let mut source = project();
+        let notes = &mut source.tracks[0].clips[0].notes;
+        let mut first = notes[0].clone();
+        first.length = 0.2;
+        *notes = vec![first.clone(); 90];
+        first.start = 0.4;
+        notes.push(first);
+        let mut p = Playback::project(
+            &source,
+            &Status {
+                playing: true,
+                ..Default::default()
+            },
+            1000.,
+        )
+        .unwrap();
+        assert_eq!(p.graph.voice_count(), 64);
         for _ in 0..100 {
             assert!(p.step(1000.)[0].abs() <= 1.);
         }

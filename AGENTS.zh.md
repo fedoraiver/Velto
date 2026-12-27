@@ -10,11 +10,11 @@ Issue 和 PR 的标题、正文、评论、评审和回复一律使用英文，�
 
 ## 修改代码
 
-- **工程操作** 在 [engine/src/api.rs](engine/src/api.rs) 的 `Command` 定义参数，用 `#[schemars(description = tr(...))]` 提供中英文说明，在 [engine/src/session.rs](engine/src/session.rs) 实现行为。GUI 操作面板与 MCP 工具清单由 `describe` 生成。新增按钮也要调用同一后端命令，确保 CLI 和 MCP 能完成相同操作。
+- **工程操作** 在 [engine/src/api.rs](engine/src/api.rs) 的 `Command` 定义参数，用 `#[schemars(description = "...")]` 提供英文说明，在 [engine/src/session.rs](engine/src/session.rs) 实现行为。GUI 操作面板与 MCP 工具清单由 `describe` 生成。新增按钮也要调用同一后端命令，确保 CLI 和 MCP 能完成相同操作。
 - **前后端边界** 共享的数据结构和 WebSocket 客户端放在 [protocol/src/lib.rs](protocol/src/lib.rs)。由引擎负责工程读写、监听、播放和撤销。GUI、CLI 和 MCP 通过接口访问这些能力。
 - **文本工程** 修改语法时对照[中文手册](docs/guide.zh.md)和[示例工程](examples/Sketch.velto)。通过接口写入工程时，先核对 `revision` 并校验候选文本，在替换文件前再次核对磁盘原文。外部保存的内容无效时，报告诊断信息。如果之前成功加载过工程，保留最近一次有效的版本。局部编辑保留注释、换行和未涉及的文本。
 - **实时音频** 在控制线程准备播放数据。音频回调保持有界，避免文件读写、网络请求、堆分配和阻塞等待。
-- **语言与设置** 界面默认英文，提供简体中文。翻译用户可见的文本，保持操作名、JSON 字段及工程语法稳定。[settings.rs](engine/src/settings.rs) 写入前核对设置文件自身的内容。本机偏好独立于工程版本号和撤销历史。
+- **语言与设置** 界面默认英文，提供简体中文。源码、测试、诊断和 API 说明统一使用英文。中文界面译文存放在[语言资源](assets/locales/)中，保持操作名、JSON 字段及工程语法稳定。[settings.rs](engine/src/settings.rs) 写入前核对设置文件自身的内容。本机偏好独立于工程版本号和撤销历史。
 
 ## 文件位置
 

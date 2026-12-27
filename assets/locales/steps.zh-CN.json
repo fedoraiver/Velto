@@ -1,0 +1,9 @@
+{
+  "Steps per beat": "每拍步数",
+  "Bar": "小节",
+  "Lowest key": "最低音",
+  "MIDI pitch of the bottom row": "底行音高的 MIDI 编号",
+  "An off-grid note is preserved in this step.": "此步包含不在网格线上的音符，切换时会保留该音符。",
+  "Click to toggle. Right-click for accent.": "单击切换，右键重音。",
+  "Select a clip to edit its steps": "选择一个片段以编辑步进"
+}

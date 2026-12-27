@@ -1,0 +1,19 @@
+{
+  "Tracks": "轨道",
+  "Add track": "添加轨道",
+  "Duplicate track": "复制轨道",
+  "Delete track": "删除轨道",
+  "Add clip": "添加片段",
+  "Duplicate clip": "复制片段",
+  "Delete clip": "删除片段",
+  "Split at nearest bar": "在最近的小节线处分割",
+  "Fit timeline": "适应时间线宽度",
+  "Select a clip to edit its notes": "选择一个片段以编辑音符",
+  "Add note": "添加音符",
+  "Duplicate notes": "复制音符",
+  "Delete notes": "删除音符",
+  "Quantize notes": "量化音符",
+  "Select all notes": "全选音符",
+  "Fit piano roll": "适应钢琴卷帘",
+  "Velocity": "力度"
+}

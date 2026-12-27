@@ -1,10 +1,9 @@
 //! Velto 1. Read one complete revision, then resolve references before publishing it.
-use crate::i18n::tr;
 use crate::model::{Clip, Note, Project, Sound, Track};
 use std::collections::{HashMap, HashSet};
 use std::str::{FromStr, Lines};
 
-const MAX_NOTES: usize = 100_000;
+pub(crate) const MAX_NOTES: usize = 100_000;
 type Parsed<T> = Result<T, String>;
 
 struct Reader<'a> {
@@ -21,20 +20,16 @@ impl<'a> Reader<'a> {
     // Requiring the previous line to be exhausted catches typos in optional fields too.
     fn next(&mut self) -> Parsed<Option<&'a str>> {
         if self.more() {
-            return Err(tr(
-                "命令末尾有多余内容，每条命令请单独占一行",
-                "Unexpected trailing text. Put each command on its own line.",
-            )
-            .into());
+            return Err("Unexpected trailing text. Put each command on its own line.".into());
         }
         for line in self.lines.by_ref() {
             self.at += 1;
             if line.len() > 16 * 1024 {
-                return Err(tr("单行超过 16 KiB", "Line exceeds 16 KiB.").into());
+                return Err("Line exceeds 16 KiB.".into());
             }
             self.rest = line.trim_start();
             if !self.rest.is_empty() && !self.rest.starts_with("//") {
-                return self.word(tr("命令", "command")).map(Some);
+                return self.word("command").map(Some);
             }
         }
         Ok(None)
@@ -44,9 +39,8 @@ impl<'a> Reader<'a> {
         let token = self.rest.split_whitespace().next().unwrap_or("");
         let word = token.split("//").next().unwrap_or("");
         if word.is_empty() || word.contains('"') {
-            return Err(tr(
-                format!("需要{label}，请检查空格和双引号"),
-                format!("Expected {label}. Check the spacing and double quotes."),
+            return Err(format!(
+                "Expected {label}. Check the spacing and double quotes."
             ));
         }
         self.rest = self.rest[word.len()..].trim_start();
@@ -54,16 +48,10 @@ impl<'a> Reader<'a> {
     }
 
     fn id(&mut self) -> Parsed<String> {
-        let id = self.word(tr("标识符", "identifier"))?;
-        if id.len() > 128
-            || id.as_bytes()[0].is_ascii_digit()
-            || id.starts_with('-')
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        {
+        let id = self.word("identifier")?;
+        if !identifier(id) {
             return Err(
-                tr("标识符应以英文字母或下划线开头，只含字母、数字、_ 或 -，最长 128 字节", "Identifiers must start with an ASCII letter or underscore. Use only ASCII letters, digits, underscores and hyphens, up to 128 bytes.").into(),
+                "Identifiers must start with an ASCII letter or underscore. Use only ASCII letters, digits, underscores and hyphens, up to 128 bytes.".into(),
             );
         }
         Ok(id.to_owned())
@@ -73,28 +61,23 @@ impl<'a> Reader<'a> {
         let mut chars = self
             .rest
             .strip_prefix('"')
-            .ok_or(tr(
-                "需要双引号包裹的文本",
-                "Enclose the text in double quotes.",
-            ))?
+            .ok_or("Enclose the text in double quotes.")?
             .chars();
         let mut text = String::new();
         while let Some(c) = chars.next() {
             match c {
                 '"' => {
                     if text.trim().is_empty() {
-                        return Err(tr("文本不能为空", "Text cannot be empty.").into());
+                        return Err("Text cannot be empty.".into());
                     }
                     let tail = chars.as_str();
                     if !tail.is_empty()
                         && !tail.starts_with("//")
                         && !tail.starts_with(char::is_whitespace)
                     {
-                        return Err(tr(
-                            "双引号后请用空格分隔参数",
-                            "Add a space between the closing quote and the next argument.",
-                        )
-                        .into());
+                        return Err(
+                            "Add a space between the closing quote and the next argument.".into(),
+                        );
                     }
                     self.rest = tail.trim_start();
                     return Ok(text);
@@ -102,17 +85,13 @@ impl<'a> Reader<'a> {
                 '\\' => match chars.next() {
                     Some(c @ ('\\' | '"')) => text.push(c),
                     _ => {
-                        return Err(tr(
-                            "只可转义双引号和反斜杠",
-                            "Only double quotes and backslashes can be escaped.",
-                        )
-                        .into());
+                        return Err("Only double quotes and backslashes can be escaped.".into());
                     }
                 },
                 c => text.push(c),
             }
         }
-        Err(tr("缺少结束双引号", "Missing closing double quote.").into())
+        Err("Missing closing double quote.".into())
     }
 
     fn number<T: FromStr + PartialOrd + std::fmt::Display>(
@@ -125,61 +104,50 @@ impl<'a> Reader<'a> {
             .parse()
             .ok()
             .filter(|v| &lo <= v && v <= &hi)
-            .ok_or_else(|| {
-                tr(
-                    format!("{label} 应在 {lo} 到 {hi} 之间"),
-                    format!("{label} must be between {lo} and {hi}."),
-                )
-            })
+            .ok_or_else(|| format!("{label} must be between {lo} and {hi}."))
     }
 
     fn position(&mut self, beats: u32, bars: u32) -> Parsed<f64> {
         let (bar, beat) = self
-            .word(tr("位置", "position"))?
+            .word("position")?
             .split_once(':')
-            .ok_or(tr(
-                "位置格式为 小节:拍，例如 1:2.5",
-                "Use bar:beat for the position, for example 1:2.5.",
-            ))?;
+            .ok_or("Use bar:beat for the position, for example 1:2.5.")?;
         let bar = bar
             .parse::<u32>()
             .ok()
             .filter(|n| (1..=bars).contains(n))
-            .ok_or_else(|| {
-                tr(
-                    format!("小节应在 1 到 {bars} 之间"),
-                    format!("Bar number must be between 1 and {bars}."),
-                )
-            })?;
+            .ok_or_else(|| format!("Bar number must be between 1 and {bars}."))?;
         let beat = beat
             .parse::<f64>()
             .ok()
             .filter(|n| (1.0..f64::from(beats + 1)).contains(n))
-            .ok_or_else(|| {
-                tr(
-                    format!("拍应从 1 开始且小于 {}", beats + 1),
-                    format!("Beat must be at least 1 and less than {}.", beats + 1),
-                )
-            })?;
+            .ok_or_else(|| format!("Beat must be at least 1 and less than {}.", beats + 1))?;
         Ok(f64::from((bar - 1) * beats) + (beat - 1.0))
     }
 
     fn velocity(&mut self) -> Parsed<u8> {
-        if self.more() {
-            self.number(tr("力度", "Velocity"), 1, 127)
+        if self.more() && self.rest.split_whitespace().next() != Some("id") {
+            self.number("Velocity", 1, 127)
         } else {
             Ok(96)
         }
     }
 }
 
+fn identifier(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.as_bytes()[0].is_ascii_digit()
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 fn pitch(name: &str) -> Parsed<u8> {
     let invalid = || {
-        tr(
-            format!("音高「{name}」无效，请使用 C4、F#3、Bb2 或 0–127"),
-            format!(
-                "Invalid pitch '{name}'. Use a note name such as C4, F#3 or Bb2, or a MIDI number from 0 to 127."
-            ),
+        format!(
+            "Invalid pitch '{name}'. Use a note name such as C4, F#3 or Bb2, or a MIDI number from 0 to 127."
         )
     };
     if let Ok(n @ 0..=127) = name.parse::<u8>() {
@@ -212,95 +180,139 @@ fn pitch(name: &str) -> Parsed<u8> {
 struct Pattern {
     line: usize,
     length: f64,
-    notes: Vec<Note>,
+    notes: Vec<(Note, usize)>,
+}
+
+/// Use the parser's stable ordering to map piano-roll indices back to chord and step lines.
+pub fn pattern_data(block: &str, beats: u32) -> Parsed<(f64, Vec<(Note, usize)>)> {
+    let mut reader = Reader {
+        lines: block.lines(),
+        at: 0,
+        rest: "",
+    };
+    reader.next()?;
+    reader.id()?;
+    let parsed = pattern(&mut reader, beats, &mut 0)?;
+    Ok((parsed.length, parsed.notes))
 }
 
 fn pattern(r: &mut Reader, beats: u32, count: &mut usize) -> Parsed<Pattern> {
-    let bars = r.number(tr("pattern 小节数", "Pattern length in bars"), 1, 4096_u32)?;
+    let bars = r.number("Pattern length in bars", 1, 4096_u32)?;
     let length = f64::from(bars * beats);
     let line = r.at;
     let mut notes = Vec::new();
+    let mut ids = HashSet::new();
+    let mut counts = HashMap::new();
     loop {
+        let first = notes.len();
         match r.next()? {
             Some("end") => break,
             Some("note") => {
                 let start = r.position(beats, bars)?;
-                let chord = r.word(tr("音高", "pitch"))?;
-                let duration: f64 = r.word(tr("音长", "note length"))?.parse().map_err(|_| {
-                    tr(
-                        "音长应为正拍数",
-                        "Note length must be a positive number of beats.",
-                    )
-                })?;
+                let chord = r.word("pitch")?;
+                let duration: f64 = r
+                    .word("note length")?
+                    .parse()
+                    .map_err(|_| "Note length must be a positive number of beats.")?;
                 if !duration.is_finite()
                     || duration <= 0.0
                     || start + duration > length + 1e-10
                     || start >= length
                 {
-                    return Err(tr(
-                        "音长应为正拍数，且音符不能超出 pattern",
-                        "Note length must be positive and the note must end within the pattern.",
-                    )
-                    .into());
+                    return Err(
+                        "Note length must be positive and the note must end within the pattern."
+                            .into(),
+                    );
                 }
                 let velocity = r.velocity()?;
                 for name in chord.split('+') {
-                    notes.push(Note {
-                        start,
-                        length: duration.min(length - start),
-                        midi: pitch(name)?,
-                        velocity,
-                    });
+                    notes.push((
+                        Note {
+                            start,
+                            length: duration.min(length - start),
+                            midi: pitch(name)?,
+                            velocity,
+                            ..Default::default()
+                        },
+                        r.at,
+                    ));
                 }
             }
             Some("step") => {
-                let midi = pitch(r.word(tr("音高", "pitch"))?)?;
+                let midi = pitch(r.word("pitch")?)?;
                 let grid = r.text()?;
                 let velocity = r.velocity()?;
                 let cells = grid.chars().filter(|c| !c.is_whitespace());
                 let width = length / cells.clone().count() as f64;
                 for (i, cell) in cells.enumerate() {
                     match cell {
-                        'x' => notes.push(Note {
-                            start: i as f64 * width,
-                            length: width / 2.0,
-                            midi,
-                            velocity,
-                        }),
+                        'x' => notes.push((
+                            Note {
+                                start: i as f64 * width,
+                                length: width / 2.0,
+                                midi,
+                                velocity,
+                                ..Default::default()
+                            },
+                            r.at,
+                        )),
                         '.' => (),
                         _ => {
-                            return Err(tr(
-                                "step 只允许小写 x、点和空白",
-                                "A step grid can contain only lowercase x, dots and whitespace.",
-                            )
-                            .into());
+                            return Err(
+                                "A step grid can contain only lowercase x, dots and whitespace."
+                                    .into(),
+                            );
                         }
                     }
                 }
             }
             Some(key) => {
-                return Err(tr(
-                    format!("pattern 中不能使用「{key}」，请检查是否漏写 end"),
-                    format!("Unexpected '{key}' inside a pattern. Check for a missing 'end'."),
+                return Err(format!(
+                    "Unexpected '{key}' inside a pattern. Check for a missing 'end'."
                 ));
             }
             None => {
-                return Err(tr(
-                    format!("第 {line} 行的 pattern 缺少 end"),
-                    format!("Pattern opened on line {line} is missing 'end'."),
-                ));
+                return Err(format!("Pattern opened on line {line} is missing 'end'."));
             }
         }
         if *count + notes.len() > MAX_NOTES {
-            return Err(tr(
-                "源音符超过 100000 个",
-                "Patterns contain more than 100,000 notes in total.",
-            )
-            .into());
+            return Err("Patterns contain more than 100,000 notes in total.".into());
+        }
+        let explicit = if r.more() {
+            if r.word("note option")? != "id" {
+                return Err("Expected an optional note ID.".into());
+            }
+            Some(r.id()?)
+        } else {
+            None
+        };
+        for (index, (note, _)) in notes[first..].iter_mut().enumerate() {
+            // Legacy source needs no migration. Editing writes the original local
+            // key explicitly so a move or change of pitch never rekeys that event.
+            let id = if let Some(key) = &explicit {
+                if index == 0 {
+                    key.clone()
+                } else {
+                    format!("{key}_c{index}")
+                }
+            } else {
+                let key = format!("n{:x}_{:x}", note.midi, note.start.to_bits());
+                let number = counts.entry(key.clone()).or_insert(0usize);
+                *number += 1;
+                if *number == 1 {
+                    key
+                } else {
+                    format!("{key}_d{number}")
+                }
+            };
+            if !ids.insert(id.clone()) {
+                return Err(format!("Duplicate note ID '{id}' in pattern."));
+            }
+            note.id = id;
         }
     }
     *count += notes.len();
-    notes.sort_by(|a, b| a.start.total_cmp(&b.start));
+    notes.sort_by(|(a, _), (b, _)| a.start.total_cmp(&b.start));
     Ok(Pattern {
         line,
         length,
@@ -310,6 +322,7 @@ fn pattern(r: &mut Reader, beats: u32, count: &mut usize) -> Parsed<Pattern> {
 
 struct Placement {
     id: String,
+    uid: String,
     pattern: String,
     start: f64,
     repeat: usize,
@@ -334,6 +347,7 @@ fn track(
         pan: 0.0,
         mute: false,
         solo: false,
+        output: None,
         clips: Vec::new(),
     };
     let mut seen = HashSet::new();
@@ -341,98 +355,94 @@ fn track(
     let mut placements = Vec::new();
     loop {
         let Some(key) = r.next()? else {
-            return Err(tr(
-                format!("第 {} 行的 track 缺少 end", track.line),
-                format!("Track opened on line {} is missing 'end'.", track.line),
+            return Err(format!(
+                "Track opened on line {} is missing 'end'.",
+                track.line
             ));
         };
         if key != "clip" && !seen.insert(key) {
-            return Err(tr(
-                format!("重复属性 {key}"),
-                format!("Duplicate track property '{key}'."),
-            ));
+            return Err(format!("Duplicate track property '{key}'."));
         }
         match key {
             "end" => return Ok((track, placements)),
-            "gain" => track.gain_db = r.number(tr("增益 (dB)", "Gain (dB)"), -90.0, 12.0)?,
-            "pan" => track.pan = r.number(tr("声像", "Pan"), -1.0, 1.0)?,
+            "gain" => track.gain_db = r.number("Gain (dB)", -90.0, 12.0)?,
+            "pan" => track.pan = r.number("Pan", -1.0, 1.0)?,
+            "output" => {
+                let target = r.word("output track ID or @master")?;
+                track.output = (target != "@master").then(|| target.to_owned());
+            }
             "mute" => {
                 track.mute = r
                     .word("mute")?
                     .parse()
-                    .map_err(|_| tr("mute 只能为 true 或 false", "'mute' must be true or false."))?
+                    .map_err(|_| "'mute' must be true or false.")?
             }
             "solo" => {
                 track.solo = r
                     .word("solo")?
                     .parse()
-                    .map_err(|_| tr("solo 只能为 true 或 false", "'solo' must be true or false."))?
+                    .map_err(|_| "'solo' must be true or false.")?
             }
             "sound" => {
-                track.sound = match r.word(tr("音色", "sound"))? {
+                track.sound = match r.word("sound")? {
                     "sine" => Sound::Sine,
                     "triangle" => Sound::Triangle,
                     "saw" => Sound::Saw,
                     "square" => Sound::Square,
                     "noise" => Sound::Noise,
                     _ => {
-                        return Err(tr(
-                            "音色应为 sine、triangle、saw、square 或 noise",
-                            "Choose sine, triangle, saw, square or noise for 'sound'.",
-                        )
-                        .into());
+                        return Err(
+                            "Choose sine, triangle, saw, square or noise for 'sound'.".into()
+                        );
                     }
                 }
             }
             "color" => {
                 let rgb = r
-                    .word(tr("颜色", "color"))?
+                    .word("color")?
                     .strip_prefix('#')
                     .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
                     .and_then(|s| u32::from_str_radix(s, 16).ok())
-                    .ok_or(tr("颜色格式为 #RRGGBB", "Use #RRGGBB for the track color."))?;
+                    .ok_or("Use #RRGGBB for the track color.")?;
                 track.color = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
             }
             "clip" => {
                 *count += 1;
                 if *count > 20_000 {
-                    return Err(tr(
-                        "工程超过 20000 个 clip",
-                        "Project exceeds the limit of 20,000 clips.",
-                    )
-                    .into());
+                    return Err("Project exceeds the limit of 20,000 clips.".into());
                 }
                 let id = r.id()?;
                 if !ids.insert(id.clone()) {
-                    return Err(tr(
-                        format!("轨道内重复的 clip 标识符 {id}"),
-                        format!("Duplicate clip ID '{id}' in this track."),
-                    ));
+                    return Err(format!("Duplicate clip ID '{id}' in this track."));
                 }
                 let start = r.position(beats, bars)?;
                 let pattern = r.id()?;
-                let (mut repeat, mut transpose) = (None, None);
+                let (mut repeat, mut transpose, mut uid) = (None, None, None);
                 while r.more() {
-                    match r.word(tr("clip 选项", "clip option"))? {
+                    match r.word("clip option")? {
                         "repeat" if repeat.is_none() => {
-                            repeat = Some(r.number(tr("重复次数", "Repeat count"), 1, 256)?)
+                            repeat = Some(r.number("Repeat count", 1, 256)?)
                         }
                         "transpose" if transpose.is_none() => {
-                            transpose = Some(r.number(
-                                tr("移调", "Transposition in semitones"),
-                                -127,
-                                127,
-                            )?)
+                            transpose = Some(r.number("Transposition in semitones", -127, 127)?)
+                        }
+                        "uid" if uid.is_none() => {
+                            let value = r.word("clip UID")?;
+                            if !value
+                                .split_once(':')
+                                .is_some_and(|(track, clip)| identifier(track) && identifier(clip))
+                            {
+                                return Err("Use origin_track:origin_clip for a clip UID.".into());
+                            }
+                            uid = Some(value.to_owned());
                         }
                         other => {
-                            return Err(tr(
-                                format!("未知或重复的 clip 选项 {other}"),
-                                format!("Unknown or duplicate clip option '{other}'."),
-                            ));
+                            return Err(format!("Unknown or duplicate clip option '{other}'."));
                         }
                     }
                 }
                 placements.push(Placement {
+                    uid: uid.unwrap_or_else(|| format!("{}:{id}", track.id)),
                     id,
                     pattern,
                     start,
@@ -442,9 +452,8 @@ fn track(
                 });
             }
             _ => {
-                return Err(tr(
-                    format!("track 中不能使用「{key}」，请检查是否漏写 end"),
-                    format!("Unexpected '{key}' inside a track. Check for a missing 'end'."),
+                return Err(format!(
+                    "Unexpected '{key}' inside a track. Check for a missing 'end'."
                 ));
             }
         }
@@ -452,70 +461,52 @@ fn track(
 }
 
 fn read(r: &mut Reader) -> Parsed<Project> {
-    if r.next()? != Some("velto") || r.word(tr("版本号", "version number"))? != "1" {
-        return Err(tr(
-            "第一条命令必须是 velto 1",
-            "The first command must be 'velto 1'.",
-        )
-        .into());
+    let lines = r.lines.clone();
+    if r.next()? != Some("velto") || r.word("version number")? != "1" {
+        return Err("The first command must be 'velto 1'.".into());
     }
     let (mut title, mut tempo, mut meter, mut bars) = (None, None, None, None);
     for _ in 0..4 {
         match r.next()? {
             Some("title") if title.is_none() => title = Some(r.text()?),
             Some("tempo") if tempo.is_none() => {
-                tempo = Some(r.number(tr("速度 BPM", "Tempo (BPM)"), 20.0, 400.0)?)
+                tempo = Some(r.number("Tempo (BPM)", 20.0, 400.0)?)
             }
             Some("bars") if bars.is_none() => {
-                bars = Some(r.number(tr("工程小节数", "Project length in bars"), 1, 4096)?)
+                bars = Some(r.number("Project length in bars", 1, 4096)?)
             }
             Some("meter") if meter.is_none() => {
                 let (n, d) = r
-                    .word(tr("拍号", "time signature"))?
+                    .word("time signature")?
                     .split_once('/')
-                    .ok_or(tr("拍号格式为 4/4", "Use a time signature such as 4/4."))?;
+                    .ok_or("Use a time signature such as 4/4.")?;
                 let n = n
                     .parse::<u32>()
                     .ok()
                     .filter(|n| (1..=32).contains(n))
-                    .ok_or(tr(
-                        "拍号分子应为 1 到 32",
-                        "The time signature numerator must be between 1 and 32.",
-                    ))?;
+                    .ok_or("The time signature numerator must be between 1 and 32.")?;
                 let d = d
                     .parse::<u32>()
                     .ok()
                     .filter(|d| [1, 2, 4, 8, 16].contains(d))
-                    .ok_or(tr(
-                        "拍号分母应为 1、2、4、8 或 16",
-                        "The time signature denominator must be 1, 2, 4, 8 or 16.",
-                    ))?;
+                    .ok_or("The time signature denominator must be 1, 2, 4, 8 or 16.")?;
                 meter = Some((n, d));
             }
             Some(other) => {
-                return Err(tr(
-                    format!(
-                        "重复或未知的头字段 {other}，开头需要 title、tempo、meter 和 bars 各一条"
-                    ),
-                    format!(
-                        "Duplicate or unknown header field '{other}'. Specify title, tempo, meter and bars exactly once each."
-                    ),
+                return Err(format!(
+                    "Duplicate or unknown header field '{other}'. Specify title, tempo, meter and bars exactly once each."
                 ));
             }
             None => {
-                return Err(tr(
-                    "工程头不完整，需要 title、tempo、meter 和 bars",
-                    "Incomplete header. Specify title, tempo, meter and bars.",
-                )
-                .into());
+                return Err("Incomplete header. Specify title, tempo, meter and bars.".into());
             }
         }
     }
     let mut project = Project {
-        title: title.ok_or(tr("缺少 title", "Missing 'title'."))?,
-        tempo: tempo.ok_or(tr("缺少 tempo", "Missing 'tempo'."))?,
-        meter: meter.ok_or(tr("缺少 meter", "Missing 'meter'."))?,
-        bars: bars.ok_or(tr("缺少 bars", "Missing 'bars'."))?,
+        title: title.ok_or("Missing 'title'.")?,
+        tempo: tempo.ok_or("Missing 'tempo'.")?,
+        meter: meter.ok_or("Missing 'meter'.")?,
+        bars: bars.ok_or("Missing 'bars'.")?,
         sections: Vec::new(),
         tracks: Vec::new(),
     };
@@ -526,118 +517,103 @@ fn read(r: &mut Reader) -> Parsed<Project> {
     loop {
         match r.next()? {
             Some("section") => {
-                let bar = r.number(tr("段落起始小节", "Section start bar"), 1, project.bars)?;
+                let bar = r.number("Section start bar", 1, project.bars)?;
                 if !sections.insert(bar) {
-                    return Err(tr(
-                        format!("第 {bar} 小节已有段落标记"),
-                        format!("Bar {bar} already has a section marker."),
-                    ));
+                    return Err(format!("Bar {bar} already has a section marker."));
                 }
                 project.sections.push((bar, r.text()?));
             }
             Some("pattern") => {
                 let id = r.id()?;
                 if patterns.contains_key(&id) {
-                    return Err(tr(
-                        format!("重复的 pattern 标识符 {id}"),
-                        format!("Duplicate pattern ID '{id}'."),
-                    ));
+                    return Err(format!("Duplicate pattern ID '{id}'."));
                 }
                 patterns.insert(id, pattern(r, beats, &mut note_count)?);
             }
             Some("track") => {
                 if tracks.len() >= 1024 {
-                    return Err(tr(
-                        "轨道超过 1024 条",
-                        "Project exceeds the limit of 1,024 tracks.",
-                    )
-                    .into());
+                    return Err("Project exceeds the limit of 1,024 tracks.".into());
                 }
                 let id = r.id()?;
                 if !ids.insert(id.clone()) {
-                    return Err(tr(
-                        format!("重复的 track 标识符 {id}"),
-                        format!("Duplicate track ID '{id}'."),
-                    ));
+                    return Err(format!("Duplicate track ID '{id}'."));
                 }
                 tracks.push(track(r, id, beats, project.bars, &mut clip_count)?);
             }
             Some("finish") => break,
             Some(other) => {
-                return Err(tr(
-                    format!("未知顶级命令 {other}"),
-                    format!("Unknown top-level command '{other}'."),
-                ));
+                return Err(format!("Unknown top-level command '{other}'."));
             }
             None => {
-                return Err(tr(
-                    "工程末尾缺少 finish",
-                    "Missing 'finish' at the end of the project.",
-                )
-                .into());
+                return Err("Missing 'finish' at the end of the project.".into());
             }
         }
     }
     if r.next()?.is_some() {
-        return Err(tr("finish 后不能再写命令", "Commands cannot follow 'finish'.").into());
+        return Err("Commands cannot follow 'finish'.".into());
     }
     if tracks.is_empty() {
-        return Err(tr(
-            "工程需要至少一条 track",
-            "A project must contain at least one track.",
-        )
-        .into());
+        return Err("A project must contain at least one track.".into());
     }
     project.sections.sort_by_key(|s| s.0);
 
     // Resolve forward references in a second pass. A repeated pattern is a single selectable clip.
     let mut total = 0;
+    let mut placements_seen = HashSet::new();
     for (mut track, placements) in tracks {
         for p in placements {
             r.at = p.line;
-            let src = patterns.get(&p.pattern).ok_or_else(|| {
-                tr(
-                    format!("找不到 pattern {}", p.pattern),
-                    format!("Unknown pattern '{}'.", p.pattern),
-                )
-            })?;
+            if !placements_seen.insert(p.uid.clone()) {
+                return Err(format!("Duplicate clip UID '{}'.", p.uid));
+            }
+            let src = patterns
+                .get(&p.pattern)
+                .ok_or_else(|| format!("Unknown pattern '{}'.", p.pattern))?;
             let length = src.length * p.repeat as f64;
             if p.start + length > project.beats() {
-                return Err(tr(
-                    format!("clip {} 超出工程长度", p.id),
-                    format!("Clip '{}' extends beyond the end of the project.", p.id),
+                return Err(format!(
+                    "Clip '{}' extends beyond the end of the project.",
+                    p.id
                 ));
             }
             let count = src.notes.len() * p.repeat;
             total += count;
             if total > MAX_NOTES {
-                return Err(tr(
-                    "展开后音符超过 100000 个",
-                    "Expanding all clips would exceed 100,000 notes.",
-                )
-                .into());
+                return Err("Expanding all clips would exceed 100,000 notes.".into());
             }
             let mut notes = Vec::with_capacity(count);
+            let mut instances = HashSet::new();
             for i in 0..p.repeat {
-                for n in &src.notes {
+                for (n, _) in &src.notes {
                     let midi = i16::from(n.midi) + p.transpose;
                     if !(0..=127).contains(&midi) {
-                        return Err(tr(
-                            format!("clip {} 移调后音高超出 0–127", p.id),
-                            format!(
-                                "Transposing clip '{}' would put a note outside the MIDI range of 0 to 127.",
-                                p.id
-                            ),
+                        return Err(format!(
+                            "Transposing clip '{}' would put a note outside the MIDI range of 0 to 127.",
+                            p.id
                         ));
                     }
+                    let token = if i == 0 {
+                        n.id.clone()
+                    } else {
+                        format!("{}_r{i}", n.id)
+                    };
+                    if token.len() > 128 || !instances.insert(token.clone()) {
+                        return Err(
+                            "Expanded note IDs must be unique and at most 128 bytes.".into()
+                        );
+                    }
                     notes.push(Note {
+                        id: format!("{}:{token}", p.uid),
+                        source_id: format!("{}:{}", p.pattern, n.id),
                         start: n.start + src.length * i as f64,
                         midi: midi as u8,
-                        ..*n
+                        length: n.length,
+                        velocity: n.velocity,
                     });
                 }
             }
             track.clips.push(Clip {
+                uid: p.uid,
                 id: p.id,
                 pattern: p.pattern,
                 line: p.line,
@@ -649,28 +625,28 @@ fn read(r: &mut Reader) -> Parsed<Project> {
         }
         project.tracks.push(track);
     }
+    if let Err((line, reason)) = crate::audio::validate_routing(&project) {
+        // The graph identifies the offending track. Highlight its output argument.
+        r.at = lines
+            .skip(line)
+            .take_while(|row| row.split("//").next().unwrap().trim() != "end")
+            .position(|row| row.split_whitespace().next() == Some("output"))
+            .map_or(line, |i| line + i + 1);
+        return Err(reason);
+    }
     Ok(project)
 }
 
 pub fn parse(source: &str) -> Result<Project, String> {
     if source.len() > 4 * 1024 * 1024 {
-        return Err(tr(
-            "第 1 行：工程文件超过 4 MiB",
-            "Line 1: Project file exceeds 4 MiB.",
-        )
-        .into());
+        return Err("Line 1: Project file exceeds 4 MiB.".into());
     }
     let mut r = Reader {
         lines: source.strip_prefix('\u{feff}').unwrap_or(source).lines(),
         at: 0,
         rest: "",
     };
-    read(&mut r).map_err(|message| {
-        tr(
-            format!("第 {} 行：{message}", r.at.max(1)),
-            format!("Line {}: {message}", r.at.max(1)),
-        )
-    })
+    read(&mut r).map_err(|message| format!("Line {}: {message}", r.at.max(1)))
 }
 
 #[cfg(test)]
@@ -678,13 +654,13 @@ mod tests {
     use super::*;
 
     const SOURCE: &str = r#"velto 1
-title "鼓 // \"铜\" \\ 空间" // trailing comment
+title "Drum // \"Brass\" \\ Room" // trailing comment
 meter 3/8
 tempo 120
 bars 4
 section 3 "B"
 section 1 "A"
-track keys "电钢"
+track keys "Electric piano"
     color #12ABef
     sound triangle
     gain -12.5
@@ -701,7 +677,7 @@ finish"#;
     #[test]
     fn forward_refs_and_relative_beats() {
         let p = parse(&format!("\u{feff}{}\r\n", SOURCE.replace('\n', "\r\n"))).unwrap();
-        assert_eq!(p.title, "鼓 // \"铜\" \\ 空间");
+        assert_eq!(p.title, "Drum // \"Brass\" \\ Room");
         assert_eq!(p.sections, [(1, "A".to_owned()), (3, "B".to_owned())]);
         assert_eq!((p.beats(), p.seconds_per_beat()), (12.0, 0.25));
         let t = &p.tracks[0];
@@ -725,17 +701,12 @@ finish"#;
     }
 
     #[test]
-    fn diagnostics_follow_the_request_language() {
-        use crate::i18n::{Lang, with_lang};
+    fn diagnostics_identify_the_invalid_field() {
         let source = SOURCE.replace("tempo 120", "tempo NaN");
-        let error = || parse(&source).unwrap_err();
-        let english = "Line 4: Tempo (BPM) must be between 20 and 400.";
-        assert_eq!(error(), english);
         assert_eq!(
-            with_lang(Lang::Zh, error),
-            "第 4 行：速度 BPM 应在 20 到 400 之间"
+            parse(&source).unwrap_err(),
+            "Line 4: Tempo (BPM) must be between 20 and 400."
         );
-        assert_eq!(error(), english);
     }
 
     #[test]

@@ -1,4 +1,288 @@
 //! Narrow source edits keep comments, CRLF, property order and untouched blocks byte-for-byte.
+mod clips;
+mod notes;
+
+pub use clips::clip;
+pub use notes::{note, note_batch};
+
+use crate::{
+    api::{TrackAction, TrackEdit},
+    model::{Clip, Project, Track},
+};
+use std::{collections::HashSet, ops::Range};
+
+pub struct Edit {
+    pub source: String,
+    pub select: Option<(String, Option<String>)>,
+}
+
+// All coordinates refer to the same immutable revision. Apply non-overlapping patches
+// in source order so a batch of note edits copies the document only once.
+struct Text<'a> {
+    lines: Vec<&'a str>,
+    patches: Vec<(Range<usize>, String)>,
+    newline: &'static str,
+    beats: u32,
+    patterns: HashSet<String>,
+}
+
+impl<'a> Text<'a> {
+    fn new(source: &'a str, project: &Project) -> Self {
+        // Source locations in the model are one-based.
+        let lines = std::iter::once("")
+            .chain(source.split_inclusive('\n'))
+            .collect();
+        Self {
+            lines,
+            patches: Vec::new(),
+            newline: if source.contains("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            },
+            beats: project.meter.0,
+            patterns: HashSet::new(),
+        }
+    }
+
+    fn end(&self, line: usize) -> usize {
+        (line + 1..self.lines.len())
+            .find(|&i| code(self.lines[i]) == "end")
+            .unwrap()
+    }
+
+    fn insert(&mut self, line: usize, text: String) {
+        self.patches.push((line..line, text));
+    }
+
+    fn replace(&mut self, line: usize, body: &str) {
+        self.patches
+            .push((line..line + 1, replace_body(self.lines[line], body)));
+    }
+
+    fn finish(mut self, select: Option<(String, Option<String>)>) -> Edit {
+        self.patches.sort_by_key(|(r, _)| (r.start, r.end));
+        let mut source = String::new();
+        let mut start = 1;
+        for (range, patch) in self.patches {
+            source.extend(self.lines[start..range.start].iter().copied());
+            source.push_str(&patch);
+            start = range.end;
+        }
+        source.extend(self.lines[start..].iter().copied());
+        Edit { source, select }
+    }
+
+    fn position(&self, start: f64) -> String {
+        let beats = f64::from(self.beats);
+        format!(
+            "{}:{}",
+            (start / beats).floor() as u32 + 1,
+            start % beats + 1.
+        )
+    }
+}
+
+// The first token and the last argument on unquoted commands end before a comment.
+fn code(line: &str) -> &str {
+    line.split_once("//").map_or(line, |(head, _)| head).trim()
+}
+
+fn replace_body(line: &str, body: &str) -> String {
+    if body.is_empty() && !line.contains("//") {
+        return String::new();
+    }
+    let start = line.len() - line.trim_start().len();
+    format!(
+        "{}{body}{}",
+        &line[..start],
+        &line[start + code(line).len()..]
+    )
+}
+
+fn new_id<'a>(prefix: &str, ids: impl Iterator<Item = &'a str>) -> String {
+    let used = ids.collect::<HashSet<_>>();
+    (1..)
+        .map(|i| format!("{prefix}{i}"))
+        .find(|id| !used.contains(id.as_str()))
+        .unwrap()
+}
+
+fn find_track<'a>(project: &'a Project, id: &str) -> Result<&'a Track, String> {
+    project
+        .tracks
+        .iter()
+        .find(|t| t.id == id)
+        .ok_or_else(|| "Unknown track.".into())
+}
+
+fn find_clip<'a>(track: &'a Track, id: &str) -> Result<&'a Clip, String> {
+    track
+        .clips
+        .iter()
+        .find(|c| c.id == id || c.uid == id)
+        .ok_or_else(|| "Unknown clip.".into())
+}
+
+pub(crate) fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, String> {
+    use TrackAction::*;
+    let mut text = Text::new(source, project);
+    let existing = match (edit.action == Add, edit.track.as_deref()) {
+        (true, None) => None,
+        (false, Some(id)) => Some(find_track(project, id)?),
+        _ => return Err("Omit track for add. Other actions require a track ID.".into()),
+    };
+    let changed = edit.name.is_some()
+        || edit.color.is_some()
+        || edit.sound.is_some()
+        || edit.output.is_some()
+        || edit.position.is_some();
+    if edit.action == Delete {
+        if changed {
+            return Err("Delete only accepts a track ID.".into());
+        }
+        if project.tracks.len() == 1 {
+            return Err("Keep at least one track in the project.".into());
+        }
+        let track = existing.unwrap();
+        if project
+            .tracks
+            .iter()
+            .any(|t| t.output.as_ref() == Some(&track.id))
+        {
+            return Err("Reroute incoming tracks before deleting their destination.".into());
+        }
+        let line = track.line;
+        let end = text.end(line);
+        // Preserve comments, including a trailing comment after a quoted name with slashes.
+        let mut comments = String::new();
+        for (i, row) in text.lines[line..=end].iter().enumerate() {
+            let tail = if i == 0 {
+                &row[row.find('"').unwrap() + quoted(&track.name).len()..]
+            } else {
+                row
+            };
+            if let Some(start) = tail.find("//") {
+                comments.push_str(&tail[start..]);
+            }
+        }
+        text.patches.push((line..end + 1, comments));
+        return Ok(text.finish(None));
+    }
+    if edit.action == Update && !changed {
+        return Err("Specify at least one track property.".into());
+    }
+    if edit
+        .name
+        .as_ref()
+        .is_some_and(|s| s.trim().is_empty() || s.contains(['\n', '\r']))
+    {
+        return Err("A track name must be nonempty and fit on one line.".into());
+    }
+    if let Some(value) = &edit.sound
+        && !matches!(
+            value.as_str(),
+            "sine" | "triangle" | "saw" | "square" | "noise"
+        )
+    {
+        return Err("Choose sine, triangle, saw, square or noise for sound.".into());
+    }
+    if let Some(value) = &edit.color
+        && !(value.len() == 7
+            && value.starts_with('#')
+            && value[1..].bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        return Err("Use #RRGGBB for the track color.".into());
+    }
+    let tracks = &project.tracks;
+    if let Some(target) = &edit.output
+        && target != "@master"
+        && !tracks.iter().any(|t| t.id == *target)
+    {
+        return Err("Choose an existing destination track or @master.".into());
+    }
+    let id = if edit.action == Update {
+        existing.unwrap().id.clone()
+    } else {
+        let origins = tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter_map(|c| c.uid.split_once(':').map(|p| p.0));
+        new_id("track", tracks.iter().map(|t| t.id.as_str()).chain(origins))
+    };
+    let mut block = if let Some(t) = existing {
+        let mut block = text.lines[t.line..=text.end(t.line)].concat();
+        let name = edit
+            .name
+            .or_else(|| (edit.action == Duplicate).then(|| format!("{} copy", t.name)));
+        if let Some(name) = name {
+            let start = block.find('"').unwrap();
+            block.replace_range(start..start + quoted(&t.name).len(), &quoted(&name));
+        }
+        if edit.action == Duplicate {
+            block = block
+                .split_inclusive('\n')
+                .map(|line| {
+                    if code(line).split_whitespace().next() == Some("clip") {
+                        replace_body(line, &clips::without_uid(code(line)))
+                    } else {
+                        line.to_owned()
+                    }
+                })
+                .collect();
+            let start = block.len() - block.trim_start()["track".len()..].trim_start().len();
+            block.replace_range(start..start + t.id.len(), &id);
+        }
+        block
+    } else {
+        let name = edit
+            .name
+            .unwrap_or_else(|| format!("Track {}", tracks.len() + 1));
+        let nl = text.newline;
+        format!("track {id} {}{nl}end{nl}", quoted(&name))
+    };
+    for (key, value) in [
+        ("sound", edit.sound),
+        ("color", edit.color),
+        ("output", edit.output),
+    ] {
+        if let Some(value) = value {
+            property(&mut block, Some(1), key, &value);
+        }
+    }
+    let current = existing.and_then(|t| tracks.iter().position(|x| x.id == t.id));
+    let position = edit.position.unwrap_or_else(|| match edit.action {
+        Add => tracks.len(),
+        Duplicate => current.unwrap() + 1,
+        _ => current.unwrap(),
+    });
+    let moving = edit.action == Update;
+    if position >= tracks.len() + usize::from(!moving) {
+        return Err("Track position is outside the track list.".into());
+    }
+    let at = if position == tracks.len() || (moving && position > current.unwrap()) {
+        text.end(tracks[position.min(tracks.len() - 1)].line) + 1
+    } else {
+        tracks[position].line
+    };
+    if moving {
+        let line = existing.unwrap().line;
+        text.patches.push((line..text.end(line) + 1, String::new()));
+    }
+    text.insert(at, block);
+    let selected = (!moving).then(|| {
+        (
+            id,
+            existing.and_then(|t| t.clips.first().map(|c| c.id.clone())),
+        )
+    });
+    Ok(text.finish(selected))
+}
+
 pub fn property(source: &mut String, track_line: Option<usize>, key: &str, value: &str) {
     let mut offset = 0;
     let mut insert_at = 0;

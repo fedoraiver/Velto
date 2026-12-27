@@ -10,13 +10,13 @@ All three clients send JSON to the engine at `ws://127.0.0.1:47351/v1` by defaul
 
 | Client | Connection lifetime | Where results go |
 | --- | --- | --- |
-| [GUI](../../ui/src/remote.rs) | A background worker keeps one WebSocket open. It calls `sync` and obtains the localized `describe` catalog before publishing the first snapshot. | `Event::Snapshot` updates the display. `Event::Response` supplies command output. `Event::Preferences` updates language and catalog. |
+| [GUI](../../ui/src/remote.rs) | A background worker keeps one WebSocket open. It obtains the English `describe` catalog and calls `sync` before publishing the first snapshot. | `Event::Snapshot` updates the display. `Event::Response` supplies command output. `Event::Preferences` updates language and catalog. |
 | [CLI](../../cli/src/main.rs) | One connection per forwarded command. Pass a JSON object or `-` to read it from stdin. | Prints one JSON reply to stdout. A failed command returns a nonzero exit code. |
 | [MCP](../../cli/src/mcp.rs) | The client starts `velto mcp` and exchanges one JSON-RPC message per line over stdio. Each forwarded tool request opens its own WebSocket. | `tools/list` obtains the engine catalog. `tools/call` puts the serialized reply in `result.content[0].text` and reports failure with `isError`. |
 
 The GUI Actions panel, CLI, and MCP bridge use [command](../../protocol/src/lib.rs) to insert the operation name as `op`. Supplying a second `op` inside the arguments is rejected. A direct WebSocket client includes `op` itself. The guide shows [the same seek request in each client](../guide.md).
 
-Send one JSON object per WebSocket text message. The [connection handler](../../engine/src/main.rs) removes the optional top-level `lang` (`"en"` or `"zh"`) before decoding the command. It overrides the language for that request only. Each connection waits for a reply before processing its next request.
+Send a single JSON object per WebSocket text message. The [connection handler](../../engine/src/main.rs) decodes a command and waits for its reply before processing the next message. The tool catalog and diagnostics always use English.
 
 ## Choosing a read operation
 
@@ -27,7 +27,7 @@ Send one JSON object per WebSocket text message. The [connection handler](../../
 | Transport or selection | `status` | Inspect playback, selection, undo availability, and audio errors without fetching the arrangement. |
 | Repeated refresh | `sync` with `since` | A matching revision gives `document: null`. Keep the cached document and still apply `status`, `settings`, `settings_file`, and `settings_error`. Omit `since` for a full snapshot. |
 
-With no pending commands the GUI worker waits up to 33 ms during playback or 100 ms while idle before polling again. A language or settings error change triggers a catalog refresh. The worker requests a full document if necessary to refresh translated diagnostics at the same revision.
+With no pending commands the GUI worker waits up to 33 ms during playback or 100 ms while idle before polling again. Changes to preferences update UI translations, desktop settings and the recent project list.
 
 ## Files, hardware, and trust
 

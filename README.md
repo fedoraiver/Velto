@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-[Documentation](docs/README.md) · [Studio tour](docs/studio.md) · [User guide](docs/guide.md) · [Module map](docs/codebase/STRUCTURE.md)
+[Documentation](docs/README.md) · [Studio tour](docs/studio.md) · [User guide](docs/guide.md) · [Automation](docs/automation.md) · [Module map](docs/codebase/STRUCTURE.md)
 
 Velto is a digital audio workstation prototype written in Rust. One UTF-8 text file holds your entire project. Edit notes and arrangements in a text editor, or let an AI assistant work on the project through MCP. The GUI, CLI, and MCP connect to one engine and share the selection, playhead, and undo history.
 
@@ -43,11 +43,11 @@ The end-to-end test requires Python 3.10 or later. It checks that GUI, CLI, and 
 | --- | --- |
 | [engine](engine/) | Project parsing, hot reload, command handling, and synthesizer preview |
 | [protocol](protocol/) | Shared data types and WebSocket client |
-| [ui](ui/) | Bevy and egui interface |
+| [ui](ui/) | Dockable egui panels and native eframe windows |
 | [cli](cli/) | Command-line client and MCP stdio server |
 | [docs](docs/README.md) | Studio controls, project syntax, architecture, and module reference |
 | [assets](assets/) | Icons, wordmarks, and design assets |
 | [tools](tools/) | Launcher and verification scripts |
 | [examples](examples/) | Example projects |
 
-Velto supports playback through its built-in synthesizer. Recording, third-party plugins, and audio export are still unavailable. See the [development guidelines](AGENTS.md) for the bilingual documentation workflow. After installing the documentation dependencies, run `python .\tools\doc_sync.py` to check all pairs.
+Edit notes in the piano roll or step sequencer, route tracks through the mixer, and export WAV or MIDI files. Velto supports MIDI file import. Recording and third-party plug-ins are still unavailable. See the [development guidelines](AGENTS.md) for the bilingual documentation workflow. After installing the documentation dependencies, run `python .\tools\doc_sync.py` to check all pairs.

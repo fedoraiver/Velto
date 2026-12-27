@@ -8,7 +8,7 @@ export async function check(root, baseline, deps, hooks = {}) {
   const before = environment(root, baseline.scope), reads = {}, parsed = new Map(), problems = [], externalLinks = [], inbound = [];
   const docs = inventory(root, baseline.scope);
   const baseBefore = comparisonBase(root, baseline);
-  if (baseBefore.status !== 'current') problems.push({ code: 'base_moved', message: '显式比较基点已迁移；必须创建新会话', comparisonBase: baseBefore });
+  if (baseBefore.status !== 'current') problems.push({ code: 'base_moved', message: 'The explicit comparison base moved. Start a new session.', comparisonBase: baseBefore });
   const scopedPaths = new Set(docs.filter(d => d.inScope).map(d => d.path));
   const checkedSources = new Set();
   const read = relative => {
@@ -17,7 +17,7 @@ export async function check(root, baseline, deps, hooks = {}) {
     const bytes = fs.readFileSync(absolute);
     // A single check must see the same bytes on repeated reads.
     const digest = hash(bytes);
-    if (relative in reads && reads[relative] !== digest) problems.push({ code: 'input_changed_during_check', path: relative, message: '重复读取时输入已改变' });
+    if (relative in reads && reads[relative] !== digest) problems.push({ code: 'input_changed_during_check', path: relative, message: 'Input changed between reads.' });
     reads[relative] = digest;
     return bytes.toString('utf8');
   };
@@ -50,7 +50,7 @@ export async function check(root, baseline, deps, hooks = {}) {
         if (scopedPaths.has(target)) inbound.push({ source: doc.path, target, anchor, url, outsideScope: !doc.inScope });
         const absolute = safePath(root, target, { missing: false });
         if (fs.statSync(absolute).isDirectory()) {
-          if (anchor) issue('anchor_on_directory', '目录链接无法确定章节目标', target);
+          if (anchor) issue('anchor_on_directory', 'A directory link cannot identify a section.', target);
           continue;
         }
         if (!(target in reads)) {
@@ -59,8 +59,8 @@ export async function check(root, baseline, deps, hooks = {}) {
         }
         if (anchor) {
           const targetData = parsed.get(target);
-          if (targetData && !targetData.anchors.has(anchor)) issue('missing_anchor', `锚点不存在: ${anchor}`, target);
-          else if (!targetData) externalLinks.push({ source: doc.path, ...link, status: 'unverified', reason: '本地非文档片段未验证' });
+          if (targetData && !targetData.anchors.has(anchor)) issue('missing_anchor', `Anchor not found: ${anchor}`, target);
+          else if (!targetData) externalLinks.push({ source: doc.path, ...link, status: 'unverified', reason: 'Unverified fragment in a local non-document file.' });
         }
       } catch (error) {
         if (doc.inScope || (target && scopedPaths.has(target))) issue('invalid_local_link', error.message, target);
@@ -75,7 +75,7 @@ export async function check(root, baseline, deps, hooks = {}) {
   if (stable(baseBefore) !== stable(comparisonBase(root, baseline))) changed.push('(comparison base)');
   const diffAfter = git(root, ['diff', '--check'], true) + git(root, ['diff', '--cached', '--check'], true);
   if (diffBefore !== diffAfter) changed.push('(git diff --check)');
-  if (changed.length) problems.push({ code: 'input_changed_during_check', message: '检查期间输入变动，结果不能作为通过证据', paths: changed });
+  if (changed.length) problems.push({ code: 'input_changed_during_check', message: 'Inputs changed during the check. This result cannot establish a pass.', paths: changed });
   return { status: problems.length ? 'fail' : 'pass', problems, externalLinks, inbound,
     semanticStatus: 'unverified', readInputs: reads, environment: before, diffCheck: diffAfter,
     discoveredDocuments: docs.length, parsedDocuments: parsed.size, checkedDocuments: checkedSources.size,

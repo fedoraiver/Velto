@@ -1,5 +1,4 @@
 //! One operation type defines dispatch, CLI arguments, the GUI palette and MCP tools.
-use crate::i18n::tr;
 use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -7,59 +6,50 @@ use serde_json::{Value, json};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
-    #[schemars(description = tr(
-        "列出所有客户端共用的命令及其参数的 JSON Schema。",
-        "List all commands and their JSON input schemas. All clients share this catalog.",
-    ))]
+    #[schemars(
+        description = "List all commands and their JSON input schemas. All clients share this catalog."
+    )]
     Describe {},
-    #[schemars(description = tr(
-        "获取版本号、原文、诊断信息、上次有效的工程和当前播放状态。",
-        "Get the revision, source text, diagnostics, last valid project, and transport state.",
-    ))]
+    #[schemars(
+        description = "Get the revision, source text, diagnostics, last valid project, and transport state."
+    )]
     Get {},
-    #[schemars(description = tr(
-        "获取最新 UTF-8 原文、版本号和诊断信息。编辑时请使用此版本号。",
-        "Get the latest UTF-8 source text, revision, and diagnostics. Use this revision for edits.",
-    ))]
+    #[schemars(
+        description = "Get the latest UTF-8 source text, revision, and diagnostics. Use this revision for edits."
+    )]
     Source {},
-    #[schemars(description = tr(
-        "获取播放位置、循环设置、选中对象、音频状态和当前版本号。",
-        "Get the playhead position, loop setting, selection, audio status, and current revision.",
-    ))]
+    #[schemars(
+        description = "Get the playhead position, loop setting, selection, audio status, and current revision."
+    )]
     Status {},
-    #[schemars(description = tr(
-        "始终返回 revision、status、settings、settings_file 和 settings_error。若 since 与 revision 相同，document 为 null，否则包含完整文档。",
-        "Always return revision, status, settings, settings_file, and settings_error. If since matches revision, document is null. Otherwise it contains the full document.",
-    ))]
-    Sync { since: Option<u64> },
-    #[schemars(description = tr(
-        "校验 Velto 1 文本，不写入磁盘。",
-        "Validate Velto 1 source text without writing to disk.",
-    ))]
+    #[schemars(
+        description = "Always return revision, status, settings, settings_file, and settings_error. If since matches revision, document is null. Otherwise it contains the full document."
+    )]
+    Sync {
+        since: Option<u64>,
+        view: Option<Value>,
+        cursor: Option<u64>,
+        catalog: Option<u64>,
+    },
+    #[schemars(description = "Validate Velto 1 source text without writing to disk.")]
     Validate { source: String },
-    #[schemars(description = tr(
-        "用完整的 Velto 1 文本替换工程。校验通过且版本号一致时才保存。",
-        "Replace the entire project with Velto 1 source text. Save only if the text is valid and the revision matches.",
-    ))]
+    #[schemars(
+        description = "Replace the entire project with Velto 1 source text. Save only if the text is valid and the revision matches."
+    )]
     Apply { revision: u64, source: String },
-    #[schemars(description = tr(
-        "替换原文中唯一匹配的文本。from 必须非空且只能出现一次。",
-        "Replace an exact match in the source text. The 'from' string must be nonempty and occur exactly once.",
-    ))]
+    #[schemars(
+        description = "Replace an exact match in the source text. The 'from' string must be nonempty and occur exactly once."
+    )]
     Replace {
         revision: u64,
         from: String,
         to: String,
     },
-    #[schemars(description = tr(
-        "设置速度，每分钟 20 至 400 个四分音符。",
-        "Set the tempo in quarter notes per minute (20 to 400 BPM).",
-    ))]
+    #[schemars(description = "Set the tempo in quarter notes per minute (20 to 400 BPM).")]
     SetTempo { revision: u64, tempo: f64 },
-    #[schemars(description = tr(
-        "按轨道 ID 设置一项或多项混音参数。增益 gain 以 dB 为单位，声像 pan 取 -1 至 1。",
-        "Set one or more mix parameters by track ID. Gain is in dB and pan ranges from -1 to 1.",
-    ))]
+    #[schemars(
+        description = "Set one or more mix parameters by track ID. Gain is in dB and pan ranges from -1 to 1."
+    )]
     SetTrack {
         revision: u64,
         track: String,
@@ -68,47 +58,236 @@ pub enum Command {
         gain: Option<f32>,
         pan: Option<f32>,
     },
-    #[schemars(description = tr(
-        "撤销最近一次通过接口保存的编辑。",
-        "Undo the most recent edit saved through the API.",
-    ))]
+    #[schemars(
+        description = "Add, duplicate, delete or update a track. Omit track for add. Changes can rename, set color (#RRGGBB), choose a sound, route output or reorder at a zero-based position."
+    )]
+    EditTrack(TrackEdit),
+    #[schemars(
+        description = "Add, move, duplicate, resize, transpose, split or delete a clip. Omit clip for add. Start is a zero-based project beat. For split, bars is the left part's length."
+    )]
+    EditClip(ClipEdit),
+    #[schemars(
+        description = "Edit notes by note_id or note_ids (or zero-based index or indices). Add requires start and midi. Instance scope uses displayed clip positions and pitches. Pattern scope edits shared, untransposed source notes relative to the pattern. Batch changes use offsets from the first note."
+    )]
+    EditNote(NoteEdit),
+    #[schemars(description = "Undo the most recent edit saved through the API.")]
     Undo { revision: u64 },
-    #[schemars(description = tr("重做上次撤销的编辑。", "Redo the last undone edit."))]
+    #[schemars(description = "Redo the last undone edit.")]
     Redo { revision: u64 },
-    #[schemars(description = tr(
-        "按 ID 选择轨道。提供片段 ID 可同时选中该轨道上的片段。",
-        "Select a track by ID. Include a clip ID to select a clip on that track.",
-    ))]
+    #[schemars(
+        description = "Select a track by ID. Include a clip ID to select a clip on that track."
+    )]
     Select { track: String, clip: Option<String> },
-    #[schemars(description = tr(
-        "从当前位置开始播放。已到工程末尾时从头播放。",
-        "Play from the current position. At the end of the project, restart from the beginning.",
-    ))]
+    #[schemars(
+        description = "Play from the current position. At the end of the project, restart from the beginning."
+    )]
     Play {},
-    #[schemars(description = tr("暂停播放并保留当前位置。", "Pause playback at the current position."))]
+    #[schemars(description = "Pause playback at the current position.")]
     Pause {},
-    #[schemars(description = tr("停止播放并返回开头。", "Stop playback and return to the start."))]
+    #[schemars(description = "Stop playback and return to the start.")]
     Stop {},
-    #[schemars(description = tr(
-        "跳转到从 0 开始计数的指定拍位。每拍的时值由拍号分母决定。",
-        "Seek to a zero-based beat position. The time signature's denominator defines the beat unit.",
-    ))]
+    #[schemars(
+        description = "Seek to a zero-based beat position. The time signature's denominator defines the beat unit."
+    )]
     Seek { beat: f64 },
-    #[schemars(description = tr(
-        "开启或关闭整个工程的循环播放。",
-        "Enable or disable looping for the entire project.",
-    ))]
+    #[schemars(description = "Enable or disable the loop region configured by set_transport.")]
     Loop { enabled: bool },
-    #[schemars(description = tr(
-        "获取当前应用设置，包括界面语言。",
-        "Get the current app settings, including the interface language.",
-    ))]
+    #[schemars(
+        description = "Set the metronome, loop region in zero-based beats or master gain (-90 to 12 dB). A loop end of zero follows the project end."
+    )]
+    SetTransport {
+        metronome: Option<bool>,
+        loop_start: Option<f64>,
+        loop_end: Option<f64>,
+        master_gain: Option<f32>,
+    },
+    #[schemars(
+        description = "Start a background render of the project to a new stereo 48 kHz 16-bit WAV file. Read status.export to monitor progress."
+    )]
+    ExportWav { path: String },
+    #[schemars(
+        description = "Replace the current arrangement with notes from a metrical format 0 or 1 MIDI file (4 MiB maximum, fixed tempo and meter). One undo step restores the original source. Relative paths use the project directory."
+    )]
+    ImportMidi { revision: u64, path: String },
+    #[schemars(
+        description = "Export all tracks' notes, names, tempo and meter to a new format 1 MIDI file at 480 PPQ. Relative paths use the project directory. Existing files are never overwritten."
+    )]
+    ExportMidi { path: String },
+    #[schemars(description = "Get the current app settings.")]
     GetSettings {},
-    #[schemars(description = tr(
-        "设置界面语言。en 表示英文，zh 表示中文。",
-        "Set the interface language to English (en) or Chinese (zh).",
-    ))]
-    SetSettings { language: crate::i18n::Lang },
+    #[schemars(
+        description = "Update the interface language (en or zh) or replace the desktop preferences object."
+    )]
+    SetSettings {
+        language: Option<crate::i18n::Lang>,
+        desktop: Option<Value>,
+    },
+    #[schemars(
+        description = "Open an existing .velto project in this session. Stops playback and clears selection and history. Relative paths use the current project directory."
+    )]
+    OpenProject { revision: u64, path: String },
+    #[schemars(
+        description = "Create and open a new .velto project. Never overwrites an existing file."
+    )]
+    NewProject { revision: u64, path: String },
+    #[schemars(
+        description = "Save a validated project copy to a new .velto path without switching projects or overwriting files."
+    )]
+    SaveCopy { revision: u64, path: String },
+    #[schemars(
+        description = "Read a consistent snapshot. Optional fields: project, transport, selection, graph, ui, trigger, capabilities, events. Use selection {track,clip,note_ids} without a GUI."
+    )]
+    GetContext {
+        fields: Option<Vec<String>>,
+        window: Option<String>,
+        selection: Option<Value>,
+    },
+    #[schemars(
+        description = "Page through tracks, clips, patterns, notes, nodes or actions. Optional filter matches exact fields, fields projects columns. Limit is 1 to 500."
+    )]
+    Query {
+        entity: String,
+        filter: Option<Value>,
+        fields: Option<Vec<String>>,
+        offset: Option<usize>,
+        limit: Option<usize>,
+    },
+    #[schemars(description = "Discover available features, permissions, limits and event topics.")]
+    ListCapabilities {},
+    #[schemars(
+        description = "Discover stable Action IDs, conditions, permissions, handlers, undo policy and argument schemas."
+    )]
+    ListActions { origin: Option<String> },
+    #[schemars(description = "Describe one registered Action by stable ID.")]
+    DescribeAction { id: String, origin: Option<String> },
+    #[schemars(
+        description = "Invoke an installed Action. Scripts start asynchronously and return a job number. Supply a revision and selection {track,clip,note_ids} for headless edits."
+    )]
+    ExecuteAction {
+        id: String,
+        arguments: Option<Value>,
+        revision: Option<u64>,
+        selection: Option<Value>,
+        window: Option<String>,
+        ui: Option<Value>,
+        origin: Option<String>,
+    },
+    #[schemars(description = "Read bounded task history, errors and logs. Filter by job number.")]
+    GetActionsStatus {
+        job: Option<u64>,
+        origin: Option<String>,
+    },
+    #[schemars(description = "Cancel a pending script. Discard all uncommitted edits.")]
+    CancelAction { job: u64, origin: Option<String> },
+    #[schemars(
+        description = "Validate an ordered array of edit commands without writing. The outer revision covers every operation."
+    )]
+    PreviewTransaction { revision: u64, edits: Vec<Value> },
+    #[schemars(
+        description = "Commit ordered edit_track, edit_clip, edit_note, set_track and set_tempo commands in one undo step. Supply op in each edit and revision once at the top level."
+    )]
+    Transaction { revision: u64, edits: Vec<Value> },
+    #[schemars(
+        description = "Read changes after a cursor, optionally filtered by topic or subscription. Check truncated before applying deltas."
+    )]
+    GetChanges {
+        since: Option<u64>,
+        topics: Option<Vec<String>>,
+        subscription: Option<u64>,
+        limit: Option<usize>,
+    },
+    #[schemars(
+        description = "Create a filtered pull subscription. Poll get_changes and release with unsubscribe_events."
+    )]
+    SubscribeEvents {
+        topics: Option<Vec<String>>,
+        exclude_origin: Option<String>,
+        min_interval_ms: Option<u64>,
+    },
+    #[schemars(description = "Release a change subscription.")]
+    UnsubscribeEvents { subscription: u64 },
+}
+
+#[derive(Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackAction {
+    Add,
+    Update,
+    Duplicate,
+    Delete,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrackEdit {
+    pub revision: u64,
+    pub action: TrackAction,
+    pub track: Option<String>,
+    pub name: Option<String>,
+    pub color: Option<String>,
+    #[schemars(description = "sine, triangle, saw, square or noise")]
+    pub sound: Option<String>,
+    pub position: Option<usize>,
+    #[schemars(description = "Destination track ID or @master. Routing must remain acyclic.")]
+    pub output: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipAction {
+    Add,
+    Update,
+    Duplicate,
+    Delete,
+    Split,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClipEdit {
+    pub revision: u64,
+    pub action: ClipAction,
+    pub track: String,
+    pub clip: Option<String>,
+    pub start: Option<f64>,
+    #[schemars(description = "Whole bars. Resizing truncates notes beyond the new end.")]
+    pub bars: Option<u32>,
+    #[schemars(description = "Destination track for update or duplicate.")]
+    pub target_track: Option<String>,
+    #[schemars(description = "Relative pitch change in semitones.")]
+    pub transpose: Option<i16>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteAction {
+    Add,
+    Update,
+    Duplicate,
+    Delete,
+    Quantize,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NoteEdit {
+    pub revision: u64,
+    pub action: NoteAction,
+    pub track: String,
+    pub clip: String,
+    pub index: Option<usize>,
+    pub indices: Option<Vec<usize>>,
+    pub note_id: Option<String>,
+    pub note_ids: Option<Vec<String>>,
+    #[schemars(
+        description = "instance (default) or pattern. Pattern edits also accept source_id values."
+    )]
+    pub scope: Option<String>,
+    pub start: Option<f64>,
+    pub midi: Option<u8>,
+    pub length: Option<f64>,
+    pub velocity: Option<u8>,
+    pub grid: Option<f64>,
 }
 
 pub fn describe() -> Value {
@@ -147,21 +326,6 @@ pub fn describe() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::i18n::{Lang, with_lang};
-
-    #[test]
-    fn command_descriptions_follow_the_request_language() {
-        let en = with_lang(Lang::En, describe);
-        let zh = with_lang(Lang::Zh, describe);
-        for (index, tool) in en["tools"].as_array().unwrap().iter().enumerate() {
-            let localized = &zh["tools"][index];
-            assert_eq!(tool["name"], localized["name"]);
-            assert_eq!(tool["inputSchema"], localized["inputSchema"]);
-            let has_han = |c: char| ('\u{4e00}'..='\u{9fff}').contains(&c);
-            assert!(!tool["description"].as_str().unwrap().contains(has_han));
-            assert!(localized["description"].as_str().unwrap().contains(has_han));
-        }
-    }
 
     #[test]
     fn every_schema_dispatches() {
@@ -185,6 +349,7 @@ mod tests {
                         .get(0)
                         .cloned()
                         .unwrap_or_else(|| json!("value")),
+                    "array" => json!([]),
                     "boolean" => json!(true),
                     _ => json!(1),
                 };

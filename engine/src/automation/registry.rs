@@ -1,0 +1,269 @@
+//! Only an operator-selected local manifest can install executable actions.
+use super::*;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    actions: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    id: String,
+    name: String,
+    description: String,
+    #[serde(default)]
+    category: String,
+    #[serde(default)]
+    when: String,
+    #[serde(default)]
+    permissions: Vec<String>,
+    #[serde(default)]
+    expose_to_mcp: bool,
+    #[serde(rename = "inputSchema")]
+    schema: Option<Value>,
+    path: Option<PathBuf>,
+    sha256: Option<String>,
+    edits: Option<Vec<Value>>,
+    timeout_ms: Option<u64>,
+    shortcut: Option<String>,
+    panel: Option<Value>,
+}
+pub(super) struct Action {
+    pub info: Value,
+    pub source: Option<String>,
+    pub edits: Vec<Value>,
+    pub timeout: u64,
+}
+pub(super) type Catalog = BTreeMap<String, Action>;
+pub(in crate::session) fn builtin() -> Catalog {
+    let mut entries = Catalog::new();
+    for tool in api::describe()["tools"].as_array().unwrap() {
+        let op = tool["name"].as_str().unwrap();
+        // Management operations cannot be invoked through aliases or nested actions.
+        if !matches!(
+            op,
+            "play"
+                | "pause"
+                | "stop"
+                | "loop"
+                | "seek"
+                | "select"
+                | "set_transport"
+                | "edit_note"
+                | "edit_track"
+                | "edit_clip"
+                | "set_tempo"
+                | "set_track"
+                | "undo"
+                | "redo"
+                | "validate"
+                | "get"
+                | "source"
+                | "status"
+                | "apply"
+                | "replace"
+                | "import_midi"
+                | "export_wav"
+                | "export_midi"
+                | "open_project"
+                | "new_project"
+                | "save_copy"
+                | "get_settings"
+                | "set_settings"
+                | "transaction"
+                | "preview_transaction"
+                | "query"
+                | "get_context"
+        ) {
+            continue;
+        }
+        let id = format!("velto.{op}");
+        let (category, permission, undo) = match op {
+            "play" | "pause" | "stop" | "loop" | "seek" | "select" | "set_transport" => {
+                ("Transport", "transport.write", "session")
+            }
+            "edit_note" | "edit_track" | "edit_clip" | "set_tempo" | "set_track" | "apply"
+            | "replace" | "transaction" | "import_midi" => ("Edit", "project.write", "single"),
+            "undo" | "redo" => ("History", "project.write", "history"),
+            "new_project" | "open_project" | "save_copy" | "export_midi" | "export_wav" => {
+                ("File", "files.write", "external")
+            }
+            "set_settings" => ("Settings", "settings.write", "external"),
+            _ => ("Read", "project.read", "none"),
+        };
+        let info = json!({"id":id,"name":op,"kind":"builtin","handler":op,"category":category,"description":tool["description"],"inputSchema":tool["inputSchema"],"when":"","permissions":[permission],"undo":undo,"expose_to_mcp":true});
+        entries.insert(
+            id,
+            Action {
+                info,
+                source: None,
+                edits: vec![],
+                timeout: 0,
+            },
+        );
+    }
+    entries
+}
+fn bounded(path: &Path, max: u64) -> Result<String, String> {
+    use std::io::Read;
+    let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !file.metadata().is_ok_and(|m| m.is_file() && m.len() <= max) {
+        return Err("Expected a bounded regular file".into());
+    }
+    let mut text = String::new();
+    file.take(max + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    if text.len() > max as usize {
+        return Err("File grew while loading".into());
+    }
+    Ok(text)
+}
+pub(in crate::session) fn load(path: &Path) -> Result<(Catalog, String), String> {
+    let raw = bounded(path, 512 * 1024)?;
+    let m: Manifest =
+        serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+    if m.actions.len() > 128 {
+        return Err("At most 128 user actions can be installed".into());
+    }
+    let mut catalog = builtin();
+    for entry in m.actions {
+        if !entry.id.starts_with("user.")
+            || entry.id.len() <= 5
+            || entry.id.len() > 96
+            || !entry
+                .id
+                .bytes()
+                .all(|v| v.is_ascii_alphanumeric() || b"._-".contains(&v))
+            || catalog.contains_key(&entry.id)
+        {
+            return Err(format!("Invalid or duplicate user action ID: {}", entry.id));
+        }
+        if entry
+            .permissions
+            .iter()
+            .any(|s| !PERMISSIONS.contains(&s.as_str()))
+        {
+            return Err(format!("Unknown permission for {}", entry.id));
+        }
+        crate::model::conditions::validate(&entry.when)?;
+        let schema = entry.schema.unwrap_or_else(
+            || json!({"type":"object","properties":{},"additionalProperties":false}),
+        );
+        if schema["type"] != "object" || schema.get("properties").is_some_and(|p| !p.is_object()) {
+            return Err("An action input schema must describe an object".into());
+        }
+        let (kind, source, edits) = match (entry.path, entry.edits) {
+            (Some(script), None) => {
+                let file = path.parent().unwrap().join(script);
+                let text = bounded(&file, 256 * 1024)?;
+                let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+                if entry.sha256.as_deref() != Some(digest.as_str()) {
+                    return Err(format!(
+                        "Script approval mismatch for {}. Review its contents before updating the manifest.",
+                        entry.id
+                    ));
+                }
+                ("script", Some(text), Vec::new())
+            }
+            (None, Some(edits)) if !edits.is_empty() => ("macro", None, edits),
+            _ => {
+                return Err(
+                    "Each action needs a pinned Python path or a nonempty edits array.".into(),
+                );
+            }
+        };
+        let timeout = entry.timeout_ms.unwrap_or(5000).clamp(50, 60000);
+        let info = json!({"name":entry.name,"id":entry.id,"category":entry.category,"kind":kind,
+            "handler":if kind=="script"{"python"}else{"transaction"},"description":entry.description,
+            "inputSchema":schema,"permissions":entry.permissions,"when":entry.when,"shortcut":entry.shortcut,
+            "expose_to_mcp":entry.expose_to_mcp,"undo":if entry.permissions.iter().any(|p|p=="project.write"){"single"}else{"none"},"panel":entry.panel});
+        catalog.insert(
+            entry.id,
+            Action {
+                info,
+                source,
+                edits,
+                timeout,
+            },
+        );
+    }
+    Ok((catalog, format!("{:x}", Sha256::digest(raw))))
+}
+pub(in crate::session) fn check_args(schema: &Value, args: &Value) -> Outcome<()> {
+    let obj = args
+        .as_object()
+        .ok_or_else(|| invalid("Expected an arguments object"))?;
+    if let Some(keys) = schema["required"].as_array() {
+        for key in keys {
+            if !obj.contains_key(key.as_str().unwrap_or_default()) {
+                return Err(invalid(format!("Missing argument {key}")));
+            }
+        }
+    }
+    for (key, v) in obj {
+        let rule = &schema["properties"][key];
+        let valid = match rule["type"].as_str() {
+            Some("integer") => v.is_i64() || v.is_u64(),
+            Some("number") => v.is_number(),
+            Some("boolean") => v.is_boolean(),
+            Some("string") => v.is_string(),
+            Some("array") => v.is_array(),
+            Some("object") => v.is_object(),
+            _ => false,
+        };
+        if !valid
+            || rule["enum"].as_array().is_some_and(|a| !a.contains(v))
+            || v.as_f64().is_some_and(|n| {
+                rule["minimum"].as_f64().is_some_and(|lo| n < lo)
+                    || rule["maximum"].as_f64().is_some_and(|hi| n > hi)
+            })
+        {
+            return Err(invalid(format!("Invalid argument {key}")));
+        }
+    }
+    Ok(())
+}
+impl Runtime {
+    pub(in crate::session) fn list(&self, mcp: bool) -> Value {
+        let items: Vec<_> = self
+            .registry
+            .values()
+            .filter(|a| !mcp || a.info["expose_to_mcp"] == true)
+            .map(|a| &a.info)
+            .collect();
+        json!({"actions":items,"catalog":self.catalog,"error":self.registry_error})
+    }
+    pub(in crate::session) fn describe(&self, id: &str, mcp: bool) -> Outcome<Value> {
+        self.registry
+            .get(id)
+            .filter(|a| !mcp || a.info["expose_to_mcp"] == true)
+            .map(|a| a.info.clone())
+            .ok_or_else(denied)
+    }
+    pub(in crate::session) fn mcp_tools(&self) -> Value {
+        let tools:Vec<_>=self.registry.values().filter(|v|v.info["kind"]!="builtin"&&v.info["expose_to_mcp"]==true).map(|v|json!({"name":v.info["id"],"description":v.info["description"],"inputSchema":v.info["inputSchema"]})).collect();
+        json!(tools)
+    }
+    pub(in crate::session) fn load_manifest(&mut self, path: PathBuf) -> Result<(), String> {
+        let (registry, stamp) = load(&path)?;
+        self.path = Some(path);
+        if self.stamp != stamp || self.registry_error.is_some() {
+            self.registry = registry;
+            self.catalog += 1;
+            self.stamp = stamp;
+            self.registry_error = None;
+            self.emit("registry", "engine", json!({"catalog":self.catalog}));
+        }
+        Ok(())
+    }
+}

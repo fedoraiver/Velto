@@ -2,7 +2,8 @@
 param(
     [string] $Project,
     [ValidateRange(1, 65535)] [int] $Port = 47351,
-    [string] $Settings
+    [string] $Settings,
+    [string] $Actions
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,6 +23,10 @@ $engineArgs = @(('"' + $projectPath + '"'), '--port', "$Port")
 if ($Settings) {
     $settingsPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Settings)
     $engineArgs += @('--settings', ('"' + $settingsPath + '"'))
+}
+if ($Actions) {
+    $manifest = (Resolve-Path -LiteralPath $Actions).ProviderPath
+    $engineArgs += @('--actions', ('"' + $manifest + '"'))
 }
 $server = Start-Process -FilePath $engine -ArgumentList $engineArgs -WindowStyle Hidden -PassThru
 try {

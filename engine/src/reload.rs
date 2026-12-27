@@ -1,6 +1,5 @@
 //! Text projects are small. Reopening the path also sees atomic saves, and
 //! comparing contents catches edits that preserve both size and timestamp.
-use crate::i18n::tr;
 use std::{
     fs::File,
     io::{self, Read},
@@ -15,7 +14,35 @@ const MAX_BYTES: u64 = 4 * 1024 * 1024;
 type Update = Result<String, String>;
 
 fn too_large() -> &'static str {
-    tr("工程文件超过 4 MiB", "Project file exceeds 4 MiB")
+    "Project file exceeds 4 MiB"
+}
+
+/// Windows readers can briefly prevent a rename. Keep the staged file and
+/// repeat the content check immediately before each bounded retry.
+pub fn replace<E>(
+    mut file: tempfile::NamedTempFile,
+    path: &Path,
+    verify: impl Fn() -> Result<(), E>,
+    error: impl Fn(io::Error) -> E,
+) -> Result<(), E> {
+    let mut delays = [2, 8, 20, 40].into_iter();
+    loop {
+        verify()?;
+        match file.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(failed) => {
+                if cfg!(windows)
+                    && matches!(failed.error.raw_os_error(), Some(5 | 32 | 33))
+                    && let Some(ms) = delays.next()
+                {
+                    file = failed.file;
+                    thread::sleep(Duration::from_millis(ms));
+                } else {
+                    return Err(error(failed.error));
+                }
+            }
+        }
+    }
 }
 
 enum Control {
@@ -99,24 +126,12 @@ impl Drop for Watcher {
 
 pub(crate) fn read_text(path: &Path, mut text: String) -> Update {
     text.clear(); // Keep the allocation across unchanged polls.
-    let file = File::open(path).map_err(|e| {
-        format!(
-            "{} ({e})",
-            tr("无法打开工程文件", "Could not open project file")
-        )
-    })?;
-    let metadata = file.metadata().map_err(|e| {
-        format!(
-            "{} ({e})",
-            tr("无法读取文件信息", "Could not read file metadata")
-        )
-    })?;
+    let file = File::open(path).map_err(|e| format!("{} ({e})", "Could not open project file"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|e| format!("{} ({e})", "Could not read file metadata"))?;
     if !metadata.is_file() {
-        return Err(tr(
-            "请指定普通文件",
-            "The project path must point to a regular file",
-        )
-        .into());
+        return Err("The project path must point to a regular file".into());
     }
     if metadata.len() > MAX_BYTES {
         return Err(too_large().into());
@@ -126,16 +141,9 @@ pub(crate) fn read_text(path: &Path, mut text: String) -> Update {
         .read_to_string(&mut text)
         .map_err(|e| {
             if e.kind() == io::ErrorKind::InvalidData {
-                tr(
-                    "工程文件应为 UTF-8 文本",
-                    "Project file must contain valid UTF-8 text",
-                )
-                .to_string()
+                "Project file must contain valid UTF-8 text".to_string()
             } else {
-                format!(
-                    "{} ({e})",
-                    tr("无法读取工程文件", "Could not read project file")
-                )
+                format!("{} ({e})", "Could not read project file")
             }
         })?;
     if text.len() as u64 > MAX_BYTES {

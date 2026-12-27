@@ -9,6 +9,7 @@ import { init, loadSession, withLock, append } from './session.mjs';
 import { check } from './check.mjs';
 import { record } from './records.mjs';
 import { report } from './report.mjs';
+import localized from './fixtures.zh-CN.json' with { type: 'json' };
 
 const deps = await dependencies();
 const home = path.join(defaultWorkspace, 'tmp/review-docs/test-fixtures');
@@ -23,8 +24,8 @@ function trustFixture(root) {
 }
 function write(root, name, content) { fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true }); fs.writeFileSync(path.join(root, name), content); }
 function commit(root, message = 'fixture') { git(root, ['add', '.']); git(root, ['-c', 'user.name=Review Docs Tests', '-c', 'user.email=review-docs@example.invalid', 'commit', '--allow-empty', '-m', message]); }
-function fixture(files = { 'README.md': '# 文档\n', 'AGENTS.md': '# Rules\n' }) {
-  const root = path.join(home, `隔离 空格-${process.pid}-${counter++}`);
+function fixture(files = { 'README.md': '# Document\n', 'AGENTS.md': '# Rules\n' }) {
+  const root = path.join(home, `${localized.directory}-${process.pid}-${counter++}`);
   fs.mkdirSync(root, { recursive: true });
   trustFixture(root);
   git(root, ['init', '-q']);
@@ -34,7 +35,7 @@ function fixture(files = { 'README.md': '# 文档\n', 'AGENTS.md': '# Rules\n' }
   return root;
 }
 function start(root, scope = [], base) { const result = init(root, scope, base); return loadSession(root, result.session); }
-function evidence(p = 'README.md') { return [{ path: p, reference: '模拟测试证据，不表示真实阅读'  }]; }
+function evidence(p = 'README.md') { return [{ path: p, reference: 'Simulated evidence for tests only. No actual reading took place.'  }]; }
 async function add(root, session, input) { return withLock(root, session.baseline.id, s => record(root, s, { schemaVersion: 1, ...input })); }
 function assignment(actor, role = 'reviewer', scope = ['README.md']) { return { type: 'assignment', actor, role, scope, evidence: evidence(), execution: { model: 'gpt-6.3-astra', effort: 'medium', forkTurns: 'none' } }; }
 function review(actor, type = 'content_review', scope = ['README.md']) { return { type, actor, scope, evidence: evidence(), result: 'no_findings', findings: [] }; }
@@ -46,7 +47,7 @@ function cli(args, cwd = defaultWorkspace) {
   });
 }
 
-test('首次提交前可以冻结工作区，显式基线仍须解析为提交', async () => {
+test('A worktree can be frozen before the first commit but an explicit base must resolve to a commit', async () => {
   const root = fs.mkdtempSync(path.join(home, 'unborn-'));
   trustFixture(root);
   git(root, ['init', '-q']);
@@ -63,7 +64,7 @@ test('首次提交前可以冻结工作区，显式基线仍须解析为提交',
   assert.equal(report(root, loadSession(root, session.baseline.id)).mechanical.status, 'stale');
 });
 
-test('保存预存 staged/unstaged/untracked/delete/rename，基线不随追加改变', async () => {
+test('The baseline preserves pre-existing staged, unstaged, untracked, deleted and renamed paths across appends', async () => {
   const root = fixture({ 'README.md': '# Before\n', 'delete.md': '# Delete\n', 'old.md': '# Rename\n' });
   write(root, 'README.md', '# Staged\n'); git(root, ['add', 'README.md']); write(root, 'README.md', '# Unstaged\n');
   fs.unlinkSync(path.join(root, 'delete.md')); git(root, ['mv', 'old.md', 'renamed.md']); write(root, 'new.md', '# New\n');
@@ -79,26 +80,26 @@ test('保存预存 staged/unstaged/untracked/delete/rename，基线不随追加�
   assert.equal(report(root, loadSession(root, session.baseline.id)).changesSinceInit.find(d => d.path === 'README.md').before, hash('# Unstaged\n'));
 });
 
-test('Markdown AST、GFM slug、中文括号百分号、引用图片与HTML；代码伪链接忽略', async () => {
-  const root = fixture({ 'README.md': '# 开始\n[重复](目标%20(一)%25.md#中文-标题-1)\n![图][image]\n\n[image]: image.png\n\n<a href="target.html#named">HTML</a>\n\n`[fake](missing.md)`\n```md\n[bad](absent.md)\n```\n', '目标 (一)%.md': '# 中文 标题\n# 中文 标题\n', 'target.html': '<a name="named"></a><div id="other"></div>' });
+test('Markdown AST handles GFM slugs, Chinese paths, parentheses, percent encoding, reference images and HTML while ignoring code', async () => {
+  const root = fixture(localized.markdown);
   write(root, 'image.png', 'not decoded');
   const result = await check(root, start(root).baseline, deps);
   assert.deepEqual(result.problems, []);
   assert.equal(result.status, 'pass');
 });
 
-test('断链、大小写、路径越界、范围外受影响入链与外部协议分别呈现', async () => {
+test('Report broken links, case mismatches, escaping paths, affected incoming links and external protocols separately', async () => {
   const root = fixture({ 'README.md': '# Main\n[external](https://example.invalid)\n[vs](vscode://file/a)\n[case](Target.md)\n[out](../../outside.md)\n', 'target.md': '# New\n', 'outside.md': '[incoming](target.md#old)\n' });
   const all = await check(root, start(root).baseline, deps);
   assert.equal(all.externalLinks.length, 2);
   assert.equal(all.status, 'fail');
-  assert.ok(all.problems.some(p => /大小写/.test(p.message)));
-  assert.ok(all.problems.some(p => /越出/.test(p.message)));
+  assert.ok(all.problems.some(p => /case mismatch/.test(p.message)));
+  assert.ok(all.problems.some(p => /escapes/.test(p.message)));
   const scoped = await check(root, start(root, ['target.md']).baseline, deps);
   assert.ok(scoped.problems.some(p => p.path === 'outside.md' && p.outsideScope && p.code === 'missing_anchor'));
 });
 
-test('Skill frontmatter、未填骨架与diff空白缺陷被检查', async () => {
+test('Check skill frontmatter, unfinished templates and whitespace in diffs', async () => {
   const root = fixture({ 'README.md': '# A\n', 'a/SKILL.md': '---\nname: a\ndescription: TODO\n---\n# TODO\n' });
   write(root, 'README.md', '# A  \n');
   const result = await check(root, start(root).baseline, deps);
@@ -107,7 +108,7 @@ test('Skill frontmatter、未填骨架与diff空白缺陷被检查', async () =>
   assert.ok(result.problems.some(p => p.code === 'diff_whitespace'));
 });
 
-test('未知HTML/SVG不猜生成；许可证与来源明确保护，忽略新文件不进入清单', () => {
+test('Keep unknown HTML and SVG, protect licenses and sources, and omit ignored additions', () => {
   const root = fixture({ 'README.md': '# A\n', 'unknown.svg': '<svg/>', 'LICENSE.md': 'License', 'assets/sources.json': '{}' });
   write(root, '.gitignore', 'tmp/\nignored.md\n'); write(root, 'ignored.md', '# Ignore\n'); write(root, '.hidden/guide.md', '# Hidden\n');
   const docs = inventory(root, []);
@@ -118,22 +119,22 @@ test('未知HTML/SVG不猜生成；许可证与来源明确保护，忽略新文
   assert.ok(!docs.some(d => d.path === 'ignored.md'));
 });
 
-test('唯一编辑者、实际派发元数据与独立终审身份约束', async () => {
+test('Enforce a single editor, actual dispatch metadata and reviewer independence', async () => {
   const root = fixture(), session = start(root);
   await add(root, session, assignment('writer', 'editor'));
-  await assert.rejects(add(root, session, assignment('other', 'editor')), /一个编辑者/);
-  await assert.rejects(add(root, session, assignment('writer', 'independent_reviewer')), /历史编辑者/);
+  await assert.rejects(add(root, session, assignment('other', 'editor')), /one editor/);
+  await assert.rejects(add(root, session, assignment('writer', 'independent_reviewer')), /previous editor/);
   const actual = assignment('bad').execution;
-  await assert.rejects(add(root, session, { ...assignment('bad'), execution: { ...actual, availableModels: ['other'] } }), /能力范围/);
+  await assert.rejects(add(root, session, { ...assignment('bad'), execution: { ...actual, availableModels: ['other'] } }), /declared capabilities/);
   await assert.rejects(add(root, session, { ...assignment('bad'), execution: { ...actual, forkTurns: 'all' } }), /forkTurns/);
-  await assert.rejects(add(root, session, { ...assignment('bad'), execution: { ...actual, requestedModel: 'other' } }), /不一致/);
-  await assert.rejects(add(root, session, { ...assignment('bad'), execution: { ...actual, requestedEffort: 'high' } }), /不一致/);
+  await assert.rejects(add(root, session, { ...assignment('bad'), execution: { ...actual, requestedModel: 'other' } }), /does not match/);
+  await assert.rejects(add(root, session, { ...assignment('bad'), execution: { ...actual, requestedEffort: 'high' } }), /does not match/);
   await assert.rejects(add(root, session, { ...review('reviewer'), findings: undefined }), /findings/);
   write(root, 'README.md', '# Changed\n');
-  await assert.rejects(add(root, session, assignment('writer', 'independent_reviewer')), /历史编辑者/);
+  await assert.rejects(add(root, session, assignment('writer', 'independent_reviewer')), /previous editor/);
 });
 
-test('所有角色都使用 gpt-6.3-astra，推理强度按任务选择，能力申报不能放宽限制', async () => {
+test('All roles use gpt-6.3-astra with task-specific effort regardless of declared capabilities', async () => {
   const root = fixture(), session = start(root);
   for (const [role, effort] of [['editor', 'low'], ['reviewer', 'medium'], ['links', 'high'], ['independent_reviewer', 'xhigh']]) {
     const input = assignment(role, role);
@@ -142,7 +143,7 @@ test('所有角色都使用 gpt-6.3-astra，推理强度按任务选择，能力
       const wrong = { ...input.execution, model: 'other', availableModels: ['other'] };
       await assert.rejects(add(root, session, { ...input, type, execution: wrong }), /gpt-6\.3-astra/);
       const badEffort = { ...input.execution, effort: 'invalid', availableEfforts: ['invalid'] };
-      await assert.rejects(add(root, session, { ...input, type, execution: badEffort }), /推理强度/);
+      await assert.rejects(add(root, session, { ...input, type, execution: badEffort }), /reasoning effort/);
       const event = await add(root, session, { ...input, type });
       assert.equal(event.execution.model, 'gpt-6.3-astra');
       assert.equal(event.execution.effort, effort);
@@ -150,7 +151,7 @@ test('所有角色都使用 gpt-6.3-astra，推理强度按任务选择，能力
   }
 });
 
-test('仅链接检查或未回收委派不能完成；具名内容与独立复审可完成', async () => {
+test('Link checks and outstanding delegations cannot replace named content and independent reviews', async () => {
   const root = fixture(), session = start(root, ['README.md']);
   await withLock(root, session.baseline.id, async s => append(s, { type: 'mechanical', result: await check(root, s.baseline, deps) }));
   let result = report(root, loadSession(root, session.baseline.id));
@@ -165,7 +166,7 @@ test('仅链接检查或未回收委派不能完成；具名内容与独立复�
   assert.equal(result.complete, true); assert.equal(result.content.status, 'no_findings');
 });
 
-test('依据变动使审查过期，具名reconfirmation保留旧事件；commit本身不使证据过期', async () => {
+test('Evidence changes invalidate reviews and reconfirmation preserves history while commits alone do not invalidate evidence', async () => {
   const root = fixture(), session = start(root, ['README.md']);
   await add(root, session, assignment('reader')); const event = await add(root, session, review('reader'));
   await withLock(root, session.baseline.id, async s => append(s, { type: 'mechanical', result: await check(root, s.baseline, deps) }));
@@ -174,13 +175,13 @@ test('依据变动使审查过期，具名reconfirmation保留旧事件；commit
   write(root, 'README.md', '# Changed\n');
   assert.equal(report(root, loadSession(root, session.baseline.id)).mechanical.status, 'stale');
   assert.equal(report(root, loadSession(root, session.baseline.id)).coverage[0].status, 'pending');
-  await add(root, session, { type: 'reconfirmation', actor: 'reader', scope: ['README.md'], evidence: evidence(), eventId: event.id, reason: '重新通读变化后的必要事实' });
+  await add(root, session, { type: 'reconfirmation', actor: 'reader', scope: ['README.md'], evidence: evidence(), eventId: event.id, reason: 'Reviewed the required facts again after changes.' });
   const loaded = loadSession(root, session.baseline.id);
   assert.equal(loaded.events.find(e => e.id === event.id).evidence[0].hash, event.evidence[0].hash);
   assert.equal(report(root, loaded).coverage[0].status, 'content_reviewed');
 });
 
-test('限定范围的规则引用变化使机械与审查证据过期', async () => {
+test('Changes to referenced rules invalidate mechanical and review evidence in a scoped session', async () => {
   const references = ['scope', 'delegation', 'review-rules', 'validation']
     .map(name => `.agents/skills/review-docs/references/${name}.md`);
   for (const changed of references) {
@@ -214,7 +215,7 @@ test('限定范围的规则引用变化使机械与审查证据过期', async ()
   }
 });
 
-test('检查期间修改输入不能记录pass；链接目标源文件也是依赖', async () => {
+test('Changed inputs prevent a passing check and linked source files count as dependencies', async () => {
   const root = fixture({ 'README.md': '# A\n[source](code.rs)\n', 'code.rs': 'fn main() {}\n' });
   const session = start(root, ['README.md']);
   const result = await check(root, session.baseline, deps, { afterRead: () => write(root, 'code.rs', 'changed') });
@@ -222,48 +223,48 @@ test('检查期间修改输入不能记录pass；链接目标源文件也是依�
   assert.ok(result.problems.some(p => p.code === 'input_changed_during_check'));
 });
 
-test('并发追加不丢事件，历史篡改与截断会被拒绝', async () => {
+test('Concurrent appends preserve all events and history tampering or truncation is rejected', async () => {
   const root = fixture(), session = start(root);
   await Promise.all(Array.from({ length: 8 }, (_, i) => add(root, session, assignment(`reader${i}`))));
   assert.equal(loadSession(root, session.baseline.id).events.length, 8);
   const log = path.join(session.directory, 'events.jsonl'), original = fs.readFileSync(log, 'utf8');
   fs.writeFileSync(log, original.replace('reader0', 'tampered'));
-  assert.throws(() => loadSession(root, session.baseline.id), /历史记录/);
+  assert.throws(() => loadSession(root, session.baseline.id), /Event history/);
   fs.writeFileSync(log, original.split('\n').slice(0, -2).join('\n') + '\n');
-  assert.throws(() => loadSession(root, session.baseline.id), /历史记录/);
+  assert.throws(() => loadSession(root, session.baseline.id), /Event history/);
 });
 
-test('baseline篡改与越界session拒绝', () => {
+test('Reject tampered baselines and sessions outside the worktree', () => {
   const root = fixture(), session = start(root);
-  assert.throws(() => loadSession(root, '../escape'), /会话必须/);
+  assert.throws(() => loadSession(root, '../escape'), /session must/);
   const base = path.join(session.directory, 'baseline.json'); fs.appendFileSync(base, ' ');
-  assert.throws(() => loadSession(root, session.baseline.id), /baseline 完整性/);
+  assert.throws(() => loadSession(root, session.baseline.id), /baseline integrity/);
 });
 
-test('junction/symlink真实逃逸拒绝（文件系统不支持时明确未验证）', t => {
+test('Reject junction or symlink escapes and explicitly skip on unsupported file systems', t => {
   const root = fixture(), outside = fixture();
   try { fs.symlinkSync(outside, path.join(root, 'escape'), process.platform === 'win32' ? 'junction' : 'dir'); }
   catch (error) {
-    if (['EISDIR', 'ENOTSUP', 'EPERM', 'EINVAL', 'EACCES'].includes(error.code)) { t.skip(`当前文件系统无法创建junction/symlink: ${error.code}; 本分支未验证`); return; }
+    if (['EISDIR', 'ENOTSUP', 'EPERM', 'EINVAL', 'EACCES'].includes(error.code)) { t.skip(`The file system cannot create a junction or symlink (${error.code}). This case remains unverified.`); return; }
     throw error;
   }
-  assert.throws(() => safePath(root, 'escape/README.md'), /越出/);
+  assert.throws(() => safePath(root, 'escape/README.md'), /escapes/);
 });
 
-test('最新具名结论覆盖旧unverified，已解决约束不永久阻塞完成', async () => {
+test('The latest named result supersedes earlier unverified findings and resolved constraints do not block completion', async () => {
   const root = fixture(), session = start(root, ['README.md']);
   await add(root, session, assignment('reader'));
   await add(root, session, { ...review('reader'), result: 'unverified' });
   await add(root, session, review('reader'));
   await add(root, session, assignment('final', 'independent_reviewer'));
-  await add(root, session, { ...review('final', 'independent_review'), result: 'findings', findings: [{ severity: 'constraint', message: '必要事实尚缺' }] });
+  await add(root, session, { ...review('final', 'independent_review'), result: 'findings', findings: [{ severity: 'constraint', message: 'Required facts are missing.' }] });
   await withLock(root, session.baseline.id, async s => append(s, { type: 'mechanical', result: await check(root, s.baseline, deps) }));
   assert.equal(report(root, loadSession(root, session.baseline.id)).complete, false);
   await add(root, session, review('final', 'independent_review'));
   assert.equal(report(root, loadSession(root, session.baseline.id)).complete, true);
 });
 
-test('初始未跟踪文档被删除仍保留本轮删除与覆盖记录', () => {
+test('Preserve deletion and coverage for documents untracked at session start', () => {
   const root = fixture(); write(root, 'draft.md', '# Draft\n'); const session = start(root);
   fs.unlinkSync(path.join(root, 'draft.md'));
   const result = report(root, session);
@@ -271,9 +272,9 @@ test('初始未跟踪文档被删除仍保留本轮删除与覆盖记录', () =>
   assert.ok(result.coverage.some(d => d.path === 'draft.md'));
 });
 
-test('不存在scope拒绝，不允许空候选strict绿灯；四千生成物只留排除记录', async () => {
-  const root = fixture({ 'README.md': '# Main\n', 'SOURCES.md': '# 来源\n[source](README.md)\n', 'ATTRIBUTION.md': '# Attribution\n', 'LICENSE.md': 'Pure license\n' });
-  assert.throws(() => start(root, ['docs/typo-does-not-exist.md']), /scope 不存在/);
+test('Reject missing and empty scopes and retain only exclusions for four thousand generated files', async () => {
+  const root = fixture({ 'README.md': '# Main\n', 'SOURCES.md': '# Sources\n[source](README.md)\n', 'ATTRIBUTION.md': '# Attribution\n', 'LICENSE.md': 'Pure license\n' });
+  assert.throws(() => start(root, ['docs/typo-does-not-exist.md']), /scope does not exist/);
   for (let i = 0; i < 4000; i++) write(root, `docs/generated/page-${i}.i18n.yaml`, '/example:\n');
   const session = start(root), generated = session.baseline.documents.filter(d => d.kind === 'generated');
   assert.equal(generated.length, 4000);
@@ -285,10 +286,10 @@ test('不存在scope拒绝，不允许空候选strict绿灯；四千生成物只
   assert.equal(result.status, 'pass');
   assert.ok(!Object.keys(result.readInputs).some(p => p.endsWith('.i18n.yaml')));
   assert.equal(report(root, session).exclusions.length, 4001);
-  assert.throws(() => start(root, ['docs/generated']), /范围没有/);
+  assert.throws(() => start(root, ['docs/generated']), /scope contains no/);
 });
 
-test('双语记录和许可按规则排除，未知 HTML 保留，依赖清单不算文档', async () => {
+test('Exclude bilingual records, licenses and dependency manifests while retaining unknown HTML', async () => {
   const root = fixture({ 'README.md': '# Main\n', 'README.i18n.yaml': '/main:\n',
     'tools/requirements-docs.txt': 'markdown-it-py', 'assets/example.html': '<div id="example">unknown origin</div>',
     'assets/LICENSE.txt': 'License' });
@@ -302,7 +303,7 @@ test('双语记录和许可按规则排除，未知 HTML 保留，依赖清单�
   assert.equal(result.checkedDocuments, 2); assert.equal(result.scannedDocuments, 2);
 });
 
-test('linked worktree、其他cwd、空格中文CLI与只读check不写session', async () => {
+test('CLI accepts spaces and Chinese paths in linked worktrees from another directory and read-only checks leave sessions unchanged', async () => {
   const original = fixture(), linked = `${original}-linked`;
   trustFixture(linked);
   git(original, ['worktree', 'add', '-q', '-b', 'test-linked', linked]);
@@ -318,7 +319,7 @@ test('linked worktree、其他cwd、空格中文CLI与只读check不写session',
   assert.equal((await cli(['report', '--workspace', original, '--session', session.directory], home)).code, 2);
 });
 
-test('base迁移需新会话，不能沿用旧事件；未知参数为2', async () => {
+test('A changed base requires a new session without reusing events and unknown options exit with code 2', async () => {
   const root = fixture(), first = start(root, ['README.md']);
   write(root, 'README.md', '# B\n'); commit(root, 'next');
   const next = start(root, ['README.md']);
@@ -327,7 +328,7 @@ test('base迁移需新会话，不能沿用旧事件；未知参数为2', async 
   assert.equal((await cli(['report', '--workspace', root, '--session', first.baseline.id, '--base', 'HEAD'])).code, 2);
 });
 
-test('显式base分支推进使机械与内容过期，默认冻结HEAD仍允许空提交', async () => {
+test('Advancing an explicit base invalidates checks and reviews while a frozen default HEAD permits empty commits', async () => {
   const root = fixture(); git(root, ['branch', 'comparison-base']);
   const session = start(root, ['README.md'], 'comparison-base');
   await add(root, session, assignment('reader')); await add(root, session, review('reader'));
@@ -337,25 +338,25 @@ test('显式base分支推进使机械与内容过期，默认冻结HEAD仍允许
   assert.equal(result.mechanical.status, 'stale');
   assert.equal(result.coverage[0].status, 'pending');
   assert.equal(result.comparisonBase.status, 'moved');
-  await assert.rejects(add(root, session, review('reader')), /基点已迁移/);
+  await assert.rejects(add(root, session, review('reader')), /comparison base moved/);
   assert.ok((await check(root, session.baseline, deps)).problems.some(p => p.code === 'base_moved'));
 });
 
-test('frontmatter后的Markdown/HTML错误行号指向原文', async () => {
+test('Markdown and HTML diagnostics after frontmatter retain source line numbers', async () => {
   const root = fixture({ 'README.md': '# Main\n', 's/SKILL.md': '---\nname: s\ndescription: valid\n---\n\n# Title\n\n[link](missing.md)\n\n<a href="other-missing.md">bad</a>\n' });
   const result = await check(root, start(root).baseline, deps);
   assert.equal(result.problems.find(p => p.url === 'missing.md').line, 8);
   assert.equal(result.problems.find(p => p.url === 'other-missing.md').line, 10);
 });
 
-test('links角色可回收委派，但不能充当内容审查', async () => {
+test('Returned link delegations do not count as content reviews', async () => {
   const root = fixture(), session = start(root, ['README.md']);
   await add(root, session, { ...assignment('links', 'links'), type: 'delegation' });
   await add(root, session, review('links', 'return'));
   assert.equal(report(root, loadSession(root, session.baseline.id)).coverage[0].status, 'pending');
 });
 
-test('独立终审return按角色完成覆盖，历史编辑者不能通过return绕过独立性', async () => {
+test('Independent review returns provide role-specific coverage and cannot bypass editor independence', async () => {
   const root = fixture(), session = start(root, ['README.md']);
   await add(root, session, { ...assignment('reviewer'), type: 'delegation' });
   await add(root, session, review('reviewer', 'return'));
@@ -363,19 +364,19 @@ test('独立终审return按角色完成覆盖，历史编辑者不能通过retur
   await add(root, session, review('final', 'return'));
   await withLock(root, session.baseline.id, async s => append(s, { type: 'mechanical', result: await check(root, s.baseline, deps) }));
   assert.equal(report(root, loadSession(root, session.baseline.id)).complete, true);
-  await assert.rejects(add(root, session, assignment('final', 'editor')), /独立终审者/);
+  await assert.rejects(add(root, session, assignment('final', 'editor')), /independent reviewer/);
   await add(root, session, { ...assignment('conflict', 'independent_reviewer'), type: 'delegation' });
   await add(root, session, assignment('conflict', 'editor'));
-  await assert.rejects(add(root, session, review('conflict', 'return')), /参与过编辑/);
+  await assert.rejects(add(root, session, review('conflict', 'return')), /previously edited/);
 });
 
-test('手工全排除仍需异于决策者且在排除之后的独立确认', async () => {
+test('Manual exclusions require subsequent independent confirmation by someone other than the decision maker', async () => {
   const root = fixture(), session = start(root, ['README.md']);
   await add(root, session, assignment('decider', 'independent_reviewer'));
   await add(root, session, review('decider', 'independent_review'));
   await add(root, session, assignment('final', 'independent_reviewer'));
   await add(root, session, review('final', 'independent_review'));
-  await add(root, session, { type: 'exclusion', actor: 'decider', scope: ['README.md'], evidence: evidence(), reason: '明确不属于本轮内容范围' });
+  await add(root, session, { type: 'exclusion', actor: 'decider', scope: ['README.md'], evidence: evidence(), reason: 'Explicitly outside this content review.' });
   await withLock(root, session.baseline.id, async s => append(s, { type: 'mechanical', result: await check(root, s.baseline, deps) }));
   assert.equal(report(root, loadSession(root, session.baseline.id)).complete, false);
   await add(root, session, review('decider', 'independent_review'));
@@ -384,22 +385,22 @@ test('手工全排除仍需异于决策者且在排除之后的独立确认', as
   assert.equal(report(root, loadSession(root, session.baseline.id)).complete, true);
 });
 
-test('未解决unverified发现阻塞strict，具名确认resolved后可完成；建议不阻塞', async () => {
+test('Unverified findings block strict completion until a named resolution while suggestions do not block it', async () => {
   const root = fixture(), session = start(root, ['README.md']);
   await add(root, session, assignment('reader'));
-  await add(root, session, { ...review('reader'), result: 'findings', findings: [{ severity: 'unverified', message: '本地事实尚需确认' }] });
+  await add(root, session, { ...review('reader'), result: 'findings', findings: [{ severity: 'unverified', message: 'Local facts still require verification.' }] });
   await add(root, session, assignment('final', 'independent_reviewer'));
   await add(root, session, review('final', 'independent_review'));
   await withLock(root, session.baseline.id, async s => append(s, { type: 'mechanical', result: await check(root, s.baseline, deps) }));
   let result = report(root, loadSession(root, session.baseline.id));
   assert.equal(result.complete, false); assert.equal(result.content.status, 'unverified'); assert.equal(result.unresolvedUnverified.length, 1);
-  await add(root, session, { ...review('reader'), result: 'findings', findings: [{ severity: 'unverified', message: '本地事实已由所列依据确认', resolved: true }] });
+  await add(root, session, { ...review('reader'), result: 'findings', findings: [{ severity: 'unverified', message: 'The listed evidence confirms the local facts.', resolved: true }] });
   assert.equal(report(root, loadSession(root, session.baseline.id)).complete, true);
-  await add(root, session, { ...review('reader'), result: 'findings', findings: [{ severity: 'suggestion', message: '可选表达改进' }] });
+  await add(root, session, { ...review('reader'), result: 'findings', findings: [{ severity: 'suggestion', message: 'Optional wording improvement.' }] });
   assert.equal(report(root, loadSession(root, session.baseline.id)).complete, true);
 });
 
-test('PowerShell从其他cwd调用，恢复cwd与npm cache', () => {
+test('PowerShell restores the working directory and npm cache when invoked from elsewhere', () => {
   const root = fixture();
   const script = path.join(defaultWorkspace, '.agents/skills/review-docs/scripts/check-docs.ps1');
   const quote = value => `'${value.replaceAll("'", "''")}'`;
@@ -408,7 +409,7 @@ test('PowerShell从其他cwd调用，恢复cwd与npm cache', () => {
   assert.equal(JSON.parse(output).command, 'init');
 });
 
-test('PowerShell低Node版本、入口缺参、依赖缺失均输出单个错误JSON并恢复环境', () => {
+test('PowerShell restores the environment and emits a single error JSON for old Node, missing arguments or missing dependencies', () => {
   const root = fixture(), script = path.join(defaultWorkspace, '.agents/skills/review-docs/scripts/check-docs.ps1');
   const quote = value => `'${value.replaceAll("'", "''")}'`;
   const probe = (target, args, prefix = '') => {
@@ -428,12 +429,12 @@ test('PowerShell低Node版本、入口缺参、依赖缺失均输出单个错误
     environment[pathKey] = path.join(root, 'fake-node') + path.delimiter + environment[pathKey];
     const direct = spawnSync('pwsh', ['-NoProfile', '-File', script, 'init'], { env: environment, cwd: root, encoding: 'utf8', windowsHide: true });
     assert.equal(direct.status, 2); assert.ok(!direct.stdout.includes('\uFFFD')); assert.ok(!direct.stderr.includes('\uFFFD'));
-    assert.match(JSON.parse(direct.stdout).error, /需要 Node.js/); assert.match(direct.stderr, /需要 Node.js/);
+    assert.match(JSON.parse(direct.stdout).error, /requires Node.js/); assert.match(direct.stderr, /requires Node.js/);
   }
   for (const name of fs.readdirSync(toolDirectory).filter(p => /\.(mjs|json)$/.test(p))) write(root, `.agents/skills/review-docs/scripts/${name}`, fs.readFileSync(path.join(toolDirectory, name)));
   write(root, '.agents/skills/review-docs/scripts/check-docs.ps1', fs.readFileSync(script));
   const missing = checkError(probe(path.join(root, '.agents/skills/review-docs/scripts/check-docs.ps1'), 'init'));
-  assert.match(missing.error, /依赖缺失|锁文件/);
+  assert.match(missing.error, /Missing dependencies|lockfile/);
 });
 
 const skillScripts = '.agents/skills/review-docs/scripts';
@@ -460,9 +461,9 @@ function restored(result, code) {
   assert.equal(result.sameCache, true); assert.equal(result.sameEncoding, true);
 }
 
-test('真实迁移布局在中文空格linked worktree从无关cwd默认定位；显式workspace仍有效', () => {
-  const original = fixture(); copyTool(original); commit(original, '模拟迁移后工具布局');
-  const linked = `${original}-新布局 linked`; trustFixture(linked);
+test('The relocated tool resolves its own linked worktree with spaces and Chinese characters and honors explicit workspace overrides', () => {
+  const original = fixture(); copyTool(original); commit(original, 'Simulate relocated tool layout');
+  const linked = `${original}-${localized.layout} linked`; trustFixture(linked);
   git(original, ['worktree', 'add', '-q', '-b', 'test-relocated', linked]);
   copyRuntime(linked);
   const target = path.join(linked, skillScripts);
@@ -480,7 +481,7 @@ test('真实迁移布局在中文空格linked worktree从无关cwd默认定位�
   assert.equal(fs.existsSync(path.join(linked, 'scripts/check-docs.ps1')), false);
 });
 
-test('新布局缺依赖拒绝借用调用方worktree；默认不安装、不建缓存或会话', () => {
+test('Missing dependencies cannot be borrowed from the caller worktree and no installation, cache or session is created by default', () => {
   const root = fixture(); copyTool(root);
   // Matching manifests alone must not allow borrowing another worktree's modules.
   for (const name of ['package.json', 'package-lock.json']) write(root, `tmp/review-docs/runtime/${name}`, fs.readFileSync(path.join(toolDirectory, name)));
@@ -488,15 +489,15 @@ test('新布局缺依赖拒绝借用调用方worktree；默认不安装、不建
   const result = powershellProbe(script, 'init --scope README.md', defaultWorkspace);
   restored(result, 2);
   const error = JSON.parse(result.payload);
-  assert.match(error.error, /依赖缺失或锁文件不匹配/);
+  assert.match(error.error, /Missing dependencies or lockfile mismatch/);
   assert.ok(error.error.includes(`${skillScripts}/check-docs.ps1 -InstallDependencies`));
   const direct = spawnSync(process.execPath, [path.join(root, skillScripts, 'cli.mjs'), 'init', '--workspace', defaultWorkspace, '--scope', 'docs/guide.md'], { cwd: defaultWorkspace, encoding: 'utf8', windowsHide: true });
-  assert.equal(direct.status, 2); assert.match(JSON.parse(direct.stdout).error, /依赖缺失或锁文件不匹配/);
+  assert.equal(direct.status, 2); assert.match(JSON.parse(direct.stdout).error, /Missing dependencies or lockfile mismatch/);
   assert.equal(fs.existsSync(path.join(root, 'tmp/review-docs/sessions')), false);
   assert.equal(fs.existsSync(path.join(root, 'tmp/review-docs/npm-cache')), false);
 });
 
-test('显式安装将manifest和npm上下文限制在自身worktree，模拟npm成功/失败均恢复环境', () => {
+test('Explicit installation confines manifests and npm context to this worktree and restores the environment after success or failure', () => {
   for (const npmCode of [0, 1]) {
     const root = fixture(); copyTool(root);
     const probePath = path.join(root, 'tmp/review-docs/npm-probe.json');
@@ -508,13 +509,13 @@ test('显式安装将manifest和npm上下文限制在自身worktree，模拟npm�
     assert.equal(invocation.cache, path.join(root, 'tmp/review-docs/npm-cache'));
     assert.deepEqual(invocation.arguments, ['ci', '--ignore-scripts', '--no-audit', '--no-fund']);
     for (const name of ['package.json', 'package-lock.json']) assert.deepEqual(fs.readFileSync(path.join(root, 'tmp/review-docs/runtime', name)), fs.readFileSync(path.join(toolDirectory, name)));
-    if (npmCode) assert.match(JSON.parse(result.payload).error, /依赖安装失败/);
+    if (npmCode) assert.match(JSON.parse(result.payload).error, /Dependency installation failed/);
     assert.equal(fs.existsSync(path.join(root, 'tmp/review-docs/sessions')), false);
   }
 });
 
-test('自身入口与模块变动使已记录机械证据过期，只读report保留原始历史', () => {
-  const root = fixture(); copyTool(root); copyRuntime(root); commit(root, '模拟工具布局');
+test('Entry point and module changes invalidate recorded checks while read-only reports preserve history', () => {
+  const root = fixture(); copyTool(root); copyRuntime(root); commit(root, 'Simulate tool layout');
   const target = path.join(root, skillScripts);
   const invoke = args => {
     const result = spawnSync(process.execPath, [path.join(target, 'cli.mjs'), ...args], { cwd: home, encoding: 'utf8', windowsHide: true });

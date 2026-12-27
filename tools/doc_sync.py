@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 from itertools import zip_longest
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ except ModuleNotFoundError as error:
     raise SystemExit("Activate the documentation environment or install tools/requirements-docs.txt.") from error
 
 ROOT = Path(__file__).resolve().parents[1]
+LANGUAGE_LABEL = json.loads((ROOT / "assets/locales/zh-CN.json").read_text("utf-8"))["Chinese"]
 MARKDOWN = MarkdownIt().enable("table")
 SUFFIXES = (".zh.md", ".md", ".i18n.yaml")
 
@@ -62,7 +64,7 @@ def parse(path, root, zh):
         body = "\n" * header.group().count("\n") + source[header.end():]
     tokens = MARKDOWN.parse(body)
     name = stem(path).name
-    switcher = f"[English]({name}.md) | 中文" if zh else f"English | [中文]({name}.zh.md)"
+    switcher = f"[English]({name}.md) | {LANGUAGE_LABEL}" if zh else f"English | [{LANGUAGE_LABEL}]({name}.zh.md)"
     # The first two blocks each consist of an opening, inline and closing token.
     if (len(tokens) < 6 or tokens[0].tag != "h1" or tokens[3].type != "paragraph_open"
             or tokens[4].content != switcher):

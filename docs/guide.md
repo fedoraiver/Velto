@@ -6,7 +6,7 @@ English | [中文](guide.zh.md)
 
 Velto is a digital audio workstation prototype written in Rust. A single UTF-8 `.velto` file holds the tempo, meter, sections, notes, arrangement, sounds, and mix settings. Save the file in a text editor and the running engine reloads it. The GUI updates automatically.
 
-**The GUI, CLI, and MCP expose the same project operations and share one live session.** Run one `velto-engine` process per open project. It handles file access, validation, undo, playback, and selection. The Bevy GUI, command-line client, and MCP bridge all send requests to that process. You can edit and preview a project from the CLI or an AI assistant with the GUI closed.
+**The GUI, CLI, and MCP share one live session.** Each `velto-engine` process manages one project at a time. It handles file access, validation, undo, playback, and selection. The native egui desktop app runs in eframe. It sends the same engine commands as the CLI and MCP bridge. You can edit and preview a project from the CLI or an AI assistant with the GUI closed.
 
 ## Start Velto in PowerShell
 
@@ -29,7 +29,7 @@ In a second terminal, start the GUI.
 .\target\debug\velto-ui.exe --port 47351
 ```
 
-The GUI defaults to English on first launch. In the upper-right corner, choose **Settings → Language** to switch between English and Simplified Chinese. Windows that share the same local settings file update together. The language preference lives outside the project.
+The GUI defaults to English. Use **Settings → General → Language** to switch between English and Simplified Chinese. Windows that share a settings file follow the same preference. The desktop reads translations from the resources in [assets/locales](../assets/locales/). The API schema and engine diagnostics use English.
 
 In a third terminal, inspect the project and move the playhead. All three programs default to port `47351`, so you can omit `--port 47351`. For multiple projects, use a different port for each engine and connect each client to the port of its project.
 
@@ -63,7 +63,9 @@ You can also inspect the active settings and file path in PowerShell, then switc
 '{"language":"zh"}' | & $velto set_settings -
 ```
 
-If the settings file becomes invalid or is deleted while the engine is running, the engine keeps the last valid language. Check `result.settings_error`, repair or restore the file at `result.settings_file`, and wait for it to reload before switching languages again.
+Changes to the workspace, saved layouts, toolbar, shortcuts, theme, grid, and mouse behavior save automatically under `settings.desktop`. A call to `set_settings` with `desktop` replaces this entire object. Read it first to preserve any fields you want to keep. The engine also keeps up to ten recent project paths in `settings.recent` when switching projects. These preferences are independent of the project revision and undo history.
+
+If the settings file becomes invalid or is deleted while the engine is running, the engine keeps the last valid preferences. Check `result.settings_error`, repair or restore the file at `result.settings_file`, and wait for it to reload before editing preferences again.
 
 To reuse a settings file across sessions, you can specify a fixed path with `--settings`. For example, replace the engine command in the first terminal with this one.
 
@@ -105,10 +107,11 @@ Write one command per line. Blank lines, indentation, and `//` comments outside 
 | Header | Start with `velto 1`. Write `title`, `tempo`, `meter`, and `bars` once each in any order. Tempo ranges from 20 to 400 BPM. The meter numerator ranges from 1 to 32 and the denominator must be 1, 2, 4, 8, or 16. A project spans 1 to 4,096 bars. |
 | Section | `section start_bar "name"` places a marker at the start of a bar. Each bar can have one marker. |
 | Pattern | `pattern id bars` opens a block of `note` and `step` commands. Close it with `end`. A pattern spans 1 to 4,096 bars. |
-| Note | `note bar:beat pitch duration [velocity]` accepts a pitch such as `C4`, `F#3`, `Bb2`, or a MIDI number from 0 to 127. Join pitches with `+` to play them together. Duration is a positive number of beats. The note must end within the pattern. |
-| Step sequence | `step pitch "x... .... .... ...." [velocity]` divides the entire pattern into equal cells, ignoring whitespace. Each `x` plays for half a cell and each `.` is a rest. Both `note` and `step` accept velocities from 1 to 127, defaulting to 96. |
+| Note | `note bar:beat pitch duration [velocity] [id key]` accepts a pitch such as `C4`, `F#3`, `Bb2`, or a MIDI number from 0 to 127. Join pitches with `+` to play them together. Duration is a positive number of beats. The note must end within the pattern. |
+| Step sequence | `step pitch "x... .... .... ...." [velocity] [id key]` divides the entire pattern into equal cells, ignoring whitespace. Each `x` plays for half a cell and each `.` is a rest. Both `note` and `step` accept velocities from 1 to 127, defaulting to 96. |
 | Track | Open with `track id "name"` and close with `end`. Each optional property can appear once on its own line. Choose `sine`, `triangle`, `saw`, `square`, or `noise` for `sound`. Use `#RRGGBB` for `color`. Set `gain` from −90 to +12 dB, `pan` from −1 to 1, and `mute` or `solo` to `true` or `false`. |
-| Clip | Inside a track, write `clip id bar:beat pattern_id [repeat count] [transpose semitones]`. The count ranges from 1 to 256 and includes the first play. Transposition ranges from −127 to 127 semitones. The full clip must fit within the project and all transposed pitches must stay within the MIDI range. |
+| Output | Inside a track, use `output @master` for the master bus (the default) or `output id` to send the signal to another track. A destination can mix incoming tracks with its own clips. Forward references are valid. Missing targets, self-connections, and cycles are rejected. |
+| Clip | Inside a track, write `clip id bar:beat pattern_id [repeat count] [transpose semitones] [uid origin_track:origin_clip]`. The count ranges from 1 to 256 and includes the first play. Transposition ranges from −127 to 127 semitones. The full clip must fit within the project and all transposed pitches must stay within the MIDI range. |
 | End of file | Include at least one track. End the project with `finish`. |
 
 Brackets mark optional arguments. A clip accepts `repeat` and `transpose` once each in either order. Track IDs must be unique across tracks, and pattern IDs across patterns. Clip IDs must be unique within their track. A track can reference a pattern defined later in the file.
@@ -129,31 +132,118 @@ The CLI accepts `velto [--port N] <operation> [JSON|-]`. The argument defaults t
 
 ### Operation reference
 
-All three clients share 20 operations. Run `describe` to get the name, description, and JSON Schema for each operation in `result.tools`. A `?` marks an optional argument in the table.
+All three clients share 43 operations. Run `describe` to get the name, description, and JSON Schema for each operation in `result.tools`. A `?` marks an optional argument in the table.
 
 | Operation | Arguments | Successful `result` or effect |
 | --- | --- | --- |
 | `describe` | None | Returns `version` and `tools`. |
+| `get_context` | `fields?, window?, selection?` | Read an immutable snapshot for one window or an explicit selection. |
+| `query` | `entity, filter?, fields?, offset?, limit?` | Page through tracks, clips, placed patterns, notes, nodes or exposed actions. |
+| `list_capabilities` | None | Discover permissions, condition keys, topics and limits. |
+| `list_actions` | `origin?` | List registered actions and their argument schemas. |
+| `describe_action` | `id, origin?` | Inspect an action by ID. |
+| `execute_action` | `id, arguments?, revision?, selection?, window?, ui?, origin?` | Run a built-in command, macro or trusted script. Scripts return a job number. |
+| `get_actions_status` | `job?, origin?` | Read recent jobs, results, errors and logs. |
+| `cancel_action` | `job, origin?` | Cancel a pending job and discard staged edits. |
+| `get_changes` | `since?, topics?, subscription?, limit?` | Read events after a cursor or poll a subscription. |
+| `subscribe_events` | `topics?, exclude_origin?, min_interval_ms?` | Subscribe with optional topic, origin and rate filters. |
+| `unsubscribe_events` | `subscription` | Release a subscription. |
 | `get` | None | Returns `revision`, `document`, `status`, `settings`, `settings_file`, and `settings_error`. |
 | `get_settings` | None | Returns the current `settings`, the active path in `settings_file`, and any diagnostic in `settings_error`. |
-| `set_settings` | `language` | Sets `language` to `"zh"` or `"en"` and returns the same fields as `get_settings`. |
+| `set_settings` | `language?, desktop?` | Set the language (`"en"` or `"zh"`), replace the desktop preferences object, or both. Returns the same fields as `get_settings`. |
+| `new_project` | `revision, path` | Create and switch to a new 16-bar project. |
+| `open_project` | `revision, path` | Validate and open an existing project for all connected clients. |
+| `save_copy` | `revision, path` | Save a validated copy and keep the current project open. |
 | `source` | None | Returns `source`, `revision`, and `error`. Use this before editing. |
 | `status` | None | Returns `revision` and `status`. |
-| `sync` | `since?` | Returns the same fields as `get`. When `since` matches the current revision, `document` is `null`. The response still includes `revision`, `status`, `settings`, `settings_file`, and `settings_error`. Omit `since` or supply a different revision to get the full document. |
+| `sync` | `since?, view?, cursor?, catalog?` | Returns the same fields as `get`. When `since` matches the current revision, `document` is `null`. The response still includes `revision`, `status`, `settings`, `settings_file`, and `settings_error`. Omit `since` or supply a different revision to get the full document. |
 | `validate` | `source` | Checks the text without writing it. Returns `valid: true`, the track count in `tracks`, and the bar count in `bars`. |
 | `apply` | `revision, source` | Validates and saves the complete source. Use it to repair a file that failed to parse on first load. |
 | `replace` | `revision, from, to` | Replaces a literal string. `from` must be nonempty and occur exactly once. |
 | `set_tempo` | `revision, tempo` | Sets the tempo to 20–400 BPM. |
 | `set_track` | `revision, track, mute?, solo?, gain?, pan?` | Supply at least one mix setting for the track ID. Use Booleans for `mute` and `solo`, −90 to +12 dB for `gain`, and −1 to 1 for `pan`. |
+| `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | Add, update, duplicate, or delete a track. The final track position is zero-based. Use `@master` to restore direct master output. |
+| `edit_clip` | `revision, action, track, clip?, start?, bars?, target_track?, transpose?` | Add, update, duplicate, delete, or split a clip. Move or copy across tracks with `target_track`. Apply relative transposition in semitones. |
+| `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | Add, update, duplicate, delete, or quantize notes in one placement or the shared pattern. |
+| `preview_transaction` | `revision, edits` | Validate a batch and return its proposed `source` and `project` without saving. |
+| `transaction` | `revision, edits` | Apply the whole batch as one undoable edit. |
 | `undo`, `redo` | `revision` | Reverses or reapplies an edit. |
 | `select` | `track, clip?` | Selects a track and optionally a clip on it by ID. Omitting `clip` clears the clip selection. |
 | `play`, `pause`, `stop` | None | `play` starts at the current position or restarts from the beginning if the playhead is at the end. `pause` holds the position. `stop` stops playback and returns to the start. |
 | `seek` | `beat` | Moves to an absolute beat offset from 0 through the project length in beats, inclusive. Fractional beats are allowed. |
-| `loop` | `enabled` | Enables or disables looping over the entire project with a Boolean value. |
+| `loop` | `enabled` | Enable or disable the current loop region. The default region covers the project. |
+| `set_transport` | `metronome?, loop_start?, loop_end?, master_gain?` | Supply at least one value. Set the metronome on or off, the loop boundaries in beats, or the master gain from −90 to +12 dB. Set `loop_end` to 0 to follow the project end. |
+| `export_wav` | `path` | Start a background stereo mixdown and check `status.export` for progress. |
+| `import_midi` | `revision, path` | Replace the current project text with imported MIDI notes. One undo step restores the previous version. |
+| `export_midi` | `path` | Write all tracks to a new Standard MIDI File. |
 
 In `get`, `sync`, `get_settings`, and `set_settings`, `result.settings.language` is the current language and `result.settings_error` is `null` when the settings file loaded successfully.
 
-Successful project edits, selections, and playback commands return the same fields as `status`. The `status` object contains `beat`, `playing`, `looping`, `track`, `clip`, `can_undo`, `can_redo`, and `audio_error`. The `document` object contains the file path in `file`, the `revision`, the text in `source`, the last valid project in `project`, and any diagnostic in `error`.
+Successful project edits, selections, and playback commands return the same fields as `status`. The `status` object reports `beat`, `playing`, `looping`, `loop_start`, `loop_end`, `metronome`, `master_gain`, `track`, `clip`, `can_undo`, `can_redo`, and `audio_error`. Stereo levels appear in `peaks` for the master and `track_peaks` in project track order. The `document` object contains the file path in `file`, the `revision`, the text in `source`, the last valid project in `project`, and any diagnostic in `error`.
+
+Add `-Actions <manifest>` to the launcher or pass `--actions <manifest>` directly to the engine after reviewing the code. The `extensions` field of `describe` lists approved MCP tools. The desktop publishes focus and selection for each window via `sync.view` and requests changes using `cursor` and `catalog`. The MCP bridge sets the origin to `mcp` and rejects desktop snapshots. See [Automation](automation.md) for examples and limits.
+
+### Editing the arrangement and routing audio
+
+Read the current `get` result for IDs and the revision. Each clip has a track-local `id` and a project-wide `uid`. A cross-track move keeps the UID even if a name collision changes the local ID. For `edit_note` and `edit_clip`, pass the current track ID and either clip identifier.
+
+- **Tracks.** For `action: add`, omit `track`. For `update`, `duplicate`, or `delete`, supply the existing track ID. Track names, sounds, colors, positions, and outputs can be set when creating, updating, or duplicating. Redirect incoming connections before deleting a bus. Keep at least one track.
+- **Clips.** Use `add` without `clip` to create an empty clip, by default one bar at beat 0. Use `update` or `duplicate` with an existing clip ID. The `start` offset is in project beats. Copies default to the end of the original. Lengths are whole bars. Shortening a clip trims or drops notes beyond the new end. For `split`, supply the left length in `bars`. A note spanning the cut becomes two notes. For `delete`, specify just the track and clip IDs alongside the action and revision.
+- **Notes.** For `add`, supply `start` in beats and `midi` pitch. The defaults are one beat and velocity 96. For `update`, `duplicate`, or `delete`, supply one `note_id` or a nonempty array of distinct `note_ids`. Zero-based `index` and `indices` refer to the current order in `clip.notes` and can change after an edit. Batch updates and copies apply the first selected note's changes to the others as offsets. For `quantize`, supply a positive `grid` in beats. Omit the selector to quantize the entire target.
+- **Instance edits.** With the default `scope: "instance"`, use the displayed note's `id`, pitch, and clip-relative position. Repetitions have distinct IDs. Editing a shared, repeated, or transposed clip creates a private pattern for that clip. The occurrence IDs stay the same, while `source_id` points to the new pattern.
+- **Pattern edits.** Set `scope` to `"pattern"` to edit all references and repetitions. Supply either the displayed note's `id` or its `source_id` in `note_id`. Positions are relative to the source pattern and pitches precede transposition. An invalid pitch in any placement rejects the whole edit.
+
+The engine derives missing IDs when loading text. Keep any explicit `uid` and `id` annotations during manual edits. For example, `note 1:1 A4 1 80 id lead` pins the local key `lead`. Each source event in a pattern needs a distinct key. For chords and step sequences Velto derives a key for each generated note. API edits preserve note IDs when moving, repitching, or changing velocity. Direct text edits can change inferred IDs. Always read current IDs from the engine.
+
+Try this on the example copy. It adds a bus, routes `keys` to it, enables the metronome, and loops from bar 2 up to the start of bar 4.
+
+```powershell
+$session = (& $velto get | ConvertFrom-Json).result
+if ($session.document.error) { throw $session.document.error }
+$bus = @{ revision = $session.revision; action = 'add'; name = 'Bus' } |
+    ConvertTo-Json -Compress | & $velto edit_track - | ConvertFrom-Json
+if (-not $bus.ok) { throw $bus.error }
+@{ revision = $bus.result.revision; action = 'update'; track = 'keys'; output = $bus.result.status.track } |
+    ConvertTo-Json -Compress | & $velto edit_track -
+'{"metronome":true,"loop_start":4,"loop_end":12,"master_gain":-3}' | & $velto set_transport -
+'{"enabled":true}' | & $velto loop -
+```
+
+A muted bus silences its inputs. Soloing a bus includes its routed inputs. Soloing one source keeps its output path open and excludes sibling sources unless they are also soloed.
+
+### Previewing and committing a batch
+
+Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Supported operations are `edit_note`, `edit_clip`, `edit_track`, `set_track`, and `set_tempo`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
+
+On the example copy, preview a velocity edit and a pan adjustment together.
+
+```powershell
+$snapshot = (& $velto get | ConvertFrom-Json).result
+$track = $snapshot.document.project.tracks[0]
+$clip = $track.clips[0]
+$batch = @{
+    revision = $snapshot.revision
+    edits = @(
+        @{ op = 'edit_note'; action = 'update'; track = $track.id; clip = $clip.uid; note_id = $clip.notes[0].id; velocity = 101 }
+        @{ op = 'set_track'; track = $track.id; pan = 0.2 }
+    )
+} | ConvertTo-Json -Compress -Depth 8
+$preview = $batch | & $velto preview_transaction - | ConvertFrom-Json
+if (-not $preview.ok) { throw $preview.error }
+$preview.result.source
+```
+
+To accept the preview, send the same request with `$batch | & $velto transaction -`. Both responses include `revision`, `preview`, `changed`, `count`, and `status`. Preview reports the current revision. Committing changed text advances it once. If the file changes between calls, fetch a new snapshot before retrying.
+
+A request accepts 1–8,192 edits. Group consecutive ID-based updates by clip and scope so the engine can apply them in one pass. Staging is limited to 128 passes, 64 MiB of cumulative source text, and two million expanded notes across passes.
+
+### Project files, MIDI, and WAV
+
+Relative paths in engine commands start in the current project's directory. Use `.velto` for projects, `.mid` or `.midi` for MIDI, and `.wav` for audio. New files, copies, and exports require unused paths. Opening or creating a project switches the shared session, stops playback, and resets selection and undo history. Check the new path with `get`.
+
+- **MIDI import overwrites the current arrangement.** Make a copy first with `save_copy` if needed. Import requires a valid open project. It accepts format 0 or 1 with ticks per quarter note, one supported time signature, and one fixed tempo. Limits are 4 MiB, 500,000 events, and 100,000 notes. Each track/channel pair with notes becomes a full-length clip on a separate track. The engine uses the triangle sound, stops playback, and returns to beat 0. Controller data, sustain, program changes, and device messages are omitted.
+- **MIDI export** writes format 1 at 480 ticks per quarter note. It includes names, tempo, meter, and notes from all tracks, including muted tracks. The mix and synthesizer settings stay in the Velto project.
+- **WAV export** renders a snapshot of the complete arrangement at 48 kHz, stereo, 16-bit PCM, including routing, track mix, and master gain. Looping and the metronome are excluded. No playback device is needed. One render can run at a time, up to the 4 GiB RIFF limit. Check `status.export.written` against `frames` and wait for `done` with `error: null` before using the file. Keep the engine running until the render finishes.
 
 ### Saving, conflicts, and hot reload
 
@@ -177,7 +267,7 @@ if ($read.result.error) { throw $read.result.error }
 
 The engine listens on the loopback interface at `ws://127.0.0.1:47351/v1` by default. It rejects requests with an `Origin` header, including browser WebSocket connections. Send one JSON object per WebSocket text message, such as `{"op":"get"}`.
 
-Operations default to the active settings language. Each WebSocket request can override it with a top-level `lang` field set to `en` or `zh`. For example, `{"op":"describe","lang":"zh"}` requests Chinese operation descriptions for that request only, leaving the shared settings unchanged. CLI and MCP clients can omit `lang`.
+Use `set_settings` to change the desktop language. Commands accept the arguments listed in `describe`. A top-level `lang` argument is invalid.
 
 The CLI prints one JSON response per command. Success sets `ok` to `true` and puts the data in `result`. Failure sets `ok` to `false` and includes `code` and `error`. Only errors from the engine session include `revision`. Argument (`cli`), connection (`transport`), and request decoding (`bad_request`) errors omit it. The CLI exits with a nonzero code on failure.
 
@@ -198,7 +288,7 @@ The MCP bridge reads and writes one JSON-RPC message per line. Include a string 
 
 ## Current limits
 
-- **Audio** is limited to previewing the built-in synthesizer with up to 64 simultaneous voices. Velto has no plugin hosting, audio recording, or audio file export. The first `play` opens the audio device. If the device is unavailable, check `status.audio_error` and retry `play` after restoring the device.
+- **Audio** uses the built-in synthesizer with up to 64 simultaneous voices. Plugin hosting, live MIDI device input, and audio recording are unavailable. The first `play` opens the audio device. If the device is unavailable, check `status.audio_error` and retry `play` after restoring the device.
 - **Project size** is limited to 4 MiB per file and 16 KiB per line. A project can hold up to 1,024 tracks and 20,000 clips. The source patterns and the expanded arrangement each have a limit of 100,000 notes.
 - **Persistence** covers the project text and a separate local settings file. Session state lives in memory, and external writers can still race the final file replacement as described above.
 

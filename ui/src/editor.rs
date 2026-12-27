@@ -1,5 +1,5 @@
-use super::{ACCENT, MUTED, WARNING};
-use bevy_egui::egui::{self, *};
+use super::{theme::Theme, tr};
+use egui::*;
 use serde_json::{Value, json};
 use velto_protocol::{Document, Status, command};
 
@@ -20,52 +20,42 @@ impl Draft {
         self.base = doc.revision;
         self.dirty = false;
     }
-    pub fn draw(&mut self, ui: &mut Ui, doc: &Document, zh: bool) -> Option<Value> {
-        let t = super::labels(zh);
+    pub fn draw(&mut self, ui: &mut Ui, doc: &Document, zh: bool, theme: &Theme) -> Option<Value> {
+        let t = |key: &str| tr(zh, key);
         let mut request = None;
         let conflict = self.base != doc.revision;
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
                     self.dirty && !conflict,
-                    Button::new(t("保存到工程", "Save project")).fill(ACCENT),
+                    Button::new(t("Save project")).fill(theme.accent),
                 )
                 .clicked()
             {
                 request = Some(json!({"op":"apply","revision":self.base,"source":self.text}));
             }
-            if ui.button(t("校验", "Validate")).clicked() {
+            if ui.button(t("Validate")).clicked() {
                 request = Some(json!({"op":"validate","source":self.text}));
             }
             if ui
-                .add_enabled(
-                    self.dirty,
-                    Button::new(t("放弃草稿并重新载入", "Discard draft and reload")),
-                )
+                .add_enabled(self.dirty, Button::new(t("Discard draft and reload")))
                 .clicked()
             {
                 self.reset(doc);
             }
             if conflict {
                 ui.colored_label(
-                    WARNING,
-                    t(
-                        "工程已更新，草稿已保留。请复制要保留的内容，重新载入后合并。",
-                        "Project changed. Copy your edits before reloading and merging.",
-                    ),
+                    theme.warning,
+                    t("Project changed. Copy your edits before reloading and merging."),
                 );
             } else {
                 ui.colored_label(
-                    MUTED,
+                    theme.muted,
                     format!(
                         "UTF-8    {} {}    {}",
                         self.text.lines().count(),
-                        t("行", "lines"),
-                        if self.dirty {
-                            t("未保存", "Unsaved")
-                        } else {
-                            t("已同步", "Saved")
-                        }
+                        t("lines"),
+                        if self.dirty { t("Unsaved") } else { t("Saved") }
                     ),
                 );
             }
@@ -112,6 +102,7 @@ fn template(tool: &Value, doc: &Document, state: &Status) -> Value {
             args[key] = match key.as_str() {
                 "revision" => json!(doc.revision),
                 "track" => json!(state.track.as_deref().unwrap_or("")),
+                "clip" => json!(state.clip.as_deref().unwrap_or("")),
                 "source" => json!(doc.source),
                 "tempo" => json!(doc.project.as_ref().map_or(120., |p| p.tempo)),
                 "beat" => json!(state.beat),
@@ -148,8 +139,15 @@ impl Palette {
         let args = serde_json::from_str(&self.args).map_err(|e| e.to_string())?;
         command(op, args).map_err(str::to_owned)
     }
-    pub fn draw(&mut self, ui: &mut Ui, doc: &Document, state: &Status, zh: bool) -> Option<Value> {
-        let t = super::labels(zh);
+    pub fn draw(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Document,
+        state: &Status,
+        zh: bool,
+        theme: &Theme,
+    ) -> Option<Value> {
+        let t = |key: &str| tr(zh, key);
         if self.tools.is_empty() {
             return None;
         }
@@ -170,9 +168,7 @@ impl Palette {
                     }
                 });
             let tool = &self.tools[self.index];
-            if ui
-                .button(t("载入当前参数", "Load current values"))
-                .clicked()
+            if ui.button(t("Load current values")).clicked()
                 || old != self.index
                 || !self.initialized
             {
@@ -185,8 +181,8 @@ impl Palette {
             }
             if ui
                 .add(
-                    Button::new(t("执行", "Run"))
-                        .fill(ACCENT)
+                    Button::new(t("Run"))
+                        .fill(theme.accent)
                         .min_size(vec2(58., 24.)),
                 )
                 .clicked()
@@ -200,15 +196,15 @@ impl Palette {
                 }
             }
             let desc = tool["description"].as_str().unwrap_or_default();
-            ui.add(Label::new(RichText::new(desc).color(MUTED)).truncate())
+            ui.add(Label::new(RichText::new(desc).color(theme.muted)).truncate())
                 .on_hover_text(desc);
         });
         if !self.error.is_empty() {
-            ui.colored_label(WARNING, &self.error);
+            ui.colored_label(theme.warning, &self.error);
         }
         let details = serde_json::to_string_pretty(&self.tools[self.index]["inputSchema"]).unwrap();
         ui.columns(3, |cols| {
-            cols[0].label(RichText::new(t("参数  /  JSON", "Arguments  /  JSON")).color(MUTED));
+            cols[0].label(RichText::new(t("Arguments  /  JSON")).color(theme.muted));
             ScrollArea::vertical()
                 .id_salt("args")
                 .show(&mut cols[0], |ui| {
@@ -219,18 +215,15 @@ impl Palette {
                             .desired_rows(6),
                     );
                 });
-            cols[1].label(
-                RichText::new(t("后端定义  /  JSON Schema", "Operation  /  JSON Schema"))
-                    .color(MUTED),
-            );
+            cols[1].label(RichText::new(t("Operation  /  JSON Schema")).color(theme.muted));
             ScrollArea::both()
                 .id_salt("schema")
                 .show(&mut cols[1], |ui| {
                     ui.monospace(details);
                 });
             cols[2].horizontal(|ui| {
-                ui.label(RichText::new(t("返回结果", "Result")).color(MUTED));
-                if ui.small_button(t("复制 JSON", "Copy JSON")).clicked() {
+                ui.label(RichText::new(t("Result")).color(theme.muted));
+                if ui.small_button(t("Copy JSON")).clicked() {
                     ui.ctx().copy_text(self.output.clone());
                 }
             });

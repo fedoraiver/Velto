@@ -1,6 +1,6 @@
 //! Preferences are local to the installation and never enter project history.
 use crate::{
-    i18n::{Lang, tr},
+    i18n::Lang,
     reload::{self, Watcher},
 };
 use serde::{Deserialize, Serialize};
@@ -44,10 +44,7 @@ struct Settings {
 
 fn decode(text: &str) -> Result<Settings, String> {
     serde_json::from_str(text).map_err(|e| {
-        let reason = tr(
-            "设置必须是 JSON 对象，language 的值应为 en 或 zh",
-            "Settings must be a JSON object with language set to 'en' or 'zh'",
-        );
+        let reason = "Settings must be a JSON object with language set to 'en' or 'zh'";
         format!("{reason} ({e})")
     })
 }
@@ -55,7 +52,7 @@ fn decode(text: &str) -> Result<Settings, String> {
 fn encode(settings: &Settings) -> Result<String, String> {
     let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())? + "\n";
     if text.len() > 4 * 1024 * 1024 {
-        return Err(tr("设置文件超过 4 MiB", "Settings file exceeds 4 MiB").into());
+        return Err("Settings file exceeds 4 MiB".into());
     }
     Ok(text)
 }
@@ -73,11 +70,7 @@ fn check_extension(path: &Path) -> Result<(), String> {
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
     {
-        return Err(tr(
-            "设置文件必须使用 .json 扩展名",
-            "Settings require a .json file",
-        )
-        .into());
+        return Err("Settings require a .json file".into());
     }
     Ok(())
 }
@@ -101,18 +94,15 @@ fn initialize(path: &Path) -> Result<(), String> {
 fn read(path: &Path) -> Result<String, String> {
     check_extension(path)?;
     reload::read_text(path, String::new()).map_err(|_| {
-        tr(
-            "无法读取设置文件，请检查路径、权限和 UTF-8 编码（最大 4 MiB）",
-            "Cannot read settings. Check the path, permissions and UTF-8 encoding (4 MiB limit).",
-        )
-        .to_owned()
+        "Cannot read settings. Check the path, permissions and UTF-8 encoding (4 MiB limit)."
+            .to_owned()
     })
 }
 
 pub struct SettingsStore {
     path: PathBuf,
     watcher: Watcher,
-    language: Lang,
+    current: Settings,
     source: Option<String>,
     error: Option<String>,
 }
@@ -124,7 +114,7 @@ impl SettingsStore {
         let mut store = Self {
             watcher: Watcher::start(path.clone()),
             path,
-            language: Lang::default(),
+            current: Settings::default(),
             source: None,
             error: None,
         };
@@ -135,7 +125,7 @@ impl SettingsStore {
     fn load(&mut self, update: Result<String, String>) {
         match update.and_then(|text| decode(&text).map(|settings| (text, settings))) {
             Ok((text, settings)) => {
-                self.language = settings.language;
+                self.current = settings;
                 self.source = Some(text);
                 self.error = None;
             }
@@ -161,43 +151,79 @@ impl SettingsStore {
         }
     }
 
+    #[cfg(test)]
     pub fn language(&self) -> Lang {
-        self.language
+        self.current.language
     }
 
     pub fn describe(&self) -> Value {
+        let mut public = json!({"language":self.current.language});
+        for key in ["desktop", "recent"] {
+            if let Some(v) = self.current.other.get(key) {
+                public[key] = v.clone();
+            }
+        }
         json!({
-            "settings": {"language": self.language},
+            "settings": public,
             "settings_file": self.path.to_string_lossy(),
             "settings_error": self.error,
         })
     }
 
-    pub fn set_language(&mut self, language: Lang) -> Result<(), String> {
-        let conflict = || {
-            tr(
-                "设置文件已变更，请重新读取后再试",
-                "Settings changed on disk. Reload them and try again.",
-            )
-            .to_owned()
-        };
+    #[cfg(test)]
+    fn set_language(&mut self, language: Lang) -> Result<(), String> {
+        self.update(Some(language), None, None)
+    }
+    pub fn update(
+        &mut self,
+        language: Option<Lang>,
+        desktop: Option<Value>,
+        paths: Option<[String; 2]>,
+    ) -> Result<(), String> {
+        let conflict = || "Settings changed on disk. Reload them and try again.".to_owned();
         let disk = read(&self.path)?;
         let mut settings = decode(&disk)?;
         if self.source.as_ref() != Some(&disk) {
             return Err(conflict());
         }
-        if settings.language == language {
+        if let Some(language) = language {
+            settings.language = language;
+        }
+        if let Some(desktop) = desktop {
+            if !desktop.is_object() {
+                return Err("Expected a desktop settings object".into());
+            }
+            settings.other.insert("desktop".into(), desktop);
+        }
+        if let Some(paths) = paths {
+            let mut recent: Vec<String> =
+                serde_json::from_value(settings.other.remove("recent").unwrap_or_default())
+                    .unwrap_or_default();
+            for path in paths {
+                recent.retain(|p| p != &path);
+                recent.insert(0, path);
+            }
+            recent.truncate(10);
+            settings.other.insert("recent".into(), json!(recent));
+        }
+        let text = encode(&settings)?;
+        if disk == text {
             return Ok(());
         }
-        settings.language = language;
-        let text = encode(&settings)?;
         let temp = stage(&self.path, &text).map_err(|e| e.to_string())?;
-        if read(&self.path)? != disk {
-            return Err(conflict());
-        }
-        temp.persist(&self.path).map_err(|e| e.error.to_string())?;
+        crate::reload::replace(
+            temp,
+            &self.path,
+            || {
+                if read(&self.path)? != disk {
+                    return Err(conflict());
+                }
+                Ok(())
+            },
+            |e| e.to_string(),
+        )?;
         self.watcher.saved(&text);
-        self.language = language;
+        self.current = settings;
         self.source = Some(text);
         self.error = None;
         Ok(())

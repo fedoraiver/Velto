@@ -1,0 +1,30 @@
+{
+  "actions": [
+    {
+      "id": "user.humanize_notes",
+      "name": "Humanize notes",
+      "description": "Vary the selected notes' velocities by up to the specified amount. Reuse a seed for reproducible changes.",
+      "category": "Piano roll",
+      "when": "notesSelected",
+      "shortcut": "Ctrl+Alt+H",
+      "permissions": ["selection.read", "project.write"],
+      "expose_to_mcp": true,
+      "timeout_ms": 5000,
+      "path": "humanize_notes.py",
+      "sha256": "dbb97c09ba28fd648b5e565d10d8420592c36312a85b144d2c666c63ebbc4df8",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "amount": {"type": "integer", "minimum": 1, "maximum": 126, "default": 6},
+          "seed": {"type": "integer", "default": 0}
+        },
+        "additionalProperties": false
+      },
+      "panel": {
+        "controls": [
+          {"kind": "slider", "key": "amount", "label": "Velocity variation", "min": 1, "max": 126}
+        ]
+      }
+    }
+  ]
+}

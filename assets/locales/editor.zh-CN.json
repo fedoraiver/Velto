@@ -1,0 +1,15 @@
+{
+  "Save project": "保存到工程",
+  "Validate": "校验",
+  "Discard draft and reload": "放弃草稿并重新载入",
+  "Project changed. Copy your edits before reloading and merging.": "工程已更新，草稿已保留。请复制要保留的内容，重新载入后合并。",
+  "lines": "行",
+  "Unsaved": "未保存",
+  "Saved": "已同步",
+  "Load current values": "载入当前参数",
+  "Run": "执行",
+  "Arguments  /  JSON": "参数  /  JSON",
+  "Operation  /  JSON Schema": "后端定义  /  JSON Schema",
+  "Result": "返回结果",
+  "Copy JSON": "复制 JSON"
+}

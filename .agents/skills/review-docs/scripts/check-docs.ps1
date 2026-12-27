@@ -23,33 +23,33 @@ try {
     $OutputEncoding = [Text.UTF8Encoding]::new($false)
     $nodeVersion = & node -p 'process.versions.node'
     if ($LASTEXITCODE -ne 0 -or [version]$nodeVersion -lt [version]'22.13.0') {
-        throw 'review-docs 需要 Node.js >=22.13.0。'
+        throw 'review-docs requires Node.js >=22.13.0.'
     }
     if ($InstallDependencies) {
         # Keep installation and cache writes inside this worktree, including through reparse points.
         foreach ($relative in @('tmp', 'tmp/review-docs', 'tmp/review-docs/runtime', 'tmp/review-docs/npm-cache')) {
             $candidate = Join-Path $workspaceRoot $relative
             if ((Test-Path -LiteralPath $candidate) -and ((Get-Item -LiteralPath $candidate).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                throw "依赖安装目录禁止链接: $candidate"
+                throw "Links are prohibited in the dependency installation path: $candidate"
             }
         }
         foreach ($relative in @('tmp/review-docs/runtime', 'tmp/review-docs/npm-cache')) {
             $existingRoot = Join-Path $workspaceRoot $relative
             if (Test-Path -LiteralPath $existingRoot) {
                 $nestedLink = Get-ChildItem -LiteralPath $existingRoot -Recurse -Force | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint } | Select-Object -First 1
-                if ($nestedLink) { throw "依赖或缓存目录禁止内部链接: $($nestedLink.FullName)" }
+                if ($nestedLink) { throw "Links are prohibited inside dependency and cache directories: $($nestedLink.FullName)" }
             }
         }
         New-Item -ItemType Directory -Path $runtimeRoot -Force | Out-Null
         foreach ($name in @('package.json', 'package-lock.json')) {
             $destination = Join-Path $runtimeRoot $name
-            if ((Test-Path -LiteralPath $destination) -and ((Get-Item -LiteralPath $destination).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "依赖文件禁止链接: $destination" }
+            if ((Test-Path -LiteralPath $destination) -and ((Get-Item -LiteralPath $destination).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Dependency files cannot be links: $destination" }
             Copy-Item -LiteralPath (Join-Path $toolRoot $name) -Destination $destination -Force
         }
         $env:npm_config_cache = Join-Path $workspaceRoot 'tmp/review-docs/npm-cache'
         Set-Location -LiteralPath $runtimeRoot
         & npm ci --ignore-scripts --no-audit --no-fund | ForEach-Object { [Console]::Error.WriteLine($_) }
-        if ($LASTEXITCODE -ne 0) { throw '依赖安装失败。' }
+        if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed.' }
     }
     if ($Test) {
         Set-Location -LiteralPath $workspaceRoot
@@ -60,7 +60,7 @@ try {
         & node (Join-Path $toolRoot 'cli.mjs') @CliArguments
         $resultCode = $LASTEXITCODE
     } elseif (-not $InstallDependencies) {
-        throw '请指定 init/check/record/report，或 -InstallDependencies/-Test。'
+        throw 'Specify init, check, record, report, -InstallDependencies or -Test.'
     }
 } catch {
     @{ schemaVersion = 1; error = $_.Exception.Message } | ConvertTo-Json -Compress | Write-Output

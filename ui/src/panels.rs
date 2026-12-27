@@ -1,0 +1,339 @@
+use crate::{
+    theme::Theme,
+    tr,
+    widgets::{fader, knob, meter, number},
+};
+use egui::*;
+use serde_json::{Value, json};
+use velto_protocol::{Document, Project, Status, Track};
+
+fn color(track: &Track) -> Color32 {
+    let [r, g, b] = track.color;
+    Color32::from_rgb(r, g, b)
+}
+fn update(doc: &Document, track: &Track, prop: &str, value: Value) -> Value {
+    let mix = matches!(prop, "gain" | "pan" | "mute" | "solo");
+    let mut v = json!({"op":if mix{"set_track"}else{"edit_track"},"track":track.id,"revision":doc.revision,(prop):value});
+    if !mix {
+        v["action"] = json!("update");
+    }
+    v
+}
+
+fn route(ui: &mut Ui, doc: &Document, p: &Project, track: &Track, zh: bool) -> Option<Value> {
+    let mut send = None;
+    let current = track.output.as_deref().unwrap_or("@master");
+    let title = p
+        .tracks
+        .iter()
+        .find(|t| t.id == current)
+        .map(|t| t.name.clone())
+        .unwrap_or_else(|| tr(zh, "Master"));
+    ComboBox::from_id_salt("output")
+        .width(ui.available_width().max(62.))
+        .selected_text(title)
+        .show_ui(ui, |ui| {
+            for (id, name) in std::iter::once(("@master", tr(zh, "Master"))).chain(
+                p.tracks
+                    .iter()
+                    .filter(|other| other.id != track.id)
+                    .map(|other| (other.id.as_str(), format!("{} · {}", other.name, other.id))),
+            ) {
+                if ui.selectable_label(current == id, name).clicked() && current != id {
+                    send = Some(update(doc, track, "output", json!(id)));
+                }
+            }
+        });
+    send
+}
+fn switches(ui: &mut Ui, doc: &Document, track: &Track, zh: bool) -> Option<Value> {
+    let mut out = None;
+    for (state, name, key, desc) in [
+        (track.mute, "M", "mute", "Mute"),
+        (track.solo, "S", "solo", "Solo"),
+    ] {
+        if ui
+            .add(Button::selectable(state, name).min_size(vec2(26., 22.)))
+            .on_hover_text(tr(zh, desc))
+            .clicked()
+        {
+            out = Some(update(doc, track, key, json!(!state)));
+        }
+    }
+    out
+}
+
+pub fn mixer(
+    ui: &mut Ui,
+    doc: &Document,
+    s: &Status,
+    zh: bool,
+    t: &Theme,
+    sensitivity: f32,
+) -> Option<Value> {
+    let p = doc.project.as_ref()?;
+    let audible = p.audibility();
+    let mut out = None;
+    let height = ui.available_height();
+    ScrollArea::both().auto_shrink([false; 2]).show(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            for (i, track) in p
+                .tracks
+                .iter()
+                .map(Some)
+                .chain(std::iter::once(None))
+                .enumerate()
+            {
+                ui.push_id((doc.revision, i), |ui| {
+                    ui.vertical(|ui| {
+                        let selected = track.is_some_and(|a| Some(&a.id) == s.track.as_ref());
+                        Frame::new()
+                            .fill(t.panel)
+                            .inner_margin(7)
+                            .stroke(Stroke::new(1., if selected { t.accent } else { t.line }))
+                            .show(ui, |ui| {
+                                ui.set_width(t.strip - 16.);
+                                let gain = track.map_or(s.master_gain, |a| a.gain_db);
+                                let peak = track.map_or(s.peaks, |_| {
+                                    s.track_peaks.get(i).copied().unwrap_or_default()
+                                });
+                                let mut change = None;
+                                let (r, _) =
+                                    ui.allocate_exact_size(vec2(t.strip - 16., 3.), Sense::hover());
+                                ui.painter()
+                                    .rect_filled(r, 0, track.map_or(t.accent, color));
+                                ui.vertical_centered(|ui| {
+                                    if let Some(track) = track {
+                                        let ink = if audible.get(i) == Some(&true) {
+                                            t.text
+                                        } else {
+                                            t.muted
+                                        };
+                                        if ui
+                                            .add(
+                                                Label::new(
+                                                    RichText::new(&track.name).color(ink).strong(),
+                                                )
+                                                .truncate()
+                                                .sense(Sense::click()),
+                                            )
+                                            .on_hover_text(&track.name)
+                                            .clicked()
+                                        {
+                                            out = Some(json!({"op":"select","track":track.id}));
+                                        }
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(
+                                                ((t.strip - 16. - 58.) * 0.5 - t.padding).max(0.),
+                                            );
+                                            if let Some(v) = switches(ui, doc, track, zh) {
+                                                out = Some(v);
+                                            }
+                                        });
+                                        if let Some(v) = knob(ui, track.pan, t, sensitivity) {
+                                            out = Some(update(doc, track, "pan", json!(v)));
+                                        }
+                                    } else {
+                                        ui.strong(tr(zh, "Master"));
+                                        ui.add_space(t.font + 40. + t.padding * 2.);
+                                    }
+                                    let h = (height - 195.).max(86.);
+                                    ui.horizontal(|ui| {
+                                        ui.add_space((t.strip - t.fader - 58.).max(0.) / 2.);
+                                        change = fader(ui, gain, h, t);
+                                        meter(ui, peak, h, t);
+                                    });
+                                    if let Some(n) = number(
+                                        ui,
+                                        gain.into(),
+                                        -90.0..=12.,
+                                        0.2 * sensitivity as f64,
+                                        1,
+                                        " dB",
+                                    ) {
+                                        change = Some(n as f32);
+                                    }
+                                });
+                                if let Some(v) = change {
+                                    out = Some(match track {
+                                        Some(track) => update(doc, track, "gain", json!(v)),
+                                        None => json!({"op":"set_transport","master_gain":v}),
+                                    });
+                                }
+                                if let Some(track) = track {
+                                    if let Some(v) = route(ui, doc, p, track, zh) {
+                                        out = Some(v);
+                                    }
+                                } else {
+                                    ui.colored_label(t.muted, tr(zh, "Stereo out"));
+                                }
+                            });
+                    });
+                });
+            }
+        });
+    });
+    out
+}
+
+pub fn inspector(
+    ui: &mut Ui,
+    doc: &Document,
+    s: &Status,
+    zh: bool,
+    t: &Theme,
+    note: Option<usize>,
+    sensitivity: f32,
+) -> Option<Value> {
+    let text = |k: &str| tr(zh, k);
+    let project = doc.project.as_ref()?;
+    let mut out = None;
+    let Some(track) = project
+        .tracks
+        .iter()
+        .find(|a| Some(&a.id) == s.track.as_ref())
+    else {
+        ui.label(text("Select a track"));
+        return None;
+    };
+    let clip = track.clips.iter().find(|a| Some(&a.id) == s.clip.as_ref());
+    let sp = sensitivity as f64;
+    ScrollArea::vertical().id_salt(("inspector",doc.revision,&track.id,&s.clip,note)).show(ui,|ui|{
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui|{
+            let id=ui.id().with("color");
+            let mut rgb=ui.data(|d|d.get_temp::<[u8;3]>(id)).unwrap_or(track.color);
+            let response=ui.color_edit_button_srgb(&mut rgb);
+            if response.changed(){ui.data_mut(|d|d.insert_temp(id,rgb));}
+            if rgb!=track.color&&!ui.input(|i|i.pointer.any_down()){
+                out=Some(update(doc,track,"color",json!(format!("#{:02X}{:02X}{:02X}",rgb[0],rgb[1],rgb[2]))));
+                ui.data_mut(|d|d.remove::<[u8;3]>(id));
+            }
+            let id=ui.id().with("name");
+            let mut name=ui.data(|d|d.get_temp::<String>(id)).unwrap_or_else(||track.name.clone());
+            let r=ui.add(TextEdit::singleline(&mut name).desired_width(ui.available_width()));
+            if r.changed(){ui.data_mut(|d|d.insert_temp(id,name.clone()));}
+            if r.lost_focus(){
+                if !ui.input(|i|i.key_pressed(Key::Escape))&&name!=track.name&&!name.trim().is_empty(){out=Some(update(doc,track,"name",json!(name)));}
+                ui.data_mut(|d|d.remove::<String>(id));
+            }
+        });
+        ui.horizontal_wrapped(|ui|{
+            if let Some(cmd)=switches(ui,doc,track,zh){out=Some(cmd);}
+            for (label,action) in [("Duplicate","duplicate"),("Delete","delete")]{
+                if ui.add_enabled(action!="delete"||project.tracks.len()>1,Button::new(text(label)).small()).clicked(){
+                    out=Some(json!({"op":"edit_track","action":action,"revision":doc.revision,"track":track.id}));
+                }
+            }
+        });
+        ui.separator();
+        let current=serde_json::to_value(track.sound).unwrap();
+        ComboBox::from_label(text("Sound")).width(78.).selected_text(current.as_str().unwrap()).show_ui(ui,|ui|{
+            for name in ["sine","triangle","saw","square","noise"]{
+                if ui.selectable_label(current==name,name).clicked(){out=Some(update(doc,track,"sound",json!(name)));}
+            }
+        });
+        for (label,key,value,range,speed) in [
+            ("Gain (dB)","gain",track.gain_db,-90.0..=12.,0.2),("Pan","pan",track.pan,-1.0..=1.,0.01)
+        ]{
+            ui.horizontal(|ui|{
+                if let Some(n)=number(ui,value.into(),range,speed*sp,2,""){out=Some(update(doc,track,key,json!(n)));}
+                ui.label(text(label));
+            });
+        }
+        ui.colored_label(t.muted,text("Output"));
+        if let Some(v)=route(ui,doc,project,track,zh){out=Some(v);}
+        ui.separator();
+        if let Some(c)=clip {
+            ui.add(Label::new(RichText::new(format!("{}   {}",text("Clip"),c.id)).strong()).truncate());
+            let bar=project.meter.0 as f64;
+            let bars=(c.length/bar).round();
+            for (key,name,value,min,max,speed,decimals) in [
+                ("start","Start (beats)",c.start,0.,(project.beats()-c.length).max(0.),0.125,3),
+                ("bars","Bars",bars,1.,((project.beats()-c.start)/bar).floor().max(1.),0.08,0)
+            ]{
+                ui.horizontal(|ui|{
+                    if let Some(v)=number(ui,value,min..=max,speed*sp,decimals,""){
+                        out=Some(json!({"op":"edit_clip","action":"update","track":track.id,"clip":c.id,"revision":doc.revision,(key):if decimals==0{json!(v as u32)}else{json!(v)}}));
+                    }
+                    ui.label(text(name));
+                });
+            }
+            ui.horizontal_wrapped(|ui|{
+                for (label,step) in [("-12",-12),("-1",-1),("+1",1),("+12",12)]{
+                    if ui.small_button(label).on_hover_text(text("Transpose")).clicked(){out=Some(json!({"op":"edit_clip","action":"update","track":track.id,"clip":c.id,"revision":doc.revision,"transpose":step}));}
+                }
+            });
+            if let Some(index)=note&&let Some(n)=c.notes.get(index){
+                ui.separator();ui.strong(text("Note"));
+                for (key,name,value,min,max,speed,decimals) in [
+                    ("midi","Pitch",n.midi as f64,0.,127.,0.1,0),
+                    ("velocity","Velocity",n.velocity as f64,1.,127.,0.25,0),
+                    ("start","Start (beats)",n.start,0.,(c.length-n.length).max(0.),0.025,4),
+                    ("length","Length (beats)",n.length,0.001,(c.length-n.start).max(0.001),0.025,4)
+                ]{
+                    ui.horizontal(|ui|{
+                        if let Some(v)=number(ui,value,min..=max,speed*sp,decimals,""){
+                            out=Some(json!({"op":"edit_note","action":"update","track":track.id,"clip":c.id,"note_id":n.id,"revision":doc.revision,(key):if decimals==0{json!(v as u8)}else{json!(v)}}));
+                        }
+                        ui.label(text(name));
+                    });
+                }
+            }
+        }
+        ui.separator();
+        ui.strong(text("Loop range"));
+        let end=if s.loop_end==0.{project.beats()}else{s.loop_end};
+        for (key,name,value,min,max) in [("loop_start","From",s.loop_start,0.,(end-0.001).max(0.)),("loop_end","To",end,s.loop_start+0.001,project.beats())]{
+            ui.horizontal(|ui|{
+                if let Some(v)=number(ui,value,min..=max,0.125*sp,3,""){out=Some(json!({"op":"set_transport",(key):v}));}
+                ui.label(text(name));
+            });
+        }
+        ui.horizontal_wrapped(|ui|{
+            if ui.small_button(text("Entire song")).clicked(){out=Some(json!({"op":"set_transport","loop_start":0,"loop_end":0}));}
+            if let Some(c)=clip&&ui.small_button(text("Use clip")).clicked(){out=Some(json!({"op":"set_transport","loop_start":c.start,"loop_end":c.start+c.length}));}
+        });
+    });
+    out
+}
+pub fn browser(ui: &mut Ui, doc: &Document, s: &Status, zh: bool, t: &Theme) -> Option<Value> {
+    let project = doc.project.as_ref()?;
+    let mut out = None;
+    ScrollArea::vertical().show(ui, |ui| {
+        if ui.button(format!("+ {}", tr(zh, "Add track"))).clicked() {
+            out = Some(json!({"op":"edit_track","action":"add","revision":doc.revision}));
+        }
+        for track in &project.tracks {
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.colored_label(color(track), "●");
+                if ui
+                    .selectable_label(s.track.as_ref() == Some(&track.id), &track.name)
+                    .clicked()
+                {
+                    out = Some(json!({"op":"select","track":track.id}));
+                }
+            });
+            for c in &track.clips {
+                if ui
+                    .selectable_label(
+                        s.track.as_ref() == Some(&track.id) && s.clip.as_ref() == Some(&c.id),
+                        format!("    {}   ·   {}", c.id, c.pattern),
+                    )
+                    .clicked()
+                {
+                    out = Some(json!({"op":"select","track":track.id,"clip":c.id}));
+                }
+            }
+        }
+        ui.separator();
+        ui.colored_label(t.muted, tr(zh, "Sections"));
+        for (bar, title) in &project.sections {
+            if ui.button(title).clicked() {
+                out = Some(json!({"op":"seek","beat":bar.saturating_sub(1)*project.meter.0}));
+            }
+        }
+    });
+    out
+}

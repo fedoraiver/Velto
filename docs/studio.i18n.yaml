@@ -1,12 +1,21 @@
 /studio-tour:
-  en: 4b57dc41945fcb8a
-  zh: 52f4c11eb667ae42
-/studio-tour/read-the-window-from-top-to-bottom:
-  en: f2c150dd98bd9702
-  zh: 8740b7ee12014409
-/studio-tour/follow-one-clip-through-the-tabs:
-  en: aa5a2d9504f8faa8
-  zh: fd976212530a7fe3
-/studio-tour/know-what-gets-saved:
-  en: 92b16dca5da11c1e
-  zh: 5f5d6b8b9cb28f46
+  en: 6baada6428a2c695
+  zh: 121dce9b944f682f
+/studio-tour/set-up-the-workspace:
+  en: 93c1be22f45eeb74
+  zh: 5c2ae028bfc21473
+/studio-tour/edit-a-clip-and-play-it-back:
+  en: 26046a80b2bab292
+  zh: f8c415083beeb499
+/studio-tour/arrange-sequence-and-mix:
+  en: d81e83c07e9b6271
+  zh: 5f0c2207ba6c9d17
+/studio-tour/manage-files-and-preferences:
+  en: 96d74702cf072c54
+  zh: b57cb963cb6550de
+/studio-tour/customize-shortcuts:
+  en: c7f8913cc0410986
+  zh: 16f8431b0d3f1fc3
+/studio-tour/run-scripts-and-macros:
+  en: 848762a6101a5908
+  zh: a1e66ec51a3059f9

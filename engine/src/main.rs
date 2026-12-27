@@ -4,6 +4,7 @@ mod edit;
 mod format;
 mod i18n;
 mod reload;
+mod scripts;
 mod session;
 mod settings;
 
@@ -28,18 +29,7 @@ use velto_protocol as model;
 
 struct Call {
     request: api::Command,
-    lang: Option<i18n::Lang>,
     response: mpsc::Sender<String>,
-}
-
-fn decode(text: &str) -> serde_json::Result<(api::Command, Option<i18n::Lang>)> {
-    let mut wire: serde_json::Value = serde_json::from_str(text)?;
-    let lang = wire
-        .as_object_mut()
-        .and_then(|o| o.remove("lang"))
-        .map(serde_json::from_value)
-        .transpose()?;
-    Ok((serde_json::from_value(wire)?, lang))
 }
 
 fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>) {
@@ -63,17 +53,10 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>) {
     };
     while let Ok(message) = ws.read() {
         let body = match message {
-            Message::Text(text) => match decode(&text) {
-                Ok((request, lang)) => {
+            Message::Text(text) => match serde_json::from_str(&text) {
+                Ok(request) => {
                     let (response, result) = mpsc::channel();
-                    if tx
-                        .send(Call {
-                            request,
-                            lang,
-                            response,
-                        })
-                        .is_err()
-                    {
+                    if tx.send(Call { request, response }).is_err() {
                         break;
                     }
                     let Ok(body) = result.recv() else { break };
@@ -100,8 +83,8 @@ fn run() -> Result<(), String> {
     let mut port = DEFAULT_PORT;
     let mut file = None;
     let mut config = settings::default_path();
-    const USAGE: &str =
-        "velto-engine <project.velto> [--port 47351] [--settings path/to/settings.json]";
+    let mut actions = None;
+    const USAGE: &str = "velto-engine <project.velto> [--port 47351] [--settings path/to/settings.json] [--actions trusted.json]";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -115,6 +98,7 @@ fn run() -> Result<(), String> {
                     .filter(|n| *n > 0)
                     .ok_or(USAGE)?
             }
+            "--actions" => actions = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
             "--settings" => config = PathBuf::from(args.next().ok_or(USAGE)?),
             _ if file.is_none() && !arg.starts_with('-') => file = Some(PathBuf::from(arg)),
             _ => return Err(USAGE.into()),
@@ -144,6 +128,9 @@ fn run() -> Result<(), String> {
         path.display()
     );
     let mut session = session::Session::open(path, config);
+    if let Some(path) = actions {
+        session.trust_actions(path)?;
+    }
     let (tx, rx) = mpsc::sync_channel::<Call>(32);
     thread::spawn(move || {
         let tx = Arc::new(tx);
@@ -161,9 +148,7 @@ fn run() -> Result<(), String> {
         session.poll();
         match rx.recv_timeout(Duration::from_millis(25)) {
             Ok(call) => {
-                let _ = call
-                    .response
-                    .send(session.dispatch(call.request, call.lang));
+                let _ = call.response.send(session.dispatch(call.request));
             }
             Err(mpsc::RecvTimeoutError::Timeout) => (),
             Err(_) => return Err("Connection service stopped".into()),

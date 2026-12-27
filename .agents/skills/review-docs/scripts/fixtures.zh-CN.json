@@ -1,0 +1,9 @@
+{
+  "directory": "隔离 空格",
+  "layout": "新布局",
+  "markdown": {
+    "README.md": "# 开始\n[重复](目标%20(一)%25.md#中文-标题-1)\n![图][image]\n\n[image]: image.png\n\n<a href=\"target.html#named\">HTML</a>\n\n`[fake](missing.md)`\n```md\n[bad](absent.md)\n```\n",
+    "目标 (一)%.md": "# 中文 标题\n# 中文 标题\n",
+    "target.html": "<a name=\"named\"></a><div id=\"other\"></div>"
+  }
+}

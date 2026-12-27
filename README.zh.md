@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-[文档首页](docs/README.zh.md) · [界面导览](docs/studio.zh.md) · [用户手册](docs/guide.zh.md) · [模块地图](docs/codebase/STRUCTURE.zh.md)
+[文档首页](docs/README.zh.md) · [界面导览](docs/studio.zh.md) · [用户手册](docs/guide.zh.md) · [脚本与自动化](docs/automation.zh.md) · [模块地图](docs/codebase/STRUCTURE.zh.md)
 
 Velto 是一个用 Rust 编写的数字音频工作站原型。整份工程保存在一个 UTF-8 文本文件里。你可以在编辑器里改音符和编排，也可以让 AI 通过 MCP 操作工程。图形界面、命令行和 MCP 连接同一个引擎，共享选区、播放位置和撤销记录。
 
@@ -43,11 +43,11 @@ python .\tools\e2e.py --gui
 | --- | --- |
 | [engine](engine/) | 工程解析、热重载、命令处理和合成器试听 |
 | [protocol](protocol/) | 共享数据类型和 WebSocket 客户端 |
-| [ui](ui/) | Bevy 和 egui 图形界面 |
+| [ui](ui/) | 可停靠的 egui 面板和 eframe 原生窗口 |
 | [cli](cli/) | 命令行和 MCP stdio 服务 |
 | [docs](docs/README.zh.md) | 界面操作、工程语法、架构与模块说明 |
 | [assets](assets/) | 图标、字标和设计素材 |
 | [tools](tools/) | 启动和验证脚本 |
 | [examples](examples/) | 示例工程 |
 
-目前支持内置合成器试听，录音、第三方插件和音频导出尚未实现。[开发约定](AGENTS.zh.md)介绍了双语文档的维护流程。安装文档检查依赖后，运行 `python .\tools\doc_sync.py` 即可检查全部文档。
+可以在钢琴卷帘或步进编辑器编辑音符，在混音台设置轨道输出，导入或导出 MIDI 文件，也可以导出 WAV。暂不支持录音和第三方插件。[开发约定](AGENTS.zh.md)介绍了双语文档的维护流程。安装文档检查依赖后，运行 `python .\tools\doc_sync.py` 即可检查全部文档。

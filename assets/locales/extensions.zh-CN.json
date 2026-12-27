@@ -1,0 +1,22 @@
+{
+  "Extensions": "扩展",
+  "Find an action": "查找操作",
+  "No matching actions": "没有匹配的操作",
+  "Only actions installed by the engine can run.": "只能运行引擎中已安装的操作。",
+  "Menu": "菜单",
+  "Context menu": "右键菜单",
+  "Use default": "使用默认快捷键",
+  "Arguments": "参数",
+  "No installed scripts or macros": "尚未安装脚本或宏",
+  "Jobs and logs": "任务与日志",
+  "Refresh": "刷新",
+  "Cancel": "取消",
+  "Recording keys": "正在录制快捷键",
+  "Apply": "应用",
+  "Use spaces between chords. Longer sequences win, then the last matching binding.": "按键组合之间用空格隔开。优先匹配更长的按键序列，同一序列优先使用最后一条符合条件的绑定。",
+  "Context keys": "上下文键",
+  "Add binding": "添加绑定",
+  "Record": "录制",
+  "Duplicate binding": "复制绑定",
+  "Command unavailable": "操作不可用"
+}

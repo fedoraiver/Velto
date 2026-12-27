@@ -10,16 +10,19 @@ import tempfile
 import threading
 import time
 
+from automation_tests import prepare_manifest, verify_automation
+from transaction_tests import verify_transactions
+
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target" / "debug"
 EXE = ".exe" if os.name == "nt" else ""
 SOURCE = """velto 1
-title "验收 // E2E"
+title "Studio // E2E"
 tempo 110
 meter 4/4
 bars 2
-track keys "钢琴"
+track keys "Piano"
   clip a 1:1 one
 end
 pattern one 1
@@ -87,7 +90,7 @@ def verify(path, server, args, bridge):
         clientInfo={"name": "velto-test", "version": "1"})
     rpc("notifications/initialized")
     manifest = cli("describe")
-    assert manifest["tools"] == rpc("tools/list")["tools"]
+    assert manifest["tools"] + manifest["extensions"] == rpc("tools/list")["tools"]
     config = path.with_name("settings.json")
     assert json.loads(config.read_text("utf-8")) == {"language": "en"}
     assert cli("get_settings") == mcp("get_settings")
@@ -96,13 +99,9 @@ def verify(path, server, args, bridge):
     assert mcp("set_settings", language="zh")["settings"]["language"] == "zh"
     assert json.loads(config.read_text("utf-8")) == {"language": "zh"}
     localized = cli("describe")
-    assert localized["tools"] == rpc("tools/list")["tools"]
-    assert localized != manifest
-    assert cli("describe", lang="en") == manifest
-    for zh, en in zip(localized["tools"], manifest["tools"], strict=True):
-        assert zh["name"] == en["name"] and zh["inputSchema"] == en["inputSchema"]
-        assert zh["description"] != en["description"]
-    assert "第" in mcp("validate", success=False, source="bad")["error"]
+    assert localized["tools"] + localized["extensions"] == rpc("tools/list")["tools"]
+    assert localized == manifest
+    assert mcp("validate", success=False, source="bad")["error"].isascii()
     snapshot = cli("get")
     assert snapshot["settings"]["language"] == "zh"
     assert cli("sync", since=initial["revision"]) == {**snapshot, "document": None}
@@ -215,6 +214,8 @@ def verify(path, server, args, bridge):
     for op in (tool["name"] for tool in manifest["tools"]):
         extra = {"unexpected_arg": True}
         assert cli(op, success=False, **extra) == mcp(op, success=False, **extra)
+    verify_automation(path, cli, mcp, rpc)
+    assert cli("source")["source"] == now["source"]
     if "--gui" in sys.argv:
         # Render the actual egui views without a physical display, then click the controls.
         env = dict(os.environ, VELTO_TEST_PORT=args[-1])
@@ -222,8 +223,54 @@ def verify(path, server, args, bridge):
                         "--ignored", "--nocapture"], env=env, cwd=ROOT, check=True)
         assert mcp("get_settings")["settings"]["language"] == "zh"
         assert mcp("status")["status"]["beat"] == 1.5
-        assert cli("source") == now
+        assert cli("source")["source"] == now["source"]
         assert cli("get")["document"]["project"]["tempo"] == 110
+    # Run the graph and file workflows on an isolated project, without using a device.
+    def revision():
+        return cli("source")["revision"]
+
+    verify_transactions(path, cli, mcp)
+    cli("save_copy", path="backup.velto", revision=revision())
+    assert path.with_name("backup.velto").read_bytes() == path.read_bytes()
+    assert mcp("save_copy", path="backup.velto", revision=revision(), success=False)["code"] == "io"
+    mcp("new_project", path="empty.velto", revision=revision())
+    empty = cli("get")["document"]
+    assert not empty["error"] and not empty["project"]["tracks"][0]["clips"][0]["notes"]
+    mcp("edit_track", revision=revision(), action="add", name="Bus")
+    bus = cli("status")["status"]["track"]
+    cli("edit_track", revision=revision(), action="update", track="keys", output=bus)
+    before = cli("source")
+    mcp("edit_track", success=False, revision=before["revision"], action="update", track=bus, output="keys")
+    assert cli("source") == before
+    cli("edit_note", revision=revision(), action="add", track="keys", clip="first", start=0.2, midi=60)
+    mcp("edit_note", revision=revision(), action="quantize", track="keys", clip="first", grid=0.25)
+    mcp("edit_clip", revision=revision(), action="duplicate", track="keys", clip="first", start=4)
+    keys = next(t for t in cli("get")["document"]["project"]["tracks"] if t["id"] == "keys")
+    assert keys["output"] == bus and len(keys["clips"]) == 2
+    assert keys["clips"][0]["notes"][0]["start"] == 0.25
+    cli("set_transport", master_gain=-3, metronome=True, loop_start=1, loop_end=3)
+    assert mcp("status")["status"]["loop_end"] == 3
+    cli("export_wav", path="mix.wav")
+    until = time.monotonic() + 15
+    while True:
+        job = mcp("status")["status"]["export"]
+        if job["done"]:
+            assert not job["error"], job
+            break
+        assert time.monotonic() < until, job
+        time.sleep(0.05)
+    import wave
+    with wave.open(str(path.with_name("mix.wav")), "rb") as audio:
+        assert audio.getnchannels() == 2 and audio.getframerate() == 48000
+        assert any(audio.readframes(48000))
+    mcp("export_midi", path="notes.mid")
+    assert path.with_name("notes.mid").read_bytes().startswith(b"MThd")
+    cli("import_midi", revision=revision(), path="notes.mid")
+    assert mcp("get")["document"]["project"]["tracks"][0]["clips"][0]["notes"]
+    cli("open_project", revision=revision(), path="backup.velto")
+    assert mcp("get")["document"]["source"] == now["source"]
+    mcp("set_settings", desktop={"grid": 0.5})
+    assert cli("get_settings")["settings"]["desktop"]["grid"] == 0.5
     print(f"PASS: {len(manifest['tools'])} CLI/MCP tools, hot reload, recovery, edits, conflicts, history, transport")
 
 
@@ -235,8 +282,10 @@ def main():
         path = Path(temp) / "test.velto"
         path.write_bytes(SOURCE.encode())
         args = [BIN / ("velto" + EXE), *port]
+        actions = prepare_manifest(path.parent)
         with subprocess.Popen([BIN / ("velto-engine" + EXE), path, *port,
-                               "--settings", path.with_name("settings.json")], cwd=temp) as server:
+                               "--settings", path.with_name("settings.json"),
+                               "--actions", actions], cwd=temp) as server:
             try:
                 with subprocess.Popen([*args, "mcp"], cwd=temp, stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, encoding="utf-8") as bridge:

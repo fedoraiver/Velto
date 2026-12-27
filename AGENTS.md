@@ -10,11 +10,11 @@ Write all Issue and PR titles, bodies, comments, reviews, and replies in English
 
 ## Code changes
 
-- **Project operations** Define parameters and both descriptions on `Command` in [api.rs](engine/src/api.rs) with `#[schemars(description = tr(...))]`. Implement behavior in [session.rs](engine/src/session.rs). The GUI command palette and MCP tool list come from `describe`. New buttons must call the same backend commands so CLI and MCP clients can perform the same actions.
+- **Project operations** Define parameters and an English description on `Command` in [api.rs](engine/src/api.rs) with `#[schemars(description = "...")]`. Implement behavior in [session.rs](engine/src/session.rs). The GUI command palette and MCP tool list come from `describe`. New buttons must call the same backend commands so CLI and MCP clients can perform the same actions.
 - **Client and engine responsibilities** Keep shared data types and the WebSocket client in [protocol/src/lib.rs](protocol/src/lib.rs). The engine owns file access, file watching, playback, and undo. The GUI, CLI, and MCP access these features through the API.
 - **Text projects** Check grammar changes against the [guide](docs/guide.md) and [example](examples/Sketch.velto). For API writes to a project, check `revision`, validate the proposed text, and recheck the original text on disk immediately before replacing the file. After an invalid external save, report diagnostics and retain the last valid project if one exists. Preserve comments, line endings, and untouched text during local edits.
 - **Real-time audio** Prepare playback data on the control thread. Bound the work in the audio callback and avoid file I/O, network requests, heap allocation, and blocking waits.
-- **Language and settings** The UI defaults to English and supports Simplified Chinese. Translate user-facing text and keep operation names, JSON fields, and project syntax stable. [settings.rs](engine/src/settings.rs) checks the settings file's own contents before writing. Preferences are independent of the project revision and undo history.
+- **Language and settings** The UI defaults to English and supports Simplified Chinese. Keep all source code, tests, diagnostics and API descriptions in English. Store Chinese UI translations in [locale resources](assets/locales/) and keep operation names, JSON fields, and project syntax stable. [settings.rs](engine/src/settings.rs) checks the settings file's own contents before writing. Preferences are independent of the project revision and undo history.
 
 ## File locations
 

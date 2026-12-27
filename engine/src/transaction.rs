@@ -1,0 +1,177 @@
+//! Project transactions stage only text edits. No live state, watcher, transport,
+//! device, history or file changes occur until the final revision-checked save.
+use super::{Change, Command, Outcome, Session, Value, conflict, edit, format, invalid, json};
+use crate::api::{NoteAction, NoteEdit};
+use std::collections::VecDeque;
+
+const MAX_EDITS: usize = 8192;
+const MAX_STAGES: usize = 128;
+
+fn can_batch(e: &NoteEdit) -> bool {
+    e.action == NoteAction::Add
+        || (matches!(e.action, NoteAction::Update | NoteAction::Delete)
+            && (e.note_id.is_some() || e.note_ids.is_some()))
+}
+
+fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
+    if !(1..=MAX_EDITS).contains(&edits.len()) {
+        return Err(invalid("Use 1 to 8192 edits per transaction."));
+    }
+    edits
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut request)| {
+            let fields = request
+                .as_object_mut()
+                .ok_or_else(|| invalid("Each edit must be an object."))?;
+            if fields.contains_key("revision") {
+                return Err(invalid("Specify revision only on the transaction."));
+            }
+            if !matches!(
+                fields.get("op").and_then(Value::as_str),
+                Some("edit_note" | "edit_clip" | "edit_track" | "set_tempo" | "set_track")
+            ) {
+                return Err(invalid(format!(
+                    "Edit {i} is not a supported project operation."
+                )));
+            }
+            fields.insert("revision".into(), revision.into());
+            serde_json::from_value(request).map_err(|e| invalid(format!("Edit {i}: {e}")))
+        })
+        .collect()
+}
+
+impl Session {
+    pub(super) fn transaction(
+        &mut self,
+        revision: u64,
+        edits: Vec<Value>,
+        preview: bool,
+    ) -> Outcome<Value> {
+        self.check(revision)?;
+        if let Some(error) = &self.doc.error {
+            return Err(invalid(error));
+        }
+        let mut queue = decode(revision, edits)?;
+        let count = queue.len();
+        let mut source = self.doc.source.clone();
+        let mut staged = None;
+        let mut selected = None;
+        let (mut stages, mut bytes, mut expanded) = (0, 0, 0);
+        while let Some(command) = queue.pop_front() {
+            let project = staged.as_ref().unwrap_or(self.project()?);
+            // Bound repeated full passes even when a small file expands many repetitions.
+            stages += 1;
+            bytes += source.len();
+            expanded += project
+                .tracks
+                .iter()
+                .flat_map(|t| &t.clips)
+                .map(|c| c.notes.len())
+                .sum::<usize>();
+            if stages > MAX_STAGES || bytes > 64 * 1024 * 1024 || expanded > 2_000_000 {
+                return Err(invalid(
+                    "Transaction exceeds the staging budget. Group note edits by clip and ID.",
+                ));
+            }
+            let result = match command {
+                Command::EditTrack(e) => edit::track(project, &source, e).map_err(invalid)?,
+                Command::EditClip(e) => edit::clip(project, &source, e).map_err(invalid)?,
+                Command::EditNote(e) => {
+                    let mut batch = vec![e];
+                    if can_batch(&batch[0]) {
+                        while let Some(Command::EditNote(next)) = queue.front() {
+                            let first = &batch[0];
+                            if !can_batch(next)
+                                || next.track != first.track
+                                || next.clip != first.clip
+                                || next.scope != first.scope
+                            {
+                                break;
+                            }
+                            let Some(Command::EditNote(next)) = queue.pop_front() else {
+                                unreachable!()
+                            };
+                            batch.push(next);
+                        }
+                    }
+                    edit::note_batch(project, &source, &batch).map_err(invalid)?
+                }
+                Command::SetTempo { tempo, .. } => {
+                    edit::property(&mut source, None, "tempo", &tempo.to_string());
+                    edit::Edit {
+                        source,
+                        select: None,
+                    }
+                }
+                Command::SetTrack {
+                    track,
+                    mute,
+                    solo,
+                    gain,
+                    pan,
+                    ..
+                } => {
+                    let t = project
+                        .tracks
+                        .iter()
+                        .find(|t| t.id == track)
+                        .ok_or_else(|| invalid("Unknown track."))?;
+                    if mute.is_none() && solo.is_none() && gain.is_none() && pan.is_none() {
+                        return Err(invalid("Specify at least one mix parameter."));
+                    }
+                    for (key, value) in [
+                        ("mute", mute.map(|v| v.to_string())),
+                        ("solo", solo.map(|v| v.to_string())),
+                        ("gain", gain.map(|v| v.to_string())),
+                        ("pan", pan.map(|v| v.to_string())),
+                    ] {
+                        if let Some(v) = value {
+                            edit::property(&mut source, Some(t.line), key, &v);
+                        }
+                    }
+                    edit::Edit {
+                        source,
+                        select: None,
+                    }
+                }
+                _ => return Err(invalid("Unsupported transaction operation.")),
+            };
+            source = result.source;
+            let parsed = format::parse(&source).map_err(invalid)?;
+            if result.select.is_some() {
+                selected = result.select;
+            }
+            if let Some((id, clip)) = &mut selected {
+                if let Some(t) = parsed.tracks.iter().find(|t| t.id == *id) {
+                    if !t.clips.iter().any(|c| Some(&c.id) == clip.as_ref()) {
+                        *clip = None;
+                    }
+                } else {
+                    selected = None;
+                }
+            }
+            staged = Some(parsed);
+        }
+        let changed = source != self.doc.source;
+        if preview {
+            if self.read().as_ref() != Ok(&self.doc.source) {
+                return Err(conflict());
+            }
+            return Ok(
+                json!({"revision":revision,"preview":true,"changed":changed,"count":count,
+                "source":source,"project":staged,"status":self.state}),
+            );
+        }
+        self.save(source, Change::Edit)?;
+        if let Some((track, clip)) = selected {
+            self.state.track = Some(track);
+            self.state.clip = clip;
+        }
+        self.state.can_undo = !self.undo.is_empty();
+        self.state.can_redo = !self.redo.is_empty();
+        Ok(
+            json!({"revision":self.doc.revision,"preview":false,"changed":changed,"count":count,"status":self.state}),
+        )
+    }
+}

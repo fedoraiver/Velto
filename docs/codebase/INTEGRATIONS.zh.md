@@ -10,13 +10,13 @@
 
 | 客户端 | 连接生命周期 | 结果去向 |
 | --- | --- | --- |
-| [图形界面](../../ui/src/remote.rs) | 后台线程保持一条 WebSocket 连接。先调用 `sync`，再通过 `describe` 获取对应语言的操作清单，之后才发布首个快照。 | `Event::Snapshot` 更新显示，`Event::Response` 提供命令结果，`Event::Preferences` 更新语言和清单。 |
+| [图形界面](../../ui/src/remote.rs) | 后台线程保持一条 WebSocket 连接。先通过 `describe` 获取英文操作清单，再调用 `sync`，之后才发布首个快照。 | `Event::Snapshot` 更新显示，`Event::Response` 提供命令结果，`Event::Preferences` 更新语言和清单。 |
 | [命令行](../../cli/src/main.rs) | 每次转发命令都建立新连接。可直接传 JSON 对象，也可以传 `-` 从标准输入读取。 | 标准输出打印一条 JSON 响应。失败时退出码非零。 |
 | [MCP](../../cli/src/mcp.rs) | 客户端启动 `velto mcp`，通过标准输入输出逐行交换 JSON-RPC 消息。每次转发工具请求都单独建立 WebSocket 连接。 | `tools/list` 获取引擎操作清单。`tools/call` 将序列化后的响应放入 `result.content[0].text`，用 `isError` 标记失败。 |
 
 图形界面的操作面板、命令行和 MCP 桥接共用 [command](../../protocol/src/lib.rs)，将操作名写入 `op`。参数对象里再传一次 `op` 会被拒绝。直接使用 WebSocket 时由调用方自行填写 `op`。手册对照了[三个客户端如何执行同一次定位](../guide.zh.md)。
 
-每条 WebSocket 文本消息发送一个 JSON 对象。[连接处理函数](../../engine/src/main.rs)在解析命令前取出可选的顶层字段 `lang`（`"en"` 或 `"zh"`），仅为本次请求指定语言。同一连接上，处理函数拿到响应后才处理下一条请求。
+每条 WebSocket 文本消息发送一个 JSON 对象。[连接处理函数](../../engine/src/main.rs)解析命令，拿到响应后才处理下一条消息。操作清单和诊断始终使用英文。
 
 ## 选择合适的读取操作
 
@@ -27,7 +27,7 @@
 | 播放或选区 | `status` | 查看播放、选区、撤销可用性和音频错误，省去整份编排。 |
 | 持续刷新 | 带 `since` 的 `sync` | 版本相同时返回 `document: null`。保留已有文档，仍要更新 `status`、`settings`、`settings_file` 和 `settings_error`。省略 `since` 就会取得完整快照。 |
 
-没有待执行命令时，界面网络线程在播放期间最多等 33 毫秒，空闲时最多等 100 毫秒，然后再次轮询。语言或设置错误变化会触发操作清单刷新，必要时重新请求完整文档，以便在同一版本下更新诊断语言。
+没有待执行命令时，界面网络线程在播放期间最多等 33 毫秒，空闲时最多等 100 毫秒，然后再次轮询。偏好变化时同步更新界面语言、桌面设置和最近工程列表。
 
 ## 文件、设备与信任范围
 

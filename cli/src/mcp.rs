@@ -78,7 +78,11 @@ fn reply(line: &[u8], send: impl FnOnce(Value) -> Value) -> Option<Value> {
                         .unwrap_or("Invalid backend tool catalog"),
                 );
             }
-            json!({"tools": response["result"]["tools"].take()})
+            let mut tools = response["result"]["tools"].take();
+            if let Some(ext) = response["result"]["extensions"].as_array() {
+                tools.as_array_mut().unwrap().extend(ext.iter().cloned());
+            }
+            json!({"tools": tools})
         }
         "tools/call" => {
             let Some(name) = params["name"].as_str() else {
@@ -88,10 +92,29 @@ fn reply(line: &[u8], send: impl FnOnce(Value) -> Value) -> Option<Value> {
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let command = match super::command(name, args) {
+            let mut command = match super::command(name, args) {
                 Ok(command) => command,
                 Err(message) => return fail(-32602, message),
             };
+            if name.contains('.') {
+                command.as_object_mut().unwrap().remove("op");
+                command =
+                    json!({"op":"execute_action","id":name,"arguments":command,"origin":"mcp"});
+            } else if matches!(
+                name,
+                "list_actions"
+                    | "describe_action"
+                    | "execute_action"
+                    | "get_actions_status"
+                    | "cancel_action"
+            ) {
+                command["origin"] = json!("mcp");
+                if name == "execute_action" && command.get("ui").is_some() {
+                    return fail(-32602, "A UI snapshot is local to the desktop.");
+                }
+            } else if name == "sync" && command.get("view").is_some() {
+                return fail(-32602, "Only the desktop can publish a view.");
+            }
             let response = send(command);
             json!({"content":[{"type":"text","text":response.to_string()}],"isError":response["ok"] != true})
         }
