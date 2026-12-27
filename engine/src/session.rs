@@ -1,0 +1,447 @@
+use crate::{
+    api::{self, Command},
+    audio::{Audio, Tone},
+    edit, format,
+    model::{Document, Project, Status},
+    reload::{self, Watcher},
+};
+use crate::{
+    i18n::{Lang, tr, with_lang},
+    settings::SettingsStore,
+};
+use serde_json::{Value, json};
+use std::{
+    io::Write,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tempfile::NamedTempFile;
+
+type Outcome<T> = Result<T, (&'static str, String)>;
+fn invalid(msg: impl Into<String>) -> (&'static str, String) {
+    ("invalid", msg.into())
+}
+fn io_error(e: std::io::Error) -> (&'static str, String) {
+    ("io", e.to_string())
+}
+fn conflict() -> (&'static str, String) {
+    (
+        "conflict",
+        tr(
+            "工程已变更，请重新读取 source 和 revision 后合并修改",
+            "Project changed. Read the latest source and revision, then merge your edits.",
+        )
+        .into(),
+    )
+}
+enum Change {
+    Edit,
+    Undo,
+    Redo,
+}
+
+pub struct Session {
+    settings: SettingsStore,
+    diagnostic_lang: Lang,
+    path: PathBuf,
+    watcher: Watcher,
+    doc: Document,
+    read_error: Option<String>,
+    state: Status,
+    audio: Option<Audio>,
+    undo: Vec<String>,
+    redo: Vec<String>,
+}
+
+impl Session {
+    pub fn open(path: PathBuf, config: PathBuf) -> Self {
+        let settings = SettingsStore::open(config);
+        let watcher = Watcher::start(path.clone());
+        let file = path.to_string_lossy().into_owned();
+        let revision = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_micros() as u64;
+        let mut session = Self {
+            settings,
+            diagnostic_lang: Lang::En,
+            path,
+            watcher,
+            doc: Document {
+                file,
+                revision,
+                project: None,
+                source: String::new(),
+                error: None,
+            },
+            read_error: None,
+            state: Status::default(),
+            audio: None,
+            undo: vec![],
+            redo: vec![],
+        };
+        session.external(session.read());
+        session
+    }
+    fn read(&self) -> Result<String, String> {
+        reload::read_text(&self.path, String::new())
+    }
+    pub fn poll(&mut self) {
+        self.settings.poll();
+        let Some(update) = self.watcher.poll() else {
+            return;
+        };
+        if match &update {
+            Ok(text) => self.read_error.is_none() && self.doc.source == *text,
+            Err(e) => self.read_error.as_ref() == Some(e),
+        } {
+            return;
+        }
+        // Ignore stale notifications that raced an API save.
+        if update == self.read() {
+            self.external(update);
+        } else {
+            // The worker must observe the last *installed* bytes, even if the file
+            // changes back to the rejected candidate between its next two samples.
+            self.watcher.reset();
+        }
+    }
+    fn external(&mut self, update: Result<String, String>) {
+        self.diagnostic_lang = Lang::En;
+        self.undo.clear();
+        self.redo.clear();
+        self.doc.revision += 1;
+        self.read_error = update.as_ref().err().cloned();
+        match update {
+            Err(e) => self.doc.error = Some(e),
+            Ok(source) => {
+                self.doc.source = source;
+                match format::parse(&self.doc.source) {
+                    Ok(p) => {
+                        self.refresh();
+                        self.install(p);
+                    }
+                    Err(e) => self.doc.error = Some(e),
+                }
+            }
+        }
+    }
+    fn install(&mut self, p: Project) {
+        self.doc.error = None;
+        self.state.beat = self.state.beat.min(p.beats());
+        if let Some(track) = p
+            .tracks
+            .iter()
+            .find(|t| Some(&t.id) == self.state.track.as_ref())
+        {
+            if self.state.clip.is_some()
+                && !track
+                    .clips
+                    .iter()
+                    .any(|c| Some(&c.id) == self.state.clip.as_ref())
+            {
+                self.state.clip = None;
+            }
+        } else if let Some(first) = p.tracks.first() {
+            self.state.track = Some(first.id.clone());
+            self.state.clip = first.clips.first().map(|c| c.id.clone());
+        }
+        self.doc.project = Some(p);
+        self.send_audio();
+    }
+    fn refresh(&mut self) {
+        if let (Some(a), Some(p)) = (&self.audio, &self.doc.project) {
+            self.state.beat = (a.position() / p.seconds_per_beat()).min(p.beats());
+            self.state.playing = a.playing();
+            if a.failed() {
+                self.state.playing = false;
+                self.state.audio_error = Some(
+                    tr(
+                        "音频设备已断开，再次播放可重试",
+                        "Audio device disconnected. Press Play to retry.",
+                    )
+                    .into(),
+                );
+                self.audio = None;
+            }
+        }
+    }
+    fn send_audio(&self) {
+        let (Some(audio), Some(p)) = (&self.audio, &self.doc.project) else {
+            return;
+        };
+        let unit = p.seconds_per_beat();
+        let mut tones = Vec::new();
+        for track in p.tracks.iter().filter(|t| p.audible(t)) {
+            for c in &track.clips {
+                for n in &c.notes {
+                    tones.push(Tone {
+                        start: (c.start + n.start) * unit,
+                        end: (c.start + n.start + n.length) * unit,
+                        midi: n.midi,
+                        velocity: n.velocity,
+                        gain_db: track.gain_db,
+                        pan: track.pan,
+                        sound: track.sound,
+                    });
+                }
+            }
+        }
+        audio.update(
+            tones,
+            p.beats() * unit,
+            self.state.beat * unit,
+            self.state.playing,
+            self.state.looping,
+        );
+    }
+    fn project(&self) -> Outcome<&Project> {
+        self.doc.project.as_ref().ok_or_else(|| {
+            invalid(tr(
+                "还没有可用的工程，请修复文本",
+                "Fix the source before using this project.",
+            ))
+        })
+    }
+    fn check(&self, rev: u64) -> Outcome<()> {
+        if rev != self.doc.revision || self.read_error.is_some() {
+            Err(conflict())
+        } else {
+            Ok(())
+        }
+    }
+    fn save(&mut self, mut text: String, change: Change) -> Outcome<()> {
+        if text.starts_with('\u{feff}') {
+            text.remove(0);
+        }
+        let project = format::parse(&text).map_err(invalid)?;
+        let renamed = text != self.doc.source;
+        let mut temp = NamedTempFile::new_in(self.path.parent().unwrap()).map_err(io_error)?;
+        temp.write_all(text.as_bytes()).map_err(io_error)?;
+        temp.as_file().sync_all().map_err(io_error)?;
+        // The watcher intentionally debounces. Recheck the actual file immediately before rename.
+        if self.read().as_ref() != Ok(&self.doc.source) {
+            return Err(conflict());
+        }
+        if !renamed {
+            return Ok(());
+        }
+        temp.persist(&self.path).map_err(|e| io_error(e.error))?;
+        self.watcher.saved(&text);
+        let previous = std::mem::replace(&mut self.doc.source, text);
+        match change {
+            Change::Edit => {
+                self.redo.clear();
+                if self.doc.error.is_none() {
+                    if self.undo.len() >= 20 {
+                        self.undo.remove(0);
+                    }
+                    self.undo.push(previous);
+                }
+            }
+            Change::Undo => {
+                self.undo.pop();
+                self.redo.push(previous);
+            }
+            Change::Redo => {
+                self.redo.pop();
+                self.undo.push(previous);
+            }
+        }
+        self.doc.revision += 1;
+        self.refresh();
+        self.install(project);
+        Ok(())
+    }
+    pub fn dispatch(&mut self, command: Command, lang: Option<Lang>) -> String {
+        let lang = lang.unwrap_or_else(|| self.settings.language());
+        with_lang(lang, || self.localized(command, lang))
+    }
+    fn localized(&mut self, command: Command, lang: Lang) -> String {
+        if self.doc.error.is_some() && self.diagnostic_lang != lang && self.read_error.is_none() {
+            self.doc.error = format::parse(&self.doc.source).err();
+            self.diagnostic_lang = lang;
+        }
+        self.refresh();
+        self.state.can_undo = !self.undo.is_empty();
+        self.state.can_redo = !self.redo.is_empty();
+        match self.execute(command) {
+            Ok(result) => json!({"ok":true,"result":result}),
+            Err((code, error)) => {
+                json!({"ok":false,"code":code,"error":error,"revision":self.doc.revision})
+            }
+        }
+        .to_string()
+    }
+    fn execute(&mut self, command: Command) -> Outcome<Value> {
+        use Command::*;
+        let current = self.doc.revision;
+        match command {
+            Describe {} => return Ok(api::describe()),
+            GetSettings {} => return Ok(self.settings.describe()),
+            SetSettings { language } => {
+                self.settings
+                    .set_language(language)
+                    .map_err(|e| ("settings", e))?;
+                return Ok(self.settings.describe());
+            }
+            Source {} => {
+                return Ok(
+                    json!({"revision":current,"source":self.doc.source,"error":self.doc.error}),
+                );
+            }
+            Get {} | Sync { .. } => {
+                let changed = !matches!(command,Sync{since:Some(rev)} if rev==current);
+                let mut result = self.settings.describe();
+                result["revision"] = json!(current);
+                result["status"] = json!(self.state);
+                result["document"] = json!(changed.then_some(&self.doc));
+                return Ok(result);
+            }
+            Status {} => (),
+            Validate { source } => {
+                let p = format::parse(&source).map_err(invalid)?;
+                return Ok(json!({"valid":true,"tracks":p.tracks.len(),"bars":p.bars}));
+            }
+            Apply { revision, source } => {
+                self.check(revision)?;
+                self.save(source, Change::Edit)?;
+            }
+            Replace { revision, from, to } => {
+                self.check(revision)?;
+                let first = self.doc.source.find(&from);
+                if from.is_empty() || first.is_none() || first != self.doc.source.rfind(&from) {
+                    return Err(invalid(tr(
+                        "from 必须非空并且恰好匹配一处原文",
+                        "The search text must be nonempty and match exactly once.",
+                    )));
+                }
+                self.save(self.doc.source.replacen(&from, &to, 1), Change::Edit)?;
+            }
+            Undo { revision } | Redo { revision } => {
+                self.check(revision)?;
+                let (stack, kind) = if matches!(command, Undo { .. }) {
+                    (&self.undo, Change::Undo)
+                } else {
+                    (&self.redo, Change::Redo)
+                };
+                let text = stack
+                    .last()
+                    .ok_or_else(|| invalid(tr("没有可用的历史记录", "No history available.")))?
+                    .clone();
+                self.save(text, kind)?;
+            }
+            SetTempo { revision, tempo } => {
+                self.check(revision)?;
+                if let Some(e) = &self.doc.error {
+                    return Err(invalid(e));
+                }
+                let mut source = self.doc.source.clone();
+                edit::property(&mut source, None, "tempo", &tempo.to_string());
+                self.save(source, Change::Edit)?;
+            }
+            SetTrack {
+                revision,
+                track,
+                mute,
+                solo,
+                gain,
+                pan,
+            } => {
+                self.check(revision)?;
+                if let Some(e) = &self.doc.error {
+                    return Err(invalid(e));
+                }
+                let line = self
+                    .project()?
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == track)
+                    .ok_or_else(|| invalid(tr("没有此轨道", "Unknown track.")))?
+                    .line;
+                let props = [
+                    ("mute", mute.map(|v| v.to_string())),
+                    ("solo", solo.map(|v| v.to_string())),
+                    ("gain", gain.map(|v| v.to_string())),
+                    ("pan", pan.map(|v| v.to_string())),
+                ];
+                if props.iter().all(|(_, v)| v.is_none()) {
+                    return Err(invalid(tr(
+                        "至少需要一个混音参数",
+                        "Specify at least one mix parameter.",
+                    )));
+                }
+                let mut source = self.doc.source.clone();
+                for (key, value) in props {
+                    if let Some(value) = value {
+                        edit::property(&mut source, Some(line), key, &value);
+                    }
+                }
+                self.save(source, Change::Edit)?;
+            }
+            Select { track, clip } => {
+                let t = self
+                    .project()?
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == track)
+                    .ok_or_else(|| invalid(tr("没有此轨道", "Unknown track.")))?;
+                if let Some(id) = &clip
+                    && !t.clips.iter().any(|c| &c.id == id)
+                {
+                    return Err(invalid(tr("没有此片段", "Unknown clip.")));
+                }
+                self.state.track = Some(track);
+                self.state.clip = clip;
+            }
+            Play {} => {
+                let end = self.project()?.beats();
+                if self.audio.is_none() {
+                    self.audio = Some(Audio::new().map_err(|e| {
+                        self.state.audio_error = Some(e.clone());
+                        ("audio", e)
+                    })?);
+                }
+                self.state.audio_error = None;
+                if self.state.beat >= end {
+                    self.state.beat = 0.0;
+                }
+                self.state.playing = true;
+                self.send_audio();
+            }
+            Pause {} | Stop {} => {
+                self.state.playing = false;
+                if matches!(command, Stop {}) {
+                    self.state.beat = 0.0;
+                }
+                self.send_audio();
+            }
+            Seek { beat } => {
+                if !(0.0..=self.project()?.beats()).contains(&beat) {
+                    return Err(invalid(tr(
+                        "定位超出工程范围",
+                        "Beat is outside the project.",
+                    )));
+                }
+                self.state.beat = beat;
+                self.send_audio();
+            }
+            Loop { enabled } => {
+                self.state.looping = enabled;
+                self.send_audio();
+            }
+        }
+        self.state.can_undo = !self.undo.is_empty();
+        self.state.can_redo = !self.redo.is_empty();
+        Ok(json!({"revision":self.doc.revision,"status":self.state}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn bundled_project() {
+        let p = crate::format::parse(include_str!("../../examples/Sketch.velto")).unwrap();
+        assert_eq!((p.tracks.len(), p.bars), (5, 16));
+    }
+}

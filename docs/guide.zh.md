@@ -1,0 +1,215 @@
+# Velto
+
+[English](guide.md) | 中文
+
+[文档首页](README.zh.md) · [界面导览](studio.zh.md) · [项目首页](../README.zh.md)
+
+Velto 是一个用 Rust 编写的 DAW 原型。一个 UTF-8 文本文件保存整份工程，包括速度、拍号、段落、音符、编排、音色和混音参数。用编辑器修改 `.velto` 并保存，运行中的引擎会重新加载，GUI 随之更新。
+
+**GUI、CLI 和 MCP 共享同一套工程操作和同一份运行状态。** 每份打开的工程对应一个 `velto-engine` 进程。引擎负责读写、校验、撤销、播放和选择。Bevy 图形界面、命令行和 MCP 客户端都向它发请求。可以只开引擎，用命令行或 AI 编辑和试听。
+
+## 在 PowerShell 中启动
+
+安装包含 Cargo 且支持 Rust 2024 Edition 的近期稳定版 Rust 工具链。在 Windows 上，可按[快速上手](../README.zh.md)打开[示例工程](../examples/Sketch.velto)的副本。编辑会直接写回打开的文件。
+
+缺少可执行文件时，`.\tools\Start-Velto.ps1` 会调用 Cargo 构建。用 `-Project` 指定已有的 `.velto` 文件，`-Port` 指定空闲端口，`-Settings` 指定 `.json` 设置文件路径。相对路径从运行命令时所在的目录解析。省略 `-Project` 会打开示例原件。关闭 GUI 后引擎仍可接受命令，在启动脚本的终端按 Ctrl+C 停止引擎。
+
+也可以在仓库根目录执行以下命令，分别启动各个程序。在第一个终端构建工作区，用独立的设置文件打开工程的临时副本。
+
+```powershell
+cargo build --workspace --locked
+$demo = Join-Path $env:TEMP "Velto-$([guid]::NewGuid())"
+Copy-Item -LiteralPath .\examples\Sketch.velto -Destination "$demo.velto"
+.\target\debug\velto-engine.exe "$demo.velto" --port 47351 --settings "$demo.json"
+```
+
+在第二个终端打开 GUI。
+
+```powershell
+.\target\debug\velto-ui.exe --port 47351
+```
+
+GUI 首次启动时默认使用英文。在右上角打开 **Settings → Language**（中文界面为 **设置 → 语言**），即可在简体中文和英文之间切换。使用同一份本机设置的窗口会同步切换语言。语言偏好独立于工程文件。
+
+在第三个终端查看状态并移动播放头。`47351` 是默认端口，三个程序都可省略 `--port 47351`。同时打开其他工程时，给每个引擎分配不同端口，并让对应客户端连接相同端口。
+
+```powershell
+$velto = '.\target\debug\velto.exe'
+$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+& $velto --help
+& $velto describe
+& $velto get
+'{"beat":4}' | & $velto seek -
+& $velto status
+& $velto play
+& $velto pause
+& $velto stop
+```
+
+试用热重载时，先从 `& $velto get` 返回的 `result.document.file` 找到已打开的副本路径。用编辑器打开这个文件，修改 `tempo` 后保存。重新加载后，GUI 显示的 BPM 应与再次调用 `get` 返回的 `result.document.project.tempo` 一致。也可以在 GUI 查看编排和钢琴卷帘，或在源码编辑器里修改工程。
+
+## 本机设置
+
+引擎启动时，如果设置文件不存在，就会创建该文件。Windows 默认路径为 `%APPDATA%\Velto\settings.json`。上面的示例使用独立的临时 `.json` 文件。修改当前使用的文件并保存，引擎会自动重新加载设置。`en` 表示英文，`zh` 表示简体中文。新文件的默认内容如下。
+
+```json
+{"language":"en"}
+```
+
+在 PowerShell 中也可以读取当前设置和实际文件路径，或把共享配置改为中文。
+
+```powershell
+& $velto get_settings
+'{"language":"zh"}' | & $velto set_settings -
+```
+
+引擎运行期间，如果设置文件失效或被删除，引擎会保留上一次有效的语言。请查看 `result.settings_error`，在 `result.settings_file` 指定的路径修复或恢复文件，等引擎重新加载后再切换语言。
+
+若要在不同会话中沿用同一份设置，可用 `--settings` 指定固定路径。例如，将第一个终端中的引擎启动命令换成下面这条。
+
+```powershell
+.\target\debug\velto-engine.exe "$demo.velto" --settings .\local-settings.json
+```
+
+## 一份完整的 Velto 1 文件
+
+将下面的文本保存为 `Test.velto` 即可用引擎打开。片段从第 1 小节开始，将只含一个音符的音型连续播放两次。修改 `pattern test` 中的音符会同时更新两次播放的内容。
+
+```text
+velto 1
+title "Single-note test"
+tempo 120
+meter 4/4
+bars 2
+
+section 1 "Preview"
+
+pattern test 1
+  note 1:1 A4 1 80  // Start on beat one and hold for one beat
+end
+
+track keys "Test tone"
+  color #7E92FC
+  sound sine
+  gain -12
+  pan 0
+  clip a 1:1 test repeat 2
+end
+finish
+```
+
+每行一条命令。允许空行、缩进和引号外的 `//` 注释。名称用双引号包裹。引号内的文本必须含有至少一个非空白字符，支持 Unicode 和 `\"`、`\\` 两种转义。ID 用 ASCII 字母或下划线开头，后续可含 ASCII 字母、数字、下划线和连字符，最多 128 字节。
+
+| 位置 | 写法与约束 |
+| --- | --- |
+| 文件头 | 第一条命令为 `velto 1`。接下来 `title`、`tempo`、`meter`、`bars` 各一行，顺序任选。速度为 20–400 BPM，拍号分子为 1–32，分母为 1、2、4、8 或 16，工程长度为 1–4096 小节。 |
+| 段落 | `section 起始小节 "名称"`。同一小节最多一个段落标记。 |
+| 音型 | `pattern ID 小节数` 到 `end`。长度为 1–4096 小节。内部可写 `note` 和 `step`。 |
+| 音符 | `note 小节:拍 音高 拍数 [力度]`。音高可用 `C4`、`F#3`、`Bb2` 或 MIDI 数字 0–127。用 `+` 连写同时发声的音高。时长必须为正，不能超出音型。 |
+| 步进 | `step 音高 "x... .... .... ...." [力度]`。忽略空白，将整个音型等分。`x` 发声半格，`.` 休止。两种写法的力度均为 1–127，省略时为 96。 |
+| 轨道 | `track ID "名称"` 到 `end`。可选属性各占一行，且各写一次。`sound` 可选 `sine`、`triangle`、`saw`、`square`、`noise`。`color` 用 `#RRGGBB`。`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1，`mute` 和 `solo` 为 `true` 或 `false`。 |
+| 片段 | 在轨道内写 `clip ID 小节:拍 音型ID [repeat 次数] [transpose 半音数]`。次数为 1–256，包含首次播放。移调为 −127 至 127 半音。片段不能超过工程末尾，移调后音高必须仍在 MIDI 范围内。 |
+| 文件尾 | 至少有一条轨道。最后一条命令为 `finish`。 |
+
+方括号表示可选参数。片段的 `repeat` 和 `transpose` 顺序任选，各自最多写一次。轨道 ID 和音型 ID 各自在工程内唯一，片段 ID 在所属轨道内唯一。可以先写轨道，后定义它引用的音型。
+
+**文件里的位置从 1 起算，接口的拍数偏移量从 0 起算。** 文件里的 `小节:拍` 从 `1:1` 开始，支持 `1:2.5` 这样的分数拍。`note` 相对音型起点，`clip` 相对工程起点。4/4 拍中，每小节的拍位必须大于等于 1 且小于 5。第 2 小节开头的 `2:1` 对应 `seek` 的 `{"beat":4}`。在解析结果中，`clip.start` 从工程起点计算拍数，`note.start` 从片段起点计算拍数，包含重复播放产生的偏移。每拍的单位由拍号分母决定，`tempo` 始终按每分钟四分音符数计算。120 BPM、6/8 拍时，一拍为 0.25 秒。
+
+## 三种入口如何调用同一操作
+
+在 4/4 拍工程中跳到第二小节开头，三种入口最终都向引擎发送 `{"op":"seek","beat":4}`。
+
+| 入口 | 调用方式 |
+| --- | --- |
+| GUI | 打开**操作**面板，选择 `seek`，参数填 `{"beat":4}`，点击**执行**。面板从后端 `describe` 取得全部操作。 |
+| CLI | `'{"beat":4}' \| & $velto seek -` |
+| MCP | 调用 `tools/call`，`params` 为 `{"name":"seek","arguments":{"beat":4}}`。 |
+
+CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默认传 `{}`。`-` 从标准输入读 UTF-8，适合多行源码，也能避开 PowerShell 传递命令行引号时的差异。操作名由各入口填入 `op`，参数中不能再传 `op`。
+
+### 操作清单
+
+三种入口共享 20 项操作。`describe` 返回的 `result.tools` 提供每项操作的名称、说明和参数 JSON Schema。下表用 `?` 表示可省略的参数。
+
+| 操作 | 参数 | 成功时的 `result` 或效果 |
+| --- | --- | --- |
+| `describe` | 无 | `version` 和 `tools` |
+| `get` | 无 | `revision`、`document`、`status`、`settings`、`settings_file` 和 `settings_error` |
+| `get_settings` | 无 | 读取本机配置 `settings`、实际路径 `settings_file` 和诊断 `settings_error` |
+| `set_settings` | `language` | 将 `language` 设置为 `"zh"` 或 `"en"`，返回与 `get_settings` 相同的字段 |
+| `source` | 无 | 读取 `source`、`revision` 和 `error`，适合编辑前获取原文 |
+| `status` | 无 | `revision` 和 `status` |
+| `sync` | `since?` | 返回与 `get` 相同的字段。`since` 与当前版本号相同时，`document` 为 `null`，仍返回 `revision`、`status`、`settings`、`settings_file` 和 `settings_error`。省略 `since` 或传入不同的版本号时返回完整文档 |
+| `validate` | `source` | 校验文本，成功返回 `valid: true`、轨道数 `tracks` 和小节数 `bars`，不写盘 |
+| `apply` | `revision, source` | 校验并写入完整源码，也可用于修复首次加载时解析失败的文件 |
+| `replace` | `revision, from, to` | 按字面替换一处文本。`from` 必须非空且恰好出现一次 |
+| `set_tempo` | `revision, tempo` | 将工程速度设为 20–400 BPM 范围内的值 |
+| `set_track` | `revision, track, mute?, solo?, gain?, pan?` | 按轨道 ID 提供至少一个混音参数。`mute` 和 `solo` 用布尔值，`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1 |
+| `undo`、`redo` | `revision` | 撤销、重做 |
+| `select` | `track, clip?` | 按 ID 选择轨道，也可同时选中该轨道上的片段。省略 `clip` 会清空片段选区 |
+| `play`、`pause`、`stop` | 无 | `play` 从当前位置播放。`pause` 暂停并保留位置。`stop` 停止并回到开头。播放到工程末尾后，如需从头播放，请先调用 `stop`，再调用 `play` |
+| `seek` | `beat` | 移动到从工程起点算起的绝对拍位。范围从 0 到工程总拍数，含两端，支持分数拍 |
+| `loop` | `enabled` | 用布尔值开关整份工程的循环播放 |
+
+在 `get`、`sync`、`get_settings` 和 `set_settings` 的返回值中，`result.settings.language` 给出当前语言，设置文件加载成功时 `result.settings_error` 为 `null`。
+
+工程编辑、选择和播放控制成功时返回与 `status` 相同的结果。`status` 对象包含 `beat`、`playing`、`looping`、`track`、`clip`、`can_undo`、`can_redo` 和 `audio_error`。`document` 含文件路径 `file`、版本 `revision`、文本 `source`、最近一次有效的解析结果 `project` 和诊断 `error`。
+
+### 写入、冲突与热重载
+
+写入前，先用 `get` 核对 `result.document.file`。以下命令会读取当前版本，再把已打开文件的速度设为 132 BPM。
+
+```powershell
+$read = & $velto source | ConvertFrom-Json
+if (-not $read.ok) { throw $read.error }
+if ($read.result.error) { throw $read.result.error }
+@{ revision = $read.result.revision; tempo = 132 } |
+    ConvertTo-Json -Compress | & $velto set_tempo -
+```
+
+- **接口编辑**先读取 `source`，用取得的 `revision` 提交修改。全量编辑也可以先将候选文本传给 `validate`。引擎在写入前校验新文本，并核对磁盘上的原文。遇到 `conflict` 时，重新读取原文，合并其他客户端或外部编辑器的改动后再提交。直接把旧文本配上新版本号可能覆盖他人修改。
+- **并发写入**仍可能冲突。引擎最后一次核对磁盘内容和重命名临时文件是两个独立步骤。外部编辑器如果恰好在两步之间保存，它的改动可能被覆盖。多个客户端同时编辑时，建议通过同一个引擎提交修改。
+- **监测外部保存**时，后台程序约每 100 毫秒读取一次文件，能识别等长修改和文件替换。连续两次读取结果一致后，引擎还会核对磁盘内容，确认无误才接受变更。引擎读取时会去除开头的 UTF-8 BOM，写回修改后的文本时也不带 BOM。
+- **出错后恢复**时，先查看 `document.error`。语法错误会更新 `source`，但 `project` 保留最近一次有效的解析结果，从未成功加载时为 `null`。可以用编辑器修复文本，也可以通过 `apply` 或 `replace` 将其改为有效文本。修复前，`set_tempo` 和 `set_track` 会失败。读取失败时，引擎会保留上一次读到的原文，并阻止通过接口写入工程。请先让文件恢复可读，待引擎重新加载后再获取 `source`。
+- **会话状态**保存在内存里。所有客户端共享撤销历史，最多保留 20 个先前的有效版本。保存相同文本不会改变版本号和历史。引擎接受外部变更（包括读取或语法错误）后，会递增版本号并清空撤销和重做历史。重启引擎后，播放位置、选区和历史都会重置，已保存的工程改动仍在磁盘上。
+
+### WebSocket 与 MCP
+
+引擎只监听本机回环接口，默认地址为 `ws://127.0.0.1:47351/v1`。引擎拒绝所有带 `Origin` 请求头的连接，包括浏览器发起的 WebSocket 连接。每个 WebSocket 文本消息承载一个 JSON 对象，如 `{"op":"get"}`。
+
+操作默认使用当前生效的语言设置。每个 WebSocket 请求都可以在顶层附带 `lang` 字段，取值为 `en` 或 `zh`。例如，`{"op":"describe","lang":"zh"}` 只为本次请求返回中文操作说明，不会更改共享设置。CLI 和 MCP 无需指定 `lang`。
+
+CLI 每次输出一行 JSON。成功时 `ok` 为 `true`，数据在 `result`。失败时 `ok` 为 `false`，包含 `code` 和 `error`。只有引擎会话返回的错误带 `revision`。参数错误（`cli`）、连接错误（`transport`）和请求解码错误（`bad_request`）都不带这个字段。CLI 失败时退出码非零。
+
+先启动引擎，再让支持 MCP stdio 的客户端运行 `velto --port 47351 mcp`。以下配置以 `D:\Velto` 为仓库根目录。若使用其他目录，请修改 `command`。请将 `args` 中的端口设为目标工程的端口。
+
+```json
+{
+  "mcpServers": {
+    "velto": {
+      "command": "D:/Velto/target/debug/velto.exe",
+      "args": ["--port", "47351", "mcp"]
+    }
+  }
+}
+```
+
+MCP 桥接程序通过标准输入输出逐行收发 JSON-RPC 消息。工具请求要带字符串或整数类型的 `id`，不带 `id` 的通知不会执行工具。`tools/list` 返回引擎提供的操作清单。对于已转发的 `tools/call`，`result.content[0].text` 是完整的 JSON 响应字符串。操作或连接失败时，`result.isError` 为 `true`。调用格式有误时（如缺少工具名），桥接程序会返回 JSON-RPC 错误。这些工具能直接写入工程，请只接入可信客户端。
+
+## 当前限制
+
+- **音频**仅支持用内置合成器试听，同时发声上限为 64。当前版本尚未提供第三方插件宿主、音频录制或音频文件导出。首次调用 `play` 时才打开音频设备。如果设备不可用，可以查看 `status.audio_error`，恢复设备后再次调用 `play`。
+- **工程大小**上限为单文件 4 MiB，单行 16 KiB。工程最多包含 1,024 条轨道、20,000 个片段。音型中的源音符和编排展开后的音符各自最多 100,000 个。
+- **持久化**仅涵盖工程原文和独立的本机设置文件。会话状态保存在内存中。如上文所述，外部写入仍可能与最终的文件替换发生冲突。
+
+## 测试
+
+在仓库根目录运行单元测试和端到端测试。后者需要 Python 3.10 或更新版本，只使用标准库。测试会从 `target/debug` 启动引擎、CLI 和 MCP 桥接程序，使用临时工程、独立设置文件和空闲端口。
+
+```powershell
+cargo test --workspace --locked
+cargo build --workspace --locked
+python .\tools\e2e.py --gui
+```
+
+端到端测试检查工具清单、跨客户端读写、配置持久化、外部保存、语法错误恢复、版本冲突、撤销重做和播放状态同步。`--gui` 还会在内存中渲染 egui 界面，点击语言选项并从操作面板执行定位，随后从 MCP 核对结果。

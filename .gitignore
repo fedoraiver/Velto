@@ -1,0 +1,4 @@
+/target/
+/tmp/review-docs/
+/.venv/
+__pycache__/

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Velto 双语文档审查"
+  short_description: "核实文档与实现，用模型翻译中英文变动，检查链接并独立复审"
+  default_prompt: "使用 $review-docs 审查 Velto 文档，核对实际行为、责任和失败条件，用模型直接翻译改动的章节。所有子代理使用 gpt-6.3-astra，按任务难度选择推理强度。报告实际覆盖范围、修正、剩余问题和验证结果。"

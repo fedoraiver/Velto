@@ -1,0 +1,59 @@
+# Developing Velto
+
+English | [中文](AGENTS.zh.md)
+
+## Planning and tracking
+
+Follow the [domain reading order](docs/domain.md) to find the relevant terms, decisions, and implementation. Before changing code, dependencies, or build configuration, [search open and closed Issues](docs/issue-tracker.md). Keep closed Issues read-only. Follow the [triage label mapping](docs/triage-labels.md) when assessing work.
+
+Write all Issue and PR titles, bodies, comments, reviews, and replies in English, including drafts. Write code comments and documentation comments in English, including in examples.
+
+## Code changes
+
+- **Project operations** Define parameters and both descriptions on `Command` in [api.rs](engine/src/api.rs) with `#[schemars(description = tr(...))]`. Implement behavior in [session.rs](engine/src/session.rs). The GUI command palette and MCP tool list come from `describe`. New buttons must call the same backend commands so CLI and MCP clients can perform the same actions.
+- **Client and engine responsibilities** Keep shared data types and the WebSocket client in [protocol/src/lib.rs](protocol/src/lib.rs). The engine owns file access, file watching, playback, and undo. The GUI, CLI, and MCP access these features through the API.
+- **Text projects** Check grammar changes against the [guide](docs/guide.md) and [example](examples/Sketch.velto). For API writes to a project, check `revision`, validate the proposed text, and recheck the original text on disk immediately before replacing the file. After an invalid external save, report diagnostics and retain the last valid project if one exists. Preserve comments, line endings, and untouched text during local edits.
+- **Real-time audio** Prepare playback data on the control thread. Bound the work in the audio callback and avoid file I/O, network requests, heap allocation, and blocking waits.
+- **Language and settings** The UI defaults to English and supports Simplified Chinese. Translate user-facing text and keep operation names, JSON fields, and project syntax stable. [settings.rs](engine/src/settings.rs) checks the settings file's own contents before writing. Preferences are independent of the project revision and undo history.
+
+## File locations
+
+The root [README](README.md) is the quick start. Keep detailed documentation in `docs/`, assets in `assets/`, executable scripts in `tools/`, and examples in `examples/`. Scripts locate the repository root from their own location and resolve user-supplied relative paths from the caller's working directory. Update both editions of the guide when public operations, project syntax, or startup instructions change.
+
+## Bilingual documentation
+
+Maintain every Markdown document as three sibling files. `name.md` contains English, `name.zh.md` contains Simplified Chinese, and `name.i18n.yaml` records the reviewed section hashes. Either language can be edited first. Use the model's own language capabilities to translate the changed sections in context and update the other edition in the same change. Reconcile edits on both sides before recording them.
+
+For documentation reviews, follow [review-docs](.agents/skills/review-docs/SKILL.md). Its scripts and references live with the skill. All review subagents use `gpt-6.3-astra` with reasoning effort chosen for each task's difficulty.
+
+Place the language switcher immediately after the first H1, following the README. Link to documents in the reader's language. Match heading levels, lists, tables, link targets, and code blocks. The checker compares code blocks directly and omits them from the hashes. It cannot assess translation quality.
+
+Use Python 3.10 or later. In PowerShell, create the virtual environment and install the documentation dependencies once. Activate it again in each new terminal.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r .\tools\requirements-docs.txt
+```
+
+Use `--list` to find changed sections. After checking both editions, run `--write` on the reviewed pairs and include their records in the change. `--write --all` confirms the entire repository. Neither form translates or edits Markdown. The [CI workflow](.github/workflows/docs.yml) checks all pairs on pushes and pull requests.
+
+```powershell
+python .\tools\doc_sync.py --list
+python .\tools\doc_sync.py --write .\docs\guide.md
+```
+
+## Verification
+
+Run the checks relevant to your change from the repository root.
+
+```powershell
+python .\tools\doc_sync.py
+python -m unittest discover -s tools -p test_doc_sync.py
+cargo fmt --all --check
+cargo test --workspace --locked
+cargo build --workspace --locked
+python .\tools\e2e.py --gui
+```
+
+Build after source changes because the end-to-end tests use executables from `target/debug`. A standalone `cargo test` skips `live_gui_parity`. The end-to-end harness starts a temporary engine. Adding `--gui` runs that test against it using simulated input in a headless egui context. For manual write tests, use a project copy, a separate port, and a temporary `-Settings` path to protect active projects and local preferences.

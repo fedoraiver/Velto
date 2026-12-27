@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "protectedBasenames": ["LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING", "COPYING.md", "NOTICE", "NOTICE.md", "SOURCES.md", "sources.json", "sources.md", "licenses.json"],
+  "licenseBasenamePattern": "^(LICENSE|COPYING|NOTICE)(?:[._-]|$)",
+  "licenseDirectoryPattern": "(^|/)licenses?/",
+  "protectedSourceBasenamePattern": "^(sources?|attribution)(?:[._-]|$)",
+  "licenseEntries": {},
+  "generatedPrefixes": [],
+  "generatedPaths": [],
+  "generatedSuffixes": [".i18n.yaml"],
+  "generatedEntries": {},
+  "generatedOwner": "tools/doc_sync.py",
+  "readingEntries": [
+    "AGENTS.md",
+    "docs/README.md",
+    "docs/domain.md",
+    "docs/issue-tracker.md",
+    "docs/triage-labels.md",
+    "docs/codebase/TESTING.md",
+    ".agents/skills/review-docs/SKILL.md",
+    ".agents/skills/review-docs/references/scope.md",
+    ".agents/skills/review-docs/references/delegation.md",
+    ".agents/skills/review-docs/references/review-rules.md",
+    ".agents/skills/review-docs/references/tooling.md",
+    ".agents/skills/review-docs/references/validation.md"
+  ]
+}

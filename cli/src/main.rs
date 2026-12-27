@@ -1,0 +1,67 @@
+mod mcp;
+
+use serde_json::{Value, json};
+use std::{env, io, process::ExitCode};
+use velto_protocol::{Client, DEFAULT_PORT, command};
+
+fn main() -> ExitCode {
+    let response = match run() {
+        Ok(Some(response)) => response,
+        Ok(None) => return ExitCode::SUCCESS,
+        Err(message) => json!({"ok":false, "code":"cli", "error":message}),
+    };
+    println!("{response}");
+    if response["ok"] == true {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn run() -> Result<Option<Value>, String> {
+    let mut args = env::args().skip(1).peekable();
+    let mut port = DEFAULT_PORT;
+    if args.peek().is_some_and(|arg| arg == "--port") {
+        args.next();
+        port = args
+            .next()
+            .and_then(|p| p.parse::<u16>().ok())
+            .filter(|p| *p != 0)
+            .ok_or("--port must be an integer from 1 to 65535")?;
+    }
+    let op = args.next().unwrap_or_default();
+    if matches!(op.as_str(), "" | "-h" | "--help") {
+        return Ok(Some(json!({"ok":true, "result":{
+            "usage":"velto [--port N] <op> [JSON|-] | velto [--port N] mcp",
+            "port":port,
+            "help":"Run 'velto describe' to list all backend commands. Pass arguments as a JSON object or use - to read UTF-8 JSON from stdin.",
+            "examples":["velto get","velto play",r#"velto seek '{"beat":4}'"#]
+        }})));
+    }
+    let raw = args.next();
+    if args.next().is_some() || (op == "mcp" && raw.is_some()) {
+        return Err("Too many arguments. Run 'velto --help' for usage.".into());
+    }
+    if op == "mcp" {
+        // stdout belongs exclusively to the MCP transport.
+        if let Err(error) = mcp::serve(port) {
+            eprintln!("MCP stdio: {error}");
+            std::process::exit(1);
+        }
+        return Ok(None);
+    }
+    let text = match raw {
+        Some(s) if s == "-" => io::read_to_string(io::stdin()).map_err(|e| e.to_string())?,
+        Some(s) => s,
+        None => "{}".into(),
+    };
+    let args = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("Invalid JSON arguments ({e})"))?;
+    Ok(Some(forward(port, command(&op, args)?)))
+}
+
+fn forward(port: u16, request: Value) -> Value {
+    Client::connect(port)
+        .and_then(|mut client| client.request(request))
+        .unwrap_or_else(|error| json!({"ok":false,"code":"transport","error":error}))
+}

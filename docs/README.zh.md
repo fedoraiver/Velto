@@ -1,0 +1,44 @@
+# Velto 文档
+
+[English](README.md) | 中文
+
+[项目首页](../README.zh.md)
+
+Velto 把一份编曲保存在一个 `.velto` 文本文件里。引擎打开文件后，工作站窗口、命令行和通过 MCP 接入的 AI 助手可以操作同一个会话。引擎接受窗口发来的片段选择请求后，其他客户端就能用 `status` 读到这个选区。
+
+## 从你想做的事开始
+
+| 我想做什么 | 从哪篇读起 | 重点看什么 |
+| --- | --- | --- |
+| 第一次打开工程 | [快速上手](../README.zh.md) | 启动引擎和界面，修改速度，查看播放位置。 |
+| 找到控件，了解操作影响 | [界面导览](studio.zh.md) | 跟着一个片段依次看编排区、钢琴卷帘、工程源码和操作面板。 |
+| 编写工程或调用接口 | [用户手册](guide.zh.md) | 查工程语法、全部 20 项操作、JSON 参数和 MCP 配置。 |
+| 查某项功能的实现 | [模块地图](codebase/STRUCTURE.zh.md) | 找到负责这项功能的 Rust 文件、关键符号和配套工具。 |
+| 理解一次编辑怎样影响声音 | [运行架构](codebase/ARCHITECTURE.zh.md) | 追踪一次静音点击、外部保存、撤销和音频播放。 |
+
+## 各部分如何协作
+
+```text
+velto-ui ─────────────────────────┐                                   ┌── project.velto
+velto (CLI) ──────────────────────┼── WebSocket /v1 ── velto-engine ──┼── settings.json
+AI client ── stdio ── velto mcp ──┘                                   └── CPAL → audio device
+```
+
+Cargo 工作区有四个包。`velto-protocol` 提供各程序共用的数据类型和 WebSocket 客户端。`velto-engine` 管理打开的工程、播放、选区和历史。`velto-ui` 显示当前状态并保留本地草稿。`velto` 同时提供命令行和 MCP 桥接。关闭界面后，只要引擎还在运行，其他客户端就能继续工作。
+
+区分三类状态，就能理解大部分操作。保存速度会改写**工程文件**，移动播放头只改变**运行中的会话**，切换语言会更新**本机设置文件**。这三种操作里，只有通过引擎保存速度会进入工程撤销历史。
+
+## 开发时按需查阅
+
+| 问题 | 文档 |
+| --- | --- |
+| 要构建哪些程序，各个依赖负责什么？ | [技术栈与启动](codebase/STACK.zh.md) |
+| 怎么接入客户端，怎样读懂失败响应？ | [客户端连接与存储](codebase/INTEGRATIONS.zh.md) |
+| 新操作、语法规则或控件应该改在哪里？ | [修改功能的路径](codebase/CONVENTIONS.zh.md) |
+| 哪项测试能验证我的改动？ | [测试与验证](codebase/TESTING.zh.md) |
+| 为什么草稿不能保存、片段没声音或会话没有更新？ | [限制与排查](codebase/CONCERNS.zh.md) |
+| 这次改动涉及哪些术语、实现和已确认的决策？ | [领域术语与决策](domain.zh.md) |
+| 什么时候该开 Issue，英文 PR 应该写什么？ | [Issue 和 PR 跟踪流程](issue-tracker.zh.md) |
+| 下一步由谁处理，何时可以提交评审？ | [分诊标签映射](triage-labels.zh.md) |
+| 怎样同步维护中英文文档？ | [开发约定](../AGENTS.zh.md) |
+| 怎样核实事实、链接、译文和审查覆盖范围？ | [文档审查](../.agents/skills/review-docs/SKILL.zh.md) |
