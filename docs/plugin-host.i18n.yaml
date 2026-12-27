@@ -1,0 +1,24 @@
+/choosing-a-vst3-host-for-velto:
+  en: a5193e367133373f
+  zh: c5896d4a61218014
+/choosing-a-vst3-host-for-velto/why-block-boundaries-decide-the-choice:
+  en: 1658f920b0ac4b0d
+  zh: 07f72e52c480d745
+/choosing-a-vst3-host-for-velto/keep-the-native-interface-inside-the-worker:
+  en: fb5303f51f913e06
+  zh: abdb7d842e2ca036
+/choosing-a-vst3-host-for-velto/separate-control-from-the-realtime-path:
+  en: 79643d40976df865
+  zh: e83dc728e3df2e14
+/choosing-a-vst3-host-for-velto/connect-identity-parameters-and-the-editor:
+  en: b96ff7cb8a4701e2
+  zh: 0a567fd95436f729
+/choosing-a-vst3-host-for-velto/align-time-routing-and-exports:
+  en: 55459deae387462a
+  zh: 7b65ca9304d81ffe
+/choosing-a-vst3-host-for-velto/build-and-distribution:
+  en: d9246ae9b31862ba
+  zh: 588f3a097663b396
+/choosing-a-vst3-host-for-velto/reproduce-the-control-check:
+  en: 79a1b1604878da5d
+  zh: 2641c35b57bcb837
