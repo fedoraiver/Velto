@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | [图形界面](../../ui/src/remote.rs) | 后台线程保持一条 WebSocket 连接。先通过 `describe` 获取英文操作清单，再调用 `sync`，之后才发布首个快照。 | `Event::Snapshot` 更新显示，`Event::Response` 提供命令结果，`Event::Preferences` 更新语言和清单。 |
 | [命令行](../../cli/src/main.rs) | 每次转发命令都建立新连接。可直接传 JSON 对象，也可以传 `-` 从标准输入读取。 | 标准输出打印一条 JSON 响应。失败时退出码非零。 |
-| [MCP](../../cli/src/mcp.rs) | 客户端启动 `velto mcp`，通过标准输入输出逐行交换 JSON-RPC 消息。每次转发工具请求都单独建立 WebSocket 连接。 | `tools/list` 获取引擎操作清单。`tools/call` 将序列化后的响应放入 `result.content[0].text`，用 `isError` 标记失败。 |
+| [MCP](../../cli/src/mcp.rs) | 客户端启动 `velto mcp`，通过标准输入输出逐行交换 JSON-RPC 消息。同一会话的实时 MIDI 请求共用一条专用 WebSocket 连接，其他转发请求分别建立连接。 | `tools/list` 获取引擎操作清单。`tools/call` 将序列化后的响应放入 `result.content[0].text`，用 `isError` 标记失败。 |
 
 图形界面的操作面板、命令行和 MCP 桥接共用 [command](../../protocol/src/lib.rs)，将操作名写入 `op`。参数对象里再传一次 `op` 会被拒绝。直接使用 WebSocket 时由调用方自行填写 `op`。手册对照了[三个客户端如何执行同一次定位](../guide.zh.md)。
 
@@ -37,7 +37,7 @@
 
 ## 失败与恢复
 
-共用的 WebSocket 客户端设置了 1 秒的 TCP 连接超时和 8 秒的读写超时。引擎将套接字读写超时设为 30 秒，同时最多接受 32 个客户端连接。界面断开后会等 750 毫秒，丢弃排队中的请求，重连后用 `sync` 获取完整快照。响应丢失时无法确定写入是否已生效，请先读回当前状态，再决定是否重试。
+共用的 WebSocket 客户端设置了 1 秒的 TCP 连接超时和 8 秒的读写超时。引擎同时最多接受 32 个连接，套接字读写超时设为 30 秒。实时 MIDI 连接关闭空闲读取超时，按住按键时无需轮询。关闭连接会释放该连接的音符。界面断开后会等 750 毫秒，丢弃排队中的请求，重连后用 `sync` 获取完整快照。响应丢失时无法确定写入是否已生效，请先读回当前状态，再决定是否重试。
 
 - [引擎响应](../../engine/src/session.rs)包含 `ok`。失败时查看 `code` 和 `error`。会话层错误还会带上 `revision`。如果在更早的请求解析阶段失败，可能收到 `bad_request`。
 - [命令行转发](../../cli/src/main.rs)区分本地参数错误（`cli`）与连接、发送请求或读取响应时的错误（`transport`）。[桥接服务](../../cli/src/mcp.rs)在本地处理初始化，需用 `tools/list` 确认引擎可达。获取操作清单失败时返回 JSON-RPC 错误 `-32603`。

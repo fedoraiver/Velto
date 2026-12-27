@@ -113,6 +113,10 @@ pub enum Command {
         description = "Export all tracks' notes, names, tempo and meter to a new format 1 MIDI file at 480 PPQ. Relative paths use the project directory. Existing files are never overwritten."
     )]
     ExportMidi { path: String },
+    #[schemars(
+        description = "Play live notes on this connection without editing the project. Use note_on with window, trigger_id, target, note, velocity and channel. Release with note_off using the original source, window and trigger_id. Panic releases a source in one window or all its windows."
+    )]
+    MidiInput(MidiInput),
     #[schemars(description = "Get the current app settings.")]
     GetSettings {},
     #[schemars(
@@ -206,6 +210,34 @@ pub enum Command {
     },
     #[schemars(description = "Release a change subscription.")]
     UnsubscribeEvents { subscription: u64 },
+}
+
+#[derive(Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum MidiAction {
+    NoteOn,
+    NoteOff,
+    Panic,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MidiInput {
+    pub action: MidiAction,
+    #[schemars(description = "Input source, for example keyboard. Scoped to this connection.")]
+    pub source: String,
+    #[schemars(description = "Window ID. Omit only for source-wide panic.")]
+    pub window: Option<String>,
+    #[schemars(description = "Unique string per press, reused for its release.")]
+    pub trigger_id: Option<String>,
+    #[schemars(description = "selected_track or an explicit track ID.")]
+    pub target: Option<String>,
+    #[schemars(range(min = 0, max = 127))]
+    pub note: Option<u8>,
+    #[schemars(range(min = 1, max = 127))]
+    pub velocity: Option<u8>,
+    #[schemars(range(min = 1, max = 16))]
+    pub channel: Option<u8>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, PartialEq)]

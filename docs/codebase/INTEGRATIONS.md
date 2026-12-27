@@ -12,7 +12,7 @@ All three clients send JSON to the engine at `ws://127.0.0.1:47351/v1` by defaul
 | --- | --- | --- |
 | [GUI](../../ui/src/remote.rs) | A background worker keeps one WebSocket open. It obtains the English `describe` catalog and calls `sync` before publishing the first snapshot. | `Event::Snapshot` updates the display. `Event::Response` supplies command output. `Event::Preferences` updates language and catalog. |
 | [CLI](../../cli/src/main.rs) | One connection per forwarded command. Pass a JSON object or `-` to read it from stdin. | Prints one JSON reply to stdout. A failed command returns a nonzero exit code. |
-| [MCP](../../cli/src/mcp.rs) | The client starts `velto mcp` and exchanges one JSON-RPC message per line over stdio. Each forwarded tool request opens its own WebSocket. | `tools/list` obtains the engine catalog. `tools/call` puts the serialized reply in `result.content[0].text` and reports failure with `isError`. |
+| [MCP](../../cli/src/mcp.rs) | The client starts `velto mcp` and exchanges one JSON-RPC message per line over stdio. Live MIDI requests share a dedicated WebSocket for the session. Other forwarded requests each open their own connection. | `tools/list` obtains the engine catalog. `tools/call` puts the serialized reply in `result.content[0].text` and reports failure with `isError`. |
 
 The GUI Actions panel, CLI, and MCP bridge use [command](../../protocol/src/lib.rs) to insert the operation name as `op`. Supplying a second `op` inside the arguments is rejected. A direct WebSocket client includes `op` itself. The guide shows [the same seek request in each client](../guide.md).
 
@@ -37,7 +37,7 @@ With no pending commands the GUI worker waits up to 33 ms during playback or 100
 
 ## Failure and recovery
 
-The shared WebSocket client uses a one-second TCP connection timeout and eight-second read and write timeouts. The engine sets 30-second socket read and write timeouts and accepts up to 32 simultaneous client connections. After losing a connection the GUI waits 750 ms, drops queued requests, and reconnects with a full `sync`. A lost reply leaves the outcome uncertain. Read back the current state before repeating a write.
+The shared WebSocket client uses a one-second TCP connection timeout and eight-second read and write timeouts. The engine accepts up to 32 simultaneous connections and sets 30-second socket read and write timeouts. Live MIDI connections disable the idle read timeout so a held key needs no polling. Closing the connection releases its notes. After losing a connection the GUI waits 750 ms, drops queued requests, and reconnects with a full `sync`. A lost reply leaves the outcome uncertain. Read back the current state before repeating a write.
 
 - [Engine responses](../../engine/src/session.rs) carry `ok`. On failure inspect `code` and `error`. A session-level error includes `revision`. Request decoding may fail earlier with `bad_request`.
 - [CLI forwarding](../../cli/src/main.rs) distinguishes local argument errors (`cli`) from failures to connect, send a request, or read a reply (`transport`). The [bridge](../../cli/src/mcp.rs) handles initialization locally. Use `tools/list` to check engine access. A failed catalog lookup returns JSON-RPC error `-32603`.

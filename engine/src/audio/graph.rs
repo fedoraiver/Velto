@@ -1,8 +1,9 @@
 //! Resolve track connections on the control thread, then compile a serial
 //! schedule. Every node owns its state and destination indices remain stable
 //! until the entire playback plan is replaced.
-use super::{Click, MAX_VOICES, Note, Project, Status, frame_at};
+use super::{Click, MAX_VOICES, Note, Project, Status, frame_at, live};
 use crate::model::Track;
+use std::collections::BTreeMap;
 
 pub(super) const BLOCK: usize = 128;
 pub(super) type Stereo = [f32; 2];
@@ -61,7 +62,7 @@ impl Instrument {
     }
 }
 
-struct Channel {
+pub(super) struct Channel {
     instrument: Instrument,
     buffer: Box<[Stereo; BLOCK]>,
     active: bool,
@@ -91,6 +92,15 @@ impl Channel {
         }
     }
 
+    pub(super) fn input(&mut self, frames: usize) -> &mut [Stereo] {
+        let input = &mut self.buffer[..frames];
+        if !self.active {
+            input.fill([0.; 2]);
+            self.active = true;
+        }
+        input
+    }
+
     fn mix_into(&self, out: &mut [Stereo], peak: &mut Stereo) {
         for (frame, input) in out.iter_mut().zip(self.buffer.iter()) {
             for i in 0..2 {
@@ -111,12 +121,13 @@ struct Master {
 }
 
 impl Master {
-    fn render(&self, start: u64, rate: f64, out: &mut [Stereo]) {
+    fn render(&self, start: Option<u64>, rate: f64, out: &mut [Stereo]) {
         for (i, frame) in out.iter_mut().enumerate() {
             let click = self
                 .click
                 .as_ref()
-                .map_or(0., |c| c.sample(start + i as u64, rate));
+                .zip(start)
+                .map_or(0., |(c, frame)| c.sample(frame + i as u64, rate));
             *frame = frame.map(|value| ((value + click) * self.gain).clamp(-1., 1.));
         }
     }
@@ -124,6 +135,7 @@ impl Master {
 
 enum Job {
     Instrument(usize),
+    Live,
     Channel(usize),
     Master,
 }
@@ -137,10 +149,11 @@ struct SerialSchedule {
 
 impl SerialSchedule {
     fn compile(channels: &[Channel]) -> Self {
-        let mut jobs = Vec::with_capacity(2 * channels.len() + 1);
+        let mut jobs = Vec::with_capacity(2 * channels.len() + 2);
         for i in 0..channels.len() {
             jobs.push(Job::Instrument(i));
         }
+        jobs.push(Job::Live);
         for i in 0..channels.len() {
             jobs.push(Job::Channel(i));
         }
@@ -148,15 +161,28 @@ impl SerialSchedule {
         Self { jobs }
     }
 
-    fn run(&self, nodes: &mut Nodes, start: u64, rate: f64, out: &mut [Stereo]) {
+    fn run(
+        &self,
+        nodes: &mut Nodes,
+        start: Option<u64>,
+        rate: f64,
+        out: &mut [Stereo],
+        mut live: Option<&mut live::Voices>,
+    ) {
         out.fill([0.; 2]);
         for job in &self.jobs {
             match *job {
                 Job::Instrument(i) => {
                     let node = &mut nodes.channels[i];
-                    node.active =
+                    node.active = start.is_some_and(|start| {
                         node.instrument
-                            .render(start, rate, &mut node.buffer[..out.len()]);
+                            .render(start, rate, &mut node.buffer[..out.len()])
+                    });
+                }
+                Job::Live => {
+                    if let Some(voices) = live.take() {
+                        voices.render(rate, out.len(), &mut nodes.channels);
+                    }
                 }
                 Job::Channel(i) => {
                     let (done, rest) = nodes.channels.split_at_mut(i + 1);
@@ -165,15 +191,7 @@ impl SerialSchedule {
                         continue;
                     }
                     let dest = match node.output {
-                        Some(target) => {
-                            let bus = &mut rest[target - i - 1];
-                            let input = &mut bus.buffer[..out.len()];
-                            if !bus.active {
-                                input.fill([0.; 2]);
-                                bus.active = true;
-                            }
-                            input
-                        }
+                        Some(target) => rest[target - i - 1].input(out.len()),
                         None => &mut *out,
                     };
                     node.mix_into(dest, &mut nodes.peaks[node.track]);
@@ -195,6 +213,7 @@ struct Nodes {
 pub(super) struct Graph {
     nodes: Nodes,
     schedule: SerialSchedule,
+    pub(super) routes: BTreeMap<live::TrackId, usize>,
 }
 
 impl Graph {
@@ -220,12 +239,14 @@ impl Graph {
             .map(|&i| Channel::new(i, &p.tracks[i], routing.outputs[i].map(|j| slots[j])))
             .collect();
         let unit = p.seconds_per_beat();
+        let mut routes = BTreeMap::new();
         let mut notes = Vec::new();
         for &index in &order {
             if !routing.sources[index] {
                 continue;
             }
             let t = &p.tracks[index];
+            routes.insert(live::TrackId::new(&t.id), slots[index]);
             for clip in &t.clips {
                 for note in &clip.notes {
                     let start = frame_at((clip.start + note.start) * unit, rate);
@@ -235,16 +256,7 @@ impl Graph {
                     }
                     notes.push((
                         index,
-                        Note {
-                            start,
-                            end,
-                            cycles_per_frame: 440. * 2f64.powf((note.midi as f64 - 69.) / 12.)
-                                / rate,
-                            gain: 0.18
-                                * (note.velocity as f32 / 127.)
-                                * std::f32::consts::FRAC_1_SQRT_2,
-                            sound: t.sound,
-                        },
+                        Note::new(start, end, note.midi, note.velocity, t.sound, rate),
                     ));
                 }
             }
@@ -284,6 +296,7 @@ impl Graph {
                 peaks: vec![[0.; 2]; p.tracks.len()],
             },
             schedule,
+            routes,
         })
     }
 
@@ -294,8 +307,14 @@ impl Graph {
         }
     }
 
-    pub(super) fn render(&mut self, start: u64, rate: f64, out: &mut [Stereo]) {
-        self.schedule.run(&mut self.nodes, start, rate, out);
+    pub(super) fn render(
+        &mut self,
+        start: Option<u64>,
+        rate: f64,
+        out: &mut [Stereo],
+        live: Option<&mut live::Voices>,
+    ) {
+        self.schedule.run(&mut self.nodes, start, rate, out, live);
     }
 
     pub(super) fn rewind(&mut self) {

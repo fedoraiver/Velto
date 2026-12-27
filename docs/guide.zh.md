@@ -132,7 +132,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 
 ### 操作清单
 
-三种入口共享 43 项操作。`describe` 返回的 `result.tools` 提供每项操作的名称、说明和参数 JSON Schema。下表用 `?` 表示可省略的参数。
+三种入口共享 44 项操作。`describe` 返回的 `result.tools` 提供每项操作的名称、说明和参数 JSON Schema。下表用 `?` 表示可省略的参数。
 
 | 操作 | 参数 | 成功时的 `result` 或效果 |
 | --- | --- | --- |
@@ -176,6 +176,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `export_wav` | `path` | 启动后台立体声混音导出，通过 `status.export` 查看进度 |
 | `import_midi` | `revision, path` | 用导入的 MIDI 音符替换当前工程文本，可通过一次撤销恢复原版本 |
 | `export_midi` | `path` | 将所有轨道写入新的标准 MIDI 文件 |
+| `midi_input` | `action, source, window?, trigger_id?, target?, note?, velocity?, channel?` | 在当前连接上实时演奏或释放音符，必填字段取决于操作类型 |
 
 在 `get`、`sync`、`get_settings` 和 `set_settings` 的返回值中，`result.settings.language` 给出当前语言，设置文件加载成功时 `result.settings_error` 为 `null`。
 
@@ -237,6 +238,23 @@ $preview.result.source
 
 每次请求支持 1 至 8,192 项修改。将同一片段、同一作用范围内按 ID 修改音符的操作连续排列，引擎即可一次处理。暂存过程最多执行 128 轮，累计处理的源码不超过 64 MiB，各轮展开的音符合计不超过 200 万个。
 
+### 实时演奏
+
+保持一条连接到 `/v1` 的 WebSocket，每行作为一条单独的文本消息发送。停止播放时也能演奏。实时音符使用轨道的乐器、静音、独奏、路由、声像、增益和主增益设置。演奏不会改变播放头、选区、工程版本或撤销历史，也不会写入导出的 MIDI 和 WAV 文件。
+
+```jsonl
+{"op":"midi_input","action":"note_on","source":"keyboard","window":"main","trigger_id":"press-1","target":"selected_track","note":60,"velocity":100,"channel":1}
+{"op":"midi_input","action":"note_off","source":"keyboard","window":"main","trigger_id":"press-1"}
+{"op":"midi_input","action":"panic","source":"keyboard","window":"main"}
+```
+
+- 发送 `note_on` 时，指定轨道 ID 或 `selected_track`，并提供 MIDI 音高 0–127、力度 1–127 和通道 1–16。内置乐器在各通道使用同一轨道音色。响应包含解析后的 `target`、`trigger_id`、`channel`、`note`、`velocity` 和 `repeated`。
+- 每次按键都用新的字符串 ID，同音高也不例外。在同一连接、输入源和窗口内重复发送仍按住的 ID，会返回原来的音符。切换选轨后仍用原来的标识释放。`source`、`window` 和 `trigger_id` 必须是非空白字符串，最长 128 个 UTF-8 字节，不能包含控制字符。
+- 窗口失焦或关闭时，对该窗口发送 `panic`。省略 `window` 会释放当前连接上该输入源所有窗口的音符。两种释放操作均返回计数 `released`，可以为零。断开连接会释放该连接的所有音符。切换工程会清空实时输入。重载时按轨道 ID 保留按住的音符，原轨道消失的音符会被释放。
+- 实时演奏和工程回放各有 64 个声部。队列或声部用满时，新按键会收到 `busy`，释放事件仍有预留位置。客户端无法发送释放消息时，应关闭演奏专用连接。演奏无需调用 `sync`。
+
+通过 `list_actions` 可找到 `midi.note`（默认为 `note_on`）、`midi.note_on`、`midi.note_off` 和 `midi.panic`。后三项使用对应参数，省略 `action`。这些会话操作使用 `transport.write` 权限。MCP 桥接为每个标准输入输出会话保留一条 MIDI 连接。单次 CLI 调用收到响应后即关闭连接，持续按键请使用长连接客户端。
+
 ### 工程文件、MIDI 与 WAV
 
 引擎命令中的相对路径从当前工程所在目录算起。工程文件使用 `.velto`，MIDI 文件使用 `.mid` 或 `.midi`，音频文件使用 `.wav`。新建文件、保存副本和导出都要求目标路径尚未被占用。打开或新建工程会切换共享会话、停止播放，并重置选区和撤销历史。可以通过 `get` 查看新路径。
@@ -288,7 +306,7 @@ MCP 桥接程序通过标准输入输出逐行收发 JSON-RPC 消息。工具请
 
 ## 当前限制
 
-- **音频**使用内置合成器，同时发声上限为 64。当前版本尚未提供第三方插件宿主、实时 MIDI 设备输入和音频录制。首次调用 `play` 时才打开音频设备。如果设备不可用，可以查看 `status.audio_error`，恢复设备后再次调用 `play`。
+- **音频**使用内置合成器。当前版本尚未提供第三方插件宿主、外接 MIDI 设备和音频录制。首次调用 `play` 或实时发送 `note_on` 时打开音频设备。如果设备不可用，可以查看 `status.audio_error`，恢复设备后重试。
 - **工程大小**上限为单文件 4 MiB，单行 16 KiB。工程最多包含 1,024 条轨道、20,000 个片段。音型中的源音符和编排展开后的音符各自最多 100,000 个。
 - **持久化**仅涵盖工程原文和独立的本机设置文件。会话状态保存在内存中。如上文所述，外部写入仍可能与最终的文件替换发生冲突。
 

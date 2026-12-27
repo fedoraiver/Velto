@@ -27,12 +27,44 @@ use tungstenite::{
 };
 use velto_protocol as model;
 
-struct Call {
-    request: api::Command,
-    response: mpsc::Sender<String>,
+enum Call {
+    Request {
+        connection: u64,
+        request: api::Command,
+        response: mpsc::Sender<String>,
+    },
+    Disconnect(u64),
 }
 
-fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>) {
+impl Call {
+    fn handle(self, session: &mut session::Session) {
+        match self {
+            Call::Request {
+                connection,
+                request,
+                response,
+            } => {
+                let _ = response.send(session.dispatch_from(connection, request));
+            }
+            Call::Disconnect(connection) => session.disconnect(connection),
+        }
+    }
+}
+
+struct Connection<'a> {
+    id: u64,
+    tx: &'a mpsc::SyncSender<Call>,
+}
+
+impl Drop for Connection<'_> {
+    fn drop(&mut self) {
+        // Cleanup must follow all requests on this socket, even on write
+        // failure. Only the network thread may wait for control queue space.
+        let _ = self.tx.send(Call::Disconnect(self.id));
+    }
+}
+
+fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>, id: u64) {
     let timeout = Some(Duration::from_secs(30));
     let _ = stream.set_read_timeout(timeout);
     let _ = stream.set_write_timeout(timeout);
@@ -51,12 +83,29 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>) {
     let Ok(mut ws) = accept_hdr_with_config(stream, check, Some(config)) else {
         return;
     };
+    let _connection = Connection { id, tx };
+    let mut live = false;
     while let Ok(message) = ws.read() {
         let body = match message {
             Message::Text(text) => match serde_json::from_str(&text) {
                 Ok(request) => {
+                    // A held key or a long rest needs no sync traffic. The
+                    // loopback socket still reports close and process exit.
+                    if !live
+                        && (matches!(&request, api::Command::MidiInput(_))
+                            || matches!(&request, api::Command::ExecuteAction { id, .. } if id.starts_with("midi.")))
+                    {
+                        live = ws.get_mut().set_read_timeout(None).is_ok();
+                    }
                     let (response, result) = mpsc::channel();
-                    if tx.send(Call { request, response }).is_err() {
+                    if tx
+                        .send(Call::Request {
+                            connection: id,
+                            request,
+                            response,
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                     let Ok(body) = result.recv() else { break };
@@ -66,7 +115,10 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>) {
                     json!({"ok":false,"code":"bad_request","error":e.to_string()}).to_string()
                 }
             },
-            Message::Close(_) => break,
+            Message::Close(_) => {
+                let _ = ws.flush();
+                break;
+            }
             Message::Binary(_) => {
                 json!({"ok":false,"code":"bad_request","error":"Expected JSON text"}).to_string()
             }
@@ -134,12 +186,12 @@ fn run() -> Result<(), String> {
     let (tx, rx) = mpsc::sync_channel::<Call>(32);
     thread::spawn(move || {
         let tx = Arc::new(tx);
-        for stream in listener.incoming().flatten() {
+        for (id, stream) in (1u64..).zip(listener.incoming().flatten()) {
             if Arc::strong_count(&tx) > 32 {
                 continue;
             }
             let tx = tx.clone();
-            thread::spawn(move || client(stream, &tx));
+            thread::spawn(move || client(stream, &tx, id));
         }
     });
 
@@ -147,9 +199,7 @@ fn run() -> Result<(), String> {
     loop {
         session.poll();
         match rx.recv_timeout(Duration::from_millis(25)) {
-            Ok(call) => {
-                let _ = call.response.send(session.dispatch(call.request));
-            }
+            Ok(call) => call.handle(&mut session),
             Err(mpsc::RecvTimeoutError::Timeout) => (),
             Err(_) => return Err("Connection service stopped".into()),
         }

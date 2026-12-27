@@ -4,6 +4,7 @@ mod automation;
 mod files;
 #[path = "midi.rs"]
 mod midi;
+mod midi_input;
 #[path = "transaction.rs"]
 mod transaction;
 #[path = "audio/transport.rs"]
@@ -54,6 +55,7 @@ pub struct Session {
     read_error: Option<String>,
     state: Status,
     audio: Option<Audio>,
+    connection: Option<u64>,
     undo: Vec<String>,
     redo: Vec<String>,
 }
@@ -83,6 +85,7 @@ impl Session {
             read_error: None,
             state: Status::default(),
             audio: None,
+            connection: None,
             undo: vec![],
             redo: vec![],
         };
@@ -158,10 +161,8 @@ impl Session {
     }
     fn refresh(&mut self) {
         self.export.poll(&mut self.state);
-        if let (Some(a), Some(p)) = (&self.audio, &self.doc.project) {
-            self.state.beat = (a.position() / p.seconds_per_beat()).min(p.beats());
-            self.state.playing = a.playing();
-            a.meters(&mut self.state);
+        if let (Some(a), Some(p)) = (&mut self.audio, &self.doc.project) {
+            a.refresh(&mut self.state, p);
             if a.failed() {
                 self.state.peaks = [0.; 2];
                 self.state.track_peaks.clear();
@@ -248,7 +249,16 @@ impl Session {
         }
         Ok(())
     }
-    pub fn dispatch(&mut self, command: Command) -> String {
+    pub fn dispatch_from(&mut self, connection: u64, command: Command) -> String {
+        // Synchronous built-in actions inherit the socket. Background jobs
+        // and file watchers never inherit a previous caller's identity.
+        self.connection = Some(connection);
+        let response = self.dispatch(command);
+        self.connection = None;
+        response
+    }
+
+    fn dispatch(&mut self, command: Command) -> String {
         self.refresh();
         self.state.can_undo = !self.undo.is_empty();
         self.state.can_redo = !self.redo.is_empty();
@@ -362,6 +372,7 @@ impl Session {
             ExportWav { path } => return self.export_wav(path),
             ImportMidi { revision, path } => self.import_midi(revision, &path)?,
             ExportMidi { path } => self.export_midi(&path)?,
+            MidiInput(input) => return self.midi_input(input),
             GetSettings {} => return Ok(self.settings.describe()),
             OpenProject { revision, path } => {
                 self.project_file(revision, path, files::Action::Open)?
