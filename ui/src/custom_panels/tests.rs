@@ -210,6 +210,118 @@ fn create_configure_copy_and_delete_with_pointer_input() {
 }
 
 #[test]
+fn focused_text_fields_keep_native_editing_keys() {
+    let mut s = studio();
+    let doc = s.doc.take().unwrap();
+    s.desktop.keys = vec![Binding {
+        command: Action::Browser.id().into(),
+        key: "backspace".into(),
+        ..Default::default()
+    }];
+    let ctx = Context::default();
+    let mut text = String::from("abc");
+    let backspace = Event::Key {
+        key: Key::Backspace,
+        physical_key: Some(Key::Backspace),
+        modifiers: Modifiers::NONE,
+        pressed: true,
+        repeat: false,
+    };
+    for events in [vec![], vec![backspace]] {
+        let mut output = ctx.run_ui(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                assert_eq!(s.shortcut(ui.ctx(), &doc, Panel::Source, "main"), None);
+                ui.text_edit_singleline(&mut text).request_focus();
+            },
+        );
+        output.textures_delta.clear();
+    }
+    assert_eq!(text, "ab");
+    assert_eq!(s.extensions.hints.action(Action::Browser), "");
+}
+
+#[test]
+fn panel_button_hints_follow_focus_rebinding_and_the_live_registry() {
+    let ctx = Context::default();
+    let mut s = studio();
+    let panel = sample(&mut s);
+    let id = s.desktop.panels.items[&1].controls[3].shortcut_id(1);
+    let key = |key| {
+        [true, false]
+            .map(|pressed| Event::Key {
+                key,
+                physical_key: Some(key),
+                modifiers: Modifiers::CTRL,
+                pressed,
+                repeat: false,
+            })
+            .to_vec()
+    };
+    frame(&ctx, &mut s, vec![]);
+    assert_eq!(s.extensions.hints.command(&id), "ctrl+k ctrl+j");
+    let change = |s: &mut Studio, key: &str| {
+        let c = &mut s.desktop.panels.items.get_mut(&1).unwrap().controls[3];
+        c.kind = button("user.shape", key, json!({"amount":7}));
+    };
+    change(&mut s, "ctrl+r");
+    for k in [Key::K, Key::J] {
+        assert!(frame(&ctx, &mut s, key(k)).1.is_none());
+    }
+    assert_eq!(s.extensions.hints.command(&id), "ctrl+r");
+    let request = frame(&ctx, &mut s, key(Key::R)).1.unwrap();
+    assert_eq!(request["arguments"], json!({"amount":7}));
+    assert_eq!(request["ui"]["panel"], panel.id());
+    s.desktop.workspace.apply(Op::Show(Panel::Piano));
+    s.focus = Some(Panel::Piano);
+    assert!(frame(&ctx, &mut s, key(Key::R)).1.is_none());
+    assert_eq!(s.extensions.hints.command(&id), "");
+    assert!(click(&ctx, &mut s, "Session tools").is_none());
+    assert_eq!(s.focus, Some(panel));
+    assert_eq!(s.extensions.hints.command(&id), "ctrl+r");
+    s.extensions.registry[1]["trusted"] = json!(false);
+    assert!(frame(&ctx, &mut s, key(Key::R)).1.is_none());
+    assert_eq!(s.extensions.hints.command(&id), "");
+    s.extensions.registry[1]["trusted"] = json!(true);
+    change(&mut s, "");
+    assert!(frame(&ctx, &mut s, key(Key::R)).1.is_none());
+    assert_eq!(s.extensions.hints.command(&id), "");
+}
+
+#[test]
+fn menu_labels_update_after_rebinding_without_a_restart() {
+    let ctx = Context::default();
+    let mut s = studio();
+    s.desktop.keys = vec![Binding {
+        key: "ctrl+k ctrl+j".into(),
+        command: Action::Piano.id().into(),
+        ..Default::default()
+    }];
+    let original = Event::Key {
+        key: Key::F2,
+        physical_key: Some(Key::F2),
+        modifiers: Modifiers::NONE,
+        pressed: true,
+        repeat: false,
+    };
+    assert!(frame(&ctx, &mut s, vec![original]).1.is_none());
+    assert!(!s.desktop.workspace.visible(Panel::Piano));
+    assert!(click(&ctx, &mut s, "View").is_none());
+    locate(&ctx, &mut s, "ctrl+k ctrl+j");
+    s.desktop.keys[0].key = "ctrl+u".into();
+    locate(&ctx, &mut s, "ctrl+u");
+    s.desktop.keys.clear();
+    let (out, _) = frame(&ctx, &mut s, vec![]);
+    find(&out, "Piano roll");
+    assert!(!out.shapes.iter().any(|shape| {
+        matches!(&shape.shape, Shape::Text(text) if text.galley.text().contains("ctrl+"))
+    }));
+}
+
+#[test]
 fn live_catalog_controls_clicks_shortcuts_and_restored_permissions() {
     let ctx = Context::default();
     let mut s = studio();

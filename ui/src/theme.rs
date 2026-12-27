@@ -1,6 +1,8 @@
 use egui::*;
 use serde::{Deserialize, Serialize};
 
+pub const ZOOM_PERCENT: std::ops::RangeInclusive<u16> = 75..=200;
+
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Theme {
@@ -15,6 +17,7 @@ pub struct Theme {
     pub warning: Color32,
     pub piano_row: f32,
     pub velocity_lane: bool,
+    pub zoom_percent: u16,
     pub font: f32,
     pub radius: u8,
     pub padding: f32,
@@ -36,6 +39,7 @@ impl Default for Theme {
             warning: Color32::from_rgb(245, 174, 118),
             piano_row: 13.,
             velocity_lane: true,
+            zoom_percent: 100,
             font: 13.,
             radius: 3,
             padding: 6.,
@@ -47,6 +51,9 @@ impl Default for Theme {
 }
 impl Theme {
     pub fn normalize(&mut self) {
+        self.zoom_percent = self
+            .zoom_percent
+            .clamp(*ZOOM_PERCENT.start(), *ZOOM_PERCENT.end());
         self.piano_row = self.piano_row.clamp(10., 30.);
         self.font = self.font.clamp(10., 20.);
         self.padding = self.padding.clamp(2., 12.);
@@ -56,6 +63,9 @@ impl Theme {
         self.fader = self.fader.clamp(12., 40.);
     }
     pub fn apply(&self, ctx: &Context) {
+        // Unbound keys must not fall through to egui's global zoom shortcuts.
+        ctx.options_mut(|options| options.zoom_with_keyboard = false);
+        ctx.set_zoom_factor(f32::from(self.zoom_percent) / 100.);
         ctx.global_style_mut(|style| {
             let mut v = Visuals::dark();
             v.panel_fill = self.bg;
@@ -93,5 +103,45 @@ impl Theme {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preferences::Desktop;
+    use serde_json::json;
+
+    #[test]
+    fn interface_zoom_uses_saved_preferences_without_global_keyboard_fallback() {
+        let ctx = Context::default();
+        let desktop = Desktop::load(json!({"keys":[],"theme":{"zoom_percent":125}})).unwrap();
+        let restored = Desktop::load(serde_json::to_value(desktop).unwrap()).unwrap();
+        restored.theme.apply(&ctx);
+        assert!(!ctx.options(|o| o.zoom_with_keyboard));
+        for key in [Key::Minus, Key::Equals, Key::Num0] {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    events: vec![Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::COMMAND,
+                    }],
+                    ..Default::default()
+                },
+                |_| {},
+            );
+            output.textures_delta.clear();
+            assert_eq!(ctx.zoom_factor(), 1.25);
+        }
+        assert_eq!(
+            Desktop::load(json!({"theme":{}}))
+                .unwrap()
+                .theme
+                .zoom_percent,
+            100
+        );
     }
 }

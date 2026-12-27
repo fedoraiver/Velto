@@ -130,12 +130,14 @@ impl Studio {
                                             if reason.is_some() {
                                                 ui.disable();
                                             }
+                                            let hints = &self.extensions.hints;
+                                            let mut title = binding.command.clone();
+                                            if matches!(target, Ok(buttons::Invocation::Local(_))) {
+                                                title = hints.tooltip(&binding.command, title);
+                                            }
                                             let r = ui
                                                 .add_sized(size, Button::new(label).truncate())
-                                                .on_hover_text(format!(
-                                                    "{}  {}",
-                                                    binding.command, binding.key
-                                                ));
+                                                .on_hover_text(hints.tooltip(&c.shortcut_id(id), title));
                                             if r.clicked() {
                                                 clicked = target.ok();
                                             }
@@ -175,7 +177,9 @@ impl Studio {
                                                 Switch::Loop => (self.state.looping, Action::Loop),
                                                 Switch::Track(_) => unreachable!(),
                                             };
-                                            if ui.checkbox(&mut on, label).changed() {
+                                            if ui.checkbox(&mut on, label)
+                                                .on_hover_text(self.extensions.hints.tooltip(a.id(), tr(zh, a.name())))
+                                                .changed() {
                                                 *action = Some(a);
                                             }
                                         }

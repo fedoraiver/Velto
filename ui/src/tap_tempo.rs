@@ -54,8 +54,15 @@ impl Preview {
         }
     }
 
-    pub fn controls(&self, ui: &mut Ui, zh: bool, revision: u64, pending: &mut Option<Value>) {
-        let button = ui.button(tr(zh, "TAP")).on_hover_text(tr(zh, "Tap tempo"));
+    pub fn controls(
+        &self,
+        ui: &mut Ui,
+        zh: bool,
+        revision: u64,
+        pending: &mut Option<Value>,
+        tooltip: String,
+    ) {
+        let button = ui.button(tr(zh, "TAP")).on_hover_text(tooltip);
         if (button.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()))
             || (button.clicked()
                 && ui.input(|i| !i.pointer.primary_released() || i.pointer.primary_pressed()))

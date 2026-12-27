@@ -348,20 +348,15 @@ impl Studio {
         ui.painter().rect_filled(header, 0, t.panel);
         ui.painter().rect_filled(footer, 0, t.panel);
         let mut out = None;
-        let mut action = self.header(
-            &mut layout::child(
-                ui,
-                header.shrink2(vec2(9., 0.)),
-                Id::new("header"),
-                Layout::left_to_right(Align::Center),
-            ),
-            &doc,
-        );
         let jobs =
             self.desktop
                 .workspace
                 .draw(ui, work, &t, zh, &self.desktop.panels, &mut self.dock);
-        if let Some(point) = ui.input(|i| {
+        if let Some((p, r)) = &self.dock.tab
+            && r.clicked()
+        {
+            self.focus = Some(*p);
+        } else if let Some(point) = ui.input(|i| {
             i.pointer
                 .any_pressed()
                 .then(|| i.pointer.interact_pos())
@@ -380,9 +375,23 @@ impl Studio {
             })
             .or_else(|| jobs.first().map(|j| j.0))
             .unwrap_or(Panel::Arrangement);
-        if let Some(a) = self.shortcut(ui.ctx(), &doc, focus, "main") {
-            action = Some(a);
+        let shortcut = self.shortcut(ui.ctx(), &doc, focus, "main");
+        if let Some((p, r)) = self.dock.tab.take() {
+            let keys = self.extensions.hints.panel(p);
+            if !keys.is_empty() {
+                r.on_hover_text(keys);
+            }
         }
+        let mut action = self.header(
+            &mut layout::child(
+                ui,
+                header.shrink2(vec2(9., 0.)),
+                Id::new("header"),
+                Layout::left_to_right(Align::Center),
+            ),
+            &doc,
+        );
+        action = shortcut.or(action);
         for (panel, rect) in jobs {
             if rect.width() < 32. || rect.height() < 18. {
                 continue;
@@ -399,6 +408,7 @@ impl Studio {
         }
         self.stamp_pending(ui.ctx(), "main");
         self.dock.overlay(ui, &t);
+        let main_hints = std::mem::take(&mut self.extensions.hints);
         for window in self.desktop.workspace.windows.clone() {
             let p = window.panel;
             let level = if window.pinned {
@@ -456,12 +466,18 @@ impl Studio {
                                 if class != ViewportClass::EmbeddedWindow
                                     && let Some(view) = self.views.last()
                                 {
-                                    self.extensions.keyboard.status(ui, &self.desktop, view, zh);
+                                    self.extensions.keyboard.status(
+                                        ui,
+                                        &self.desktop,
+                                        view,
+                                        zh,
+                                        &self.extensions.hints,
+                                    );
                                 }
                                 if ui.input(|i| i.focused)
-                                    && let Some(prefix) = self.extensions.waiting()
+                                    && let Some(label) = self.extensions.pending_label(&window, zh)
                                 {
-                                    ui.label(format!("{prefix} ...  Esc"));
+                                    ui.label(label);
                                 }
                                 ui.add_space(3.);
                                 let handle = ui
@@ -545,6 +561,7 @@ impl Studio {
                 self.dock.drop_at(ui, &t, p, pos, released, false);
             }
         }
+        self.extensions.hints = main_hints;
         if let Some(op) = self.dock.op.take() {
             if let Op::Show(p) | Op::Return(p) | Op::Move(p, _, _) | Op::Maximize(p) = &op {
                 self.focus = Some(*p);
@@ -598,8 +615,13 @@ impl Studio {
         let grid = self.desktop.grid;
         let sp = self.desktop.sensitivity;
         match p {
-            Panel::Arrangement => self.canvas.arrangement(ui, doc, s, zh, &t, grid, t.row),
-            Panel::Piano => self.canvas.piano(ui, doc, s, zh, &t, grid),
+            Panel::Arrangement => {
+                self.canvas
+                    .arrangement(ui, doc, s, zh, &t, grid, t.row, &self.extensions.hints)
+            }
+            Panel::Piano => self
+                .canvas
+                .piano(ui, doc, s, zh, &t, grid, &self.extensions.hints),
             Panel::Transport => self.transport(ui, doc, action),
             Panel::Custom(id) => self.custom_panel(ui, id, doc, action),
             _ => {

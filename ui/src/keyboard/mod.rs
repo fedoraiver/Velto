@@ -323,7 +323,14 @@ impl Keyboard {
         json!({"active_layer":active,"stack":stack,"midi":midi})
     }
 
-    pub fn status(&mut self, ui: &mut Ui, d: &Desktop, view: &Value, zh: bool) {
+    pub fn status(
+        &mut self,
+        ui: &mut Ui,
+        d: &Desktop,
+        view: &Value,
+        zh: bool,
+        hints: &crate::actions::Hints,
+    ) {
         let window = view["window"].as_str().unwrap_or("main");
         let layer = self.windows.get(window).and_then(|w| w.active(d, view));
         let mut name = layer.map_or_else(
@@ -351,17 +358,9 @@ impl Keyboard {
                 name.push_str(&format!(" · {}…", tr(zh, "Tap-Hold")));
             }
         }
-        let active = self
-            .windows
-            .get(window)
-            .is_some_and(|w| !w.stack.is_empty());
         if ui
-            .small_button(if active {
-                format!("{name}  ·  Esc")
-            } else {
-                name
-            })
-            .on_hover_text(tr(zh, "Reset layer and release notes"))
+            .small_button(name)
+            .on_hover_text(hints.tooltip("layer.reset", tr(zh, "Reset layer and release notes")))
             .clicked()
         {
             self.reset(window);

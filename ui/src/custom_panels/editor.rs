@@ -411,17 +411,18 @@ impl Editor {
                     ui.add(
                         TextEdit::singleline(&mut binding.key)
                             .desired_width(110.)
-                            .hint_text("ctrl+k ctrl+t"),
+                            .hint_text(t("Key sequence")),
                     );
                 });
-                if let Err(e) = conditions::validate(&binding.when) {
+                let validation = if binding.key.is_empty() {
+                    conditions::validate(&binding.when)
+                } else {
+                    velto_protocol::keyboard::check_binding(binding)
+                };
+                if let Err(e) = validation {
                     ui.label(e);
                 }
-                if !binding.key.is_empty()
-                    && let Err(e) = actions::normalize(&binding.key)
-                {
-                    ui.label(e);
-                }
+                let id = &binding.command;
                 if local_action(id).is_none() && !id.is_empty() {
                     if let Some(a) = registry.iter().find(|a| a["id"] == *id && registered(a)) {
                         ui.weak(a["description"].as_str().unwrap_or_default());

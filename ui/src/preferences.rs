@@ -183,6 +183,7 @@ impl Preferences {
                             }
                         });
                         ui.separator();
+                        ui.add(Slider::new(&mut v.zoom_percent,crate::theme::ZOOM_PERCENT).suffix("%").text(t("Interface zoom")));
                         ui.add(Slider::new(&mut v.font,10.0..=20.).text(t("Font size")));
                         ui.add(Slider::new(&mut v.radius,0..=12).text(t("Corner radius")));
                         ui.add(Slider::new(&mut v.padding,2.0..=12.).text(t("Spacing")));
