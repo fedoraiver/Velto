@@ -11,6 +11,7 @@ import threading
 import time
 
 from automation_tests import prepare_manifest, verify_automation
+from event_tests import verify_events
 from transaction_tests import verify_transactions
 
 
@@ -89,6 +90,9 @@ def verify(path, server, args, bridge):
     rpc("initialize", protocolVersion="2025-11-25", capabilities={},
         clientInfo={"name": "velto-test", "version": "1"})
     rpc("notifications/initialized")
+    if "--events-only" in sys.argv:
+        verify_events(path, cli, mcp, wait_for)
+        return
     manifest = cli("describe")
     assert manifest["tools"] + manifest["extensions"] == rpc("tools/list")["tools"]
     config = path.with_name("settings.json")
@@ -214,6 +218,7 @@ def verify(path, server, args, bridge):
     for op in (tool["name"] for tool in manifest["tools"]):
         extra = {"unexpected_arg": True}
         assert cli(op, success=False, **extra) == mcp(op, success=False, **extra)
+    verify_events(path, cli, mcp, wait_for)
     verify_automation(path, cli, mcp, rpc)
     assert cli("source")["source"] == now["source"]
     if "--gui" in sys.argv:

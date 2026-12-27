@@ -9,7 +9,7 @@ pub fn serve(port: u16) -> io::Result<()> {
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().split(b'\n') {
         let line = line?;
-        if let Some(response) = reply(&line, |request| super::forward(port, request)) {
+        if let Some(response) = reply(&line, |request| super::forward(port, request, "mcp")) {
             writeln!(out, "{response}")?;
             out.flush()?;
         }

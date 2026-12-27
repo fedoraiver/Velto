@@ -11,7 +11,7 @@ pub enum Command {
     )]
     Describe {},
     #[schemars(
-        description = "Get the revision, source text, diagnostics, last valid project, and transport state."
+        description = "Get the revision, source text, diagnostics, last valid project, transport state, and matching event cursor."
     )]
     Get {},
     #[schemars(
@@ -23,7 +23,7 @@ pub enum Command {
     )]
     Status {},
     #[schemars(
-        description = "Always return revision, status, settings, settings_file, and settings_error. If since matches revision, document is null. Otherwise it contains the full document."
+        description = "Always return revision, cursor, status, settings, settings_file, and settings_error. If since matches revision, document is null. Otherwise it contains the full document."
     )]
     Sync {
         since: Option<u64>,
@@ -188,7 +188,7 @@ pub enum Command {
     )]
     Transaction { revision: u64, edits: Vec<Value> },
     #[schemars(
-        description = "Read changes after a cursor, optionally filtered by topic or subscription. Check truncated before applying deltas."
+        description = "Read 1 to 500 events after since or poll a subscription. Optional topics narrow the result. Resume at cursor. On truncated, refresh with get and use its cursor."
     )]
     GetChanges {
         since: Option<u64>,
@@ -197,7 +197,7 @@ pub enum Command {
         limit: Option<usize>,
     },
     #[schemars(
-        description = "Create a filtered pull subscription. Poll get_changes and release with unsubscribe_events."
+        description = "Subscribe from the current cursor. Filter topics, exclude an origin such as an Action ID, and set a minimum poll interval in milliseconds (up to 60000). Poll get_changes and release with unsubscribe_events."
     )]
     SubscribeEvents {
         topics: Option<Vec<String>>,

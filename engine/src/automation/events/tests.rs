@@ -1,0 +1,163 @@
+use super::*;
+use crate::model::ExportStatus;
+
+fn session() -> (tempfile::TempDir, Session) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("events.velto");
+    std::fs::write(&path, include_str!("../../../../examples/Sketch.velto")).unwrap();
+    let session = Session::open(path, directory.path().join("settings.json"));
+    (directory, session)
+}
+
+#[test]
+fn completion_uses_export_snapshot_and_emits_once() {
+    // Supply terminal status directly. No renderer or audio device is started.
+    let (_directory, mut s) = session();
+    for (error, state) in [(None, "completed"), (Some("private path".into()), "failed")] {
+        let cause = s.automation.cause("cli", "export_wav");
+        let revision = s.doc.revision;
+        s.automation.export = Some((cause.clone(), revision));
+        s.automation
+            .record(&cause, "export", json!({"state":"running"}));
+        s.doc.revision += 1;
+        s.state.export = Some(ExportStatus {
+            path: "private path".into(),
+            frames: 1,
+            written: 1,
+            done: true,
+            error,
+        });
+        s.poll_export();
+        s.poll_export();
+        let page = s
+            .automation
+            .changes(Some(cause.id), None, None, None, false)
+            .unwrap();
+        let events = page["events"].as_array().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["change_id"], cause.id);
+        assert_eq!(events[0]["origin"], "cli");
+        assert_eq!(
+            events[0]["data"],
+            json!({"revision":revision,"format":"wav","state":state})
+        );
+    }
+}
+
+#[test]
+fn project_diff_skips_lines_and_bounds_large_edits() {
+    let (_directory, mut s) = session();
+    s.external_change(Ok(format!("\n{}", s.doc.source)));
+    assert_eq!(s.automation.events.len(), 1);
+    s.external_change(Err("private path".into()));
+    let last = &s.automation.events.back().unwrap().value;
+    assert_eq!(last["data"]["state"], "unreadable");
+    assert!(!last.to_string().contains("private"));
+    let mut p = s.project().unwrap().clone();
+    let mut changed = 0;
+    for note in p
+        .tracks
+        .iter_mut()
+        .flat_map(|t| &mut t.clips)
+        .flat_map(|c| &mut c.notes)
+    {
+        note.velocity = if note.velocity == 1 { 2 } else { 1 };
+        changed += 1;
+    }
+    assert!(changed > 16);
+    s.automation.compare_project(s.doc.project.as_ref(), &p);
+    assert_eq!(s.automation.delta.len(), 1);
+    let (topic, data) = &s.automation.delta[0];
+    assert_eq!(*topic, "note");
+    assert_eq!(data["count"], changed);
+    assert_eq!(data["ids"].as_array().unwrap().len(), 16);
+    assert_eq!(data["more"], true);
+}
+
+#[test]
+fn exclusions_cannot_reveal_private_action_ids() {
+    let mut rt = Runtime::default();
+    let cause = rt
+        .action_cause("cli", &json!({"id":"user.local","expose_to_mcp":false}))
+        .unwrap();
+    rt.record(&cause, "project", json!({"revision":7}));
+    rt.action_event(&cause, "completed", 7, Some(5));
+    let projected = |exclude| {
+        let filter = Filter {
+            mcp: true,
+            exclude,
+            ..Default::default()
+        };
+        page(&rt.events, rt.cursor, 0, 32, false, filter).unwrap().0
+    };
+    let events = projected(None);
+    assert_eq!(events["events"].as_array().unwrap().len(), 1);
+    assert_eq!(events["events"][0]["origin"], "private");
+    assert_eq!(events, projected(Some("user.local")));
+    assert_eq!(projected(Some("private"))["events"], json!([]));
+}
+
+#[test]
+fn filters_and_limits_preserve_progress() {
+    let mut rt = Runtime::default();
+    let sub = rt
+        .subscribe(
+            Some(vec!["track".into(), "note".into()]),
+            Some("cli".into()),
+            None,
+            false,
+        )
+        .unwrap();
+    let id = sub["subscription"].as_u64();
+    for (topic, origin) in [
+        ("track", "cli"),
+        ("note", "gui"),
+        ("project", "gui"),
+        ("track", "gui"),
+        ("focus", "gui"),
+    ] {
+        rt.emit(topic, origin, json!({}));
+    }
+    for (since, topics, limit) in [
+        (Some(0), None, None),
+        (None, Some(vec!["unknown".into()]), None),
+        (None, None, Some(501)),
+    ] {
+        assert!(rt.changes(since, topics, id, limit, false).is_err());
+    }
+    let page = rt
+        .changes(None, Some(vec!["track".into()]), id, Some(1), false)
+        .unwrap();
+    assert_eq!(page["cursor"], 4);
+    assert_eq!(page["events"][0]["origin"], "gui");
+    let tail = rt.changes(None, None, id, None, false).unwrap();
+    assert_eq!(tail["cursor"], 5);
+    assert_eq!(tail["events"], json!([]));
+    assert!(rt.changes(Some(6), None, None, None, false).is_err());
+    assert!(rt.changes(None, None, id, None, true).is_err());
+    rt.unsubscribe(id.unwrap(), false).unwrap();
+    assert!(rt.changes(None, None, id, None, false).is_err());
+}
+
+#[test]
+fn invalid_view_batch_is_atomic_and_window_focus_isolated() {
+    let mut rt = Runtime::default();
+    let view = json!({"window":"main","windowFocus":true,"panel":"piano"});
+    assert!(rt.sync(json!({"windows":[view,7]}), None, None, 1).is_err());
+    assert_eq!(rt.cursor, 0);
+    rt.sync(view.clone(), None, None, 1).unwrap();
+    rt.sync(json!({"window":"other","windowFocus":false}), None, None, 1)
+        .unwrap();
+    assert_eq!(rt.view(None).unwrap()["window"], "main");
+    rt.sync(view, None, None, 1).unwrap();
+    assert_eq!(rt.cursor, 3);
+    rt.sync(
+        json!({"windows":[{"window":"other","windowFocus":false}]}),
+        None,
+        None,
+        1,
+    )
+    .unwrap();
+    assert!(rt.view(None).is_none());
+    assert_eq!(rt.events.back().unwrap().value["data"]["focused"], false);
+}

@@ -1,6 +1,7 @@
 //! One isolated Python interpreter per trusted source snapshot. The engine
 //! authorizes actions before launch and validates their proposed edits on return.
 //! Interpreter isolation is for imports and process state, not a security sandbox.
+pub(crate) mod events;
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -29,10 +30,14 @@ type Reply = Result<Value, String>;
 
 pub struct Job {
     cancelled: Arc<AtomicBool>,
+    requests: Receiver<events::Request>,
     replies: Option<Receiver<Reply>>,
 }
 
 impl Job {
+    pub fn event_request(&self) -> Option<events::Request> {
+        self.requests.try_recv().ok()
+    }
     pub fn poll(&mut self) -> Option<Reply> {
         let reply = match self.replies.as_ref()?.try_recv() {
             Ok(reply) => reply,
@@ -80,6 +85,8 @@ pub fn launch(source: String, context: Value, args: Value, timeout_ms: u64) -> R
     let (send, receive) = mpsc::channel();
     let cancelled = Arc::<AtomicBool>::default();
     let flag = Arc::clone(&cancelled);
+    let (tx, requests) = mpsc::sync_channel(1);
+    let events = context["events"]["cursor"].is_u64().then_some(tx);
     let params = Params {
         source,
         context,
@@ -88,11 +95,12 @@ pub fn launch(source: String, context: Value, args: Value, timeout_ms: u64) -> R
     thread::Builder::new()
         .name("velto-script".into())
         .spawn(move || {
-            let _ = send.send(supervise(params, &flag, deadline));
+            let _ = send.send(supervise(params, &flag, deadline, events));
         })
         .map_err(|e| e.to_string())?;
     Ok(Job {
         cancelled,
+        requests,
         replies: Some(receive),
     })
 }
@@ -222,7 +230,12 @@ fn check(cancelled: &AtomicBool, deadline: Instant) -> Result<(), String> {
     }
 }
 
-fn supervise(params: Params, cancelled: &AtomicBool, deadline: Instant) -> Reply {
+fn supervise(
+    params: Params,
+    cancelled: &AtomicBool,
+    deadline: Instant,
+    events: Option<mpsc::SyncSender<events::Request>>,
+) -> Reply {
     check(cancelled, deadline)?;
     let input = encode(params)?;
     let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -256,8 +269,12 @@ fn supervise(params: Params, cancelled: &AtomicBool, deadline: Instant) -> Reply
         .name("velto-script-io".into())
         .spawn(move || -> io::Result<Vec<u8>> {
             stdin.write_all(&input)?;
-            drop(stdin);
+            stdin.write_all(b"\n")?;
             drop(input);
+            if let Some(tx) = events {
+                return events::exchange(&mut stdin, stdout, tx, deadline);
+            }
+            drop(stdin);
             let mut out = Vec::new();
             stdout.take((MAX_OUTPUT + 1) as u64).read_to_end(&mut out)?;
             Ok(out)

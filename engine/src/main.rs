@@ -29,6 +29,7 @@ use velto_protocol as model;
 
 struct Call {
     request: api::Command,
+    source: &'static str,
     response: mpsc::Sender<String>,
 }
 
@@ -37,6 +38,7 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>) {
     let _ = stream.set_read_timeout(timeout);
     let _ = stream.set_write_timeout(timeout);
     let _ = stream.set_nodelay(true);
+    let mut source = "client";
     let check = |req: &Request, response: Response| {
         if req.uri().path() != ENDPOINT || req.headers().contains_key("origin") {
             let mut deny =
@@ -44,6 +46,15 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>) {
             *deny.status_mut() = StatusCode::FORBIDDEN;
             return Err(deny);
         }
+        source = match req
+            .headers()
+            .get("velto-client")
+            .and_then(|s| s.to_str().ok())
+        {
+            Some("cli") => "cli",
+            Some("mcp") => "mcp",
+            _ => "client",
+        };
         Ok(response)
     };
     let mut config = WebSocketConfig::default();
@@ -56,7 +67,19 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>) {
             Message::Text(text) => match serde_json::from_str(&text) {
                 Ok(request) => {
                     let (response, result) = mpsc::channel();
-                    if tx.send(Call { request, response }).is_err() {
+                    if source == "client"
+                        && matches!(request, api::Command::Sync { view: Some(_), .. })
+                    {
+                        source = "gui";
+                    }
+                    if tx
+                        .send(Call {
+                            request,
+                            source,
+                            response,
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                     let Ok(body) = result.recv() else { break };
@@ -148,7 +171,9 @@ fn run() -> Result<(), String> {
         session.poll();
         match rx.recv_timeout(Duration::from_millis(25)) {
             Ok(call) => {
-                let _ = call.response.send(session.dispatch(call.request));
+                let _ = call
+                    .response
+                    .send(session.dispatch_from(call.request, call.source));
             }
             Err(mpsc::RecvTimeoutError::Timeout) => (),
             Err(_) => return Err("Connection service stopped".into()),

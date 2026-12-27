@@ -26,6 +26,11 @@ pub struct Client(WebSocket<TcpStream>);
 
 impl Client {
     pub fn connect(port: u16) -> Result<Self, String> {
+        Self::connect_as(port, "client")
+    }
+    /// Label requests for event attribution. This is not authentication.
+    pub fn connect_as(port: u16, source: &'static str) -> Result<Self, String> {
+        use tungstenite::client::IntoClientRequest;
         let addr = (Ipv4Addr::LOCALHOST, port);
         let s = TcpStream::connect_timeout(&addr.into(), Duration::from_secs(1))
             .map_err(|e| format!("127.0.0.1:{port} · {e}"))?;
@@ -34,7 +39,12 @@ impl Client {
         s.set_read_timeout(timeout).map_err(|e| e.to_string())?;
         s.set_write_timeout(timeout).map_err(|e| e.to_string())?;
         let url = format!("ws://127.0.0.1:{port}{ENDPOINT}");
-        let (mut ws, _) = tungstenite::client(url.as_str(), s).map_err(|e| e.to_string())?;
+        let mut request = url.into_client_request().map_err(|e| e.to_string())?;
+        request.headers_mut().insert(
+            "velto-client",
+            source.parse().map_err(|_| "Invalid client label")?,
+        );
+        let (mut ws, _) = tungstenite::client(request, s).map_err(|e| e.to_string())?;
         ws.set_config(|cfg| cfg.max_frame_size = cfg.max_message_size);
         Ok(Client(ws))
     }

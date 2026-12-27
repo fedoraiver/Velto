@@ -57,11 +57,11 @@ fn run() -> Result<Option<Value>, String> {
     };
     let args = serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("Invalid JSON arguments ({e})"))?;
-    Ok(Some(forward(port, command(&op, args)?)))
+    Ok(Some(forward(port, command(&op, args)?, "cli")))
 }
 
-fn forward(port: u16, request: Value) -> Value {
-    Client::connect(port)
+fn forward(port: u16, request: Value, source: &'static str) -> Value {
+    Client::connect_as(port, source)
         .and_then(|mut client| client.request(request))
         .unwrap_or_else(|error| json!({"ok":false,"code":"transport","error":error}))
 }
