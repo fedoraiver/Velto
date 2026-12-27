@@ -1,0 +1,56 @@
+# Keyboard and layers
+
+English | [中文](keyboard.zh.md)
+
+## Play from the computer keyboard
+
+Select a track in the [studio](studio.md). Close Settings and click outside any text field. The current layer appears in the status bar or at the top of a detached window.
+
+| Key | Result with the default bindings |
+| --- | --- |
+| F8 | Toggle Piano. Press A for MIDI note 60. The physical keys A W S E D F T G Y H U J K O L P play consecutive semitones. |
+| Z or X in Piano | Lower or raise the next notes by one octave. |
+| Hold F9 | Play Drums on channel 10 with A through L on the home row, starting at note 36. Release F9 to return to the previous layer. |
+| Esc | Cancel a pending sequence first. Otherwise return to Default and release notes. Clicking the layer name also resets the window. |
+
+Each window has its own layer stack. Two keys can play the same pitch. Releasing a key ends only the note that its original press started, even after changing layers, targets or octaves. Typing, switching focus, closing a window or replacing the configuration cancels held performance keys. Key repeats do not start additional voices.
+
+Live input requires an engine with `midi_input`. The GUI uses a dedicated persistent connection to `/v1`. When the queue overflows, a request fails or a queued event expires, the client discards stale events and closes that connection. The engine must release its voices on disconnect. Check the status bar and press a new key to retry.
+
+## Edit the keyboard
+
+1. Open **Settings → Keyboard & Layers**. Select Default or a named layer. **New layer** starts empty. **Copy layer** gives a copy a separate ID. Under **Layer settings**, change its name, icon, parent, fallback, condition or MIDI defaults. Deleting a layer removes switches that targeted it and detaches its children.
+2. Select a key in the diagram, search or expand **All bindings**. **Add binding** also works for keys outside the diagram. Choose **Physical** for a fixed position or **Logical** for the key reported by your layout. **Record** captures up to eight combinations. Click **Use keys** or press Esc to cancel recording.
+3. Choose a command, edit its JSON arguments and set the trigger, priority, condition, label and color. For a layer switch, choose the destination from the list. Different conditions can share a key. Right-click a mapped note in the diagram to hear it, or click **Audition** to try the edited parameters. **Apply** saves the binding. **Duplicate binding** creates a draft with a separate ID.
+4. Use **Export to clipboard** for a backup. **Edit JSON** opens the current configuration. **Import JSON** opens a blank field for pasted data. **Apply JSON** replaces both lists after validation. **Restore defaults** resets both lists. Desktop preferences save independently of the project revision and undo history. Active layers and temporary MIDI adjustments reset on restart.
+
+## Binding and layer rules
+
+The base list lives in `desktop.keys` and the named layers in `desktop.layers`. The following complete example replaces the keyboard with a small set of bindings. Export your current configuration first. For programmatic changes, read `get_settings` and preserve the other desktop fields when calling `set_settings`.
+
+```json
+{
+  "keys": [
+    {"id":"lead-switch","key":"f8","command":"layer.toggle","args":{"layer":"lead"}},
+    {"id":"settings","key":"ctrl+k ctrl+s","command":"velto.settings","when":"windowFocus"}
+  ],
+  "layers": [
+    {
+      "id":"lead","name":"Lead","icon":"L","fallback":"inherit",
+      "midi":{"target":"selected_track","channel":1,"velocity":100},
+      "bindings":[
+        {"id":"middle-c","key":"a","physical":true,"command":"midi.note","args":{"note":60},"label":"C4","color":[90,150,175]},
+        {"id":"up","key":"x","command":"midi.octave","args":{"delta":1}},
+        {"id":"quiet","key":"f12","command":"midi.panic"}
+      ]
+    }
+  ]
+}
+```
+
+- **Bindings.** An ID identifies a binding within its layer. The GUI assigns missing IDs. The required fields are `key` and `command`. The optional fields include `args`, `when`, `physical`, `label`, `color` (RGB bytes), `enabled` (default true), `priority` (default 0) and `trigger` (`press`, `release` or `hold`). A longer eligible sequence wins within the layer. Higher priority wins for the same sequence, then the last row. Press and hold compete for one down action. A release action is selected at key-down too. A hold runs once and can own a temporary layer or note.
+- **Conditions.** The [shortcut rules](studio.md) apply to both bindings and layers. An inactive layer is skipped. A shortcut can invoke an [installed action](automation.md) with an arguments object. Its own condition and the engine's trust and permission checks still apply.
+- **Lookup.** Start at the top layer. With `inherit`, try the parent named by `extends`, then lower stack entries and Default. Parent cycles and unknown parents are invalid. At the first unmatched `block` layer, consume the key. At an unmatched `passthrough` layer, leave the key to the widget. Esc stays available.
+- **Layer commands.** `layer.activate` replaces the stack, `layer.push` adds an entry, `layer.toggle` adds or removes the top entry, and `layer.hold` removes its own entry on release. Each takes `{"layer":"lead"}` with the desired ID. `layer.pop`, `layer.reset`, `layer.next` and `layer.previous` need no arguments. Cycling includes Default.
+- **Notes.** `midi.note` and `midi.note_on` take `note` (0–127) and optionally override `velocity` (1–127), `channel` (1–16) or `target` (`selected_track` or a track ID). Both release automatically. A release-only note plays briefly. A paired `midi.note_off` uses the original trigger. On a separate key it stops held notes matching the specified pitch, or all held notes in that window if `note` is omitted. `midi.panic` releases all keyboard voices in that window.
+- **Adjustments.** Pass an absolute `value` or relative `delta` to `midi.octave` (−10 to 10 octaves), `midi.transpose` (−127 to 127 semitones), `midi.velocity` or `midi.channel`. Values stop at their limits. Notes outside 0–127 after transposition are skipped. `midi.target` takes a `target` string. Adjustments affect future notes on the active layer in this window.

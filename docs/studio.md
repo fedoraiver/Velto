@@ -48,10 +48,10 @@ In the arrangement or piano roll, **Ctrl+D** duplicates the selection, **Delete*
 
 ## Customize shortcuts
 
-1. Open **Settings → Shortcuts** and search by name, command ID, key or condition. Use **Add binding** to choose a command, or **+** to copy a row and assign another shortcut to the same command.
-2. Type a key sequence, or choose **Record**, press the keys and click **Apply**. Esc cancels recording. Separate up to eight combinations with spaces. For `ctrl+k ctrl+s`, press Ctrl+K, then Ctrl+S. You can keep Ctrl down or release it between steps.
+1. Open **Settings → Keyboard & Layers** and search by name, command ID, key or condition. Choose **Add binding** or select an existing row and click **Duplicate binding**. See [Keyboard and layers](keyboard.md) for live playing and layer switches.
+2. Type a key sequence, or choose **Record**, press the keys and click **Use keys**. Esc cancels recording. Separate up to eight combinations with spaces. For `ctrl+k ctrl+s`, press Ctrl+K, then Ctrl+S. You can keep Ctrl down or release it between steps.
 3. Edit `when` to limit where the shortcut works. Expand **Context keys** for the available names. Use `!`, `&&`, `||`, parentheses, `==` and `!=`. For example, `panel == piano && notesSelected && !playing` requires selected piano-roll notes and stopped or paused playback. An empty condition adds no restriction. An invalid expression or unknown key such as `!terminalFoucs` shows an error and disables that binding.
-4. Use the arrows to change priority or **×** to remove a row. For identical sequences the last matching binding wins. A longer enabled sequence takes priority over a shorter prefix. The status bar shows the pending keys.
+4. Set **Priority** and click **Apply**. For identical sequences, the last matching binding at the highest priority wins. A longer enabled sequence takes priority over a shorter prefix. The status bar shows the pending keys.
 
 The settings file stores an ordered array in `desktop.keys`. These example rows use the two default Delete bindings and add a shortcut to open Settings.
 
@@ -69,6 +69,6 @@ Text fields keep their own editing keys. The app checks conditions at each step 
 
 Open **Settings → Extensions** to inspect actions loaded from the engine's trusted manifest. The [automation guide](automation.md) walks through installing the example on a project copy.
 
-- **Choose where to run it.** Enable **Menu**, **Toolbar** or **Context menu** for each action. Turn off **Use default** to disable its manifest shortcut. In **Shortcuts**, you can bind the same action ID to a different sequence. The action's own condition must still hold.
+- **Choose where to run it.** Enable **Menu**, **Toolbar** or **Context menu** for each action. Turn off **Use default** to disable its manifest shortcut. In **Keyboard & Layers**, you can bind the same action ID to a different sequence. The action's own condition must still hold.
 - **Set arguments.** Adjust the controls that the action provides or edit the JSON object in **Arguments**. Click **Run**. For the example `user.humanize_notes`, select notes in Piano roll first.
 - **Check progress.** Click **Refresh** under **Jobs and logs** to see the job state, output and errors. **Cancel** requests cancellation of a running job.

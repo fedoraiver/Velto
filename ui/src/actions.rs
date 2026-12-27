@@ -151,12 +151,46 @@ pub fn resolve(command: &str) -> Option<Action> {
         .map(|e| e.0)
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trigger {
+    #[default]
+    Press,
+    Release,
+    Hold,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Binding {
+    pub id: String,
     pub key: String,
     pub command: String,
-    #[serde(default)]
     pub when: String,
+    pub args: Value,
+    pub trigger: Trigger,
+    pub priority: i32,
+    pub enabled: bool,
+    pub physical: bool,
+    pub label: String,
+    pub color: Option<[u8; 3]>,
+}
+impl Default for Binding {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            key: String::new(),
+            command: String::new(),
+            when: String::new(),
+            args: Value::Null,
+            trigger: Trigger::Press,
+            priority: 0,
+            enabled: true,
+            physical: false,
+            label: String::new(),
+            color: None,
+        }
+    }
 }
 pub type Keymap = Vec<Binding>;
 
@@ -175,18 +209,23 @@ pub fn defaults() -> Keymap {
                 _ => "windowFocus && !textInputFocus && !terminalFocus",
             };
             Binding {
+                id: a.id().into(),
                 key: key.to_lowercase(),
                 command: a.id().to_owned(),
                 when: when.to_owned(),
+                ..Default::default()
             }
         })
         .collect()
 }
 pub fn hint(keys: &Keymap, action: Action) -> &str {
+    shortcut_hint(keys, action.id()).unwrap_or_default()
+}
+pub fn shortcut_hint<'a>(keys: &'a Keymap, command: &str) -> Option<&'a str> {
     keys.iter()
-        .rev()
-        .find(|b| b.command == action.id())
-        .map_or("", |b| b.key.as_str())
+        .filter(|b| b.enabled && b.command == command)
+        .max_by_key(|b| b.priority)
+        .map(|b| b.key.as_str())
 }
 pub fn toolbar() -> Vec<Action> {
     vec![Undo, Redo, AddTrack, Select, Draw, Erase, Fit, Quantize]
@@ -200,7 +239,7 @@ pub fn chord(key: Key, m: Modifiers) -> String {
         key.name().to_ascii_lowercase()
     )
 }
-fn is_modifier(key: Key) -> bool {
+pub fn is_modifier(key: Key) -> bool {
     matches!(
         key,
         Key::ControlLeft
@@ -214,18 +253,26 @@ fn is_modifier(key: Key) -> bool {
     )
 }
 
-pub fn strokes(ctx: &Context) -> Vec<String> {
+pub fn strokes(ctx: &Context, physical: bool) -> Vec<String> {
     ctx.input(|i| {
         i.events
             .iter()
             .filter_map(|e| match e {
                 Event::Key {
                     key,
+                    physical_key,
                     modifiers,
                     pressed: true,
                     repeat: false,
                     ..
-                } if !is_modifier(*key) => Some(chord(*key, *modifiers)),
+                } if !is_modifier(*key) => Some(chord(
+                    if physical {
+                        physical_key.unwrap_or(*key)
+                    } else {
+                        *key
+                    },
+                    *modifiers,
+                )),
                 _ => None,
             })
             .collect()
@@ -285,24 +332,23 @@ pub fn context(
         "trackSelected":s.track.is_some(),"playing":s.playing,"hasProject":doc.project.is_some(),"tool":tool,"grid":grid})
 }
 
-fn enabled(context: &Value) -> bool {
+pub fn enabled(context: &Value) -> bool {
     context["windowFocus"] == true
         && context["textInputFocus"] == false
         && context["terminalFocus"] == false
 }
 
+#[cfg(test)]
 pub fn lookup(keys: &Keymap, key: &str, context: &Value) -> Option<String> {
-    if !enabled(context) {
-        return None;
+    let mut chords = Chords::default();
+    let mut command = None;
+    for (i, stroke) in key.split_whitespace().enumerate() {
+        if i > 0 && chords.waiting().is_none() {
+            return None;
+        }
+        command = chords.dispatch(keys, context, 0., Some(stroke));
     }
-    let key = normalize(key).ok()?;
-    keys.iter()
-        .rev()
-        .find(|b| {
-            normalize(&b.key).as_ref() == Ok(&key)
-                && conditions::evaluate(&b.when, context) == Ok(true)
-        })
-        .map(|b| b.command.clone())
+    command
 }
 
 #[derive(Default)]
@@ -323,69 +369,101 @@ impl Chords {
     pub fn waiting(&self) -> Option<&str> {
         self.pending.values().map(|p| p.prefix.as_str()).next()
     }
-    pub fn dispatch(
+    pub fn cancel(&mut self, window: &str) {
+        self.pending.remove(window);
+    }
+
+    pub fn tick(&mut self, context: &Value, time: f64) {
+        let Some(window) = context["window"].as_str() else {
+            return;
+        };
+        if !enabled(context) {
+            self.cancel(window);
+            return;
+        }
+        self.pending
+            .retain(|k, p| k == window && context["panel"] == p.panel && time - p.last < 2.);
+    }
+
+    // Groups run from the top layer down. Once a prefix is accepted, a
+    // continuation can only narrow the original candidates.
+    pub fn press(
+        &mut self,
+        groups: &[Keymap],
+        context: &Value,
+        time: f64,
+        logical: &str,
+        physical: &str,
+    ) -> Option<Keymap> {
+        let window = context["window"].as_str()?;
+        let prior = self.pending.remove(window);
+        if prior.is_some() && logical == "escape" {
+            return Some(vec![]);
+        }
+        let step = prior
+            .as_ref()
+            .map_or(0, |p| p.prefix.split_whitespace().count());
+        for group in groups {
+            let mut longer = vec![];
+            let mut exact = vec![];
+            for b in group {
+                if !b.enabled || prior.as_ref().is_some_and(|p| !p.candidates.contains(b)) {
+                    continue;
+                }
+                let Ok(sequence) = normalize(&b.key) else {
+                    continue;
+                };
+                let mut keys = sequence.split_whitespace();
+                if keys.nth(step) != Some(if b.physical { physical } else { logical })
+                    || conditions::evaluate(&b.when, context) != Ok(true)
+                {
+                    continue;
+                }
+                if keys.next().is_some() {
+                    longer.push(b.clone())
+                } else {
+                    exact.push(b.clone())
+                }
+            }
+            if !longer.is_empty() {
+                let prefix = prior
+                    .as_ref()
+                    .map_or_else(|| logical.to_owned(), |p| format!("{} {logical}", p.prefix));
+                self.pending.insert(
+                    window.to_owned(),
+                    Pending {
+                        prefix,
+                        panel: context["panel"].as_str()?.into(),
+                        last: time,
+                        candidates: longer,
+                    },
+                );
+                return Some(vec![]);
+            }
+            if !exact.is_empty() {
+                exact.sort_by_key(|b| b.priority);
+                return Some(exact);
+            }
+        }
+        prior.map(|_| vec![])
+    }
+
+    #[cfg(test)]
+    fn dispatch(
         &mut self,
         keys: &Keymap,
         context: &Value,
         time: f64,
         stroke: Option<&str>,
     ) -> Option<String> {
-        let window = context["window"].as_str()?;
-        let panel = context["panel"].as_str()?;
+        self.tick(context, time);
         if !enabled(context) {
-            self.pending.remove(window);
             return None;
         }
-        self.pending
-            .retain(|k, p| k == window && p.panel == panel && time - p.last < 2.);
-        let stroke = normalize(stroke?).ok()?;
-        let prior = self.pending.remove(window);
-        if stroke == "escape" && prior.is_some() {
-            return None;
-        }
-        let prefix = prior
-            .as_ref()
-            .map_or_else(|| stroke.clone(), |p| format!("{} {stroke}", p.prefix));
-        let mut candidates = Vec::new();
-        for b in keys {
-            if prior.as_ref().is_some_and(|p| !p.candidates.contains(b)) {
-                continue;
-            }
-            let Ok(key) = normalize(&b.key) else {
-                continue;
-            };
-            if key
-                .strip_prefix(&prefix)
-                .is_some_and(|rest| rest.starts_with(' '))
-                && conditions::evaluate(&b.when, context) == Ok(true)
-            {
-                candidates.push(b.clone());
-            }
-        }
-        // A viable longer sequence takes priority over an exact prefix. A
-        // failed continuation consumes that key instead of dispatching it again.
-        if !candidates.is_empty() {
-            self.pending.insert(
-                window.to_owned(),
-                Pending {
-                    prefix,
-                    panel: panel.to_owned(),
-                    last: time,
-                    candidates,
-                },
-            );
-            return None;
-        }
-        if let Some(previous) = prior {
-            let valid = previous
-                .candidates
-                .into_iter()
-                .filter(|b| keys.contains(b))
-                .collect();
-            lookup(&valid, &prefix, context)
-        } else {
-            lookup(keys, &prefix, context)
-        }
+        let key = normalize(stroke?).ok()?;
+        self.press(std::slice::from_ref(keys), context, time, &key, &key)?
+            .pop()
+            .map(|b| b.command)
     }
 }
 
@@ -409,6 +487,7 @@ mod tests {
             key: key.into(),
             command: command.into(),
             when: when.into(),
+            ..Default::default()
         })
         .collect()
     }

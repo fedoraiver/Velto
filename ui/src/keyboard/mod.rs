@@ -1,0 +1,419 @@
+//! Keyboard layers and physical key ownership live in the viewport that
+//! received the down event. Only the output worker ever owns a socket.
+mod editor;
+mod model;
+mod output;
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    actions::{Binding, Keymap, Trigger},
+    preferences::Desktop,
+    tr,
+};
+pub use editor::Editor;
+use egui::{Key, Ui};
+pub use model::check_args;
+use model::check_binding;
+use model::{BASE, COMMANDS, Fallback, Midi};
+pub use model::{Layer, identify, keys, layers, validate};
+use output::Output;
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
+use velto_protocol::conditions;
+
+#[derive(Default)]
+pub struct Keyboard {
+    windows: HashMap<String, Window>,
+    sender: Sender,
+}
+
+#[derive(Default)]
+struct Sender {
+    output: Option<Output>,
+    serial: u64,
+}
+
+#[derive(Default)]
+struct Window {
+    stack: Vec<Entry>,
+    held: HashMap<Key, Held>,
+    midi: HashMap<String, Midi>,
+    previews: Vec<(Instant, Voice)>,
+}
+
+struct Entry {
+    id: String,
+    owner: Option<Key>,
+}
+
+#[derive(Default)]
+struct Held {
+    voice: Option<Voice>,
+    release: Option<Binding>,
+}
+
+struct Voice {
+    id: String,
+    epoch: u64,
+    pitch: u8,
+}
+
+impl Sender {
+    fn start(&mut self, window: &str, midi: &Midi, args: &Value) -> Option<Voice> {
+        let pitch = midi.pitch(args)?;
+        let output = self.output.as_mut()?;
+        let epoch = output.epoch();
+        self.serial += 1;
+        let id = format!("{epoch}-{}", self.serial);
+        let message = json!({
+            "op":"midi_input","action":"note_on","source":"keyboard","window":window,"trigger_id":id,
+            "note":pitch,"target":args["target"].as_str().unwrap_or(&midi.target),
+            "velocity":args["velocity"].as_u64().unwrap_or(midi.velocity.into()),
+            "channel":args["channel"].as_u64().unwrap_or(midi.channel.into()),
+        });
+        output
+            .send(epoch, message)
+            .then_some(Voice { id, epoch, pitch })
+    }
+    fn stop(&mut self, window: &str, voice: Voice) {
+        if let Some(output) = &mut self.output {
+            output.send(
+                voice.epoch,
+                json!({"op":"midi_input","action":"note_off","source":"keyboard",
+                "window":window,"trigger_id":voice.id}),
+            );
+        }
+    }
+    fn panic(&mut self, window: &str) {
+        if let Some(output) = &mut self.output {
+            output.send(
+                output.epoch(),
+                json!({"op":"midi_input","action":"panic","source":"keyboard","window":window}),
+            );
+        }
+    }
+}
+
+impl Window {
+    fn active<'a>(&self, d: &'a Desktop, context: &Value) -> Option<&'a Layer> {
+        self.stack.iter().rev().find_map(|entry| {
+            d.layers
+                .iter()
+                .find(|l| l.id == entry.id && conditions::evaluate(&l.when, context) == Ok(true))
+        })
+    }
+
+    fn switch(&mut self, d: &Desktop, b: &Binding, key: Key, context: &Value) {
+        let command = b.command.as_str();
+        if command == "layer.pop" {
+            self.stack.pop();
+            return;
+        }
+        let available = |l: &&Layer| conditions::evaluate(&l.when, context) == Ok(true);
+        let target = if matches!(command, "layer.next" | "layer.previous") {
+            let ids: Vec<_> = std::iter::once(BASE)
+                .chain(d.layers.iter().filter(available).map(|l| l.id.as_str()))
+                .collect();
+            let index = ids
+                .iter()
+                .position(|id| self.stack.last().is_some_and(|e| e.id == *id))
+                .unwrap_or(0);
+            ids[(index
+                + if command == "layer.next" {
+                    1
+                } else {
+                    ids.len() - 1
+                })
+                % ids.len()]
+        } else {
+            b.args["layer"].as_str().unwrap_or(BASE)
+        };
+        if target == BASE {
+            self.stack.clear();
+            return;
+        }
+        if !d.layers.iter().any(|l| l.id == target) {
+            return;
+        }
+        let hold = command == "layer.hold" || b.trigger == Trigger::Hold;
+        if !hold {
+            if command == "layer.toggle" && self.stack.last().is_some_and(|e| e.id == target) {
+                self.stack.pop();
+                return;
+            }
+            if command != "layer.push" && command != "layer.toggle" {
+                self.stack.clear();
+            }
+        }
+        if self.stack.len() < 64 {
+            self.stack.push(Entry {
+                id: target.into(),
+                owner: hold.then_some(key),
+            });
+        }
+    }
+
+    fn panic(&mut self, sender: &mut Sender, window: &str) {
+        sender.panic(window);
+        self.previews.clear();
+        for held in self.held.values_mut() {
+            held.voice = None;
+        }
+    }
+
+    fn cancel(&mut self, sender: &mut Sender, window: &str) {
+        if !self.previews.is_empty() || self.held.values().any(|h| h.voice.is_some()) {
+            self.panic(sender, window);
+        }
+        self.held.clear();
+        self.stack.retain(|e| e.owner.is_none());
+    }
+
+    fn preview(&mut self, voice: Voice) {
+        self.previews
+            .push((Instant::now() + Duration::from_millis(220), voice));
+    }
+}
+
+impl Keyboard {
+    pub fn connect(&mut self, port: u16) {
+        self.sender.output = Some(Output::start(port));
+    }
+    pub fn error(&self) -> Option<&String> {
+        self.sender.output.as_ref()?.error.as_ref()
+    }
+    pub fn poll(&mut self) {
+        let Some(output) = &mut self.sender.output else {
+            return;
+        };
+        output.poll();
+        let epoch = output.epoch();
+        for (name, window) in &mut self.windows {
+            for held in window.held.values_mut() {
+                if held.voice.as_ref().is_some_and(|v| v.epoch != epoch) {
+                    held.voice = None;
+                }
+            }
+            let now = Instant::now();
+            while window
+                .previews
+                .first()
+                .is_some_and(|(deadline, _)| *deadline <= now)
+            {
+                let (_, voice) = window.previews.remove(0);
+                self.sender.stop(name, voice);
+            }
+        }
+    }
+    pub fn reload(&mut self) {
+        if let Some(output) = &self.sender.output {
+            output.abort();
+        }
+        self.windows.clear();
+    }
+    pub fn cancel(&mut self, window: &str) {
+        if let Some(w) = self.windows.get_mut(window) {
+            w.cancel(&mut self.sender, window);
+        }
+    }
+    pub fn suspend(&mut self, window: &str) {
+        if self.windows.get(window).is_some_and(|w| !w.held.is_empty()) {
+            self.cancel(window);
+        }
+    }
+    pub fn retain_windows(&mut self, d: &Desktop) {
+        self.windows.retain(|name, w| {
+            if name == "main"
+                || d.workspace
+                    .windows
+                    .iter()
+                    .any(|window| format!("detached:{:?}", window.panel).eq_ignore_ascii_case(name))
+            {
+                return true;
+            }
+            w.cancel(&mut self.sender, name);
+            false
+        });
+    }
+    pub fn reset(&mut self, window: &str) -> bool {
+        if let Some(mut w) = self.windows.remove(window) {
+            let active = !w.stack.is_empty() || !w.held.is_empty() || !w.previews.is_empty();
+            w.cancel(&mut self.sender, window);
+            return active;
+        }
+        false
+    }
+    pub fn status(&mut self, ui: &mut Ui, d: &Desktop, view: &Value, zh: bool) {
+        let window = view["window"].as_str().unwrap_or("main");
+        let layer = self.windows.get(window).and_then(|w| w.active(d, view));
+        let name = layer.map_or_else(
+            || tr(zh, "Default"),
+            |l| format!("{} {}", l.icon, l.title()).trim().to_owned(),
+        );
+        let active = self
+            .windows
+            .get(window)
+            .is_some_and(|w| !w.stack.is_empty());
+        if ui
+            .small_button(if active {
+                format!("{name}  ·  Esc")
+            } else {
+                name
+            })
+            .on_hover_text(tr(zh, "Reset layer and release notes"))
+            .clicked()
+        {
+            self.reset(window);
+        }
+    }
+    pub fn local(command: &str) -> bool {
+        COMMANDS.contains(&command)
+    }
+
+    // Explicit parents precede stack fallback. A block consumes unmatched
+    // events, while passthrough leaves them available to egui.
+    pub fn groups<'a>(&self, d: &'a Desktop, context: &Value) -> (Vec<&'a Keymap>, bool) {
+        let mut groups = vec![];
+        let mut visited = HashSet::new();
+        if let Some(w) = context["window"].as_str().and_then(|s| self.windows.get(s)) {
+            for entry in w.stack.iter().rev() {
+                let mut next = Some(entry.id.as_str());
+                while let Some(id) = next {
+                    if id == BASE {
+                        groups.push(&d.keys);
+                        return (groups, false);
+                    }
+                    let Some(layer) = d.layers.iter().find(|l| l.id == id) else {
+                        break;
+                    };
+                    if !visited.insert(id) || conditions::evaluate(&layer.when, context) != Ok(true)
+                    {
+                        break;
+                    }
+                    groups.push(&layer.bindings);
+                    match layer.fallback {
+                        Fallback::Block => return (groups, true),
+                        Fallback::Passthrough => return (groups, false),
+                        Fallback::Inherit => next = layer.extends.as_deref(),
+                    }
+                }
+            }
+        }
+        groups.push(&d.keys);
+        (groups, false)
+    }
+
+    pub fn held(&self, window: &str, key: Key) -> bool {
+        self.windows
+            .get(window)
+            .is_some_and(|w| w.held.contains_key(&key))
+    }
+    pub fn down(
+        &mut self,
+        d: &Desktop,
+        context: &Value,
+        key: Key,
+        mut matches: Keymap,
+    ) -> Option<Binding> {
+        let window = context["window"].as_str()?;
+        let w = self.windows.entry(window.into()).or_default();
+        if w.held.contains_key(&key) {
+            return None;
+        }
+        let release = matches
+            .iter()
+            .rposition(|b| b.trigger == Trigger::Release)
+            .map(|i| matches.remove(i));
+        let down = matches
+            .into_iter()
+            .rev()
+            .find(|b| b.trigger != Trigger::Release);
+        // An explicit paired note_off is fulfilled by the captured voice.
+        // Never reinterpret it as a pitch-wide stop after a failed attack,
+        // a panic, or a connection change.
+        if let Some(b) = release
+            && !(b.command == "midi.note_off"
+                && down
+                    .as_ref()
+                    .is_some_and(|d| matches!(d.command.as_str(), "midi.note" | "midi.note_on")))
+        {
+            w.held.entry(key).or_default().release = Some(b);
+        }
+        self.run(d, context, key, down?)
+    }
+    pub fn up(&mut self, d: &Desktop, context: &Value, key: Key) -> Option<Binding> {
+        let window = context["window"].as_str()?;
+        let w = self.windows.get_mut(window)?;
+        let held = w.held.remove(&key)?;
+        w.stack.retain(|e| e.owner != Some(key));
+        if let Some(voice) = held.voice {
+            self.sender.stop(window, voice);
+        }
+        self.run(d, context, key, held.release?)
+    }
+
+    fn run(&mut self, d: &Desktop, context: &Value, key: Key, b: Binding) -> Option<Binding> {
+        if !Self::local(&b.command) {
+            return Some(b);
+        }
+        let window = context["window"].as_str()?;
+        let w = self.windows.entry(window.into()).or_default();
+        let command = b.command.as_str();
+        if command == "layer.reset" {
+            self.reset(window);
+        } else if command.starts_with("layer.") {
+            w.switch(d, &b, key, context);
+            if w.stack.iter().any(|e| e.owner == Some(key)) {
+                w.held.entry(key).or_default();
+            }
+        } else if command == "midi.panic" {
+            w.panic(&mut self.sender, window);
+        } else {
+            let layer = w.active(d, context);
+            let midi = w
+                .midi
+                .entry(layer.map_or(BASE, |l| &l.id).into())
+                .or_insert_with(|| layer.map(|l| l.midi.clone()).unwrap_or_default());
+            match command {
+                "midi.note" | "midi.note_on" => {
+                    if let Some(voice) = self.sender.start(window, midi, &b.args) {
+                        if b.trigger == Trigger::Release {
+                            w.preview(voice);
+                        } else {
+                            w.held.entry(key).or_default().voice = Some(voice);
+                        }
+                    }
+                }
+                "midi.note_off" => {
+                    let pitch = midi.pitch(&b.args);
+                    for held in w.held.values_mut() {
+                        if held
+                            .voice
+                            .as_ref()
+                            .is_some_and(|v| b.args.get("note").is_none() || Some(v.pitch) == pitch)
+                        {
+                            self.sender.stop(window, held.voice.take().unwrap());
+                        }
+                    }
+                }
+                _ => midi.change(command, &b.args),
+            }
+        }
+        None
+    }
+
+    fn audition(&mut self, midi: &Midi, b: &Binding) {
+        if check_binding(b).is_ok()
+            && let Some(voice) = self.sender.start("main", midi, &b.args)
+        {
+            self.windows
+                .entry("main".into())
+                .or_default()
+                .preview(voice);
+        }
+    }
+}

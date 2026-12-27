@@ -1,7 +1,8 @@
 use crate::{
     actions::{self, Action, Keymap},
     arrangement::Gestures,
-    extensions::{Extensions, Placement, Recording},
+    extensions::{Extensions, Placement},
+    keyboard,
     layout::{Panel, Workspace},
     theme::Theme,
     tr,
@@ -18,6 +19,7 @@ pub struct Desktop {
     pub workspace: Workspace,
     pub layouts: BTreeMap<String, Workspace>,
     pub keys: Keymap,
+    pub layers: Vec<keyboard::Layer>,
     pub placements: BTreeMap<String, Placement>,
     pub toolbar: Vec<Action>,
     pub grid: f64,
@@ -30,7 +32,8 @@ impl Default for Desktop {
             theme: Default::default(),
             workspace: Default::default(),
             layouts: Default::default(),
-            keys: actions::defaults(),
+            keys: keyboard::keys(),
+            layers: keyboard::layers(),
             placements: Default::default(),
             toolbar: actions::toolbar(),
             grid: 0.25,
@@ -45,6 +48,11 @@ impl Desktop {
             return Ok(Self::default());
         }
         let mut result: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        keyboard::validate(&result.layers)?;
+        keyboard::identify(&mut result.keys)?;
+        for layer in &mut result.layers {
+            keyboard::identify(&mut layer.bindings)?;
+        }
         if !result.workspace.valid() || result.layouts.values().any(|w| !w.valid()) {
             return Err("Invalid workspace".into());
         }
@@ -61,7 +69,7 @@ pub struct Preferences {
     pub file: String,
     pub error: Option<String>,
     pub recent: Vec<String>,
-    pub capture: Option<Recording>,
+    pub keyboard: keyboard::Editor,
     page: usize,
     pub layout_name: String,
     buffer: String,
@@ -131,8 +139,8 @@ impl Preferences {
         let mut request = None;
         egui::Window::new(t("Settings")).id(Id::new("preferences")).open(&mut open).collapsible(false).default_size(vec2(544.,430.)).min_width(420.).anchor(Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
             ui.horizontal_wrapped(|ui|{
-                for (i,name) in ["General","Appearance","Shortcuts","Toolbar","Mouse","Extensions"].iter().enumerate(){
-                    if ui.selectable_value(&mut self.page,i,t(name)).clicked() {self.capture=None;self.message.clear();}
+                for (i,name) in ["General","Appearance","Keyboard & Layers","Toolbar","Mouse","Extensions"].iter().enumerate(){
+                    if ui.selectable_value(&mut self.page,i,t(name)).clicked() {self.keyboard.cancel();self.message.clear();}
                 }
             });
             ui.separator();
@@ -189,7 +197,7 @@ impl Preferences {
                         });
                         ui.add(TextEdit::multiline(&mut self.buffer).code_editor().desired_rows(3).desired_width(f32::INFINITY).hint_text(t("Paste theme JSON")));
                     }
-                    2=>extensions.keys(ui,d,zh,&mut self.capture),
+                    2=>self.keyboard.draw(ui,d,zh,extensions),
                     5=>request=extensions.settings(ui,d,zh),
                     3=>{
                         if ui.button(t("Reset toolbar")).clicked(){d.toolbar=actions::toolbar();}
@@ -219,7 +227,7 @@ impl Preferences {
         });
         self.open = open;
         if !open {
-            self.capture = None;
+            self.keyboard.cancel();
         }
         request
     }

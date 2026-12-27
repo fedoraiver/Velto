@@ -19,3 +19,6 @@ windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 [build-dependencies]
 image = { version = "0.25", default-features = false, features = ["ico", "png"] }
 winresource = { version = "0.1", default-features = false }
+
+[dev-dependencies]
+tungstenite.workspace = true
