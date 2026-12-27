@@ -17,6 +17,8 @@ English | [中文](TESTING.zh.md)
 
 ## Run the application checks
 
+For a non-audio integration run, build the workspace and run `python .\tools\e2e.py --no-audio --gui`. This runs settings, project editing, script permissions, transactions and keyboard input against a temporary engine. It skips transport, playback, DSP and file rendering. Omit `--gui` to skip the simulated desktop input.
+
 Run from the workspace root. For a focused test, for example, use `cargo test -p velto-engine --locked audio::tests`. The complete sequence builds the executables before the Python harness uses them.
 
 ```powershell

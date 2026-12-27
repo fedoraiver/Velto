@@ -1,11 +1,11 @@
 """Run after cargo build --workspace. Pass --gui to test egui controls in memory."""
+import argparse
 import json
 import os
 from pathlib import Path
 import queue
 import socket
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -32,7 +32,7 @@ finish
 """
 
 
-def verify(path, server, args, bridge):
+def verify(path, server, args, bridge, options):
     def cli(op, *, success=True, starting=False, **params):
         # Exercise defaults, an argv object, and JSON via stdin.
         stdin = json.dumps(params) if "source" in params else None
@@ -133,6 +133,19 @@ def verify(path, server, args, bridge):
     assert cli("get")["document"] == initial and not cli("status")["status"]["can_undo"]
     assert mcp("get") == cli("get")
     assert cli("validate", source=SOURCE) == mcp("validate", source=SOURCE)
+    if options.no_audio:
+        # This path deliberately excludes transport, audio scheduling and rendering.
+        cli("select", track="keys", clip="a")
+        verify_automation(path, cli, mcp, rpc, include_transport=False)
+        verify_transactions(path, cli, mcp)
+        assert path.read_bytes() == SOURCE.encode()
+        if options.gui:
+            cli("select", track="keys", clip="a")
+            verify_gui(args[-1], no_audio=True)
+            assert mcp("get_settings")["settings"]["language"] == "zh"
+            assert path.read_bytes() == SOURCE.encode()
+        print("PASS: non-audio settings, commands, actions, transactions and undo")
+        return
     rev = initial["revision"]
     for op, params in [
         ("set_track", {"revision": rev, "track": "missing", "gain": -6}),
@@ -216,11 +229,9 @@ def verify(path, server, args, bridge):
         assert cli(op, success=False, **extra) == mcp(op, success=False, **extra)
     verify_automation(path, cli, mcp, rpc)
     assert cli("source")["source"] == now["source"]
-    if "--gui" in sys.argv:
+    if options.gui:
         # Render the actual egui views without a physical display, then click the controls.
-        env = dict(os.environ, VELTO_TEST_PORT=args[-1])
-        subprocess.run(["cargo", "test", "-p", "velto-ui", "live_gui_parity", "--",
-                        "--ignored", "--nocapture"], env=env, cwd=ROOT, check=True)
+        verify_gui(args[-1], no_audio=False)
         assert mcp("get_settings")["settings"]["language"] == "zh"
         assert mcp("status")["status"]["beat"] == 1.5
         assert cli("source")["source"] == now["source"]
@@ -274,7 +285,18 @@ def verify(path, server, args, bridge):
     print(f"PASS: {len(manifest['tools'])} CLI/MCP tools, hot reload, recovery, edits, conflicts, history, transport")
 
 
+def verify_gui(port, *, no_audio):
+    env = dict(os.environ, VELTO_TEST_PORT=port, VELTO_TEST_NO_AUDIO=str(int(no_audio)))
+    subprocess.run(["cargo", "test", "--locked", "-p", "velto-ui", "live_gui_parity", "--",
+                    "--ignored", "--nocapture"], env=env, cwd=ROOT, check=True)
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--gui", action="store_true", help="Exercise egui controls in memory.")
+    parser.add_argument("--no-audio", action="store_true",
+                        help="Run only settings, editing, scripting and optional GUI checks.")
+    options = parser.parse_args()
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = ["--port", str(probe.getsockname()[1])]
@@ -290,7 +312,7 @@ def main():
                 with subprocess.Popen([*args, "mcp"], cwd=temp, stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, encoding="utf-8") as bridge:
                     try:
-                        verify(path, server, args, bridge)
+                        verify(path, server, args, bridge, options)
                     finally:
                         bridge.stdin.close()
                         try:

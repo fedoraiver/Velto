@@ -59,7 +59,7 @@ def prepare_manifest(directory):
     return manifest
 
 
-def verify_automation(path, cli, mcp, rpc):
+def verify_automation(path, cli, mcp, rpc, *, include_transport=True):
     def poll(read, ready, timeout=10):
         deadline = time.monotonic() + timeout
         while True:
@@ -158,12 +158,13 @@ def verify_automation(path, cli, mcp, rpc):
     project = mcp("get")["document"]["project"]
     assert project["tempo"] == 120 and project["tracks"][0]["gain_db"] == -5
     undo()
-    cursor = cli("get_changes", limit=1)["latest"]
-    result = finish(probe("view"))
-    assert result["result"] == {"id": "user.probe"}
-    assert cli("status")["status"]["beat"] == 1.25
-    assert cli("get_changes", since=cursor, topics=["ui"])["events"][-1]["data"]["id"] == "ui.show_panel"
-    cli("stop")
+    if include_transport:
+        cursor = cli("get_changes", limit=1)["latest"]
+        result = finish(probe("view"))
+        assert result["result"] == {"id": "user.probe"}
+        assert cli("status")["status"]["beat"] == 1.25
+        assert cli("get_changes", since=cursor, topics=["ui"])["events"][-1]["data"]["id"] == "ui.show_panel"
+        cli("stop")
 
     # Revoke approval while a worker is running. Restore only the supplied
     # example for the later GUI checks and leave the repository untouched.

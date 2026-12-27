@@ -165,7 +165,23 @@ fn live_gui_parity() {
         manifest["result"]["tools"].as_array().unwrap()
     );
     assert!(!studio.settings.zh);
+    let no_audio = std::env::var("VELTO_TEST_NO_AUDIO").as_deref() == Ok("1");
     for (index, tool) in studio.palette.tools.clone().iter().enumerate() {
+        if no_audio
+            && !matches!(
+                tool["name"].as_str(),
+                Some(
+                    "get"
+                        | "query"
+                        | "edit_note"
+                        | "transaction"
+                        | "execute_action"
+                        | "set_settings"
+                )
+            )
+        {
+            continue;
+        }
         let mut args = template(tool, studio.doc.as_ref().unwrap(), &studio.state);
         args["unexpected_arg"] = json!(true);
         studio.palette.index = index;
@@ -205,6 +221,9 @@ fn live_gui_parity() {
     let actions = crate::tr(true, "Actions");
     assert!(click(&ctx, &mut studio, port, &actions).is_none());
     assert!(studio.desktop.workspace.active(crate::layout::Panel::Api));
+    if no_audio {
+        return;
+    }
     studio.palette.index = studio
         .palette
         .tools

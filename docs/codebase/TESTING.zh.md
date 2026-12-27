@@ -17,6 +17,8 @@
 
 ## 运行程序检查
 
+只做非音频联调时，先构建工作区，再运行 `python .\tools\e2e.py --no-audio --gui`。这条命令在临时引擎上验证设置、工程编辑、脚本权限、事务和键盘输入，跳过走带控制、播放、DSP 和文件渲染。省略 `--gui` 可跳过模拟桌面输入。
+
 从工作区根目录执行。例如，只检查音频时可以运行 `cargo test -p velto-engine --locked audio::tests`。完整流程会在 Python 端到端程序使用可执行文件前先构建它们。
 
 ```powershell
