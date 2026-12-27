@@ -1,0 +1,243 @@
+export type Json = null | boolean | number | string | readonly Json[] | { [key: string]: Json };
+type Fields = Record<string, Json>;
+type Sound = "sine" | "triangle" | "saw" | "square" | "noise";
+
+export class VeltoError extends Error {
+  constructor(code: string, message: string, revision?: number);
+  readonly code: string;
+  readonly revision?: number;
+}
+
+export interface Status {
+  beat: number;
+  playing: boolean;
+  looping: boolean;
+  loop_start: number;
+  loop_end: number;
+  metronome: boolean;
+  master_gain: number;
+  peaks: [number, number];
+  track_peaks: [number, number][];
+  track: string | null;
+  clip: string | null;
+  can_undo: boolean;
+  can_redo: boolean;
+  audio_error: string | null;
+  export: { path: string; frames: number; written: number; done: boolean; error: string | null } | null;
+}
+
+export interface Note {
+  id: string;
+  source_id: string;
+  start: number;
+  length: number;
+  midi: number;
+  velocity: number;
+}
+
+interface Clip {
+  id: string;
+  uid: string;
+  pattern: string;
+  start: number;
+  length: number;
+}
+
+interface Track {
+  id: string;
+  name: string;
+  color: [number, number, number];
+  sound: Sound;
+  gain_db: number;
+  pan: number;
+  solo: boolean;
+  mute: boolean;
+  output: string | null;
+}
+
+interface Arrangement {
+  title: string;
+  tempo: number;
+  meter: [number, number];
+  bars: number;
+  sections: [number, string][];
+}
+
+export interface Project extends Arrangement {
+  tracks: (Track & {
+    line: number;
+    clips: (Clip & { line: number; pattern_line: number; notes: Note[] })[];
+  })[];
+}
+
+export interface Action {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  kind: "builtin" | "macro" | "script";
+  handler: string;
+  inputSchema: Fields;
+  permissions: string[];
+  when: string;
+  undo: "none" | "session" | "single" | "history" | "external";
+  expose_to_mcp: boolean;
+  shortcut?: string | null;
+  panel?: Json;
+}
+
+export interface Rows {
+  tracks: Track & { clips: number };
+  clips: Clip & { track: string; notes: number };
+  patterns: { id: string; line: number };
+  notes: Note & { track: string; clip: string; clip_uid: string; pattern: string };
+  nodes: {
+    id: string; kind: "master" | "source" | "channel"; track?: string;
+    sound?: Sound; gain_db?: number; pan?: number; output?: string;
+  };
+  actions: Action;
+}
+
+export type Topic = "project" | "track" | "note" | "clip" | "selection" | "transport"
+  | "focus" | "action" | "settings" | "export" | "registry" | "ui";
+
+export interface Capabilities {
+  version: number;
+  permissions: string[];
+  topics: Topic[];
+  conditions: string[];
+  query: (keyof Rows)[];
+  scopes: string[];
+  limits: { page: number; edits: number; events: number; concurrent_jobs: number };
+  workers: string[];
+}
+
+export interface Selection {
+  track?: string | null;
+  clip?: string | null;
+  note_ids?: readonly string[];
+  range?: Json;
+}
+
+export interface Context {
+  revision: number;
+  project: (Arrangement & { id: string }) | null;
+  transport: Status;
+  selection: Required<Selection> & { notes: Rows["notes"][] };
+  graph: {
+    nodes: Rows["nodes"][];
+    edges: { from: string; to: string }[];
+    order: string[];
+  } | null;
+  ui: Fields | null;
+  trigger: { origin: string; window: Json; panel: Json };
+  capabilities: Capabilities;
+  events: { cursor: number };
+}
+
+export interface ActionOptions {
+  arguments?: Fields;
+  revision?: number;
+  selection?: Selection;
+  window?: string;
+  origin?: string;
+}
+
+interface Job {
+  id: string;
+  job: number;
+  revision: number;
+}
+
+export type RunningJob = Job & { state: "running" };
+export type CancelledJob = Job & { state: "cancelled" };
+export type FinishedJob = CancelledJob
+  | (Job & { state: "completed"; logs: string[]; result: Json })
+  | (Job & { state: "failed"; logs?: string[]; code: string; error: string });
+
+type Change = "add" | "update" | "duplicate" | "delete";
+export type Edit =
+  | { op: "set_tempo"; tempo: number }
+  | { op: "set_track"; track: string; mute?: boolean; solo?: boolean; gain?: number; pan?: number }
+  | {
+      op: "edit_track"; action: Change; track?: string; name?: string; color?: string;
+      sound?: Sound; position?: number; output?: string;
+    }
+  | {
+      op: "edit_clip"; action: Change | "split"; track: string; clip?: string;
+      start?: number; bars?: number; target_track?: string; transpose?: number;
+    }
+  | {
+      op: "edit_note"; action: Change | "quantize"; track: string; clip: string;
+      note_id?: string; note_ids?: readonly string[]; index?: number; indices?: readonly number[];
+      scope?: "instance" | "pattern"; start?: number; midi?: number;
+      length?: number; velocity?: number; grid?: number;
+    };
+
+export interface Session {
+  revision: number;
+  status: Status;
+}
+
+export interface Snapshot extends Session {
+  document: { file: string; revision: number; project: Project | null; source: string; error: string | null };
+  settings: Fields;
+  settings_file: string;
+  settings_error: string | null;
+}
+
+interface Batch extends Session {
+  changed: boolean;
+  count: number;
+}
+
+export type Preview = Batch & { preview: true; project: Project; source: string };
+export type Commit = Batch & { preview: false };
+
+export interface Event {
+  seq: number;
+  topic: Topic;
+  origin: string;
+  data: Fields;
+}
+
+export type Changes = { cursor: number } & (
+  | { rate_limited: true; events: [] }
+  | { rate_limited?: false; events: Event[]; latest: number; truncated: boolean }
+);
+
+export interface VeltoClient {
+  close(): void;
+  get(): Promise<Snapshot>;
+  listCapabilities(): Promise<Capabilities>;
+  listActions(): Promise<{ actions: Action[]; catalog: number; error: string | null }>;
+  describeAction(id: string): Promise<Action>;
+  /** Scripts return a running job. Built-ins and macros return their operation result. */
+  executeAction(id: string, options?: ActionOptions): Promise<RunningJob | (Record<string, unknown> & { job?: never })>;
+  getActionsStatus(job?: number): Promise<{ tasks: (RunningJob | FinishedJob)[] }>;
+  cancelAction(job: number): Promise<CancelledJob>;
+  waitForAction(job: number): Promise<FinishedJob>;
+
+  getContext<K extends keyof Context = keyof Context>(options?: {
+    fields?: readonly K[]; window?: string; selection?: Selection;
+  }): Promise<Pick<Context, K | "revision">>;
+  query<E extends keyof Rows, K extends keyof Rows[E] = keyof Rows[E]>(entity: E, options?: {
+    filter?: Partial<Rows[E]>; fields?: readonly K[]; offset?: number; limit?: number;
+  }): Promise<{ revision: number; items: Pick<Rows[E], K>[]; offset: number; total: number }>;
+
+  previewTransaction(revision: number, edits: readonly Edit[]): Promise<Preview>;
+  transaction(revision: number, edits: readonly Edit[]): Promise<Commit>;
+  undo(revision: number): Promise<Session>;
+  redo(revision: number): Promise<Session>;
+
+  subscribeEvents(options?: {
+    topics?: readonly Topic[]; exclude_origin?: string; min_interval_ms?: number;
+  }): Promise<{ subscription: number; cursor: number }>;
+  getChanges(options?: {
+    since?: number; topics?: readonly Topic[]; subscription?: number; limit?: number;
+  }): Promise<Changes>;
+  unsubscribeEvents(subscription: number): Promise<{ released: number }>;
+}
+
+/** Connect to IPv4 loopback. The timeout applies to opening and to each in-flight request. */
+export function connect(options?: { port?: number; timeoutMs?: number }): Promise<VeltoClient>;

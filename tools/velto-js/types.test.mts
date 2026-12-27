@@ -1,0 +1,32 @@
+// Compile with tsc --strict --noEmit --module nodenext. No engine is required.
+import type { Edit, VeltoClient } from "./index.mjs";
+
+async function checkClient(client: VeltoClient) {
+  const page = await client.query("notes", { fields: ["track", "id", "clip"], limit: 1 });
+  const [note] = page.items;
+  // @ts-expect-error Projected rows omit unrequested fields.
+  note.velocity;
+  // @ts-expect-error Tracks have no note velocity column.
+  await client.query("tracks", { fields: ["velocity"] });
+  const selection = { track: note.track, clip: note.clip, note_ids: [note.id] };
+  const ctx = await client.getContext({ selection, fields: ["selection"] });
+  // @ts-expect-error The graph was omitted from this snapshot.
+  ctx.graph;
+  const edits: Edit[] = ctx.selection.notes.map(n => ({
+    op: "edit_note", action: "update", track: n.track, clip: n.clip_uid, note_id: n.id, velocity: 99,
+  }));
+  const preview = await client.previewTransaction(ctx.revision, edits);
+  if (preview.project.tracks.length && preview.changed) {
+    const result = await client.transaction(preview.revision, edits);
+    await client.undo(result.revision);
+    // @ts-expect-error Only previews return the proposed source.
+    result.source;
+  }
+  const start = await client.executeAction("user.probe", { selection, revision: page.revision });
+  if (start.job !== undefined) {
+    const task = await client.waitForAction(start.job);
+    if (task.state === "failed") throw new Error(task.error);
+  }
+  const changes = await client.getChanges();
+  if (!changes.rate_limited && changes.truncated) await client.get();
+}
