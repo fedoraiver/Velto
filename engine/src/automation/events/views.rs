@@ -64,11 +64,11 @@ impl Runtime {
         }
         for mut v in views {
             let window = name(&v);
-            if self.views.get(&window).is_none_or(|(_, old)| {
-                ["track", "clip", "note_ids", "range"]
-                    .iter()
-                    .any(|k| old[*k] != v[*k])
-            }) {
+            if self
+                .views
+                .get(&window)
+                .is_none_or(|(_, old)| selection::FIELDS.iter().any(|k| old[*k] != v[*k]))
+            {
                 let ids = v["note_ids"]
                     .as_array()
                     .map(Vec::as_slice)

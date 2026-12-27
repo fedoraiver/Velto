@@ -81,7 +81,7 @@ pub enum Command {
     )]
     EditTrack(TrackEdit),
     #[schemars(
-        description = "Add, move, duplicate, resize, transpose, split or delete a clip. Omit clip for add. Start is a zero-based project beat. For split, bars is the left part's length."
+        description = "Add, move, duplicate, resize, transpose, split, trim or delete a clip instance. Omit clip for add. Split at a project beat or give the left length. Trim retains [start,end) within the clip. Crossing notes are cut at each boundary."
     )]
     EditClip(ClipEdit),
     #[schemars(
@@ -185,15 +185,16 @@ pub enum Command {
         path: String,
     },
     #[schemars(
-        description = "Read a consistent snapshot. Optional fields: project, transport, selection, graph, ui, trigger, capabilities, events. Use selection {track,clip,note_ids} without a GUI."
+        description = "Read a consistent snapshot. Optional fields: project, transport, selection, graph, ui, trigger, capabilities, events. Explicit selection accepts note_ids across clips, tracks, clip_uids and range {start,end} in project beats. Omit note_ids to select overlapping notes by range."
     )]
     GetContext {
         fields: Option<Vec<String>>,
         window: Option<String>,
+        #[schemars(with = "Option<Selection>")]
         selection: Option<Value>,
     },
     #[schemars(
-        description = "Page through tracks, clips, patterns, notes, nodes or actions. Optional filter matches exact fields, fields projects columns. Limit is 1 to 500."
+        description = "Page through tracks, clips, patterns, notes, nodes or actions. Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
     )]
     Query {
         entity: String,
@@ -211,13 +212,15 @@ pub enum Command {
     #[schemars(description = "Describe one registered Action by stable ID.")]
     DescribeAction { id: String, origin: Option<String> },
     #[schemars(
-        description = "Invoke an installed Action. Scripts return a job number. Supply revision and selection {track,clip,note_ids} for headless edits. For velto.tap_tempo specify a window and input {time_us,source} per tap. Use arguments.mode reset, status or apply (requires revision) for the same window."
+        description = "Invoke an installed Action. Scripts return a job number. For headless edits supply revision and the same selection as get_context. Set preview to validate a script's proposed edits without applying them. Read edits from the completed job. For velto.tap_tempo specify a window and input {time_us,source} per tap. Use arguments.mode reset, status or apply (requires revision) for the same window."
     )]
     ExecuteAction {
         id: String,
+        preview: Option<bool>,
         input: Option<ActionInput>,
         arguments: Option<Value>,
         revision: Option<u64>,
+        #[schemars(with = "Option<Selection>")]
         selection: Option<Value>,
         window: Option<String>,
         ui: Option<Value>,
@@ -257,6 +260,28 @@ pub enum Command {
     },
     #[schemars(description = "Release a change subscription.")]
     UnsubscribeEvents { subscription: u64 },
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Selection {
+    #[schemars(description = "Focused track ID. Restricts single-track selections.")]
+    pub track: Option<String>,
+    #[schemars(description = "Focused clip ID or UID on track. Restricts single-clip selections.")]
+    pub clip: Option<String>,
+    #[schemars(description = "Distinct track IDs in the selection, independent of focus.")]
+    pub tracks: Option<Vec<String>>,
+    #[schemars(description = "Distinct project-wide clip UIDs, independent of focus.")]
+    pub clip_uids: Option<Vec<String>>,
+    #[schemars(
+        description = "Exact occurrence IDs. Omit to select all notes overlapping range. An empty array selects none."
+    )]
+    pub note_ids: Option<Vec<String>>,
+    #[schemars(
+        with = "Option<std::ops::Range<f64>>",
+        description = "Half-open [start,end) in zero-based project beats."
+    )]
+    pub range: Option<crate::model::BeatRange>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
@@ -319,6 +344,7 @@ pub enum ClipAction {
     Duplicate,
     Delete,
     Split,
+    Trim,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -328,8 +354,17 @@ pub struct ClipEdit {
     pub action: ClipAction,
     pub track: String,
     pub clip: Option<String>,
+    #[schemars(description = "Zero-based project beat. For trim, the inclusive start.")]
     pub start: Option<f64>,
-    #[schemars(description = "Whole bars. Resizing truncates notes beyond the new end.")]
+    #[schemars(description = "Exclusive project beat for trim.")]
+    pub end: Option<f64>,
+    #[schemars(description = "Project beat strictly inside the clip for split.")]
+    pub at: Option<f64>,
+    #[schemars(description = "Length in beats, including fractions. For split, the left length.")]
+    pub length: Option<f64>,
+    #[schemars(
+        description = "Whole bars instead of length. Resizing truncates notes beyond the new end."
+    )]
     pub bars: Option<u32>,
     #[schemars(description = "Destination track for update or duplicate.")]
     pub target_track: Option<String>,

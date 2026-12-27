@@ -199,8 +199,17 @@ pub fn pattern_data(block: &str, beats: u32) -> Parsed<(f64, Vec<(Note, usize)>)
 }
 
 fn pattern(r: &mut Reader, beats: u32, count: &mut usize) -> Parsed<Pattern> {
-    let bars = r.number("Pattern length in bars", 1, 4096_u32)?;
-    let length = f64::from(bars * beats);
+    let length = if r.rest.split_whitespace().next() == Some("beats") {
+        r.word("beats")?;
+        r.number(
+            "Pattern length in beats",
+            f64::EPSILON,
+            f64::from(4096 * beats),
+        )?
+    } else {
+        f64::from(r.number("Pattern length in bars", 1, 4096_u32)? * beats)
+    };
+    let bars = (length / f64::from(beats)).ceil() as u32;
     let line = r.at;
     let mut notes = Vec::new();
     let mut ids = HashSet::new();

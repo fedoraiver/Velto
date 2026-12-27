@@ -3,6 +3,7 @@ mod context;
 mod events;
 mod input;
 mod registry;
+mod selection;
 mod tap_tempo;
 
 use super::{Command, Outcome, PathBuf, Session, Value, api, invalid, json};
@@ -48,6 +49,8 @@ const PERMISSIONS: &[&str] = &[
 pub(super) fn capabilities() -> Value {
     json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
     "query":["tracks","clips","patterns","notes","nodes","actions"],"scopes":["instance","pattern"],
+    "selection":selection::FIELDS,"script_preview":true,
+    "piano_overlay":{"action":"ui.piano_overlay","permission":"ui.write","max_marks":crate::model::MAX_PIANO_MARKS},
     "limits":{"page":500,"edits":8192,"events":events::HISTORY,"event_reads":scripts::events::MAX_READS,
         "script_event_page":scripts::events::MAX_PAGE,"concurrent_jobs":4,"export_jobs":crate::model::MAX_EXPORT_JOBS,"concurrent_exports":1,"live_voices":crate::audio::live::POLYPHONY},"workers":["python"]})
 }
@@ -62,6 +65,7 @@ fn has(info: &Value, permission: &str) -> bool {
 pub(super) struct Invocation {
     pub id: String,
     pub input: Option<api::ActionInput>,
+    pub preview: bool,
     pub arguments: Value,
     pub revision: Option<u64>,
     pub selection: Option<Value>,
@@ -206,6 +210,7 @@ impl Session {
         let Invocation {
             id,
             input,
+            preview,
             arguments,
             revision,
             selection,
@@ -213,6 +218,9 @@ impl Session {
             ui,
             origin,
         } = input;
+        if preview && info["kind"] != "script" {
+            return Err(invalid("Action preview requires a script."));
+        }
         let mut trigger = Trigger::new(window, ui.as_ref(), input, self.automation.started)?;
         if let Some(r) = revision {
             self.check(r)?;
@@ -312,7 +320,7 @@ impl Session {
             ctx["trigger"]["history"] = json!(history);
         }
         if let Some(view) = ctx.get_mut("ui").and_then(Value::as_object_mut) {
-            for k in ["track", "clip", "note_ids", "range"] {
+            for &k in selection::FIELDS {
                 view.remove(k);
             }
         }
@@ -324,7 +332,8 @@ impl Session {
         let worker =
             scripts::launch(source.clone(), ctx, arguments, entry.timeout).map_err(invalid)?;
         self.automation.next += 1;
-        let status = json!({"job":self.automation.next,"id":id,"state":"running","revision":revision,"change_id":cause.id});
+        let status = json!({"job":self.automation.next,"id":id,"state":"running",
+            "revision":revision,"change_id":cause.id,"base_revision":revision,"preview":preview});
         if self.automation.jobs.len() >= 64
             && let Some(i) = self.automation.jobs.iter().position(|t| t.worker.is_none())
         {
@@ -341,7 +350,7 @@ impl Session {
         Ok(status)
     }
     fn complete(&mut self, t: &mut Task, reply: &mut Value) -> Outcome<()> {
-        let revision = t.status["revision"].as_u64().unwrap();
+        let revision = t.status["base_revision"].as_u64().unwrap();
         let mut edits: Vec<Value> =
             serde_json::from_value(reply["edits"].take()).map_err(|e| invalid(e.to_string()))?;
         let calls = reply["actions"].take();
@@ -351,6 +360,16 @@ impl Session {
             return Ok(());
         }
         self.check(revision)?;
+        if t.status["preview"] == true
+            && calls.iter().any(|c| {
+                matches!(
+                    c["id"].as_str(),
+                    Some(TAP_TEMPO | "velto.save_template" | "velto.new_from_template")
+                )
+            })
+        {
+            return Err(invalid("Preview accepts only project edits."));
+        }
         if let Some(call) = calls.iter().find(|call| call["id"] == TAP_TEMPO) {
             if !has(&t.info, "actions.invoke")
                 || !has(&t.info, "ui.read")
@@ -367,6 +386,7 @@ impl Session {
                 id: TAP_TEMPO.into(),
                 arguments: call["arguments"].clone(),
                 input: t.trigger.sample.map(|s| s.input),
+                preview: false,
                 revision: Some(revision),
                 selection: None,
                 window: t.trigger.window.clone(),
@@ -377,6 +397,7 @@ impl Session {
         }
         let mut ui = Vec::new();
         let mut effect = None;
+        let mut overlay = None;
         for call in calls {
             let action = call["id"].as_str().ok_or_else(denied)?;
             let arguments = &call["arguments"];
@@ -392,6 +413,12 @@ impl Session {
                         .filter(|v| v.len() <= 128)
                         .ok_or_else(|| invalid("Invalid desktop action target"))?;
                     ui.push(json!({"window":t.trigger.window,"id":action,"arguments":{(key):value},"revision":revision}));
+                }
+                "ui.piano_overlay" if has(&t.info, "ui.write") => {
+                    if overlay.is_some() {
+                        return Err(invalid("Set the piano overlay only once per action."));
+                    }
+                    overlay = Some(selection::piano_marks(arguments, self.project()?)?);
                 }
                 _ => {
                     let target = self.automation.describe(action, t.cause.source == "mcp")?;
@@ -468,6 +495,23 @@ impl Session {
                 }
             }
         }
+        if overlay.is_some() && !edits.is_empty() {
+            return Err(invalid("Send piano marks separately from project edits."));
+        }
+        if t.status["preview"] == true {
+            if effect.is_some() || !ui.is_empty() || overlay.is_some() {
+                return Err(invalid("Preview accepts only project edits."));
+            }
+            if !edits.is_empty() {
+                if !has(&t.info, "project.write") {
+                    return Err(denied());
+                }
+                self.transaction(revision, edits.clone(), true)?;
+            }
+            // Retain the exact proposal, never a full project per completed job.
+            t.status["edits"] = Value::Array(edits);
+            return Ok(());
+        }
         if !edits.is_empty() {
             if !has(&t.info, "project.write") {
                 return Err(denied());
@@ -484,6 +528,10 @@ impl Session {
             if let Some(jobs) = result.get("jobs") {
                 reply["export_jobs"] = jobs.clone();
             }
+        }
+        if let Some(marks) = overlay {
+            ui.push(json!({"id":"ui.piano_overlay","window":t.trigger.window,
+                "revision":revision,"arguments":{"marks":marks}}));
         }
         for mut data in ui {
             data["revision"] = self.doc.revision.into();

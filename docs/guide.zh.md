@@ -106,7 +106,7 @@ finish
 | --- | --- |
 | 文件头 | 第一条命令为 `velto 1`。接下来 `title`、`tempo`、`meter`、`bars` 各一行，顺序任选。速度为 20–400 BPM，拍号分子为 1–32，分母为 1、2、4、8 或 16，工程长度为 1–4096 小节。 |
 | 段落 | `section 起始小节 "名称"`。同一小节最多一个段落标记。 |
-| 音型 | `pattern ID 小节数` 到 `end`。长度为 1–4096 小节。内部可写 `note` 和 `step`。 |
+| 音型 | 用 `pattern id bars`（1–4096 个整小节）或 `pattern id beats length`（正拍数，最长 4096 小节）开始一个包含 `note` 和 `step` 的代码块。例如 `pattern fill beats 2.75` 的长度为 2.75 拍。用 `end` 结束。 |
 | 音符 | `note 小节:拍 音高 拍数 [力度] [id 标识符]`。音高可用 `C4`、`F#3`、`Bb2` 或 MIDI 数字 0–127。用 `+` 连写同时发声的音高。时长必须为正，不能超出音型。 |
 | 步进 | `step 音高 "x... .... .... ...." [力度] [id 标识符]`。忽略空白，将整个音型等分。`x` 发声半格，`.` 休止。两种写法的力度均为 1–127，省略时为 96。 |
 | 轨道 | `track ID "名称"` 到 `end`。可选属性各占一行，且各写一次。`sound` 可选 `sine`、`triangle`、`saw`、`square`、`noise`。`color` 用 `#RRGGBB`。`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1，`mute` 和 `solo` 为 `true` 或 `false`。 |
@@ -142,7 +142,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `list_capabilities` | 无 | 查看权限、条件键、事件主题和数量限制。 |
 | `list_actions` | `origin?` | 列出注册的动作和参数结构。 |
 | `describe_action` | `id, origin?` | 按 ID 查看动作。 |
-| `execute_action` | `id, arguments?, revision?, selection?, window?, input?, ui?, origin?` | 调用内置命令、宏或受信脚本。脚本返回任务编号。 |
+| `execute_action` | `id, arguments?, revision?, selection?, preview?, window?, input?, ui?, origin?` | 调用内置命令、宏或受信脚本。脚本返回任务编号。设置 `preview: true` 可在保存前查看拟议编辑。 |
 | `get_actions_status` | `job?, origin?` | 读取近期任务、结果、错误和日志。 |
 | `cancel_action` | `job, origin?` | 取消尚未完成的任务并放弃暂存编辑。 |
 | `get_changes` | `since?, topics?, subscription?, limit?` | [读取游标后的事件](events.zh.md)或轮询订阅。历史被截断时用 `get` 刷新。 |
@@ -166,7 +166,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `set_tempo` | `revision, tempo` | 将工程速度设为 20–400 BPM 范围内的值 |
 | `set_track` | `revision, track, mute?, solo?, gain?, pan?` | 按轨道 ID 提供至少一个混音参数。`mute` 和 `solo` 用布尔值，`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1 |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | 新增、修改、复制或删除轨道。调整后的轨道位置从 0 起算。将输出设为 `@master` 可恢复直连主总线 |
-| `edit_clip` | `revision, action, track, clip?, start?, bars?, target_track?, transpose?` | 新增、修改、复制、删除或分割片段。通过 `target_track` 跨轨移动或复制。移调值为相对当前音高的半音数 |
+| `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?` | 新增、修改、复制、删除、裁剪或切分片段。通过 `target_track` 跨轨移动或复制。移调值为相对当前音高的半音数 |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | 在一个片段实例或共享音型中新增、修改、复制、删除或量化音符 |
 | `preview_transaction` | `revision, edits` | 校验整批修改，返回拟写入的 `source` 和 `project`，不保存 |
 | `transaction` | `revision, edits` | 整批保存，支持一次撤销 |
@@ -201,10 +201,15 @@ CLI 和 MCP 都通过 `execute_action` 调用同一 ID。每次点拍都要指�
 从最新的 `get` 结果中读取 ID 和版本号。每个片段都有轨道内唯一的 `id` 和工程内唯一的 `uid`。跨轨移动时，即使目标轨道内有同名片段而必须更换局部 ID，UID 仍保持不变。调用 `edit_note` 或 `edit_clip` 时，传入当前轨道 ID 和任意一种片段标识符。
 
 - **轨道。** 使用 `action: add` 时省略 `track`。使用 `update`、`duplicate` 或 `delete` 时提供已有轨道的 ID。创建、修改或复制时可以设置名称、音色、颜色、位置和输出。删除总线前，先把接入它的轨道改接到其他输出。工程中至少要保留一条轨道。
-- **片段。** 使用 `add` 并省略 `clip` 来新建空片段，默认从第 0 拍开始，长度为一小节。`update` 或 `duplicate` 需要提供已有片段的 ID。`start` 从工程起点按拍计算。副本默认紧接原片段末尾。长度以整小节为单位，缩短片段会截短或移除超出新终点的音符。使用 `split` 时用 `bars` 指定左侧长度，跨越分割点的音符会分成两枚。使用 `delete` 时，除操作类型和版本号外只需指定轨道与片段 ID。
+- **片段。** 使用 `add` 并省略 `clip` 来新建空片段，默认从第 0 拍开始，长度为一小节。`update` 或 `duplicate` 需要提供已有片段的 ID。`start` 从工程起点按拍计算。长度可用 `length` 指定拍数，或用 `bars` 指定整小节数，二选一。副本默认紧接原片段末尾。缩短片段会裁去新终点之后的音符。使用 `delete` 时，除操作类型和版本号外只需指定轨道与片段 ID。
+- **切分与裁剪。** 使用 `split` 时，`at` 从工程第 0 拍算起，必须严格位于片段内部。4/4 拍下，`at: 6` 对应第 2 小节第 3 拍。也可以用 `length` 或 `bars` 指定左侧长度。使用 `trim` 时，用工程拍位 `start` 和 `end` 指定要保留的片段内非空区间。每段只保留区间内的音符部分。恰好在切点结束的音符留在左侧，在切点开始的留在右侧，跨越切点的音符一分为二。左侧片段或裁剪后保留的片段沿用原 UID 和留存音符的实例 ID。右侧片段获得新的 UID 和音符实例 ID。其他片段的音乐内容不变。
 - **音符。** 使用 `add` 时，提供以拍为单位的 `start` 和音高 `midi`。默认时长为一拍，力度为 96。使用 `update`、`duplicate` 或 `delete` 时，提供单个 `note_id` 或非空且无重复的 `note_ids` 数组。从 0 起算的 `index` 和 `indices` 取决于音符在 `clip.notes` 中的当前顺序，编辑后可能变化。批量修改或复制时，其他音符按所选首个音符的变化量同步调整。使用 `quantize` 时，以拍为单位指定正数网格间距 `grid`。省略选择参数可量化目标中的全部音符。
 - **实例编辑。** 默认使用 `scope: "instance"`，传入界面所示音符的 `id`、音高和相对片段起点的拍位。每次重复中的音符都有不同的 ID。若片段引用了共享音型、包含重复或移调，编辑时会为其创建独立音型。实例 ID 保持不变，`source_id` 改为指向新音型。
 - **音型编辑。** 将 `scope` 设为 `"pattern"` 后，修改会作用于所有引用和重复。可以把界面所示音符的 `id` 或 `source_id` 传给 `note_id`。拍位相对音型起点计算，音高使用移调前的值。只要有一个片段的音高超出范围，整次修改就会被拒绝。
+
+**跨轨选择。** 用 `query` 查询音符或片段时，可传入过滤条件 `{"tracks":["keys","pad"],"range":{"start":1.5,"end":3.25}}`。添加 `clip_uids` 可按 UID 同时筛选多个片段实例。左闭右开区间选取与其重叠的对象，包括区间开始时仍在延续的音符。音符行中的 `project_start` 是工程拍位，`start` 是片段内拍位。
+
+将同一个对象作为 `selection` 传给 `get_context` 或 `execute_action`。可用 `clip_uids` 限定片段实例。省略 `note_ids` 可选择所有与区间重叠的音符，也可传入不重复的音符实例 ID 精确指定子集。空数组表示不选任何音符。单独传入 ID 时可以跨越整个工程。未知或重复的 ID、超出指定范围的实例都会令请求失败。提供 `tracks` 或 `clip_uids` 时，单数形式的 `track` 和 `clip` 只描述焦点，否则用于限定选区。显式选区不会继承桌面焦点。快照按轨道、片段和音符顺序列出音符。使用各音符的轨道、片段 UID 和实例 ID，在一个 `transaction` 中修改整个选区，即可一次撤销。
 
 加载工程文本时，引擎会自动推算缺失的 ID。手工编辑时请保留已有的 `uid` 和 `id` 标记。例如，`note 1:1 A4 1 80 id lead` 将局部标识符固定为 `lead`。同一音型内各个源音符的标识符必须唯一。对于和弦和步进序列，Velto 会为展开的每个音符分配标识符。通过接口移动音符、改变音高或力度时，其 ID 不变。直接修改文本可能改变推算出的 ID，请始终从引擎获取当前值。
 

@@ -206,6 +206,48 @@ pub struct Note {
     pub velocity: u8,
 }
 
+/// A read-only piano roll annotation, positioned in project beats.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PianoMark {
+    pub start: f64,
+    pub length: f64,
+    pub midi: u8,
+    pub rgba: [u8; 4],
+}
+
+pub const MAX_PIANO_MARKS: usize = 256;
+
+/// Half-open interval in zero-based project beats, shared by both editors and the engine.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BeatRange {
+    pub start: f64,
+    pub end: f64,
+}
+
+impl BeatRange {
+    // A decimal beat can round differently after converting a one-based bar:beat
+    // position or adding a duration. Do not create a second sliver at such a cut.
+    pub fn same_beat(a: f64, b: f64) -> bool {
+        (a - b).abs() <= 8. * f64::EPSILON * a.abs().max(b.abs()).max(1.)
+    }
+
+    pub fn within(self, length: f64) -> bool {
+        0. <= self.start
+            && self.start < self.end
+            && self.end <= length
+            && !Self::same_beat(self.start, self.end)
+    }
+
+    pub fn overlaps(self, start: f64, length: f64) -> bool {
+        start < self.end
+            && start + length > self.start
+            && !Self::same_beat(start, self.end)
+            && !Self::same_beat(start + length, self.start)
+    }
+}
+
 /// Indices refer to project tracks. The engine compiles the resolved edges
 /// into DSP nodes. Clients can use the same solo and mute rules for display.
 pub struct Routing {

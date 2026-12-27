@@ -24,8 +24,20 @@ impl Studio {
         if canvas["panel"] != name || !ctx.input(|i| i.pointer.hover_pos().is_some()) {
             canvas["mouse"] = Value::Null;
         }
-        for key in ["mouse", "zoom", "tool", "note_ids"] {
+        for key in [
+            "mouse",
+            "zoom",
+            "tool",
+            "note_ids",
+            "tracks",
+            "clip_uids",
+            "range",
+        ] {
             view[key] = canvas[key].take();
+        }
+        view["notesSelected"] = json!(view["note_ids"].as_array().is_some_and(|v| !v.is_empty()));
+        if let Some(clips) = view["clip_uids"].as_array() {
+            view["clipSelected"] = json!(!clips.is_empty());
         }
         view["track"] = json!(self.state.track);
         view["clip"] = json!(self.state.clip);
@@ -34,23 +46,25 @@ impl Studio {
         view["layout"] = json!(self.desktop.workspace);
         view["snap"] = json!(self.desktop.grid > 0.);
         tap_tempo::remember_press(ctx, &view);
-        let mut result = if self.settings.open || self.file_action.is_some() || self.offline.is_some() {
-            self.extensions.clear_pending();
-            if self.settings.open && ctx.input(|i| i.focused && !i.viewport().close_requested()) {
-                self.extensions.keyboard.suspend(window);
+        let mut result =
+            if self.settings.open || self.file_action.is_some() || self.offline.is_some() {
+                self.extensions.clear_pending();
+                if self.settings.open && ctx.input(|i| i.focused && !i.viewport().close_requested())
+                {
+                    self.extensions.keyboard.suspend(window);
+                } else {
+                    self.extensions.keyboard.cancel(window);
+                }
+                None
+            } else if self.extensions.pending.is_some() {
+                None
             } else {
-                self.extensions.keyboard.cancel(window);
-            }
-            None
-        } else if self.extensions.pending.is_some() {
-            None
-        } else {
-            let result = self.extensions.shortcut(ctx, &self.desktop, &view);
-            if let Some(cmd) = &mut self.extensions.pending {
-                tap_tempo::stamp(ctx, &view, cmd, true);
-            }
-            result
-        };
+                let result = self.extensions.shortcut(ctx, &self.desktop, &view);
+                if let Some(cmd) = &mut self.extensions.pending {
+                    tap_tempo::stamp(ctx, &view, cmd, true);
+                }
+                result
+            };
         if result == Some(TapTempo) {
             let mut cmd = tap_tempo::tap();
             tap_tempo::stamp(ctx, &view, &mut cmd, true);
@@ -90,6 +104,7 @@ impl Studio {
         for event in meta["events"].as_array().into_iter().flatten() {
             let data = &event["data"];
             match data["id"].as_str() {
+                Some("ui.piano_overlay") => self.canvas.set_piano_overlay(data),
                 Some("ui.show_panel") => {
                     if let Some(p) = Panel::ALL.into_iter().find(|p| {
                         data["arguments"]["panel"] == format!("{p:?}").to_ascii_lowercase()

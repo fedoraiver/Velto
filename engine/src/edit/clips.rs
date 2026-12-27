@@ -1,7 +1,7 @@
 use super::{Edit, Text, code, find_clip, find_track, new_id, replace_body};
 use crate::{
     api::{ClipAction, ClipEdit},
-    model::{Clip, Project, Track},
+    model::{BeatRange, Clip, Note, Project, Track},
 };
 
 fn clip_id(project: &Project, track: &Track) -> String {
@@ -37,35 +37,47 @@ pub(super) fn uid_suffix(clip: &Clip, track: &Track, id: &str) -> String {
     }
 }
 
+// The slot for a removed note stays in place so text edits still address its original row.
+fn excerpt(clip: &Clip, start: f64, end: f64) -> Vec<Option<Note>> {
+    let range = BeatRange { start, end };
+    clip.notes
+        .iter()
+        .map(|n| {
+            if !range.overlaps(n.start, n.length) {
+                return None;
+            }
+            let onset = n.start.max(start);
+            let mut note = n.clone();
+            note.start = if BeatRange::same_beat(onset, start) {
+                0.
+            } else {
+                onset - start
+            };
+            if onset != n.start || n.start + n.length > end {
+                note.length = (n.start + n.length).min(end) - onset;
+            }
+            Some(note)
+        })
+        .collect()
+}
+
 fn split(
     mut text: Text,
     project: &Project,
     track: &Track,
     clip: &Clip,
-    bars: u32,
+    cut: f64,
 ) -> Result<Edit, String> {
-    let cut = f64::from(bars * text.beats);
-    if cut >= clip.length {
-        return Err("Split must fall on a bar boundary inside the clip.".into());
+    if !(cut > 0. && cut < clip.length)
+        || BeatRange::same_beat(cut, 0.)
+        || BeatRange::same_beat(cut, clip.length)
+    {
+        return Err("Split must fall strictly inside the clip.".into());
     }
-    let mut left = Vec::new();
-    let mut right = Vec::new();
-    for n in &clip.notes {
-        let end = n.start + n.length;
-        left.push((n.start < cut).then_some(crate::model::Note {
-            length: n.length.min(cut - n.start),
-            ..n.clone()
-        }));
-        if end > cut {
-            right.push(crate::model::Note {
-                start: (n.start - cut).max(0.),
-                length: n.length.min(end - cut),
-                ..n.clone()
-            });
-        }
-    }
-    let p_left = text.revise_pattern(project, clip, bars, &left, false)?;
-    let p_right = text.new_pattern(clip.length as u32 / text.beats - bars, right.iter());
+    let left = excerpt(clip, 0., cut);
+    let right = excerpt(clip, cut, clip.length);
+    let p_left = text.revise_pattern(project, clip, cut, &left, false)?;
+    let p_right = text.new_pattern(clip.length - cut, right.iter().flatten());
     let right_id = clip_id(project, track);
     text.replace(
         clip.line,
@@ -91,6 +103,18 @@ pub fn clip(project: &Project, source: &str, edit: ClipEdit) -> Result<Edit, Str
     if edit.bars.is_some_and(|n| !(1..=4096).contains(&n)) {
         return Err("Clip length must be 1 to 4096 bars.".into());
     }
+    if edit.bars.is_some() && edit.length.is_some() {
+        return Err("Specify either bars or length.".into());
+    }
+    let length = edit
+        .length
+        .or_else(|| edit.bars.map(|bars| f64::from(bars * text.beats)));
+    if length.is_some_and(|n| !(f64::EPSILON..=project.beats()).contains(&n)) {
+        return Err("Clip length must be positive and fit in the project.".into());
+    }
+    if edit.at.is_some() && edit.action != Split || edit.end.is_some() && edit.action != Trim {
+        return Err("Only split accepts at. Only trim accepts end.".into());
+    }
     if let Some(start) = edit.start
         && !(0.0..project.beats()).contains(&start)
     {
@@ -107,7 +131,7 @@ pub fn clip(project: &Project, source: &str, edit: ClipEdit) -> Result<Edit, Str
         }
         let id = clip_id(project, track);
         let start = text.position(edit.start.unwrap_or(0.));
-        let pattern = text.new_pattern(edit.bars.unwrap_or(1), std::iter::empty());
+        let pattern = text.new_pattern(length.unwrap_or(f64::from(text.beats)), std::iter::empty());
         text.insert(
             text.end(track.line),
             format!("  clip {id} {start} {pattern}{}", text.newline),
@@ -116,23 +140,49 @@ pub fn clip(project: &Project, source: &str, edit: ClipEdit) -> Result<Edit, Str
     }
     let clip = find_clip(track, edit.clip.as_deref().ok_or("Specify a clip ID.")?)?;
     if edit.action == Delete {
-        if edit.start.is_some() || edit.bars.is_some() {
+        if edit.start.is_some() || length.is_some() {
             return Err("Delete only accepts track and clip IDs.".into());
         }
         text.replace(clip.line, "");
         return Ok(text.finish(None));
     }
     if edit.action == Split {
-        if edit.start.is_some() {
-            return Err("Use bars to specify the left part of a split.".into());
+        let cut = match (edit.at, length, edit.start) {
+            (Some(at), None, None) => at - clip.start,
+            (None, Some(length), None) => length,
+            _ => return Err("Specify exactly one of at, length or bars for split.".into()),
+        };
+        return split(text, project, track, clip, cut);
+    }
+    if edit.action == Trim {
+        let mut start = edit.start.ok_or("Trim requires start and end.")?;
+        let mut end = edit.end.ok_or("Trim requires start and end.")?;
+        if BeatRange::same_beat(start, clip.start) {
+            start = clip.start;
         }
-        return split(
-            text,
-            project,
-            track,
-            clip,
-            edit.bars.ok_or("Specify the left length in bars.")?,
-        );
+        if BeatRange::same_beat(end, clip.start + clip.length) {
+            end = clip.start + clip.length;
+        }
+        let range = BeatRange { start, end };
+        if length.is_some() || start < clip.start || !range.within(clip.start + clip.length) {
+            return Err(
+                "Trim requires a nonempty [start,end) within the clip and no length.".into(),
+            );
+        }
+        if start != clip.start || end != clip.start + clip.length {
+            let notes = excerpt(clip, start - clip.start, end - clip.start);
+            let pattern = text.revise_pattern(project, clip, end - start, &notes, false)?;
+            text.replace(
+                clip.line,
+                &format!(
+                    "clip {} {} {pattern}{}",
+                    clip.id,
+                    text.position(start),
+                    uid_suffix(clip, track, &clip.id)
+                ),
+            );
+        }
+        return Ok(text.finish(Some((track.id.clone(), Some(clip.id.clone())))));
     }
     let duplicate = edit.action == Duplicate;
     let target = find_track(project, edit.target_track.as_deref().unwrap_or(&track.id))?;
@@ -147,8 +197,7 @@ pub fn clip(project: &Project, source: &str, edit: ClipEdit) -> Result<Edit, Str
     } else {
         clip.start
     });
-    let bars = edit.bars.unwrap_or(clip.length as u32 / text.beats);
-    let length = f64::from(bars * text.beats);
+    let length = length.unwrap_or(clip.length);
     if start + length > project.beats() {
         return Err("Clip extends beyond the end of the project.".into());
     }
@@ -156,21 +205,15 @@ pub fn clip(project: &Project, source: &str, edit: ClipEdit) -> Result<Edit, Str
     let original = code(text.lines[clip.line]);
     let old = without_uid(original);
     let mut placement = if length != clip.length || shift != 0 {
-        let mut notes = Vec::with_capacity(clip.notes.len());
-        for mut n in clip.notes.iter().cloned() {
-            if n.start >= length {
-                notes.push(None);
-                continue;
-            }
+        let mut notes = excerpt(clip, 0., length);
+        for n in notes.iter_mut().flatten() {
             let pitch = i32::from(n.midi) + shift;
             if !(0..=127).contains(&pitch) {
                 return Err("Transposition puts a note outside the MIDI range.".into());
             }
             n.midi = pitch as u8;
-            n.length = n.length.min(length - n.start);
-            notes.push(Some(n));
         }
-        let pattern = text.revise_pattern(project, clip, bars, &notes, duplicate)?;
+        let pattern = text.revise_pattern(project, clip, length, &notes, duplicate)?;
         format!("clip {id} {} {pattern}", text.position(start))
     } else if start == clip.start && id == clip.id {
         old.to_owned()

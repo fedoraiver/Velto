@@ -328,6 +328,7 @@ impl Session {
             ExecuteAction {
                 id,
                 input,
+                preview,
                 arguments,
                 revision,
                 selection,
@@ -338,6 +339,7 @@ impl Session {
                 return self.invoke(automation::Invocation {
                     id,
                     input,
+                    preview: preview.unwrap_or(false),
                     arguments: arguments.unwrap_or_else(|| json!({})),
                     revision,
                     selection,
