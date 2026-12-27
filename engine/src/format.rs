@@ -2,6 +2,7 @@
 mod time_map;
 use crate::model::parameters::{Curve, Parameter, Point};
 use crate::model::{BeatRange, Clip, Note, Project, Sound, Track};
+use crate::plugin_state::{Index, StateRef};
 use std::collections::{HashMap, HashSet};
 use std::str::{FromStr, Lines};
 
@@ -527,7 +528,7 @@ fn track(
     }
 }
 
-fn read(r: &mut Reader, temporary_id: &str) -> Parsed<Project> {
+fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Project> {
     let lines = r.lines.clone();
     if r.next()? != Some("velto") || r.word("version number")? != "1" {
         return Err("The first command must be 'velto 1'.".into());
@@ -581,6 +582,22 @@ fn read(r: &mut Reader, temporary_id: &str) -> Parsed<Project> {
     loop {
         match r.next()? {
             Some(kind @ ("tempo_point" | "meter_point")) => timing.read(r, kind, project.bars)?,
+            Some("plugin_state") => {
+                let id = r.id()?;
+                let state = StateRef {
+                    plugin: r.id()?,
+                    version: r.number("State version", 1, u32::MAX)?,
+                    component: r.word("component reference")?.parse()?,
+                    controller: if r.more() {
+                        Some(r.word("controller reference")?.parse()?)
+                    } else {
+                        None
+                    },
+                };
+                if states.insert(id.clone(), state).is_some() {
+                    return Err(format!("Duplicate plugin instance ID '{id}'."));
+                }
+            }
             Some("section") => {
                 let bar = r.number("Section start bar", 1, project.bars)?;
                 if !sections.insert(bar) {
@@ -724,6 +741,14 @@ pub fn parse(source: &str) -> Result<Project, String> {
 }
 
 pub fn parse_with_id(source: &str, temporary_id: &str) -> Result<Project, String> {
+    parse_document(source, temporary_id).map(|(project, _)| project)
+}
+
+pub(crate) fn parse_with_states(source: &str) -> Parsed<(Project, Index)> {
+    parse_document(source, &crate::identity::fresh())
+}
+
+pub(crate) fn parse_document(source: &str, temporary_id: &str) -> Parsed<(Project, Index)> {
     if source.len() > 4 * 1024 * 1024 {
         return Err("Line 1: Project file exceeds 4 MiB.".into());
     }
@@ -732,7 +757,10 @@ pub fn parse_with_id(source: &str, temporary_id: &str) -> Result<Project, String
         at: 0,
         rest: "",
     };
-    read(&mut r, temporary_id).map_err(|message| format!("Line {}: {message}", r.at.max(1)))
+    let mut states = Index::new();
+    let project = read(&mut r, temporary_id, &mut states)
+        .map_err(|message| format!("Line {}: {message}", r.at.max(1)))?;
+    Ok((project, states))
 }
 
 #[cfg(test)]

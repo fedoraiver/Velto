@@ -13,15 +13,25 @@ const EMPTY: &str = "velto 1\ntitle \"Untitled\"\ntempo 120\nmeter 4/4\nbars 16\
 pub(super) fn write_new(
     path: &Path,
     source: &str,
-    verify: impl FnOnce() -> Outcome<()>,
+    origin: Option<&Path>,
+    verify: impl Fn() -> Outcome<()>,
 ) -> Outcome<()> {
-    format::parse(source).map_err(invalid)?;
+    let (_, states) = format::parse_with_states(source).map_err(invalid)?;
     let parent = path
         .parent()
         .ok_or_else(|| invalid("Missing project directory"))?;
     let mut tmp = NamedTempFile::new_in(parent).map_err(io_error)?;
     tmp.write_all(source.as_bytes()).map_err(io_error)?;
     tmp.as_file().sync_all().map_err(io_error)?;
+    if let Some(origin) = origin
+        && !states.is_empty()
+    {
+        verify()?;
+        if path.try_exists().map_err(io_error)? {
+            return Err(invalid("The destination already exists."));
+        }
+        crate::plugin_state::copy_resources(&states, origin, path).map_err(io_error)?;
+    }
     verify()?;
     tmp.persist_noclobber(path).map_err(|e| io_error(e.error))?;
     Ok(())
@@ -54,15 +64,18 @@ impl Session {
         project_extension(&path)?;
         match &action {
             Action::Open => {}
-            Action::New => write_new(&path, &identity::independent(EMPTY), || Ok(()))?,
+            Action::New => write_new(&path, &identity::independent(EMPTY), None, || Ok(()))?,
             Action::Copy => {
                 self.check(revision)?;
                 if let Some(error) = &self.doc.error {
                     return Err(invalid(error));
                 }
-                return write_new(&path, &identity::independent(&self.doc.source), || {
-                    self.verify_source()
-                });
+                return write_new(
+                    &path,
+                    &identity::independent(&self.doc.source),
+                    Some(&self.path),
+                    || self.verify_source(),
+                );
             }
             Action::Template(id) => self.instantiate_template(revision, id, &path)?,
         }
@@ -85,7 +98,7 @@ impl Session {
         } else {
             identity::fresh()
         };
-        let project = format::parse_with_id(&text, &temporary_id).map_err(invalid)?;
+        let (project, states) = format::parse_document(&text, &temporary_id).map_err(invalid)?;
         self.temporary_id = temporary_id;
         let file = path.to_string_lossy().into_owned();
         let previous = std::mem::replace(&mut self.doc.file, file);
@@ -104,6 +117,7 @@ impl Session {
         self.doc.revision += 1;
         self.undo.clear();
         self.redo.clear();
+        self.plugins.reset(states);
         self.install(project);
         // A preference conflict must never cancel a successful project switch.
         let _ = self

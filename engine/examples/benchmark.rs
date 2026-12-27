@@ -11,6 +11,7 @@ mod engine {
     pub mod format;
     pub mod i18n;
     pub mod identity;
+    pub mod plugin_state;
     pub mod reload;
     pub mod scripts;
     pub mod settings;

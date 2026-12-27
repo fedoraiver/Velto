@@ -8,6 +8,8 @@ mod files;
 mod midi;
 #[path = "session/midi_input.rs"]
 mod midi_input;
+#[path = "session/plugin_history.rs"]
+pub(crate) mod plugin_history;
 #[path = "templates.rs"]
 mod templates;
 #[path = "session/time_map.rs"]
@@ -48,6 +50,10 @@ fn conflict() -> (&'static str, String) {
 }
 enum Change {
     Edit,
+    Plugin {
+        instance: String,
+        state: crate::plugin_state::Snapshot,
+    },
     Undo,
     Redo,
 }
@@ -60,6 +66,7 @@ pub struct Session {
     watcher: Watcher,
     doc: Document,
     temporary_id: String,
+    plugins: plugin_history::Plugins,
     read_error: Option<String>,
     state: Status,
     audio: Option<Audio>,
@@ -93,6 +100,7 @@ impl Session {
                 error: None,
             },
             read_error: None,
+            plugins: Default::default(),
             state: Status::default(),
             audio: None,
             pending_midi: Default::default(),
@@ -137,9 +145,10 @@ impl Session {
             Err(e) => self.doc.error = Some(e),
             Ok(source) => {
                 self.doc.source = source;
-                match format::parse_with_id(&self.doc.source, &self.temporary_id) {
-                    Ok(p) => {
+                match format::parse_document(&self.doc.source, &self.temporary_id) {
+                    Ok((p, states)) => {
                         self.refresh();
+                        self.plugins.reset(states);
                         self.install(p);
                     }
                     Err(e) => self.doc.error = Some(e),
@@ -214,18 +223,21 @@ impl Session {
         if text.starts_with('\u{feff}') {
             text.remove(0);
         }
-        let project = format::parse_with_id(&text, &self.temporary_id).map_err(invalid)?;
+        let (project, states) =
+            format::parse_document(&text, &self.temporary_id).map_err(invalid)?;
         if text == self.doc.source {
             return self.verify_source();
         }
         let mut temp = NamedTempFile::new_in(self.path.parent().unwrap()).map_err(io_error)?;
         temp.write_all(text.as_bytes()).map_err(io_error)?;
         temp.as_file().sync_all().map_err(io_error)?;
+        let prepared = self.prepare_plugin_change(&states, &change)?;
         reload::replace(temp, &self.path, || self.verify_source(), io_error)?;
+        self.plugins.install(states, prepared);
         self.watcher.saved(&text);
         let previous = std::mem::replace(&mut self.doc.source, text);
         match change {
-            Change::Edit => {
+            Change::Edit | Change::Plugin { .. } => {
                 self.redo.clear();
                 if self.doc.error.is_none() {
                     if self.undo.len() >= 20 {

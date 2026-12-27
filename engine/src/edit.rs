@@ -96,7 +96,7 @@ fn project_position(project: &Project, start: f64) -> String {
     format!("{bar}:{beat}")
 }
 
-fn replace_body(line: &str, body: &str) -> String {
+pub(crate) fn replace_body(line: &str, body: &str) -> String {
     if body.is_empty() && !line.contains("//") {
         return String::new();
     }
