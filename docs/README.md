@@ -16,6 +16,8 @@ Velto stores an arrangement in a single `.velto` text file. One running engine o
 | Write a project or call an operation | [User guide](guide.md) | Look up syntax, project templates, operation arguments, and MCP setup. |
 | Run a script from a shortcut or AI client | [Automation](automation.md) | Approve local scripts, inspect the selection and undo a batch. |
 | Track changes across clients | [Events](events.md) | Subscribe, filter by source and recover from a truncated history. |
+| Customize plugin controls | [Adapters](adapters.md) | Register a local adapter and check version and permission matching with offline examples. |
+| Evaluate plugin isolation | [VST3 host design](plugin-host.md) | Exercise timeout and restart handling without loading a plugin. |
 | Manage trusted scripts and macros | [Local packages](packages.md) | Inspect permissions and file digests, install, upgrade or disable packages. |
 | Write a Node.js client | [JavaScript SDK](javascript.md) | Query selections, preview transactions and subscribe to events in a local session. |
 | Measure non-audio code | [Instrumented coverage](coverage.md) · [Performance tests](performance.md) | Check test scope, read line coverage and compare performance with a baseline. |
