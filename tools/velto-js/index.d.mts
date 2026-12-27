@@ -8,7 +8,28 @@ export class VeltoError extends Error {
   readonly revision?: number;
 }
 
+export interface ExportJob {
+  id: number;
+  attempt: number;
+  state: "queued" | "running" | "cancelling" | "cancelled" | "failed" | "completed";
+  priority: number;
+  project: string;
+  revision: number;
+  source: string | null;
+  through_master: boolean;
+  master_gain: number;
+  start: number;
+  end: number;
+  sample_rate: number;
+  first_frame: number;
+  frames: number;
+  written: number;
+  path: string;
+  error: string | null;
+}
+
 export interface Status {
+  exports: ExportJob[];
   beat: number;
   playing: boolean;
   looping: boolean;
@@ -80,7 +101,8 @@ export interface Action {
   inputSchema: Fields;
   permissions: string[];
   when: string;
-  undo: "none" | "session" | "single" | "history" | "external";
+  undo: "none" | "session" | "single" | "history" | "external" | "single_on_apply";
+  apply_permissions?: string[];
   expose_to_mcp: boolean;
   shortcut?: string | null;
   panel?: Json;
@@ -90,7 +112,7 @@ export interface Rows {
   tracks: Track & { clips: number };
   clips: Clip & { track: string; notes: number };
   patterns: { id: string; line: number };
-  notes: Note & { track: string; clip: string; clip_uid: string; pattern: string };
+  notes: Note & { track: string; clip: string; clip_uid: string; pattern: string; project_start: number };
   nodes: {
     id: string; kind: "master" | "source" | "channel"; track?: string;
     sound?: Sound; gain_db?: number; pan?: number; output?: string;
@@ -110,13 +132,23 @@ export interface Capabilities {
   scopes: string[];
   limits: { page: number; edits: number; events: number; event_reads: number; script_event_page: number; concurrent_jobs: number; live_voices: number; export_jobs: number; concurrent_exports: number };
   workers: string[];
+  selection: (keyof Selection)[];
+  script_preview: boolean;
+  piano_overlay: { action: string; permission: string; max_marks: number };
 }
 
-export interface Selection {
+export interface BeatRange { start: number; end: number }
+
+interface Region {
+  tracks?: readonly string[];
+  clip_uids?: readonly string[];
+  range?: BeatRange | null;
+}
+
+export interface Selection extends Region {
   track?: string | null;
   clip?: string | null;
   note_ids?: readonly string[];
-  range?: Json;
 }
 
 export interface Context {
@@ -136,6 +168,8 @@ export interface Context {
 }
 
 export interface ActionOptions {
+  preview?: boolean;
+  input?: { time_us: number; source: "client" | "keyboard" | "pointer" };
   arguments?: Fields;
   revision?: number;
   selection?: Selection;
@@ -144,6 +178,11 @@ export interface ActionOptions {
 }
 
 interface Job {
+  base_revision: number;
+  preview: boolean;
+  edits?: Edit[];
+  export_jobs?: number[];
+  tap_tempo?: Fields;
   change_id: number;
   id: string;
   job: number;
@@ -165,8 +204,8 @@ export type Edit =
       sound?: Sound; position?: number; output?: string;
     }
   | {
-      op: "edit_clip"; action: Change | "split"; track: string; clip?: string;
-      start?: number; bars?: number; target_track?: string; transpose?: number;
+      op: "edit_clip"; action: Change | "split" | "trim"; track: string; clip?: string;
+      at?: number; length?: number; start?: number; bars?: number; target_track?: string; transpose?: number;
     }
   | {
       op: "edit_note"; action: Change | "quantize"; track: string; clip: string;
@@ -227,7 +266,7 @@ export interface VeltoClient {
     fields?: readonly K[]; window?: string; selection?: Selection;
   }): Promise<Pick<Context, K | "revision">>;
   query<E extends keyof Rows, K extends keyof Rows[E] = keyof Rows[E]>(entity: E, options?: {
-    filter?: Partial<Rows[E]>; fields?: readonly K[]; offset?: number; limit?: number;
+    filter?: Partial<Rows[E]> & (E extends "clips" | "notes" ? Region : unknown); fields?: readonly K[]; offset?: number; limit?: number;
   }): Promise<{ revision: number; items: Pick<Rows[E], K>[]; offset: number; total: number }>;
 
   previewTransaction(revision: number, edits: readonly Edit[]): Promise<Preview>;

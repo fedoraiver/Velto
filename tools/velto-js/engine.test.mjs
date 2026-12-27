@@ -171,3 +171,35 @@ test("discover and invoke actions, inspect selected notes and cancel pending job
   assert.equal(completed.change_id, start.change_id);
   assert.equal((await client.get()).revision, page.revision);
 });
+
+test("filter by occurrence and tap in an isolated client window", async t => {
+  const { client, snapshot, project } = await startEngine(t);
+  const { revision } = snapshot;
+  const original = await readFile(project);
+  const [first] = (await client.query("notes", { limit: 1 })).items;
+  const selection = {
+    tracks: [first.track], clip_uids: [first.clip_uid],
+    range: { start: first.project_start, end: first.project_start + first.length },
+  };
+  const page = await client.query("notes", { filter: selection });
+  const ctx = await client.getContext({ selection, fields: ["selection"] });
+  assert.deepEqual(ctx.selection.note_ids, page.items.map(note => note.id));
+  assert.ok(ctx.selection.note_ids.includes(first.id));
+  assert.deepEqual(snapshot.status.exports, []);
+  const options = { window: "node-editor", revision };
+  let estimate;
+  for (let i = 0; i < 5; i++) {
+    estimate = await client.executeAction("velto.tap_tempo", {
+      ...options, input: { source: "client", time_us: i * 500000 },
+    });
+  }
+  assert.equal(estimate.bpm, 120);
+  assert.equal(estimate.count, 5);
+  assert.deepEqual(await readFile(project), original);
+  const applied = await client.executeAction("velto.tap_tempo", {
+    ...options, arguments: { mode: "apply", last_time_us: estimate.last_time_us },
+  });
+  assert.equal(applied.revision, revision + 1);
+  await client.undo(applied.revision);
+  assert.deepEqual(await readFile(project), original);
+});

@@ -77,6 +77,8 @@ if (preview.changed) {
 
 `listActions()` returns the local catalog, including actions kept private from MCP. Inspect `error` for manifest failures and `describeAction(id)` for `inputSchema`, `when` and permissions. Built-ins and macros return their result directly. For a script, pass `{ arguments, selection, revision }` as the second argument using the revision from the selection query. The default invocation origin is `node`.
 
+Use `preview: true` when invoking an edit script to inspect the completed job’s `edits` and `base_revision`. For cross-track selections, supply `tracks`, `clip_uids` and a `range` with `start` and `end` in project beats. To follow the job in [events](events.md), match `change_id`. An Action event uses its ID as `origin` and the client label as `source`.
+
 ```js
 const { actions, error } = await client.listActions();
 if (error) throw new Error(error);

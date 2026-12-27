@@ -77,6 +77,8 @@ if (preview.changed) {
 
 `listActions()` 返回本机操作目录，包括未向 MCP 公开的操作。检查 `error` 了解清单加载错误，通过 `describeAction(id)` 查看 `inputSchema`、`when` 和权限。内置操作和宏直接返回操作结果。调用脚本时，第二个参数传入 `{ arguments, selection, revision }`，使用查询选区时获得的修订号。默认调用来源是 `node`。
 
+调用编辑脚本时可传入 `preview: true`，在任务完成后检查 `edits` 和 `base_revision`。跨轨选择时传入 `tracks`、`clip_uids` 和 `range`，范围的 `start` 和 `end` 使用工程拍位。通过 `change_id` 在[事件](events.zh.md)中跟踪任务。动作事件的 `origin` 为动作 ID，`source` 为客户端标识。
+
 ```js
 const { actions, error } = await client.listActions();
 if (error) throw new Error(error);
