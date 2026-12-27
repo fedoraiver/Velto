@@ -14,6 +14,9 @@ Velto stores an arrangement in a single `.velto` text file. One running engine o
 | Find a control or understand what it changes | [Studio tour](studio.md) | Follow a clip through the arrangement, piano roll, source editor, and Actions panel. |
 | Write a project or call an operation | [User guide](guide.md) | Look up syntax, all 44 operations, JSON arguments, and MCP setup. |
 | Run a script from a shortcut or AI client | [Automation](automation.md) | Approve local scripts, inspect the selection and undo a batch. |
+| Manage trusted scripts and macros | [Local packages](packages.md) | Inspect permissions and file digests, install, upgrade or disable packages. |
+| Write a Node.js client | [JavaScript SDK](javascript.md) | Query selections, preview transactions and subscribe to events in a local session. |
+| Measure non-audio code | [Instrumented coverage](coverage.md) · [Performance tests](performance.md) | Check test scope, read line coverage and compare performance with a baseline. |
 | Find the source for a feature | [Module map](codebase/STRUCTURE.md) | Locate the owning Rust file, key symbols, and related tools. |
 | Understand how an edit reaches the speakers | [Architecture](codebase/ARCHITECTURE.md) | Trace a mute click, external saves, undo, and audio playback. |
 
