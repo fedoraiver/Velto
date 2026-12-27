@@ -2,6 +2,9 @@
 use super::*;
 use std::fs;
 
+#[path = "range_tests.rs"]
+mod ranges;
+
 const SOURCE: &str = r#"velto 1
 title "Working copy"
 meter 4/4

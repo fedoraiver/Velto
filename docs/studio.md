@@ -29,12 +29,14 @@ Use **View** to show a panel or focus its detached window. The default layout pu
 
 | Panel | Controls |
 | --- | --- |
-| Arrangement | **Ctrl+T** adds a track. Drag its header to reorder. Draw in an empty lane to add a clip, or double-click empty space with Select. Drag a clip across tracks to move it, Ctrl-drag to copy, or drag its right edge to resize in whole bars. Shortening a clip trims notes at the new end. Right-click inside a multi-bar clip near an internal bar line to split. |
+| Arrangement | **Ctrl+T** adds a track. Drag its header to reorder. Draw in an empty lane to add a clip, or double-click empty space with Select. Drag a clip across tracks to move it, Ctrl-drag to copy, or drag its right edge to resize on the beat grid. Right-click inside a clip to split it or trim either end at the snapped position. Hold Shift to bypass snapping with the default gestures. |
 | Inspector | Edit the selected track's name, color, sound, gain, pan and output. Adjust clip start, bar count and transposition. Select a note in Piano roll to edit pitch, velocity, start or length. |
 | Steps (F4) | Choose the bar within the clip, steps per beat and lowest MIDI key for the 12 rows. Click a pad to add or remove a note. Right-click for an accent. A dot marks an off-grid onset that toggling the pad preserves. |
 | Mixer (F3) | **M** mutes a track and **S** solos it. Drag the pan knob or gain fader. Double-click either to reset it to zero. Route a track to another track or the master output. The master fader controls session gain for playback and WAV rendering. |
 | Source (F5) | **Validate** checks the local draft. **Save project** submits the text with its starting revision. If the project changed, copy your edits before discarding the draft and merging into the new text. |
 | Actions (F6) | Choose an engine operation, edit its JSON arguments and click **Run**. **Load current values** replaces the arguments with a fresh template. The other columns show the schema and response. |
+
+With **Select**, drag from empty space in Arrangement across lanes or Alt-drag from inside a clip. The rectangle selects notes that overlap the highlighted beats on those tracks. Delete and transpose affect the complete notes, including sustained notes that cross an edge. Duplication shifts them by the range width within each original clip. A change that would exceed any clip boundary fails for the entire selection. Each edit takes one undo step. The arrangement range clears on a new project revision.
 
 In the arrangement or piano roll, **Ctrl+D** duplicates the selection, **Delete** removes it and the up and down arrows transpose by semitones. The piano roll follows selected notes by ID when edits change their order. Deleted notes drop out of the selection.
 

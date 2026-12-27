@@ -1,5 +1,6 @@
 use super::*;
-use crate::model::{Clip, Note, Project, Track};
+use crate::model::Project;
+use selection::{QueryScope, occurrence};
 use std::collections::HashSet;
 
 fn graph(p: &Project) -> Value {
@@ -31,10 +32,6 @@ fn graph(p: &Project) -> Value {
     }
     order.push("master".into());
     json!({"nodes":nodes,"edges":edges,"order":order})
-}
-fn occurrence(t: &Track, c: &Clip, n: &Note) -> Value {
-    json!({"id":n.id,"source_id":n.source_id,"track":t.id,"clip":c.id,"clip_uid":c.uid,
-           "pattern":c.pattern,"start":n.start,"length":n.length,"midi":n.midi,"velocity":n.velocity})
 }
 fn select(obj: &mut Value, fields: &[String]) -> Outcome<()> {
     if let Some(m) = obj.as_object_mut() {
@@ -72,57 +69,14 @@ impl Session {
                     .cloned()
             })
             .unwrap_or(Value::Null);
-        let explicit = selection.is_some();
-        let sel = selection.as_ref().unwrap_or(&view);
-        if explicit
-            && (!sel.is_object()
-                || ["track", "clip"]
-                    .iter()
-                    .any(|k| !sel[*k].is_null() && !sel[*k].is_string()))
-        {
-            return Err(invalid("Expected selection {track,clip,note_ids}"));
-        }
-        let track = sel["track"].as_str().or(self.state.track.as_deref());
-        let clip = sel["clip"].as_str().or_else(|| {
-            if track == self.state.track.as_deref() {
-                self.state.clip.as_deref()
-            } else {
-                None
-            }
+        let fallback = (selection.is_none() && view.is_null()).then(|| {
+            json!({
+                "track":self.state.track,"clip":self.state.clip
+            })
         });
-        let mut notes = Vec::new();
-        let mut ids = HashSet::new();
-        if !sel["note_ids"].is_null() {
-            for id in sel["note_ids"]
-                .as_array()
-                .ok_or_else(|| invalid("Expected note_ids array"))?
-            {
-                if !ids.insert(id.as_str().ok_or_else(|| invalid("Expected a note ID"))?) {
-                    return Err(invalid("Duplicate note ID"));
-                }
-            }
-        }
-        if let Some(t) = p.and_then(|p| p.tracks.iter().find(|t| Some(t.id.as_str()) == track)) {
-            if let Some(c) = t.clips.iter().find(|c| Some(c.id.as_str()) == clip) {
-                if !ids.is_empty() {
-                    notes.extend(
-                        c.notes
-                            .iter()
-                            .filter(|n| ids.contains(n.id.as_str()))
-                            .map(|n| occurrence(t, c, n)),
-                    );
-                }
-            } else if clip.is_some() {
-                return Err(invalid("Unknown selected clip"));
-            }
-        } else if track.is_some() || clip.is_some() {
-            return Err(invalid("Unknown selected track"));
-        }
-        if ids.len() != notes.len() {
-            return Err(invalid("A selected note is missing from the clip"));
-        }
+        let resolved = selection::resolve(p, selection.or(fallback), &view)?;
         let mut ctx = json!({"revision":revision,"project":p.map(|p|json!({"id":self.doc.file,"title":p.title,"tempo":p.tempo,"meter":p.meter,"bars":p.bars,"sections":p.sections})),
-            "transport":self.state,"selection":{"track":track,"clip":clip,"notes":notes,"note_ids":sel["note_ids"].as_array().cloned().unwrap_or_default(),"range":sel["range"]},
+            "transport":self.state,"selection":resolved,
             "ui":view,"graph":null,"trigger":{"origin":origin,"window":view["window"],"panel":view["panel"]},
             "capabilities":capabilities(),"events":{"cursor":self.automation.cursor}});
         if fields.is_none_or(|v| v.iter().any(|s| s == "graph")) {
@@ -148,6 +102,12 @@ impl Session {
         if filter.as_ref().is_some_and(|v| !v.is_object()) {
             return Err(invalid("Expected a filter object"));
         }
+        let mut filter = filter;
+        let scope = if matches!(entity, "notes" | "clips") {
+            QueryScope::take(filter.get_or_insert_with(|| json!({})), self.project()?)?
+        } else {
+            QueryScope::default()
+        };
         let mut total = 0;
         let mut items = Vec::new();
         let mut emit = |mut row: Value| -> Outcome<()> {
@@ -186,6 +146,13 @@ impl Session {
             "tracks" | "clips" | "patterns" | "notes" => {
                 let mut seen = HashSet::new();
                 for t in &self.project()?.tracks {
+                    if scope
+                        .tracks
+                        .as_ref()
+                        .is_some_and(|ids| !ids.contains(&t.id))
+                    {
+                        continue;
+                    }
                     if entity == "tracks" {
                         emit(
                             json!({"id":t.id,"name":t.name,"sound":t.sound,"color":t.color,"gain_db":t.gain_db,"pan":t.pan,"solo":t.solo,"mute":t.mute,"output":t.output,"clips":t.clips.len()}),
@@ -193,6 +160,16 @@ impl Session {
                         continue;
                     }
                     for c in &t.clips {
+                        if scope
+                            .clip_uids
+                            .as_ref()
+                            .is_some_and(|ids| !ids.contains(&c.uid))
+                            || scope
+                                .range
+                                .is_some_and(|range| !range.overlaps(c.start, c.length))
+                        {
+                            continue;
+                        }
                         match entity {
                             "clips" => emit(
                                 json!({"track":t.id,"id":c.id,"uid":c.uid,"pattern":c.pattern,"start":c.start,"length":c.length,"notes":c.notes.len()}),
@@ -204,7 +181,12 @@ impl Session {
                             }
                             _ => {
                                 for n in &c.notes {
-                                    emit(occurrence(t, c, n))?;
+                                    if scope
+                                        .range
+                                        .is_none_or(|r| r.overlaps(c.start + n.start, n.length))
+                                    {
+                                        emit(occurrence(t, c, n))?;
+                                    }
                                 }
                             }
                         }
@@ -231,8 +213,13 @@ pub(super) fn condition(ctx: &Value, when: &str) -> Outcome<()> {
             .as_array()
             .is_some_and(|v| !v.is_empty())
     );
-    keys["clipSelected"] = json!(!ctx["selection"]["clip"].is_null());
-    keys["trackSelected"] = json!(!ctx["selection"]["track"].is_null());
+    for (key, ids) in [("clipSelected", "clip_uids"), ("trackSelected", "tracks")] {
+        keys[key] = json!(
+            ctx["selection"][ids]
+                .as_array()
+                .is_some_and(|v| !v.is_empty())
+        );
+    }
     keys["playing"] = ctx["transport"]["playing"].clone();
     keys["hasProject"] = json!(!ctx["project"].is_null());
     if !crate::model::conditions::evaluate(when, &keys).map_err(invalid)? {

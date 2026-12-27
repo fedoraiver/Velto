@@ -2,6 +2,7 @@
 mod context;
 mod events;
 mod registry;
+mod selection;
 
 use super::{Command, Outcome, PathBuf, Session, Value, api, invalid, json};
 use crate::scripts;
@@ -40,6 +41,8 @@ const PERMISSIONS: &[&str] = &[
 pub(super) fn capabilities() -> Value {
     json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
     "query":["tracks","clips","patterns","notes","nodes","actions"],"scopes":["instance","pattern"],
+    "selection":selection::FIELDS,"script_preview":true,
+    "piano_overlay":{"action":"ui.piano_overlay","permission":"ui.write","max_marks":crate::model::MAX_PIANO_MARKS},
     "limits":{"page":500,"edits":8192,"events":512,"concurrent_jobs":4},"workers":["python"]})
 }
 fn denied() -> (&'static str, String) {
@@ -52,6 +55,7 @@ fn has(info: &Value, permission: &str) -> bool {
 }
 pub(super) struct Invocation {
     pub id: String,
+    pub preview: bool,
     pub arguments: Value,
     pub revision: Option<u64>,
     pub selection: Option<Value>,
@@ -159,6 +163,7 @@ impl Session {
     pub(super) fn invoke(&mut self, input: Invocation) -> Outcome<Value> {
         let Invocation {
             id,
+            preview,
             arguments,
             revision,
             selection,
@@ -168,6 +173,9 @@ impl Session {
         } = input;
         let mcp = origin == "mcp";
         let info = self.automation.describe(&id, mcp)?;
+        if preview && info["kind"] != "script" {
+            return Err(invalid("Action preview requires a script."));
+        }
         if let Some(r) = revision {
             self.check(r)?;
         }
@@ -236,7 +244,7 @@ impl Session {
             ctx["trigger"] = json!({"origin":origin});
         }
         if let Some(view) = ctx.get_mut("ui").and_then(Value::as_object_mut) {
-            for k in ["track", "clip", "note_ids", "range"] {
+            for &k in selection::FIELDS {
                 view.remove(k);
             }
         }
@@ -245,8 +253,8 @@ impl Session {
         let worker =
             scripts::launch(source.clone(), ctx, arguments, entry.timeout).map_err(invalid)?;
         self.automation.next += 1;
-        let status =
-            json!({"job":self.automation.next,"id":id,"state":"running","revision":revision});
+        let status = json!({"job":self.automation.next,"id":id,"state":"running",
+            "revision":revision,"base_revision":revision,"preview":preview});
         if self.automation.jobs.len() >= 64
             && let Some(i) = self.automation.jobs.iter().position(|t| t.worker.is_none())
         {
@@ -271,20 +279,27 @@ impl Session {
         }
         Ok(result)
     }
-    fn complete(&mut self, t: &Task, reply: &mut Value) -> Outcome<()> {
-        let revision = t.status["revision"].as_u64().unwrap();
+    fn complete(&mut self, t: &mut Task, reply: &mut Value) -> Outcome<()> {
+        let revision = t.status["base_revision"].as_u64().unwrap();
         self.check(revision)?;
         let id = t.status["id"].as_str().unwrap();
         let mut edits: Vec<Value> =
             serde_json::from_value(reply["edits"].take()).map_err(|e| invalid(e.to_string()))?;
         let calls = reply["actions"].as_array().ok_or_else(denied)?;
         let mut ui = Vec::new();
+        let mut overlay = None;
         let mut transport = None;
         for call in calls {
             let action = call["id"].as_str().ok_or_else(denied)?;
             let arguments = &call["arguments"];
             match action {
                 "ui.show_panel" | "ui.set_tool" if has(&t.info, "ui.write") => ui.push(call),
+                "ui.piano_overlay" if has(&t.info, "ui.write") => {
+                    if overlay.is_some() {
+                        return Err(invalid("Set the piano overlay only once per action."));
+                    }
+                    overlay = Some(selection::piano_marks(arguments, self.project()?)?);
+                }
                 _ => {
                     let target = self.automation.describe(action, t.origin == "mcp")?;
                     let op = target["handler"].as_str().ok_or_else(denied)?;
@@ -326,6 +341,23 @@ impl Session {
                 }
             }
         }
+        if overlay.is_some() && !edits.is_empty() {
+            return Err(invalid("Send piano marks separately from project edits."));
+        }
+        if t.status["preview"] == true {
+            if transport.is_some() || !ui.is_empty() || overlay.is_some() {
+                return Err(invalid("Preview accepts only project edits."));
+            }
+            if !edits.is_empty() {
+                if !has(&t.info, "project.write") {
+                    return Err(denied());
+                }
+                self.transaction(revision, edits.clone(), true)?;
+            }
+            // Retain the exact proposal, never a full project per completed job.
+            t.status["edits"] = Value::Array(edits);
+            return Ok(());
+        }
         if !edits.is_empty() {
             if !has(&t.info, "project.write") {
                 return Err(denied());
@@ -339,6 +371,14 @@ impl Session {
         }
         if let Some(cmd) = transport {
             self.run_command(cmd)?;
+        }
+        if let Some(marks) = overlay {
+            self.automation.emit(
+                "ui",
+                id,
+                json!({"id":"ui.piano_overlay","window":t.window,
+                "revision":revision,"arguments":{"marks":marks}}),
+            );
         }
         for call in ui {
             self.automation.emit(
@@ -368,7 +408,7 @@ impl Session {
             t.worker = None;
             let result = result.map_err(|msg| ("worker", msg)).and_then(|mut reply| {
                 t.status["logs"] = reply["logs"].take();
-                self.complete(&t, &mut reply)?;
+                self.complete(&mut t, &mut reply)?;
                 t.status["result"] = reply["result"].take();
                 Ok(())
             });

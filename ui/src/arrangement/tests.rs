@@ -76,6 +76,7 @@ struct Harness {
     canvas: Canvas,
     piano: bool,
     viewport: Rect,
+    rectangles: Vec<(Rect, Color32)>,
 }
 
 impl Harness {
@@ -88,6 +89,7 @@ impl Harness {
             canvas: Canvas::default(),
             piano,
             viewport: Rect::NOTHING,
+            rectangles: Vec::new(),
         };
         h.frame(vec![]);
         h.frame(vec![]);
@@ -112,6 +114,14 @@ impl Harness {
             };
         });
         output.textures_delta.clear();
+        self.rectangles = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Rect(r) => Some((r.rect, r.fill)),
+                _ => None,
+            })
+            .collect();
         command
     }
     fn point(&self, beat: f32, y: f32) -> Pos2 {
@@ -144,6 +154,91 @@ impl Harness {
         let height = self.viewport.height();
         22. + (height - 30. - height * 0.18) * 0.5
     }
+}
+
+#[test]
+fn piano_marks_use_project_beats_and_never_become_edit_targets() {
+    let mut h = Harness::new(true);
+    let color = Color32::from_rgb(23, 42, 198);
+    h.canvas
+        .set_piano_overlay(&json!({"revision":3,"arguments":{"marks":[
+            {"start":6.5,"length":0.5,"midi":60,"rgba":[23,42,198,255]}
+        ]}}));
+    h.frame(vec![]);
+    let pt = h.point(2.75, h.middle_c());
+    assert!(
+        h.rectangles
+            .iter()
+            .any(|(r, c)| *c == color && r.contains(pt))
+    );
+    h.button(pt, true);
+    // A mark behaves like empty space. The harness inspects the command without sending it.
+    let click = h.button(pt, false).unwrap();
+    assert_eq!(click["op"], "seek");
+    assert!((click["beat"].as_f64().unwrap() - 6.75).abs() < 1e-5);
+    assert!(h.canvas.delete_notes(&h.doc, &h.status).is_none());
+    h.doc.revision += 1;
+    h.frame(vec![]);
+    assert!(!h.rectangles.iter().any(|(_, c)| *c == color));
+}
+
+#[test]
+fn arrangement_marquee_publishes_exact_ids_and_submits_one_transaction() {
+    let mut h = Harness::new(false);
+    let tracks = &mut h.doc.project.as_mut().unwrap().tracks;
+    let mut other = tracks[0].clips[0].clone();
+    other.uid = "other:a".into();
+    for note in &mut other.notes {
+        note.id = format!("other:a:{}", note.id);
+    }
+    tracks[1].clips.push(other);
+    h.status.clip = None;
+    let from = h.point(3.75, 50.);
+    let to = h.point(5., 113.);
+    assert!(h.button(from, true).is_none());
+    assert!(h.frame(vec![Event::PointerMoved(to)]).is_none());
+    assert!(h.button(to, false).is_none());
+    let ctx = h.canvas.context(&h.doc, &h.status);
+    assert_eq!(ctx["range"], json!({"start":3.75,"end":5.0}));
+    assert_eq!(ctx["tracks"], json!(["keys", "other"]));
+    assert_eq!(ctx["clip_uids"], json!(["test-clip", "other:a"]));
+    assert_eq!(ctx["note_ids"], json!(["note-0", "other:a:note-0"]));
+    let cmd = h.canvas.transpose(&h.doc, &h.status, 1).unwrap();
+    assert_eq!(cmd["op"], "transaction");
+    assert_eq!(cmd["revision"], 3);
+    assert_eq!(cmd["edits"].as_array().unwrap().len(), 2);
+    for i in 0..2 {
+        let edit = &cmd["edits"][i];
+        assert_eq!(edit["op"], "edit_note");
+        assert_eq!(edit["track"], ctx["tracks"][i]);
+        assert_eq!(edit["clip"], ctx["clip_uids"][i]);
+        assert_eq!(edit["note_id"], ctx["note_ids"][i]);
+        assert!(edit.get("revision").is_none());
+        assert_eq!(edit["midi"], 61);
+    }
+    assert_eq!(
+        h.canvas.duplicate(&h.doc, &h.status).unwrap()["edits"][1]["start"],
+        1.25
+    );
+    assert_eq!(
+        h.canvas.delete_notes(&h.doc, &h.status).unwrap()["edits"][0]["action"],
+        "delete"
+    );
+    h.doc.revision += 1;
+    assert!(h.canvas.delete(&h.doc, &h.status).is_none());
+    assert!(h.canvas.context(&h.doc, &h.status)["range"].is_null());
+}
+
+#[test]
+fn clip_resize_uses_fractional_beats() {
+    let mut h = Harness::new(false);
+    let cmd = h.drag(
+        h.point(8., 53.) - vec2(4., 0.),
+        h.point(6.75, 53.) - vec2(4., 0.),
+    );
+    assert_eq!(cmd["action"], "update");
+    assert_eq!(cmd["length"], 2.75);
+    assert!(cmd.get("bars").is_none());
 }
 
 #[test]
@@ -214,6 +309,10 @@ fn marquee_targets_multiple_notes_and_clears_on_revision_change() {
     assert!(h.button(to, false).is_none());
     let delete = h.canvas.delete(&h.doc, &h.status).unwrap();
     assert_eq!(delete["note_ids"], json!(["note-0", "note-1"]));
+    let view = h.canvas.context(&h.doc, &h.status);
+    assert!((view["range"]["start"].as_f64().unwrap() - 4.1).abs() < 1e-5);
+    assert!((view["range"]["end"].as_f64().unwrap() - 6.1).abs() < 1e-5);
+    assert_eq!(view["note_ids"], delete["note_ids"]);
     let moved = h.drag(
         h.point(0.2, y),
         h.point(0.7, y - Theme::default().piano_row),

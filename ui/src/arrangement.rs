@@ -1,4 +1,5 @@
 //! The two editors draw optimistic drag previews, then send one revisioned command on release.
+mod marquee;
 mod piano;
 #[cfg(test)]
 mod tests;
@@ -6,6 +7,7 @@ mod timeline;
 
 use crate::{theme::Theme, tr};
 use egui::*;
+use marquee::NoteChange;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use timeline::{Geometry, Timeline, View};
@@ -53,6 +55,8 @@ pub struct Canvas {
     piano_focus: bool,
     opened: Option<(String, String)>,
     selection: piano::Selection,
+    marquee: Option<marquee::Marquee>,
+    piano_overlay: Option<(u64, Vec<velto_protocol::PianoMark>)>,
 }
 
 fn selected<'a>(doc: &'a Document, status: &Status) -> Option<(&'a Track, &'a Clip)> {
@@ -115,7 +119,15 @@ impl Canvas {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        json!({"panel":self.hovered_panel,"mouse":self.mouse,"zoom":self.zoom_factor.max(1.),"tool":tool,"note_ids":note_ids})
+        let mut view = json!({"panel":self.hovered_panel,"mouse":self.mouse,"zoom":self.zoom_factor.max(1.),"tool":tool,"note_ids":note_ids,
+            "range": self.selection.range(doc,status)});
+        if let Some(m) = &self.marquee
+            && m.revision == doc.revision
+            && let Some(project) = &doc.project
+        {
+            m.context(project, &mut view);
+        }
+        view
     }
 
     fn extension_menu(&mut self, ui: &mut Ui) {
@@ -131,16 +143,31 @@ impl Canvas {
         }
     }
     pub fn delete_notes(&self, doc: &Document, s: &Status) -> Option<Value> {
+        if let Some(m) = &self.marquee {
+            return m.request(doc, NoteChange::Delete);
+        }
         let (track, clip) = selected(doc, s)?;
         let indices = self.selection.indices(doc, s);
         (!indices.is_empty())
             .then(|| piano::note_request(doc.revision, "delete", track, clip, indices))
     }
     pub fn delete_clip(&self, doc: &Document, s: &Status) -> Option<Value> {
+        if let Some(m) = &self.marquee {
+            return m.request(doc, NoteChange::Delete);
+        }
         let (track, clip) = selected(doc, s)?;
         Some(clip_request(doc.revision, "delete", track, clip))
     }
-    fn selected_action(&self, doc: &Document, status: &Status, action: &str) -> Option<Value> {
+    fn selected_action(
+        &self,
+        doc: &Document,
+        status: &Status,
+        change: NoteChange,
+    ) -> Option<Value> {
+        if let Some(m) = &self.marquee {
+            return m.request(doc, change);
+        }
+        let action = change.action();
         let (track, clip) = selected(doc, status)?;
         if self.piano_focus {
             let notes = self.selection.indices(doc, status);
@@ -160,15 +187,18 @@ impl Canvas {
     }
 
     pub fn delete(&self, doc: &Document, status: &Status) -> Option<Value> {
-        self.selected_action(doc, status, "delete")
+        self.selected_action(doc, status, NoteChange::Delete)
     }
 
     pub fn duplicate(&self, doc: &Document, status: &Status) -> Option<Value> {
-        self.selected_action(doc, status, "duplicate")
+        self.selected_action(doc, status, NoteChange::Duplicate)
     }
 
     pub fn transpose(&self, doc: &Document, status: &Status, semitones: i16) -> Option<Value> {
-        let mut request = self.selected_action(doc, status, "update")?;
+        let mut request = self.selected_action(doc, status, NoteChange::Transpose(semitones))?;
+        if self.marquee.is_some() {
+            return Some(request);
+        }
         if self.piano_focus {
             let index = self.selected_note(doc, status)?;
             let midi = i16::from(selected(doc, status)?.1.notes[index].midi) + semitones;
@@ -195,6 +225,7 @@ impl Canvas {
 
     pub fn clear_note_selection(&mut self) {
         self.selection = Default::default();
+        self.marquee = None;
         self.piano_focus = false;
     }
 
@@ -234,6 +265,13 @@ impl Canvas {
             })
             .inner?;
         draw_tracks(&t, project, status, theme, zh);
+        if self
+            .marquee
+            .as_ref()
+            .is_some_and(|m| m.revision != doc.revision)
+        {
+            self.marquee = None;
+        }
         self.selection.refresh(doc, status);
         if let Some(pos) = t.hover {
             self.hovered_panel = "arrangement";
@@ -262,9 +300,24 @@ impl Canvas {
             ui.set_cursor_icon(icon);
         }
         if let Some(g) = t.gesture {
-            self.clear_note_selection();
             let target = hit(&t, project, g.origin);
+            let selecting = self.tool == Tool::Select
+                && g.drag
+                && (matches!(target, Hit::Space(_))
+                    || g.modifiers.alt && matches!(target, Hit::Clip(..)));
+            if !selecting && g.origin.y >= t.body.top() {
+                self.clear_note_selection();
+            }
             match target {
+                _ if selecting => {
+                    let area = marquee::Marquee::drag(&t, project, doc.revision, g);
+                    if g.commit {
+                        self.clear_note_selection();
+                        self.marquee = area;
+                    } else if let Some(m) = area {
+                        m.draw(&t, theme);
+                    }
+                }
                 Hit::Toggle(track, field, active) if g.commit && !g.drag => {
                     result = Some(
                         json!({"op":"set_track","track":track.id,"revision":doc.revision,(field):!active}),
@@ -319,18 +372,12 @@ impl Canvas {
                         let delta = f64::from((g.point.x - g.origin.x) / t.scale);
                         if resize {
                             ui.set_cursor_icon(CursorIcon::ResizeHorizontal);
-                            let max = ((project.beats() - clip.start) / t.bar).floor().max(1.);
-                            let bars =
-                                ((clip.length + delta) / t.bar).round().clamp(1., max) as u32;
-                            request["bars"] = json!(bars);
-                            ghost(
-                                &t,
-                                t.row_at(g.origin.y),
-                                clip.start,
-                                bars as f64 * t.bar,
-                                theme,
-                            );
-                            if g.commit && (clip.length - bars as f64 * t.bar).abs() > 1e-8 {
+                            let max = project.beats() - clip.start;
+                            let length = (t.snapped(clip.start + clip.length + delta) - clip.start)
+                                .clamp((1. / 960_f64).min(max), max);
+                            request["length"] = json!(length);
+                            ghost(&t, t.row_at(g.origin.y), clip.start, length, theme);
+                            if g.commit && (clip.length - length).abs() > 1e-8 {
                                 result = Some(request);
                             }
                         } else {
@@ -359,7 +406,9 @@ impl Canvas {
                 _ => (),
             }
         }
-        if t.response.secondary_clicked() {
+        if let Some(m) = &self.marquee {
+            m.draw(&t, theme);
+        } else if t.response.secondary_clicked() {
             self.clear_note_selection();
         }
         if let Some(pos) = t.menu {
@@ -377,11 +426,22 @@ impl Canvas {
                             if menu_item(ui,zh,"Duplicate clip") {
                                 result = Some(clip_request(doc.revision,"duplicate",track,clip));
                             }
-                            let split = ((t.beat(pos.x)-clip.start)/t.bar).round() as u32;
-                            if split > 0 && (split as f64)*t.bar < clip.length && menu_item(ui,zh,"Split at nearest bar") {
-                                let mut request = clip_request(doc.revision,"split",track,clip);
-                                request["bars"] = json!(split);
-                                result = Some(request);
+                            let at = t.snapped(t.beat(pos.x));
+                            let end = clip.start + clip.length;
+                            if at > clip.start && at < end {
+                                if menu_item(ui,zh,"Split here") {
+                                    let mut request = clip_request(doc.revision,"split",track,clip);
+                                    request["at"] = json!(at);
+                                    result = Some(request);
+                                }
+                                for (label,start,end) in [("Trim start here",at,end),("Trim end here",clip.start,at)] {
+                                    if menu_item(ui,zh,label) {
+                                        let mut request = clip_request(doc.revision,"trim",track,clip);
+                                        request["start"] = json!(start);
+                                        request["end"] = json!(end);
+                                        result = Some(request);
+                                    }
+                                }
                             }
                             if menu_item(ui,zh,"Delete clip") {
                                 result = Some(clip_request(doc.revision,"delete",track,clip));

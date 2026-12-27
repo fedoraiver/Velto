@@ -50,7 +50,9 @@ do {
 $task | ConvertTo-Json -Depth 6
 ```
 
-A job number confirms that work started. Check the final state, result, logs, and error. To cancel a running job, send its number to `cancel_action`. On a revision conflict, read the selection and revision again before retrying. Stop the example engine with Ctrl+C in the first terminal.
+A job number confirms that work started. Check the final state, result, logs, and error. `base_revision` records the launch revision. On completion, `revision` reports the current project revision. To cancel a running job, send its number to `cancel_action`. On a revision conflict, read the selection and revision again before retrying. Stop the example engine with Ctrl+C in the first terminal.
+
+For a script preview, pass `preview: true` to `execute_action`. The trusted script runs once. The engine validates its project edits and returns them in the completed job's `edits` without saving. Preview rejects requests for transport or UI effects. It cannot prevent effects outside the SDK. For a nonempty proposal, pass the job's `revision` and `edits` to `preview_transaction` to inspect the text, then to `transaction` to commit the exact batch. Discarding a proposal requires no undo.
 
 ## Choose what to install
 
@@ -88,10 +90,21 @@ def run(ctx, velocity=96):
     return {"count": len(notes)}
 ```
 
-- **Inspect the snapshot.** Use `ctx.revision`, `ctx.selection`, `ctx.project`, `ctx.transport`, `ctx.mixer`, `ctx.graph`, `ctx.ui`, `ctx.trigger`, `ctx.capabilities`, and `ctx.events` as available. Use a note's `id` to address that instance. Its `source_id` refers to the underlying pattern note.
+- **Inspect the snapshot.** Use `ctx.revision`, `ctx.selection`, `ctx.project`, `ctx.transport`, `ctx.mixer`, `ctx.graph`, `ctx.ui`, `ctx.trigger`, `ctx.capabilities`, and `ctx.events` as available. Use a note's `id` to address that instance. Its `source_id` refers to the underlying pattern note. With `selection.read`, `ctx.selection.notes` freezes the selected occurrences across tracks at launch. Use each note's `track`, `clip_uid` and `id` for instance edits, `project_start` for alignment and `start` for clip-relative edits. Use `scope="pattern"` only for intentional shared edits. Group repeated references by `source_id` before changing each source once. See [selection and time ranges](guide.md).
 - **Propose edits.** Within a transaction use `tx.update_note`, `tx.add_note`, `tx.delete_note`, `tx.set_track`, `tx.route`, or `tx.edit(op, **fields)`. An exception rolls back that block. Nested blocks are unsupported. The worker returns all successful blocks as one proposed batch, which the engine checks before saving.
 - **Schedule actions.** `ctx.actions.invoke("velto.seek", beat=4)` and `ctx.actions.seek(4)` enqueue the same request. Other helpers include `play()`, `pause()`, `stop()`, and `select(track, clip)`. For desktop changes, `ctx.ui.show_panel(panel)` and `ctx.ui.set_tool(tool)` request UI actions. These calls are deferred and require the corresponding permissions.
 - **Report results.** Use `ctx.log(message)` or `print()`. The [worker](../engine/src/scripts.rs) returns up to 64 log entries of 512 characters each. The engine discards uncommitted script edits on failure, cancellation, or timeout.
+
+**Draw a read-only reference.** A script with `selection.read` and `ui.write` can mark selected notes behind the editable piano roll. Each mark uses project beats, a MIDI pitch and four RGBA bytes. The script chooses the notes and colors. The desktop shows one overlay of up to 256 marks. A new request replaces it, an empty list clears it and a new revision hides it. Marks cannot be selected or edited. Send this UI request separately from project edits and previews.
+
+```python
+def run(ctx):
+    marks = [
+        dict(start=n.project_start, length=n.length, midi=n.midi, rgba=[90, 150, 220, 90])
+        for n in ctx.selection.notes[:256]
+    ]
+    ctx.actions.invoke("ui.piano_overlay", marks=marks)
+```
 
 The worker accepts up to 256 KiB of source, a 32 MiB request, and a 1 MiB response. A response can propose at most 4,096 edits and 64 deferred actions. Engine validation can impose tighter limits. The worker uses the standard library and the embedded SDK. Its isolated interpreter skips site packages and project-directory imports.
 

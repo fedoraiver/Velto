@@ -50,7 +50,9 @@ do {
 $task | ConvertTo-Json -Depth 6
 ```
 
-收到任务号表示任务已启动。请查看最终状态、结果、日志和错误。向 `cancel_action` 传入正在运行的任务号，可以取消任务。如果出现版本冲突，请重新读取选区和版本后再试。回到第一个终端按 Ctrl+C 可以停止示例引擎。
+收到任务号表示任务已启动。请查看最终状态、结果、日志和错误。`base_revision` 记录启动时的版本，任务完成后 `revision` 表示当时的工程版本。向 `cancel_action` 传入正在运行的任务号，可以取消任务。如果出现版本冲突，请重新读取选区和版本后再试。回到第一个终端按 Ctrl+C 可以停止示例引擎。
+
+预览脚本时，向 `execute_action` 传入 `preview: true`。受信脚本运行一次，引擎校验其工程编辑，并在已完成任务的 `edits` 中返回这些编辑，不写入文件。预览会拒绝播放控制或界面操作请求，无法阻止 SDK 之外的副作用。若编辑列表非空，将任务的 `revision` 和 `edits` 传给 `preview_transaction` 查看文本，再传给 `transaction` 提交同一批编辑。放弃预览无需撤销。
 
 ## 选择要安装的操作
 
@@ -88,10 +90,21 @@ def run(ctx, velocity=96):
     return {"count": len(notes)}
 ```
 
-- **查看快照。** 可按权限使用 `ctx.revision`、`ctx.selection`、`ctx.project`、`ctx.transport`、`ctx.mixer`、`ctx.graph`、`ctx.ui`、`ctx.trigger`、`ctx.capabilities` 和 `ctx.events`。音符的 `id` 定位当前实例，`source_id` 指向底层音型中的音符。
+- **查看快照。** 可按权限使用 `ctx.revision`、`ctx.selection`、`ctx.project`、`ctx.transport`、`ctx.mixer`、`ctx.graph`、`ctx.ui`、`ctx.trigger`、`ctx.capabilities` 和 `ctx.events`。音符的 `id` 定位当前实例，`source_id` 指向底层音型中的音符。 授予 `selection.read` 后，`ctx.selection.notes` 会固定脚本启动时跨轨选中的音符实例。用各音符的 `track`、`clip_uid` 和 `id` 编辑实例，用 `project_start` 对齐工程拍位，用 `start` 编辑片段内拍位。有意修改共享音型时才使用 `scope="pattern"`。先按 `source_id` 对重复引用分组，确保每个源音符只改一次。详见[选区和时间范围](guide.zh.md)。
 - **提出编辑。** 在事务中使用 `tx.update_note`、`tx.add_note`、`tx.delete_note`、`tx.set_track`、`tx.route` 或 `tx.edit(op, **fields)`。抛出异常会回滚当前事务块。不支持嵌套事务。脚本进程把所有成功的事务块合为一批编辑建议，由引擎校验后保存。
 - **安排操作。** `ctx.actions.invoke("velto.seek", beat=4)` 与 `ctx.actions.seek(4)` 会提交相同的请求。其他辅助方法有 `play()`、`pause()`、`stop()` 和 `select(track, clip)`。要操作桌面界面，可以通过 `ctx.ui.show_panel(panel)` 和 `ctx.ui.set_tool(tool)` 提交请求。这些调用会延后执行，并且需要相应权限。
 - **报告结果。** 使用 `ctx.log(message)` 或 `print()`。[脚本进程](../engine/src/scripts.rs)最多返回 64 条日志，每条最多 512 个字符。任务失败、取消或超时时，引擎会丢弃未提交的脚本编辑。
+
+**绘制只读参考标记。** 拥有 `selection.read` 和 `ui.write` 权限的脚本可以在钢琴卷帘中可编辑音符的下方画出选中的参考音符。每个标记使用工程拍位、MIDI 音高和四个 RGBA 字节。脚本自行选择音符与颜色。桌面端显示一个最多包含 256 个标记的叠加层。新请求会替换原有标记，空列表可清空标记，工程版本变化后标记会隐藏。标记不能被选中或编辑。请将此界面请求与工程编辑、预览分开提交。
+
+```python
+def run(ctx):
+    marks = [
+        dict(start=n.project_start, length=n.length, midi=n.midi, rgba=[90, 150, 220, 90])
+        for n in ctx.selection.notes[:256]
+    ]
+    ctx.actions.invoke("ui.piano_overlay", marks=marks)
+```
 
 脚本进程接受的源码最大为 256 KiB，请求最大为 32 MiB，响应最大为 1 MiB。每次响应最多可提出 4,096 项编辑和 64 个延后执行的操作。引擎校验可能采用更严格的限制。脚本可使用标准库和内嵌 SDK。隔离的解释器不会从第三方包目录或工程目录导入模块。
 

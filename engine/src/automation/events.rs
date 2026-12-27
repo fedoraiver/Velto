@@ -171,11 +171,8 @@ impl Runtime {
         let focus_changed = focused
             && (self.focus.as_ref() != Some(&window)
                 || prev.is_none_or(|v| v["panel"] != view["panel"]));
-        let selection_changed = prev.is_none_or(|v| {
-            v["note_ids"] != view["note_ids"]
-                || v["clip"] != view["clip"]
-                || v["track"] != view["track"]
-        });
+        let selection_changed =
+            prev.is_none_or(|v| selection::FIELDS.iter().any(|&k| v[k] != view[k]));
         if focused {
             self.focus = Some(window.clone());
         }

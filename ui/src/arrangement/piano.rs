@@ -1,7 +1,7 @@
 use super::timeline::Gesture;
 use super::*;
 use std::collections::HashSet;
-use velto_protocol::Note;
+use velto_protocol::{BeatRange, Note};
 
 // An expanded note's index is valid only for the document and placement it came from.
 #[derive(Default)]
@@ -12,9 +12,18 @@ pub(super) struct Selection {
     ids: Vec<usize>,
     stable: Vec<String>,
     placement: String,
+    range: Option<BeatRange>,
 }
 
 impl Selection {
+    pub(super) fn range(&self, doc: &Document, status: &Status) -> Option<BeatRange> {
+        self.range.filter(|_| {
+            self.revision == doc.revision
+                && status.track.as_ref() == Some(&self.track)
+                && status.clip.as_ref() == Some(&self.clip)
+        })
+    }
+
     pub(super) fn refresh(&mut self, doc: &Document, status: &Status) {
         if self.stable.is_empty() || doc.revision == self.revision {
             return;
@@ -50,6 +59,7 @@ impl Selection {
     }
 
     fn set(&mut self, revision: u64, track: &Track, clip: &Clip, ids: Vec<usize>) {
+        self.range = None;
         self.revision = revision;
         self.track.clone_from(&track.id);
         self.clip.clone_from(&clip.id);
@@ -83,12 +93,24 @@ pub(super) fn note_request(
 }
 
 impl Canvas {
+    pub fn set_piano_overlay(&mut self, data: &Value) {
+        if let Some(revision) = data["revision"].as_u64()
+            && let Ok(marks) = serde_json::from_value::<Vec<velto_protocol::PianoMark>>(
+                data["arguments"]["marks"].clone(),
+            )
+            && marks.len() <= velto_protocol::MAX_PIANO_MARKS
+        {
+            self.piano_overlay = (!marks.is_empty()).then_some((revision, marks));
+        }
+    }
+
     pub fn selected_note(&self, doc: &Document, status: &Status) -> Option<usize> {
         self.selection.indices(doc, status).first().copied()
     }
 
     pub fn select_all(&mut self, doc: &Document, status: &Status) {
         if let Some((track, clip)) = selected(doc, status) {
+            self.marquee = None;
             self.piano_focus = true;
             self.selection
                 .set(doc.revision, track, clip, (0..clip.notes.len()).collect());
@@ -96,8 +118,17 @@ impl Canvas {
     }
 
     pub fn quantize(&self, doc: &Document, status: &Status, grid: f64) -> Option<Value> {
+        if grid <= 0. {
+            return None;
+        }
+        if let Some(m) = &self.marquee {
+            return m.request(doc, NoteChange::Quantize(grid));
+        }
         let (track, clip) = selected(doc, status)?;
-        if grid <= 0. || clip.notes.is_empty() {
+        if clip.notes.is_empty()
+            || (self.selection.range(doc, status).is_some()
+                && self.selection.indices(doc, status).is_empty())
+        {
             return None;
         }
         let mut request = note_request(
@@ -122,7 +153,8 @@ impl Canvas {
     ) -> Option<Value> {
         let Some((track, clip)) = selected(doc, status) else {
             self.opened = None;
-            self.clear_note_selection();
+            self.selection = Selection::default();
+            self.piano_focus = false;
             let (r, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
             ui.painter().rect_filled(r, 0, theme.bg);
             ui.painter_at(r).text(
@@ -181,7 +213,12 @@ impl Canvas {
                 "x":pos.x,"y":pos.y});
         }
         let ids = self.selection.indices(doc, status);
-        draw(&t, track, clip, ids, theme, zh);
+        let overlay = self
+            .piano_overlay
+            .as_ref()
+            .filter(|(r, _)| *r == doc.revision)
+            .map_or(&[][..], |(_, marks)| marks.as_slice());
+        draw(&t, track, clip, ids, theme, zh, overlay);
         let mut result = t.transport(clip.start, status, theme);
         if let Some(pos) = t.hover {
             ui.set_cursor_icon(match hit(&t, clip, pos) {
@@ -198,6 +235,9 @@ impl Canvas {
         if let Some(g) = t.gesture {
             self.piano_focus = true;
             let target = hit(&t, clip, g.origin);
+            if !matches!(target, Target::None) {
+                self.marquee = None;
+            }
             match target {
                 Target::Note(index, part) => {
                     let mut indices = ids.to_vec();
@@ -252,6 +292,10 @@ impl Canvas {
                 }
                 Target::Space if g.drag => {
                     let marquee = Rect::from_two_pos(g.origin, t.body.clamp(g.point));
+                    let range = BeatRange {
+                        start: clip.start + t.beat(marquee.left()),
+                        end: clip.start + t.beat(marquee.right()),
+                    };
                     let p = t.p.with_clip_rect(t.body);
                     p.rect_filled(marquee, 0, theme.accent.gamma_multiply(0.10));
                     p.rect_stroke(marquee, 0, (1., theme.accent), StrokeKind::Inside);
@@ -261,7 +305,11 @@ impl Canvas {
                         HashSet::new()
                     };
                     for (i, note) in clip.notes.iter().enumerate() {
-                        if marquee.intersects(note_rect(&t, note)) {
+                        let rect = note_rect(&t, note);
+                        if range.overlaps(clip.start + note.start, note.length)
+                            && marquee.top() < rect.bottom()
+                            && rect.top() < marquee.bottom()
+                        {
                             indices.insert(i);
                             ghost(&t, note, theme);
                         }
@@ -270,6 +318,9 @@ impl Canvas {
                         let mut indices = Vec::from_iter(indices);
                         indices.sort_unstable();
                         self.selection.set(doc.revision, track, clip, indices);
+                        if !g.modifiers.shift && range.start < range.end {
+                            self.selection.range = Some(range);
+                        }
                     }
                 }
                 Target::Space if g.commit => {
@@ -547,7 +598,15 @@ fn preview_change(
     dt.abs() > 1e-8 || dp != 0 || dl.abs() > 1e-8 || dv != 0
 }
 
-fn draw(t: &Timeline, track: &Track, clip: &Clip, ids: &[usize], theme: &Theme, zh: bool) {
+fn draw(
+    t: &Timeline,
+    track: &Track,
+    clip: &Clip,
+    ids: &[usize],
+    theme: &Theme,
+    zh: bool,
+    overlay: &[velto_protocol::PianoMark],
+) {
     let selected: HashSet<_> = ids.iter().copied().collect();
     let hover = t.hover.map(|p| hit(t, clip, p));
     let key_range = Rect::from_min_max(pos2(t.view.left(), t.body.top()), t.body.left_bottom());
@@ -619,6 +678,33 @@ fn draw(t: &Timeline, track: &Track, clip: &Clip, ids: &[usize], theme: &Theme, 
         );
     }
     t.ruler(theme);
+    // Paint behind real notes. Hit testing, marquee selection and velocity bars
+    // always use the actual clip alone.
+    let visible = BeatRange {
+        start: clip.start,
+        end: clip.start + clip.length,
+    };
+    for mark in overlay {
+        if mark.midi <= 127 && visible.overlaps(mark.start, mark.length) {
+            let start = (mark.start - clip.start).max(0.);
+            let end = (mark.start + mark.length - clip.start).min(clip.length);
+            let r = note_rect(
+                t,
+                &Note {
+                    start,
+                    length: end - start,
+                    midi: mark.midi,
+                    ..Default::default()
+                },
+            );
+            let [r8, g, b, a] = mark.rgba;
+            grid.rect_filled(
+                r,
+                theme.radius.min(3),
+                Color32::from_rgba_unmultiplied(r8, g, b, a),
+            );
+        }
+    }
     for (i, n) in clip.notes.iter().enumerate() {
         let r = note_rect(t, n);
         if r.right() < t.body.left() || r.left() > t.body.right() {

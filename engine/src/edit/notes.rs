@@ -7,6 +7,15 @@ use crate::{
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 impl Text<'_> {
+    fn pattern_header(&self, id: &str, length: f64) -> String {
+        let beats = f64::from(self.beats);
+        if length % beats == 0. {
+            format!("pattern {id} {}", length / beats)
+        } else {
+            format!("pattern {id} beats {length}")
+        }
+    }
+
     fn note_body(&self, n: &Note) -> String {
         format!(
             "note {} {} {} {} id {}",
@@ -20,7 +29,7 @@ impl Text<'_> {
 
     pub(super) fn new_pattern<'a>(
         &mut self,
-        bars: u32,
+        length: f64,
         notes: impl Iterator<Item = &'a Note>,
     ) -> String {
         if self.patterns.is_empty() {
@@ -34,7 +43,8 @@ impl Text<'_> {
         let id = new_id("pattern", self.patterns.iter().map(String::as_str));
         self.patterns.insert(id.clone());
         let nl = self.newline;
-        let mut block = format!("pattern {id} {bars}{nl}");
+        let mut block = self.pattern_header(&id, length);
+        block.push_str(nl);
         for note in notes {
             block.push_str(&format!("  {}{nl}", self.note_body(note)));
         }
@@ -54,7 +64,7 @@ impl Text<'_> {
         &mut self,
         project: &Project,
         clip: &Clip,
-        bars: u32,
+        length: f64,
         notes: &[Option<Note>],
         copy: bool,
     ) -> Result<String, String> {
@@ -69,24 +79,24 @@ impl Text<'_> {
             .flat_map(|t| &t.clips)
             .any(|c| c.pattern_line == clip.pattern_line && c.line != clip.line);
         if copy || options || shared {
-            return Ok(self.new_pattern(bars, notes.iter().flatten()));
+            return Ok(self.new_pattern(length, notes.iter().flatten()));
         }
-        self.write_pattern(clip, bars, notes)?;
+        self.write_pattern(clip, length, notes)?;
         Ok(clip.pattern.clone())
     }
 
     fn write_pattern(
         &mut self,
         clip: &Clip,
-        bars: u32,
+        length: f64,
         notes: &[Option<Note>],
     ) -> Result<(), String> {
         let header = clip.pattern_line;
         let end = self.end(header);
         let (_, rows) = format::pattern_data(&self.lines[header..=end].concat(), self.beats)?;
-        let resize = f64::from(bars * self.beats) != clip.length;
+        let resize = length != clip.length;
         if resize {
-            self.replace(header, &format!("pattern {} {bars}", clip.pattern));
+            self.replace(header, &self.pattern_header(&clip.pattern, length));
         }
         // A chord or step can contribute multiple notes in non-contiguous sorted positions.
         // Expand only lines that actually changed, retaining their indentation and comments.
@@ -363,11 +373,10 @@ pub fn note_batch(project: &Project, source: &str, edits: &[NoteEdit]) -> Result
         for n in notes.iter().flatten() {
             validate(n, target.length)?;
         }
-        let bars = target.length as u32 / text.beats;
         if first.scope.as_deref() == Some("pattern") {
-            text.write_pattern(target, bars, &notes)?;
+            text.write_pattern(target, target.length, &notes)?;
         } else {
-            let pattern = text.revise_pattern(project, clip, bars, &notes, false)?;
+            let pattern = text.revise_pattern(project, clip, target.length, &notes, false)?;
             if pattern != clip.pattern {
                 text.replace(
                     clip.line,
