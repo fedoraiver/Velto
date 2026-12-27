@@ -91,6 +91,7 @@ def run(ctx, velocity=96):
 - **查看快照。** 可按权限使用 `ctx.revision`、`ctx.selection`、`ctx.project`、`ctx.transport`、`ctx.mixer`、`ctx.graph`、`ctx.ui`、`ctx.trigger`、`ctx.capabilities` 和 `ctx.events`。音符的 `id` 定位当前实例，`source_id` 指向底层音型中的音符。
 - **提出编辑。** 在事务中使用 `tx.update_note`、`tx.add_note`、`tx.delete_note`、`tx.set_track`、`tx.route` 或 `tx.edit(op, **fields)`。抛出异常会回滚当前事务块。不支持嵌套事务。脚本进程把所有成功的事务块合为一批编辑建议，由引擎校验后保存。
 - **安排操作。** `ctx.actions.invoke("velto.seek", beat=4)` 与 `ctx.actions.seek(4)` 会提交相同的请求。其他辅助方法有 `play()`、`pause()`、`stop()` 和 `select(track, clip)`。要操作桌面界面，可以通过 `ctx.ui.show_panel(panel)` 和 `ctx.ui.set_tool(tool)` 提交请求。这些调用会延后执行，并且需要相应权限。
+- **工程模板。** 授予 `templates.read` 后，`ctx.templates` 会列出脚本启动时可用的模板 ID。要创建并打开工程，还需授予 `files.write`，然后调用 `ctx.actions.invoke("velto.new_from_template", id="Band", path="first.velto")`。调用 `ctx.actions.invoke("velto.save_template", id="Band")` 保存模板需要 `project.read` 和 `templates.write`。这两种文件操作都要单独提交。引擎会检查任务启动时的版本号。请在切换工程后用单独的动作执行初始化编辑。
 - **报告结果。** 使用 `ctx.log(message)` 或 `print()`。[脚本进程](../engine/src/scripts.rs)最多返回 64 条日志，每条最多 512 个字符。任务失败、取消或超时时，引擎会丢弃未提交的脚本编辑。
 
 脚本进程接受的源码最大为 256 KiB，请求最大为 32 MiB，响应最大为 1 MiB。每次响应最多可提出 4,096 项编辑和 64 个延后执行的操作。引擎校验可能采用更严格的限制。脚本可使用标准库和内嵌 SDK。隔离的解释器不会从第三方包目录或工程目录导入模块。

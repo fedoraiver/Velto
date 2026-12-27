@@ -132,7 +132,7 @@ The CLI accepts `velto [--port N] <operation> [JSON|-]`. The argument defaults t
 
 ### Operation reference
 
-All three clients share 43 operations. Run `describe` to get the name, description, and JSON Schema for each operation in `result.tools`. A `?` marks an optional argument in the table.
+All three clients share the same operations. Run `describe` to get the name, description, and JSON Schema for each operation in `result.tools`. A `?` marks an optional argument in the table.
 
 | Operation | Arguments | Successful `result` or effect |
 | --- | --- | --- |
@@ -154,6 +154,9 @@ All three clients share 43 operations. Run `describe` to get the name, descripti
 | `new_project` | `revision, path` | Create and switch to a new 16-bar project. |
 | `open_project` | `revision, path` | Validate and open an existing project for all connected clients. |
 | `save_copy` | `revision, path` | Save a validated copy and keep the current project open. |
+| `save_template` | `revision, id` | Save the current project source under a new template name. |
+| `list_templates` | None | Return the sorted array of template IDs in `templates`. |
+| `new_from_template` | `revision, id, path` | Validate a template and open an independent copy at an unused `.velto` path. |
 | `source` | None | Returns `source`, `revision`, and `error`. Use this before editing. |
 | `status` | None | Returns `revision` and `status`. |
 | `sync` | `since?, view?, cursor?, catalog?` | Returns the same fields as `get`. When `since` matches the current revision, `document` is `null`. The response still includes `revision`, `status`, `settings`, `settings_file`, and `settings_error`. Omit `since` or supply a different revision to get the full document. |
@@ -236,6 +239,14 @@ $preview.result.source
 To accept the preview, send the same request with `$batch | & $velto transaction -`. Both responses include `revision`, `preview`, `changed`, `count`, and `status`. Preview reports the current revision. Committing changed text advances it once. If the file changes between calls, fetch a new snapshot before retrying.
 
 A request accepts 1–8,192 edits. Group consecutive ID-based updates by clip and scope so the engine can apply them in one pass. Staging is limited to 128 passes, 64 MiB of cumulative source text, and two million expanded notes across passes.
+
+### Project templates
+
+1. Set up the tracks, sounds, routing and mix you want to reuse. Save any Source draft, then choose **File → Save as template**. The name is the stable template ID. Use letters, numbers, hyphens, underscores and internal spaces, up to 120 UTF-8 bytes. Saving leaves the current file, revision and undo history unchanged.
+2. Choose **File → New from template**, select the name and enter an unused path such as `first.velto`. Use an absolute path or a path relative to the current project directory without `..` components. Press Esc to cancel. **File → New project** still starts a blank project.
+3. Repeat with `second.velto`. Each file has its own copy of the full source, including comments and object IDs. Edits in one file leave the other file, the template and the original project unchanged. Creating a project switches all clients and clears undo and redo. Undo cannot remove a template or a project file.
+
+The engine stores `project-<id>.velto-template` files in the `templates` directory beside the active settings file. Choose another settings directory for a separate collection. The engine never overwrites a template. If a name or destination is taken, choose another. A stale revision, a missing or invalid template, or a failed write leaves the current project open. Templates contain project text only. They cannot grant permissions or launch scripts. Run any [trusted initialization action](automation.md) separately after creation.
 
 ### Project files, MIDI, and WAV
 

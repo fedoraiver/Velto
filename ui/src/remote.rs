@@ -22,7 +22,7 @@ pub enum Event {
     },
     Automation(Value),
     Snapshot(Option<Box<Document>>, Status),
-    Response(Value),
+    Response(String, Value),
     DeskSaved(Value),
     Offline(String),
 }
@@ -162,11 +162,12 @@ fn connected(
         }
         match requests.recv_timeout(Duration::from_millis(delay)) {
             Ok((request, autosave)) => {
+                let op = request["op"].as_str().unwrap_or_default().to_owned();
                 let response = client.request(request)?;
                 let event = if autosave {
                     Event::DeskSaved(response)
                 } else {
-                    Event::Response(response)
+                    Event::Response(op, response)
                 };
                 if events.send(event).is_err() {
                     return Ok(());

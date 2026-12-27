@@ -12,7 +12,7 @@ Velto stores an arrangement in a single `.velto` text file. One running engine o
 | --- | --- | --- |
 | Open a project for the first time | [Quick start](../README.md) | Start the engine and GUI, change the tempo, and check the playhead. |
 | Find a control or understand what it changes | [Studio tour](studio.md) | Follow a clip through the arrangement, piano roll, source editor, and Actions panel. |
-| Write a project or call an operation | [User guide](guide.md) | Look up syntax, all 43 operations, JSON arguments, and MCP setup. |
+| Write a project or call an operation | [User guide](guide.md) | Look up syntax, project templates, operation arguments, and MCP setup. |
 | Run a script from a shortcut or AI client | [Automation](automation.md) | Approve local scripts, inspect the selection and undo a batch. |
 | Find the source for a feature | [Module map](codebase/STRUCTURE.md) | Locate the owning Rust file, key symbols, and related tools. |
 | Understand how an edit reaches the speakers | [Architecture](codebase/ARCHITECTURE.md) | Trace a mute click, external saves, undo, and audio playback. |

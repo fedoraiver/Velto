@@ -41,6 +41,7 @@ In the arrangement or piano roll, **Ctrl+D** duplicates the selection, **Delete*
 ## Manage files and preferences
 
 - **File** lets you create or open a project, revisit recent files and save a copy without switching projects. Relative paths start in the current project folder. Switching projects clears the session history for all connected clients. Save or discard any draft first.
+- Use **File → Save as template** to name a reusable snapshot. Choose **File → New from template**, select the name, enter a new `.velto` path and click **Create project**. Use **File → New project** for a blank project.
 - **Import MIDI** replaces the current arrangement and can be undone. **Export MIDI** writes note data. **Export WAV** renders audio in the background. Check the status bar for progress or errors. Choose a new path for each export.
 - **Settings → Appearance** controls colors, font size, spacing, corners, track and key heights, the velocity lane and mixer dimensions. Copy the theme as JSON or paste it and use **Apply JSON**.
 - **Settings → Toolbar** lets you add, remove and reorder actions. **Mouse** controls zoom direction, right-click erase, double-click drawing, Shift snap bypass and drag sensitivity.

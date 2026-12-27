@@ -170,6 +170,9 @@ struct Studio {
     error: bool,
     file_action: Option<Action>,
     file_path: String,
+    template_ids: Option<Vec<String>>,
+    template_id: String,
+    template_revision: u64,
 }
 impl Studio {
     fn fail(&mut self, s: String) {
@@ -244,7 +247,14 @@ impl Studio {
                         );
                     }
                 }
-                Event::Response(reply) => {
+                Event::Response(op, reply) => {
+                    if op == "list_templates" && self.file_action == Some(Action::NewFromTemplate) {
+                        self.template_ids =
+                            serde_json::from_value(reply["result"]["templates"].clone()).ok();
+                        if self.template_ids.is_none() {
+                            self.file_action = None;
+                        }
+                    }
                     if let Some(tasks) = reply["result"]["tasks"].as_array() {
                         self.extensions.tasks = tasks.clone();
                     }
@@ -256,6 +266,8 @@ impl Studio {
                             .to_string()
                     } else if reply["result"]["valid"] == true {
                         tr(self.settings.zh, "Valid project")
+                    } else if op == "save_template" {
+                        tr(self.settings.zh, "Template saved")
                     } else {
                         String::new()
                     };
