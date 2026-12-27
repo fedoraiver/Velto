@@ -2,6 +2,7 @@
 mod graph;
 #[cfg(test)]
 mod graph_tests;
+pub(crate) mod live;
 mod wav;
 use graph::{BLOCK, Graph, Stereo};
 pub(crate) use wav::{Export, start_export};
@@ -10,9 +11,10 @@ use crate::model::{Project, Sound, Status};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
+use triple_buffer::{Input, Output, TripleBuffer, triple_buffer};
 
 const MAX_VOICES: usize = 64;
 
@@ -24,6 +26,7 @@ fn frame_at(seconds: f64, rate: f64) -> u64 {
     (seconds * rate).round() as u64
 }
 
+#[derive(Clone, Copy)]
 struct Note {
     start: u64,
     end: u64,
@@ -33,6 +36,16 @@ struct Note {
 }
 
 impl Note {
+    fn new(start: u64, end: u64, midi: u8, velocity: u8, sound: Sound, rate: f64) -> Self {
+        Self {
+            start,
+            end,
+            cycles_per_frame: 440. * 2f64.powf((midi as f64 - 69.) / 12.) / rate,
+            gain: 0.18 * (velocity as f32 / 127.) * std::f32::consts::FRAC_1_SQRT_2,
+            sound,
+        }
+    }
+
     fn sample(&self, frame: u64, rate: f64) -> f32 {
         let age = frame - self.start;
         let phase = (age as f64 * self.cycles_per_frame).fract() as f32;
@@ -124,12 +137,17 @@ impl Playback {
 
     /// Split on exact sample boundaries even if a single block crosses a loop
     /// more than once. No audio-device assumptions enter the graph scheduler.
-    fn render(&mut self, rate: f64, mut out: &mut [Stereo]) {
+    fn render(&mut self, rate: f64, out: &mut [Stereo]) {
+        self.mix(rate, out, None);
+    }
+
+    fn mix(&mut self, rate: f64, mut out: &mut [Stereo], mut live: Option<&mut live::Voices>) {
         self.graph.begin_block(out.len(), rate);
         while self.playing && !out.is_empty() {
             let frames = (self.loop_end - self.frame).min(BLOCK as u64) as usize;
             let (part, rest) = out.split_at_mut(frames.min(out.len()));
-            self.graph.render(self.frame, rate, part);
+            self.graph
+                .render(Some(self.frame), rate, part, live.as_deref_mut());
             self.frame += part.len() as u64;
             if self.frame == self.loop_end {
                 if self.looping {
@@ -141,7 +159,13 @@ impl Playback {
             }
             out = rest;
         }
-        out.fill([0.; 2]);
+        if let Some(voices) = live.filter(|v| v.active()) {
+            for part in out.chunks_mut(BLOCK) {
+                self.graph.render(None, rate, part, Some(voices));
+            }
+        } else {
+            out.fill([0.; 2]);
+        }
     }
 
     #[cfg(test)]
@@ -152,65 +176,28 @@ impl Playback {
     }
 }
 
-// One replaceable slot, not a queue. The callback swaps out its old score so
-// that the next UI update (or shutdown) frees it outside the audio callback.
-#[derive(Default)]
-struct Mailbox {
-    slot: Playback,
-    pending: bool,
+// A plan owns its own return path. Publishing a replacement immediately
+// switches the reader to its initial state, so a late block from an older
+// plan cannot overwrite a seek or copy meters in the wrong track order.
+#[derive(Clone)]
+struct Report {
     position: f64,
     playing: bool,
-    peaks: [f32; 2],
+    active: bool,
+    peaks: Stereo,
     tracks: Vec<Stereo>,
 }
 
-#[derive(Default)]
-struct Shared {
-    mailbox: Mutex<Mailbox>,
-    failed: AtomicBool,
-}
-
-impl Shared {
-    fn publish(&self, mut plan: Playback, rate: f64) {
-        let tracks = vec![[0.; 2]; plan.graph.peaks().len()];
-        let mut m = self.mailbox.lock().unwrap();
-        m.tracks = tracks;
-        m.position = plan.frame as f64 / rate;
-        m.playing = plan.playing;
-        if !m.playing {
-            m.peaks = [0.; 2];
-        }
-        std::mem::swap(&mut m.slot, &mut plan);
-        m.pending = true;
-    }
-
-    fn take_update(&self, playback: &mut Playback) -> bool {
-        if let Ok(mut m) = self.mailbox.try_lock()
-            && m.pending
-        {
-            std::mem::swap(playback, &mut m.slot);
-            m.pending = false;
-            return true;
-        }
-        false
-    }
-
-    fn report(&self, playback: &Playback, rate: f64, peaks: [f32; 2]) {
-        if let Ok(mut m) = self.mailbox.try_lock()
-            && !m.pending
-        {
-            m.position = playback.frame as f64 / rate;
-            m.playing = playback.playing;
-            m.peaks = if playback.playing { peaks } else { [0.; 2] };
-            m.tracks.copy_from_slice(playback.graph.peaks());
-        }
-    }
+struct Plan {
+    playback: Playback,
+    reports: Input<Report>,
 }
 
 /// The device swaps plans only before a block. Crossfade hot edits and seeks
 /// from the previous rendered frame without retaining or dropping the old graph.
 struct Device {
-    plan: Playback,
+    plans: Output<Option<Plan>>,
+    live: live::Voices,
     buffer: [Stereo; BLOCK],
     last: Stereo,
     from: Stereo,
@@ -219,20 +206,8 @@ struct Device {
 }
 
 impl Device {
-    fn new() -> Self {
-        Self {
-            plan: Playback::default(),
-            buffer: [[0.; 2]; BLOCK],
-            last: [0.; 2],
-            from: [0.; 2],
-            fade: 0.,
-            peaks: [0.; 2],
-        }
-    }
-
     fn write<T: SizedSample + FromSample<f32>>(
         &mut self,
-        feed: &Shared,
         out: &mut [T],
         channels: usize,
         rate: f64,
@@ -241,11 +216,17 @@ impl Device {
             let count = block.len() / channels;
             let release = (-6. * count as f32 / rate as f32).exp();
             self.peaks = self.peaks.map(|x| x * release);
-            if feed.take_update(&mut self.plan) {
+            let changed = self.plans.update();
+            let Some(Plan { playback, reports }) = self.plans.output_buffer_mut() else {
+                block.fill(T::EQUILIBRIUM);
+                continue;
+            };
+            if changed {
                 self.from = self.last;
                 self.fade = if self.last == [0.; 2] { 0. } else { 1. };
             }
-            self.plan.render(rate, &mut self.buffer[..count]);
+            self.live.begin_block(&playback.graph, changed, rate);
+            playback.mix(rate, &mut self.buffer[..count], Some(&mut self.live));
             for (frame, &new) in block.chunks_exact_mut(channels).zip(&self.buffer) {
                 self.fade = (self.fade - 1. / (rate as f32 * 0.004)).max(0.);
                 for (i, sample) in new.into_iter().enumerate() {
@@ -260,29 +241,60 @@ impl Device {
                     frame[2..].fill(T::EQUILIBRIUM);
                 }
             }
-            feed.report(&self.plan, rate, self.peaks);
+            let report = reports.input_buffer_mut();
+            report.position = playback.frame as f64 / rate;
+            report.playing = playback.playing;
+            report.active = playback.playing || self.live.active();
+            report.peaks = if report.active { self.peaks } else { [0.; 2] };
+            report.tracks.copy_from_slice(playback.graph.peaks());
+            reports.publish();
         }
     }
 }
 
 pub struct Audio {
     _stream: Option<cpal::Stream>,
-    shared: Arc<Shared>,
+    plans: Input<Option<Plan>>,
+    reports: Option<Output<Report>>,
+    pub(crate) live: live::Input,
+    failed: Arc<AtomicBool>,
     rate: f64,
 }
 
 impl Audio {
-    #[cfg(test)]
-    pub fn without_device(rate: f64) -> (Self, impl FnMut()) {
+    fn pair(rate: f64) -> (Self, Device) {
+        let (plans, receiver) = TripleBuffer::default().split();
+        let (live, voices) = live::queue(rate);
         let audio = Self {
             _stream: None,
-            shared: Arc::default(),
+            plans,
+            reports: None,
+            live,
+            failed: Arc::default(),
             rate,
         };
-        let feed = audio.shared.clone();
-        let mut device = Device::new();
-        let step = move || device.write(&feed, &mut [0f32; 2], 2, rate);
-        (audio, step)
+        let device = Device {
+            plans: receiver,
+            live: voices,
+            buffer: [[0.; 2]; BLOCK],
+            last: [0.; 2],
+            from: [0.; 2],
+            fade: 0.,
+            peaks: [0.; 2],
+        };
+        (audio, device)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn input_only() -> Self {
+        // Leave the event queue unconsumed. No device, callback or rendering.
+        Self::pair(48000.).0
+    }
+
+    #[cfg(test)]
+    pub fn without_device(rate: f64) -> (Self, impl FnMut()) {
+        let (audio, mut device) = Self::pair(rate);
+        (audio, move || device.write(&mut [0f32; 2], 2, rate))
     }
 
     pub fn new() -> Result<Self, String> {
@@ -310,45 +322,57 @@ impl Audio {
     ) -> Result<Self, String> {
         let rate = config.sample_rate as f64;
         let channels = config.channels as usize;
-        let shared = Arc::new(Shared::default());
-        let feed = shared.clone();
-        let error = shared.clone();
-        let mut renderer = Device::new();
+        let (mut audio, mut renderer) = Self::pair(rate);
+        let error = audio.failed.clone();
         let stream = device
             .build_output_stream(
                 config,
-                move |out: &mut [T], _| renderer.write(&feed, out, channels, rate),
+                move |out: &mut [T], _| renderer.write(out, channels, rate),
                 move |e| {
                     if !matches!(
                         e.kind(),
                         cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied
                     ) {
-                        error.failed.store(true, Ordering::Relaxed);
+                        error.store(true, Ordering::Relaxed);
                     }
                 },
                 None,
             )
             .map_err(|e| e.to_string())?;
         stream.play().map_err(|e| e.to_string())?;
-        Ok(Self {
-            _stream: Some(stream),
-            shared,
-            rate,
-        })
+        audio._stream = Some(stream);
+        Ok(audio)
     }
 
-    pub fn update(&self, p: &Project, state: &Status) -> Result<(), String> {
-        let plan = Playback::project(p, state, self.rate)?;
-        self.shared.publish(plan, self.rate);
+    pub fn update(&mut self, p: &Project, state: &Status) -> Result<(), String> {
+        let playback = Playback::project(p, state, self.rate)?;
+        self.live.reconcile(p);
+        let (reports, reader) = triple_buffer(&Report {
+            position: playback.frame as f64 / self.rate,
+            playing: playback.playing,
+            active: playback.playing,
+            peaks: [0.; 2],
+            tracks: vec![[0.; 2]; p.tracks.len()],
+        });
+        self.reports = Some(reader);
+        self.plans.write(Some(Plan { playback, reports }));
         Ok(())
     }
 
-    pub fn meters(&self, status: &mut Status) {
-        let mailbox = self.shared.mailbox.lock().unwrap();
-        status.peaks = mailbox.peaks;
+    pub fn refresh(&mut self, status: &mut Status, project: &Project) {
+        let Some(reader) = &mut self.reports else {
+            return;
+        };
+        let report = reader.read();
+        // Opening a live stream at rest must not round a seek to a device frame.
+        if status.playing || report.playing {
+            status.beat = (report.position / project.seconds_per_beat()).min(project.beats());
+        }
+        status.playing = report.playing;
+        status.peaks = report.peaks;
         status.track_peaks.clear();
-        if mailbox.playing {
-            status.track_peaks.extend_from_slice(&mailbox.tracks);
+        if report.active {
+            status.track_peaks.extend_from_slice(&report.tracks);
         }
     }
 
@@ -357,14 +381,8 @@ impl Audio {
         frame_at(position, self.rate) >= frame_at(length, self.rate)
     }
 
-    pub fn position(&self) -> f64 {
-        self.shared.mailbox.lock().unwrap().position
-    }
-    pub fn playing(&self) -> bool {
-        self.shared.mailbox.lock().unwrap().playing
-    }
     pub fn failed(&self) -> bool {
-        self.shared.failed.load(Ordering::Relaxed)
+        self.failed.load(Ordering::Relaxed)
     }
 }
 
@@ -416,7 +434,7 @@ mod tests {
 
     #[test]
     fn master_gain_changes_output_after_track_meter() {
-        let (audio, mut step) = Audio::without_device(48000.);
+        let (mut audio, mut step) = Audio::without_device(48000.);
         let project = project();
         let mut state = Status {
             playing: true,
@@ -426,7 +444,7 @@ mod tests {
         };
         audio.update(&project, &state).unwrap();
         step();
-        audio.meters(&mut state);
+        audio.refresh(&mut state, &project);
         assert_eq!(state.track_peaks.len(), 1);
         assert!(state.track_peaks[0][0] > 0.);
         assert!((state.peaks[0] / state.track_peaks[0][0] - 0.501187).abs() < 0.0001);
@@ -434,40 +452,45 @@ mod tests {
         state.playing = false;
         audio.update(&project, &state).unwrap();
         step();
-        audio.meters(&mut state);
+        audio.refresh(&mut state, &project);
         assert_eq!(state.peaks, [0.; 2]);
         assert!(state.track_peaks.is_empty());
     }
 
     #[test]
-    fn hot_reload_uses_latest_snapshot_and_skips_busy_mailbox() {
-        let feed = Shared::default();
-        let mut current = Playback::default();
-        let plan = |pos| {
-            Playback::project(
-                &project(),
-                &Status {
-                    beat: pos * 2.,
-                    playing: true,
-                    looping: true,
-                    ..Default::default()
-                },
-                1000.,
-            )
-            .unwrap()
+    fn hot_reload_uses_latest_snapshot_and_ignores_stale_reports() {
+        let (mut audio, mut device) = Audio::pair(1000.);
+        let p = project();
+        let mut state = Status {
+            playing: true,
+            ..Default::default()
         };
-        feed.publish(plan(0.1), 1000.);
-        feed.publish(plan(0.2), 1000.);
-        let guard = feed.mailbox.lock().unwrap();
-        assert!(!feed.take_update(&mut current));
-        drop(guard);
-        assert!(feed.take_update(&mut current));
-        assert_eq!(current.frame, 200);
-        assert!(!feed.take_update(&mut current));
-        feed.publish(plan(0.3), 1000.);
-        assert!(feed.take_update(&mut current));
-        assert_eq!(current.frame, 300);
-        assert_eq!(feed.mailbox.lock().unwrap().slot.frame, 200);
+        for beat in [0.2, 0.4] {
+            state.beat = beat;
+            audio.update(&p, &state).unwrap();
+        }
+        assert!(device.plans.update());
+        assert!(!device.plans.update());
+        let old = device.plans.output_buffer_mut().as_mut().unwrap();
+        assert_eq!(old.playback.frame, 200);
+        state.beat = 0.6;
+        audio.update(&p, &state).unwrap();
+        old.reports.input_buffer_mut().playing = false;
+        old.reports.publish();
+        audio.refresh(&mut state, &p);
+        assert!(state.playing);
+        assert_eq!(state.beat, 0.6);
+        assert!(device.plans.update());
+        assert_eq!(
+            device
+                .plans
+                .output_buffer()
+                .as_ref()
+                .unwrap()
+                .playback
+                .frame,
+            300
+        );
     }
 
     #[test]

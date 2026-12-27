@@ -15,7 +15,7 @@ impl Session {
     }
 
     pub(super) fn update_audio(&mut self) {
-        if let (Some(audio), Some(project)) = (&self.audio, &self.doc.project) {
+        if let (Some(audio), Some(project)) = (&mut self.audio, &self.doc.project) {
             if !self.state.playing {
                 self.state.peaks = [0.; 2];
                 self.state.track_peaks.clear();

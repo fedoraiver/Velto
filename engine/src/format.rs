@@ -134,9 +134,11 @@ impl<'a> Reader<'a> {
     }
 }
 
+pub(crate) const MAX_ID_BYTES: usize = 128;
+
 fn identifier(id: &str) -> bool {
     !id.is_empty()
-        && id.len() <= 128
+        && id.len() <= MAX_ID_BYTES
         && !id.as_bytes()[0].is_ascii_digit()
         && !id.starts_with('-')
         && id

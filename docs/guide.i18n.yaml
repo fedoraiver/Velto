@@ -14,14 +14,17 @@
   en: a400f891756e2fe8
   zh: a344c6747461a790
 /velto/one-operation-across-three-clients/operation-reference:
-  en: 23f520c660fca097
-  zh: 1ae72f10220816bc
+  en: 9911b83fc3f9020f
+  zh: bed3afc35d120a36
 /velto/one-operation-across-three-clients/editing-the-arrangement-and-routing-audio:
   en: b0be22dea7f0a9ab
   zh: 30f92eb4187c5f67
 /velto/one-operation-across-three-clients/previewing-and-committing-a-batch:
   en: c1447f7ab2ac3954
   zh: 59bcceef0db5b986
+/velto/one-operation-across-three-clients/playing-live-notes:
+  en: 1d781b9f90d52924
+  zh: d27ff0621f4a3881
 /velto/one-operation-across-three-clients/project-files-midi-and-wav:
   en: 08149cbfec94ac6a
   zh: 52f9dca1548364aa
@@ -32,8 +35,8 @@
   en: 31be5dc1b7644109
   zh: a607177b3060552d
 /velto/current-limits:
-  en: 93b74a587478e853
-  zh: a8308875d688e5b5
+  en: 58d1621cfa5e9b70
+  zh: 8d9c2ec9debfdb1b
 /velto/tests:
   en: c6bf9988431f2e14
   zh: d386ff7b29aea471

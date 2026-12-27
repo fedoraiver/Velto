@@ -132,7 +132,7 @@ The CLI accepts `velto [--port N] <operation> [JSON|-]`. The argument defaults t
 
 ### Operation reference
 
-All three clients share 43 operations. Run `describe` to get the name, description, and JSON Schema for each operation in `result.tools`. A `?` marks an optional argument in the table.
+All three clients share 44 operations. Run `describe` to get the name, description, and JSON Schema for each operation in `result.tools`. A `?` marks an optional argument in the table.
 
 | Operation | Arguments | Successful `result` or effect |
 | --- | --- | --- |
@@ -176,6 +176,7 @@ All three clients share 43 operations. Run `describe` to get the name, descripti
 | `export_wav` | `path` | Start a background stereo mixdown and check `status.export` for progress. |
 | `import_midi` | `revision, path` | Replace the current project text with imported MIDI notes. One undo step restores the previous version. |
 | `export_midi` | `path` | Write all tracks to a new Standard MIDI File. |
+| `midi_input` | `action, source, window?, trigger_id?, target?, note?, velocity?, channel?` | Play or release live notes on this connection. Required fields depend on the action. |
 
 In `get`, `sync`, `get_settings`, and `set_settings`, `result.settings.language` is the current language and `result.settings_error` is `null` when the settings file loaded successfully.
 
@@ -237,6 +238,23 @@ To accept the preview, send the same request with `$batch | & $velto transaction
 
 A request accepts 1–8,192 edits. Group consecutive ID-based updates by clip and scope so the engine can apply them in one pass. Staging is limited to 128 passes, 64 MiB of cumulative source text, and two million expanded notes across passes.
 
+### Playing live notes
+
+Keep one WebSocket open at `/v1`. Send each line as a separate text message. You can play while stopped. Live notes follow the track instrument, mute, solo, routing, pan, gain and master gain. They leave the playhead, selection, project revision and undo history unchanged and stay out of MIDI and WAV exports.
+
+```jsonl
+{"op":"midi_input","action":"note_on","source":"keyboard","window":"main","trigger_id":"press-1","target":"selected_track","note":60,"velocity":100,"channel":1}
+{"op":"midi_input","action":"note_off","source":"keyboard","window":"main","trigger_id":"press-1"}
+{"op":"midi_input","action":"panic","source":"keyboard","window":"main"}
+```
+
+- For `note_on`, supply a track ID or `selected_track`, MIDI note 0–127, velocity 1–127 and channel 1–16. The built-in instrument uses the track sound for every channel. The reply includes the resolved `target`, `trigger_id`, `channel`, `note`, `velocity` and `repeated`.
+- Use a fresh string ID per press, even for the same pitch. Repeating a held ID on the same connection, source and window returns the original note. Release with those same identifiers after changing selection. The fields `source`, `window` and `trigger_id` accept nonblank strings up to 128 UTF-8 bytes without control characters.
+- On focus loss or window close, send `panic` for that window. Omit `window` to release all windows of that source on this connection. Both release operations return `released`, a count that can be zero. Disconnecting releases every note on that socket. Changing projects clears live input. A reload preserves held notes by track ID and releases those whose tracks disappeared.
+- There are 64 live voices in addition to the 64 arrangement voices. A full queue or voice pool returns `busy` for new presses. Releases have reserved space. If a client cannot send a release, close its dedicated connection. No `sync` call is required.
+
+Use `list_actions` to find `midi.note` (defaults to `note_on`), `midi.note_on`, `midi.note_off` and `midi.panic`. The fixed actions take the corresponding arguments without `action`. These session actions use `transport.write`. The MCP bridge keeps one MIDI connection per stdio session. A single CLI invocation closes its connection after the reply, so use a persistent client for held notes.
+
 ### Project files, MIDI, and WAV
 
 Relative paths in engine commands start in the current project's directory. Use `.velto` for projects, `.mid` or `.midi` for MIDI, and `.wav` for audio. New files, copies, and exports require unused paths. Opening or creating a project switches the shared session, stops playback, and resets selection and undo history. Check the new path with `get`.
@@ -288,7 +306,7 @@ The MCP bridge reads and writes one JSON-RPC message per line. Include a string 
 
 ## Current limits
 
-- **Audio** uses the built-in synthesizer with up to 64 simultaneous voices. Plugin hosting, live MIDI device input, and audio recording are unavailable. The first `play` opens the audio device. If the device is unavailable, check `status.audio_error` and retry `play` after restoring the device.
+- **Audio** uses the built-in synthesizer. Plugin hosting, external MIDI devices and audio recording are unavailable. The first `play` or live `note_on` opens the audio device. If the device is unavailable, check `status.audio_error` and retry after restoring the device.
 - **Project size** is limited to 4 MiB per file and 16 KiB per line. A project can hold up to 1,024 tracks and 20,000 clips. The source patterns and the expanded arrangement each have a limit of 100,000 notes.
 - **Persistence** covers the project text and a separate local settings file. Session state lives in memory, and external writers can still race the final file replacement as described above.
 

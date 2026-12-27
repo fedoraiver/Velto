@@ -1,20 +1,43 @@
 //! Line-delimited JSON-RPC over stdio. Tools are described by the running engine.
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
+use velto_protocol::Client;
 
 const LEGACY: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MODERN: &str = "2026-07-28";
 
 pub fn serve(port: u16) -> io::Result<()> {
     let mut out = io::stdout().lock();
+    let mut midi = None;
     for line in io::stdin().lock().split(b'\n') {
         let line = line?;
-        if let Some(response) = reply(&line, |request| super::forward(port, request)) {
+        if let Some(response) = reply(&line, |request| forward(port, &mut midi, request)) {
             writeln!(out, "{response}")?;
             out.flush()?;
         }
     }
     Ok(())
+}
+
+fn forward(port: u16, midi: &mut Option<Client>, request: Value) -> Value {
+    if request["op"] != "midi_input"
+        && !(request["op"] == "execute_action"
+            && request["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("midi.")))
+    {
+        return super::forward(port, request);
+    }
+    // The engine owns notes by socket. Keep one for this stdio session,
+    // drop it on error, and never replay a press with an uncertain outcome.
+    let result = match midi {
+        Some(client) => client.request(request),
+        None => Client::connect(port).and_then(|client| midi.insert(client).request(request)),
+    };
+    result.unwrap_or_else(|error| {
+        *midi = None;
+        json!({"ok":false,"code":"transport","error":error})
+    })
 }
 
 fn reply(line: &[u8], send: impl FnOnce(Value) -> Value) -> Option<Value> {

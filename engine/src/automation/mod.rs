@@ -40,7 +40,8 @@ const PERMISSIONS: &[&str] = &[
 pub(super) fn capabilities() -> Value {
     json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
     "query":["tracks","clips","patterns","notes","nodes","actions"],"scopes":["instance","pattern"],
-    "limits":{"page":500,"edits":8192,"events":512,"concurrent_jobs":4},"workers":["python"]})
+    "limits":{"page":500,"edits":8192,"events":512,"concurrent_jobs":4,
+    "live_voices":crate::audio::live::POLYPHONY},"workers":["python"]})
 }
 fn denied() -> (&'static str, String) {
     ("denied", "Action unavailable or permission denied.".into())
@@ -175,6 +176,21 @@ impl Session {
         if info["kind"] == "builtin" {
             let op = info["handler"].as_str().unwrap();
             let mut request = crate::model::command(op, arguments).map_err(invalid)?;
+            if op == "midi_input" {
+                if id == "midi.note" {
+                    if request.get("action").is_none() {
+                        request["action"] = json!("note_on");
+                    }
+                } else {
+                    if request.get("action").is_some() {
+                        return Err(invalid("The action is fixed by the MIDI action ID."));
+                    }
+                    request["action"] = json!(id.trim_start_matches("midi."));
+                }
+                if request.get("window").is_none() && window.is_some() {
+                    request["window"] = json!(window);
+                }
+            }
             if info["inputSchema"]["properties"].get("revision").is_some()
                 && request.get("revision").is_none()
             {

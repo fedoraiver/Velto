@@ -29,6 +29,99 @@ finish"#;
 
 const RATE: f64 = 48000.;
 
+fn live_press(audio: &mut Audio, id: u64, track: &str) {
+    let held = live::Held {
+        trigger: live::Trigger {
+            connection: id,
+            source: "keyboard".into(),
+            window: "main".into(),
+            id: "a".into(),
+        },
+        track: track.into(),
+        note: 69,
+        velocity: 100,
+        channel: 1,
+    };
+    audio.live.press(held, Sound::Square).unwrap();
+}
+
+#[test]
+fn stopped_live_notes_use_the_bus_meters_pan_and_master_without_moving_or_clicking() {
+    let mut p = crate::format::parse(SOURCE).unwrap();
+    let (mut audio, mut device) = Audio::pair(RATE);
+    let mut state = Status {
+        metronome: true,
+        master_gain: -6.,
+        ..Default::default()
+    };
+    audio.update(&p, &state).unwrap();
+    let mut block = [0f32; 1024];
+    device.write(&mut block, 2, RATE);
+    assert!(block.iter().all(|s| *s == 0.));
+    live_press(&mut audio, 1, "left");
+    device.write(&mut block, 2, RATE);
+    audio.refresh(&mut state, &p);
+    assert_eq!(state.beat, 0.);
+    assert!(!state.playing);
+    assert!(block.chunks_exact(2).all(|s| s[1] == 0.));
+    assert!(state.peaks[0] > 0.);
+    let db = 10f32.powf(-6. / 20.);
+    assert!((state.track_peaks[2][0] * db - state.track_peaks[0][0]).abs() < 1e-5);
+    assert!((state.track_peaks[0][0] * db - state.peaks[0]).abs() < 1e-5);
+    assert_eq!(state.track_peaks[1], [0.; 2]);
+    p.tracks.reverse();
+    audio.update(&p, &state).unwrap();
+    device.write(&mut block, 2, RATE);
+    assert!(block[800].abs() > 0. && block[801] == 0.);
+    p.tracks[2].mute = true;
+    audio.update(&p, &state).unwrap();
+    device.write(&mut block, 2, RATE);
+    assert!(block[400..].iter().all(|s| *s == 0.));
+    p.tracks[2].mute = false;
+    p.tracks[1].solo = true;
+    audio.update(&p, &state).unwrap();
+    device.write(&mut block, 2, RATE);
+    assert!(block.iter().all(|s| *s == 0.));
+    audio.live.release(|_| true);
+    device.write(&mut [0f32; 2048], 2, RATE);
+    assert!(!device.live.active());
+}
+
+#[test]
+fn live_unisons_release_independently_and_never_enter_a_wav_plan() {
+    let p = crate::format::parse(SOURCE).unwrap();
+    let (mut audio, mut device) = Audio::pair(RATE);
+    let mut state = Status {
+        playing: true,
+        ..Default::default()
+    };
+    audio.update(&p, &state).unwrap();
+    let baseline = render(&p);
+    live_press(&mut audio, 1, "right");
+    live_press(&mut audio, 2, "right");
+    let mut samples = [0f32; 2048];
+    device.write(&mut samples, 2, RATE);
+    let both = (samples[2001] - baseline[1000][1]).abs();
+    assert!(both > 0.);
+    assert_eq!(samples[2000], baseline[1000][0]);
+    let mut wav_plan = playback(&p);
+    let mut bytes = vec![];
+    wav::render(&mut wav_plan, &mut bytes, &AtomicU64::new(0)).unwrap();
+    for (pcm, sample) in bytes[44..].chunks_exact(2).zip(baseline.iter().flatten()) {
+        assert_eq!(pcm, i16::from_sample_(*sample).to_le_bytes());
+    }
+    audio.live.release(|h| h.trigger.connection == 1);
+    device.write(&mut samples, 2, RATE);
+    let one = (samples[2001] - baseline[2024][1]).abs();
+    assert!((2. * one - both).abs() < 1e-5);
+    audio.live.release(|_| true);
+    device.write(&mut samples, 2, RATE);
+    assert_eq!(samples[2000..2002], baseline[3048]);
+    audio.refresh(&mut state, &p);
+    assert!(state.playing);
+    assert_eq!(state.beat, 3072. / RATE / p.seconds_per_beat());
+}
+
 fn playback(p: &Project) -> Playback {
     Playback::project(
         p,
@@ -170,14 +263,29 @@ fn device_matches_wav_sample_for_sample_with_irregular_buffers() {
     let mut offline = playback(&p);
     let mut bytes = Vec::new();
     wav::render(&mut offline, &mut bytes, &AtomicU64::new(0)).unwrap();
-    let mut device = Device::new();
-    let feed = Shared::default();
-    feed.publish(playback(&p), RATE);
+    let (mut audio, mut device) = Audio::pair(RATE);
+    audio
+        .update(
+            &p,
+            &Status {
+                playing: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
     let mut samples = vec![0i16; offline.length as usize * 2];
     for out in samples.chunks_mut(2 * 173) {
-        device.write(&feed, out, 2, RATE);
+        device.write(out, 2, RATE);
     }
-    assert!(!device.plan.playing);
+    assert!(
+        !device
+            .plans
+            .output_buffer()
+            .as_ref()
+            .unwrap()
+            .playback
+            .playing
+    );
     let pcm: Vec<_> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
     assert_eq!(pcm.len(), bytes.len() - 44);
     assert!(pcm == bytes[44..]);
@@ -186,23 +294,39 @@ fn device_matches_wav_sample_for_sample_with_irregular_buffers() {
 #[test]
 fn swap_keeps_old_graph_until_control_takes_ownership() {
     let mut p = crate::format::parse(SOURCE).unwrap();
-    let feed = Shared::default();
-    let mut device = Device::new();
-    feed.publish(playback(&p), RATE);
-    device.write(&feed, &mut [0f32; 2 * BLOCK], 2, RATE);
-    assert_eq!(device.plan.graph.peaks().len(), 3);
-    let old = device.plan.graph.peaks().as_ptr();
+    let (mut audio, mut device) = Audio::pair(RATE);
+    let mut state = Status {
+        playing: true,
+        ..Default::default()
+    };
+    audio.update(&p, &state).unwrap();
+    device.write(&mut [0f32; 2 * BLOCK], 2, RATE);
+    let old = device
+        .plans
+        .output_buffer()
+        .as_ref()
+        .unwrap()
+        .playback
+        .graph
+        .peaks()
+        .as_ptr();
     p.tracks.remove(1);
-    feed.publish(playback(&p), RATE);
-    {
-        let guard = feed.mailbox.lock().unwrap();
-        device.write(&feed, &mut [0f32; 2 * BLOCK], 2, RATE);
-        assert_eq!(device.plan.graph.peaks().as_ptr(), old);
-        assert!(guard.pending);
-    }
-    device.write(&feed, &mut [0f32; 2 * BLOCK], 2, RATE);
-    assert_eq!(device.plan.graph.peaks().len(), 2);
-    let guard = feed.mailbox.lock().unwrap();
-    assert_eq!(guard.slot.graph.peaks().as_ptr(), old);
-    assert_eq!(guard.tracks.len(), 2);
+    audio.update(&p, &state).unwrap();
+    device.write(&mut [0f32; 2 * BLOCK], 2, RATE);
+    audio.refresh(&mut state, &p);
+    assert_eq!(state.track_peaks.len(), 2);
+    // The next publish returns the retired buffer to the producer for reuse.
+    audio.update(&p, &state).unwrap();
+    assert_eq!(
+        audio
+            .plans
+            .input_buffer()
+            .as_ref()
+            .unwrap()
+            .playback
+            .graph
+            .peaks()
+            .as_ptr(),
+        old
+    );
 }
