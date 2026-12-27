@@ -1,5 +1,7 @@
 //! Standard MIDI files exchange musical events. File parsing and writing stay off
 //! the device callback, and imports go through the same revision checks as text edits.
+#[path = "midi/time_map.rs"]
+mod time_map;
 use super::{Change, Outcome, Session, invalid, io_error};
 use crate::{edit::quoted, format::MAX_NOTES, model::Project};
 use midly::{
@@ -91,31 +93,16 @@ fn event(delta: u32, kind: TrackEventKind<'_>) -> TrackEvent<'_> {
 
 fn encode(project: &Project) -> Smf<'_> {
     let mut smf = Smf::new(Header::new(Format::Parallel, Timing::Metrical(PPQ.into())));
-    let (numerator, denominator) = project.meter;
-    let ticks = f64::from(PPQ) * 4. / f64::from(denominator);
-    let end = (project.beats() * ticks).round() as u32;
-    let tempo = (60_000_000. / project.tempo).round() as u32;
-    smf.tracks.push(vec![
-        event(0, Metadata(Meta::TrackName(project.title.as_bytes()))),
-        event(0, Metadata(Meta::Tempo(tempo.into()))),
-        event(
-            0,
-            Metadata(Meta::TimeSignature(
-                numerator as u8,
-                denominator.ilog2() as u8,
-                24,
-                8,
-            )),
-        ),
-        event(end, Metadata(Meta::EndOfTrack)),
-    ]);
+    let tick = |beat| (project.quarter_at(beat) * f64::from(PPQ)).round() as u32;
+    let end = tick(project.beats());
+    smf.tracks.push(time_map::conductor(project, end));
     for (i, track) in project.tracks.iter().enumerate() {
         let mut events = Vec::new();
         for c in &track.clips {
             for n in &c.notes {
                 let start = c.start + n.start;
-                let on = ((start * ticks).round() as u32).min(end - 1);
-                let off = (((start + n.length) * ticks).round() as u32).clamp(on + 1, end);
+                let on = tick(start).min(end - 1);
+                let off = tick(start + n.length).clamp(on + 1, end);
                 events.push((on, true, n.midi, n.velocity));
                 events.push((off, false, n.midi, 0));
             }

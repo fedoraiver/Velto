@@ -339,13 +339,13 @@ impl Canvas {
                 Hit::Space(track)
                     if self.tool == Tool::Draw || (g.double && self.gestures.double_click_draw) =>
                 {
-                    let (start, bars) = new_clip(&t, g.origin.x, g.point.x);
+                    let (start, length) = new_clip(&t, project, g.origin.x, g.point.x);
                     let lane = t.row_at(g.origin.y);
-                    ghost(&t, lane, start, bars as f64 * t.bar, theme);
+                    ghost(&t, lane, start, length, theme);
                     if g.commit {
                         result = Some(
                             json!({"op":"edit_clip","revision":doc.revision,"action":"add",
-                            "track":track.id,"start":start,"bars":bars}),
+                            "track":track.id,"start":start,"length":length}),
                         );
                     }
                 }
@@ -449,9 +449,9 @@ impl Canvas {
                         }
                         Hit::Space(track) => {
                             if menu_item(ui,zh,"Add clip") {
-                                let (start,_) = new_clip(&t,pos.x,pos.x);
+                                let (start,length) = new_clip(&t,project,pos.x,pos.x);
                                 result = Some(json!({"op":"edit_clip","revision":doc.revision,"action":"add",
-                                    "track":track.id,"start":start}));
+                                    "track":track.id,"start":start,"length":length}));
                             }
                         }
                         Hit::Header(track) | Hit::Toggle(track,..) => {
@@ -478,11 +478,19 @@ impl Canvas {
     }
 }
 
-fn new_clip(t: &Timeline, x: f32, end: f32) -> (f64, u32) {
-    let start = t.cell(x.min(end)).min((t.length - t.bar).max(0.));
-    let max = ((t.length - start) / t.bar).floor().max(1.);
-    let bars = ((t.beat(x.max(end)) - start) / t.bar).ceil().clamp(1., max);
-    (start, bars as u32)
+fn new_clip(t: &Timeline, p: &Project, x: f32, end: f32) -> (f64, f64) {
+    let start = t.cell(x.min(end)).min(p.bar_start(p.bars));
+    let first = p.bar_position(start).0;
+    let offset = start - p.bar_start(first);
+    let target = t.beat(x.max(end)) - offset;
+    let (bar, beat) = p.bar_position(target);
+    let last = (bar + u32::from(beat > 1.))
+        .min(p.bar_position(p.beats() - offset).0)
+        .max(first + 1);
+    (
+        start,
+        (p.bar_start(last) - p.bar_start(first)).min(p.beats() - start),
+    )
 }
 
 fn clip_rect(t: &Timeline, lane: usize, start: f64, length: f64) -> Rect {
@@ -555,17 +563,17 @@ fn draw_tracks(t: &Timeline, project: &Project, status: &Status, theme: &Theme, 
         12.,
         theme.muted,
     );
-    t.ruler(theme);
+    t.ruler(theme, Some(project));
     let sections = t.p.with_clip_rect(Rect::from_min_max(
         pos2(t.body.left(), top),
         pos2(t.view.right(), t.body.top() - 22.),
     ));
     for (i, (bar, name)) in project.sections.iter().enumerate() {
-        let x = t.x((bar - 1) as f64 * t.bar);
+        let x = t.x(project.bar_start(*bar));
         let end = project
             .sections
             .get(i + 1)
-            .map_or(t.body.right(), |(b, _)| t.x((b - 1) as f64 * t.bar));
+            .map_or(t.body.right(), |(b, _)| t.x(project.bar_start(*b)));
         if end < t.body.left() || x > t.body.right() {
             continue;
         }

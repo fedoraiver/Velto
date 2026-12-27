@@ -51,6 +51,7 @@ fn document() -> (Document, Status) {
         source: String::new(),
         error: None,
         project: Some(Project {
+            time_map: Default::default(),
             title: "Test".into(),
             tempo: 120.,
             meter: (4, 4),
@@ -239,6 +240,21 @@ fn clip_resize_uses_fractional_beats() {
     assert_eq!(cmd["action"], "update");
     assert_eq!(cmd["length"], 2.75);
     assert!(cmd.get("bars").is_none());
+}
+
+#[test]
+fn drawing_across_meter_changes_uses_actual_bar_widths() {
+    let mut h = Harness::new(false);
+    let project = h.doc.project.as_mut().unwrap();
+    project.push_meter("three".into(), 2, (3, 4)).unwrap();
+    project.push_meter("six".into(), 4, (6, 8)).unwrap();
+    assert_eq!(project.beats(), 16.);
+    h.canvas.tool = Tool::Draw;
+    h.frame(vec![]);
+    let cmd = h.drag(h.point(4.05, 113.), h.point(9.9, 113.));
+    assert_eq!(cmd["action"], "add");
+    assert_eq!(cmd["start"], 4.);
+    assert_eq!(cmd["length"], 6.);
 }
 
 #[test]

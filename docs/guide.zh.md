@@ -106,7 +106,8 @@ finish
 | --- | --- |
 | 文件头 | 第一条命令为 `velto 1`。接下来 `title`、`tempo`、`meter`、`bars` 各一行，顺序任选。速度为 20–400 BPM，拍号分子为 1–32，分母为 1、2、4、8 或 16，工程长度为 1–4096 小节。 |
 | 段落 | `section 起始小节 "名称"`。同一小节最多一个段落标记。 |
-| 音型 | 用 `pattern id bars`（1–4096 个整小节）或 `pattern id beats length`（正拍数，最长 4096 小节）开始一个包含 `note` 和 `step` 的代码块。例如 `pattern fill beats 2.75` 的长度为 2.75 拍。用 `end` 结束。 |
+| 速度与拍号 | `tempo_point id bar:beat bpm [curve]` 的曲线可选 `step` 或 `linear`。`meter_point id bar numerator/denominator` 在小节起点变换拍号。速度和拍号的取值范围与文件头相同。 |
+| 音型 | 用 `pattern id bars`（1–4096 个整小节）或 `pattern id beats length`（正拍数，最长 131,072 拍）开始一个包含 `note` 和 `step` 的代码块。例如 `pattern fill beats 2.75` 的长度为 2.75 拍。用 `end` 结束。 |
 | 音符 | `note 小节:拍 音高 拍数 [力度] [id 标识符]`。音高可用 `C4`、`F#3`、`Bb2` 或 MIDI 数字 0–127。用 `+` 连写同时发声的音高。时长必须为正，不能超出音型。 |
 | 步进 | `step 音高 "x... .... .... ...." [力度] [id 标识符]`。忽略空白，将整个音型等分。`x` 发声半格，`.` 休止。两种写法的力度均为 1–127，省略时为 96。 |
 | 轨道 | `track ID "名称"` 到 `end`。可选属性各占一行，且各写一次。`sound` 可选 `sine`、`triangle`、`saw`、`square`、`noise`。`color` 用 `#RRGGBB`。`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1，`mute` 和 `solo` 为 `true` 或 `false`。 |
@@ -163,7 +164,9 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `validate` | `source` | 校验文本，成功返回 `valid: true`、轨道数 `tracks` 和小节数 `bars`，不写盘 |
 | `apply` | `revision, source` | 校验并写入完整源码，也可用于修复首次加载时解析失败的文件 |
 | `replace` | `revision, from, to` | 按字面替换一处文本。`from` 必须非空且恰好出现一次 |
-| `set_tempo` | `revision, tempo` | 将工程速度设为 20–400 BPM 范围内的值 |
+| `set_tempo` | `revision, tempo` | 将工程初始速度设为 20–400 BPM 范围内的值 |
+| `edit_time_map` | `revision, changes` | 添加、修改或删除速度点和拍号变化，整批可一次撤销 |
+| `convert_time` | `beat?, seconds?, frame?, bar?, beat_in_bar?, sample_rate?` | 换算一个位置，不改变播放头或工程 |
 | `set_track` | `revision, track, mute?, solo?, gain?, pan?` | 按轨道 ID 提供至少一个混音参数。`mute` 和 `solo` 用布尔值，`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1 |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | 新增、修改、复制或删除轨道。调整后的轨道位置从 0 起算。将输出设为 `@master` 可恢复直连主总线 |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?` | 新增、修改、复制、删除、裁剪或切分片段。通过 `target_track` 跨轨移动或复制。移调值为相对当前音高的半音数 |
@@ -189,6 +192,38 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 工程编辑、选择和播放控制成功时返回与 `status` 相同的结果。`status` 对象包含 `beat`、`playing`、`looping`、`loop_start`、`loop_end`、`metronome`、`master_gain`、`track`、`clip`、`can_undo`、`can_redo` 和 `audio_error`。`peaks` 表示主总线的左右声道电平，`track_peaks` 按工程中的轨道顺序列出各轨左右声道电平。`document` 含文件路径 `file`、版本 `revision`、文本 `source`、最近一次有效的解析结果 `project` 和诊断 `error`。
 
 在启动命令中添加 `-Actions <清单路径>`，或直接给引擎传入 `--actions <清单路径>`。请先审查代码。`describe` 的 `extensions` 列出允许 MCP 使用的扩展。桌面端通过 `sync.view` 发布各窗口的焦点和选区，`cursor` 与 `catalog` 用于获取增量。MCP 桥接程序固定来源为 `mcp`，禁止提交桌面快照。完整流程和限制见[脚本与自动化](automation.zh.md)。
+
+### 速度渐变与变拍号
+
+打开**播放控制 → 速度与拍号**。图中横轴以四分音符计，曲线显示已保存的速度，竖线标出拍号变化和播放头的位置。点击**+ 速度点**，设置目标 BPM、小节和拍位。勾选**线性渐变**可逐渐到达目标速度，留空则在该位置立即切换。点击**+ 拍号变化**选择小节和拍号。点击**应用速度与拍号**提交草稿，整批修改可一次撤销。可编辑的 BPM 和点拍测速仍设置初始速度。第二个 BPM 读数显示播放头处的速度。
+
+在至少有四小节、初始速度为 120 BPM、文件头拍号为 4/4 的工程中，试着加入以下顶层命令。
+
+```text
+tempo_point rise 2:1 180 linear
+meter_point compound 3 6/8
+tempo_point return 4:1 120 step
+```
+
+前四拍从 120 BPM 加速到 180 BPM。第 3 小节从拍偏移量 8 开始，其中六个八分音符相当于三个四分音符。第 4 小节的起点因此对应拍偏移量 14、四分音符偏移量 11，速度在此处切回 120 BPM。渐变时，BPM 随四分音符距离线性变化，跨越不同拍号分母时也遵循同一规则。经过的秒数由变化的拍长积分得到。阶跃变化会保持原速，直到目标拍位才切换。最后一个速度持续到工程末尾。
+
+- **位置。** 拍号变化从第 2 至第 `bars` 小节的首拍生效。速度点必须晚于 `1:1`，最晚可到末小节之后的第 1 拍。两种点共用唯一 ID，合计最多 16,384 个，每个位置每种点最多一个。段落、速度点和片段起点都保留文本中的小节位置。如果修改拍号导致拍位失效或片段超出工程末尾，整次修改会失败。
+- **音型。** 可复用音型始终按文件头的拍号分子划分局部小节，音符和重复段的拍数保持不变。每个放置位置的实际拍长由当时生效的拍号分母决定。`edit_clip` 的 `bars` 从片段起点所在小节开始，累加连续几个工程小节的拍数。可用 `length` 精确指定拍数。
+- **换算。** 调用 `convert_time` 时从 `beat`、`seconds`、`frame`、`bar` 中选一项。仅 `bar` 可搭配 `beat_in_bar`（默认为 1）。拍数、秒数、采样帧和四分音符的偏移量均从 0 开始。响应包含所有位置以及 `revision`、`sample_rate`、`quarter`、`tempo` 和 `meter`。采样率默认为 48000 Hz，可选 1–768000 Hz，且工程必须至少有一帧。绝对位置四舍五入到最近的采样帧。整拍和速度点对应的帧反向换算时落在该边界上，包括精确的工程终点。其余帧的秒数等于帧序号除以采样率。负数、非有限值和越界位置均无效。
+- **编辑。** 每次提交 1–16,384 项修改，ID 不得重复。`add` 需要 `bar` 以及 `meter` 或 `tempo`，速度点还接受 `beat_in_bar` 和 `curve`（默认为 `step`）。使用 `update` 时传入 ID 和要修改的字段，使用 `delete` 时只需指定 ID。引擎检查整批修改后的结果，允许同时移动速度点和修改所在小节的拍号。请求失败或文本未改变时不增加撤销记录。
+- **脚本。** 有 `project.read` 权限时，可读取 `ctx.project.time_map`，并用 `ctx.convert_time(bar=3)` 按调用时的工程版本换算。时间换算和事件分页读取每个任务合计最多 64 次。有 `project.write` 权限时，可在事务中调用 `tx.edit("edit_time_map", changes=changes)`。
+
+CLI 和 MCP 使用相同的参数。例如，可以在尚未加入上述命令的四小节工程副本上运行以下命令。
+
+```powershell
+$revision = (& $velto get | ConvertFrom-Json).result.revision
+@{ revision = $revision; changes = @(
+    @{ action = 'add'; id = 'rise'; bar = 2; tempo = 180; curve = 'linear' }
+    @{ action = 'add'; id = 'compound'; bar = 3; meter = @(6,8) }
+    @{ action = 'add'; id = 'return'; bar = 4; tempo = 120 }
+) } | ConvertTo-Json -Depth 5 -Compress | & $velto edit_time_map -
+'{"bar":4,"sample_rate":44100}' | & $velto convert_time -
+```
 
 ### 点拍测速
 
@@ -231,7 +266,7 @@ if (-not $bus.ok) { throw $bus.error }
 
 ### 预览与提交一批修改
 
-在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。支持 `edit_note`、`edit_clip`、`edit_track`、`set_track` 和 `set_tempo`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
+在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。支持 `edit_note`、`edit_clip`、`edit_track`、`edit_time_map`、`set_track` 和 `set_tempo`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
 
 在示例副本中同时预览一次力度调整和一次声像调整。
 
@@ -285,7 +320,7 @@ $preview.result.source
 引擎命令中的相对路径从当前工程所在目录算起。工程文件使用 `.velto`，MIDI 文件使用 `.mid` 或 `.midi`，音频文件使用 `.wav`。新建文件、保存副本和导出都要求目标路径尚未被占用。打开或新建工程会切换共享会话、停止播放，并重置选区和撤销历史。可以通过 `get` 查看新路径。
 
 - **导入 MIDI 会覆盖当前编排。** 如有需要，请先用 `save_copy` 保存副本。导入前须确保当前工程有效。支持按四分音符划分时钟、采用单一受支持拍号和固定速度的格式 0 或 1 文件。上限为 4 MiB、500,000 个事件、100,000 个音符。每个含音符的轨道与通道组合都会生成独立轨道及覆盖全曲的片段。引擎使用三角波音色，停止播放并回到第 0 拍。控制器、延音踏板、音色切换和设备消息会被忽略。
-- **导出 MIDI** 使用格式 1，每个四分音符 480 个时钟。文件包含名称、速度、拍号和所有轨道的音符，包括静音轨道。混音与合成器设置保留在 Velto 工程中。
+- **导出 MIDI** 使用格式 1，每个四分音符 480 个时钟。文件包含名称、速度和拍号变化，以及所有轨道的音符，包括静音轨道。速度渐变会转换为一连串阶跃变化。仅支持固定速度的导入功能无法还原变化的速度与拍号。混音与合成器设置保留在 Velto 工程中。
 - **导出 WAV** 写入立体声 16 位 PCM，无需播放设备，忽略试听用的节拍器和循环。每个文件均受 RIFF 的 4 GiB 上限约束。队列完成前请保持引擎运行。
 
 ### 导出对齐的分轨并管理队列

@@ -247,10 +247,14 @@ pub fn inspector(
         if let Some(c)=clip {
             ui.add(Label::new(RichText::new(format!("{}   {}",text("Clip"),c.id)).strong()).truncate());
             let bar=project.meter.0 as f64;
-            let bars=(c.length/bar).round();
+            let size=if project.time_map.meters.is_empty() {
+                ("bars","Bars",(c.length/bar).round(),1.,((project.beats()-c.start)/bar).floor().max(1.),0.08,0)
+            } else {
+                ("length","Length (beats)",c.length,0.001,project.beats()-c.start,0.125,3)
+            };
             for (key,name,value,min,max,speed,decimals) in [
                 ("start","Start (beats)",c.start,0.,(project.beats()-c.length).max(0.),0.125,3),
-                ("bars","Bars",bars,1.,((project.beats()-c.start)/bar).floor().max(1.),0.08,0)
+                size
             ]{
                 ui.horizontal(|ui|{
                     if let Some(v)=number(ui,value,min..=max,speed*sp,decimals,""){
@@ -331,7 +335,7 @@ pub fn browser(ui: &mut Ui, doc: &Document, s: &Status, zh: bool, t: &Theme) -> 
         ui.colored_label(t.muted, tr(zh, "Sections"));
         for (bar, title) in &project.sections {
             if ui.button(title).clicked() {
-                out = Some(json!({"op":"seek","beat":bar.saturating_sub(1)*project.meter.0}));
+                out = Some(json!({"op":"seek","beat":project.bar_start(*bar)}));
             }
         }
     });

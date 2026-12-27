@@ -86,7 +86,9 @@ pub fn launch(source: String, context: Value, args: Value, timeout_ms: u64) -> R
     let cancelled = Arc::<AtomicBool>::default();
     let flag = Arc::clone(&cancelled);
     let (tx, requests) = mpsc::sync_channel(1);
-    let events = context["events"]["cursor"].is_u64().then_some(tx);
+    let events = (context["events"]["cursor"].is_u64()
+        || context["project"]["time_map"].is_object())
+    .then_some(tx);
     let params = Params {
         source,
         context,

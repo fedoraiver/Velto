@@ -1,4 +1,4 @@
-use super::{Edit, Text, code, find_clip, find_track, new_id, replace_body};
+use super::{Edit, Text, code, find_clip, find_track, new_id, project_position, replace_body};
 use crate::{
     api::{ClipAction, ClipEdit},
     model::{BeatRange, Clip, Note, Project, Track},
@@ -84,11 +84,11 @@ fn split(
         &format!(
             "clip {} {} {p_left}{}",
             clip.id,
-            text.position(clip.start),
+            project_position(project, clip.start),
             uid_suffix(clip, track, &clip.id)
         ),
     );
-    let pos = text.position(clip.start + cut);
+    let pos = project_position(project, clip.start + cut);
     text.insert(
         clip.line + 1,
         format!("  clip {right_id} {pos} {p_right}{}", text.newline),
@@ -106,9 +106,15 @@ pub fn clip(project: &Project, source: &str, edit: ClipEdit) -> Result<Edit, Str
     if edit.bars.is_some() && edit.length.is_some() {
         return Err("Specify either bars or length.".into());
     }
-    let length = edit
-        .length
-        .or_else(|| edit.bars.map(|bars| f64::from(bars * text.beats)));
+    let length_at = |beat: f64| {
+        edit.length.or_else(|| {
+            edit.bars.map(|bars| {
+                let bar = project.bar_position(beat).0;
+                project.bar_start(bar + bars) - project.bar_start(bar)
+            })
+        })
+    };
+    let length = edit.length;
     if length.is_some_and(|n| !(f64::EPSILON..=project.beats()).contains(&n)) {
         return Err("Clip length must be positive and fit in the project.".into());
     }
@@ -130,8 +136,10 @@ pub fn clip(project: &Project, source: &str, edit: ClipEdit) -> Result<Edit, Str
             return Err("Omit the clip ID for add.".into());
         }
         let id = clip_id(project, track);
-        let start = text.position(edit.start.unwrap_or(0.));
-        let pattern = text.new_pattern(length.unwrap_or(f64::from(text.beats)), std::iter::empty());
+        let beat = edit.start.unwrap_or(0.);
+        let start = project_position(project, beat);
+        let length = length_at(beat).unwrap_or(f64::from(project.meter_at(beat).0));
+        let pattern = text.new_pattern(length, std::iter::empty());
         text.insert(
             text.end(track.line),
             format!("  clip {id} {start} {pattern}{}", text.newline),
@@ -139,6 +147,7 @@ pub fn clip(project: &Project, source: &str, edit: ClipEdit) -> Result<Edit, Str
         return Ok(text.finish(Some((edit.track, Some(id)))));
     }
     let clip = find_clip(track, edit.clip.as_deref().ok_or("Specify a clip ID.")?)?;
+    let length = length_at(clip.start);
     if edit.action == Delete {
         if edit.start.is_some() || length.is_some() {
             return Err("Delete only accepts track and clip IDs.".into());
@@ -177,7 +186,7 @@ pub fn clip(project: &Project, source: &str, edit: ClipEdit) -> Result<Edit, Str
                 &format!(
                     "clip {} {} {pattern}{}",
                     clip.id,
-                    text.position(start),
+                    project_position(project, start),
                     uid_suffix(clip, track, &clip.id)
                 ),
             );
@@ -197,7 +206,7 @@ pub fn clip(project: &Project, source: &str, edit: ClipEdit) -> Result<Edit, Str
     } else {
         clip.start
     });
-    let length = length.unwrap_or(clip.length);
+    let length = length_at(start).unwrap_or(clip.length);
     if start + length > project.beats() {
         return Err("Clip extends beyond the end of the project.".into());
     }
@@ -214,7 +223,7 @@ pub fn clip(project: &Project, source: &str, edit: ClipEdit) -> Result<Edit, Str
             n.midi = pitch as u8;
         }
         let pattern = text.revise_pattern(project, clip, length, &notes, duplicate)?;
-        format!("clip {id} {} {pattern}", text.position(start))
+        format!("clip {id} {} {pattern}", project_position(project, start))
     } else if start == clip.start && id == clip.id {
         old.to_owned()
     } else {
@@ -222,7 +231,7 @@ pub fn clip(project: &Project, source: &str, edit: ClipEdit) -> Result<Edit, Str
         let mut parts = old.split_whitespace();
         let position = parts.nth(2).unwrap();
         let tail = &old[old.find(position).unwrap() + position.len()..];
-        format!("clip {id} {}{tail}", text.position(start))
+        format!("clip {id} {}{tail}", project_position(project, start))
     };
     if !duplicate {
         placement.push_str(&uid_suffix(clip, target, &id));

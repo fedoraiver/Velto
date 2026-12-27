@@ -1,0 +1,15 @@
+{
+  "Tempo at playhead": "播放头处的速度",
+  "Time map": "速度与拍号",
+  "Saved time map": "已保存的速度与拍号",
+  "Beat in bar": "小节内拍位",
+  "Linear ramp": "线性渐变",
+  "Time signature": "拍号",
+  "Restore point": "恢复该点",
+  "+ Tempo point": "+ 速度点",
+  "+ Meter change": "+ 拍号变化",
+  "Bars and beats start at 1. A linear ramp starts at the previous tempo point or the initial BPM.": "小节和拍位从 1 开始。线性渐变从上一个速度点或工程初始速度开始。",
+  "Apply time map": "应用速度与拍号",
+  "The project changed. Reload to discard this draft.": "工程已更改。重新加载将丢弃当前草稿。",
+  "Reload time map": "重新加载速度与拍号"
+}

@@ -47,9 +47,10 @@
 
 ```text
 project_beat = clip.start + note.start
-seconds_per_beat = 60 / tempo * 4 / meter_denominator
-frame = round(project_beat * seconds_per_beat * sample_rate)
+frame = round(project.seconds_at(project_beat) * sample_rate)
 ```
+
+[时间映射](../../protocol/src/time_map.rs)在放置片段前先解析拍号变化。它按当前拍号的分母计拍，在每次拍号变化处记录累计四分音符数，在速度点记录累计秒数。线性渐变时，对 60 除以 BPM 的结果按四分音符距离积分。反向换算可从设备采样帧得到播放头的拍位。控制线程在发布播放计划前算好音符和节拍器的帧位置，包括小节重拍。循环边界和 WAV 区间沿用相同的绝对位置取整规则。
 
 在 [Glass Tide](../../examples/Sketch.velto) 里，`Coda` 从 4/4 拍的第 15 小节开始，所以 `clip.start` 是 56。首个音符的偏移量为 0。在 108 BPM 下，它在全曲约 31.11 秒处发声。钢琴卷帘绘制局部播放头时减去片段起点，在片段内点击定位时再加回去。
 

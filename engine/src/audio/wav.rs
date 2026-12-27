@@ -1,5 +1,5 @@
 //! Offline WAV rendering uses absolute project time and never opens a device.
-use super::{BLOCK, Playback, Project, Status, frame_at};
+use super::{BLOCK, Playback, Project, Status};
 use crate::model::ExportJob;
 use cpal::FromSample;
 use std::{
@@ -48,7 +48,7 @@ pub(crate) fn frame_range(
     if !(0.0..=p.beats()).contains(&end) || !(0.0..end).contains(&start) {
         return Err("Export beats must be increasing and within the project.".into());
     }
-    let at = |beat| frame_at(beat * p.seconds_per_beat(), f64::from(rate));
+    let at = |beat| p.frame_at(beat, f64::from(rate));
     let first = at(start);
     let frames = at(end) - first;
     if frames == 0 || frames > u64::from((u32::MAX - 36) / FRAME_BYTES) {

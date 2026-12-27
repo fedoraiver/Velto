@@ -677,7 +677,7 @@ fn draw(
             theme.muted,
         );
     }
-    t.ruler(theme);
+    t.ruler(theme, None);
     // Paint behind real notes. Hit testing, marquee selection and velocity bars
     // always use the actual clip alone.
     let visible = BeatRange {

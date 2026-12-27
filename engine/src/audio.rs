@@ -21,10 +21,6 @@ pub fn validate_routing(project: &Project) -> Result<(), (usize, String)> {
     project.routing().map(|_| ())
 }
 
-fn frame_at(seconds: f64, rate: f64) -> u64 {
-    (seconds * rate).round() as u64
-}
-
 #[derive(Clone, Copy)]
 struct Note {
     start: u64,
@@ -72,19 +68,28 @@ impl Note {
 }
 
 struct Click {
-    frames_per_beat: f64,
-    beats_per_bar: u32,
+    ticks: Vec<(u64, bool)>,
 }
 
 impl Click {
+    fn compile(p: &Project, rate: f64) -> Self {
+        let ticks = (0..p.beats() as u32)
+            .map(|i| {
+                let beat = f64::from(i);
+                (p.frame_at(beat, rate), p.bar_position(beat).1 == 1.)
+            })
+            .collect();
+        Self { ticks }
+    }
+
     fn sample(&self, frame: u64, rate: f64) -> f32 {
-        // Always derive beat boundaries from absolute time to avoid rounding drift.
-        let beat = ((frame as f64 + 0.5) / self.frames_per_beat).floor();
-        let age = (frame as f64 - (beat * self.frames_per_beat).round()) / rate;
+        // At most 131072 precomputed ticks. The first is always at frame zero.
+        let next = self.ticks.partition_point(|&(at, _)| at <= frame);
+        let (at, downbeat) = self.ticks[next - 1];
+        let age = (frame - at) as f64 / rate;
         if !(0.0..0.03).contains(&age) {
             return 0.;
         }
-        let downbeat = (beat as u64).is_multiple_of(self.beats_per_bar as u64);
         let (frequency, level) = if downbeat {
             (1600., 0.26)
         } else {
@@ -108,16 +113,15 @@ struct Playback {
 
 impl Playback {
     fn project(p: &Project, state: &Status, rate: f64) -> Result<Self, String> {
-        let unit = p.seconds_per_beat();
-        let length = frame_at(p.beats() * unit, rate).max(1);
-        let mut frame = frame_at(state.beat * unit, rate).min(length);
+        let length = p.frame_at(p.beats(), rate).max(1);
+        let mut frame = p.frame_at(state.beat, rate).min(length);
         let mut loop_start = 0;
         let mut loop_end = length;
         if state.looping && (state.loop_start > 0. || state.loop_end > 0.) {
             if state.loop_end > 0. {
-                loop_end = frame_at(state.loop_end * unit, rate).clamp(1, length);
+                loop_end = p.frame_at(state.loop_end, rate).clamp(1, length);
             }
-            loop_start = frame_at(state.loop_start * unit, rate).min(loop_end - 1);
+            loop_start = p.frame_at(state.loop_start, rate).min(loop_end - 1);
             if state.playing && !(loop_start..loop_end).contains(&frame) {
                 frame = loop_start;
             }
@@ -180,7 +184,7 @@ impl Playback {
 // plan cannot overwrite a seek or copy meters in the wrong track order.
 #[derive(Clone)]
 struct Report {
-    position: f64,
+    frame: u64,
     playing: bool,
     active: bool,
     peaks: Stereo,
@@ -241,7 +245,7 @@ impl Device {
                 }
             }
             let report = reports.input_buffer_mut();
-            report.position = playback.frame as f64 / rate;
+            report.frame = playback.frame;
             report.playing = playback.playing;
             report.active = playback.playing || self.live.active();
             report.peaks = if report.active { self.peaks } else { [0.; 2] };
@@ -347,7 +351,7 @@ impl Audio {
         let playback = Playback::project(p, state, self.rate)?;
         self.live.reconcile(p);
         let (reports, reader) = triple_buffer(&Report {
-            position: playback.frame as f64 / self.rate,
+            frame: playback.frame,
             playing: playback.playing,
             active: playback.playing,
             peaks: [0.; 2],
@@ -365,7 +369,9 @@ impl Audio {
         let report = reader.read();
         // Opening a live stream at rest must not round a seek to a device frame.
         if status.playing || report.playing {
-            status.beat = (report.position / project.seconds_per_beat()).min(project.beats());
+            status.beat = project
+                .beat_at_frame(report.frame, self.rate)
+                .min(project.beats());
         }
         status.playing = report.playing;
         status.peaks = report.peaks;
@@ -375,9 +381,9 @@ impl Audio {
         }
     }
 
-    pub fn at_end(&self, position: f64, length: f64) -> bool {
+    pub fn at_end(&self, project: &Project, beat: f64) -> bool {
         // A rounded end frame can map back to a time just short of the project duration.
-        frame_at(position, self.rate) >= frame_at(length, self.rate)
+        project.frame_at(beat, self.rate) >= project.frame_at(project.beats(), self.rate)
     }
 
     pub fn failed(&self) -> bool {

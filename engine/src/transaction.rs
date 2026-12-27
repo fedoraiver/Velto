@@ -29,7 +29,14 @@ fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
             }
             if !matches!(
                 fields.get("op").and_then(Value::as_str),
-                Some("edit_note" | "edit_clip" | "edit_track" | "set_tempo" | "set_track")
+                Some(
+                    "edit_note"
+                        | "edit_clip"
+                        | "edit_track"
+                        | "edit_time_map"
+                        | "set_tempo"
+                        | "set_track"
+                )
             ) {
                 return Err(invalid(format!(
                     "Edit {i} is not a supported project operation."
@@ -77,6 +84,9 @@ impl Session {
             let result = match command {
                 Command::EditTrack(e) => edit::track(project, &source, e).map_err(invalid)?,
                 Command::EditClip(e) => edit::clip(project, &source, e).map_err(invalid)?,
+                Command::EditTimeMap { changes, .. } => {
+                    edit::time_map(project, &source, changes).map_err(invalid)?
+                }
                 Command::EditNote(e) => {
                     let mut batch = vec![e];
                     if can_batch(&batch[0]) {

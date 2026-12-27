@@ -109,6 +109,8 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "edit_note"
                 | "edit_track"
                 | "edit_clip"
+                | "edit_time_map"
+                | "convert_time"
                 | "set_tempo"
                 | "set_track"
                 | "undo"
@@ -145,8 +147,10 @@ pub(in crate::session) fn builtin() -> Catalog {
             "play" | "pause" | "stop" | "loop" | "seek" | "select" | "set_transport" => {
                 ("Transport", "transport.write", "session")
             }
-            "edit_note" | "edit_track" | "edit_clip" | "set_tempo" | "set_track" | "apply"
-            | "replace" | "transaction" | "import_midi" => ("Edit", "project.write", "single"),
+            "edit_note" | "edit_track" | "edit_clip" | "edit_time_map" | "set_tempo"
+            | "set_track" | "apply" | "replace" | "transaction" | "import_midi" => {
+                ("Edit", "project.write", "single")
+            }
             "undo" | "redo" => ("History", "project.write", "history"),
             "list_templates" => ("File", "templates.read", "none"),
             "save_template" => ("File", "templates.write", "external"),

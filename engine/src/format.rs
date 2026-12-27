@@ -1,4 +1,5 @@
 //! Velto 1. Read one complete revision, then resolve references before publishing it.
+mod time_map;
 use crate::model::{Clip, Note, Project, Sound, Track};
 use std::collections::{HashMap, HashSet};
 use std::str::{FromStr, Lines};
@@ -107,7 +108,7 @@ impl<'a> Reader<'a> {
             .ok_or_else(|| format!("{label} must be between {lo} and {hi}."))
     }
 
-    fn position(&mut self, beats: u32, bars: u32) -> Parsed<f64> {
+    fn bar_beat(&mut self, bars: u32) -> Parsed<(u32, f64)> {
         let (bar, beat) = self
             .word("position")?
             .split_once(':')
@@ -119,9 +120,18 @@ impl<'a> Reader<'a> {
             .ok_or_else(|| format!("Bar number must be between 1 and {bars}."))?;
         let beat = beat
             .parse::<f64>()
-            .ok()
-            .filter(|n| (1.0..f64::from(beats + 1)).contains(n))
-            .ok_or_else(|| format!("Beat must be at least 1 and less than {}.", beats + 1))?;
+            .map_err(|_| "Expected a numeric beat.")?;
+        Ok((bar, beat))
+    }
+
+    fn position(&mut self, beats: u32, bars: u32) -> Parsed<f64> {
+        let (bar, beat) = self.bar_beat(bars)?;
+        if !(1.0..f64::from(beats + 1)).contains(&beat) {
+            return Err(format!(
+                "Beat must be at least 1 and less than {}.",
+                beats + 1
+            ));
+        }
         Ok(f64::from((bar - 1) * beats) + (beat - 1.0))
     }
 
@@ -136,7 +146,7 @@ impl<'a> Reader<'a> {
 
 pub(crate) const MAX_ID_BYTES: usize = 128;
 
-fn identifier(id: &str) -> bool {
+pub(crate) fn identifier(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_ID_BYTES
         && !id.as_bytes()[0].is_ascii_digit()
@@ -204,7 +214,7 @@ fn pattern(r: &mut Reader, beats: u32, count: &mut usize) -> Parsed<Pattern> {
         r.number(
             "Pattern length in beats",
             f64::EPSILON,
-            f64::from(4096 * beats),
+            f64::from(4096 * 32),
         )?
     } else {
         f64::from(r.number("Pattern length in bars", 1, 4096_u32)? * beats)
@@ -335,7 +345,7 @@ struct Placement {
     id: String,
     uid: String,
     pattern: String,
-    start: f64,
+    start: (u32, f64),
     repeat: usize,
     transpose: i16,
     line: usize,
@@ -344,7 +354,6 @@ struct Placement {
 fn track(
     r: &mut Reader,
     id: String,
-    beats: u32,
     bars: u32,
     count: &mut usize,
 ) -> Parsed<(Track, Vec<Placement>)> {
@@ -426,7 +435,7 @@ fn track(
                 if !ids.insert(id.clone()) {
                     return Err(format!("Duplicate clip ID '{id}' in this track."));
                 }
-                let start = r.position(beats, bars)?;
+                let start = r.bar_beat(bars)?;
                 let pattern = r.id()?;
                 let (mut repeat, mut transpose, mut uid) = (None, None, None);
                 while r.more() {
@@ -486,23 +495,7 @@ fn read(r: &mut Reader) -> Parsed<Project> {
             Some("bars") if bars.is_none() => {
                 bars = Some(r.number("Project length in bars", 1, 4096)?)
             }
-            Some("meter") if meter.is_none() => {
-                let (n, d) = r
-                    .word("time signature")?
-                    .split_once('/')
-                    .ok_or("Use a time signature such as 4/4.")?;
-                let n = n
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|n| (1..=32).contains(n))
-                    .ok_or("The time signature numerator must be between 1 and 32.")?;
-                let d = d
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|d| [1, 2, 4, 8, 16].contains(d))
-                    .ok_or("The time signature denominator must be 1, 2, 4, 8 or 16.")?;
-                meter = Some((n, d));
-            }
+            Some("meter") if meter.is_none() => meter = Some(r.meter()?),
             Some(other) => {
                 return Err(format!(
                     "Duplicate or unknown header field '{other}'. Specify title, tempo, meter and bars exactly once each."
@@ -518,15 +511,18 @@ fn read(r: &mut Reader) -> Parsed<Project> {
         tempo: tempo.ok_or("Missing 'tempo'.")?,
         meter: meter.ok_or("Missing 'meter'.")?,
         bars: bars.ok_or("Missing 'bars'.")?,
+        time_map: Default::default(),
         sections: Vec::new(),
         tracks: Vec::new(),
     };
     let beats = project.meter.0;
+    let mut timing = time_map::Points::default();
     let (mut patterns, mut tracks) = (HashMap::new(), Vec::new());
     let (mut ids, mut sections) = (HashSet::new(), HashSet::new());
     let (mut note_count, mut clip_count) = (0, 0);
     loop {
         match r.next()? {
+            Some(kind @ ("tempo_point" | "meter_point")) => timing.read(r, kind, project.bars)?,
             Some("section") => {
                 let bar = r.number("Section start bar", 1, project.bars)?;
                 if !sections.insert(bar) {
@@ -549,7 +545,7 @@ fn read(r: &mut Reader) -> Parsed<Project> {
                 if !ids.insert(id.clone()) {
                     return Err(format!("Duplicate track ID '{id}'."));
                 }
-                tracks.push(track(r, id, beats, project.bars, &mut clip_count)?);
+                tracks.push(track(r, id, project.bars, &mut clip_count)?);
             }
             Some("finish") => break,
             Some(other) => {
@@ -567,6 +563,7 @@ fn read(r: &mut Reader) -> Parsed<Project> {
         return Err("A project must contain at least one track.".into());
     }
     project.sections.sort_by_key(|s| s.0);
+    timing.resolve(r, &mut project)?;
 
     // Resolve forward references in a second pass. A repeated pattern is a single selectable clip.
     let mut total = 0;
@@ -581,7 +578,8 @@ fn read(r: &mut Reader) -> Parsed<Project> {
                 .get(&p.pattern)
                 .ok_or_else(|| format!("Unknown pattern '{}'.", p.pattern))?;
             let length = src.length * p.repeat as f64;
-            if p.start + length > project.beats() {
+            let start = project.position_beat(p.start.0, p.start.1)?;
+            if start + length > project.beats() {
                 return Err(format!(
                     "Clip '{}' extends beyond the end of the project.",
                     p.id
@@ -629,7 +627,7 @@ fn read(r: &mut Reader) -> Parsed<Project> {
                 pattern: p.pattern,
                 line: p.line,
                 pattern_line: src.line,
-                start: p.start,
+                start,
                 length,
                 notes,
             });

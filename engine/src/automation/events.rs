@@ -287,10 +287,28 @@ pub(super) fn serve(
     events: &VecDeque<Record>,
     latest: u64,
     info: &Value,
+    doc: &crate::model::Document,
+    revision: &Value,
     request: scripts::events::Request,
 ) {
-    let q = request.query;
+    use scripts::events::ReadQuery;
     let read = || -> Outcome<Value> {
+        let q = match request.query {
+            ReadQuery::Time(query) => {
+                if !has(info, "project.read") {
+                    return Err(denied());
+                }
+                if revision.as_u64() != Some(doc.revision) {
+                    return Err(super::super::conflict());
+                }
+                let p = doc
+                    .project
+                    .as_ref()
+                    .ok_or_else(|| invalid("No valid project."))?;
+                return super::super::time_map::convert(p, doc.revision, query).map_err(invalid);
+            }
+            ReadQuery::Events(q) => q,
+        };
         if !has(info, "events.read") {
             return Err(denied());
         }
@@ -326,6 +344,7 @@ impl Session {
             EditClip(_) => "edit_clip",
             SetTrack { .. } => "set_track",
             SetTempo { .. } => "set_tempo",
+            EditTimeMap { .. } => "edit_time_map",
             Transaction { .. } => "transaction",
             Apply { .. } => "apply",
             Replace { .. } => "replace",
