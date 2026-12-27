@@ -142,7 +142,7 @@ All three clients share 43 operations. Run `describe` to get the name, descripti
 | `list_capabilities` | None | Discover permissions, condition keys, topics and limits. |
 | `list_actions` | `origin?` | List registered actions and their argument schemas. |
 | `describe_action` | `id, origin?` | Inspect an action by ID. |
-| `execute_action` | `id, arguments?, revision?, selection?, window?, ui?, origin?` | Run a built-in command, macro or trusted script. Scripts return a job number. |
+| `execute_action` | `id, arguments?, revision?, selection?, window?, input?, ui?, origin?` | Run a built-in command, macro or trusted script. Scripts return a job number. |
 | `get_actions_status` | `job?, origin?` | Read recent jobs, results, errors and logs. |
 | `cancel_action` | `job, origin?` | Cancel a pending job and discard staged edits. |
 | `get_changes` | `since?, topics?, subscription?, limit?` | Read events after a cursor or poll a subscription. |
@@ -182,6 +182,12 @@ In `get`, `sync`, `get_settings`, and `set_settings`, `result.settings.language`
 Successful project edits, selections, and playback commands return the same fields as `status`. The `status` object reports `beat`, `playing`, `looping`, `loop_start`, `loop_end`, `metronome`, `master_gain`, `track`, `clip`, `can_undo`, `can_redo`, and `audio_error`. Stereo levels appear in `peaks` for the master and `track_peaks` in project track order. The `document` object contains the file path in `file`, the `revision`, the text in `source`, the last valid project in `project`, and any diagnostic in `error`.
 
 Add `-Actions <manifest>` to the launcher or pass `--actions <manifest>` directly to the engine after reviewing the code. The `extensions` field of `describe` lists approved MCP tools. The desktop publishes focus and selection for each window via `sync.view` and requests changes using `cursor` and `catalog`. The MCP bridge sets the origin to `mcp` and rejects desktop snapshots. See [Automation](automation.md) for examples and limits.
+
+### Tap tempo
+
+Click **TAP** beside the BPM value or press **T** once per quarter note. The estimate appears after two taps. Five evenly spaced taps 500 ms apart give 120 BPM. Click **Restart tapping** to clear the estimate, or **Apply** to set the tempo. Only a change to the project adds an undo step. You can rebind `velto.tap_tempo` under **Settings → Shortcuts** or add it under **Toolbar**.
+
+The CLI and MCP use `execute_action` with the same ID. Supply a window ID and an input timestamp from the same monotonic clock for each tap. [Automation](automation.md) covers the request, preview, script permissions and confirmation.
 
 ### Editing the arrangement and routing audio
 

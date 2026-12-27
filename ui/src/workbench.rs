@@ -33,31 +33,43 @@ impl Studio {
         view["cursor"] = json!({"beat":self.state.beat});
         view["layout"] = json!(self.desktop.workspace);
         view["snap"] = json!(self.desktop.grid > 0.);
-        let result = if self.settings.open || self.file_action.is_some() {
+        tap_tempo::remember_press(ctx, &view);
+        let mut result = if self.settings.open || self.file_action.is_some() {
             self.extensions.clear_pending();
             None
+        } else if self.extensions.pending.is_some() {
+            None
         } else {
-            self.extensions.shortcut(ctx, &self.desktop, &view)
+            let result = self.extensions.shortcut(ctx, &self.desktop, &view);
+            if let Some(cmd) = &mut self.extensions.pending {
+                tap_tempo::stamp(ctx, &view, cmd, true);
+            }
+            result
         };
+        if result == Some(TapTempo) {
+            let mut cmd = tap_tempo::tap();
+            tap_tempo::stamp(ctx, &view, &mut cmd, true);
+            self.extensions.pending = Some(cmd);
+            result = None;
+        }
         self.views.push(view);
         result
     }
-    pub(super) fn extension_request(&mut self, doc: &Document) -> Option<Value> {
+    pub(super) fn stamp_pending(&mut self, ctx: &Context, window: &str) {
         if let Some(id) = self.canvas.pending_action.take() {
             self.extensions.queue(&id);
         }
+        if let Some(cmd) = &mut self.extensions.pending
+            && cmd.get("window").is_none()
+            && let Some(view) = self.views.iter().find(|v| v["window"] == window)
+        {
+            tap_tempo::stamp(ctx, view, cmd, false);
+        }
+    }
+    pub(super) fn extension_request(&mut self) -> Option<Value> {
         let mut cmd = self.extensions.pending.take()?;
         cmd["op"] = json!("execute_action");
         cmd["origin"] = json!("gui");
-        cmd["revision"] = json!(doc.revision);
-        if let Some(view) = self
-            .views
-            .iter()
-            .find(|v| v["windowFocus"] == true)
-            .or(self.views.first())
-        {
-            cmd["ui"] = view.clone();
-        }
         Some(cmd)
     }
     pub(super) fn automation(&mut self, mut meta: Value) {
@@ -346,6 +358,8 @@ impl Studio {
                             command =
                                 Some(json!({"op":"set_tempo","tempo":n,"revision":doc.revision}));
                         }
+                        self.tap
+                            .controls(ui, zh, doc.revision, &mut self.extensions.pending);
                         ui.colored_label(theme.muted, format!("{}/{}", p.meter.0, p.meter.1));
                     }
                     ui.separator();
@@ -394,7 +408,11 @@ impl Studio {
                             .on_hover_text(format!("{}   {}", t(a.name()), hint))
                             .clicked()
                         {
-                            *action = Some(*a);
+                            if *a == TapTempo {
+                                self.extensions.pending = Some(tap_tempo::tap());
+                            } else {
+                                *action = Some(*a);
+                            }
                         }
                     }
                     self.extensions.toolbar(ui, &self.desktop, zh);

@@ -11,6 +11,7 @@ use tungstenite::{Message, WebSocket};
 
 pub const DEFAULT_PORT: u16 = 47351;
 pub const ENDPOINT: &str = "/v1";
+pub const TAP_TEMPO: &str = "velto.tap_tempo";
 
 /// Shared by the command palette, CLI and MCP. The selected operation owns the tag.
 pub fn command(op: &str, mut args: Value) -> Result<Value, &'static str> {

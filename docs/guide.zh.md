@@ -142,7 +142,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `list_capabilities` | 无 | 查看权限、条件键、事件主题和数量限制。 |
 | `list_actions` | `origin?` | 列出注册的动作和参数结构。 |
 | `describe_action` | `id, origin?` | 按 ID 查看动作。 |
-| `execute_action` | `id, arguments?, revision?, selection?, window?, ui?, origin?` | 调用内置命令、宏或受信脚本。脚本返回任务编号。 |
+| `execute_action` | `id, arguments?, revision?, selection?, window?, input?, ui?, origin?` | 调用内置命令、宏或受信脚本。脚本返回任务编号。 |
 | `get_actions_status` | `job?, origin?` | 读取近期任务、结果、错误和日志。 |
 | `cancel_action` | `job, origin?` | 取消尚未完成的任务并放弃暂存编辑。 |
 | `get_changes` | `since?, topics?, subscription?, limit?` | 读取游标后的事件或轮询订阅。 |
@@ -182,6 +182,12 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 工程编辑、选择和播放控制成功时返回与 `status` 相同的结果。`status` 对象包含 `beat`、`playing`、`looping`、`loop_start`、`loop_end`、`metronome`、`master_gain`、`track`、`clip`、`can_undo`、`can_redo` 和 `audio_error`。`peaks` 表示主总线的左右声道电平，`track_peaks` 按工程中的轨道顺序列出各轨左右声道电平。`document` 含文件路径 `file`、版本 `revision`、文本 `source`、最近一次有效的解析结果 `project` 和诊断 `error`。
 
 在启动命令中添加 `-Actions <清单路径>`，或直接给引擎传入 `--actions <清单路径>`。请先审查代码。`describe` 的 `extensions` 列出允许 MCP 使用的扩展。桌面端通过 `sync.view` 发布各窗口的焦点和选区，`cursor` 与 `catalog` 用于获取增量。MCP 桥接程序固定来源为 `mcp`，禁止提交桌面快照。完整流程和限制见[脚本与自动化](automation.zh.md)。
+
+### 点拍测速
+
+每个四分音符点一下 BPM 数值旁的**点拍**，或按一下 **T**。点两次就能看到估算值。以 500 毫秒的间隔连续点五次，结果为 120 BPM。点击**重新点拍**清空估算值，或点击**应用**设置速度。只有工程发生变化时才会增加一步撤销记录。可在**设置 → 快捷键**中重新绑定 `velto.tap_tempo`，也可以在**工具栏**中添加它。
+
+CLI 和 MCP 都通过 `execute_action` 调用同一 ID。每次点拍都要指定窗口 ID，并使用同一单调时钟记录输入时间戳。请求、预览、脚本权限和确认步骤见[脚本与自动化](automation.zh.md)。
 
 ### 编排编辑与音频路由
 

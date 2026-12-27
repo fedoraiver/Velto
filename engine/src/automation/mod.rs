@@ -1,10 +1,14 @@
 //! Control-thread automation. Workers have no reference to the live session.
 mod context;
 mod events;
+mod input;
 mod registry;
+mod tap_tempo;
 
 use super::{Command, Outcome, PathBuf, Session, Value, api, invalid, json};
+use crate::model::TAP_TEMPO;
 use crate::scripts;
+use input::Trigger;
 use std::{
     collections::{HashMap, VecDeque},
     time::Instant,
@@ -52,6 +56,7 @@ fn has(info: &Value, permission: &str) -> bool {
 }
 pub(super) struct Invocation {
     pub id: String,
+    pub input: Option<api::ActionInput>,
     pub arguments: Value,
     pub revision: Option<u64>,
     pub selection: Option<Value>,
@@ -63,11 +68,13 @@ struct Task {
     worker: Option<scripts::Job>,
     status: Value,
     info: Value,
-    window: Value,
+    trigger: Trigger,
     origin: String,
     catalog: u64,
 }
 pub(super) struct Runtime {
+    started: Instant,
+    history: input::History,
     registry: registry::Catalog,
     path: Option<PathBuf>,
     stamp: String,
@@ -85,6 +92,8 @@ pub(super) struct Runtime {
 impl Default for Runtime {
     fn default() -> Self {
         Self {
+            started: Instant::now(),
+            history: Default::default(),
             registry: registry::builtin(),
             path: None,
             stamp: String::new(),
@@ -159,6 +168,7 @@ impl Session {
     pub(super) fn invoke(&mut self, input: Invocation) -> Outcome<Value> {
         let Invocation {
             id,
+            input,
             arguments,
             revision,
             selection,
@@ -168,8 +178,24 @@ impl Session {
         } = input;
         let mcp = origin == "mcp";
         let info = self.automation.describe(&id, mcp)?;
+        if origin.len() > 128 {
+            return Err(invalid("Action origin exceeds 128 bytes"));
+        }
+        let mut trigger = Trigger::new(window, ui.as_ref(), input, self.automation.started)?;
         if let Some(r) = revision {
             self.check(r)?;
+        }
+        if id == TAP_TEMPO {
+            let fields = ["project", "selection", "transport", "ui", "trigger"].map(String::from);
+            let ctx = self.snapshot(
+                trigger.window.as_deref(),
+                ui,
+                selection,
+                &origin,
+                Some(&fields),
+            )?;
+            context::condition(&ctx, info["when"].as_str().unwrap())?;
+            return self.tap_tempo(&origin, &trigger, &arguments, revision);
         }
         let revision = self.doc.revision;
         if info["kind"] == "builtin" {
@@ -188,7 +214,7 @@ impl Session {
             return Ok(value);
         }
         registry::check_args(&info["inputSchema"], &arguments)?;
-        let mut ctx = self.snapshot(window.as_deref(), ui, selection, &origin, None)?;
+        let mut ctx = self.snapshot(trigger.window.as_deref(), ui, selection, &origin, None)?;
         context::condition(&ctx, info["when"].as_str().unwrap_or_default())?;
         let entry = &self.automation.registry[&id];
         let Some(source) = &entry.source else {
@@ -214,7 +240,9 @@ impl Session {
         {
             return Err(invalid("All script workers are busy"));
         }
-        let window = ctx["ui"]["window"].clone();
+        if trigger.window.is_none() {
+            trigger.window = ctx["ui"]["window"].as_str().map(str::to_owned);
+        }
         for (field, permission) in [
             ("project", "project.read"),
             ("transport", "transport.read"),
@@ -234,6 +262,15 @@ impl Session {
         }
         if !has(&info, "ui.read") {
             ctx["trigger"] = json!({"origin":origin});
+        } else if let (Some(window), Some(sample)) = (&trigger.window, trigger.sample) {
+            let history = self
+                .automation
+                .history
+                .stream(&origin, window, &id, revision);
+            input::record(history, sample)?;
+            ctx["trigger"]["time_us"] = json!(sample.input.time_us);
+            ctx["trigger"]["source"] = json!(sample.input.source);
+            ctx["trigger"]["history"] = json!(history);
         }
         if let Some(view) = ctx.get_mut("ui").and_then(Value::as_object_mut) {
             for k in ["track", "clip", "note_ids", "range"] {
@@ -256,7 +293,7 @@ impl Session {
             worker: Some(worker),
             status: status.clone(),
             origin: origin.clone(),
-            window,
+            trigger,
             info,
             catalog: self.automation.catalog,
         });
@@ -271,13 +308,37 @@ impl Session {
         }
         Ok(result)
     }
-    fn complete(&mut self, t: &Task, reply: &mut Value) -> Outcome<()> {
+    fn complete(&mut self, t: &mut Task, reply: &mut Value) -> Outcome<()> {
         let revision = t.status["revision"].as_u64().unwrap();
         self.check(revision)?;
         let id = t.status["id"].as_str().unwrap();
         let mut edits: Vec<Value> =
             serde_json::from_value(reply["edits"].take()).map_err(|e| invalid(e.to_string()))?;
         let calls = reply["actions"].as_array().ok_or_else(denied)?;
+        if let Some(call) = calls.iter().find(|call| call["id"] == TAP_TEMPO) {
+            if !has(&t.info, "actions.invoke")
+                || !has(&t.info, "ui.read")
+                || (call["arguments"]["mode"] == "apply" && !has(&t.info, "project.write"))
+            {
+                return Err(denied());
+            }
+            if calls.len() != 1 || !edits.is_empty() {
+                return Err(invalid(
+                    "Invoke tap tempo separately from other edits and actions",
+                ));
+            }
+            t.status["tap_tempo"] = self.invoke(Invocation {
+                id: TAP_TEMPO.into(),
+                arguments: call["arguments"].clone(),
+                input: t.trigger.sample.map(|s| s.input),
+                revision: Some(revision),
+                selection: None,
+                window: t.trigger.window.clone(),
+                ui: None,
+                origin: t.origin.clone(),
+            })?;
+            return Ok(());
+        }
         let mut ui = Vec::new();
         let mut transport = None;
         for call in calls {
@@ -344,7 +405,7 @@ impl Session {
             self.automation.emit(
                 "ui",
                 id,
-                json!({"window":t.window,"id":call["id"],"arguments":call["arguments"]}),
+                json!({"window":t.trigger.window,"id":call["id"],"arguments":call["arguments"]}),
             );
         }
         Ok(())
@@ -368,7 +429,7 @@ impl Session {
             t.worker = None;
             let result = result.map_err(|msg| ("worker", msg)).and_then(|mut reply| {
                 t.status["logs"] = reply["logs"].take();
-                self.complete(&t, &mut reply)?;
+                self.complete(&mut t, &mut reply)?;
                 t.status["result"] = reply["result"].take();
                 Ok(())
             });
