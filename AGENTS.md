@@ -8,6 +8,19 @@ Follow the [domain reading order](docs/domain.md) to find the relevant terms, de
 
 Write all Issue and PR titles, bodies, comments, reviews, and replies in English, including drafts. Write code comments and documentation comments in English, including in examples.
 
+## Development principles
+
+1. Design the interface, data and behavior before implementing a feature. Specify inputs, outputs, errors, permissions, units and undo semantics where applicable.
+2. Ship basic workflows ready to use, even when scripts could implement them. Examples include Tap Tempo, project templates, batch export and stem export. Users must be able to use these features without writing scripts, installing extensions or setting up development tools. Use the same public interfaces for built-in features, scripts, CLI, MCP and GUI.
+3. Check what users can already build with the public API. Leave nonessential creative algorithms such as arpeggiation and strumming, personal combinations and specialized workflows to users when the API suffices. Where capabilities are missing, add the smallest reusable interface and verify that users can combine the operations.
+4. Give every editable object a stable ID. Distinguish the source object from each of its instances.
+5. Provide a common interface to discover, read, write and automate every adjustable parameter.
+6. Expose all operations suitable for automation to scripts and AI clients. Respect the user's trust decisions and enforce permissions.
+7. Use the same public project operations and behavior in the built-in GUI, user extensions, CLI and MCP.
+8. Let users register actions, menus, shortcuts, panels and components. Preserve the `key`, `command` and `when` fields on each binding and support multi-step chords. Provide a visual editor for custom panels. Users choose which built-in and custom panels to enable, show, hide, arrange, dock, detach or keep on top. Save and restore these choices and offer a reset to defaults. Loading a layout must never grant script permissions.
+9. Keep real-time execution, data consistency and resource lifetimes under engine control. Ordinary scripts must never block the audio callback.
+10. Verify extensibility with real use cases. Avoid designing specialized interfaces for hypothetical requirements.
+
 ## Code changes
 
 - **Project operations** Define parameters and an English description on `Command` in [api.rs](engine/src/api.rs) with `#[schemars(description = "...")]`. Implement behavior in [session.rs](engine/src/session.rs). The GUI command palette and MCP tool list come from `describe`. New buttons must call the same backend commands so CLI and MCP clients can perform the same actions.
