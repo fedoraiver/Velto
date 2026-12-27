@@ -103,6 +103,7 @@ impl Session {
         let file = path.to_string_lossy().into_owned();
         let previous = std::mem::replace(&mut self.doc.file, file);
         self.stop_timed();
+        self.close_midi_ports();
         self.audio = None;
         self.pending_midi = Default::default();
         self.state = Status {

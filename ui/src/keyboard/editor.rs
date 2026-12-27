@@ -87,6 +87,7 @@ impl Config {
 
 #[derive(Default)]
 pub struct Editor {
+    pub destinations: Vec<(String, String)>,
     config: Option<Config>,
     selected: Option<usize>,
     edit: Option<Edit>,
@@ -168,7 +169,7 @@ impl Editor {
         if let Some(i) = self.selected {
             ui.push_id(config.layers[i].id.clone(), |ui| {
                 ui.collapsing(t("Layer settings"), |ui| {
-                    layer_settings(ui, &mut config.layers, i, zh)
+                    layer_settings(ui, &mut config.layers, i, zh, &self.destinations)
                 });
                 mapping_settings(ui, &mut config.layers[i], zh);
             });
@@ -528,7 +529,13 @@ fn mapping_settings(ui: &mut Ui, layer: &mut Layer, zh: bool) {
     ));
 }
 
-fn layer_settings(ui: &mut Ui, layers: &mut [Layer], index: usize, zh: bool) {
+fn layer_settings(
+    ui: &mut Ui,
+    layers: &mut [Layer],
+    index: usize,
+    zh: bool,
+    options: &[(String, String)],
+) {
     let t = |s: &str| tr(zh, s);
     let parents: Vec<_> = layers
         .iter()
@@ -612,6 +619,25 @@ fn layer_settings(ui: &mut Ui, layers: &mut [Layer], index: usize, zh: bool) {
         ui.add(DragValue::new(&mut m.octave).range(-10..=10));
         ui.label(t("Transpose"));
         ui.add(DragValue::new(&mut m.transpose).range(-127..=127));
+    });
+    let m = &mut l.midi;
+    ui.collapsing(t("Route to tracks and MIDI outputs"), |ui| {
+        let mut selected = m.targets.clone().unwrap_or_else(|| {
+            vec![if m.target.is_empty() {
+                "selected_track".into()
+            } else {
+                m.target.clone()
+            }]
+        });
+        if crate::midi_ports::destinations(ui, options, &mut selected) {
+            if selected.len() > 1 {
+                m.target.clear();
+                m.targets = Some(selected);
+            } else {
+                m.target = selected.pop().unwrap_or_else(|| "selected_track".into());
+                m.targets = None;
+            }
+        }
     });
 }
 

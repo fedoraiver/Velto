@@ -45,10 +45,12 @@ pub struct MidiInput {
     pub window: Option<String>,
     #[schemars(description = "Unique string per press, reused for its release.")]
     pub trigger_id: Option<String>,
-    #[schemars(description = "selected_track or an explicit track ID. Omit when using targets.")]
+    #[schemars(
+        description = "selected_track, a track ID or a connected, locally approved MIDI output ID."
+    )]
     pub target: Option<String>,
     #[schemars(
-        description = "Distinct internal tracks, resolved together at press time.",
+        description = "Distinct tracks and connected, locally approved MIDI outputs, resolved at press time.",
         length(min = 1, max = 64)
     )]
     pub targets: Option<Vec<String>>,
@@ -150,7 +152,7 @@ impl MidiInput {
             _ => return Err("Specify exactly one of target or targets."),
         };
         if !valid_targets(targets) {
-            return Err("Expected 1 to 64 distinct track IDs or selected_track.");
+            return Err("Expected 1 to 64 distinct track IDs, selected_track or MIDI output IDs.");
         }
         if self.action.is_note() {
             if !matches!(self.velocity, Some(1..=127)) {

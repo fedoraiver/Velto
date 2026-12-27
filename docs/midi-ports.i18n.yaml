@@ -1,0 +1,18 @@
+/midi-ports:
+  en: d67e49e1950a2355
+  zh: 108706f2665a5125
+/midi-ports/approve-ports-locally:
+  en: acc5ba326ae695d4
+  zh: 342d8f8f320f76d7
+/midi-ports/connect-and-route:
+  en: 3311579834f9171d
+  zh: 818ec84d6a7e8645
+/midi-ports/shared-commands:
+  en: 84d11644f4c9fd1b
+  zh: 7e2f1b3e4c1d24b4
+/midi-ports/read-incoming-events:
+  en: d77290cf3aeda6ea
+  zh: 0b2b1c3bfef3c49d
+/midi-ports/release-and-recovery:
+  en: 8d15dd6727ec4597
+  zh: 1523e62ab7de7ce7

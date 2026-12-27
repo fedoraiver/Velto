@@ -9,6 +9,7 @@ mod extensions;
 mod icon;
 mod keyboard;
 mod layout;
+mod midi_ports;
 mod panels;
 mod preferences;
 mod remote;
@@ -47,6 +48,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/exports.zh-CN.json"),
             include_str!("../../assets/locales/panels.zh-CN.json"),
             include_str!("../../assets/locales/time-map.zh-CN.json"),
+            include_str!("../../assets/locales/midi-ports.zh-CN.json"),
         ] {
             table.extend(
                 serde_json::from_str::<HashMap<String, String>>(text)
@@ -251,8 +253,10 @@ impl Studio {
                     }
                 }
                 Event::Automation(meta) => self.automation(meta),
+                Event::MidiPorts(ports) => self.settings.ports.update(ports),
                 Event::Offline(msg) => {
                     self.tap = Default::default();
+                    self.settings.ports = Default::default();
                     self.extensions.clear_pending();
                     self.extensions.keyboard.reload();
                     self.offline = Some(msg);
@@ -580,9 +584,12 @@ impl Studio {
             out = Some(cmd);
         }
         if self.settings.open
-            && let Some(cmd) = self
-                .settings
-                .draw(ui.ctx(), &mut self.desktop, &mut self.extensions)
+            && let Some(cmd) = self.settings.draw(
+                ui.ctx(),
+                &mut self.desktop,
+                &mut self.extensions,
+                doc.project.as_ref(),
+            )
         {
             out = Some(cmd);
         }

@@ -297,7 +297,8 @@ mod tests {
     #[test]
     fn transport_stages_a_ramp_and_meter_in_one_request() {
         let ctx = Context::default();
-        let project = serde_json::from_value(json!({"title":"Map","tempo":100,"meter":[4,4],
+        let project = serde_json::from_value(json!({"id":"map_test","id_persisted":true,
+            "title":"Map","tempo":100,"meter":[4,4],
             "bars":8,"sections":[],"tracks":[]}))
         .unwrap();
         let mut studio = Studio {

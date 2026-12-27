@@ -1,0 +1,495 @@
+//! In-memory drivers only. The session has no device stream or renderer.
+use super::*;
+use crate::{api::Command, audio::Audio};
+use backend::SendMidi;
+use std::{cell::RefCell, rc::Rc};
+
+const IN: &str = "midi:in:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OTHER: &str = "midi:in:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const OUT: &str = "midi:out:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+const SECOND: &str = "midi:out:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+const BLOCKED: &str = "midi:out:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+#[derive(Default)]
+struct Driver {
+    ports: Vec<MidiPort>,
+    scans: usize,
+    sinks: BTreeMap<String, events::Sink>,
+    sent: BTreeMap<String, Vec<Vec<u8>>>,
+    failed: Option<String>,
+}
+
+#[derive(Clone, Default)]
+struct Fake(Rc<RefCell<Driver>>);
+
+struct Cable(Fake, String);
+
+impl SendMidi for Cable {
+    fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let mut driver = self.0.0.borrow_mut();
+        if driver.failed.as_ref() == Some(&self.1) {
+            return Err("Simulated output loss.".into());
+        }
+        driver.sent.get_mut(&self.1).unwrap().push(bytes.to_vec());
+        Ok(())
+    }
+}
+
+impl Backend for Fake {
+    fn monitor(&self) -> Receiver<backend::Scan> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(self.scan()).unwrap();
+        rx
+    }
+
+    fn scan(&self) -> Result<Vec<MidiPort>, String> {
+        self.0.borrow_mut().scans += 1;
+        Ok(self.0.borrow().ports.clone())
+    }
+
+    fn input(&self, id: &str, sink: events::Sink) -> Result<Box<dyn FnOnce()>, String> {
+        self.0.borrow_mut().sinks.insert(id.into(), sink);
+        let driver = self.clone();
+        let id = id.to_string();
+        Ok(Box::new(move || {
+            driver.0.borrow_mut().sinks.remove(&id);
+        }))
+    }
+
+    fn output(&self, id: &str) -> Result<Box<dyn SendMidi>, String> {
+        self.0.borrow_mut().sent.entry(id.into()).or_default();
+        Ok(Box::new(Cable(self.clone(), id.into())))
+    }
+}
+
+impl Fake {
+    fn emit(&self, id: &str, bytes: &[u8]) {
+        self.0
+            .borrow_mut()
+            .sinks
+            .get_mut(id)
+            .unwrap()
+            .receive(1234, bytes);
+    }
+
+    fn take(&self, id: &str) -> Vec<Vec<u8>> {
+        std::mem::take(self.0.borrow_mut().sent.get_mut(id).unwrap())
+    }
+}
+
+fn fixture() -> (tempfile::TempDir, Session, Fake) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("copy.velto");
+    std::fs::write(&path, include_str!("../../../../examples/Sketch.velto")).unwrap();
+    let mut s = Session::open(path, dir.path().join("settings.json"));
+    let fake = Fake::default();
+    for id in [IN, OTHER, OUT, SECOND, BLOCKED] {
+        fake.0.borrow_mut().ports.push(MidiPort {
+            id: id.into(),
+            direction: if id.starts_with("midi:in:") {
+                Direction::Input
+            } else {
+                Direction::Output
+            },
+            name: "Virtual cable".into(),
+            connected: false,
+            targets: vec![],
+        });
+    }
+    s.ports.backend = Box::new(fake.clone());
+    (dir, s, fake)
+}
+
+fn allow(s: &mut Session) {
+    s.allow_midi_ports([IN, OTHER, OUT, SECOND].map(str::to_string).to_vec())
+        .unwrap();
+}
+
+fn send(s: &mut Session, id: u64, request: Value) -> Value {
+    let command = serde_json::from_value(request).unwrap();
+    serde_json::from_str(&s.dispatch_from(id, command, "mcp")).unwrap()
+}
+
+fn ok(s: &mut Session, id: u64, request: Value) -> Value {
+    let reply = send(s, id, request);
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply["result"].clone()
+}
+
+fn connect(s: &mut Session, id: &str, targets: &[&str]) {
+    let mut cmd = json!({"op":"connect_midi_port","port":id});
+    if id.starts_with("midi:in:") {
+        cmd["targets"] = json!(targets);
+    }
+    ok(s, 1, cmd);
+}
+
+fn on(targets: &[&str]) -> Value {
+    json!({"op":"midi_input","source":"keys","window":"main","trigger_id":"hold",
+        "action":"chord","channel":16,"velocity":91,"notes":[60,64],"targets":targets})
+}
+
+fn off() -> Value {
+    json!({"op":"midi_input","source":"keys","window":"main","trigger_id":"hold","action":"note_off"})
+}
+
+#[test]
+fn startup_only_approval_filters_discovery_and_rejects_impersonation() {
+    let (_dir, mut s, fake) = fixture();
+    let list = json!({"op":"list_midi_ports"});
+    let disabled = ok(&mut s, 1, list.clone());
+    assert_eq!(disabled["enabled"], false);
+    assert_eq!(disabled["create_virtual_port"], false);
+    assert_eq!(disabled["os_virtual_ports"], true);
+    assert!(s.allow_midi_ports(vec!["*".into()]).is_err());
+    let connect = json!({"op":"connect_midi_port","port":BLOCKED});
+    assert_eq!(send(&mut s, 1, connect.clone())["code"], "denied");
+    for cmd in [
+        json!({"op":"allow_midi_port","port":OUT}),
+        json!({"op":"connect_midi_port","port":OUT,"approved":true}),
+        json!({"op":"set_settings","allow_midi":[OUT]}),
+        json!({"op":"list_midi_ports","origin":"gui"}),
+    ] {
+        assert!(serde_json::from_value::<Command>(cmd).is_err());
+    }
+    ok(
+        &mut s,
+        1,
+        json!({"op":"set_settings","desktop":{"layouts":{"allow_midi":[OUT]}}}),
+    );
+    assert_eq!(send(&mut s, 1, on(&[OUT]))["code"], "denied");
+    assert_eq!(fake.0.borrow().scans, 0);
+    allow(&mut s);
+    let visible = ok(&mut s, 1, list);
+    assert_eq!(visible["ports"].as_array().unwrap().len(), 4);
+    assert!(!visible.to_string().contains(BLOCKED));
+    assert_eq!(send(&mut s, 1, connect)["code"], "denied");
+    let alias = json!({"op":"execute_action","id":"midi.note","origin":"gui","arguments":{
+        "source":"keys","window":"main","trigger_id":"p","channel":1,"velocity":100,"note":50,"target":BLOCKED}});
+    assert_eq!(send(&mut s, 1, alias)["code"], "denied");
+    assert_eq!(send(&mut s, 1, on(&[OUT]))["code"], "invalid");
+    assert!(fake.0.borrow().sent.is_empty() && s.audio.is_none());
+}
+
+#[test]
+fn multi_target_preflight_chord_repeat_release_and_isolated_disconnect() {
+    let (_dir, mut s, fake) = fixture();
+    allow(&mut s);
+    connect(&mut s, OUT, &[]);
+    connect(&mut s, SECOND, &[]);
+    for bad in [BLOCKED, "missing", OUT, IN] {
+        assert_eq!(send(&mut s, 1, on(&["keys", OUT, bad]))["ok"], false);
+        assert!(fake.take(OUT).is_empty() && s.audio.is_none());
+    }
+    let before = s.doc.revision;
+    let chord = on(&[OUT, SECOND]);
+    ok(&mut s, 1, chord.clone());
+    assert!(s.audio.is_none());
+    assert_eq!(ok(&mut s, 1, chord.clone())["repeated"], true);
+    ok(&mut s, 2, chord);
+    let attack = vec![vec![0x9f, 60, 91], vec![0x9f, 64, 91]];
+    let release = vec![vec![0x8f, 60, 0], vec![0x8f, 64, 0]];
+    assert_eq!(fake.take(OUT), attack);
+    assert_eq!(fake.take(SECOND), attack);
+    s.disconnect(1);
+    assert!(fake.take(OUT).is_empty());
+    assert_eq!(ok(&mut s, 1, off())["released"], 0);
+    assert_eq!(ok(&mut s, 2, off())["released"], 4);
+    assert_eq!(fake.take(OUT), release);
+    assert_eq!(fake.take(SECOND), release);
+    s.audio = Some(Audio::input_only());
+    let mixed = on(&["selected_track", OUT, "pad"]);
+    assert_eq!(
+        ok(&mut s, 3, mixed.clone())["targets"],
+        json!(["keys", OUT, "pad"])
+    );
+    assert_eq!(s.live_input().len(), 4);
+    s.state.track = Some("bass".into());
+    assert_eq!(ok(&mut s, 3, mixed)["targets"], json!(["keys", OUT, "pad"]));
+    assert_eq!(fake.take(OUT), attack);
+    assert_eq!(ok(&mut s, 3, off())["released"], 6);
+    assert_eq!(fake.take(OUT), release);
+    assert_eq!(s.live_input().len(), 0);
+    assert_eq!(s.doc.revision, before);
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+}
+
+#[test]
+fn monitor_is_bounded_typed_and_independent_of_audio_or_routing() {
+    let (_dir, mut s, fake) = fixture();
+    allow(&mut s);
+    connect(&mut s, IN, &[]);
+    for bad in [
+        &[][..],
+        &[0xf8],
+        &[0x90, 60],
+        &[0x90, 128, 1],
+        &[0xa0, 70, 5],
+        &[0xf0, 1, 0xf7],
+    ] {
+        fake.emit(IN, bad);
+    }
+    fake.emit(IN, &[0x91, 60, 108]);
+    fake.emit(IN, &[0x91, 60, 0]);
+    s.poll_midi_ports();
+    let page = s.ports.events(0, 1).unwrap();
+    assert_eq!(page["cursor"], 1);
+    assert_eq!(page["more"], true);
+    assert_eq!(
+        page["events"][0],
+        json!({"sequence":1,"port":IN,"stream":1,"timestamp_us":1234,
+        "action":"note_on","channel":2,"bytes":[145,60,108]})
+    );
+    let next = ok(&mut s, 1, json!({"op":"read_midi_events","since":1}));
+    assert_eq!(next["events"][0]["action"], "note_off");
+    assert_eq!(next["more"], false);
+    assert!(s.ports.events(0, 0).is_err() && s.ports.events(0, 257).is_err());
+    for _ in 0..HISTORY {
+        fake.emit(IN, &[0xc1, 23]);
+        s.poll_midi_ports();
+    }
+    let gap = s.ports.events(0, 1).unwrap();
+    assert_eq!(gap["truncated"], true);
+    assert_eq!(gap["cursor"], 3);
+    assert!(s.audio.is_none());
+}
+
+#[test]
+fn input_loss_overflow_and_route_changes_clean_up_only_their_source() {
+    let (_dir, mut s, fake) = fixture();
+    allow(&mut s);
+    s.audio = Some(Audio::input_only());
+    connect(&mut s, OUT, &[]);
+    for source in [IN, OTHER] {
+        connect(&mut s, source, &["keys", OUT]);
+        fake.emit(source, &[0x92, 61, 100]);
+    }
+    s.poll_midi_ports();
+    assert_eq!(s.live_input().len(), 2);
+    assert_eq!(fake.take(OUT), vec![vec![0x92, 61, 100]]);
+    let spoof = json!({"op":"midi_input","action":"panic","source":IN});
+    assert_eq!(ok(&mut s, 1, spoof)["released"], 0);
+    fake.0.borrow_mut().ports.retain(|p| p.id != IN);
+    s.ports.last_scan -= Duration::from_secs(3);
+    s.poll_midi_ports();
+    assert_eq!(s.live_input().len(), 1);
+    assert!(!fake.0.borrow().sinks.contains_key(IN));
+    assert!(fake.take(OUT).is_empty());
+    fake.emit(OTHER, &[0x92, 67, 100]);
+    connect(&mut s, OTHER, &["pad", OUT]);
+    s.poll_midi_ports();
+    assert_eq!(s.live_input().len(), 0);
+    assert_eq!(fake.take(OUT), vec![vec![0x82, 61, 0]]);
+    fake.emit(OTHER, &[0x92, 64, 99]);
+    s.poll_midi_ports();
+    for _ in 0..257 {
+        fake.emit(OTHER, &[0xc2, 30]);
+    }
+    s.poll_midi_ports();
+    assert!(s.ports.inputs.is_empty());
+    assert_eq!(s.live_input().len(), 0);
+    assert_eq!(fake.take(OUT), vec![vec![0x92, 64, 99], vec![0x82, 64, 0]]);
+    assert!(s.ports.error.as_ref().unwrap().contains("overflow"));
+}
+
+#[test]
+fn hardware_controls_are_continuous_and_channel_panic_is_local() {
+    let (_dir, mut s, fake) = fixture();
+    allow(&mut s);
+    connect(&mut s, OUT, &[]);
+    connect(&mut s, IN, &["pad", OUT]);
+    for bytes in [
+        &[0xc7, 3][..],
+        &[0xe7, 0, 0],
+        &[0xe7, 127, 127],
+        &[0xd7, 36],
+        &[0xd7, 92],
+        &[0xb7, 64, 127],
+    ] {
+        fake.emit(IN, bytes);
+    }
+    s.poll_midi_ports();
+    assert_eq!(
+        fake.take(OUT),
+        vec![
+            vec![0xc7, 3],
+            vec![0xe7, 0, 0],
+            vec![0xe7, 127, 127],
+            vec![0xd7, 36],
+            vec![0xd7, 92],
+            vec![0xb7, 64, 127]
+        ]
+    );
+    assert_eq!(s.live_input().controls().count(), 4);
+    assert!(s.audio.is_none());
+    fake.emit(IN, &[0xb6, 123, 0]);
+    s.poll_midi_ports();
+    assert_eq!(s.live_input().controls().count(), 4);
+    assert!(fake.take(OUT).is_empty());
+    fake.emit(IN, &[0xb7, 120, 0]);
+    s.poll_midi_ports();
+    assert_eq!(
+        fake.take(OUT),
+        vec![vec![0xb7, 64, 0], vec![0xd7, 0], vec![0xe7, 0, 64]]
+    );
+    assert_eq!(s.live_input().controls().count(), 0);
+    let mode = json!({"op":"midi_input","source":"keys","window":"main","trigger_id":"t",
+        "action":"cc","channel":1,"controller":123,"value":0,"targets":["keys",OUT]});
+    assert_eq!(send(&mut s, 2, mode)["code"], "invalid");
+    assert!(fake.take(OUT).is_empty());
+    assert_eq!(s.live_input().controls().count(), 0);
+}
+
+#[test]
+fn output_release_restores_other_owners_and_resets_momentary_controls() {
+    let (_dir, mut s, fake) = fixture();
+    allow(&mut s);
+    connect(&mut s, OUT, &[]);
+    let cc = |value| {
+        json!({"op":"midi_input","source":"keys","window":"main","trigger_id":"hold",
+        "action":"cc","channel":1,"controller":1,"value":value,"release_value":5,"target":OUT})
+    };
+    ok(&mut s, 1, cc(33));
+    ok(&mut s, 2, cc(72));
+    s.disconnect(2);
+    ok(&mut s, 1, off());
+    assert_eq!(
+        fake.take(OUT),
+        vec![
+            vec![0xb0, 1, 33],
+            vec![0xb0, 1, 72],
+            vec![0xb0, 1, 33],
+            vec![0xb0, 1, 5]
+        ]
+    );
+    let pedal = json!({"op":"midi_input","source":"keys","window":"main","trigger_id":"hold",
+        "action":"sustain","channel":2,"target":OUT});
+    ok(&mut s, 1, pedal);
+    ok(&mut s, 1, json!({"op":"disconnect_midi_port","port":OUT}));
+    assert_eq!(fake.take(OUT), vec![vec![0xb1, 64, 127], vec![0xb1, 64, 0]]);
+    assert_eq!(ok(&mut s, 1, off())["released"], 0);
+}
+
+#[test]
+fn send_failure_releases_partial_holds_and_unroutes_the_failed_port() {
+    let (_dir, mut s, fake) = fixture();
+    allow(&mut s);
+    for id in [OUT, SECOND] {
+        connect(&mut s, id, &[]);
+    }
+    connect(&mut s, IN, &[OUT, SECOND]);
+    fake.0.borrow_mut().failed = Some(SECOND.into());
+    assert_eq!(send(&mut s, 2, on(&[OUT, SECOND]))["code"], "midi_port");
+    assert_eq!(
+        fake.take(OUT),
+        vec![
+            vec![0x9f, 60, 91],
+            vec![0x9f, 64, 91],
+            vec![0x8f, 60, 0],
+            vec![0x8f, 64, 0]
+        ]
+    );
+    assert!(!s.ports.outputs.contains_key(SECOND));
+    assert_eq!(s.ports.inputs[IN].targets, [OUT]);
+    assert_eq!(ok(&mut s, 2, off())["released"], 0);
+    fake.emit(IN, &[0x91, 55, 88]);
+    s.poll_midi_ports();
+    assert_eq!(fake.take(OUT), vec![vec![0x91, 55, 88]]);
+    fake.0.borrow_mut().ports.retain(|p| p.id != OUT);
+    s.refresh_midi_ports();
+    assert_eq!(fake.take(OUT), vec![vec![0x81, 55, 0]]);
+    assert!(s.ports.inputs[IN].targets.is_empty());
+    assert!(s.audio.is_none());
+}
+
+#[test]
+fn switching_project_closes_ports_and_forgets_input_history() {
+    let (_dir, mut s, fake) = fixture();
+    allow(&mut s);
+    connect(&mut s, OUT, &[]);
+    connect(&mut s, IN, &[OUT]);
+    fake.emit(IN, &[0x90, 44, 87]);
+    s.poll_midi_ports();
+    let revision = s.doc.revision;
+    ok(
+        &mut s,
+        2,
+        json!({"op":"new_project","path":"second.velto","revision":revision}),
+    );
+    assert!(s.ports.inputs.is_empty() && s.ports.outputs.is_empty());
+    assert!(s.ports.history.is_empty());
+    assert!(fake.0.borrow().sinks.is_empty());
+    assert_eq!(fake.take(OUT), vec![vec![0x90, 44, 87], vec![0x80, 44, 0]]);
+}
+
+#[test]
+fn port_state_and_permissions_never_enter_project_history() {
+    let (_dir, mut s, fake) = fixture();
+    allow(&mut s);
+    let original = s.doc.source.clone();
+    let revision = s.doc.revision;
+    ok(
+        &mut s,
+        1,
+        json!({"op":"set_tempo","revision":revision,"tempo":121}),
+    );
+    let edited = s.doc.source.clone();
+    let revision = s.doc.revision;
+    connect(&mut s, OUT, &[]);
+    connect(&mut s, IN, &[OUT]);
+    fake.emit(IN, &[0xe0, 25, 70]);
+    s.poll_midi_ports();
+    ok(&mut s, 1, json!({"op":"disconnect_midi_port","port":IN}));
+    ok(&mut s, 1, json!({"op":"disconnect_midi_port","port":OUT}));
+    assert_eq!(s.doc.revision, revision);
+    assert_eq!(s.undo.len(), 1);
+    ok(&mut s, 2, json!({"op":"undo","revision":revision}));
+    assert_eq!(s.doc.source, original);
+    assert!(s.undo.is_empty());
+    let revision = s.doc.revision;
+    ok(&mut s, 1, json!({"op":"list_midi_ports"}));
+    ok(&mut s, 1, json!({"op":"redo","revision":revision}));
+    assert_eq!(s.doc.source, edited);
+    assert!(s.ports.inputs.is_empty() && s.ports.outputs.is_empty());
+    assert_eq!(send(&mut s, 2, on(&[BLOCKED]))["code"], "denied");
+    assert_eq!(fake.take(OUT), vec![vec![0xe0, 25, 70], vec![0xe0, 0, 64]]);
+}
+
+#[test]
+fn failed_release_reports_loss_and_keeps_other_outputs_usable() {
+    let (_dir, mut s, fake) = fixture();
+    allow(&mut s);
+    for id in [OUT, SECOND] {
+        connect(&mut s, id, &[]);
+    }
+    ok(&mut s, 1, on(&[OUT, SECOND]));
+    fake.0.borrow_mut().failed = Some(OUT.into());
+    assert_eq!(send(&mut s, 1, off())["code"], "midi_port");
+    assert_eq!(fake.take(SECOND).len(), 4);
+    assert!(!s.ports.outputs.contains_key(OUT));
+    assert!(s.ports.outputs.contains_key(SECOND));
+}
+
+#[test]
+fn pedal_up_follows_original_track_and_dropped_callback_releases_the_input() {
+    let (_dir, mut s, fake) = fixture();
+    allow(&mut s);
+    s.audio = Some(Audio::input_only());
+    connect(&mut s, IN, &["selected_track"]);
+    fake.emit(IN, &[0xb0, 64, 127]);
+    fake.emit(IN, &[0x90, 59, 60]);
+    fake.emit(IN, &[0x80, 59, 0]);
+    s.poll_midi_ports();
+    assert_eq!(s.live_input().len(), 1);
+    s.state.track = Some("pad".into());
+    fake.emit(IN, &[0xb0, 64, 0]);
+    s.poll_midi_ports();
+    assert_eq!(s.live_input().len(), 0);
+    fake.emit(IN, &[0x90, 68, 90]);
+    s.poll_midi_ports();
+    assert_eq!(s.live_input().len(), 1);
+    fake.0.borrow_mut().sinks.remove(IN);
+    s.poll_midi_ports();
+    assert!(s.ports.inputs.is_empty());
+    assert_eq!(s.live_input().len(), 0);
+}

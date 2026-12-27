@@ -9,7 +9,7 @@ use std::{
     thread,
     time::Duration,
 };
-use velto_protocol::{Client, Document, Status};
+use velto_protocol::{Client, Document, Status, midi_ports::MidiPorts};
 
 pub enum Event {
     Preferences {
@@ -21,6 +21,7 @@ pub enum Event {
         error: Option<String>,
     },
     Automation(Value),
+    MidiPorts(MidiPorts),
     Snapshot(Option<Box<Document>>, Status),
     Response(String, Value),
     DeskSaved(Value),
@@ -94,6 +95,7 @@ fn connected(
             .ok_or("Missing operation catalog")?,
     ));
     let mut last_preferences = None;
+    let mut last_ports = None;
     let (mut cursor, mut generation) = (None::<u64>, None::<u64>);
     loop {
         let view = views.lock().unwrap().clone();
@@ -120,6 +122,14 @@ fn connected(
             meta["tasks"] = status["result"]["tasks"].take();
         }
         let result = &mut reply["result"];
+        let ports: MidiPorts =
+            serde_json::from_value(result["midi_ports"].take()).unwrap_or_default();
+        if last_ports.as_ref() != Some(&ports) {
+            last_ports = Some(ports.clone());
+            if events.send(Event::MidiPorts(ports)).is_err() {
+                return Ok(());
+            }
+        }
         let zh = result["settings"]["language"] == "zh";
         let error = result["settings_error"].as_str().map(str::to_string);
         let desktop = result["settings"]["desktop"].take();
