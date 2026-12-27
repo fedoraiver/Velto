@@ -1,0 +1,47 @@
+{
+  "id": "demo.state",
+  "version": "1.0.0",
+  "target": {
+    "format": "vst3",
+    "class_id": "FEDCBA9876543210FEDCBA9876543210",
+    "versions": ["3.1.0"]
+  },
+  "permissions": ["plugins.load"],
+  "parameters": [
+    {
+      "id": "lfo.points",
+      "provider": "plugin_state",
+      "source": "lfoPoints",
+      "type": "curve",
+      "readable": true,
+      "writable": true,
+      "automatable": false,
+      "realtime": false,
+      "undoable": true
+    },
+    {
+      "id": "modules.order",
+      "provider": "plugin_state",
+      "source": "moduleOrder",
+      "type": "array",
+      "readable": true,
+      "writable": true,
+      "automatable": false,
+      "realtime": false,
+      "undoable": true
+    },
+    {
+      "id": "mix",
+      "provider": "vst3",
+      "source": 42,
+      "type": "scalar",
+      "min": 0,
+      "max": 1,
+      "readable": true,
+      "writable": true,
+      "automatable": true,
+      "realtime": true,
+      "undoable": true
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 """Manage a private Velto action manifest without importing or running handlers."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -202,17 +203,21 @@ def verify_script(data, entry):
     require("\0" not in data.decode(), f"Invalid script for {entry['id']}")
 
 
+def read_script(path, entry):
+    script = path.parent / script_path(entry["path"])
+    directory(script.parent)
+    data = read(script, SCRIPT_LIMIT)
+    verify_script(data, entry)
+    return data
+
+
 def inspect(path):
     directory(path.parent)
     source = read(path, MANIFEST_LIMIT).decode()
     scripts = {}
     for entry in actions(source):
         if "path" in entry:
-            script = path.parent / script_path(entry["path"])
-            directory(script.parent)
-            data = read(script, SCRIPT_LIMIT)
-            verify_script(data, entry)
-            scripts[script_name(entry)] = data
+            scripts[script_name(entry)] = read_script(path, entry)
     return source, scripts
 
 
@@ -226,11 +231,15 @@ def review(source):
     }
 
 
-def approve(args, source):
-    requested = review(source)
+def confirm(args, requested):
     require(args.approve == requested["sha256"], "Confirm the reviewed manifest SHA-256 with --approve")
     require(sorted(args.allow) == requested["permissions"],
             "Use --allow once for each requested permission and no others")
+
+
+def approve(args, source):
+    requested = review(source)
+    confirm(args, requested)
     require(args.allow_mcp == requested["expose_to_mcp"],
             "Use --allow-mcp only when the manifest requests MCP exposure")
 
@@ -316,9 +325,14 @@ def cleanup(paths):
 def publish(root, old, new):
     # The visible manifest selects its index by hash. A disabled-only change
     # leaves the manifest identical, so only that index needs replacement.
+    target = TRUSTED if old.get(TRUSTED) != new[TRUSTED] else index_name(new[TRUSTED])
+    publish_store(root, old, new, target)
+
+
+def publish_store(root, old, new, target):
+    """Stage and verify a dedicated store, replacing its visible file last."""
     if old == new:
         return
-    target = TRUSTED if old.get(TRUSTED) != new[TRUSTED] else index_name(new[TRUSTED])
     pending = root / ".pending"
     created = []
     try:
@@ -385,13 +399,10 @@ def manage(args, packages, files):
     return {"id": name, "command": args.command, "manifest": str(args.root / TRUSTED)}
 
 
-def run(args):
-    if args.command == "inspect":
-        source, _ = inspect(args.manifest)
-        return review(source)
-    require(args.root is not None, "Choose a dedicated local directory with --root before the command")
-    root = args.root
-    if args.command == "install":
+@contextmanager
+def locked_store(root, *, create=False):
+    require(root is not None, "Choose a dedicated local directory with --root before the command")
+    if create:
         directory(root.parent)
         root.mkdir(mode=0o700, exist_ok=True)
     directory(root)
@@ -399,11 +410,19 @@ def run(args):
     try:
         lock.touch(exist_ok=False)
     except FileExistsError:
-        raise ValueError(f"Package store is locked: {root}") from None
+        raise ValueError(f"Local store is locked: {root}") from None
     try:
-        return manage(args, *load(root))
+        yield
     finally:
         cleanup([lock])
+
+
+def run(args):
+    if args.command == "inspect":
+        source, _ = inspect(args.manifest)
+        return review(source)
+    with locked_store(args.root, create=args.command == "install"):
+        return manage(args, *load(args.root))
 
 
 def main(argv=None):
