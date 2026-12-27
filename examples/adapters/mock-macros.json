@@ -1,0 +1,39 @@
+{
+  "id": "demo.macros",
+  "version": "1.0.0",
+  "target": {
+    "format": "vst3",
+    "class_id": "0123456789ABCDEF0123456789ABCDEF",
+    "versions": ["2.0.0", "2.0.1"]
+  },
+  "permissions": ["plugins.load"],
+  "parameters": [
+    {
+      "id": "brightness",
+      "provider": "macro",
+      "source": "macro.1",
+      "type": "scalar",
+      "unit": "%",
+      "min": 0,
+      "max": 100,
+      "readable": true,
+      "writable": true,
+      "automatable": true,
+      "realtime": true,
+      "undoable": true
+    },
+    {
+      "id": "expression",
+      "provider": "midi_cc",
+      "source": 11,
+      "type": "integer",
+      "min": 0,
+      "max": 127,
+      "readable": false,
+      "writable": true,
+      "automatable": true,
+      "realtime": true,
+      "undoable": false
+    }
+  ]
+}
