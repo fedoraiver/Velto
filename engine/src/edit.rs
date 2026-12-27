@@ -1,6 +1,7 @@
 //! Narrow source edits keep comments, CRLF, property order and untouched blocks byte-for-byte.
 mod clips;
 mod notes;
+pub mod parameters;
 
 pub use clips::clip;
 pub use notes::{note, note_batch};

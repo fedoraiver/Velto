@@ -25,7 +25,7 @@ FIELDS = {
     "id", "name", "description", "category", "when", "permissions", "expose_to_mcp",
     "inputSchema", "path", "sha256", "edits", "timeout_ms", "shortcut", "panel",
 }
-EDIT_OPS = {"edit_note", "edit_clip", "edit_track", "set_tempo", "set_track"}
+EDIT_OPS = {"edit_note", "edit_clip", "edit_track", "set_tempo", "set_track", "set_parameter", "edit_automation"}
 
 
 def require(ok, message):

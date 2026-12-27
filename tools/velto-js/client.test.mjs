@@ -65,3 +65,20 @@ test("invalid local inputs cannot change the endpoint, operation or revision gua
   assert.deepEqual(socket.sent, []);
   client.close();
 });
+
+test("parameter reads distinguish base values and beat zero", async t => {
+  const { client, socket } = await socketFixture(t);
+  const address = "track:keys:gain";
+  const base = client.getParameter(address);
+  const first = client.getParameter(address, 0);
+  await Promise.resolve();
+  assert.deepEqual(socket.sent, [{ op: "get_parameter", address }]);
+  socket.reply('{"ok":true,"result":{"value":-6}}');
+  assert.equal((await base).value, -6);
+  await Promise.resolve();
+  assert.deepEqual(socket.sent[1], { op: "get_parameter", address, beat: 0 });
+  socket.reply('{"ok":true,"result":{"value":-12}}');
+  assert.equal((await first).value, -12);
+  await assert.rejects(client.getParameter(address, NaN), TypeError);
+  client.close();
+});

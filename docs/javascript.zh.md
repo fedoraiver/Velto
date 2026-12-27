@@ -47,7 +47,9 @@ try {
 
 ## 查询、预览与撤销
 
-`query` 支持 `tracks`、`clips`、`patterns`、`notes`、`nodes`，以及向 MCP 公开的 `actions`。用 `filter` 精确匹配，用 `fields` 选择列，用 `offset` 和 `limit`（1–500）分页。如果翻页时修订号发生变化，请重新查询工程。`getContext` 始终返回修订号。没有窗口时请显式传入 `selection`。
+`query` 支持 `tracks`、`clips`、`patterns`、`notes`、`nodes`、`parameters`、`automation`，以及向 MCP 公开的 `actions`。用 `filter` 精确匹配，用 `fields` 选择列，用 `offset` 和 `limit`（1–500）分页。如果翻页时修订号发生变化，请重新查询工程。`getContext` 始终返回修订号。没有窗口时请显式传入 `selection`。
+
+用 `client.getParameter(address, beat)` 读取指定工程拍位置的曲线值。省略 `beat` 可获取基础值。将 `set_parameter` 和 `edit_automation` 放入同一批次即可一起预览和提交。
 
 ```js
 const page = await client.query("notes", { limit: 1 });

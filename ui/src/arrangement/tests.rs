@@ -14,6 +14,7 @@ fn document() -> (Document, Status) {
         solo: false,
         line: 0,
         output: None,
+        automation: vec![],
         clips: vec![Clip {
             uid: "test-clip".into(),
             id: "a".into(),

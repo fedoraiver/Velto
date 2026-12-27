@@ -1,7 +1,13 @@
 use super::*;
-use crate::model::Project;
+use crate::model::{Project, parameters::Parameter};
 use selection::{QueryScope, occurrence};
 use std::collections::HashSet;
+
+pub(super) fn parameters(p: &Project) -> impl Iterator<Item = Value> + '_ {
+    p.tracks
+        .iter()
+        .flat_map(|track| Parameter::ALL.map(|key| key.describe(track)))
+}
 
 fn graph(p: &Project) -> Value {
     let mut nodes = vec![json!({"id":"master","kind":"master"})];
@@ -136,6 +142,21 @@ impl Session {
                     .filter(|a| a.info["expose_to_mcp"] == true)
                 {
                     emit(a.info.clone())?;
+                }
+            }
+            "parameters" => {
+                for row in parameters(self.project()?) {
+                    emit(row)?;
+                }
+            }
+            "automation" => {
+                for track in &self.project()?.tracks {
+                    for point in &track.automation {
+                        let mut row = json!(point);
+                        row["track"] = json!(track.id);
+                        row["address"] = json!(point.parameter.address(&track.id));
+                        emit(row)?;
+                    }
                 }
             }
             "nodes" => {

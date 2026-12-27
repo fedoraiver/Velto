@@ -110,13 +110,14 @@ finish
 | 音符 | `note 小节:拍 音高 拍数 [力度] [id 标识符]`。音高可用 `C4`、`F#3`、`Bb2` 或 MIDI 数字 0–127。用 `+` 连写同时发声的音高。时长必须为正，不能超出音型。 |
 | 步进 | `step 音高 "x... .... .... ...." [力度] [id 标识符]`。忽略空白，将整个音型等分。`x` 发声半格，`.` 休止。两种写法的力度均为 1–127，省略时为 96。 |
 | 轨道 | `track ID "名称"` 到 `end`。可选属性各占一行，且各写一次。`sound` 可选 `sine`、`triangle`、`saw`、`square`、`noise`。`color` 用 `#RRGGBB`。`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1，`mute` 和 `solo` 为 `true` 或 `false`。 |
+| 自动化点 | 在轨道内每行写一个 `point gain fade 1.5 -12 linear` 这样的点。依次填写 `gain` 或 `pan`、点 ID、从 0 起算的工程拍位置、参数值及通向下一个点的曲线类型 `linear` 或 `hold`。每个工程最多 20,000 个点。 |
 | 输出 | 在轨道内写 `output @master` 输出到主总线（默认），或写 `output ID` 将信号送到另一条轨道。目标轨道可以混合输入信号和自身片段，也可以在文件后面定义。引擎会拒绝指向不存在的轨道、自身或形成环路的连接。 |
 | 片段 | 在轨道内写 `clip ID 小节:拍 音型ID [repeat 次数] [transpose 半音数] [uid 原轨道ID:原片段ID]`。次数为 1–256，包含首次播放。移调为 −127 至 127 半音。片段不能超过工程末尾，移调后音高必须仍在 MIDI 范围内。 |
 | 文件尾 | 至少有一条轨道。最后一条命令为 `finish`。 |
 
 方括号表示可选参数。片段的 `repeat` 和 `transpose` 顺序任选，各自最多写一次。轨道 ID 和音型 ID 各自在工程内唯一，片段 ID 在所属轨道内唯一。可以先写轨道，后定义它引用的音型。
 
-**文件里的位置从 1 起算，接口的拍数偏移量从 0 起算。** 文件里的 `小节:拍` 从 `1:1` 开始，支持 `1:2.5` 这样的分数拍。`note` 相对音型起点，`clip` 相对工程起点。4/4 拍中，每小节的拍位必须大于等于 1 且小于 5。第 2 小节开头的 `2:1` 对应 `seek` 的 `{"beat":4}`。在解析结果中，`clip.start` 从工程起点计算拍数，`note.start` 从片段起点计算拍数，包含重复播放产生的偏移。每拍的单位由拍号分母决定，`tempo` 始终按每分钟四分音符数计算。120 BPM、6/8 拍时，一拍为 0.25 秒。
+**小节编号和小节内的拍位从 1 起算，自动化点与接口的拍数偏移量从 0 起算。** 文件里的 `小节:拍` 从 `1:1` 开始，支持 `1:2.5` 这样的分数拍。`note` 相对音型起点，`clip` 相对工程起点。4/4 拍中，每小节的拍位必须大于等于 1 且小于 5。第 2 小节开头的 `2:1` 对应 `seek` 的 `{"beat":4}`。在解析结果中，`clip.start` 从工程起点计算拍数，`note.start` 从片段起点计算拍数，包含重复播放产生的偏移。每拍的单位由拍号分母决定，`tempo` 始终按每分钟四分音符数计算。120 BPM、6/8 拍时，一拍为 0.25 秒。
 
 ## 三种入口如何调用同一操作
 
@@ -138,7 +139,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | --- | --- | --- |
 | `describe` | 无 | `version` 和 `tools` |
 | `get_context` | `fields?, window?, selection?` | 读取指定窗口或显式选区的不可变快照。 |
-| `query` | `entity, filter?, fields?, offset?, limit?` | 按页查询轨道、片段、已放置的音型、音符、节点或已公开的动作。 |
+| `query` | `entity, filter?, fields?, offset?, limit?` | 按页查询轨道、片段、已放置的音型、音符、节点、参数、自动化点或已公开的动作。 |
 | `list_capabilities` | 无 | 查看权限、条件键、事件主题和数量限制。 |
 | `list_actions` | `origin?` | 列出注册的动作和参数结构。 |
 | `describe_action` | `id, origin?` | 按 ID 查看动作。 |
@@ -165,6 +166,9 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `replace` | `revision, from, to` | 按字面替换一处文本。`from` 必须非空且恰好出现一次 |
 | `set_tempo` | `revision, tempo` | 将工程速度设为 20–400 BPM 范围内的值 |
 | `set_track` | `revision, track, mute?, solo?, gain?, pan?` | 按轨道 ID 提供至少一个混音参数。`mute` 和 `solo` 用布尔值，`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1 |
+| `get_parameter` | `address, beat?` | 返回 `revision`、含基础值的 `parameter`、`beat` 和 `value`。指定拍位置时，`value` 为该处的曲线值。 |
+| `set_parameter` | `revision, address, value, record_at?` | 设置基础值。传入 `record_at` 则在指定工程拍位置录制一个点，并保留基础值。 |
+| `edit_automation` | `revision, address, action, point_id?, beat?, value?, curve?` | 对增益或声像的自动化点执行 `add`、`update` 或 `delete`。 |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | 新增、修改、复制或删除轨道。调整后的轨道位置从 0 起算。将输出设为 `@master` 可恢复直连主总线 |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?` | 新增、修改、复制、删除、裁剪或切分片段。通过 `target_track` 跨轨移动或复制。移调值为相对当前音高的半音数 |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | 在一个片段实例或共享音型中新增、修改、复制、删除或量化音符 |
@@ -195,6 +199,14 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 每个四分音符点一下 BPM 数值旁的**点拍**，或按一下 **T**。点两次就能看到估算值。以 500 毫秒的间隔连续点五次，结果为 120 BPM。点击**重新点拍**清空估算值，或点击**应用**设置速度。只有工程发生变化时才会增加一步撤销记录。可在**设置 → 快捷键**中重新绑定 `velto.tap_tempo`，也可以在**工具栏**中添加它。
 
 CLI 和 MCP 都通过 `execute_action` 调用同一 ID。每次点拍都要指定窗口 ID，并使用同一单调时钟记录输入时间戳。请求、预览、脚本权限和确认步骤见[脚本与自动化](automation.zh.md)。
+
+### 轨道参数与自动化
+
+用 `query` 查询 `{"entity":"parameters","filter":{"track":"keys"}}`。每一行都有稳定地址、类型、单位、范围、基础值和写入与自动化能力。`track:keys:gain` 随轨道 ID 绑定，重命名或重排轨道后依然有效。`gain` 用 dB，`pan` 从 −1（左）到 1（右），`mute` 和 `solo` 接受布尔值。多个 `set_parameter` 和 `edit_automation` 可放在一个 `transaction` 中，一次撤销。将当前值写回参数或已有点时，原文、修订号和重做历史均保持不变。
+
+用 `query` 查询 `{"entity":"automation","filter":{"address":"track:keys:gain"}}` 获取按拍排序的点。新增点时指定 `beat` 和 `value`，可省略 `point_id` 让引擎分配。每个地址下的 ID 和拍位置分别唯一。拍位置范围为 0 到工程末尾，含两端。更新时传入 `point_id` 和要改的字段，删除时只需在地址和操作之外提供点 ID。`linear`（默认）从当前点线性过渡到下一点，`hold` 保持当前值。第一个点之前使用基础值，最后一个点之后保持末值。
+
+读取时可调用 `get_parameter` 并传入 `{"address":"track:keys:gain","beat":2}`。录制时在 `set_parameter` 中显式传入 `record_at`，同一拍已有点时更新数值，保留 ID 和曲线类型。**自动化当前仅用于编辑与按拍查询。** 播放和导出继续使用轨道基础值。
 
 ### 编排编辑与音频路由
 
@@ -231,7 +243,7 @@ if (-not $bus.ok) { throw $bus.error }
 
 ### 预览与提交一批修改
 
-在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。支持 `edit_note`、`edit_clip`、`edit_track`、`set_track` 和 `set_tempo`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
+在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。支持 `edit_note`、`edit_clip`、`edit_track`、`set_track`、`set_parameter`、`edit_automation` 和 `set_tempo`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
 
 在示例副本中同时预览一次力度调整和一次声像调整。
 

@@ -105,6 +105,11 @@ fn template(tool: &Value, doc: &Document, state: &Status) -> Value {
                 "clip" => json!(state.clip.as_deref().unwrap_or("")),
                 "source" => json!(doc.source),
                 "tempo" => json!(doc.project.as_ref().map_or(120., |p| p.tempo)),
+                "address" => json!(
+                    velto_protocol::parameters::Parameter::Gain
+                        .address(state.track.as_deref().unwrap_or(""))
+                ),
+                "value" if tool["name"] == "set_parameter" => json!(0.),
                 "beat" => json!(state.beat),
                 "enabled" => json!(!state.looping),
                 "outputs" if tool["name"] == "queue_exports" => json!([{"path":"mix.wav"}]),
@@ -119,14 +124,20 @@ fn template(tool: &Value, doc: &Document, state: &Status) -> Value {
             };
         }
     }
-    if tool["name"] == "set_track"
-        && let Some(t) = doc.project.as_ref().and_then(|p| {
-            p.tracks
-                .iter()
-                .find(|t| Some(&t.id) == state.track.as_ref())
-        })
-    {
-        args["gain"] = json!(t.gain_db);
+    if let Some(track) = doc.project.as_ref().and_then(|p| {
+        p.tracks
+            .iter()
+            .find(|t| Some(&t.id) == state.track.as_ref())
+    }) {
+        match tool["name"].as_str() {
+            Some("set_track") => args["gain"] = json!(track.gain_db),
+            Some("set_parameter") => args["value"] = json!(track.gain_db),
+            Some("edit_automation") => {
+                args["beat"] = json!(state.beat);
+                args["value"] = velto_protocol::parameters::Parameter::Gain.at(track, state.beat);
+            }
+            _ => {}
+        }
     }
     args
 }

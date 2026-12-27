@@ -20,9 +20,9 @@
 
 ## 跟踪一次静音操作从点击到落盘
 
-1. 在[编排区](../../ui/src/arrangement.rs)点击未静音轨道 `keys` 的 **M**，界面生成 `set_track` 请求，携带轨道 ID、`mute: true` 和当前显示的 `revision`。轨道显示仍以引擎最近一次快照为准。
+1. 在[编排区](../../ui/src/arrangement.rs)点击未静音轨道 `keys` 的 **M**，界面生成 `set_parameter` 请求，携带地址 `track:keys:mute`、`value: true` 和当前显示的 `revision`。轨道显示仍以引擎最近一次快照为准。
 2. [Remote](../../ui/src/remote.rs) 通过[协议客户端](../../protocol/src/lib.rs)发送 JSON。[连接处理函数](../../engine/src/main.rs)解析 `Command`，把 `Call` 放入队列。控制循环在处理请求之间检查文件变化。
-3. [Session::execute](../../engine/src/session.rs) 检查版本、文档错误、轨道 ID 和传入的属性。[edit::property](../../engine/src/edit.rs) 在原文副本中替换已有值，或在轨道声明下方插入缺少的属性，其余行和注释保留原样。
+3. [Session::execute](../../engine/src/session.rs) 检查版本和文档错误。[参数编辑器](../../engine/src/edit/parameters.rs)解析地址，按照[公共定义](../../protocol/src/parameters.rs)检查参数值。[edit::property](../../engine/src/edit.rs) 在原文副本中替换已有值，或在轨道声明下方插入缺少的属性，其余行和注释保留原样。
 4. `Session::save` 去掉开头的 UTF-8 BOM，解析整份候选文本，在同目录写入临时文件并同步到磁盘，随后重读原文件。读取失败或原文与 `Document.source` 不符时返回 `conflict`。候选文本没有变化时也要经过同样的检查，通过后不替换文件，也不递增版本。
 5. 文本有变化时，会话替换文件，通知监听线程，清空重做栈，将上一个有效版本的原文放入撤销栈，再递增版本。若音频流已打开，`refresh` 先按旧工程的拍长将当前播放位置换算成拍位。随后 `install` 载入新工程，将拍位限制在工程长度内，核对选区，并为已打开的音频流更新播放计划。
 6. 本次响应包含 `revision` 和 `status`。下次 `sync` 携带旧版本时会收到更新后的文档，界面随之显示静音状态。其他客户端通过 `get` 也能读到这次改动。

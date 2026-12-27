@@ -1,5 +1,6 @@
 //! Wire data and a synchronous JSON client. No filesystem, audio or GUI dependency.
 pub mod conditions;
+pub mod parameters;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -177,6 +178,8 @@ pub struct Track {
     pub mute: bool,
     pub solo: bool,
     pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automation: Vec<parameters::Point>,
     pub clips: Vec<Clip>,
     pub line: usize,
 }

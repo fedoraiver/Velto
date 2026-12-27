@@ -5,7 +5,7 @@ use crate::{
     layout::{Panel, Workspace},
 };
 use egui::*;
-use velto_protocol::conditions;
+use velto_protocol::{Project, conditions};
 
 #[derive(Default)]
 pub struct Editor {
@@ -17,7 +17,7 @@ pub struct Editor {
 }
 
 impl Studio {
-    pub(crate) fn manage_panels(&mut self, ctx: &Context) {
+    pub(crate) fn manage_panels(&mut self, ctx: &Context, project: Option<&Project>) {
         if !self.panel_editor.open {
             return;
         }
@@ -30,8 +30,13 @@ impl Studio {
             .min_width(500.)
             .collapsible(false)
             .show(ctx, |ui| {
-                self.panel_editor
-                    .draw(ui, &mut self.desktop, &self.extensions.registry, zh);
+                self.panel_editor.draw(
+                    ui,
+                    &mut self.desktop,
+                    &self.extensions.registry,
+                    zh,
+                    project,
+                );
             });
         self.panel_editor.open = open;
         if !open {
@@ -54,7 +59,14 @@ impl Editor {
         self.search.clear();
     }
 
-    fn draw(&mut self, ui: &mut Ui, d: &mut Desktop, registry: &[Value], zh: bool) {
+    fn draw(
+        &mut self,
+        ui: &mut Ui,
+        d: &mut Desktop,
+        registry: &[Value],
+        zh: bool,
+        project: Option<&Project>,
+    ) {
         let t = |key: &str| tr(zh, key);
         let p = self
             .selected
@@ -124,7 +136,7 @@ impl Editor {
                 ScrollArea::vertical()
                     .id_salt(("definition", panel))
                     .show(ui, |ui| {
-                        self.definition(ui, d, registry, panel, zh);
+                        self.definition(ui, d, registry, panel, zh, project);
                     });
             });
         });
@@ -137,6 +149,7 @@ impl Editor {
         registry: &[Value],
         panel: Panel,
         zh: bool,
+        project: Option<&Project>,
     ) {
         let t = |key: &str| tr(zh, key);
         ui.set_min_width(ui.available_width());
@@ -257,7 +270,7 @@ impl Editor {
         });
         if !deleted && let Some(c) = list.iter_mut().find(|c| Some(c.id) == self.control) {
             ui.push_id(c.id, |ui| {
-                self.properties(ui, c, registry, d.theme.text, zh)
+                self.properties(ui, c, registry, d.theme.text, zh, project)
             });
         }
     }
@@ -269,6 +282,7 @@ impl Editor {
         registry: &[Value],
         text: Color32,
         zh: bool,
+        project: Option<&Project>,
     ) {
         let t = |key: &str| tr(zh, key);
         ui.horizontal_wrapped(|ui| {
@@ -303,15 +317,23 @@ impl Editor {
         match &mut c.kind {
             Kind::Number(value) | Kind::Fader(value) => {
                 ui.horizontal_wrapped(|ui| {
+                    if let Some(address) = track_choice(ui, project, value.name(), true, zh) {
+                        *value = Number::Track(address);
+                    }
                     for p in [Number::Tempo, Number::MasterGain] {
-                        ui.selectable_value(value, p, t(p.name()));
+                        let name = t(p.name());
+                        ui.selectable_value(value, p, name);
                     }
                 });
             }
             Kind::Switch(value) => {
                 ui.horizontal_wrapped(|ui| {
+                    if let Some(address) = track_choice(ui, project, value.name(), false, zh) {
+                        *value = Switch::Track(address);
+                    }
                     for p in [Switch::Metronome, Switch::Loop] {
-                        ui.selectable_value(value, p, t(p.name()));
+                        let name = t(p.name());
+                        ui.selectable_value(value, p, name);
                     }
                 });
             }
@@ -414,6 +436,42 @@ impl Editor {
             }
         }
     }
+}
+
+fn track_choice(
+    ui: &mut Ui,
+    project: Option<&Project>,
+    current: &str,
+    numeric: bool,
+    zh: bool,
+) -> Option<String> {
+    let mut selected = None;
+    let label = if current.starts_with("track:") {
+        binding_label(current, zh)
+    } else {
+        tr(zh, "Track parameter")
+    };
+    ComboBox::from_id_salt("track-parameter")
+        .selected_text(label)
+        .show_ui(ui, |ui| {
+            for track in project.into_iter().flat_map(|p| &p.tracks) {
+                for key in Parameter::ALL
+                    .into_iter()
+                    .filter(|p| p.range().is_some() == numeric)
+                {
+                    let address = key.address(&track.id);
+                    let name = format!("{} · {}", track.name, binding_label(&address, zh));
+                    if ui
+                        .selectable_label(current == address, name)
+                        .on_hover_text(&address)
+                        .clicked()
+                    {
+                        selected = Some(address);
+                    }
+                }
+            }
+        });
+    selected
 }
 
 fn argument_fields(ui: &mut Ui, a: &Value, args: &mut Value, zh: bool) {

@@ -199,6 +199,13 @@ class Transaction:
         self.edit("edit_note", action="add", track=track, clip=clip, start=start,
                   midi=midi, length=length, velocity=velocity)
 
+    def set_parameter(self, address, value, *, record_at=None):
+        fields = {} if record_at is None else {"record_at": record_at}
+        self.edit("set_parameter", address=address, value=value, **fields)
+
+    def edit_automation(self, address, action, **fields):
+        self.edit("edit_automation", address=address, action=action, **fields)
+
     def set_track(self, track, **fields):
         self.edit("set_track", track=track, **fields)
 

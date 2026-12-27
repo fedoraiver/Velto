@@ -49,6 +49,9 @@ pub(super) fn value_type(rule: &Value) -> Option<&str> {
 }
 
 fn accepts(rule: &Value, v: &Value) -> bool {
+    if let Some(choices) = rule["anyOf"].as_array() {
+        return choices.iter().any(|choice| accepts(choice, v));
+    }
     let valid = match value_type(rule) {
         Some("integer") => v.is_i64() || v.is_u64(),
         Some("number") => v.is_number(),

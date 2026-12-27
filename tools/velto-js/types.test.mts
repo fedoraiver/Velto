@@ -15,6 +15,13 @@ async function checkClient(client: VeltoClient) {
   const edits: Edit[] = ctx.selection.notes.map(n => ({
     op: "edit_note", action: "update", track: n.track, clip: n.clip_uid, note_id: n.id, velocity: 99,
   }));
+  const { items: parameters } = await client.query("parameters", { filter: { automatable: true } });
+  const { address } = parameters[0];
+  const { value } = await client.getParameter(address, 0);
+  if (typeof value === "number") {
+    edits.push({ op: "set_parameter", address, value, record_at: 1.5 });
+    edits.push({ op: "edit_automation", address, action: "add", beat: 2, value, curve: "hold" });
+  }
   const preview = await client.previewTransaction(ctx.revision, edits);
   if (preview.project.tracks.length && preview.changed) {
     const result = await client.transaction(preview.revision, edits);

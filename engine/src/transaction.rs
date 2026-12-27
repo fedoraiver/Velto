@@ -29,7 +29,15 @@ fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
             }
             if !matches!(
                 fields.get("op").and_then(Value::as_str),
-                Some("edit_note" | "edit_clip" | "edit_track" | "set_tempo" | "set_track")
+                Some(
+                    "edit_note"
+                        | "edit_clip"
+                        | "edit_track"
+                        | "set_tempo"
+                        | "set_track"
+                        | "set_parameter"
+                        | "edit_automation"
+                )
             ) {
                 return Err(invalid(format!(
                     "Edit {i} is not a supported project operation."
@@ -111,29 +119,17 @@ impl Session {
                     gain,
                     pan,
                     ..
-                } => {
-                    let t = project
-                        .tracks
-                        .iter()
-                        .find(|t| t.id == track)
-                        .ok_or_else(|| invalid("Unknown track."))?;
-                    if mute.is_none() && solo.is_none() && gain.is_none() && pan.is_none() {
-                        return Err(invalid("Specify at least one mix parameter."));
-                    }
-                    for (key, value) in [
-                        ("mute", mute.map(|v| v.to_string())),
-                        ("solo", solo.map(|v| v.to_string())),
-                        ("gain", gain.map(|v| v.to_string())),
-                        ("pan", pan.map(|v| v.to_string())),
-                    ] {
-                        if let Some(v) = value {
-                            edit::property(&mut source, Some(t.line), key, &v);
-                        }
-                    }
-                    edit::Edit {
-                        source,
-                        select: None,
-                    }
+                } => edit::parameters::mix(project, &source, &track, mute, solo, gain, pan)
+                    .map_err(invalid)?,
+                Command::SetParameter {
+                    revision,
+                    address,
+                    value,
+                    record_at,
+                } => edit::parameters::set(project, &source, revision, address, value, record_at)
+                    .map_err(invalid)?,
+                Command::EditAutomation(e) => {
+                    edit::parameters::automation(project, &source, e).map_err(invalid)?
                 }
                 _ => return Err(invalid("Unsupported transaction operation.")),
             };

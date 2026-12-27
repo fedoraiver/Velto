@@ -504,6 +504,30 @@ impl Session {
                 edit::property(&mut source, None, "tempo", &tempo.to_string());
                 self.save(source, Change::Edit)?;
             }
+            GetParameter { address, beat } => {
+                let project = self.project()?;
+                let (track, parameter) =
+                    crate::model::parameters::Parameter::resolve(project, &address)
+                        .ok_or_else(|| invalid("Unknown parameter address."))?;
+                if beat.is_some_and(|b| !(0.0..=project.beats()).contains(&b)) {
+                    return Err(invalid("Beat out of project range."));
+                }
+                let value = beat.map_or_else(|| parameter.value(track), |b| parameter.at(track, b));
+                return Ok(
+                    json!({"revision":current, "parameter":parameter.describe(track),"beat":beat,"value":value}),
+                );
+            }
+            SetParameter {
+                revision,
+                address,
+                value,
+                record_at,
+            } => self.arrange(revision, |p, s| {
+                edit::parameters::set(p, s, revision, address, value, record_at)
+            })?,
+            EditAutomation(e) => {
+                self.arrange(e.revision, |p, s| edit::parameters::automation(p, s, e))?
+            }
             SetTrack {
                 revision,
                 track,
@@ -511,35 +535,9 @@ impl Session {
                 solo,
                 gain,
                 pan,
-            } => {
-                self.check(revision)?;
-                if let Some(e) = &self.doc.error {
-                    return Err(invalid(e));
-                }
-                let line = self
-                    .project()?
-                    .tracks
-                    .iter()
-                    .find(|t| t.id == track)
-                    .ok_or_else(|| invalid("Unknown track."))?
-                    .line;
-                let props = [
-                    ("mute", mute.map(|v| v.to_string())),
-                    ("solo", solo.map(|v| v.to_string())),
-                    ("gain", gain.map(|v| v.to_string())),
-                    ("pan", pan.map(|v| v.to_string())),
-                ];
-                if props.iter().all(|(_, v)| v.is_none()) {
-                    return Err(invalid("Specify at least one mix parameter."));
-                }
-                let mut source = self.doc.source.clone();
-                for (key, value) in props {
-                    if let Some(value) = value {
-                        edit::property(&mut source, Some(line), key, &value);
-                    }
-                }
-                self.save(source, Change::Edit)?;
-            }
+            } => self.arrange(revision, |p, s| {
+                edit::parameters::mix(p, s, &track, mute, solo, gain, pan)
+            })?,
             Select { track, clip } => {
                 let t = self
                     .project()?

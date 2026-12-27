@@ -319,9 +319,7 @@ impl Canvas {
                     }
                 }
                 Hit::Toggle(track, field, active) if g.commit && !g.drag => {
-                    result = Some(
-                        json!({"op":"set_track","track":track.id,"revision":doc.revision,(field):!active}),
-                    );
+                    result = Some(crate::panels::update(doc, track, field, json!(!active)));
                 }
                 Hit::Header(track) if g.drag => {
                     let index = project.tracks.iter().position(|v| v.id == track.id)?;

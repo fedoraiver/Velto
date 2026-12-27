@@ -43,6 +43,27 @@ interface Clip {
   length: number;
 }
 
+export interface Parameter {
+  address: string;
+  track: string;
+  key: "gain" | "pan" | "mute" | "solo";
+  unit: "dB" | "normalized" | "boolean";
+  type: "number" | "boolean";
+  min: number | null;
+  max: number | null;
+  value: number | boolean;
+  writable: boolean;
+  automatable: boolean;
+}
+
+export interface AutomationPoint {
+  parameter: "gain" | "pan";
+  id: string;
+  beat: number;
+  value: number;
+  curve: "linear" | "hold";
+}
+
 interface Track {
   id: string;
   name: string;
@@ -65,6 +86,7 @@ interface Arrangement {
 
 export interface Project extends Arrangement {
   tracks: (Track & {
+    automation?: AutomationPoint[];
     line: number;
     clips: (Clip & { line: number; pattern_line: number; notes: Note[] })[];
   })[];
@@ -87,6 +109,8 @@ export interface Action {
 }
 
 export interface Rows {
+  parameters: Parameter;
+  automation: AutomationPoint & { address: string; track: string };
   tracks: Track & { clips: number };
   clips: Clip & { track: string; notes: number };
   patterns: { id: string; line: number };
@@ -159,6 +183,9 @@ export type FinishedJob = CancelledJob
 type Change = "add" | "update" | "duplicate" | "delete";
 export type Edit =
   | { op: "set_tempo"; tempo: number }
+  | { op: "set_parameter"; address: string; value: number | boolean; record_at?: number }
+  | { op: "edit_automation"; address: string; action: "add" | "update" | "delete";
+      point_id?: string; beat?: number; value?: number; curve?: "linear" | "hold" }
   | { op: "set_track"; track: string; mute?: boolean; solo?: boolean; gain?: number; pan?: number }
   | {
       op: "edit_track"; action: Change; track?: string; name?: string; color?: string;
@@ -230,6 +257,9 @@ export interface VeltoClient {
     filter?: Partial<Rows[E]>; fields?: readonly K[]; offset?: number; limit?: number;
   }): Promise<{ revision: number; items: Pick<Rows[E], K>[]; offset: number; total: number }>;
 
+  getParameter(address: string, beat?: number): Promise<{
+    revision: number; parameter: Parameter; beat: number | null; value: number | boolean;
+  }>;
   previewTransaction(revision: number, edits: readonly Edit[]): Promise<Preview>;
   transaction(revision: number, edits: readonly Edit[]): Promise<Commit>;
   undo(revision: number): Promise<Session>;
