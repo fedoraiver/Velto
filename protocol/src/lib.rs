@@ -1,6 +1,7 @@
 //! Wire data and a synchronous JSON client. No filesystem, audio or GUI dependency.
 pub mod conditions;
 pub mod live;
+pub mod midi_ports;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{

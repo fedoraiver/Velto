@@ -252,7 +252,7 @@ $preview.result.source
 {"op":"midi_input","action":"panic","source":"keyboard","window":"main"}
 ```
 
-每次按下时，发送 `source`、`window`、新的 `trigger_id`、`channel`（1–16）和目标。目标二选一，填写 `target` 或非空数组 `targets`。可以使用轨道 ID 或 `selected_track`。引擎只在按下时解析选轨。轨道不存在或解析后目标重复时，整条消息都会被拒绝。响应包含解析后的目标或目标列表、触发 ID、通道、消息参数和 `repeated`。
+每次按下时，发送 `source`、`window`、新的 `trigger_id`、`channel`（1–16）和目标。目标二选一，填写 `target` 或非空数组 `targets`。可以使用轨道 ID、`selected_track` 或已连接的 [MIDI 输出端口 ID](midi-ports.zh.md)。引擎只在按下时解析选轨。轨道不存在或解析后目标重复时，整条消息都会被拒绝。响应包含解析后的目标或目标列表、触发 ID、通道、消息参数和 `repeated`。
 
 | 操作 | 附加字段及对实时输入的影响 |
 | --- | --- |
@@ -321,7 +321,8 @@ MCP 桥接程序通过标准输入输出逐行收发 JSON-RPC 消息。工具请
 
 ## 当前限制
 
-- **音频**使用内置合成器。当前版本尚未提供第三方插件宿主、外接 MIDI 设备和音频录制。首次调用 `play`、`note_on` 或 `chord` 时打开音频设备。如果设备不可用，可以查看 `status.audio_error`，恢复设备后重试。
+- **音频**使用内置合成器。当前版本尚未提供第三方插件宿主和音频录制。首次调用 `play` 或向内部轨道发送 `note_on` 或 `chord` 时打开音频设备。如果设备不可用，可以查看 `status.audio_error`，恢复设备后重试。
+- **[MIDI 端口](midi-ports.zh.md)**为可选功能。用 `-MidiPorts` 在本机授权后，可以使用 `list_midi_ports`、`connect_midi_port`、`read_midi_events` 和 `disconnect_midi_port`。
 - **工程大小**上限为单文件 4 MiB，单行 16 KiB。工程最多包含 1,024 条轨道、20,000 个片段。音型中的源音符和编排展开后的音符各自最多 100,000 个。
 - **持久化**仅涵盖工程原文和独立的本机设置文件。会话状态保存在内存中。如上文所述，外部写入仍可能与最终的文件替换发生冲突。
 

@@ -252,7 +252,7 @@ Keep one WebSocket open at `/v1`. Send each line as a separate text message. You
 {"op":"midi_input","action":"panic","source":"keyboard","window":"main"}
 ```
 
-For each press, send `source`, `window`, a fresh `trigger_id`, `channel` (1–16) and either `target` or a nonempty `targets` array. Use track IDs or `selected_track`. The engine resolves the selection once. An unknown track or duplicate destination rejects the entire message. The reply includes the resolved destination or list, trigger ID, channel, message parameters and `repeated`.
+For each press, send `source`, `window`, a fresh `trigger_id`, `channel` (1–16) and either `target` or a nonempty `targets` array. Use track IDs, `selected_track` or connected [MIDI output IDs](midi-ports.md). The engine resolves the selection once. An unknown track or duplicate destination rejects the entire message. The reply includes the resolved destination or list, trigger ID, channel, message parameters and `repeated`.
 
 | Action | Additional fields and effect on live input |
 | --- | --- |
@@ -321,7 +321,8 @@ The MCP bridge reads and writes one JSON-RPC message per line. Include a string 
 
 ## Current limits
 
-- **Audio** uses the built-in synthesizer. Plugin hosting, external MIDI devices and audio recording are unavailable. The first `play`, `note_on` or `chord` opens the audio device. If the device is unavailable, check `status.audio_error` and retry after restoring the device.
+- **Audio** uses the built-in synthesizer. Plugin hosting and audio recording are unavailable. The first `play`, `note_on` or `chord` targeting internal tracks opens the audio device. If the device is unavailable, check `status.audio_error` and retry after restoring the device.
+- **[MIDI ports](midi-ports.md)** are optional. Use `-MidiPorts` for local approval, then `list_midi_ports`, `connect_midi_port`, `read_midi_events` and `disconnect_midi_port`.
 - **Project size** is limited to 4 MiB per file and 16 KiB per line. A project can hold up to 1,024 tracks and 20,000 clips. The source patterns and the expanded arrangement each have a limit of 100,000 notes.
 - **Persistence** covers the project text and a separate local settings file. Session state lives in memory, and external writers can still race the final file replacement as described above.
 

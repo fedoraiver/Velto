@@ -5,6 +5,7 @@ mod files;
 #[path = "midi.rs"]
 mod midi;
 mod midi_input;
+pub(crate) mod midi_ports;
 #[path = "transaction.rs"]
 mod transaction;
 #[path = "audio/transport.rs"]
@@ -56,6 +57,7 @@ pub struct Session {
     state: Status,
     audio: Option<Audio>,
     pending_midi: crate::audio::live::Input,
+    ports: midi_ports::Ports,
     connection: Option<u64>,
     undo: Vec<String>,
     redo: Vec<String>,
@@ -87,6 +89,7 @@ impl Session {
             state: Status::default(),
             audio: None,
             pending_midi: Default::default(),
+            ports: Default::default(),
             connection: None,
             undo: vec![],
             redo: vec![],
@@ -98,6 +101,7 @@ impl Session {
         reload::read_text(&self.path, String::new())
     }
     pub fn poll(&mut self) {
+        self.poll_midi_ports();
         self.settings.poll();
         self.poll_export();
         self.poll_automation();
@@ -403,6 +407,15 @@ impl Session {
             ImportMidi { revision, path } => self.import_midi(revision, &path)?,
             ExportMidi { path } => self.export_midi(&path)?,
             MidiInput(input) => return self.midi_input(input),
+            ListMidiPorts {} => {
+                self.refresh_midi_ports();
+                return Ok(json!(self.ports.status()));
+            }
+            ConnectMidiPort { port, targets } => return self.connect_midi_port(port, targets),
+            DisconnectMidiPort { port } => return self.disconnect_midi_port(&port),
+            ReadMidiEvents { since, limit } => {
+                return self.ports.events(since, limit.unwrap_or(128));
+            }
             GetSettings {} => return Ok(self.settings.describe()),
             OpenProject { revision, path } => {
                 self.project_file(revision, path, files::Action::Open)?
@@ -440,6 +453,7 @@ impl Session {
                     result["automation"] = self.automation.sync(view, cursor, catalog, current)?;
                 }
                 result["cursor"] = json!(self.automation.cursor);
+                result["midi_ports"] = json!(self.ports.status());
                 result["revision"] = json!(current);
                 result["status"] = json!(self.state);
                 result["document"] = json!(changed.then_some(&self.doc));

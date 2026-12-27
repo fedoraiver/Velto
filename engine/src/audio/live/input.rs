@@ -48,6 +48,14 @@ impl Held {
             }
     }
 
+    // A hardware wheel streams updates under one trigger. Distinct held
+    // controls still form a stack, while latched values replace one another.
+    fn replaces(&self, previous: &Self) -> bool {
+        self.same_control(previous)
+            && self.input.held() == previous.input.held()
+            && (!self.input.held() || self.input.trigger_id == previous.input.trigger_id)
+    }
+
     fn count(&self) -> usize {
         self.slots.count_ones().max(1) as usize
     }
@@ -184,13 +192,7 @@ impl Input {
         if !input.action.is_note() {
             let additional = entries
                 .iter()
-                .filter(|e| {
-                    input.held()
-                        || !self
-                            .held
-                            .iter()
-                            .any(|h| !h.input.held() && h.same_control(e))
-                })
+                .filter(|e| !self.held.iter().any(|h| e.replaces(h)))
                 .count();
             if self.held.iter().filter(|h| h.slots == 0).count() + additional > CONTROLS {
                 return Err("Live control limit reached.");
@@ -209,10 +211,7 @@ impl Input {
         let mut batch = Vec::with_capacity(starts);
         for (mut entry, (track, sound)) in entries.drain(..).zip(targets) {
             if !input.action.is_note() {
-                if !input.held() {
-                    self.held
-                        .retain(|h| h.input.held() || !h.same_control(&entry));
-                }
+                self.held.retain(|h| !entry.replaces(h));
                 self.held.push(entry);
                 self.adjust(self.held.last().unwrap(), &mut batch);
                 continue;

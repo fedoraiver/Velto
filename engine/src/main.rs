@@ -154,7 +154,8 @@ fn run() -> Result<(), String> {
     let mut file = None;
     let mut config = settings::default_path();
     let mut actions = None;
-    const USAGE: &str = "velto-engine <project.velto> [--port 47351] [--settings path/to/settings.json] [--actions trusted.json]";
+    let mut midi_ports = vec![];
+    const USAGE: &str = "velto-engine <project.velto> [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-midi ID]...\nvelto-engine --list-midi-ports";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -169,6 +170,11 @@ fn run() -> Result<(), String> {
                     .ok_or(USAGE)?
             }
             "--actions" => actions = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            "--list-midi-ports" if env::args().len() == 2 => {
+                println!("{}", json!(session::midi_ports::discover()?));
+                return Ok(());
+            }
+            "--allow-midi" => midi_ports.push(args.next().ok_or(USAGE)?),
             "--settings" => config = PathBuf::from(args.next().ok_or(USAGE)?),
             _ if file.is_none() && !arg.starts_with('-') => file = Some(PathBuf::from(arg)),
             _ => return Err(USAGE.into()),
@@ -198,6 +204,7 @@ fn run() -> Result<(), String> {
         path.display()
     );
     let mut session = session::Session::open(path, config);
+    session.allow_midi_ports(midi_ports)?;
     if let Some(path) = actions {
         session.trust_actions(path)?;
     }
@@ -216,7 +223,7 @@ fn run() -> Result<(), String> {
     // One owner serializes every read and mutation. Audio consumes prepared plans independently.
     loop {
         session.poll();
-        match rx.recv_timeout(Duration::from_millis(25)) {
+        match rx.recv_timeout(session.control_timeout()) {
             Ok(call) => call.handle(&mut session),
             Err(mpsc::RecvTimeoutError::Timeout) => (),
             Err(_) => return Err("Connection service stopped".into()),

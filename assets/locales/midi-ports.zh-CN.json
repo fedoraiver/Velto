@@ -1,0 +1,17 @@
+{
+  "MIDI ports": "MIDI 端口",
+  "Selected track": "当前选中的轨道",
+  "MIDI ports are off. Start Velto with -MidiPorts to approve devices for this run.": "MIDI 端口已关闭。启动 Velto 时使用 -MidiPorts，选择本次允许使用的设备。",
+  "Only locally approved ports are shown.": "仅显示本机用户批准的端口。",
+  "Use virtual ports provided by the operating system or a driver. Velto cannot create them.": "请使用操作系统或驱动程序提供的虚拟端口。Velto 无法自行创建虚拟端口。",
+  "No approved ports available.": "当前没有可用的已授权端口。",
+  "MIDI input": "MIDI 输入",
+  "MIDI output": "MIDI 输出",
+  "Copy ID": "复制 ID",
+  "Connected": "已连接",
+  "Disconnect": "断开",
+  "Monitor only. Choose tracks or connected outputs to route messages.": "仅监看。选择轨道或已连接的输出端口即可转发消息。",
+  "Apply routes": "应用路由",
+  "Connect": "连接",
+  "Route to tracks and MIDI outputs": "发送到轨道和 MIDI 输出端口"
+}

@@ -23,7 +23,9 @@ pub(in super::super) fn descriptors(tool: &Value) -> Vec<Value> {
         let properties = schema["properties"].as_object_mut().unwrap();
         let description = match action {
             None => "Start or release a live note. The default action is note_on.",
-            Some(NoteOn) => "Start a live note on one or more tracks.",
+            Some(NoteOn) => {
+                "Start a live note on tracks or connected, locally approved MIDI outputs."
+            }
             Some(NoteOff) => "Release the original note, chord or control on this connection.",
             Some(Panic) => {
                 "Clear live input for a source on this connection, optionally in one window."

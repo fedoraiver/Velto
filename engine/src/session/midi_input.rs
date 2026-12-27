@@ -4,7 +4,7 @@ mod connections;
 pub(super) mod registry;
 #[cfg(test)]
 mod tests;
-use super::{Outcome, Session, Value, invalid, json};
+use super::{Outcome, Session, Value, invalid, json, midi_ports::DRIVER};
 use crate::{
     audio::Audio,
     model::live::{MidiAction, MidiInput},
@@ -22,7 +22,7 @@ fn started(input: &MidiInput, repeated: bool) -> Value {
 }
 
 impl Session {
-    fn live_input(&mut self) -> &mut crate::audio::live::Input {
+    pub(super) fn live_input(&mut self) -> &mut crate::audio::live::Input {
         self.audio
             .as_mut()
             .map_or(&mut self.pending_midi, |audio| &mut audio.live)
@@ -30,55 +30,72 @@ impl Session {
 
     pub(crate) fn disconnect(&mut self, connection: u64) {
         self.live_input().release(|h| h.connection == connection);
+        let _ = self.ports.release(|owner, _| owner == connection);
     }
 
-    pub(super) fn midi_input(&mut self, mut input: MidiInput) -> Outcome<Value> {
+    pub(super) fn midi_input(&mut self, input: MidiInput) -> Outcome<Value> {
         let connection = self
             .connection
             .ok_or_else(|| invalid("Live input requires a connection."))?;
+        self.route_midi(connection, input)
+    }
+
+    fn lift_midi(&mut self, connection: u64, input: &MidiInput) -> Outcome<usize> {
+        let released = self.live_input().lift(connection, input);
+        let external = self.ports.release(|owner, m| {
+            owner == connection
+                && m.held()
+                && m.source == input.source
+                && m.window == input.window
+                && m.trigger_id == input.trigger_id
+        })?;
+        Ok(released + external)
+    }
+
+    pub(super) fn route_midi(&mut self, connection: u64, mut input: MidiInput) -> Outcome<Value> {
         input.validate().map_err(invalid)?;
         if input.action == MidiAction::Panic {
-            let released = self.live_input().release(|h| {
-                h.connection == connection
-                    && h.input.source == input.source
-                    && (input.window.is_none() || input.window == h.input.window)
-            });
+            let matches = |owner: u64, m: &MidiInput| {
+                owner == connection
+                    && m.source == input.source
+                    && (input.window.is_none() || input.window == m.window)
+            };
+            let released = self
+                .live_input()
+                .release(|h| matches(h.connection, &h.input))
+                + self.ports.release(matches)?;
             return Ok(json!({"released":released}));
         }
         if input.action == MidiAction::NoteOff {
-            let released = self.live_input().lift(connection, &input);
+            let released = self.lift_midi(connection, &input)?;
             return Ok(json!({"released":released}));
         }
-        if let Some(original) = self.live_input().repeated(connection, &input) {
+        let continuous = connection == DRIVER
+            && matches!(input.action, MidiAction::PitchBend | MidiAction::Aftertouch);
+        if !continuous
+            && let Some(original) = self
+                .ports
+                .repeated(connection, &input)
+                .or_else(|| self.live_input().repeated(connection, &input))
+        {
             return Ok(started(&original, true));
         }
 
-        let project = self.project()?;
-        let mut targets = vec![];
-        for target in input
-            .target
-            .iter_mut()
-            .chain(input.targets.iter_mut().flatten())
-        {
-            if target == "selected_track" {
-                *target = self
-                    .state
-                    .track
-                    .clone()
-                    .ok_or_else(|| invalid("No selected track."))?;
-            }
-            if targets.iter().any(|(id, _)| id == target) {
-                return Err(invalid("Multiple targets resolve to the same track."));
-            }
-            let sound = project
-                .tracks
-                .iter()
-                .find(|t| t.id == *target)
-                .ok_or_else(|| invalid("Unknown track."))?
-                .sound;
-            targets.push((target.clone(), sound));
+        let ids = input
+            .targets
+            .as_deref_mut()
+            .unwrap_or(input.target.as_mut_slice());
+        let targets = self.resolve_targets(ids)?;
+        let outputs: Vec<_> = ids
+            .iter()
+            .filter(|id| id.starts_with("midi:"))
+            .cloned()
+            .collect();
+        for id in &outputs {
+            self.ports.check_output(id, connection, &input)?;
         }
-        if input.action.is_note() && self.audio.is_none() {
+        if !targets.is_empty() && input.action.is_note() && self.audio.is_none() {
+            let project = self.project()?;
             let opened = Audio::new().and_then(|mut audio| {
                 audio.update(project, &self.state)?;
                 Ok(audio)
@@ -94,9 +111,49 @@ impl Session {
                 .attach(&mut self.pending_midi);
             self.state.audio_error = None;
         }
-        self.live_input()
-            .press(connection, &input, &targets)
-            .map_err(|message| ("busy", message.to_owned()))?;
+        if !targets.is_empty() {
+            self.live_input()
+                .press(connection, &input, &targets)
+                .map_err(|message| ("busy", message.to_owned()))?;
+        }
+        if let Err(e) = self.ports.send(connection, &input, &outputs) {
+            if input.held() {
+                let _ = self.lift_midi(connection, &input);
+            }
+            return Err(e);
+        }
         Ok(started(&input, false))
+    }
+
+    pub(super) fn resolve_targets(
+        &self,
+        ids: &mut [String],
+    ) -> Outcome<Vec<(String, crate::model::Sound)>> {
+        let mut tracks = vec![];
+        for target in ids {
+            if target.starts_with("midi:") {
+                self.ports.output_ready(target)?;
+                continue;
+            }
+            if target == "selected_track" {
+                *target = self
+                    .state
+                    .track
+                    .clone()
+                    .ok_or_else(|| invalid("No selected track."))?;
+            }
+            if tracks.iter().any(|(id, _)| id == target) {
+                return Err(invalid("Multiple targets resolve to the same track."));
+            }
+            let sound = self
+                .project()?
+                .tracks
+                .iter()
+                .find(|t| t.id == *target)
+                .ok_or_else(|| invalid("Unknown track."))?
+                .sound;
+            tracks.push((target.clone(), sound));
+        }
+        Ok(tracks)
     }
 }

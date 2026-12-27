@@ -118,6 +118,33 @@ pub enum Command {
         description = "Send live notes or controls without editing the project. Supply source, window, trigger_id, channel and either target or targets. Use note_on with note or chord with notes, both with velocity. Use cc with controller, value and optional release_value, program_change with program, pitch_bend or aftertouch with value, or sustain. Release with note_off using the original source, window and trigger_id. Panic takes source and an optional window."
     )]
     MidiInput(MidiInput),
+    #[schemars(
+        description = "Refresh locally approved MIDI ports, connection status and input routes. Disabled by default. Cannot grant access."
+    )]
+    ListMidiPorts {},
+    #[schemars(
+        description = "Connect an approved MIDI port for this session. For inputs, set or replace the routes. An empty list monitors only. Connect outputs first."
+    )]
+    ConnectMidiPort {
+        port: String,
+        #[schemars(
+            description = "Input only. Distinct track IDs, selected_track or connected output IDs.",
+            length(max = 64)
+        )]
+        targets: Option<Vec<String>>,
+    },
+    #[schemars(
+        description = "Release held messages and close one approved MIDI port. Removes this output from input routes."
+    )]
+    DisconnectMidiPort { port: String },
+    #[schemars(
+        description = "Read recent approved MIDI input events before routing. Pass the last cursor as since. Timestamps are microseconds within each stream."
+    )]
+    ReadMidiEvents {
+        since: u64,
+        #[schemars(range(min = 1, max = 256))]
+        limit: Option<usize>,
+    },
     #[schemars(description = "Get the current app settings.")]
     GetSettings {},
     #[schemars(

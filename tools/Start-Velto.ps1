@@ -3,7 +3,8 @@ param(
     [string] $Project,
     [ValidateRange(1, 65535)] [int] $Port = 47351,
     [string] $Settings,
-    [string] $Actions
+    [string] $Actions,
+    [switch] $MidiPorts
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,6 +21,32 @@ if (!(Test-Path -LiteralPath $engine) -or !(Test-Path -LiteralPath $gui) -or !(T
 }
 
 $engineArgs = @(('"' + $projectPath + '"'), '--port', "$Port")
+if ($MidiPorts) {
+    $previousEncoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        $json = & $engine --list-midi-ports
+    } finally {
+        [Console]::OutputEncoding = $previousEncoding
+    }
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to list MIDI ports.' }
+    $devices = @(ConvertFrom-Json -InputObject $json | ForEach-Object { $_ })
+    if ($devices.Count -eq 0) { Write-Host 'No MIDI ports found.' }
+    else {
+        for ($i = 0; $i -lt $devices.Count; $i++) {
+            $item = $devices[$i]
+            $name = $item.name -replace '[\p{Cc}\p{Cf}]', ''
+            Write-Host "$($i + 1)  $($item.direction)  $name  $($item.id)"
+        }
+        Write-Host 'Approved inputs and outputs are available to all local session clients, including MCP.'
+        $choice = Read-Host 'Allow port numbers for this run, separated by spaces (Enter for none)'
+        foreach ($index in ($choice -split '\s+')) {
+            if (!$index) { continue }
+            if ($index -notmatch '^[1-9][0-9]*$' -or [int]$index -gt $devices.Count) { throw 'Invalid MIDI port number.' }
+            $engineArgs += @('--allow-midi', $devices[[int]$index - 1].id)
+        }
+    }
+}
 if ($Settings) {
     $settingsPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Settings)
     $engineArgs += @('--settings', ('"' + $settingsPath + '"'))

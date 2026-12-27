@@ -1,0 +1,42 @@
+//! Session-only MIDI devices and the bounded, pre-routing input stream.
+use crate::live::MidiAction;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    Input,
+    Output,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct MidiPort {
+    pub id: String,
+    pub name: String,
+    pub direction: Direction,
+    pub connected: bool,
+    pub targets: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct MidiPorts {
+    pub enabled: bool,
+    pub os_virtual_ports: bool,
+    pub create_virtual_port: bool,
+    pub ports: Vec<MidiPort>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct MidiPortEvent {
+    pub sequence: u64,
+    pub port: String,
+    /// Identifies one uninterrupted input connection.
+    pub stream: u64,
+    /// Backend clock in microseconds. Compare only within the same stream.
+    pub timestamp_us: u64,
+    pub channel: u8,
+    pub action: MidiAction,
+    /// One complete MIDI 1.0 channel message, including the status byte.
+    pub bytes: Vec<u8>,
+}

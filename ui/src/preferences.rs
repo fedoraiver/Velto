@@ -70,6 +70,7 @@ pub struct Preferences {
     pub error: Option<String>,
     pub recent: Vec<String>,
     pub keyboard: keyboard::Editor,
+    pub ports: crate::midi_ports::Ports,
     page: usize,
     pub layout_name: String,
     buffer: String,
@@ -132,6 +133,7 @@ impl Preferences {
         ctx: &Context,
         d: &mut Desktop,
         extensions: &mut Extensions,
+        project: Option<&velto_protocol::Project>,
     ) -> Option<Value> {
         let mut open = self.open;
         let zh = self.zh;
@@ -139,7 +141,7 @@ impl Preferences {
         let mut request = None;
         egui::Window::new(t("Settings")).id(Id::new("preferences")).open(&mut open).collapsible(false).default_size(vec2(544.,430.)).min_width(420.).anchor(Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
             ui.horizontal_wrapped(|ui|{
-                for (i,name) in ["General","Appearance","Keyboard & Layers","Toolbar","Mouse","Extensions"].iter().enumerate(){
+                for (i,name) in ["General","Appearance","Keyboard & Layers","Toolbar","Mouse","Extensions","MIDI ports"].iter().enumerate(){
                     if ui.selectable_value(&mut self.page,i,t(name)).clicked() {self.keyboard.cancel();self.message.clear();}
                 }
             });
@@ -197,8 +199,12 @@ impl Preferences {
                         });
                         ui.add(TextEdit::multiline(&mut self.buffer).code_editor().desired_rows(3).desired_width(f32::INFINITY).hint_text(t("Paste theme JSON")));
                     }
-                    2=>self.keyboard.draw(ui,d,zh,extensions),
+                    2=>{
+                        self.keyboard.destinations = self.ports.choices(project, zh);
+                        self.keyboard.draw(ui,d,zh,extensions);
+                    }
                     5=>request=extensions.settings(ui,d,zh),
+                    6=>request=self.ports.draw(ui,project,zh),
                     3=>{
                         if ui.button(t("Reset toolbar")).clicked(){d.toolbar=actions::toolbar();}
                         for (i,a) in d.toolbar.clone().into_iter().enumerate(){

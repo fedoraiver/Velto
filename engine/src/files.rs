@@ -67,6 +67,7 @@ impl Session {
         let project = format::parse(&text).map_err(invalid)?;
         let file = path.to_string_lossy().into_owned();
         let previous = std::mem::replace(&mut self.doc.file, file);
+        self.close_midi_ports();
         self.audio = None;
         self.pending_midi = Default::default();
         self.state = Status {
