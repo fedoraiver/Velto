@@ -94,6 +94,20 @@ mod tests {
         with self.assertRaises(RuntimeError):
             coverage.test_lines("#[cfg(test)]\nfn test() {}")
 
+    def test_multiline_method_stops_before_the_next_production_item(self):
+        signature = """    #[cfg(test)]
+    fn dispatch(
+        &mut self,
+        key: &str,
+    ) -> Option<String> {
+        None
+    }
+    fn keep(&self) {}
+"""
+        self.assertEqual(coverage.test_lines(signature), set(range(1, 8)))
+        with self.assertRaisesRegex(RuntimeError, "signature"):
+            coverage.test_lines(signature.replace("    ) -> Option<String> {", "    fn keep() {"))
+
     def test_unexpected_or_missing_sources_fail(self):
         expected = {Path("src/main.rs")}
         for output in ["", "SF:src/audio.rs\nDA:1,3", "SF:src/main.rs\nSF:src/main.rs"]:

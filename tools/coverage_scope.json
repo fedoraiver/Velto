@@ -1,7 +1,10 @@
 {
   "cli": {
     "target": "src/main.rs",
-    "sources": ["main.rs", "mcp.rs"],
+    "sources": [
+      "main.rs",
+      "mcp.rs"
+    ],
     "tests": [
       "mcp::tests::lists_only_engine_descriptors",
       "mcp::tests::notifications_and_op_overrides_never_reach_backend",
@@ -11,8 +14,24 @@
   "engine": {
     "target": "src/main.rs",
     "sources": [
-      "edit.rs", "edit/clips.rs", "edit/notes.rs", "files.rs", "format.rs",
-      "main.rs", "midi.rs", "reload.rs", "scripts.rs", "settings.rs", "transaction.rs"
+      "automation/events/diff.rs",
+      "automation/events/views.rs",
+      "automation/input.rs",
+      "automation/selection.rs",
+      "automation/tap_tempo.rs",
+      "edit.rs",
+      "edit/clips.rs",
+      "edit/notes.rs",
+      "files.rs",
+      "format.rs",
+      "main.rs",
+      "midi.rs",
+      "reload.rs",
+      "scripts.rs",
+      "scripts/events.rs",
+      "settings.rs",
+      "templates.rs",
+      "transaction.rs"
     ],
     "tests": [
       "edit::tests::adjacent_comments_preserved_at_values_and_block_boundaries",
@@ -25,6 +44,16 @@
       "scripts::tests::example_returns_deterministic_selection_only_changes_at_both_limits",
       "scripts::tests::replies_are_bounded_and_exceptions_include_the_action_line",
       "scripts::tests::timeout_cancellation_and_drop_release_the_supervisor",
+      "session::automation::events::tests::exclusions_cannot_reveal_private_action_ids",
+      "session::automation::events::tests::filters_and_limits_preserve_progress",
+      "session::automation::events::tests::invalid_view_batch_is_atomic_and_window_focus_isolated",
+      "session::automation::events::tests::project_diff_skips_lines_and_bounds_large_edits",
+      "session::automation::input::tests::bounded_samples_and_streams_expire_without_a_timer",
+      "session::automation::tap_tempo::tests::deferred_taps_use_the_trigger_and_require_write_permission_to_apply",
+      "session::automation::tap_tempo::tests::five_taps_preview_then_apply_and_undo_once",
+      "session::automation::tap_tempo::tests::independent_windows_sources_and_restarts",
+      "session::automation::tap_tempo::tests::invalid_inputs_and_stale_previews_cannot_write",
+      "session::automation::tap_tempo::tests::script_inputs_are_scoped_frozen_and_permission_checked",
       "session::edit_tests::additions_after_a_delete_do_not_reuse_an_id_from_an_earlier_stage",
       "session::edit_tests::coincident_legacy_notes_keep_their_ids_and_unrelated_source_bytes",
       "session::edit_tests::edits_reject_invalid_requests_stale_revisions_and_external_races",
@@ -34,11 +63,19 @@
       "session::edit_tests::occurrence_ids_survive_detachment_sorting_insertions_deletions_and_cross_track_moves",
       "session::edit_tests::only_affected_step_and_chord_lines_are_expanded",
       "session::edit_tests::pattern_scope_addresses_original_in_all_placements",
+      "session::edit_tests::ranges::cross_track_commit_is_atomic_even_when_the_last_target_disappears",
+      "session::edit_tests::ranges::decimal_cut_keeps_touching_notes_on_opposite_sides",
+      "session::edit_tests::ranges::fractional_split_and_trim_clip_sustains_and_preserve_placement_ids",
+      "session::edit_tests::ranges::query_window_and_explicit_selection_use_overlapping_occurrences",
+      "session::edit_tests::ranges::script_overlay_requires_permission_and_does_not_write_the_project",
+      "session::edit_tests::ranges::trusted_script_freezes_the_window_selection_and_previews_an_exact_batch",
       "session::edit_tests::rename_reorder_duplicate_and_delete_keep_comments_and_selection",
       "session::files::tests::switch_retains_revision_order_and_never_clobbers",
       "session::midi::tests::files_round_trip_meter_names_duration_and_history",
       "session::midi::tests::invalid_files_leave_original_and_history_untouched",
       "session::midi::tests::type_zero_channels_and_zero_velocity_note_off",
+      "session::templates::tests::rejects_aliases_traversal_and_conflicts_without_switching",
+      "session::templates::tests::templates_are_separate_from_history_and_each_instance",
       "session::tests::bundled_project",
       "settings::tests::creates_defaults_and_reopens_saved_preferences",
       "settings::tests::invalid_startup_does_not_overwrite_the_original_file",
@@ -47,7 +84,9 @@
   },
   "protocol": {
     "target": "src/lib.rs",
-    "sources": ["conditions.rs"],
+    "sources": [
+      "conditions.rs"
+    ],
     "tests": [
       "conditions::tests::boolean_precedence_and_typed_comparisons",
       "conditions::tests::unknown_keys_never_activate_a_binding"
@@ -56,7 +95,22 @@
   "ui": {
     "target": "src/main.rs",
     "sources": [
-      "editor.rs", "layout.rs", "preferences.rs", "remote.rs", "steps.rs", "theme.rs"
+      "actions.rs",
+      "custom_panels/buttons.rs",
+      "custom_panels/editor.rs",
+      "custom_panels/mod.rs",
+      "custom_panels/render.rs",
+      "editor.rs",
+      "extensions.rs",
+      "keyboard/editor.rs",
+      "keyboard/mod.rs",
+      "keyboard/model.rs",
+      "layout.rs",
+      "preferences.rs",
+      "remote.rs",
+      "steps.rs",
+      "tap_tempo.rs",
+      "theme.rs"
     ],
     "tests": [
       "actions::tests::distinct_delete_commands_respect_focus_and_invalid_context",
@@ -69,6 +123,14 @@
       "arrangement::tests::marquee_targets_multiple_notes_and_clears_on_revision_change",
       "arrangement::tests::selection_follows_identity_when_note_order_changes",
       "arrangement::tests::velocity_drag_and_secondary_erase_address_the_clicked_note",
+      "custom_panels::tests::create_configure_copy_and_delete_with_pointer_input",
+      "custom_panels::tests::detached_windows_restore_geometry_and_independent_pin_after_restart",
+      "custom_panels::tests::fader_stages_until_release_and_uses_the_current_project_revision",
+      "custom_panels::tests::ids_disabling_reset_and_deletion_keep_saved_layouts_consistent",
+      "custom_panels::tests::layout_conditions_only_narrow_the_live_descriptor",
+      "custom_panels::tests::live_catalog_controls_clicks_shortcuts_and_restored_permissions",
+      "custom_panels::tests::number_drag_commits_once_and_the_snapshot_updates_both_panels",
+      "custom_panels::tests::panel_management_can_replace_every_builtin_then_restore_defaults",
       "editor::tests::remote_changes_keep_unsaved_text_bound_to_its_base_version",
       "extensions::tests::binding_cannot_bypass_the_installed_condition",
       "extensions::tests::custom_bindings_and_placements_survive_settings_roundtrip",
@@ -76,13 +138,26 @@
       "extensions::tests::escape_is_consumed_only_when_waiting",
       "extensions::tests::held_and_repressed_modifiers_do_not_consume_a_prefix",
       "extensions::tests::inactive_windows_input_controls_and_repeats_do_not_fire",
+      "keyboard::tests::inheritance_conditions_priorities_and_escape_survive_blocking_layers",
+      "keyboard::tests::keyboard_layer_trace",
+      "keyboard::tests::layer_stack_restores_only_the_held_entry_and_cycles_through_default",
+      "keyboard::tests::overflow_and_reload_invalidate_previous_connection_ownership",
+      "keyboard::tests::piano_and_drums_release_the_original_physical_key_across_layers_and_octaves",
+      "keyboard::tests::pitch_velocity_channel_and_target_apply_only_to_future_notes_in_this_window",
+      "keyboard::tests::release_binding_uses_down_context_and_cannot_override_script_permissions",
+      "keyboard::tests::simultaneous_unisons_remain_distinct_and_repeat_is_ignored",
+      "keyboard::tests::stale_paired_release_does_not_stop_a_new_unison_after_panic_or_disconnect",
+      "keyboard::tests::text_focus_blur_close_and_reset_do_not_leave_held_keys",
       "layout::tests::dragging_a_tab_splits_then_merges_a_group",
       "layout::tests::every_panel_roundtrips_through_a_pinned_window",
       "layout::tests::returning_to_previous_group_restores_layout",
       "layout::tests::splits_collapse_and_hidden_panels_reopen",
       "steps::tests::clicking_a_pad_edits_the_corresponding_pitch_and_beat",
       "steps::tests::last_step_stays_inside_clip_and_midi_range",
-      "steps::tests::toggles_are_relative_to_clip_and_respect_odd_meters_and_triplets"
+      "steps::tests::toggles_are_relative_to_clip_and_respect_odd_meters_and_triplets",
+      "tap_tempo::tests::button_shortcut_and_toolbar_use_the_same_input_clock",
+      "tap_tempo::tests::preview_confirms_the_displayed_window_and_sample",
+      "tap_tempo::tests::queued_action_keeps_the_view_from_pointer_down"
     ]
   }
 }

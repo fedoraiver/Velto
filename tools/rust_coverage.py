@@ -102,6 +102,14 @@ def test_lines(source):
             start += 1
         if start < len(lines) and lines[start].endswith(";"):
             continue  # External test modules have their own source files.
+        if start < len(lines) and re.fullmatch(
+                r"(?:pub(?:\([^)]*\))? )?fn \w+\(", lines[start].strip()):
+            # rustfmt puts the closing parenthesis back at the function's indentation.
+            start += 1
+            while start < len(lines) and lines[start].startswith(indent + "    "):
+                start += 1
+            if start >= len(lines) or not lines[start].startswith(indent + ")"):
+                raise RuntimeError(f"Review cfg(test) signature at line {i + 1}")
         if start >= len(lines) or not lines[start].endswith("{"):
             raise RuntimeError(f"Review cfg(test) block at line {i + 1}")
         end = lines.index(indent + "}", start + 1)
@@ -128,7 +136,7 @@ def parse_lcov(output, paths):
 
 def check_audio(path, counts):
     # Parsing validates track references. Installing an edit checks loop bounds,
-    # the optional stream and the optional export worker, even when both are absent.
+    # and the optional stream, even when there is no device.
     # Keep these exceptions narrow. A change here requires reviewing the test scope.
     allowed = {
         "audio.rs": ("pub fn validate_routing(", "project.routing().map(|_| ())"),
@@ -137,7 +145,6 @@ def check_audio(path, counts):
             "if state.loop_start >= beats {", "if state.loop_end > beats {",
             "pub(super) fn update_audio(", "if let (Some(audio), Some(project)) =",
         ),
-        "wav.rs": ("pub(crate) fn poll(", "if let (Some(worker), Some(progress)) ="),
     }
     source = path.read_text(encoding="utf-8").splitlines()
     for number, hits in counts.items():
