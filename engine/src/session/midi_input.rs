@@ -29,9 +29,28 @@ fn started(held: &Held, repeated: bool) -> Value {
 }
 
 impl Session {
+    pub(super) fn ensure_input(&mut self) -> Outcome<()> {
+        if self.audio.is_none() {
+            let project = self.project()?;
+            let opened = Audio::new().and_then(|mut audio| {
+                audio.update(project, &self.state)?;
+                Ok(audio)
+            });
+            self.audio = Some(opened.map_err(|message| {
+                self.state.audio_error = Some(message.clone());
+                ("audio", message)
+            })?);
+            self.state.audio_error = None;
+        }
+        Ok(())
+    }
+
     pub(crate) fn disconnect(&mut self, connection: u64) {
+        self.automation.forget_windows(connection);
         if let Some(audio) = &mut self.audio {
-            audio.live.release(|h| h.trigger.connection == connection);
+            audio.live.release(|h| {
+                h.trigger.connection == connection && !h.trigger.source.starts_with('\0')
+            });
         }
     }
 
@@ -118,17 +137,7 @@ impl Session {
             .find(|t| t.id == track)
             .ok_or_else(|| invalid("Unknown track."))?
             .sound;
-        if self.audio.is_none() {
-            let opened = Audio::new().and_then(|mut audio| {
-                audio.update(project, &self.state)?;
-                Ok(audio)
-            });
-            self.audio = Some(opened.map_err(|message| {
-                self.state.audio_error = Some(message.clone());
-                ("audio", message)
-            })?);
-            self.state.audio_error = None;
-        }
+        self.ensure_input()?;
         let held = Held {
             trigger,
             track,

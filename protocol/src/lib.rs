@@ -1,5 +1,6 @@
 //! Wire data and a synchronous JSON client. No filesystem, audio or GUI dependency.
 pub mod conditions;
+pub mod keyboard;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{

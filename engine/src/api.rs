@@ -185,7 +185,7 @@ pub enum Command {
         path: String,
     },
     #[schemars(
-        description = "Read a consistent snapshot. Optional fields: project, transport, selection, graph, ui, trigger, capabilities, events. Explicit selection accepts note_ids across clips, tracks, clip_uids and range {start,end} in project beats. Omit note_ids to select overlapping notes by range."
+        description = "Read a consistent snapshot. Optional fields: project, transport, selection, graph, ui, keyboard, midi, trigger, capabilities, events. Keyboard state follows the specified or focused window. MIDI time_us uses the engine monotonic clock. Explicit selection accepts note_ids across clips, tracks, clip_uids and range {start,end} in project beats. Omit note_ids to select overlapping notes by range."
     )]
     GetContext {
         fields: Option<Vec<String>>,

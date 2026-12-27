@@ -157,6 +157,55 @@ class Actions:
         self.invoke("velto.select", **arguments)
 
 
+class Keyboard(Snapshot):
+    """Window state is read-only. Changes are validated together after run()."""
+
+    __slots__ = ("_actions",)
+
+    def __init__(self, fields, actions):
+        super().__init__(fields)
+        object.__setattr__(self, "_actions", actions)
+
+    def activate_layer(self, layer):
+        """Replace this window's stack. Use 'default' to clear it."""
+        self._actions.invoke("keyboard.activate_layer", layer=layer)
+
+    def create_layer(self, id, name=None, **options):
+        """Add a named layer to local keyboard preferences."""
+        self._actions.invoke("keyboard.create_layer", id=id, name=name if name is not None else id,
+                             **options)
+
+    def bind(self, layer, key, command, *, when="", args=None, **options):
+        """Append a binding with optional id, physical, trigger, priority and label."""
+        self._actions.invoke("keyboard.bind", layer=layer, key=key, command=command,
+                             when=when, args={} if args is None else args, **options)
+
+
+class Midi(Snapshot):
+    """Submit timed input to internal tracks without waiting for a note to end."""
+
+    __slots__ = ("_actions",)
+
+    def __init__(self, fields, actions):
+        super().__init__(fields)
+        object.__setattr__(self, "_actions", actions)
+
+    def play_note(self, note, duration_ms=250, *, velocity=100, channel=1,
+                  target="selected_track", delay_ms=0, at_us=None):
+        """Use a delay from submission or an engine clock timestamp in microseconds."""
+        timing = {"delay_ms": delay_ms}
+        if at_us is not None:
+            if delay_ms:
+                raise ValueError("Choose at_us or delay_ms")
+            timing = {"at_us": at_us}
+        self._actions.invoke("midi.play_note", note=note, duration_ms=duration_ms,
+                             velocity=velocity, channel=channel, target=target, **timing)
+
+    def cancel(self, schedule):
+        """Cancel a pending or active note from an earlier run of this action."""
+        self._actions.invoke("midi.cancel", schedule=schedule)
+
+
 class UI(Snapshot):
     __slots__ = ("_actions",)
 
@@ -209,7 +258,7 @@ class Transaction:
 class Context(Snapshot):
     """One invocation's project, selection, transport, mixer, graph and events."""
 
-    __slots__ = ("_edits", "_queue", "_logs", "_active", "actions", "ui")
+    __slots__ = ("_edits", "_queue", "_logs", "_active", "actions", "ui", "keyboard", "midi")
 
     def __init__(self, fields):
         queue = []
@@ -217,9 +266,11 @@ class Context(Snapshot):
         data = dict(fields)
         if isinstance(data.get("events"), dict):
             data["events"] = Events(data["events"])
-        ui = UI(data.get("ui") or {}, actions)
-        if "ui" in data:
-            data["ui"] = ui
+        for name, adapter in (("ui", UI), ("keyboard", Keyboard), ("midi", Midi)):
+            value = adapter(data.get(name) or {}, actions)
+            if name in data:
+                data[name] = value
+            object.__setattr__(self, name, value)
         if "mixer" not in data and ("project" in data or "transport" in data):
             transport = data.get("transport") or {}
             project = data.get("project") or {}
@@ -231,7 +282,6 @@ class Context(Snapshot):
                 ],
             }
         super().__init__(data)
-        object.__setattr__(self, "ui", ui)
         object.__setattr__(self, "actions", actions)
         object.__setattr__(self, "_edits", [])
         object.__setattr__(self, "_queue", queue)

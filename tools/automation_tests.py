@@ -162,6 +162,7 @@ def verify_automation(path, cli, mcp, rpc, *, include_transport=True):
     undo()
     if include_transport:
         cursor = cli("get_changes", limit=1)["latest"]
+        cli("sync", view=dict(view, revision=cli("source")["revision"]))
         result = finish(probe("view"))
         assert result["result"] == {"id": "user.probe"}
         assert cli("status")["status"]["beat"] == 1.25

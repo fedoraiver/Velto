@@ -272,6 +272,10 @@ $preview.result.source
 
 通过 `list_actions` 可找到 `midi.note`（默认为 `note_on`）、`midi.note_on`、`midi.note_off` 和 `midi.panic`。后三项使用对应参数，省略 `action`。这些会话操作使用 `transport.write` 权限。MCP 桥接为每个标准输入输出会话保留一条 MIDI 连接。单次 CLI 调用收到响应后即关闭连接，持续按键请使用长连接客户端。
 
+如需自动释放音符，可调用 `execute_action`，指定 `id: "midi.play_note"` 和 `arguments: {"note":60,"duration_ms":250}`。CLI 退出后引擎仍负责计时。要提前取消，将返回的 `notes[0].schedule` 作为 `schedule` 传给 `midi.cancel`。调用 `get_context` 并指定 `fields: ["midi","keyboard"]` 可读取以微秒计的引擎时间，以及指定窗口或焦点窗口的键盘层状态。
+
+用 `keyboard.create_layer` 和 `keyboard.bind` 保存本地快捷键。用 `keyboard.activate_layer` 和 `arguments: {"layer":"piano"}` 为单个窗口临时切层。可通过 `execute_action.window` 指定分离窗口。MCP 会将这五个动作列为工具。限制、错误和示例见[脚本权限与调度](automation.zh.md)。
+
 ### 工程模板
 
 1. 设置要复用的轨道、音色、路由和混音参数。保存源码草稿，再选择**文件 → 另存为模板**。模板名称就是稳定的模板 ID，可用字母、数字、连字符、下划线和非首尾空格，最长 120 个 UTF-8 字节。保存后，当前文件、版本号和撤销历史均保持不变。

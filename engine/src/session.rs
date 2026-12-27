@@ -166,6 +166,7 @@ impl Session {
             .compare_project(self.doc.project.as_ref(), &p);
         self.doc.project = Some(p);
         self.update_audio();
+        self.poll_timed(self.midi_time_us());
     }
     fn refresh(&mut self) {
         self.poll_exports();
@@ -177,6 +178,7 @@ impl Session {
                 self.state.playing = false;
                 self.state.audio_error =
                     Some("Audio device disconnected. Press Play to retry.".into());
+                self.stop_timed();
                 self.audio = None;
             }
         }
@@ -289,6 +291,14 @@ impl Session {
     fn execute_from(&mut self, command: Command, client: &'static str) -> Outcome<Value> {
         use Command::*;
         let current = self.doc.revision;
+        if client == "mcp"
+            && matches!(
+                &command,
+                Sync { view: Some(_), .. } | ExecuteAction { ui: Some(_), .. }
+            )
+        {
+            return Err(("denied", "Only the desktop can publish a view.".into()));
+        }
         match command {
             Describe {} => {
                 let mut catalog = api::describe();
@@ -319,12 +329,14 @@ impl Session {
                 );
             }
             ListActions { origin } => {
-                return Ok(self.automation.list(origin.as_deref() == Some("mcp")));
+                return Ok(self
+                    .automation
+                    .list(client == "mcp" || origin.as_deref() == Some("mcp")));
             }
             DescribeAction { id, origin } => {
                 return self
                     .automation
-                    .describe(&id, origin.as_deref() == Some("mcp"));
+                    .describe(&id, client == "mcp" || origin.as_deref() == Some("mcp"));
             }
             ExecuteAction {
                 id,
@@ -354,12 +366,14 @@ impl Session {
                 });
             }
             GetActionsStatus { job, origin } => {
-                return self.automation.tasks(job, origin.as_deref() == Some("mcp"));
+                return self
+                    .automation
+                    .tasks(job, client == "mcp" || origin.as_deref() == Some("mcp"));
             }
             CancelAction { job, origin } => {
                 return self
                     .automation
-                    .cancel(job, origin.as_deref() == Some("mcp"));
+                    .cancel(job, client == "mcp" || origin.as_deref() == Some("mcp"));
             }
             Transaction { revision, edits } => return self.transaction(revision, edits, false),
             PreviewTransaction { revision, edits } => {
@@ -455,7 +469,17 @@ impl Session {
                     ..
                 } = command
                 {
-                    result["automation"] = self.automation.sync(view, cursor, catalog, current)?;
+                    result["automation"] = self.automation.sync(
+                        view,
+                        cursor,
+                        catalog,
+                        current,
+                        if client == "gui" {
+                            self.connection
+                        } else {
+                            None
+                        },
+                    )?;
                 }
                 result["cursor"] = json!(self.automation.cursor);
                 result["revision"] = json!(current);
@@ -581,6 +605,7 @@ impl Session {
             Pause {} | Stop {} => {
                 self.state.playing = false;
                 if matches!(command, Stop {}) {
+                    self.stop_timed();
                     self.state.beat = 0.0;
                 }
                 self.update_audio();

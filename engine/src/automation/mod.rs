@@ -2,9 +2,13 @@
 mod context;
 mod events;
 mod input;
+mod keyboard;
+#[cfg(test)]
+mod performance_tests;
 mod registry;
 mod selection;
 mod tap_tempo;
+mod timed_midi;
 
 use super::{Command, Outcome, PathBuf, Session, Value, api, invalid, json};
 use crate::model::TAP_TEMPO;
@@ -40,6 +44,8 @@ const PERMISSIONS: &[&str] = &[
     "transport.write",
     "ui.read",
     "ui.write",
+    "keyboard.write",
+    "midi.write",
     "graph.read",
     "events.read",
     "actions.invoke",
@@ -50,6 +56,10 @@ pub(super) fn capabilities() -> Value {
     json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
     "query":["tracks","clips","patterns","notes","nodes","actions"],"scopes":["instance","pattern"],
     "selection":selection::FIELDS,"script_preview":true,
+    "keyboard":{"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind"],
+        "read":"ui.read","activate":"ui.write","persist":"keyboard.write"},
+    "midi":{"actions":["midi.play_note","midi.cancel"],"permission":"midi.write","clock":"time_us",
+        "max_notes":timed_midi::LIMIT,"max_delay_ms":timed_midi::MAX_MS,"max_duration_ms":timed_midi::MAX_MS},
     "piano_overlay":{"action":"ui.piano_overlay","permission":"ui.write","max_marks":crate::model::MAX_PIANO_MARKS},
     "limits":{"page":500,"edits":8192,"events":events::HISTORY,"event_reads":scripts::events::MAX_READS,
         "script_event_page":scripts::events::MAX_PAGE,"concurrent_jobs":4,"export_jobs":crate::model::MAX_EXPORT_JOBS,"concurrent_exports":1,"live_voices":crate::audio::live::POLYPHONY},"workers":["python"]})
@@ -80,10 +90,12 @@ struct Task {
     trigger: Trigger,
     cause: events::Cause,
     catalog: u64,
+    stop_epoch: u64,
 }
 pub(super) struct Runtime {
     started: Instant,
     history: input::History,
+    timed: timed_midi::Queue,
     registry: registry::Catalog,
     path: Option<PathBuf>,
     stamp: String,
@@ -97,7 +109,7 @@ pub(super) struct Runtime {
     subscriptions: HashMap<u64, events::Subscription>,
     pub(super) cursor: u64,
     next: u64,
-    views: HashMap<String, (Instant, Value)>,
+    views: HashMap<String, (Instant, Value, Option<u64>)>,
     focus: Option<String>,
     jobs: VecDeque<Task>,
 }
@@ -106,6 +118,7 @@ impl Default for Runtime {
         Self {
             started: Instant::now(),
             history: Default::default(),
+            timed: Default::default(),
             registry: registry::builtin(),
             path: None,
             stamp: String::new(),
@@ -238,6 +251,16 @@ impl Session {
             return self.tap_tempo(cause, &trigger, &arguments, revision);
         }
         let revision = self.doc.revision;
+        if info["handler"] == "keyboard" {
+            return self.keyboard_actions(
+                cause,
+                trigger.window.as_deref(),
+                &[json!({"id":id,"arguments":arguments})],
+            );
+        }
+        if info["handler"] == "timed_midi" {
+            return self.timed_actions(cause, None, &[json!({"id":id,"arguments":arguments})]);
+        }
         if info["kind"] == "builtin" {
             let op = info["handler"].as_str().unwrap();
             let mut request = crate::model::command(op, arguments).map_err(invalid)?;
@@ -295,6 +318,8 @@ impl Session {
             ("transport", "transport.read"),
             ("selection", "selection.read"),
             ("ui", "ui.read"),
+            ("keyboard", "ui.read"),
+            ("midi", "midi.write"),
             ("graph", "graph.read"),
             ("events", "events.read"),
         ] {
@@ -346,6 +371,7 @@ impl Session {
             trigger,
             info,
             catalog: self.automation.catalog,
+            stop_epoch: self.automation.timed.stop_epoch,
         });
         Ok(status)
     }
@@ -369,6 +395,45 @@ impl Session {
             })
         {
             return Err(invalid("Preview accepts only project edits."));
+        }
+        if let Some(handler) = calls.iter().find_map(|call| {
+            let id = call["id"].as_str()?;
+            let action = self.automation.registry.get(id)?;
+            match action.info["handler"].as_str()? {
+                h @ ("keyboard" | "timed_midi") => Some(h),
+                _ => None,
+            }
+        }) {
+            if t.status["preview"] == true || !edits.is_empty() || calls.len() > 64 {
+                return Err(invalid(
+                    "Send up to 64 keyboard or MIDI requests separately from previews and edits.",
+                ));
+            }
+            for call in calls {
+                let id = call["id"].as_str().ok_or_else(denied)?;
+                let action = self.automation.describe(id, t.cause.source == "mcp")?;
+                if action["handler"] != handler
+                    || !has(
+                        &t.info,
+                        action["permissions"][0].as_str().ok_or_else(denied)?,
+                    )
+                {
+                    return Err(denied());
+                }
+            }
+            if handler == "keyboard" {
+                t.status["keyboard"] =
+                    self.keyboard_actions(&t.cause, t.trigger.window.as_deref(), calls)?;
+            } else {
+                if t.stop_epoch != self.automation.timed.stop_epoch {
+                    return Err((
+                        "cancelled",
+                        "Transport stopped during the MIDI action.".into(),
+                    ));
+                }
+                t.status["midi"] = self.timed_actions(&t.cause, t.info["id"].as_str(), calls)?;
+            }
+            return Ok(());
         }
         if let Some(call) = calls.iter().find(|call| call["id"] == TAP_TEMPO) {
             if !has(&t.info, "actions.invoke")
@@ -512,6 +577,9 @@ impl Session {
             t.status["edits"] = Value::Array(edits);
             return Ok(());
         }
+        if !ui.is_empty() || overlay.is_some() {
+            self.require_window(t.trigger.window.as_deref())?;
+        }
         if !edits.is_empty() {
             if !has(&t.info, "project.write") {
                 return Err(denied());
@@ -541,6 +609,7 @@ impl Session {
     }
     pub(super) fn poll_automation(&mut self) {
         self.automation.reload();
+        self.poll_timed(self.midi_time_us());
         for i in 0..self.automation.jobs.len() {
             let task = &mut self.automation.jobs[i];
             let Some(worker) = &mut task.worker else {

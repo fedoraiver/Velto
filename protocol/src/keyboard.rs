@@ -1,8 +1,10 @@
-use crate::actions::{self, Binding, Keymap, Trigger};
+//! Keyboard settings shared by the desktop editor and trusted action batches.
+pub mod actions;
+use crate::conditions;
+use actions::{Binding, Keymap, Trigger};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use velto_protocol::conditions;
 
 pub const BASE: &str = "default";
 
@@ -244,7 +246,7 @@ pub fn validate(layers: &[Layer]) -> Result<(), String> {
 }
 
 pub fn check_binding(b: &Binding) -> Result<(), String> {
-    let key = actions::normalize(&b.key)?;
+    let key = normalize(&b.key)?;
     if key
         .split_whitespace()
         .any(|s| s.rsplit('+').next() == Some("escape"))
@@ -313,4 +315,85 @@ pub fn check_args(b: &Binding) -> Result<(), String> {
         _ if b.command.is_empty() => Err("Missing command".into()),
         _ => Ok(()),
     }
+}
+
+// Keep the wire vocabulary independent of a GUI dependency. The desktop
+// test checks every non-modifier key against the event adapter.
+fn valid_key(key: &str) -> bool {
+    (key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric())
+        || key.strip_prefix('f').is_some_and(|n| {
+            !n.starts_with('0') && n.parse::<u8>().is_ok_and(|i| (1..=35).contains(&i))
+        })
+        || matches!(
+            key,
+            "down"
+                | "left"
+                | "right"
+                | "up"
+                | "escape"
+                | "tab"
+                | "backspace"
+                | "enter"
+                | "insert"
+                | "delete"
+                | "home"
+                | "end"
+                | "pageup"
+                | "pagedown"
+                | "copy"
+                | "cut"
+                | "paste"
+                | "space"
+                | "colon"
+                | "comma"
+                | "minus"
+                | "period"
+                | "plus"
+                | "equals"
+                | "semicolon"
+                | "backslash"
+                | "slash"
+                | "pipe"
+                | "questionmark"
+                | "exclamationmark"
+                | "openbracket"
+                | "closebracket"
+                | "opencurlybracket"
+                | "closecurlybracket"
+                | "backtick"
+                | "quote"
+                | "browserback"
+                | "intlbackslash"
+        )
+}
+
+pub fn normalize(sequence: &str) -> Result<String, String> {
+    let mut result = Vec::new();
+    for stroke in sequence.split_whitespace() {
+        let (mut ctrl, mut alt, mut shift) = (false, false, false);
+        let mut key = None;
+        for item in stroke.split('+') {
+            let lower = item.to_ascii_lowercase();
+            match lower.as_str() {
+                "ctrl" | "control" | "cmd" if !ctrl => ctrl = true,
+                "alt" if !alt => alt = true,
+                "shift" if !shift => shift = true,
+                _ if key.is_none() && valid_key(&lower) => key = Some(lower),
+                _ if key.is_none() => return Err(format!("Unknown key '{item}'")),
+                _ => return Err(format!("Invalid key combination '{stroke}'")),
+            }
+        }
+        let key = key.ok_or_else(|| format!("Expected a key in '{stroke}'"))?;
+        result.push(format!(
+            "{}{}{}{}",
+            if ctrl { "ctrl+" } else { "" },
+            if alt { "alt+" } else { "" },
+            if shift { "shift+" } else { "" },
+            key
+        ));
+    }
+    if result.is_empty() || result.len() > 8 {
+        return Err("Enter between one and eight key combinations.".into());
+    }
+    Ok(result.join(" "))
 }

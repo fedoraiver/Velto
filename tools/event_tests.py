@@ -184,6 +184,7 @@ def verify_events(path, cli, mcp, wait_for):
     added, = [event for event in events if event["topic"] == "note"]
     for field in ("ids", "source_ids"):
         assert removed["data"][field] == added["data"][field]
+    cli("sync", view=dict(view, revision=cli("source")["revision"]))
     finish(start("ui", "write"))
     public = json.dumps(mcp("get_changes", since=after))
     assert "user.write" not in public and "private result" not in public

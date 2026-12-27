@@ -370,3 +370,76 @@ fn overflow_and_reload_invalidate_previous_connection_ownership() {
     r.empty();
     assert_eq!(r.active(), BASE);
 }
+
+#[test]
+fn shared_key_names_match_desktop_events() {
+    for &key in Key::ALL {
+        let parsed = model::normalize(key.name());
+        if crate::actions::is_modifier(key) {
+            assert!(parsed.is_err());
+        } else {
+            assert_eq!(parsed.unwrap(), crate::actions::chord(key, Modifiers::NONE));
+        }
+    }
+}
+
+#[test]
+fn desktop_applies_only_matching_window_requests_at_the_current_revision() {
+    let mut studio = crate::Studio {
+        doc: Some(Box::new(velto_protocol::Document {
+            revision: 7,
+            file: "example.velto".into(),
+            source: String::new(),
+            project: None,
+            error: None,
+        })),
+        views: vec![json!({"window":"main"}), json!({"window":"detached:mixer"})],
+        ..Default::default()
+    };
+    let event = |window: &str, revision: u64, layer: &str| {
+        json!({"topic":"ui","data":{
+            "id":"keyboard.activate_layer","revision":revision,"window":window,"arguments":{"layer":layer}
+        }})
+    };
+    studio.automation(json!({"events":[
+        event("detached:mixer",7,"drums"), event("main",6,"piano"),event("closed",7,"drums"),
+        {"topic":"action","data":{"id":"keyboard.activate_layer","state":"completed"}}
+    ]}));
+    let window = |id: &str| {
+        studio
+            .extensions
+            .keyboard
+            .snapshot(&studio.desktop, &json!({"window":id}))
+    };
+    assert_eq!(window("main")["active_layer"], BASE);
+    assert_eq!(window("closed")["active_layer"], BASE);
+    assert_eq!(window("detached:mixer")["active_layer"], "drums");
+}
+
+#[test]
+fn script_activation_is_local_and_preserves_original_release() {
+    let mut r = Rig::new(8);
+    r.e.activate_layer(&r.desktop, "main", "piano");
+    r.frame(vec![press(Key::A), press(Key::X)]);
+    let start = r.read();
+    let state = r.e.keyboard.snapshot(&r.desktop, &r.view);
+    assert_eq!(state["active_layer"], "piano");
+    assert_eq!(state["midi"]["octave"], 1);
+    r.e.activate_layer(&r.desktop, "detached:mixer", "drums");
+    let other = json!({"window":"detached:mixer"});
+    let state = r.e.keyboard.snapshot(&r.desktop, &other);
+    assert_eq!(state["stack"], json!(["drums"]));
+    assert_eq!(state["midi"]["channel"], 10);
+    assert_eq!(r.active(), "piano");
+    r.e.activate_layer(&r.desktop, "main", "default");
+    r.frame(vec![release(Key::A)]);
+    let off = r.read();
+    assert_eq!(off["action"], "note_off");
+    assert_eq!(off["trigger_id"], start["trigger_id"]);
+    assert_eq!(r.active(), BASE);
+    assert_eq!(
+        r.e.keyboard.snapshot(&r.desktop, &other)["active_layer"],
+        "drums"
+    );
+    r.empty();
+}

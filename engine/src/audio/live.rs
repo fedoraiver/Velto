@@ -55,6 +55,7 @@ struct Event {
 pub(crate) struct Input {
     held: [Option<Held>; POLYPHONY],
     events: HeapProd<Event>,
+    reserved: usize,
     rate: f64,
 }
 
@@ -69,6 +70,7 @@ pub(super) fn queue(rate: f64) -> (Input, Voices) {
         Input {
             held: std::array::from_fn(|_| None),
             events,
+            reserved: 0,
             rate,
         },
         Voices {
@@ -87,17 +89,36 @@ impl Input {
         self.held.iter().flatten().find(|h| h.trigger == *trigger)
     }
 
+    // Each scheduled press owns a voice and two queue entries. Immediate
+    // input must leave these available until the scheduler starts or cancels it.
+    fn capacity_for(&self, count: usize) -> Result<(), &'static str> {
+        let active = self.len();
+        if active + self.reserved + count > POLYPHONY {
+            return Err("Live voice limit reached.");
+        }
+        if self.events.vacant_len() < active + 2 * (self.reserved + count) {
+            return Err("Live input queue full.");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reserve(&mut self, count: usize) -> Result<(), &'static str> {
+        self.capacity_for(count)?;
+        self.reserved += count;
+        Ok(())
+    }
+
+    pub(crate) fn unreserve(&mut self) {
+        self.reserved -= 1;
+    }
+
     pub(crate) fn press(&mut self, held: Held, sound: Sound) -> Result<&Held, &'static str> {
+        self.capacity_for(1)?;
         let slot = self
             .held
             .iter()
             .position(Option::is_none)
             .ok_or("Live voice limit reached.")?;
-        // Only this producer can reduce vacant_len. Each held trigger owns
-        // one future queue entry, including when the consumer has stalled.
-        if self.events.vacant_len() < self.len() + 2 {
-            return Err("Live input queue full.");
-        }
         let voice = Voice {
             track: TrackId::new(&held.track),
             route: None,

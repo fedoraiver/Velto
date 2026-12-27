@@ -74,6 +74,36 @@ Changing even line endings changes the script digest. Review the updated code be
 (Get-FileHash -Algorithm SHA256 -LiteralPath .\examples\actions\humanize_notes.py).Hash.ToLowerInvariant()
 ```
 
+## Keyboard layers and timed MIDI
+
+Use `list_actions` and `describe_action` to inspect the IDs and argument schemas used by the SDK. MCP lists only exposed actions. A project, a saved layout and a binding cannot install a script or grant a permission. Grant only the permissions each action needs in the local trusted manifest.
+
+| Permission | Access |
+| --- | --- |
+| `ui.read` | Read `ctx.keyboard.available`, `window`, `active_layer`, `stack`, effective `midi` defaults and saved layer IDs in `layers`. Specify `execute_action.window` or use the focused window. |
+| `ui.write` | Call `ctx.keyboard.activate_layer("piano")` to replace that window's temporary stack. Use `"default"` to clear it. |
+| `keyboard.write` | Call `create_layer` and `bind` to append to local preferences, even with the desktop closed. |
+| `midi.write` | Read `ctx.midi.time_us` and schedule or cancel timed notes on internal tracks. This permission grants no external device access. |
+
+This action needs the first three permissions. It creates the layer once and activates it when a desktop is available.
+
+```python
+def run(ctx):
+    if "lead" not in ctx.keyboard.layers:
+        ctx.keyboard.create_layer("lead", "Lead", extends="piano")
+        ctx.keyboard.bind("lead", "ctrl+k ctrl+j", "midi.note",
+                          id="accent", when="windowFocus",
+                          args={"note": 60, "velocity": 116})
+    if ctx.keyboard.available:
+        ctx.keyboard.activate_layer("lead")
+```
+
+The engine validates the entire keyboard batch before saving. The [keyboard rules](keyboard.md) apply to layer options and shortcuts. Duplicate IDs fail. Omit the binding ID to allocate one. The completed job reports `keyboard.saved` and any `requested_layer`. Check the next `get_context` for the actual active layer. Temporary UI requests, including panel, tool and overlay changes, fail with `unavailable` without a current view for that window. Project edits work independently.
+
+For timed input, a separate action needs just `midi.write`. Call `ctx.midi.play_note(60, duration_ms=250, velocity=100, channel=1, target="selected_track", delay_ms=100)`. The engine resolves the track when it accepts the batch. Delays of 0–60,000 ms share one submission time. Alternatively supply `at_us` within the next 60 seconds on the engine's monotonic clock. Allow time for the worker to return. Durations are 1–60,000 ms. The control loop skips notes whose release time already passed.
+
+The script returns immediately. Read `midi.notes` on the completed job for each `schedule`, `at_us` and `release_us`. A later run of the same action can call `ctx.midi.cancel(schedule)`. Stop clears pending and active timed notes. The engine reserves capacity for each release and returns `busy` when the live voice or queue budget runs out. Submit up to 64 keyboard operations, note starts or cancellations per batch. Keep these three kinds separate from one another, previews, edits and other actions. They leave project history unchanged.
+
 ## Write a Python action
 
 Define `run(ctx, **kwargs)` or declare the accepted arguments by name. Return a JSON-compatible value. The [Python SDK](../tools/velto_sdk/__init__.py) provides immutable snapshots with attribute and key access. Arrays become tuples. The engine supplies data according to the granted permissions. No worker has a live reference to the engine's project.

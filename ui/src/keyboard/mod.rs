@@ -1,7 +1,7 @@
 //! Keyboard layers and physical key ownership live in the viewport that
 //! received the down event. Only the output worker ever owns a socket.
 mod editor;
-mod model;
+use velto_protocol::keyboard as model;
 mod output;
 #[cfg(test)]
 mod tests;
@@ -107,6 +107,16 @@ impl Window {
         })
     }
 
+    fn activate(&mut self, target: &str) {
+        self.stack.clear();
+        if target != BASE {
+            self.stack.push(Entry {
+                id: target.into(),
+                owner: None,
+            });
+        }
+    }
+
     fn switch(&mut self, d: &Desktop, b: &Binding, key: Key, context: &Value) {
         let command = b.command.as_str();
         if command == "layer.pop" {
@@ -146,7 +156,8 @@ impl Window {
                 return;
             }
             if command != "layer.push" && command != "layer.toggle" {
-                self.stack.clear();
+                self.activate(target);
+                return;
             }
         }
         if self.stack.len() < 64 {
@@ -247,6 +258,31 @@ impl Keyboard {
         }
         false
     }
+    pub fn activate(&mut self, d: &Desktop, window: &str, layer: &str) {
+        if layer == BASE || d.layers.iter().any(|l| l.id == layer) {
+            self.windows
+                .entry(window.into())
+                .or_default()
+                .activate(layer);
+        }
+    }
+
+    pub fn snapshot(&self, d: &Desktop, view: &Value) -> Value {
+        let window = view["window"].as_str().and_then(|id| self.windows.get(id));
+        let layer = window.and_then(|w| w.active(d, view));
+        let active = layer.map_or(BASE, |l| &l.id);
+        let stack: Vec<_> = window
+            .into_iter()
+            .flat_map(|w| w.stack.iter().map(|e| e.id.as_str()))
+            .collect();
+        let defaults = Midi::default();
+        let midi = window
+            .and_then(|w| w.midi.get(active))
+            .or_else(|| layer.map(|l| &l.midi))
+            .unwrap_or(&defaults);
+        json!({"active_layer":active,"stack":stack,"midi":midi})
+    }
+
     pub fn status(&mut self, ui: &mut Ui, d: &Desktop, view: &Value, zh: bool) {
         let window = view["window"].as_str().unwrap_or("main");
         let layer = self.windows.get(window).and_then(|w| w.active(d, view));

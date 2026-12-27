@@ -272,6 +272,10 @@ Keep one WebSocket open at `/v1`. Send each line as a separate text message. You
 
 Use `list_actions` to find `midi.note` (defaults to `note_on`), `midi.note_on`, `midi.note_off` and `midi.panic`. The fixed actions take the corresponding arguments without `action`. These session actions use `transport.write`. The MCP bridge keeps one MIDI connection per stdio session. A single CLI invocation closes its connection after the reply, so use a persistent client for held notes.
 
+For an automatically released note, call `execute_action` with `id: "midi.play_note"` and `arguments: {"note":60,"duration_ms":250}`. The engine owns the timer after the CLI exits. Pass the returned `notes[0].schedule` to `midi.cancel` as `schedule` to cancel early. Read `get_context` with `fields: ["midi","keyboard"]` for engine time in microseconds and the specified or focused window's layer state.
+
+Use `keyboard.create_layer` and `keyboard.bind` to save local shortcuts. Use `keyboard.activate_layer` with `arguments: {"layer":"piano"}` to switch one window temporarily. Specify `execute_action.window` to target a detached window. MCP lists these five actions as tools. See [script permissions and scheduling](automation.md) for limits, errors and examples.
+
 ### Project templates
 
 1. Set up the tracks, sounds, routing and mix you want to reuse. Save any Source draft, then choose **File → Save as template**. The name is the stable template ID. Use letters, numbers, hyphens, underscores and internal spaces, up to 120 UTF-8 bytes. Saving leaves the current file, revision and undo history unchanged.

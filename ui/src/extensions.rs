@@ -79,6 +79,10 @@ impl Extensions {
     pub fn waiting(&self) -> Option<&str> {
         self.chords.waiting()
     }
+    pub fn activate_layer(&mut self, d: &Desktop, window: &str, layer: &str) {
+        self.chords.cancel(window);
+        self.keyboard.activate(d, window, layer);
+    }
     pub fn clear_pending(&mut self) {
         self.chords.clear();
     }

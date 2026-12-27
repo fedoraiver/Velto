@@ -160,6 +160,10 @@ impl SettingsStore {
         self.current.language
     }
 
+    pub fn desktop(&self) -> Option<&Value> {
+        self.current.other.get("desktop")
+    }
+
     pub fn describe(&self) -> Value {
         let mut public = json!({"language":self.current.language});
         for key in ["desktop", "recent"] {
