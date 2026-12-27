@@ -29,7 +29,14 @@ fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
             }
             if !matches!(
                 fields.get("op").and_then(Value::as_str),
-                Some("edit_note" | "edit_clip" | "edit_track" | "set_tempo" | "set_track")
+                Some(
+                    "edit_note"
+                        | "edit_clip"
+                        | "edit_track"
+                        | "set_tempo"
+                        | "set_track"
+                        | "persist_project_id"
+                )
             ) {
                 return Err(invalid(format!(
                     "Edit {i} is not a supported project operation."
@@ -97,6 +104,7 @@ impl Session {
                     }
                     edit::note_batch(project, &source, &batch).map_err(invalid)?
                 }
+                Command::PersistProjectId { .. } => crate::identity::persist(project, source),
                 Command::SetTempo { tempo, .. } => {
                     edit::property(&mut source, None, "tempo", &tempo.to_string());
                     edit::Edit {
@@ -138,7 +146,7 @@ impl Session {
                 _ => return Err(invalid("Unsupported transaction operation.")),
             };
             source = result.source;
-            let parsed = format::parse(&source).map_err(invalid)?;
+            let parsed = format::parse_with_id(&source, &self.temporary_id).map_err(invalid)?;
             if result.select.is_some() {
                 selected = result.select;
             }

@@ -91,6 +91,7 @@ def run(ctx, velocity=96):
 ```
 
 - **查看快照。** 可按权限使用 `ctx.revision`、`ctx.selection`、`ctx.project`、`ctx.transport`、`ctx.mixer`、`ctx.graph`、`ctx.ui`、`ctx.trigger`、`ctx.capabilities` 和 `ctx.events`。音符的 `id` 定位当前实例，`source_id` 指向底层音型中的音符。 授予 `selection.read` 后，`ctx.selection.notes` 会固定脚本启动时跨轨选中的音符实例。用各音符的 `track`、`clip_uid` 和 `id` 编辑实例，用 `project_start` 对齐工程拍位，用 `start` 编辑片段内拍位。有意修改共享音型时才使用 `scope="pattern"`。先按 `source_id` 对重复引用分组，确保每个源音符只改一次。详见[选区和时间范围](guide.zh.md)。
+- **识别工程。** 有 `project.read` 权限时，跨会话保存 `(ctx.project.id, note.id)` 等引用前，请先检查 `ctx.project.id_persisted`。要保存临时 ID，需有 `project.write` 权限，可使用 `tx.edit("persist_project_id")` 或 `ctx.actions.invoke("velto.persist_project_id")`。两种方式都支持预览。下次调用时可读取更新后的快照。
 - **提出编辑。** 在事务中使用 `tx.update_note`、`tx.add_note`、`tx.delete_note`、`tx.set_track`、`tx.route` 或 `tx.edit(op, **fields)`。抛出异常会回滚当前事务块。不支持嵌套事务。脚本进程把所有成功的事务块合为一批编辑建议，由引擎校验后保存。
 - **安排操作。** `ctx.actions.invoke("velto.seek", beat=4)` 与 `ctx.actions.seek(4)` 会提交相同的请求。其他辅助方法有 `play()`、`pause()`、`stop()` 和 `select(track, clip)`。要操作桌面界面，可以通过 `ctx.ui.show_panel(panel)` 和 `ctx.ui.set_tool(tool)` 提交请求。这些调用会延后执行，并且需要相应权限。
 - **自定义导出。** 同时授予 `actions.invoke` 和 `exports.write` 后，每次运行可调用一次 `velto.queue_exports`、`velto.export_wav`、`velto.cancel_export` 或 `velto.retry_export`，需与工程编辑和播放控制分开执行。有 `project.read` 权限时，可从 `ctx.project.tracks` 按所需顺序生成 `outputs`，为每个来源指定路径。例如，`ctx.actions.invoke("velto.queue_exports", outputs=outputs, priority=5)` 会使用调用时的工程版本。提交后可从脚本任务的 `export_jobs` 获取导出任务 ID。下次运行时可凭 `transport.read` 权限读取 `ctx.transport.exports`，也可通过[队列接口](guide.zh.md)查看完成情况。

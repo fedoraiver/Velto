@@ -16,3 +16,4 @@ triple_buffer = "9"
 tempfile = "3"
 midly = { version = "0.5.3", default-features = false, features = ["std","strict"] }
 sha2 = "0.10"
+rand = "0.9"

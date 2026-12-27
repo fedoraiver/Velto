@@ -74,6 +74,23 @@ async function startEngine(t, withWorker = false) {
   return { client, port, project, snapshot };
 }
 
+test("project ID is shared across context, preview, action and undo", async t => {
+  const { client, snapshot, project } = await startEngine(t);
+  const original = await readFile(project);
+  const { revision, project: context } = await client.getContext({ fields: ["project"] });
+  assert.equal(context.id, snapshot.document.project.id);
+  assert.equal(context.id_persisted, false);
+  const preview = await client.previewTransaction(revision, [{ op: "persist_project_id" }]);
+  assert.equal(preview.project.id, context.id);
+  assert.equal(preview.project.id_persisted, true);
+  assert.deepEqual(await readFile(project), original);
+  const saved = await client.executeAction("velto.persist_project_id", { revision });
+  assert.equal(await readFile(project, "utf8"), preview.source);
+  await client.undo(saved.revision);
+  assert.deepEqual((await client.get()).document.project, snapshot.document.project);
+  assert.deepEqual(await readFile(project), original);
+});
+
 test("headless preview, atomic edits, conflict, events and shared undo", async t => {
   const { client, port, project, snapshot } = await startEngine(t);
   const { revision, document } = snapshot;

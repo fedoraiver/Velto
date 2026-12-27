@@ -15,7 +15,10 @@ async function checkClient(client: VeltoClient) {
   const edits: Edit[] = ctx.selection.notes.map(n => ({
     op: "edit_note", action: "update", track: n.track, clip: n.clip_uid, note_id: n.id, velocity: 99,
   }));
+  const { project } = await client.getContext({ fields: ["project"] });
+  if (project && !project.id_persisted) edits.push({ op: "persist_project_id" });
   const preview = await client.previewTransaction(ctx.revision, edits);
+  if (project && project.id !== preview.project.id) throw new Error("Unexpected project ID");
   if (preview.project.tracks.length && preview.changed) {
     const result = await client.transaction(preview.revision, edits);
     await client.undo(result.revision);

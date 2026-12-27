@@ -23,13 +23,15 @@ The [desktop app](../../ui/src/main.rs) runs egui in an eframe window. A backgro
 1. In [the arrangement](../../ui/src/arrangement.rs), clicking **M** on an unmuted `keys` track produces `set_track` with the track ID, `mute: true`, and the displayed `revision`. The visible track still reflects the latest engine snapshot.
 2. [Remote](../../ui/src/remote.rs) sends JSON through the [protocol client](../../protocol/src/lib.rs). The [connection handler](../../engine/src/main.rs) decodes `Command` and queues a `Call`. The control loop polls file changes between requests.
 3. [Session::execute](../../engine/src/session.rs) checks the revision, document error, track ID, and supplied properties. [edit::property](../../engine/src/edit.rs) replaces the value in a copy of the text or inserts the missing property just below the track header. Other lines and comments stay in place.
-4. `Session::save` strips a leading UTF-8 BOM, parses the entire candidate, writes and syncs a temporary file in the same directory, then rereads the original. A read failure or a mismatch with `Document.source` returns `conflict`. An unchanged candidate passes through the same checks and, on success, leaves the file and revision untouched.
+4. `Session::save` strips a leading UTF-8 BOM and parses the entire candidate. For changed text it writes and syncs a temporary file in the same directory. In either case the engine rereads the original. A read failure or a mismatch with `Document.source` returns `conflict`. An unchanged candidate leaves the file and revision untouched.
 5. For changed text, the session replaces the file, informs the watcher, clears redo, records the previous valid source for undo, and advances the revision. With an open stream, `refresh` converts the current playback position to beats using the old project. Then `install` applies the new project, clamps the beat to its length, reconciles the selection, and refreshes the audio plan if the stream is open.
 6. The immediate reply contains `revision` and `status`. The next `sync` with an older revision returns the updated document, so the GUI shows the new mute state. Other clients can read the same change with `get`.
 
 Undo and redo take a saved source string through the same validation and write path. A session retains up to 20 previous valid source texts. Any client can undo the most recent edit, including a change made by another client. Repairing invalid text leaves no undo step back to the broken version.
 
 ## Editing and switching projects
+
+The [project ID](../../engine/src/identity.rs) in the version line scopes all object IDs. For a file without one, the session supplies the same temporary ID to the parser during reload, staging, save and undo. `persist_project_id` saves it through the normal edit path. Blank projects, template instances and copies receive new IDs before validation and publication.
 
 The same save path handles track, clip, and [note edits](../../engine/src/edit/notes.rs). Note indices address the expanded notes in one clip. Editing a clip that shares a pattern can create a separate pattern to preserve other placements. Editing the shared definition in Source changes every placement that still references it.
 

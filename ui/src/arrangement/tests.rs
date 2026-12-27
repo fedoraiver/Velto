@@ -51,6 +51,8 @@ fn document() -> (Document, Status) {
         source: String::new(),
         error: None,
         project: Some(Project {
+            id: "example".into(),
+            id_persisted: false,
             title: "Test".into(),
             tempo: 120.,
             meter: (4, 4),

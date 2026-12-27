@@ -1,7 +1,7 @@
 //! Standard MIDI files exchange musical events. File parsing and writing stay off
 //! the device callback, and imports go through the same revision checks as text edits.
 use super::{Change, Outcome, Session, invalid, io_error};
-use crate::{edit::quoted, format::MAX_NOTES, model::Project};
+use crate::{edit::quoted, format::MAX_NOTES, identity, model::Project};
 use midly::{
     Format, Header, MetaMessage as Meta, MidiMessage, Smf, Timing, TrackEvent,
     TrackEventKind::{self, Meta as Metadata, Midi},
@@ -51,6 +51,10 @@ impl Session {
             return Err(invalid("MIDI file exceeds 4 MiB."));
         }
         let mut source = decode(&bytes).map_err(invalid)?;
+        let project = self.project()?;
+        if project.id_persisted {
+            identity::set(&mut source, &project.id);
+        }
         if self.doc.source.contains("\r\n") {
             source = source.replace('\n', "\r\n");
         }
@@ -357,6 +361,7 @@ mod tests {
         );
         s.import_midi(revision, "notes.mid").unwrap();
         let p = s.project().unwrap();
+        assert!(!p.id_persisted);
         assert_eq!((p.bars, p.meter, p.tempo), (2, (6, 8), 100.));
         assert_eq!(p.tracks[0].name, "Example");
         let n = &p.tracks[0].clips[0].notes[0];
@@ -367,6 +372,14 @@ mod tests {
         })
         .unwrap();
         assert_eq!(fs::read_to_string(&s.path).unwrap(), ORIGINAL);
+        s.execute(Command::PersistProjectId {
+            revision: s.doc.revision,
+        })
+        .unwrap();
+        let id = s.project().unwrap().id.clone();
+        s.import_midi(s.doc.revision, "notes.mid").unwrap();
+        assert!(s.project().unwrap().id_persisted);
+        assert_eq!(s.project().unwrap().id, id);
     }
 
     #[test]

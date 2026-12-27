@@ -158,6 +158,9 @@ pub enum Sound {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Project {
+    /// Stable for this open document. Persist the ID before storing references across sessions.
+    pub id: String,
+    pub id_persisted: bool,
     pub title: String,
     pub tempo: f64,
     pub meter: (u32, u32),

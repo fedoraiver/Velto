@@ -475,6 +475,7 @@ impl Session {
                             );
                         }
                         "edit_note" | "edit_track" | "edit_clip" | "set_tempo" | "set_track"
+                        | "persist_project_id"
                             if has(&t.info, "project.write") =>
                         {
                             edits.push(

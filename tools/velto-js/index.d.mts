@@ -56,6 +56,8 @@ interface Track {
 }
 
 interface Arrangement {
+  id: string;
+  id_persisted: boolean;
   title: string;
   tempo: number;
   meter: [number, number];
@@ -121,7 +123,7 @@ export interface Selection {
 
 export interface Context {
   revision: number;
-  project: (Arrangement & { id: string }) | null;
+  project: Arrangement | null;
   transport: Status;
   selection: Required<Selection> & { notes: Rows["notes"][] };
   graph: {
@@ -159,6 +161,7 @@ export type FinishedJob = CancelledJob
 type Change = "add" | "update" | "duplicate" | "delete";
 export type Edit =
   | { op: "set_tempo"; tempo: number }
+  | { op: "persist_project_id" }
   | { op: "set_track"; track: string; mute?: boolean; solo?: boolean; gain?: number; pan?: number }
   | {
       op: "edit_track"; action: Change; track?: string; name?: string; color?: string;

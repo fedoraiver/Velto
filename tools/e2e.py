@@ -247,7 +247,9 @@ def verify(path, server, args, bridge, options):
 
     verify_transactions(path, cli, mcp)
     cli("save_copy", path="backup.velto", revision=revision())
-    assert path.with_name("backup.velto").read_bytes() == path.read_bytes()
+    copy = path.with_name("backup.velto").read_bytes()
+    copy_id = copy.splitlines()[0].split()[-1]
+    assert copy == path.read_bytes().replace(b"velto 1", b"velto 1 id " + copy_id, 1)
     assert mcp("save_copy", path="backup.velto", revision=revision(), success=False)["code"] == "io"
     mcp("new_project", path="empty.velto", revision=revision())
     empty = cli("get")["document"]
@@ -284,7 +286,9 @@ def verify(path, server, args, bridge, options):
     cli("import_midi", revision=revision(), path="notes.mid")
     assert mcp("get")["document"]["project"]["tracks"][0]["clips"][0]["notes"]
     cli("open_project", revision=revision(), path="backup.velto")
-    assert mcp("get")["document"]["source"] == now["source"]
+    reopened = mcp("get")["document"]
+    assert reopened["source"].encode() == copy
+    assert reopened["project"]["id"].encode() == copy_id
     mcp("set_settings", desktop={"grid": 0.5})
     assert cli("get_settings")["settings"]["desktop"]["grid"] == 0.5
     print(f"PASS: {len(manifest['tools'])} CLI/MCP tools, hot reload, recovery, edits, conflicts, history, transport")

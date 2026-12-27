@@ -10,6 +10,7 @@ mod engine {
     pub mod edit;
     pub mod format;
     pub mod i18n;
+    pub mod identity;
     pub mod reload;
     pub mod scripts;
     pub mod settings;

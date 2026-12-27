@@ -54,10 +54,15 @@ impl Session {
         project_extension(&path)?;
         match &action {
             Action::Open => {}
-            Action::New => write_new(&path, EMPTY, || Ok(()))?,
+            Action::New => write_new(&path, &identity::independent(EMPTY), || Ok(()))?,
             Action::Copy => {
                 self.check(revision)?;
-                return write_new(&path, &self.doc.source, || self.verify_source());
+                if let Some(error) = &self.doc.error {
+                    return Err(invalid(error));
+                }
+                return write_new(&path, &identity::independent(&self.doc.source), || {
+                    self.verify_source()
+                });
             }
             Action::Template(id) => self.instantiate_template(revision, id, &path)?,
         }
@@ -67,17 +72,21 @@ impl Session {
         let text = reload::read_text(&path, String::new()).map_err(invalid)?;
         // A recent-project entry can already be open. Keep its playback and edit
         // history unless an external write actually changed the document.
-        if matches!(action, Action::Open)
-            && self.doc.error.is_none()
-            && text == self.doc.source
+        let same_file = matches!(action, Action::Open)
             && self
                 .path
                 .canonicalize()
-                .is_ok_and(|current| current == path)
-        {
+                .is_ok_and(|current| current == path);
+        if same_file && self.doc.error.is_none() && text == self.doc.source {
             return Ok(());
         }
-        let project = format::parse(&text).map_err(invalid)?;
+        let temporary_id = if same_file {
+            self.temporary_id.clone()
+        } else {
+            identity::fresh()
+        };
+        let project = format::parse_with_id(&text, &temporary_id).map_err(invalid)?;
+        self.temporary_id = temporary_id;
         let file = path.to_string_lossy().into_owned();
         let previous = std::mem::replace(&mut self.doc.file, file);
         self.audio = None;
@@ -147,6 +156,12 @@ mod tests {
         let r = s.doc.revision;
         s.project_file(r, "new.velto".into(), Action::New).unwrap();
         assert!(s.doc.revision > r && s.doc.error.is_none());
+        let new = s.project().unwrap().id.clone();
+        assert!(s.project().unwrap().id_persisted);
+        assert_eq!(
+            s.doc.source,
+            EMPTY.replacen("velto 1", &format!("velto 1 id {new}"), 1)
+        );
         assert!(
             s.project_file(r, "initial.velto".into(), Action::Open)
                 .is_err()
@@ -157,9 +172,11 @@ mod tests {
         );
         s.project_file(s.doc.revision, "copy.velto".into(), Action::Copy)
             .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("copy.velto")).unwrap(),
-            EMPTY
-        );
+        let copy = std::fs::read_to_string(dir.path().join("copy.velto")).unwrap();
+        let project = format::parse(&copy).unwrap();
+        assert!(project.id_persisted);
+        assert_ne!(project.id, new);
+        assert_eq!(s.project().unwrap().id, new);
+        assert_eq!(copy, s.doc.source.replacen(&new, &project.id, 1));
     }
 }

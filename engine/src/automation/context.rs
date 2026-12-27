@@ -75,7 +75,7 @@ impl Session {
             })
         });
         let resolved = selection::resolve(p, selection.or(fallback), &view)?;
-        let mut ctx = json!({"revision":revision,"project":p.map(|p|json!({"id":self.doc.file,"title":p.title,"tempo":p.tempo,"meter":p.meter,"bars":p.bars,"sections":p.sections})),
+        let mut ctx = json!({"revision":revision,"project":p.map(|p|json!({"id":p.id,"id_persisted":p.id_persisted,"title":p.title,"tempo":p.tempo,"meter":p.meter,"bars":p.bars,"sections":p.sections})),
             "transport":self.state,"selection":resolved,
             "ui":view,"graph":null,"trigger":{"origin":origin,"window":window.or_else(|| view["window"].as_str()),"panel":view["panel"]},
             "capabilities":capabilities(),"events":{"cursor":self.automation.cursor}});

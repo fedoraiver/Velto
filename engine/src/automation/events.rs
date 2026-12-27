@@ -326,6 +326,7 @@ impl Session {
             EditClip(_) => "edit_clip",
             SetTrack { .. } => "set_track",
             SetTempo { .. } => "set_tempo",
+            PersistProjectId { .. } => "persist_project_id",
             Transaction { .. } => "transaction",
             Apply { .. } => "apply",
             Replace { .. } => "replace",
