@@ -419,6 +419,17 @@ impl Session {
         self.publish(&self.automation.cause("external", "reload"), before);
     }
 
+    pub(in crate::session) fn save_plugin_change(
+        &mut self,
+        source: String,
+        change: crate::session::Change,
+    ) -> Outcome<()> {
+        let before = self.before_change();
+        self.save(source, change)?;
+        self.publish(&self.automation.cause("engine", "plugin_state"), before);
+        Ok(())
+    }
+
     fn publish(
         &mut self,
         cause: &Cause,

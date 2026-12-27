@@ -88,7 +88,7 @@ fn code(line: &str) -> &str {
     line.split_once("//").map_or(line, |(head, _)| head).trim()
 }
 
-fn replace_body(line: &str, body: &str) -> String {
+pub(crate) fn replace_body(line: &str, body: &str) -> String {
     if body.is_empty() && !line.contains("//") {
         return String::new();
     }

@@ -1,5 +1,6 @@
 //! Velto 1. Read one complete revision, then resolve references before publishing it.
 use crate::model::{Clip, Note, Project, Sound, Track};
+use crate::plugin_state::{Index, StateRef};
 use std::collections::{HashMap, HashSet};
 use std::str::{FromStr, Lines};
 
@@ -136,7 +137,7 @@ impl<'a> Reader<'a> {
 
 pub(crate) const MAX_ID_BYTES: usize = 128;
 
-fn identifier(id: &str) -> bool {
+pub(crate) fn identifier(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_ID_BYTES
         && !id.as_bytes()[0].is_ascii_digit()
@@ -471,7 +472,7 @@ fn track(
     }
 }
 
-fn read(r: &mut Reader) -> Parsed<Project> {
+fn read(r: &mut Reader, states: &mut Index) -> Parsed<Project> {
     let lines = r.lines.clone();
     if r.next()? != Some("velto") || r.word("version number")? != "1" {
         return Err("The first command must be 'velto 1'.".into());
@@ -527,6 +528,22 @@ fn read(r: &mut Reader) -> Parsed<Project> {
     let (mut note_count, mut clip_count) = (0, 0);
     loop {
         match r.next()? {
+            Some("plugin_state") => {
+                let id = r.id()?;
+                let state = StateRef {
+                    plugin: r.id()?,
+                    version: r.number("State version", 1, u32::MAX)?,
+                    component: r.word("component reference")?.parse()?,
+                    controller: if r.more() {
+                        Some(r.word("controller reference")?.parse()?)
+                    } else {
+                        None
+                    },
+                };
+                if states.insert(id.clone(), state).is_some() {
+                    return Err(format!("Duplicate plugin instance ID '{id}'."));
+                }
+            }
             Some("section") => {
                 let bar = r.number("Section start bar", 1, project.bars)?;
                 if !sections.insert(bar) {
@@ -649,6 +666,10 @@ fn read(r: &mut Reader) -> Parsed<Project> {
 }
 
 pub fn parse(source: &str) -> Result<Project, String> {
+    parse_with_states(source).map(|(project, _)| project)
+}
+
+pub(crate) fn parse_with_states(source: &str) -> Parsed<(Project, Index)> {
     if source.len() > 4 * 1024 * 1024 {
         return Err("Line 1: Project file exceeds 4 MiB.".into());
     }
@@ -657,7 +678,10 @@ pub fn parse(source: &str) -> Result<Project, String> {
         at: 0,
         rest: "",
     };
-    read(&mut r).map_err(|message| format!("Line {}: {message}", r.at.max(1)))
+    let mut states = Index::new();
+    let project =
+        read(&mut r, &mut states).map_err(|message| format!("Line {}: {message}", r.at.max(1)))?;
+    Ok((project, states))
 }
 
 #[cfg(test)]
