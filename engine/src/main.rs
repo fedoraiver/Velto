@@ -216,7 +216,7 @@ fn run() -> Result<(), String> {
     // One owner serializes every read and mutation. Audio consumes prepared plans independently.
     loop {
         session.poll();
-        match rx.recv_timeout(Duration::from_millis(25)) {
+        match rx.recv_timeout(session.control_timeout()) {
             Ok(call) => call.handle(&mut session),
             Err(mpsc::RecvTimeoutError::Timeout) => (),
             Err(_) => return Err("Connection service stopped".into()),

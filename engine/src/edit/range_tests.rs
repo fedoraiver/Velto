@@ -306,6 +306,8 @@ fn script_overlay_requires_permission_and_does_not_write_the_project() {
     ] {
         let mut view = selection();
         view["revision"] = json!(revision);
+        view["window"] = json!("main");
+        run(&mut s, json!({"op":"sync","view":view}));
         let start = run(
             &mut s,
             json!({"op":"execute_action","id":id,"preview":preview,"ui":view}),

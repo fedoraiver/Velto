@@ -287,6 +287,10 @@ For each press, send `source`, `window`, a fresh `trigger_id`, `channel` (1–16
 
 Use `list_actions` and `describe_action` to discover the corresponding `midi.*` actions. For example, call `midi.chord` through `execute_action` with the same arguments except `action`. The alias `midi.note` defaults to `note_on`. These session actions use `transport.write`. The MCP bridge keeps one MIDI connection per stdio session for direct `midi_input` and action calls. The CLI also accepts action IDs such as `velto midi.cc`, but closes its connection after one reply. Use a persistent client for held input.
 
+For an automatically released note, call `execute_action` with `id: "midi.play_note"` and `arguments: {"note":60,"duration_ms":250}`. The engine owns the timer after the CLI exits. Pass the returned `notes[0].schedule` to `midi.cancel` as `schedule` to cancel early. Read `get_context` with `fields: ["midi","keyboard"]` for engine time in microseconds and the specified or focused window's layer state.
+
+Use `keyboard.create_layer` and `keyboard.bind` to save local shortcuts. Use `keyboard.activate_layer` with `arguments: {"layer":"piano"}` to switch one window temporarily. Specify `execute_action.window` to target a detached window. MCP lists these five actions as tools. See [script permissions and scheduling](automation.md) for limits, errors and examples.
+
 ### Project templates
 
 1. Set up the tracks, sounds, routing and mix you want to reuse. Save any Source draft, then choose **File → Save as template**. The name is the stable template ID. Use letters, numbers, hyphens, underscores and internal spaces, up to 120 UTF-8 bytes. Saving leaves the current file, revision and undo history unchanged.

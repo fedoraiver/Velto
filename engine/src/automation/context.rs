@@ -79,6 +79,12 @@ impl Session {
             "transport":self.state,"selection":resolved,
             "ui":view,"graph":null,"trigger":{"origin":origin,"window":window.or_else(|| view["window"].as_str()),"panel":view["panel"]},
             "capabilities":capabilities(),"events":{"cursor":self.automation.cursor}});
+        if fields.is_none_or(|v| v.iter().any(|s| s == "keyboard")) {
+            ctx["keyboard"] = self.keyboard_snapshot(window.or_else(|| view["window"].as_str()));
+        }
+        if fields.is_none_or(|v| v.iter().any(|s| s == "midi")) {
+            ctx["midi"] = json!({"time_us": self.midi_time_us(), "target":"selected_track"});
+        }
         if fields.is_none_or(|v| v.iter().any(|s| s == "graph")) {
             ctx["graph"] = p.map_or(Value::Null, graph);
         }

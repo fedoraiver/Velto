@@ -31,8 +31,30 @@ impl Session {
             .map_or(&mut self.pending_midi, |audio| &mut audio.live)
     }
 
+    pub(super) fn ensure_input(&mut self) -> Outcome<()> {
+        if self.audio.is_none() {
+            let project = self.project()?;
+            let opened = Audio::new().and_then(|mut audio| {
+                audio.update(project, &self.state)?;
+                Ok(audio)
+            });
+            self.audio = Some(opened.map_err(|message| {
+                self.state.audio_error = Some(message.clone());
+                ("audio", message)
+            })?);
+            self.audio
+                .as_mut()
+                .unwrap()
+                .live
+                .attach(&mut self.pending_midi);
+            self.state.audio_error = None;
+        }
+        Ok(())
+    }
     pub(crate) fn disconnect(&mut self, connection: u64) {
-        self.live_input().release(|h| h.connection == connection);
+        self.automation.forget_windows(connection);
+        self.live_input()
+            .release(|h| h.connection == connection && !h.input.source.starts_with('\0'));
     }
 
     pub(super) fn midi_input(&mut self, mut input: MidiInput) -> Outcome<Value> {
@@ -81,21 +103,8 @@ impl Session {
                 .sound;
             targets.push((target.clone(), sound));
         }
-        if input.action.is_note() && self.audio.is_none() {
-            let opened = Audio::new().and_then(|mut audio| {
-                audio.update(project, &self.state)?;
-                Ok(audio)
-            });
-            self.audio = Some(opened.map_err(|message| {
-                self.state.audio_error = Some(message.clone());
-                ("audio", message)
-            })?);
-            self.audio
-                .as_mut()
-                .unwrap()
-                .live
-                .attach(&mut self.pending_midi);
-            self.state.audio_error = None;
+        if input.action.is_note() {
+            self.ensure_input()?;
         }
         self.live_input()
             .press(connection, &input, &targets)

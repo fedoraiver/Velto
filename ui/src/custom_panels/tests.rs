@@ -43,12 +43,12 @@ fn studio() -> Studio {
 
 fn button(command: &str, key: &str, args: Value) -> Kind {
     Kind::Button {
-        binding: Binding {
+        binding: Box::new(Binding {
             command: command.into(),
             key: key.into(),
             when: "hasProject".into(),
             ..Default::default()
-        },
+        }),
         arguments: args,
     }
 }

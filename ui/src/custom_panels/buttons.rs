@@ -171,7 +171,7 @@ impl Desktop {
                     return None;
                 }
                 let action = c.invoke(registry, view).ok()?;
-                let mut key = binding.clone();
+                let mut key = binding.as_ref().clone();
                 key.command = format!("custom.{id}.button.{}", c.id);
                 Some((key, action))
             })

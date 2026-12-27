@@ -130,6 +130,14 @@ class PackageTests(unittest.TestCase):
         self.cli("upgrade", "notes", "2.0.0", self.manifest, *self.approval(), error="--allow")
         self.assertEqual(self.snapshot(), before)
 
+    def test_keyboard_and_internal_midi_are_independent_grants(self):
+        grants = ["ui.write", "keyboard.write", "midi.write"]
+        self.write(dict(self.example, permissions=grants, expose_to_mcp=False))
+        approval = self.approval()[:2]
+        self.cli(*self.install, *approval, "--allow", "ui.write", error="--allow")
+        self.cli(*self.install, *approval, *(v for p in grants for v in ("--allow", p)))
+        self.assertEqual(self.installed()[0]["permissions"], grants)
+
     def test_conflicts_include_disabled_packages(self):
         self.cli(*self.install, *self.approval())
         self.cli("disable", "notes")
@@ -325,7 +333,11 @@ class PackageTests(unittest.TestCase):
                                        capture_output=True, timeout=10)
                 if reply.returncode == 0:
                     tools = json.loads(reply.stdout)["result"]["extensions"]
-                    if {t["name"]: t["description"] for t in tools} == expected:
+                    builtins = {"keyboard.activate_layer", "keyboard.create_layer",
+                                "keyboard.bind", "midi.play_note", "midi.cancel"}
+                    self.assertTrue(builtins <= {t["name"] for t in tools})
+                    if {t["name"]: t["description"] for t in tools
+                            if t["name"].startswith("user.")} == expected:
                         return
                 self.assertLess(time.monotonic(), deadline, reply)
                 time.sleep(0.1)

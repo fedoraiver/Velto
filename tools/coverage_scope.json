@@ -85,7 +85,11 @@
   "protocol": {
     "target": "src/lib.rs",
     "sources": [
-      "conditions.rs"
+      "conditions.rs",
+      "keyboard.rs",
+      "keyboard/actions.rs",
+      "keyboard/mapping.rs",
+      "live.rs"
     ],
     "tests": [
       "conditions::tests::boolean_precedence_and_typed_comparisons",
@@ -103,8 +107,8 @@
       "editor.rs",
       "extensions.rs",
       "keyboard/editor.rs",
+      "keyboard/gestures.rs",
       "keyboard/mod.rs",
-      "keyboard/model.rs",
       "layout.rs",
       "preferences.rs",
       "remote.rs",
@@ -141,6 +145,15 @@
       "keyboard::tests::inheritance_conditions_priorities_and_escape_survive_blocking_layers",
       "keyboard::tests::keyboard_layer_trace",
       "keyboard::tests::layer_stack_restores_only_the_held_entry_and_cycles_through_default",
+      "keyboard::tests::layers::oneshot_covers_one_sequence_and_keeps_the_captured_note_owner",
+      "keyboard::tests::layers::oneshot_keeps_its_channel_for_deferred_notes_and_can_rearm",
+      "keyboard::tests::layers::oneshot_misses_cancellation_and_timeouts_restore_the_previous_layer",
+      "keyboard::tests::layers::pending_and_active_gestures_are_window_local_and_cancel_on_blur_or_escape",
+      "keyboard::tests::layers::scale_layouts_follow_intervals_and_stop_at_the_midi_limit",
+      "keyboard::tests::layers::scale_overrides_follow_conditions_chords_and_the_original_physical_release",
+      "keyboard::tests::layers::tap_hold_checks_conditions_and_installed_permissions_at_release",
+      "keyboard::tests::layers::tap_hold_deadline_decides_once_without_another_event",
+      "keyboard::tests::layers::tap_hold_interrupts_before_lookup_and_can_wait_for_the_threshold_instead",
       "keyboard::tests::overflow_and_reload_invalidate_previous_connection_ownership",
       "keyboard::tests::piano_and_drums_release_the_original_physical_key_across_layers_and_octaves",
       "keyboard::tests::pitch_velocity_channel_and_target_apply_only_to_future_notes_in_this_window",

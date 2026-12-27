@@ -155,6 +155,33 @@ impl Input {
         }
     }
 
+    // Delayed notes reserve one voice and a start/stop pair each. A held
+    // chord or controller needs one remaining stop for every resolved track.
+    fn admit(&self, notes: usize, entries: usize) -> Result<(), &'static str> {
+        if self.len() + self.reserved + notes > POLYPHONY {
+            return Err("Live voice limit reached.");
+        }
+        let stops = self.held.iter().filter(|h| h.input.held()).count();
+        if self
+            .events
+            .as_ref()
+            .is_some_and(|events| events.vacant_len() < stops + self.reserved * 2 + entries)
+        {
+            return Err("Live input queue full.");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reserve(&mut self, count: usize) -> Result<(), &'static str> {
+        self.admit(count, count * 2)?;
+        self.reserved += count;
+        Ok(())
+    }
+
+    pub(crate) fn unreserve(&mut self) {
+        self.reserved -= 1;
+    }
+
     pub(crate) fn press(
         &mut self,
         connection: u64,
@@ -163,9 +190,9 @@ impl Input {
     ) -> Result<(), &'static str> {
         let mut used = self.slots();
         let notes = input.pitches().len() * targets.len();
-        if self.len() + notes > POLYPHONY {
-            return Err("Live voice limit reached.");
-        }
+        let starts = notes.max(targets.len());
+        let stops = if input.held() { targets.len() } else { 0 };
+        self.admit(notes, starts + stops)?;
         let mut entries: Vec<_> = targets
             .iter()
             .map(|(track, _)| {
@@ -195,16 +222,6 @@ impl Input {
             if self.held.iter().filter(|h| h.slots == 0).count() + additional > CONTROLS {
                 return Err("Live control limit reached.");
             }
-        }
-        let reserved = self.held.iter().filter(|h| h.input.held()).count();
-        let starts = notes.max(targets.len());
-        let stops = if input.held() { targets.len() } else { 0 };
-        if self
-            .events
-            .as_ref()
-            .is_some_and(|events| events.vacant_len() < reserved + starts + stops)
-        {
-            return Err("Live input queue full.");
         }
         let mut batch = Vec::with_capacity(starts);
         for (mut entry, (track, sound)) in entries.drain(..).zip(targets) {

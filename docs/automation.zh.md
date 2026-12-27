@@ -74,6 +74,36 @@ $task | ConvertTo-Json -Depth 6
 (Get-FileHash -Algorithm SHA256 -LiteralPath .\examples\actions\humanize_notes.py).Hash.ToLowerInvariant()
 ```
 
+## 键盘层与限时 MIDI
+
+用 `list_actions` 和 `describe_action` 查看 SDK 使用的动作 ID 和参数模式。MCP 只列出已公开的动作。工程、已保存的布局和快捷键绑定都不能安装脚本或授予权限。请在本机受信清单中只授予各动作所需的权限。
+
+| 权限 | 允许的操作 |
+| --- | --- |
+| `ui.read` | 读取 `ctx.keyboard.available`、`window`、`active_layer`、`stack`、当前生效的 `midi` 默认值，以及 `layers` 中已保存的层 ID。可指定 `execute_action.window`，省略时使用焦点窗口。 |
+| `ui.write` | 调用 `ctx.keyboard.activate_layer("piano")` 替换该窗口的临时层栈。传入 `"default"` 可清空层栈。 |
+| `keyboard.write` | 调用 `create_layer` 和 `bind` 在本地偏好设置中追加层和绑定，关闭桌面端后仍可使用。 |
+| `midi.write` | 读取 `ctx.midi.time_us`，在内部轨道上调度或取消限时音符。该权限不允许访问外部设备。 |
+
+以下动作需要前三项权限。它只创建一次新层，并在桌面可用时激活该层。
+
+```python
+def run(ctx):
+    if "lead" not in ctx.keyboard.layers:
+        ctx.keyboard.create_layer("lead", "Lead", extends="piano")
+        ctx.keyboard.bind("lead", "ctrl+k ctrl+j", "midi.note",
+                          id="accent", when="windowFocus",
+                          args={"note": 60, "velocity": 116})
+    if ctx.keyboard.available:
+        ctx.keyboard.activate_layer("lead")
+```
+
+引擎先校验整批键盘操作，再保存设置。层选项和快捷键遵循[键盘规则](keyboard.zh.md)。建层时可以用 `mapping` 指定音阶和物理键序，也可以用 `midi.targets` 指定多条轨道的 ID。按下触发的绑定可在 `tap_hold` 中填写层 ID 和毫秒阈值。重复 ID 会导致操作失败，省略绑定 ID 时会自动分配。已完成的任务会报告 `keyboard.saved`，若请求了切层，还会报告 `requested_layer`。可在下次 `get_context` 时确认实际激活的层。若目标窗口没有当前有效的视图，临时界面请求会返回 `unavailable`，包括面板、工具和叠加层操作。工程编辑可独立执行。
+
+限时输入请使用单独的动作，只需 `midi.write` 权限。可调用 `ctx.midi.play_note(60, duration_ms=250, velocity=100, channel=1, target="selected_track", delay_ms=100)`。引擎在接收整批请求时确定轨道。延迟可设为 0–60,000 毫秒，同批请求共用提交时刻。也可用 `at_us` 指定引擎单调时钟上未来 60 秒内的时间戳，请为脚本进程返回结果预留时间。时长为 1–60,000 毫秒。若释放时间已过，控制循环会跳过该音符。
+
+脚本立即返回。可从已完成任务的 `midi.notes` 中读取各音符的 `schedule`、`at_us` 和 `release_us`。同一动作以后再次运行时可调用 `ctx.midi.cancel(schedule)`。停止操作会清理待触发和已触发的限时音符。引擎为每次释放预留容量，实时声部或队列容量不足时返回 `busy`。每批最多提交 64 项键盘操作、音符触发或取消请求。这三类请求应分别提交，并与预览、编辑和其他动作分开。它们都不会改变工程历史。
+
 ## 编写 Python 操作
 
 定义 `run(ctx, **kwargs)`，也可以直接声明接受的参数名。返回值必须能表示为 JSON。[Python SDK](../tools/velto_sdk/__init__.py) 提供只读快照，支持通过属性或键读取，数组会转换为元组。引擎按授予的权限提供数据。脚本进程不会持有引擎中工程对象的实时引用。

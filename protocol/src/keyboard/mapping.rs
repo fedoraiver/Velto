@@ -1,16 +1,16 @@
 //! A layer stores the scale once. Its physical keys participate in the same
 //! shortcut lookup as ordinary bindings, below explicit overrides.
 use super::*;
-use crate::actions;
+
 use serde::{Deserialize, Serialize};
 
-pub(super) const ROOTS: [&str; 12] = [
+pub const ROOTS: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Scale {
+pub enum Scale {
     #[default]
     Chromatic,
     Major,
@@ -67,7 +67,7 @@ impl Scale {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Layout {
+pub enum Layout {
     #[default]
     Piano,
     HomeRow,
@@ -90,7 +90,7 @@ impl Layout {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(super) struct Mapping {
+pub struct Mapping {
     pub scale: Scale,
     pub root: u8,
     pub octave: i8,
@@ -134,7 +134,7 @@ impl Mapping {
         if self.layout == Layout::Custom {
             let mut seen = HashSet::new();
             for key in self.keys.split_whitespace() {
-                let key = actions::normalize(key)?;
+                let key = normalize(key)?;
                 if key == "escape" || key.contains('+') || !seen.insert(key.clone()) {
                     return Err(format!("Invalid or repeated physical key '{key}'"));
                 }
@@ -170,7 +170,7 @@ impl Mapping {
     }
 }
 
-pub(super) fn note_name(note: u8) -> String {
+pub fn note_name(note: u8) -> String {
     format!(
         "{}{}",
         ROOTS[usize::from(note % 12)],

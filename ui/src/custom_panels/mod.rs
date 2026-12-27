@@ -44,7 +44,10 @@ struct Control {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
-    Button { binding: Binding, arguments: Value },
+    Button {
+        binding: Box<Binding>,
+        arguments: Value,
+    },
     Number(Number),
     Fader(Number),
     Switch(Switch),
@@ -159,7 +162,7 @@ impl Kind {
     fn choices() -> [Self; 5] {
         [
             Self::Button {
-                binding: Binding::default(),
+                binding: Box::default(),
                 arguments: json!({}),
             },
             Self::Number(Number::Tempo),

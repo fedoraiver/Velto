@@ -45,6 +45,7 @@ enum Event {
 #[derive(Default)]
 pub(crate) struct Input {
     held: Vec<Held>,
+    reserved: usize,
     events: Option<HeapProd<Event>>,
     rate: f64,
 }
@@ -59,6 +60,7 @@ pub(super) fn queue(rate: f64) -> (Input, Voices) {
     (
         Input {
             held: vec![],
+            reserved: 0,
             events: Some(events),
             rate,
         },

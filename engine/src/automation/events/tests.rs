@@ -161,19 +161,29 @@ fn filters_and_limits_preserve_progress() {
 fn invalid_view_batch_is_atomic_and_window_focus_isolated() {
     let mut rt = Runtime::default();
     let view = json!({"window":"main","windowFocus":true,"panel":"piano"});
-    assert!(rt.sync(json!({"windows":[view,7]}), None, None, 1).is_err());
+    assert!(
+        rt.sync(json!({"windows":[view,7]}), None, None, 1, None)
+            .is_err()
+    );
     assert_eq!(rt.cursor, 0);
-    rt.sync(view.clone(), None, None, 1).unwrap();
-    rt.sync(json!({"window":"other","windowFocus":false}), None, None, 1)
-        .unwrap();
+    rt.sync(view.clone(), None, None, 1, None).unwrap();
+    rt.sync(
+        json!({"window":"other","windowFocus":false}),
+        None,
+        None,
+        1,
+        None,
+    )
+    .unwrap();
     assert_eq!(rt.view(None).unwrap()["window"], "main");
-    rt.sync(view, None, None, 1).unwrap();
+    rt.sync(view, None, None, 1, None).unwrap();
     assert_eq!(rt.cursor, 3);
     rt.sync(
         json!({"windows":[{"window":"other","windowFocus":false}]}),
         None,
         None,
         1,
+        None,
     )
     .unwrap();
     assert!(rt.view(None).is_none());

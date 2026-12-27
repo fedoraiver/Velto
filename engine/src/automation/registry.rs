@@ -151,7 +151,36 @@ pub(in crate::session) fn builtin() -> Catalog {
             timeout: 0,
         },
     );
+    for info in keyboard::descriptors()
+        .into_iter()
+        .chain(timed_midi::descriptors())
+    {
+        entries.insert(
+            info["id"].as_str().unwrap().to_owned(),
+            Action {
+                info,
+                source: None,
+                edits: vec![],
+                timeout: 0,
+            },
+        );
+    }
     entries
+}
+
+pub(super) fn descriptor(
+    id: &str,
+    handler: &str,
+    permission: &str,
+    description: &str,
+    properties: Value,
+    required: &[&str],
+) -> Value {
+    json!({"id":id,"handler":handler,"name":id,"kind":"builtin","expose_to_mcp":true,
+        "category": if handler=="keyboard" {"Keyboard"} else {"MIDI"}, "when":"",
+        "undo":if permission=="keyboard.write" {"external"} else {"session"},
+        "permissions":[permission],"description":description,
+        "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
 }
 fn bounded(path: &Path, max: u64) -> Result<String, String> {
     use std::io::Read;
@@ -223,11 +252,12 @@ pub(in crate::session) fn load(path: &Path) -> Result<(Catalog, String), String>
             }
         };
         let timeout = entry.timeout_ms.unwrap_or(5000).clamp(50, 60000);
-        let undo = if entry
-            .permissions
-            .iter()
-            .any(|p| matches!(p.as_str(), "templates.write" | "files.write"))
-        {
+        let undo = if entry.permissions.iter().any(|p| {
+            matches!(
+                p.as_str(),
+                "templates.write" | "files.write" | "keyboard.write"
+            )
+        }) {
             "external"
         } else if entry.permissions.iter().any(|p| p == "project.write") {
             "single"
@@ -302,7 +332,11 @@ impl Runtime {
             .ok_or_else(denied)
     }
     pub(in crate::session) fn mcp_tools(&self) -> Value {
-        let tools:Vec<_>=self.registry.values().filter(|v|v.info["kind"]!="builtin"&&v.info["expose_to_mcp"]==true).map(|v|json!({"name":v.info["id"],"description":v.info["description"],"inputSchema":v.info["inputSchema"]})).collect();
+        let tools:Vec<_>=self.registry.values().map(|v|&v.info)
+            .filter(|v|v["expose_to_mcp"]==true)
+            .filter(|v|v["kind"]!="builtin" || matches!(v["handler"].as_str(),Some("keyboard"|"timed_midi")))
+            .map(|v|json!({"name":v["id"],"description":v["description"],"inputSchema":v["inputSchema"]}))
+            .collect();
         json!(tools)
     }
     pub(in crate::session) fn load_manifest(&mut self, path: PathBuf) -> Result<(), String> {

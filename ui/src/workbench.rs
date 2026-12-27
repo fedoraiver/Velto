@@ -73,6 +73,7 @@ impl Studio {
             self.extensions.pending = Some(cmd);
             result = None;
         }
+        view["keyboard"] = self.extensions.keyboard.snapshot(&self.desktop, &view);
         self.views.push(view);
         result
     }
@@ -106,6 +107,18 @@ impl Studio {
         for event in meta["events"].as_array().into_iter().flatten() {
             let data = &event["data"];
             match data["id"].as_str() {
+                Some("keyboard.activate_layer") if event["topic"] == "ui" => {
+                    if let (Some(window), Some(layer)) =
+                        (data["window"].as_str(), data["arguments"]["layer"].as_str())
+                        && self
+                            .doc
+                            .as_ref()
+                            .is_some_and(|doc| data["revision"] == doc.revision)
+                        && self.views.iter().any(|v| v["window"] == window)
+                    {
+                        self.extensions.activate_layer(&self.desktop, window, layer);
+                    }
+                }
                 Some("ui.piano_overlay") => self.canvas.set_piano_overlay(data),
                 Some("ui.show_panel") => {
                     if let Some(p) = self.desktop.panels.all().find(|p| {
@@ -144,7 +157,7 @@ impl Studio {
     ) -> Option<Value> {
         let s = &self.state;
         let rev = doc.revision;
-        if let Some(p) = action.panel() {
+        if let Some(p) = actions::panel(action) {
             if self.desktop.workspace.disabled.contains(&p) {
                 return None;
             }

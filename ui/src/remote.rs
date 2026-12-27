@@ -111,18 +111,13 @@ fn connected(
         let initial = generation != meta["catalog"].as_u64();
         cursor = meta["cursor"].as_u64();
         generation = meta["catalog"].as_u64();
-        if initial || changed {
-            if (changed
-                || meta["actions"]
-                    .as_array()
-                    .is_some_and(|v| v.iter().any(|a| a["kind"] == "script")))
-                && let Ok(mut status) = client.request(json!({"op":"get_actions_status"}))
-            {
-                meta["tasks"] = status["result"]["tasks"].take();
-            }
-            if events.send(Event::Automation(meta)).is_err() {
-                return Ok(());
-            }
+        if (changed
+            || meta["actions"]
+                .as_array()
+                .is_some_and(|v| v.iter().any(|a| a["kind"] == "script")))
+            && let Ok(mut status) = client.request(json!({"op":"get_actions_status"}))
+        {
+            meta["tasks"] = status["result"]["tasks"].take();
         }
         let result = &mut reply["result"];
         let zh = result["settings"]["language"] == "zh";
@@ -158,6 +153,11 @@ fn connected(
         revision = result["revision"].as_u64();
         let delay = if status.playing { 33 } else { 100 };
         if events.send(Event::Snapshot(document, status)).is_err() {
+            return Ok(());
+        }
+        // A single action can save a new layer and activate it. Install
+        // the matching settings and revision before applying UI requests.
+        if (initial || changed) && events.send(Event::Automation(meta)).is_err() {
             return Ok(());
         }
         match requests.recv_timeout(Duration::from_millis(delay)) {
