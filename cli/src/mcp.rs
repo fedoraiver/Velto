@@ -26,13 +26,15 @@ fn forward(port: u16, midi: &mut Option<Client>, request: Value) -> Value {
                 .as_str()
                 .is_some_and(|id| id.starts_with("midi.")))
     {
-        return super::forward(port, request);
+        return super::forward(port, request, "mcp");
     }
     // The engine owns notes by socket. Keep one for this stdio session,
     // drop it on error, and never replay a press with an uncertain outcome.
     let result = match midi {
         Some(client) => client.request(request),
-        None => Client::connect(port).and_then(|client| midi.insert(client).request(request)),
+        None => {
+            Client::connect_as(port, "mcp").and_then(|client| midi.insert(client).request(request))
+        }
     };
     result.unwrap_or_else(|error| {
         *midi = None;

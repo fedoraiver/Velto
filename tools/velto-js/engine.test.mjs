@@ -164,6 +164,10 @@ test("discover and invoke actions, inspect selected notes and cancel pending job
   assert.equal((await client.waitForAction(pending.job)).state, "cancelled");
   assert.equal((await client.getActionsStatus()).tasks.length, 2);
   const { events } = await client.getChanges({ since: cursor, topics: ["action"] });
-  assert.ok(events.some(event => event.origin === "node" && event.data.job === start.job));
+  const completed = events.find(event => event.data.job === start.job && event.data.state === "completed");
+  assert.equal(completed.source, "node");
+  assert.equal(completed.origin, id);
+  assert.equal(completed.operation, "execute_action");
+  assert.equal(completed.change_id, start.change_id);
   assert.equal((await client.get()).revision, page.revision);
 });

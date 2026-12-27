@@ -145,10 +145,10 @@ All three clients share 44 operations. Run `describe` to get the name, descripti
 | `execute_action` | `id, arguments?, revision?, selection?, window?, ui?, origin?` | Run a built-in command, macro or trusted script. Scripts return a job number. |
 | `get_actions_status` | `job?, origin?` | Read recent jobs, results, errors and logs. |
 | `cancel_action` | `job, origin?` | Cancel a pending job and discard staged edits. |
-| `get_changes` | `since?, topics?, subscription?, limit?` | Read events after a cursor or poll a subscription. |
+| `get_changes` | `since?, topics?, subscription?, limit?` | [Read events](events.md) after a cursor or poll a subscription. Refresh with `get` on truncation. |
 | `subscribe_events` | `topics?, exclude_origin?, min_interval_ms?` | Subscribe with optional topic, origin and rate filters. |
 | `unsubscribe_events` | `subscription` | Release a subscription. |
-| `get` | None | Returns `revision`, `document`, `status`, `settings`, `settings_file`, and `settings_error`. |
+| `get` | None | Returns `revision`, the event `cursor`, `document`, `status`, `settings`, `settings_file`, and `settings_error`. |
 | `get_settings` | None | Returns the current `settings`, the active path in `settings_file`, and any diagnostic in `settings_error`. |
 | `set_settings` | `language?, desktop?` | Set the language (`"en"` or `"zh"`), replace the desktop preferences object, or both. Returns the same fields as `get_settings`. |
 | `new_project` | `revision, path` | Create and switch to a new 16-bar project. |
@@ -156,7 +156,7 @@ All three clients share 44 operations. Run `describe` to get the name, descripti
 | `save_copy` | `revision, path` | Save a validated copy and keep the current project open. |
 | `source` | None | Returns `source`, `revision`, and `error`. Use this before editing. |
 | `status` | None | Returns `revision` and `status`. |
-| `sync` | `since?, view?, cursor?, catalog?` | Returns the same fields as `get`. When `since` matches the current revision, `document` is `null`. The response still includes `revision`, `status`, `settings`, `settings_file`, and `settings_error`. Omit `since` or supply a different revision to get the full document. |
+| `sync` | `since?, view?, cursor?, catalog?` | Returns the same fields as `get`. When `since` matches the current revision, `document` is `null`. The response still includes `revision`, `cursor`, `status`, `settings`, `settings_file`, and `settings_error`. Omit `since` or supply a different revision to get the full document. |
 | `validate` | `source` | Checks the text without writing it. Returns `valid: true`, the track count in `tracks`, and the bar count in `bars`. |
 | `apply` | `revision, source` | Validates and saves the complete source. Use it to repair a file that failed to parse on first load. |
 | `replace` | `revision, from, to` | Replaces a literal string. `from` must be nonempty and occur exactly once. |
@@ -321,3 +321,5 @@ python .\tools\e2e.py --gui
 ```
 
 The end-to-end test checks the operation list, reads and writes across clients, persisted settings, external saves, syntax error recovery, revision conflicts, undo and redo, and shared transport state. With `--gui`, the test also renders egui in memory, clicks the language option, runs a seek from the Actions panel and checks both results through MCP.
+
+After building, run `python .\tools\e2e.py --no-audio --gui` to check settings, scripts, transactions and shortcuts without playback or rendering. The test sends the keyboard messages captured in egui to an input-only engine over WebSocket. It checks layer and track changes, key releases and disconnects without opening an audio device. Use `--events-only` separately for [event subscriptions](events.md).

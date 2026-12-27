@@ -59,7 +59,7 @@ def _main():
     try:
         if sys.version_info < (3, 10):
             raise RuntimeError("Velto scripts require Python 3.10 or later.")
-        result = _invoke(json.load(sys.stdin.buffer))
+        result = _invoke(json.loads(sys.stdin.buffer.readline()))
         reply = json.dumps({"jsonrpc": "2.0", "id": 1, "result": result},
                            default=_json_value, allow_nan=False, ensure_ascii=False,
                            separators=(",", ":")).encode("utf-8")

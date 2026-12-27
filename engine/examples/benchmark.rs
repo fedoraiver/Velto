@@ -84,7 +84,7 @@ fn parsing(run: &Run) {
 // Request construction, response decoding and correctness checks stay outside.
 fn dispatch(session: &mut Session, request: &Value) -> (u128, Value) {
     let command = serde_json::from_value(request.clone()).unwrap();
-    let (ns, text) = timed(|| session.dispatch_from(1, command));
+    let (ns, text) = timed(|| session.dispatch_from(1, command, "client"));
     let mut reply: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(reply["ok"], true, "{}", reply["error"]);
     (ns, reply["result"].take())

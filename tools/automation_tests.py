@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import time
+from event_tests import add_fixtures
 
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "actions"
@@ -33,6 +34,7 @@ PROBE = """def run(ctx, mode="deny"):
 def prepare_manifest(directory):
     manifest = directory / "trusted.json"
     catalog = json.loads((EXAMPLES / "trusted.json").read_bytes())
+    add_fixtures(directory, catalog)
     action = catalog["actions"][0]
     script = (EXAMPLES / action["path"]).read_bytes()
     assert hashlib.sha256(script).hexdigest() == action["sha256"]

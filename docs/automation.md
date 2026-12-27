@@ -92,6 +92,7 @@ def run(ctx, velocity=96):
 - **Propose edits.** Within a transaction use `tx.update_note`, `tx.add_note`, `tx.delete_note`, `tx.set_track`, `tx.route`, or `tx.edit(op, **fields)`. An exception rolls back that block. Nested blocks are unsupported. The worker returns all successful blocks as one proposed batch, which the engine checks before saving.
 - **Schedule actions.** `ctx.actions.invoke("velto.seek", beat=4)` and `ctx.actions.seek(4)` enqueue the same request. Other helpers include `play()`, `pause()`, `stop()`, and `select(track, clip)`. For desktop changes, `ctx.ui.show_panel(panel)` and `ctx.ui.set_tool(tool)` request UI actions. These calls are deferred and require the corresponding permissions.
 - **Report results.** Use `ctx.log(message)` or `print()`. The [worker](../engine/src/scripts.rs) returns up to 64 log entries of 512 characters each. The engine discards uncommitted script edits on failure, cancellation, or timeout.
+- **Read live changes.** With `events.read`, use `ctx.events.read()` or poll a short-lived subscription. See [Events](events.md) for filtering, permission checks and recovery after a gap.
 
 The worker accepts up to 256 KiB of source, a 32 MiB request, and a 1 MiB response. A response can propose at most 4,096 edits and 64 deferred actions. Engine validation can impose tighter limits. The worker uses the standard library and the embedded SDK. Its isolated interpreter skips site packages and project-directory imports.
 

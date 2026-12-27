@@ -40,8 +40,8 @@ const PERMISSIONS: &[&str] = &[
 pub(super) fn capabilities() -> Value {
     json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
     "query":["tracks","clips","patterns","notes","nodes","actions"],"scopes":["instance","pattern"],
-    "limits":{"page":500,"edits":8192,"events":512,"concurrent_jobs":4,
-    "live_voices":crate::audio::live::POLYPHONY},"workers":["python"]})
+    "limits":{"page":500,"edits":8192,"events":events::HISTORY,"event_reads":scripts::events::MAX_READS,
+        "script_event_page":scripts::events::MAX_PAGE,"concurrent_jobs":4,"live_voices":crate::audio::live::POLYPHONY},"workers":["python"]})
 }
 fn denied() -> (&'static str, String) {
     ("denied", "Action unavailable or permission denied.".into())
@@ -65,7 +65,7 @@ struct Task {
     status: Value,
     info: Value,
     window: Value,
-    origin: String,
+    cause: events::Cause,
     catalog: u64,
 }
 pub(super) struct Runtime {
@@ -75,9 +75,11 @@ pub(super) struct Runtime {
     catalog: u64,
     registry_error: Option<String>,
     reload_at: Instant,
-    events: VecDeque<Value>,
+    events: VecDeque<events::Record>,
+    delta: Vec<(&'static str, Value)>,
+    export: Option<(events::Cause, u64)>,
     subscriptions: HashMap<u64, events::Subscription>,
-    cursor: u64,
+    pub(super) cursor: u64,
     next: u64,
     views: HashMap<String, (Instant, Value)>,
     focus: Option<String>,
@@ -93,6 +95,8 @@ impl Default for Runtime {
             registry_error: None,
             reload_at: Instant::now(),
             events: VecDeque::new(),
+            delta: Vec::new(),
+            export: None,
             subscriptions: HashMap::new(),
             cursor: 0,
             next: 0,
@@ -107,7 +111,9 @@ impl Runtime {
         let tasks: Vec<_> = self
             .jobs
             .iter()
-            .filter(|t| job.is_none_or(|n| t.status["job"] == n) && (!mcp || t.origin == "mcp"))
+            .filter(|t| {
+                job.is_none_or(|n| t.status["job"] == n) && (!mcp || t.cause.source == "mcp")
+            })
             .map(|t| &t.status)
             .collect();
         if job.is_some() && tasks.is_empty() {
@@ -119,7 +125,7 @@ impl Runtime {
         let t = self
             .jobs
             .iter_mut()
-            .find(|t| t.status["job"] == job && (!mcp || t.origin == "mcp"))
+            .find(|t| t.status["job"] == job && (!mcp || t.cause.source == "mcp"))
             .ok_or_else(denied)?;
         let mut worker = t
             .worker
@@ -127,8 +133,14 @@ impl Runtime {
             .ok_or_else(|| invalid("This job has already finished"))?;
         worker.cancel();
         t.status["state"] = json!("cancelled");
+        let cause = t.cause.clone();
         let status = t.status.clone();
-        self.emit("action", "engine", status.clone());
+        self.action_event(
+            &cause,
+            "cancelled",
+            status["revision"].as_u64().unwrap(),
+            Some(job),
+        );
         Ok(status)
     }
     fn reload(&mut self) {
@@ -158,6 +170,24 @@ impl Session {
             .load_manifest(path.canonicalize().map_err(|e| e.to_string())?)
     }
     pub(super) fn invoke(&mut self, input: Invocation) -> Outcome<Value> {
+        let info = self.automation.describe(&input.id, input.origin == "mcp")?;
+        let cause = self.automation.action_cause(&input.origin, &info)?;
+        let result = self.start_action(input, info, &cause);
+        let (state, job) = match &result {
+            Ok(value) if value["state"] == "running" => ("running", value["job"].as_u64()),
+            Ok(_) => ("completed", None),
+            Err(_) => ("failed", None),
+        };
+        self.automation
+            .action_event(&cause, state, self.doc.revision, job);
+        result
+    }
+    fn start_action(
+        &mut self,
+        input: Invocation,
+        info: Value,
+        cause: &events::Cause,
+    ) -> Outcome<Value> {
         let Invocation {
             id,
             arguments,
@@ -167,8 +197,6 @@ impl Session {
             ui,
             origin,
         } = input;
-        let mcp = origin == "mcp";
-        let info = self.automation.describe(&id, mcp)?;
         if let Some(r) = revision {
             self.check(r)?;
         }
@@ -196,12 +224,10 @@ impl Session {
             {
                 request["revision"] = json!(revision);
             }
-            let value = self.run_command(
+            return self.command_events(
                 serde_json::from_value(request).map_err(|e| invalid(e.to_string()))?,
-            )?;
-            self.automation
-                .emit("action", &origin, json!({"id":id,"state":"completed"}));
-            return Ok(value);
+                cause,
+            );
         }
         registry::check_args(&info["inputSchema"], &arguments)?;
         let mut ctx = self.snapshot(window.as_deref(), ui, selection, &origin, None)?;
@@ -212,13 +238,7 @@ impl Session {
                 return Err(denied());
             }
             let edits = entry.edits.clone();
-            let result = self.commit_batch(&id, revision, edits)?;
-            self.automation.emit(
-                "action",
-                &origin,
-                json!({"id":id,"state":"completed","revision":self.doc.revision}),
-            );
-            return Ok(result);
+            return self.command_events(Command::Transaction { revision, edits }, cause);
         };
         if self
             .automation
@@ -230,7 +250,10 @@ impl Session {
         {
             return Err(invalid("All script workers are busy"));
         }
-        let window = ctx["ui"]["window"].clone();
+        let window = ctx["ui"]["window"]
+            .as_str()
+            .filter(|s| s.len() <= 257)
+            .map_or(Value::Null, Value::from);
         for (field, permission) in [
             ("project", "project.read"),
             ("transport", "transport.read"),
@@ -261,8 +284,7 @@ impl Session {
         let worker =
             scripts::launch(source.clone(), ctx, arguments, entry.timeout).map_err(invalid)?;
         self.automation.next += 1;
-        let status =
-            json!({"job":self.automation.next,"id":id,"state":"running","revision":revision});
+        let status = json!({"job":self.automation.next,"id":id,"state":"running","revision":revision,"change_id":cause.id});
         if self.automation.jobs.len() >= 64
             && let Some(i) = self.automation.jobs.iter().position(|t| t.worker.is_none())
         {
@@ -271,38 +293,43 @@ impl Session {
         self.automation.jobs.push_back(Task {
             worker: Some(worker),
             status: status.clone(),
-            origin: origin.clone(),
+            cause: cause.clone(),
             window,
             info,
             catalog: self.automation.catalog,
         });
-        self.automation.emit("action", &origin, status.clone());
         Ok(status)
-    }
-    fn commit_batch(&mut self, id: &str, revision: u64, edits: Vec<Value>) -> Outcome<Value> {
-        let result = self.transaction(revision, edits, false)?;
-        if revision != self.doc.revision {
-            self.automation
-                .emit("project", id, json!({"revision":self.doc.revision}));
-        }
-        Ok(result)
     }
     fn complete(&mut self, t: &Task, reply: &mut Value) -> Outcome<()> {
         let revision = t.status["revision"].as_u64().unwrap();
-        self.check(revision)?;
-        let id = t.status["id"].as_str().unwrap();
         let mut edits: Vec<Value> =
             serde_json::from_value(reply["edits"].take()).map_err(|e| invalid(e.to_string()))?;
         let calls = reply["actions"].as_array().ok_or_else(denied)?;
+        // A read-only observer may have seen a newer revision during its run.
+        if edits.is_empty() && calls.is_empty() && has(&t.info, "events.read") {
+            return Ok(());
+        }
+        self.check(revision)?;
         let mut ui = Vec::new();
         let mut transport = None;
         for call in calls {
             let action = call["id"].as_str().ok_or_else(denied)?;
             let arguments = &call["arguments"];
             match action {
-                "ui.show_panel" | "ui.set_tool" if has(&t.info, "ui.write") => ui.push(call),
+                "ui.show_panel" | "ui.set_tool" if has(&t.info, "ui.write") => {
+                    let key = if action == "ui.show_panel" {
+                        "panel"
+                    } else {
+                        "tool"
+                    };
+                    let value = arguments[key]
+                        .as_str()
+                        .filter(|v| v.len() <= 128)
+                        .ok_or_else(|| invalid("Invalid desktop action target"))?;
+                    ui.push(json!({"window":t.window,"id":action,"arguments":{(key):value},"revision":revision}));
+                }
                 _ => {
-                    let target = self.automation.describe(action, t.origin == "mcp")?;
+                    let target = self.automation.describe(action, t.cause.source == "mcp")?;
                     let op = target["handler"].as_str().ok_or_else(denied)?;
                     match op {
                         "play" | "stop" | "pause" | "seek" | "loop" | "select"
@@ -351,17 +378,14 @@ impl Session {
                     "Separate transport side effects from project edits",
                 ));
             }
-            self.commit_batch(id, revision, edits)?;
+            self.command_events(Command::Transaction { revision, edits }, &t.cause)?;
         }
         if let Some(cmd) = transport {
-            self.run_command(cmd)?;
+            self.command_events(cmd, &t.cause)?;
         }
-        for call in ui {
-            self.automation.emit(
-                "ui",
-                id,
-                json!({"window":t.window,"id":call["id"],"arguments":call["arguments"]}),
-            );
+        for mut data in ui {
+            data["revision"] = self.doc.revision.into();
+            self.automation.record(&t.cause, "ui", data);
         }
         Ok(())
     }
@@ -375,6 +399,14 @@ impl Session {
             let result = if task.catalog != self.automation.catalog {
                 worker.cancel();
                 Err("Action approval changed.".into())
+            } else if let Some(request) = worker.event_request() {
+                events::serve(
+                    &self.automation.events,
+                    self.automation.cursor,
+                    &task.info,
+                    request,
+                );
+                continue;
             } else if let Some(result) = worker.poll() {
                 result
             } else {
@@ -396,7 +428,12 @@ impl Session {
                 t.status["state"] = json!("completed");
             }
             t.status["revision"] = json!(self.doc.revision);
-            self.automation.emit("action",&t.origin,json!({"id":t.status["id"],"state":t.status["state"],"job":t.status["job"],"revision":self.doc.revision}));
+            self.automation.action_event(
+                &t.cause,
+                t.status["state"].as_str().unwrap(),
+                self.doc.revision,
+                t.status["job"].as_u64(),
+            );
             self.automation.jobs.insert(i, t);
         }
     }

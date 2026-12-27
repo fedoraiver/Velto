@@ -145,10 +145,10 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `execute_action` | `id, arguments?, revision?, selection?, window?, ui?, origin?` | 调用内置命令、宏或受信脚本。脚本返回任务编号。 |
 | `get_actions_status` | `job?, origin?` | 读取近期任务、结果、错误和日志。 |
 | `cancel_action` | `job, origin?` | 取消尚未完成的任务并放弃暂存编辑。 |
-| `get_changes` | `since?, topics?, subscription?, limit?` | 读取游标后的事件或轮询订阅。 |
+| `get_changes` | `since?, topics?, subscription?, limit?` | [读取游标后的事件](events.zh.md)或轮询订阅。历史被截断时用 `get` 刷新。 |
 | `subscribe_events` | `topics?, exclude_origin?, min_interval_ms?` | 订阅事件，可按主题、来源和最短间隔筛选。 |
 | `unsubscribe_events` | `subscription` | 取消订阅。 |
-| `get` | 无 | `revision`、`document`、`status`、`settings`、`settings_file` 和 `settings_error` |
+| `get` | 无 | `revision`、事件游标 `cursor`、`document`、`status`、`settings`、`settings_file` 和 `settings_error` |
 | `get_settings` | 无 | 读取本机配置 `settings`、实际路径 `settings_file` 和诊断 `settings_error` |
 | `set_settings` | `language?, desktop?` | 可以设置语言（`"en"` 或 `"zh"`）、替换整个桌面偏好对象，或同时修改两项。返回与 `get_settings` 相同的字段 |
 | `new_project` | `revision, path` | 新建一份 16 小节的工程并切换到该工程 |
@@ -156,7 +156,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `save_copy` | `revision, path` | 校验并保存副本，继续使用当前工程 |
 | `source` | 无 | 读取 `source`、`revision` 和 `error`，适合编辑前获取原文 |
 | `status` | 无 | `revision` 和 `status` |
-| `sync` | `since?, view?, cursor?, catalog?` | 返回与 `get` 相同的字段。`since` 与当前版本号相同时，`document` 为 `null`，仍返回 `revision`、`status`、`settings`、`settings_file` 和 `settings_error`。省略 `since` 或传入不同的版本号时返回完整文档 |
+| `sync` | `since?, view?, cursor?, catalog?` | 返回与 `get` 相同的字段。`since` 与当前版本号相同时，`document` 为 `null`，仍返回 `revision`、`cursor`、`status`、`settings`、`settings_file` 和 `settings_error`。省略 `since` 或传入不同的版本号时返回完整文档 |
 | `validate` | `source` | 校验文本，成功返回 `valid: true`、轨道数 `tracks` 和小节数 `bars`，不写盘 |
 | `apply` | `revision, source` | 校验并写入完整源码，也可用于修复首次加载时解析失败的文件 |
 | `replace` | `revision, from, to` | 按字面替换一处文本。`from` 必须非空且恰好出现一次 |
@@ -321,3 +321,5 @@ python .\tools\e2e.py --gui
 ```
 
 端到端测试检查工具清单、跨客户端读写、配置持久化、外部保存、语法错误恢复、版本冲突、撤销重做和播放状态同步。`--gui` 还会在内存中渲染 egui 界面，点击语言选项并从操作面板执行定位，随后从 MCP 核对结果。
+
+构建后，运行 `python .\tools\e2e.py --no-audio --gui` 可检查设置、脚本、事务和快捷键，跳过播放和渲染。测试将 egui 捕获的键盘消息通过 WebSocket 发送给只接收输入的引擎，检查切层、换轨、松键和断线清理，全程不打开音频设备。另可单独使用 `--events-only` 检查[事件订阅](events.zh.md)。

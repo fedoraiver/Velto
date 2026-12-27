@@ -11,6 +11,7 @@ import threading
 import time
 
 from automation_tests import prepare_manifest, verify_automation
+from event_tests import verify_events
 from transaction_tests import verify_transactions
 
 
@@ -89,6 +90,9 @@ def verify(path, server, args, bridge, options):
     rpc("initialize", protocolVersion="2025-11-25", capabilities={},
         clientInfo={"name": "velto-test", "version": "1"})
     rpc("notifications/initialized")
+    if options.events_only:
+        verify_events(path, cli, mcp, wait_for)
+        return
     manifest = cli("describe")
     assert manifest["tools"] + manifest["extensions"] == rpc("tools/list")["tools"]
     config = path.with_name("settings.json")
@@ -227,6 +231,7 @@ def verify(path, server, args, bridge, options):
     for op in (tool["name"] for tool in manifest["tools"]):
         extra = {"unexpected_arg": True}
         assert cli(op, success=False, **extra) == mcp(op, success=False, **extra)
+    verify_events(path, cli, mcp, wait_for)
     verify_automation(path, cli, mcp, rpc)
     assert cli("source")["source"] == now["source"]
     if options.gui:
@@ -318,6 +323,8 @@ def main():
     parser.add_argument("--gui", action="store_true", help="Exercise egui controls in memory.")
     parser.add_argument("--no-audio", action="store_true",
                         help="Run only settings, editing, scripting and optional GUI checks.")
+    parser.add_argument("--events-only", action="store_true",
+                        help="Exercise event subscriptions against a temporary engine.")
     options = parser.parse_args()
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))

@@ -108,7 +108,7 @@ export interface Capabilities {
   conditions: string[];
   query: (keyof Rows)[];
   scopes: string[];
-  limits: { page: number; edits: number; events: number; concurrent_jobs: number };
+  limits: { page: number; edits: number; events: number; event_reads: number; script_event_page: number; concurrent_jobs: number; live_voices: number };
   workers: string[];
 }
 
@@ -140,10 +140,11 @@ export interface ActionOptions {
   revision?: number;
   selection?: Selection;
   window?: string;
-  origin?: string;
+  origin?: "node" | "cli" | "gui" | "client" | "mcp";
 }
 
 interface Job {
+  change_id: number;
   id: string;
   job: number;
   revision: number;
@@ -180,6 +181,7 @@ export interface Session {
 }
 
 export interface Snapshot extends Session {
+  cursor: number;
   document: { file: string; revision: number; project: Project | null; source: string; error: string | null };
   settings: Fields;
   settings_file: string;
@@ -196,14 +198,17 @@ export type Commit = Batch & { preview: false };
 
 export interface Event {
   seq: number;
+  change_id: number;
+  source: string;
+  operation: string;
   topic: Topic;
   origin: string;
   data: Fields;
 }
 
-export type Changes = { cursor: number } & (
+export type Changes = { cursor: number; oldest: number; latest: number; truncated: boolean } & (
   | { rate_limited: true; events: [] }
-  | { rate_limited?: false; events: Event[]; latest: number; truncated: boolean }
+  | { rate_limited: false; events: Event[] }
 );
 
 export interface VeltoClient {

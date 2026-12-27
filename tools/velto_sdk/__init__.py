@@ -1,9 +1,12 @@
 """Read an immutable Velto snapshot and propose work for the engine to validate.
 
-The worker runs a trusted script once. No SDK method opens a project or connects
-to the engine. A successful run returns a single batch for revision checking.
+The worker runs a trusted script once. Authorized event reads use the worker
+pipes. A successful run returns a single batch for revision checking.
 """
 
+import json
+import sys
+import time
 from collections.abc import Mapping
 from contextlib import contextmanager
 from types import MappingProxyType
@@ -51,6 +54,73 @@ class Snapshot(Mapping):
 
     def __delattr__(self, name):
         raise AttributeError("Snapshots are read-only.")
+
+
+class Events(Snapshot):
+    """Read live notifications independently of the immutable project snapshot."""
+
+    __slots__ = ()
+
+    def read(self, since=None, *, topics=None, exclude_origin=None, limit=32):
+        if isinstance(topics, str):
+            raise ValueError("Use a list of event topics")
+        params = dict(since=self.cursor if since is None else since, limit=limit,
+                      topics=topics, exclude_origin=exclude_origin)
+        request = dict(jsonrpc="2.0", id=2, method="events/read", params=params)
+        wire = json.dumps(request, allow_nan=False).encode()
+        if len(wire) > 4096:
+            raise ValueError("Event query exceeds 4096 bytes")
+        # Regular stdout is captured for logs during run().
+        output = sys.__stdout__.buffer
+        output.write(wire + b"\n")
+        output.flush()
+        response = json.loads(sys.stdin.buffer.readline())
+        if "error" in response:
+            raise ValueError(response["error"]["message"])
+        return Snapshot(response["result"])
+
+    def subscribe(self, *, topics=None, since=None, exclude_origin=None, min_interval_ms=0):
+        """Create a local cursor. Only poll() uses a read from this job's budget."""
+        if type(min_interval_ms) is not int or not 0 <= min_interval_ms <= 60000:
+            raise ValueError("Expected a poll interval from 0 to 60000 ms")
+        if isinstance(topics, str):
+            raise ValueError("Use a list of event topics")
+        return EventSubscription(self, self.cursor if since is None else since,
+                                 None if topics is None else tuple(topics),
+                                 exclude_origin, min_interval_ms / 1000)
+
+
+class EventSubscription:
+    def __init__(self, events, cursor, topics, exclude, interval):
+        self._events = events
+        self.cursor = cursor
+        self._topics = topics
+        self._exclude = exclude
+        self._interval = interval
+        self._next = 0
+        self._last = None
+
+    def poll(self, limit=32):
+        if self._events is None:
+            raise RuntimeError("Subscription cancelled")
+        if time.monotonic() < self._next:
+            return Snapshot(dict(self._last, events=[], rate_limited=True))
+        page = self._events.read(self.cursor, topics=self._topics,
+                                 exclude_origin=self._exclude, limit=limit)
+        self.cursor = page.cursor
+        self._last = page
+        self._next = time.monotonic() + self._interval
+        return page
+
+    def cancel(self):
+        self._events = None
+        self._last = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.cancel()
 
 
 class Actions:
@@ -145,6 +215,8 @@ class Context(Snapshot):
         queue = []
         actions = Actions(queue)
         data = dict(fields)
+        if isinstance(data.get("events"), dict):
+            data["events"] = Events(data["events"])
         ui = UI(data.get("ui") or {}, actions)
         if "ui" in data:
             data["ui"] = ui

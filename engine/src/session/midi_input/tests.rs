@@ -12,7 +12,8 @@ fn fixture() -> (tempfile::TempDir, Session) {
 }
 
 fn send(s: &mut Session, id: u64, request: Value) -> Value {
-    serde_json::from_str(&s.dispatch_from(id, serde_json::from_value(request).unwrap())).unwrap()
+    serde_json::from_str(&s.dispatch_from(id, serde_json::from_value(request).unwrap(), "client"))
+        .unwrap()
 }
 
 fn ok(s: &mut Session, id: u64, request: Value) -> Value {

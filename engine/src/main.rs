@@ -30,6 +30,7 @@ use velto_protocol as model;
 enum Call {
     Request {
         connection: u64,
+        source: &'static str,
         request: api::Command,
         response: mpsc::Sender<String>,
     },
@@ -41,10 +42,11 @@ impl Call {
         match self {
             Call::Request {
                 connection,
+                source,
                 request,
                 response,
             } => {
-                let _ = response.send(session.dispatch_from(connection, request));
+                let _ = response.send(session.dispatch_from(connection, request, source));
             }
             Call::Disconnect(connection) => session.disconnect(connection),
         }
@@ -69,6 +71,7 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>, id: u64) {
     let _ = stream.set_read_timeout(timeout);
     let _ = stream.set_write_timeout(timeout);
     let _ = stream.set_nodelay(true);
+    let mut source = "client";
     let check = |req: &Request, response: Response| {
         if req.uri().path() != ENDPOINT || req.headers().contains_key("origin") {
             let mut deny =
@@ -76,6 +79,15 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>, id: u64) {
             *deny.status_mut() = StatusCode::FORBIDDEN;
             return Err(deny);
         }
+        source = match req
+            .headers()
+            .get("velto-client")
+            .and_then(|s| s.to_str().ok())
+        {
+            Some("cli") => "cli",
+            Some("mcp") => "mcp",
+            _ => "client",
+        };
         Ok(response)
     };
     let mut config = WebSocketConfig::default();
@@ -98,10 +110,16 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>, id: u64) {
                         live = ws.get_mut().set_read_timeout(None).is_ok();
                     }
                     let (response, result) = mpsc::channel();
+                    if source == "client"
+                        && matches!(request, api::Command::Sync { view: Some(_), .. })
+                    {
+                        source = "gui";
+                    }
                     if tx
                         .send(Call::Request {
                             connection: id,
                             request,
+                            source,
                             response,
                         })
                         .is_err()

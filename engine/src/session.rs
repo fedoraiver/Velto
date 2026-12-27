@@ -97,6 +97,7 @@ impl Session {
     }
     pub fn poll(&mut self) {
         self.settings.poll();
+        self.poll_export();
         self.poll_automation();
         let Some(update) = self.watcher.poll() else {
             return;
@@ -109,7 +110,7 @@ impl Session {
         }
         // Ignore stale notifications that raced an API save.
         if update == self.read() {
-            self.external(update);
+            self.external_change(update);
         } else {
             // The worker must observe the last *installed* bytes, even if the file
             // changes back to the rejected candidate between its next two samples.
@@ -156,11 +157,13 @@ impl Session {
             self.state.track = Some(first.id.clone());
             self.state.clip = first.clips.first().map(|c| c.id.clone());
         }
+        self.automation
+            .compare_project(self.doc.project.as_ref(), &p);
         self.doc.project = Some(p);
         self.update_audio();
     }
     fn refresh(&mut self) {
-        self.export.poll(&mut self.state);
+        self.poll_export();
         if let (Some(a), Some(p)) = (&mut self.audio, &self.doc.project) {
             a.refresh(&mut self.state, p);
             if a.failed() {
@@ -249,20 +252,23 @@ impl Session {
         }
         Ok(())
     }
-    pub fn dispatch_from(&mut self, connection: u64, command: Command) -> String {
-        // Synchronous built-in actions inherit the socket. Background jobs
-        // and file watchers never inherit a previous caller's identity.
-        self.connection = Some(connection);
-        let response = self.dispatch(command);
-        self.connection = None;
-        response
-    }
-
+    #[cfg(test)]
     fn dispatch(&mut self, command: Command) -> String {
+        self.dispatch_from(0, command, "client")
+    }
+    pub fn dispatch_from(
+        &mut self,
+        connection: u64,
+        command: Command,
+        source: &'static str,
+    ) -> String {
         self.refresh();
         self.state.can_undo = !self.undo.is_empty();
         self.state.can_redo = !self.redo.is_empty();
-        let result = self.run_command(command);
+        // Only synchronous actions inherit a live input connection.
+        self.connection = Some(connection);
+        let result = self.run_command(command, source);
+        self.connection = None;
         match result {
             Ok(result) => json!({"ok":true,"result":result}),
             Err((code, error)) => {
@@ -271,7 +277,11 @@ impl Session {
         }
         .to_string()
     }
+    #[cfg(test)]
     fn execute(&mut self, command: Command) -> Outcome<Value> {
+        self.run_command(command, "client")
+    }
+    fn execute_from(&mut self, command: Command, client: &'static str) -> Outcome<Value> {
         use Command::*;
         let current = self.doc.revision;
         match command {
@@ -327,7 +337,11 @@ impl Session {
                     selection,
                     window,
                     ui,
-                    origin: origin.unwrap_or_else(|| "cli".into()),
+                    origin: if client == "mcp" {
+                        "mcp".into()
+                    } else {
+                        origin.unwrap_or_else(|| client.into())
+                    },
                 });
             }
             GetActionsStatus { job, origin } => {
@@ -347,17 +361,30 @@ impl Session {
                 topics,
                 subscription,
                 limit,
-            } => return self.automation.changes(since, topics, subscription, limit),
+            } => {
+                return self.automation.changes(
+                    since,
+                    topics,
+                    subscription,
+                    limit,
+                    client == "mcp",
+                );
+            }
             SubscribeEvents {
                 topics,
                 exclude_origin,
                 min_interval_ms,
             } => {
-                return self
-                    .automation
-                    .subscribe(topics, exclude_origin, min_interval_ms);
+                return self.automation.subscribe(
+                    topics,
+                    exclude_origin,
+                    min_interval_ms,
+                    client == "mcp",
+                );
             }
-            UnsubscribeEvents { subscription } => return self.automation.unsubscribe(subscription),
+            UnsubscribeEvents { subscription } => {
+                return self.automation.unsubscribe(subscription, client == "mcp");
+            }
             EditTrack(e) => self.arrange(e.revision, |p, s| edit::track(p, s, e))?,
             EditClip(e) => self.arrange(e.revision, |p, s| edit::clip(p, s, e))?,
             EditNote(e) => self.arrange(e.revision, |p, s| edit::note(p, s, e))?,
@@ -407,8 +434,9 @@ impl Session {
                     ..
                 } = command
                 {
-                    result["automation"] = self.automation.sync(view, cursor, catalog)?;
+                    result["automation"] = self.automation.sync(view, cursor, catalog, current)?;
                 }
+                result["cursor"] = json!(self.automation.cursor);
                 result["revision"] = json!(current);
                 result["status"] = json!(self.state);
                 result["document"] = json!(changed.then_some(&self.doc));

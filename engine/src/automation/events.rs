@@ -1,5 +1,30 @@
+//! The control thread publishes one change after installation, with a stable
+//! cause across a worker's lifetime. Readers only pull from bounded history.
+mod diff;
+#[cfg(test)]
+mod tests;
+mod views;
+
 use super::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+pub(super) const HISTORY: usize = 512;
+const MAX_SUBSCRIPTIONS: usize = 128;
+
+#[derive(Clone)]
+pub(super) struct Cause {
+    pub id: u64,
+    pub source: &'static str,
+    origin: String,
+    operation: &'static str,
+    private: bool,
+}
+
+pub(super) struct Record {
+    seq: u64,
+    private: bool,
+    value: Value,
+}
 
 pub(super) struct Subscription {
     topics: Option<Vec<String>>,
@@ -7,31 +32,90 @@ pub(super) struct Subscription {
     interval: Duration,
     last: Option<Instant>,
     cursor: u64,
+    mcp: bool,
+}
+
+fn validate(topics: Option<&[String]>, exclude: Option<&str>) -> Outcome<()> {
+    if topics.is_some_and(|t| {
+        t.is_empty() || t.len() > TOPICS.len() || t.iter().any(|s| !TOPICS.contains(&s.as_str()))
+    }) {
+        return Err(invalid("Expected a nonempty list of known event topics"));
+    }
+    if exclude.is_some_and(|s| s.is_empty() || s.len() > 96) {
+        return Err(invalid("Invalid event origin"));
+    }
+    Ok(())
 }
 
 impl Runtime {
-    pub(in crate::session) fn emit(&mut self, topic: &str, origin: &str, data: Value) {
+    // A new cause publishes its first record synchronously before any other
+    // request can run. Subsequent records can arrive much later and interleave.
+    fn cause(&self, source: &'static str, operation: &'static str) -> Cause {
+        Cause {
+            id: self.cursor + 1,
+            source,
+            origin: source.into(),
+            operation,
+            private: false,
+        }
+    }
+
+    pub(super) fn action_cause(&self, source: &str, info: &Value) -> Outcome<Cause> {
+        let source = match source {
+            "cli" => "cli",
+            "gui" => "gui",
+            "mcp" => "mcp",
+            "client" => "client",
+            "node" => "node",
+            _ => return Err(invalid("Unknown action origin")),
+        };
+        Ok(Cause {
+            origin: info["id"].as_str().unwrap().into(),
+            private: info["expose_to_mcp"] != true,
+            ..self.cause(source, "execute_action")
+        })
+    }
+
+    pub(super) fn action_event(
+        &mut self,
+        cause: &Cause,
+        state: &str,
+        revision: u64,
+        job: Option<u64>,
+    ) {
+        self.record(
+            cause,
+            "action",
+            json!({"id":cause.origin,"state":state,"revision":revision,"job":job}),
+        );
+    }
+
+    pub(super) fn emit(&mut self, topic: &'static str, source: &'static str, data: Value) {
+        self.record(&self.cause(source, topic), topic, data);
+    }
+
+    pub(super) fn record(&mut self, cause: &Cause, topic: &'static str, data: Value) {
         self.cursor += 1;
-        if self.events.len() >= 512 {
+        if self.events.len() >= HISTORY {
             self.events.pop_front();
         }
-        self.events
-            .push_back(json!({"seq":self.cursor,"topic":topic,"origin":origin,"data":data}));
+        self.events.push_back(Record {
+            seq: self.cursor, private: cause.private,
+            value: json!({"seq":self.cursor,"change_id":cause.id,"topic":topic,
+                "source":cause.source,"origin":cause.origin,"operation":cause.operation,"data":data}),
+        });
     }
+
     pub(in crate::session) fn subscribe(
         &mut self,
         topics: Option<Vec<String>>,
         exclude: Option<String>,
         ms: Option<u64>,
+        mcp: bool,
     ) -> Outcome<Value> {
-        if self.subscriptions.len() >= 128 {
+        validate(topics.as_deref(), exclude.as_deref())?;
+        if self.subscriptions.len() >= MAX_SUBSCRIPTIONS {
             return Err(invalid("Subscription limit reached"));
-        }
-        if topics
-            .as_ref()
-            .is_some_and(|v| v.iter().any(|t| !TOPICS.contains(&t.as_str())))
-        {
-            return Err(invalid("Unknown event topic"));
         }
         self.next += 1;
         self.subscriptions.insert(
@@ -42,196 +126,342 @@ impl Runtime {
                 interval: Duration::from_millis(ms.unwrap_or(0).min(60000)),
                 last: None,
                 cursor: self.cursor,
+                mcp,
             },
         );
         Ok(json!({"subscription":self.next,"cursor":self.cursor}))
     }
-    pub(in crate::session) fn unsubscribe(&mut self, id: u64) -> Outcome<Value> {
-        self.subscriptions
-            .remove(&id)
-            .ok_or_else(|| invalid("Unknown subscription"))?;
+
+    pub(in crate::session) fn unsubscribe(&mut self, id: u64, mcp: bool) -> Outcome<Value> {
+        if !self.subscriptions.get(&id).is_some_and(|s| s.mcp == mcp) {
+            return Err(invalid("Unknown subscription"));
+        }
+        self.subscriptions.remove(&id);
         Ok(json!({"released":id}))
     }
+
     pub(in crate::session) fn changes(
         &mut self,
         since: Option<u64>,
         topics: Option<Vec<String>>,
         sub: Option<u64>,
         limit: Option<usize>,
+        mcp: bool,
     ) -> Outcome<Value> {
-        let mut subscription = if let Some(id) = sub {
-            Some(
+        validate(topics.as_deref(), None)?;
+        let limit = limit.unwrap_or(100);
+        if !(1..=500).contains(&limit) {
+            return Err(invalid("Limit must be 1 to 500"));
+        }
+        let subscription = sub
+            .map(|id| {
                 self.subscriptions
                     .get_mut(&id)
-                    .ok_or_else(|| invalid("Unknown subscription"))?,
-            )
-        } else {
-            None
+                    .filter(|s| s.mcp == mcp)
+                    .ok_or_else(|| invalid("Unknown subscription"))
+            })
+            .transpose()?;
+        let mut filter = Filter {
+            topics: topics.as_deref(),
+            mcp,
+            ..Default::default()
         };
-        let since = since
-            .or_else(|| subscription.as_ref().map(|s| s.cursor))
-            .unwrap_or_default();
-        if let Some(s) = &mut subscription {
-            if s.last.is_some_and(|at| at.elapsed() < s.interval) {
-                return Ok(json!({"cursor":since,"events":[],"rate_limited":true}));
-            }
-            s.last = Some(Instant::now());
-        }
-        let mut items = Vec::new();
-        let mut cursor = since;
-        let first = self
-            .events
-            .front()
-            .and_then(|e| e["seq"].as_u64())
-            .unwrap_or(1);
-        for e in &self.events {
-            let seq = e["seq"].as_u64().unwrap();
-            if seq <= since {
-                continue;
-            }
-            cursor = seq;
-            let include = |filters: &Option<Vec<String>>| {
-                filters
-                    .as_ref()
-                    .is_none_or(|v| v.iter().any(|t| *t == e["topic"]))
-            };
-            if !include(&topics)
-                || subscription.as_ref().is_some_and(|s| {
-                    !include(&s.topics) || s.exclude.as_deref() == e["origin"].as_str()
-                })
-            {
-                continue;
-            }
-            items.push(e);
-            if items.len() >= limit.unwrap_or(100).clamp(1, 500) {
-                break;
-            }
-        }
         if let Some(s) = subscription {
-            s.cursor = cursor;
-        }
-        Ok(
-            json!({"events":items,"cursor":cursor,"latest":self.cursor,"truncated":since.saturating_add(1)<first}),
-        )
-    }
-    pub(in crate::session) fn sync(
-        &mut self,
-        mut view: Value,
-        cursor: Option<u64>,
-        catalog: Option<u64>,
-    ) -> Outcome<Value> {
-        if !view.is_object() {
-            return Err(invalid("Expected a desktop view"));
-        }
-        if let Some(windows) = view.get_mut("windows") {
-            let list = windows
-                .as_array_mut()
-                .filter(|v| !v.is_empty() && v.len() <= 10)
-                .ok_or_else(|| invalid("Invalid window count"))?;
-            let focused = list
-                .iter()
-                .position(|v| v["windowFocus"] == true)
-                .unwrap_or(0);
-            let view_placeholder = list.swap_remove(focused);
-            for other in list {
-                self.update_view(other.take())?;
+            if since.is_some() {
+                return Err(invalid("Use either a subscription or a cursor"));
             }
-            self.update_view(view_placeholder)?;
+            filter.subscribed = s.topics.as_deref();
+            filter.exclude = s.exclude.as_deref();
+            let limited = s.last.is_some_and(|at| at.elapsed() < s.interval);
+            let (page, cursor) = page(&self.events, self.cursor, s.cursor, limit, limited, filter)?;
+            if !limited {
+                s.last = Some(Instant::now());
+                s.cursor = cursor;
+            }
+            Ok(page)
         } else {
-            self.update_view(view)?;
+            Ok(page(
+                &self.events,
+                self.cursor,
+                since.unwrap_or_default(),
+                limit,
+                false,
+                filter,
+            )?
+            .0)
         }
-        let mut out =
-            json!({"catalog":self.catalog,"cursor":self.cursor,"error":self.registry_error});
-        if catalog != Some(self.catalog) {
-            out["actions"] = self.list(false)["actions"].take();
-        }
-        if let Some(after) = cursor {
-            let events: Vec<_> = self
-                .events
-                .iter()
-                .filter(|e| {
-                    e["seq"].as_u64().unwrap() > after
-                        && matches!(e["topic"].as_str(), Some("ui" | "action"))
-                })
-                .collect();
-            out["events"] = json!(events);
-        }
-        Ok(out)
-    }
-    fn update_view(&mut self, mut view: Value) -> Outcome<()> {
-        if !view.is_object() {
-            return Err(invalid("Expected a desktop view"));
-        }
-        let window = view["window"].as_str().unwrap_or("main").to_owned();
-        if window.len() > 128 || view.to_string().len() > 1024 * 1024 {
-            return Err(invalid("View too large"));
-        }
-        let prev = self.views.get(&window).map(|(_, v)| v);
-        let focused = view["windowFocus"] == true;
-        let focus_changed = focused
-            && (self.focus.as_ref() != Some(&window)
-                || prev.is_none_or(|v| v["panel"] != view["panel"]));
-        let selection_changed = prev.is_none_or(|v| {
-            v["note_ids"] != view["note_ids"]
-                || v["clip"] != view["clip"]
-                || v["track"] != view["track"]
-        });
-        if focused {
-            self.focus = Some(window.clone());
-        }
-        if focus_changed {
-            self.emit(
-                "focus",
-                "gui",
-                json!({"window":window,"panel":view["panel"]}),
-            );
-        }
-        if selection_changed {
-            self.emit("selection","gui",json!({"window":window,"clip":view["clip"],"count":view["note_ids"].as_array().map_or(0,Vec::len)}));
-        }
-        if self.views.len() >= 32 && !self.views.contains_key(&window) {
-            self.views.clear();
-        }
-        view["window"] = json!(window);
-        self.views.insert(window, (Instant::now(), view));
-        Ok(())
-    }
-    pub(in crate::session) fn view(&self, window: Option<&str>) -> Option<&Value> {
-        let id = window.or(self.focus.as_deref())?;
-        self.views
-            .get(id)
-            .filter(|(at, _)| at.elapsed() < Duration::from_secs(3))
-            .map(|(_, v)| v)
     }
 }
-impl Session {
-    pub(in crate::session) fn run_command(&mut self, cmd: Command) -> Outcome<Value> {
-        use Command::*;
-        let before = self.doc.revision;
-        let topic = match &cmd {
-            EditNote(_) => "note",
-            EditTrack(_) | SetTrack { .. } => "track",
-            EditClip(_) => "clip",
-            Select { .. } => "selection",
-            Play {} | Stop {} | Pause {} | Loop { .. } | SetTransport { .. } | Seek { .. } => {
-                "transport"
-            }
-            ExportWav { .. } | ExportMidi { .. } => "export",
-            SetSettings { .. } => "settings",
-            _ => "project",
-        };
-        let is_action = matches!(cmd, ExecuteAction { .. });
-        let result = self.execute(cmd)?;
-        if !is_action {
-            let changed = self.doc.revision != before;
-            let data = json!({"revision":self.doc.revision,"track":self.state.track,"clip":self.state.clip,"beat":self.state.beat,"playing":self.state.playing});
-            if changed {
-                self.automation.emit("project", "client", data.clone());
-            }
-            if topic != "project" {
-                self.automation.emit(topic, "client", data);
+
+#[derive(Default)]
+struct Filter<'a> {
+    topics: Option<&'a [String]>,
+    subscribed: Option<&'a [String]>,
+    exclude: Option<&'a str>,
+    mcp: bool,
+    script: Option<&'a Value>,
+}
+
+impl Filter<'_> {
+    fn project(&self, record: &Record) -> Option<Value> {
+        let event = &record.value;
+        let origin = event["origin"].as_str()?;
+        let topic = event["topic"].as_str()?;
+        let private = record.private && (self.mcp || self.script.is_some());
+        // Filter on the public label so a caller cannot probe private Action
+        // IDs by comparing the results of different exclusion filters.
+        let visible_origin = if private { "private" } else { origin };
+        if [self.topics, self.subscribed]
+            .into_iter()
+            .flatten()
+            .any(|t| !t.iter().any(|s| s == topic))
+            || self.exclude == Some(visible_origin)
+            || self.script.is_some_and(|info| info["id"] == origin)
+        {
+            return None;
+        }
+        if private && matches!(topic, "action" | "ui") {
+            return None;
+        }
+        let mut value = event.clone();
+        if private {
+            value["origin"] = json!(visible_origin);
+        }
+        // UI arguments go only to the desktop through sync. No page contains
+        // worker source, invocation arguments, logs, errors or return values.
+        let data = value["data"].as_object_mut().unwrap();
+        data.remove("arguments");
+        if let Some(info) = self.script {
+            let permission = match topic {
+                "track" | "clip" | "note" => "project.read",
+                "selection" => "selection.read",
+                "focus" | "ui" => "ui.read",
+                "transport" => "transport.read",
+                _ => return Some(value),
+            };
+            if !has(info, permission) {
+                data.retain(|key, _| key == "revision");
+            } else if !has(info, "ui.read") {
+                data.remove("window");
             }
         }
-        Ok(result)
+        Some(value)
+    }
+}
+
+fn page(
+    events: &VecDeque<Record>,
+    latest: u64,
+    since: u64,
+    limit: usize,
+    limited: bool,
+    filter: Filter<'_>,
+) -> Outcome<(Value, u64)> {
+    if since > latest {
+        return Err(invalid(
+            "Event cursor is ahead of this session. Read a fresh snapshot.",
+        ));
+    }
+    let oldest = events.front().map_or(latest + 1, |e| e.seq);
+    let mut items = Vec::new();
+    let mut cursor = since;
+    if !limited {
+        for record in events.iter().filter(|e| e.seq > since) {
+            cursor = record.seq;
+            if let Some(value) = filter.project(record) {
+                items.push(value);
+                if items.len() == limit {
+                    break;
+                }
+            }
+        }
+    }
+    Ok((
+        json!({"events":items,"cursor":cursor,"oldest":oldest,"latest":latest,
+        "truncated":since+1<oldest,"rate_limited":limited}),
+        cursor,
+    ))
+}
+
+pub(super) fn serve(
+    events: &VecDeque<Record>,
+    latest: u64,
+    info: &Value,
+    request: scripts::events::Request,
+) {
+    let q = request.query;
+    let read = || -> Outcome<Value> {
+        if !has(info, "events.read") {
+            return Err(denied());
+        }
+        if !(1..=scripts::events::MAX_PAGE).contains(&q.limit) {
+            return Err(invalid("Script event limit must be 1 to 32"));
+        }
+        validate(q.topics.as_deref(), q.exclude_origin.as_deref())?;
+        let filter = Filter {
+            topics: q.topics.as_deref(),
+            exclude: q.exclude_origin.as_deref(),
+            script: Some(info),
+            ..Default::default()
+        };
+        Ok(page(events, latest, q.since, q.limit, false, filter)?.0)
+    };
+    let reply = match read() {
+        Ok(value) => json!({"jsonrpc":"2.0","id":2,"result":value}),
+        Err((_, msg)) => json!({"jsonrpc":"2.0","id":2,"error":{"code":-32602,"message":msg}}),
+    };
+    let _ = request.reply.try_send(reply);
+}
+
+impl Session {
+    pub(in crate::session) fn run_command(
+        &mut self,
+        cmd: Command,
+        source: &'static str,
+    ) -> Outcome<Value> {
+        use Command::*;
+        let op = match &cmd {
+            EditTrack(_) => "edit_track",
+            EditNote(_) => "edit_note",
+            EditClip(_) => "edit_clip",
+            SetTrack { .. } => "set_track",
+            SetTempo { .. } => "set_tempo",
+            Transaction { .. } => "transaction",
+            Apply { .. } => "apply",
+            Replace { .. } => "replace",
+            Undo { .. } => "undo",
+            Redo { .. } => "redo",
+            ImportMidi { .. } => "import_midi",
+            OpenProject { .. } => "open_project",
+            NewProject { .. } => "new_project",
+            Select { .. } => "select",
+            Play {} => "play",
+            Pause {} => "pause",
+            Stop {} => "stop",
+            Loop { .. } => "loop",
+            Seek { .. } => "seek",
+            SetTransport { .. } => "set_transport",
+            ExportWav { .. } => "export_wav",
+            ExportMidi { .. } => "export_midi",
+            SetSettings { .. } => "set_settings",
+            _ => return self.execute_from(cmd, source),
+        };
+        self.command_events(cmd, &self.automation.cause(source, op))
+    }
+
+    pub(super) fn command_events(&mut self, cmd: Command, cause: &Cause) -> Outcome<Value> {
+        use Command::*;
+        let before = self.before_change();
+        let export = match &cmd {
+            ExportWav { .. } => Some("wav"),
+            ExportMidi { .. } => Some("midi"),
+            _ => None,
+        };
+        let settings = matches!(cmd, SetSettings { .. });
+        let transport = matches!(
+            cmd,
+            Play {} | Stop {} | Pause {} | Loop { .. } | SetTransport { .. } | Seek { .. }
+        );
+        let result = self.execute_from(cmd, cause.source);
+        let revision = self.doc.revision;
+        if let Some(format) = export {
+            let state = if result.is_err() {
+                "failed"
+            } else if format == "wav" {
+                self.automation.export = Some((cause.clone(), revision));
+                "running"
+            } else {
+                "completed"
+            };
+            self.automation.record(
+                cause,
+                "export",
+                json!({"revision":revision,"format":format,"state":state}),
+            );
+        }
+        let mut value = result?;
+        if before.0 != revision || export.is_some() {
+            value["change_id"] = json!(cause.id);
+        }
+        self.publish(cause, before);
+        if transport {
+            self.automation.record(
+                cause,
+                "transport",
+                json!({"revision":revision,
+                "beat":self.state.beat,"playing":self.state.playing,"looping":self.state.looping}),
+            );
+        }
+        if settings {
+            self.automation
+                .record(cause, "settings", json!({"revision":revision}));
+        }
+        Ok(value)
+    }
+
+    fn before_change(&self) -> (u64, Option<String>, Option<String>) {
+        (
+            self.doc.revision,
+            self.state.track.clone(),
+            self.state.clip.clone(),
+        )
+    }
+
+    pub(in crate::session) fn external_change(&mut self, update: Result<String, String>) {
+        let before = self.before_change();
+        self.external(update);
+        self.publish(&self.automation.cause("external", "reload"), before);
+    }
+
+    fn publish(
+        &mut self,
+        cause: &Cause,
+        (previous, track, clip): (u64, Option<String>, Option<String>),
+    ) {
+        let revision = self.doc.revision;
+        if previous != revision {
+            let state = if self.read_error.is_some() {
+                "unreadable"
+            } else if self.doc.error.is_some() {
+                "invalid"
+            } else {
+                "valid"
+            };
+            self.automation
+                .record(cause, "project", json!({"revision":revision,"state":state}));
+            if self.doc.error.is_none() {
+                for (topic, mut data) in std::mem::take(&mut self.automation.delta) {
+                    data["revision"] = revision.into();
+                    self.automation.record(cause, topic, data);
+                }
+            }
+        }
+        if track != self.state.track || clip != self.state.clip {
+            self.automation.record(
+                cause,
+                "selection",
+                json!({"revision":revision,
+                "track":self.state.track,"clip":self.state.clip}),
+            );
+        }
+    }
+
+    pub(in crate::session) fn poll_export(&mut self) {
+        self.export.poll(&mut self.state);
+        if let Some(status) = &self.state.export
+            && status.done
+            && let Some((cause, revision)) = self.automation.export.take()
+        {
+            let state = if status.error.is_some() {
+                "failed"
+            } else {
+                "completed"
+            };
+            self.automation.record(
+                &cause,
+                "export",
+                json!({"revision":revision,"format":"wav","state":state}),
+            );
+        }
     }
 }
