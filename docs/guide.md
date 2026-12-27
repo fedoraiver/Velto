@@ -147,7 +147,7 @@ All three clients share 20 operations. Run `describe` to get the name, descripti
 | `set_track` | `revision, track, mute?, solo?, gain?, pan?` | Supply at least one mix setting for the track ID. Use Booleans for `mute` and `solo`, −90 to +12 dB for `gain`, and −1 to 1 for `pan`. |
 | `undo`, `redo` | `revision` | Reverses or reapplies an edit. |
 | `select` | `track, clip?` | Selects a track and optionally a clip on it by ID. Omitting `clip` clears the clip selection. |
-| `play`, `pause`, `stop` | None | `play` starts at the current position. `pause` holds the position. `stop` stops playback and returns to the start. To replay after reaching the end, call `stop` and then `play`. |
+| `play`, `pause`, `stop` | None | `play` starts at the current position or restarts from the beginning if the playhead is at the end. `pause` holds the position. `stop` stops playback and returns to the start. |
 | `seek` | `beat` | Moves to an absolute beat offset from 0 through the project length in beats, inclusive. Fractional beats are allowed. |
 | `loop` | `enabled` | Enables or disables looping over the entire project with a Boolean value. |
 

@@ -10,7 +10,7 @@ English | [中文](TESTING.zh.md)
 | --- | --- | --- |
 | Grammar and editing | [format.rs](../../engine/src/format.rs), [edit.rs](../../engine/src/edit.rs) | Parses forward references, validates ranges and line numbers, and preserves comments and CRLF during targeted edits. |
 | File changes and preferences | [reload.rs](../../engine/src/reload.rs), [settings.rs](../../engine/src/settings.rs) | Exercises replacement, recovery, same-size edits, invalid settings, and protection against stale writes using temporary files. |
-| Audio | [audio.rs](../../engine/src/audio.rs) | Steps through frames in memory to check seeking, silence, looping, the 64-voice limit, and handoff of the latest plan. |
+| Audio | [audio.rs](../../engine/src/audio.rs), [session.rs](../../engine/src/session.rs) | Steps through frames in memory to check seeking, silence, looping, the 64-voice limit, and handoff of the latest plan. At 44.1, 48, and 96 kHz, checks that `play` resumes on the last playable frame and restarts at the end. |
 | Operation catalog and bridge | [api.rs](../../engine/src/api.rs), [mcp.rs](../../cli/src/mcp.rs) | Compares schemas across languages and decodes sample requests for every tool. Checks tool forwarding and verifies that the bridge ignores an initialization notification and rejects an `op` override without forwarding either. |
 | Local editor state | [editor.rs](../../ui/src/editor.rs) | Verifies that unsaved drafts keep their original revision and that the palette accepts parameters from the server catalog. |
 | Shared live state | [e2e.py](../../tools/e2e.py), [live_tests.rs](../../ui/src/live_tests.rs) | Runs a real engine, CLI, and MCP bridge. With `--gui` it also clicks egui controls and checks the changes from another client. |

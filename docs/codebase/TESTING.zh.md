@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 工程语法与编辑 | [format.rs](../../engine/src/format.rs)、[edit.rs](../../engine/src/edit.rs) | 解析前向引用，验证取值范围和错误行号，检查局部编辑能否保留注释和 CRLF 换行。 |
 | 文件变化与偏好 | [reload.rs](../../engine/src/reload.rs)、[settings.rs](../../engine/src/settings.rs) | 用临时文件验证替换、恢复、等长修改、无效设置和过期写入保护。 |
-| 音频 | [audio.rs](../../engine/src/audio.rs) | 在内存中逐帧检查定位、静音间隔、循环、64 声部上限和最新播放计划的交接。 |
+| 音频 | [audio.rs](../../engine/src/audio.rs)、[session.rs](../../engine/src/session.rs) | 在内存中逐帧检查定位、静音间隔、循环、64 声部上限和最新播放计划的交接。在 44.1、48 和 96 kHz 下，验证 `play` 在最后一个可播放帧能继续播放，到达末尾后能从头播放。 |
 | 操作清单与桥接 | [api.rs](../../engine/src/api.rs)、[mcp.rs](../../cli/src/mcp.rs) | 比较两种语言的参数定义，解析每项工具的示例请求。检查工具转发，验证桥接服务会忽略初始化完成通知、拒绝覆盖 `op` 的尝试，且两者都不会转发给引擎。 |
 | 编辑器本地状态 | [editor.rs](../../ui/src/editor.rs) | 验证未保存的草稿保留起始版本，操作面板可以按服务端清单接受参数。 |
 | 多端共享状态 | [e2e.py](../../tools/e2e.py)、[live_tests.rs](../../ui/src/live_tests.rs) | 运行真实的引擎、命令行和 MCP 桥接。加上 `--gui` 后还会点击 egui 控件，并从另一个客户端核对改动。 |

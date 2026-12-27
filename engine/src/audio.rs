@@ -9,6 +9,10 @@ use std::sync::{
 
 const MAX_VOICES: usize = 64;
 
+fn frame_at(seconds: f64, rate: f64) -> u64 {
+    (seconds * rate).round() as u64
+}
+
 pub struct Tone {
     pub start: f64,
     pub end: f64,
@@ -79,14 +83,13 @@ impl Playback {
         playing: bool,
         looping: bool,
     ) -> Self {
-        let frames = |t: f64| (t * rate).round() as u64;
-        let length = frames(length);
-        let frame = frames(position).min(length);
+        let length = frame_at(length, rate);
+        let frame = frame_at(position, rate).min(length);
         let mut voices: Vec<Voice> = Vec::new();
         tones.sort_by(|a, b| a.start.total_cmp(&b.start));
         for t in tones {
-            let start = frames(t.start);
-            let end = frames(t.end).min(length);
+            let start = frame_at(t.start, rate);
+            let end = frame_at(t.end, rate).min(length);
             if end <= start || t.velocity == 0 {
                 continue;
             }
@@ -191,15 +194,41 @@ impl Shared {
         }
         false
     }
+
+    fn report(&self, playback: &Playback, rate: f64) {
+        if let Ok(mut m) = self.mailbox.try_lock()
+            && !m.pending
+        {
+            m.position = playback.frame as f64 / rate;
+            m.playing = playback.playing;
+        }
+    }
 }
 
 pub struct Audio {
-    _stream: cpal::Stream,
+    _stream: Option<cpal::Stream>,
     shared: Arc<Shared>,
     rate: f64,
 }
 
 impl Audio {
+    #[cfg(test)]
+    pub fn without_device(rate: f64) -> (Self, impl FnMut()) {
+        let audio = Self {
+            _stream: None,
+            shared: Arc::default(),
+            rate,
+        };
+        let feed = audio.shared.clone();
+        let mut playback = Playback::default();
+        let step = move || {
+            feed.take_update(&mut playback);
+            playback.step(rate);
+            feed.report(&playback, rate);
+        };
+        (audio, step)
+    }
+
     pub fn new() -> Result<Self, String> {
         let device = cpal::default_host()
             .default_output_device()
@@ -258,12 +287,7 @@ impl Audio {
                             frame[2..].fill(T::EQUILIBRIUM);
                         }
                     }
-                    if let Ok(mut m) = feed.mailbox.try_lock()
-                        && !m.pending
-                    {
-                        m.position = playback.frame as f64 / rate;
-                        m.playing = playback.playing;
-                    }
+                    feed.report(&playback, rate);
                 },
                 move |e| {
                     if !matches!(
@@ -278,7 +302,7 @@ impl Audio {
             .map_err(|e| e.to_string())?;
         stream.play().map_err(|e| e.to_string())?;
         Ok(Self {
-            _stream: stream,
+            _stream: Some(stream),
             shared,
             rate,
         })
@@ -294,6 +318,11 @@ impl Audio {
     ) {
         let plan = Playback::prepare(tones, self.rate, length, position, playing, looping);
         self.shared.publish(plan, self.rate);
+    }
+
+    pub fn at_end(&self, position: f64, length: f64) -> bool {
+        // A rounded end frame can map back to a time just short of the project duration.
+        frame_at(position, self.rate) >= frame_at(length, self.rate)
     }
 
     pub fn position(&self) -> f64 {

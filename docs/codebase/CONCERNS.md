@@ -18,7 +18,7 @@ The final disk check and file replacement are separate operations. An external s
 
 ## Find the source of silence
 
-1. Check `status.playing` and `status.beat`. When playback reaches the project end, it wraps to the start if looping is enabled and stops otherwise. Seeking directly to the end (`frame == length`) can stop playback even with looping enabled. To restart reliably from the beginning, call `stop` and then `play`. A clip only sounds during its notes.
+1. Check `status.playing` and `status.beat`. When playback reaches the project end, it wraps to the start if looping is enabled and stops otherwise. Seeking directly to the end (`frame == length`) can stop playback even with looping enabled. At the end, call `play` to restart from the beginning. The engine checks the audio frame because rounding can leave the reported beat slightly below the project length. A clip only sounds during its notes.
 2. Inspect the track's mute, solo, and gain values. [Project::audible](../../protocol/src/lib.rs) always excludes muted tracks. If any track has solo enabled, all tracks without solo are excluded too. A single muted solo track can therefore silence the entire project.
 3. Inspect `status.audio_error`. The [device backend](../../engine/src/audio.rs) opens the default output on demand. Restore the device and call `play` again. If only some notes drop out, count overlapping notes across all audible tracks. When all 64 voices are occupied, the engine skips additional notes starting then.
 

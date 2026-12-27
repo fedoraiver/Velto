@@ -80,7 +80,10 @@ pub enum Command {
         "Select a track by ID. Include a clip ID to select a clip on that track.",
     ))]
     Select { track: String, clip: Option<String> },
-    #[schemars(description = tr("从当前位置开始播放。", "Start playback from the current position."))]
+    #[schemars(description = tr(
+        "从当前位置开始播放。已到工程末尾时从头播放。",
+        "Play from the current position. At the end of the project, restart from the beginning.",
+    ))]
     Play {},
     #[schemars(description = tr("暂停播放并保留当前位置。", "Pause playback at the current position."))]
     Pause {},

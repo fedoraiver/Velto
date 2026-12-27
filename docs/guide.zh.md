@@ -147,7 +147,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `set_track` | `revision, track, mute?, solo?, gain?, pan?` | 按轨道 ID 提供至少一个混音参数。`mute` 和 `solo` 用布尔值，`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1 |
 | `undo`、`redo` | `revision` | 撤销、重做 |
 | `select` | `track, clip?` | 按 ID 选择轨道，也可同时选中该轨道上的片段。省略 `clip` 会清空片段选区 |
-| `play`、`pause`、`stop` | 无 | `play` 从当前位置播放。`pause` 暂停并保留位置。`stop` 停止并回到开头。播放到工程末尾后，如需从头播放，请先调用 `stop`，再调用 `play` |
+| `play`、`pause`、`stop` | 无 | `play` 从当前位置播放，已到工程末尾时从头播放。`pause` 暂停并保留位置。`stop` 停止并回到开头 |
 | `seek` | `beat` | 移动到从工程起点算起的绝对拍位。范围从 0 到工程总拍数，含两端，支持分数拍 |
 | `loop` | `enabled` | 用布尔值开关整份工程的循环播放 |
 

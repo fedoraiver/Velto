@@ -395,15 +395,18 @@ impl Session {
                 self.state.clip = clip;
             }
             Play {} => {
-                let end = self.project()?.beats();
-                if self.audio.is_none() {
-                    self.audio = Some(Audio::new().map_err(|e| {
+                let project = self.project()?;
+                let unit = project.seconds_per_beat();
+                let length = project.beats() * unit;
+                let audio = match &self.audio {
+                    Some(audio) => audio,
+                    None => self.audio.insert(Audio::new().map_err(|e| {
                         self.state.audio_error = Some(e.clone());
                         ("audio", e)
-                    })?);
-                }
+                    })?),
+                };
                 self.state.audio_error = None;
-                if self.state.beat >= end {
+                if audio.at_end(self.state.beat * unit, length) {
                     self.state.beat = 0.0;
                 }
                 self.state.playing = true;
@@ -439,6 +442,45 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn play_restarts_at_rounded_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.velto");
+        let source =
+            "velto 1\ntitle \"Test\"\ntempo 108\nmeter 4/4\nbars 16\ntrack t \"T\"\nend\nfinish";
+        std::fs::write(&path, source).unwrap();
+        let mut session = Session::open(path, dir.path().join("settings.json"));
+        let project = session.project().unwrap();
+        let end = project.beats();
+        let unit = project.seconds_per_beat();
+        // The duration in frames is exact, rounded up, then rounded down.
+        for rate in [44_100., 48_000., 96_000.] {
+            let (audio, mut step) = Audio::without_device(rate);
+            session.audio = Some(audio);
+            let last = ((end * unit * rate).round() - 1.) / rate / unit;
+            session.dispatch(Command::Seek { beat: last }, None);
+            session.dispatch(Command::Play {}, None);
+            session.refresh();
+            assert_eq!(session.state.beat, last, "{rate} Hz");
+            assert!(session.state.playing);
+
+            let restart = |session: &mut Session| {
+                session.refresh();
+                assert!(!session.state.playing);
+                session.dispatch(Command::Play {}, None);
+                session.refresh();
+                assert_eq!(session.state.beat, 0., "{rate} Hz");
+                assert!(session.state.playing);
+            };
+            step();
+            restart(&mut session);
+            session.dispatch(Command::Seek { beat: end }, None);
+            restart(&mut session);
+        }
+    }
+
     #[test]
     fn bundled_project() {
         let p = crate::format::parse(include_str!("../../examples/Sketch.velto")).unwrap();
