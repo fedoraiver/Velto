@@ -144,7 +144,7 @@ impl Editor {
             }
         });
         if let Some(i) = self.selected {
-            ui.push_id(&config.layers[i].id.clone(), |ui| {
+            ui.push_id(config.layers[i].id.clone(), |ui| {
                 ui.collapsing(t("Layer settings"), |ui| {
                     layer_settings(ui, &mut config.layers, i, zh)
                 });
@@ -204,8 +204,10 @@ impl Editor {
             if edit.draw(
                 ui,
                 bindings,
-                &commands,
-                &targets,
+                BindingChoices {
+                    commands: &commands,
+                    targets: &targets,
+                },
                 zh,
                 &midi,
                 &mut extensions.keyboard,
@@ -478,149 +480,9 @@ fn example(command: &str) -> String {
     .into()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn import_validates_before_installing_and_persists_layer_and_binding_identity() {
-        let mut d = Desktop::default();
-        let mut cfg = Config::read(&d);
-        let index = cfg.add(Some(0));
-        let copy = &mut cfg.layers[index];
-        copy.name = "Lead".into();
-        copy.extends = Some("piano".into());
-        copy.bindings[0].label = "C".into();
-        copy.bindings[0].color = Some([45, 80, 120]);
-        let id = copy.id.clone();
-        cfg.keys.push(Binding {
-            key: "f12".into(),
-            command: "layer.activate".into(),
-            args: json!({"layer":id}),
-            ..Default::default()
-        });
-        let saved = Config::import(&serde_json::to_string(&cfg).unwrap()).unwrap();
-        d.keys = saved.keys;
-        d.layers = saved.layers;
-        let restored = Desktop::load(json!(d)).unwrap();
-        assert_eq!(d.layers, restored.layers);
-        assert_eq!(restored.keys.last().unwrap().args["layer"], id);
-        assert!(!restored.keys.last().unwrap().id.is_empty());
-        cfg.remove(index);
-        assert_eq!(cfg.keys.len() + 1, d.keys.len());
-        for invalid in [
-            json!({"keys":[],"layers":[{"id":"a","extends":"a"}]}),
-            json!({"keys":[{"key":"a","command":"midi.note","args":{"note":128}}],"layers":[]}),
-            json!({"keys":[],"layers":[{"id":"a","midi":{"channel":17}}]}),
-        ] {
-            assert!(Config::import(&invalid.to_string()).is_err());
-        }
-    }
-
-    #[test]
-    fn diagram_selects_a_binding_and_auditions_only_on_explicit_request() {
-        let mut editor = Editor::default();
-        editor.select(Some(0));
-        let mut d = Desktop::default();
-        let mut extensions = Extensions::default();
-        let (output, rx) = Output::recorder(8);
-        extensions.keyboard.sender.output = Some(output);
-        let ctx = Context::default();
-        let mut frame = |events| {
-            let mut output = ctx.run_ui(
-                RawInput {
-                    events,
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(540., 740.))),
-                    ..Default::default()
-                },
-                |ui| editor.draw(ui, &mut d, false, &mut extensions),
-            );
-            output.textures_delta.clear();
-            output
-        };
-        let _ = frame(vec![]);
-        let rendered = frame(vec![]);
-        let pos = rendered
-            .shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                Shape::Text(text) if text.galley.text() == "A\n60" => {
-                    Some(text.pos + text.galley.rect.center().to_vec2())
-                }
-                _ => None,
-            })
-            .expect("A key with its pitch");
-        for button in [PointerButton::Primary, PointerButton::Secondary] {
-            for pressed in [true, false] {
-                let _ = frame(vec![
-                    Event::PointerMoved(pos),
-                    Event::PointerButton {
-                        pos,
-                        button,
-                        pressed,
-                        modifiers: Modifiers::NONE,
-                    },
-                ]);
-            }
-            if button == PointerButton::Primary {
-                assert!(rx.try_recv().is_err());
-            }
-        }
-        assert_eq!(editor.edit.as_ref().unwrap().b.key, "a");
-        let note = rx.try_recv().unwrap().2;
-        assert_eq!(note["note"], 60);
-        assert_eq!(note["action"], "note_on");
-        extensions
-            .keyboard
-            .windows
-            .get_mut("main")
-            .unwrap()
-            .previews[0]
-            .0 = Instant::now();
-        extensions.keyboard.poll();
-        let off = rx.try_recv().unwrap().2;
-        assert_eq!(off["action"], "note_off");
-        assert_eq!(off["trigger_id"], note["trigger_id"]);
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[test]
-    fn physical_highlight_recording_and_logical_capture_do_not_play() {
-        let mut editor = Editor::default();
-        let mut d = Desktop::default();
-        let mut extensions = Extensions::default();
-        let (output, rx) = Output::recorder(8);
-        extensions.keyboard.sender.output = Some(output);
-        for (physical, expected) in [(true, "a"), (false, "q")] {
-            let mut edit = Edit::new(&d.keys, "", None);
-            edit.b.physical = physical;
-            edit.recording = Some(Vec::new());
-            editor.edit = Some(edit);
-            let event = Event::Key {
-                key: Key::Q,
-                physical_key: Some(Key::A),
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            };
-            let mut output = Context::default().run_ui(
-                RawInput {
-                    events: vec![event],
-                    ..Default::default()
-                },
-                |ui| {
-                    editor.draw(ui, &mut d, physical, &mut extensions);
-                },
-            );
-            output.textures_delta.clear();
-            assert!(editor.pressed.contains(&Key::A));
-            assert_eq!(
-                editor.edit.as_ref().unwrap().recording.as_ref().unwrap()[0],
-                expected
-            );
-            assert!(rx.try_recv().is_err());
-        }
-    }
+struct BindingChoices<'a> {
+    commands: &'a [(String, String)],
+    targets: &'a [(String, String)],
 }
 
 impl Edit {
@@ -685,8 +547,7 @@ impl Edit {
         &mut self,
         ui: &mut Ui,
         bindings: &mut Keymap,
-        commands: &[(String, String)],
-        targets: &[(String, String)],
+        BindingChoices { commands, targets }: BindingChoices<'_>,
         zh: bool,
         midi: &Midi,
         keyboard: &mut Keyboard,
@@ -847,5 +708,150 @@ impl Edit {
             ui.weak(&b.id);
         });
         done
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_validates_before_installing_and_persists_layer_and_binding_identity() {
+        let mut d = Desktop::default();
+        let mut cfg = Config::read(&d);
+        let index = cfg.add(Some(0));
+        let copy = &mut cfg.layers[index];
+        copy.name = "Lead".into();
+        copy.extends = Some("piano".into());
+        copy.bindings[0].label = "C".into();
+        copy.bindings[0].color = Some([45, 80, 120]);
+        let id = copy.id.clone();
+        cfg.keys.push(Binding {
+            key: "f12".into(),
+            command: "layer.activate".into(),
+            args: json!({"layer":id}),
+            ..Default::default()
+        });
+        let saved = Config::import(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        d.keys = saved.keys;
+        d.layers = saved.layers;
+        let restored = Desktop::load(json!(d)).unwrap();
+        assert_eq!(d.layers, restored.layers);
+        assert_eq!(restored.keys.last().unwrap().args["layer"], id);
+        assert!(!restored.keys.last().unwrap().id.is_empty());
+        cfg.remove(index);
+        assert_eq!(cfg.keys.len() + 1, d.keys.len());
+        for invalid in [
+            json!({"keys":[],"layers":[{"id":"a","extends":"a"}]}),
+            json!({"keys":[{"key":"a","command":"midi.note","args":{"note":128}}],"layers":[]}),
+            json!({"keys":[],"layers":[{"id":"a","midi":{"channel":17}}]}),
+        ] {
+            assert!(Config::import(&invalid.to_string()).is_err());
+        }
+    }
+
+    #[test]
+    fn diagram_selects_a_binding_and_auditions_only_on_explicit_request() {
+        let mut editor = Editor::default();
+        editor.select(Some(0));
+        let mut d = Desktop::default();
+        let mut extensions = Extensions::default();
+        let (output, rx) = Output::recorder(8);
+        extensions.keyboard.sender.output = Some(output);
+        let ctx = Context::default();
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(540., 740.))),
+                    ..Default::default()
+                },
+                |ui| editor.draw(ui, &mut d, false, &mut extensions),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let _ = frame(vec![]);
+        let rendered = frame(vec![]);
+        let pos = rendered
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(text) if text.galley.text() == "A\n60" => {
+                    Some(text.pos + text.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .expect("A key with its pitch");
+        for button in [PointerButton::Primary, PointerButton::Secondary] {
+            for pressed in [true, false] {
+                let _ = frame(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+            if button == PointerButton::Primary {
+                assert!(rx.try_recv().is_err());
+            }
+        }
+        assert_eq!(editor.edit.as_ref().unwrap().b.key, "a");
+        let note = rx.try_recv().unwrap().2;
+        assert_eq!(note["note"], 60);
+        assert_eq!(note["action"], "note_on");
+        extensions
+            .keyboard
+            .windows
+            .get_mut("main")
+            .unwrap()
+            .previews[0]
+            .0 = Instant::now();
+        extensions.keyboard.poll();
+        let off = rx.try_recv().unwrap().2;
+        assert_eq!(off["action"], "note_off");
+        assert_eq!(off["trigger_id"], note["trigger_id"]);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn physical_highlight_recording_and_logical_capture_do_not_play() {
+        let mut editor = Editor::default();
+        let mut d = Desktop::default();
+        let mut extensions = Extensions::default();
+        let (output, rx) = Output::recorder(8);
+        extensions.keyboard.sender.output = Some(output);
+        for (physical, expected) in [(true, "a"), (false, "q")] {
+            let mut edit = Edit::new(&d.keys, "", None);
+            edit.b.physical = physical;
+            edit.recording = Some(Vec::new());
+            editor.edit = Some(edit);
+            let event = Event::Key {
+                key: Key::Q,
+                physical_key: Some(Key::A),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            let mut output = Context::default().run_ui(
+                RawInput {
+                    events: vec![event],
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.draw(ui, &mut d, physical, &mut extensions);
+                },
+            );
+            output.textures_delta.clear();
+            assert!(editor.pressed.contains(&Key::A));
+            assert_eq!(
+                editor.edit.as_ref().unwrap().recording.as_ref().unwrap()[0],
+                expected
+            );
+            assert!(rx.try_recv().is_err());
+        }
     }
 }

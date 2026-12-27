@@ -62,7 +62,7 @@ fn stopped_live_notes_use_the_bus_meters_pan_and_master_without_moving_or_clicki
     audio.refresh(&mut state, &p);
     assert_eq!(state.beat, 0.);
     assert!(!state.playing);
-    assert!(block.chunks_exact(2).all(|s| s[1] == 0.));
+    assert!(block.as_chunks::<2>().0.iter().all(|s| s[1] == 0.));
     assert!(state.peaks[0] > 0.);
     let db = 10f32.powf(-6. / 20.);
     assert!((state.track_peaks[2][0] * db - state.track_peaks[0][0]).abs() < 1e-5);
@@ -112,8 +112,13 @@ fn live_unisons_release_independently_and_never_enter_a_wav_plan() {
         &wav::Progress::default(),
     )
     .unwrap();
-    for (pcm, sample) in bytes[44..].chunks_exact(2).zip(baseline.iter().flatten()) {
-        assert_eq!(pcm, i16::from_sample_(*sample).to_le_bytes());
+    for (pcm, sample) in bytes[44..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(baseline.iter().flatten())
+    {
+        assert_eq!(*pcm, i16::from_sample_(*sample).to_le_bytes());
     }
     audio.live.release(|h| h.trigger.connection == 1);
     device.write(&mut samples, 2, RATE);

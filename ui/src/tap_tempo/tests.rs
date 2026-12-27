@@ -2,21 +2,23 @@ use super::*;
 use egui::Event;
 
 fn studio() -> Studio {
-    let mut studio = Studio::default();
-    studio.doc = Some(Box::new(Document {
-        file: "example.velto".into(),
-        revision: 7,
-        source: String::new(),
-        error: None,
-        project: Some(velto_protocol::Project {
-            title: "Example".into(),
-            tempo: 108.,
-            meter: (4, 4),
-            bars: 4,
-            sections: vec![],
-            tracks: vec![],
-        }),
-    }));
+    let mut studio = Studio {
+        doc: Some(Box::new(Document {
+            file: "example.velto".into(),
+            revision: 7,
+            source: String::new(),
+            error: None,
+            project: Some(velto_protocol::Project {
+                title: "Example".into(),
+                tempo: 108.,
+                meter: (4, 4),
+                bars: 4,
+                sections: vec![],
+                tracks: vec![],
+            }),
+        })),
+        ..Default::default()
+    };
     studio
         .extensions
         .registry

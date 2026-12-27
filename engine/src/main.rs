@@ -31,7 +31,7 @@ enum Call {
     Request {
         connection: u64,
         source: &'static str,
-        request: api::Command,
+        request: Box<api::Command>,
         response: mpsc::Sender<String>,
     },
     Disconnect(u64),
@@ -46,7 +46,7 @@ impl Call {
                 request,
                 response,
             } => {
-                let _ = response.send(session.dispatch_from(connection, request, source));
+                let _ = response.send(session.dispatch_from(connection, *request, source));
             }
             Call::Disconnect(connection) => session.disconnect(connection),
         }
@@ -118,7 +118,7 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>, id: u64) {
                     if tx
                         .send(Call::Request {
                             connection: id,
-                            request,
+                            request: Box::new(request),
                             source,
                             response,
                         })
