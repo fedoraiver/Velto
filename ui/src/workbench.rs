@@ -176,10 +176,19 @@ impl Studio {
         doc: &Document,
         ctx: &Context,
     ) -> Option<Value> {
+        self.execute_at(action, doc, ctx, None)
+    }
+    pub(super) fn execute_at(
+        &mut self,
+        action: Action,
+        doc: &Document,
+        ctx: &Context,
+        target: Option<&Status>,
+    ) -> Option<Value> {
         if common_edits::handles(action) {
             return self.common_edit(action, doc);
         }
-        let s = &self.state;
+        let s = target.unwrap_or(&self.state);
         let rev = doc.revision;
         if action.id().starts_with("curve.") {
             if self.desktop.workspace.disabled.contains(&Panel::Curves) {
