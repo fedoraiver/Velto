@@ -146,11 +146,11 @@ pub enum Command {
         pan: Option<f32>,
     },
     #[schemars(
-        description = "Read a track or bound plugin address from query entity parameters. Only tracks accept a zero-based project beat. No audio or project changes."
+        description = "Read a track, send, media clip or bound plugin address from query entity parameters. Track and clip automation accept a zero-based project beat. No audio or project changes."
     )]
     GetParameter { address: String, beat: Option<f64> },
     #[schemars(
-        description = "Set a writable track, send or plugin address from query entity parameters. Use a number, integer, Boolean, enum choice, string or ordered curve [{id,x,y}] per descriptor. Only track gain (dB) and pan (-1 to 1) accept record_at in project beats. Batch plugin writes for one bound instance separately."
+        description = "Set a writable track, send, media clip or plugin address from query entity parameters. Use a number, integer, Boolean, enum choice, string ordered curve [{id,x,y}] or clip envelope [{id,seconds,gain_db,curve}] per descriptor. Only track gain (dB), pan (-1 to 1) and clip gain (dB) accept record_at in project beats. Batch plugin writes for one bound instance separately."
     )]
     SetParameter {
         revision: u64,
@@ -159,7 +159,7 @@ pub enum Command {
         record_at: Option<f64>,
     },
     #[schemars(
-        description = "Add, update or delete a gain or pan point. Add requires beat and value. Update and delete require point_id. Beats run from zero through project end. The outgoing curve is linear (default) or hold."
+        description = "Add, update or delete a track gain, pan or media clip gain point. Add requires project beat and value. Update and delete require point_id. For clips, use a beat inside the placement including its end. The outgoing curve is linear (default) or hold."
     )]
     EditAutomation(AutomationEdit),
     #[schemars(
@@ -204,7 +204,7 @@ pub enum Command {
     )]
     CheckMedia { revision: u64, id: Option<String> },
     #[schemars(
-        description = "Add, move, duplicate, resize, transpose, split, trim or delete a clip instance. Omit clip for add. Supply media_id to place a region at native speed. Move preserves its duration in seconds. Transpose only applies to MIDI. Split at a project beat or give the left length. Trim retains [start,end) within the clip."
+        description = "Edit one clip by ID or UID. Omit clip for add. Supply media_id to place media. Trim [start,end) in project beats, extending media up to source bounds. Slip changes only the absolute source offset. Crossfade two overlapping media clips. Add, update or duplicate with per-instance settings. Transpose only MIDI. Split at a beat or give the left length. One undo step, batchable with transaction."
     )]
     EditClip(ClipEdit),
     #[schemars(
@@ -565,6 +565,12 @@ pub struct MediaEdit {
     pub id: String,
     pub path: Option<String>,
     pub duration_seconds: Option<f64>,
+    #[schemars(
+        description = "Declared frames per second, 1 to 768000. Supply with frames instead of duration_seconds."
+    )]
+    pub sample_rate: Option<u32>,
+    #[schemars(description = "Declared source frame count. Source interval is [0, frames).")]
+    pub frames: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
@@ -576,6 +582,8 @@ pub enum ClipAction {
     Delete,
     Split,
     Trim,
+    Slip,
+    Crossfade,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -588,13 +596,39 @@ pub struct ClipEdit {
     #[schemars(description = "Existing project media ID. Only for add. Omit for a MIDI clip.")]
     pub media_id: Option<String>,
     #[schemars(
-        description = "Nonnegative source offset in seconds for media add, update or duplicate."
+        description = "Absolute nonnegative source offset in seconds for media add, update, duplicate or slip."
     )]
     pub offset_seconds: Option<f64>,
     #[schemars(
         description = "Native media duration in seconds for add, update or duplicate instead of length or bars. Add defaults to the remaining declared source duration or one bar if unknown."
     )]
     pub duration_seconds: Option<f64>,
+    #[schemars(
+        description = "Absolute inclusive source frame instead of offset_seconds. Requires declared sample_rate and frames."
+    )]
+    pub offset_frames: Option<u64>,
+    #[schemars(
+        description = "Positive source frame count instead of duration_seconds, length or bars."
+    )]
+    pub duration_frames: Option<u64>,
+    #[schemars(description = "Base clip gain in dB, -90 to 12. Default 0.")]
+    pub gain_db: Option<f64>,
+    #[schemars(description = "Fade length in seconds from the left edge.")]
+    pub fade_in_seconds: Option<f64>,
+    #[schemars(description = "Fade length in seconds to the right edge.")]
+    pub fade_out_seconds: Option<f64>,
+    pub fade_in_shape: Option<crate::model::media::FadeShape>,
+    pub fade_out_shape: Option<crate::model::media::FadeShape>,
+    #[schemars(description = "Read the same interval backwards. Keep timeline bounds.")]
+    pub reverse: Option<bool>,
+    #[schemars(
+        description = "Replace local gain points in increasing seconds from the clip start. Empty clears."
+    )]
+    pub envelope: Option<Vec<crate::model::media::EnvelopePoint>>,
+    #[schemars(description = "Right placement ID or UID on the same track for crossfade.")]
+    pub other_clip: Option<String>,
+    #[schemars(description = "Shape of both crossfade edges, default equal_power.")]
+    pub shape: Option<crate::model::media::FadeShape>,
     #[schemars(description = "Zero-based project beat. For trim, the inclusive start.")]
     pub start: Option<f64>,
     #[schemars(description = "Exclusive project beat for trim.")]

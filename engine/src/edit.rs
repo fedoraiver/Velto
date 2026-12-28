@@ -4,6 +4,7 @@ mod curves;
 mod media;
 mod notes;
 pub mod parameters;
+mod regions;
 mod routing;
 mod time_map;
 

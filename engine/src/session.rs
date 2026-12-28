@@ -723,37 +723,7 @@ impl Session {
                 edit::property(&mut source, None, "tempo", &tempo.to_string());
                 self.save(source, Change::Edit)?;
             }
-            GetParameter { address, beat } => {
-                if address.starts_with("plugin:") {
-                    if beat.is_some() {
-                        return Err(invalid(
-                            "Offline plugin parameters do not support beat reads.",
-                        ));
-                    }
-                    return self.get_plugin_parameter(&address);
-                }
-                let project = self.project()?;
-                if beat.is_some_and(|b| !(0.0..=project.beats()).contains(&b)) {
-                    return Err(invalid("Beat out of project range."));
-                }
-                if let Some((track, send)) =
-                    crate::model::routing::SendRoute::resolve(project, &address)
-                {
-                    return Ok(
-                        json!({"revision":current,"parameter":send.describe(track),"beat":beat,"value":send.gain_db}),
-                    );
-                }
-                let (track, parameter) =
-                    crate::model::parameters::Parameter::resolve(project, &address)
-                        .ok_or_else(|| invalid("Unknown parameter address."))?;
-                let value = beat.map_or_else(
-                    || parameter.value(track),
-                    |b| parameter.at_project(project, track, b),
-                );
-                return Ok(
-                    json!({"revision":current, "parameter":parameter.describe(track),"beat":beat,"value":value}),
-                );
-            }
+            GetParameter { address, beat } => return self.get_parameter(&address, beat),
             SetParameter {
                 revision,
                 address,

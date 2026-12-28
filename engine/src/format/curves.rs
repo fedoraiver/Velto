@@ -32,8 +32,8 @@ impl Pending {
                 let target = r.word("curve target")?.to_owned();
                 let transform = CurveTransform {
                     id: r.id()?,
-                    from: r.number("Native range start", -8192., 8191.)?,
-                    to: r.number("Native range end", -8192., 8191.)?,
+                    from: r.number("Native range start", -8192., f64::MAX)?,
+                    to: r.number("Native range end", -8192., f64::MAX)?,
                 };
                 curves.instances.push(CurveInstance {
                     id,

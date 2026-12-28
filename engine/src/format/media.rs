@@ -1,0 +1,108 @@
+use super::{HashSet, Parsed, Reader};
+use crate::model::{
+    media::{EnvelopePoint, FadeShape, Region, Source},
+    parameters::Curve,
+};
+
+pub(super) fn source(r: &mut Reader, id: String) -> Parsed<Source> {
+    let path = r.text()?;
+    crate::media::validate_path(&path)?;
+    let mut source = Source {
+        id,
+        path,
+        duration_seconds: None,
+        sample_rate: None,
+        frames: None,
+        line: r.at,
+    };
+    if r.more() {
+        if r.rest.split_whitespace().next() == Some("frames") {
+            r.word("frames")?;
+            let frames = r.number("Source frame count", 1u64, (1u64 << 52) - 1)?;
+            let rate = r.number("Source sample rate", 1u32, 768000)?;
+            source.sample_rate = Some(rate);
+            source.frames = Some(frames);
+            source.duration_seconds = Some(source.seconds(frames)?);
+        } else {
+            source.duration_seconds =
+                Some(r.number("Source duration in seconds", f64::EPSILON, f64::MAX)?);
+        }
+    }
+    Ok(source)
+}
+
+fn point(word: &str) -> Parsed<EnvelopePoint> {
+    let mut fields = word.split(':');
+    let error = "Expected id:seconds:gain_db:linear or id:seconds:gain_db:hold.";
+    let id = fields.next().ok_or(error)?.to_owned();
+    let seconds = fields.next().ok_or(error)?.parse().map_err(|_| error)?;
+    let gain_db = fields.next().ok_or(error)?.parse().map_err(|_| error)?;
+    let curve = match fields.next() {
+        Some("linear") => Curve::Linear,
+        Some("hold") => Curve::Hold,
+        _ => return Err(error.into()),
+    };
+    if fields.next().is_some() {
+        return Err(error.into());
+    }
+    Ok(EnvelopePoint {
+        id,
+        seconds,
+        gain_db,
+        curve,
+    })
+}
+
+pub(super) fn option<'a>(
+    r: &mut Reader<'a>,
+    key: &'a str,
+    region: &mut Region,
+    seen: &mut HashSet<&'a str>,
+    count: &mut usize,
+) -> Parsed<()> {
+    if !seen.insert(key) {
+        return Err(format!("Duplicate media option '{key}'."));
+    }
+    let edits = &mut region.edits;
+    match key {
+        "gain_db" => edits.gain_db = r.number("Clip gain in dB", -90., 12.)?,
+        "fade_in_seconds" => edits.fade_in_seconds = r.number("Fade in seconds", 0., f64::MAX)?,
+        "fade_out_seconds" => {
+            edits.fade_out_seconds = r.number("Fade out seconds", 0., f64::MAX)?
+        }
+        "fade_in_shape" | "fade_out_shape" => {
+            let shape = match r.word("fade shape")? {
+                "linear" => FadeShape::Linear,
+                "equal_power" => FadeShape::EqualPower,
+                "s_curve" => FadeShape::SCurve,
+                _ => return Err("Use linear, equal_power or s_curve.".into()),
+            };
+            if key == "fade_in_shape" {
+                edits.fade_in_shape = shape
+            } else {
+                edits.fade_out_shape = shape
+            }
+        }
+        "reverse" => {
+            edits.reverse = r
+                .word("reverse")?
+                .parse()
+                .map_err(|_| "Use true or false for reverse.")?
+        }
+        "envelope" => {
+            for value in r.word("envelope points")?.split(',') {
+                *count += 1;
+                if *count > crate::model::curves::MAX_POINTS {
+                    return Err("Project exceeds the limit of 20,000 automation points.".into());
+                }
+                edits.envelope.push(point(value)?);
+            }
+        }
+        _ if key.starts_with("x_") && crate::model::identifier(key) => {
+            let value = r.word("extension value")?;
+            edits.extensions.insert(key.into(), value.into());
+        }
+        _ => return Err(format!("Unknown or duplicate media option '{key}'.")),
+    }
+    Ok(())
+}

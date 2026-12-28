@@ -8,7 +8,7 @@ use std::path::Path;
 
 // The path can contain // inside quotes. Only touch the quoted token, or
 // the whole declaration when a duration changes or a reference is removed.
-fn replace(text: &mut Text, source: &Source, path: Option<&str>, duration: Option<f64>) {
+fn replace(text: &mut Text, source: &Source, path: Option<&str>, bound: Option<String>) {
     let line = source.line;
     let row = text.lines[line];
     let start = row.find('"').unwrap();
@@ -16,10 +16,8 @@ fn replace(text: &mut Text, source: &Source, path: Option<&str>, duration: Optio
     let body_end = end + row[end..].split("//").next().unwrap().trim_end().len();
     let mut updated = row.to_owned();
     if let Some(path) = path {
-        if let Some(seconds) = duration
-            && Some(seconds) != source.duration_seconds
-        {
-            updated.replace_range(end..body_end, &format!(" {seconds}"));
+        if let Some(bound) = bound {
+            updated.replace_range(end..body_end, &format!(" {bound}"));
         }
         if path != source.path {
             updated.replace_range(start..end, &quoted(path));
@@ -40,7 +38,11 @@ pub fn media(project: &Project, source: &str, e: MediaEdit) -> Result<Edit, Stri
         return Err("Expected a valid media identifier.".into());
     }
     if e.action == Delete {
-        if e.path.is_some() || e.duration_seconds.is_some() {
+        if e.path.is_some()
+            || e.duration_seconds.is_some()
+            || e.sample_rate.is_some()
+            || e.frames.is_some()
+        {
             return Err("Delete accepts only a media ID.".into());
         }
         let old = previous.ok_or("Unknown media ID.")?;
@@ -54,15 +56,24 @@ pub fn media(project: &Project, source: &str, e: MediaEdit) -> Result<Edit, Stri
         }
         replace(&mut text, old, None, None);
     } else {
+        let bound = match (e.frames, e.sample_rate, e.duration_seconds) {
+            (None, None, Some(seconds))
+                if previous
+                    .is_some_and(|p| p.frames.is_none() && p.duration_seconds == Some(seconds)) =>
+            {
+                None
+            }
+            (None, None, seconds) => seconds.map(|n| n.to_string()),
+            (Some(frames), Some(rate), None) => Some(format!("frames {frames} {rate}")),
+            _ => return Err("Supply frames with sample_rate instead of duration_seconds.".into()),
+        };
         let path = e.path.ok_or("Specify a media path.")?;
         media::validate_path(&path)?;
         if e.action == Add {
             if previous.is_some() {
                 return Err("Media ID already exists.".into());
             }
-            let seconds = e
-                .duration_seconds
-                .map_or(String::new(), |s| format!(" {s}"));
+            let seconds = bound.map_or(String::new(), |s| format!(" {s}"));
             text.insert(
                 project.tracks[0].line,
                 format!("media {} {}{seconds}{}", e.id, quoted(&path), text.newline),
@@ -72,7 +83,7 @@ pub fn media(project: &Project, source: &str, e: MediaEdit) -> Result<Edit, Stri
                 &mut text,
                 previous.ok_or("Unknown media ID.")?,
                 Some(&path),
-                e.duration_seconds,
+                bound,
             );
         }
     }

@@ -1,7 +1,8 @@
 //! Velto 1. Read one complete revision, then resolve references before publishing it.
 mod curves;
+mod media;
 mod time_map;
-use crate::model::media::{Region, Source};
+use crate::model::media::Region;
 use crate::model::parameters::{Curve, Parameter, Point};
 use crate::model::routing::{Insert, MAX_INSERT_FRAMES, MAX_INSERTS, MAX_SENDS, SendRoute, Tap};
 use crate::model::{BeatRange, Clip, Note, Project, Sound, Track};
@@ -518,8 +519,10 @@ fn track(
                     return Err(format!("Duplicate clip ID '{id}' in this track."));
                 }
                 let start = r.bar_beat(bars)?;
-                let media = if key == "media_clip" {
+                let mut options = HashSet::new();
+                let mut media = if key == "media_clip" {
                     Some(Region {
+                        edits: Default::default(),
                         source: r.id()?,
                         offset_seconds: r.number("Source offset in seconds", 0., f64::MAX)?,
                         duration_seconds: r.number(
@@ -554,6 +557,15 @@ fn track(
                                 return Err("Use origin_track:origin_clip for a clip UID.".into());
                             }
                             uid = Some(value.to_owned());
+                        }
+                        other if media.is_some() => {
+                            media::option(
+                                r,
+                                other,
+                                media.as_mut().unwrap(),
+                                &mut options,
+                                point_count,
+                            )?;
                         }
                         other => {
                             return Err(format!("Unknown or duplicate clip option '{other}'."));
@@ -665,19 +677,7 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
                 if sources.len() > 4096 {
                     return Err("Project exceeds the limit of 4,096 media references.".into());
                 }
-                let path = r.text()?;
-                crate::media::validate_path(&path)?;
-                let duration_seconds = if r.more() {
-                    Some(r.number("Source duration in seconds", f64::EPSILON, f64::MAX)?)
-                } else {
-                    None
-                };
-                project.media.push(Source {
-                    id,
-                    path,
-                    duration_seconds,
-                    line: r.at,
-                });
+                project.media.push(media::source(r, id)?);
             }
             Some("section") => {
                 let bar = r.number("Section start bar", 1, project.bars)?;
@@ -747,6 +747,7 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
             }
             let start = project.position_beat(p.start.0, p.start.1)?;
             if let Some(region) = p.media {
+                region.edits.validate()?;
                 let index = sources
                     .get(&region.source)
                     .ok_or_else(|| format!("Unknown media source '{}'.", region.source))?;

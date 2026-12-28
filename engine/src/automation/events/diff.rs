@@ -75,6 +75,14 @@ fn clips(p: Option<&Project>) -> impl Iterator<Item = (&str, (&str, &Clip))> + C
     tracks(p).flat_map(|(id, (_, t))| t.clips.iter().map(move |c| (c.uid.as_str(), (id, c))))
 }
 
+fn media(
+    p: Option<&Project>,
+) -> impl Iterator<Item = (&str, &crate::model::media::Source)> + Clone {
+    p.into_iter()
+        .flat_map(|p| &p.media)
+        .map(|s| (s.id.as_str(), s))
+}
+
 fn same_track((i, a): (usize, &Track), (j, b): (usize, &Track)) -> bool {
     i == j
         && a.name == b.name
@@ -107,11 +115,20 @@ impl Runtime {
     pub(in crate::session) fn compare_project(&mut self, old: Option<&Project>, new: &Project) {
         let new = Some(new);
         let tracks = compare(tracks(old), tracks(new), same_track);
+        let media = compare(media(old), media(new), |a, b| {
+            a.path == b.path
+                && a.duration_seconds == b.duration_seconds
+                && a.sample_rate == b.sample_rate
+                && a.frames == b.frames
+        });
         let clips = compare(clips(old), clips(new), same_clip);
         let notes = compare(notes(old), notes(new), |a, b| a == b);
         self.delta.clear();
         if let Some(data) = tracks.summary() {
             self.delta.push(("track", data));
+        }
+        if let Some(data) = media.summary() {
+            self.delta.push(("media", data));
         }
         if let Some(data) = clips.summary() {
             self.delta.push(("clip", data));

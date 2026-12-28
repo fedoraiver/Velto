@@ -265,6 +265,16 @@ class Transaction:
         self.edit("edit_note", action="add", track=track, clip=clip, start=start,
                   midi=midi, length=length, velocity=velocity)
 
+    def edit_media(self, action, id, **fields):
+        """Propose a reference edit. No access to the referenced file is required."""
+        self.edit("edit_media", action=action, id=id, **fields)
+
+    def edit_clip(self, track, action, *, clip=None, **fields):
+        """Use a placement UID or local ID. Omit clip when adding a placement."""
+        if clip is not None:
+            fields["clip"] = clip
+        self.edit("edit_clip", track=track, action=action, **fields)
+
     def set_parameter(self, address, value, *, record_at=None):
         fields = {} if record_at is None else {"record_at": record_at}
         self.edit("set_parameter", address=address, value=value, **fields)
@@ -323,6 +333,12 @@ class Context(Snapshot):
         if "project" not in self:
             raise PermissionError("Time conversion requires project.read and a valid project.")
         return _read("time/convert", position)
+
+    def get_parameter(self, address, *, beat=None):
+        """Read a base or evaluated value at this invocation's project revision."""
+        if "project" not in self:
+            raise PermissionError("Parameter reads require project.read and a valid project.")
+        return _read("parameter/get", {"address": address, "beat": beat})
 
     def sample_curve(self, address, **position):
         """Sample at a project beat or velocity note_id on the invocation revision."""

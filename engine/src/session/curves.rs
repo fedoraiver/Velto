@@ -37,6 +37,14 @@ pub(super) fn sample(project: &Project, revision: u64, query: CurveQuery) -> Res
         (_, Some(b), None) if (0.0..=project.beats()).contains(&b) => {
             let value = match target {
                 Target::Parameter { parameter, .. } => parameter.at_project(project, track, b),
+                Target::Clip { parameter, .. } => {
+                    let (_, clip, _) =
+                        crate::model::media::ClipParameter::resolve(project, &address)
+                            .ok_or("Unknown media clip.")?;
+                    parameter
+                        .at_project(project, clip, b)
+                        .ok_or("Unknown clip parameter.")?
+                }
                 _ => json!(project.curves.at(&address, b)),
             };
             (b, value)

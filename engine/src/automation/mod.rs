@@ -26,6 +26,7 @@ const TOPICS: &[&str] = &[
     "track",
     "note",
     "clip",
+    "media",
     "selection",
     "transport",
     "focus",

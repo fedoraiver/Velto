@@ -22,6 +22,7 @@ pub(super) struct Binding {
     channel: u8,
     controller: u8,
     mock: String,
+    clip_address: String,
     target: String,
     source: String,
     start: f64,
@@ -57,7 +58,7 @@ impl Binding {
             self.length = i.length;
             self.from = i.transform.from;
             self.to = i.transform.to;
-            let t = Target::parse(&i.target).unwrap();
+            let t = project.curve_target(&i.target).unwrap();
             self.track = t.track().into();
             self.kind = match t {
                 Target::Parameter { parameter, .. } => usize::from(parameter.key() == "pan"),
@@ -79,6 +80,10 @@ impl Binding {
                     self.channel = channel;
                     5
                 }
+                Target::Clip { .. } => {
+                    self.clip_address = i.target.clone();
+                    7
+                }
                 Target::Mock { parameter, .. } => {
                     self.mock = parameter.into();
                     6
@@ -97,6 +102,7 @@ impl Binding {
             3 => format!("midi:{t}:{ch}:cc:{}", self.controller),
             4 => format!("midi:{t}:{ch}:pitch_bend"),
             5 => format!("midi:{t}:{ch}:channel_pressure"),
+            7 => self.clip_address.clone(),
             _ => format!("mock:{t}:{}", self.mock),
         }
     }
@@ -168,6 +174,7 @@ impl Binding {
             "Pitch bend",
             "Channel pressure",
             "Mock parameter",
+            "Media clip",
         ];
         ui.horizontal(|ui| {
             ComboBox::from_id_salt("track")
@@ -202,6 +209,30 @@ impl Binding {
             });
         } else if self.kind == 6 {
             ui.text_edit_singleline(&mut self.mock);
+        } else if self.kind == 7 {
+            let track = project.tracks.iter().find(|track| track.id == self.track);
+            let choices = || {
+                track
+                    .into_iter()
+                    .flat_map(|track| &track.clips)
+                    .filter(|clip| clip.media.is_some())
+                    .flat_map(|clip| {
+                        velto_protocol::media::ClipParameter::ALL
+                            .into_iter()
+                            .filter(|p| p.domain().is_some())
+                            .map(move |p| p.address(&clip.uid))
+                    })
+            };
+            if !choices().any(|s| s == self.clip_address) {
+                self.clip_address = choices().next().unwrap_or_default();
+            }
+            ComboBox::from_id_salt("clip-parameter")
+                .selected_text(&self.clip_address)
+                .show_ui(ui, |ui| {
+                    for address in choices() {
+                        ui.selectable_value(&mut self.clip_address, address.clone(), address);
+                    }
+                });
         }
         let address = self.address();
         let Ok(target) = project.curve_target(&address) else {

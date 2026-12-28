@@ -8,14 +8,14 @@
   en: fe95ea74e879b19a
   zh: 2f31f8801b8d8280
 /velto/a-complete-velto-1-project:
-  en: 2d787cb9ff65a7c4
-  zh: 6486c5a3110001f6
+  en: 4cf4c206209a10d1
+  zh: 2ae32d131bab769d
 /velto/one-operation-across-three-clients:
   en: a400f891756e2fe8
   zh: a344c6747461a790
 /velto/one-operation-across-three-clients/operation-reference:
-  en: fdf40f087da1aff2
-  zh: 207ac5861a465330
+  en: 4aad4d707d6235e7
+  zh: fb7b7523eeff26f5
 /velto/one-operation-across-three-clients/project-identity:
   en: 451efd976c8e1663
   zh: 07d8343d4d7940c7
@@ -44,14 +44,17 @@
   en: 50200def5d5f3107
   zh: 993b1db1dfb85de0
 /velto/one-operation-across-three-clients/editing-the-arrangement-and-routing-audio:
-  en: 49dffe03844c2599
-  zh: 0a70c0130f2c665f
+  en: 8e6ed884a8bbc969
+  zh: eef79babdbf34c2d
 /velto/one-operation-across-three-clients/sends-sidechains-and-insert-order:
   en: 1945f8b9255f8c27
   zh: 7ec768c7907a9ed7
 /velto/one-operation-across-three-clients/media-references-and-clips:
   en: 0749f3f76857e284
   zh: c7b0a99dd5aef22e
+/velto/one-operation-across-three-clients/non-destructive-media-edits:
+  en: f109199fc8f19515
+  zh: 4d14cdf44ef4a7ba
 /velto/one-operation-across-three-clients/previewing-and-committing-a-batch:
   en: 1bafdac587a271ec
   zh: da661d87eb0eb10c

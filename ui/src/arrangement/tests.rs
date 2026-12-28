@@ -308,6 +308,7 @@ fn media_move_uses_native_duration_and_disables_midi_tools() {
     clip.pattern_line = 0;
     clip.notes.clear();
     clip.media = Some(velto_protocol::media::Region {
+        edits: Default::default(),
         source: "mic".into(),
         offset_seconds: 2.,
         duration_seconds: 2.,

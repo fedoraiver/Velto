@@ -20,6 +20,7 @@ pub enum ParameterValue {
     Switch(bool),
     Text(String),
     Points(Vec<CurvePoint>),
+    Envelope(Vec<crate::media::EnvelopePoint>),
 }
 
 impl ParameterValue {
@@ -155,9 +156,12 @@ pub enum Parameter {
     Solo,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Curve {
+    #[default]
     Linear,
     Hold,
 }

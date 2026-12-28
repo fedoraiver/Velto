@@ -5,31 +5,7 @@ use crate::{
     model::{BeatRange, Clip, Note, Project, Track},
 };
 
-fn media_row(project: &Project, id: &str, beat: f64, region: &Region) -> String {
-    format!(
-        "media_clip {id} {} {} {} {}",
-        project_position(project, beat),
-        region.source,
-        region.offset_seconds,
-        region.duration_seconds
-    )
-}
-
-fn media_slice(
-    project: &Project,
-    clip: &Clip,
-    start: f64,
-    end: f64,
-    id: &str,
-) -> Result<String, String> {
-    let region = clip
-        .media
-        .as_ref()
-        .unwrap()
-        .excerpt(project, clip.start, BeatRange { start, end })
-        .ok_or("Media interval is too short.")?;
-    Ok(media_row(project, id, start, &region))
-}
+use super::regions;
 
 fn media_duration(
     project: &Project,
@@ -121,9 +97,9 @@ fn split(
     if clip.media.is_some() {
         let at = clip.start + cut;
         let right_id = clip_id(project, track);
-        let mut left = media_slice(project, clip, clip.start, at, &clip.id)?;
+        let mut left = regions::slice(project, clip, clip.start, at, &clip.id, true)?;
         left.push_str(&uid_suffix(clip, track, &clip.id));
-        let right = media_slice(project, clip, at, clip.start + clip.length, &right_id)?;
+        let right = regions::slice(project, clip, at, clip.start + clip.length, &right_id, true)?;
         text.replace(clip.line, &left);
         text.insert(clip.line + 1, format!("  {right}{}", text.newline));
         return Ok(text.finish(Some((track.id.clone(), Some(right_id)))));
@@ -183,7 +159,7 @@ pub fn place_pattern(
 pub fn clip(
     project: &Project,
     source: &str,
-    edit: ClipEdit,
+    mut edit: ClipEdit,
     reserved: &std::collections::HashSet<String>,
 ) -> Result<Edit, String> {
     use ClipAction::*;
@@ -197,23 +173,52 @@ pub fn clip(
         edit.bars.is_some(),
         edit.length.is_some(),
         edit.duration_seconds.is_some(),
+        edit.duration_frames.is_some(),
     ]
     .into_iter()
     .filter(|v| *v)
     .count()
         > 1
     {
-        return Err("Specify one of bars, length or duration_seconds.".into());
+        return Err("Specify one of bars, length, duration_frames or duration_seconds.".into());
     }
     if edit.media_id.is_some() && edit.action != Add {
         return Err("Only add accepts media_id.".into());
     }
-    let seconds = edit.offset_seconds.is_some() || edit.duration_seconds.is_some();
+    let seconds = edit.offset_seconds.is_some()
+        || edit.duration_seconds.is_some()
+        || edit.offset_frames.is_some()
+        || edit.duration_frames.is_some();
     if seconds
-        && (!matches!(edit.action, Add | Update | Duplicate)
+        && (!matches!(edit.action, Add | Update | Duplicate | Slip)
             || edit.action == Add && edit.media_id.is_none())
     {
-        return Err("Source seconds require a media add, update or duplicate.".into());
+        return Err("Source positions require media add, update, duplicate or slip.".into());
+    }
+    let existing = if edit.action == Add {
+        None
+    } else {
+        Some(find_clip(
+            track,
+            edit.clip.as_deref().ok_or("Specify a clip ID.")?,
+        )?)
+    };
+    let media_id = edit
+        .media_id
+        .as_ref()
+        .or_else(|| existing?.media.as_ref().map(|r| &r.source));
+    regions::check(&edit, media_id.is_some())?;
+    let media_source = media_id
+        .map(|id| {
+            project
+                .media
+                .iter()
+                .find(|m| &m.id == id)
+                .ok_or("Unknown media ID.")
+        })
+        .transpose()?;
+    if let Some(source) = media_source {
+        regions::frames(&mut edit, source)?;
     }
     let length_at = |beat: f64| {
         edit.length.or_else(|| {
@@ -246,12 +251,7 @@ pub fn clip(
         }
         let id = clip_id(project, track);
         let beat = edit.start.unwrap_or(0.);
-        if let Some(media_id) = edit.media_id.as_ref() {
-            let source = project
-                .media
-                .iter()
-                .find(|m| &m.id == media_id)
-                .ok_or("Unknown media ID.")?;
+        if let Some(source) = media_source {
             let offset_seconds = edit.offset_seconds.unwrap_or(0.);
             let duration_seconds =
                 media_duration(project, beat, length_at(beat), edit.duration_seconds)?
@@ -260,12 +260,14 @@ pub fn clip(
                         let end = (beat + f64::from(project.meter_at(beat).0)).min(project.beats());
                         project.seconds_at(end) - project.seconds_at(beat)
                     });
-            let region = Region {
+            let mut region = Region {
+                edits: Default::default(),
                 source: source.id.clone(),
                 offset_seconds,
                 duration_seconds,
             };
-            let row = media_row(project, &id, beat, &region);
+            regions::apply(&edit, &mut region)?;
+            let row = regions::row(project, &id, beat, &region);
             text.insert(text.end(track.line), format!("  {row}{}", text.newline));
             return Ok(text.finish(Some((edit.track, Some(id)))));
         }
@@ -278,7 +280,10 @@ pub fn clip(
         );
         return Ok(text.finish(Some((edit.track, Some(id)))));
     }
-    let clip = find_clip(track, edit.clip.as_deref().ok_or("Specify a clip ID.")?)?;
+    let clip = existing.unwrap();
+    if edit.action == Crossfade {
+        return regions::crossfade(text, project, track, clip, &edit);
+    }
     if clip.media.is_some() && edit.transpose.is_some() || clip.media.is_none() && seconds {
         return Err("Transpose applies only to MIDI. Source seconds apply only to media.".into());
     }
@@ -308,14 +313,19 @@ pub fn clip(
             end = clip.start + clip.length;
         }
         let range = BeatRange { start, end };
-        if length.is_some() || start < clip.start || !range.within(clip.start + clip.length) {
+        let valid = if clip.media.is_some() {
+            range.within(project.beats()) && range.overlaps(clip.start, clip.length)
+        } else {
+            start >= clip.start && range.within(clip.start + clip.length)
+        };
+        if length.is_some() || !valid {
             return Err(
-                "Trim requires a nonempty [start,end) within the clip and no length.".into(),
+                "Trim requires a nonempty overlapping [start,end) and no length. Only media can extend.".into(),
             );
         }
         if start != clip.start || end != clip.start + clip.length {
             if clip.media.is_some() {
-                let mut row = media_slice(project, clip, start, end, &clip.id)?;
+                let mut row = regions::slice(project, clip, start, end, &clip.id, false)?;
                 row.push_str(&uid_suffix(clip, track, &clip.id));
                 text.replace(clip.line, &row);
                 return Ok(text.finish(Some((track.id.clone(), Some(clip.id.clone())))));
@@ -358,7 +368,8 @@ pub fn clip(
     let original = code(text.lines[clip.line]);
     let old = without_uid(original);
     let mut placement = if let Some(region) = &clip.media {
-        let next = Region {
+        let mut next = Region {
+            edits: region.edits.clone(),
             source: region.source.clone(),
             offset_seconds: edit.offset_seconds.unwrap_or(region.offset_seconds),
             duration_seconds: media_duration(
@@ -369,10 +380,11 @@ pub fn clip(
             )?
             .unwrap_or(region.duration_seconds),
         };
+        regions::apply(&edit, &mut next)?;
         if !duplicate && !moved && start == clip.start && next == *region {
             return Ok(text.finish(Some((track.id.clone(), Some(id)))));
         }
-        media_row(project, &id, start, &next)
+        regions::row(project, &id, start, &next)
     } else if length != clip.length || shift != 0 {
         let mut notes = excerpt(clip, 0., length);
         for n in notes.iter_mut().flatten() {
