@@ -6,7 +6,11 @@ use super::{
 use crate::{
     edit::{quoted, write_curves},
     format::MAX_NOTES,
-    model::{Project, curves::MAX_POINTS, time_map::Curve},
+    model::{
+        Project,
+        curves::MAX_POINTS,
+        time_map::{Curve, Grouping},
+    },
 };
 use midly::{
     Format, MetaMessage as Meta, MidiMessage, Timing,
@@ -37,26 +41,43 @@ fn map(
     title: String,
     ppq: u64,
     end: u64,
-    mut meters: BTreeMap<u64, (u32, u32)>,
+    mut meters: BTreeMap<u64, ((u32, u32), u8)>,
+    mut groupings: BTreeMap<u64, Grouping>,
     mut tempos: BTreeMap<u64, u32>,
 ) -> Result<Project, String> {
     let bpm = |us| 60_000_000. / f64::from(us);
+    let mut grouping = |tick, (n, d): (u32, u32), clocks: u8| -> Result<Grouping, String> {
+        if let Some(grouping) = groupings.remove(&tick) {
+            grouping.validate(n)?;
+            return Ok(grouping);
+        }
+        let unit = 96 / d;
+        let width = u32::from(clocks) / unit;
+        let mut grouping = Grouping::default();
+        if width > 1 && width * unit == u32::from(clocks) && n.is_multiple_of(width) {
+            grouping.groups = vec![width as u8; (n / width) as usize];
+        }
+        Ok(grouping)
+    };
+    let (initial, clocks) = meters.remove(&0).unwrap_or(((4, 4), 24));
     let mut p = Project {
         title,
         id: String::new(),
         id_persisted: false,
         bars: 4096,
         tempo: bpm(tempos.remove(&0).unwrap_or(500_000)),
-        meter: meters.remove(&0).unwrap_or((4, 4)),
+        meter: initial,
         time_map: Default::default(),
         curves: Default::default(),
         media: Default::default(),
         sections: vec![],
         tracks: vec![],
     };
+    p.time_map.initial_grouping = grouping(0, initial, clocks)?;
     let (mut first, mut start, mut meter) = (1, 0, p.meter);
-    for (tick, next) in meters {
-        if next == meter {
+    for (tick, (next, clocks)) in meters {
+        let next_grouping = grouping(tick, next, clocks)?;
+        if next == meter && &next_grouping == p.grouping_at(p.bar_start(first as u32)) {
             continue;
         }
         let units = (tick - start) * u64::from(meter.1);
@@ -68,9 +89,12 @@ fn map(
         if first > 4096 {
             return Err("MIDI arrangement exceeds 4096 bars.".into());
         }
-        p.push_meter(format!("meter{first}"), first as u32, next)?;
+        p.push_grouped_meter(format!("meter{first}"), first as u32, next, next_grouping)?;
         start = tick;
         meter = next;
+    }
+    if !groupings.is_empty() {
+        return Err("Velto group metadata requires a matching MIDI time signature.".into());
     }
     let bars = first - 1
         + ((end - start) * u64::from(meter.1))
@@ -110,6 +134,7 @@ impl FileData {
         };
         let mut title = String::from("MIDI import");
         let (mut tempos, mut meters) = (BTreeMap::new(), BTreeMap::new());
+        let mut groupings = BTreeMap::new();
         let mut lanes = Vec::new();
         let mut end = 0;
         let (mut track_count, mut events, mut note_count, mut controls) = (0, 0, 0, 0);
@@ -143,11 +168,32 @@ impl FileData {
                         }
                         tempos.insert(tick, value);
                     }
-                    Metadata(Meta::TimeSignature(n, d, ..)) => {
+                    Metadata(Meta::TimeSignature(n, d, clocks, _)) => {
                         if !(1..=32).contains(&n) || d > 4 {
                             return Err("Unsupported MIDI time signature.".into());
                         }
-                        meters.insert(tick, (n.into(), 1 << d));
+                        meters.insert(tick, ((n.into(), 1 << d), clocks));
+                    }
+                    Metadata(Meta::SequencerSpecific(data))
+                        if data.starts_with(super::time_map::GROUP_TAG) =>
+                    {
+                        let (&count, lengths) = data[super::time_map::GROUP_TAG.len()..]
+                            .split_first()
+                            .ok_or("Missing MIDI group count.")?;
+                        if count > 32
+                            || lengths.len() < count as usize
+                            || lengths.len() - count as usize > 32
+                        {
+                            return Err("Invalid MIDI group count.".into());
+                        }
+                        let (groups, accents) = lengths.split_at(count as usize);
+                        let value = Grouping {
+                            groups: groups.to_vec(),
+                            accents: accents.to_vec(),
+                        };
+                        if groupings.insert(tick, value).is_some() || groupings.len() > 4096 {
+                            return Err("Use one MIDI group message per bar.".into());
+                        }
                     }
                     Midi { channel, message } => {
                         let channel = channel.as_int() + 1;
@@ -232,7 +278,7 @@ impl FileData {
         if track_count != declared {
             return Err("MIDI track count does not match its header.".into());
         }
-        let map = map(title, ppq, end, meters, tempos)?;
+        let map = map(title, ppq, end, meters, groupings, tempos)?;
         Ok(Self { map, ppq, lanes })
     }
 
@@ -247,18 +293,19 @@ impl FileData {
         let p = &self.map;
         let beat = |tick: u64| p.beat_at_quarter(tick as f64 / self.ppq as f64);
         let mut text = format!(
-            "velto 1\ntitle {}\ntempo {}\nmeter {}/{}\nbars {}\n",
+            "velto 1\ntitle {}\ntempo {}\nmeter {}/{}{}\nbars {}\n",
             quoted(&p.title),
             p.tempo,
             p.meter.0,
             p.meter.1,
+            p.time_map.initial_grouping,
             p.bars
         );
         for m in &p.time_map.meters {
             writeln!(
                 text,
-                "meter_point {} {} {}/{}",
-                m.id, m.bar, m.meter.0, m.meter.1
+                "meter_point {} {} {}/{}{}",
+                m.id, m.bar, m.meter.0, m.meter.1, m.grouping
             )
             .unwrap();
         }

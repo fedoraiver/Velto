@@ -6,7 +6,7 @@ use crate::{
 };
 use egui::*;
 use serde_json::{Value, json};
-use velto_protocol::{Clip, Document, Status};
+use velto_protocol::{Clip, Document, Project, Status, time_map::Grouping};
 
 const ROWS: usize = 12;
 const DIVISIONS: [usize; 7] = [1, 2, 3, 4, 6, 8, 12];
@@ -30,15 +30,15 @@ impl Page {
         }
     }
 
-    fn controls(&mut self, ui: &mut Ui, bars: usize, zh: bool, theme: &Theme) {
+    fn controls(&mut self, ui: &mut Ui, first: usize, last: usize, zh: bool, theme: &Theme) {
         ui.horizontal_wrapped(|ui| {
             ui.label(tr(zh, "Bar"));
-            if ui.add_enabled(self.bar > 1, Button::new("<")).clicked() {
+            if ui.add_enabled(self.bar > first, Button::new("<")).clicked() {
                 self.bar -= 1;
             }
-            ui.add(DragValue::new(&mut self.bar).range(1..=bars).speed(0.1));
-            ui.colored_label(theme.muted, format!("/ {bars}"));
-            if ui.add_enabled(self.bar < bars, Button::new(">")).clicked() {
+            ui.add(DragValue::new(&mut self.bar).range(first..=last).speed(0.1));
+            ui.colored_label(theme.muted, format!("/ {last}"));
+            if ui.add_enabled(self.bar < last, Button::new(">")).clicked() {
                 self.bar += 1;
             }
             ui.separator();
@@ -65,11 +65,16 @@ impl Page {
         });
     }
 
-    fn grid(self, clip: &Clip, beats: usize) -> Grid {
-        let offset = ((self.bar - 1) * beats) as f64;
-        // A project bar can fill only part of the last pattern-local page.
-        let remaining = (clip.length - offset).min(beats as f64);
-        let columns = (remaining * self.division as f64).ceil().max(1.) as usize;
+    fn grid(self, clip: &Clip, project: &Project) -> Grid {
+        let start = project.bar_start(self.bar as u32);
+        let end = project.bar_start(self.bar as u32 + 1);
+        let division = self.division as f64;
+        // A partial first cell starts at the clip edge. Later cells stay on
+        // project subdivisions even when the placement is between beats.
+        let first_step = ((clip.start - start).max(0.) * division).floor() as usize;
+        let offset = start - clip.start + first_step as f64 / division;
+        let remaining = clip.length.min(end - clip.start) - offset;
+        let columns = (remaining * division - 1e-9).ceil().max(1.) as usize;
         let mut cells = vec![Cell::default(); columns * ROWS];
         // A fractional onset remains untouched when toggling a nearby grid point.
         for note in &clip.notes {
@@ -79,7 +84,11 @@ impl Page {
             else {
                 continue;
             };
-            let x = (note.start - offset) * self.division as f64;
+            let x = if offset < 0. && note.start == 0. {
+                0.
+            } else {
+                (note.start - offset) * division
+            };
             let on_grid = (x.round() - x).abs() <= 1e-7;
             let column = if on_grid { x.round() } else { x.floor() };
             if column < 0. || column >= columns as f64 {
@@ -95,6 +104,8 @@ impl Page {
         }
         Grid {
             page: self,
+            first_step,
+            grouping: project.grouping_at(start).clone(),
             length: clip.length,
             offset,
             columns,
@@ -119,6 +130,8 @@ struct Cell {
 
 struct Grid {
     page: Page,
+    first_step: usize,
+    grouping: Grouping,
     length: f64,
     columns: usize,
     offset: f64,
@@ -154,9 +167,11 @@ impl Grid {
         if cell.note_ids.is_empty() {
             cmd["action"] = json!("add");
             cmd["midi"] = json!(self.page.base as usize + row);
-            let start = self.offset + col as f64 / self.page.division as f64;
+            let division = self.page.division as f64;
+            let start = (self.offset + col as f64 / division).max(0.);
+            let end = (self.offset + (col + 1) as f64 / division).min(self.length);
             cmd["start"] = json!(start);
-            cmd["length"] = json!((0.5 / self.page.division as f64).min(self.length - start));
+            cmd["length"] = json!((0.5 / division).min(end - start));
             cmd["velocity"] = json!(if accent { 127 } else { self.page.velocity });
         } else if accent {
             cmd["action"] = json!("update");
@@ -261,7 +276,7 @@ impl Grid {
                         }
                         let background =
                             if matches!(t.canvas.grid, GridDetail::Off | GridDetail::Bars)
-                                || (col / self.page.division).is_multiple_of(2)
+                                || ((self.first_step + col) / self.page.division).is_multiple_of(2)
                             {
                                 t.raised
                             } else {
@@ -341,13 +356,20 @@ impl Grid {
                     if x + w < body.left() || x > body.right() {
                         continue;
                     }
-                    if col.is_multiple_of(self.page.division) {
+                    let step = self.first_step + col;
+                    if step.is_multiple_of(self.page.division) {
+                        let offset = (step / self.page.division) as u32;
+                        let grouped = Grouping::starts(&self.grouping.groups, offset);
+                        let accented = Grouping::starts(self.grouping.accent_lengths(), offset);
+                        if grouped && !matches!(t.canvas.grid, GridDetail::Off | GridDetail::Bars) {
+                            p.vline(x, body.y_range(), (1.5, t.muted));
+                        }
                         ruler.text(
                             pos2(x + 4., body.top() - header.y * 0.5),
                             Align2::LEFT_CENTER,
-                            col / self.page.division + 1,
+                            offset + 1,
                             FontId::monospace(t.font - 1.),
-                            t.muted,
+                            if accented { t.accent } else { t.muted },
                         );
                     }
                     if play == col as i32 {
@@ -382,15 +404,16 @@ pub fn draw(ui: &mut Ui, doc: &Document, s: &Status, zh: bool, t: &Theme) -> Opt
     let mut page = ui
         .data(|d| d.get_temp::<Page>(id))
         .unwrap_or_else(|| Page::new(clip));
-    let beats = project.meter.0 as usize;
-    let bars = (clip.length / beats as f64).ceil().max(1.) as usize;
-    page.bar = page.bar.clamp(1, bars);
-    page.controls(ui, bars, zh, t);
+    let first = project.bar_position(clip.start).0 as usize;
+    let (bar, pos) = project.bar_position(clip.start + clip.length);
+    let last = (bar as usize - usize::from(pos == 1.)).max(first);
+    page.bar = page.bar.clamp(first, last);
+    page.controls(ui, first, last, zh, t);
     ui.data_mut(|d| d.insert_temp(id, page));
     if doc.error.is_some() {
         ui.disable();
     }
-    let grid = page.grid(clip, beats);
+    let grid = page.grid(clip, project);
     let mut request = ui
         .push_id((id, page.base, page.division), |ui| {
             grid.draw(ui, s.beat - clip.start, doc.revision, zh, t)
@@ -422,7 +445,7 @@ mod tests {
             pattern: "eights".into(),
             line: 5,
             pattern_line: 9,
-            start: 24.,
+            start: 0.,
             length: 6.,
             notes: vec![
                 Note {
@@ -452,6 +475,11 @@ mod tests {
             ],
         }
     }
+    fn project(beats: u32) -> Project {
+        let mut project = crate::arrangement::tests::document().0.project.unwrap();
+        project.meter.0 = beats;
+        project
+    }
     #[test]
     fn toggles_are_relative_to_clip_and_respect_odd_meters_and_triplets() {
         let clip = clip();
@@ -460,7 +488,7 @@ mod tests {
             division: 3,
             ..Page::new(&clip)
         };
-        let grid = page.grid(&clip, 3);
+        let grid = page.grid(&clip, &project(3));
         assert_eq!(grid.columns, 9);
         assert!(grid.cells[0].between);
         let add = grid.edit(0, 0, false);
@@ -480,7 +508,7 @@ mod tests {
             bar: 2,
             ..Page::new(&clip)
         };
-        let grid = page.grid(&clip, 4);
+        let grid = page.grid(&clip, &project(4));
         assert_eq!(grid.columns, 5);
         let cmd = grid.edit(2, 4, false);
         assert_eq!(cmd["start"], 5.);
@@ -495,7 +523,7 @@ mod tests {
             base: 116,
             ..Page::new(&clip)
         };
-        let grid = page.grid(&clip, 3);
+        let grid = page.grid(&clip, &project(3));
         let add = grid.edit(11, grid.columns - 1, true);
         assert_eq!(add["midi"], 127);
         assert_eq!(add["start"], 5.75);
@@ -506,7 +534,7 @@ mod tests {
     fn clicking_a_pad_edits_the_corresponding_pitch_and_beat() {
         let clip = clip();
         let page = Page::new(&clip);
-        let grid = page.grid(&clip, 3);
+        let grid = page.grid(&clip, &project(3));
         let theme = Theme::default();
         let ctx = Context::default();
         let mut command = None;
@@ -623,7 +651,7 @@ mod tests {
     #[test]
     fn clear_stroke_keeps_off_grid_neighbors() {
         let clip = clip();
-        let grid = Page::new(&clip).grid(&clip, 4);
+        let grid = Page::new(&clip).grid(&clip, &project(4));
         assert!(grid.cells[12].between);
         assert_eq!(
             grid.stroke(0, 0, 12).unwrap(),

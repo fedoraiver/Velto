@@ -85,7 +85,12 @@ impl Click {
         let ticks = (0..p.beats() as u32)
             .map(|i| {
                 let beat = f64::from(i);
-                (p.frame_at(beat, rate), p.bar_position(beat).1 == 1.)
+                let offset = p.bar_position(beat).1 as u32 - 1;
+                let accents = p.grouping_at(beat).accent_lengths();
+                (
+                    p.frame_at(beat, rate),
+                    crate::model::time_map::Grouping::starts(accents, offset),
+                )
             })
             .collect();
         Self { ticks }
@@ -94,12 +99,12 @@ impl Click {
     fn sample(&self, frame: u64, rate: f64) -> f32 {
         // At most 131072 precomputed ticks. The first is always at frame zero.
         let next = self.ticks.partition_point(|&(at, _)| at <= frame);
-        let (at, downbeat) = self.ticks[next - 1];
+        let (at, accented) = self.ticks[next - 1];
         let age = (frame - at) as f64 / rate;
         if !(0.0..0.03).contains(&age) {
             return 0.;
         }
-        let (frequency, level) = if downbeat {
+        let (frequency, level) = if accented {
             (1600., 0.26)
         } else {
             (1100., 0.17)

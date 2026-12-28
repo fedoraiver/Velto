@@ -306,7 +306,6 @@ impl Canvas {
             row: track_height.clamp(38., 180.),
             keep_center: false,
             length: project.beats(),
-            bar: project.meter.0,
         };
         let mut t = ui
             .push_id("arrangement", |ui| {
@@ -314,7 +313,7 @@ impl Canvas {
                     .open(ui, geometry, doc.revision, grid, self.gestures, theme)
             })
             .inner?;
-        self.curve_ruler = Some(t.curve_ruler(None));
+        self.curve_ruler = Some(t.curve_ruler(0.));
         draw_tracks(
             &t,
             project,
@@ -678,7 +677,7 @@ fn draw_tracks(
         12.,
         theme.muted,
     );
-    t.ruler(theme, Some(project));
+    t.ruler(theme, project, 0.);
     let sections = t.p.with_clip_rect(Rect::from_min_max(
         pos2(t.body.left(), top),
         pos2(t.view.right(), t.body.top() - 22.),

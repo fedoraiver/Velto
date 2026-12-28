@@ -249,6 +249,18 @@ test("media scripts preview the selected trims and fades or a split and gain on 
   assert.equal(previews.length, 2);
 });
 
+test("meter grouping edits send the initial and later signatures in one revision", async t => {
+  const { client, socket } = await socketFixture(t);
+  const initial_meter = { meter: [7, 8], groups: [2, 2, 3], accents: [3, 2, 2] };
+  const changes = [{ action: "add", id: "compound", bar: 3, meter: [6, 8], groups: [3, 3] }];
+  const write = client.editTimeMap(8, { initial_meter, changes });
+  await Promise.resolve();
+  assert.deepEqual(socket.sent[0], { op: "edit_time_map", revision: 8, initial_meter, changes });
+  socket.reply('{"ok":true,"result":{"revision":9}}');
+  assert.equal((await write).revision, 9);
+  client.close();
+});
+
 test("warp requests distinguish absolute source frames from output seconds", async t => {
   const { client, socket } = await socketFixture(t);
   const clip = "lead:take";

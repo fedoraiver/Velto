@@ -74,7 +74,7 @@ fn channel_controls_preserve_wire_order_meter_changes_and_note_velocity() {
     ]);
     let p = roundtrip(&bytes);
     let mut exported = vec![];
-    export::encode(&p)
+    export::encode(&p, &midly::Arena::new())
         .unwrap()
         .write_std(&mut exported)
         .unwrap();
@@ -141,7 +141,8 @@ finish
 "#,
     )
     .unwrap();
-    let smf = export::encode(&p).unwrap();
+    let arena = midly::Arena::new();
+    let smf = export::encode(&p, &arena).unwrap();
     let mut tick = 0;
     let mut messages = Vec::new();
     for event in &smf.tracks[1] {
@@ -254,7 +255,10 @@ fn add_controls_chases_start_filters_channels_and_undo_restores_exact_text() {
 fn shared_curve_exports_interpolated_controls_but_velocity_only_at_onset() {
     let p = format::parse("velto 1\ntitle \"Shape\"\ntempo 120\nmeter 4/4\nbars 1\ntrack x \"X\"\nclip a 1:1 p\nend\npattern p 1\nnote 1:2 60 1 15\nend\ncurve_source rise 2\ncurve_point rise a 0 0 linear\ncurve_point rise b 2 1 hold\ncurve_instance vel rise 0 2 track:x:velocity mv 1 127\ncurve_instance expr rise 0 2 midi:x:1:cc:11 me 0 100\ncurve_instance pedal rise 0 2 midi:x:1:cc:64 mp 0 127\nfinish\n").unwrap();
     let mut data = Vec::new();
-    export::encode(&p).unwrap().write_std(&mut data).unwrap();
+    export::encode(&p, &midly::Arena::new())
+        .unwrap()
+        .write_std(&mut data)
+        .unwrap();
     let back = roundtrip(&data);
     assert_eq!(p.tracks[0].clips[0].notes[0].velocity, 15);
     assert_eq!(back.tracks[0].clips[0].notes[0].velocity, 64);
@@ -294,8 +298,10 @@ finish"#;
     ))
     .unwrap();
     assert_eq!(
-        export::encode(&base).unwrap().tracks,
-        export::encode(&edited).unwrap().tracks
+        export::encode(&base, &midly::Arena::new()).unwrap().tracks,
+        export::encode(&edited, &midly::Arena::new())
+            .unwrap()
+            .tracks
     );
 }
 

@@ -8,11 +8,11 @@ use midly::{
     TrackEventKind::{Meta as Metadata, Midi},
 };
 
-pub(super) fn encode(project: &Project) -> Result<Smf<'_>, String> {
+pub(super) fn encode<'a>(project: &'a Project, arena: &'a midly::Arena) -> Result<Smf<'a>, String> {
     let mut smf = Smf::new(Header::new(Format::Parallel, Timing::Metrical(PPQ.into())));
     let tick = |beat| (project.quarter_at(beat) * f64::from(PPQ)).round() as u32;
     let end = tick(project.beats());
-    smf.tracks.push(time_map::conductor(project, end));
+    smf.tracks.push(time_map::conductor(project, end, arena));
     let lanes = project.curves.prepare_lanes()?;
     let mut control_count = 0;
     let mut samples = 0;

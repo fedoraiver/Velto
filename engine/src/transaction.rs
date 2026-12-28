@@ -131,9 +131,11 @@ impl Session {
                     edit::clip(project, &source, e, &reserved).map_err(invalid)?
                 }
                 Command::EditMedia(e) => edit::media(project, &source, e).map_err(invalid)?,
-                Command::EditTimeMap { changes, .. } => {
-                    edit::time_map(project, &source, changes).map_err(invalid)?
-                }
+                Command::EditTimeMap {
+                    initial_meter,
+                    changes,
+                    ..
+                } => edit::time_map(project, &source, initial_meter, changes).map_err(invalid)?,
                 Command::EditNote(e) => {
                     let mut batch = vec![e];
                     if can_batch(&batch[0]) {

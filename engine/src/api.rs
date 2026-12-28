@@ -141,10 +141,14 @@ pub enum Command {
     )]
     SetTempo { revision: u64, tempo: f64 },
     #[schemars(
-        description = "Add, update or delete tempo and meter points by stable ID in one undo step. Use one-based bar and beat_in_bar. Add requires bar and either tempo or meter. A linear curve arrives from the preceding tempo. Supply only changed fields on update and only action and id on delete."
+        description = "Replace the initial meter and/or edit tempo and meter points by stable ID in one undo step. Use one-based bar and beat_in_bar. Add requires bar and either tempo or meter. A linear curve arrives from the preceding tempo. Supply only changed fields on update and only action and id on delete. Beat and accent group lengths must each sum to the numerator."
     )]
     EditTimeMap {
         revision: u64,
+        #[schemars(description = "Replace the header meter and its optional grouping at bar 1.")]
+        initial_meter: Option<InitialMeter>,
+        #[serde(default)]
+        #[schemars(description = "Up to 16384 distinct point edits. Optional with initial_meter.")]
         changes: Vec<TimeChange>,
     },
     #[schemars(
@@ -977,6 +981,21 @@ pub enum TimeAction {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct InitialMeter {
+    #[schemars(description = "Numerator 1 to 32 and denominator 1, 2, 4, 8 or 16.")]
+    pub meter: (u32, u32),
+    #[serde(default)]
+    #[schemars(
+        description = "Positive beat group lengths such as [2,2,3] in 7/8. Defaults to no groups."
+    )]
+    pub groups: Vec<u8>,
+    #[serde(default)]
+    #[schemars(description = "Positive accent group lengths. Empty or omitted follows groups.")]
+    pub accents: Vec<u8>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TimeChange {
     pub action: TimeAction,
     #[schemars(description = "Project identifier shared across tempo and meter points.")]
@@ -993,6 +1012,14 @@ pub struct TimeChange {
     pub curve: Option<String>,
     #[schemars(description = "Numerator 1 to 32 and denominator 1, 2, 4, 8 or 16.")]
     pub meter: Option<(u32, u32)>,
+    #[schemars(
+        description = "Meter only. Positive beat group lengths such as [2,2,3] in 7/8. Use [] to clear."
+    )]
+    pub groups: Option<Vec<u8>>,
+    #[schemars(
+        description = "Meter only. Positive accent group lengths. Use [] to follow groups."
+    )]
+    pub accents: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, PartialEq)]

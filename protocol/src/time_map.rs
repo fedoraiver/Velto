@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TimeMap {
+    #[serde(default)]
+    pub initial_grouping: Grouping,
     pub meters: Vec<MeterPoint>,
     pub tempos: Vec<TempoPoint>,
 }
@@ -14,8 +16,90 @@ pub struct MeterPoint {
     pub id: String,
     pub bar: u32,
     pub meter: (u32, u32),
+    #[serde(flatten)]
+    pub grouping: Grouping,
     pub beat: f64,
     pub quarter: f64,
+}
+
+/// Lengths in denominator beats. An empty accent override follows the grid.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Grouping {
+    pub groups: Vec<u8>,
+    pub accents: Vec<u8>,
+}
+
+impl Grouping {
+    pub fn parse_lengths(value: &str) -> Result<Vec<u8>, String> {
+        if value.split('+').count() > 32 {
+            return Err("Use at most 32 groups per bar.".into());
+        }
+        value
+            .split('+')
+            .map(|part| {
+                part.trim()
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|v| (1..=32).contains(v))
+                    .ok_or_else(|| "Use positive group lengths such as 2+2+3.".into())
+            })
+            .collect()
+    }
+
+    pub fn lengths(values: &[u8]) -> String {
+        values
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join("+")
+    }
+
+    pub fn validate(&self, numerator: u32) -> Result<(), String> {
+        for lengths in [&self.groups, &self.accents] {
+            if !lengths.is_empty()
+                && (lengths.len() > 32
+                    || lengths.contains(&0)
+                    || lengths.iter().copied().map(u32::from).sum::<u32>() != numerator)
+            {
+                return Err(format!(
+                    "Beat and accent groups must use positive lengths adding up to {numerator}."
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn accent_lengths(&self) -> &[u8] {
+        if self.accents.is_empty() {
+            &self.groups
+        } else {
+            &self.accents
+        }
+    }
+
+    /// The downbeat is always a boundary, including in an ungrouped meter.
+    pub fn starts(lengths: &[u8], offset: u32) -> bool {
+        let mut start = 0;
+        for &length in lengths {
+            if start >= offset {
+                break;
+            }
+            start += u32::from(length);
+        }
+        start == offset
+    }
+}
+
+impl std::fmt::Display for Grouping {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (name, lengths) in [("groups", &self.groups), ("accents", &self.accents)] {
+            if !lengths.is_empty() {
+                write!(f, " {name} {}", Self::lengths(lengths))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +154,16 @@ impl Ramp {
 impl Project {
     /// Append in bar order before resolving any tempo point or placement.
     pub fn push_meter(&mut self, id: String, bar: u32, meter: (u32, u32)) -> Result<(), String> {
+        self.push_grouped_meter(id, bar, meter, Grouping::default())
+    }
+
+    pub fn push_grouped_meter(
+        &mut self,
+        id: String,
+        bar: u32,
+        meter: (u32, u32),
+        grouping: Grouping,
+    ) -> Result<(), String> {
         if !self.time_map.tempos.is_empty() {
             return Err("Resolve all meter changes before adding tempo points.".into());
         }
@@ -83,12 +177,14 @@ impl Project {
                 "Use a numerator from 1 to 32 and a denominator of 1, 2, 4, 8 or 16.".into(),
             );
         }
+        grouping.validate(meter.0)?;
         let beat = self.bar_start(bar);
         let quarter = self.quarter_at(beat);
         self.time_map.meters.push(MeterPoint {
             id,
             bar,
             meter,
+            grouping,
             beat,
             quarter,
         });
@@ -147,6 +243,11 @@ impl Project {
 
     pub fn meter_at(&self, beat: f64) -> (u32, u32) {
         self.meter_point(beat).map_or(self.meter, |m| m.meter)
+    }
+
+    pub fn grouping_at(&self, beat: f64) -> &Grouping {
+        self.meter_point(beat)
+            .map_or(&self.time_map.initial_grouping, |m| &m.grouping)
     }
 
     /// Return one-based bar and beat within that bar.
