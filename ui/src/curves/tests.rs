@@ -526,3 +526,47 @@ fn a_crossing_line_clips_at_the_instance_edge_and_preserves_the_left_segment() {
     assert_eq!(source.at(1., false), Some(1.));
     assert_eq!(source.at(8., false), Some(0.5));
 }
+
+#[test]
+fn transfer_preview_keeps_revision_and_cannot_be_replayed_after_cancellation() {
+    let mut rig = Rig::new();
+    assert!(rig.click("Import / export").is_none());
+    rig.settle();
+    let preview = |rig: &mut Rig| {
+        rig.studio.curves.transfer.paste_svg("M0 1 L1 0");
+        rig.settle();
+        assert!(rig.click("Preview import").is_none());
+        let (ticket, cmd) = rig.studio.curves.take_transfer_request().unwrap();
+        assert_eq!(cmd["op"], "preview_curve_import");
+        assert_eq!(cmd["input"]["text"], "M0 1 L1 0");
+        ticket
+    };
+    let first = preview(&mut rig);
+    assert!(rig.command(Action::CurveCancel).is_none());
+    assert!(rig.command(Action::CurveTransfer).is_none());
+    let doc = rig.studio.doc.as_ref().unwrap();
+    let mut source = doc.project.as_ref().unwrap().curves.sources[0].clone();
+    source.id = "imported".into();
+    let reply = json!({"ok":true,"result":{"revision":doc.revision,
+        "paths":[{"index":0,"start":3.,"source":source,"conflicts":[],"input_count":4,
+                  "max_error":0.,"max_shift":0.,"sampled_preset":false}],
+        "changes":[{"action":"add_source","source":source}]}});
+    let second = preview(&mut rig);
+    rig.studio.curves.transfer_response(first, reply.clone());
+    assert!(rig.command(Action::CurveApply).is_none());
+    rig.studio.curves.transfer_response(second, reply.clone());
+    rig.settle();
+    let request = rig.click("Apply").unwrap();
+    assert_eq!(request["op"], "edit_curves");
+    assert_eq!(request["changes"], reply["result"]["changes"]);
+    assert_eq!(request["revision"], reply["result"]["revision"]);
+    assert!(rig.command(Action::CurveApply).is_none());
+
+    rig.command(Action::CurveTransfer);
+    let ticket = preview(&mut rig);
+    rig.studio.curves.transfer_response(ticket, reply);
+    rig.studio.doc.as_mut().unwrap().revision += 1;
+    rig.settle();
+    assert!(rig.command(Action::CurveApply).is_none());
+    assert!(rig.studio.curves.transfer.open);
+}

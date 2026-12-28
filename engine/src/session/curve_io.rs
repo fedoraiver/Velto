@@ -75,11 +75,12 @@ pub(super) fn transform(project: &Project, revision: u64, request: Transform) ->
     .map_err(|e| e.to_string())
 }
 
-pub(super) fn import(
+pub(super) fn import<'a>(
     project: &Project,
     revision: u64,
     path: &Path,
     request: Import,
+    reserved: impl Iterator<Item = &'a str>,
 ) -> Outcome<Value> {
     let Import {
         input,
@@ -90,7 +91,7 @@ pub(super) fn import(
         return Err(invalid("Use at most 128 source and instance changes."));
     }
     let data = formats::read(input, path, &options)?;
-    propose(project, revision, data, options, targets).map_err(invalid)
+    propose(project, revision, data, options, targets, reserved).map_err(invalid)
 }
 
 enum Data {
@@ -98,12 +99,13 @@ enum Data {
     Brush(CurveSource),
 }
 
-fn propose(
+fn propose<'a>(
     project: &Project,
     revision: u64,
     data: Data,
     options: Options,
     targets: Vec<Mapping>,
+    reserved: impl Iterator<Item = &'a str>,
 ) -> Checked<Value> {
     let mut paths = prepare::paths(project, data, &options)?;
     let mut ids: HashSet<_> = project
@@ -119,6 +121,7 @@ fn propose(
                 .flat_map(|i| [i.id.clone(), i.transform.id.clone()]),
         )
         .collect();
+    ids.extend(reserved.map(str::to_owned));
     let mut next = 0;
     let mut unique = |prefix: &str| loop {
         next += 1;

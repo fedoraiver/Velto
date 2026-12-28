@@ -756,7 +756,13 @@ impl Session {
                 return curve_io::transform(self.project()?, current, transform).map_err(invalid);
             }
             PreviewCurveImport(request) => {
-                return curve_io::import(self.project()?, current, &self.path, *request);
+                return curve_io::import(
+                    self.project()?,
+                    current,
+                    &self.path,
+                    *request,
+                    self.resource_pool()?.curve_source_ids(),
+                );
             }
             ExportCurve(request) => return self.export_curve(request),
             SetTrack {

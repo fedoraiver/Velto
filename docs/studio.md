@@ -80,6 +80,14 @@ Open **View → Curves**, or use **Curves** at the left of the ruler in Arrangem
 
 A stroke previews locally and sends one revision-checked `edit_curves` on release. A confirmed preview also makes one request. Undo reverses the entire change, including edits to several targets. Losing focus during a stroke, cancelling it or receiving a newer revision discards the pending stroke. Configure the cancel action and other curve commands in **Settings → Keyboard & Layers** with `panel == curves`. The desktop stores these bindings separately from the project.
 
+### Import a curve or save a brush
+
+Choose **Import / export** in the curve toolbar. Paste text or enter a file path, then choose SVG, CSV, JSON, TXT or a brush preset. **Fit to clip** uses the selected clip's start and length. Leave stretching off to keep the original speed. Set horizontal and vertical quantization separately in **Shape and quantization**.
+
+Choose **Add target** for each placement. The first path is 0. Repeat that index to share a shape across lanes. For example, use CC1 with range 20–110 and CC11 with range 45–125. A descending range inverts just that lane. With no targets, the import adds reusable sources only.
+
+**Preview import** shows the proposed paths, mappings, collisions and errors. **Edit input** returns to the draft. **Apply** sends the entire preview as one edit. If the project changes, preview again. Cancel discards the proposal. To save a brush before applying, expand **Export curve**, choose the preview and **Brush preset**, and supply a new file ending in `.velto-curve`. **Export text → Copy result** works without a file. Exports do not change project history. See [curve import and export](curve-io.md) for format limits.
+
 ## Find, reuse and protect resources
 
 Open **View → Resource Manager**. You can dock, split, detach or pin it like other panels. To assign a shortcut, look for `velto.resources` in keyboard settings.

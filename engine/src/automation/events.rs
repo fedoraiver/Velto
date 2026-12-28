@@ -327,7 +327,13 @@ pub(super) fn serve(
                         {
                             return Err(denied());
                         }
-                        return curve_io::import(p, doc.revision, doc.file.as_ref(), *q);
+                        return curve_io::import(
+                            p,
+                            doc.revision,
+                            &session.path,
+                            *q,
+                            session.resource_pool()?.curve_source_ids(),
+                        );
                     }
                     ReadQuery::Export(q) => {
                         if q.path.is_some() {

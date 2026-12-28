@@ -27,6 +27,7 @@ pub enum Event {
     MidiRead(Instant, Value),
     Snapshot(Option<Box<Document>>, Box<Status>),
     Response(String, Value),
+    CurveTransfer(Instant, Value),
     Resources(u64, Value),
     DeskSaved(Value),
     Offline(String),
@@ -39,6 +40,7 @@ enum Destination {
     Desktop,
     Resources(u64),
     MidiRead(Instant),
+    CurveTransfer(Instant),
 }
 
 pub struct Remote {
@@ -86,6 +88,11 @@ impl Remote {
     pub fn resources(&self, ticket: u64, request: Value) -> Result<(), String> {
         self.tx
             .try_send((request, Destination::Resources(ticket)))
+            .map_err(|_| "Request queue unavailable".to_string())
+    }
+    pub fn curve_request(&self, request: Value, ticket: Instant) -> Result<(), String> {
+        self.tx
+            .try_send((request, Destination::CurveTransfer(ticket)))
             .map_err(|_| "Request queue unavailable".to_string())
     }
     pub fn read_midi(&self, since: Option<u64>, at: Instant) -> bool {
@@ -216,6 +223,7 @@ fn connected(
                 let response = client.request(request)?;
                 let event = match destination {
                     Destination::Desktop => Event::DeskSaved(response),
+                    Destination::CurveTransfer(ticket) => Event::CurveTransfer(ticket, response),
                     Destination::Command => Event::Response(op, response),
                     Destination::Resources(ticket) => Event::Resources(ticket, response),
                     Destination::MidiRead(at) => Event::MidiRead(at, response),

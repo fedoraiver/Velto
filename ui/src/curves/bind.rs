@@ -32,7 +32,12 @@ pub(super) struct Binding {
 }
 
 impl Binding {
-    fn load(&mut self, doc: &Document, status: &Status, instance: Option<&CurveInstance>) {
+    pub(super) fn load(
+        &mut self,
+        doc: &Document,
+        status: &Status,
+        instance: Option<&CurveInstance>,
+    ) {
         let project = doc.project.as_ref().unwrap();
         let track = project
             .tracks
@@ -114,7 +119,7 @@ impl Binding {
             .iter()
             .find(|i| Some(&i.id) == self.editing.as_ref());
         let source = if self.source.is_empty() {
-            let id = unused(c, "shape");
+            let id = unused(c, &format!("shape_{}_", self.revision.unwrap_or_default()));
             changes.push(CurveChange::AddSource {
                 source: CurveSource {
                     id: id.clone(),
@@ -160,7 +165,16 @@ impl Binding {
         (id, changes)
     }
 
-    fn form(&mut self, ui: &mut Ui, project: &Project, zh: bool) -> bool {
+    pub(super) fn mapping(&self, path: usize) -> velto_protocol::curve_io::Mapping {
+        velto_protocol::curve_io::Mapping {
+            path,
+            target: self.target.clone(),
+            from: Some(self.from),
+            to: Some(self.to),
+        }
+    }
+
+    pub(super) fn target_form(&mut self, ui: &mut Ui, project: &Project, zh: bool) -> bool {
         let t = |s: &str| tr(zh, s);
         if project.tracks.is_empty() {
             ui.label(t("Add a track first."));
@@ -246,6 +260,27 @@ impl Binding {
             self.to = domain.max;
         }
         ui.horizontal(|ui| {
+            ui.label(t("Range"));
+            for end in [&mut self.from, &mut self.to] {
+                let value = DragValue::new(end)
+                    .range(domain.min..=domain.max)
+                    .speed(if domain.step > 0. { 1. } else { 0.01 });
+                ui.add(if domain.step > 0. {
+                    value.max_decimals(0)
+                } else {
+                    value
+                });
+            }
+            ui.label(domain.unit);
+        });
+        true
+    }
+    fn form(&mut self, ui: &mut Ui, project: &Project, zh: bool) -> bool {
+        if !self.target_form(ui, project, zh) {
+            return false;
+        }
+        let t = |s: &str| tr(zh, s);
+        ui.horizontal(|ui| {
             ui.label(t("Curve source"));
             ComboBox::from_id_salt("shape")
                 .width(163.)
@@ -274,20 +309,6 @@ impl Binding {
                     .speed(0.05)
                     .range(0.0001..=project.beats()),
             );
-        });
-        ui.horizontal(|ui| {
-            ui.label(t("Range"));
-            for end in [&mut self.from, &mut self.to] {
-                let value = DragValue::new(end)
-                    .range(domain.min..=domain.max)
-                    .speed(if domain.step > 0. { 1. } else { 0.01 });
-                ui.add(if domain.step > 0. {
-                    value.max_decimals(0)
-                } else {
-                    value
-                });
-            }
-            ui.label(domain.unit);
         });
         ui.button(t(if self.editing.is_some() {
             "Update binding"

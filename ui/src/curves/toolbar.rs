@@ -4,7 +4,13 @@ use Action::{
     CurveSnapX, CurveSnapY, CurveStaircase,
 };
 
-fn action_button(ui: &mut Ui, action: Action, label: &str, hints: &Hints, zh: bool) -> bool {
+pub(super) fn action_button(
+    ui: &mut Ui,
+    action: Action,
+    label: &str,
+    hints: &Hints,
+    zh: bool,
+) -> bool {
     ui.button(tr(zh, label))
         .on_hover_text(hints.tooltip(action.id(), tr(zh, action.name())))
         .clicked()
@@ -165,6 +171,10 @@ impl Editor {
                                 t("conflicts")
                             ));
                         }
+                        return;
+                    }
+                    if action_button(ui, Action::CurveTransfer, "Import / export", hints, zh) {
+                        action = Some(Action::CurveTransfer);
                         return;
                     }
                     cmd = self.binding_menu(ui, doc, status, zh, false);

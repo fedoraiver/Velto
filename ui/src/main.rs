@@ -160,6 +160,12 @@ impl eframe::App for Application {
                 s.fail(e);
             }
             s.midi_frame(ui.ctx(), &self.remote);
+            if let Some((ticket, cmd)) = s.curves.take_transfer_request()
+                && let Err(e) = self.remote.curve_request(cmd, ticket)
+            {
+                s.curves.abort_transfer();
+                s.fail(e);
+            }
             if let Some((ticket, cmd)) = s.resources.take_request()
                 && let Err(e) = self.remote.resources(ticket, cmd)
             {
@@ -286,6 +292,7 @@ impl Studio {
                     self.extensions.clear_pending();
                     self.extensions.keyboard.reload();
                     self.curves.cancel();
+                    self.curves.abort_transfer();
                     self.offline = Some(msg);
                     self.in_flight = None;
                 }
@@ -320,6 +327,7 @@ impl Studio {
                     }
                 }
                 Event::Resources(ticket, reply) => self.resources.receive(ticket, reply),
+                Event::CurveTransfer(ticket, reply) => self.curves.transfer_response(ticket, reply),
                 Event::Response(op, reply) => {
                     if op == "edit_curves" && reply["ok"] != true {
                         self.curves.rejected(&reply);

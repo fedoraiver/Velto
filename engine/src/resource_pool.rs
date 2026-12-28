@@ -502,6 +502,14 @@ impl<'a> Pool<'a> {
         Ok(Some(text))
     }
 
+    pub(crate) fn curve_source_ids(&self) -> impl Iterator<Item = &str> {
+        self.archive
+            .entries
+            .keys()
+            .chain(self.current.keys())
+            .filter_map(|id| id.strip_prefix("curve_source:"))
+    }
+
     pub(crate) fn pattern_ids(&self) -> impl Iterator<Item = &str> {
         self.archive
             .entries

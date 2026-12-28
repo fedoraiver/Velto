@@ -136,3 +136,29 @@ def verify_curve_routing(path, cli, mcp):
     assert path.read_bytes() == saved
     mcp("undo", revision=redone["revision"])
     assert path.read_bytes() == original
+
+    # Skip source identities retained by undo when previewing another import.
+    source = {"format": "svg", "text": "M0 1 L1 0"}
+    targets = [{"path": 0, "target": address, "from": low, "to": high}
+               for _, address, low, high in mappings[:3]]
+    preview = cli("preview_curve_import", input=source, options={"length": 4}, targets=targets)
+    shape = preview["paths"][0]["source"]
+    assert len(preview["changes"]) == 4 and path.read_bytes() == original
+    preset = mcp("export_curve", source=shape, format="preset")
+    assert path.read_bytes() == original
+    batch = dict(revision=preview["revision"], changes=preview["changes"])
+    applied = mcp("edit_curves", **batch)
+    for _, address, low, high in mappings[:3]:
+        sample = cli("sample_curve", address=address, beat=2)
+        assert sample["source"] == shape["id"] and abs(sample["value"] - (low + high) / 2) < 1e-6
+    cli("undo", revision=applied["revision"])
+    assert path.read_bytes() == original
+    assert mcp("edit_curves", success=False, **batch)["code"] == "conflict"
+    row = mcp("list_resources", filter={"id": "curve_source:" + shape["id"]})
+    assert row["resources"][0]["unused"]
+    again = mcp("preview_curve_import", input={"format": "preset", "text": preset["text"]},
+                targets=targets)
+    assert again["paths"][0]["source"]["id"] != shape["id"]
+    result = cli("edit_curves", revision=again["revision"], changes=again["changes"])
+    mcp("undo", revision=result["revision"])
+    assert path.read_bytes() == original

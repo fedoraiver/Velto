@@ -6,6 +6,7 @@ mod grid;
 #[cfg(test)]
 mod tests;
 mod toolbar;
+mod transfer;
 
 use crate::{
     Action, Studio,
@@ -126,6 +127,7 @@ pub(crate) struct Editor {
     multi: bool,
     selected: Selection,
     binding: bind::Binding,
+    transfer: transfer::Transfer,
     transform: Transform,
     picked: Option<Sample>,
     drag: Option<canvas::Drag>,
@@ -330,6 +332,19 @@ impl Editor {
         settings: &mut Settings,
     ) -> Option<Value> {
         use Action::*;
+        if self.transfer.open {
+            match action {
+                CurveApply => return self.transfer.apply(doc),
+                CurveCancel | CurveTransfer => self.transfer.close(),
+                _ => {}
+            }
+            return None;
+        }
+        if action == CurveTransfer && self.drag.is_none() {
+            self.cancel();
+            self.transfer.open = true;
+            return None;
+        }
         if action == CurveCancel {
             self.cancel();
             return None;
@@ -369,7 +384,7 @@ impl Editor {
             }
             CurveDetach => {
                 let lane = Lane::get(&project.curves, &self.focus)?;
-                let source = bind::unused(&project.curves, "shape");
+                let source = bind::unused(&project.curves, &format!("shape_{}_", doc.revision));
                 return self.request(
                     doc,
                     doc.revision,
@@ -498,6 +513,11 @@ impl Studio {
         let t = &self.desktop.theme.for_panel(Panel::Curves);
         let ed = &mut self.curves;
         let settings = &mut self.desktop.curves;
+        if ed.transfer.open {
+            return ed
+                .transfer
+                .show(ui, doc, &self.state, &self.extensions.hints, zh);
+        }
         let request = ed.toolbar(
             ui,
             doc,
