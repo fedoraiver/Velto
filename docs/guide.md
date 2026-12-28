@@ -169,7 +169,9 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `subscribe_events` | `topics?, exclude_origin?, min_interval_ms?` | Subscribe with optional topic, origin and rate filters. |
 | `unsubscribe_events` | `subscription` | Release a subscription. |
 | `get` | None | Returns `revision`, the event `cursor`, `document`, `status`, `midi_ports`, `settings`, `settings_file`, and `settings_error`. |
-| `get_settings` | None | Returns the current `settings`, the active path in `settings_file`, and any diagnostic in `settings_error`. |
+| `get_settings` | None | Returns the current `settings`, `settings_version`, the active path in `settings_file`, and any diagnostic in `settings_error`. |
+| `get_keymaps` | `id?, preset?, binding?, command?, key?, keep_switches?, flatten?` | List, validate, preview or export [keyboard presets](keymaps.md). |
+| `set_keymap` | `settings_version, change` | Save, clone, rename, switch, replace bindings or reset local overrides. |
 | `list_plugins` | None | Read [VST3 and CLAP discovery](plugin-discovery.md) results and job status. |
 | `discover_plugins` | None | Refresh Windows x64 VST3 and CLAP file metadata and cached results. Use `--vst3-dir` and `--clap-dir` to limit discovery to explicit folders. Default folders require local approval. |
 | `scan_plugin` | `id, fingerprint` | Request a fresh factory scan of one module. Each scan requires local confirmation. |
@@ -182,7 +184,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `configure_audio` | `settings` | Replace local `settings.audio` preferences. A change stops active streams. |
 | `set_audio_input` | `armed, input?, track?, monitor?` | Arm the selected input on a track, change monitoring or disarm. |
 | `audio_recording` | `action, project_id?, revision?, input?, track?, beat?, count_in_beats?, punch?, take_id?` | [Record with an optional count-in and punch range](devices.md). Stop adds one media reference and clip in one undo step. |
-| `set_settings` | `language?, desktop?, backups?` | Set the language (`"en"` or `"zh"`), replace desktop preferences or replace the automatic backup policy. Returns the same fields as `get_settings`. |
+| `set_settings` | `language?, desktop?, backups?, settings_version?` | Set the language (`"en"` or `"zh"`), desktop preferences or backup policy. Include `settings_version` when replacing a desktop that contains or already has saved keymaps. Returns the same fields as `get_settings`. |
 | `new_project` | `revision, path` | Create and switch to a new 16-bar project. |
 | `open_project` | `revision, path` | Validate and open an existing project for all connected clients. |
 | `save_copy` | `revision, path` | Save a validated copy with a fresh project ID and keep the current project open. |
@@ -584,7 +586,7 @@ Use `list_actions` and `describe_action` to discover the corresponding `midi.*` 
 
 For an automatically released note, call `execute_action` with `id: "midi.play_note"` and `arguments: {"note":60,"duration_ms":250}`. The engine owns the timer after the CLI exits. Pass the returned `notes[0].schedule` to `midi.cancel` as `schedule` to cancel early. Read `get_context` with `fields: ["midi","keyboard"]` for engine time in microseconds and the specified or focused window's layer state.
 
-Use `keyboard.create_layer` and `keyboard.bind` to save local shortcuts. Use `keyboard.activate_layer` with `arguments: {"layer":"piano"}` to switch one window temporarily. Specify `execute_action.window` to target a detached window. MCP lists these five actions as tools. See [script permissions and scheduling](automation.md) for limits, errors and examples.
+Use `keyboard.create_layer` and `keyboard.bind` to save local shortcuts. Use `keyboard.activate_layer` with `arguments: {"layer":"piano"}` to switch one window temporarily. Specify `execute_action.window` to target a detached window. MCP also exposes [keyboard presets](keymaps.md) through `get_keymaps` and `set_keymap`. See [script permissions and scheduling](automation.md) for limits, errors and examples.
 
 ### Project templates
 
