@@ -196,9 +196,22 @@ fn target_domains_and_native_projection_are_explicit() {
     }
     for cc in 0..=127 {
         let address = format!("midi:t:16:cc:{cc}");
-        let d = Target::parse(&address).unwrap().domain();
+        let target = Target::parse(&address).unwrap();
+        assert!(target.supports_note_binding());
+        let d = target.domain();
         assert_eq!(d.stepped, cc == 64);
         assert!(d.contains(127.) && !d.contains(128.) && !d.contains(1.5));
+    }
+    for (address, expected) in [
+        ("track:t:velocity", true),
+        ("midi:t:1:pitch_bend", true),
+        ("midi:t:1:channel_pressure", true),
+        ("mock:t:reverb", true),
+        ("track:t:gain", false),
+        ("clip:t:take:pitch_semitones", false),
+    ] {
+        let target = Target::parse(address).unwrap();
+        assert_eq!(target.supports_note_binding(), expected, "{address}");
     }
     let mut instance = CurveInstance {
         note_id: None,

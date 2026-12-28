@@ -37,7 +37,7 @@ impl Curves {
         for i in &mut self.instances {
             if let Some(note) = i.note_id.as_deref() {
                 let target = Target::parse(&i.target).ok_or("Invalid note expression target.")?;
-                if matches!(target, Target::Parameter { .. } | Target::Clip { .. }) {
+                if !target.supports_note_binding() {
                     return Err(
                         "Use a note expression target such as velocity, pitch bend or pressure."
                             .into(),
