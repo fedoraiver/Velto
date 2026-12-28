@@ -50,6 +50,26 @@ class ScopeTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Excluded test module"):
                     coverage.select("engine", f"{name}: test")
 
+    def test_empty_media_checks_never_allow_sample_access_or_unrelated_returns(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "audio" / "media.rs"
+            path.parent.mkdir()
+            path.write_text(
+                "let mut pitch = HashMap::<_, Vec<_>>::new();\n"
+                "self.preview = None;\nif self.current.0.is_empty() {\n"
+                "    return;\n}\ndecode();\nreturn;\nself.preview = None; render();\n",
+                encoding="utf-8",
+            )
+            coverage.check_audio(path, {1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 0})
+            for number in (6, 7, 8):
+                with self.assertRaisesRegex(RuntimeError, f"media.rs:{number}"):
+                    coverage.check_audio(path, {number: 1})
+            other = path.parent / "other" / "media.rs"
+            other.parent.mkdir()
+            other.write_bytes(path.read_bytes())
+            with self.assertRaisesRegex(RuntimeError, "Unexpected audio execution"):
+                coverage.check_audio(other, {2: 1})
+
     def test_stream_guard_is_allowed_but_rendering_fails_the_audit(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "transport.rs"

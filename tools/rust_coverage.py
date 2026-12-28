@@ -151,10 +151,31 @@ def check_audio(path, counts):
             "pub(crate) fn reconcile(&mut self, project: &Project) {",
             "if !self.held.is_empty() {",
         )
+    # Clip queries can visit an empty curve index. Project changes discard
+    # previews and check the empty media pool, without loading any samples.
+    media = path.parts[-2:] == ("audio", "media.rs")
+    empty_pool = "if self.current.0.is_empty() {"
+    metadata = {
+        "pub(crate) fn new(p: &'a Project) -> Self {",
+        "let mut pitch = HashMap::<_, Vec<_>>::new();",
+        "for instance in &p.curves.instances {",
+        "Self { pitch }",
+        "pub(crate) fn clear(&mut self) {",
+        "self.preview = None;",
+        "self.current.0.clear();",
+        "pub(crate) fn reconcile(&mut self, project: &Project) {",
+        empty_pool,
+    }
     source = path.read_text(encoding="utf-8").splitlines()
     for number, hits in counts.items():
+        if not hits:
+            continue
         line = source[number - 1].strip()
-        if hits and line != "}" and not line.startswith(allowed.get(path.name, ())):
+        if media and (line in metadata or (
+            line == "return;" and number > 1 and source[number - 2].strip() == empty_pool
+        )):
+            continue
+        if line != "}" and not line.startswith(allowed.get(path.name, ())):
             raise RuntimeError(f"Unexpected audio execution at {path}:{number}")
 
 
