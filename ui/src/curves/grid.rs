@@ -189,6 +189,7 @@ impl GridOptions {
             merge: self.merge,
         }
         .preview_live(project, bounds, snap)
+        .map_err(String::from)
     }
 
     pub fn controls(&mut self, ui: &mut Ui, zh: bool) {
