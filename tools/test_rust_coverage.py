@@ -59,6 +59,15 @@ class ScopeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Unexpected audio execution"):
                 coverage.check_audio(path, {1: 2, 2: 1, 3: 2})
 
+    def test_only_the_empty_pending_input_check_can_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "audio" / "live" / "input.rs"
+            path.parent.mkdir(parents=True)
+            path.write_text("if !self.held.is_empty() {\n    self.release();\n}\n", encoding="utf-8")
+            coverage.check_audio(path, {1: 2, 2: 0, 3: 2})
+            with self.assertRaisesRegex(RuntimeError, "Unexpected audio execution"):
+                coverage.check_audio(path, {1: 2, 2: 1, 3: 2})
+
     def test_exact_execution_and_isolated_profiles(self):
         names = coverage.SCOPE["cli"]["tests"]
         plan = {"cli": {"selected": names, "skipped": []}}

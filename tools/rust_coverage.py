@@ -146,6 +146,11 @@ def check_audio(path, counts):
             "pub(super) fn update_audio(", "if let (Some(audio), Some(project)) =",
         ),
     }
+    if path.parts[-3:] == ("audio", "live", "input.rs"):
+        allowed["input.rs"] = (
+            "pub(crate) fn reconcile(&mut self, project: &Project) {",
+            "if !self.held.is_empty() {",
+        )
     source = path.read_text(encoding="utf-8").splitlines()
     for number, hits in counts.items():
         line = source[number - 1].strip()

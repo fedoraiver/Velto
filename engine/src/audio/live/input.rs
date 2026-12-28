@@ -342,11 +342,13 @@ impl Input {
     }
 
     pub(crate) fn reconcile(&mut self, project: &Project) {
-        self.release(|h| {
-            !project
-                .tracks
-                .iter()
-                .any(|t| Some(&t.id) == h.input.target.as_ref())
-        });
+        if !self.held.is_empty() {
+            self.release(|h| {
+                !project
+                    .tracks
+                    .iter()
+                    .any(|t| Some(&t.id) == h.input.target.as_ref())
+            });
+        }
     }
 }
