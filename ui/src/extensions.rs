@@ -148,7 +148,7 @@ impl Extensions {
                         .is_some_and(|s| conditions::evaluate(s, context) == Ok(true))
                 })
         } else {
-            actions::resolve(command).is_some()
+            actions::resolve(command).is_some_and(|action| action != Action::TapTempo)
         }
     }
 
@@ -311,18 +311,6 @@ impl Extensions {
         self.registry
             .iter()
             .filter(|a| installed(a) && d.placements.get(text(a, "id")).is_some_and(|p| p.toolbar))
-    }
-    pub fn available(&self, id: &str, view: &Value) -> bool {
-        self.registry
-            .iter()
-            .find(|a| text(a, "id") == id)
-            .is_some_and(|a| {
-                registered(a)
-                    && a.get("when").is_none_or(|rule| {
-                        rule.as_str()
-                            .is_some_and(|s| conditions::evaluate(s, view) == Ok(true))
-                    })
-            })
     }
     pub fn menu(&mut self, ui: &mut Ui, d: &Desktop, zh: bool) {
         let mut run = None;

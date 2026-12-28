@@ -15,6 +15,8 @@ const SIZE: Vec2 = vec2(1360., 850.);
 fn document() -> Document {
     let tracks = (0..TRACKS)
         .map(|row| Track {
+            inserts: vec![],
+            sends: vec![],
             id: format!("t{row}"),
             name: format!("Track {row:02}"),
             color: [80 + row as u8 * 4, 160, 202],
@@ -28,6 +30,7 @@ fn document() -> Document {
             line: 0,
             clips: (0..CLIPS)
                 .map(|col| Clip {
+                    media: None,
                     uid: format!("t{row}-c{col}"),
                     id: format!("c{col}"),
                     pattern: format!("p{row}"),
@@ -55,6 +58,7 @@ fn document() -> Document {
         source: String::new(),
         error: None,
         project: Some(Project {
+            media: vec![],
             id: "synthetic".into(),
             id_persisted: true,
             title: "Dense fixture".into(),
