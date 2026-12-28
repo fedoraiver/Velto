@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 pub(super) struct Lane<'a> {
+    pub curves: &'a Curves,
     pub i: &'a CurveInstance,
     pub s: &'a CurveSource,
     pub domain: Domain,
@@ -13,6 +14,7 @@ impl<'a> Lane<'a> {
     pub fn get(curves: &'a Curves, id: &str) -> Option<Self> {
         let i = curves.instances.iter().find(|i| i.id == id)?;
         Some(Self {
+            curves,
             i,
             s: curves.source(&i.source)?,
             domain: Target::parse(&i.target)?.domain(),
@@ -452,7 +454,20 @@ impl Batch {
             let (mut points, conflicts) = modify(project, lane, &op, ids, settings)?;
             result.conflicts += conflicts;
             if matches!(op, Edit::Draw(..)) {
-                result.changes.push(stroke_change(lane.s, points));
+                result.changes.push(if settings.mode == BrushMode::Replace {
+                    stroke_change(lane.s, points)
+                } else {
+                    CurveChange::Brush {
+                        id: lane.i.id.clone(),
+                        mode: settings.mode,
+                        amount: if settings.mode == BrushMode::Smooth {
+                            settings.smoothing
+                        } else {
+                            settings.mix
+                        },
+                        points,
+                    }
+                });
                 continue;
             }
             points.sort_by(|a, b| a.beat.total_cmp(&b.beat));

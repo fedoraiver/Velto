@@ -13,6 +13,7 @@ pub(super) fn encode(project: &Project) -> Result<Smf<'_>, String> {
     let tick = |beat| (project.quarter_at(beat) * f64::from(PPQ)).round() as u32;
     let end = tick(project.beats());
     smf.tracks.push(time_map::conductor(project, end));
+    let lanes = project.curves.prepare_lanes()?;
     let mut control_count = 0;
     let mut samples = 0;
     for (i, track) in project.tracks.iter().enumerate() {
@@ -23,23 +24,17 @@ pub(super) fn encode(project: &Project) -> Result<Smf<'_>, String> {
             .map_or(index + u8::from(index >= 9), |c| c - 1)
             .into();
         let velocity = format!("track:{}:velocity", track.id);
-        let dynamic = project
-            .curves
-            .instances
-            .iter()
-            .any(|i| i.target == velocity);
+        let velocities = lanes.get(velocity.as_str());
         for c in &track.clips {
             for n in &c.notes {
                 let start = c.start + n.start;
                 let on = tick(start).min(end - 1);
                 let off = tick(start + n.length).clamp(on + 1, end);
                 let key = n.midi.into();
-                let vel = if dynamic {
-                    project.note_velocity(track, c, n)
-                } else {
-                    n.velocity
-                }
-                .into();
+                let vel = velocities
+                    .and_then(|lane| lane.at_for_note(start, &n.id))
+                    .map_or(n.velocity, |value| value as u8)
+                    .into();
                 events.push((on, 2, 0, channel, MidiMessage::NoteOn { key, vel }));
                 events.push((
                     off,
@@ -50,15 +45,11 @@ pub(super) fn encode(project: &Project) -> Result<Smf<'_>, String> {
                 ));
             }
         }
-        let mut instances: Vec<_> = project
-            .curves
-            .instances
-            .iter()
-            .filter(|inst| Target::parse(&inst.target).is_some_and(|t| t.track() == track.id))
-            .collect();
-        instances.sort_by(|a, b| a.target.cmp(&b.target).then(a.start.total_cmp(&b.start)));
-        for (idx, inst) in instances.iter().enumerate() {
-            let target = project.curve_target(&inst.target)?;
+        for (&address, lane) in &lanes {
+            let target = project.curve_target(address)?;
+            if target.track() != track.id {
+                continue;
+            }
             let (channel, kind) = match target {
                 Target::Cc {
                     channel,
@@ -70,52 +61,52 @@ pub(super) fn encode(project: &Project) -> Result<Smf<'_>, String> {
                 _ => continue,
             };
             let domain = target.domain();
-            let source = project
-                .curves
-                .source(&inst.source)
-                .ok_or("Missing MIDI curve source.")?;
-            let next = instances.get(idx + 1).filter(|i| i.target == inst.target);
-            let mut push = |at, order, value| -> Result<(), String> {
-                control_count += 1;
-                if control_count > MAX_POINTS {
-                    return Err("MIDI export exceeds 20,000 control events.".into());
-                }
-                events.push((at, 1, order, (channel - 1).into(), kind.message(value)));
-                Ok(())
-            };
-            for (k, (_, beat, value)) in inst.native_points(source).enumerate() {
-                if next.is_some_and(|i| i.contains(beat)) {
-                    continue;
-                }
-                let point = &source.points[k];
-                let at = tick(beat);
-                let mut order = u32::MAX;
-                if let Some(seq) = &point.midi {
-                    for &(prev, y) in &seq.before {
-                        push(at, prev, inst.transform.native(y, domain))?;
+            // MIDI 1 channel messages must not spread one note's expression to a chord.
+            let mut placements = lane.global().peekable();
+            while let Some((inst, source)) = placements.next() {
+                let next = placements.peek().map(|(i, _)| *i);
+                let mut push = |at, order, value| -> Result<(), String> {
+                    control_count += 1;
+                    if control_count > MAX_POINTS {
+                        return Err("MIDI export exceeds 20,000 control events.".into());
                     }
-                    order = seq.order;
-                }
-                push(at, order, value)?;
-                if !domain.stepped
-                    && point.curve != Interpolation::Hold
-                    && let Some(right) = source.points.get(k + 1)
-                {
-                    let until = tick(inst.project_beat(source, right.beat));
-                    let mut last = value;
-                    // MIDI carries discrete changes. Keep exact knots, and
-                    // sample continuous segments at 32 steps per quarter.
-                    for t in (at + 15..until).step_by(15) {
-                        samples += 1;
-                        if samples > 500_000 {
-                            return Err("MIDI export exceeds 500,000 curve samples.".into());
+                    events.push((at, 1, order, (channel - 1).into(), kind.message(value)));
+                    Ok(())
+                };
+                for (k, (_, beat, value)) in inst.native_points(source).enumerate() {
+                    if next.is_some_and(|i| i.contains(beat)) {
+                        continue;
+                    }
+                    let point = &source.points[k];
+                    let at = tick(beat);
+                    let mut order = u32::MAX;
+                    if let Some(seq) = &point.midi {
+                        for &(prev, y) in &seq.before {
+                            push(at, prev, inst.transform.native(y, domain))?;
                         }
-                        let beat = project.beat_at_quarter(f64::from(t) / f64::from(PPQ));
-                        if let Some(value) = inst.at(source, beat)
-                            && value != last
-                        {
-                            push(t, u32::MAX, value)?;
-                            last = value;
+                        order = seq.order;
+                    }
+                    push(at, order, value)?;
+                    if !domain.stepped
+                        && point.curve != Interpolation::Hold
+                        && let Some(right) = source.points.get(k + 1)
+                    {
+                        let until = tick(inst.project_beat(source, right.beat));
+                        let mut last = value;
+                        // MIDI carries discrete changes. Keep exact knots, and
+                        // sample continuous segments at 32 steps per quarter.
+                        for t in (at + 15..until).step_by(15) {
+                            samples += 1;
+                            if samples > 500_000 {
+                                return Err("MIDI export exceeds 500,000 curve samples.".into());
+                            }
+                            let beat = project.beat_at_quarter(f64::from(t) / f64::from(PPQ));
+                            if let Some(value) = inst.at_effective(source, beat)
+                                && value != last
+                            {
+                                push(t, u32::MAX, value)?;
+                                last = value;
+                            }
                         }
                     }
                 }

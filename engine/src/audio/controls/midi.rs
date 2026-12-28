@@ -135,14 +135,14 @@ impl Timeline {
             events: Vec::new(),
         };
         let step = (c.rate / 250.).round().max(1.) as u64;
-        for (i, s) in lane.0 {
+        for (i, s) in lane.global() {
             c.reserve(s.points.len() + 2)?;
             let end = i.start + i.length;
             let last = c.frame(end);
             for (k, p) in s.points.iter().enumerate() {
                 let beat = i.project_beat(s, p.beat);
                 let frame = c.frame(beat);
-                result.write(frame, i.at(s, beat).map(|v| v as i16));
+                result.write(frame, i.at_effective(s, beat).map(|v| v as i16));
                 let Some(next) = s.points.get(k + 1) else {
                     break;
                 };
@@ -158,11 +158,11 @@ impl Timeline {
                 let mut tick = (frame / step + 1) * step;
                 while tick < stop {
                     c.reserve(1)?;
-                    result.write(tick, i.at(s, c.beat(tick)).map(|v| v as i16));
+                    result.write(tick, i.at_effective(s, c.beat(tick)).map(|v| v as i16));
                     tick += step;
                 }
             }
-            result.write(last, i.at(s, end).map(|v| v as i16));
+            result.write(last, i.at_effective(s, end).map(|v| v as i16));
             result.write(last + 1, None);
         }
         Ok(result)

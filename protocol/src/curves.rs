@@ -4,6 +4,12 @@ use crate::{BeatRange, Project, identifier, media::ClipParameter, parameters::Pa
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+mod brush;
+pub use brush::BrushMode;
+mod chain;
+mod links;
+pub use chain::*;
+pub use links::*;
 mod shape;
 #[cfg(test)]
 mod tests;
@@ -15,6 +21,8 @@ pub const MAX_INSTANCES: usize = 4096;
 pub struct Curves {
     pub sources: Vec<CurveSource>,
     pub instances: Vec<CurveInstance>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<CurvePreset>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -78,6 +86,13 @@ pub struct CurveInstance {
     /// Stable parameter address, independent of display order.
     pub target: String,
     pub transform: CurveTransform,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<AxisLink>,
+    /// Stable occurrence ID. The expanded occurrence supplies start and length.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<CurveStage>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -105,6 +120,14 @@ pub enum CurveChange {
         end: f64,
         points: Vec<CurvePoint>,
     },
+    /// Combine sorted local stroke points with the input source used by this instance.
+    Brush {
+        id: String,
+        mode: BrushMode,
+        /// Mix or smoothing amount in [0,1].
+        amount: f64,
+        points: Vec<CurvePoint>,
+    },
     UpdateInstance {
         id: String,
         start: Option<f64>,
@@ -117,6 +140,45 @@ pub enum CurveChange {
     Detach {
         id: String,
         source: String,
+    },
+    /// Borrow one normalized axis from another instance's input. Null unlinks.
+    SetLink {
+        id: String,
+        link: Option<AxisLink>,
+    },
+    /// Follow one expanded note occurrence. Null returns to absolute placement.
+    BindNote {
+        id: String,
+        note_id: Option<String>,
+    },
+    /// Replace the ordered instance stages. Preserve stage IDs on reorder or bypass.
+    SetChain {
+        id: String,
+        chain: Vec<CurveStage>,
+    },
+    /// Copy the instance and its stages to a new start beat, keeping its source.
+    LinkedCopy {
+        id: String,
+        instance: String,
+        transform: String,
+        start: f64,
+    },
+    /// Write the effective shape to a new source and clear only this instance's stages.
+    Bake {
+        id: String,
+        source: String,
+    },
+    /// Snapshot a chain under a new project preset ID.
+    SavePreset {
+        id: String,
+        preset: String,
+    },
+    ApplyPreset {
+        id: String,
+        preset: String,
+    },
+    DeletePreset {
+        preset: String,
     },
     DeleteInstance {
         id: String,
@@ -297,6 +359,11 @@ impl CurveInstance {
 
     /// Samples outside the instance return None. Both endpoints are readable.
     pub fn at(&self, source: &CurveSource, beat: f64) -> Option<f64> {
+        self.at_effective(self.effective_source(source).ok()?.as_ref(), beat)
+    }
+
+    /// Sample an already compiled source, including any shared axis.
+    pub fn at_effective(&self, source: &CurveSource, beat: f64) -> Option<f64> {
         if self.source != source.id || !self.contains(beat) {
             return None;
         }
@@ -344,6 +411,7 @@ impl Curves {
                     next.sources.push(source);
                 }
                 AddInstance { instance } => {
+                    validate_chain(&instance.chain)?;
                     if next.instances.iter().any(|i| i.id == instance.id) {
                         return Err("Duplicate curve instance ID.".into());
                     }
@@ -361,6 +429,25 @@ impl Curves {
                         .find(|s| s.id == source)
                         .ok_or("Unknown curve source.")?;
                     *shape = shape.replace_range(BeatRange { start, end }, points)?;
+                }
+                Brush {
+                    id,
+                    mode,
+                    amount,
+                    points,
+                } => {
+                    let i = next
+                        .instances
+                        .iter()
+                        .find(|i| i.id == id)
+                        .ok_or("Unknown curve instance.")?;
+                    let stepped = project.curve_target(&i.target)?.domain().stepped;
+                    let s = next
+                        .sources
+                        .iter_mut()
+                        .find(|s| s.id == i.source)
+                        .ok_or("Unknown curve source.")?;
+                    *s = s.brush(points, mode, amount, stepped)?;
                 }
                 UpdateInstance {
                     id,
@@ -383,6 +470,12 @@ impl Curves {
                     {
                         return Err("Specify an instance property to update.".into());
                     }
+                    if i.note_id.is_some()
+                        && (start.is_some_and(|v| v != i.start)
+                            || length.is_some_and(|v| v != i.length))
+                    {
+                        return Err("Unbind the note before changing the instance span.".into());
+                    }
                     i.start = start.unwrap_or(i.start);
                     i.length = length.unwrap_or(i.length);
                     if let Some(target) = target {
@@ -391,23 +484,84 @@ impl Curves {
                     i.transform.from = from.unwrap_or(i.transform.from);
                     i.transform.to = to.unwrap_or(i.transform.to);
                 }
-                Detach { id, source } => {
-                    if next.source(&source).is_some() {
+                SetLink { id, link } => next.instance_mut(&id)?.link = link,
+                BindNote { id, note_id } => {
+                    next.instance_mut(&id)?.note_id = note_id;
+                    next.follow_notes(&project.tracks)?;
+                }
+                SetChain { id, chain } => {
+                    validate_chain(&chain)?;
+                    next.instance_mut(&id)?.chain = chain;
+                }
+                LinkedCopy {
+                    id,
+                    instance,
+                    transform,
+                    start,
+                } => {
+                    if next
+                        .instances
+                        .iter()
+                        .any(|i| i.id == instance || i.transform.id == transform)
+                    {
+                        return Err("Choose new instance and transform IDs.".into());
+                    }
+                    let mut copy = next.instance_mut(&id)?.clone();
+                    copy.id = instance;
+                    copy.transform.id = transform;
+                    copy.start = start;
+                    copy.note_id = None;
+                    next.instances.push(copy);
+                }
+                SavePreset { id, preset } => {
+                    if next.presets.iter().any(|p| p.id == preset) {
+                        return Err("Choose a new curve preset ID.".into());
+                    }
+                    let chain = next.instance_mut(&id)?.chain.clone();
+                    next.presets.push(CurvePreset { id: preset, chain });
+                }
+                ApplyPreset { id, preset } => {
+                    let chain = next
+                        .presets
+                        .iter()
+                        .find(|p| p.id == preset)
+                        .ok_or("Unknown curve preset.")?
+                        .chain
+                        .clone();
+                    next.instance_mut(&id)?.chain = chain;
+                }
+                DeletePreset { preset } => {
+                    let index = next
+                        .presets
+                        .iter()
+                        .position(|p| p.id == preset)
+                        .ok_or("Unknown curve preset.")?;
+                    next.presets.remove(index);
+                }
+                Detach { ref id, ref source } | Bake { ref id, ref source } => {
+                    if next.source(source).is_some() {
                         return Err("Choose a new source ID.".into());
                     }
+                    next.follow_notes(&project.tracks)?;
                     let instance = next
                         .instances
-                        .iter_mut()
-                        .find(|i| i.id == id)
-                        .ok_or("Unknown curve instance.")?;
-                    let mut copy = next
-                        .sources
                         .iter()
-                        .find(|s| s.id == instance.source)
-                        .ok_or("Unknown curve source.")?
-                        .clone();
+                        .find(|i| i.id == *id)
+                        .ok_or("Unknown curve instance.")?;
+                    let bake = matches!(change, Bake { .. });
+                    let mut copy = if bake {
+                        next.effective_source(instance)?
+                    } else {
+                        next.input(instance)?
+                    }
+                    .into_owned();
+                    let instance = next.instance_mut(id)?;
+                    instance.link = None;
+                    if bake {
+                        instance.chain.clear();
+                    }
                     copy.id = source.clone();
-                    instance.source = source;
+                    instance.source = source.clone();
                     next.sources.push(copy);
                 }
                 DeleteInstance { id } => {
@@ -440,8 +594,16 @@ impl Curves {
                 return Err("Too many curve points.".into());
             }
         }
+        next.follow_notes(&project.tracks)?;
         next.validate(project)?;
         Ok(next)
+    }
+
+    fn instance_mut(&mut self, id: &str) -> Result<&mut CurveInstance, String> {
+        self.instances
+            .iter_mut()
+            .find(|i| i.id == id)
+            .ok_or_else(|| "Unknown curve instance.".into())
     }
 
     pub fn source(&self, id: &str) -> Option<&CurveSource> {
@@ -455,17 +617,11 @@ impl Curves {
 
     /// Touching instances share a boundary. The one starting at the boundary wins.
     pub fn active(&self, address: &str, beat: f64) -> Option<(&CurveInstance, &CurveSource)> {
-        let instance = self
-            .instances
-            .iter()
-            .filter(|i| i.target == address && i.contains(beat))
-            .max_by(|a, b| a.start.total_cmp(&b.start))?;
-        Some((instance, self.source(&instance.source)?))
+        self.active_for_note(address, beat, None)
     }
 
     pub fn at(&self, address: &str, beat: f64) -> Option<f64> {
-        let (instance, source) = self.active(address, beat)?;
-        instance.at(source, beat)
+        self.at_for_note(address, beat, None)
     }
 
     pub fn validate(&self, project: &Project) -> Result<(), String> {
@@ -501,6 +657,8 @@ impl Curves {
             }
             source.validate()?;
         }
+        self.validate_presets()?;
+        let mut expanded = 0;
         let mut instances = HashSet::new();
         let mut transforms = HashSet::new();
         let mut spans = Vec::new();
@@ -533,15 +691,24 @@ impl Curves {
             if !span.within(project.beats()) {
                 return Err(format!("Curve instance '{}' is outside the project.", i.id));
             }
-            spans.push((&i.target, span));
+            if !i.chain.is_empty() || i.link.is_some() {
+                let effective = self.effective_source(i)?;
+                if matches!(effective, std::borrow::Cow::Owned(_)) {
+                    expanded += effective.points.len();
+                    if expanded > MAX_EXPANDED_POINTS {
+                        return Err("Too many transformed curve points across instances.".into());
+                    }
+                }
+            }
+            spans.push(((&i.target, &i.note_id), span));
         }
-        spans.sort_unstable_by(|a, b| a.0.cmp(b.0).then(a.1.start.total_cmp(&b.1.start)));
+        spans.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.start.total_cmp(&b.1.start)));
         for pair in spans.windows(2) {
             let [(a, left), (b, right)] = pair else {
                 unreachable!()
             };
             if a == b && left.end > right.start && !BeatRange::same_beat(left.end, right.start) {
-                return Err(format!("Overlapping curve instances for '{a}'."));
+                return Err(format!("Overlapping curve instances for '{}'.", a.0));
             }
         }
         Ok(())
@@ -572,9 +739,10 @@ impl Project {
         note: &crate::Note,
     ) -> u8 {
         self.curves
-            .at(
+            .at_for_note(
                 &format!("track:{}:velocity", track.id),
                 clip.start + note.start,
+                Some(&note.id),
             )
             .map_or(note.velocity, |v| v as u8)
     }

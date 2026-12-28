@@ -54,6 +54,7 @@ fn project(extra: &str) -> Project {
 fn keys(p: &Project) -> Controls<'_> {
     let i = p.tracks.iter().position(|t| t.id == "keys").unwrap();
     Compiler::new(p, RATE)
+        .unwrap()
         .track(i, &p.routing().unwrap())
         .unwrap()
 }
@@ -182,7 +183,7 @@ fn exact_switch_frames_survive_meter_changes_and_non_grid_range_starts() {
     );
     let route = p.routing().unwrap();
     for rate in [44100., 48000., 96000.] {
-        let plan = Compiler::new(&p, rate).track(0, &route).unwrap();
+        let plan = Compiler::new(&p, rate).unwrap().track(0, &route).unwrap();
         let first = p.frame_at(3.123, rate);
         let up = p.frame_at(3.123 + 2.5 * 1.5, rate);
         assert_eq!(plan.midi.release(3, first - 1), first - 1);
@@ -298,11 +299,14 @@ fn stems_reorder_and_plan_replacement_resolve_by_track_id() {
     let route = wav::isolate(&mut isolated, "keys", false).unwrap();
     assert!(!route.required[0]);
     assert_eq!(route.latency_frames, 11);
-    let strip = Compiler::new(&isolated, RATE).track(1, &route).unwrap();
+    let strip = Compiler::new(&isolated, RATE)
+        .unwrap()
+        .track(1, &route)
+        .unwrap();
     assert_eq!(strip.fader.at(Some(seek)), original_value);
     let route = wav::isolate(&mut p, "keys", true).unwrap();
     assert!(route.required[0] && !route.sources[0]);
-    let bus = Compiler::new(&p, RATE).track(0, &route).unwrap();
+    let bus = Compiler::new(&p, RATE).unwrap().track(0, &route).unwrap();
     assert_eq!(bus.fader.at(Some(seek))[0], -2.);
     p.curves.instances.retain(|i| i.id != "gain");
     assert_ne!(keys(&p).fader.at(Some(seek)), original_value);
@@ -311,7 +315,7 @@ fn stems_reorder_and_plan_replacement_resolve_by_track_id() {
 #[test]
 fn dense_expansion_fails_before_a_plan_can_be_published() {
     let p = project("");
-    let mut compiler = Compiler::new(&p, RATE);
+    let mut compiler = Compiler::new(&p, RATE).unwrap();
     compiler.remaining = 1;
     assert_eq!(
         compiler.track(0, &p.routing().unwrap()).err().unwrap(),

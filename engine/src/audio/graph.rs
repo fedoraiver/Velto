@@ -418,7 +418,7 @@ impl Graph {
         for (slot, &index) in order.iter().enumerate() {
             slots[index] = slot;
         }
-        let mut compiler = Compiler::new(p, rate);
+        let mut compiler = Compiler::new(p, rate)?;
         let mut channels = Vec::with_capacity(order.len());
         let mut routes = BTreeMap::new();
         let mut notes = Vec::new();

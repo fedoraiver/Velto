@@ -53,7 +53,10 @@ impl Fader {
             base,
             points: Vec::new(),
         };
-        if track.automation.is_empty() && lanes.gain.0.is_empty() && lanes.pan.0.is_empty() {
+        if track.automation.is_empty()
+            && lanes.gain.global().next().is_none()
+            && lanes.pan.global().next().is_none()
+        {
             return Ok(result);
         }
         let at = |beat: f64| {
@@ -83,7 +86,7 @@ impl Fader {
         {
             cuts.push((c.frame(beat), beat));
         }
-        for &(i, s) in lanes.gain.0.iter().chain(&lanes.pan.0) {
+        for (i, s) in lanes.gain.global().chain(lanes.pan.global()) {
             c.reserve(s.points.len())?;
             for point in &s.points {
                 let beat = i.project_beat(s, point.beat);

@@ -160,7 +160,8 @@ impl Editor {
                                 .changes
                                 .iter()
                                 .map(|change| match change {
-                                    CurveChange::ReplaceRange { points, .. } => points.len(),
+                                    CurveChange::ReplaceRange { points, .. }
+                                    | CurveChange::Brush { points, .. } => points.len(),
                                     _ => 0,
                                 })
                                 .sum();
@@ -204,6 +205,35 @@ impl Editor {
                     })
                     .response
                     .on_hover_text(hints.tooltip(current.id(), t(current.name())));
+                    if matches!(
+                        settings.tool,
+                        Tool::Pencil | Tool::Line | Tool::Step | Tool::Bezier
+                    ) {
+                        let modes = [
+                            (BrushMode::Replace, "Replace"),
+                            (BrushMode::Add, "Add"),
+                            (BrushMode::Subtract, "Subtract"),
+                            (BrushMode::Multiply, "Multiply"),
+                            (BrushMode::Minimum, "Minimum"),
+                            (BrushMode::Maximum, "Maximum"),
+                            (BrushMode::Mix, "Mix"),
+                            (BrushMode::Smooth, "Smoothing"),
+                        ];
+                        let name = modes.iter().find(|(m, _)| *m == settings.mode).unwrap().1;
+                        ui.menu_button(t(name), |ui| {
+                            for (mode, label) in modes {
+                                ui.selectable_value(&mut settings.mode, mode, t(label));
+                            }
+                            if settings.mode == BrushMode::Mix {
+                                ui.add(Slider::new(&mut settings.mix, 0.0..=1.).text(t("Mix")));
+                            } else if settings.mode == BrushMode::Smooth {
+                                ui.add(
+                                    Slider::new(&mut settings.smoothing, 0.0..=1.)
+                                        .text(t("Smoothing")),
+                                );
+                            }
+                        });
+                    }
                     for (k, a, name) in [(0, CurveSnapX, "X"), (1, CurveSnapY, "Y")] {
                         if ui
                             .selectable_label(settings.grid.live[k], name)
@@ -223,6 +253,7 @@ impl Editor {
                         }
                     });
                     action = self.operations(ui, doc, settings, hints, zh).or(action);
+                    cmd = cmd.take().or_else(|| self.chain_menu(ui, doc, zh));
                     ui.toggle_value(&mut settings.overlay, t("Overlay"));
                     if standalone {
                         ui.menu_button(t("Zoom"), |ui| {

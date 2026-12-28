@@ -2,8 +2,8 @@
 //! transforms, interpolation and the time map before publishing a graph.
 use super::Project;
 use crate::model::{
-    BeatRange, Routing, Track,
-    curves::{CurveInstance, CurveSource, Target},
+    Routing, Track,
+    curves::{PreparedLane as Lane, Target},
     parameters::Parameter,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -36,29 +36,11 @@ struct Lanes<'a> {
     midi: BTreeMap<(u8, Control), Lane<'a>>,
 }
 
-type Placement<'a> = (&'a CurveInstance, &'a CurveSource);
-
-#[derive(Default)]
-struct Lane<'a>(Vec<Placement<'a>>);
-
-impl Lane<'_> {
-    fn at(&self, beat: f64) -> Option<f64> {
-        let i = self
-            .0
-            .partition_point(|(p, _)| p.start <= beat || BeatRange::same_beat(p.start, beat));
-        let &(p, s) = self.0[..i].last()?;
-        p.at(s, beat)
-    }
-}
-
 impl<'a> Compiler<'a> {
-    pub(super) fn new(project: &'a Project, rate: f64) -> Self {
-        let sources: HashMap<_, _> = project.curves.sources.iter().map(|s| (&s.id, s)).collect();
+    pub(super) fn new(project: &'a Project, rate: f64) -> Result<Self, String> {
         let mut tracks = HashMap::<_, Lanes>::new();
-        let mut instances: Vec<_> = project.curves.instances.iter().collect();
-        instances.sort_by(|a, b| a.start.total_cmp(&b.start));
-        for i in instances {
-            let Some(target) = Target::parse(&i.target) else {
+        for (address, prepared) in project.curves.prepare_lanes()? {
+            let Some(target) = Target::parse(address) else {
                 continue;
             };
             let t = tracks.entry(target.track()).or_default();
@@ -86,14 +68,14 @@ impl<'a> Compiler<'a> {
                 // No mock parameter host, channel-mode commands or boolean automation.
                 _ => continue,
             };
-            lane.0.push((i, sources[&i.source]));
+            *lane = prepared;
         }
-        Self {
+        Ok(Self {
             project,
             rate,
             remaining: LIMIT,
             tracks,
-        }
+        })
     }
 
     fn reserve(&mut self, count: usize) -> Result<(), String> {
@@ -163,7 +145,10 @@ impl Controls<'_> {
             } else {
                 end
             },
-            velocity: self.velocity.at(beat).map_or(note.velocity, |v| v as u8),
+            velocity: self
+                .velocity
+                .at_for_note(beat, &note.id)
+                .map_or(note.velocity, |v| v as u8),
             pitch_origin: self.midi.pitch_time(self.channel, start),
         }
     }

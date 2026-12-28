@@ -5,6 +5,9 @@ use crate::{actions::Binding, layout::Op, preferences::Desktop};
 fn instance(id: &str, source: &str, target: &str) -> CurveInstance {
     let domain = Target::parse(target).unwrap().domain();
     CurveInstance {
+        chain: Vec::new(),
+        note_id: None,
+        link: None,
         id: id.into(),
         source: source.into(),
         start: 0.,
@@ -279,6 +282,73 @@ fn binding_flow_creates_a_lane_then_detaches_without_changing_instance_identity(
     assert_eq!(detached.instances[0].id, lane.id);
     assert_eq!(detached.instances[0].transform.id, lane.transform.id);
     assert_ne!(detached.instances[0].source, lane.source);
+}
+
+#[test]
+fn chain_menu_bakes_draft_and_preserves_shared_input() {
+    let mut r = Rig::new();
+    let doc = r.studio.doc.as_mut().unwrap();
+    doc.project.as_mut().unwrap().curves.instances[0].chain = vec![CurveStage {
+        id: "flip".into(),
+        enabled: true,
+        effect: CurveEffect::Invert,
+    }];
+    doc.revision += 1;
+    r.settle();
+    r.click("Chain");
+    r.settle();
+    r.click("Invert");
+    r.settle();
+    let cmd = r.click("Bake").unwrap();
+    assert_eq!(cmd["changes"][0]["action"], "set_chain");
+    assert_eq!(cmd["changes"][1]["action"], "bake");
+    let c = r.edited(&cmd);
+    assert!(c.instances[0].chain.is_empty());
+    assert_ne!(c.instances[0].source, "shared");
+    assert_eq!(c.instances[1].source, "shared");
+    assert_eq!(c.at("track:keys:gain", 0.), Some(-90.));
+}
+
+#[test]
+fn brush_modes_commit_one_batch_per_distinct_input() {
+    let mut r = Rig::new();
+    r.studio.curves.multi = true;
+    r.studio
+        .curves
+        .lanes
+        .extend(["linked".into(), "independent".into()]);
+    let settings = &mut r.studio.desktop.curves;
+    settings.mode = BrushMode::Multiply;
+    settings.mix = 0.25;
+    settings.tool = Tool::Line;
+    let restored = Desktop::load(serde_json::to_value(&r.studio.desktop).unwrap()).unwrap();
+    assert!(restored.curves.mode == BrushMode::Multiply);
+    assert_eq!(restored.curves.mix, 0.25);
+    let doc = r.studio.doc.as_ref().unwrap();
+    let p = doc.project.as_ref().unwrap();
+    let stroke = [
+        Sample {
+            beat: 0.,
+            value: 0.5,
+        },
+        Sample {
+            beat: 16.,
+            value: 0.5,
+        },
+    ];
+    let b = Batch::build(
+        p,
+        &r.studio.curves.targets(),
+        &Selection::default(),
+        Edit::Draw(Tool::Line, &stroke),
+        &r.studio.desktop.curves,
+    )
+    .unwrap();
+    assert_eq!(b.changes.len(), 2);
+    let c = r.edited(&edit_request(doc, doc.revision, b.changes).unwrap());
+    assert_eq!(c.sources[0].points[1].id, "b");
+    assert!((c.sources[0].points[1].value - 0.25).abs() < 1e-8);
+    assert!((c.sources[1].points[1].value - 0.25).abs() < 0.01);
 }
 
 #[test]

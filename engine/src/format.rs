@@ -694,7 +694,7 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
                     return Err(format!("Duplicate plugin instance ID '{id}'."));
                 }
             }
-            Some(kind @ ("curve_source" | "curve_point" | "curve_instance")) => {
+            Some(kind @ ("curve_source" | "curve_point" | "curve_instance" | "curve_preset")) => {
                 curves.read(r, kind, &mut project.curves, &mut point_count)?
             }
             Some("media") => {

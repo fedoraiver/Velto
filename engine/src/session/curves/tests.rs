@@ -2,6 +2,8 @@
 use super::super::{Outcome, Session};
 use super::*;
 use std::fs;
+#[path = "chain_tests.rs"]
+mod chain_tests;
 #[path = "io_tests.rs"]
 mod io_tests;
 
@@ -416,7 +418,10 @@ fn scripts_require_separate_read_and_write_grants_for_curves() {
         return _read("curve/transform", {"kind":"staircase","points":[]})
     if "project.read" not in ctx.capabilities:
         assert "project" not in ctx
-    changes = [dict(action="update_instance", id="modulation", to=100)]
+    changes = [dict(action="update_instance", id="modulation", to=100),
+               dict(action="set_chain", id="wet", chain=[
+                   dict(id="flip", enabled=True, effect=dict(op="invert"))]),
+               dict(action="save_preset", id="wet", preset="reverse")]
     if mode == "invoke":
         ctx.actions.invoke("velto.edit_curves", changes=changes)
     else:
@@ -508,5 +513,7 @@ fn scripts_require_separate_read_and_write_grants_for_curves() {
     let committed = invoke(&mut s, "user.invoke", "invoke", false);
     assert_eq!(committed["state"], "completed", "{committed}");
     assert_eq!(sample(&mut s, CC1, 5.)["value"], 60.);
+    assert_eq!(sample(&mut s, REVERB, 2.)["value"], 10.);
+    assert_eq!(s.project().unwrap().curves.presets[0].id, "reverse");
     assert_eq!(s.undo.len(), 2);
 }

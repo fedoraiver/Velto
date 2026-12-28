@@ -194,6 +194,9 @@ impl Controls {
                 points,
             });
             curves.instances.push(CurveInstance {
+                chain: Vec::new(),
+                link: None,
+                note_id: None,
                 id,
                 source,
                 start,

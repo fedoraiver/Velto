@@ -350,7 +350,7 @@ class Context(Snapshot):
         return _read("parameter/get", {"address": address, "beat": beat})
 
     def sample_curve(self, address, **position):
-        """Sample at a project beat or velocity note_id on the invocation revision."""
+        """Use beat for lanes, note_id for velocity or both for note expression."""
         if "project" not in self:
             raise PermissionError("Curve sampling requires project.read and a valid project.")
         return _read("curve/sample", {"address": address, **position})

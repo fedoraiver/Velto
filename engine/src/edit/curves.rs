@@ -8,6 +8,26 @@ enum Row<'a> {
     Source(&'a str, f64),
     Point(&'a str, &'a CurvePoint),
     Instance(&'a CurveInstance),
+    Preset(&'a CurvePreset),
+}
+
+fn with_chain(mut text: String, chain: &[CurveStage]) -> String {
+    use CurveEffect::*;
+    for stage in chain {
+        let state = if stage.enabled { "on" } else { "off" };
+        write!(text, " stage {} {state} ", stage.id).unwrap();
+        match stage.effect {
+            Loop { cycles } => write!(text, "loop {cycles}"),
+            Offset { amount } => write!(text, "offset {amount}"),
+            Invert => write!(text, "invert"),
+            Strength { factor } => write!(text, "strength {factor}"),
+            Smooth { amount } => write!(text, "smooth {amount}"),
+            QuantizeTime { beats } => write!(text, "quantize_time {beats}"),
+            QuantizeValue { step } => write!(text, "quantize_value {step}"),
+        }
+        .unwrap();
+    }
+    text
 }
 
 impl<'a> Row<'a> {
@@ -16,23 +36,32 @@ impl<'a> Row<'a> {
             Self::Source(id, _) => ("curve_source", id, ""),
             Self::Point(source, p) => ("curve_point", source, &p.id),
             Self::Instance(i) => ("curve_instance", &i.id, ""),
+            Self::Preset(p) => ("curve_preset", &p.id, ""),
         }
     }
 
     fn body(self) -> String {
         match self {
             Self::Source(id, length) => format!("curve_source {id} {length}"),
-            Self::Instance(i) => format!(
-                "curve_instance {} {} {} {} {} {} {} {}",
-                i.id,
-                i.source,
-                i.start,
-                i.length,
-                i.target,
-                i.transform.id,
-                i.transform.from,
-                i.transform.to
-            ),
+            Self::Preset(p) => with_chain(format!("curve_preset {}", p.id), &p.chain),
+            Self::Instance(i) => {
+                let placement = i.note_id.as_ref().map_or_else(
+                    || format!("{} {}", i.start, i.length),
+                    |note| format!("note {note}"),
+                );
+                let mut line = format!(
+                    "curve_instance {} {} {placement} {} {} {} {}",
+                    i.id, i.source, i.target, i.transform.id, i.transform.from, i.transform.to
+                );
+                if let Some(link) = &i.link {
+                    let axis = match link.axis {
+                        SharedAxis::Time => "time",
+                        SharedAxis::Value => "value",
+                    };
+                    write!(line, " link {axis} {}", link.driver).unwrap();
+                }
+                with_chain(line, &i.chain)
+            }
             Self::Point(source, p) => {
                 let curve = match p.curve {
                     Interpolation::Linear => "linear",
@@ -73,6 +102,7 @@ fn rows(curves: &Curves) -> impl Iterator<Item = Row<'_>> {
                 .chain(s.points.iter().map(|p| Row::Point(&s.id, p)))
         })
         .chain(curves.instances.iter().map(Row::Instance))
+        .chain(curves.presets.iter().map(Row::Preset))
 }
 
 /// Use the same lossless decimal spelling as curve edits. Comments, line
@@ -102,7 +132,7 @@ pub fn curves(project: &Project, source: &str, changes: Vec<CurveChange>) -> Res
         let mut words = code(raw).split_whitespace();
         match words.next() {
             Some("finish") => finish = Some(line),
-            Some(kind @ ("curve_source" | "curve_instance" | "curve_point")) => {
+            Some(kind @ ("curve_source" | "curve_instance" | "curve_point" | "curve_preset")) => {
                 let id = words.next().unwrap();
                 let point = if kind == "curve_point" {
                     words.next().unwrap()

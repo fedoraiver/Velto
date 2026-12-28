@@ -7,6 +7,50 @@ pub(super) struct Pending {
     last_line: usize,
 }
 
+fn chain(r: &mut Reader) -> Parsed<Vec<CurveStage>> {
+    use CurveEffect::*;
+    let mut stages = Vec::new();
+    while r.more() {
+        if r.word("stage")? != "stage" || stages.len() >= MAX_STAGES {
+            return Err("Expected up to 16 curve stages.".into());
+        }
+        let id = r.id()?;
+        let enabled = match r.word("stage state")? {
+            "on" => true,
+            "off" => false,
+            _ => return Err("Use on or off for a curve stage.".into()),
+        };
+        let effect = match r.word("stage operation")? {
+            "loop" => Loop {
+                cycles: r.number("Cycles", 2, 256)?,
+            },
+            "offset" => Offset {
+                amount: r.number("Offset", -1., 1.)?,
+            },
+            "invert" => Invert,
+            "strength" => Strength {
+                factor: r.number("Strength", 0., 8.)?,
+            },
+            "smooth" => Smooth {
+                amount: r.number("Smoothing", 0., 1.)?,
+            },
+            "quantize_time" => QuantizeTime {
+                beats: r.number("Grid beats", 1e-9, 131072.)?,
+            },
+            "quantize_value" => QuantizeValue {
+                step: r.number("Grid step", 1e-9, 1.)?,
+            },
+            _ => return Err("Unknown curve stage operation.".into()),
+        };
+        stages.push(CurveStage {
+            id,
+            enabled,
+            effect,
+        });
+    }
+    Ok(stages)
+}
+
 impl Pending {
     pub(super) fn read(
         &mut self,
@@ -24,24 +68,55 @@ impl Pending {
                     points: Vec::new(),
                 });
             }
+            "curve_preset" => {
+                curves.presets.push(CurvePreset {
+                    id: r.id()?,
+                    chain: chain(r)?,
+                });
+            }
             "curve_instance" => {
                 let id = r.id()?;
                 let source = r.id()?;
-                let start = r.number("Instance start", 0., 131072.)?;
-                let length = r.number("Instance length", 0., 131072.)?;
+                let (start, length, note_id) = if r.rest.split_whitespace().next() == Some("note") {
+                    r.word("note")?;
+                    (0., 0., Some(r.word("note occurrence ID")?.to_owned()))
+                } else {
+                    (
+                        r.number("Instance start", 0., 131072.)?,
+                        r.number("Instance length", 0., 131072.)?,
+                        None,
+                    )
+                };
                 let target = r.word("curve target")?.to_owned();
                 let transform = CurveTransform {
                     id: r.id()?,
                     from: r.number("Native range start", -8192., f64::MAX)?,
                     to: r.number("Native range end", -8192., f64::MAX)?,
                 };
+                let link = if r.rest.split_whitespace().next() == Some("link") {
+                    r.word("link")?;
+                    let axis = match r.word("linked axis")? {
+                        "time" => SharedAxis::Time,
+                        "value" => SharedAxis::Value,
+                        _ => return Err("Choose time or value for a linked axis.".into()),
+                    };
+                    Some(AxisLink {
+                        axis,
+                        driver: r.id()?,
+                    })
+                } else {
+                    None
+                };
                 curves.instances.push(CurveInstance {
+                    link,
+                    note_id,
                     id,
                     source,
                     start,
                     length,
                     target,
                     transform,
+                    chain: chain(r)?,
                 });
             }
             "curve_point" => {
@@ -126,6 +201,7 @@ impl Pending {
         if let Some(id) = self.points.keys().next() {
             return Err(format!("Unknown curve source '{id}'."));
         }
+        project.curves.follow_notes(&project.tracks)?;
         project.curves.validate(project)
     }
 }

@@ -163,14 +163,14 @@ pub enum Command {
     )]
     EditAutomation(AutomationEdit),
     #[schemars(
-        description = "Edit shared curves in one undo step. Supply 1 to 128 ordered changes. Add a normalized source starting at beat zero and place instances in project beats with native range endpoints. Replace a local [start,end) interval with one point array, including the final beat at source end. Detach to copy the source before an independent edit."
+        description = "Edit shared curves in one undo step. Supply 1 to 128 ordered changes. Place normalized sources in project beats with native endpoints. Replace a local [start,end) interval including the final beat at source end. Use brush to combine input knots, set_chain to order or bypass stages, linked_copy to share, set_link to follow one input axis, bind_note for occurrence expression, detach to copy the input, bake to copy the result, or save_preset and apply_preset for project reuse."
     )]
     EditCurves {
         revision: u64,
         changes: Vec<crate::model::curves::CurveChange>,
     },
     #[schemars(
-        description = "Read a native curve value and its domain at a project beat. Use track:ID:gain or pan, midi:ID:CHANNEL:cc:NUMBER, midi:ID:CHANNEL:pitch_bend or channel_pressure, or mock:ID:PARAMETER (%). For track:ID:velocity supply an occurrence note_id instead of beat. No playback."
+        description = "Read a native curve value and its domain at a project beat. Use track:ID:gain or pan, midi:ID:CHANNEL:cc:NUMBER, midi:ID:CHANNEL:pitch_bend or channel_pressure, or mock:ID:PARAMETER (%). For track:ID:velocity supply an occurrence note_id instead of beat. For note-specific MIDI or mock expression supply both note_id and beat. No playback."
     )]
     SampleCurve(CurveQuery),
     #[schemars(
@@ -438,7 +438,7 @@ pub enum Command {
         selection: Option<Value>,
     },
     #[schemars(
-        description = "Page through tracks, media, clips, patterns, resources, notes, nodes, actions, parameters, automation, curve_sources, curve_instances or curve_points. Filter parameters by instance_id or address, automation by address, instances by target and points by source. Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
+        description = "Page through tracks, media, clips, patterns, resources, notes, nodes, actions, parameters, automation, curve_sources, curve_instances, curve_presets or curve_points. Filter parameters by instance_id or address, automation by address, instances by target and points by source. Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
     )]
     Query {
         entity: String,

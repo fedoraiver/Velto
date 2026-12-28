@@ -316,6 +316,11 @@ impl Session {
                     )?;
                 }
             }
+            "curve_presets" => {
+                for preset in &self.project()?.curves.presets {
+                    emit(json!(preset))?;
+                }
+            }
             "curve_instances" => {
                 let project = self.project()?;
                 for instance in &project.curves.instances {
