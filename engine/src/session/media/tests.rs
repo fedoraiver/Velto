@@ -1,0 +1,205 @@
+//! Authorization, inert files and route selection only. No decoder, output
+//! device, playback plan, export worker or sample data is involved.
+use super::*;
+use crate::api::Command;
+use std::fs;
+
+const PROJECT: &str = r#"velto 1 id test
+title "Offline"
+tempo 120
+meter 4/4
+bars 8
+media take "allowed/absent.wav" frames 480000 48000
+track voice "Voice"
+  media_clip first 2:1 take 1 2 reverse true stretch_ratio 2 warp middle:1:0.75
+  media_clip second 4:1 take 0 1
+  output group
+end
+track other "Other"
+  output group
+end
+track group "Group"
+end
+finish"#;
+
+fn fixture() -> (tempfile::TempDir, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("allowed")).unwrap();
+    let path = dir.path().join("project.velto");
+    fs::write(&path, PROJECT).unwrap();
+    let s = Session::open(
+        path.canonicalize().unwrap(),
+        dir.path().join("settings.json"),
+    );
+    assert_eq!(s.doc.error, None);
+    (dir, s)
+}
+
+#[test]
+fn path_echo_project_text_and_connection_kind_cannot_grant_access() {
+    let (dir, mut s) = fixture();
+    let revision = s.doc.revision;
+    let load = || {
+        serde_json::from_value::<Command>(json!({
+        "op":"prepare_media","revision":revision,"action":"load","id":"take","path":"allowed/absent.wav"
+    })).unwrap()
+    };
+    for origin in ["client", "cli", "mcp"] {
+        assert_eq!(s.run_command(load(), origin).unwrap_err().0, "denied");
+    }
+    s.allow_media_dirs(vec![dir.path().join("allowed")])
+        .unwrap();
+    assert_eq!(s.run_command(load(), "client").unwrap_err().0, "io");
+    assert_eq!(
+        s.prepare_media(revision - 1, "take", PrepareAction::Load, None, None)
+            .unwrap_err()
+            .0,
+        "conflict"
+    );
+    for (path, pin) in [
+        (None, None),
+        (Some("other.wav"), None),
+        (Some("allowed/absent.wav"), Some("bad fingerprint")),
+    ] {
+        assert_eq!(
+            s.prepare_media(revision, "take", PrepareAction::Load, path, pin)
+                .unwrap_err()
+                .0,
+            "invalid"
+        );
+    }
+    let row = s
+        .execute(serde_json::from_value(json!({"op":"query","entity":"media"})).unwrap())
+        .unwrap();
+    assert_eq!(row["items"][0]["prepared"], false);
+    assert_eq!(
+        s.prepare_media(revision, "take", PrepareAction::Unload, None, None)
+            .unwrap()["prepared"],
+        false
+    );
+    assert_eq!(s.doc.revision, revision);
+    assert!(s.undo.is_empty() && s.audio.is_none());
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), PROJECT);
+}
+
+#[test]
+fn directory_containment_and_fingerprint_apply_to_an_inert_file() {
+    let (dir, mut s) = fixture();
+    let root = dir.path().join("allowed");
+    s.allow_media_dirs(vec![root.clone()]).unwrap();
+    let path = root.join("marker.wav");
+    fs::write(&path, b"plain text marker").unwrap();
+    let read = |name: &str, pin: Option<&str>| s.media_dirs.read(&s.path, name, pin);
+    let (_, hash) = read("allowed/marker.wav", None).unwrap();
+    fs::write(&path, b"changed marker").unwrap();
+    assert!(
+        read("allowed/marker.wav", Some(&hash))
+            .unwrap_err()
+            .to_string()
+            .contains("changed")
+    );
+    for name in [
+        "allowed-neighbor/marker.wav",
+        "allowed/../outside.wav",
+        "outside.wav",
+        "allowed/child/../../outside.wav",
+    ] {
+        assert_eq!(
+            read(name, None).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+    }
+    fs::hard_link(&path, dir.path().join("outside.wav")).unwrap();
+    assert_eq!(
+        read("allowed/marker.wav", None).unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), "changed marker");
+}
+
+#[test]
+fn offline_intersections_follow_warped_output_bounds_and_isolated_routes() {
+    let (_dir, s) = fixture();
+    let p = s.project().unwrap();
+    let check = |index: usize, range| {
+        let mut route = p.routing().unwrap();
+        route.isolate(&p.tracks, index, true);
+        s.media.freeze(p, &route, 48000., range)
+    };
+    // The source lasts two seconds, but its first placement spans [2,6).
+    assert!(check(0, 0..96000).is_ok());
+    assert!(check(0, 287999..288000).is_err());
+    assert!(check(0, 288000..288001).is_err()); // the second placement starts at 6 s
+    assert!(check(0, 336000..336001).is_ok());
+    assert!(check(1, 0..336000).is_ok());
+    assert!(check(2, 96000..96001).is_err());
+}
+
+#[test]
+fn offline_batch_is_rejected_before_any_worker_or_destination() {
+    let (dir, mut s) = fixture();
+    let error = s.execute(serde_json::from_value(json!({
+        "op":"queue_exports","revision":s.doc.revision,"start":12,"end":14,
+        "outputs":[{"source":"other","path":"first.wav"},{"source":"group","path":"second.wav"}]
+    })).unwrap()).unwrap_err();
+    assert!(error.1.contains("take") && error.1.contains("prepare_media"));
+    assert!(s.state.exports.is_empty());
+    assert!(!dir.path().join("first.wav").exists() && !dir.path().join("second.wav").exists());
+    assert!(s.audio.is_none());
+}
+
+#[test]
+fn query_and_export_admission_report_unavailable_clip_processing() {
+    let (_dir, mut s) = fixture();
+    let rows = |s: &mut Session| {
+        s.execute(
+            serde_json::from_value(
+                json!({"op":"query","entity":"clips","filter":{"track":"voice"}}),
+            )
+            .unwrap(),
+        )
+        .unwrap()["items"]
+            .clone()
+    };
+    let clips = rows(&mut s);
+    assert_eq!(
+        clips[0]["unsupported_processing"],
+        json!(["time_stretch", "warp"])
+    );
+    assert_eq!(clips[1]["unsupported_processing"], json!([]));
+    let error = s
+        .execute(
+            serde_json::from_value(json!({
+                "op":"queue_exports","revision":s.doc.revision,"start":4,"end":5,
+                "outputs":[{"source":"voice","path":"blocked.wav"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap_err();
+    for detail in ["voice:first", "time_stretch", "warp"] {
+        assert!(error.1.contains(detail));
+    }
+    assert!(s.state.exports.is_empty() && s.audio.is_none());
+    s.execute(serde_json::from_value(json!({
+        "op":"edit_curves","revision":s.doc.revision,"changes":[
+        {"action":"add_source","source":{"id":"slide","length":1,"points":[
+            {"id":"a","beat":0,"value":0},{"id":"b","beat":1,"value":1}]}},
+        {"action":"add_instance","instance":{"id":"pitch","source":"slide","start":12,"length":1,
+            "target":"clip:voice:second:pitch_semitones","transform":{"id":"depth","from":0,"to":1}}}]
+    })).unwrap()).unwrap();
+    assert_eq!(
+        rows(&mut s)[1]["unsupported_processing"],
+        json!(["pitch_shift"])
+    );
+    let error = s
+        .execute(
+            serde_json::from_value(json!({
+                "op":"queue_exports","revision":s.doc.revision,"start":12,"end":13,
+                "outputs":[{"source":"voice","path":"blocked.wav"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap_err();
+    assert!(error.1.contains("pitch_shift") && error.1.contains("voice:second"));
+    assert!(s.state.exports.is_empty() && s.audio.is_none());
+}

@@ -489,6 +489,7 @@ impl Session {
                             | "velto.new_from_template"
                             | "velto.recover_backup"
                             | "velto.check_media"
+                            | "velto.prepare_media"
                     )
                 )
             })
@@ -693,7 +694,8 @@ impl Session {
                             return Ok(());
                         }
                         "save_template" | "new_from_template" | "recover_backup"
-                        | "check_media" | "reuse_resource" | "protect_resource" => {
+                        | "check_media" | "prepare_media" | "reuse_resource"
+                        | "protect_resource" => {
                             if matches!(op, "reuse_resource" | "protect_resource")
                                 && (!has(&t.info, "actions.invoke") || t.status["preview"] == true)
                             {
@@ -718,7 +720,7 @@ impl Session {
                             let cmd = serde_json::from_value(request)
                                 .map_err(|e| invalid(e.to_string()))?;
                             let reply = self.command_events(cmd, &t.cause)?;
-                            if op == "check_media" {
+                            if matches!(op, "check_media" | "prepare_media") {
                                 t.status["media"] = reply;
                             }
                             return Ok(());

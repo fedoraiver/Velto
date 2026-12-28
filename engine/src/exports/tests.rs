@@ -33,7 +33,12 @@ pattern p 1
 end
 finish"#;
 
-fn fake(source: &str, job: &ExportJob, progress: &Progress) -> Result<(), String> {
+fn fake(
+    source: &str,
+    job: &ExportJob,
+    progress: &Progress,
+    _media: &Snapshot,
+) -> Result<(), String> {
     assert_eq!(source, SOURCE);
     progress.written.store(7, Ordering::Relaxed);
     if job.path.ends_with("wait.wav") {

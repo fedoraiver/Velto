@@ -64,7 +64,7 @@ In the arrangement or piano roll, **Ctrl+D** duplicates the selection, **Delete*
 
 ## Arrange media and reconnect files
 
-1. Select a track and set the playhead. In **Browser → Media**, choose **New reference**, enter the file path and click **Add at playhead**. Select an existing reference and click **Place at playhead** to use it again. Media clips are silent in this version.
+1. Select a track and set the playhead. In **Browser → Media**, choose **New reference**, enter the file path and click **Add at playhead**. Select an existing reference and click **Place at playhead** to use it again. For playback and export, [prepare the source](guide.md) with `prepare_media` in **Actions**.
 2. Drag the clip or its right edge in Arrangement. Use the context menu to trim or split. In Inspector, edit the project start in beats and the source offset and duration in seconds. A rectangle selects whole overlapping media clips for deletion or duplication. Note tools skip media.
 3. Click **Check files** to see unavailable references in the list. Choose one, change its path and click **Relink all uses**. Check again to confirm the new file is available. Removing the last placement leaves the reference available for reuse or removal. These edits leave the original files untouched.
 

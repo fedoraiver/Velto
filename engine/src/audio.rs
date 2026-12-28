@@ -7,6 +7,7 @@ mod graph;
 #[cfg(test)]
 mod graph_tests;
 pub(crate) mod live;
+pub(crate) mod media;
 pub(crate) mod wav;
 use graph::{BLOCK, Graph, Stereo};
 
@@ -107,6 +108,7 @@ impl Click {
 #[derive(Default)]
 struct Playback {
     graph: Graph,
+    media_warning: Option<String>,
     input_frame: u64,
     latency: usize,
     live_tail: usize,
@@ -119,9 +121,17 @@ struct Playback {
 }
 
 impl Playback {
+    #[cfg(test)]
     fn project(p: &Project, state: &Status, rate: f64) -> Result<Self, String> {
         let routing = p.routing().map_err(|(_, message)| message)?;
-        Self::routed(p, state, rate, routing, None)
+        Self::routed(
+            p,
+            state,
+            rate,
+            routing,
+            None,
+            media::Input::Preview(&mut media::Pool::default()),
+        )
     }
 
     fn routed(
@@ -130,6 +140,7 @@ impl Playback {
         rate: f64,
         routing: Routing,
         range_end: Option<u64>,
+        sources: media::Input<'_>,
     ) -> Result<Self, String> {
         let length = p.frame_at(p.beats(), rate).max(1);
         let mut frame = p.frame_at(state.beat, rate).min(length);
@@ -147,9 +158,25 @@ impl Playback {
             }
         }
         let latency = routing.latency_frames;
-        let graph = Graph::compile(p, state, rate, frame, loop_start, loop_end, routing)?;
+        let first = if state.looping { loop_start } else { frame };
+        let media = if state.playing {
+            sources.compile(p, &routing, rate, first..loop_end)?
+        } else {
+            media::Plan::default()
+        };
+        let graph = Graph::compile(
+            p,
+            state,
+            rate,
+            frame,
+            loop_start,
+            loop_end,
+            routing,
+            media.tracks,
+        )?;
         let mut plan = Self {
             graph,
+            media_warning: media.warning,
             input_frame: frame,
             latency,
             live_tail: 0,
@@ -415,8 +442,28 @@ impl Audio {
         Ok(audio)
     }
 
+    #[cfg(test)]
     pub fn update(&mut self, p: &Project, state: &Status) -> Result<(), String> {
-        let playback = Playback::project(p, state, self.rate)?;
+        self.update_with_media(p, state, &mut media::Pool::default())
+            .map(|_| ())
+    }
+
+    pub(crate) fn update_with_media(
+        &mut self,
+        p: &Project,
+        state: &Status,
+        pool: &mut media::Pool,
+    ) -> Result<Option<String>, String> {
+        let routing = p.routing().map_err(|(_, message)| message)?;
+        let mut playback = Playback::routed(
+            p,
+            state,
+            self.rate,
+            routing,
+            None,
+            media::Input::Preview(pool),
+        )?;
+        let warning = playback.media_warning.take();
         self.live.reconcile(p);
         let (reports, reader) = triple_buffer(&Report {
             frame: playback.frame,
@@ -427,7 +474,7 @@ impl Audio {
         });
         self.reports = Some(reader);
         self.plans.write(Some(Plan { playback, reports }));
-        Ok(())
+        Ok(warning)
     }
 
     pub fn refresh(&mut self, status: &mut Status, project: &Project) {

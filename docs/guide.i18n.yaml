@@ -14,8 +14,8 @@
   en: a400f891756e2fe8
   zh: a344c6747461a790
 /velto/one-operation-across-three-clients/operation-reference:
-  en: a5ceda270121bda1
-  zh: 664014affd64e55a
+  en: 848bee4812c53975
+  zh: f10c6248b4b76bca
 /velto/one-operation-across-three-clients/project-identity:
   en: 451efd976c8e1663
   zh: 07d8343d4d7940c7
@@ -50,14 +50,17 @@
   en: 1945f8b9255f8c27
   zh: 7ec768c7907a9ed7
 /velto/one-operation-across-three-clients/media-references-and-clips:
-  en: 0749f3f76857e284
-  zh: c7b0a99dd5aef22e
+  en: 5b4451dacb75a711
+  zh: e9a6979fe32331dd
+/velto/one-operation-across-three-clients/preparing-media-for-playback-and-export:
+  en: 054fc18dd1731694
+  zh: 95736591370bd4d6
 /velto/one-operation-across-three-clients/non-destructive-media-edits:
   en: f109199fc8f19515
   zh: 4d14cdf44ef4a7ba
 /velto/one-operation-across-three-clients/pitch-stretch-and-warp:
-  en: 5cd0a8fdaa0dc310
-  zh: a1d5bd1ff75e20f3
+  en: 35adff114eba9e5b
+  zh: 663bd6adbda8ecf6
 /velto/one-operation-across-three-clients/previewing-and-committing-a-batch:
   en: 1bafdac587a271ec
   zh: da661d87eb0eb10c
@@ -83,8 +86,8 @@
   en: 31be5dc1b7644109
   zh: a607177b3060552d
 /velto/current-limits:
-  en: 7a9d09886659ac45
-  zh: 17b0f458a0db7fd0
+  en: 8a370c5ef1848f9c
+  zh: 56ccbd7059ad4ddb
 /velto/tests:
   en: a6f86cd57a11535c
   zh: 6e692a80e5db1e62

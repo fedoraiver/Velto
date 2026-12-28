@@ -206,6 +206,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `edit_routing` | `revision, track, kind, action, id?, target?, tap?, gain_db?, position?, latency_frames?` | 新增、修改或删除发送或插入位。每项修改都可以在事务中预览，也可以撤销。 |
 | `edit_media` | `revision, action, id, path?, duration_seconds?, frames?, sample_rate?` | 新增或重新链接文件引用，也可删除未使用的引用。 |
 | `check_media` | `revision, id?` | 检查单个或全部引用的文件元数据。返回 `revision` 以及包含 `id` 和 `state` 的 `items`。 |
+| `prepare_media` | `revision, id, action, path?, fingerprint?` | 为本次会话加载或卸载一份只读素材。加载时需传入启动时授权目录内的准确路径。返回 `revision`、`id`、`prepared`，加载成功还会返回 `frames`、`sample_rate` 和 `fingerprint`。 |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?, media_id?, offset_seconds?, duration_seconds?, offset_frames?, duration_frames?, gain_db?, fade_in_seconds?, fade_out_seconds?, fade_in_shape?, fade_out_shape?, reverse?, envelope?, pitch_semitones?, stretch_ratio?, warp?, warp_edit?, other_clip?, shape?` | 新增、修改、复制、删除、裁剪或切分片段。媒体片段支持滑移和交叉淡化。通过 `target_track` 跨轨移动或复制。MIDI 片段以半音为单位移调。 |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | 在一个片段实例或共享音型中新增、修改、复制、删除或量化音符 |
 | `preview_transaction` | `revision, edits` | 校验整批修改，返回拟写入的 `source` 和 `project`，不保存 |
@@ -417,7 +418,7 @@ if (-not $bus.ok) { throw $bus.error }
 
 ### 素材引用与媒体片段
 
-在四个文件头字段之后添加顶层声明 `media voice "takes/voice.mock" 12`。在轨道内写入 `media_clip intro 2:1 voice 1.5 3`，即可从第 2 小节开始放置素材的 [1.5, 4.5) 秒区间。可选的素材总时长（此处为 12 秒）约束所有实例。每条引用都有工程内唯一的 ID。各实例沿用 MIDI 片段的 ID 和可选 `uid` 规则。一个工程最多可有 4,096 条引用，各类片段合计最多 20,000 个。**媒体片段目前仅保存元数据，不发声。** 引擎不会解码、渲染、复制或修改所引用的文件。
+在四个文件头字段之后添加顶层声明 `media voice "takes/voice.mock" 12`。在轨道内写入 `media_clip intro 2:1 voice 1.5 3`，即可从第 2 小节开始放置素材的 [1.5, 4.5) 秒区间。可选的素材总时长（此处为 12 秒）约束所有实例。每条引用都有工程内唯一的 ID。各实例沿用 MIDI 片段的 ID 和可选 `uid` 规则。一个工程最多可有 4,096 条引用，各类片段合计最多 20,000 个。引用初始为离线状态。编辑片段始终保留原文件。
 
 在**浏览器 → 媒体素材**中输入路径，或使用 Windows 文件选择器。**在播放头位置添加**会创建引用并将片段放到所选轨道上，这两项修改可一次撤销。如需在添加时指定素材区间，可在含有 `keys` 轨道且留有三秒空间的工程中，用当前版本号和以下 `edits` 提交 `transaction`。
 
@@ -432,6 +433,18 @@ if (-not $bus.ok) { throw $bus.error }
 - **路径。** 使用本地绝对路径或相对于工程目录的路径。工程文本中可用正斜杠，反斜杠和引号需要转义。将副本或模板保存到其他目录时，相对引用会转换为绝对路径，失联文件也会保留引用。打开、预览和编辑工程时不会检查文件是否可用。
 - **恢复。** 点击**检查文件**或调用 `check_media` 刷新 `available`、`missing`、`not_file` 或 `inaccessible` 状态，不改变历史。可用表示常规文件存在。选中引用并修改路径，再点击**重新链接全部实例**，或调用 `edit_media` 并指定 `action: "relink"`。所有实例都会保留，未重新指定总时长时也会保留原值。请主动检查新路径。撤销可恢复原路径。只有未使用的引用才允许 `delete`。
 - **自动化。** 查询 `media` 获取素材引用，查询 `clips` 时按 `filter.media_id` 筛选实例。每个媒体片段都有 `media.source`、`media.offset_seconds` 和 `media.duration_seconds`。脚本需要 `project.read` 才能读取 `ctx.project.media`，编辑需要 `project.write`。单独调用 `velto.check_media` 需要 `media.read`、`project.read` 和 `actions.invoke`。已完成的任务包含 `media.items`。预览和事务中不能检查文件。
+
+### 为播放与导出加载素材
+
+1. 启动引擎时，为每个愿意与会话客户端共享的本地目录传入一次 `--media-dir`，也可以在 PowerShell 启动脚本中用 `-MediaDir` 传入路径数组。默认列表为空。请选择专用目录。能控制会话的客户端都可请求加载目录下的文件，包括 CLI 和 MCP。不能使用磁盘根目录、链接或向上回溯的路径。
+2. 添加引用或将其重新链接到该目录下的实际文件。例如，若工程旁的 `takes` 目录已在启动时授权，可将路径设为 `takes/voice.wav`。在**动作**中运行 `prepare_media`，传入 `{"revision":7,"id":"voice","action":"load","path":"takes/voice.wav"}`，将版本号换成当前值。路径必须与 `query` 查询 `media` 返回的值完全一致。加载成功后 `prepared` 为 true。再次加载时，可传入此前返回的小写 SHA-256 `fingerprint`，要求文件内容保持一致。
+3. 播放或导出编排。使用同一素材 ID 的实例共享已加载的快照。引擎在轨道插入位和推子之前分别应用各实例的裁剪、方向、增益和淡化。重叠片段会叠加，交叉淡化的两侧也会分别参与混合。共享片段曲线在有效区间内优先于对应的局部设置。
+
+- **文件。** 使用单声道或立体声 WAV、AIFF，支持 8、16、24 或 32 位整数 PCM，WAV 还支持 32 位浮点。采样率必须是 1 至 768000 Hz 的整数。声明的帧数和采样率需与文件一致，声明的时长不能超过文件时长。单个文件上限为 256 MiB，解码后的立体声素材总量上限为 512 MiB，含任务保留的快照。单个计划内所有生效片段的立体声帧总量上限为 256 MiB，重叠部分分别计入。
+- **有效期。** 每次加载为会话读取一份快照并复核文件指纹。重新加载失败会保留上次的快照。磁盘文件变化或客户端断开连接都不会自动刷新快照。要采用新的文件内容，请再次加载。卸载时只需在 `action:"unload"` 之外提供 ID 和版本号。更改引用路径或边界、删除引用、切换工程或重启也会释放会话中的副本。加载和卸载都不改变工程历史。
+- **离线片段。** 播放会跳过无法使用或越界的片段，并在 `status.audio_error` 报告首个问题。导出需要备齐指定范围和路由实际用到的素材。缺失时，整批任务会在启动前被拒绝。已受理的任务及其重试会保留原素材数据，即使之后卸载素材、修改文件或切换工程也不受影响。
+- **处理能力。** 分别检查 `clips` 查询中的 `unsupported_processing` 和 `media` 查询中的 `prepared`。空数组表示原生处理支持该实例，MIDI 片段返回 null。非零变调或生效的音高自动化需要 `pitch_shift`，时长比例不为 1 需要 `time_stretch`，可见区间内的斜率变化需要 `warp`。Velto 保留这些设置、锚点、时间换算和撤销历史。要实现对应效果，需要兼容的处理器。添加普通轨道插入插件不会启用这些能力。预览会跳过受影响的实例，并在 `status.audio_error` 报告其 UID 和缺失的处理能力。需要该实例的导出会在启动任何任务前失败。可以重置相应设置，或使用单独处理好的素材。
+- **脚本。** 单独调用 `velto.prepare_media` 需要 `actions.invoke`、`project.read`、`media.read` 和 `files.read`，可在已完成任务的 `media` 中查看结果。预览和事务不能加载或卸载文件。检查可用性、打开工程或恢复布局都不会授予读取权限。
 
 ### 非破坏性媒体片段编辑
 
@@ -453,7 +466,7 @@ if (-not $bus.ok) { throw $bus.error }
 
 ### 音高、时间拉伸与 Warp 锚点
 
-以上文的三秒片段为例，一起预览以下编辑。输出时长为 4.5 秒，音高降低三个半音。最后一步把同一处素材标记移到片段开始后 2.25 秒的位置。通过事务提交后，整批编辑可一步撤销。
+以下示例编辑工程元数据。以上文的三秒片段为例，目标输出时长为 4.5 秒，目标音高降低三个半音。最后一步把同一处素材标记移到片段开始后 2.25 秒的位置。通过事务提交后，整批编辑可一步撤销。原生播放和导出无法应用这些编辑。
 
 ```json
 [
@@ -629,7 +642,7 @@ MCP 桥接程序通过标准输入输出逐行收发 JSON-RPC 消息。工具请
 
 ## 当前限制
 
-- **音频**使用内置合成器。当前版本尚未提供第三方插件宿主和音频录制。播放、内部轨道的现场演奏和监听会按需打开所选输出设备。可通过 `status.devices` 和 `status.audio_error` 查看流的详情和错误。
+- **音频**使用内置合成器和已加载的素材。当前版本尚未提供第三方插件宿主和音频录制。播放、内部轨道的现场演奏和监听会按需打开所选输出设备。可通过 `status.devices` 和 `status.audio_error` 查看流的详情和错误。
 - **[MIDI 端口](midi-ports.zh.md)**为可选功能。用 `-MidiPorts` 在本机授权后，可以使用 `list_midi_ports`、`connect_midi_port`、`read_midi_events` 和 `disconnect_midi_port`。
 - **[MIDI 学习](midi-ports.zh.md)**位于**设置 → MIDI 端口**，可将音符和 CC 映射到动作，也可将 CC 映射到轨道增益和声像。使用 `get_settings` 和 `set_settings` 读取和替换 `desktop.midi_bindings`。映射不会授予设备访问权限。
 - **工程大小**上限为单文件 4 MiB，单行 16 KiB。工程最多包含 1,024 条轨道、20,000 个片段。音型中的源音符和编排展开后的音符各自最多 100,000 个。

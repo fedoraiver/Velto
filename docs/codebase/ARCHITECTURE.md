@@ -56,6 +56,12 @@ The [time map](../../protocol/src/time_map.rs) resolves meter changes before pla
 
 In [Glass Tide](../../examples/Sketch.velto), `Coda` starts at bar 15 in 4/4, so `clip.start` is 56. Its first note starts at offset 0. At 108 BPM, that onset is about 31.11 seconds into the song. The piano roll subtracts the clip start to draw its local playhead. Seeking inside the clip adds it back.
 
+## From media references to channel inputs
+
+Only [prepare_media](../../engine/src/session/media.rs) can load file contents. The [access checks](../../engine/src/media/access.rs) confine the read to a directory approved at startup, check the opened file and verify its fingerprint. All placements of a source share immutable decoded frames. The session discards its reference when the source changes. Each export retains only the sources its route and range require, keyed by job ID because the loaded contents can change without a project edit.
+
+The [media plan](../../engine/src/audio/media.rs) intersects half-open clip intervals with the scheduled range. Clip queries, preview and export share the same check for unavailable pitch, stretch and Warp processing. A track insert grants no clip processing capability. The [processor](../../engine/src/audio/media/process.rs) uses the region’s absolute source map for cuts and reverse, converts frame centers between sample rates, and applies local envelopes and shared curves before publication. The control thread or export worker sums overlaps into disjoint spans. The device reads these by absolute frame alongside the instrument, before live input, source delay and inserts.
+
 ## How routing determines the audio graph
 
 The `output` property connects a track to another track or to `@master`, the default. If two tracks feed a group, the group sums both inputs with its own instrument before applying its gain and pan. Moving that group above its inputs in the arrangement leaves the sound unchanged.

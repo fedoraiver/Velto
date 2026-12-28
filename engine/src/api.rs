@@ -204,6 +204,16 @@ pub enum Command {
     )]
     CheckMedia { revision: u64, id: Option<String> },
     #[schemars(
+        description = "Load a read-only WAV or AIFF snapshot for this session or unload it. Load requires the exact media path within a startup --media-dir. Optionally pin a lowercase SHA-256 fingerprint. Unload takes only revision, id and action. No project or history change. Existing exports retain their snapshots."
+    )]
+    PrepareMedia {
+        revision: u64,
+        id: String,
+        action: PrepareAction,
+        path: Option<String>,
+        fingerprint: Option<String>,
+    },
+    #[schemars(
         description = "Edit one clip by ID or UID. Omit clip for add. Supply media_id to place media. Trim [start,end) in project beats, extending media up to source bounds. Slip changes only the absolute source offset. Crossfade two overlapping media clips. Add, update or duplicate with independent media pitch, stretch and warp settings. Transpose only MIDI. Split at a beat or give the left length. One undo step, batchable with transaction."
     )]
     EditClip(ClipEdit),
@@ -561,6 +571,13 @@ pub enum MediaAction {
     Add,
     Relink,
     Delete,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum PrepareAction {
+    Load,
+    Unload,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
