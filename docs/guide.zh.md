@@ -151,6 +151,8 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `list_resources` | `filter?, offset?, limit?` | 列出工程资源、当前使用数、引用位置、内容版本和保护状态。 |
 | `reuse_resource` | `revision, id, version?, track?, start?, instance?` | 恢复素材引用或曲线源，放置片段或曲线实例，或恢复离线插件占位实例。操作可一步撤销。 |
 | `protect_resource` | `revision, id, protected` | 设置或取消持久保护，保留撤销和重做位置。 |
+| `preview_purge_unused_data` | `revision, recursive?, include_history?` | 查看闲置资源 ID、依赖、恢复引用、可能丢失的历史和可回收字节数。两个选项默认为 false。 |
+| `purge_unused_data` | `revision, preview_id, confirm_history?` | 仅执行最后一次预览。删除历史须另行确认。不可撤销。 |
 | `list_capabilities` | 无 | 查看权限、条件键、事件主题和数量限制。 |
 | `list_actions` | `origin?` | 列出注册的动作和参数结构。 |
 | `describe_action` | `id, origin?` | 按 ID 查看动作。 |
@@ -251,6 +253,15 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 - 获得 `project.read` 权限的受信任 Python 动作可以调用 `ctx.list_resources(filter={"unused": True})`。要通过 `ctx.actions.invoke` 调用 `velto.reuse_resource` 或 `velto.protect_resource`，请在单独的非预览动作中执行，并授予 `project.read`、`project.write` 和 `actions.invoke`。引擎会核对调用开始时的版本号。这些操作都不接受资源路径或插件原始字节。
 
 移除最后一个实例、替换内容、撤销导入或创建、清空或截断历史后，资源仍可复用。撤销和重做会精确还原对应步骤的正文。引擎将保留的版本和保护标记存放在工程旁的 `.velto-resources` 中。引擎不会自动删除持久资源或外部原件。同一目录中的资源池按已保存的工程 ID 区分。未保存 ID 的工程暂按文件名区分。重命名前请先保存 ID。使用 `save_copy` 可以创建包含闲置资源的独立副本。手动移动工程时，请同时保留资源目录。
+
+### 清理闲置数据
+
+1. 用当前 `revision` 调用 `preview_purge_unused_data`，核对 `candidates` 和 `resources` 中的每项资源。当前使用数为零只是清理条件之一。`reasons` 可能包含 `unused`、`in_use`、`protected`、`history`、`backup` 和 `dependency`。当前在用或受保护的资源始终保留。
+2. 对照 `dependencies`、`recursive_dependencies` 和 `shared_dependencies`。单次清理仅选择开始时没有父资源引用的闲置资源。设为 `recursive: true` 后，最后一个父资源被移除时，子资源也可纳入清理。音型和插件状态只依赖内容块，两种模式对它们给出相同的候选项。其他工程也可能使用这些块，因此磁盘上的块始终保留。`reclaimable_bytes` 仅计算正文和清单减少的字节数。
+3. 逐项检查 `history` 和 `backups`。已验证的备份保有独立副本，中断的副本会阻止清理对应资源。遇到未知或损坏的依赖、归属不明的资源时，操作会停止。普通清理保留撤销和重做栈。如需考虑删除历史，请设置 `include_history: true` 重新预览。仔细核对 `affected_history`。其中的 `undo:1`、`redo:2` 等条目从下一次撤销或重做开始计数，每项代表一个**完整工程状态**。丢弃该状态也可能导致无法回到这一步的其他编辑结果。
+4. 用返回的 `revision` 和 `preview_id` 调用 `purge_unused_data`。如果 `affected_history` 非空，还须传入 `confirm_history: true` 才能丢弃这些状态。操作会从本工程永久移除选中的定义和对应的所有保留版本，保留备份、模板及外部原件。读取 `purged`、`reclaimed_bytes`、`affected_history` 和执行后的 `revision`。未清理任何资源时，版本号保持不变。只有当前会话最后一次预览有效。如遇冲突，请重新预览并核对新结果。
+
+受信任的 Python 动作可以单独调用 `ctx.actions.invoke("velto.preview_purge_unused_data", recursive=True)`，需要 `project.read`、`backups.read` 和 `actions.invoke`。从已完成任务的 `purge` 字段读取结果。核对后，另一次调用可单独执行 `ctx.actions.invoke("velto.purge_unused_data", preview_id=token)`，另需授予 `project.write` 和 `resources.purge`。两次调用都使用各自开始时的版本号，都须在脚本预览之外正常运行。
 
 ### 速度渐变与变拍号
 

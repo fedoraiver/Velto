@@ -139,6 +139,15 @@ class PackageTests(unittest.TestCase):
         self.cli(*self.install, *approval, *(v for p in grants for v in ("--allow", p)))
         self.assertEqual(self.installed()[0]["permissions"], grants)
 
+    def test_project_writes_do_not_grant_purge(self):
+        grants = ["project.read", "project.write", "actions.invoke", "backups.read", "resources.purge"]
+        self.write(dict(self.example, permissions=grants, expose_to_mcp=False))
+        approval = self.approval()[:2]
+        self.cli(*self.install, *approval, *(v for p in grants[:-1] for v in ("--allow", p)),
+                 error="--allow")
+        self.cli(*self.install, *approval, *(v for p in grants for v in ("--allow", p)))
+        self.assertEqual(self.installed()[0]["permissions"], grants)
+
     def test_keyboard_and_internal_midi_are_independent_grants(self):
         grants = ["ui.write", "keyboard.write", "midi.write"]
         self.write(dict(self.example, permissions=grants, expose_to_mcp=False))

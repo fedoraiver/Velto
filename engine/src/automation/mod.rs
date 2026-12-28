@@ -39,6 +39,7 @@ const PERMISSIONS: &[&str] = &[
     "project.read",
     "selection.read",
     "project.write",
+    "resources.purge",
     "templates.read",
     "plugins.read",
     "plugins.write",
@@ -644,6 +645,33 @@ impl Session {
                             let request = serde_json::from_value(arguments.clone())
                                 .map_err(|e| invalid(e.to_string()))?;
                             t.status["export_curve"] = self.export_curve(request)?;
+                        }
+                        "preview_purge_unused_data" | "purge_unused_data"
+                            if target["kind"] == "builtin" =>
+                        {
+                            if t.status["preview"] == true
+                                || !target["permissions"]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .all(|p| has(&t.info, p.as_str().unwrap()))
+                            {
+                                return Err(denied());
+                            }
+                            if calls.len() != 1 || !edits.is_empty() {
+                                return Err(invalid(
+                                    "Run resource maintenance separately from other actions and edits.",
+                                ));
+                            }
+                            let mut request =
+                                crate::model::command(op, arguments.clone()).map_err(invalid)?;
+                            if request.get("revision").is_some_and(|r| r != revision) {
+                                return Err(super::conflict());
+                            }
+                            request["revision"] = json!(revision);
+                            let cmd = serde_json::from_value(request)
+                                .map_err(|e| invalid(e.to_string()))?;
+                            t.status["purge"] = self.command_events(cmd, &t.cause)?;
                             return Ok(());
                         }
                         "save_template" | "new_from_template" | "recover_backup"

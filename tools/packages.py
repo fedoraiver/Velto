@@ -22,6 +22,7 @@ PERMISSIONS = {
     "ui.read", "ui.write", "keyboard.write", "midi.write", "graph.read", "plugins.read", "plugins.write", "events.read", "actions.invoke", "exports.write",
     "devices.read", "devices.write", "audio.input",
     "templates.read", "templates.write", "backups.read", "media.read", "files.read", "files.write",
+    "resources.purge",
 }
 FIELDS = {
     "id", "name", "description", "category", "when", "permissions", "expose_to_mcp",

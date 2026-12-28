@@ -2,6 +2,7 @@
 //! selects live versions. Save the preimage before replacing that text, so
 //! either side of a failed rename can be opened without a two-file commit.
 mod manifest;
+pub(crate) mod purge;
 
 use crate::{
     edit, format, media,
@@ -92,6 +93,17 @@ impl Content {
             Self::Media { .. } => (None, None),
         };
         first.into_iter().chain(second)
+    }
+
+    /// IDs of other pool entries retained by this version. Store keys are
+    /// separate leaves, even when multiple declarations share their bytes.
+    fn resource_dependencies(&self) -> &[String] {
+        match self {
+            Self::Pattern { .. }
+            | Self::PluginState { .. }
+            | Self::Media { .. }
+            | Self::CurveSource { .. } => &[],
+        }
     }
 }
 
@@ -391,28 +403,32 @@ impl<'a> Pool<'a> {
         Ok(true)
     }
 
-    pub(crate) fn rows(mut self) -> impl Iterator<Item = Value> {
-        for (id, live) in &self.current {
-            self.archive
-                .entries
-                .entry(id.clone())
-                .or_default()
-                .select(&live.content);
+    fn select_current(entries: &mut BTreeMap<String, Entry>, current: &Definitions<'_>) {
+        for (id, live) in current {
+            entries.entry(id.clone()).or_default().select(&live.content);
         }
+    }
+
+    pub(crate) fn rows(mut self) -> impl Iterator<Item = Value> {
+        Self::select_current(&mut self.archive.entries, &self.current);
         self.archive.entries.into_iter().map(move |(id, entry)| {
             let live = self.current.remove(&id);
-            let references = live.as_ref().map_or(&[][..], |d| d.references.as_slice());
-            let content = entry.head();
-            let name = match content {
-                Content::PluginState { state } => state.plugin.as_str(),
-                _ => id.split_once(':').unwrap().1,
-            };
-            json!({"id":id,"kind":content.kind(),"name":name,"version":content.version(),
+            Self::row(&id, &entry, live.as_ref())
+        })
+    }
+
+    fn row(id: &str, entry: &Entry, live: Option<&Definition<'_>>) -> Value {
+        let references = live.map_or(&[][..], |d| d.references.as_slice());
+        let content = entry.head();
+        let name = match content {
+            Content::PluginState { state } => state.plugin.as_str(),
+            _ => id.split_once(':').unwrap().1,
+        };
+        json!({"id":id,"kind":content.kind(),"name":name,"version":content.version(),
                 "versions":entry.versions.iter().map(Content::version).collect::<Vec<_>>(),
                 "size_bytes":content.dependencies().map(Resource::len).sum::<usize>(),
                 "protected":entry.protected,"unused":references.is_empty(),"users":references.len(),
                 "references":references,"in_source":live.is_some()})
-        })
     }
 
     pub(crate) fn resolve(&self, id: &str, version: Option<&str>) -> Option<&Content> {

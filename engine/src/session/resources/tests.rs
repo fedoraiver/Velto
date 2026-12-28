@@ -14,6 +14,9 @@ track b \"B\"\n  clip y 4:1 riff\nend\n\
 pattern riff 1 // keep spacing\n  note 1:1 C4 1 id lead // one\nend\nfinish";
 const RIFF: &str = "pattern:riff";
 
+#[path = "tests/purge.rs"]
+mod purge;
+
 fn open(path: &Path) -> Session {
     Session::open(path.to_owned(), path.with_file_name("settings.json"))
 }
@@ -395,6 +398,13 @@ fn script_and_mcp_access_stays_within_the_project_permissions() {
         ctx.actions.invoke("velto.reuse_resource", id="pattern:riff", track="b", start=8)
     if mode == "protect":
         ctx.actions.invoke("velto.protect_resource", id="pattern:riff", protected=True)
+    if mode == "preview":
+        ctx.actions.invoke("velto.preview_purge_unused_data", include_history=True)
+    if mode.startswith("purge:"):
+        ctx.actions.invoke("velto.purge_unused_data", preview_id=mode.split(":")[1], confirm_history=True)
+    if mode.startswith("mixed:"):
+        ctx.actions.invoke("velto.purge_unused_data", preview_id=mode.split(":")[1], confirm_history=True)
+        ctx.actions.invoke("velto.protect_resource", id="pattern:riff", protected=True)
 "#;
     fs::write(dir.path().join("resource.py"), script).unwrap();
     let action = |id: &str, permissions: &[&str]| {
@@ -410,7 +420,9 @@ fn script_and_mcp_access_stays_within_the_project_permissions() {
             action("user.events",&["events.read"]),
             action("user.read",&["project.read","actions.invoke"]),
             action("user.write",&["project.write","actions.invoke"]),
-            action("user.both",&["project.read","project.write","actions.invoke"])
+            action("user.both",&["project.read","project.write","actions.invoke"]),
+            action("user.preview",&["project.read","project.write","actions.invoke","backups.read"]),
+            action("user.purge",&["project.read","project.write","actions.invoke","backups.read","resources.purge"])
         ]})
         .to_string(),
     )
@@ -480,4 +492,32 @@ fn script_and_mcp_access_stays_within_the_project_permissions() {
         "id":RIFF,"track":"a","path":"outside"}))
         .is_err()
     );
+    edit(
+        &mut s,
+        json!({"op":"protect_resource","id":RIFF,"protected":false}),
+    );
+    edit(
+        &mut s,
+        json!({"op":"edit_track","action":"delete","track":"b"}),
+    );
+    edit(
+        &mut s,
+        json!({"op":"edit_clip","action":"delete","track":"a","clip":"original:x"}),
+    );
+    let denied = invoke(&mut s, "user.both", "preview", false);
+    assert_eq!(denied["code"], "denied", "{denied}");
+    let plan = invoke(&mut s, "user.preview", "preview", false);
+    assert_eq!(plan["purge"]["candidates"], json!([RIFF]), "{plan}");
+    let token = plan["purge"]["preview_id"].as_str().unwrap();
+    let purge = format!("purge:{token}");
+    let denied = invoke(&mut s, "user.preview", &purge, false);
+    assert_eq!(denied["code"], "denied", "{denied}");
+    let denied = invoke(&mut s, "user.purge", &purge, true);
+    assert_eq!(denied["code"], "denied", "{denied}");
+    let mixed = invoke(&mut s, "user.purge", &format!("mixed:{token}"), false);
+    assert_eq!(mixed["code"], "invalid", "{mixed}");
+    assert_eq!(item(&s, RIFF)["protected"], false);
+    let done = invoke(&mut s, "user.purge", &purge, false);
+    assert_eq!(done["purge"]["purged"], json!([RIFF]), "{done}");
+    assert_eq!(s.list_resources(None, None, None).unwrap()["total"], 0);
 }

@@ -155,6 +155,71 @@ fn backups_distinguish_undone_media_and_curves_and_verify_retained_shapes() {
 }
 
 #[test]
+fn purge_rechecks_backup_manifests_and_preserves_independent_recovery() {
+    let (dir, mut s) = fixture();
+    configure(&mut s, true, 5).unwrap();
+    let added = s
+        .doc
+        .source
+        .replace("finish", "pattern unused 1\r\nend\r\nfinish");
+    s.execute(Command::Apply {
+        revision: s.doc.revision,
+        source: added,
+    })
+    .unwrap();
+    let id = "pattern:unused";
+    let now = Instant::now();
+    let plan = s.preview_purge(s.doc.revision, false, false).unwrap();
+    let first = tick(&mut s, now).pop().unwrap();
+    assert_eq!(
+        s.purge(s.doc.revision, plan["preview_id"].as_str().unwrap(), false)
+            .unwrap_err()
+            .0,
+        "conflict"
+    );
+    let plan = s.preview_purge(s.doc.revision, false, false).unwrap();
+    let row = plan["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id)
+        .unwrap();
+    assert_eq!(row["backups"], json!([first.info.id]));
+    assert_eq!(row["candidate"], true);
+    let root = s.backup_root();
+    let path = fs::read_dir(root.join(".velto-resources"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().unwrap() == "json")
+        .unwrap();
+    let saved = fs::read(&path).unwrap();
+    fs::write(&path, b"unknown").unwrap();
+    assert_eq!(
+        s.purge(s.doc.revision, plan["preview_id"].as_str().unwrap(), false)
+            .unwrap_err()
+            .0,
+        "conflict"
+    );
+    fs::write(&path, &saved).unwrap();
+    let plan = s.preview_purge(s.doc.revision, false, false).unwrap();
+    s.purge(s.doc.revision, plan["preview_id"].as_str().unwrap(), false)
+        .unwrap();
+    assert_eq!(s.undo.len(), 1);
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    s.recover_backup(s.doc.revision, &first.info.id, "restored.velto")
+        .unwrap();
+    let copy = Session::open(
+        dir.path().join("restored.velto"),
+        dir.path().join("other.json"),
+    );
+    assert_eq!(
+        copy.list_resources(Some(json!({"id":id})), None, None)
+            .unwrap()["total"],
+        1
+    );
+}
+
+#[test]
 fn backups_distinguish_protection_changes_without_text_edits() {
     let (dir, mut s) = fixture();
     configure(&mut s, true, 5).unwrap();
@@ -362,15 +427,13 @@ fn retention_preserves_blobs_and_exposes_history_and_interrupted_copies() {
     let (_dir, mut s) = fixture();
     let now = Instant::now();
     configure(&mut s, true, 1).unwrap();
-    s.insert_plugin_state(
-        s.doc.revision,
-        TARGET,
-        Snapshot {
-            component: vec![42],
-            controller: Some(Vec::new()),
-        },
-    )
-    .unwrap();
+    let snapshot = Snapshot {
+        component: vec![42],
+        controller: Some(Vec::new()),
+    };
+    s.insert_plugin_state(s.doc.revision, TARGET, snapshot.clone())
+        .unwrap();
+    let state = s.plugins.index[TARGET.instance].clone();
     let protected = s.doc.source.clone();
     tick(&mut s, now);
     let root = s.backup_root();
@@ -381,10 +444,8 @@ fn retention_preserves_blobs_and_exposes_history_and_interrupted_copies() {
     let external = root.join("interrupted.velto-backup");
     fs::write(&external, &protected).unwrap();
     assert_eq!(tick(&mut s, now + Duration::from_secs(5)).len(), 1);
-    assert_eq!(
-        fs::read_dir(root.join(".velto-resources")).unwrap().count(),
-        2
-    );
+    // Each backup can also leave its own manifest in the shared store.
+    assert_eq!(state.load(&Store::beside(&external)).unwrap(), snapshot);
     let mut visited = Vec::new();
     s.visit_recovery_sources(|path, source| {
         if source == protected {

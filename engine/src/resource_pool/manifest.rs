@@ -20,13 +20,43 @@ const FORMAT: u32 = 1;
 struct Index {
     format: u32,
     owner: String,
+    #[serde(deserialize_with = "unique_entries")]
     entries: BTreeMap<String, Entry>,
+}
+
+// BTreeMap's default deserializer silently replaces a duplicate key. That
+// could hide an earlier protection flag or a version with other dependencies.
+fn unique_entries<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<BTreeMap<String, Entry>, D::Error> {
+    struct Entries;
+    impl<'de> serde::de::Visitor<'de> for Entries {
+        type Value = BTreeMap<String, Entry>;
+
+        fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+            out.write_str("unique project resource IDs")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut map: M,
+        ) -> Result<Self::Value, M::Error> {
+            let mut entries = BTreeMap::new();
+            while let Some((id, entry)) = map.next_entry()? {
+                if entries.insert(id, entry).is_some() {
+                    return Err(serde::de::Error::custom("Duplicate resource ID."));
+                }
+            }
+            Ok(entries)
+        }
+    }
+    input.deserialize_map(Entries)
 }
 
 pub(super) struct Manifest {
     pub(super) store: Store,
     owner: String,
-    original: Option<Vec<u8>>,
+    pub(super) original: Option<Vec<u8>>,
     pub(super) entries: BTreeMap<String, Entry>,
 }
 
@@ -123,20 +153,27 @@ impl Manifest {
         Ok(())
     }
 
-    pub(super) fn save(&mut self, verify: impl Fn() -> io::Result<()>) -> io::Result<()> {
-        if self.entries.is_empty() {
-            return self.verify();
-        }
+    pub(super) fn encode(&mut self) -> io::Result<Vec<u8>> {
         let index = Index {
             format: FORMAT,
             owner: self.owner.clone(),
             entries: std::mem::take(&mut self.entries),
         };
-        let bytes = serde_json::to_vec(&index)?;
+        let bytes = serde_json::to_vec(&index);
         self.entries = index.entries;
+        let bytes = bytes?;
         if bytes.len() as u64 > MAX_INDEX {
             return Err(invalid("Resource pool index exceeds 64 MiB."));
         }
+        Ok(bytes)
+    }
+
+    pub(super) fn save(&mut self, verify: impl Fn() -> io::Result<()>) -> io::Result<()> {
+        // Persist an empty index when a purge removes the final retained ID.
+        if self.entries.is_empty() && self.original.is_none() {
+            return self.verify();
+        }
+        let bytes = self.encode()?;
         if self.original.as_ref() == Some(&bytes) {
             verify()?;
             return self.verify();
@@ -147,8 +184,8 @@ impl Manifest {
         file.write_all(&bytes)?;
         file.as_file().sync_all()?;
         let check = || {
-            self.verify()?;
-            verify()
+            verify()?;
+            self.verify()
         };
         if self.original.is_none() {
             check()?;
