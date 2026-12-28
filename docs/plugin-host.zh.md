@@ -2,7 +2,39 @@
 
 [English](plugin-host.md) | 中文
 
-在 Windows x64 上，**建议由 Rust 工作进程通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)**。调度、权限、故障恢复和工程状态由 Velto 管理。这是一份设计建议。[控制协议验证工具](../tools/vst_contract.py)只检查消息的有效期。本次没有构建这两种后端，也没有用插件测试它们。
+Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。前两节介绍当前实现。后面的设计说明也包含计划中的恢复、编辑器集成和导出工作。此处尚未测试真实插件。
+
+## 启动和停止原生插件链
+
+可选的 [Windows x64 工作进程](../engine/src/plugins/host/mod.rs)支持一个立体声输出、零个或一个立体声输入，并接收第一条事件总线上的音符。先[查找插件](plugin-discovery.zh.md)，再用确切指纹[放置设备](plugin-history.zh.md)，保持设备启用。在音频设置中选择所需采样率，或用该采样率启动引擎。在设备打开之前，工作进程使用选定的采样率，默认为 48000 Hz。若实际采样率不同，需停止并重新启动宿主。
+
+逐条发送请求，将示例中的修订号、实例和代次替换为当前值。启动和停止只改变会话，不进入工程历史。
+
+```json
+{"op":"list_plugin_hosts"}
+{"op":"control_plugin_host","revision":42,"action":"start","instance":"fx","isolated":false}
+{"op":"control_plugin_host","revision":42,"action":"stop","instance":"fx","generation":7}
+```
+
+- 本机 GUI 或 CLI 可以请求启动。在 Windows 对话框中逐一核对路径、类、实例和 SHA-256。批准后，可信原生代码将以你的账户权限运行。独立进程可限制崩溃影响，不提供沙箱。每次启动均须重新确认。查找结果、工程文本、历史、脚本和布局都不能授权执行。MCP 可以读取状态。脚本、事务和预览无法控制宿主。
+- 轮询 `list_plugin_hosts`，直到 `busy` 为 false。用 `available` 检查桥接文件是否存在，用 `error` 查看握手失败原因。`hosts` 列出各轨道、代次、采样率、以帧计的延迟、错过期限的次数和实例。各实例包含 `instance`、`class_id`、`module_id`、`fingerprint`、原生延迟 `latency_frames`、`instrument`、`editor_open`、`editor_focused` 和 `text_input`。打开原生界面需在本机另行批准。公开响应不含按键事件或原生句柄。
+- 默认分组包含选中设备和相邻的已启用、尚未托管的设备。若要拆分插件链，先用 `isolated: true` 启动中间插槽。乐器必须位于源轨道的第一个插槽。暂不支持原生侧链。停止任一成员即撤销整组权限。可指定代次以防误停新进程。旁通、移动、快照变更、外部重载和切换工程会使受影响的绑定失效。发生故障后需停止并重新请求启动。
+- 在实时图中，每个工作进程在原生延迟之外增加 1024 帧。计划替换所占插槽的预留延迟，并遵守现有路由上限。缺失输出时使用对齐的干声，乐器则输出静音。输入溢出、持续超时、工作进程故障或插件报告配置变化时，引擎会撤下工作进程。离线导出沿用原工程路由，不启动这些进程。
+- 版本 1 状态沿用既有的组件引用和可选控制器引用。启动时恢复两路状态，在激活前逐字节核对回读结果。校验失败会拒绝整条链。原生编辑器手势通过有界队列传给处理器，只在本次运行中有效，停止后丢失。原生手势持久化、真实插件编辑的全局撤销和导出处理仍待实现。
+
+## 构建可选桥接库
+
+使用 MSVC x64 和 CMake 3.25 或更高版本。在仓库根目录中执行以下命令，使用未占用的构建目录。[CMake 工程](../engine/src/plugins/host/native/CMakeLists.txt)会核对 SDK 和四个必需子模块的提交。只有工作进程会加载 DLL。将它和 SDK 许可证安装在匹配的引擎旁。常规 Cargo 构建无需 SDK。
+
+```powershell
+git clone --depth 1 --branch v3.8.1_build_84 https://github.com/steinbergmedia/vst3sdk.git target/vst3sdk
+git -C target/vst3sdk submodule update --init --depth 1 base cmake pluginterfaces public.sdk
+cmake -S engine/src/plugins/host/native -B target/vst3build -A x64 "-DVST3_SDK=$((Resolve-Path target/vst3sdk).Path -replace '\\','/')"
+cmake --build target/vst3build --config Release --target velto_vst3 -j 1
+cmake --install target/vst3build --config Release --prefix target/debug
+```
+
+Rust [控制测试](../engine/src/plugins/host/ipc/tests.rs)使用专用测试子进程，编译时排除原生加载器和处理线程。构建和握手成功无法证明插件兼容性、实际期限、输出质量或真实显示器上的编辑器行为。
 
 ## 为什么分块边界决定选型
 
@@ -73,4 +105,4 @@ python -B -m unittest discover -s tools -p vst_contract_tests.py -v
 
 验证工具先后启动两个 Python 进程，各用独立的私有管道。28 字节的回显消息包含 `VCT1` 和三个小端无符号 64 位字段，分别表示端点标识、代次和序号。序号零用于确认启动。首个进程故意不回答下一条请求。到达 50 毫秒的截止时间后，控制端使该代次失效。经授权重启一次后，即使序号重复，重放旧消息也必须失败。只有当前进程的回显能完成请求。检查失败时以非零状态退出。
 
-测试注入时间和授权决定，检查恰好到达截止时间、管道断开、旧进程退出、重复消息、异常帧、撤销授权和只允许重启一次的限制。这些是验证工具的设置。检查结果不能证明插件兼容性或实时性能。原生构建、状态往返、共享内存顺序与时序、跨显示器编辑器行为、实际延迟、音频和导出仍待验证。
+测试注入时间和授权决定，检查恰好到达截止时间、管道断开、旧进程退出、重复消息、异常帧、撤销授权和只允许重启一次的限制。这些是验证工具的设置。检查结果不能证明插件兼容性或实时性能。真实状态往返、处理期间的共享内存顺序与时序、跨显示器编辑器行为、实际延迟、音频和导出仍待验证。
