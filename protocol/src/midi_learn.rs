@@ -125,7 +125,7 @@ pub fn action_target(command: &str) -> bool {
         && !command.starts_with("midi.")
         && !matches!(
             command,
-            "keyboard.bind" | "keyboard.create_layer" | "velto.set_settings"
+            "keyboard.bind" | "keyboard.create_layer" | "velto.set_settings" | "velto.set_keymap"
         )
 }
 

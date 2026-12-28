@@ -3,6 +3,7 @@ mod context;
 mod events;
 mod input;
 mod keyboard;
+mod keymaps;
 #[cfg(test)]
 mod media_tests;
 #[cfg(test)]
@@ -72,7 +73,8 @@ pub(super) fn capabilities() -> Value {
     "selection":selection::FIELDS,"script_preview":true,
     "devices":{"list":"devices.read","configure":"devices.write","arm_and_monitor":"audio.input","requires_engine_opt_in":true,
         "recording":{"action":"velto.audio_recording","permission":"audio.record","requires_armed_connection":true}},
-    "keyboard":{"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind"],
+    "keyboard":{"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind","velto.set_keymap"],
+        "presets":{"query":"get_keymaps","write":"set_keymap","schema":crate::model::keyboard::presets::SCHEMA},
         "read":"ui.read","activate":"ui.write","persist":"keyboard.write"},
     "midi_learn":{"settings":"desktop.midi_bindings","input":"read_midi_events",
         "sources":["note","cc"],"targets":["action","parameter"],"requires_focused_desktop":true,

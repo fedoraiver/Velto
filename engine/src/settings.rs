@@ -7,6 +7,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -59,6 +60,12 @@ fn decode(text: &str) -> Result<Settings, String> {
     settings.backups.unwrap_or_default().validate()?;
     if let Some(desktop) = settings.other.get("desktop") {
         check_midi_bindings(desktop)?;
+        if let Some(value) = desktop.get("keymaps") {
+            let maps: crate::model::keyboard::presets::Presets =
+                serde_json::from_value(value.clone())
+                    .map_err(|e| format!("Invalid keymaps: {e}"))?;
+            maps.validate()?;
+        }
     }
     Ok(settings)
 }
@@ -128,6 +135,7 @@ pub struct SettingsStore {
     watcher: Watcher,
     current: Settings,
     source: Option<String>,
+    version: Option<String>,
     error: Option<String>,
     desktop_id: std::sync::OnceLock<u64>,
 }
@@ -146,6 +154,7 @@ impl SettingsStore {
             current: Settings::default(),
             desktop_id: Default::default(),
             source: None,
+            version: None,
             error: None,
         };
         store.load(initial);
@@ -157,11 +166,13 @@ impl SettingsStore {
         match update.and_then(|text| decode(&text).map(|settings| (text, settings))) {
             Ok((text, settings)) => {
                 self.current = settings;
+                self.version = Some(format!("{:x}", Sha256::digest(text.as_bytes())));
                 self.source = Some(text);
                 self.error = None;
             }
             Err(error) => {
                 self.source = None;
+                self.version = None;
                 self.error = Some(error);
             }
         }
@@ -188,6 +199,17 @@ impl SettingsStore {
 
     pub fn desktop(&self) -> Option<&Value> {
         self.current.other.get("desktop")
+    }
+
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+
+    pub fn check_version(&self, expected: &str) -> Result<(), String> {
+        if self.version() != Some(expected) {
+            return Err("Settings changed. Read the latest settings_version and retry.".into());
+        }
+        Ok(())
     }
 
     pub fn desktop_id(&self) -> Option<u64> {
@@ -221,6 +243,7 @@ impl SettingsStore {
         }
         json!({
             "settings": public,
+            "settings_version": self.version,
             "settings_file": self.path.to_string_lossy(),
             "settings_error": self.error,
         })
@@ -306,6 +329,7 @@ impl SettingsStore {
         self.watcher.saved(&text);
         self.desktop_id.take();
         self.current = settings;
+        self.version = Some(format!("{:x}", Sha256::digest(text.as_bytes())));
         self.source = Some(text);
         self.error = None;
         Ok(())

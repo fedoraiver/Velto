@@ -454,6 +454,14 @@ pub enum Command {
     #[schemars(description = "Get the current app settings.")]
     GetSettings {},
     #[schemars(
+        description = "List keyboard presets and preview effective bindings, sources, unavailable commands and conflicts. Filter by binding ID, normalized key or command. Supply a preset to validate without saving. Returns the settings_version for writes."
+    )]
+    GetKeymaps(KeymapQuery),
+    #[schemars(
+        description = "Save, clone, rename, edit, switch or reset a local keyboard preset at settings_version. Requires keyboard.write for scripts. Changes neither the project nor its undo history and never invokes a binding."
+    )]
+    SetKeymap(KeymapWrite),
+    #[schemars(
         description = "Scan CPAL input and output devices and their format ranges without starting streams. Device IDs are opaque."
     )]
     ListAudioDevices {},
@@ -480,6 +488,10 @@ pub enum Command {
         description = "Update the interface language (en or zh), replace desktop preferences including desktop.midi_bindings, or replace local backup settings (enabled, interval_seconds, keep). Read first to preserve other fields. Bindings never approve or connect MIDI ports."
     )]
     SetSettings {
+        #[schemars(
+            description = "Opaque token from get_settings. Required when writing a desktop with saved keymaps."
+        )]
+        settings_version: Option<String>,
         language: Option<crate::i18n::Lang>,
         desktop: Option<Value>,
         backups: Option<crate::model::BackupSettings>,
@@ -1045,6 +1057,64 @@ pub struct PluginDeviceEdit {
     pub preset: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeymapQuery {
+    pub id: Option<String>,
+    #[schemars(description = "Schema 1 preset object to validate and preview instead of id.")]
+    pub preset: Option<Value>,
+    pub keep_switches: Option<bool>,
+    #[schemars(description = "Export a stand-alone preset, including inherited bindings.")]
+    pub flatten: Option<bool>,
+    pub binding: Option<String>,
+    pub command: Option<String>,
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeymapWrite {
+    pub settings_version: String,
+    pub change: KeymapChange,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum KeymapChange {
+    #[schemars(
+        description = "Create or replace a user definition. The preset object uses schema 1. Existing personal edits survive updates."
+    )]
+    Save {
+        preset: Value,
+    },
+    Clone {
+        id: String,
+        new_id: String,
+        name: String,
+        inherit: Option<bool>,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    Switch {
+        id: String,
+        keep_switches: Option<bool>,
+    },
+    #[schemars(
+        description = "Replace the active ordered base bindings. An empty list explicitly clears all defaults."
+    )]
+    Replace {
+        keys: Vec<Value>,
+    },
+    #[schemars(
+        description = "Revert one local binding override or omit binding to revert all edits to the active preset."
+    )]
+    Reset {
+        binding: Option<String>,
+    },
+}
+
 pub fn describe() -> Value {
     // Each tool is exported on its own, so it cannot reference the root schema's $defs.
     let schema = SchemaSettings::default()
@@ -1137,6 +1207,10 @@ mod tests {
                 assert!(property.is_object(), "Missing {name}.{k} schema");
                 // Structured inputs need a valid variant even in a minimal request.
                 match (name, k) {
+                    ("set_keymap", "change") => {
+                        request[k] = json!({"action":"reset"});
+                        continue;
+                    }
                     ("edit_plugin_parameter", "change") => {
                         request[k] = json!({"action":"move_item","id":"a","position":0});
                         continue;

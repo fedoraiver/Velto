@@ -17,6 +17,9 @@ pub const FACTORY_ID: &str = "velto";
 // Add one include_str!("../../../assets/keymaps/<id>.json") per bundled preset.
 const BUNDLED: &[&str] = &[];
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Base {
@@ -468,6 +471,12 @@ impl Presets {
         Ok(self.effective(&self.active, true)?.keys)
     }
 
+    fn own_keys(&self, id: &str) -> Result<Keymap, String> {
+        let mut view = self.effective(id, true)?;
+        view.keys.retain(|b| view.sources[&b.id] != "retained");
+        Ok(view.keys)
+    }
+
     pub fn preview(&self, id: &str, keep_switches: bool) -> Result<Preview, String> {
         let current = self.current()?;
         let mut next = self.clone();
@@ -565,7 +574,7 @@ impl Presets {
             let base = self.definition(id)?;
             p.base = Some(base.as_base());
             let clear = self.edits.get(id).is_some_and(|d| d.clear);
-            let diff = Changes::between(&self.original(id)?.keys, &p.keys, clear);
+            let diff = Changes::between(&self.original(id)?.keys, &self.own_keys(id)?, clear);
             diff.write(&mut p);
         }
         p.id = new_id.into();
@@ -576,7 +585,11 @@ impl Presets {
 
     pub fn export(&self, id: &str, flatten: bool) -> Result<Preset, String> {
         let mut p = self.definition(id)?.clone();
-        let keys = self.effective(id, true)?.keys;
+        let keys = if flatten {
+            self.effective(id, true)?.keys
+        } else {
+            self.own_keys(id)?
+        };
         if !flatten && let Some(base) = &p.base {
             let original = self.original(&base.id)?.keys;
             let clear = p.clear || self.edits.get(id).is_some_and(|d| d.clear);
