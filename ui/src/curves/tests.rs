@@ -471,6 +471,7 @@ fn stroke_keeps_midi_order_and_instance_stages_at_reused_knots() {
                 mode,
                 ..Default::default()
             },
+            None,
         )
         .unwrap();
         let after = p.curves.edited(p, batch.changes).unwrap();
@@ -514,6 +515,7 @@ fn brush_modes_commit_one_batch_per_distinct_input() {
         &Selection::default(),
         Edit::Draw(Tool::Line, &stroke),
         &r.studio.desktop.curves,
+        None,
     )
     .unwrap();
     assert_eq!(b.changes.len(), 2);
@@ -578,6 +580,67 @@ fn arrangement_and_piano_use_their_own_project_beat_windows() {
 }
 
 #[test]
+fn time_snap_live_curves_share_the_ruler_and_keep_y_and_post_independent() {
+    let (mut doc, _) = crate::arrangement::tests::document();
+    let project = doc.project.as_mut().unwrap();
+    project.curves.sources.push(CurveSource {
+        id: "shape".into(),
+        length: 8.,
+        points: vec![edit::point("a".into(), 0., 0.)],
+    });
+    project
+        .curves
+        .instances
+        .push(instance("main", "shape", "track:keys:gain"));
+    let lane = Lane::get(&project.curves, "main").unwrap();
+    let mut grid = GridOptions::default();
+    grid.live = [true, true];
+    let project = &*project;
+    let preview = |grid: &GridOptions, mode, x, reference| {
+        let p = q::Point {
+            id: "x".into(),
+            x,
+            y: -6.4,
+        };
+        let time = TimeSnap {
+            mode,
+            step: 0.5,
+            origin: 0.08,
+            points_per_beat: 100.,
+        };
+        let result = grid
+            .snap(project, lane, vec![p], true, Some(time), reference)
+            .unwrap();
+        (result.points[0].x, result.points[0].y)
+    };
+    assert_eq!(preview(&grid, SnapMode::Grid, 1.28, None), (1.08, -6.));
+    assert_eq!(
+        preview(&grid, SnapMode::Relative, 1.69, Some(1.21)),
+        (1.71, -6.)
+    );
+    assert_eq!(preview(&grid, SnapMode::Magnetic, 1.09, None), (1.08, -6.));
+    assert_eq!(preview(&grid, SnapMode::Magnetic, 1.2, None), (1.2, -6.));
+    assert_eq!(
+        preview(&grid, SnapMode::Continuous, 1.09, None),
+        (1.09, -6.)
+    );
+    grid.follow_timeline = false;
+    assert_eq!(preview(&grid, SnapMode::Magnetic, 1.04, None), (1., -6.));
+    assert_eq!(preview(&grid, SnapMode::Magnetic, 1.09, None), (1.09, -6.));
+    grid.live[0] = false;
+    assert_eq!(preview(&grid, SnapMode::Grid, 1.04, None), (1.04, -6.));
+    let p = q::Point {
+        id: "x".into(),
+        x: 1.04,
+        y: -6.4,
+    };
+    let result = grid
+        .snap(project, lane, vec![p], false, None, None)
+        .unwrap();
+    assert_eq!((result.points[0].x, result.points[0].y), (1., -6.4));
+}
+
+#[test]
 fn live_and_post_axes_are_independent_in_native_units() {
     let r = Rig::new();
     let project = r.studio.doc.as_ref().unwrap().project.as_ref().unwrap();
@@ -595,7 +658,7 @@ fn live_and_post_axes_are_independent_in_native_units() {
                 x: 1.08,
                 y: -6.4,
             };
-            let result = grid.snap(project, lane, vec![p], live).unwrap();
+            let result = grid.snap(project, lane, vec![p], live, None, None).unwrap();
             assert_eq!(result.points[0].x, if axes[0] { 1. } else { 1.08 });
             assert_eq!(result.points[0].y, if axes[1] { -6. } else { -6.4 });
         }
@@ -728,7 +791,7 @@ fn off_grid_instance_origin_and_edge_conflicts_precede_native_snapping() {
             y,
         })
         .collect();
-    let preview = grid.snap(p, lane, samples, false).unwrap();
+    let preview = grid.snap(p, lane, samples, false, None, None).unwrap();
     assert_eq!(preview.points[0].x, 0.2);
     assert_eq!(preview.points[1].x, lane.end());
     assert_eq!(preview.points[1].y, -5.);
@@ -757,6 +820,7 @@ fn a_crossing_line_clips_at_the_instance_edge_and_preserves_the_left_segment() {
         &Selection::new(),
         Edit::Draw(Tool::Line, &draws),
         &Settings::default(),
+        None,
     )
     .unwrap();
     let next = p.curves.edited(p, batch.changes).unwrap();

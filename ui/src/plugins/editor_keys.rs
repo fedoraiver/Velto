@@ -73,7 +73,7 @@ fn bindings(ctx: &Context, s: &Studio, q: &Query) -> Vec<Shortcut> {
         "plugin_editor",
         &window,
         &s.canvas,
-        s.desktop.grid,
+        &s.desktop,
     );
     // The engine requests a map only for the focused native frame. The egui
     // window itself is normally inactive and may still have a text selection.

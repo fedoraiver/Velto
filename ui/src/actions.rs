@@ -214,7 +214,7 @@ pub fn context(
     panel: &str,
     window: &str,
     canvas: &Canvas,
-    grid: f64,
+    desktop: &crate::preferences::Desktop,
 ) -> Value {
     let text = ctx.egui_wants_keyboard_input();
     let focused = ctx.input(|i| i.focused);
@@ -223,10 +223,15 @@ pub fn context(
         Tool::Draw => "draw",
         Tool::Erase => "erase",
     };
+    let bypass = desktop.gestures.bypass_snap(ctx.input(|i| i.modifiers));
+    let mode = desktop.snap_mode;
+    let snap = mode.effective(bypass) != velto_protocol::time_snap::SnapMode::Continuous
+        && (panel != "curves" || desktop.curves.time_snapping());
     json!({"windowFocus":focused,"window":window,"panel":panel,"textInputFocus":text,
         "terminalFocus":false,"pianoRollFocus":panel=="piano","arrangementFocus":panel=="arrangement",
         "notesSelected":canvas.selected_note(doc,s).is_some(),"clipSelected":s.clip.is_some(),
-        "trackSelected":s.track.is_some(),"playing":s.playing,"hasProject":doc.project.is_some(),"tool":tool,"grid":grid})
+        "trackSelected":s.track.is_some(),"playing":s.playing,"hasProject":doc.project.is_some(),"tool":tool,
+        "grid":desktop.grid,"snap_mode":mode,"snap":snap,"snap_bypassed":bypass})
 }
 
 pub fn enabled(context: &Value) -> bool {

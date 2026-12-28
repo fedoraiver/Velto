@@ -658,7 +658,13 @@ export type Topic = "project" | "track" | "note" | "media" | "clip" | "selection
 interface PluginAutomation {
   address: string; operation: "edit_curves"; unit: "normalized"; base: "host_start";
 }
+export type SnapMode = "grid" | "relative" | "magnetic" | "continuous";
+
 export interface Capabilities {
+  time_snap: {
+    settings: "desktop.snap_mode"; modes: SnapMode[]; context: string[];
+    unit: "beats"; read: "ui.read"; magnet_points: number;
+  };
   plugin_discovery: {
     formats: PluginFormat[]; supported: boolean; operations: string[]; native_scan: "local_confirmation";
   };
@@ -716,7 +722,7 @@ export interface Context {
     order: string[];
     latency_frames: number;
   } | null;
-  ui: Fields | null;
+  ui: (Fields & { grid?: number; snap_mode?: SnapMode; snap?: boolean; snap_bypassed?: boolean }) | null;
   trigger: { origin: string; window: Json; panel: Json };
   capabilities: Capabilities;
   events: { cursor: number };

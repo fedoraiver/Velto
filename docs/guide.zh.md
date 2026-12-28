@@ -69,6 +69,10 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 工作区、自定义布局、工具栏、快捷键、主题、网格和鼠标操作的改动会自动保存在 `settings.desktop` 中。调用 `set_settings` 并传入 `desktop` 会替换整个对象。若想保留其中的部分字段，请先读取当前值。切换工程时，引擎还会在 `settings.recent` 中记录最近使用的工程路径，最多十条。这些设置独立于工程版本和撤销历史。
 
+将 `desktop.snap_mode` 设为 `grid`、`relative`、`magnetic` 或 `continuous`。网格间距 `desktop.grid` 以拍为单位，即使自由编辑也保持为正数。旧设置中的零间距会按 `continuous` 加载，显示间距为 0.25 拍。手势用法见[时间吸附](studio.zh.md)。直接调用 API 时，传入的拍位按原值使用。
+
+可在 `capabilities.time_snap` 中查看模式和上下文字段。具有 `ui.read` 权限的脚本可读取 `ctx.ui.grid`、`ctx.ui.snap_mode`、`ctx.ui.snap`（当前面板的时间吸附是否生效）和 `ctx.ui.snap_bypassed`（是否临时绕过吸附）。这些字段也能用于 `when` 条件，例如 `snap && snap_mode == relative`。客户端可调用 `get_context` 并传入 `fields: ["ui"]`。没有可用窗口时，界面上下文可能为 null。
+
 引擎运行期间，如果设置文件失效或被删除，引擎会保留上一次有效的设置。请查看 `result.settings_error`，在 `result.settings_file` 指定的路径修复或恢复文件，等引擎重新加载后再修改设置。
 
 若要在不同会话中沿用同一份设置，可用 `--settings` 指定固定路径。例如，将第一个终端中的引擎启动命令换成下面这条。

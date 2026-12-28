@@ -14,6 +14,7 @@ pub mod quantize;
 pub mod routing;
 pub use routing::Routing;
 pub mod time_map;
+pub mod time_snap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{

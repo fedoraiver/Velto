@@ -1,9 +1,9 @@
 //! The strip and its overflow menu present one ordered list of operations.
 use super::*;
 use crate::theme::{TextRole, Theme};
+use velto_protocol::time_snap::SnapMode;
 
-const GRID: [(f64, &str); 8] = [
-    (0., "Off"),
+const GRID: [(f64, &str); 7] = [
     (0.125, "1/8"),
     (0.25, "1/4"),
     (1. / 3., "1/3"),
@@ -12,6 +12,15 @@ const GRID: [(f64, &str); 8] = [
     (2., "2"),
     (4., "4"),
 ];
+
+fn mode_label(mode: SnapMode) -> &'static str {
+    match mode {
+        SnapMode::Grid => "Grid",
+        SnapMode::Relative => "Relative",
+        SnapMode::Magnetic => "Magnetic",
+        SnapMode::Continuous => "Continuous",
+    }
+}
 
 enum Item {
     Action(Action, String),
@@ -104,7 +113,7 @@ impl Studio {
             .map_or("Custom", |(_, s)| *s);
         items.push(Item::Grid(format!(
             "{}  {}",
-            tr(zh, "Grid"),
+            tr(zh, mode_label(self.desktop.snap_mode)),
             tr(zh, current)
         )));
         if let Some(p) = &doc.project {
@@ -337,19 +346,27 @@ impl Studio {
             Item::Clock(at) => theme.timecode(ui, at),
             Item::Grid(label) => {
                 let choose = |ui: &mut Ui| {
-                    ui.label(t("Snap in beats"));
-                    for (value, label) in GRID {
-                        if ui
-                            .selectable_value(&mut self.desktop.grid, value, t(label))
-                            .clicked()
-                        {
-                            ui.close();
-                        }
+                    ui.label(t("Time snap"));
+                    for mode in SnapMode::ALL {
+                        ui.selectable_value(&mut self.desktop.snap_mode, mode, t(mode_label(mode)));
                     }
+                    ui.separator();
+                    ui.label(t("Grid spacing (beats)"));
+                    ui.horizontal(|ui| {
+                        for (value, label) in GRID {
+                            if ui
+                                .selectable_value(&mut self.desktop.grid, value, label)
+                                .clicked()
+                            {
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.weak(t("Grid visibility does not change snapping."));
                 };
                 if popup {
                     ui.label(label);
-                    ui.horizontal_wrapped(choose);
+                    ui.vertical(choose);
                 } else {
                     widgets::dropdown(
                         ui,

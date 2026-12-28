@@ -69,6 +69,10 @@ You can also inspect the active settings and file path in PowerShell, then switc
 
 Changes to the workspace, saved layouts, toolbar, shortcuts, theme, grid, and mouse behavior save automatically under `settings.desktop`. A call to `set_settings` with `desktop` replaces this entire object. Read it first to preserve any fields you want to keep. The engine also keeps up to ten recent project paths in `settings.recent` when switching projects. These preferences are independent of the project revision and undo history.
 
+Set `desktop.snap_mode` to `grid`, `relative`, `magnetic` or `continuous`. The grid interval in `desktop.grid` stays positive in beats, even for free editing. An older zero interval loads as `continuous` with a 0.25-beat display interval. See [time snapping](studio.md) for gesture behavior. Explicit API beat arguments are used as supplied.
+
+Discover the modes and context keys in `capabilities.time_snap`. With `ui.read`, scripts can read `ctx.ui.grid`, `ctx.ui.snap_mode`, `ctx.ui.snap` (time snapping active in this panel) and `ctx.ui.snap_bypassed` (temporary bypass). The same keys work in `when` conditions such as `snap && snap_mode == relative`. Clients can request `get_context` with `fields: ["ui"]`. The UI context can be null when no window is available.
+
 If the settings file becomes invalid or is deleted while the engine is running, the engine keeps the last valid preferences. Check `result.settings_error`, repair or restore the file at `result.settings_file`, and wait for it to reload before editing preferences again.
 
 To reuse a settings file across sessions, you can specify a fixed path with `--settings`. For example, replace the engine command in the first terminal with this one.

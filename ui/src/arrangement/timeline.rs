@@ -3,6 +3,7 @@ use super::{Gestures, Theme};
 use egui::*;
 use serde_json::{Value, json};
 use velto_protocol::Status;
+use velto_protocol::time_snap::{SnapMode, TimeSnap};
 
 #[derive(Default)]
 pub(super) struct View {
@@ -47,7 +48,7 @@ pub(super) struct Timeline {
     pub gesture: Option<Gesture>,
     pub response: Response,
     pub menu: Option<Pos2>,
-    pub grid: f64,
+    pub snap: TimeSnap,
     pub style: crate::theme::CanvasStyle,
     division: f64,
     origin: Pos2,
@@ -101,12 +102,14 @@ impl View {
         self.zoom = None;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn open(
         &mut self,
         ui: &mut Ui,
         geometry: Geometry,
         revision: u64,
         grid: f64,
+        mode: SnapMode,
         gestures: Gestures,
         theme: &Theme,
     ) -> Option<Timeline> {
@@ -248,10 +251,11 @@ impl View {
                 .menu
                 .filter(|(_, rev)| *rev == revision)
                 .map(|(pos, _)| pos),
-            grid: if modifiers.shift && gestures.shift_bypass_snap {
-                0.
-            } else {
-                grid
+            snap: TimeSnap {
+                mode: mode.effective(gestures.bypass_snap(modifiers)),
+                step: grid,
+                points_per_beat: f64::from(new_scale),
+                origin: 0.,
             },
         })
     }
@@ -308,20 +312,7 @@ impl Timeline {
     }
 
     pub fn snapped(&self, beat: f64) -> f64 {
-        if self.grid > 0. {
-            (beat / self.grid).round() * self.grid
-        } else {
-            beat
-        }
-    }
-
-    pub fn cell(&self, x: f32) -> f64 {
-        let beat = self.beat(x);
-        if self.grid > 0. {
-            (beat / self.grid).floor() * self.grid
-        } else {
-            beat
-        }
+        self.snap.at(beat, None)
     }
 
     pub fn transport(&self, start: f64, status: &Status, theme: &Theme) -> Option<Value> {

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use velto_protocol::BackupSettings;
+use velto_protocol::time_snap::SnapMode;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -29,6 +30,7 @@ pub struct Desktop {
     pub placements: BTreeMap<String, Placement>,
     pub toolbar: Vec<Action>,
     pub grid: f64,
+    pub snap_mode: SnapMode,
     pub gestures: Gestures,
     pub sensitivity: f32,
     // set_settings replaces desktop as a whole. Preserve other clients' fields.
@@ -50,6 +52,7 @@ impl Default for Desktop {
             placements: Default::default(),
             toolbar: actions::toolbar(),
             grid: 0.25,
+            snap_mode: SnapMode::Grid,
             gestures: Default::default(),
             sensitivity: 1.,
             extra: BTreeMap::new(),
@@ -76,7 +79,13 @@ impl Desktop {
         }
         result.theme.normalize();
         result.curves.normalize();
-        result.grid = result.grid.clamp(0., 32.);
+        if result.grid <= 0. {
+            // Older settings encoded "Off" as a zero grid interval.
+            result.snap_mode = SnapMode::Continuous;
+            result.grid = Self::default().grid;
+        } else {
+            result.grid = result.grid.min(32.);
+        }
         result.sensitivity = result.sensitivity.clamp(0.1, 4.);
         Ok(result)
     }
@@ -99,6 +108,33 @@ pub struct Preferences {
     page: usize,
     pub layout_name: String,
     appearance: theme::Editor,
+}
+
+#[cfg(test)]
+#[test]
+fn time_snap_settings_migrate_grid_off_and_preserve_empty_bindings() {
+    let mut desktop = Desktop::load(json!({
+        "grid":0, "keys":[], "layers":[], "toolbar":[], "future":42,
+        "curves":{"grid":{"live":[true,false]}}
+    }))
+    .unwrap();
+    assert_eq!(desktop.snap_mode, SnapMode::Continuous);
+    assert!(desktop.grid > 0.);
+    desktop.grid = 0.5;
+    for mode in SnapMode::ALL {
+        desktop.snap_mode = mode;
+        let wire = serde_json::to_value(&desktop).unwrap();
+        assert_eq!(wire["grid"], 0.5);
+        assert_eq!(wire["future"], 42);
+        for key in ["keys", "layers", "toolbar"] {
+            assert_eq!(wire[key], json!([]));
+        }
+        assert_eq!(wire["curves"]["grid"]["follow_timeline"], false);
+        assert!(Desktop::load(wire).unwrap() == desktop);
+    }
+    assert!(desktop.gestures.bypass_snap(Modifiers::SHIFT));
+    desktop.gestures.shift_bypass_snap = false;
+    assert!(!desktop.gestures.bypass_snap(Modifiers::SHIFT));
 }
 impl Preferences {
     pub fn load_backups(&mut self, policy: BackupSettings) {

@@ -482,7 +482,7 @@ pub(super) fn condition(ctx: &Value, when: &str) -> Outcome<()> {
     for &k in crate::model::conditions::KEYS {
         keys[k] = ctx["ui"].get(k).cloned().unwrap_or_else(|| match k {
             "window" => json!(ctx["trigger"]["window"].as_str().unwrap_or_default()),
-            "tool" | "panel" => json!(""),
+            "tool" | "panel" | "snap_mode" => json!(""),
             "grid" => json!(0),
             _ => json!(false),
         });

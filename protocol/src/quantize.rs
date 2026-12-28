@@ -451,6 +451,7 @@ impl X {
         project: &Project,
         points: &mut [Point],
         bounds: Option<BeatRange>,
+        snap: Option<crate::time_snap::TimeSnap>,
     ) -> Checked<()> {
         let (interval, targets) = self.prepare(project)?;
         if self.strength == 0. || points.is_empty() {
@@ -492,6 +493,11 @@ impl X {
                 || self
                     .threshold
                     .is_some_and(|limit| (target - at).abs() > limit)
+            {
+                continue;
+            }
+            if let Some(snap) = snap.filter(|s| s.mode == crate::time_snap::SnapMode::Magnetic)
+                && snap.magnet(p.x, interval.beat(project, target)?) == p.x
             {
                 continue;
             }
@@ -638,12 +644,23 @@ impl ValueGrid {
 impl Quantize {
     /// Preview the chosen axes from the original points on every invocation.
     pub fn preview(&self, project: &Project) -> Checked<Preview> {
-        self.preview_with_bounds(project, None)
+        self.preview_with_bounds(project, None, None)
     }
 
     /// Keep the source origin fixed and clamp moved times to the instance
     /// before resolving collisions and applying the native value grid.
     pub fn preview_in(&self, project: &Project, bounds: BeatRange) -> Checked<Preview> {
+        self.preview_live(project, bounds, None)
+    }
+
+    /// Gate custom X targets in screen space before applying strength and
+    /// merging collisions, including grids measured in milliseconds.
+    pub fn preview_live(
+        &self,
+        project: &Project,
+        bounds: BeatRange,
+        snap: Option<crate::time_snap::TimeSnap>,
+    ) -> Checked<Preview> {
         if !bounds.within(project.beats())
             || self
                 .points
@@ -652,17 +669,18 @@ impl Quantize {
         {
             return Err("Use an instance within the project and points inside its endpoints.");
         }
-        self.preview_with_bounds(project, Some(bounds))
+        self.preview_with_bounds(project, Some(bounds), snap)
     }
 
     fn preview_with_bounds(
         &self,
         project: &Project,
         bounds: Option<BeatRange>,
+        snap: Option<crate::time_snap::TimeSnap>,
     ) -> Checked<Preview> {
         let mut points = sorted_points(project, &self.points)?;
         if let Some(x) = &self.x {
-            x.apply(project, &mut points, bounds)?;
+            x.apply(project, &mut points, bounds, snap)?;
         }
         let grid = self.y.as_ref().map(|y| y.prepare(&points)).transpose()?;
         let mut preview = resolve(points, self.merge, None);

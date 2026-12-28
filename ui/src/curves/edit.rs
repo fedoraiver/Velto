@@ -157,6 +157,7 @@ fn draw(
     tool: Tool,
     samples: &[Sample],
     settings: &Settings,
+    snap: Option<TimeSnap>,
 ) -> Result<(Vec<CurvePoint>, usize), String> {
     let mut input = Vec::with_capacity(samples.len());
     let mut push = |beat, value| {
@@ -187,7 +188,7 @@ fn draw(
             push(sample.beat.clamp(lane.i.start, lane.end()), sample.value);
         }
     }
-    let preview = settings.grid.snap(project, lane, input, true)?;
+    let preview = settings.grid.snap(project, lane, input, true, snap, None)?;
     let mut points = preview.points;
     if points.is_empty() {
         return Err(format!("Stroke misses instance '{}'.", lane.i.id));
@@ -274,11 +275,12 @@ fn modify(
     op: &Edit<'_>,
     ids: Option<&HashSet<String>>,
     settings: &Settings,
+    snap: Option<TimeSnap>,
 ) -> Result<(Vec<CurvePoint>, usize), String> {
     let selected = |p: &CurvePoint| ids.is_none_or(|set| set.contains(&p.id));
     let mut keep = lane.s.points.clone();
     match *op {
-        Edit::Draw(tool, samples) => return draw(project, lane, tool, samples, settings),
+        Edit::Draw(tool, samples) => return draw(project, lane, tool, samples, settings, snap),
         Edit::Handle(id, n, sample) => {
             let Some(j) = keep.iter().position(|p| p.id == id) else {
                 return Err("Unknown handle.".into());
@@ -289,7 +291,11 @@ fn modify(
                 x: sample.beat.clamp(lane.i.start, lane.end()),
                 y: lane.native(sample.value),
             };
-            let p = &settings.grid.snap(project, lane, vec![p], true)?.points[0];
+            let reference = lane.x(h[n][0]);
+            let p = &settings
+                .grid
+                .snap(project, lane, vec![p], true, snap, Some(reference))?
+                .points[0];
             let (min, max) = if n == 0 {
                 (keep[j].beat, h[1][0])
             } else {
@@ -335,7 +341,9 @@ fn modify(
             let last = points.last().unwrap().x;
             let merge = settings.grid.merge;
             let preview = match *op {
-                Edit::Quantize => settings.grid.snap(project, lane, points, false)?,
+                Edit::Quantize => settings
+                    .grid
+                    .snap(project, lane, points, false, None, None)?,
                 Edit::Move(t) => {
                     for p in &mut points {
                         if p.x != lane.i.start {
@@ -347,7 +355,9 @@ fn modify(
                             p.y = lane.native(y.clamp(0., 1.));
                         }
                     }
-                    settings.grid.snap(project, lane, points, true)?
+                    settings
+                        .grid
+                        .snap(project, lane, points, true, snap, None)?
                 }
                 Edit::Resample => {
                     if lane
@@ -432,6 +442,7 @@ impl Batch {
         selection: &Selection,
         op: Edit<'_>,
         settings: &Settings,
+        snap: Option<TimeSnap>,
     ) -> Result<Self, String> {
         let targeted = matches!(
             op,
@@ -456,7 +467,7 @@ impl Batch {
             if targeted && !selection.is_empty() && ids.is_none() {
                 continue;
             }
-            let (mut points, conflicts) = modify(project, lane, &op, ids, settings)?;
+            let (mut points, conflicts) = modify(project, lane, &op, ids, settings, snap)?;
             result.conflicts += conflicts;
             if matches!(op, Edit::Draw(..)) {
                 result.changes.push(if settings.mode == BrushMode::Replace {
