@@ -4,6 +4,7 @@ mod canvas;
 mod chain;
 mod edit;
 mod grid;
+mod lane_sizes;
 #[cfg(test)]
 mod tests;
 mod toolbar;
@@ -22,7 +23,7 @@ use egui::*;
 use grid::GridOptions;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use velto_protocol::{BeatRange, Document, Project, Status, curves::*, quantize as q};
 
 fn same(a: f64, b: f64) -> bool {
@@ -65,6 +66,8 @@ pub(crate) struct Settings {
     radius: f32,
     tint: Option<Color32>,
     lane_height: f32,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    lane_heights: BTreeMap<String, BTreeMap<String, f32>>,
     spacing: f32,
     pressure: f32,
     brush: f32,
@@ -86,6 +89,7 @@ impl Default for Settings {
             radius: 3.,
             tint: None,
             lane_height: 140.,
+            lane_heights: BTreeMap::new(),
             spacing: 0.,
             pressure: 0.,
             brush: 7.,
@@ -111,6 +115,7 @@ impl Settings {
         self.width = self.width.clamp(0.5, 6.);
         self.radius = self.radius.clamp(1., 8.);
         self.lane_height = self.lane_height.clamp(72., 380.);
+        self.normalize_lane_heights();
         self.spacing = self.spacing.clamp(0., 32.);
         self.pressure = self.pressure.clamp(0., 1.);
         self.brush = self.brush.clamp(1., 60.);
@@ -425,7 +430,7 @@ impl Studio {
         host: Panel,
         doc: &Document,
     ) -> Option<Value> {
-        let t = self.desktop.theme.for_panel(host);
+        let mut t = self.desktop.theme.for_panel(host);
         let zh = self.settings.zh;
         let piano = host == Panel::Piano;
         let enabled = !self.desktop.workspace.disabled.contains(&Panel::Curves);
@@ -449,15 +454,17 @@ impl Studio {
         self.canvas.curve_ruler = None;
         let hints = &self.extensions.hints;
         let cmd = if piano {
-            self.canvas.piano(
+            let cmd = self.canvas.piano(
                 &mut main,
                 doc,
                 &self.state,
                 zh,
-                &t,
+                &mut t,
                 self.desktop.grid,
                 hints,
-            )
+            );
+            self.desktop.theme.base.canvas = t.canvas;
+            cmd
         } else {
             self.canvas.arrangement(
                 &mut main,
@@ -554,6 +561,7 @@ impl Studio {
             ruler,
             self.state.beat,
             self.desktop.grid,
+            zh,
         )
         .or(request)
     }

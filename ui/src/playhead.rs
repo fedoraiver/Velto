@@ -188,7 +188,7 @@ mod tests {
         cursor.observe(now + ms(40), p, &status);
         let mut canvas = Canvas::default();
         canvas.display_beat = cursor.beat(now + ms(60), p);
-        let theme = Theme::default();
+        let mut theme = Theme::default();
         let hints = Hints::default();
         for piano in [false, true] {
             let mut expected = 0.;
@@ -205,7 +205,7 @@ mod tests {
                 };
                 expected = r.left() + header + fraction * (r.width() - header - 8.);
                 let command = if piano {
-                    canvas.piano(ui, &doc, &status, false, &theme, 0.25, &hints)
+                    canvas.piano(ui, &doc, &status, false, &mut theme, 0.25, &hints)
                 } else {
                     canvas.arrangement(ui, &doc, &status, false, &theme, 0.25, 60., &hints)
                 };

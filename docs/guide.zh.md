@@ -69,6 +69,8 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 工作区、自定义布局、工具栏、快捷键、主题、网格和鼠标操作的改动会自动保存在 `settings.desktop` 中。调用 `set_settings` 并传入 `desktop` 会替换整个对象。若想保留其中的部分字段，请先读取当前值。切换工程时，引擎还会在 `settings.recent` 中记录最近使用的工程路径，最多十条。这些设置独立于工程版本和撤销历史。
 
+[分隔线](studio.zh.md)调整的栏高以逻辑点保存。在 `desktop.theme.canvas` 中，`velocity_height` 接受 36 至 180，设为 `null` 则自动调整。将 `velocity_collapsed` 设为 `true` 可在折叠时保留展开高度。`desktop.curves.lane_heights` 的外层键为已保存的工程 ID（没有保存 ID 的工程使用文件路径），内层键为曲线实例 ID。各实例的高度可设为 72 至 2048 个逻辑点。删除某个实例的条目后，面板会根据 `desktop.curves.lane_height` 和可用空间自动调整该栏的高度。
+
 引擎运行期间，如果设置文件失效或被删除，引擎会保留上一次有效的设置。请查看 `result.settings_error`，在 `result.settings_file` 指定的路径修复或恢复文件，等引擎重新加载后再修改设置。
 
 若要在不同会话中沿用同一份设置，可用 `--settings` 指定固定路径。例如，将第一个终端中的引擎启动命令换成下面这条。

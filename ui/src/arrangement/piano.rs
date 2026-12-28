@@ -2,6 +2,7 @@ mod keys;
 
 use super::timeline::Gesture;
 use super::*;
+use crate::lane_divider;
 use std::collections::HashSet;
 use velto_protocol::{BeatRange, Note};
 
@@ -151,7 +152,7 @@ impl Canvas {
         doc: &Document,
         status: &Status,
         zh: bool,
-        theme: &Theme,
+        theme: &mut Theme,
         grid: f64,
         hints: &Hints,
     ) -> Option<Value> {
@@ -170,15 +171,7 @@ impl Canvas {
             );
             return None;
         };
-        let footer = if theme.velocity_lane && ui.available_height() >= 138. {
-            theme
-                .canvas
-                .velocity_height
-                .unwrap_or_else(|| (ui.available_height() * 0.18).clamp(36., 70.))
-                .min(ui.available_height() * 0.5)
-        } else {
-            0.
-        };
+        let footer = lane_divider::velocity_height(ui, theme);
         if !self
             .opened
             .as_ref()
@@ -234,7 +227,7 @@ impl Canvas {
             .filter(|(r, _)| *r == doc.revision)
             .map_or(&[][..], |(_, marks)| marks.as_slice());
         self.curve_ruler = Some(t.curve_ruler(Some(clip.start)));
-        draw(&t, track, clip, ids, theme, zh, overlay);
+        draw(&t, track, clip, ids, theme, overlay);
         let mut result = t.transport(clip.start, status, theme);
         if let Some(pos) = t.hover {
             ui.set_cursor_icon(match hit(&t, clip, pos) {
@@ -449,6 +442,7 @@ impl Canvas {
             }
         }
         t.playhead(self.display_beat.unwrap_or(status.beat) - clip.start, theme);
+        lane_divider::velocity(ui, t.view, t.body, footer, theme, zh);
         result
     }
 }
@@ -462,6 +456,9 @@ fn note_rect(t: &Timeline, note: &Note) -> Rect {
 }
 
 fn velocity_bounds(t: &Timeline) -> Rect {
+    if t.view.bottom() - t.body.bottom() <= lane_divider::COLLAPSED {
+        return Rect::ZERO;
+    }
     Rect::from_min_max(
         t.body.left_bottom() + vec2(0., 6.),
         t.view.max - vec2(0., 4.),
@@ -683,7 +680,6 @@ fn draw(
     clip: &Clip,
     ids: &[usize],
     theme: &Theme,
-    zh: bool,
     overlay: &[velto_protocol::PianoMark],
 ) {
     let selected: HashSet<_> = ids.iter().copied().collect();
@@ -717,21 +713,8 @@ fn draw(
         );
     }
     let velocity = velocity_bounds(t);
-    if velocity.is_positive() {
-        if velocity.height() >= 2. * theme.canvas.min_spacing {
-            t.p.hline(velocity.x_range(), velocity_y(t, 64), theme.grid_line(0.2));
-        }
-        t.p.hline(t.view.x_range(), t.body.bottom(), (1., theme.line));
-        label(
-            &t.p,
-            Rect::from_min_max(
-                pos2(t.view.left() + 6., velocity.top()),
-                velocity.left_bottom(),
-            ),
-            tr(zh, "Velocity"),
-            11.,
-            theme.muted,
-        );
+    if velocity.height() >= 2. * theme.canvas.min_spacing {
+        t.p.hline(velocity.x_range(), velocity_y(t, 64), theme.grid_line(0.2));
     }
     t.ruler(theme, None);
     // Paint behind real notes. Hit testing, marquee selection and velocity bars

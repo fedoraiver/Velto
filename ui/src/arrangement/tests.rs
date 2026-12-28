@@ -119,14 +119,13 @@ impl Harness {
         let mut command = None;
         let mut output = self.ctx.run_ui(input, |ui| {
             self.viewport = ui.available_rect_before_wrap();
-            let theme = self.theme;
             command = if self.piano {
                 self.canvas.piano(
                     ui,
                     &self.doc,
                     &self.status,
                     false,
-                    &theme,
+                    &mut self.theme,
                     0.25,
                     &Hints::default(),
                 )
@@ -136,7 +135,7 @@ impl Harness {
                     &self.doc,
                     &self.status,
                     false,
-                    &theme,
+                    &self.theme,
                     0.25,
                     60.,
                     &Hints::default(),

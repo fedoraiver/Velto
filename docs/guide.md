@@ -69,6 +69,8 @@ You can also inspect the active settings and file path in PowerShell, then switc
 
 Changes to the workspace, saved layouts, toolbar, shortcuts, theme, grid, and mouse behavior save automatically under `settings.desktop`. A call to `set_settings` with `desktop` replaces this entire object. Read it first to preserve any fields you want to keep. The engine also keeps up to ten recent project paths in `settings.recent` when switching projects. These preferences are independent of the project revision and undo history.
 
+The [lane dividers](studio.md) save heights in logical points. In `desktop.theme.canvas`, `velocity_height` accepts 36–180 or `null` for automatic sizing. Setting `velocity_collapsed` to `true` keeps the expanded height. In `desktop.curves.lane_heights`, the outer key is the saved project ID (or the file path for a project without a saved ID) and the inner key is the curve instance ID. Each override accepts 72–2048 points. Remove an instance's entry to let the panel size it automatically using `desktop.curves.lane_height` and the available space.
+
 If the settings file becomes invalid or is deleted while the engine is running, the engine keeps the last valid preferences. Check `result.settings_error`, repair or restore the file at `result.settings_file`, and wait for it to reload before editing preferences again.
 
 To reuse a settings file across sessions, you can specify a fixed path with `--settings`. For example, replace the engine command in the first terminal with this one.
