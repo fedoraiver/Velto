@@ -6,6 +6,8 @@ mod recording;
 pub use recording::{MidiRecording, Overlap, RecordingAction, RecordingTarget};
 
 pub const MAX_VOICES: usize = 64;
+/// Live audition messages share the input connection but never enter a take.
+pub const AUDITION_SOURCE: &str = "velto.audition";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -47,7 +49,9 @@ pub struct MidiInput {
         description = "Monotonic input microseconds. Use the clock supplied at recording start, or omit for the engine clock."
     )]
     pub time_us: Option<u64>,
-    #[schemars(description = "Input source, for example keyboard. Scoped to this connection.")]
+    #[schemars(
+        description = "Input source scoped to this connection. Use velto.audition to exclude previews from live takes."
+    )]
     pub source: String,
     #[schemars(description = "Window ID. Omit only for source-wide panic.")]
     pub window: Option<String>,

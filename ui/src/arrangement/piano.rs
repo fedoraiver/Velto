@@ -1,3 +1,4 @@
+mod audition;
 mod keys;
 
 use super::timeline::Gesture;
@@ -214,6 +215,8 @@ impl Canvas {
             })
             .inner?;
         self.selection.refresh(doc, status);
+        let mut piano_input =
+            audition::pointer(ui, &t, clip, self.tool, self.gestures.audition_edits);
         if let Some(pos) = t.hover {
             self.hovered_panel = "piano";
             self.zoom_factor = t.scale * t.length as f32 / t.body.width();
@@ -285,9 +288,12 @@ impl Canvas {
                                 clip,
                                 &indices,
                             );
-                            if preview_change(&t, clip, &indices, part, g, theme, &mut request)
-                                && g.commit
-                            {
+                            let changed =
+                                preview_change(&t, clip, &indices, part, g, theme, &mut request);
+                            if let Some(input) = &mut piano_input {
+                                input.edit(&clip.notes[index], &request);
+                            }
+                            if changed && g.commit {
                                 result = Some(request);
                             }
                         } else if !g.modifiers.shift {
@@ -300,6 +306,13 @@ impl Canvas {
                     if self.tool == Tool::Draw || (g.double && self.gestures.double_click_draw) =>
                 {
                     let note = create_note(&t, g.origin, g.point);
+                    if self.gestures.audition_edits && self.tool != Tool::Draw && g.double {
+                        let mut input =
+                            crate::keyboard::PianoInput::new(ui, crate::layout::Panel::Piano);
+                        input.notes.push(Some((note.midi, note.velocity)));
+                        input.end = true;
+                        piano_input = Some(input);
+                    }
                     ghost(&t, &note, theme);
                     t.range_guides(theme, note.start, note.start + note.length);
                     if g.commit {
@@ -358,6 +371,9 @@ impl Canvas {
                 }
                 _ => (),
             }
+        }
+        if piano_input.is_some() {
+            self.piano_input = piano_input;
         }
         if let Some(pos) = t.hover
             && let Target::Key(midi) = hit(&t, clip, pos)

@@ -28,6 +28,7 @@ pub enum Tool {
 #[serde(default)]
 pub struct Gestures {
     pub reverse_zoom: bool,
+    pub audition_edits: bool,
     pub right_erase: bool,
     pub double_click_draw: bool,
     pub shift_bypass_snap: bool,
@@ -37,6 +38,7 @@ impl Default for Gestures {
     fn default() -> Self {
         Self {
             reverse_zoom: false,
+            audition_edits: false,
             right_erase: false,
             double_click_draw: true,
             shift_bypass_snap: true,
@@ -59,6 +61,7 @@ pub struct Canvas {
     previews: previews::Previews,
     pub(crate) waveforms: waveforms::Waveforms,
     roll: View,
+    pub(crate) piano_input: Option<crate::keyboard::PianoInput>,
     piano_focus: bool,
     opened: Option<(String, String)>,
     selection: piano::Selection,

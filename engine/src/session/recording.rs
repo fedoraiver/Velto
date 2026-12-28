@@ -63,7 +63,8 @@ impl Recordings {
     /// Feed only admitted messages, after resolving any selected track.
     /// An invalid take must never prevent the live release from succeeding.
     pub(super) fn input(&mut self, connection: u64, input: &MidiInput, now: u64) {
-        if let Some(take) = self.active.get_mut(&connection)
+        if input.source != crate::model::live::AUDITION_SOURCE
+            && let Some(take) = self.active.get_mut(&connection)
             && take.port.is_none()
         {
             take.input(input, now);

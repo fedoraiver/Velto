@@ -4,6 +4,8 @@ mod editor;
 mod gestures;
 use velto_protocol::keyboard::{self as model, mapping};
 mod output;
+mod piano;
+pub(crate) use piano::PianoInput;
 mod recording;
 #[cfg(test)]
 mod tests;
@@ -45,6 +47,7 @@ struct Window {
     held: HashMap<Key, Held>,
     midi: HashMap<String, Midi>,
     previews: Vec<(Instant, Voice)>,
+    piano: Option<piano::Press>,
     latched: bool,
 }
 
@@ -69,6 +72,7 @@ struct Held {
 }
 
 struct Voice {
+    source: &'static str,
     id: String,
     epoch: u64,
     pitches: Vec<u8>,
@@ -83,15 +87,28 @@ impl Sender {
         action: MidiAction,
         args: &Value,
     ) -> Option<Voice> {
+        self.start_from("keyboard", window, midi, action, args)
+    }
+
+    fn start_from(
+        &mut self,
+        source: &'static str,
+        window: &str,
+        midi: &Midi,
+        action: MidiAction,
+        args: &Value,
+    ) -> Option<Voice> {
         let output = self.output.as_mut()?;
         let epoch = output.epoch();
         self.serial += 1;
         let id = format!("{epoch}-{}", self.serial);
         let input = midi.input(action, args, window, &id).ok()?;
         let mut message = json!(input);
+        message["source"] = json!(source);
         message.as_object_mut().unwrap().retain(|_, v| !v.is_null());
         message["op"] = json!("midi_input");
         output.send(epoch, message).then(|| Voice {
+            source,
             id,
             epoch,
             pitches: input.pitches().to_vec(),
@@ -106,7 +123,7 @@ impl Sender {
         if let Some(output) = &mut self.output {
             output.send(
                 voice.epoch,
-                json!({"op":"midi_input","action":"note_off","source":"keyboard",
+                json!({"op":"midi_input","action":"note_off","source":voice.source,
                 "window":window,"trigger_id":voice.id}),
             );
         }
@@ -201,6 +218,7 @@ impl Window {
     }
 
     fn panic(&mut self, sender: &mut Sender, window: &str) {
+        self.release_piano(sender, window);
         sender.panic(window);
         self.previews.clear();
         self.latched = false;
@@ -210,6 +228,7 @@ impl Window {
     }
 
     fn cancel(&mut self, sender: &mut Sender, window: &str) {
+        self.release_piano(sender, window);
         if self.latched
             || !self.previews.is_empty()
             || self.held.values().any(|h| h.voice.is_some())
@@ -271,7 +290,7 @@ impl Keyboard {
         if self
             .windows
             .get(window)
-            .is_some_and(|w| w.latched || !w.held.is_empty() || w.has_once())
+            .is_some_and(|w| w.latched || !w.held.is_empty() || w.has_once() || w.piano.is_some())
         {
             self.cancel(window);
         }
