@@ -3,12 +3,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import time
 
-from isolated_session import ROOT, session
+from isolated_session import run_case, session, test_programs
 
 
 SOURCE = b"""velto 1
@@ -185,9 +184,8 @@ def verify(directory):
         assert instance.read_bytes() == snapshot
         print("Trusted script permissions, separate initialization and undo passed")
         if "--gui" in sys.argv:
-            subprocess.run(["cargo", "test", "--locked", "-p", "velto-ui",
-                            "live_template_menu", "--", "--ignored"],
-                           cwd=ROOT, env={**os.environ, "VELTO_TEMPLATE_PORT": port}, check=True)
+            run_case("velto-ui", "editor::live_tests::live_template_menu", "--ignored",
+                     env={**os.environ, "VELTO_TEMPLATE_PORT": port})
             menu_id = cli("get")["document"]["project"]["id"]
             assert menu_id != instance_id
             assert (directory / "menu.velto").read_bytes() == snapshot.replace(instance_id.encode(), menu_id.encode(), 1)
@@ -195,5 +193,7 @@ def verify(directory):
 
 
 if __name__ == "__main__":
+    if "--gui" in sys.argv:
+        test_programs()
     with tempfile.TemporaryDirectory() as temp:
         verify(Path(temp))

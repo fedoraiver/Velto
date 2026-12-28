@@ -1,5 +1,6 @@
 """Start an isolated engine on a loopback port for command-line integration tests."""
 from contextlib import contextmanager
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,36 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve() / "debug"
 EXE = ".exe" if os.name == "nt" else ""
+
+
+@cache
+def test_programs():
+    """Compile once, then use only test binaries reported by this Cargo invocation."""
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "--no-run", "--bins", "-j", "1",
+         "-p", "velto-ui", "-p", "velto-engine", "-p", "velto",
+         "--message-format=json-render-diagnostics"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    programs = {}
+    for line in result.stdout.splitlines():
+        item = json.loads(line)
+        if item["reason"] == "compiler-artifact" and item["profile"]["test"] and item["executable"]:
+            programs[item["target"]["name"]] = item["executable"]
+    if missing := {"velto-ui", "velto-engine"} - programs.keys():
+        raise RuntimeError(f"Missing test programs: {sorted(missing)}")
+    return programs
+
+
+def run_case(package, name, *args, env=None):
+    result = subprocess.run(
+        [test_programs()[package], "--exact", name, "--nocapture", *args], cwd=ROOT,
+        check=True, env=env, stdout=subprocess.PIPE, encoding="utf-8",
+    )
+    print(result.stdout, end="")
+    if "1 passed" not in result.stdout:
+        raise RuntimeError(f"Expected to run {name}")
+    return result.stdout
 
 
 @contextmanager

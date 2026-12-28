@@ -12,13 +12,10 @@ import time
 
 from automation_tests import prepare_manifest, verify_automation
 from event_tests import verify_events
-from isolated_session import session
+from isolated_session import BIN, EXE, run_case, session, test_programs
 from transaction_tests import verify_transactions
 
 
-ROOT = Path(__file__).resolve().parents[1]
-BIN = ROOT / "target" / "debug"
-EXE = ".exe" if os.name == "nt" else ""
 SOURCE = """velto 1
 title "Studio // E2E"
 tempo 110
@@ -339,25 +336,15 @@ def saved_desktops():
 
 def verify_keyboard():
     """Replay egui's real messages on a loopback socket with an input-only session."""
-    def test(package, name, *args, env=None):
-        result = subprocess.run(
-            ["cargo", "test", "--locked", "-j", "1", "-p", package, "--bin", package, name, "--", "--exact",
-             "--nocapture", *args], cwd=ROOT, check=True, env=env,
-            stdout=subprocess.PIPE, encoding="utf-8")
-        print(result.stdout, end="")
-        if "1 passed" not in result.stdout:
-            raise RuntimeError(f"Expected to run {name}")
-        return result.stdout
-
-    test("velto-ui", "keyboard::tests::customization::reopened_desktops_match_effective_shortcuts",
-         "--ignored", env={**os.environ, "VELTO_SAVED_BINDINGS": saved_desktops()})
+    run_case("velto-ui", "keyboard::tests::customization::reopened_desktops_match_effective_shortcuts",
+             "--ignored", env={**os.environ, "VELTO_SAVED_BINDINGS": saved_desktops()})
     for name, variable in (("keyboard_layer_trace", "VELTO_KEYBOARD_TRACE"),
                            ("keyboard_control_trace", "VELTO_CONTROL_TRACE")):
-        output = test("velto-ui", f"keyboard::tests::{name}")
+        output = run_case("velto-ui", f"keyboard::tests::{name}")
         prefix = f"{variable}="
         trace, = (line.split(prefix, 1)[1] for line in output.splitlines() if prefix in line)
-        test("velto-engine", f"session::midi_input::connections::replay_{name}",
-             "--ignored", env={**os.environ, variable: trace})
+        run_case("velto-engine", f"session::midi_input::connections::replay_{name}",
+                 "--ignored", env={**os.environ, variable: trace})
     print("PASS: keyboard layers, live controls, track switches, releases and disconnect")
 
 
@@ -365,8 +352,7 @@ def verify_gui(port, *, no_audio):
     if no_audio:
         verify_keyboard()
     env = dict(os.environ, VELTO_TEST_PORT=port, VELTO_TEST_NO_AUDIO=str(int(no_audio)))
-    subprocess.run(["cargo", "test", "--locked", "-p", "velto-ui", "live_gui_parity", "--",
-                    "--ignored", "--nocapture"], env=env, cwd=ROOT, check=True)
+    run_case("velto-ui", "editor::live_tests::live_gui_parity", "--ignored", env=env)
 
 
 def main():
@@ -377,6 +363,8 @@ def main():
     parser.add_argument("--events-only", action="store_true",
                         help="Exercise event subscriptions against a temporary engine.")
     options = parser.parse_args()
+    if options.gui and not options.events_only:
+        test_programs()
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = ["--port", str(probe.getsockname()[1])]
