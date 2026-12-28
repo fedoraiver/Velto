@@ -15,6 +15,32 @@
 | 编辑器本地状态 | [editor.rs](../../ui/src/editor.rs) | 验证未保存的草稿保留起始版本，操作面板可以按服务端清单接受参数。 |
 | 多端共享状态 | [e2e.py](../../tools/e2e.py)、[live_tests.rs](../../ui/src/live_tests.rs) | 运行真实的引擎、命令行和 MCP 桥接。加上 `--gui` 后还会点击 egui 控件，并从另一个客户端核对改动。 |
 
+## 无声验证插件历史
+
+在 Windows x64 上使用 Python 3.10 或更高版本。在工作区根目录另开一个 PowerShell 会话，让下面的 Cargo 目录设置只影响本次检查。核对输出中是否列出了全部三个测试名。其他目标平台不编译无声 VST3 宿主进程。
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path $PWD 'target/history-validation'
+$env:CARGO_BUILD_BUILD_DIR = Join-Path $PWD 'target/history-build'
+cargo test --locked -j 1 -p velto-engine -- --exact --test-threads=1 `
+  session::plugin_history::parameters::tests::timeline::six_edits_round_trip_across_loopback_clients_and_the_silent_worker `
+  session::plugin_history::parameters::tests::timeline::rejected_changes_preserve_redo_until_an_offline_branch_is_committed `
+  session::plugin_editor::bindings::tests::private_matches_restore_the_first_gesture_without_recording_an_echo
+```
+
+[历史测试](../../engine/src/session/plugin_history/parameters/tests/timeline.rs)通过标有 CLI 和 MCP 的两个本机回环 WebSocket 连接访问同一个引擎会话，使用临时工程、设置和适配器注册表。离线适配器需要校验清单哈希并明确授予 `plugins.load` 权限。另一份受信任的清单用哈希锁定 Python 动作，将该动作开放给 MCP，并授予工程和插件的读写权限。
+
+1. 把片段从第 0 拍移到第 4 拍。
+2. 拖动模拟乐器的 LFO 曲线点，连续移动三次再松开。工程中的深度自动化曲线保持不变。
+3. 将离线效果器公开的混合参数设为 0.75。
+4. 把轨道增益从 −9 dB 提高到 −3 dB。
+5. 通过 MCP 连接预览模块换位，再调用受信任的动作，将提交结果与预览对照。
+6. 调用已保存的乐器预设，切换组件和控制器的两份状态字节。
+
+两个客户端交替撤销六次，再交替重做六次。每一步都核对对象身份、位置、工程原文、两份状态字节以及撤销和重做是否可用。另一个用例检查同一脚本缺少 `plugins.write` 时是否被拒绝，也检查过期修订号、不兼容预设和已撤销的绑定。随后模拟恢复失败、离线重试和新编辑截断重做分支。[窗口框架测试](../../engine/src/session/plugin_editor/binding_tests.rs)通过私有绑定通道模拟快捷键匹配，检查恢复首次手势时是否多出历史条目。
+
+这些测试使用自制数据和不加载原生模块、不执行音频处理的测试进程。测试不会打开系统窗口或音频设备，也不会运行独立的 CLI、MCP 桥接程序或真实插件。
+
 ## 运行程序检查
 
 检查[共享曲线](../curve-links.zh.md)时，在工作区根目录运行以下命令。[跨客户端测试](../../tools/curve_tests.py)使用临时工程、独立设置、临时受信任脚本和本机回环端口，验证 CLI 和 MCP 编辑、脚本权限、撤销、重新打开工程和 MIDI 文件往返。两个 Rust 测试分别检查 MIDI 文件中的消息顺序和模拟接收端收到 CC 事件的时刻。这些检查均不会打开设备、播放工程或渲染音频。

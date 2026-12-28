@@ -15,6 +15,32 @@ English | [中文](TESTING.zh.md)
 | Local editor state | [editor.rs](../../ui/src/editor.rs) | Verifies that unsaved drafts keep their original revision and that the palette accepts parameters from the server catalog. |
 | Shared live state | [e2e.py](../../tools/e2e.py), [live_tests.rs](../../ui/src/live_tests.rs) | Runs a real engine, CLI, and MCP bridge. With `--gui` it also clicks egui controls and checks the changes from another client. |
 
+## Check plug-in history without audio
+
+On Windows x64 with Python 3.10 or later, open a separate PowerShell session at the workspace root so the Cargo directories below apply only to these checks. Verify that all three test names appear in the output. Other targets omit the silent VST3 worker.
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path $PWD 'target/history-validation'
+$env:CARGO_BUILD_BUILD_DIR = Join-Path $PWD 'target/history-build'
+cargo test --locked -j 1 -p velto-engine -- --exact --test-threads=1 `
+  session::plugin_history::parameters::tests::timeline::six_edits_round_trip_across_loopback_clients_and_the_silent_worker `
+  session::plugin_history::parameters::tests::timeline::rejected_changes_preserve_redo_until_an_offline_branch_is_committed `
+  session::plugin_editor::bindings::tests::private_matches_restore_the_first_gesture_without_recording_an_echo
+```
+
+The [timeline tests](../../engine/src/session/plugin_history/parameters/tests/timeline.rs) open two loopback WebSockets with CLI and MCP labels. Both use one engine session with a temporary project, settings and adapter registry. The offline adapter requires a manifest hash check and a `plugins.load` grant. A separate trusted manifest pins the Python action by hash, exposes it to MCP and grants project and plug-in read and write permissions.
+
+1. Move a clip from beat 0 to beat 4.
+2. Move an LFO point through three positions in one simulated editor gesture. The project’s depth automation remains independent.
+3. Set the offline effect’s public mix parameter to 0.75.
+4. Raise track gain from −9 to −3 dB.
+5. Preview a module move from the MCP connection, then invoke the trusted action and compare its commit with the preview.
+6. Recall a saved instrument preset with different component and controller bytes.
+
+The clients alternate six undos and six redos. Each step checks identities, positions, source text, both streams and history availability. A separate case rejects the same script without `plugins.write`, stale revisions, incompatible presets and revoked bindings. It then forces a failed restore, retries offline and replaces the redo branch. The [frame test](../../engine/src/session/plugin_editor/binding_tests.rs) sends simulated matches through the private binding channel and checks that restoring the first gesture adds no history entry.
+
+These tests use synthetic data and a test worker without native loading or processing. They open no system window or audio device and do not run the standalone CLI, MCP bridge or a real plug-in.
+
 ## Run the application checks
 
 For [shared curves](../curve-links.md), run the following checks from the workspace root. The [cross-client test](../../tools/curve_tests.py) uses temporary projects, settings, trusted scripts and loopback ports. It checks CLI and MCP edits, script permissions, undo, reopening and MIDI file exchange. The two Rust tests check message order in a MIDI file and the timing of CC events in a mock receiver. None of these checks opens a device, plays the project or renders audio.

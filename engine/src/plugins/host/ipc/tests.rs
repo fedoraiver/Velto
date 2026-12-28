@@ -17,15 +17,19 @@ fn device(id: &str) -> Device {
 
 fn start() -> (tempfile::TempDir, Worker) {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::beside(&dir.path().join("silent.velto"));
-    let mut worker = Worker::start(7, 48000, &[device("fx")], store).unwrap();
-    assert!(worker.wait().unwrap());
+    let worker = start_beside(&dir.path().join("silent.velto"));
     (dir, worker)
 }
 
+fn start_beside(path: &std::path::Path) -> Worker {
+    let mut worker = Worker::start(7, 48000, &[device("fx")], Store::beside(path)).unwrap();
+    assert!(worker.wait().unwrap());
+    worker
+}
+
 impl Hosts {
-    pub(crate) fn silent_frame(&mut self) {
-        let (_dir, worker) = start();
+    pub(crate) fn silent_frame(&mut self, project: &std::path::Path) {
+        let worker = start_beside(project);
         self.groups.push(Group {
             generation: 7,
             rate: 48000,
