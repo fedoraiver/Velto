@@ -59,7 +59,7 @@ pub struct Canvas {
     piano_overlay: Option<(u64, Vec<velto_protocol::PianoMark>)>,
 }
 
-fn selected<'a>(doc: &'a Document, status: &Status) -> Option<(&'a Track, &'a Clip)> {
+pub(crate) fn selected<'a>(doc: &'a Document, status: &Status) -> Option<(&'a Track, &'a Clip)> {
     let track = doc
         .project
         .as_ref()?

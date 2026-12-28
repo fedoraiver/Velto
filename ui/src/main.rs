@@ -53,6 +53,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/midi-ports.zh-CN.json"),
             include_str!("../../assets/locales/plugins.zh-CN.json"),
             include_str!("../../assets/locales/devices.zh-CN.json"),
+            include_str!("../../assets/locales/midi-recording.zh-CN.json"),
         ] {
             table.extend(
                 serde_json::from_str::<HashMap<String, String>>(text)

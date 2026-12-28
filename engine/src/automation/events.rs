@@ -356,6 +356,7 @@ impl Session {
             EditTimeMap { .. } => "edit_time_map",
             PersistProjectId { .. } => "persist_project_id",
             Transaction { .. } => "transaction",
+            MidiRecording(_) => "midi_recording",
             Apply { .. } => "apply",
             Replace { .. } => "replace",
             Undo { .. } => "undo",

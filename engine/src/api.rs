@@ -203,6 +203,10 @@ pub enum Command {
     )]
     MidiInput(MidiInput),
     #[schemars(
+        description = "Record internal MIDI notes. Start with project_id, revision, beat and targets on a persistent MIDI connection. Status reads this connection's take. Stop with take_id and the original project_id and revision to commit once, or cancel with take_id. Commit accepts a complete timestamped event list and duration time_us instead of a live take."
+    )]
+    MidiRecording(crate::model::live::MidiRecording),
+    #[schemars(
         description = "Refresh locally approved MIDI ports, connection status and input routes. Disabled by default. Cannot grant access."
     )]
     ListMidiPorts {},

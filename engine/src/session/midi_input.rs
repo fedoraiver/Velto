@@ -1,4 +1,4 @@
-//! Live performance is scoped to the transport connection and never saved.
+//! Only successful input on an explicitly armed connection reaches its take.
 #[cfg(test)]
 #[path = "midi_input/connections.rs"]
 mod connections;
@@ -58,6 +58,7 @@ impl Session {
         if self.input_owner == Some(connection) {
             self.disarm();
         }
+        self.recordings.disconnect(connection);
         self.automation.forget_windows(connection);
         self.live_input()
             .release(|h| h.connection == connection && !h.input.source.starts_with('\0'));
@@ -85,6 +86,7 @@ impl Session {
 
     pub(super) fn route_midi(&mut self, connection: u64, mut input: MidiInput) -> Outcome<Value> {
         input.validate().map_err(invalid)?;
+        let now = self.midi_time_us();
         if input.action == MidiAction::Panic {
             let matches = |owner: u64, m: &MidiInput| {
                 owner == connection
@@ -95,10 +97,12 @@ impl Session {
                 .live_input()
                 .release(|h| matches(h.connection, &h.input))
                 + self.ports.release(matches)?;
+            self.recordings.input(connection, &input, now);
             return Ok(json!({"released":released}));
         }
         if input.action == MidiAction::NoteOff {
             let released = self.lift_midi(connection, &input)?;
+            self.recordings.input(connection, &input, now);
             return Ok(json!({"released":released}));
         }
         let continuous = connection == DRIVER
@@ -139,6 +143,7 @@ impl Session {
             }
             return Err(e);
         }
+        self.recordings.input(connection, &input, now);
         Ok(started(&input, false))
     }
 

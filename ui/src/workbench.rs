@@ -671,6 +671,9 @@ impl Studio {
                 .keyboard
                 .status(ui, &self.desktop, view, zh, &self.extensions.hints);
         }
+        self.extensions
+            .keyboard
+            .recording_ui(ui, doc, &self.state, zh);
         let error = self
             .offline
             .as_ref()

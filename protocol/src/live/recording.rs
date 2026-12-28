@@ -1,0 +1,66 @@
+use super::MidiInput;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingAction {
+    Start,
+    Status,
+    Stop,
+    Cancel,
+    Commit,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Overlap {
+    #[default]
+    Merge,
+    Replace,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordingTarget {
+    pub track: String,
+    #[schemars(description = "Placement UID on this track, never a pattern or local clip name.")]
+    pub clip_uid: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MidiRecording {
+    pub action: RecordingAction,
+    #[schemars(
+        description = "Required for start, stop and commit. Use get_context.project.id or document.file."
+    )]
+    pub project_id: Option<String>,
+    pub revision: Option<u64>,
+    #[schemars(
+        description = "Required for stop and cancel. Returned by start on the same connection."
+    )]
+    pub take_id: Option<u64>,
+    #[schemars(
+        description = "Start or commit at this zero-based project beat inside every destination."
+    )]
+    pub beat: Option<f64>,
+    #[schemars(
+        description = "Arm one placement per distinct input track for start or commit.",
+        length(min = 1, max = 64)
+    )]
+    pub targets: Option<Vec<RecordingTarget>>,
+    #[schemars(
+        description = "Merge keeps existing notes. Replace deletes existing same-pitch notes intersecting a recorded note in the placement."
+    )]
+    pub overlap: Option<Overlap>,
+    #[schemars(
+        description = "Optional monotonic start or stop timestamp in microseconds. Omit both for engine time. For commit supply the take duration in microseconds."
+    )]
+    pub time_us: Option<u64>,
+    #[schemars(
+        description = "Commit only. Ordered MIDI input messages with time_us relative to the take start and explicit track IDs. Never auditioned.",
+        length(max = 16384)
+    )]
+    pub events: Option<Vec<MidiInput>>,
+}

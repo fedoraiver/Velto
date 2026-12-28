@@ -13,17 +13,19 @@ use std::{
 use velto_protocol::Client;
 
 type Packet = (u64, Instant, Value);
+type Reply = Result<(u64, Value), String>;
 
 pub(super) struct Output {
     tx: SyncSender<Packet>,
     epoch: Arc<AtomicU64>,
-    errors: Receiver<String>,
+    replies: Receiver<Reply>,
+    pub(super) recording: super::recording::Controls,
     pub error: Option<String>,
 }
 
 impl Output {
     pub fn start(port: u16) -> Self {
-        let (output, rx, errors) = Self::channel(64);
+        let (output, rx, replies) = Self::channel(64);
         let epoch = output.epoch.clone();
         thread::spawn(move || {
             let mut socket = None;
@@ -41,18 +43,24 @@ impl Output {
                     {
                         return Err("MIDI queue expired".into());
                     }
-                    let reply = socket.as_mut().unwrap().request(message)?;
+                    let recording = message["op"] == "midi_recording";
+                    let mut reply = socket.as_mut().unwrap().request(message)?;
                     if reply["ok"] != true {
                         return Err(reply["error"]
                             .as_str()
                             .unwrap_or("MIDI input rejected")
                             .to_owned());
                     }
+                    if recording {
+                        replies
+                            .try_send(Ok((id, reply["result"].take())))
+                            .map_err(|_| "Recording response queue unavailable".to_owned())?;
+                    }
                     Ok(())
                 })();
                 if let Err(error) = result {
                     let _ = epoch.compare_exchange(id, id + 1, Ordering::AcqRel, Ordering::Acquire);
-                    let _ = errors.try_send(error);
+                    let _ = replies.try_send(Err(error));
                     socket = None;
                 }
             }
@@ -60,14 +68,15 @@ impl Output {
         output
     }
 
-    fn channel(capacity: usize) -> (Self, Receiver<Packet>, SyncSender<String>) {
+    fn channel(capacity: usize) -> (Self, Receiver<Packet>, SyncSender<Reply>) {
         let (tx, rx) = mpsc::sync_channel(capacity);
-        let (report, errors) = mpsc::sync_channel(1);
+        let (report, replies) = mpsc::sync_channel(4);
         (
             Self {
                 tx,
                 epoch: Arc::default(),
-                errors,
+                replies,
+                recording: Default::default(),
                 error: None,
             },
             rx,
@@ -86,16 +95,24 @@ impl Output {
     }
 
     pub fn poll(&mut self) {
-        if let Ok(error) = self.errors.try_recv() {
-            self.error = Some(error);
+        let epoch = self.epoch();
+        self.recording.reconcile(epoch);
+        while let Ok(reply) = self.replies.try_recv() {
+            match reply {
+                Ok((id, value)) if id == epoch => self.recording.receive(value),
+                Err(error) => self.error = Some(error),
+                _ => {}
+            }
         }
     }
 
-    pub fn send(&mut self, epoch: u64, message: Value) -> bool {
+    pub fn send(&mut self, epoch: u64, mut message: Value) -> bool {
         if epoch != self.epoch() {
             return false;
         }
-        if self.tx.try_send((epoch, Instant::now(), message)).is_err() {
+        let queued = Instant::now();
+        self.recording.stamp(epoch, queued, &mut message);
+        if self.tx.try_send((epoch, queued, message)).is_err() {
             self.abort();
             self.error = Some("MIDI queue unavailable".into());
             return false;

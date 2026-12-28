@@ -123,6 +123,7 @@ pub(super) fn message(event: &MidiPortEvent, targets: &[String]) -> MidiInput {
     let attack = !matches!(action, NoteOff | Panic);
     MidiInput {
         action,
+        time_us: Some(event.timestamp_us),
         source: event.port.clone(),
         window: Some(format!("channel-{}", event.channel)),
         trigger_id,

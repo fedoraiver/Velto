@@ -2,6 +2,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod recording;
+pub use recording::{MidiRecording, Overlap, RecordingAction, RecordingTarget};
+
 pub const MAX_VOICES: usize = 64;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -39,6 +42,11 @@ impl MidiAction {
 #[serde(deny_unknown_fields)]
 pub struct MidiInput {
     pub action: MidiAction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Monotonic input microseconds. Use the clock supplied at recording start, or omit for the engine clock."
+    )]
+    pub time_us: Option<u64>,
     #[schemars(description = "Input source, for example keyboard. Scoped to this connection.")]
     pub source: String,
     #[schemars(description = "Window ID. Omit only for source-wide panic.")]

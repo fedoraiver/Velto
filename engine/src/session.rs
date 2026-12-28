@@ -16,6 +16,8 @@ mod midi_input;
 pub(crate) mod midi_ports;
 #[path = "session/plugin_history.rs"]
 pub(crate) mod plugin_history;
+#[path = "session/recording.rs"]
+mod recording;
 #[path = "templates.rs"]
 mod templates;
 #[path = "session/time_map.rs"]
@@ -82,6 +84,7 @@ pub struct Session {
     input_owner: Option<u64>,
     pending_midi: crate::audio::live::Input,
     ports: midi_ports::Ports,
+    recordings: recording::Recordings,
     connection: Option<u64>,
     undo: Vec<String>,
     redo: Vec<String>,
@@ -120,6 +123,7 @@ impl Session {
             input_owner: None,
             pending_midi: Default::default(),
             ports: Default::default(),
+            recordings: Default::default(),
             connection: None,
             undo: vec![],
             redo: vec![],
@@ -158,6 +162,7 @@ impl Session {
         }
     }
     fn external(&mut self, update: Result<String, String>) {
+        self.recordings.clear();
         self.undo.clear();
         self.redo.clear();
         self.doc.revision += 1;
@@ -178,6 +183,7 @@ impl Session {
         }
     }
     fn install(&mut self, p: Project) {
+        self.recordings.clear();
         if let Some(track) = &self.state.devices.armed_track
             && !p.tracks.iter().any(|t| t.id == *track)
         {
@@ -473,6 +479,7 @@ impl Session {
             ImportMidi { revision, path } => self.import_midi(revision, &path)?,
             ExportMidi { path } => self.export_midi(&path)?,
             MidiInput(input) => return self.midi_input(input),
+            MidiRecording(request) => return self.midi_recording(request),
             ListMidiPorts {} => {
                 self.refresh_midi_ports();
                 return Ok(json!(self.ports.status()));
