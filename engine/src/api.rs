@@ -314,6 +314,14 @@ pub enum Command {
     )]
     ListPlugins {},
     #[schemars(
+        description = "List ordered offline VST3 devices, unplaced snapshots and retained presets with revision, identity, bypass and discovery status. Never scans, grants access or runs plugin code."
+    )]
+    ListPluginDevices {},
+    #[schemars(
+        description = "Edit one offline VST3 device in a single undo step. Add a class on a track, place an unplaced state, move, copy, replace, delete, bypass or recall a preset. No loading or GUI approval. Use a separate transaction for this operation."
+    )]
+    EditPluginDevice(PluginDeviceEdit),
+    #[schemars(
         description = "Refresh Windows x64 VST3 metadata and unchanged cache entries asynchronously. Never loads code. Default folders require local user consent."
     )]
     DiscoverPlugins {},
@@ -451,7 +459,7 @@ pub enum Command {
     )]
     PreviewTransaction { revision: u64, edits: Vec<Value> },
     #[schemars(
-        description = "Commit ordered edit_track, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. Plugin batches accept only set_parameter for one bound instance. Supply op in each edit and revision once at the top level."
+        description = "Commit ordered edit_track, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. A separate batch accepts one edit_plugin_device or set_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
     )]
     Transaction { revision: u64, edits: Vec<Value> },
     #[schemars(
@@ -789,6 +797,50 @@ pub struct TimeChange {
     pub curve: Option<String>,
     #[schemars(description = "Numerator 1 to 32 and denominator 1, 2, 4, 8 or 16.")]
     pub meter: Option<(u32, u32)>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginDeviceAction {
+    Add,
+    Place,
+    Delete,
+    Replace,
+    Move,
+    Copy,
+    Bypass,
+    Preset,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PluginDeviceEdit {
+    pub revision: u64,
+    pub action: PluginDeviceAction,
+    #[schemars(description = "Existing instance ID. Omit for add.")]
+    pub instance: Option<String>,
+    #[schemars(
+        description = "Optional fresh ID for add, copy or replace. Generated when omitted."
+    )]
+    pub new_instance: Option<String>,
+    #[schemars(
+        description = "Destination track. Required for add and place, optional for move and copy."
+    )]
+    pub track: Option<String>,
+    #[schemars(description = "Zero-based destination among all inserts. Defaults to the end.")]
+    pub position: Option<usize>,
+    #[schemars(description = "VST3 processor class ID for add, place or replace (32 hex digits).")]
+    pub class_id: Option<String>,
+    #[schemars(
+        description = "Optional SHA-256 module fingerprint for add, place or replace. An unpinned device remains offline."
+    )]
+    pub fingerprint: Option<String>,
+    #[schemars(description = "Required Boolean for bypass.")]
+    pub bypassed: Option<bool>,
+    #[schemars(
+        description = "Immutable plugin_state resource ID for preset, or initial snapshot for add or replace."
+    )]
+    pub preset: Option<String>,
 }
 
 pub fn describe() -> Value {

@@ -4,6 +4,8 @@ use super::{Change, Outcome, Session, edit, format, invalid, io_error};
 use crate::plugin_state::{Index, Snapshot, StateRef, resources::Store};
 use std::collections::BTreeMap;
 
+#[path = "plugin_history/devices.rs"]
+mod devices;
 #[path = "plugin_history/parameters.rs"]
 pub(crate) mod parameters;
 
@@ -63,6 +65,13 @@ impl Session {
         change: &Change,
     ) -> Outcome<Instances> {
         let mut prepared = Instances::new();
+        if matches!(change, Change::Device | Change::Undo | Change::Redo) {
+            for (id, reference) in &self.plugins.index {
+                if !next.contains_key(id) {
+                    self.checked_snapshot(id, reference)?;
+                }
+            }
+        }
         let store = Store::beside(&self.path);
         for (id, new) in next {
             let old = self.plugins.index.get(id);
@@ -99,22 +108,53 @@ impl Session {
                     // Reuse verifies both streams but never binds an adapter.
                     new.load(&store).map_err(io_error)?;
                 }
-                Change::Undo | Change::Redo => {
+                Change::Device | Change::Undo | Change::Redo => {
                     // Restoring a removed declaration never grants permission to
                     // load a plugin. It remains an inert placeholder until bound.
-                    let Some(old) = old else { continue };
+                    let Some(old) = old else {
+                        new.load(&store).map_err(io_error)?;
+                        continue;
+                    };
                     if old.plugin != new.plugin || old.version != new.version {
                         return Err(invalid("Incompatible plugin state version."));
                     }
                     self.checked_snapshot(id, old)?;
                     let state = new.load(&store).map_err(io_error)?;
                     if let Some(active) = self.plugins.active.get(id) {
-                        prepared.insert(id.clone(), restore(active.as_ref(), &state)?);
+                        // Whole-state recall must not bypass a revoked field
+                        // provider or retarget a newly discovered module.
+                        let binding =
+                            if matches!(change, Change::Device) && active.parameters().is_some() {
+                                Some(self.restore_binding(id, old)?)
+                            } else {
+                                None
+                            };
+                        let staged = restore(active.as_ref(), &state)?;
+                        if let Some(expected) = binding
+                            && self.restore_binding(id, old)? != expected
+                        {
+                            return Err((
+                                "denied",
+                                "Plugin binding changed during restore.".into(),
+                            ));
+                        }
+                        prepared.insert(id.clone(), staged);
                     }
                 }
             }
         }
         Ok(prepared)
+    }
+
+    fn restore_binding(&self, id: &str, reference: &StateRef) -> Outcome<parameters::Binding> {
+        let (_, binding) = self.parameter_binding(id)?;
+        if binding.fallback.is_some()
+            || binding.plugin_id != reference.plugin
+            || binding.state_version != reference.version
+        {
+            return Err(("denied", "Plugin state restore is not authorized.".into()));
+        }
+        Ok(binding)
     }
 
     fn checked_snapshot(&self, id: &str, reference: &StateRef) -> Outcome<Snapshot> {
@@ -165,6 +205,10 @@ impl Session {
         adapter: &dyn Adapter,
     ) -> Outcome<()> {
         let state = self.plugin_snapshot(revision, target)?;
+        if let Some(access) = adapter.parameters() {
+            let binding = access.binding().map_err(|e| ("denied", e))?;
+            self.check_device_binding(target.instance, &binding)?;
+        }
         let staged = restore(adapter, &state)?;
         self.verify_source()?;
         self.plugins.active.insert(target.instance.into(), staged);

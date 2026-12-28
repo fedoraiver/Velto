@@ -1,0 +1,215 @@
+//! Build a single project candidate, including the insert and all incoming keys.
+use super::{Text, code, find_track, new_id};
+use crate::{
+    api::{PluginDeviceAction::*, PluginDeviceEdit},
+    format::identifier,
+    model::{Project, Track, plugins::PluginDevice},
+    plugin_state::{Index, StateRef},
+};
+
+impl Text<'_> {
+    fn row(&self, kind: &str, id: &str) -> Option<usize> {
+        self.lines.iter().position(|line| {
+            let mut fields = code(line).split_whitespace();
+            fields.next() == Some(kind) && fields.next() == Some(id)
+        })
+    }
+
+    fn declaration(&mut self, old: Option<usize>, body: String) {
+        if let Some(line) = old {
+            if code(self.lines[line]) != body {
+                self.replace(line, &body);
+            }
+        } else if !body.is_empty() {
+            let line = self
+                .lines
+                .iter()
+                .position(|line| code(line) == "finish")
+                .unwrap();
+            self.insert(line, format!("{body}{}", self.newline));
+        }
+    }
+
+    fn inserts(&self, track: &Track) -> Vec<usize> {
+        (track.line + 1..self.end(track.line))
+            .filter(|&i| code(self.lines[i]).split_whitespace().next() == Some("insert"))
+            .collect()
+    }
+
+    fn reconnect(&mut self, project: &Project, from: &str, to: &str) {
+        for track in &project.tracks {
+            if !track.sends.iter().any(|s| s.target == from) {
+                continue;
+            }
+            for i in track.line + 1..self.end(track.line) {
+                let body = code(self.lines[i]);
+                let mut fields = body.split_whitespace();
+                if fields.next() == Some("send") && fields.nth(2) == Some(from) {
+                    self.replace(i, &body.replacen(from, to, 1));
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn candidate(
+    project: &Project,
+    source: &str,
+    states: &Index,
+    e: &PluginDeviceEdit,
+    preset: Option<&StateRef>,
+) -> Result<(String, String), String> {
+    let action = &e.action;
+    let create = matches!(action, Add | Replace | Copy);
+    let choose = matches!(action, Add | Replace | Place);
+    if (e.instance.is_some() != (*action != Add))
+        || (e.new_instance.is_some() && !create)
+        || (e.class_id.is_some() != choose)
+        || (e.fingerprint.is_some() && !choose)
+        || (e.bypassed.is_some() != (*action == Bypass))
+        || (preset.is_some() && !matches!(action, Add | Replace | Preset))
+        || (*action == Preset && preset.is_none())
+        || ((e.position.is_some() || e.track.is_some())
+            && !matches!(action, Add | Place | Move | Copy))
+        || (*action == Move && e.position.is_none() && e.track.is_none())
+    {
+        return Err("Invalid fields for this plugin device action.".into());
+    }
+    let instance = e.instance.as_deref().unwrap_or_default();
+    let find = |id: &str| {
+        project
+            .plugin_devices()
+            .find(|(_, _, _, d)| d.instance_id == id)
+    };
+    let original = match action {
+        Add => None,
+        Place if find(instance).is_none() && states.contains_key(instance) => None,
+        Place => return Err("Expected an unplaced plugin state.".into()),
+        _ => Some(find(instance).ok_or("Unknown plugin device.")?),
+    };
+    let mut text = Text::new(source, project);
+    let declaration = original.and_then(|_| text.row("plugin_device", instance));
+    let state_line = text.row("plugin_state", instance);
+    let id = if create {
+        let fresh = e
+            .new_instance
+            .clone()
+            .unwrap_or_else(crate::identity::fresh);
+        if !identifier(&fresh) || states.contains_key(&fresh) || find(&fresh).is_some() {
+            return Err("Expected a fresh plugin instance ID.".into());
+        }
+        fresh
+    } else {
+        instance.to_owned()
+    };
+    let mut device = if choose {
+        PluginDevice::vst3(
+            id,
+            e.class_id.as_deref().unwrap(),
+            e.fingerprint.as_deref(),
+            false,
+        )?
+    } else {
+        PluginDevice {
+            instance_id: id,
+            ..original.unwrap().3.clone()
+        }
+    };
+    let id = &device.instance_id;
+    if let Some(next) = preset {
+        let compatible = if *action == Preset
+            && let Some(old) = states.get(instance)
+        {
+            old.plugin == next.plugin && old.version == next.version
+        } else {
+            next.plugin == device.plugin_id()
+        };
+        if !compatible {
+            return Err("Preset belongs to a different processor or state version.".into());
+        }
+    }
+    if *action == Preset {
+        let next = preset.unwrap();
+        if states.get(id) != Some(next) {
+            text.declaration(state_line, next.declaration(id));
+        }
+        return Ok((text.finish(None).source, id.clone()));
+    }
+    if *action == Delete {
+        let (track, pos, _, _) = original.unwrap();
+        text.replace(text.inserts(track)[pos], "");
+        text.declaration(declaration, String::new());
+        text.declaration(state_line, String::new());
+        return Ok((text.finish(None).source, id.clone()));
+    }
+    if let Some(value) = e.bypassed {
+        if device.bypassed == value {
+            return Ok((source.into(), id.clone()));
+        }
+        device.bypassed = value;
+    }
+    let track = match &e.track {
+        Some(track) => find_track(project, track)?,
+        None => original.ok_or("Specify the destination track.")?.0,
+    };
+    let mut slot = original.map_or_else(|| id.clone(), |row| row.2.id.clone());
+    if matches!(action, Add | Place | Move | Copy) {
+        let mut rows = text.inserts(track);
+        let same = *action == Move && original.unwrap().0.id == track.id;
+        if same {
+            rows.remove(original.unwrap().1);
+        } else if track.inserts.iter().any(|s| s.id == slot) {
+            slot = new_id("slot", track.inserts.iter().map(|s| s.id.as_str()));
+        }
+        let pos = e.position.unwrap_or(rows.len());
+        if pos > rows.len() {
+            return Err("Insert position is outside the chain.".into());
+        }
+        let at = rows
+            .get(pos)
+            .copied()
+            .unwrap_or_else(|| text.end(track.line));
+        let frames = original.map_or(0, |row| row.2.latency_frames);
+        let body = format!("insert {slot} {frames}");
+        if *action == Move {
+            let (previous, old_pos, old, _) = original.unwrap();
+            if same && pos == old_pos {
+                return Ok((source.into(), id.clone()));
+            }
+            let line = text.inserts(previous)[old_pos];
+            let moved = if slot == old.id {
+                text.lines[line].to_owned()
+            } else {
+                super::replace_body(text.lines[line], &body)
+            };
+            text.patches.push((line..line + 1, String::new()));
+            text.insert(at, moved);
+            if same {
+                return Ok((text.finish(None).source, id.clone()));
+            }
+            text.reconnect(
+                project,
+                &format!("{}:{}", previous.id, old.id),
+                &format!("{}:{slot}", track.id),
+            );
+        } else {
+            text.insert(at, format!("    {body}{}", text.newline));
+        }
+    }
+    let mode = if device.bypassed { "bypass" } else { "on" };
+    let hash = device.fingerprint.as_deref().unwrap_or("-");
+    let row = format!(
+        "plugin_device {id} {} {slot} vst3 {} {hash} {mode}",
+        track.id, device.class_id
+    );
+    text.declaration(if *action == Copy { None } else { declaration }, row);
+    if *action == Replace {
+        text.declaration(
+            state_line,
+            preset.map_or_else(String::new, |s| s.declaration(id)),
+        );
+    } else if let Some(next) = preset.or_else(|| states.get(instance).filter(|_| *action == Copy)) {
+        text.declaration(None, next.declaration(id));
+    }
+    Ok((text.finish(None).source, id.clone()))
+}

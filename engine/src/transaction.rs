@@ -35,6 +35,7 @@ fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
                         | "edit_media"
                         | "edit_track"
                         | "edit_routing"
+                        | "edit_plugin_device"
                         | "edit_time_map"
                         | "set_tempo"
                         | "set_track"
@@ -69,6 +70,17 @@ impl Session {
         self.check_source_ids(&queue)?;
         if queue.iter().any(|cmd| matches!(cmd, Command::SetParameter {address, ..} if address.starts_with("plugin:"))) {
             return self.plugin_transaction(revision, queue, preview);
+        }
+        if queue
+            .iter()
+            .any(|cmd| matches!(cmd, Command::EditPluginDevice(_)))
+        {
+            if queue.len() == 1
+                && let Some(Command::EditPluginDevice(e)) = queue.pop_front()
+            {
+                return self.edit_plugin_device(e, preview);
+            }
+            return Err(invalid("Edit one plugin device separately."));
         }
         let reserved = self.pattern_ids()?;
         let count = queue.len();

@@ -64,6 +64,7 @@ fn conflict() -> (&'static str, String) {
 }
 enum Change {
     Edit,
+    Device,
     ReusePlugin {
         instance: String,
         reference: crate::plugin_state::StateRef,
@@ -282,17 +283,24 @@ impl Session {
         let mut temp = NamedTempFile::new_in(self.path.parent().unwrap()).map_err(io_error)?;
         temp.write_all(text.as_bytes()).map_err(io_error)?;
         temp.as_file().sync_all().map_err(io_error)?;
+        self.check_device_change(&project, &states, &change)?;
         let prepared = self.prepare_plugin_change(&states, &change)?;
         self.verify_source()?;
         self.preserve_resources(Some((&project, &text, &states)), || {
             self.verify_resource_source()
         })?;
         reload::replace(temp, &self.path, || self.verify_source(), io_error)?;
-        self.plugins.install(states, prepared);
+        if self.doc.error.is_some() {
+            // A repaired external document cannot inherit a previous binding
+            // just by repeating its instance ID and resource references.
+            self.plugins.reset(states);
+        } else {
+            self.plugins.install(states, prepared);
+        }
         self.watcher.saved(&text);
         let previous = std::mem::replace(&mut self.doc.source, text);
         match change {
-            Change::Edit | Change::Plugin { .. } | Change::ReusePlugin { .. } => {
+            Change::Edit | Change::Device | Change::Plugin { .. } | Change::ReusePlugin { .. } => {
                 self.redo.clear();
                 if self.doc.error.is_none() {
                     if self.undo.len() >= 20 {
@@ -591,6 +599,8 @@ impl Session {
                 return self.ports.events(since, limit.unwrap_or(128));
             }
             ListPlugins {} => return Ok(self.discovery.list()),
+            ListPluginDevices {} => return self.list_plugin_devices(),
+            EditPluginDevice(edit) => return self.edit_plugin_device(edit, false),
             DiscoverPlugins {} => return self.discovery.start(None, client, &self.settings),
             ScanPlugin { id, fingerprint } => {
                 return self

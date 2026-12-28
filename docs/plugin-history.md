@@ -4,6 +4,28 @@ English | [中文](plugin-history.zh.md)
 
 Moving a clip, editing an offline plugin and changing track gain share one undo order across clients. The [session](../engine/src/session.rs) retains up to 20 previous valid source texts. A plugin edit replaces a short reference in that text. Restarting preserves the current state on disk and starts a fresh history. This implementation uses simulated adapters only.
 
+## Devices in the Inspector
+
+Select a track, then open **Inspector → Plug-in devices → Add plug-in**. Choose a processor from **Settings → Plug-ins** discovery results, enter a 32-digit hexadecimal class ID for an offline placeholder, or place an existing state with a known class. Opening the list never starts discovery, scans a module, loads code or opens an editor. Native execution and editor approval are separate and both remain unavailable in this phase.
+
+The following top-level line places instance `fx` in insert `input` on track `keys`. Declare `insert input 0` inside that track. The last two fields are the module SHA-256 fingerprint (or `-` for unpinned) and `on` or `bypass`. A separate optional `plugin_state` with the same instance ID stores the two streams. A new device without a snapshot has no state version yet.
+
+```text
+plugin_device fx keys input vst3 0123456789ABCDEF0123456789ABCDEF - on
+```
+
+Call `list_plugin_devices` to get `project_id`, `revision`, ordered `devices`, `unplaced` states and `presets`. The instance ID stays stable within a project. The format and class identify the processor type. A fingerprint pins one module build. A matching build still reports `unauthorized`. Other possibilities are `unknown`, `missing`, `unpinned` and `fingerprint_mismatch`. An explicit offline adapter binding only affects `bound`. Each retained snapshot has a content version distinct from the state format version and project revision.
+
+```json
+{"op":"edit_plugin_device","revision":42,"action":"add","track":"keys","new_instance":"fx","class_id":"0123456789ABCDEF0123456789ABCDEF"}
+```
+
+- `add` takes a track, class ID and optional fingerprint. `place` also takes the existing unplaced `instance`. Use the class and fingerprint of any bound adapter. New VST3 streams use `vst3_<uppercase class ID>` as the plugin ID.
+- `move` takes a destination track or zero-based position among all inserts. Omitting the position appends the device. Incoming sidechains follow it, including when a slot ID collides. A routing cycle fails the whole edit. Disconnect incoming sidechains before `delete`.
+- `copy` shares the immutable bytes, including unknown formats. `replace` keeps the insert and routes and starts a new instance with the supplied class. For `add`, `copy` or `replace`, supply a fresh `new_instance` or read the generated `instance_id` from the result. A copy or replacement never inherits a binding.
+- `bypass` takes a Boolean `bypassed`. **State presets** lists snapshot hashes. Protect one to retain it independently of current users. Use action `preset` with a `preset` resource ID to recall both streams. For a device with state, the plugin ID and state format version must match. For an initial snapshot on `add` or `replace`, the plugin ID must match the class.
+- Use the latest `revision` for each write. Each change joins the shared undo order. A single `edit_plugin_device` can also be previewed or committed in a transaction. Scripts read `ctx.project.plugin_devices` with `project.read` and `plugins.read`. Use `tx.edit_plugin_device(action, **fields)` with `project.write` and `plugins.write`. Keep parameter writes in a separate transaction.
+
 ## References and recovery
 
 The [project format](guide.md) accepts this top-level declaration after the header and before `finish`.

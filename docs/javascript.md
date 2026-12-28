@@ -77,6 +77,8 @@ if (preview.changed) {
 
 `redo` takes the revision returned by `undo`. On `conflict`, fetch the current document and IDs, reconcile the change and preview again.
 
+Use `listPluginDevices()` to inspect [offline devices and retained presets](plugin-history.md). Pass its revision and one change to `editPluginDevice(revision, change)`. To preview, use a single `edit_plugin_device` entry in `previewTransaction`. Supply `new_instance` for a stable ID across preview and commit. None of these calls loads a plugin or opens an editor.
+
 ## Edit shared media without changing the file
 
 Undoing an import leaves its ID in the resource pool. Use `client.query("resources", { filter: { id: "media:take" } })` to inspect references and retained versions. To restore a source, pass the returned revision and ID to `client.reuseResource(revision, id, { version })`. Add `track` and `start` in project beats to place it in the same edit. Use `client.protectResource(revision, id, true)` to exclude the resource from manual cleanup. A change to protection advances the revision independently of project undo.

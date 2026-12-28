@@ -472,6 +472,7 @@ fn track(
                 track.inserts.push(Insert {
                     id: r.id()?,
                     latency_frames: r.number("Insert latency (frames)", 0, MAX_INSERT_FRAMES)?,
+                    device: None,
                 });
             }
             "mute" => {
@@ -645,11 +646,36 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
     let mut curves = curves::Pending::default();
     let (mut patterns, mut tracks) = (HashMap::new(), Vec::new());
     let mut sources = HashMap::new();
+    let mut devices = HashMap::new();
+    let mut device_ids = HashSet::new();
     let (mut ids, mut sections) = (HashSet::new(), HashSet::new());
     let (mut note_count, mut clip_count, mut point_count) = (0, 0, 0);
     loop {
         match r.next()? {
             Some(kind @ ("tempo_point" | "meter_point")) => timing.read(r, kind, project.bars)?,
+            Some("plugin_device") => {
+                let id = r.id()?;
+                let slot = (r.id()?, r.id()?);
+                if r.word("plugin format")? != "vst3" {
+                    return Err("Expected vst3.".into());
+                }
+                let class = r.word("processor class ID")?;
+                let hash = r.word("module fingerprint or -")?;
+                let bypassed = match r.word("bypass")? {
+                    "on" => false,
+                    "bypass" => true,
+                    _ => return Err("Expected on or bypass.".into()),
+                };
+                let device = crate::model::plugins::PluginDevice::vst3(
+                    id.clone(),
+                    class,
+                    (hash != "-").then_some(hash),
+                    bypassed,
+                )?;
+                if !device_ids.insert(id) || devices.insert(slot, (r.at, device)).is_some() {
+                    return Err("Use a unique plugin instance and one device per insert.".into());
+                }
+            }
             Some("plugin_state") => {
                 let id = r.id()?;
                 let state = StateRef {
@@ -828,7 +854,23 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
                 notes,
             });
         }
+        for slot in &mut track.inserts {
+            if let Some((line, device)) = devices.remove(&(track.id.clone(), slot.id.clone())) {
+                if let Some(state) = states.get(&device.instance_id)
+                    && state.plugin.starts_with("vst3_")
+                    && state.plugin != device.plugin_id()
+                {
+                    r.at = line;
+                    return Err("Plugin state belongs to another processor class.".into());
+                }
+                slot.device = Some(device);
+            }
+        }
         project.tracks.push(track);
+    }
+    if let Some((line, _)) = devices.into_values().min_by_key(|(line, _)| *line) {
+        r.at = line;
+        return Err("Unknown plugin insert. Move or remove its device first.".into());
     }
     curves.resolve(r, &mut project)?;
     if let Err((line, reason)) = crate::audio::validate_routing(&project) {

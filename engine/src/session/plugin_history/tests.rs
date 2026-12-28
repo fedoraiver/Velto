@@ -696,3 +696,276 @@ fn a_resource_collision_never_overwrites_or_removes_user_files() {
         "user data"
     );
 }
+
+const CLASS: &str = "0123456789ABCDEF0123456789ABCDEF";
+
+fn device(s: &mut Session, mut fields: Value) -> Value {
+    fields["op"] = json!("edit_plugin_device");
+    request(s, 1, fields)
+}
+
+#[test]
+fn device_chain_and_sidechains_follow_one_global_history() {
+    let (_dir, mut s) = fixture();
+    let original = s.doc.source.replace("end\r\npattern", "  insert dry 13 // preserve\r\nend\r\ntrack bus \"Bus\"\r\n  insert rack_a 8\r\nend\r\ntrack key \"Key\"\r\nend\r\npattern");
+    request(&mut s, 1, json!({"op":"apply","source":original}));
+    let mut steps = vec![s.doc.source.clone()];
+    device(
+        &mut s,
+        json!({"action":"place","instance":"rack_a","track":"keys","position":0,"class_id":CLASS}),
+    );
+    steps.push(s.doc.source.clone());
+    request(
+        &mut s,
+        2,
+        json!({"op":"edit_routing","kind":"send","action":"add","track":"key","id":"key","target":"keys:rack_a"}),
+    );
+    steps.push(s.doc.source.clone());
+    let original_state = s.plugins.index["rack_a"].clone();
+    device(
+        &mut s,
+        json!({"action":"copy","instance":"rack_a","new_instance":"other"}),
+    );
+    assert_eq!(s.plugins.index["other"], original_state);
+    assert!(!s.plugins.active.contains_key("other"));
+    steps.push(s.doc.source.clone());
+    device(
+        &mut s,
+        json!({"action":"move","instance":"rack_a","position":2}),
+    );
+    assert_eq!(s.project().unwrap().tracks[0].inserts[2].id, "rack_a");
+    steps.push(s.doc.source.clone());
+    request(
+        &mut s,
+        2,
+        json!({"op":"set_track","track":"keys","gain":-4}),
+    );
+    steps.push(s.doc.source.clone());
+    device(
+        &mut s,
+        json!({"action":"move","instance":"rack_a","track":"bus","position":0}),
+    );
+    let project = s.project().unwrap();
+    let moved = &project.tracks[1].inserts[0];
+    assert_eq!(moved.device.as_ref().unwrap().instance_id, "rack_a");
+    assert_ne!(moved.id, "rack_a");
+    assert_eq!(
+        project.tracks[2].sends[0].target,
+        format!("bus:{}", moved.id)
+    );
+    steps.push(s.doc.source.clone());
+    device(
+        &mut s,
+        json!({"action":"bypass","instance":"rack_a","bypassed":true}),
+    );
+    steps.push(s.doc.source.clone());
+    let before = history(&s);
+    assert_eq!(
+        device(
+            &mut s,
+            json!({"action":"bypass","instance":"rack_a","bypassed":true})
+        )["changed"],
+        false
+    );
+    assert_eq!(history(&s), before);
+    device(
+        &mut s,
+        json!({"action":"replace","instance":"rack_a","new_instance":"new_fx","class_id":"00000000000000000000000000000002","fingerprint":"a".repeat(64)}),
+    );
+    assert!(!s.plugins.index.contains_key("rack_a"));
+    assert_eq!(
+        s.project().unwrap().tracks[1].inserts[0]
+            .device
+            .as_ref()
+            .unwrap()
+            .instance_id,
+        "new_fx"
+    );
+    steps.push(s.doc.source.clone());
+    device(&mut s, json!({"action":"delete","instance":"other"}));
+    steps.push(s.doc.source.clone());
+    assert!(s.doc.source.contains("  insert dry 13 // preserve\r\n"));
+    assert!(!s.doc.source.replace("\r\n", "").contains('\n'));
+    for expected in steps.iter().rev().skip(1) {
+        request(&mut s, 2, json!({"op":"undo"}));
+        assert_eq!(&s.doc.source, expected);
+        assert_eq!(fs::read_to_string(&s.path).unwrap(), *expected);
+    }
+    for expected in steps.iter().skip(1) {
+        request(&mut s, 1, json!({"op":"redo"}));
+        assert_eq!(&s.doc.source, expected);
+    }
+    assert!(s.plugins.active.is_empty());
+}
+
+#[test]
+fn device_rejects_invalid_edits_paths_and_stale_writes_atomically() {
+    let (_dir, mut s) = fixture();
+    let add = json!({"op":"edit_plugin_device","action":"add","track":"keys","class_id":CLASS,"new_instance":"slot"});
+    let before = history(&s);
+    let preview = request(&mut s, 2, json!({"op":"preview_transaction","edits":[add]}));
+    assert_eq!(preview["instance_id"], "slot");
+    assert_eq!(history(&s), before);
+    request(&mut s, 2, add.clone());
+    assert_eq!(preview["source"], s.doc.source);
+    request(&mut s, 1, json!({"op":"set_tempo","tempo":121}));
+    request(&mut s, 2, json!({"op":"undo"}));
+    let before = history(&s);
+    let run = |s: &mut Session, mut body: Value| {
+        body["op"] = json!("edit_plugin_device");
+        if body.get("revision").is_none() {
+            body["revision"] = s.doc.revision.into();
+        }
+        s.execute(serde_json::from_value(body).unwrap())
+            .unwrap_err()
+            .0
+    };
+    for body in [
+        add.clone(),
+        json!({"action":"move","instance":"slot","position":88}),
+        json!({"action":"copy","instance":"slot","new_instance":"eq_b"}),
+        json!({"action":"copy","instance":"slot","new_instance":"../other"}),
+        json!({"action":"add","track":"keys","class_id":"0".repeat(32)}),
+        json!({"action":"replace","instance":"slot","class_id":CLASS,"fingerprint":"bad\nfinish"}),
+        json!({"action":"preset","instance":"slot","preset":"../blob"}),
+        json!({"action":"bypass","instance":"slot","track":"keys","bypassed":true}),
+    ] {
+        assert_eq!(run(&mut s, body), "invalid");
+        assert_eq!(history(&s), before);
+    }
+    assert!(serde_json::from_value::<Command>(json!({"op":"edit_plugin_device","action":"add","revision":before.0,"class_id":CLASS,"path":"hidden"})).is_err());
+    assert_eq!(
+        run(
+            &mut s,
+            json!({"action":"delete","instance":"slot","revision":before.0-1})
+        ),
+        "conflict"
+    );
+    let tamper = s
+        .doc
+        .source
+        .replace("vst3 ", "vst3 00000000000000000000000000000001 // ");
+    assert!(
+        s.execute(Command::Apply {
+            revision: before.0,
+            source: tamper
+        })
+        .is_err()
+    );
+    let changed = s.doc.source.replace(" on\r\n", " bypass\r\n");
+    assert_ne!(changed, s.doc.source);
+    assert!(
+        s.execute(Command::Apply {
+            revision: before.0,
+            source: changed
+        })
+        .is_err()
+    );
+    fs::write(&s.path, "external").unwrap();
+    assert_eq!(
+        run(&mut s, json!({"action":"delete","instance":"slot"})),
+        "conflict"
+    );
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), "external");
+    assert_eq!(history(&s), before);
+}
+
+#[test]
+fn unknown_device_streams_and_protected_presets_survive_template_copies() {
+    let (dir, mut s) = fixture();
+    let target = Target {
+        instance: "future",
+        plugin: "vst3_0123456789ABCDEF0123456789ABCDEF",
+        version: u32::MAX,
+    };
+    let snapshot = Snapshot {
+        component: vec![0xfa; 4 * 1024 * 1024 + 49],
+        controller: Some(vec![0, 0x81, 0xff, 0]),
+    };
+    s.insert_plugin_state(s.doc.revision, target, snapshot.clone())
+        .unwrap();
+    device(
+        &mut s,
+        json!({"action":"place","instance":"future","class_id":CLASS,"track":"keys","fingerprint":"b".repeat(64)}),
+    );
+    let page = s.execute(Command::ListPluginDevices {}).unwrap();
+    let row = &page["devices"][0];
+    assert_eq!(row["state_version"], u32::MAX);
+    assert_eq!(row["load_authorized"], false);
+    assert_eq!(row["gui_authorized"], false);
+    let id = row["preset"].as_str().unwrap();
+    s.protect_resource(s.doc.revision, id, true).unwrap();
+    device(
+        &mut s,
+        json!({"action":"add","track":"keys","new_instance":"fresh","class_id":CLASS,"preset":id}),
+    );
+    device(&mut s, json!({"action":"delete","instance":"future"}));
+    let expected = s
+        .list_resources(Some(json!({"id":id})), None, None)
+        .unwrap()["resources"]
+        .clone();
+    assert_eq!(expected[0]["protected"], true);
+    assert_eq!(expected[0]["users"], 1);
+    assert!(s.doc.source.len() < 4096);
+    s.execute(Command::SaveTemplate {
+        revision: s.doc.revision,
+        id: "Future".into(),
+    })
+    .unwrap();
+    fs::create_dir(dir.path().join("other")).unwrap();
+    s.execute(Command::NewFromTemplate {
+        revision: s.doc.revision,
+        id: "Future".into(),
+        path: "other/independent.velto".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        s.list_resources(Some(json!({"id":id})), None, None)
+            .unwrap()["resources"],
+        expected
+    );
+    assert_eq!(
+        s.plugin_snapshot(
+            s.doc.revision,
+            Target {
+                instance: "fresh",
+                ..target
+            }
+        )
+        .unwrap(),
+        snapshot
+    );
+    assert!(s.plugins.active.is_empty() && s.undo.is_empty());
+    assert_eq!(
+        s.list_plugin_devices().unwrap()["devices"][0]["bound"],
+        false
+    );
+}
+
+#[test]
+fn device_copy_checks_live_preimage_and_repair_clears_bindings() {
+    let (_dir, mut s) = fixture();
+    device(
+        &mut s,
+        json!({"action":"place","track":"keys","instance":"rack_a","class_id":CLASS}),
+    );
+    let fault = bind(&mut s, RACK);
+    let before = history(&s);
+    fault.set(Fault::Drift);
+    let copy=serde_json::from_value(json!({"op":"edit_plugin_device","action":"copy","revision":s.doc.revision,"instance":"rack_a"})).unwrap();
+    assert_eq!(s.execute(copy).unwrap_err().0, "conflict");
+    assert_eq!(history(&s), before);
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), before.1);
+    fault.set(Fault::None);
+    fs::write(&s.path, "broken").unwrap();
+    s.external(Ok("broken".into()));
+    assert!(s.doc.error.is_some());
+    s.execute(Command::Apply {
+        revision: s.doc.revision,
+        source: before.1,
+    })
+    .unwrap();
+    assert!(s.plugins.active.is_empty());
+    assert!(s.undo.is_empty());
+    assert_eq!(s.plugin_snapshot(s.doc.revision, RACK).unwrap(), rack());
+}

@@ -77,6 +77,8 @@ if (preview.changed) {
 
 `redo` 接受 `undo` 返回的修订号。遇到 `conflict` 时，请获取当前文档和 ID，协调变更后重新预览。
 
+调用 `listPluginDevices()` 查看[离线设备和保留的预设](plugin-history.zh.md)。将返回的修订号和一项变更传给 `editPluginDevice(revision, change)`。要预览，请在 `previewTransaction` 中单独传入一条 `edit_plugin_device`。指定 `new_instance` 即可在预览和提交时使用相同的 ID。这些调用都不会加载插件或打开编辑器。
+
 ## 编辑共享素材并保留原文件
 
 撤销导入后，资源池仍保留原 ID。使用 `client.query("resources", { filter: { id: "media:take" } })` 查看引用和保留的版本。将查询返回的修订号和资源 ID 传给 `client.reuseResource(revision, id, { version })` 可恢复素材源。同时传入 `track` 和以工程拍数表示的 `start`，可在同一次编辑中放置片段。使用 `client.protectResource(revision, id, true)` 可在手动清理时保护该资源。更改保护标记会推进修订号，独立于工程撤销历史。

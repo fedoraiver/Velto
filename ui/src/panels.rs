@@ -189,6 +189,7 @@ pub fn inspector(
     t: &Theme,
     note: Option<usize>,
     sensitivity: f32,
+    plugins: &mut crate::plugins::Manager,
 ) -> Option<Value> {
     let text = |k: &str| tr(zh, k);
     let project = doc.project.as_ref()?;
@@ -251,6 +252,7 @@ pub fn inspector(
         ui.colored_label(t.muted,text("Output"));
         if let Some(v)=route(ui,doc,project,track,zh){out=Some(v);}
         if let Some(v)=routing::inspector(ui,doc,project,track,zh){out=Some(v);}
+        if let Some(v)=plugins.inspector(ui,doc,project,track,zh){out=Some(v);}
         ui.separator();
         if let Some(c)=clip && let Some(region)=&c.media {
             ui.strong(format!("{}   {}",text("Media clip"), c.id));

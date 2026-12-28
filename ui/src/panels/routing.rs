@@ -161,6 +161,9 @@ fn editor(ui: &mut Ui, doc: &Document, p: &Project, track: &Track, zh: bool) -> 
         ui.push_id(("insert", &slot.id), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.monospace(&slot.id);
+                if slot.device.is_some() {
+                    ui.label(text("Plug-in device"));
+                }
                 if let Some(n) = number(
                     ui,
                     slot.latency_frames as f64,
@@ -178,6 +181,9 @@ fn editor(ui: &mut Ui, doc: &Document, p: &Project, track: &Track, zh: bool) -> 
                 }
                 ui.label(text("Insert latency (frames)"));
             });
+            if slot.device.is_some() {
+                return;
+            }
             ui.horizontal_wrapped(|ui| {
                 for (label, position) in [
                     ("Earlier", i.checked_sub(1)),

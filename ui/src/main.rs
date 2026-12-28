@@ -746,6 +746,7 @@ impl Studio {
                             &t,
                             self.canvas.selected_note(doc, s),
                             sp,
+                            &mut self.settings.plugins,
                         ),
                         Panel::Browser => panels::browser(ui, doc, s, zh, &t, &mut self.media),
                         Panel::Resources => {

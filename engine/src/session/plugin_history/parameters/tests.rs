@@ -463,3 +463,75 @@ fn script_snapshots_previews_and_nested_macros_check_both_permissions() {
     assert_eq!(get(s, MIX), 0.75);
     assert_eq!(s.undo.len(), 1);
 }
+
+#[test]
+fn placed_fixture_presets_and_parameters_use_existing_adapter_and_history() {
+    let mut demo = Demo::bound();
+    let s = &mut demo.session;
+    let edit = |e: Value| json!({"op":"transaction","edits":[e]});
+    let place = |class: &str| {
+        edit(
+            json!({"op":"edit_plugin_device","action":"place","instance":"fx","track":"keys","class_id":class}),
+        )
+    };
+    assert_eq!(
+        request(s, place("00112233445566778899AABBCCDDEEFF"))["code"],
+        "denied"
+    );
+    assert!(s.undo.is_empty());
+    ok(s, place(CID));
+    let before = s.plugins.active["fx"].capture().unwrap();
+    let preset = ok(s, json!({"op":"list_plugin_devices"}))["devices"][0]["preset"].clone();
+    ok(s, set(MIX, json!(0.75)));
+    let after = s.plugins.active["fx"].capture().unwrap();
+    assert_ne!(after, before);
+    assert_eq!(after.controller, before.controller);
+    ok(
+        s,
+        edit(json!({"op":"edit_plugin_device","action":"bypass","instance":"fx","bypassed":true})),
+    );
+    let recall =
+        edit(json!({"op":"edit_plugin_device","action":"preset","instance":"fx","preset":preset}));
+    ok(s, recall.clone());
+    assert_eq!(s.plugins.active["fx"].capture().unwrap(), before);
+    assert_eq!(get(s, MIX), 0.5);
+    assert_eq!(s.undo.len(), 4);
+    ok(s, json!({"op":"undo"}));
+    assert_eq!(get(s, MIX), 0.75);
+    assert_eq!(s.plugins.active["fx"].capture().unwrap(), after);
+    ok(s, json!({"op":"undo"}));
+    assert!(
+        !s.project()
+            .unwrap()
+            .plugin_devices()
+            .next()
+            .unwrap()
+            .3
+            .bypassed
+    );
+    ok(s, json!({"op":"undo"}));
+    assert_eq!(get(s, MIX), 0.5);
+    for _ in 0..3 {
+        ok(s, json!({"op":"redo"}));
+    }
+    assert_eq!(s.plugins.active["fx"].capture().unwrap(), before);
+    ok(s, json!({"op":"undo"}));
+    let history = (
+        s.doc.revision,
+        s.doc.source.clone(),
+        s.undo.clone(),
+        s.redo.clone(),
+    );
+    fs::write(demo.store.join("adapters.json"), "{}").unwrap();
+    assert_eq!(request(s, recall)["code"], "denied");
+    assert_eq!(
+        history,
+        (
+            s.doc.revision,
+            s.doc.source.clone(),
+            s.undo.clone(),
+            s.redo.clone()
+        )
+    );
+    assert_eq!(s.plugins.active["fx"].capture().unwrap(), after);
+}
