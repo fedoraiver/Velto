@@ -2,6 +2,7 @@
 pub mod actions;
 pub mod editor;
 pub mod mapping;
+pub mod presets;
 use crate::conditions;
 use crate::live::{MidiAction, MidiInput, valid_targets};
 use actions::{Binding, Keymap, Trigger};
