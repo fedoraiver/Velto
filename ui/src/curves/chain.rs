@@ -1,6 +1,7 @@
 //! Keep an editable draft until the complete ordered change can be submitted.
 use super::*;
 use CurveEffect::*;
+use egui::containers::menu::{MenuButton, MenuConfig};
 
 #[derive(Default)]
 pub(super) struct Draft {
@@ -346,41 +347,43 @@ impl Editor {
         let c = &doc.project.as_ref()?.curves;
         let i = Lane::get(c, &self.focus)?.i;
         let mut cmd = None;
-        ui.menu_button(tr(zh, "Chain"), |ui| {
-            let key = (doc.revision, i.id.clone());
-            if self.chain.key.as_ref() != Some(&key) {
-                self.chain = Draft {
-                    key: Some(key),
-                    stages: i.chain.clone(),
-                    start: i.start + i.length,
-                    name: String::new(),
-                };
-            }
-            ui.set_min_width(245.);
-            let mut changes = self.chain.menu(ui, i, c, zh);
-            if let Some(change) = links(ui, doc.project.as_ref().unwrap(), i, zh) {
-                if self.chain.stages != i.chain {
-                    changes.push(CurveChange::SetChain {
-                        id: i.id.clone(),
-                        chain: self.chain.stages.clone(),
-                    });
+        MenuButton::new(tr(zh, "Chain"))
+            .config(MenuConfig::default().close_behavior(PopupCloseBehavior::CloseOnClickOutside))
+            .ui(ui, |ui| {
+                let key = (doc.revision, i.id.clone());
+                if self.chain.key.as_ref() != Some(&key) {
+                    self.chain = Draft {
+                        key: Some(key),
+                        stages: i.chain.clone(),
+                        start: i.start + i.length,
+                        name: String::new(),
+                    };
                 }
-                changes.push(change);
-            }
-            if !changes.is_empty() {
-                let next = changes.iter().find_map(|change| match change {
-                    CurveChange::LinkedCopy { instance, .. } => Some(instance.clone()),
-                    _ => None,
-                });
-                cmd = self.request(doc, doc.revision, changes);
-                if cmd.is_some() {
-                    if let Some(id) = next {
-                        self.pending_lane = Some((doc.revision, id));
+                ui.set_min_width(245.);
+                let mut changes = self.chain.menu(ui, i, c, zh);
+                if let Some(change) = links(ui, doc.project.as_ref().unwrap(), i, zh) {
+                    if self.chain.stages != i.chain {
+                        changes.push(CurveChange::SetChain {
+                            id: i.id.clone(),
+                            chain: self.chain.stages.clone(),
+                        });
                     }
-                    ui.close();
+                    changes.push(change);
                 }
-            }
-        });
+                if !changes.is_empty() {
+                    let next = changes.iter().find_map(|change| match change {
+                        CurveChange::LinkedCopy { instance, .. } => Some(instance.clone()),
+                        _ => None,
+                    });
+                    cmd = self.request(doc, doc.revision, changes);
+                    if cmd.is_some() {
+                        if let Some(id) = next {
+                            self.pending_lane = Some((doc.revision, id));
+                        }
+                        ui.close();
+                    }
+                }
+            });
         cmd
     }
 }
