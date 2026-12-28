@@ -1,5 +1,6 @@
 //! The device preview and offline renderer share one sample mixer.
 pub(crate) mod capture;
+mod controls;
 pub(crate) mod devices;
 pub(crate) mod export_format;
 mod graph;
@@ -26,6 +27,7 @@ pub fn validate_routing(project: &Project) -> Result<(), (usize, String)> {
 struct Note {
     start: u64,
     end: u64,
+    pitch_origin: f64,
     cycles_per_frame: f64,
     gain: f32,
     sound: Sound,
@@ -36,15 +38,16 @@ impl Note {
         Self {
             start,
             end,
+            pitch_origin: start as f64,
             cycles_per_frame: 440. * 2f64.powf((midi as f64 - 69.) / 12.) / rate,
             gain: 0.18 * (velocity as f32 / 127.) * std::f32::consts::FRAC_1_SQRT_2,
             sound,
         }
     }
 
-    fn sample(&self, frame: u64, rate: f64) -> f32 {
+    fn sample(&self, frame: u64, pitch_age: f64, rate: f64) -> f32 {
         let age = frame - self.start;
-        let phase = (age as f64 * self.cycles_per_frame).fract() as f32;
+        let phase = (pitch_age * self.cycles_per_frame).fract() as f32;
         let wave = match self.sound {
             Sound::Sine => (phase * std::f32::consts::TAU).sin(),
             Sound::Triangle => 1.0 - 4.0 * (phase - 0.5).abs(),
@@ -118,14 +121,22 @@ struct Playback {
 impl Playback {
     fn project(p: &Project, state: &Status, rate: f64) -> Result<Self, String> {
         let routing = p.routing().map_err(|(_, message)| message)?;
-        Ok(Self::routed(p, state, rate, routing))
+        Self::routed(p, state, rate, routing, None)
     }
 
-    fn routed(p: &Project, state: &Status, rate: f64, routing: Routing) -> Self {
+    fn routed(
+        p: &Project,
+        state: &Status,
+        rate: f64,
+        routing: Routing,
+        range_end: Option<u64>,
+    ) -> Result<Self, String> {
         let length = p.frame_at(p.beats(), rate).max(1);
         let mut frame = p.frame_at(state.beat, rate).min(length);
         let mut loop_start = 0;
-        let mut loop_end = length;
+        // Bound the input schedule before priming, even for exports shorter
+        // than the path latency. Only the delay lines drain past this point.
+        let mut loop_end = range_end.unwrap_or(length).min(length);
         if state.looping && (state.loop_start > 0. || state.loop_end > 0.) {
             if state.loop_end > 0. {
                 loop_end = p.frame_at(state.loop_end, rate).clamp(1, length);
@@ -136,7 +147,7 @@ impl Playback {
             }
         }
         let latency = routing.latency_frames;
-        let graph = Graph::compile(p, state, rate, frame, loop_start, routing);
+        let graph = Graph::compile(p, state, rate, frame, loop_start, loop_end, routing)?;
         let mut plan = Self {
             graph,
             input_frame: frame,
@@ -144,7 +155,7 @@ impl Playback {
             live_tail: 0,
             frame,
             length,
-            playing: state.playing && frame < length,
+            playing: state.playing && frame < loop_end,
             looping: state.looping,
             loop_start,
             loop_end,
@@ -161,7 +172,7 @@ impl Playback {
             }
             plan.graph.clear_peaks();
         }
-        plan
+        Ok(plan)
     }
 
     fn feed(&mut self, rate: f64, mut out: &mut [Stereo], mut live: Option<&mut live::Voices>) {

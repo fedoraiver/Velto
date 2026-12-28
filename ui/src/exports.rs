@@ -204,6 +204,9 @@ impl Dialog {
                 self.end = p.beats();
             }
         });
+        ui.small(t(
+            "Includes saved mixer and instrument automation. Live input is excluded.",
+        ));
         if !self.stems {
             ui.horizontal(|ui| {
                 ui.label(t("File name"));

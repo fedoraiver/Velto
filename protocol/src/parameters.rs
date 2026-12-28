@@ -279,18 +279,21 @@ impl Parameter {
 
     /// Legacy track points and base value, without shared instances.
     pub fn at(self, track: &Track, beat: f64) -> Value {
+        self.point_at(track, beat)
+            .map_or_else(|| self.value(track), Value::from)
+    }
+
+    /// Numeric automation without serialization. The base applies before the first point.
+    pub fn point_at(self, track: &Track, beat: f64) -> Option<f64> {
         let points = self.points(track);
         let i = points.partition_point(|p| p.beat < beat || BeatRange::same_beat(p.beat, beat));
-        if i == 0 {
-            return self.value(track);
-        }
-        let a = &points[i - 1];
+        let a = &points[i.checked_sub(1)?];
         if a.curve == Curve::Linear
             && let Some(b) = points.get(i)
         {
             let t = ((beat - a.beat) / (b.beat - a.beat)).clamp(0., 1.);
-            return json!(a.value + (b.value - a.value) * t);
+            return Some(a.value + (b.value - a.value) * t);
         }
-        json!(a.value)
+        Some(a.value)
     }
 }

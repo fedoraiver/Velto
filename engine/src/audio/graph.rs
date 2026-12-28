@@ -1,6 +1,7 @@
 //! Resolve track connections on the control thread, then compile a serial
 //! schedule. Every node owns its state and destination indices remain stable
 //! until the entire playback plan is replaced.
+use super::controls::{Compiler, Expression, Fader, Midi, NOTE_CHANNEL, Receiver, StripClock};
 use super::{Click, MAX_VOICES, Note, Project, Status, live};
 use crate::model::{Routing, Track, routing::Tap};
 use std::collections::BTreeMap;
@@ -18,6 +19,7 @@ struct Voice {
 #[derive(Default)]
 struct Instrument {
     voices: Vec<Voice>,
+    controls: Receiver,
 }
 
 impl Instrument {
@@ -34,6 +36,7 @@ impl Instrument {
     }
 
     fn render(&mut self, start: u64, rate: f64, out: &mut [Stereo]) -> bool {
+        let controls = self.controls.block(NOTE_CHANNEL);
         let end = start + out.len() as u64;
         let mut active = false;
         for voice in &mut self.voices {
@@ -48,7 +51,13 @@ impl Instrument {
                 let first = note.start.saturating_sub(start) as usize;
                 let last = (note.end.min(end) - start) as usize;
                 for (offset, frame) in out[first..last].iter_mut().enumerate() {
-                    let value = note.sample(start + (first + offset) as u64, rate) * note.gain;
+                    let at = start + (first + offset) as u64;
+                    let expression =
+                        controls.map_or(Expression::default(), |block| block[first + offset]);
+                    let pitch_age = expression.pitch_time(at) - note.pitch_origin;
+                    let value = note.sample(at, pitch_age, rate)
+                        * note.gain
+                        * expression.gain(at - note.start, rate);
                     frame[0] += value;
                     frame[1] += value;
                 }
@@ -66,7 +75,9 @@ pub(super) struct Channel {
     instrument: Instrument,
     buffer: Box<[Stereo; BLOCK]>,
     active: bool,
-    gain: Stereo,
+    fader: Fader,
+    latency: usize,
+    midi: Midi,
     source_delay: Delay,
     inserts: Vec<Insert>,
     outputs: Vec<Output>,
@@ -125,17 +136,28 @@ struct Output {
     delay: Delay,
 }
 
+fn coefficients([db, pan]: Stereo) -> Stereo {
+    let linear = 10f32.powf(db / 20.);
+    // Unity at center preserves stereo signals routed through a bus.
+    if pan == 0. {
+        [linear; 2]
+    } else {
+        let (right, left) = ((pan + 1.) * std::f32::consts::FRAC_PI_4).sin_cos();
+        let scale = linear * std::f32::consts::SQRT_2;
+        [left.max(0.) * scale, right * scale]
+    }
+}
+
 impl Channel {
-    fn new(track: usize, t: &Track, route: &Routing, slots: &[usize]) -> Self {
-        let linear = 10f32.powf(t.gain_db / 20.);
-        // Unity at center preserves stereo signals routed through a bus.
-        let gain = if t.pan == 0. {
-            [linear; 2]
-        } else {
-            let (right, left) = ((t.pan + 1.) * std::f32::consts::FRAC_PI_4).sin_cos();
-            let scale = linear * std::f32::consts::SQRT_2;
-            [left.max(0.) * scale, right * scale]
-        };
+    fn new(
+        track: usize,
+        t: &Track,
+        route: &Routing,
+        slots: &[usize],
+        mut fader: Fader,
+        midi: Midi,
+    ) -> Self {
+        fader.prepare(coefficients);
         let timing = &route.timing[track];
         let inserts = t
             .inserts
@@ -164,10 +186,15 @@ impl Channel {
             })
             .collect();
         Self {
-            instrument: Instrument::default(),
+            instrument: Instrument {
+                controls: midi.receiver(),
+                ..Default::default()
+            },
             buffer: Box::new([[0.; 2]; BLOCK]),
             active: false,
-            gain,
+            fader,
+            latency: timing.output_latency,
+            midi,
             source_delay: Delay::new(timing.source_delay),
             inserts,
             outputs,
@@ -185,12 +212,25 @@ impl Channel {
         input
     }
 
+    pub(super) fn live_input(
+        &mut self,
+        frames: usize,
+        channel: u8,
+    ) -> (&mut [Stereo], Option<&[Expression; BLOCK]>) {
+        self.input(frames);
+        (
+            &mut self.buffer[..frames],
+            self.instrument.controls.block(channel),
+        )
+    }
+
     fn process(
         &mut self,
         index: usize,
         rest: &mut [Channel],
         master: &mut [Stereo],
         peak: &mut Stereo,
+        clock: Option<StripClock>,
     ) {
         if !self.active && !self.buffered {
             return;
@@ -205,11 +245,14 @@ impl Channel {
             slot.latency.apply(main);
         }
         let mut post = [[0.; 2]; BLOCK];
-        for (frame, input) in post.iter_mut().zip(main.iter()) {
+        for (offset, (frame, input)) in post.iter_mut().zip(main.iter()).enumerate() {
+            let gain = self
+                .fader
+                .at(clock.and_then(|c| c.at(offset, self.latency)));
             for i in 0..2 {
                 // Long chains of boosted buses must remain finite, even
                 // before an opposing channel or hard pan reaches the master.
-                let sample = (input[i] * self.gain[i]).clamp(-1e30, 1e30);
+                let sample = (input[i] * gain[i]).clamp(-1e30, 1e30);
                 peak[i] = peak[i].max(sample.abs().min(1.));
                 frame[i] = sample;
             }
@@ -301,6 +344,10 @@ impl SerialSchedule {
             match *job {
                 Job::Instrument(i) => {
                     let node = &mut nodes.channels[i];
+                    // Project curves never open or send to a physical port.
+                    node.instrument
+                        .controls
+                        .prepare(&node.midi, start, out.len());
                     for insert in &mut node.inserts {
                         insert.key[..out.len()].fill([0.; 2]);
                     }
@@ -323,16 +370,20 @@ impl SerialSchedule {
                 Job::Channel(i) => {
                     let (done, rest) = nodes.channels.split_at_mut(i + 1);
                     let node = &mut done[i];
-                    node.process(i, rest, out, &mut nodes.peaks[node.track]);
+                    node.process(i, rest, out, &mut nodes.peaks[node.track], nodes.clock);
                 }
                 Job::Master => nodes.master.render(start, rate, out),
             }
+        }
+        if let Some(clock) = &mut nodes.clock {
+            clock.advance(out.len());
         }
     }
 }
 
 #[derive(Default)]
 struct Nodes {
+    clock: Option<StripClock>,
     channels: Vec<Channel>,
     master: Master,
     peaks: Vec<Stereo>,
@@ -352,8 +403,9 @@ impl Graph {
         rate: f64,
         frame: u64,
         loop_start: u64,
+        loop_end: u64,
         routing: Routing,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let mut slots = vec![0usize; p.tracks.len()];
         let order: Vec<_> = routing
             .order
@@ -364,41 +416,54 @@ impl Graph {
         for (slot, &index) in order.iter().enumerate() {
             slots[index] = slot;
         }
-        let mut channels: Vec<_> = order
-            .iter()
-            .map(|&i| Channel::new(i, &p.tracks[i], &routing, &slots))
-            .collect();
+        let mut compiler = Compiler::new(p, rate);
+        let mut channels = Vec::with_capacity(order.len());
         let mut routes = BTreeMap::new();
         let mut notes = Vec::new();
         for &index in &order {
-            if !routing.sources[index] {
-                continue;
-            }
             let t = &p.tracks[index];
-            routes.insert(live::TrackId::new(&t.id), slots[index]);
-            for clip in &t.clips {
+            let source = routing.sources[index];
+            let controls = compiler.track(index, &routing)?;
+            if source {
+                routes.insert(live::TrackId::new(&t.id), slots[index]);
+            }
+            for clip in t.clips.iter().filter(|_| source) {
                 for note in &clip.notes {
-                    let start = p.frame_at(clip.start + note.start, rate);
-                    let end = p.frame_at(clip.start + note.start + note.length, rate);
-                    if end <= start || note.velocity == 0 {
+                    let onset = controls.onset(p, rate, clip, note);
+                    if onset.end <= onset.start || onset.velocity == 0 {
                         continue;
                     }
-                    notes.push((
-                        index,
-                        Note::new(start, end, note.midi, note.velocity, t.sound, rate),
-                    ));
+                    let mut voice = Note::new(
+                        onset.start,
+                        onset.end,
+                        note.midi,
+                        onset.velocity,
+                        t.sound,
+                        rate,
+                    );
+                    voice.pitch_origin = onset.pitch_origin;
+                    notes.push((index, onset.id, voice));
                 }
             }
+            channels.push(Channel::new(
+                index,
+                t,
+                &routing,
+                &slots,
+                controls.fader,
+                controls.midi,
+            ));
         }
         // Admission is global and deterministic even with more than 64
         // simultaneous notes or when a user moves a track in the arrangement.
-        notes.sort_by(|(i, a), (j, b)| {
+        notes.sort_by(|(i, left, a), (j, right, b)| {
             a.start
                 .cmp(&b.start)
                 .then_with(|| p.tracks[*i].id.cmp(&p.tracks[*j].id))
+                .then_with(|| left.cmp(right))
         });
         let mut until = [0; MAX_VOICES];
-        for (i, note) in notes {
+        for (i, _, note) in notes {
             if let Some(free) = until.iter_mut().find(|u| **u <= note.start) {
                 *free = note.end;
                 channels[slots[i]].instrument.push(note);
@@ -420,15 +485,17 @@ impl Graph {
             }),
         };
         let schedule = SerialSchedule::compile(&channels);
-        Self {
+        Ok(Self {
             nodes: Nodes {
+                clock: (state.playing && frame < loop_end)
+                    .then(|| StripClock::new(frame, loop_end, state.looping.then_some(loop_start))),
                 channels,
                 master,
                 peaks: vec![[0.; 2]; p.tracks.len()],
             },
             schedule,
             routes,
-        }
+        })
     }
 
     pub(super) fn begin_block(&mut self, frames: usize, rate: f64) {

@@ -17,6 +17,7 @@
   "Start beat (from 0)": "起始拍（从 0 计）",
   "End beat (exclusive)": "结束拍（不含）",
   "Whole project": "整个工程",
+  "Includes saved mixer and instrument automation. Live input is excluded.": "包含已保存的混音和乐器自动化，不含实时输入。",
   "After channel fader": "通道推子后",
   "Through master": "经主输出",
   "Includes audible inputs, channel and downstream gain and pan, and master gain.": "包含可听的输入、当前通道与下游通道的增益和声像，以及主输出增益。",
