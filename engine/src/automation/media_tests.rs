@@ -23,6 +23,7 @@ fn collect_project_requires_every_grant_and_a_separate_confirmed_call() {
     let mut run = |permissions: &[&str], preview: bool, calls: Value| {
         let info = json!({"id":"user.copy","kind":"script","permissions":permissions,"expose_to_mcp":false});
         let mut task = Task {
+            targets: None,
             armed_connection: None,
             worker: None,
             status: json!({"base_revision":s.doc.revision,"preview":preview}),

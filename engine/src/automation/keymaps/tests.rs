@@ -168,6 +168,7 @@ fn permissions_are_enforced_for_script_reads_writes_and_mcp() {
         let info =
             json!({"id":"user.setup","kind":"script","permissions":grants,"expose_to_mcp":false});
         let mut task = Task {
+            targets: None,
             worker: None,
             armed_connection: None,
             status: json!({"base_revision":s.doc.revision,"preview":preview}),
