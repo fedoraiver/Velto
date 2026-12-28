@@ -159,6 +159,10 @@ class Client {
     return this.#request("convert_time", position);
   }
 
+  sampleCurve(address, position) {
+    return this.#request("sample_curve", { ...position, address });
+  }
+
   previewTransaction(revision, edits) {
     return this.#request("preview_transaction", { revision, edits });
   }

@@ -58,7 +58,7 @@ const PERMISSIONS: &[&str] = &[
 
 pub(super) fn capabilities() -> Value {
     json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
-    "query":["tracks","clips","patterns","notes","nodes","actions","parameters","automation"],"scopes":["instance","pattern"],
+    "query":["tracks","clips","patterns","notes","nodes","actions","parameters","automation","curve_sources","curve_instances","curve_points"],"scopes":["instance","pattern"],
     "selection":selection::FIELDS,"script_preview":true,
     "devices":{"list":"devices.read","configure":"devices.write","arm_and_monitor":"audio.input","requires_engine_opt_in":true},
     "keyboard":{"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind"],
@@ -352,6 +352,7 @@ impl Session {
             && has(&info, "project.read")
         {
             ctx["project"]["tracks"] = json!(p.tracks);
+            ctx["project"]["curves"] = json!(p.curves);
             ctx["project"]["parameters"] = Value::Array(context::parameters(p).collect());
         }
         if !has(&info, "ui.read") {
@@ -593,7 +594,7 @@ impl Session {
                         }
                         "edit_note" | "edit_track" | "edit_clip" | "edit_time_map"
                         | "set_tempo" | "set_track" | "set_parameter" | "edit_automation"
-                        | "persist_project_id"
+                        | "edit_curves" | "persist_project_id"
                             if has(&t.info, "project.write") =>
                         {
                             edits.push(

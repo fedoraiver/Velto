@@ -74,12 +74,16 @@ impl Parameter {
         }
     }
 
-    pub fn describe(self, track: &Track) -> Value {
-        let unit = match self {
+    pub fn unit(self) -> &'static str {
+        match self {
             Self::Gain => "dB",
             Self::Pan => "normalized",
             _ => "boolean",
-        };
+        }
+    }
+
+    pub fn describe(self, track: &Track) -> Value {
+        let unit = self.unit();
         let range = self.range();
         json!({"address":self.address(&track.id),"track":track.id,"key":self.key(),
             "unit":unit,"type":if range.is_some() {"number"} else {"boolean"},
@@ -96,6 +100,14 @@ impl Parameter {
     }
 
     /// Evaluate in project beats on the control thread. Leave the base value intact.
+    pub fn at_project(self, project: &Project, track: &Track, beat: f64) -> Value {
+        project
+            .curves
+            .at(&self.address(&track.id), beat)
+            .map_or_else(|| self.at(track, beat), Value::from)
+    }
+
+    /// Legacy track points and base value, without shared instances.
     pub fn at(self, track: &Track, beat: f64) -> Value {
         let points = self.points(track);
         let i = points.partition_point(|p| p.beat < beat || BeatRange::same_beat(p.beat, beat));

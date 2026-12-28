@@ -109,6 +109,17 @@ pub enum Command {
     )]
     EditAutomation(AutomationEdit),
     #[schemars(
+        description = "Edit shared curves in one undo step. Supply 1 to 128 ordered changes. Add a normalized source starting at beat zero and place instances in project beats with native range endpoints. Replace a local [start,end) interval with one point array, including the final beat at source end. Detach to copy the source before an independent edit."
+    )]
+    EditCurves {
+        revision: u64,
+        changes: Vec<crate::model::curves::CurveChange>,
+    },
+    #[schemars(
+        description = "Read a native curve value and its domain at a project beat. Use track:ID:gain or pan, midi:ID:CHANNEL:cc:NUMBER, midi:ID:CHANNEL:pitch_bend or channel_pressure, or mock:ID:PARAMETER (%). For track:ID:velocity supply an occurrence note_id instead of beat. No playback."
+    )]
+    SampleCurve(CurveQuery),
+    #[schemars(
         description = "Add, duplicate, delete or update a track. Omit track for add. Changes can rename, set color (#RRGGBB), choose a sound, route output or reorder at a zero-based position."
     )]
     EditTrack(TrackEdit),
@@ -299,7 +310,7 @@ pub enum Command {
         selection: Option<Value>,
     },
     #[schemars(
-        description = "Page through tracks, clips, patterns, notes, nodes, actions, parameters or automation points (entity automation). Filter parameters and automation by address, e.g. track:keys:gain. Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
+        description = "Page through tracks, clips, patterns, notes, nodes, actions, parameters, automation, curve_sources, curve_instances or curve_points. Filter parameters and automation by address, instances by target and points by source. Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
     )]
     Query {
         entity: String,
@@ -343,7 +354,7 @@ pub enum Command {
     )]
     PreviewTransaction { revision: u64, edits: Vec<Value> },
     #[schemars(
-        description = "Commit ordered edit_track, edit_clip, edit_note, edit_time_map, set_track, set_tempo, set_parameter, edit_automation and persist_project_id commands in one undo step. Supply op in each edit and revision once at the top level."
+        description = "Commit ordered edit_track, edit_clip, edit_note, edit_time_map, set_track, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. Supply op in each edit and revision once at the top level."
     )]
     Transaction { revision: u64, edits: Vec<Value> },
     #[schemars(
@@ -550,6 +561,14 @@ pub struct ExportOutput {
         description = "Include downstream bus gain, pan and master gain. Defaults to false for stems and is required to be true for the full mix. Both paths honor the original mute and solo routing."
     )]
     pub through_master: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CurveQuery {
+    pub address: String,
+    pub beat: Option<f64>,
+    pub note_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

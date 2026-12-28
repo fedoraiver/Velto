@@ -114,6 +114,7 @@ finish
 | 步进 | `step 音高 "x... .... .... ...." [力度] [id 标识符]`。忽略空白，将整个音型等分。`x` 发声半格，`.` 休止。两种写法的力度均为 1–127，省略时为 96。 |
 | 轨道 | `track ID "名称"` 到 `end`。可选属性各占一行，且各写一次。`sound` 可选 `sine`、`triangle`、`saw`、`square`、`noise`。`color` 用 `#RRGGBB`。`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1，`mute` 和 `solo` 为 `true` 或 `false`。 |
 | 自动化点 | 在轨道内每行写一个 `point gain fade 1.5 -12 linear` 这样的点。依次填写 `gain` 或 `pan`、点 ID、从 0 起算的工程拍位置、参数值及通向下一个点的曲线类型 `linear` 或 `hold`。每个工程最多 20,000 个点。 |
+| 共享曲线 | 在轨道和音型之外写入 `curve_source`、`curve_point` 和 `curve_instance`。各字段见下文的**共享曲线**。两类点共用工程上限。 |
 | 输出 | 在轨道内写 `output @master` 输出到主总线（默认），或写 `output ID` 将信号送到另一条轨道。目标轨道可以混合输入信号和自身片段，也可以在文件后面定义。引擎会拒绝指向不存在的轨道、自身或形成环路的连接。 |
 | 片段 | 在轨道内写 `clip ID 小节:拍 音型ID [repeat 次数] [transpose 半音数] [uid 原轨道ID:原片段ID]`。次数为 1–256，包含首次播放。移调为 −127 至 127 半音。片段不能超过工程末尾，移调后音高必须仍在 MIDI 范围内。 |
 | 离线插件状态 | 顶层命令 `plugin_state instance plugin version component [controller]` 保存[不透明状态引用](plugin-history.zh.md)。移动工程时请保留同级的 `.velto-resources` 目录。引擎不会运行插件。 |
@@ -182,6 +183,8 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `get_parameter` | `address, beat?` | 返回 `revision`、含基础值的 `parameter`、`beat` 和 `value`。指定拍位置时，`value` 为该处的曲线值。 |
 | `set_parameter` | `revision, address, value, record_at?` | 设置基础值。传入 `record_at` 则在指定工程拍位置录制一个点，并保留基础值。 |
 | `edit_automation` | `revision, address, action, point_id?, beat?, value?, curve?` | 对增益或声像的自动化点执行 `add`、`update` 或 `delete`。 |
+| `edit_curves` | `revision, changes` | 同时修改曲线源和实例，整批可一次撤销。 |
+| `sample_curve` | `address, beat?, note_id?` | 读取原生单位下的值、取值范围、位置和生效的实例。读取力度时用音符实例 ID。 |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | 新增、修改、复制或删除轨道。调整后的轨道位置从 0 起算。将输出设为 `@master` 可恢复直连主总线 |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?` | 新增、修改、复制、删除、裁剪或切分片段。通过 `target_track` 跨轨移动或复制。移调值为相对当前音高的半音数 |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | 在一个片段实例或共享音型中新增、修改、复制、删除或量化音符 |
@@ -268,6 +271,40 @@ CLI 和 MCP 都通过 `execute_action` 调用同一 ID。每次点拍都要指�
 
 读取时可调用 `get_parameter` 并传入 `{"address":"track:keys:gain","beat":2}`。录制时在 `set_parameter` 中显式传入 `record_at`，同一拍已有点时更新数值，保留 ID 和曲线类型。**自动化当前仅用于编辑与按拍查询。** 播放和导出继续使用轨道基础值。
 
+### 共享曲线
+
+曲线源按局部拍保存形状。每个实例按工程拍放置这条曲线，并将取值映射到目标。例如，在一个含有 `keys` 轨道且长度至少为八拍的工程中，在 `finish` 前添加以下各行。
+
+```text
+curve_source rise 2
+curve_point rise a 0 0 linear
+curve_point rise b 2 1 linear
+curve_instance mod rise 2 6 midi:keys:1:cc:1 m1 20 110
+curve_instance expr rise 2 6 midi:keys:1:cc:11 m2 45 125
+curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
+```
+
+- **曲线源与点。** 指定源 ID 和正数长度，长度上限为 131072 拍。每个点依次写源 ID、点 ID、局部拍、0 到 1 的值和出段形状。第一个点位于第 0 拍，源内的拍位置和点 ID 分别唯一。最后一个点之后保持末值。可用 `linear`、`hold` 或 `bezier x1 y1 x2 y2`。两个控制柄都用源内的绝对坐标，拍位置在该段内依次排列，值在 0 到 1 之间。可用 `incoming y` 设置左极限，用 `step y` 保留切分处的开关值。
+- **实例。** 依次指定实例 ID、源 ID、工程起始拍、正数时长、目标地址、变换 ID，以及源取值为 0 和 1 时对应的两个不同的原生值。实例 ID 和变换 ID 在工程内分别唯一。每个工程最多有 4096 个实例。同一目标的实例可以首尾相接，交界拍归后一个实例。时间映射负责将工程拍换算成秒。
+- **目标。** 可用 `track:keys:gain`（−90 到 +12 dB）或 `track:keys:pan`（−1 到 1）。在 `midi:keys:1:cc:11` 中，1 可换成通道 1–16，11 可换成任意控制器 0–127。CC 与 `midi:keys:1:channel_pressure` 的值为 0–127。CC64 在下一点之前保持当前值。`midi:keys:1:pitch_bend` 的值为 −8192 到 8191，中心为零。`track:keys:velocity` 在音符起点取值，范围为 1–127，音符原有力度保持不变。MIDI 映射端点必须为整数。采样值取最近整数，正好居中时向远离零的方向取整。`mock:keys:reverb` 保存 0 到 100 的百分数，不加载插件。
+- **读取。** 用 `query` 查询 `curve_sources`、`curve_instances` 或 `curve_points`。可按 `target` 筛选实例，按 `source` 筛选点。调用 `sample_curve` 时传入 `address` 和工程拍 `beat`，读取力度时用 `note_id` 代替 `beat`。上例第 5 拍的结果依次为 65、85 和 20%。在实例之外，含 `get_parameter` 在内的混音参数读取沿用已有轨道点或基础值，力度取音符原值，其他目标返回 `null`。采样不影响播放和导出。
+
+一次 `edit_curves` 可按顺序提交 1–128 项修改。`add_source` 需要 `source: {id,length,points}`，`add_instance` 需要 `instance: {id,source,start,length,target,transform:{id,from,to}}`。`update_instance` 需要 `id` 和 `start`、`length`、`target`、`from`、`to` 中要改的字段。`delete_instance` 或 `delete_source` 需要 `id`。解除最后一个实例的共享或删除它后，原曲线源仍可复用。要删除源，先用 `filter: {"source":"rise"}` 查询 `curve_instances` 并移除引用。
+
+下例更改单个实例的映射，复制它的源并在副本上绘制。将这个对象作为 `preview_transaction.edits` 中的一项，在外层传入当前修订号。丢弃预览即可取消，提交时将同一批修改发给 `transaction`。
+
+```json
+{"op":"edit_curves","changes":[
+  {"action":"update_instance","id":"expr","from":25,"to":95},
+  {"action":"detach","id":"expr","source":"solo"},
+  {"action":"replace_range","source":"solo","start":0.5,"end":1.5,
+   "points":[{"id":"p","beat":0.5,"value":0.2,"curve":"bezier","handles":[[0.6,0.1],[1,1]]},
+             {"id":"q","beat":1.25,"value":0.9,"curve":"hold"}]}
+]}
+```
+
+用一个排好序的数组提交整条笔画。第一点位于 `start`，其余点须早于 `end`，仅当终点为源末尾时允许写入该终点。引擎会切分跨界的曲线段以保留区间外的形状。点的默认插值为 `linear`。JSON 中的边界值使用 `incoming` 和 `step_value`。修改共享源会影响所有关联实例。脚本有 `project.read` 权限时可读取 `ctx.project.curves` 并调用 `ctx.sample_curve(address, beat=5)`，与时间换算和事件分页合计最多读取 64 次。有 `project.write` 权限时，可在事务中调用 `tx.edit_curves(changes)`。
+
 ### 编排编辑与音频路由
 
 从最新的 `get` 结果中读取 ID 和版本号。每个片段都有轨道内唯一的 `id` 和工程内唯一的 `uid`。跨轨移动时，即使目标轨道内有同名片段而必须更换局部 ID，UID 仍保持不变。调用 `edit_note` 或 `edit_clip` 时，传入当前轨道 ID 和任意一种片段标识符。
@@ -303,7 +340,7 @@ if (-not $bus.ok) { throw $bus.error }
 
 ### 预览与提交一批修改
 
-在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。支持 `edit_note`、`edit_clip`、`edit_track`、`edit_time_map`、`persist_project_id`、`set_track`、`set_parameter`、`edit_automation` 和 `set_tempo`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
+在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。支持 `edit_note`、`edit_clip`、`edit_track`、`edit_time_map`、`persist_project_id`、`set_track`、`set_parameter`、`edit_automation`、`edit_curves` 和 `set_tempo`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
 
 在示例副本中同时预览一次力度调整和一次声像调整。
 

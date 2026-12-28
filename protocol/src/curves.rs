@@ -1,0 +1,522 @@
+//! Reusable shapes in source beats. Instances map them to project beats and native units.
+//! These operations are for editors and control-thread preparation.
+use crate::{BeatRange, Project, identifier, parameters::Parameter};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+mod shape;
+#[cfg(test)]
+mod tests;
+
+pub const MAX_POINTS: usize = 20_000;
+pub const MAX_INSTANCES: usize = 4096;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Curves {
+    pub sources: Vec<CurveSource>,
+    pub instances: Vec<CurveInstance>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CurveSource {
+    pub id: String,
+    pub length: f64,
+    pub points: Vec<CurvePoint>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Interpolation {
+    #[default]
+    Linear,
+    Hold,
+    Bezier,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CurvePoint {
+    pub id: String,
+    /// Local beat from zero through the source length.
+    pub beat: f64,
+    /// Normalized shape value in [0, 1].
+    pub value: f64,
+    #[serde(default)]
+    pub curve: Interpolation,
+    /// Both absolute [beat, value] controls of the outgoing Bézier segment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handles: Option<[[f64; 2]; 2]>,
+    /// Left limit at a discontinuity. A hold segment always keeps its own value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incoming: Option<f64>,
+    /// Preserve a switch's held state when a continuous segment is split.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step_value: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CurveInstance {
+    pub id: String,
+    pub source: String,
+    /// Start and duration in project beats.
+    pub start: f64,
+    pub length: f64,
+    /// Stable parameter address, independent of display order.
+    pub target: String,
+    pub transform: CurveTransform,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CurveTransform {
+    pub id: String,
+    /// Native values at shape values zero and one. Descending ranges invert the shape.
+    pub from: f64,
+    pub to: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CurveChange {
+    AddSource {
+        source: CurveSource,
+    },
+    AddInstance {
+        instance: CurveInstance,
+    },
+    /// Replace a local half-open interval, including the final beat at source end.
+    ReplaceRange {
+        source: String,
+        start: f64,
+        end: f64,
+        points: Vec<CurvePoint>,
+    },
+    UpdateInstance {
+        id: String,
+        start: Option<f64>,
+        length: Option<f64>,
+        target: Option<String>,
+        from: Option<f64>,
+        to: Option<f64>,
+    },
+    /// Copy the shape under a new source ID. Preserve the instance and transform IDs.
+    Detach {
+        id: String,
+        source: String,
+    },
+    DeleteInstance {
+        id: String,
+    },
+    DeleteSource {
+        id: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Domain {
+    pub unit: &'static str,
+    pub min: f64,
+    pub max: f64,
+    /// Zero for a continuous target.
+    pub step: f64,
+    pub stepped: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target<'a> {
+    Parameter {
+        track: &'a str,
+        parameter: Parameter,
+    },
+    Cc {
+        track: &'a str,
+        channel: u8,
+        controller: u8,
+    },
+    PitchBend {
+        track: &'a str,
+        channel: u8,
+    },
+    ChannelPressure {
+        track: &'a str,
+        channel: u8,
+    },
+    Velocity {
+        track: &'a str,
+    },
+    /// Project data only. Never resolves or loads a plugin.
+    Mock {
+        track: &'a str,
+        parameter: &'a str,
+    },
+}
+
+impl<'a> Target<'a> {
+    pub fn parse(address: &'a str) -> Option<Self> {
+        fn number(s: &str, min: u8, max: u8) -> Option<u8> {
+            let n = s.parse::<u8>().ok()?;
+            ((min..=max).contains(&n) && !s.starts_with('+') && (s == "0" || !s.starts_with('0')))
+                .then_some(n)
+        }
+        let mut fields = address.split(':');
+        let kind = fields.next()?;
+        let track = fields.next().filter(|id| identifier(id))?;
+        let key = fields.next()?;
+        let target = match (kind, key) {
+            ("track", "velocity") => Self::Velocity { track },
+            ("track", _) => Self::Parameter {
+                track,
+                parameter: Parameter::from_key(key).filter(|p| p.range().is_some())?,
+            },
+            ("mock", _) if identifier(key) => Self::Mock {
+                track,
+                parameter: key,
+            },
+            ("midi", _) => {
+                let channel = number(key, 1, 16)?;
+                match fields.next()? {
+                    "cc" => Self::Cc {
+                        track,
+                        channel,
+                        controller: number(fields.next()?, 0, 127)?,
+                    },
+                    "pitch_bend" => Self::PitchBend { track, channel },
+                    "channel_pressure" => Self::ChannelPressure { track, channel },
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        fields.next().is_none().then_some(target)
+    }
+
+    pub fn track(self) -> &'a str {
+        match self {
+            Self::Parameter { track, .. }
+            | Self::Cc { track, .. }
+            | Self::PitchBend { track, .. }
+            | Self::ChannelPressure { track, .. }
+            | Self::Velocity { track }
+            | Self::Mock { track, .. } => track,
+        }
+    }
+
+    pub fn domain(self) -> Domain {
+        let (unit, min, max, step) = match self {
+            Self::Parameter { parameter, .. } => {
+                let range = parameter.range().expect("numeric parameter");
+                (parameter.unit(), *range.start(), *range.end(), 0.)
+            }
+            Self::Cc { .. } | Self::ChannelPressure { .. } => ("midi7", 0., 127., 1.),
+            Self::PitchBend { .. } => ("bend", -8192., 8191., 1.),
+            Self::Velocity { .. } => ("velocity", 1., 127., 1.),
+            Self::Mock { .. } => ("%", 0., 100., 0.),
+        };
+        Domain {
+            unit,
+            min,
+            max,
+            step,
+            stepped: matches!(self, Self::Cc { controller: 64, .. }),
+        }
+    }
+}
+
+impl Domain {
+    pub fn contains(self, value: f64) -> bool {
+        (self.min..=self.max).contains(&value) && (self.step == 0. || value.fract() == 0.)
+    }
+}
+
+impl CurveTransform {
+    pub fn native(&self, value: f64, domain: Domain) -> f64 {
+        let mapped = (self.from + value * (self.to - self.from)).clamp(domain.min, domain.max);
+        if domain.step == 0. {
+            mapped
+        } else {
+            mapped.round()
+        }
+    }
+
+    pub fn normalized(&self, native: f64) -> Option<f64> {
+        let value = (native - self.from) / (self.to - self.from);
+        (0.0..=1.0).contains(&value).then_some(value)
+    }
+}
+
+impl CurveInstance {
+    pub fn contains(&self, beat: f64) -> bool {
+        beat.is_finite()
+            && (beat >= self.start || BeatRange::same_beat(beat, self.start))
+            && (beat <= self.start + self.length
+                || BeatRange::same_beat(beat, self.start + self.length))
+    }
+
+    pub fn local_beat(&self, source: &CurveSource, beat: f64) -> f64 {
+        if BeatRange::same_beat(beat, self.start) {
+            return 0.;
+        }
+        if BeatRange::same_beat(beat, self.start + self.length) {
+            return source.length;
+        }
+        (beat - self.start) / self.length * source.length
+    }
+
+    pub fn project_beat(&self, source: &CurveSource, local: f64) -> f64 {
+        self.start + local / source.length * self.length
+    }
+
+    /// Samples outside the instance return None. Both endpoints are readable.
+    pub fn at(&self, source: &CurveSource, beat: f64) -> Option<f64> {
+        if self.source != source.id || !self.contains(beat) {
+            return None;
+        }
+        let domain = Target::parse(&self.target)?.domain();
+        let local = self.local_beat(source, beat).clamp(0., source.length);
+        Some(
+            self.transform
+                .native(source.at(local, domain.stepped)?, domain),
+        )
+    }
+
+    /// Input to lane editors, in project beats and native units. Keep IDs for write-back.
+    pub fn native_points<'a>(
+        &'a self,
+        source: &'a CurveSource,
+    ) -> impl Iterator<Item = (&'a str, f64, f64)> + 'a {
+        let domain = Target::parse(&self.target).map(Target::domain);
+        source.points.iter().filter_map(move |p| {
+            let domain = domain.filter(|_| self.source == source.id)?;
+            Some((
+                p.id.as_str(),
+                self.project_beat(source, p.beat),
+                self.transform.native(p.y(domain.stepped), domain),
+            ))
+        })
+    }
+}
+
+impl Curves {
+    /// Pure preview. Changes are ordered, references and target conflicts are
+    /// checked against the complete result, and the original is never mutated.
+    pub fn edited(&self, project: &Project, changes: Vec<CurveChange>) -> Result<Self, String> {
+        use CurveChange::*;
+        if !(1..=128).contains(&changes.len()) {
+            return Err("Use 1 to 128 curve changes. Send each stroke as one point array.".into());
+        }
+        let mut next = self.clone();
+        for change in changes {
+            match change {
+                AddSource { source } => {
+                    source.validate()?;
+                    if next.source(&source.id).is_some() {
+                        return Err("Duplicate curve source ID.".into());
+                    }
+                    next.sources.push(source);
+                }
+                AddInstance { instance } => {
+                    if next.instances.iter().any(|i| i.id == instance.id) {
+                        return Err("Duplicate curve instance ID.".into());
+                    }
+                    next.instances.push(instance);
+                }
+                ReplaceRange {
+                    source,
+                    start,
+                    end,
+                    points,
+                } => {
+                    let shape = next
+                        .sources
+                        .iter_mut()
+                        .find(|s| s.id == source)
+                        .ok_or("Unknown curve source.")?;
+                    *shape = shape.replace_range(BeatRange { start, end }, points)?;
+                }
+                UpdateInstance {
+                    id,
+                    start,
+                    length,
+                    target,
+                    from,
+                    to,
+                } => {
+                    let i = next
+                        .instances
+                        .iter_mut()
+                        .find(|i| i.id == id)
+                        .ok_or("Unknown curve instance.")?;
+                    if start.is_none()
+                        && length.is_none()
+                        && target.is_none()
+                        && from.is_none()
+                        && to.is_none()
+                    {
+                        return Err("Specify an instance property to update.".into());
+                    }
+                    i.start = start.unwrap_or(i.start);
+                    i.length = length.unwrap_or(i.length);
+                    if let Some(target) = target {
+                        i.target = target;
+                    }
+                    i.transform.from = from.unwrap_or(i.transform.from);
+                    i.transform.to = to.unwrap_or(i.transform.to);
+                }
+                Detach { id, source } => {
+                    if next.source(&source).is_some() {
+                        return Err("Choose a new source ID.".into());
+                    }
+                    let instance = next
+                        .instances
+                        .iter_mut()
+                        .find(|i| i.id == id)
+                        .ok_or("Unknown curve instance.")?;
+                    let mut copy = next
+                        .sources
+                        .iter()
+                        .find(|s| s.id == instance.source)
+                        .ok_or("Unknown curve source.")?
+                        .clone();
+                    copy.id = source.clone();
+                    instance.source = source;
+                    next.sources.push(copy);
+                }
+                DeleteInstance { id } => {
+                    let index = next
+                        .instances
+                        .iter()
+                        .position(|i| i.id == id)
+                        .ok_or("Unknown curve instance.")?;
+                    next.instances.remove(index);
+                }
+                DeleteSource { id } => {
+                    if next.instances_for(&id).next().is_some() {
+                        return Err(format!("Curve source '{id}' still has instances."));
+                    }
+                    let index = next
+                        .sources
+                        .iter()
+                        .position(|s| s.id == id)
+                        .ok_or("Unknown curve source.")?;
+                    next.sources.remove(index);
+                }
+            }
+            if next.sources.iter().map(|s| s.points.len()).sum::<usize>() > MAX_POINTS {
+                return Err("Too many curve points.".into());
+            }
+        }
+        next.validate(project)?;
+        Ok(next)
+    }
+
+    pub fn source(&self, id: &str) -> Option<&CurveSource> {
+        self.sources.iter().find(|s| s.id == id)
+    }
+
+    /// References are one-way. A source with no instances remains available for reuse.
+    pub fn instances_for<'a>(&'a self, source: &'a str) -> impl Iterator<Item = &'a CurveInstance> {
+        self.instances.iter().filter(move |i| i.source == source)
+    }
+
+    /// Touching instances share a boundary. The one starting at the boundary wins.
+    pub fn active(&self, address: &str, beat: f64) -> Option<(&CurveInstance, &CurveSource)> {
+        let instance = self
+            .instances
+            .iter()
+            .filter(|i| i.target == address && i.contains(beat))
+            .max_by(|a, b| a.start.total_cmp(&b.start))?;
+        Some((instance, self.source(&instance.source)?))
+    }
+
+    pub fn at(&self, address: &str, beat: f64) -> Option<f64> {
+        let (instance, source) = self.active(address, beat)?;
+        instance.at(source, beat)
+    }
+
+    pub fn validate(&self, project: &Project) -> Result<(), String> {
+        let legacy: usize = project.tracks.iter().map(|t| t.automation.len()).sum();
+        if self.instances.len() > MAX_INSTANCES
+            || legacy + self.sources.iter().map(|s| s.points.len()).sum::<usize>() > MAX_POINTS
+        {
+            return Err(
+                "Use at most 4,096 instances and 20,000 points including track automation.".into(),
+            );
+        }
+        let mut sources = HashSet::new();
+        for source in &self.sources {
+            if !sources.insert(&source.id) {
+                return Err("Duplicate curve source ID.".into());
+            }
+            source.validate()?;
+        }
+        let mut instances = HashSet::new();
+        let mut transforms = HashSet::new();
+        let mut spans = Vec::new();
+        for i in &self.instances {
+            if !identifier(&i.id)
+                || !identifier(&i.transform.id)
+                || !instances.insert(&i.id)
+                || !transforms.insert(&i.transform.id)
+            {
+                return Err("Use unique, valid instance and transform IDs.".into());
+            }
+            if !sources.contains(&i.source) {
+                return Err(format!("Unknown curve source '{}'.", i.source));
+            }
+            let target = project.curve_target(&i.target)?;
+            let domain = target.domain();
+            if !domain.contains(i.transform.from)
+                || !domain.contains(i.transform.to)
+                || i.transform.from == i.transform.to
+            {
+                return Err(format!(
+                    "Choose distinct native range endpoints for '{}'.",
+                    i.target
+                ));
+            }
+            let span = BeatRange {
+                start: i.start,
+                end: i.start + i.length,
+            };
+            if !span.within(project.beats()) {
+                return Err(format!("Curve instance '{}' is outside the project.", i.id));
+            }
+            spans.push((&i.target, span));
+        }
+        spans.sort_unstable_by(|a, b| a.0.cmp(b.0).then(a.1.start.total_cmp(&b.1.start)));
+        for pair in spans.windows(2) {
+            let [(a, left), (b, right)] = pair else {
+                unreachable!()
+            };
+            if a == b && left.end > right.start && !BeatRange::same_beat(left.end, right.start) {
+                return Err(format!("Overlapping curve instances for '{a}'."));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Project {
+    pub fn curve_target<'a>(&self, address: &'a str) -> Result<Target<'a>, String> {
+        Target::parse(address)
+            .filter(|target| self.tracks.iter().any(|t| t.id == target.track()))
+            .ok_or_else(|| format!("Unknown curve target '{address}'."))
+    }
+
+    /// Velocity is sampled once at the occurrence onset, leaving the pattern untouched.
+    pub fn note_velocity(
+        &self,
+        track: &crate::Track,
+        clip: &crate::Clip,
+        note: &crate::Note,
+    ) -> u8 {
+        self.curves
+            .at(
+                &format!("track:{}:velocity", track.id),
+                clip.start + note.start,
+            )
+            .map_or(note.velocity, |v| v as u8)
+    }
+}

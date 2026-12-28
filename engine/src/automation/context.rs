@@ -165,6 +165,32 @@ impl Session {
                     }
                 }
             }
+            "curve_sources" => {
+                for source in &self.project()?.curves.sources {
+                    emit(
+                        json!({"id":source.id,"length":source.length,"points":source.points.len()}),
+                    )?;
+                }
+            }
+            "curve_instances" => {
+                let project = self.project()?;
+                for instance in &project.curves.instances {
+                    let mut row = json!(instance);
+                    let target = project.curve_target(&instance.target).map_err(invalid)?;
+                    row["track"] = json!(target.track());
+                    row["domain"] = json!(target.domain());
+                    emit(row)?;
+                }
+            }
+            "curve_points" => {
+                for source in &self.project()?.curves.sources {
+                    for point in &source.points {
+                        let mut row = json!(point);
+                        row["source"] = json!(source.id);
+                        emit(row)?;
+                    }
+                }
+            }
             "nodes" => {
                 for n in graph(self.project()?)["nodes"].as_array().unwrap() {
                     emit(n.clone())?;

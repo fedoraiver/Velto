@@ -82,3 +82,18 @@ test("parameter reads distinguish base values and beat zero", async t => {
   await assert.rejects(client.getParameter(address, NaN), TypeError);
   client.close();
 });
+
+test("curve samples preserve the note occurrence or project beat", async t => {
+  const { client, socket } = await socketFixture(t);
+  for (const [address, position] of [
+    ["track:keys:velocity", { note_id: "keys:verse:start" }],
+    ["midi:keys:1:cc:1", { beat: 0 }],
+  ]) {
+    const sample = client.sampleCurve(address, position);
+    await Promise.resolve();
+    assert.deepEqual(socket.sent.at(-1), { op: "sample_curve", address, ...position });
+    socket.reply('{"ok":true,"result":{"value":110}}');
+    assert.equal((await sample).value, 110);
+  }
+  client.close();
+});

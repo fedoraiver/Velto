@@ -28,7 +28,7 @@ FIELDS = {
     "inputSchema", "path", "sha256", "edits", "timeout_ms", "shortcut", "panel",
 }
 EDIT_OPS = {"edit_note", "edit_clip", "edit_track", "set_tempo", "set_track", "set_parameter", "edit_automation",
-            "edit_time_map", "persist_project_id"}
+            "edit_time_map", "edit_curves", "persist_project_id"}
 
 
 def require(ok, message):

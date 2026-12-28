@@ -114,6 +114,7 @@ Write one command per line. Blank lines, indentation, and `//` comments outside 
 | Step sequence | `step pitch "x... .... .... ...." [velocity] [id key]` divides the entire pattern into equal cells, ignoring whitespace. Each `x` plays for half a cell and each `.` is a rest. Both `note` and `step` accept velocities from 1 to 127, defaulting to 96. |
 | Track | Open with `track id "name"` and close with `end`. Each optional property can appear once on its own line. Choose `sine`, `triangle`, `saw`, `square`, or `noise` for `sound`. Use `#RRGGBB` for `color`. Set `gain` from −90 to +12 dB, `pan` from −1 to 1, and `mute` or `solo` to `true` or `false`. |
 | Automation point | Inside a track, put each point on its own line, for example `point gain fade 1.5 -12 linear`. Specify `gain` or `pan`, point ID, zero-based project beat, value and outgoing curve (`linear` or `hold`). A project can hold up to 20,000 points. |
+| Shared curve | Put `curve_source`, `curve_point` and `curve_instance` lines outside tracks and patterns. See **Shared curves** below for the fields. The project limit includes both kinds of point. |
 | Output | Inside a track, use `output @master` for the master bus (the default) or `output id` to send the signal to another track. A destination can mix incoming tracks with its own clips. Forward references are valid. Missing targets, self-connections, and cycles are rejected. |
 | Clip | Inside a track, write `clip id bar:beat pattern_id [repeat count] [transpose semitones] [uid origin_track:origin_clip]`. The count ranges from 1 to 256 and includes the first play. Transposition ranges from −127 to 127 semitones. The full clip must fit within the project and all transposed pitches must stay within the MIDI range. |
 | Offline plugin state | A top-level `plugin_state instance plugin version component [controller]` preserves [opaque state references](plugin-history.md). Keep the adjacent `.velto-resources` directory with the project. No plugin runs. |
@@ -182,6 +183,8 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `get_parameter` | `address, beat?` | Returns `revision`, `parameter` including its base value, `beat` and `value`. At a specified beat, `value` follows the curve. |
 | `set_parameter` | `revision, address, value, record_at?` | Set the base value. Supply `record_at` to record a point at that project beat and leave the base value unchanged. |
 | `edit_automation` | `revision, address, action, point_id?, beat?, value?, curve?` | Use `add`, `update` or `delete` on a gain or pan point. |
+| `edit_curves` | `revision, changes` | Apply source and instance edits together in one undo step. |
+| `sample_curve` | `address, beat?, note_id?` | Read the native value, domain, position and active instance. Use a note occurrence ID for velocity. |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | Add, update, duplicate, or delete a track. The final track position is zero-based. Use `@master` to restore direct master output. |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?` | Add, update, duplicate, delete, trim or split a clip. Move or copy across tracks with `target_track`. Apply relative transposition in semitones. |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | Add, update, duplicate, delete, or quantize notes in one placement or the shared pattern. |
@@ -268,6 +271,40 @@ Call `query` with `{"entity":"automation","filter":{"address":"track:keys:gain"}
 
 For a read, call `get_parameter` with `{"address":"track:keys:gain","beat":2}`. To record, pass `record_at` explicitly to `set_parameter`. Writing at an existing beat updates the value and keeps the point ID and curve. **Automation currently supports editing and beat-based reads only.** Playback and export continue to use track base values.
 
+### Shared curves
+
+A source stores a shape in local beats. Each instance places that shape in project beats and maps its values to a target. For example, add these lines before `finish` in a project with a `keys` track and at least eight beats.
+
+```text
+curve_source rise 2
+curve_point rise a 0 0 linear
+curve_point rise b 2 1 linear
+curve_instance mod rise 2 6 midi:keys:1:cc:1 m1 20 110
+curve_instance expr rise 2 6 midi:keys:1:cc:11 m2 45 125
+curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
+```
+
+- **Source and point.** Give the source an ID and a positive length up to 131072 beats. Each point specifies source ID, point ID, local beat, value from 0 to 1 and outgoing shape. Start at beat zero and use distinct beats and IDs within the source. The last value holds. Use `linear`, `hold` or `bezier x1 y1 x2 y2`. Both handles use absolute source coordinates, with ordered beats inside the segment and values from 0 to 1. Optional `incoming y` sets the left limit and `step y` preserves a switch value at a cut.
+- **Instance.** Supply instance ID, source ID, project start, positive duration, target address, transform ID and distinct native values for shape values 0 and 1. Each instance and each transform has its own project-wide ID. Up to 4096 instances fit in a project. Instances on the same target may touch. The later one owns the shared beat. The time map converts project beats to seconds.
+- **Targets.** Use `track:keys:gain` (−90 to +12 dB) or `track:keys:pan` (−1 to 1). In `midi:keys:1:cc:11`, replace 1 with channel 1–16 and 11 with any controller 0–127. CC and `midi:keys:1:channel_pressure` use 0–127. CC64 holds each value until the next point. `midi:keys:1:pitch_bend` uses −8192 to 8191, centered at zero. `track:keys:velocity` uses 1–127 at the note onset, preserving written note values. MIDI endpoints must be integers. Samples round to the nearest integer, ties away from zero. `mock:keys:reverb` stores a percentage from 0 to 100 without loading a plugin.
+- **Read.** Use `query` with `curve_sources`, `curve_instances` or `curve_points`. Filter instances by `target` or points by `source`. With `sample_curve`, pass `address` and project `beat`, or `note_id` instead of `beat` for velocity. At beat 5 the example yields 65, 85 and 20%. Outside an instance, mixer reads including `get_parameter` follow existing track points or the base value. Velocity falls back to the note. Other targets return `null`. Sampling has no playback or export effect.
+
+Send 1–128 ordered changes in `edit_curves`. For `add_source`, supply `source: {id,length,points}`. For `add_instance`, supply `instance: {id,source,start,length,target,transform:{id,from,to}}`. Use `update_instance` with `id` and any of `start`, `length`, `target`, `from`, `to`. Use `delete_instance` or `delete_source` with `id`. Detaching or removing the last instance keeps the source for reuse. To delete a source, first check `curve_instances` with `filter: {"source":"rise"}` and remove its references.
+
+The example below changes one mapping, copies its source and draws on the copy. Pass the object as one entry in `preview_transaction.edits` with the current outer revision. Discard to cancel, or send the same batch to `transaction` to commit.
+
+```json
+{"op":"edit_curves","changes":[
+  {"action":"update_instance","id":"expr","from":25,"to":95},
+  {"action":"detach","id":"expr","source":"solo"},
+  {"action":"replace_range","source":"solo","start":0.5,"end":1.5,
+   "points":[{"id":"p","beat":0.5,"value":0.2,"curve":"bezier","handles":[[0.6,0.1],[1,1]]},
+             {"id":"q","beat":1.25,"value":0.9,"curve":"hold"}]}
+]}
+```
+
+Send a whole stroke as one sorted array. Begin at `start` and stay below `end`, except that the source end itself is writable. The engine splits crossing segments to preserve the shape outside the interval. A point defaults to `linear`. JSON uses `incoming` and `step_value` for boundary values. A shared edit affects every linked instance. With `project.read`, scripts can inspect `ctx.project.curves` and call `ctx.sample_curve(address, beat=5)` within the same 64-read budget as time conversions and event pages. With `project.write`, use `tx.edit_curves(changes)` in a transaction.
+
 ### Editing the arrangement and routing audio
 
 Read the current `get` result for IDs and the revision. Each clip has a track-local `id` and a project-wide `uid`. A cross-track move keeps the UID even if a name collision changes the local ID. For `edit_note` and `edit_clip`, pass the current track ID and either clip identifier.
@@ -303,7 +340,7 @@ A muted bus silences its inputs. Soloing a bus includes its routed inputs. Soloi
 
 ### Previewing and committing a batch
 
-Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Supported operations are `edit_note`, `edit_clip`, `edit_track`, `edit_time_map`, `persist_project_id`, `set_track`, `set_parameter`, `edit_automation`, and `set_tempo`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
+Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Supported operations are `edit_note`, `edit_clip`, `edit_track`, `edit_time_map`, `persist_project_id`, `set_track`, `set_parameter`, `edit_automation`, `edit_curves`, and `set_tempo`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
 
 On the example copy, preview a velocity edit and a pan adjustment together.
 
