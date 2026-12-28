@@ -27,20 +27,24 @@ pub enum Event {
     MidiRead(Instant, Value),
     Snapshot(Option<Box<Document>>, Box<Status>),
     Response(String, Value),
+    Resources(u64, Value),
     DeskSaved(Value),
     Offline(String),
 }
 
-enum Request {
+// Keep local routing out of the wire protocol. The Actions editor can issue
+// the same operation while the Resource Manager is waiting for a reply.
+enum Destination {
     Command,
     Desktop,
+    Resources(u64),
     MidiRead(Instant),
 }
 
 pub struct Remote {
     pub port: u16,
     views: Arc<Mutex<Value>>,
-    tx: SyncSender<(Value, Request)>,
+    tx: SyncSender<(Value, Destination)>,
     rx: Mutex<Receiver<Event>>,
 }
 
@@ -76,19 +80,26 @@ impl Remote {
     }
     pub fn send(&self, request: Value) -> Result<(), String> {
         self.tx
-            .try_send((request, Request::Command))
+            .try_send((request, Destination::Command))
+            .map_err(|_| "Request queue unavailable".to_string())
+    }
+    pub fn resources(&self, ticket: u64, request: Value) -> Result<(), String> {
+        self.tx
+            .try_send((request, Destination::Resources(ticket)))
             .map_err(|_| "Request queue unavailable".to_string())
     }
     pub fn read_midi(&self, since: Option<u64>, at: Instant) -> bool {
         let request = json!({"op":"read_midi_events","since":since.unwrap_or_default(),
             "limit":if since.is_some() { 256 } else { 1 }});
-        self.tx.try_send((request, Request::MidiRead(at))).is_ok()
+        self.tx
+            .try_send((request, Destination::MidiRead(at)))
+            .is_ok()
     }
     pub fn save_desktop(&self, desktop: &crate::preferences::Desktop) -> Result<(), String> {
         self.tx
             .try_send((
                 json!({"op":"set_settings","desktop":desktop}),
-                Request::Desktop,
+                Destination::Desktop,
             ))
             .map_err(|_| "Request queue unavailable".to_string())
     }
@@ -99,7 +110,7 @@ impl Remote {
 
 fn connected(
     port: u16,
-    requests: &Receiver<(Value, Request)>,
+    requests: &Receiver<(Value, Destination)>,
     events: &SyncSender<Event>,
     views: &Mutex<Value>,
 ) -> Result<(), String> {
@@ -200,13 +211,14 @@ fn connected(
             return Ok(());
         }
         match requests.recv_timeout(Duration::from_millis(delay)) {
-            Ok((request, kind)) => {
+            Ok((request, destination)) => {
                 let op = request["op"].as_str().unwrap_or_default().to_owned();
                 let response = client.request(request)?;
-                let event = match kind {
-                    Request::Desktop => Event::DeskSaved(response),
-                    Request::MidiRead(at) => Event::MidiRead(at, response),
-                    Request::Command => Event::Response(op, response),
+                let event = match destination {
+                    Destination::Desktop => Event::DeskSaved(response),
+                    Destination::Command => Event::Response(op, response),
+                    Destination::Resources(ticket) => Event::Resources(ticket, response),
+                    Destination::MidiRead(at) => Event::MidiRead(at, response),
                 };
                 if events.send(event).is_err() {
                     return Ok(());

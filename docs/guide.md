@@ -242,6 +242,8 @@ With plain `velto 1`, the engine assigns a temporary ID for this open document. 
 
 ### Project resources
 
+Open **View → Resource Manager** to [find users, reuse resources and preview a purge](studio.md). The desktop action is `velto.resources`. It has no default shortcut.
+
 Call `list_resources` with `{"filter":{"unused":true}}` to find resources with zero current users. The response includes `project_id`, `revision`, `resources`, `offset` and `total`. The default page contains up to 100 rows. Choose a `limit` from 1 to 500. For selected fields use `query` with `entity: "resources"` and read `items`.
 
 - Each row has an `id`, `name`, `kind`, selected `version`, retained `versions`, logical `size_bytes`, `users`, `references`, `in_source`, `unused` and `protected`. Each placement counts once, including a repeating clip. References give the instance ID and one-based source line. Clip references also include the track, local clip ID and start beat. History, backups and protection do not increase the user count. Different resources can share the same stored bytes.

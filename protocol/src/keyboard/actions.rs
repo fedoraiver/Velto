@@ -63,6 +63,7 @@ pub enum Action {
     CurveSnapY,
     CurveApply,
     CurveDetach,
+    Resources,
     Settings,
 }
 use Action::*;
@@ -134,6 +135,7 @@ pub const CATALOG: &[(Action, &str, &str)] = &[
     (CurveSnapY, "Snap Y", "curve.snap_y"),
     (CurveApply, "Apply curve edit", "curve.apply"),
     (CurveDetach, "Make independent", "curve.detach"),
+    (Resources, "Resource Manager", "velto.resources"),
     (Settings, "Settings", "velto.settings"),
 ];
 
