@@ -151,7 +151,11 @@ impl Field {
         let response = ui.menu_button(title, |ui| {
             ui.set_min_width(240.);
             let mut draft = ui
-                .data_mut(|data| data.remove_temp::<ParameterValue>(id))
+                .data_mut(|data| {
+                    let draft = data.get_temp::<ParameterValue>(id);
+                    data.remove::<ParameterValue>(id);
+                    draft
+                })
                 .unwrap_or_else(|| self.value.clone());
             match &mut draft {
                 ParameterValue::Text(text) => {
