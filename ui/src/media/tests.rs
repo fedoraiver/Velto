@@ -1,4 +1,4 @@
-//! Simulated project data only. These tests never connect to the engine or open media.
+//! Simulated egui input. Only the ignored integration test connects to a private engine.
 use super::edit::{Change, Editor, Preview, Target};
 use super::{Bound, Browser};
 use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2};
@@ -321,15 +321,12 @@ fn optional_parameters_use_flat_properties_and_single_anchor_edits() {
     );
 }
 
-#[test]
-fn inspector_pointer_actions_stage_cancel_and_apply_a_checked_batch() {
-    let (doc, _) = document();
-    let items = targets(doc.project.as_ref().unwrap());
+fn inspector_clicker<'a>(
+    doc: &'a Document,
+    items: &'a [Target<'a>],
+) -> impl Fn(&mut Editor, &str) -> Option<Value> + 'a {
     let ctx = Context::default();
-    let mut editor = Editor::default();
-    editor.focus(doc.revision, &items);
-    editor.change = Some(Change::Gain(-4.));
-    let frame = |editor: &mut Editor, events, label: &str| {
+    let frame = move |editor: &mut Editor, events, label: &str| {
         let mut request = None;
         let mut output = ctx.run_ui(
             RawInput {
@@ -338,7 +335,7 @@ fn inspector_pointer_actions_stage_cancel_and_apply_a_checked_batch() {
                 ..Default::default()
             },
             |ui| {
-                request = editor.draw(ui, &doc, &items, false, &crate::theme::Theme::default(), 1.);
+                request = editor.draw(ui, doc, items, false, &crate::theme::Theme::default(), 1.);
             },
         );
         output.textures_delta.clear();
@@ -350,7 +347,7 @@ fn inspector_pointer_actions_stage_cancel_and_apply_a_checked_batch() {
         });
         (request, position)
     };
-    let click = |editor: &mut Editor, label: &str| {
+    move |editor: &mut Editor, label: &str| {
         assert!(frame(editor, vec![], label).0.is_none());
         let pos = frame(editor, vec![], label)
             .1
@@ -368,7 +365,17 @@ fn inspector_pointer_actions_stage_cancel_and_apply_a_checked_batch() {
         };
         assert!(frame(editor, events(true), label).0.is_none());
         frame(editor, events(false), label).0
-    };
+    }
+}
+
+#[test]
+fn inspector_pointer_actions_stage_cancel_and_apply_a_checked_batch() {
+    let (doc, _) = document();
+    let items = targets(doc.project.as_ref().unwrap());
+    let click = inspector_clicker(&doc, &items);
+    let mut editor = Editor::default();
+    editor.focus(doc.revision, &items);
+    editor.change = Some(Change::Gain(-4.));
     assert!(click(&mut editor, "Preview").is_none());
     let (ticket, _) = editor.take_preview().unwrap();
     assert!(click(&mut editor, "Cancel").is_none());
@@ -383,7 +390,62 @@ fn inspector_pointer_actions_stage_cancel_and_apply_a_checked_batch() {
     let request = click(&mut editor, "Apply").unwrap();
     assert_eq!(request["op"], "transaction");
     assert_eq!(request["edits"], preview["edits"]);
-    assert!(frame(&mut editor, vec![], "Preview").0.is_none());
+    assert!(editor.apply().is_none());
+}
+
+#[test]
+#[ignore = "python tools/media_tests.py --gui supplies a private engine"]
+fn live_inspector_fade_preview_and_commit() {
+    use crate::{Remote, Studio, editor::live_tests::wait_for};
+
+    let port = std::env::var("VELTO_MEDIA_PORT").unwrap().parse().unwrap();
+    let remote = Remote::start(port);
+    let mut studio = Studio::default();
+    wait_for(&mut studio, &remote, |s| s.doc.is_some());
+    let doc = studio.doc.clone().unwrap();
+    assert_eq!(doc.file, std::env::var("VELTO_MEDIA_PROJECT").unwrap());
+    let project = doc.project.as_ref().unwrap();
+    let items: Vec<_> = project
+        .tracks
+        .iter()
+        .flat_map(|track| {
+            track
+                .clips
+                .iter()
+                .filter_map(move |clip| Target::new(track, clip))
+        })
+        .collect();
+    assert_eq!(items.len(), 2);
+    let click = inspector_clicker(&doc, &items);
+    let editor = &mut studio.clip_editor;
+    editor.focus(doc.revision, &items);
+    editor.change = Some(Change::Fade {
+        incoming: true,
+        seconds: 0.125,
+        shape: FadeShape::EqualPower,
+    });
+    assert!(click(editor, "Preview").is_none());
+    let (ticket, request) = editor.take_preview().unwrap();
+    assert_eq!(request["op"], "preview_transaction");
+    remote.media_preview(ticket, request.clone()).unwrap();
+    wait_for(&mut studio, &remote, |s| {
+        !matches!(s.clip_editor.preview, Some(Preview::Pending(_)))
+    });
+    assert_eq!(studio.doc.as_ref().unwrap().revision, doc.revision);
+    assert!(matches!(
+        studio.clip_editor.preview,
+        Some(Preview::Ready(_))
+    ));
+    let commit = click(&mut studio.clip_editor, "Apply").unwrap();
+    assert_eq!(commit["op"], "transaction");
+    assert_eq!(commit["revision"], doc.revision);
+    assert_eq!(commit["edits"], request["edits"]);
+    assert!(studio.clip_editor.apply().is_none());
+    remote.send(commit).unwrap();
+    wait_for(&mut studio, &remote, |s| {
+        s.doc.as_ref().unwrap().revision == doc.revision + 1
+    });
+    assert!(studio.state.can_undo);
 }
 
 #[test]

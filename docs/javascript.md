@@ -186,3 +186,10 @@ After building the engine, run the [connection tests](../tools/velto-js/client.t
 ```powershell
 node --test tools/velto-js/client.test.mjs tools/velto-js/engine.test.mjs
 ```
+
+To compare media edits across clients, run the [media tests](../tools/media_tests.py) with Node.js and Python on `PATH`. They use a temporary copy of [Media.velto](../examples/javascript/Media.velto), declared frame bounds and placeholder bytes. The tests compare JavaScript previews with CLI and MCP results, check a registered Python Action’s permissions and run the [TypeScript client test](../tools/velto-js/media.mts) against the same engine. Add `--gui` to click **Preview** and **Apply** in a headless Inspector and undo the batch from the CLI.
+
+```powershell
+cargo build --locked -j 1 -p velto-engine -p velto
+python tools/media_tests.py --gui
+```
