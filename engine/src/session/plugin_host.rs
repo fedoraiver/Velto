@@ -1,0 +1,125 @@
+//! Session control only. Client labels can suppress prompts but cannot
+//! approve code. No host command participates in a transaction or preview.
+use super::{Outcome, Session, Value, invalid};
+use crate::{api::PluginHostAction, plugin_state::resources::Store};
+
+impl Session {
+    pub(super) fn control_plugin_host(
+        &mut self,
+        client: &str,
+        revision: u64,
+        action: PluginHostAction,
+        instance: &str,
+        isolated: bool,
+        generation: Option<u64>,
+    ) -> Outcome<Value> {
+        if !matches!(client, "gui" | "cli") {
+            return Err((
+                "denied",
+                "Use a local GUI or CLI to request VST3 execution".into(),
+            ));
+        }
+        self.check(revision)?;
+        match action {
+            PluginHostAction::Stop => {
+                self.hosts.stop(instance, generation).map_err(invalid)?;
+                self.update_audio();
+            }
+            PluginHostAction::Start => {
+                if generation.is_some() {
+                    return Err(invalid("A generation is only valid for stop"));
+                }
+                if self.doc.error.is_some() {
+                    return Err(invalid("Fix the project before starting a VST3 host"));
+                }
+                if self.hosts.busy() {
+                    return Err(("busy", "A VST3 start is already pending".into()));
+                }
+                self.verify_source()?;
+                let project = self
+                    .doc
+                    .project
+                    .as_ref()
+                    .ok_or_else(|| invalid("No valid project"))?;
+                self.hosts
+                    .request(
+                        revision,
+                        project,
+                        &self.plugins.index,
+                        &self.discovery,
+                        instance,
+                        isolated,
+                        self.settings.language(),
+                    )
+                    .map_err(|e| ("denied", e))?;
+            }
+        }
+        Ok(self.hosts.list(self.doc.revision))
+    }
+
+    pub(super) fn poll_hosts(&mut self) {
+        let Some(project) = &self.doc.project else {
+            return;
+        };
+        if self.hosts.decided() {
+            let valid = self.doc.error.is_none() && self.verify_source().is_ok();
+            let rate = self
+                .audio
+                .as_ref()
+                .map(|a| a.sample_rate())
+                .or(self.state.devices.settings.sample_rate)
+                .unwrap_or(48000);
+            self.hosts.launch(
+                valid,
+                project,
+                &self.plugins.index,
+                &self.discovery,
+                rate,
+                Store::beside(&self.path),
+            );
+        }
+        if self.hosts.poll(project) {
+            self.refresh();
+            self.update_audio()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{api::Command, session::Session};
+    use serde_json::{Value, json};
+    #[test]
+    fn host_operations_reject_implicit_approval_and_leave_history_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.velto");
+        std::fs::write(&path,"velto 1\ntitle \"Silent\"\ntempo 120\nmeter 4/4\nbars 1\ntrack keys \"Keys\"\nend\nfinish").unwrap();
+        let mut session = Session::open(path, dir.path().join("settings.json"));
+        let revision = session.doc.revision;
+        let call = |source: &'static str, session: &mut Session, v: Value| {
+            let c: Command = serde_json::from_value(v).unwrap();
+            serde_json::from_str::<Value>(&session.dispatch_from(1, c, source)).unwrap()
+        };
+        let request = json!({"op":"control_plugin_host","action":"start","revision":revision,"instance":"fx"});
+        for source in ["mcp", "client", "script"] {
+            assert_eq!(
+                call(source, &mut session, request.clone())["code"],
+                "denied"
+            );
+        }
+        assert!(
+            serde_json::from_value::<Command>(json!({"op":"control_plugin_host","action":"start",
+            "revision":revision,"instance":"fx","approved":true}))
+            .is_err()
+        );
+        let mut stale = request.clone();
+        stale["revision"] = json!(revision - 1);
+        assert_eq!(call("cli", &mut session, stale)["code"], "conflict");
+        assert_eq!(call("gui", &mut session, request)["ok"], false);
+        let list = call("mcp", &mut session, json!({"op":"list_plugin_hosts"}));
+        assert_eq!(list["result"]["hosts"], json!([]));
+        assert_eq!(list["result"]["busy"], false);
+        assert_eq!(session.doc.revision, revision);
+        assert!(session.undo.is_empty());
+    }
+}

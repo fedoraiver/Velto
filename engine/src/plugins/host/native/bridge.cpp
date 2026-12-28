@@ -75,13 +75,13 @@ struct Device {
     IPtr<IEditController> controller;
     IPtr<IAudioProcessor> processor;
     EventList events{256};
+    Note held[128]{};
     bool instrument{}, midi{}, active{}, processing{};
     uint32_t rate{}, latency{};
     float in[2][128]{}, out[2][128]{};
 
     ~Device() {
         editor->close();
-        if (processing) processor->setProcessing(false);
         if (active) component->setActive(false);
         if (controller) controller->setComponentHandler(nullptr);
     }
@@ -175,8 +175,22 @@ struct Device {
         if (b.playing) ctx.state |= ProcessContext::kPlaying;
         if (b.cycling) ctx.state |= ProcessContext::kCycleActive | ProcessContext::kCycleValid;
         events.clear();
+        if (midi && b.continuous == 0) {
+            for (auto& n : held) {
+                if (!n.on) continue;
+                Event e{};
+                e.type = Event::kNoteOffEvent;
+                e.noteOff.channel = n.channel;
+                e.noteOff.pitch = n.key;
+                e.noteOff.noteId = n.id;
+                if (events.addEvent(e) != kResultOk) return 8;
+                n.on = 0;
+            }
+        }
         for (uint32_t i = 0; midi && i < b.count; ++i) {
             const auto n = b.notes[i];
+            if (n.id < 0 || n.id >= 128) return 8;
+            held[n.id] = n;
             if (n.offset >= b.frames || n.key > 127 || n.channel >= 16 || n.velocity > 127) return 8;
             Event e{};
             e.sampleOffset = n.offset;
@@ -245,7 +259,13 @@ int32_t editor(void* ptr, uint32_t op) try {
     return op == 3 && d.editor->focus() ? 0 : 10;
 } catch (...) { return -1; }
 int32_t process(void* ptr, Block* block) try {
-    return static_cast<Device*>(ptr)->process(*block);
+    auto& device = *static_cast<Device*>(ptr);
+    if (block) return device.process(*block);
+    if (device.processing) {
+        device.processing = false;
+        device.processor->setProcessing(false);
+    }
+    return 0;
 } catch (...) { return -1; }
 void release(void* ptr) { delete static_cast<Device*>(ptr); }
 void pump() noexcept { Editor::pump(); }

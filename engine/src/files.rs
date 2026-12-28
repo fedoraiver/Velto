@@ -128,6 +128,7 @@ impl Session {
         self.doc.revision += 1;
         self.undo.clear();
         self.redo.clear();
+        self.hosts.clear();
         self.plugins.reset(states);
         self.install(project);
         // A preference conflict must never cancel a successful project switch.

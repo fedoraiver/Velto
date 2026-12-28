@@ -1,0 +1,493 @@
+//! Session-owned native execution grants. Each grant is consumed by exactly
+//! one process launch and is never reconstructed from project identifiers.
+use super::{Lang, Manager};
+use crate::{
+    model::Project,
+    plugin_state::{Index, StateRef, resources::Store},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{sync::atomic::Ordering, thread::JoinHandle};
+
+mod plan;
+pub(crate) mod shared;
+pub(crate) use plan::Plan;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod ipc;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use ipc::child;
+#[cfg(all(windows, target_arch = "x86_64", not(test)))]
+mod native;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod worker;
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+mod ipc {
+    use super::*;
+    pub(super) struct Worker {
+        pub(super) infos: Vec<Info>,
+        pub(super) map: std::sync::Arc<shared::Mapping>,
+    }
+    impl Worker {
+        pub(super) fn start(_: u64, _: u32, _: &[Device], _: Store) -> Result<Self, String> {
+            Err(UNAVAILABLE.into())
+        }
+        pub(super) fn poll(&mut self) -> Result<(), String> {
+            Err(UNAVAILABLE.into())
+        }
+        pub(super) fn editor(&mut self, _: usize, _: &str) -> Result<bool, String> {
+            Err(UNAVAILABLE.into())
+        }
+    }
+}
+
+const UNAVAILABLE: &str = "Install the matching Windows x64 Velto VST3 bridge beside the engine";
+fn available() -> bool {
+    #[cfg(all(windows, target_arch = "x86_64", not(test)))]
+    {
+        native::path().is_ok_and(|p| p.is_file())
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64", not(test))))]
+    {
+        false
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct Device {
+    instance: String,
+    class_id: String,
+    module_id: String,
+    fingerprint: String,
+    path: String,
+    slot: String,
+    position: usize,
+    state: Option<StateRef>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Key {
+    seq: u64,
+    vk: u32,
+    scan: u32,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    meta: bool,
+    repeat: bool,
+    text_input: bool,
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+struct Info {
+    latency_frames: usize,
+    instrument: bool,
+    editor_open: bool,
+    editor_focused: bool,
+    text_input: bool,
+    keys: Vec<Key>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Chain {
+    track: String,
+    devices: Vec<Device>,
+}
+
+impl Chain {
+    fn contains(&self, id: &str) -> bool {
+        self.devices.iter().any(|d| d.instance == id)
+    }
+    fn current(&self, p: &Project, states: &Index) -> bool {
+        let Some(track) = p.tracks.iter().find(|t| t.id == self.track) else {
+            return false;
+        };
+        self.devices.iter().all(|d| {
+            track.inserts.get(d.position).is_some_and(|slot| {
+                slot.id == d.slot
+                    && slot.device.as_ref().is_some_and(|v| {
+                        !v.bypassed
+                            && v.instance_id == d.instance
+                            && v.class_id == d.class_id
+                            && v.fingerprint.as_ref() == Some(&d.fingerprint)
+                    })
+                    && d.state.as_ref() == states.get(&d.instance)
+            })
+        })
+    }
+}
+
+struct Group {
+    generation: u64,
+    chain: Chain,
+    rate: u32,
+    worker: ipc::Worker,
+}
+impl Group {
+    fn latency(&self) -> usize {
+        shared::LEAD
+            + self
+                .worker
+                .infos
+                .iter()
+                .map(|i| i.latency_frames)
+                .sum::<usize>()
+    }
+    fn ready(&self) -> bool {
+        !self.worker.infos.is_empty() && self.worker.map.healthy()
+    }
+}
+
+struct Approval {
+    revision: u64,
+    chain: Chain,
+    isolated: bool,
+    instance: String,
+    decision: JoinHandle<bool>,
+}
+
+#[derive(Default)]
+pub(crate) struct Hosts {
+    groups: Vec<Group>,
+    approval: Option<Approval>,
+    error: Option<String>,
+    missed: u64,
+}
+
+impl Hosts {
+    pub(crate) fn list(&self, revision: u64) -> Value {
+        let hosts:Vec<_>=self.groups.iter().filter(|g|g.ready()).map(|g|{
+            let instances:Vec<_>=g.chain.devices.iter().zip(&g.worker.infos).map(|(d,i)|json!({
+                "instance":d.instance,"module_id":d.module_id,"class_id":d.class_id,"fingerprint":d.fingerprint,
+                "latency_frames":i.latency_frames,"instrument":i.instrument,"editor_open":i.editor_open,
+                "editor_focused":i.editor_focused,"text_input":i.text_input
+            })).collect();
+            json!({"generation":g.generation,"track":g.chain.track,"instances":instances,"sample_rate":g.rate,
+                "latency_frames":g.latency(),"pipeline_frames":shared::LEAD,"misses":g.worker.map.misses.load(Ordering::Relaxed)})
+        }).collect();
+        json!({"revision":revision,"available":available(),"hosts":hosts,"error":self.error,
+            "retired_misses":self.missed,"busy":self.busy()})
+    }
+    pub(crate) fn busy(&self) -> bool {
+        self.approval.is_some() || self.groups.iter().any(|g| g.worker.infos.is_empty())
+    }
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default()
+    }
+    pub(crate) fn reconcile(&mut self, p: &Project, index: &Index, revision: u64) {
+        if self
+            .approval
+            .as_ref()
+            .is_some_and(|a| a.revision != revision)
+        {
+            self.approval = None
+        }
+        self.groups.retain(|g| g.chain.current(p, index));
+        self.validate_groups(p);
+    }
+
+    fn validate_groups(&mut self, p: &Project) {
+        if self.plan(p).is_ok() {
+            return;
+        }
+        // Recheck in admission order. A new sidechain or changed routing
+        // budget must not revoke unrelated chains on other tracks.
+        for group in std::mem::take(&mut self.groups) {
+            self.groups.push(group);
+            if let Err(e) = self.plan(p) {
+                self.groups.pop();
+                self.error = Some(e);
+            }
+        }
+    }
+    pub(crate) fn running(&self, id: &str) -> bool {
+        self.groups
+            .iter()
+            .any(|g| g.ready() && g.chain.contains(id))
+    }
+    // The separate editor controller verifies local UI consent before these calls.
+    #[allow(dead_code)]
+    pub(crate) fn contains(&self, instance: &str, generation: u64) -> bool {
+        self.groups
+            .iter()
+            .any(|g| g.generation == generation && g.ready() && g.chain.contains(instance))
+    }
+    #[allow(dead_code)]
+    pub(crate) fn editor_keys(&self, instance: &str, generation: u64) -> Value {
+        for g in &self.groups {
+            if g.generation == generation
+                && g.ready()
+                && let Some(index) = g.chain.devices.iter().position(|d| d.instance == instance)
+                && g.worker.infos[index].editor_open
+            {
+                return json!(g.worker.infos[index].keys);
+            }
+        }
+        json!([])
+    }
+    #[allow(dead_code)]
+    pub(crate) fn editor(
+        &mut self,
+        instance: &str,
+        generation: u64,
+        action: &str,
+    ) -> Result<(), String> {
+        if !matches!(action, "open" | "close" | "focus") {
+            return Err("Invalid VST3 editor action".into());
+        }
+        let group = self
+            .groups
+            .iter_mut()
+            .find(|g| g.generation == generation && g.ready())
+            .ok_or("Stale VST3 host")?;
+        let index = group
+            .chain
+            .devices
+            .iter()
+            .position(|d| d.instance == instance)
+            .ok_or("Unknown VST3 instance")?;
+        match group.worker.editor(index, action) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("VST3 editor unavailable".into()),
+            Err(e) => {
+                group.worker.map.fail();
+                Err(e)
+            }
+        }
+    }
+
+    fn resolve(
+        &self,
+        p: &Project,
+        states: &Index,
+        manager: &Manager,
+        id: &str,
+        isolated: bool,
+    ) -> Result<Chain, String> {
+        let (track, pos, _, device) = p
+            .plugin_devices()
+            .find(|(_, _, _, d)| d.instance_id == id)
+            .ok_or("Unknown VST3 device")?;
+        if device.bypassed {
+            return Err("Enable the VST3 device before starting".into());
+        }
+        let free = |i: usize| {
+            track.inserts[i].device.as_ref().is_some_and(|d| {
+                !d.bypassed && !self.groups.iter().any(|g| g.chain.contains(&d.instance_id))
+            })
+        };
+        if !free(pos) {
+            return Err("VST3 instance already hosted".into());
+        }
+        let (mut start, mut end) = (pos, pos + 1);
+        if !isolated {
+            while start > 0 && free(start - 1) {
+                start -= 1
+            }
+            while end < track.inserts.len() && free(end) {
+                end += 1
+            }
+        }
+        let mut devices = vec![];
+        let mut total = 0;
+        for position in start..end {
+            let slot = &track.inserts[position];
+            let d = slot.device.as_ref().unwrap();
+            let hash = d
+                .fingerprint
+                .as_ref()
+                .ok_or("Pin the exact VST3 binary fingerprint first")?;
+            let module = manager
+                .catalog
+                .modules
+                .iter()
+                .find(|m| {
+                    m.error.is_none()
+                        && m.fingerprint.as_ref() == Some(hash)
+                        && m.classes.iter().any(|c| c.cid == d.class_id)
+                })
+                .filter(|_| {
+                    manager.catalog.discovered
+                        && manager.catalog.error.is_none()
+                        && manager.job.is_none()
+                })
+                .ok_or("Discover the pinned VST3 processor first")?;
+            let state = states.get(&d.instance_id).cloned();
+            if let Some(s) = &state {
+                if s.plugin != d.plugin_id() || s.version != 1 {
+                    return Err("Unsupported VST3 state identity or version".into());
+                }
+                total += s.component.len() + s.controller.as_ref().map_or(0, |k| k.len());
+                if total > 256 * 1024 * 1024 {
+                    return Err("VST3 chain snapshots exceed 256 MiB".into());
+                }
+            }
+            devices.push(Device {
+                instance: d.instance_id.clone(),
+                class_id: d.class_id.clone(),
+                module_id: module.id.clone(),
+                fingerprint: hash.clone(),
+                path: module.path.clone(),
+                slot: slot.id.clone(),
+                position,
+                state,
+            });
+        }
+        Ok(Chain {
+            track: track.id.clone(),
+            devices,
+        })
+    }
+
+    pub(crate) fn request(
+        &mut self,
+        revision: u64,
+        p: &Project,
+        states: &Index,
+        manager: &Manager,
+        id: &str,
+        isolated: bool,
+        lang: Lang,
+    ) -> Result<(), String> {
+        if !available() {
+            return Err(UNAVAILABLE.into());
+        }
+        let chain = self.resolve(p, states, manager, id, isolated)?;
+        let devices = chain.devices.clone();
+        let decision = std::thread::Builder::new()
+            .name("vst3-permission".into())
+            .spawn(move || confirm(lang, &devices))
+            .map_err(|e| e.to_string())?;
+        self.approval = Some(Approval {
+            revision,
+            chain,
+            isolated,
+            instance: id.to_owned(),
+            decision,
+        });
+        self.error = None;
+        Ok(())
+    }
+    pub(crate) fn decided(&self) -> bool {
+        self.approval
+            .as_ref()
+            .is_some_and(|a| a.decision.is_finished())
+    }
+
+    pub(crate) fn launch(
+        &mut self,
+        valid: bool,
+        p: &Project,
+        states: &Index,
+        manager: &Manager,
+        rate: u32,
+        store: Store,
+    ) {
+        let Some(a) = self.approval.take() else {
+            return;
+        };
+        let start = || -> Result<Group, String> {
+            if !a.decision.join().unwrap_or(false) {
+                return Err("Local VST3 permission was not granted".into());
+            }
+            if !valid || self.resolve(p, states, manager, &a.instance, a.isolated)? != a.chain {
+                return Err("VST3 request changed while awaiting approval".into());
+            }
+            let generation = rand::random_range(1..1u64 << 53);
+            let worker = ipc::Worker::start(generation, rate, &a.chain.devices, store)?;
+            Ok(Group {
+                generation,
+                chain: a.chain,
+                rate,
+                worker,
+            })
+        };
+        match start() {
+            Ok(g) => self.groups.push(g),
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    pub(crate) fn poll(&mut self, p: &Project) -> bool {
+        let mut changed = false;
+        self.groups.retain_mut(|g| {
+            let starting = g.worker.infos.is_empty();
+            match g.worker.poll() {
+                Ok(()) => {
+                    changed |= starting && g.ready();
+                    true
+                }
+                Err(e) => {
+                    self.error = Some(e);
+                    self.missed = self
+                        .missed
+                        .saturating_add(g.worker.map.misses.load(Ordering::Relaxed));
+                    changed = true;
+                    false
+                }
+            }
+        });
+        if changed {
+            self.validate_groups(p);
+        }
+        changed
+    }
+
+    pub(crate) fn stop(&mut self, id: &str, generation: Option<u64>) -> Result<(), String> {
+        if generation.is_none() && self.approval.as_ref().is_some_and(|a| a.chain.contains(id)) {
+            self.approval = None;
+            return Ok(());
+        }
+        let index = self
+            .groups
+            .iter()
+            .position(|g| g.chain.contains(id) && generation.is_none_or(|n| n == g.generation))
+            .ok_or("Unknown or stale VST3 worker")?;
+        self.groups.remove(index);
+        Ok(())
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn confirm(lang: Lang, devices: &[Device]) -> bool {
+    use windows_sys::{Win32::UI::WindowsAndMessaging::*, w};
+    let request = "Run this VST3 chain once with your Windows account privileges? Only approve trusted code. This is not a sandbox. Editor access requires separate approval.";
+    let translations: Value = serde_json::from_str(include_str!(
+        "../../../../assets/locales/plugins.zh-CN.json"
+    ))
+    .unwrap();
+    let mut message = if lang == Lang::Zh {
+        translations[request].as_str().unwrap_or(request)
+    } else {
+        request
+    }
+    .to_owned();
+    for d in devices {
+        let path = d
+            .path
+            .chars()
+            .flat_map(char::escape_debug)
+            .collect::<String>()
+            .replace("\\\\", "\\");
+        message.push_str(&format!(
+            "\n\n{}  {}\n{}\nSHA-256  {}",
+            d.instance, d.class_id, path, d.fingerprint
+        ));
+    }
+    let text: Vec<_> = message.encode_utf16().chain([0]).collect();
+    // SAFETY: the OS dialog borrows this buffer only for its synchronous lifetime.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            w!("Velto · VST3"),
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND,
+        ) == IDYES
+    }
+}
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn confirm(_: Lang, _: &[Device]) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests;

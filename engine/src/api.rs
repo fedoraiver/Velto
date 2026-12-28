@@ -6,6 +6,13 @@ use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginHostAction {
+    Start,
+    Stop,
+}
+
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InputSource {
@@ -317,6 +324,24 @@ pub enum Command {
         description = "List ordered offline VST3 devices, unplaced snapshots and retained presets with revision, identity, bypass and discovery status. Never scans, grants access or runs plugin code."
     )]
     ListPluginDevices {},
+    #[schemars(
+        description = "Read session-only VST3 worker metadata, native and pipeline latency in frames, missed deadlines and faults. No loading, file scan or editor access."
+    )]
+    ListPluginHosts {},
+    #[schemars(
+        description = "Request a locally confirmed Windows x64 VST3 chain or stop its worker. Start is asynchronous. Poll list_plugin_hosts until busy is false. No project or history changes. Local GUI and CLI requests only."
+    )]
+    ControlPluginHost {
+        revision: u64,
+        action: PluginHostAction,
+        #[schemars(description = "Placed, enabled instance ID from list_plugin_devices.")]
+        instance: String,
+        #[serde(default)]
+        #[schemars(description = "Start only this instance instead of its contiguous chain.")]
+        isolated: bool,
+        #[schemars(description = "Optional guard against stopping a replacement generation.")]
+        generation: Option<u64>,
+    },
     #[schemars(
         description = "Edit one offline VST3 device in a single undo step. Add a class on a track, place an unplaced state, move, copy, replace, delete, bypass or recall a preset. No loading or GUI approval. Use a separate transaction for this operation."
     )]

@@ -253,6 +253,7 @@ impl Input {
                 batch.push(Event::Start(
                     slot,
                     Voice {
+                        channel: input.channel.unwrap_or(1).saturating_sub(1),
                         track: TrackId::new(track),
                         route: None,
                         note,

@@ -1,4 +1,5 @@
 {
+  "Run this VST3 chain once with your Windows account privileges? Only approve trusted code. This is not a sandbox. Editor access requires separate approval.": "是否以你的 Windows 账户权限运行本次 VST3 插件链？请仅批准可信代码。独立进程并非沙箱。打开编辑器需要单独授权。",
   "Plug-ins": "插件",
   "Discover plug-ins": "查找插件",
   "Refresh list": "刷新列表",

@@ -1,0 +1,350 @@
+//! Two single-producer/single-consumer rings. Only the device callback and
+//! its worker exchange frames. Control threads allocate and retire the mapping.
+use std::{
+    cell::UnsafeCell,
+    sync::{
+        Arc,
+        atomic::{
+            AtomicBool, AtomicU32, AtomicU64,
+            Ordering::{Acquire, Relaxed, Release},
+        },
+    },
+};
+pub(crate) const FRAMES: usize = 128;
+pub(crate) const NOTES: usize = 256;
+pub(super) const LEAD: usize = 1024;
+const SLOTS: usize = 64;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Note {
+    pub offset: u32,
+    pub id: i32,
+    pub key: u8,
+    pub velocity: u8,
+    pub channel: u8,
+    pub on: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Block {
+    pub project: i64,
+    pub continuous: i64,
+    pub tempo: f64,
+    pub quarter: f64,
+    pub bar: f64,
+    pub cycle_start: f64,
+    pub cycle_end: f64,
+    pub numerator: u32,
+    pub denominator: u32,
+    pub playing: u32,
+    pub cycling: u32,
+    pub frames: u32,
+    pub count: u32,
+    pub notes: [Note; NOTES],
+    pub samples: [[f32; 2]; FRAMES],
+}
+const _: () = assert!(size_of::<Block>() == 4176);
+
+impl Default for Block {
+    fn default() -> Self {
+        // SAFETY: the ABI contains only integer and floating point scalars.
+        unsafe { std::mem::zeroed() }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Packet {
+    generation: u64,
+    plan: u64,
+    block: Block,
+}
+
+impl Packet {
+    fn valid(&self, generation: u64) -> bool {
+        let b = &self.block;
+        self.generation == generation
+            && b.continuous >= 0
+            && b.continuous <= i64::MAX - FRAMES as i64
+            && (1..=FRAMES as u32).contains(&b.frames)
+            && b.count <= NOTES as u32
+            && b.notes[..b.count as usize].iter().all(|e| {
+                e.offset < b.frames
+                    && e.on <= 1
+                    && e.key < 128
+                    && e.channel < 16
+                    && e.velocity < 128
+            })
+    }
+}
+
+#[repr(C, align(64))]
+struct Ring {
+    write: AtomicU32,
+    read: AtomicU32,
+    slots: [UnsafeCell<Packet>; SLOTS],
+}
+
+impl Ring {
+    fn push(&self, p: &Packet) -> bool {
+        let w = self.write.load(Relaxed);
+        if w.wrapping_sub(self.read.load(Acquire)) >= SLOTS as u32 {
+            return false;
+        }
+        // SAFETY: the sole producer owns this slot until the release store.
+        unsafe { self.slots[w as usize % SLOTS].get().write(*p) };
+        self.write.store(w.wrapping_add(1), Release);
+        true
+    }
+
+    fn pop(&self) -> Option<Packet> {
+        let r = self.read.load(Relaxed);
+        let n = self.write.load(Acquire).wrapping_sub(r);
+        if n == 0 || n > SLOTS as u32 {
+            return None;
+        }
+        // SAFETY: only this consumer can return the acquired slot. Copy the
+        // entire fixed-size packet before validating any external counts.
+        let p = unsafe { self.slots[r as usize % SLOTS].get().read() };
+        self.read.store(r.wrapping_add(1), Release);
+        Some(p)
+    }
+}
+
+#[repr(C)]
+struct Shared {
+    inputs: Ring,
+    outputs: Ring,
+    plan: AtomicU64,
+    fault: AtomicU32,
+}
+
+pub(super) struct Mapping {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    ptr: std::ptr::NonNull<Shared>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    _section: std::os::windows::io::OwnedHandle,
+    pub(super) active: AtomicBool,
+    pub(super) misses: AtomicU64,
+    serial: AtomicU64,
+}
+
+// SAFETY: process-shared fields use naturally aligned x64 atomics or slots
+// exclusively transferred by the two rings. The last Arc unmaps the view.
+unsafe impl Send for Mapping {}
+unsafe impl Sync for Mapping {}
+
+impl Mapping {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) fn open(scope: &str, create: bool) -> Result<Arc<Self>, String> {
+        use windows_sys::Win32::{Foundation::*, System::Memory::*};
+        let name: Vec<_> = format!("Local\\VeltoVST3_{scope}")
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let size = size_of::<Shared>();
+        // SAFETY: a new page-file mapping is zero-filled (empty rings), page
+        // aligned and is never reopened for another endpoint or generation.
+        let (ptr, section) = unsafe {
+            use std::os::windows::io::{FromRawHandle, OwnedHandle};
+            let handle = if create {
+                let h = CreateFileMappingW(
+                    INVALID_HANDLE_VALUE,
+                    std::ptr::null(),
+                    PAGE_READWRITE,
+                    0,
+                    size as u32,
+                    name.as_ptr(),
+                );
+                if !h.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+                    CloseHandle(h);
+                    return Err("Duplicate VST3 mapping".into());
+                }
+                h
+            } else {
+                OpenFileMappingW(FILE_MAP_WRITE, 0, name.as_ptr())
+            };
+            if handle.is_null() {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            // The name must stay open until the child has mapped its view.
+            let section = OwnedHandle::from_raw_handle(handle);
+            let view = MapViewOfFile(handle, FILE_MAP_WRITE, 0, 0, size);
+            let ptr = std::ptr::NonNull::new(view.Value.cast::<Shared>())
+                .ok_or("Cannot map VST3 buffers")?;
+            if create {
+                std::ptr::write_bytes(ptr.as_ptr(), 0, 1)
+            }
+            (ptr, section)
+        };
+        Ok(Arc::new(Self {
+            ptr,
+            _section: section,
+            active: AtomicBool::new(true),
+            misses: AtomicU64::new(0),
+            serial: AtomicU64::new(1),
+        }))
+    }
+
+    fn data(&self) -> &Shared {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        // SAFETY: this borrow keeps the mapping alive.
+        unsafe {
+            self.ptr.as_ref()
+        }
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        unreachable!("VST3 mappings require Windows x64")
+    }
+
+    pub(super) fn healthy(&self) -> bool {
+        self.active.load(Acquire) && self.data().fault.load(Acquire) == 0
+    }
+
+    pub(super) fn fail(&self) {
+        self.data().fault.store(1, Release)
+    }
+
+    pub(super) fn endpoint(self: &Arc<Self>, generation: u64, instrument: bool) -> Endpoint {
+        Endpoint {
+            map: self.clone(),
+            generation,
+            instrument,
+            plan: self.serial.fetch_add(1, Relaxed),
+            position: 0,
+            pending: None,
+            late: 0,
+        }
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64", not(test)))]
+    pub(super) fn consume(&self, generation: u64, mut run: impl FnMut(&mut Block) -> bool) -> bool {
+        let Some(mut packet) = self.data().inputs.pop() else {
+            return false;
+        };
+        if packet.plan != self.data().plan.load(Acquire) {
+            return true;
+        }
+        if !packet.valid(generation)
+            || !run(&mut packet.block)
+            || !self.data().outputs.push(&packet)
+        {
+            self.fail();
+        }
+        true
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Memory::*;
+        // SAFETY: no plan or processing thread retains this mapping.
+        unsafe {
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: self.ptr.as_ptr().cast(),
+            });
+        }
+    }
+}
+
+pub(crate) struct Endpoint {
+    map: Arc<Mapping>,
+    generation: u64,
+    plan: u64,
+    position: i64,
+    pending: Option<Packet>,
+    late: usize,
+    pub(crate) instrument: bool,
+}
+
+impl Endpoint {
+    pub(crate) fn fail(&self) {
+        self.map.fail()
+    }
+
+    /// The caller has already supplied aligned dry frames or silence. Read
+    /// only the due range, even when request and response fragments differ.
+    pub(crate) fn exchange(&mut self, mut block: Block, out: &mut [[f32; 2]]) {
+        if !self.map.healthy() {
+            return;
+        }
+        block.frames = out.len() as u32;
+        block.continuous = self.position;
+        // Publish only from the active reader at a plan boundary. Preparing
+        // another graph on the control thread cannot invalidate this one.
+        if self.position == 0 {
+            self.map.data().plan.store(self.plan, Release);
+        }
+        let start = self.position - LEAD as i64;
+        self.position += out.len() as i64;
+        let stop = start + out.len() as i64;
+        if !self.map.data().inputs.push(&Packet {
+            generation: self.generation,
+            plan: self.plan,
+            block,
+        }) {
+            // Losing a request may lose a release. Retire this generation.
+            self.map.misses.fetch_add(1, Relaxed);
+            self.fail();
+            return;
+        }
+        let mut cursor = start.max(0);
+        for _ in 0..SLOTS {
+            if cursor >= stop && self.pending.is_some() {
+                break;
+            }
+            let Some(p) = self
+                .pending
+                .take()
+                .or_else(|| self.map.data().outputs.pop())
+            else {
+                break;
+            };
+            if !p.valid(self.generation) {
+                self.fail();
+                return;
+            }
+            if p.plan != self.plan {
+                continue;
+            }
+            let begin = p.block.continuous;
+            let end = begin + i64::from(p.block.frames);
+            if end > self.position {
+                self.fail();
+                return;
+            }
+            if end <= cursor {
+                continue;
+            }
+            if cursor >= stop || begin > cursor {
+                self.pending = Some(p);
+                break;
+            }
+            let until = stop.min(end);
+            let src = &p.block.samples[(cursor - begin) as usize..(until - begin) as usize];
+            if !src.iter().flatten().all(|x| x.is_finite()) {
+                self.fail();
+                return;
+            }
+            if self.map.healthy() {
+                out[(cursor - start) as usize..(until - start) as usize].copy_from_slice(src);
+            }
+            cursor = until;
+            if end > stop {
+                self.pending = Some(p);
+                break;
+            }
+        }
+        if cursor < stop {
+            self.map.misses.fetch_add(1, Relaxed);
+            self.late += (stop - cursor) as usize;
+            if self.late >= LEAD * 4 {
+                self.fail()
+            }
+        } else {
+            self.late = 0
+        }
+    }
+}

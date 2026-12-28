@@ -1,0 +1,463 @@
+//! Private, length-delimited control pipe. One outstanding call per endpoint.
+//! The bounded reply deadline covers writes as well as reads.
+use super::{Device, Info, shared::Mapping};
+use crate::plugin_state::{Snapshot, StateRef, resources::Store};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{
+    io::{self, Read, Write},
+    os::windows::process::CommandExt,
+    process::{Child, Command, Stdio},
+    sync::{Arc, atomic::Ordering, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+const VERSION: u32 = 1;
+const LIMIT: usize = 1024 * 1024;
+const START: Duration = Duration::from_secs(12);
+const DEADLINE: Duration = Duration::from_secs(2);
+const PING: Duration = Duration::from_millis(100);
+
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+struct Token {
+    version: u32,
+    scope: String,
+    generation: u64,
+    seq: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+enum Call {
+    Start {
+        rate: u32,
+        devices: Vec<Device>,
+    },
+    Idle,
+    Editor {
+        index: usize,
+        action: String,
+    },
+    Stop,
+    #[cfg(test)]
+    Stall,
+    #[cfg(test)]
+    Exit,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Response {
+    infos: Vec<Info>,
+    accepted: bool,
+}
+type Reply = Result<Response, String>;
+type Wire = (Token, Reply);
+
+fn write_frame(w: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
+    let data = serde_json::to_vec(value)?;
+    if data.len() > LIMIT {
+        return Err(io::Error::other("VST3 control message too large"));
+    }
+    w.write_all(&(data.len() as u32).to_le_bytes())?;
+    w.write_all(&data)?;
+    w.flush()
+}
+
+fn read_frame<T: DeserializeOwned>(r: &mut impl Read) -> io::Result<T> {
+    let mut size = [0; 4];
+    r.read_exact(&mut size)?;
+    let size = u32::from_le_bytes(size) as usize;
+    if !(1..=LIMIT).contains(&size) {
+        return Err(io::Error::other("Invalid VST3 frame length"));
+    }
+    let mut bytes = vec![0; size];
+    r.read_exact(&mut bytes)?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn read_snapshot(r: &mut impl Read, reference: &StateRef) -> io::Result<Snapshot> {
+    let mut component = vec![0; reference.component.len()];
+    r.read_exact(&mut component)?;
+    let mut controller = reference.controller.as_ref().map(|key| vec![0; key.len()]);
+    if let Some(data) = &mut controller {
+        r.read_exact(data)?
+    }
+    let state = Snapshot {
+        component,
+        controller,
+    };
+    if StateRef::capture(&reference.plugin, reference.version, &state).as_ref() != Ok(reference) {
+        return Err(io::Error::other("VST3 snapshot changed"));
+    }
+    Ok(state)
+}
+
+fn transfer(
+    mut w: impl Write,
+    mut r: impl Read,
+    store: Store,
+    incoming: mpsc::Receiver<(Token, Call)>,
+    outgoing: mpsc::Sender<Wire>,
+) -> io::Result<()> {
+    #[cfg(test)]
+    {
+        // The test harness writes a banner before invoking the child fixture.
+        let mut marker = [0; 4];
+        for _ in 0..1024 {
+            marker.rotate_left(1);
+            r.read_exact(&mut marker[3..])?;
+            if marker == *b"VTH1" {
+                break;
+            }
+        }
+        if marker != *b"VTH1" {
+            return Err(io::Error::other("Missing fixture banner"));
+        }
+    }
+    for (token, call) in incoming {
+        write_frame(&mut w, &(&token, &call))?;
+        if let Call::Start { devices, .. } = &call {
+            for device in devices {
+                if let Some(reference) = &device.state {
+                    let state = reference.load(&store)?;
+                    w.write_all(&state.component)?;
+                    if let Some(bytes) = state.controller {
+                        w.write_all(&bytes)?
+                    }
+                }
+            }
+            w.flush()?;
+        }
+        if matches!(call, Call::Stop) {
+            break;
+        }
+        let response = read_frame(&mut r)?;
+        if outgoing.send(response).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub(super) struct Worker {
+    child: Child,
+    tx: mpsc::SyncSender<(Token, Call)>,
+    rx: mpsc::Receiver<Wire>,
+    token: Token,
+    pub(super) map: Arc<Mapping>,
+    pub(super) infos: Vec<Info>,
+    count: usize,
+    deadline: Option<Instant>,
+    next: Instant,
+}
+
+impl Worker {
+    pub(super) fn start(
+        generation: u64,
+        rate: u32,
+        devices: &[Device],
+        store: Store,
+    ) -> Result<Self, String> {
+        let scope = format!("{:032x}", rand::random::<u128>());
+        let map = Mapping::open(&scope, true)?;
+        let token = Token {
+            version: VERSION,
+            scope,
+            generation,
+            seq: 0,
+        };
+        let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+        #[cfg(not(test))]
+        cmd.arg("--vst3-host");
+        #[cfg(test)]
+        cmd.args([
+            "--exact",
+            "plugins::host::ipc::fixture",
+            "--ignored",
+            "--nocapture",
+        ]);
+        let mut child = cmd
+            .creation_flags(0x08000000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let input = child.stdin.take().unwrap();
+        let output = child.stdout.take().unwrap();
+        let (tx, incoming) = mpsc::sync_channel(1);
+        let (outgoing, rx) = mpsc::channel();
+        let mut worker = Self {
+            child,
+            tx,
+            rx,
+            token,
+            map,
+            infos: vec![],
+            count: devices.len(),
+            deadline: None,
+            next: Instant::now(),
+        };
+        thread::Builder::new()
+            .name("vst3-control".into())
+            .spawn(move || {
+                let _ = transfer(input, output, store, incoming, outgoing);
+            })
+            .map_err(|e| e.to_string())?;
+        worker.send(
+            Call::Start {
+                rate,
+                devices: devices.to_vec(),
+            },
+            START,
+        )?;
+        Ok(worker)
+    }
+
+    fn send(&mut self, call: Call, timeout: Duration) -> Result<(), String> {
+        if self.deadline.is_some() {
+            return Err("VST3 control channel busy".into());
+        }
+        self.tx
+            .try_send((self.token.clone(), call))
+            .map_err(|_| "VST3 control pipe closed")?;
+        self.deadline = Some(Instant::now() + timeout);
+        Ok(())
+    }
+
+    fn accept(&mut self, (token, result): Wire) -> Result<bool, String> {
+        if token != self.token || self.deadline.is_none_or(|d| Instant::now() >= d) {
+            return Err("Expired or stale VST3 reply".into());
+        }
+        let Response {
+            mut infos,
+            accepted,
+        } = result?;
+        if infos.len() != self.count
+            || infos.iter().enumerate().any(|(i, s)| {
+                s.latency_frames > 16_384
+                    || (s.instrument && i != 0)
+                    || s.keys.len() > 32
+                    || self.infos.get(i).is_some_and(|old| {
+                        old.latency_frames != s.latency_frames || old.instrument != s.instrument
+                    })
+            })
+        {
+            return Err("Invalid or changed VST3 chain configuration".into());
+        }
+        for (old, new) in self.infos.iter_mut().zip(&mut infos) {
+            if !new.editor_open {
+                new.keys.clear()
+            } else if new.keys.is_empty() {
+                new.keys = std::mem::take(&mut old.keys)
+            }
+        }
+        self.infos = infos;
+        self.token.seq += 1;
+        self.deadline = None;
+        self.next = Instant::now() + PING;
+        Ok(accepted)
+    }
+
+    fn wait(&mut self) -> Result<bool, String> {
+        let duration = self
+            .deadline
+            .unwrap()
+            .saturating_duration_since(Instant::now());
+        let reply = self
+            .rx
+            .recv_timeout(duration)
+            .map_err(|_| "VST3 timeout or broken pipe")?;
+        self.accept(reply)
+    }
+
+    pub(super) fn poll(&mut self) -> Result<(), String> {
+        if !self.map.healthy() {
+            return Err("VST3 worker stopped or lost synchronization".into());
+        }
+        if let Some(end) = self.deadline {
+            match self.rx.try_recv() {
+                Ok(reply) => {
+                    self.accept(reply)?;
+                }
+                Err(mpsc::TryRecvError::Empty) if Instant::now() < end => {}
+                Err(_) => return Err("VST3 control timeout or invalid response".into()),
+            }
+        } else if self.child.try_wait().map_err(|e| e.to_string())?.is_some() {
+            return Err("VST3 worker exited unexpectedly".into());
+        } else if Instant::now() >= self.next {
+            self.send(Call::Idle, DEADLINE)?
+        }
+        Ok(())
+    }
+
+    pub(super) fn editor(&mut self, index: usize, action: &str) -> Result<bool, String> {
+        if self.deadline.is_some() {
+            self.wait()?;
+        }
+        self.send(
+            Call::Editor {
+                index,
+                action: action.into(),
+            },
+            DEADLINE,
+        )?;
+        self.wait()
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.map.active.store(false, Ordering::Release);
+        if self.deadline.is_some()
+            && !self.infos.is_empty()
+            && let Ok(reply) = self.rx.recv_timeout(Duration::from_millis(30))
+        {
+            let _ = self.accept(reply);
+        }
+        if self.deadline.is_none() && self.tx.try_send((self.token.clone(), Call::Stop)).is_ok() {
+            let end = Instant::now() + Duration::from_millis(150);
+            while Instant::now() < end {
+                if matches!(self.child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(3));
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub(crate) fn child() -> Result<(), String> {
+    use windows_sys::Win32::System::{Com::*, Diagnostics::Debug::*};
+    // SAFETY: only the private worker's owning thread initializes the UI apartment.
+    unsafe {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        if CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) < 0 {
+            return Err("Cannot initialize VST3 apartment".into());
+        }
+    }
+    let result = serve().map_err(|e| e.to_string());
+    // SAFETY: serve has torn down all controller and view bindings.
+    unsafe { CoUninitialize() }
+    result
+}
+
+fn serve() -> io::Result<()> {
+    let mut input = io::stdin();
+    let mut output = io::stdout();
+    #[cfg(test)]
+    {
+        output.write_all(b"VTH1")?;
+        output.flush()?;
+    }
+    let (mut token, start): (Token, Call) = read_frame(&mut input)?;
+    let Call::Start { rate, devices } = start else {
+        return Err(io::Error::other("Missing VST3 start"));
+    };
+    if token.version != VERSION
+        || token.seq != 0
+        || token.scope.len() != 32
+        || !token.scope.bytes().all(|c| c.is_ascii_hexdigit())
+        || !(1..=16).contains(&devices.len())
+        || !(1..=768000).contains(&rate)
+    {
+        return Err(io::Error::other("Invalid VST3 handshake"));
+    }
+    let map = Mapping::open(&token.scope, false).map_err(io::Error::other)?;
+    let mut states = vec![];
+    for d in &devices {
+        states.push(
+            d.state
+                .as_ref()
+                .map(|reference| read_snapshot(&mut input, reference))
+                .transpose()?,
+        );
+    }
+    let mut rack = match super::worker::Rack::new(&devices, states, rate) {
+        Ok(r) => r,
+        Err(e) => return write_frame(&mut output, &(token, Reply::Err(e))),
+    };
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        while let Ok(message) = read_frame::<(Token, Call)>(&mut input) {
+            if tx.send(message).is_err() {
+                break;
+            }
+        }
+    });
+    #[cfg(not(test))]
+    let generation = token.generation;
+    #[cfg(not(test))]
+    let mut processors = rack.processors();
+    thread::scope(|scope| {
+        #[cfg(test)]
+        let _ = scope;
+        #[cfg(not(test))]
+        {
+            let running = map.clone();
+            scope.spawn(move || {
+                while running.healthy() {
+                    if !running.consume(generation, |b| processors.iter_mut().all(|p| p.process(b)))
+                    {
+                        thread::sleep(Duration::from_micros(150));
+                    }
+                }
+                for processor in &mut processors {
+                    processor.stop()
+                }
+            });
+        }
+        let result = (|| {
+            let mut accepted = true;
+            loop {
+                let reply = rack.inspect().map(|infos| Response { infos, accepted });
+                write_frame(&mut output, &(&token, &reply))?;
+                if reply.is_err() {
+                    return Ok(());
+                }
+                token.seq += 1;
+                let (request, call) = loop {
+                    rack.pump();
+                    match rx.recv_timeout(Duration::from_millis(5)) {
+                        Ok(pair) => break pair,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                        Err(_) => {
+                            if !map.healthy() {
+                                return Ok(());
+                            }
+                        }
+                    }
+                };
+                if request != token {
+                    return Err(io::Error::other("Invalid VST3 control sequence"));
+                }
+                accepted = match call {
+                    Call::Idle => true,
+                    Call::Editor { index, action } => rack.editor(index, &action),
+                    Call::Stop => return Ok(()),
+                    Call::Start { .. } => return Err(io::Error::other("Duplicate VST3 start")),
+                    #[cfg(test)]
+                    Call::Stall => {
+                        thread::sleep(Duration::from_secs(30));
+                        false
+                    }
+                    #[cfg(test)]
+                    Call::Exit => return Ok(()),
+                };
+            }
+        })();
+        map.active.store(false, Ordering::Release);
+        result
+    })
+}
+
+#[test]
+#[ignore = "Private silent worker fixture"]
+fn fixture() {
+    child().unwrap()
+}
+
+#[cfg(test)]
+mod tests;

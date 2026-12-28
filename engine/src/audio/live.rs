@@ -27,6 +27,7 @@ impl TrackId {
 
 #[derive(Clone, Copy)]
 struct Voice {
+    channel: u8,
     track: TrackId,
     route: Option<usize>,
     note: Note,
@@ -127,17 +128,18 @@ impl Voices {
         if let Some(monitor) = self.monitor.output_buffer_mut() {
             monitor.render(frames, channels);
         }
-        for slot in &mut self.slots {
+        for (id, slot) in self.slots.iter_mut().enumerate() {
             let Some(voice) = slot else { continue };
             let count = (voice.note.end - voice.age).min(frames as u64) as usize;
             if let Some(route) = voice.route {
-                for (i, frame) in channels[route].input(frames)[..count]
-                    .iter_mut()
-                    .enumerate()
-                {
-                    let value = voice.note.sample(voice.age + i as u64, rate) * voice.note.gain;
-                    frame[0] += value;
-                    frame[1] += value;
+                let channel = &mut channels[route];
+                let native = channel.live_note(id, voice.channel, voice.note, voice.age == 0);
+                if !native {
+                    for (i, frame) in channel.input(frames)[..count].iter_mut().enumerate() {
+                        let value = voice.note.sample(voice.age + i as u64, rate) * voice.note.gain;
+                        frame[0] += value;
+                        frame[1] += value;
+                    }
                 }
             }
             voice.age += count as u64;

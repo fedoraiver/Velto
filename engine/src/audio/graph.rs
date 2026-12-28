@@ -3,7 +3,13 @@
 //! until the entire playback plan is replaced.
 use super::{Click, MAX_VOICES, Note, Project, Status, live};
 use crate::model::{Routing, Track, routing::Tap};
+use crate::plugins::host::{
+    Plan,
+    shared::{Block, Endpoint},
+};
 use std::collections::BTreeMap;
+mod hosted;
+use hosted::{Clock, Midi};
 
 pub(super) const BLOCK: usize = 128;
 pub(super) type Stereo = [f32; 2];
@@ -64,6 +70,7 @@ impl Instrument {
 
 pub(super) struct Channel {
     instrument: Instrument,
+    midi: Option<Box<Midi>>,
     buffer: Box<[Stereo; BLOCK]>,
     active: bool,
     gain: Stereo,
@@ -112,6 +119,7 @@ impl Delay {
 }
 
 struct Insert {
+    worker: Option<Box<Endpoint>>,
     key: Box<[Stereo; BLOCK]>,
     align: Delay,
     latency: Delay,
@@ -142,6 +150,7 @@ impl Channel {
             .iter()
             .zip(&timing.inserts)
             .map(|(slot, time)| Insert {
+                worker: None,
                 key: Box::new([[0.; 2]; BLOCK]),
                 align: Delay::new(time.main_delay),
                 latency: Delay::new(slot.latency_frames),
@@ -165,6 +174,7 @@ impl Channel {
             .collect();
         Self {
             instrument: Instrument::default(),
+            midi: None,
             buffer: Box::new([[0.; 2]; BLOCK]),
             active: false,
             gain,
@@ -191,6 +201,7 @@ impl Channel {
         rest: &mut [Channel],
         master: &mut [Stereo],
         peak: &mut Stereo,
+        clock: Option<&Clock>,
     ) {
         if !self.active && !self.buffered {
             return;
@@ -198,8 +209,29 @@ impl Channel {
         let frames = master.len();
         self.input(frames);
         let main = &mut self.buffer[..frames];
+        if let Some(midi) = &mut self.midi {
+            midi.finish()
+        }
         for slot in &mut self.inserts {
             slot.align.apply(main);
+            if let Some(worker) = &mut slot.worker {
+                let midi = self.midi.as_ref().unwrap();
+                if midi.overflow {
+                    worker.fail()
+                }
+                let mut block = Block::default();
+                clock.unwrap().fill(&mut block);
+                block.samples[..frames].copy_from_slice(main);
+                block.count = midi.count as u32;
+                block.notes[..midi.count].copy_from_slice(&midi.events[..midi.count]);
+                if worker.instrument {
+                    main.fill([0.; 2])
+                } else {
+                    slot.latency.apply(main)
+                }
+                worker.exchange(block, main);
+                continue;
+            }
             // An empty slot has a separate aligned key inlet and no effect.
             // Its reserved pipeline latency applies once, after the join.
             slot.latency.apply(main);
@@ -297,12 +329,22 @@ impl SerialSchedule {
         mut live: Option<&mut live::Voices>,
     ) {
         out.fill([0.; 2]);
+        if let Some(clock) = &mut nodes.clock {
+            clock.set(start, rate)
+        }
         for job in &self.jobs {
             match *job {
                 Job::Instrument(i) => {
                     let node = &mut nodes.channels[i];
                     for insert in &mut node.inserts {
                         insert.key[..out.len()].fill([0.; 2]);
+                    }
+                    if let Some(midi) = &mut node.midi {
+                        midi.begin(start, out.len(), &node.instrument);
+                        if midi.instrument {
+                            node.active = false;
+                            continue;
+                        }
                     }
                     node.active = start.is_some_and(|start| {
                         node.instrument
@@ -323,7 +365,13 @@ impl SerialSchedule {
                 Job::Channel(i) => {
                     let (done, rest) = nodes.channels.split_at_mut(i + 1);
                     let node = &mut done[i];
-                    node.process(i, rest, out, &mut nodes.peaks[node.track]);
+                    node.process(
+                        i,
+                        rest,
+                        out,
+                        &mut nodes.peaks[node.track],
+                        nodes.clock.as_deref(),
+                    );
                 }
                 Job::Master => nodes.master.render(start, rate, out),
             }
@@ -333,6 +381,7 @@ impl SerialSchedule {
 
 #[derive(Default)]
 struct Nodes {
+    clock: Option<Box<Clock>>,
     channels: Vec<Channel>,
     master: Master,
     peaks: Vec<Stereo>,
@@ -422,6 +471,7 @@ impl Graph {
         let schedule = SerialSchedule::compile(&channels);
         Self {
             nodes: Nodes {
+                clock: None,
                 channels,
                 master,
                 peaks: vec![[0.; 2]; p.tracks.len()],
@@ -450,6 +500,9 @@ impl Graph {
 
     pub(super) fn rewind(&mut self) {
         for node in &mut self.nodes.channels {
+            if let Some(midi) = &mut node.midi {
+                midi.rewind = true
+            }
             for voice in &mut node.instrument.voices {
                 voice.next = voice.loop_next;
             }

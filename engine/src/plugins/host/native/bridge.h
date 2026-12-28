@@ -32,6 +32,7 @@ struct Api {
     int32_t (*create)(const char*, const char*, uint32_t, State, State, void**);
     int32_t (*inspect)(void*, Status*);
     int32_t (*editor)(void*, uint32_t);
+    // A null block ends processing on the processing thread before release.
     int32_t (*process)(void*, Block*);
     void (*release)(void*);
     void (*pump)();
