@@ -98,9 +98,21 @@ impl<'a> Text<'a> {
     }
 }
 
-// The first token and the last argument on unquoted commands end before a comment.
+// A quoted CLAP descriptor or file name can itself contain "//".
 fn code(line: &str) -> &str {
-    line.split_once("//").map_or(line, |(head, _)| head).trim()
+    let mut quoted = false;
+    let mut chars = line.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' if quoted => {
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            '/' if !quoted && line[i..].starts_with("//") => return line[..i].trim(),
+            _ => (),
+        }
+    }
+    line.trim()
 }
 
 fn project_position(project: &Project, start: f64) -> String {

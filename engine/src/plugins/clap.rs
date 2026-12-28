@@ -1,0 +1,165 @@
+//! CLAP 1.x Windows x64 entry and factory ABI (free-audio/clap, include/clap).
+//! Only the scanner and the approved hosting child can open a module.
+use super::{MAX_CLASSES, PluginClass, PluginFormat, Scan, valid};
+use std::{
+    ffi::{CString, c_char, c_void},
+    os::windows::ffi::OsStrExt,
+    path::Path,
+    ptr::null_mut,
+};
+use windows_sys::Win32::{
+    Foundation::{FreeLibrary, HMODULE},
+    System::LibraryLoader::*,
+};
+
+#[repr(C)]
+struct Entry {
+    version: [u32; 3],
+    init: Option<unsafe extern "C" fn(*const c_char) -> bool>,
+    deinit: Option<unsafe extern "C" fn()>,
+    factory: Option<unsafe extern "C" fn(*const c_char) -> *const Factory>,
+}
+
+#[repr(C)]
+struct Factory {
+    count: Option<unsafe extern "C" fn(*const Factory) -> u32>,
+    get: Option<unsafe extern "C" fn(*const Factory, u32) -> *const Descriptor>,
+    create:
+        Option<unsafe extern "C" fn(*const Factory, *const c_void, *const c_char) -> *const c_void>,
+}
+
+#[repr(C)]
+struct Descriptor {
+    version: [u32; 3],
+    id: *const c_char,
+    name: *const c_char,
+    vendor: *const c_char,
+    url: *const c_char,
+    manual_url: *const c_char,
+    support_url: *const c_char,
+    plugin_version: *const c_char,
+    description: *const c_char,
+    features: *const *const c_char,
+}
+
+const _: () = assert!(
+    size_of::<Entry>() == 40 && size_of::<Factory>() == 24 && size_of::<Descriptor>() == 88
+);
+
+pub(super) struct Module {
+    dll: HMODULE,
+    deinit: Option<unsafe extern "C" fn()>,
+    factory: *const Factory,
+}
+
+impl Drop for Module {
+    fn drop(&mut self) {
+        // SAFETY: only successful initialization installs the matching callback.
+        unsafe {
+            if let Some(deinit) = self.deinit {
+                deinit();
+            }
+            FreeLibrary(self.dll);
+        }
+    }
+}
+
+unsafe fn string(ptr: *const c_char) -> Result<String, String> {
+    if ptr.is_null() {
+        return Ok(String::new());
+    }
+    // SAFETY: descriptor strings are NUL-terminated until entry.deinit.
+    unsafe {
+        for len in 0..=256 {
+            if *ptr.add(len) == 0 {
+                return std::str::from_utf8(std::slice::from_raw_parts(ptr.cast(), len))
+                    .map(str::to_owned)
+                    .map_err(|_| "Invalid UTF-8 in CLAP descriptor".into());
+            }
+        }
+    }
+    Err("CLAP descriptor field exceeds 256 bytes".into())
+}
+
+impl Module {
+    pub(super) fn open(file: &Path) -> Result<Self, String> {
+        let path =
+            CString::new(file.to_str().ok_or("Invalid CLAP path")?).map_err(|e| e.to_string())?;
+        let wide: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: use the locked absolute file in this isolated process. clap_entry
+        // is an exported data symbol. Its pointers live until FreeLibrary.
+        unsafe {
+            let dll = LoadLibraryExW(
+                wide.as_ptr(),
+                null_mut(),
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            );
+            if dll.is_null() {
+                return Err(format!(
+                    "Cannot load CLAP module: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let mut module = Self {
+                dll,
+                deinit: None,
+                factory: std::ptr::null(),
+            };
+            let symbol =
+                GetProcAddress(dll, c"clap_entry".as_ptr().cast()).ok_or("Missing clap_entry")?;
+            let entry = &*(symbol as *const Entry);
+            if entry.version[0] != 1 {
+                return Err("Expected CLAP 1.x entry".into());
+            }
+            let deinit = entry.deinit.ok_or("Missing CLAP deinit")?;
+            if !(entry.init.ok_or("Missing CLAP init")?)(path.as_ptr()) {
+                return Err("CLAP initialization failed".into());
+            }
+            module.deinit = Some(deinit);
+            module.factory =
+                (entry.factory.ok_or("Missing CLAP get_factory")?)(c"clap.plugin-factory".as_ptr());
+            let factory = module.factory.as_ref().ok_or("Missing CLAP factory")?;
+            if factory.count.is_none() || factory.get.is_none() || factory.create.is_none() {
+                return Err("Incomplete CLAP factory".into());
+            }
+            Ok(module)
+        }
+    }
+
+    pub(super) fn scan(&self) -> Result<Scan, String> {
+        // SAFETY: the factory and descriptor fields are borrowed only while
+        // the module is initialized. Enumeration never creates an instance.
+        unsafe {
+            let factory = &*self.factory;
+            let count = factory.count.unwrap()(factory);
+            if count > MAX_CLASSES as u32 {
+                return Err("CLAP factory exceeds 4096 descriptors".into());
+            }
+            let mut classes = Vec::new();
+            let mut ids = std::collections::HashSet::new();
+            for index in 0..count {
+                let d = factory.get.unwrap()(factory, index)
+                    .as_ref()
+                    .ok_or("Missing CLAP descriptor")?;
+                let class = PluginClass {
+                    cid: string(d.id)?,
+                    name: string(d.name)?,
+                    vendor: string(d.vendor)?,
+                };
+                if d.version[0] != 1
+                    || !valid(PluginFormat::Clap, &class)
+                    || !ids.insert(class.cid.clone())
+                {
+                    return Err(format!(
+                        "Invalid, duplicate or incompatible CLAP descriptor at index {index}"
+                    ));
+                }
+                classes.push(class);
+            }
+            Ok(Scan {
+                classes,
+                discardable: false,
+            })
+        }
+    }
+}

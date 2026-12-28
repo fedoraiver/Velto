@@ -19,8 +19,8 @@ use windows_sys::w;
 #[path = "factory.rs"]
 mod factory;
 
-pub(super) fn default_roots() -> Vec<PathBuf> {
-    [FOLDERID_UserProgramFilesCommon, FOLDERID_ProgramFilesCommon]
+pub(super) fn default_roots() -> Vec<Root> {
+    let mut roots: Vec<_> = [FOLDERID_UserProgramFilesCommon, FOLDERID_ProgramFilesCommon]
         .iter()
         .filter_map(|id| {
             let mut raw = null_mut();
@@ -33,13 +33,27 @@ pub(super) fn default_roots() -> Vec<PathBuf> {
                         n += 1;
                     }
                     PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(raw, n)))
-                        .join("VST3")
                 });
                 CoTaskMemFree(raw.cast());
-                path.filter(|p| p.exists())
+                path
             }
         })
-        .collect()
+        .flat_map(|base| {
+            [
+                (base.join("VST3"), PluginFormat::Vst3),
+                (base.join("CLAP"), PluginFormat::Clap),
+            ]
+        })
+        .filter(|(p, _)| p.exists())
+        .collect();
+    if let Some(value) = std::env::var_os("CLAP_PATH") {
+        roots.extend(
+            std::env::split_paths(&value)
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| (p, PluginFormat::Clap)),
+        );
+    }
+    roots
 }
 
 fn wide(value: &OsStr) -> Vec<u16> {
@@ -61,7 +75,7 @@ pub(super) fn confirm(lang: Lang, module: Option<&PluginModule>) -> bool {
     let mut message = translate(if module.is_some() {
         "Trust this plug-in for one scan? Its code will run with your Windows account privileges in a separate process. This is not a sandbox."
     } else {
-        "Allow Velto to read the user and system VST3 folders and share discovery results with connected clients for this session? This will not run plug-in code."
+        "Allow Velto to read the user and system VST3 and CLAP folders and CLAP_PATH and share discovery results with connected clients for this session? This will not run plug-in code."
     });
     if let Some(m) = module {
         // Escape bidi controls so a filename cannot reorder the prompt.
@@ -82,7 +96,7 @@ pub(super) fn confirm(lang: Lang, module: Option<&PluginModule>) -> bool {
         MessageBoxW(
             null_mut(),
             text.as_ptr(),
-            w!("Velto · VST3"),
+            w!("Velto · Plug-ins"),
             MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND,
         ) == IDYES
     }
@@ -96,6 +110,7 @@ pub(super) fn probe(path: &Path, hash: &str) -> Result<Scan, String> {
 }
 
 fn launch(path: &Path, hash: &str, timeout: Duration) -> io::Result<Result<Scan, String>> {
+    let format = module_format(path).map_err(io::Error::other)?;
     // Anonymous files avoid waiting for an inherited pipe or blocking on a full stdout buffer.
     let mut input = tempfile::tempfile()?;
     serde_json::to_writer(&mut input, &(path, hash))?;
@@ -103,7 +118,7 @@ fn launch(path: &Path, hash: &str, timeout: Duration) -> io::Result<Result<Scan,
     let mut output = tempfile::tempfile()?;
     let mut command = Command::new(std::env::current_exe()?);
     #[cfg(not(test))]
-    command.arg("--vst3-probe");
+    command.arg("--plugin-probe");
     #[cfg(test)]
     command.args([
         "--exact",
@@ -121,13 +136,15 @@ fn launch(path: &Path, hash: &str, timeout: Duration) -> io::Result<Result<Scan,
     loop {
         match child.try_wait() {
             Ok(Some(exit)) if exit.success() => break,
-            Ok(Some(exit)) => return Ok(Err(format!("VST3 scanner exited unexpectedly ({exit})"))),
+            Ok(Some(exit)) => {
+                return Ok(Err(format!("Plug-in scanner exited unexpectedly ({exit})")));
+            }
             Ok(None) if start.elapsed() < timeout => thread::sleep(Duration::from_millis(15)),
             status => {
                 let _ = child.kill();
                 let _ = child.wait();
                 status?;
-                return Ok(Err("VST3 scanner timed out".into()));
+                return Ok(Err("Plug-in scanner timed out".into()));
             }
         }
     }
@@ -139,16 +156,30 @@ fn launch(path: &Path, hash: &str, timeout: Duration) -> io::Result<Result<Scan,
         && let Some(line) = bytes
             .split(|b| *b == b'\n')
             .rev()
-            .find_map(|line| line.strip_prefix(b"VELTO_VST3 "))
+            .find_map(|line| line.strip_prefix(b"VELTO_PLUGIN "))
         && let Ok(result) = serde_json::from_slice::<Result<Scan, String>>(line)
         && match &result {
-            Ok(scan) => scan.classes.len() <= MAX_CLASSES && scan.classes.iter().all(valid),
+            Ok(scan) => {
+                scan.classes.len() <= MAX_CLASSES && scan.classes.iter().all(|c| valid(format, c))
+            }
             Err(e) => e.len() <= 1024,
         }
     {
         return Ok(result);
     }
-    Ok(Err("Invalid VST3 scanner response".into()))
+    Ok(Err("Invalid Plug-in scanner response".into()))
+}
+
+fn module_format(path: &Path) -> Result<PluginFormat, String> {
+    [PluginFormat::Vst3, PluginFormat::Clap]
+        .into_iter()
+        .find(|f| {
+            path.is_absolute()
+                && path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(f.key()))
+        })
+        .ok_or_else(|| "Invalid module path".into())
 }
 
 pub(crate) fn probe_child() -> Result<(), String> {
@@ -158,20 +189,17 @@ pub(crate) fn probe_child() -> Result<(), String> {
     }
     let (path, hash): (PathBuf, String) =
         serde_json::from_reader(io::stdin().take(256 * 1024)).map_err(|e| e.to_string())?;
-    if !path.is_absolute()
-        || !path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("vst3"))
-    {
-        return Err("Invalid module path".into());
-    }
+    let format = module_format(&path)?;
     let (binary, _lock, current) = discovery::open_binary(&path).map_err(|e| e.to_string())?;
     if hash != current {
-        return Err("VST3 module changed".into());
+        return Err("Plug-in module changed".into());
     }
-    let result = factory::enumerate(&binary);
+    let result = match format {
+        PluginFormat::Vst3 => factory::enumerate(&binary),
+        PluginFormat::Clap => super::clap::Module::open(&binary).and_then(|m| m.scan()),
+    };
     println!(
-        "\nVELTO_VST3 {}",
+        "\nVELTO_PLUGIN {}",
         serde_json::to_string(&result).map_err(|e| e.to_string())?
     );
     Ok(())

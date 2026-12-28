@@ -32,6 +32,14 @@ fn package_binary(path: &Path) -> io::Result<PathBuf> {
     if checked(path)?.is_file() {
         return Ok(path.to_owned());
     }
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("vst3"))
+    {
+        return Err(io::Error::other(
+            "Expected a standalone Windows x64 CLAP file",
+        ));
+    }
     let contents = path.join("Contents");
     checked(&contents)?;
     let arch = contents.join("x86_64-win");
@@ -54,7 +62,7 @@ pub(super) fn open_binary(path: &Path) -> io::Result<(PathBuf, File, String)> {
     let mut file = options.open(&binary)?;
     let mut dos = [0; 64];
     let mut pe = [0; 26];
-    let invalid = || io::Error::other("Expected a Windows x64 VST3 DLL");
+    let invalid = || io::Error::other("Expected a Windows x64 plug-in DLL");
     file.read_exact(&mut dos).map_err(|_| invalid())?;
     if &dos[..2] != b"MZ" {
         return Err(invalid());
@@ -147,7 +155,7 @@ fn parse(mut bytes: Vec<u8>) -> Result<Vec<PluginClass>, String> {
                 .unwrap_or_default()
                 .into(),
         };
-        if !valid(&class) {
+        if !valid(PluginFormat::Vst3, &class) {
             return Err(invalid());
         }
         result.push(class);
@@ -155,9 +163,10 @@ fn parse(mut bytes: Vec<u8>) -> Result<Vec<PluginClass>, String> {
     Ok(result)
 }
 
-fn entry(path: &Path) -> PluginModule {
+fn entry(path: &Path, format: PluginFormat) -> PluginModule {
     let path = path.to_string_lossy().into_owned();
     PluginModule {
+        format,
         id: format!("{:x}", Sha256::digest(path.as_bytes())),
         path,
         fingerprint: None,
@@ -168,8 +177,8 @@ fn entry(path: &Path) -> PluginModule {
     }
 }
 
-fn inspect(path: &Path, cache: &Cache) -> PluginModule {
-    let mut module = entry(path);
+fn inspect(path: &Path, format: PluginFormat, cache: &Cache) -> PluginModule {
+    let mut module = entry(path, format);
     match open_binary(path) {
         Ok((binary, _, fingerprint)) => {
             module.fingerprint = Some(fingerprint);
@@ -190,7 +199,7 @@ fn inspect(path: &Path, cache: &Cache) -> PluginModule {
     module
 }
 
-pub(super) fn discover(roots: &[PathBuf], cache: &Cache) -> PluginCatalog {
+pub(super) fn discover(roots: &[Root], cache: &Cache) -> PluginCatalog {
     let mut result = PluginCatalog {
         discovered: true,
         ..Default::default()
@@ -199,9 +208,9 @@ pub(super) fn discover(roots: &[PathBuf], cache: &Cache) -> PluginCatalog {
     let mut paths: Vec<_> = roots.iter().rev().cloned().collect();
     let mut remaining = 100_000;
     let mut class_budget = 16_384;
-    while let Some(path) = paths.pop() {
+    while let Some((path, format)) = paths.pop() {
         if result.modules.len() == MAX_MODULES || remaining == 0 {
-            result.error = Some("VST3 directory or module limit reached".into());
+            result.error = Some("Plug-in directory or module limit reached".into());
             break;
         }
         remaining -= 1;
@@ -218,26 +227,27 @@ pub(super) fn discover(roots: &[PathBuf], cache: &Cache) -> PluginCatalog {
             Err(e) => {
                 result.modules.push(PluginModule {
                     error: Some(e.to_string()),
-                    ..entry(&path)
+                    ..entry(&path, format)
                 });
                 continue;
             }
         };
-        if !seen.insert(path.clone()) {
+        if !seen.insert((path.clone(), format)) {
             continue;
         }
-        if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("vst3"))
-        {
-            let module = inspect(&path, cache);
+        let ext = path.extension().unwrap_or_default();
+        if ext.eq_ignore_ascii_case(format.key()) {
+            let module = inspect(&path, format, cache);
             if module.classes.len() > class_budget {
-                result.error = Some("VST3 catalog class limit reached".into());
+                result.error = Some("Plug-in catalog class limit reached".into());
                 break;
             }
             class_budget -= module.classes.len();
             result.modules.push(module);
-        } else if meta.is_dir() {
+        } else if meta.is_dir()
+            && !ext.eq_ignore_ascii_case("vst3")
+            && !ext.eq_ignore_ascii_case("clap")
+        {
             let mut children = Vec::new();
             match fs::read_dir(&path) {
                 Ok(entries) => {
@@ -245,7 +255,7 @@ pub(super) fn discover(roots: &[PathBuf], cache: &Cache) -> PluginCatalog {
                         match child {
                             Ok(child) => {
                                 if paths.len() + children.len() >= remaining {
-                                    result.error = Some("VST3 directory limit reached".into());
+                                    result.error = Some("Plug-in directory limit reached".into());
                                     break;
                                 }
                                 children.push(child.path());
@@ -256,11 +266,11 @@ pub(super) fn discover(roots: &[PathBuf], cache: &Cache) -> PluginCatalog {
                 }
                 Err(e) => result.modules.push(PluginModule {
                     error: Some(e.to_string()),
-                    ..entry(&path)
+                    ..entry(&path, format)
                 }),
             }
             children.sort();
-            paths.extend(children.into_iter().rev());
+            paths.extend(children.into_iter().rev().map(|p| (p, format)));
         }
     }
     result

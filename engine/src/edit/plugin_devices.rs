@@ -69,7 +69,7 @@ pub(crate) fn candidate(
     if (e.instance.is_some() != (*action != Add))
         || (e.new_instance.is_some() && !create)
         || (e.class_id.is_some() != choose)
-        || (e.fingerprint.is_some() && !choose)
+        || ((e.format.is_some() || e.fingerprint.is_some()) && !choose)
         || (e.bypassed.is_some() != (*action == Bypass))
         || (preset.is_some() && !matches!(action, Add | Replace | Preset))
         || (*action == Preset && preset.is_none())
@@ -107,7 +107,8 @@ pub(crate) fn candidate(
         instance.to_owned()
     };
     let mut device = if choose {
-        PluginDevice::vst3(
+        PluginDevice::new(
+            e.format.unwrap_or_default(),
             id,
             e.class_id.as_deref().unwrap(),
             e.fingerprint.as_deref(),
@@ -202,9 +203,15 @@ pub(crate) fn candidate(
     }
     let mode = if device.bypassed { "bypass" } else { "on" };
     let hash = device.fingerprint.as_deref().unwrap_or("-");
+    let class = if device.format == crate::model::plugins::PluginFormat::Clap {
+        super::quoted(&device.class_id)
+    } else {
+        device.class_id.clone()
+    };
     let row = format!(
-        "plugin_device {id} {} {slot} vst3 {} {hash} {mode}",
-        track.id, device.class_id
+        "plugin_device {id} {} {slot} {} {class} {hash} {mode}",
+        track.id,
+        device.format.key()
     );
     text.declaration(if *action == Copy { None } else { declaration }, row);
     if *action == Replace {

@@ -66,7 +66,7 @@ impl Manager {
         let mut request = None;
         let busy = self.catalog.busy;
         ui.horizontal_wrapped(|ui| {
-            ui.strong("VST3  /  Windows x64");
+            ui.strong("VST3 + CLAP  /  Windows x64");
             if ui
                 .add_enabled(!busy, Button::new(t("Discover plug-ins")))
                 .clicked()
@@ -101,7 +101,7 @@ impl Manager {
                 ui.toggle_value(&mut self.problems, format!("{} ({issues})", t("Problems")));
             });
             if modules.is_empty() {
-                ui.label(t("No VST3 modules found"));
+                ui.label(t("No plug-in modules found"));
             }
         }
         let filter = self.query.trim().to_lowercase();
@@ -154,6 +154,7 @@ fn row(ui: &mut Ui, m: &PluginModule, busy: bool, zh: bool) -> bool {
                 scan = ui.add_enabled(!busy, Button::new(t(action))).clicked();
             }
             ui.strong(title).on_hover_text(&m.path);
+            ui.weak(m.format.key().to_ascii_uppercase());
             ui.weak(t(label));
         });
         if let Some(e) = &m.error {

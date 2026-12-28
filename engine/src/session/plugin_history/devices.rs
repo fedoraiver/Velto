@@ -22,7 +22,8 @@ fn locations(project: &Project) -> BTreeMap<&str, (&str, &str, &PluginDevice)> {
 }
 
 fn matches(device: &PluginDevice, binding: &Binding) -> bool {
-    device.class_id.eq_ignore_ascii_case(&binding.class_id)
+    device.format == crate::model::plugins::PluginFormat::Vst3
+        && device.class_id.eq_ignore_ascii_case(&binding.class_id)
         && device.fingerprint.as_deref() == binding.module.as_ref().map(|m| m.fingerprint.as_str())
 }
 
@@ -66,7 +67,9 @@ impl Session {
         }
         for (id, (_, _, device)) in after {
             if before.get(id).is_some_and(|(_, _, old)| {
-                old.class_id == device.class_id && old.fingerprint == device.fingerprint
+                old.format == device.format
+                    && old.class_id == device.class_id
+                    && old.fingerprint == device.fingerprint
             }) {
                 continue;
             }
@@ -91,10 +94,10 @@ impl Session {
             let state = self.plugins.index.get(id);
             let (resource, version) = state.map(|s| Content::PluginState { state: s.clone() }.preset()).unzip();
             json!({"instance_id":id, "track":track.id, "slot":slot.id, "position":position,
-                "format":"vst3","class_id":device.class_id,"fingerprint":device.fingerprint,
+                "format":device.format,"class_id":device.class_id,"fingerprint":device.fingerprint,
                 "bypassed":device.bypassed,"plugin_id":state.map(|s|s.plugin.clone()).unwrap_or_else(||device.plugin_id()),
                 "state_version":state.map(|s|s.version),"preset":resource,"preset_version":version,
-                "status":self.discovery.processor_status(&device.class_id,device.fingerprint.as_deref()),
+                "status":self.discovery.processor_status(device.format,&device.class_id,device.fingerprint.as_deref()),
                 "bound":self.plugins.active.contains_key(id), "load_authorized":self.hosts.running(id), "gui_authorized":false})
         }).collect()
     }
@@ -119,7 +122,7 @@ impl Session {
             .map(|(id,state)| {
                 let binding = self.plugins.active.get(id).and_then(|a| a.parameters()).and_then(|a|a.binding().ok());
                 let (resource, version) = Content::PluginState { state: state.clone() }.preset();
-                json!({"instance_id":id,"plugin_id":state.plugin,"state_version":state.version,"bound":binding.is_some(),
+                json!({"instance_id":id,"format":if state.plugin.starts_with("clap_") {"clap"} else {"vst3"},"plugin_id":state.plugin,"state_version":state.version,"bound":binding.is_some(),
                     "preset":resource,"preset_version":version,
                     "class_id":binding.as_ref().map(|b|b.class_id.as_str()).or_else(||state.plugin.strip_prefix("vst3_")),
                     "fingerprint":binding.as_ref().and_then(|b|b.module.as_ref()).map(|m| &m.fingerprint)})

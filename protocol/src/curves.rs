@@ -756,10 +756,13 @@ impl Project {
             instance, param_id, ..
         }) = Target::parse(address)
         {
-            let (track, ..) = self
+            let (track, _, _, device) = self
                 .plugin_devices()
                 .find(|(_, _, _, device)| device.instance_id == instance)
                 .ok_or_else(|| format!("Unknown VST3 curve instance '{instance}'."))?;
+            if device.format != crate::plugins::PluginFormat::Vst3 {
+                return Err("Expected a VST3 curve target.".into());
+            }
             return Ok(Target::Vst3 {
                 track: &track.id,
                 instance,

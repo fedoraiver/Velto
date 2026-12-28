@@ -75,7 +75,7 @@ unsafe fn classes(ptr: *mut Factory, vt: &VTable) -> Result<Scan, String> {
                     name: string(&item.name),
                     vendor: string(&info.vendor),
                 };
-                if !valid(&class) {
+                if !valid(PluginFormat::Vst3, &class) {
                     return Err(format!("Invalid processor at index {index}"));
                 }
                 classes.push(class);

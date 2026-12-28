@@ -6,9 +6,9 @@
 
 ## 在检查器中管理设备
 
-选择轨道，打开**检查器 → 插件设备 → 添加插件**。可以选择**设置 → 插件**中已查找到的处理器，输入 32 位十六进制类 ID 创建离线占位设备，或放置已知处理器类的现有状态。打开列表不会启动查找、扫描模块、加载代码或打开编辑器。[原生运行](plugin-host.zh.md)与编辑器访问需分别授权。只有运行中的宿主才会为其实例设置 `load_authorized`。
+选择轨道，打开**检查器 → 插件设备 → 添加插件**。可以选择**设置 → 插件**中已查找到的处理器，选择格式并输入对应的处理器 ID 创建离线占位设备，或放置已知处理器类的现有状态。打开列表不会启动查找、扫描模块、加载代码或打开编辑器。[原生运行](plugin-host.zh.md)与编辑器访问需分别授权。只有运行中的宿主才会为其实例设置 `load_authorized`。
 
-下面的顶层命令将实例 `fx` 放在轨道 `keys` 的插入位 `input` 上。请在该轨道内声明 `insert input 0`。最后两个字段分别是模块 SHA-256 指纹（`-` 表示未固定）和 `on` 或 `bypass`。可另用同一实例 ID 的 `plugin_state` 保存两路状态。新设备在首次保存快照前没有状态格式版本。
+下面的顶层命令将实例 `fx` 放在轨道 `keys` 的插入位 `input` 上。请在该轨道内声明 `insert input 0`。最后两个字段分别是模块 SHA-256 指纹（`-` 表示未固定）和 `on` 或 `bypass`。可另用同一实例 ID 的 `plugin_state` 引用状态流。新设备在首次保存快照前没有状态格式版本。
 
 ```text
 plugin_device fx keys input vst3 0123456789ABCDEF0123456789ABCDEF - on
@@ -20,7 +20,7 @@ plugin_device fx keys input vst3 0123456789ABCDEF0123456789ABCDEF - on
 {"op":"edit_plugin_device","revision":42,"action":"add","track":"keys","new_instance":"fx","class_id":"0123456789ABCDEF0123456789ABCDEF"}
 ```
 
-- `add` 接收轨道、类 ID 和可选的指纹。`place` 还需指定未放置的现有 `instance`。已有适配器绑定时，类和指纹须与其一致。新 VST3 状态流的插件 ID 采用 `vst3_<大写类 ID>`。
+- `add` 接收轨道、类 ID 和可选的指纹。`place` 还需指定未放置的现有 `instance`。已有适配器绑定时，类和指纹须与其一致。对 `add`、`place` 和 `replace`，`format` 默认为 `vst3`。使用 CLAP 时请传入 `"format":"clap"`，并将原始 `cid` 填入 `class_id`。工程会写入类似 `plugin_device fx keys input clap "org.example.Echo" - on` 的声明。状态键为 `clap_` 加上原始 UTF-8 ID 的 SHA-256 小写十六进制摘要。版本 1 仅使用组件状态流。新 VST3 状态流的插件 ID 采用 `vst3_<大写类 ID>`。
 - `move` 接收目标轨道或从零开始的插入位序号，计数包括所有插入位。省略序号时移到末尾。已有侧链会随设备移动，即使目标轨道已有同名插入位也能保留关联。若产生路由环，整次编辑失败。执行 `delete` 前请先断开传入的侧链。删除设备或跨轨移动前还需断开辅助输出发送。在原轨道内调整顺序会保留这些取出点。
 - `copy` 共享不可变的状态字节，包括未知格式。`replace` 保留插入位和路由，用指定的类创建新实例。执行 `add`、`copy` 或 `replace` 时，可传入全新的 `new_instance`，也可从返回结果读取自动生成的 `instance_id`。副本和替换后的实例都不会继承绑定。
 - `bypass` 接收布尔值 `bypassed`。**状态预设**列出快照哈希。保护快照后，即使无人使用也可保留。使用操作 `preset`，在 `preset` 字段传入资源 ID，即可调用两路状态。已有状态的设备要求插件 ID 和状态格式版本均匹配。`add` 和 `replace` 使用初始快照时，插件 ID 须与类匹配。

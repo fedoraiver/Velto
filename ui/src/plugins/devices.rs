@@ -14,6 +14,7 @@ pub(super) struct Devices {
     poll: bool,
     hosts: Hosts,
     class_id: String,
+    format: velto_protocol::plugins::PluginFormat,
 }
 
 impl Devices {
@@ -52,7 +53,13 @@ fn edit(revision: u64, action: &str, instance: Option<&str>, mut args: Value) ->
     args
 }
 
-fn choose(ui: &mut Ui, catalog: &PluginCatalog, class_id: &mut String, zh: bool) -> Option<Value> {
+fn choose(
+    ui: &mut Ui,
+    catalog: &PluginCatalog,
+    class_id: &mut String,
+    format: &mut velto_protocol::plugins::PluginFormat,
+    zh: bool,
+) -> Option<Value> {
     let mut choice = None;
     let t = |key| tr(zh, key);
     ui.weak(t("Use Settings → Plug-ins to discover processors."));
@@ -65,26 +72,34 @@ fn choose(ui: &mut Ui, catalog: &PluginCatalog, class_id: &mut String, zh: bool)
                 }
                 for class in &module.classes {
                     if ui
-                        .button(format!("{} · {}", class.name, class.vendor))
+                        .button(format!("{} · {} · {}", module.format.key().to_ascii_uppercase(), class.name, class.vendor))
                         .on_hover_text(&class.cid)
                         .clicked()
                     {
                         choice =
-                            Some(json!({"class_id":class.cid,"fingerprint":module.fingerprint}));
+                            Some(json!({"format":module.format,"class_id":class.cid,"fingerprint":module.fingerprint}));
                     }
                 }
             }
         });
     ui.separator();
-    ui.add(egui::TextEdit::singleline(class_id).hint_text(t("Offline class ID (32 hex digits)")));
-    let valid = class_id.len() == 32
-        && class_id.bytes().all(|c| c.is_ascii_hexdigit())
-        && class_id.bytes().any(|c| c != b'0');
+    use velto_protocol::plugins::PluginFormat;
+    ui.horizontal(|ui| {
+        ui.selectable_value(format, PluginFormat::Vst3, "VST3");
+        ui.selectable_value(format, PluginFormat::Clap, "CLAP");
+    });
+    let hint = if *format == PluginFormat::Clap {
+        "CLAP descriptor ID"
+    } else {
+        "Offline class ID (32 hex digits)"
+    };
+    ui.add(egui::TextEdit::singleline(class_id).hint_text(t(hint)));
+    let valid = format.valid_id(class_id);
     if ui
         .add_enabled(valid, Button::new(t("Use placeholder")))
         .clicked()
     {
-        choice = Some(json!({"class_id":class_id}));
+        choice = Some(json!({"format":format,"class_id":class_id}));
     }
     if choice.is_some() {
         ui.close();
@@ -197,12 +212,12 @@ impl Manager {
                     if let (Some(id), Some(cid)) = (row["instance_id"].as_str(),row["class_id"].as_str())
                         && ui.button(format!("{} · {id}",t("Place state"))).clicked()
                     {
-                        let args=json!({"track":track.id,"class_id":cid,"fingerprint":row["fingerprint"]});
+                        let args=json!({"track":track.id,"format":row["format"],"class_id":cid,"fingerprint":row["fingerprint"]});
                         request=Some(edit(rev,"place",Some(id),args));
                         ui.close();
                     }
                 }
-                if let Some(mut args)=choose(ui,catalog,&mut state.class_id,zh) {
+                if let Some(mut args)=choose(ui,catalog,&mut state.class_id,&mut state.format,zh) {
                     args["track"]=json!(track.id);
                     request=Some(edit(rev,"add",None,args));
                 }
@@ -236,14 +251,14 @@ impl Manager {
                 let name = catalog
                     .modules
                     .iter()
-                    .filter(|m| m.fingerprint.as_deref() == row["fingerprint"].as_str())
+                    .filter(|m| row["format"] == m.format.key() && m.fingerprint.as_deref() == row["fingerprint"].as_str())
                     .flat_map(|m| &m.classes)
                     .find(|c| row["class_id"] == c.cid)
                     .map(|c| c.name.as_str())
                     .unwrap_or(id);
                 let cid = row["class_id"].as_str().unwrap_or_default();
                 let fingerprint = row["fingerprint"].as_str().unwrap_or("-");
-                ui.strong(format!("{}. {name}", i + 1))
+                ui.strong(format!("{}. {name} · {}", i + 1, row["format"].as_str().unwrap_or_default().to_ascii_uppercase()))
                     .on_hover_text(format!("{id}\n{cid}\n{fingerprint}"));
                 let label = match row["status"].as_str() {
                     _ if row["bound"] == true => "Bound offline",
@@ -308,7 +323,7 @@ impl Manager {
                         request = Some(action("copy", json!({})));
                     }
                     ui.menu_button(t("Replace plug-in"), |ui| {
-                        if let Some(args) = choose(ui, catalog, &mut state.class_id, zh) {
+                        if let Some(args) = choose(ui, catalog, &mut state.class_id, &mut state.format, zh) {
                             request = Some(action("replace", args));
                         }
                     });

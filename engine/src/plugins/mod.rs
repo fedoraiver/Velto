@@ -1,4 +1,6 @@
-//! Windows VST3 discovery is opt-in and independent of project, script and layout state.
+//! Windows plug-in discovery is opt-in and independent of project, script and layout state.
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod clap;
 mod discovery;
 pub(crate) mod host;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -11,11 +13,11 @@ mod windows {
     pub(super) fn confirm(_: Lang, _: Option<&PluginModule>) -> bool {
         false
     }
-    pub(super) fn default_roots() -> Vec<PathBuf> {
+    pub(super) fn default_roots() -> Vec<Root> {
         Vec::new()
     }
     pub(super) fn probe(_: &Path, _: &str) -> Result<Scan, String> {
-        Err("VST3 discovery requires Windows x64".into())
+        Err("Plug-in discovery requires Windows x64".into())
     }
 }
 
@@ -29,15 +31,17 @@ use std::{
     path::{Path, PathBuf},
     thread::{self, JoinHandle},
 };
-use velto_protocol::plugins::{PluginCatalog, PluginClass, PluginModule, PluginSource};
+use velto_protocol::plugins::{
+    PluginCatalog, PluginClass, PluginFormat, PluginModule, PluginSource,
+};
 
 const PROCESSOR: &str = "Audio Module Class";
 const MAX_CLASSES: usize = 4096;
 
-fn valid(class: &PluginClass) -> bool {
-    class.cid.len() == 32
-        && class.cid.bytes().all(|b| b.is_ascii_hexdigit())
-        && class.cid != "00000000000000000000000000000000"
+type Root = (PathBuf, PluginFormat);
+
+fn valid(format: PluginFormat, class: &PluginClass) -> bool {
+    format.valid_id(&class.cid)
         && !class.name.trim().is_empty()
         && class.name.len() <= 256
         && class.vendor.len() <= 256
@@ -77,7 +81,7 @@ impl Cache {
             Ok(scan)
                 if scan.discardable
                     || scan.classes.len() > MAX_CLASSES
-                    || !scan.classes.iter().all(valid) =>
+                    || !scan.classes.iter().all(|c| valid(module.format, c)) =>
             {
                 return;
             }
@@ -108,6 +112,11 @@ fn install(module: &mut PluginModule, scan: Result<Scan, String>, source: Plugin
     match scan {
         Ok(scan) => {
             module.classes = scan.classes;
+            if module.format == PluginFormat::Vst3 {
+                for c in &mut module.classes {
+                    c.cid.make_ascii_uppercase();
+                }
+            }
             module.error = None;
         }
         Err(e) => {
@@ -119,7 +128,7 @@ fn install(module: &mut PluginModule, scan: Result<Scan, String>, source: Plugin
 
 #[derive(Default)]
 pub(crate) struct Manager {
-    roots: Vec<PathBuf>,
+    roots: Vec<Root>,
     catalog: PluginCatalog,
     job: Option<JoinHandle<PluginCatalog>>,
 }
@@ -131,6 +140,7 @@ impl Manager {
             && self.catalog.error.is_none()
             && self.catalog.modules.iter().any(|m| {
                 m.id == id
+                    && m.format == PluginFormat::Vst3
                     && m.error.is_none()
                     && m.fingerprint.as_deref() == Some(fingerprint)
                     && m.classes
@@ -140,13 +150,18 @@ impl Manager {
     }
 
     /// Project reads consult the catalog in memory only.
-    pub(crate) fn processor_status(&self, cid: &str, hash: Option<&str>) -> &'static str {
+    pub(crate) fn processor_status(
+        &self,
+        format: PluginFormat,
+        cid: &str,
+        hash: Option<&str>,
+    ) -> &'static str {
         if self.job.is_some() || !self.catalog.discovered || self.catalog.error.is_some() {
             return "unknown";
         }
         let mut status = "missing";
         for m in &self.catalog.modules {
-            if m.error.is_none() && m.classes.iter().any(|c| c.cid.eq_ignore_ascii_case(cid)) {
+            if m.error.is_none() && m.format == format && m.classes.iter().any(|c| c.cid == cid) {
                 if hash.is_some() && m.fingerprint.as_deref() == hash {
                     return "unauthorized";
                 }
@@ -160,7 +175,7 @@ impl Manager {
         status
     }
 
-    pub fn set_roots(&mut self, roots: Vec<PathBuf>) {
+    pub fn set_roots(&mut self, roots: Vec<Root>) {
         self.roots = roots;
     }
 
@@ -191,8 +206,7 @@ impl Manager {
         ] {
             for module in view.modules.iter_mut().filter(|m| m.source == source) {
                 module.classes.retain_mut(|class| {
-                    class.cid.make_ascii_uppercase();
-                    if seen.insert(class.cid.clone()) {
+                    if seen.insert((module.format, class.cid.clone())) {
                         true
                     } else {
                         module.duplicates.push(class.cid.clone());
@@ -221,7 +235,10 @@ impl Manager {
         confirm: fn(Lang, Option<&PluginModule>) -> bool,
     ) -> Result<Value, (&'static str, String)> {
         if !cfg!(all(windows, target_arch = "x86_64")) {
-            return Err(("unsupported", "VST3 discovery requires Windows x64".into()));
+            return Err((
+                "unsupported",
+                "Plug-in discovery requires Windows x64".into(),
+            ));
         }
         if self.job.is_some() {
             return Err(("busy", "A plug-in discovery job is already running".into()));
@@ -243,7 +260,7 @@ impl Manager {
                 .ok_or_else(|| {
                     (
                         "invalid",
-                        "Unknown or stale VST3 module. Discover again.".to_owned(),
+                        "Unknown or stale plug-in module. Discover again.".to_owned(),
                     )
                 })?;
             Some((index, hash))
@@ -260,18 +277,33 @@ impl Manager {
         let lang = settings.language();
         self.job = Some(
             thread::Builder::new()
-                .name("vst3-discovery".into())
+                .name("plugin-discovery".into())
                 .spawn(move || {
                     catalog.error = None;
                     let selected = target.as_ref().map(|(index, _)| &catalog.modules[*index]);
                     if consent && !confirm(lang, selected) {
                         catalog.error = Some("Local permission was not granted".into());
                     } else if let Some((index, fingerprint)) = target {
+                        let remaining = 16_384usize.saturating_sub(
+                            catalog
+                                .modules
+                                .iter()
+                                .enumerate()
+                                .filter(|(i, _)| *i != index)
+                                .map(|(_, m)| m.classes.len())
+                                .sum(),
+                        );
                         catalog.error = scan_one(
                             &mut catalog.modules[index],
                             &cache,
                             fingerprint,
-                            windows::probe,
+                            |path, hash| {
+                                let scan = windows::probe(path, hash)?;
+                                if scan.classes.len() > remaining {
+                                    return Err("Plug-in catalog class limit reached".into());
+                                }
+                                Ok(scan)
+                            },
                         )
                         .err();
                     } else {
@@ -312,7 +344,7 @@ fn scan_one(
     };
     let saved = cache.save(&module.id, &entry);
     install(module, entry.result, PluginSource::Factory);
-    saved.map_err(|e| format!("Cannot save VST3 cache: {e}"))
+    saved.map_err(|e| format!("Cannot save plug-in cache: {e}"))
 }
 
 #[cfg(test)]
