@@ -204,6 +204,42 @@ fn shared_curve_exports_interpolated_controls_but_velocity_only_at_onset() {
 }
 
 #[test]
+fn note_overrides_leave_midi_channel_messages_unchanged() {
+    let source = r#"velto 1 id chord
+title "Chord"
+tempo 120
+meter 4/4
+bars 1
+pattern p 1
+  note 1:1 C4+E4 2 90 id pair
+end
+track keys "Keys"
+  clip a 1:1 p
+end
+curve_source rise 2
+curve_point rise a 0 0 linear
+curve_point rise b 2 1 hold
+curve_instance global rise 0 2 midi:keys:1:cc:11 m 0 100
+finish"#;
+    let base = format::parse(source).unwrap();
+    let id = &base.tracks[0].clips[0].notes[0].id;
+    let edited = format::parse(&source.replace(
+        "finish",
+        &format!(
+            "curve_instance expr rise note {id} midi:keys:1:cc:11 mx 110 40
+         curve_instance press rise note {id} midi:keys:1:channel_pressure mp 0 100
+         curve_instance bend rise note {id} midi:keys:1:pitch_bend mb -8192 8191
+         finish"
+        ),
+    ))
+    .unwrap();
+    assert_eq!(
+        export::encode(&base).unwrap().tracks,
+        export::encode(&edited).unwrap().tracks
+    );
+}
+
+#[test]
 fn unsupported_mid_bar_meter_is_rejected() {
     let bytes = write(vec![
         event(100, Metadata(Meta::TimeSignature(3, 2, 24, 8))),

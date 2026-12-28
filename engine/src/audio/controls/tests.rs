@@ -2,6 +2,8 @@
 use super::*;
 use crate::audio::wav;
 
+mod notes;
+
 const RATE: f64 = 48_000.;
 const SOURCE: &str = r#"velto 1 id control_test
 title "Events"
@@ -93,12 +95,12 @@ fn mixer_chases_native_values_across_meter_tempo_and_shared_boundaries() {
 #[test]
 fn onset_velocity_and_sustain_are_scoped_to_occurrences_and_channel() {
     let p = project("curve_instance pedal2 pedal 1 6 midi:keys:2:cc:64 hold2 0 127");
-    let c = keys(&p);
+    let mut c = keys(&p);
     let clip = &p.tracks[0].clips[0];
     let onsets: Vec<_> = clip
         .notes
         .iter()
-        .map(|n| c.onset(&p, RATE, clip, n))
+        .map(|n| c.take_onset(&p, RATE, clip, n))
         .collect();
     assert_ne!(onsets[0].id, onsets[1].id);
     assert_ne!(onsets[0].id, onsets[3].id);
