@@ -387,6 +387,8 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 
 要使用[用户编写的离线映射](adapter-runtime.zh.md)，请在本机用 `tools/adapters.py run` 运行已批准的处理器，启动引擎时传入 `--adapter-runtime store plan.json sha256`。只有指定的模拟实例能使用这些经摘要核验的映射。可写参数的 `write_source` 会标明写入所用的提供方和来源。
 
+使用[模拟编辑器](adapter-runtime.zh.md)时，在生成映射时用 `--window FIELD read` 或 `--window FIELD read-write` 逐个申请字段，并授予 `--allow windows.control`。启动时，在该映射后追加 `--adapter-editor INSTANCE`。使用前请查询当前地址，窗口字段的键包含编辑器代次。
+
 轨道和插件的参数行都返回描述版本 `version`、`provider`、`source`、`type`、`unit`、`min`、`max`、`choices`、`readable`、`writable`、`automatable`、`realtime` 和 `undoable`。请根据当前参数行选择值。插件事务或预览可混用同一实例的 `set_parameter` 和 `edit_plugin_parameter`，合计最多 128 条，其他编辑请另行提交。拖动时以初始修订号调用 `preview_transaction` 预览拟议的修改，松手时只调用一次 `transaction`。整批修改生效后只增加一条[工程历史](plugin-history.zh.md)记录。
 
 ### 编排编辑与音频路由

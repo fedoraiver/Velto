@@ -177,6 +177,7 @@ impl Access for Fixture {
         let manifest = &grant.manifest;
         Ok(Binding {
             module: None,
+            editor_generation: None,
             class_id: manifest["target"]["class_id"].as_str().unwrap().into(),
             plugin_version: manifest["target"]["versions"][0].as_str().unwrap().into(),
             plugin_id: PLUGIN.into(),

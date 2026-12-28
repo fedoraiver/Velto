@@ -315,6 +315,9 @@ pub(super) fn serve(
                         if q.address.starts_with("plugin:") && !has(info, "plugins.read") {
                             return Err(denied());
                         }
+                        if q.address.starts_with("plugin:") && !has(info, "windows.control") {
+                            session.check_script_parameter(&q.address)?;
+                        }
                         return session.get_parameter(&q.address, q.beat);
                     }
                     ReadQuery::Resources(q) => {

@@ -148,6 +148,10 @@ async function checkPlugins(client: VeltoClient) {
   for (const row of items) {
     const { parameter, beat } = await client.getParameter(row.address);
     const offline: null = beat;
+    if (parameter.provider === "window") {
+      const generation: number | null | undefined = parameter.editor_generation;
+      if (generation == null) continue;
+    }
     if (parameter.type === "curve" && parameter.writable) {
       const first: number = parameter.value[0].x;
       await client.setParameter(revision, parameter.address, parameter.value);

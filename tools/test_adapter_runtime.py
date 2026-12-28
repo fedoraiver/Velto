@@ -98,6 +98,53 @@ class Runtime(unittest.TestCase):
             adapter_runtime.prepare(self.args)
         self.assertFalse(self.output.exists())
 
+    def test_window_requests_are_per_field_and_optional(self):
+        self.spec["permissions"].append("windows.control")
+        self.spec["parameters"].extend(
+            dict(self.spec["parameters"][2], id=key, provider="window", source=key + "Slider")
+            for key in ("depth", "width")
+        )
+        self.install(self.handler.read_text())
+        args = deepcopy(self.args)
+        with self.assertRaisesRegex(ValueError, "requested permission"):
+            adapter_runtime.prepare(args)
+        args.allow.remove("windows.control")
+        with patch.object(adapter_runtime, "worker", wraps=adapter_runtime.worker) as run:
+            adapter_runtime.prepare(args)
+            self.assertNotIn("depth", run.call_args.args[0]["providers"])
+        plan = json.loads(args.output.read_bytes())
+        self.assertNotIn("windows", plan)
+        self.assertFalse(any(row["key"] in ("depth", "width") for row in plan["routes"]))
+        args.output = self.dir / "editor.json"
+        args.window = [("depth", "read"), ("width", "read-write")]
+        with self.assertRaisesRegex(ValueError, "requested permission"):
+            adapter_runtime.prepare(args)
+        args.allow.append("windows.control")
+        result = adapter_runtime.prepare(args)
+        plan = json.loads(args.output.read_bytes())
+        self.assertEqual(plan["windows"], dict(args.window))
+        self.assertEqual(result["windows"], plan["windows"])
+        routes = {r["key"]: r for r in plan["routes"]}
+        self.assertIsNone(routes["depth"]["write"])
+        self.assertEqual(routes["width"]["write"], "width")
+
+    def test_no_wildcards_aliases_or_implicit_window_permissions(self):
+        self.spec["permissions"].append("windows.control")
+        self.spec["parameters"].append(dict(self.spec["parameters"][2], id="depth",
+                                            provider="window", source="depthSlider"))
+        self.install(self.handler.read_text().replace('else key)', 'else "brightness" if key == "depth" else key)'))
+        for requests in [[("*", "read")], [("brightness", "read")], [("depth", "write")],
+                         [("depth", "read"), ("depth", "read-write")]]:
+            self.args.window = requests
+            with self.subTest(requests=requests), patch.object(adapter_runtime, "worker") as run:
+                with self.assertRaisesRegex(ValueError, "distinct window field"):
+                    adapter_runtime.prepare(self.args)
+                run.assert_not_called()
+        self.args.window = [("depth", "read")]
+        with self.assertRaisesRegex(ValueError, "accessible control identity"):
+            adapter_runtime.prepare(self.args)
+        self.assertFalse(self.output.exists())
+
     def test_noninvertible_cc_is_not_an_offline_edit(self):
         self.install(self.handler.read_text().replace("127 - value", "value % 2"))
         with self.assertRaisesRegex(ValueError, "mapping failed"):

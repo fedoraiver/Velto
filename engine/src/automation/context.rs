@@ -327,7 +327,7 @@ impl Session {
                     }
                 }
                 if prop("track").is_none() && address.is_none_or(|a| a.starts_with("plugin:")) {
-                    for row in self.plugin_parameters(instance)? {
+                    for row in self.plugin_parameters(instance, true)? {
                         emit(row)?;
                     }
                 }

@@ -323,6 +323,8 @@ def main(argv=None):
         sub.add_argument("--" + key, required=True)
     sub.add_argument("--allow", action="append", default=[])
     sub.add_argument("--vendor", action="append", default=[], help="one approved offline API name")
+    sub.add_argument("--window", nargs=2, action="append", default=[], metavar=("FIELD", "ACCESS"),
+                     help="request read or read-write for one simulated editor field")
     sub.add_argument("--preset", type=Path, help="one local read-only JSON input")
     sub.add_argument("--preset-sha256")
     sub.add_argument("--timeout-ms", type=int, default=3000)

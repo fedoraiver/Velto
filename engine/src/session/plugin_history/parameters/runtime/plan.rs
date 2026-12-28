@@ -19,6 +19,15 @@ pub(super) struct Plan {
     handler_sha256: String,
     vendors: Vec<String>,
     pub preset: Option<Preset>,
+    #[serde(default)]
+    pub windows: BTreeMap<String, WindowMode>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum WindowMode {
+    Read,
+    ReadWrite,
 }
 
 #[derive(Deserialize)]
@@ -145,8 +154,17 @@ impl Plan {
         let mut permissions = BTreeSet::from(["code.run"]);
         let mut vendors = Vec::new();
         let mut presets = BTreeSet::new();
+        let mut windows = BTreeSet::new();
         for p in &self.binding.parameters {
             let field: Definition = serde_json::from_value(p.clone()).map_err(|_| BAD_PLAN)?;
+            if field.provider == Provider::Window {
+                permissions.insert("plugins.load");
+                permissions.insert("windows.control");
+                if !self.windows.contains_key(&field.key) {
+                    continue;
+                }
+                windows.insert(field.key.clone());
+            }
             let named = field
                 .source
                 .as_str()
@@ -154,6 +172,7 @@ impl Plan {
             let valid = match field.provider {
                 Provider::Vst3 => field.source.as_u64().is_some_and(|n| n <= u32::MAX as u64),
                 Provider::Macro => named,
+                Provider::Window => named && !field.automatable && !field.realtime,
                 Provider::MidiCc => field.source.as_u64().is_some_and(|n| n <= 127),
                 Provider::VendorApi => {
                     vendors.push(p["source"].as_str().ok_or(BAD_PLAN)?);
@@ -170,7 +189,10 @@ impl Plan {
             } else {
                 "plugins.load"
             });
-            let normalized = matches!(field.provider, Provider::Vst3 | Provider::Macro);
+            let normalized = matches!(
+                field.provider,
+                Provider::Vst3 | Provider::Macro | Provider::Window
+            );
             if !valid
                 || !name(&field.key)
                 || field.min != Some(0.0)
@@ -187,6 +209,7 @@ impl Plan {
         }
         vendors.sort();
         if vendors != self.vendors
+            || windows.iter().ne(self.windows.keys())
             || permissions
                 .into_iter()
                 .ne(self.binding.permissions.iter().map(String::as_str))

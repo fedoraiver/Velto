@@ -184,7 +184,7 @@ fn run() -> Result<(), String> {
     let mut adapter_fixtures = Vec::new();
     let mut adapter_plans = Vec::new();
     let mut midi_ports = vec![];
-    const USAGE: &str = "velto-engine <project.velto> [--desktop] [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--media-dir directory]... [--vst3-dir directory]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256]...\nvelto-engine --list-midi-ports";
+    const USAGE: &str = "velto-engine <project.velto> [--desktop] [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--media-dir directory]... [--vst3-dir directory]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256 [--adapter-editor instance]]...\nvelto-engine --list-midi-ports";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -203,8 +203,15 @@ fn run() -> Result<(), String> {
                 PathBuf::from(args.next().ok_or(USAGE)?),
                 PathBuf::from(args.next().ok_or(USAGE)?),
                 args.next().ok_or(USAGE)?,
+                None,
             )),
             "--desktop" => desktop = true,
+            "--adapter-editor" => {
+                let (_, _, _, editor) = adapter_plans.last_mut().ok_or(USAGE)?;
+                if editor.replace(args.next().ok_or(USAGE)?).is_some() {
+                    return Err(USAGE.into());
+                }
+            }
             "--adapter-fixture" => adapter_fixtures.push((
                 PathBuf::from(args.next().ok_or(USAGE)?),
                 PathBuf::from(args.next().ok_or(USAGE)?),
@@ -256,8 +263,8 @@ fn run() -> Result<(), String> {
     for (store, result) in adapter_fixtures {
         session.bind_adapter_fixture(store, &result)?;
     }
-    for (store, plan, pin) in adapter_plans {
-        session.bind_adapter_runtime(store, &plan, &pin)?;
+    for (store, plan, pin, editor) in adapter_plans {
+        session.bind_adapter_runtime(store, &plan, &pin, editor.as_deref())?;
     }
     if let Some(path) = actions {
         session.trust_actions(path)?;

@@ -57,12 +57,32 @@ def inputs(args, parameters):
     return {"sha256": args.preset_sha256, "values": values}
 
 
-def validate(parameters, routes):
+def window_fields(parameters, requests):
+    fields = {p["id"]: p for p in parameters if p["provider"] == "window"}
+    approved = {}
+    for key, mode in requests:
+        require(key in fields and key not in approved and mode in ("read", "read-write"),
+                "Choose a distinct window field and read or read-write")
+        field = fields[key]
+        require(field["readable"] and (mode == "read" or field["writable"] and field["undoable"]),
+                "Window edits require reversible read and write access")
+        approved[key] = mode
+    return approved
+
+
+def validate(parameters, routes, windows):
     fields = {p["id"]: p for p in parameters}
     used = set()
     for row in routes:
         require(row["key"] == row["read"], "Keep the declared read identity")
         read = fields[row["read"]]
+        if read["provider"] == "window":
+            key = read["id"]
+            require(row["write"] in (None, key), "Keep the accessible control identity")
+            if windows[key] == "read":
+                row["write"] = None
+            else:
+                require(row["write"] == key, "Window write route unavailable")
         write = fields.get(row["write"])
         require(read["readable"], "Read route requires a readable source")
         if write:
@@ -74,6 +94,7 @@ def validate(parameters, routes):
         names = {p["id"] for p in (read, write) if p}
         require(not (names & used), "Duplicate offline route")
         used.update(names)
+    require(windows.keys() <= used, "Window read route unavailable")
 
 
 def prepare(args, *, cancel=None):
@@ -90,21 +111,25 @@ def prepare(args, *, cancel=None):
             "Adapter registry changed")
     name = target["adapter_id"]
     approval = installed[name]
+    windows = window_fields(target["parameters"], getattr(args, "window", []))
+    if not windows:
+        approval = dict(approval, permissions=[p for p in approval["permissions"]
+                                               if p != "windows.control"])
     packages.confirm(args, approval)
     script = records[name]["script"]
     require(script is not None and len(script.encode()) <= 16384,
             "Expected a registered offline handler of at most 16 KiB")
-    parameters = target["parameters"]
-    require(len(parameters) <= 64, "Expected at most 64 offline control sources")
+    require(len(target["parameters"]) <= 64, "Expected at most 64 offline control sources")
+    parameters = [p for p in target["parameters"] if p["provider"] != "window" or p["id"] in windows]
     for p in parameters:
         provider = p["provider"]
-        require(provider in ("vst3", "macro", "midi_cc", "vendor_api", "preset_file"),
+        require(provider in ("vst3", "macro", "midi_cc", "vendor_api", "preset_file", "window"),
                 "Unsupported offline source")
         require(provider != "preset_file" or not p["writable"], "Preset input is read-only")
         if isinstance(p["source"], str):
             require(re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,95}", p["source"]),
                     "Expected an offline control name")
-        normalized = provider in ("vst3", "macro")
+        normalized = provider in ("vst3", "macro", "window")
         require(p["type"] == ("scalar" if normalized else "integer") and p.get("min") == 0
                 and p.get("max") == (1 if normalized else 127), "Invalid offline control range")
     preset = inputs(args, parameters)
@@ -120,8 +145,9 @@ def prepare(args, *, cancel=None):
     routes = worker({"script": script, "providers": {p["id"]: p["provider"] for p in parameters}},
                     check)
     check()
-    validate(parameters, routes)
+    validate(parameters, routes, windows)
     data = packages.encode({"version": 1, "binding": target, "routes": routes,
+                            **({"windows": windows} if windows else {}),
                             "handler_sha256": approval["manifest"]["sha256"],
                             "vendors": sorted(args.vendor), "preset": preset})
     packages.directory(args.output.parent)
@@ -133,4 +159,5 @@ def prepare(args, *, cancel=None):
         with args.output.open("xb") as out:
             out.write(data)
     return {"sha256": packages.digest(data), "instance_id": args.instance_id,
+            **({"windows": windows} if windows else {}),
             "adapter_id": name, "version": 1, "routes": len(routes)}

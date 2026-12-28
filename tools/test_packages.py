@@ -148,6 +148,15 @@ class PackageTests(unittest.TestCase):
         self.cli(*self.install, *approval, *(v for p in grants for v in ("--allow", p)))
         self.assertEqual(self.installed()[0]["permissions"], grants)
 
+    def test_plugin_permissions_do_not_approve_editor_access(self):
+        grants = ["plugins.read", "plugins.write", "windows.control"]
+        self.write(dict(self.example, permissions=grants, expose_to_mcp=False))
+        approval = self.approval()[:2]
+        self.cli(*self.install, *approval, "--allow", "plugins.read", "--allow", "plugins.write",
+                 error="--allow")
+        self.cli(*self.install, *approval, *(v for p in grants for v in ("--allow", p)))
+        self.assertEqual(self.installed()[0]["permissions"], grants)
+
     def test_keyboard_and_internal_midi_are_independent_grants(self):
         grants = ["ui.write", "keyboard.write", "midi.write"]
         self.write(dict(self.example, permissions=grants, expose_to_mcp=False))

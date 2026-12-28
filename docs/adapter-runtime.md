@@ -22,7 +22,7 @@ $review | ConvertTo-Json -Depth 10
 Get-Content (Join-Path $work 'handler.py'), $preset
 ```
 
-Check the manifest, handler and preset before approving them. [Registration](adapters.md) stores the reviewed source. The separate `run` step requires the same manifest SHA-256 and exact permissions again. Approve each simulated vendor API by name. For preset fields supply one local regular file and its SHA-256. Version 1 imports only the declared integer fields from a JSON object of at most 16 KiB. The plan contains those values and the digest. It contains no input path and permits no file writes.
+Check the manifest, handler and preset before approving them. [Registration](adapters.md) stores the reviewed source. The separate `run` step requires the same manifest SHA-256 and exact permissions again, omitting `windows.control` when no window field is requested. Approve each simulated vendor API by name. For preset fields supply one local regular file and its SHA-256. Version 1 imports only the declared integer fields from a JSON object of at most 16 KiB. The plan contains those values and the digest. It contains no input path and permits no file writes.
 
 ```powershell
 $grants = @('--approve', $review.sha256, '--allow', 'code.run', '--allow', 'plugins.load', '--allow', 'files.read')
@@ -52,13 +52,50 @@ $edit | ConvertTo-Json | & $velto --port 47833 set_parameter -
 - `brightness` is a normalized Macro. `voices` uses the simulated `voiceCount` endpoint. `program` is the read-only preset value. A route grants no device, native code, private state codec, realtime automation or window access.
 - The GUI, CLI, MCP and [authorized actions](automation.md) use the same addresses. For a batch, use `preview_transaction` or `transaction` with one instance and revision. The engine verifies the detached state and readback before one changed transaction enters history. The example establishes no undo guarantee for a real plugin.
 
+## Try an accessible slider
+
+The [offline editor](../examples/adapters/editor/Editor.velto) has a standard mix control and two normalized sliders. Velto owns the simulated accessibility tree in memory. It never opens a native editor or accesses system windows, input, screenshots or a shell. Use a fresh directory and review the source and field IDs before approving the example.
+
+```powershell
+$demo = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP "Velto-$([guid]::NewGuid())")).FullName
+$store = Join-Path $demo 'store'
+$plan = Join-Path $demo 'plan.json'
+$work = Join-Path $demo 'editor'
+Copy-Item -Recurse -LiteralPath '.\examples\adapters\editor' -Destination $work
+$tool = '.\tools\adapters.py'
+$manifest = Join-Path $work 'adapter.json'
+$review = python -I -S $tool inspect $manifest | ConvertFrom-Json
+$review | ConvertTo-Json -Depth 10
+Get-Content (Join-Path $work 'handler.py')
+$grants = @('--approve', $review.sha256, '--allow', 'code.run', '--allow', 'plugins.load', '--allow', 'windows.control')
+python -I -S $tool --root $store register $manifest @grants
+$target = @('--format', 'vst3', '--class-id', $review.manifest.target.class_id, '--version', '1.0.0', '--instance-id', 'fx')
+$run = python -I -S $tool --root $store run @target @grants --window depth read-write --window width read --output $plan | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Mapping failed' }
+$run.windows
+.\target\debug\velto-engine.exe (Join-Path $work 'Editor.velto') --settings (Join-Path $demo 'settings.json') --port 47834 --adapter-runtime $store $plan $run.sha256 --adapter-editor fx
+```
+
+In a second terminal, query the approved instance. Use the returned address unchanged. A new editor has a new generation, so a saved window address expires.
+
+```powershell
+$velto = '.\target\debug\velto.exe'
+$page = '{"entity":"parameters","filter":{"instance_id":"fx"}}' | & $velto --port 47834 query - | ConvertFrom-Json
+$depth = $page.result.items | Where-Object source -eq 'depthSlider'
+@{revision=$page.result.revision; address=$depth.address; value=0.625} | ConvertTo-Json | & $velto --port 47834 set_parameter -
+```
+
+- Register the complete manifest. At `run`, request each `window` field by ID with `read` or `read-write`. To omit all window fields, omit both `--window` and `--allow windows.control` at this step and omit `--adapter-editor` at launch. The handler receives only requested window IDs. It cannot change the accessible control ID.
+- `--adapter-editor fx` separately approves the editor for the preceding pinned plan and placed instance. The GUI, CLI and MCP share this local grant. [Script actions](automation.md) additionally need `windows.control` alongside their usual project and plugin permissions. No project, panel, handler or action can approve an editor.
+- The example supports only its exact class and version. Each read and write checks the generation, instance, unique accessibility ID, owner, enabled state, range interface and slot. A changed transaction enters history once after detached readback. A failed readback discards the candidate. An unavailable editor or unsupported layout leaves read-only standard fields with `fallback` set to `editor_unavailable`. A stale address never selects another field. Stop the engine to end the approval.
+
 ## Write a handler
 
 Start from the [manifest](../examples/adapters/controls/adapter.json). Change the handler digest after editing its bytes, increment the adapter version and [approve the update](adapters.md). The isolated [worker](../tools/adapter_worker.py) interprets two single-return functions in a restricted Python syntax. It receives the registered source and parameter IDs with their provider names. It never imports the handler. Only argument names, short strings, nonnegative integer literals up to 65535, `None`, equality, conditional expressions and bounded integer `+`, `-`, `*`, `//` and `%` are available. Calls, imports, attributes and loops fail validation.
 
 1. `route(key, operation)` returns the declared ID to use for `read` or `write`. Keep the original ID for reads. Return `None` for unavailable operations, including both operations for an internal endpoint. Writes require a readable, writable and reversible endpoint. A normalized VST3 parameter and Macro may share a slot and unit. No other provider substitution is allowed.
 2. `map_cc(key, value)` maps each integer from 0 through 127 to one distinct CC value in that range. The engine uses the inverse table for readback. A write-only hardware CC cannot join this offline history.
-3. Version 1 accepts up to 64 sources and 16 KiB of handler text. VST3 and Macro controls use scalar bounds 0 and 1. CC, simulated vendor and preset controls use integer bounds 0 and 127. Only the local operator supplies the preset file. A source name never resolves to a path.
+3. Version 1 accepts up to 64 sources and 16 KiB of handler text. VST3, Macro and simulated window sliders use scalar bounds 0 and 1. CC, simulated vendor and preset controls use integer bounds 0 and 127. Only the local operator supplies the preset file. A source name never resolves to a path.
 
 The `offline_controls` state version is 1. Its component starts with a single JSON header line containing `format` (`velto.offline/1`), `class_id`, `plugin_version` and `slots`. Each slot lists its endpoints with `provider`, `source`, `readable` and `writable`. One LF-terminated JSON number per slot follows. Keep the complete component within 64 KiB. The engine preserves untouched lines and the separate controller stream. Header changes require a new binding.
 
@@ -66,4 +103,4 @@ The `offline_controls` state version is 1. Its component starts with a single JS
 
 Interrupt the local run with Ctrl+C or pass a cancellation event to `adapter_runtime.prepare`. The default worker timeout is 3000 ms. Set `--timeout-ms` from 1 to 30000. An unsupported expression, timeout, cancellation or changed registration rejects the run and leaves existing plans and projects untouched.
 
-Use `python -I -S $tool --root $store disable demo.controls` to disable the registration. The engine rechecks the pinned registry on access. A busy, missing or changed index leaves only read-only standard routes with a `fallback` reason. A mismatched plan digest, class, version, instance, source or permission fails startup. Opening another project or accepting a valid external reload clears the binding. Stop the example engine when finished.
+Use `python -I -S $tool --root $store disable demo.controls` to disable the registration. For the slider example, replace `demo.controls` with `demo.editor`. The engine rechecks the pinned registry on access. A busy, missing or changed index leaves only read-only standard routes with a `fallback` reason and ends the editor approval. Restoring the index cannot reopen that generation. A plan that disagrees with its digest or registration fails startup. Opening another project or accepting a valid external reload clears the binding. Stop the example engine when finished.

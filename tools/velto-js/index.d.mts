@@ -185,7 +185,8 @@ export type PluginParameter = {
   module_id: string | null; fingerprint: string | null; param_id: number | null;
   adapter_id: string | null; adapter_version: string | null; sha256: string | null;
   fallback: string | null;
-  provider: "vst3" | "vendor_api" | "midi_cc" | "macro" | "plugin_state";
+  provider: "vst3" | "vendor_api" | "midi_cc" | "macro" | "plugin_state" | "preset_file" | "window";
+  editor_generation?: number | null;
   source: Json; key: string; unit: string | null; choices: string[];
   min: number | null; max: number | null; step: number | null;
   readable: boolean; writable: boolean; undoable: boolean; realtime: boolean;
