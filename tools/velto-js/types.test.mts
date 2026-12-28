@@ -1,5 +1,18 @@
 // Compile with tsc --strict --noEmit --module nodenext. No engine is required.
-import type { Edit, ProcessingCapability, VeltoClient } from "./index.mjs";
+import type { Edit, PianoKeyMap, ProcessingCapability, VeltoClient } from "./index.mjs";
+
+async function checkPianoKeyMaps(client: VeltoClient) {
+  const { revision, items } = await client.query("tracks", { fields: ["id", "key_maps"] });
+  const map: PianoKeyMap = items[0].key_maps?.instances.synth ?? {
+    keys: [{ midi: 24, name: "Short", color: [120, 170, 210], comment: "Low key", keyswitch: true }],
+  };
+  await client.previewTransaction(revision, [
+    { op: "set_key_map", track: items[0].id, instance: "synth", map },
+    { op: "set_key_map", track: items[0].id, map: { keys: [] } },
+  ]);
+  // @ts-expect-error A key color needs three RGB components.
+  const invalid: PianoKeyMap = { keys: [{ midi: 72, color: [0, 0] }] };
+}
 
 async function checkTakeClockAndMediaPages(client: VeltoClient) {
   const { revision, media_generation, document, status } = await client.get();

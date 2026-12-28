@@ -254,6 +254,30 @@ fn plugin_permission_session(source: &str) -> (tempfile::TempDir, Session) {
     (dir, session)
 }
 
+#[test]
+fn key_map_script_grants_distinguish_tracks_from_instances() {
+    let (_dir, session) = plugin_permission_session(
+        "velto 1\ntitle \"Maps\"\ntempo 120\nmeter 4/4\nbars 1\ntrack a \"A\"\nend\nfinish",
+    );
+    let plain = json!({"permissions":["project.write"]});
+    let granted = json!({"permissions":["project.write","plugins.write"]});
+    let mut edit = json!({"op":"set_key_map","track":"a","map":{"keys":[]}});
+    check_plugin_edits(&session, &plain, std::slice::from_ref(&edit)).unwrap();
+    edit["instance"] = json!("synth");
+    assert_eq!(
+        check_plugin_edits(&session, &plain, std::slice::from_ref(&edit))
+            .unwrap_err()
+            .0,
+        "denied"
+    );
+    check_plugin_edits(&session, &granted, &[edit]).unwrap();
+    let actions = registry::builtin();
+    let action = &actions["velto.set_key_map"].info;
+    assert_eq!(action["permissions"], json!(["project.write"]));
+    assert_eq!(action["undo"], "single");
+    assert_eq!(action["expose_to_mcp"], true);
+}
+
 #[cfg(test)]
 #[test]
 fn native_bus_edits_and_gain_require_plugin_write() {

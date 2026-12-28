@@ -510,7 +510,19 @@ export interface Insert {
   latency_frames: number;
 }
 
+export interface PianoKeyMap {
+  /** Original MIDI numbers are unique within one track or instance map. */
+  keys: readonly {
+    midi: number;
+    name?: string;
+    color?: readonly [number, number, number];
+    comment?: string;
+    keyswitch?: boolean;
+  }[];
+}
+
 interface Track {
+  key_maps?: { track: PianoKeyMap; instances: Record<string, PianoKeyMap> };
   id: string;
   name: string;
   color: [number, number, number];
@@ -891,6 +903,7 @@ export type Edit =
   | { op: "edit_time_map"; changes: readonly TimeChange[] }
   | { op: "persist_project_id" }
   | { op: "set_track"; track: string; mute?: boolean; solo?: boolean; gain?: number; pan?: number }
+  | { op: "set_key_map"; track: string; instance?: string; map: PianoKeyMap }
   | {
       op: "edit_track"; action: Change; track?: string; name?: string; color?: string;
       sound?: Sound; position?: number; output?: string;
