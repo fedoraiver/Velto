@@ -88,11 +88,11 @@ impl Session {
         project.plugin_devices().map(|(track, position, slot, device)| {
             let id = &device.instance_id;
             let state = self.plugins.index.get(id);
-            let resource = state.map(|s| Content::PluginState { state: s.clone() }.plugin_id());
+            let (resource, version) = state.map(|s| Content::PluginState { state: s.clone() }.preset()).unzip();
             json!({"instance_id":id, "track":track.id, "slot":slot.id, "position":position,
                 "format":"vst3","class_id":device.class_id,"fingerprint":device.fingerprint,
                 "bypassed":device.bypassed,"plugin_id":state.map(|s|s.plugin.clone()).unwrap_or_else(||device.plugin_id()),
-                "state_version":state.map(|s|s.version),"preset":resource,
+                "state_version":state.map(|s|s.version),"preset":resource,"preset_version":version,
                 "status":self.discovery.processor_status(&device.class_id,device.fingerprint.as_deref()),
                 "bound":self.plugins.active.contains_key(id), "load_authorized":false, "gui_authorized":false})
         }).collect()
@@ -108,7 +108,9 @@ impl Session {
         let unplaced: Vec<_> = self.plugins.index.iter().filter(|(id,_)| !placed.contains(id))
             .map(|(id,state)| {
                 let binding = self.plugins.active.get(id).and_then(|a| a.parameters()).and_then(|a|a.binding().ok());
+                let (resource, version) = Content::PluginState { state: state.clone() }.preset();
                 json!({"instance_id":id,"plugin_id":state.plugin,"state_version":state.version,
+                    "preset":resource,"preset_version":version,
                     "class_id":binding.as_ref().map(|b|b.class_id.as_str()).or_else(||state.plugin.strip_prefix("vst3_")),
                     "fingerprint":binding.as_ref().and_then(|b|b.module.as_ref()).map(|m| &m.fingerprint)})
             }).collect();

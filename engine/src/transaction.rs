@@ -62,6 +62,18 @@ impl Session {
         edits: Vec<Value>,
         preview: bool,
     ) -> Outcome<Value> {
+        self.transaction_with_take(revision, edits, preview, None)
+    }
+
+    // Only the recording writer can supply a take ID. Client edits with the
+    // same path, ID or frame metadata remain ordinary media references.
+    pub(super) fn transaction_with_take(
+        &mut self,
+        revision: u64,
+        edits: Vec<Value>,
+        preview: bool,
+        recording: Option<&str>,
+    ) -> Outcome<Value> {
         self.check(revision)?;
         if let Some(error) = &self.doc.error {
             return Err(invalid(error));
@@ -192,15 +204,17 @@ impl Session {
                 "source":source,"project":staged,"status":self.state}),
             );
         }
-        self.save(source, Change::Edit)?;
+        let version = self.save_with_take(source, Change::Edit, recording)?;
         if let Some((track, clip)) = selected {
             self.state.track = Some(track);
             self.state.clip = clip;
         }
         self.state.can_undo = !self.undo.is_empty();
         self.state.can_redo = !self.redo.is_empty();
-        Ok(
-            json!({"revision":self.doc.revision,"preview":false,"changed":changed,"count":count,"status":self.state}),
-        )
+        let mut reply = json!({"revision":self.doc.revision,"preview":false,"changed":changed,"count":count,"status":self.state});
+        if let Some(version) = version {
+            reply["resource_version"] = json!(version);
+        }
+        Ok(reply)
     }
 }

@@ -5,6 +5,8 @@ use std::collections::HashSet;
 struct Entry {
     #[serde(flatten)]
     resource: Resource,
+    #[serde(default)]
+    version: String,
     candidate: bool,
     reasons: Vec<String>,
     dependencies: Vec<String>,
@@ -193,7 +195,7 @@ impl Entry {
                     "Skipped"
                 }
             ),
-            r.name,
+            r.display_name(),
             r.kind_name(zh),
             tr(zh, "Users"),
             r.users,
@@ -201,6 +203,7 @@ impl Entry {
         );
         CollapsingHeader::new(title).id_salt(&r.id).show(ui, |ui| {
             ui.label(&r.id);
+            r.details(ui, zh, &self.version);
             ui.weak(tr(
                 zh,
                 if r.in_source {

@@ -7,28 +7,63 @@ use crate::model::{
 pub(super) fn source(r: &mut Reader, id: String) -> Parsed<Source> {
     let path = r.text()?;
     crate::media::validate_path(&path)?;
-    let mut source = Source {
+    let bounds = MediaBounds::read(r)?;
+    Ok(Source {
         id,
         path,
-        duration_seconds: None,
-        sample_rate: None,
-        frames: None,
+        duration_seconds: bounds.duration_seconds,
+        sample_rate: bounds.sample_rate,
+        frames: bounds.frames,
         line: r.at,
-    };
-    if r.more() {
-        if r.rest.split_whitespace().next() == Some("frames") {
+    })
+}
+
+#[derive(Default, serde::Serialize)]
+pub(crate) struct MediaBounds {
+    pub duration_seconds: Option<f64>,
+    pub sample_rate: Option<u32>,
+    pub frames: Option<u64>,
+}
+
+impl MediaBounds {
+    // The pool stores the bounds as text to preserve existing version IDs.
+    // Apply the same grammar and limits to retained and live declarations.
+    pub(crate) fn retained(attributes: &str) -> Parsed<Self> {
+        let mut r = Reader {
+            lines: "".lines(),
+            at: 0,
+            rest: attributes,
+        };
+        let result = Self::read(&mut r)?;
+        if !r.rest.is_empty() {
+            return Err("Unexpected trailing media attributes.".into());
+        }
+        Ok(result)
+    }
+
+    fn read(r: &mut Reader) -> Parsed<Self> {
+        if !r.more() {
+            Ok(Self::default())
+        } else if r.rest.split_whitespace().next() == Some("frames") {
             r.word("frames")?;
             let frames = r.number("Source frame count", 1u64, (1u64 << 52) - 1)?;
             let rate = r.number("Source sample rate", 1u32, 768000)?;
-            source.sample_rate = Some(rate);
-            source.frames = Some(frames);
-            source.duration_seconds = Some(source.seconds(frames)?);
+            Ok(Self {
+                frames: Some(frames),
+                sample_rate: Some(rate),
+                duration_seconds: Some(frames as f64 / f64::from(rate)),
+            })
         } else {
-            source.duration_seconds =
-                Some(r.number("Source duration in seconds", f64::EPSILON, f64::MAX)?);
+            Ok(Self {
+                duration_seconds: Some(r.number(
+                    "Source duration in seconds",
+                    f64::EPSILON,
+                    f64::MAX,
+                )?),
+                ..Self::default()
+            })
         }
     }
-    Ok(source)
 }
 
 fn point(word: &str) -> Parsed<EnvelopePoint> {

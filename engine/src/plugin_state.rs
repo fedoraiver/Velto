@@ -92,6 +92,11 @@ pub(crate) fn copy_blobs(keys: BTreeSet<&Resource>, from: &Path, to: &Path) -> i
     let source = Store::beside(from);
     let target = Store::beside(to);
     if source == target {
+        // Sharing a store avoids a copy, but the new project still needs
+        // every referenced stream, including retained controller state.
+        for key in keys {
+            source.read(key)?;
+        }
         return Ok(());
     }
     let mut remaining = 256 * 1024 * 1024_usize;

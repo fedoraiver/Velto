@@ -3,6 +3,27 @@ use crate::model::{Project, media::ClipParameter, parameters::Parameter};
 use selection::{QueryScope, occurrence};
 use std::collections::HashSet;
 
+// Preserve the original project.read resource view. A script cannot learn
+// device placement or state details by probing exact filters or a purge preview.
+pub(super) fn hide_plugin_details(row: &mut Value) {
+    if row["kind"] == "plugin_state" {
+        let fields = row.as_object_mut().unwrap();
+        for key in [
+            "plugin_id",
+            "state_version",
+            "component_bytes",
+            "controller_bytes",
+        ] {
+            fields.remove(key);
+        }
+        if let Some(references) = row["references"].as_array_mut() {
+            for reference in references {
+                *reference = json!({"line":reference["line"], "instance":reference["instance"]});
+            }
+        }
+    }
+}
+
 pub(super) fn parameters(p: &Project) -> impl Iterator<Item = Value> + '_ {
     p.tracks.iter().flat_map(|track| {
         Parameter::ALL
@@ -207,6 +228,7 @@ impl Session {
         fields: Option<Vec<String>>,
         offset: usize,
         limit: usize,
+        plugin_details: bool,
     ) -> Outcome<Value> {
         if !(1..=500).contains(&limit) {
             return Err(invalid("Limit must be 1 to 500"));
@@ -241,7 +263,10 @@ impl Session {
         };
         match entity {
             "resources" => {
-                for row in self.resource_pool()?.rows() {
+                for mut row in self.resource_pool()?.rows() {
+                    if !plugin_details {
+                        hide_plugin_details(&mut row);
+                    }
                     emit(row)?;
                 }
             }

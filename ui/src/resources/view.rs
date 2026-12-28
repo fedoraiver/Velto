@@ -2,17 +2,61 @@ use super::*;
 use velto_protocol::Project;
 
 impl Resource {
+    pub(super) fn display_name(&self) -> String {
+        if let Some(key) = self.id.strip_prefix("plugin_state:") {
+            return format!("{} · {}", self.name, key.get(..12).unwrap_or(key));
+        }
+        self.name.clone()
+    }
+
     pub(super) fn kind_name(&self, zh: bool) -> String {
         tr(
             zh,
             match self.kind.as_str() {
                 "pattern" => "Pattern",
                 "plugin_state" => "Plugin state",
+                "media" if self.recording => "Recorded take",
                 "media" => "Media",
                 "curve_source" => "Curve source",
                 other => return other.to_owned(),
             },
         )
+    }
+
+    fn version_label(&self, version: &str, zh: bool) -> String {
+        let Some(media) = self.media_versions.iter().find(|m| m.version == version) else {
+            return version.to_owned();
+        };
+        let kind = if self.recording_version.as_deref() == Some(version) {
+            tr(zh, "Recorded take")
+        } else {
+            tr(zh, "Media")
+        };
+        let bounds = match (media.frames, media.sample_rate, media.duration_seconds) {
+            (Some(frames), Some(rate), _) => {
+                format!(" · {frames} {} · {rate} Hz", tr(zh, "frames"))
+            }
+            (_, _, Some(seconds)) => format!(" · {seconds} s"),
+            _ => String::new(),
+        };
+        format!("{kind}{bounds} · {}", version.get(..12).unwrap_or(version))
+    }
+
+    pub(super) fn details(&self, ui: &mut Ui, zh: bool, version: &str) {
+        if let (Some(state), Some(component)) = (self.state_version, self.component_bytes) {
+            let controller = self
+                .controller_bytes
+                .map_or_else(|| tr(zh, "Absent"), |bytes| format!("{bytes} B"));
+            ui.weak(format!(
+                "{} {state} · {} {component} B · {} {controller}",
+                tr(zh, "State format"),
+                tr(zh, "Component"),
+                tr(zh, "Controller")
+            ));
+        } else if !self.media_versions.is_empty() {
+            ui.weak(self.version_label(version, zh))
+                .on_hover_text(version);
+        }
     }
 
     fn usage(&self, zh: bool) -> String {
@@ -108,7 +152,7 @@ impl Manager {
                 ui.end_row();
                 for item in &page.resources {
                     let r = &item.resource;
-                    ui.label(&r.name).on_hover_text(&r.id);
+                    ui.label(r.display_name()).on_hover_text(&r.id);
                     ui.label(r.kind_name(zh));
                     ui.label(r.usage(zh));
                     ui.label(format!("{} B", r.size_bytes))
@@ -150,17 +194,35 @@ impl Item {
     fn users(&self, ui: &mut Ui, zh: bool) -> Option<Value> {
         let text = |key| tr(zh, key);
         ui.label(format!("{} · {}", text("Users"), self.resource.usage(zh)));
+        self.resource.details(ui, zh, &self.version);
         if self.references.is_empty() {
             ui.weak(text("History and backups do not count as current users."));
         }
         let mut request = None;
         for reference in &self.references {
             ui.horizontal_wrapped(|ui| {
-                if let (Some(track), Some(clip)) =
-                    (reference["track"].as_str(), reference["clip"].as_str())
-                    && ui.button(format!("{track} / {clip}")).clicked()
-                {
-                    request = Some(json!({"op":"select","track":track,"clip":clip}));
+                if let Some(track) = reference["track"].as_str() {
+                    if let Some(clip) = reference["clip"].as_str() {
+                        if ui.button(format!("{track} / {clip}")).clicked() {
+                            request = Some(json!({"op":"select","track":track,"clip":clip}));
+                        }
+                    } else if let Some(slot) = reference["slot"].as_str() {
+                        if ui.button(format!("{track} / {slot}")).clicked() {
+                            request = Some(json!({"op":"select","track":track}));
+                        }
+                        if let Some(position) = reference["position"].as_u64() {
+                            ui.weak(format!("{} {}", text("Insert position"), position + 1));
+                        }
+                        if reference["bypassed"] == true {
+                            ui.weak(text("Bypassed"));
+                        }
+                    }
+                } else if reference["placed"] == false {
+                    ui.weak(text("Unplaced"));
+                }
+                let range = &reference["source_frames"];
+                if let (Some(start), Some(end)) = (range["start"].as_u64(), range["end"].as_u64()) {
+                    ui.weak(format!("{} [{start}, {end})", text("Source frames")));
                 }
                 for field in ["instance", "target"] {
                     if let Some(value) = reference[field].as_str() {
@@ -190,17 +252,24 @@ impl Selection {
         let text = |key| tr(zh, key);
         if item.versions.len() > 1 && !item.resource.in_source {
             ComboBox::from_label(text("Version"))
-                .selected_text(&self.version)
+                .selected_text(item.resource.version_label(&self.version, zh))
                 .show_ui(ui, |ui| {
                     for version in &item.versions {
-                        ui.selectable_value(&mut self.version, version.clone(), version);
+                        ui.selectable_value(
+                            &mut self.version,
+                            version.clone(),
+                            item.resource.version_label(version, zh),
+                        )
+                        .on_hover_text(version);
                     }
                 });
+        } else {
+            item.resource.details(ui, zh, &self.version);
         }
-        let mut request = json!({"op":"reuse_resource","revision":revision,"id":self.id});
-        if self.version != item.version {
-            request["version"] = json!(self.version);
-        }
+        // Pin even the initially selected version. Another client can change
+        // the retained head without changing this window's source text.
+        let mut request =
+            json!({"op":"reuse_resource","revision":revision,"id":self.id,"version":self.version});
         if matches!(item.resource.kind.as_str(), "media" | "curve_source")
             && !item.resource.in_source
             && ui.button(text("Restore definition")).clicked()
