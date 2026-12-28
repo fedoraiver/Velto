@@ -4,6 +4,8 @@ use crate::{BeatRange, Project, identifier, parameters::Parameter};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+mod chain;
+pub use chain::*;
 mod shape;
 #[cfg(test)]
 mod tests;
@@ -15,6 +17,8 @@ pub const MAX_INSTANCES: usize = 4096;
 pub struct Curves {
     pub sources: Vec<CurveSource>,
     pub instances: Vec<CurveInstance>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<CurvePreset>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -66,6 +70,8 @@ pub struct CurveInstance {
     /// Stable parameter address, independent of display order.
     pub target: String,
     pub transform: CurveTransform,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<CurveStage>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -105,6 +111,35 @@ pub enum CurveChange {
     Detach {
         id: String,
         source: String,
+    },
+    /// Replace the ordered instance stages. Preserve stage IDs on reorder or bypass.
+    SetChain {
+        id: String,
+        chain: Vec<CurveStage>,
+    },
+    /// Copy the instance and its stages to a new start beat, keeping its source.
+    LinkedCopy {
+        id: String,
+        instance: String,
+        transform: String,
+        start: f64,
+    },
+    /// Write the effective shape to a new source and clear only this instance's stages.
+    Bake {
+        id: String,
+        source: String,
+    },
+    /// Snapshot a chain under a new project preset ID.
+    SavePreset {
+        id: String,
+        preset: String,
+    },
+    ApplyPreset {
+        id: String,
+        preset: String,
+    },
+    DeletePreset {
+        preset: String,
     },
     DeleteInstance {
         id: String,
@@ -275,6 +310,7 @@ impl CurveInstance {
         }
         let domain = Target::parse(&self.target)?.domain();
         let local = self.local_beat(source, beat).clamp(0., source.length);
+        let source = self.effective_source(source).ok()?;
         Some(
             self.transform
                 .native(source.at(local, domain.stepped)?, domain),
@@ -317,6 +353,7 @@ impl Curves {
                     next.sources.push(source);
                 }
                 AddInstance { instance } => {
+                    validate_chain(&instance.chain)?;
                     if next.instances.iter().any(|i| i.id == instance.id) {
                         return Err("Duplicate curve instance ID.".into());
                     }
@@ -364,23 +401,77 @@ impl Curves {
                     i.transform.from = from.unwrap_or(i.transform.from);
                     i.transform.to = to.unwrap_or(i.transform.to);
                 }
-                Detach { id, source } => {
-                    if next.source(&source).is_some() {
+                SetChain { id, chain } => {
+                    validate_chain(&chain)?;
+                    next.instance_mut(&id)?.chain = chain;
+                }
+                LinkedCopy {
+                    id,
+                    instance,
+                    transform,
+                    start,
+                } => {
+                    if next
+                        .instances
+                        .iter()
+                        .any(|i| i.id == instance || i.transform.id == transform)
+                    {
+                        return Err("Choose new instance and transform IDs.".into());
+                    }
+                    let mut copy = next.instance_mut(&id)?.clone();
+                    copy.id = instance;
+                    copy.transform.id = transform;
+                    copy.start = start;
+                    next.instances.push(copy);
+                }
+                SavePreset { id, preset } => {
+                    if next.presets.iter().any(|p| p.id == preset) {
+                        return Err("Choose a new curve preset ID.".into());
+                    }
+                    let chain = next.instance_mut(&id)?.chain.clone();
+                    next.presets.push(CurvePreset { id: preset, chain });
+                }
+                ApplyPreset { id, preset } => {
+                    let chain = next
+                        .presets
+                        .iter()
+                        .find(|p| p.id == preset)
+                        .ok_or("Unknown curve preset.")?
+                        .chain
+                        .clone();
+                    next.instance_mut(&id)?.chain = chain;
+                }
+                DeletePreset { preset } => {
+                    let index = next
+                        .presets
+                        .iter()
+                        .position(|p| p.id == preset)
+                        .ok_or("Unknown curve preset.")?;
+                    next.presets.remove(index);
+                }
+                Detach { ref id, ref source } | Bake { ref id, ref source } => {
+                    if next.source(source).is_some() {
                         return Err("Choose a new source ID.".into());
                     }
                     let instance = next
                         .instances
                         .iter_mut()
-                        .find(|i| i.id == id)
+                        .find(|i| i.id == *id)
                         .ok_or("Unknown curve instance.")?;
-                    let mut copy = next
+                    let original = next
                         .sources
                         .iter()
                         .find(|s| s.id == instance.source)
-                        .ok_or("Unknown curve source.")?
-                        .clone();
+                        .ok_or("Unknown curve source.")?;
+                    let mut copy = if matches!(change, Bake { .. }) {
+                        let result = instance.effective_source(original)?.into_owned();
+                        instance.chain.clear();
+                        result
+                    } else {
+                        original.clone()
+                    };
                     copy.id = source.clone();
-                    instance.source = source;
+                    instance.source = source.clone();
                     next.sources.push(copy);
                 }
                 DeleteInstance { id } => {
@@ -409,6 +500,13 @@ impl Curves {
         }
         next.validate(project)?;
         Ok(next)
+    }
+
+    fn instance_mut(&mut self, id: &str) -> Result<&mut CurveInstance, String> {
+        self.instances
+            .iter_mut()
+            .find(|i| i.id == id)
+            .ok_or_else(|| "Unknown curve instance.".into())
     }
 
     pub fn source(&self, id: &str) -> Option<&CurveSource> {
@@ -451,6 +549,8 @@ impl Curves {
             }
             source.validate()?;
         }
+        self.validate_presets()?;
+        let mut expanded = 0;
         let mut instances = HashSet::new();
         let mut transforms = HashSet::new();
         let mut spans = Vec::new();
@@ -482,6 +582,15 @@ impl Curves {
             };
             if !span.within(project.beats()) {
                 return Err(format!("Curve instance '{}' is outside the project.", i.id));
+            }
+            if !i.chain.is_empty() {
+                let effective = i.effective_source(self.source(&i.source).unwrap())?;
+                if matches!(effective, std::borrow::Cow::Owned(_)) {
+                    expanded += effective.points.len();
+                    if expanded > MAX_EXPANDED_POINTS {
+                        return Err("Too many transformed curve points across instances.".into());
+                    }
+                }
             }
             spans.push((&i.target, span));
         }

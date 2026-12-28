@@ -12,6 +12,91 @@ fn near(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-10, "{a} vs {b}");
 }
 
+fn instance(chain: Vec<CurveEffect>) -> CurveInstance {
+    CurveInstance {
+        id: "i".into(),
+        source: "rise".into(),
+        target: "mock:t:wet".into(),
+        start: 4.,
+        length: 12.,
+        transform: CurveTransform {
+            id: "m".into(),
+            from: 0.,
+            to: 100.,
+        },
+        chain: chain
+            .into_iter()
+            .enumerate()
+            .map(|(n, effect)| CurveStage {
+                id: format!("stage{n}"),
+                enabled: true,
+                effect,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn repeated_cubics_preserve_switches_seams_and_final_endpoint() {
+    let mut shape = source();
+    shape.points[0].step_value = Some(0.8);
+    shape.points[1].incoming = Some(0.7);
+    shape.points[1].id = "repeat1".into();
+    let i = instance(vec![CurveEffect::Loop { cycles: 3 }, CurveEffect::Invert]);
+    let compiled = i.effective_source(&shape).unwrap();
+    assert_eq!(compiled.points.len(), 4);
+    assert_eq!(compiled.points.last().unwrap().id, "repeat1");
+    for step in 0..=600 {
+        let x = step as f64 / 50.;
+        let local = if step == 600 {
+            8.
+        } else {
+            (step % 200) as f64 / 25.
+        };
+        for held in [false, true] {
+            near(
+                compiled.at(8. * x / 12., held).unwrap(),
+                1. - shape.at(local, held).unwrap(),
+            );
+        }
+        near(
+            i.at(&shape, 4. + x).unwrap(),
+            (1. - shape.at(local, false).unwrap()) * 100.,
+        );
+    }
+    let mut short = shape.clone();
+    short.points[1].beat = 5.;
+    let repeated = i.effective_source(&short).unwrap();
+    near(repeated.at(2.5, false).unwrap(), 0.);
+    near(repeated.at(8., false).unwrap(), 0.);
+}
+
+#[test]
+fn independent_grids_follow_instance_duration_and_smoothing_uses_original_neighbors() {
+    use CurveEffect::*;
+    let shape: CurveSource = serde_json::from_value(json!({"id":"rise","length":8,"points":[
+        {"id":"a","beat":0,"value":0.1,"curve":"bezier","handles":[[0,0.25],[1.5,0.5]]},
+        {"id":"b","beat":3,"value":0.8},{"id":"c","beat":5,"value":0.4},
+        {"id":"d","beat":8,"value":1}
+    ]}))
+    .unwrap();
+    let x = instance(vec![QuantizeTime { beats: 2. }]);
+    let snapped = x.effective_source(&shape).unwrap();
+    near(x.project_beat(&snapped, snapped.points[1].beat), 8.);
+    near(snapped.points[0].handles.unwrap()[1][0], 4. / 3.);
+    assert_eq!(snapped.points[1].value, 0.8);
+    let y = instance(vec![Smooth { amount: 1. }, QuantizeValue { step: 0.25 }]);
+    let result = y.effective_source(&shape).unwrap();
+    assert_eq!(result.points[1].beat, 3.);
+    assert_eq!(result.points[1].value, 0.25);
+    assert_eq!(result.points[2].value, 1.);
+    let mut tiny = x.clone();
+    tiny.start = 100000.;
+    tiny.length = 1e-10;
+    tiny.chain[0].effect = Invert;
+    assert!(tiny.effective_source(&shape).is_err());
+}
+
 #[test]
 fn bezier_inverts_time_and_keeps_both_sides_of_a_stroke() {
     let shape = source();
@@ -93,6 +178,7 @@ fn target_domains_and_native_projection_are_explicit() {
         assert!(d.contains(127.) && !d.contains(128.) && !d.contains(1.5));
     }
     let mut instance = CurveInstance {
+        chain: Vec::new(),
         id: "i".into(),
         source: "rise".into(),
         target: "midi:t:1:cc:64".into(),

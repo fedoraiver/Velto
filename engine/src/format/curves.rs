@@ -7,6 +7,50 @@ pub(super) struct Pending {
     last_line: usize,
 }
 
+fn chain(r: &mut Reader) -> Parsed<Vec<CurveStage>> {
+    use CurveEffect::*;
+    let mut stages = Vec::new();
+    while r.more() {
+        if r.word("stage")? != "stage" || stages.len() >= MAX_STAGES {
+            return Err("Expected up to 16 curve stages.".into());
+        }
+        let id = r.id()?;
+        let enabled = match r.word("stage state")? {
+            "on" => true,
+            "off" => false,
+            _ => return Err("Use on or off for a curve stage.".into()),
+        };
+        let effect = match r.word("stage operation")? {
+            "loop" => Loop {
+                cycles: r.number("Cycles", 2, 256)?,
+            },
+            "offset" => Offset {
+                amount: r.number("Offset", -1., 1.)?,
+            },
+            "invert" => Invert,
+            "strength" => Strength {
+                factor: r.number("Strength", 0., 8.)?,
+            },
+            "smooth" => Smooth {
+                amount: r.number("Smoothing", 0., 1.)?,
+            },
+            "quantize_time" => QuantizeTime {
+                beats: r.number("Grid beats", 1e-9, 131072.)?,
+            },
+            "quantize_value" => QuantizeValue {
+                step: r.number("Grid step", 1e-9, 1.)?,
+            },
+            _ => return Err("Unknown curve stage operation.".into()),
+        };
+        stages.push(CurveStage {
+            id,
+            enabled,
+            effect,
+        });
+    }
+    Ok(stages)
+}
+
 impl Pending {
     pub(super) fn read(
         &mut self,
@@ -22,6 +66,12 @@ impl Pending {
                     id: r.id()?,
                     length: r.number("Source length", 0., 131072.)?,
                     points: Vec::new(),
+                });
+            }
+            "curve_preset" => {
+                curves.presets.push(CurvePreset {
+                    id: r.id()?,
+                    chain: chain(r)?,
                 });
             }
             "curve_instance" => {
@@ -42,6 +92,7 @@ impl Pending {
                     length,
                     target,
                     transform,
+                    chain: chain(r)?,
                 });
             }
             "curve_point" => {

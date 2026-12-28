@@ -137,7 +137,7 @@ pub enum Command {
     )]
     EditAutomation(AutomationEdit),
     #[schemars(
-        description = "Edit shared curves in one undo step. Supply 1 to 128 ordered changes. Add a normalized source starting at beat zero and place instances in project beats with native range endpoints. Replace a local [start,end) interval with one point array, including the final beat at source end. Detach to copy the source before an independent edit."
+        description = "Edit shared curves in one undo step. Supply 1 to 128 ordered changes. Place normalized sources in project beats with native endpoints. Replace a local [start,end) interval including the final beat at source end. Use set_chain to order and bypass instance stages, linked_copy to share, detach to copy the input, bake to copy the result, or save_preset and apply_preset for project reuse."
     )]
     EditCurves {
         revision: u64,
@@ -381,7 +381,7 @@ pub enum Command {
         selection: Option<Value>,
     },
     #[schemars(
-        description = "Page through tracks, media, clips, patterns, resources, notes, nodes, actions, parameters, automation, curve_sources, curve_instances or curve_points. Filter parameters by instance_id or address, automation by address, instances by target and points by source. Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
+        description = "Page through tracks, media, clips, patterns, resources, notes, nodes, actions, parameters, automation, curve_sources, curve_instances, curve_presets or curve_points. Filter parameters by instance_id or address, automation by address, instances by target and points by source. Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
     )]
     Query {
         entity: String,

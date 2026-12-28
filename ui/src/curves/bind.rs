@@ -139,6 +139,7 @@ impl Binding {
         let map = prior.map_or_else(|| unused(c, "map"), |i| i.transform.id.clone());
         changes.push(CurveChange::AddInstance {
             instance: CurveInstance {
+                chain: prior.map(|i| i.chain.clone()).unwrap_or_default(),
                 id: id.clone(),
                 source,
                 start: self.start,

@@ -332,6 +332,8 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 ```
 
 用一个排好序的数组提交整条笔画。第一点位于 `start`，其余点须早于 `end`，仅当终点为源末尾时允许写入该终点。引擎会切分跨界的曲线段以保留区间外的形状。点的默认插值为 `linear`。JSON 中的边界值使用 `incoming` 和 `step_value`。修改共享源会影响所有关联实例。脚本有 `project.read` 权限时可读取 `ctx.project.curves` 并调用 `ctx.sample_curve(address, beat=5)`，与时间换算和事件分页合计最多读取 64 次。有 `project.write` 权限时，可在事务中调用 `tx.edit_curves(changes)`。
+
+通过[实例变换链](curve-links.zh.md)可依次应用非破坏性变换、关联复制、保存工程预设和烘焙。可在 `curve_instance` 行末追加变换，也可在独立的 `curve_preset` 行中保存具名变换链。用 `query` 查询 `curve_instances` 和 `curve_presets` 即可读取。
 ### 离线插件参数
 
 按[适配器示例](adapters.zh.md)在工程副本上启动引擎，传入 `--adapter-fixture store match.json` 显式绑定一个模拟实例。用 `{"entity":"parameters","filter":{"instance_id":"fx"}}` 查询，将返回的地址（如 `plugin:fx:mix`）传给 `get_parameter` 或 `set_parameter`。未绑定的占位实例不授予任何访问权限。引擎不会运行插件代码。

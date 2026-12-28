@@ -141,6 +141,7 @@ fn propose(
         let domain = project.curve_target(&mapping.target)?.domain();
         changes.push(CurveChange::AddInstance {
             instance: CurveInstance {
+                chain: Vec::new(),
                 id: unique("instance"),
                 source: path.source.id.clone(),
                 start: path.start,

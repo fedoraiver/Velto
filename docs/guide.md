@@ -332,6 +332,8 @@ The example below changes one mapping, copies its source and draws on the copy. 
 ```
 
 Send a whole stroke as one sorted array. Begin at `start` and stay below `end`, except that the source end itself is writable. The engine splits crossing segments to preserve the shape outside the interval. A point defaults to `linear`. JSON uses `incoming` and `step_value` for boundary values. A shared edit affects every linked instance. With `project.read`, scripts can inspect `ctx.project.curves` and call `ctx.sample_curve(address, beat=5)` within the same 64-read budget as time conversions and event pages. With `project.write`, use `tx.edit_curves(changes)` in a transaction.
+
+Use [instance chains](curve-links.md) for ordered, non-destructive stages, linked copies, project presets and baking. Append stages to a `curve_instance` line or save a named chain on its own `curve_preset` line. Read these with `query` on `curve_instances` and `curve_presets`.
 ### Offline plugin parameters
 
 Follow the [adapter example](adapters.md) to launch the engine with `--adapter-fixture store match.json` on a project copy. This explicitly binds one simulated instance. Query `{"entity":"parameters","filter":{"instance_id":"fx"}}` and pass the returned address, such as `plugin:fx:mix`, to `get_parameter` or `set_parameter`. Unbound placeholders grant no access. No plugin code runs.
