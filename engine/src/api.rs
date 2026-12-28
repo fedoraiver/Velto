@@ -66,6 +66,25 @@ pub enum Command {
         protected: bool,
     },
     #[schemars(
+        description = "Preview Purge Unused Data without writing. Returns the latest preview_id, candidate IDs, resource users, reasons, dependencies, recovery references, reclaimable_bytes and affected_history. Set recursive for newly unused dependencies. Set include_history only to propose dropping affected undo/redo states. Both default to false."
+    )]
+    PreviewPurgeUnusedData {
+        revision: u64,
+        #[serde(default)]
+        recursive: bool,
+        #[serde(default)]
+        include_history: bool,
+    },
+    #[schemars(
+        description = "Irreversibly purge exactly the last preview for this project and revision. Supply preview_id and set confirm_history to true only after reviewing nonempty affected_history. Refuses stale inputs. Never deletes backups, external originals or shared blobs. Returns purged IDs, reclaimed_bytes, affected_history and revision."
+    )]
+    PurgeUnusedData {
+        revision: u64,
+        preview_id: String,
+        #[serde(default)]
+        confirm_history: bool,
+    },
+    #[schemars(
         description = "Get the playhead position, loop setting, selection, audio status, and current revision."
     )]
     Status {},

@@ -83,6 +83,8 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "list_resources"
                 | "reuse_resource"
                 | "protect_resource"
+                | "preview_purge_unused_data"
+                | "purge_unused_data"
                 | "set_track"
                 | "get_parameter"
                 | "set_parameter"
@@ -141,6 +143,7 @@ pub(in crate::session) fn builtin() -> Catalog {
             }
             "reuse_resource" => ("Edit", "project.write", "single"),
             "protect_resource" => ("Edit", "project.write", "none"),
+            "purge_unused_data" => ("Edit", "resources.purge", "none"),
             "undo" | "redo" => ("History", "project.write", "history"),
             "list_templates" => ("File", "templates.read", "none"),
             "list_backups" => ("File", "backups.read", "none"),
@@ -166,6 +169,14 @@ pub(in crate::session) fn builtin() -> Catalog {
             }
             "new_from_template" => vec![permission, "templates.read"],
             "recover_backup" => vec![permission, "backups.read", "actions.invoke"],
+            "preview_purge_unused_data" => vec![permission, "backups.read", "actions.invoke"],
+            "purge_unused_data" => vec![
+                permission,
+                "project.read",
+                "project.write",
+                "backups.read",
+                "actions.invoke",
+            ],
             _ => vec![permission],
         };
         let info = json!({"id":id,"name":op,"kind":"builtin","handler":op,"category":category,"description":tool["description"],"inputSchema":tool["inputSchema"],"when":"","permissions":permissions,"undo":undo,"expose_to_mcp":true});
@@ -292,7 +303,11 @@ pub(in crate::session) fn load(path: &Path) -> Result<(Catalog, String), String>
         let undo = if entry.permissions.iter().any(|p| {
             matches!(
                 p.as_str(),
-                "templates.write" | "files.write" | "keyboard.write" | "devices.write"
+                "templates.write"
+                    | "files.write"
+                    | "keyboard.write"
+                    | "devices.write"
+                    | "resources.purge"
             )
         }) {
             "external"

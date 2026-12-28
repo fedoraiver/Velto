@@ -361,6 +361,7 @@ impl Session {
             PersistProjectId { .. } => "persist_project_id",
             ReuseResource { .. } => "reuse_resource",
             ProtectResource { .. } => "protect_resource",
+            PurgeUnusedData { .. } => "purge_unused_data",
             Transaction { .. } => "transaction",
             MidiRecording(_) => "midi_recording",
             Apply { .. } => "apply",

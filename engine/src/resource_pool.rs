@@ -2,6 +2,7 @@
 //! selects live versions. Save the preimage before replacing that text, so
 //! either side of a failed rename can be opened without a two-file commit.
 mod manifest;
+pub(crate) mod purge;
 
 use crate::{
     format,
@@ -65,6 +66,14 @@ impl Content {
         };
         std::iter::once(first).chain(second)
     }
+
+    /// IDs of other pool entries retained by this version. Store keys are
+    /// separate leaves, even when multiple declarations share their bytes.
+    fn resource_dependencies(&self) -> &[String] {
+        match self {
+            Self::Pattern { .. } | Self::PluginState { .. } => &[],
+        }
+    }
 }
 
 #[derive(Default, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -94,8 +103,14 @@ impl Entry {
 
 struct Definition<'a> {
     content: Content,
-    block: Option<&'a str>,
+    block: Option<(usize, &'a str)>,
     references: Vec<Value>,
+}
+
+impl Definition<'_> {
+    fn source_rows(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.block.into_iter()
+    }
 }
 
 type Definitions<'a> = BTreeMap<String, Definition<'a>>;
@@ -137,7 +152,7 @@ fn definitions<'a>(
                             block: Resource::of(block.as_bytes()).map_err(invalid)?,
                             beats: project.meter.0,
                         },
-                        block: Some(block),
+                        block: Some((start, block)),
                         references: vec![],
                     },
                 );
@@ -197,7 +212,7 @@ impl<'a> Pool<'a> {
     }
 
     fn retain(archive: &mut Manifest, id: &str, live: &Definition<'_>) -> io::Result<()> {
-        if let (Content::Pattern { block, .. }, Some(text)) = (&live.content, live.block) {
+        if let (Content::Pattern { block, .. }, Some((_, text))) = (&live.content, live.block) {
             archive.store.prepare(block, text.as_bytes())?.publish()?;
         }
         archive
@@ -286,28 +301,32 @@ impl<'a> Pool<'a> {
         Ok(true)
     }
 
-    pub(crate) fn rows(mut self) -> impl Iterator<Item = Value> {
-        for (id, live) in &self.current {
-            self.archive
-                .entries
-                .entry(id.clone())
-                .or_default()
-                .select(&live.content);
+    fn select_current(entries: &mut BTreeMap<String, Entry>, current: &Definitions<'_>) {
+        for (id, live) in current {
+            entries.entry(id.clone()).or_default().select(&live.content);
         }
+    }
+
+    pub(crate) fn rows(mut self) -> impl Iterator<Item = Value> {
+        Self::select_current(&mut self.archive.entries, &self.current);
         self.archive.entries.into_iter().map(move |(id, entry)| {
             let live = self.current.remove(&id);
-            let references = live.as_ref().map_or(&[][..], |d| d.references.as_slice());
-            let content = entry.head();
-            let (kind, name) = match content {
-                Content::Pattern { .. } => ("pattern", id.strip_prefix("pattern:").unwrap()),
-                Content::PluginState { state } => ("plugin_state", state.plugin.as_str()),
-            };
-            json!({"id":id,"kind":kind,"name":name,"version":content.version(),
+            Self::row(&id, &entry, live.as_ref())
+        })
+    }
+
+    fn row(id: &str, entry: &Entry, live: Option<&Definition<'_>>) -> Value {
+        let references = live.map_or(&[][..], |d| d.references.as_slice());
+        let content = entry.head();
+        let (kind, name) = match content {
+            Content::Pattern { .. } => ("pattern", id.strip_prefix("pattern:").unwrap()),
+            Content::PluginState { state } => ("plugin_state", state.plugin.as_str()),
+        };
+        json!({"id":id,"kind":kind,"name":name,"version":content.version(),
                 "versions":entry.versions.iter().map(Content::version).collect::<Vec<_>>(),
                 "size_bytes":content.dependencies().map(Resource::len).sum::<usize>(),
                 "protected":entry.protected,"unused":references.is_empty(),"users":references.len(),
                 "references":references,"in_source":live.is_some()})
-        })
     }
 
     pub(crate) fn resolve(&self, id: &str, version: Option<&str>) -> Option<&Content> {

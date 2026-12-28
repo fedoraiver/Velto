@@ -256,7 +256,6 @@ impl Session {
     /// sources, even a copy left without a marker by an interrupted write.
     /// Resolve relative resources beside the supplied path. Fail closed on
     /// unreadable input, an unknown reference or a concurrent backup.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn visit_recovery_sources(
         &self,
         mut visit: impl FnMut(&Path, &str) -> Outcome<()>,
@@ -303,6 +302,28 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// Only a verified, independently stored copy can be recovered without
+    /// relying on the active project. Unpublished copies have no such proof.
+    pub(super) fn recovery_info(
+        &self,
+        path: &Path,
+        project: &crate::model::Project,
+    ) -> Outcome<Option<BackupInfo>> {
+        let root = self.backup_root();
+        let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if !valid_id(id) || !record_path(&root, id).try_exists().map_err(io_error)? {
+            return Ok(None);
+        }
+        let entry = read_record(&root, id)?;
+        if entry.info.id_persisted != project.id_persisted
+            || (project.id_persisted && entry.info.project_id != project.id)
+        {
+            return Err(invalid("Backup project identity mismatch."));
+        }
+        entry.check_pool(path, project, false)?;
+        Ok(Some(entry.info))
     }
 
     pub(super) fn poll_backups(&mut self, now: Instant) {

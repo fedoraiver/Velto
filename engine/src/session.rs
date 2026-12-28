@@ -78,6 +78,7 @@ pub struct Session {
     pub(crate) discovery: crate::plugins::Manager,
     settings: SettingsStore,
     backups: backups::Scheduler,
+    purge_preview: Option<resources::Preview>,
     automation: automation::Runtime,
     export: exports::Queue,
     path: PathBuf,
@@ -112,6 +113,7 @@ impl Session {
             discovery: Default::default(),
             settings,
             backups: Default::default(),
+            purge_preview: None,
             automation: Default::default(),
             export: Default::default(),
             path,
@@ -395,6 +397,20 @@ impl Session {
                 protected,
             } => {
                 self.protect_resource(revision, &id, protected)?;
+            }
+            PreviewPurgeUnusedData {
+                revision,
+                recursive,
+                include_history,
+            } => {
+                return self.preview_purge(revision, recursive, include_history);
+            }
+            PurgeUnusedData {
+                revision,
+                preview_id,
+                confirm_history,
+            } => {
+                return self.purge(revision, &preview_id, confirm_history);
             }
             ReuseResource {
                 revision,

@@ -150,6 +150,8 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `list_resources` | `filter?, offset?, limit?` | List project resources, current users, reference locations, content versions and protection. |
 | `reuse_resource` | `revision, id, version?, track?, start?, instance?` | Place a pattern at a zero-based beat or restore an offline plugin placeholder in one undo step. |
 | `protect_resource` | `revision, id, protected` | Set or clear persistent protection without moving undo or redo. |
+| `preview_purge_unused_data` | `revision, recursive?, include_history?` | Review unused resource IDs, dependencies, recovery references, history at risk and reclaimable bytes. Both options default to false. |
+| `purge_unused_data` | `revision, preview_id, confirm_history?` | Apply only the last preview. Removing history requires separate confirmation. No undo. |
 | `list_capabilities` | None | Discover permissions, condition keys, topics and limits. |
 | `list_actions` | `origin?` | List registered actions and their argument schemas. |
 | `describe_action` | `id, origin?` | Inspect an action by ID. |
@@ -241,6 +243,15 @@ Call `list_resources` with `{"filter":{"unused":true}}` to find resources with z
 - A trusted Python action with `project.read` can call `ctx.list_resources(filter={"unused": True})`. Invoke `velto.reuse_resource` or `velto.protect_resource` through `ctx.actions.invoke` in a separate non-preview action with `project.read`, `project.write` and `actions.invoke`. The engine checks the original revision. No operation accepts a resource path or raw plugin bytes.
 
 Removing the last placement, replacing content, undoing an import or creation, and clearing or truncating history all leave resources available. Undo and redo restore the exact source at that step. The engine keeps retained versions and protection beside the project in `.velto-resources`. It never automatically deletes stored resources or external originals. The pool follows the saved project ID within a directory. A project without a saved ID uses its filename until you save its ID. Save the ID before renaming and use `save_copy` to create an independent copy, including unused resources. Keep the resource directory with the project when moving it manually.
+
+### Purge unused data
+
+1. Call `preview_purge_unused_data` with the current `revision`. Review `candidates` and each entry in `resources`. A zero user count alone does not make a resource eligible. The `reasons` codes are `unused`, `in_use`, `protected`, `history`, `backup` and `dependency`. Current users and protection always prevent removal.
+2. Compare `dependencies`, `recursive_dependencies` and `shared_dependencies`. One pass selects unused resources with no remaining parent at the start. Set `recursive: true` to include children as their last parent is removed. Patterns and plugin states have only content blocks as dependencies, so both modes yield the same candidates for them. Blocks may belong to other projects and always stay on disk. `reclaimable_bytes` counts only the reduction in source and manifest bytes.
+3. Check `history` and `backups` per resource. A verified backup keeps an independent copy. An interrupted copy blocks matching resources. Unknown or corrupt dependencies and ambiguous ownership stop the operation. Ordinary cleanup keeps both history stacks. To consider dropping history, preview again with `include_history: true`. Review `affected_history` carefully. Each entry such as `undo:1` or `redo:2` identifies a **whole project state**, counting from the next undo or redo. Losing a state can also remove access to unrelated edits at that step.
+4. Send `purge_unused_data` with the returned `revision` and `preview_id`. If `affected_history` is nonempty, also pass `confirm_history: true` to discard those states. This permanently removes the selected definitions and all their retained versions from this project. It leaves backups, templates and external originals intact. Read `purged`, `reclaimed_bytes`, `affected_history` and the resulting `revision`. An empty purge leaves the revision unchanged. Only the session's latest preview is valid. After a conflict, preview again and check the new result.
+
+For a trusted Python action, queue `ctx.actions.invoke("velto.preview_purge_unused_data", recursive=True)` alone with `project.read`, `backups.read` and `actions.invoke`. Read the completed task's `purge` field. After review, a separate invocation can queue `ctx.actions.invoke("velto.purge_unused_data", preview_id=token)` with the additional grants `project.write` and `resources.purge`. Both calls use the starting revision and require a normal script run outside script preview.
 
 ### Tempo ramps and meter changes
 
