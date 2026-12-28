@@ -322,6 +322,7 @@ fn canvas(ui: &mut Ui, theme: &mut Theme, zh: bool) {
     ui.add(Slider::new(&mut c.min_spacing, 4.0..=40.).text(t("Minimum grid spacing")));
     ui.checkbox(&mut c.guides, t("Drag guides and values"));
     color(ui, t("Grid color"), &mut c.grid_color, theme.muted);
+    color(ui, t("Waveform color"), &mut c.waveform_color, theme.accent);
     color(ui, t("Selection and preview"), &mut c.feedback, focus);
     ui.separator();
     ui.add(Slider::new(&mut c.clip_gap, 0.0..=12.).text(t("Clip gap")));

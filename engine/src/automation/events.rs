@@ -310,6 +310,12 @@ pub(super) fn serve(
                     .ok_or_else(|| invalid("No valid project."))?;
                 return match method {
                     ReadQuery::Time(q) => super::super::time_map::convert(p, doc.revision, q),
+                    ReadQuery::MediaPeaks(q) => {
+                        if !has(info, "media.read") || !has(info, "files.read") {
+                            return Err(denied());
+                        }
+                        return session.read_media_peaks(q);
+                    }
                     ReadQuery::Curve(q) => super::super::curves::sample(p, doc.revision, q),
                     ReadQuery::Parameter(q) => {
                         if q.address.starts_with("plugin:") && !has(info, "plugins.read") {

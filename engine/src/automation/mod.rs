@@ -690,6 +690,7 @@ impl Session {
                             | "velto.recover_backup"
                             | "velto.check_media"
                             | "velto.prepare_media"
+                            | "velto.read_media_peaks"
                             | "velto.consolidate"
                             | "velto.freeze_track"
                             | "velto.thaw_track"
@@ -943,8 +944,8 @@ impl Session {
                             return Ok(());
                         }
                         "save_template" | "new_from_template" | "recover_backup"
-                        | "check_media" | "prepare_media" | "consolidate" | "freeze_track"
-                        | "thaw_track" | "reuse_resource" | "protect_resource" => {
+                        | "check_media" | "prepare_media" | "read_media_peaks" | "consolidate"
+                        | "freeze_track" | "thaw_track" | "reuse_resource" | "protect_resource" => {
                             if matches!(op, "reuse_resource" | "protect_resource")
                                 && (!has(&t.info, "actions.invoke") || t.status["preview"] == true)
                             {
@@ -965,8 +966,10 @@ impl Session {
                             }
                             let mut request =
                                 crate::model::command(op, arguments.clone()).map_err(invalid)?;
-                            if matches!(op, "consolidate" | "freeze_track" | "thaw_track")
-                                && request.get("revision").is_some_and(|r| r != revision)
+                            if matches!(
+                                op,
+                                "read_media_peaks" | "consolidate" | "freeze_track" | "thaw_track"
+                            ) && request.get("revision").is_some_and(|r| r != revision)
                             {
                                 return Err(super::conflict());
                             }
@@ -974,7 +977,7 @@ impl Session {
                             let cmd = serde_json::from_value(request)
                                 .map_err(|e| invalid(e.to_string()))?;
                             let reply = self.command_events(cmd, &t.cause)?;
-                            if matches!(op, "check_media" | "prepare_media") {
+                            if matches!(op, "check_media" | "prepare_media" | "read_media_peaks") {
                                 t.status["media"] = reply;
                             } else if matches!(op, "consolidate" | "freeze_track") {
                                 t.status["export_jobs"] = reply["jobs"].clone();

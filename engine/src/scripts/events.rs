@@ -35,6 +35,7 @@ pub struct Parameter {
 
 pub enum ReadQuery {
     Parameter(Parameter),
+    MediaPeaks(crate::model::media::PeakQuery),
     Resources(Resources),
     Events(Query),
     Time(crate::api::TimeQuery),
@@ -83,6 +84,9 @@ pub(super) fn exchange(
             }
             Some("resources/list") => {
                 ReadQuery::Resources(serde_json::from_value(rpc["params"].take())?)
+            }
+            Some("media/peaks") => {
+                ReadQuery::MediaPeaks(serde_json::from_value(rpc["params"].take())?)
             }
             Some("events/read") => ReadQuery::Events(serde_json::from_value(rpc["params"].take())?),
             Some("time/convert") => ReadQuery::Time(serde_json::from_value(rpc["params"].take())?),

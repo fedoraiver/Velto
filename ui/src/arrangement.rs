@@ -6,6 +6,7 @@ mod previews;
 #[cfg(test)]
 pub(crate) mod tests;
 mod timeline;
+mod waveforms;
 
 use crate::{Action, actions::Hints, theme::Theme, tr};
 use egui::*;
@@ -56,6 +57,7 @@ pub struct Canvas {
     zoom_factor: f32,
     tracks: View,
     previews: previews::Previews,
+    pub(crate) waveforms: waveforms::Waveforms,
     roll: View,
     piano_focus: bool,
     opened: Option<(String, String)>,
@@ -313,7 +315,15 @@ impl Canvas {
             })
             .inner?;
         self.curve_ruler = Some(t.curve_ruler(None));
-        draw_tracks(&t, project, status, theme, zh, &mut self.previews);
+        draw_tracks(
+            &t,
+            project,
+            status,
+            theme,
+            zh,
+            &mut self.previews,
+            &mut self.waveforms,
+        );
         if self
             .marquee
             .as_ref()
@@ -656,6 +666,7 @@ fn draw_tracks(
     theme: &Theme,
     zh: bool,
     previews: &mut previews::Previews,
+    waveforms: &mut waveforms::Waveforms,
 ) {
     let left = t.view.left();
     let top = t.view.top();
@@ -771,6 +782,11 @@ fn draw_tracks(
             {
                 let inner = clip_content(r);
                 let p = grid.with_clip_rect(inner);
+                let mut color = theme.canvas.waveform_color.unwrap_or(theme.accent);
+                if !audible {
+                    color = color.gamma_multiply(theme.disabled_alpha);
+                }
+                waveforms.draw(t, &p, inner, clip, color, zh);
                 let start = project.seconds_at(clip.start);
                 let end = start + crate::media::output_seconds(region);
                 let x = |time: f64| t.x(project.beat_at_seconds(time.clamp(start, end)));

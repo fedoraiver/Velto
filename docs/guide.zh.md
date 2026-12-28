@@ -216,6 +216,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `edit_media` | `revision, action, id, path?, duration_seconds?, frames?, sample_rate?` | 新增或重新链接文件引用，也可删除未使用的引用。 |
 | `check_media` | `revision, id?` | 检查单个或全部引用的文件元数据。返回 `revision` 以及包含 `id` 和 `state` 的 `items`。 |
 | `prepare_media` | `revision, id, action, path?, fingerprint?` | 为本次会话加载或卸载一份只读素材。加载时需传入启动时授权目录内的准确路径。返回 `revision`、`id`、`prepared`，加载成功还会返回 `frames`、`sample_rate` 和 `fingerprint`。 |
+| `read_media_peaks` | `revision, clip_uid, start, end, columns, offset?, limit?, media_generation?` | 按工程拍位读取媒体片段的一页素材峰值，保留正负号。仅读取本次会话已准备的副本。 |
 | `consolidate` | `revision, clips, start, end, path, sample_rate?` | 按所选媒体片段的 UID 排队生成一个 WAV 文件。`jobs` 返回一个任务 ID。在 `status.exports[].consolidation` 中查看替换结果。 |
 | `freeze_track` | `revision, track, path, sample_rate?` | 将一条内置乐器轨道加入队列，生成新的 WAV 文件。`jobs` 返回一个任务 ID，提交时保留原片段实例。 |
 | `thaw_track` | `revision, track` | 一步恢复原片段实例，可撤销。保留 WAV 文件和媒体资源。 |
@@ -475,6 +476,16 @@ if (-not $bus.ok) { throw $bus.error }
 - **离线片段。** 播放会跳过无法使用或越界的片段，并在 `status.audio_error` 报告首个问题。导出需要备齐指定范围和路由实际用到的素材。缺失时，整批任务会在启动前被拒绝。已受理的任务及其重试会保留原素材数据，即使之后卸载素材、修改文件或切换工程也不受影响。
 - **处理能力。** 分别检查 `clips` 查询中的 `unsupported_processing` 和 `media` 查询中的 `prepared`。空数组表示原生处理支持该实例，MIDI 片段返回 null。非零变调或生效的音高自动化需要 `pitch_shift`，时长比例不为 1 需要 `time_stretch`，可见区间内的斜率变化需要 `warp`。Velto 保留这些设置、锚点、时间换算和撤销历史。要实现对应效果，需要兼容的处理器。添加普通轨道插入插件不会启用这些能力。预览会跳过受影响的实例，并在 `status.audio_error` 报告其 UID 和缺失的处理能力。需要该实例的导出会在启动任何任务前失败。可以重置相应设置，或使用单独处理好的素材。
 - **脚本。** 单独调用 `velto.prepare_media` 需要 `actions.invoke`、`project.read`、`media.read` 和 `files.read`，可在已完成任务的 `media` 中查看结果。预览和事务不能加载或卸载文件。检查可用性、打开工程或恢复布局都不会授予读取权限。
+
+### 读取波形
+
+点击**准备素材**后，编排区会显示可见片段的素材峰值，取自增益、淡入淡出和效果处理之前。即使缺少对应的处理器，波形仍会跟随速度图、裁剪、偏移、反向、伸缩和时间锚点。引擎在准备素材时为每份素材建立共享索引，整个解码池的索引最多额外占用 8 MiB。读取索引不会打开文件，也不会改变工程或撤销历史。
+
+1. 查询 `clips` 获取实例 UID 和拍位范围。假设上例的 `keys:intro` 覆盖第 4 到第 6 拍，可用当前修订号调用 `read_media_peaks`，参数为 `{"revision":7,"clip_uid":"keys:intro","start":4,"end":6,"columns":1500}`。半开区间必须位于片段内，按工程拍位等分为 1 至 65,536 列。
+2. 返回值包含 `revision`、`media_generation`、`clip_uid`、素材 `id`、`prepared`、`start`、`end`、`columns`、`offset`、`next_offset` 和 `peaks`。每列用一对带符号的 `[min,max]` 表示两个声道合计的最低值和最高值，各列按工程时间排列。放大后，多列可能共用同一帧。素材未加载时返回 `prepared:false` 和空数组，没有下一页。实例超出已加载素材范围时会报错。
+3. 从 `offset` 为 0 开始。每页的 `limit` 为 1 至 1,024 列，默认 1,024 列。保持区间和总列数不变，用返回的 `next_offset` 继续读取，直到它为 null。后续请求都传入第一页的 `media_generation`。将其与 `get` 或 `sync` 的结果比较，即可在工程修订号不变时识别素材的加载和卸载。遇到 `conflict` 时，刷新这两个值并从头开始。断开连接时丢弃缓存的页面。
+
+受信任的 Python 脚本有 `project.read`、`media.read` 和 `files.read` 权限即可调用 `ctx.read_media_peaks(clip_uid, start, end, columns, offset=0, limit=1024, media_generation=None)`。单独提交 `velto.read_media_peaks` 动作还需要 `actions.invoke` 权限，分页结果位于已完成任务的 `media` 字段中。
 
 ### 非破坏性媒体片段编辑
 

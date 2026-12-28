@@ -371,6 +371,13 @@ class Context(Snapshot):
             raise PermissionError("Listing resources requires project.read and a valid project.")
         return _read("resources/list", {"filter": filter, "offset": offset, "limit": limit})
 
+    def read_media_peaks(self, clip_uid, start, end, columns, *, offset=0, limit=1024,
+                         media_generation=None):
+        """Read one page of prepared source extrema over [start, end) in project beats."""
+        return _read("media/peaks", dict(revision=self.revision, clip_uid=clip_uid,
+                                         start=start, end=end, columns=columns, offset=offset,
+                                         limit=limit, media_generation=media_generation))
+
     def preview_curve_transform(self, kind, points, **options):
         """Quantize, resample or staircase native points without editing."""
         return _read("curve/transform", dict(kind=kind, points=points, **options))

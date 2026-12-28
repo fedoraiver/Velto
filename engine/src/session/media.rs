@@ -4,6 +4,9 @@ use super::{Outcome, Session, Value, invalid, io_error, json};
 use crate::{api::PrepareAction, media::access::Directories};
 use std::{io::ErrorKind, path::PathBuf};
 
+#[path = "media/peaks.rs"]
+mod peaks;
+
 #[cfg(test)]
 #[path = "media/tests.rs"]
 mod tests;

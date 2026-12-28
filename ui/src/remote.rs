@@ -9,7 +9,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use velto_protocol::{Client, Document, Status, midi_ports::MidiPorts};
+use velto_protocol::{Client, Document, Status, media::PeakPage, midi_ports::MidiPorts};
 
 pub enum Event {
     Preferences {
@@ -25,11 +25,12 @@ pub enum Event {
     Automation(Value),
     MidiPorts(MidiPorts),
     MidiRead(Instant, Value),
-    Snapshot(Instant, Option<Box<Document>>, Box<Status>),
+    Snapshot(Instant, Option<Box<Document>>, Box<Status>, Option<u64>),
     Response(String, Value),
     CurveTransfer(Instant, Value),
     MediaPreview(u64, Value),
     MediaQuery(Value),
+    MediaPeaks(Instant, Option<PeakPage>),
     Resources(u64, Value),
     PluginParameters(Instant, Value),
     PluginStatus(String, Value),
@@ -44,6 +45,7 @@ enum Destination {
     Desktop,
     MediaPreview(u64),
     MediaQuery,
+    MediaPeaks(Instant),
     Resources(u64),
     PluginParameters(Instant),
     PluginStatus,
@@ -122,6 +124,11 @@ impl Remote {
         self.tx
             .try_send((request, Destination::MediaQuery))
             .map_err(|_| "Request queue unavailable".to_string())
+    }
+    pub fn media_peaks(&self, ticket: Instant, request: Value) -> bool {
+        self.tx
+            .try_send((request, Destination::MediaPeaks(ticket)))
+            .is_ok()
     }
     pub fn read_midi(&self, since: Option<u64>, at: Instant) -> bool {
         let request = json!({"op":"read_midi_events","since":since.unwrap_or_default(),
@@ -239,7 +246,12 @@ fn connected(
         revision = result["revision"].as_u64();
         let delay = if status.playing { 33 } else { 100 };
         if events
-            .send(Event::Snapshot(received, document, status))
+            .send(Event::Snapshot(
+                received,
+                document,
+                status,
+                result["media_generation"].as_u64(),
+            ))
             .is_err()
         {
             return Ok(());
@@ -252,13 +264,17 @@ fn connected(
         match requests.recv_timeout(Duration::from_millis(delay)) {
             Ok((request, destination)) => {
                 let op = request["op"].as_str().unwrap_or_default().to_owned();
-                let response = client.request(request)?;
+                let mut response = client.request(request)?;
                 let event = match destination {
                     Destination::Desktop => Event::DeskSaved(response),
                     Destination::CurveTransfer(ticket) => Event::CurveTransfer(ticket, response),
                     Destination::Command => Event::Response(op, response),
                     Destination::MediaPreview(ticket) => Event::MediaPreview(ticket, response),
                     Destination::MediaQuery => Event::MediaQuery(response),
+                    Destination::MediaPeaks(ticket) => Event::MediaPeaks(
+                        ticket,
+                        serde_json::from_value(response["result"].take()).ok(),
+                    ),
                     Destination::Resources(ticket) => Event::Resources(ticket, response),
                     Destination::PluginParameters(ticket) => {
                         Event::PluginParameters(ticket, response)

@@ -81,6 +81,7 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "edit_media"
                 | "check_media"
                 | "prepare_media"
+                | "read_media_peaks"
                 | "edit_time_map"
                 | "convert_time"
                 | "set_tempo"
@@ -176,7 +177,7 @@ pub(in crate::session) fn builtin() -> Catalog {
             "list_templates" => ("File", "templates.read", "none"),
             "list_backups" => ("File", "backups.read", "none"),
             "recover_backup" => ("File", "files.write", "external"),
-            "check_media" => ("File", "media.read", "none"),
+            "check_media" | "read_media_peaks" => ("File", "media.read", "none"),
             "prepare_media" => ("File", "media.read", "session"),
             "consolidate" | "freeze_track" => ("Edit", "project.write", "single_on_commit"),
             "thaw_track" => ("Edit", "project.write", "single"),
@@ -211,7 +212,9 @@ pub(in crate::session) fn builtin() -> Catalog {
                 vec![permission, "project.read"]
             }
             "check_media" => vec![permission, "project.read", "actions.invoke"],
-            "prepare_media" => vec![permission, "project.read", "files.read", "actions.invoke"],
+            "prepare_media" | "read_media_peaks" => {
+                vec![permission, "project.read", "files.read", "actions.invoke"]
+            }
             "thaw_track" => vec![permission, "project.read", "actions.invoke"],
             "consolidate" | "freeze_track" => vec![
                 permission,

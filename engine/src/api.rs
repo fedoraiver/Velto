@@ -241,6 +241,10 @@ pub enum Command {
         fingerprint: Option<String>,
     },
     #[schemars(
+        description = "Read signed source [min,max] pairs across both channels of a media clip before gain and effects. Divide [start,end) in zero-based project beats within clip_uid into 1 to 65536 equal columns. Page by offset (default 0), limit (1 to 1024, default 1024) and next_offset. Pin media_generation from get, sync or the first page to reject changed loads. Returns prepared false and no peaks until prepare_media. No file access or history changes."
+    )]
+    ReadMediaPeaks(crate::model::media::PeakQuery),
+    #[schemars(
         description = "Edit one clip by ID or UID. Omit clip for add. Supply media_id to place media. Trim [start,end) in project beats, extending media up to source bounds. Slip changes only the absolute source offset. Crossfade two overlapping media clips. Add, update or duplicate with independent media pitch, stretch and warp settings. Transpose only MIDI. Split at a beat or give the left length. One undo step, batchable with transaction."
     )]
     EditClip(ClipEdit),

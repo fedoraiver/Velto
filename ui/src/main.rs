@@ -208,6 +208,7 @@ impl eframe::App for Application {
             {
                 s.resources.fail(e);
             }
+            s.canvas.waveforms.request(&self.remote);
             if s.can_save()
                 && !ui.input(|i| i.pointer.any_down())
                 && self.last_save.elapsed() > Duration::from_millis(350)
@@ -324,6 +325,7 @@ impl Studio {
                 Event::MidiPorts(ports) => self.settings.ports.update(ports),
                 Event::MidiRead(at, reply) => self.controller.receive(at, reply),
                 Event::Offline(msg) => {
+                    self.canvas.waveforms = Default::default();
                     self.playhead = Default::default();
                     self.settings.plugins = Default::default();
                     self.settings.devices = Default::default();
@@ -342,7 +344,7 @@ impl Studio {
                     self.offline = Some(msg);
                     self.in_flight = None;
                 }
-                Event::Snapshot(received, doc, status) => {
+                Event::Snapshot(received, doc, status, generation) => {
                     self.offline = None;
                     self.state = *status;
                     if let Some(doc) = doc {
@@ -361,6 +363,7 @@ impl Studio {
                         self.error = false;
                         self.notice.clear();
                     }
+                    self.canvas.waveforms.sync(self.doc.as_deref(), generation);
                     if let Some(project) = self.doc.as_ref().and_then(|d| d.project.as_ref()) {
                         self.playhead.observe(received, project, &self.state);
                     }
@@ -387,9 +390,13 @@ impl Studio {
                 Event::CurveTransfer(ticket, reply) => self.curves.transfer_response(ticket, reply),
                 Event::MediaPreview(ticket, reply) => self.clip_editor.receive(ticket, reply),
                 Event::MediaQuery(reply) => self.preparation.receive(&reply),
+                Event::MediaPeaks(ticket, page) => self.canvas.waveforms.receive(ticket, page),
                 Event::Response(op, reply) => {
                     if op == "prepare_media" {
                         self.preparation.completed(&reply);
+                        if reply["ok"] == true {
+                            self.canvas.waveforms = Default::default();
+                        }
                     }
                     if op == "seek" && reply["ok"] == true {
                         self.playhead = Default::default();

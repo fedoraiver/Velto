@@ -14,8 +14,8 @@
   en: 0d1342f6683cbc22
   zh: dcf9ecbebd08fa7f
 /velto/one-operation-across-three-clients/operation-reference:
-  en: 8226e78c249603b0
-  zh: 7a5d6350a5152bc1
+  en: 4370126321606cd5
+  zh: 919a24d41db591f2
 /velto/one-operation-across-three-clients/project-identity:
   en: 451efd976c8e1663
   zh: 07d8343d4d7940c7
@@ -55,6 +55,9 @@
 /velto/one-operation-across-three-clients/preparing-media-for-playback-and-export:
   en: 054fc18dd1731694
   zh: 95736591370bd4d6
+/velto/one-operation-across-three-clients/reading-a-waveform:
+  en: bc2285d9a5a46ae1
+  zh: e301fd388f41ca1a
 /velto/one-operation-across-three-clients/non-destructive-media-edits:
   en: f109199fc8f19515
   zh: 4d14cdf44ef4a7ba

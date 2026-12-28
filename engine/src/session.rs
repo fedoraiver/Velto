@@ -619,6 +619,7 @@ impl Session {
             }
             EditTrack(e) => self.arrange(e.revision, |p, s| edit::track(p, s, e))?,
             EditMedia(e) => self.arrange(e.revision, |p, s| edit::media(p, s, e))?,
+            ReadMediaPeaks(query) => return self.read_media_peaks(query),
             PrepareMedia {
                 revision,
                 id,
@@ -852,6 +853,7 @@ impl Session {
                 }
                 result["cursor"] = json!(self.automation.cursor);
                 result["midi_ports"] = json!(self.ports.status());
+                result["media_generation"] = json!(self.media.generation());
                 result["revision"] = json!(current);
                 result["status"] = json!(self.state);
                 result["backup_error"] = json!(self.backups.error);
