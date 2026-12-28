@@ -22,7 +22,7 @@ pub enum Event {
     },
     Automation(Value),
     MidiPorts(MidiPorts),
-    Snapshot(Option<Box<Document>>, Status),
+    Snapshot(Option<Box<Document>>, Box<Status>),
     Response(String, Value),
     DeskSaved(Value),
     Offline(String),
@@ -156,7 +156,7 @@ fn connected(
                 return Ok(());
             }
         }
-        let status: Status =
+        let status: Box<Status> =
             serde_json::from_value(result["status"].take()).map_err(|e| e.to_string())?;
         let document: Option<Box<Document>> =
             serde_json::from_value(result["document"].take()).map_err(|e| e.to_string())?;

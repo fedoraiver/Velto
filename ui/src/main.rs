@@ -270,7 +270,7 @@ impl Studio {
                 }
                 Event::Snapshot(doc, status) => {
                     self.offline = None;
-                    self.state = status;
+                    self.state = *status;
                     if let Some(doc) = doc {
                         if self.doc.as_ref().is_some_and(|d| d.file != doc.file) {
                             self.extensions.keyboard.reload();
