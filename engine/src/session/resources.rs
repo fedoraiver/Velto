@@ -87,13 +87,14 @@ impl Session {
         limit: Option<usize>,
         plugin_details: bool,
     ) -> Outcome<Value> {
-        let mut page = self.query(
+        let mut page = self.query_rows(
             "resources",
             filter,
             None,
             offset.unwrap_or(0),
             limit.unwrap_or(100),
             plugin_details,
+            Vec::new(),
         )?;
         let items = page.as_object_mut().unwrap().remove("items").unwrap();
         page["resources"] = items;

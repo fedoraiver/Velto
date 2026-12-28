@@ -2,7 +2,7 @@
 //! plugin API is available to a mapping once the engine has started.
 use super::{
     Access, Binding, Definition, ParameterValue, Provider, Registration, Session, Snapshot, Target,
-    registry::{data, registry},
+    registry::{Match, registry},
 };
 use crate::session::plugin_history::Adapter;
 use serde::Deserialize;
@@ -77,7 +77,7 @@ enum Storage {
 
 struct Grant {
     root: PathBuf,
-    identity: plan::Match,
+    identity: Match,
     header: Vec<u8>,
     slots: usize,
     controls: BTreeMap<String, Control>,

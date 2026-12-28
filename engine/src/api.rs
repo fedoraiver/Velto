@@ -163,11 +163,11 @@ pub enum Command {
         pan: Option<f32>,
     },
     #[schemars(
-        description = "Read a track, send, media clip or bound plugin address from query entity parameters. Track, clip and hosted plugin automation accept a zero-based project beat. A hosted parameter without a beat reports the normalized value at host startup. No audio or project changes."
+        description = "Read a track, send, media clip or bound plugin address from query entity parameters. Track, clip and hosted plugin automation accept a zero-based project beat. Standard hosted addresses without a beat report normalized startup values. Approved host adapter addresses read the current controller in mapped units without a beat. No audio or project changes."
     )]
     GetParameter { address: String, beat: Option<f64> },
     #[schemars(
-        description = "Set a writable track, send, media clip or plugin address from query entity parameters. Use a number, integer, Boolean, enum choice, string, ordered curve [{id,x,y}], permutation of existing item IDs clip envelope [{id,seconds,gain_db,curve}] or warp [{id,seconds,source_seconds}] per descriptor. Only track gain (dB), pan (-1 to 1) and clip gain (dB) accept record_at in project beats. Batch plugin writes for one bound instance separately."
+        description = "Set a writable track, send, media clip or plugin address from query entity parameters. Use a number, integer, Boolean, enum choice, string, ordered curve [{id,x,y}], permutation of existing item IDs clip envelope [{id,seconds,gain_db,curve}] or warp [{id,seconds,source_seconds}] per descriptor. Only track gain (dB), pan (-1 to 1) and clip gain (dB) accept record_at in project beats. Batch plugin writes for one bound instance separately. Use current generation addresses for mapped VST3 controls."
     )]
     SetParameter {
         revision: u64,

@@ -284,17 +284,17 @@ fn page(
 }
 
 pub(super) fn serve(
-    session: &Session,
+    session: &mut Session,
     info: &Value,
     revision: &Value,
     request: scripts::events::Request,
 ) {
     use super::super::curve_io;
     use scripts::events::ReadQuery;
-    let doc = &session.doc;
-    let events = &session.automation.events;
-    let latest = session.automation.cursor;
     let read = || -> Outcome<Value> {
+        let doc = &session.doc;
+        let events = &session.automation.events;
+        let latest = session.automation.cursor;
         let q = match request.query {
             ReadQuery::Events(q) => q,
             method => {

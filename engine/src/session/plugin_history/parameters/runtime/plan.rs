@@ -1,10 +1,9 @@
 //! The local operator pins the exact worker output. The index separately
 //! authenticates the installed source and its complete, enabled declaration.
-use super::{BAD_PLAN, Definition, Provider, data, registry};
+use super::super::registry::{Match, data, digest, name};
+use super::{BAD_PLAN, Definition, Provider};
 use crate::model::parameters::Kind;
 use serde::Deserialize;
-use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -46,41 +45,6 @@ pub(super) struct Preset {
     pub values: BTreeMap<String, u8>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Match {
-    interface: String,
-    format: String,
-    pub instance_id: String,
-    pub class_id: String,
-    pub plugin_version: String,
-    pub registry_sha256: String,
-    pub adapter_id: String,
-    pub adapter_version: String,
-    pub sha256: String,
-    permissions: Vec<String>,
-    parameters: Vec<Value>,
-}
-
-fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
-fn name(s: &str) -> bool {
-    (1..=96).contains(&s.len())
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
-
-fn version(s: &str) -> bool {
-    s.split('.').count() == 3
-        && s.split('.').all(|n| {
-            (1..=9).contains(&n.len())
-                && (n == "0" || !n.starts_with('0'))
-                && n.bytes().all(|b| b.is_ascii_digit())
-        })
-}
-
 impl Plan {
     pub fn load(root: &Path, path: &Path, pin: &str) -> Result<Self, String> {
         let bytes = data(path)?;
@@ -88,64 +52,10 @@ impl Plan {
             return Err("Offline mapping SHA-256 mismatch.".into());
         }
         let plan: Self = serde_json::from_slice(&bytes).map_err(|_| BAD_PLAN)?;
-        let m = &plan.binding;
-        if plan.version != 1
-            || m.interface != "adapter"
-            || m.format != "vst3"
-            || m.class_id.len() != 32
-            || m.class_id.to_ascii_uppercase() != m.class_id
-            || !m.class_id.bytes().all(|b| b.is_ascii_hexdigit())
-            || m.class_id.bytes().all(|b| b == b'0')
-            || !version(&m.plugin_version)
-            || !version(&m.adapter_version)
-            || !(1..=64).contains(&m.parameters.len())
-            || !(1..=64).contains(&plan.routes.len())
-        {
+        if plan.version != 1 || !(1..=64).contains(&plan.routes.len()) {
             return Err(BAD_PLAN.into());
         }
-        let index: Value =
-            serde_json::from_slice(&registry(root, &m.registry_sha256)?).map_err(|_| BAD_PLAN)?;
-        let mut count = 0;
-        for (id, record) in index["adapters"].as_object().ok_or(BAD_PLAN)? {
-            if record["enabled"] != true {
-                continue;
-            }
-            let raw = record["manifest"].as_str().ok_or(BAD_PLAN)?;
-            let manifest: Value =
-                serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|_| BAD_PLAN)?;
-            let target = &manifest["target"];
-            if target["format"] != "vst3"
-                || !target["class_id"]
-                    .as_str()
-                    .is_some_and(|c| c.eq_ignore_ascii_case(&m.class_id))
-                || !target["versions"]
-                    .as_array()
-                    .is_some_and(|vs| vs.iter().any(|v| v == &m.plugin_version))
-            {
-                continue;
-            }
-            count += 1;
-            let script = record["script"].as_str().ok_or(BAD_PLAN)?;
-            let mut permissions: Vec<String> =
-                serde_json::from_value(manifest["permissions"].clone()).map_err(|_| BAD_PLAN)?;
-            permissions.sort();
-            if id != &m.adapter_id
-                || manifest["id"] != *id
-                || manifest["version"] != m.adapter_version
-                || digest(raw.as_bytes()) != m.sha256
-                || permissions != m.permissions
-                || manifest["parameters"].as_array() != Some(&m.parameters)
-                || manifest["path"].as_str().is_none()
-                || script.len() > 16384
-                || manifest["sha256"] != plan.handler_sha256
-                || digest(script.as_bytes()) != plan.handler_sha256
-            {
-                return Err(BAD_PLAN.into());
-            }
-        }
-        if count != 1 {
-            return Err(BAD_PLAN.into());
-        }
+        plan.binding.verify(root, Some(&plan.handler_sha256))?;
         Ok(plan)
     }
 

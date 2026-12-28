@@ -1,0 +1,302 @@
+//! A local, pinned declaration can expose a controller already running under
+//! a separate host grant. No handler, plugin path or state codec is accepted.
+use super::{
+    Binding, Definition, Kind, Module, Outcome, ParameterValue, Proposal, Provider, Registration,
+    Session, Snapshot, Value,
+    changes::Update,
+    denied, invalid, json,
+    registry::{Match, data, digest, name, registry},
+};
+use crate::{model::plugins::PluginFormat, plugin_state::Index, plugins::host::MappingTarget};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
+const BAD: &str = "Expected a pinned VST3 module and a complete, reversible adapter match.";
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    version: u32,
+    module_id: String,
+    fingerprint: String,
+    binding: Match,
+}
+
+pub(in crate::session::plugin_history) struct HostGrant {
+    root: PathBuf,
+    plan: Plan,
+    fields: Vec<Definition>,
+}
+
+fn param_id(field: &Definition) -> u32 {
+    field.source.as_u64().expect("validated ParamID") as u32
+}
+
+fn bounds(field: &Definition) -> (f64, f64) {
+    (field.min.unwrap(), field.max.unwrap())
+}
+
+fn normalized(field: &Definition, value: &ParameterValue) -> Outcome<f64> {
+    let (min, max) = bounds(field);
+    let n = value
+        .number()
+        .filter(|_| field.accepts(value))
+        .ok_or_else(|| invalid("Expected a number in the mapped range."))?;
+    Ok((n - min) / (max - min))
+}
+
+impl Session {
+    pub(crate) fn bind_adapter_host(
+        &mut self,
+        root: PathBuf,
+        path: &Path,
+        pin: &str,
+    ) -> Result<(), String> {
+        let bytes = data(path)?;
+        if digest(&bytes) != pin {
+            return Err("Host adapter match SHA-256 mismatch.".into());
+        }
+        let plan: Plan =
+            serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
+                .map_err(|_| BAD)?;
+        let m = &plan.binding;
+        m.verify(&root, None)?;
+        let id = &m.instance_id;
+        let (_, _, _, device) = self
+            .doc
+            .project
+            .as_ref()
+            .filter(|_| self.doc.error.is_none())
+            .and_then(|p| p.plugin_devices().find(|(_, _, _, d)| d.instance_id == *id))
+            .ok_or(BAD)?;
+        if plan.version != 1
+            || plan.module_id.trim().is_empty()
+            || m.permissions != ["plugins.load"]
+            || device.format != PluginFormat::Vst3
+            || device.class_id != m.class_id
+            || device.fingerprint.as_ref() != Some(&plan.fingerprint)
+            || self.plugins.active.contains_key(id)
+            || self.plugins.hosted.contains_key(id)
+            || self
+                .plugins
+                .index
+                .get(id)
+                .is_some_and(|s| s.plugin != device.plugin_id() || s.version != 1)
+        {
+            return Err(BAD.into());
+        }
+        let mut ids = BTreeSet::new();
+        let mut keys = BTreeSet::new();
+        let mut fields = vec![];
+        for p in &m.parameters {
+            let f: Definition = serde_json::from_value(p.clone()).map_err(|_| BAD)?;
+            let (Some(min), Some(max)) = (f.min, f.max) else {
+                return Err(BAD.into());
+            };
+            if f.provider != Provider::Vst3
+                || f.kind != Kind::Scalar
+                || !f.source.as_u64().is_some_and(|n| n < u32::MAX as u64)
+                || !ids.insert(param_id(&f))
+                || !name(&f.key)
+                || !keys.insert(f.key.clone())
+                || !f.readable
+                || f.undoable != f.writable
+                || f.step.is_some()
+                || !(max > min && (max - min).is_finite())
+            {
+                return Err(BAD.into());
+            }
+            fields.push(f);
+        }
+        self.plugins
+            .hosted
+            .insert(id.clone(), HostGrant { root, plan, fields });
+        Ok(())
+    }
+
+    pub(super) fn host_binding(
+        &self,
+        instance: &str,
+        states: &Index,
+    ) -> Outcome<(MappingTarget, Binding)> {
+        let grant = self.plugins.hosted.get(instance).ok_or_else(denied)?;
+        let plan = &grant.plan;
+        let m = &plan.binding;
+        let target = self
+            .hosts
+            .mapping_target(
+                instance,
+                self.project()?,
+                states,
+                &self.discovery,
+                grant.fields.iter().map(param_id),
+            )
+            .ok_or_else(denied)?;
+        if self.doc.error.is_some()
+            || self.plugins.active.contains_key(instance)
+            || target.version != m.plugin_version
+            || target.class_id != m.class_id
+            || target.module != plan.module_id
+            || target.fingerprint != plan.fingerprint
+            || registry(&grant.root, &m.registry_sha256).is_err()
+        {
+            return Err(denied());
+        }
+        let mut binding = Binding {
+            module: Some(Module {
+                id: target.module.clone(),
+                fingerprint: target.fingerprint.clone(),
+            }),
+            class_id: target.class_id.clone(),
+            plugin_version: target.version.clone(),
+            plugin_id: PluginFormat::Vst3.plugin_id(&target.class_id),
+            state_version: 1,
+            registration: Some(Registration {
+                id: m.adapter_id.clone(),
+                version: m.adapter_version.clone(),
+                sha256: m.sha256.clone(),
+            }),
+            editor_generation: None,
+            fallback: None,
+            fields: grant.fields.clone(),
+        };
+        for field in &mut binding.fields {
+            field.key = format!("host.{}.{}", target.generation, field.key);
+            field.writable &= target.writable;
+        }
+        binding.resolve()?;
+        Ok((target, binding))
+    }
+
+    pub(super) fn mapped_rows(&mut self, instance: &str, key: Option<&str>) -> Outcome<Vec<Value>> {
+        self.check_plugin_revision(self.doc.revision)?;
+        let (target, binding) = self.host_binding(instance, &self.plugins.index)?;
+        let fields = match key {
+            Some(key) => std::slice::from_ref(binding.field(key).map_err(|_| denied())?),
+            None => &binding.fields[..],
+        };
+        let points = fields.iter().map(|f| (param_id(f), None)).collect();
+        let (values, _) = self
+            .hosts
+            .mapped_parameters(&target, points)
+            .map_err(invalid)?;
+        if self.host_binding(instance, &self.plugins.index)?.0 != target {
+            return Err(denied());
+        }
+        self.verify_source()?;
+        fields
+            .iter()
+            .zip(values)
+            .map(|(field, value)| {
+                let (min, max) = bounds(field);
+                let mapped = ParameterValue::Number(if value == 1. {
+                    max
+                } else {
+                    value.mul_add(max - min, min)
+                });
+                if !field.accepts(&mapped) {
+                    return Err(invalid("Invalid mapped VST3 readback."));
+                }
+                let mut row = binding.describe(None, instance, field, mapped);
+                row["generation"] = json!(target.generation);
+                row["value_source"] = json!("host_controller");
+                row["normalized_value"] = json!(value);
+                Ok(row)
+            })
+            .collect()
+    }
+
+    pub(super) fn stage_host_parameters(
+        &mut self,
+        instance: &str,
+        updates: Vec<(String, Update)>,
+    ) -> Outcome<(Proposal, Option<Snapshot>)> {
+        let (target, binding) = self.host_binding(instance, &self.plugins.index)?;
+        let mut values = BTreeMap::new();
+        for (key, update) in updates {
+            let field = binding.field(&key).map_err(|_| denied())?;
+            if !field.writable || !field.undoable {
+                return Err(denied());
+            }
+            let Update::Set(value) = update else {
+                return Err(invalid("Expected a VST3 scalar value."));
+            };
+            // Validate every intermediate value even if a later edit replaces it.
+            normalized(field, &value)?;
+            values.insert(key, value);
+        }
+        let points = values
+            .iter()
+            .map(|(key, value)| {
+                let field = binding.field(key)?;
+                Ok((param_id(field), Some(normalized(field, value)?)))
+            })
+            .collect::<Outcome<_>>()?;
+        if let Some(old) = self.plugins.index.get(instance) {
+            self.checked_snapshot(instance, old)?;
+        }
+        let (_, staged) = self
+            .hosts
+            .mapped_parameters(&target, points)
+            .map_err(invalid)?;
+        if self.host_binding(instance, &self.plugins.index)?.0 != target {
+            return Err(denied());
+        }
+        Ok((
+            Proposal {
+                binding,
+                values,
+                host: Some(target),
+            },
+            staged,
+        ))
+    }
+
+    pub(in crate::session) fn check_host_write(&self, change: &super::Change) -> Outcome<()> {
+        if let super::Change::Plugin {
+            proposal: Some(proposal),
+            instance,
+            ..
+        } = change
+            && let Some(target) = &proposal.host
+            && self.host_binding(instance, &self.plugins.index)?.0 != *target
+        {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
+    // The ordinary save path has now restored and verified the opaque streams.
+    // Require controller readback from that same generation before each rename.
+    pub(super) fn verify_host_write(
+        &mut self,
+        target: &MappingTarget,
+        next: &Index,
+        proposal: &Proposal,
+    ) -> Outcome<()> {
+        let (current, binding) = self.host_binding(&target.instance, next)?;
+        if current != *target || binding != proposal.binding {
+            return Err(denied());
+        }
+        let mut points = Vec::new();
+        let mut expected = Vec::new();
+        for (key, value) in &proposal.values {
+            let field = binding.field(key)?;
+            points.push((param_id(field), None));
+            expected.push(normalized(field, value)?);
+        }
+        let (actual, _) = self
+            .hosts
+            .mapped_parameters(target, points)
+            .map_err(invalid)?;
+        if actual != expected {
+            return Err(invalid("Live VST3 controller readback mismatch."));
+        }
+        if self.host_binding(&target.instance, next)?.0 != *target {
+            return Err(denied());
+        }
+        Ok(())
+    }
+}

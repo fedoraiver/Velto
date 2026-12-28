@@ -9,6 +9,9 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "tests/hosted.rs"]
+mod hosted;
 #[path = "tests/structured.rs"]
 mod structured;
 #[cfg(all(windows, target_arch = "x86_64"))]

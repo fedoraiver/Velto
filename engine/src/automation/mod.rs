@@ -546,6 +546,8 @@ impl Session {
             check_plugin_edits(self, &info, &edits)?;
             return self.command_events(Command::Transaction { revision, edits }, cause);
         };
+        let source = source.clone();
+        let timeout = entry.timeout;
         if self
             .automation
             .jobs
@@ -595,8 +597,8 @@ impl Session {
             ctx["project"]["media"] = json!(p.media);
             let mut parameters: Vec<_> = context::parameters(p).collect();
             if has(&info, "plugins.read") {
-                parameters.extend(self.plugin_parameters(None, has(&info, "windows.control"))?);
                 ctx["project"]["plugin_devices"] = Value::Array(self.device_rows(p));
+                parameters.extend(self.plugin_parameters(None, has(&info, "windows.control"))?);
             } else if let Some(tracks) = ctx["project"]["tracks"].as_array_mut() {
                 for track in tracks {
                     for slot in track
@@ -646,8 +648,7 @@ impl Session {
             ctx["backups"] = self.list_backups()?["backups"].take();
         }
         ctx["trigger"]["id"] = json!(id);
-        let worker =
-            scripts::launch(source.clone(), ctx, arguments, entry.timeout).map_err(invalid)?;
+        let worker = scripts::launch(source, ctx, arguments, timeout).map_err(invalid)?;
         self.automation.next += 1;
         let status = json!({"job":self.automation.next,"id":id,"state":"running",
             "revision":revision,"change_id":cause.id,"base_revision":revision,"preview":preview});

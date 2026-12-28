@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 const LIMIT: usize = 1024 * 1024;
 const START: Duration = Duration::from_secs(12);
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -36,6 +36,7 @@ enum Call {
         devices: Vec<Device>,
     },
     Idle(Option<Bindings>),
+    Mapped(super::mapped::Request),
     Capture(usize),
     Editor {
         index: usize,
@@ -56,6 +57,7 @@ enum Call {
 
 #[derive(Serialize, Deserialize)]
 struct Response {
+    mapped: Option<Result<Vec<(u32, f64)>, String>>,
     infos: Vec<Info>,
     accepted: bool,
     gesture: Option<Gesture>,
@@ -323,11 +325,13 @@ impl Worker {
             return Err("Expired or stale plugin reply".into());
         }
         let Response {
+            mapped,
             mut infos,
             accepted,
             gesture,
         } = result?;
-        if infos.len() != self.devices.len()
+        if mapped.is_some()
+            || infos.len() != self.devices.len()
             || infos.iter().enumerate().any(|(i, s)| {
                 let device = &self.devices[i];
                 !s.valid_layout()
@@ -351,7 +355,8 @@ impl Worker {
                     || (s.instrument && i != 0)
                     || s.keys.len() > 1
                     || self.infos.get(i).is_some_and(|old| {
-                        old.latency_frames != s.latency_frames
+                        old.plugin_version != s.plugin_version
+                            || old.latency_frames != s.latency_frames
                             || old.audio_inputs != s.audio_inputs
                             || old.audio_outputs != s.audio_outputs
                             || s.initial.is_some()
@@ -445,6 +450,27 @@ impl Worker {
             self.wait()?;
         }
         Ok(self.gesture.is_none())
+    }
+
+    pub(super) fn mapped(
+        &mut self,
+        request: super::mapped::Request,
+    ) -> Result<super::mapped::Reply, String> {
+        if self.offline || !self.ready_to_capture()? {
+            return Err("VST3 mapping unavailable during a pending gesture".into());
+        }
+        self.send(Call::Mapped(request), DEADLINE)?;
+        let mut reply = self.receive()?;
+        let result = reply
+            .1
+            .as_mut()
+            .ok()
+            .and_then(|r| r.mapped.take().map(|v| (v, r.gesture.take())));
+        if !self.accept(reply)? || !self.map.healthy() {
+            return Err("VST3 mapping refused".into());
+        }
+        let (values, staged) = result.ok_or("Missing VST3 mapping response")?;
+        Ok((values?, staged))
     }
 
     pub(super) fn poll(&mut self) -> Result<(), String> {
@@ -703,6 +729,7 @@ fn serve() -> io::Result<()> {
             let mut accepted = true;
             let mut observe = false;
             let mut capture: Option<usize> = None;
+            let mut mapping = None;
             loop {
                 let reply = rack.inspect().and_then(|mut infos| {
                     for (info, binding) in infos.iter_mut().zip(&bindings) {
@@ -712,7 +739,17 @@ fn serve() -> io::Result<()> {
                         }
                     }
                     let mut gesture = None;
-                    if let Some(index) = capture.take() {
+                    let mut mapped = None;
+                    if let Some(request) = mapping.take() {
+                        let _guard = exclusive.lock().map_err(|_| "Plugin processor failed")?;
+                        let request: super::mapped::Request = request;
+                        mapped = Some(bindings[request.index].mapped(&mut rack, request).map(
+                            |(values, staged)| {
+                                gesture = staged;
+                                values
+                            },
+                        ));
+                    } else if let Some(index) = capture.take() {
                         let _guard = exclusive.lock().map_err(|_| "Plugin processor failed")?;
                         gesture = bindings[index].gesture(&mut rack, index, true)?;
                     } else if observe {
@@ -725,6 +762,7 @@ fn serve() -> io::Result<()> {
                         }
                     }
                     Ok(Response {
+                        mapped,
                         infos,
                         accepted,
                         gesture,
@@ -767,6 +805,17 @@ fn serve() -> io::Result<()> {
                 }
                 observe = !matches!(call, Call::Restore { .. });
                 accepted = match call {
+                    Call::Mapped(request) => {
+                        if offline
+                            || !devices
+                                .get(request.index)
+                                .is_some_and(|d| d.format == super::PluginFormat::Vst3)
+                        {
+                            return Err(io::Error::other("Invalid VST3 mapping target"));
+                        }
+                        mapping = Some(request);
+                        true
+                    }
                     Call::Capture(index) => {
                         if offline
                             || !devices.get(index).is_some_and(|d| {

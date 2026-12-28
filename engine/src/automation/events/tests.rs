@@ -12,14 +12,15 @@ fn session() -> (tempfile::TempDir, Session) {
 #[test]
 fn png_import_checks_both_grants_before_reading_the_file() {
     use scripts::events::{ReadQuery, Request};
-    let (dir, s) = session();
-    let read = |permissions: &[&str]| {
+    let (dir, mut s) = session();
+    let revision = s.doc.revision;
+    let mut read = |permissions: &[&str]| {
         let (reply, rx) = std::sync::mpsc::sync_channel(1);
         let params = json!({"input":{"format":"png","path":"line.png"},"options":{"fold":"upper"}});
         serve(
-            &s,
+            &mut s,
             &json!({"permissions":permissions}),
-            &json!(s.doc.revision),
+            &json!(revision),
             Request {
                 query: ReadQuery::Import(serde_json::from_value(params).unwrap()),
                 reply,

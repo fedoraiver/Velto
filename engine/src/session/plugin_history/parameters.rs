@@ -12,6 +12,9 @@ use std::collections::{BTreeMap, btree_map::Entry};
 mod changes;
 #[path = "parameters/fixture.rs"]
 mod fixture;
+#[path = "parameters/hosted.rs"]
+mod hosted;
+pub(super) use hosted::HostGrant;
 #[path = "parameters/registry.rs"]
 mod registry;
 #[path = "parameters/runtime.rs"]
@@ -153,7 +156,7 @@ impl Binding {
 
     fn describe(
         &self,
-        access: &dyn Access,
+        access: Option<&dyn Access>,
         instance: &str,
         field: &Definition,
         value: ParameterValue,
@@ -185,7 +188,10 @@ impl Binding {
         }
         row["edit"] = self.edit_descriptor(instance, field);
         if field.writable {
-            row["write_source"] = access.write_source(field);
+            row["write_source"] = access.map_or_else(
+                || json!({"provider":field.provider,"source":field.source}),
+                |a| a.write_source(field),
+            );
         }
         row
     }
@@ -205,6 +211,7 @@ fn read(access: &dyn Access, state: &Snapshot, field: &Definition) -> Outcome<Pa
 pub(in crate::session) struct Proposal {
     binding: Binding,
     values: BTreeMap<String, ParameterValue>,
+    host: Option<crate::plugins::host::MappingTarget>,
 }
 
 impl Proposal {
@@ -279,9 +286,10 @@ impl Session {
     // Resource publication can take time. Recheck on every project rename
     // attempt, including retries while a Windows file handle is busy.
     pub(in crate::session) fn recheck_plugin_write(
-        &self,
+        &mut self,
         change: &Change,
         prepared: &super::Instances,
+        next: &super::Index,
     ) -> Outcome<()> {
         if let Change::Plugin {
             instance,
@@ -289,6 +297,9 @@ impl Session {
             ..
         } = change
         {
+            if let Some(target) = &proposal.host {
+                return self.verify_host_write(target, next, proposal);
+            }
             let staged = prepared.get(instance).ok_or_else(denied)?;
             self.recheck_binding(instance, staged.as_ref(), &proposal.binding)?;
         }
@@ -296,12 +307,29 @@ impl Session {
     }
 
     pub(in crate::session) fn plugin_parameters(
-        &self,
+        &mut self,
         instance: Option<&str>,
         allow_window: bool,
     ) -> Outcome<Vec<Value>> {
         let mut rows = self.hosts.parameters(instance);
         let hosted = !rows.is_empty();
+        let ids: Vec<_> = self
+            .plugins
+            .hosted
+            .keys()
+            .filter(|id| instance.is_none_or(|i| i == *id))
+            .cloned()
+            .collect();
+        for id in ids {
+            match self.mapped_rows(&id, None) {
+                Ok(mapped) => rows.extend(mapped),
+                Err(_) => {
+                    for row in rows.iter_mut().filter(|r| r["instance_id"] == id) {
+                        row["fallback"] = json!("adapter_unavailable");
+                    }
+                }
+            }
+        }
         let mut append = |id: &str| -> Outcome<()> {
             let (access, binding) = self.parameter_binding(id)?;
             let state = self.plugin_snapshot(self.doc.revision, binding.target(id))?;
@@ -309,7 +337,7 @@ impl Session {
                 if field.provider == Provider::Window && !allow_window {
                     continue;
                 }
-                rows.push(binding.describe(access, id, field, read(access, &state, field)?));
+                rows.push(binding.describe(Some(access), id, field, read(access, &state, field)?));
             }
             Ok(())
         };
@@ -335,6 +363,10 @@ impl Session {
 
     pub(in crate::session) fn check_script_parameter(&self, address: &str) -> Outcome<()> {
         let (id, key) = split(address)?;
+        if self.plugins.hosted.contains_key(id) {
+            self.host_binding(id, &self.plugins.index)?.1.field(key)?;
+            return Ok(());
+        }
         let (_, binding) = self.parameter_binding(id)?;
         if binding.field(key)?.provider == Provider::Window {
             return Err(denied());
@@ -342,13 +374,19 @@ impl Session {
         Ok(())
     }
 
-    pub(in crate::session) fn get_plugin_parameter(&self, address: &str) -> Outcome<Value> {
+    pub(in crate::session) fn get_plugin_parameter(&mut self, address: &str) -> Outcome<Value> {
         let (id, key) = split(address)?;
+        if self.plugins.hosted.contains_key(id) {
+            let row = self.mapped_rows(id, Some(key))?.pop().ok_or_else(denied)?;
+            return Ok(
+                json!({"revision":self.doc.revision,"value":row["value"],"beat":null,"parameter":row}),
+            );
+        }
         let (access, binding) = self.parameter_binding(id)?;
         let field = binding.field(key)?;
         let state = self.plugin_snapshot(self.doc.revision, binding.target(id))?;
         let value = read(access, &state, field)?;
-        let row = binding.describe(access, id, field, value);
+        let row = binding.describe(Some(access), id, field, value);
         Ok(json!({"revision":self.doc.revision,"value":row["value"],"beat":null,"parameter":row}))
     }
 
@@ -374,10 +412,64 @@ impl Session {
             }
             updates.push((key.to_owned(), update));
         }
-        let (access, binding) = self.parameter_binding(&instance)?;
-        let target = binding.target(&instance);
-        let mut state = self.plugin_snapshot(revision, target)?;
         let count = updates.len();
+        let (proposal, state) = if self.plugins.hosted.contains_key(&instance) {
+            self.stage_host_parameters(&instance, updates)?
+        } else {
+            self.stage_offline_parameters(&instance, updates, revision)?
+        };
+        let edit = state
+            .as_ref()
+            .map(|s| self.plugin_edit(proposal.binding.target(&instance), s))
+            .transpose()?
+            .flatten();
+        let changed = edit.is_some();
+        if preview {
+            let source = edit.as_ref().unwrap_or(&self.doc.source);
+            let project =
+                crate::format::parse_with_id(source, &self.temporary_id).map_err(invalid)?;
+            if changed
+                && let Some(state) = &state
+                && proposal.host.is_none()
+            {
+                let active = &self.plugins.active[&instance];
+                let staged = super::restore(active.as_ref(), state)?;
+                self.verify_parameter_restore(&instance, staged.as_ref(), state, &proposal)?;
+                self.checked_snapshot(&instance, &self.plugins.index[&instance])?;
+            }
+            self.verify_source()?;
+            return Ok(json!({"revision":revision,"preview":true,"changed":changed,
+                "count":count,"source":source,"project":project,"status":self.state}));
+        }
+        if let (Some(source), Some(state)) = (edit, state) {
+            // command_events publishes the edit under its original cause.
+            self.save(
+                source,
+                Change::Plugin {
+                    instance,
+                    state,
+                    proposal: Some(Box::new(proposal)),
+                },
+            )?;
+        } else {
+            self.verify_source()?;
+        }
+        self.state.can_undo = !self.undo.is_empty();
+        self.state.can_redo = !self.redo.is_empty();
+        Ok(
+            json!({"revision":self.doc.revision,"preview":false,"changed":changed,
+            "count":count,"status":self.state}),
+        )
+    }
+
+    fn stage_offline_parameters(
+        &self,
+        instance: &str,
+        updates: Vec<(String, changes::Update)>,
+        revision: u64,
+    ) -> Outcome<(Proposal, Option<Snapshot>)> {
+        let (access, binding) = self.parameter_binding(instance)?;
+        let mut state = self.plugin_snapshot(revision, binding.target(instance))?;
         let mut values = BTreeMap::new();
         let mut originals = Vec::new();
         for (key, update) in updates {
@@ -393,7 +485,7 @@ impl Session {
                     entry.insert(original)
                 }
             };
-            *current = update.apply(&instance, &binding, field, current)?;
+            *current = update.apply(instance, &binding, field, current)?;
         }
         // Collapse repeated moves before encoding. A gesture that returns to
         // its origin preserves even the original numeric spelling and redo.
@@ -403,45 +495,15 @@ impl Session {
                 access.write(&mut state, field, value).map_err(invalid)?;
             }
         }
-        let edit = self.plugin_edit(target, &state)?;
-        if self.parameter_binding(&instance)?.1 != binding {
+        if self.parameter_binding(instance)?.1 != binding {
             return Err(denied());
         }
-        let proposal = Box::new(Proposal { binding, values });
+        let proposal = Proposal {
+            binding,
+            values,
+            host: None,
+        };
         proposal.verify(access, &state)?;
-        let changed = edit.is_some();
-        if preview {
-            let source = edit.as_ref().unwrap_or(&self.doc.source);
-            let project =
-                crate::format::parse_with_id(source, &self.temporary_id).map_err(invalid)?;
-            if changed {
-                let active = &self.plugins.active[&instance];
-                let staged = super::restore(active.as_ref(), &state)?;
-                self.verify_parameter_restore(&instance, staged.as_ref(), &state, &proposal)?;
-                self.checked_snapshot(&instance, &self.plugins.index[&instance])?;
-            }
-            self.verify_source()?;
-            return Ok(json!({"revision":revision,"preview":true,"changed":changed,
-                "count":count,"source":source,"project":project,"status":self.state}));
-        }
-        if let Some(source) = edit {
-            // command_events publishes the edit under its original cause.
-            self.save(
-                source,
-                Change::Plugin {
-                    instance,
-                    state,
-                    proposal: Some(proposal),
-                },
-            )?;
-        } else {
-            self.verify_source()?;
-        }
-        self.state.can_undo = !self.undo.is_empty();
-        self.state.can_redo = !self.redo.is_empty();
-        Ok(
-            json!({"revision":self.doc.revision,"preview":false,"changed":changed,
-            "count":count,"status":self.state}),
-        )
+        Ok((proposal, Some(state)))
     }
 }

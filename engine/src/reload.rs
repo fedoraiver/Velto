@@ -22,7 +22,7 @@ fn too_large() -> &'static str {
 pub fn replace<E>(
     mut file: tempfile::NamedTempFile,
     path: &Path,
-    verify: impl Fn() -> Result<(), E>,
+    mut verify: impl FnMut() -> Result<(), E>,
     error: impl Fn(io::Error) -> E,
 ) -> Result<(), E> {
     let mut delays = [2, 8, 20, 40].into_iter();

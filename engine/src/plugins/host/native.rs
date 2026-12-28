@@ -118,7 +118,17 @@ unsafe extern "C" fn copy_state(context: Handle, component: State, controller: S
 const _: () =
     assert!(size_of::<Status>() == 420 && size_of::<Api>() == 96 && size_of::<Parameter>() == 280);
 
-pub(super) struct Bridge(&'static Api);
+#[repr(C)]
+struct MappedParameter {
+    id: u32,
+    index: u32,
+    value: f64,
+}
+type Version = unsafe extern "C" fn(Handle, *mut u8, u32) -> i32;
+type Stage =
+    unsafe extern "C" fn(Handle, State, State, *const MappedParameter, u32, Handle, Sink) -> i32;
+
+pub(super) struct Bridge(&'static Api, Option<(Version, Stage)>);
 
 impl Bridge {
     pub(super) fn load() -> Result<Self, String> {
@@ -146,7 +156,15 @@ impl Bridge {
             {
                 return Err("Incompatible VST3 ABI layout".into());
             }
-            Ok(Self(&*ptr))
+            let mapping = GetProcAddress(dll, c"velto_vst3_version_v1".as_ptr().cast())
+                .zip(GetProcAddress(dll, c"velto_vst3_stage_v1".as_ptr().cast()))
+                .map(|(v, s)| {
+                    (
+                        std::mem::transmute::<_, Version>(v),
+                        std::mem::transmute::<_, Stage>(s),
+                    )
+                });
+            Ok(Self(&*ptr, mapping))
         }
     }
     pub(super) fn pump(&self) {
@@ -198,6 +216,14 @@ impl Bridge {
             ptr,
             api: self.0,
             parameters: vec![],
+            mapping: self.1.and_then(|(version, stage)| {
+                let mut bytes = [0; 32];
+                // SAFETY: the optional export writes at most the supplied capacity.
+                let len = unsafe { version(ptr, bytes.as_mut_ptr(), bytes.len() as u32) };
+                let version = std::str::from_utf8(bytes.get(..len as usize)?).ok()?;
+                Some((version.to_owned(), stage))
+            }),
+            indices: Default::default(),
         };
         // SAFETY: query on the owning UI thread before publishing processors.
         let count = unsafe { (self.0.parameter)(ptr, -1, null_mut()) };
@@ -229,6 +255,7 @@ impl Bridge {
                 declared_automatable: p.automatable != 0,
                 title: String::from_utf16_lossy(&p.title[..len]),
             });
+            instance.indices.insert(p.id, index);
         }
         Ok(instance)
     }
@@ -238,8 +265,60 @@ pub(super) struct Instance {
     ptr: Handle,
     api: &'static Api,
     parameters: Vec<Param>,
+    mapping: Option<(String, Stage)>,
+    indices: std::collections::BTreeMap<u32, i32>,
 }
 impl Instance {
+    pub(super) fn mapped_value(&self, version: &str, id: u32) -> Result<f64, String> {
+        let index = *self.indices.get(&id).ok_or("Unknown VST3 ParamID")?;
+        let mut p = Parameter {
+            value: 0.,
+            id: 0,
+            steps: 0,
+            automatable: 0,
+            title: [0; 128],
+        };
+        // SAFETY: called on the controller owner with a borrowed output parameter.
+        if self.mapping.as_ref().is_none_or(|m| m.0 != version)
+            || unsafe { (self.api.parameter)(self.ptr, index, &mut p) } != 0
+            || p.id != id
+            || p.steps != 0
+            || p.automatable != 1
+            || !(0.0..=1.0).contains(&p.value)
+        {
+            return Err("VST3 parameter identity or capabilities changed".into());
+        }
+        Ok(p.value)
+    }
+
+    pub(super) fn stage(&self, state: &Snapshot, edits: &[(u32, f64)]) -> Result<Snapshot, String> {
+        let (_, stage) = self.mapping.as_ref().ok_or("VST3 mapping unavailable")?;
+        let points = edits
+            .iter()
+            .map(|&(id, value)| {
+                let index = *self.indices.get(&id).ok_or("Unknown VST3 ParamID")? as u32;
+                Ok::<_, String>(MappedParameter { id, index, value })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut result: Option<Snapshot> = None;
+        // SAFETY: the bridge borrows the two streams, points and output only
+        // during this synchronous call on the worker's controller thread.
+        let code = unsafe {
+            stage(
+                self.ptr,
+                State::of(Some(&state.component)),
+                State::of(state.controller.as_ref()),
+                points.as_ptr(),
+                points.len() as u32,
+                (&raw mut result).cast(),
+                copy_state,
+            )
+        };
+        result
+            .filter(|_| code == 0)
+            .ok_or_else(|| "VST3 parameter staging or detached readback failed".into())
+    }
+
     pub(super) fn capture(&self, mode: u32) -> Result<Option<Snapshot>, String> {
         let mut state: Option<Snapshot> = None;
         // SAFETY: the owning worker thread keeps the handle and output live.
@@ -272,6 +351,7 @@ impl Instance {
             return Err("VST3 configuration changed or status failed. Restart the chain.".into());
         }
         Ok(Info {
+            plugin_version: self.mapping.as_ref().map(|m| m.0.clone()),
             initial: None,
             audio_inputs: s.audio_inputs,
             audio_outputs: s.audio_outputs,

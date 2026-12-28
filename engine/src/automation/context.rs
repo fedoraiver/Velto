@@ -138,7 +138,7 @@ fn select(obj: &mut Value, fields: &[String]) -> Outcome<()> {
 }
 impl Session {
     pub(in crate::session) fn get_parameter(
-        &self,
+        &mut self,
         address: &str,
         beat: Option<f64>,
     ) -> Outcome<Value> {
@@ -166,9 +166,7 @@ impl Session {
                 );
             }
             if beat.is_some() {
-                return Err(invalid(
-                    "Offline plugin parameters do not support beat reads.",
-                ));
+                return Err(invalid("Adapter parameters do not support beat reads."));
             }
             return self.get_plugin_parameter(address);
         }
@@ -249,6 +247,36 @@ impl Session {
         Ok(ctx)
     }
     pub(in crate::session) fn query(
+        &mut self,
+        entity: &str,
+        filter: Option<Value>,
+        fields: Option<Vec<String>>,
+        offset: usize,
+        limit: usize,
+        plugin_details: bool,
+    ) -> Outcome<Value> {
+        let mut rows = Vec::new();
+        if entity == "parameters"
+            && (1..=500).contains(&limit)
+            && filter.as_ref().is_none_or(Value::is_object)
+        {
+            let prop = |name: &str| filter.as_ref()?.get(name);
+            let address = prop("address").and_then(Value::as_str);
+            let instance = match prop("instance_id") {
+                Some(id) => Some(
+                    id.as_str()
+                        .ok_or_else(|| invalid("Expected an instance ID."))?,
+                ),
+                None => address.and_then(|s| Some(s.strip_prefix("plugin:")?.split_once(':')?.0)),
+            };
+            if prop("track").is_none() && address.is_none_or(|a| a.starts_with("plugin:")) {
+                rows.extend(self.plugin_parameters(instance, true)?);
+            }
+        }
+        self.query_rows(entity, filter, fields, offset, limit, plugin_details, rows)
+    }
+
+    pub(in crate::session) fn query_rows(
         &self,
         entity: &str,
         filter: Option<Value>,
@@ -256,6 +284,7 @@ impl Session {
         offset: usize,
         limit: usize,
         plugin_details: bool,
+        parameter_rows: Vec<Value>,
     ) -> Outcome<Value> {
         if !(1..=500).contains(&limit) {
             return Err(invalid("Limit must be 1 to 500"));
@@ -315,26 +344,18 @@ impl Session {
                 }
             }
             "parameters" => {
-                let prop = |name: &str| filter.as_ref()?.get(name);
-                let address = prop("address").and_then(Value::as_str);
-                let instance = match prop("instance_id") {
-                    Some(id) => Some(
-                        id.as_str()
-                            .ok_or_else(|| invalid("Expected an instance ID."))?,
-                    ),
-                    None => {
-                        address.and_then(|s| Some(s.strip_prefix("plugin:")?.split_once(':')?.0))
-                    }
-                };
-                if instance.is_none() {
+                if filter.as_ref().is_none_or(|f| {
+                    f.get("instance_id").is_none()
+                        && !f["address"]
+                            .as_str()
+                            .is_some_and(|a| a.starts_with("plugin:"))
+                }) {
                     for row in parameters(self.project()?) {
                         emit(row)?;
                     }
                 }
-                if prop("track").is_none() && address.is_none_or(|a| a.starts_with("plugin:")) {
-                    for row in self.plugin_parameters(instance, true)? {
-                        emit(row)?;
-                    }
+                for row in parameter_rows {
+                    emit(row)?;
                 }
             }
             "automation" => {
