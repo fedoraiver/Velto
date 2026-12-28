@@ -96,3 +96,47 @@ fn custom_layer_names_and_trigger_modes_work_without_factory_layers() {
     r.frame(vec![release(Key::V), release(Key::F12)]);
     r.empty();
 }
+
+#[test]
+#[ignore = "tools/e2e.py supplies the settings read back from two fresh engines"]
+fn reopened_desktops_match_effective_shortcuts() {
+    let snapshots: [Value; 2] =
+        serde_json::from_str(&std::env::var("VELTO_SAVED_BINDINGS").unwrap()).unwrap();
+    for (i, saved) in snapshots.into_iter().enumerate() {
+        let mut r = Rig::new(4);
+        r.desktop = Desktop::load(saved).unwrap();
+        assert_eq!(r.desktop.theme.zoom_percent, 125);
+        r.view["window"] = json!("detached-piano");
+        for key in [Key::F8, Key::F9] {
+            r.frame(vec![press(key)]);
+            assert_eq!(r.active(), BASE);
+            r.frame(vec![release(key)]);
+        }
+        assert_eq!(r.e.hints.action(Action::Mixer), "");
+        r.view["notesSelected"] = json!(true);
+        r.frame(vec![]);
+        assert_eq!(
+            r.e.hints.action(Action::Mixer),
+            if i == 0 { "f10 f11" } else { "" }
+        );
+        r.frame(vec![
+            press(Key::F10),
+            release(Key::F10),
+            press(Key::Escape),
+            release(Key::Escape),
+        ]);
+        assert!(r.e.waiting().is_none());
+        assert!(
+            r.frame(vec![press(Key::F11), release(Key::F11)])
+                .0
+                .is_none()
+        );
+        r.frame(vec![press(Key::F10), release(Key::F10)]);
+        let action = r.frame(vec![press(Key::F11), release(Key::F11)]).0;
+        assert_eq!(action, (i == 0).then_some(Action::Mixer));
+        r.frame(vec![press(Key::F12)]);
+        assert_eq!(r.active(), if i == 0 { "custom" } else { BASE });
+        r.frame(vec![Event::WindowFocused(false)]);
+        assert_eq!(r.active(), BASE);
+    }
+}

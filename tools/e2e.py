@@ -12,6 +12,7 @@ import time
 
 from automation_tests import prepare_manifest, verify_automation
 from event_tests import verify_events
+from isolated_session import session
 from transaction_tests import verify_transactions
 
 
@@ -307,6 +308,35 @@ def verify_midi_controls(cli, mcp):
     assert mcp("midi_input", action="note_off", **key)["released"] == 0
 
 
+def saved_desktops():
+    """Reopen the same local preferences twice, without granting any extension access."""
+    with tempfile.TemporaryDirectory() as temp:
+        project = Path(temp) / "bindings.velto"
+        project.write_bytes(SOURCE.encode())
+        custom = {
+            "keys": [
+                {"key": "f10 f11", "command": "velto.mixer", "when": "notesSelected"},
+                {"key": "f12", "command": "layer.hold", "trigger": "hold",
+                 "args": {"layer": "custom"}},
+            ],
+            "layers": [{"id": "custom", "bindings": []}],
+            "theme": {"zoom_percent": 125},
+        }
+        cleared = {**custom, "keys": [], "layers": []}
+        with session(project) as (_, cli, _):
+            cli("set_settings", desktop=custom)
+        with session(project) as (_, cli, mcp):
+            saved = mcp("get_settings")["settings"]["desktop"]
+            assert saved == custom
+            mcp("set_settings", desktop=cleared)
+            assert not cli("status")["status"]["can_undo"]
+        with session(project) as (_, cli, _):
+            empty = cli("get_settings")["settings"]["desktop"]
+            assert empty == cleared
+        assert project.read_bytes() == SOURCE.encode()
+        return json.dumps([saved, empty])
+
+
 def verify_keyboard():
     """Replay egui's real messages on a loopback socket with an input-only session."""
     def test(package, name, *args, env=None):
@@ -319,6 +349,8 @@ def verify_keyboard():
             raise RuntimeError(f"Expected to run {name}")
         return result.stdout
 
+    test("velto-ui", "keyboard::tests::customization::reopened_desktops_match_effective_shortcuts",
+         "--ignored", env={**os.environ, "VELTO_SAVED_BINDINGS": saved_desktops()})
     for name, variable in (("keyboard_layer_trace", "VELTO_KEYBOARD_TRACE"),
                            ("keyboard_control_trace", "VELTO_CONTROL_TRACE")):
         output = test("velto-ui", f"keyboard::tests::{name}")

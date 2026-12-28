@@ -2,18 +2,15 @@
 import hashlib
 import json
 import os
-from contextlib import contextmanager
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import tempfile
 import time
 
+from isolated_session import ROOT, session
 
-ROOT = Path(__file__).resolve().parents[1]
-BIN = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve() / "debug"
-EXE = ".exe" if os.name == "nt" else ""
+
 SOURCE = b"""velto 1
 title "Band"
 tempo 110
@@ -78,49 +75,6 @@ def trust(directory):
     (directory / "trusted.json").write_text(json.dumps({"actions": actions}), encoding="utf-8")
 
 
-@contextmanager
-def session(path):
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = str(probe.getsockname()[1])
-    args = ["--port", port]
-    client = [BIN / ("velto" + EXE), *args]
-
-    def cli(op, *, success=True, **fields):
-        call = subprocess.run([*client, op, "-"], input=json.dumps(fields),
-                              capture_output=True, encoding="utf-8", timeout=15)
-        msg = json.loads(call.stdout)
-        assert msg["ok"] == success == (call.returncode == 0), msg
-        return msg["result"] if success else msg
-
-    def rpc(method, **fields):
-        req = dict(jsonrpc="2.0", id=1, method=method, params=fields)
-        reply = subprocess.run([*client, "mcp"], input=json.dumps(req) + "\n", check=True,
-                               capture_output=True, encoding="utf-8", timeout=15)
-        return json.loads(reply.stdout)["result"]
-
-    def mcp(op, **fields):
-        result = rpc("tools/call", name=op, arguments=fields)
-        assert not result["isError"], result
-        return json.loads(result["content"][0]["text"])["result"]
-
-    with subprocess.Popen([BIN / ("velto-engine" + EXE), path, *args, "--settings",
-                           "prefs/settings.json", "--actions", "trusted.json"], cwd=path.parent) as server:
-        try:
-            deadline = time.monotonic() + 20
-            while True:
-                assert server.poll() is None and time.monotonic() < deadline
-                try:
-                    with socket.create_connection(("127.0.0.1", int(port)), timeout=0.2):
-                        break
-                except OSError:
-                    time.sleep(0.05)
-            assert cli("describe")["tools"] == rpc("tools/list")["tools"]
-            yield port, cli, mcp
-        finally:
-            server.kill()
-
-
 def action(cli, name, error=None, mode=None, **fields):
     job = cli("execute_action", id="user." + name, arguments={"mode": mode or name}, **fields)["job"]
     deadline = time.monotonic() + 15
@@ -135,7 +89,7 @@ def action(cli, name, error=None, mode=None, **fields):
 
 
 def verify_identity(original):
-    with session(original) as (_, cli, mcp):
+    with session(original, actions="trusted.json") as (_, cli, mcp):
         document = cli("get")["document"]
         project = mcp("get_context", fields=["project"])["project"]
         key = project["id"]
@@ -174,7 +128,7 @@ def verify(directory):
     original.write_bytes(SOURCE)
     trust(directory)
     verify_identity(original)
-    with session(original) as (port, cli, mcp):
+    with session(original, actions="trusted.json") as (port, cli, mcp):
         initial = cli("get")
         revision = initial["revision"]
         assert cli("list_templates") == {"templates": []}
@@ -202,7 +156,7 @@ def verify(directory):
         assert (directory / "first.velto").read_bytes() == first_bytes
         assert template.read_bytes() == original.read_bytes() == SOURCE
 
-    with session(directory / "second.velto") as (port, cli, mcp):
+    with session(directory / "second.velto", actions="trusted.json") as (port, cli, mcp):
         project = mcp("get")["document"]["project"]
         assert project["tempo"] == 142 and project["id"] == second_id and project["id_persisted"]
         assert cli("list_templates") == {"templates": ["Band"]}
