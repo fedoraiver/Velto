@@ -4,6 +4,7 @@ mod actions;
 mod arrangement;
 mod audio_recording;
 mod beat_grid;
+mod cursor;
 mod curves;
 mod custom_panels;
 mod devices;
@@ -754,6 +755,9 @@ impl Studio {
                                 out = Some(cmd);
                             }
                         });
+                    if class != ViewportClass::EmbeddedWindow {
+                        cursor::finish(child.ctx(), &self.desktop.theme.cursor);
+                    }
                     self.stamp_pending(child.ctx(), &window);
                     child.ctx().request_repaint_after(Duration::from_millis(
                         if self.state.playing { 20 } else { 80 },
@@ -825,6 +829,7 @@ impl Studio {
             }
         }
         self.status_bar(&mut bar, &doc, port);
+        cursor::finish(ui.ctx(), &self.desktop.theme.cursor);
         self.curves.finish_frame();
         self.doc = Some(doc);
         out

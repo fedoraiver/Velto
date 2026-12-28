@@ -295,6 +295,11 @@ impl Grid {
                             request = Some(self.edit(row, col, response.secondary_clicked()));
                         }
                         if response.hovered() {
+                            crate::cursor::mark(
+                                ui,
+                                response.rect,
+                                crate::cursor::Kind::step(cell.note_ids.is_empty()),
+                            );
                             let msg = if cell.between {
                                 "An off-grid note is preserved in this step."
                             } else {
@@ -315,6 +320,7 @@ impl Grid {
                 }
                 if let Some((row, anchor, end)) = stroke {
                     let fill = self.cells[row * self.columns + anchor].note_ids.is_empty();
+                    crate::cursor::mark(ui, body, crate::cursor::Kind::step(fill));
                     let mut changed = 0;
                     for col in anchor.min(end)..=anchor.max(end) {
                         let cell = &self.cells[row * self.columns + col];

@@ -1,4 +1,16 @@
 use super::*;
+use crate::cursor::{self, Kind};
+
+impl Tool {
+    fn cursor(self) -> Kind {
+        match self {
+            Self::Select | Self::Pick => Kind::Select,
+            Self::Pencil | Self::Step => Kind::Pencil,
+            Self::Erase => Kind::Eraser,
+            Self::Bezier | Self::Line | Self::Smooth => Kind::Curve,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Plot {
@@ -725,6 +737,22 @@ impl Editor {
                         t,
                         focused,
                     );
+                    if let Some(pos) = drag.map(|d| d.last).or_else(|| response.hover_pos()) {
+                        let kind = match drag.map(|d| &d.mode) {
+                            Some(Mode::Marquee) => Kind::Select,
+                            Some(Mode::Move) => Kind::Move,
+                            Some(Mode::Handle(..)) => Kind::Curve,
+                            Some(Mode::Brush(tool)) => tool.cursor(),
+                            None if self.preview.is_some() => Kind::Forbidden,
+                            None if settings.tool != Tool::Select
+                                && !lane.i.contains(plot.sample(pos).beat) =>
+                            {
+                                Kind::Forbidden
+                            }
+                            None => settings.tool.cursor(),
+                        };
+                        cursor::mark(ui, response.rect, kind);
+                    }
                     if let Some(d) = drag
                         && matches!(d.mode, Mode::Marquee)
                     {
@@ -760,7 +788,6 @@ impl Editor {
                             );
                             grid.galley(origin, galley, t.text);
                         }
-                        response.on_hover_cursor(CursorIcon::Crosshair);
                     }
                 }
             });

@@ -8,7 +8,13 @@ pub(crate) mod tests;
 mod timeline;
 mod waveforms;
 
-use crate::{Action, actions::Hints, theme::Theme, tr};
+use crate::{
+    Action,
+    actions::Hints,
+    cursor::{self, Kind},
+    theme::Theme,
+    tr,
+};
 use egui::*;
 use marquee::NoteChange;
 use serde::{Deserialize, Serialize};
@@ -352,17 +358,15 @@ impl Canvas {
             result = Some(command);
         }
         if let Some(pos) = t.hover {
-            let icon = match hit(&t, project, pos) {
-                Hit::Clip(_, _, Some(_)) if self.tool != Tool::Erase => {
-                    CursorIcon::ResizeHorizontal
-                }
-                Hit::Clip(..) if self.tool != Tool::Erase => CursorIcon::Grab,
-                Hit::Space(_) if self.tool == Tool::Draw => CursorIcon::Crosshair,
-                Hit::Header(_) => CursorIcon::Grab,
-                Hit::Toggle(..) | Hit::Clip(..) => CursorIcon::PointingHand,
-                _ => CursorIcon::Default,
-            };
-            ui.set_cursor_icon(icon);
+            match hit(&t, project, pos) {
+                Hit::Clip(..) if self.tool == Tool::Erase => cursor::mark(ui, t.body, Kind::Eraser),
+                Hit::Clip(_, _, Some(_)) => cursor::mark(ui, t.body, Kind::Stretch),
+                Hit::Clip(..) => cursor::mark(ui, t.body, Kind::Move),
+                Hit::Space(_) => cursor::mark(ui, t.body, self.tool.cursor()),
+                Hit::Header(_) => ui.set_cursor_icon(CursorIcon::Grab),
+                Hit::Toggle(..) => ui.set_cursor_icon(CursorIcon::PointingHand),
+                Hit::None => (),
+            }
         }
         let mut previewing_selection = false;
         if let Some(g) = t.gesture {
@@ -376,6 +380,7 @@ impl Canvas {
             }
             match target {
                 _ if selecting => {
+                    cursor::mark(ui, t.body, Kind::Select);
                     previewing_selection = true;
                     let area = marquee::Marquee::drag(&t, project, doc.revision, g);
                     if g.commit {
@@ -401,6 +406,7 @@ impl Canvas {
                 Hit::Space(track)
                     if self.tool == Tool::Draw || (g.double && self.gestures.double_click_draw) =>
                 {
+                    cursor::mark(ui, t.body, Kind::Pencil);
                     let (start, length) = new_clip(&t, project, g.origin.x, g.point.x);
                     let lane = t.row_at(g.origin.y);
                     ghost(&t, lane, start, length, theme);
@@ -416,6 +422,7 @@ impl Canvas {
                 }
                 Hit::Clip(track, clip, edge) => {
                     if self.tool == Tool::Erase {
+                        cursor::mark(ui, t.body, Kind::Eraser);
                         if g.commit {
                             result = Some(clip_request(doc.revision, "delete", track, clip));
                         }
@@ -423,7 +430,7 @@ impl Canvas {
                         && let Some(edge) = edge
                         && let Some(target) = crate::media::Target::new(track, clip)
                     {
-                        ui.set_cursor_icon(CursorIcon::ResizeHorizontal);
+                        cursor::mark(ui, t.body, Kind::Stretch);
                         let delta = f64::from((g.point.x - g.origin.x) / t.scale);
                         let mut start = clip.start;
                         let mut end = start + clip.length;
@@ -444,7 +451,7 @@ impl Canvas {
                                 result = Some(request);
                             }
                         } else {
-                            ui.set_cursor_icon(CursorIcon::NotAllowed);
+                            cursor::mark(ui, t.body, Kind::Forbidden);
                         }
                     } else if g.drag {
                         let resize = edge.is_some();
@@ -461,7 +468,7 @@ impl Canvas {
                         );
                         let delta = f64::from((g.point.x - g.origin.x) / t.scale);
                         if resize {
-                            ui.set_cursor_icon(CursorIcon::ResizeHorizontal);
+                            cursor::mark(ui, t.body, Kind::Stretch);
                             let max = project.beats() - clip.start;
                             let length = (t.snapped(clip.start + clip.length + delta) - clip.start)
                                 .clamp((1. / 960_f64).min(max), max);
@@ -471,7 +478,7 @@ impl Canvas {
                                 result = Some(request);
                             }
                         } else {
-                            ui.set_cursor_icon(CursorIcon::Grabbing);
+                            cursor::mark(ui, t.body, if copy { Kind::Copy } else { Kind::Move });
                             let lane = t.row_at(g.point.y).min(project.tracks.len() - 1);
                             let latest = clip.media.as_ref().map_or(
                                 project.beats() - clip.length,
@@ -533,7 +540,12 @@ impl Canvas {
                             let at = t.snapped(t.beat(pos.x));
                             let end = clip.start + clip.length;
                             if at > clip.start && at < end {
-                                if menu_item(ui,zh,"Split here", "") {
+                                let split = ui.button(tr(zh, "Split here"));
+                                if split.hovered() {
+                                    cursor::mark(ui, split.rect, Kind::Scissors);
+                                }
+                                if split.clicked() {
+                                    ui.close();
                                     let mut request = clip_request(doc.revision,"split",track,clip);
                                     request["at"] = json!(at);
                                     result = Some(request);

@@ -435,6 +435,13 @@ impl Editor {
                         if let Some(b) = b.filter(|b| {
                             b.enabled && matches!(b.command.as_str(), "midi.note" | "midi.note_on")
                         }) {
+                            if response.hovered() {
+                                crate::cursor::mark(
+                                    ui,
+                                    response.rect,
+                                    crate::cursor::Kind::Audition,
+                                );
+                            }
                             if response.secondary_clicked() {
                                 audition = Some(b.clone());
                             }
