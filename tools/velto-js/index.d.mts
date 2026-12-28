@@ -944,11 +944,103 @@ export type Changes = { cursor: number; oldest: number; latest: number; truncate
   | { rate_limited: false; events: Event[] }
 );
 
+export interface KeymapBindingInput {
+  id: string;
+  key: string;
+  command: string;
+  when?: string;
+  args?: Json;
+  trigger?: "press" | "release" | "hold";
+  tap_hold?: { layer: string; threshold_ms?: number; on_other_key?: boolean } | null;
+  priority?: number;
+  enabled?: boolean;
+  physical?: boolean;
+  label?: string;
+  color?: readonly [number, number, number] | null;
+}
+
+export interface KeymapBinding extends Required<Omit<KeymapBindingInput, "tap_hold" | "color">> {
+  tap_hold?: { layer: string; threshold_ms: number; on_other_key: boolean };
+  color: [number, number, number] | null;
+}
+
+export interface KeymapBase { id: string; version: number }
+
+export interface KeymapPresetInput extends KeymapBase {
+  schema: 1;
+  name: string;
+  platform?: string;
+  reference?: string;
+  base?: KeymapBase | null;
+  keys: readonly KeymapBindingInput[];
+  removed?: readonly string[];
+  clear?: boolean;
+  order?: readonly string[];
+}
+
+export interface KeymapPreset extends KeymapPresetInput {
+  platform: string;
+  reference: string;
+  base?: KeymapBase;
+  keys: KeymapBinding[];
+  removed?: string[];
+  order?: string[];
+}
+
+export type KeymapQuery = {
+  keep_switches?: boolean;
+  flatten?: boolean;
+  binding?: string;
+  command?: string;
+  key?: string;
+} & (
+  | { id: string; preset?: never }
+  | { id?: never; preset?: KeymapPresetInput }
+);
+
+export interface KeymapConflict {
+  binding: string;
+  other: string;
+  reason: "chord_prefix" | "physical_logical" | "conditional" | "priority" | "last_row";
+}
+
+export interface KeymapPreview {
+  keys: KeymapBinding[];
+  added: string[];
+  changed: string[];
+  removed: string[];
+  conflicts: KeymapConflict[];
+  sources: Record<string, string>;
+}
+
+export interface Keymaps {
+  settings_version: string | null;
+  active: string;
+  presets: (Pick<KeymapPreset, "id" | "name" | "schema" | "version" | "reference" | "platform"> & {
+    base: KeymapBase | null;
+    builtin: boolean;
+  })[];
+  preset: KeymapPreset;
+  preview: KeymapPreview;
+  unavailable: string[];
+  keep_switches: boolean;
+}
+
+export type KeymapChange =
+  | { action: "save"; preset: KeymapPresetInput }
+  | { action: "clone"; id: string; new_id: string; name: string; inherit?: boolean }
+  | { action: "rename"; id: string; name: string }
+  | { action: "switch"; id: string; keep_switches?: boolean }
+  | { action: "replace"; keys: readonly KeymapBindingInput[] }
+  | { action: "reset"; binding?: string };
+
 export interface VeltoClient {
   close(): void;
   get(): Promise<Snapshot>;
   describe(): Promise<{ version: number; tools: Tool[]; extensions: Tool[] }>;
   listCapabilities(): Promise<Capabilities>;
+  getKeymaps(options?: KeymapQuery): Promise<Keymaps>;
+  setKeymap(settingsVersion: string, change: KeymapChange): Promise<{ settings_version: string; active: string }>;
   listActions(): Promise<{ actions: Action[]; catalog: number; error: string | null }>;
   describeAction(id: string): Promise<Action>;
   /** Scripts return a running job. Built-ins and macros return their operation result. */
