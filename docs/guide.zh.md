@@ -181,7 +181,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `list_audio_devices` | 无 | 扫描设备 ID、默认采样率和支持的格式 |
 | `configure_audio` | `settings` | 替换本地偏好 `settings.audio`。更改会停止活动的流 |
 | `set_audio_input` | `armed, input?, track?, monitor?` | 为音轨准备所选输入、更改监听或解除准备 |
-| `audio_recording` | `action, project_id?, revision?, input?, track?, beat?, punch?, take_id?` | [开始、查看、停止或取消录音](devices.zh.md)。停止并保存时添加一条媒体引用和一个片段，可一次撤销。 |
+| `audio_recording` | `action, project_id?, revision?, input?, track?, beat?, count_in_beats?, punch?, take_id?` | [可设置预备拍和切入范围的录音](devices.zh.md)。停止并保存时添加一条媒体引用和一个片段，可一次撤销。 |
 | `set_settings` | `language?, desktop?, backups?` | 可以设置语言（`"en"` 或 `"zh"`）、替换整个桌面偏好对象或自动备份策略。返回与 `get_settings` 相同的字段 |
 | `new_project` | `revision, path` | 新建一份 16 小节的工程并切换到该工程 |
 | `open_project` | `revision, path` | 校验并打开已有工程，所有已连接的客户端一起切换 |
@@ -237,7 +237,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `import_midi_controls` | `revision, path, track, beat?, from_beat?, channel?` | 在已有轨道上添加控制曲线，保留音符和时间图，一次即可撤销 |
 | `export_midi` | `path` | 将所有轨道写入新的标准 MIDI 文件 |
 | `midi_input` | `action, source, window?, trigger_id?, target?, targets?, channel?, note?, notes?, velocity?, controller?, value?, release_value?, program?, time_us?` | 在当前连接上发送实时音符和控制消息，必填字段取决于操作类型 |
-| `midi_recording` | `action, project_id?, revision?, targets?, input_port?, beat?, overlap?, take_id?, time_us?, events?` | 在明确选定的片段实例中[录制 MIDI](midi-recording.zh.md)。停止录制或提交时一次保存，撤销一步即可还原 |
+| `midi_recording` | `action, project_id?, revision?, targets?, input_port?, beat?, count_in_beats?, follow_transport?, loop_range?, overlap?, take_id?, time_us?, events?` | 独立[录制 MIDI](midi-recording.zh.md)，或跟随播放和循环。停止录制或提交时一次保存，撤销一步即可还原。 |
 | `list_midi_ports` | — | 列出[本机已批准的 MIDI 端口](midi-ports.zh.md)及路由。查询不能批准设备。 |
 | `connect_midi_port` | `port, targets?` | 连接已批准的端口。可指定输入目标，传空数组时仅监视输入。 |
 | `disconnect_midi_port` | `port` | 释放保持中的消息，关闭端口并移除指向该输出的路由。 |

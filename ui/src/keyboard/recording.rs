@@ -8,6 +8,8 @@ pub(super) struct Controls {
     active: Option<Active>,
     saved: Option<(Instant, u64, u64)>,
     port: Option<String>,
+    count_in: u8,
+    follow: bool,
 }
 
 struct Active {
@@ -18,6 +20,11 @@ struct Active {
     revision: u64,
     label: String,
     id: Option<u64>,
+    polled: Instant,
+    remaining: u8,
+    waiting: bool,
+    ready: bool,
+    error: Option<String>,
 }
 
 impl Controls {
@@ -31,7 +38,9 @@ impl Controls {
         if let Some(active) = &self.active
             && active.epoch == epoch
             && !active.external
+            && !self.follow
             && message["action"] != "cancel"
+            && message["action"] != "status"
         {
             message["time_us"] = json!(queued.duration_since(active.started).as_micros() as u64);
         }
@@ -40,8 +49,15 @@ impl Controls {
     pub(super) fn receive(&mut self, result: Value) {
         if result["active"] == true
             && let Some(active) = &mut self.active
+            && active.id.is_none_or(|id| result["take_id"] == id)
         {
             active.id = result["take_id"].as_u64();
+            active.remaining = result["count_in_remaining"].as_u64().unwrap_or(0) as u8;
+            active.waiting = result["waiting"] == true;
+            active.ready = result["ready"] == true;
+            active.error = result["error"].as_str().map(str::to_owned);
+        } else if result == json!({"active":false}) {
+            self.active = None;
         }
         if let Some(n) = result["recorded"].as_u64() {
             self.saved = Some((Instant::now(), n, result["controls"].as_u64().unwrap_or(0)));
@@ -70,9 +86,20 @@ impl Output {
             revision,
             label,
             id: None,
+            polled: Instant::now(),
+            remaining: self.recording.count_in,
+            waiting: false,
+            ready: false,
+            error: None,
         });
         let mut request = json!({"op":"midi_recording","action":"start",
-            "project_id":project_id,"revision":revision,"beat":beat,"targets":targets,"overlap":overlap});
+            "project_id":project_id,"revision":revision,"targets":targets,"overlap":overlap,
+            "count_in_beats":self.recording.count_in});
+        if self.recording.follow {
+            request["follow_transport"] = json!(true);
+        } else {
+            request["beat"] = json!(beat);
+        }
         if let Some(port) = port {
             request["input_port"] = json!(port);
         }
@@ -109,7 +136,7 @@ impl Keyboard {
         let Some(out) = &mut self.sender.output else {
             return;
         };
-        if let Some(active) = &out.recording.active {
+        if let Some(active) = &mut out.recording.active {
             if active.revision != doc.revision
                 || doc
                     .project
@@ -121,11 +148,32 @@ impl Keyboard {
                 out.error = Some(tr(zh, "Project changed. MIDI take discarded."));
                 return;
             }
-            ui.colored_label(ui.visuals().error_fg_color, tr(zh, "Recording MIDI"))
-                .on_hover_text(&active.label);
+            let label = if active.error.is_some() {
+                tr(zh, "MIDI take failed")
+            } else if active.ready {
+                tr(zh, "MIDI take ready")
+            } else if active.waiting {
+                tr(zh, "Waiting for playback")
+            } else if active.remaining > 0 {
+                format!("{} · {}", tr(zh, "Count-in"), active.remaining)
+            } else {
+                tr(zh, "Recording MIDI")
+            };
+            ui.colored_label(ui.visuals().error_fg_color, label)
+                .on_hover_text(active.error.as_ref().unwrap_or(&active.label));
             let ready = active.id.is_some();
+            let save = ready && active.error.is_none() && (active.ready || active.remaining == 0);
+            if ready
+                && !active.ready
+                && active.error.is_none()
+                && active.polled.elapsed() >= Duration::from_millis(100)
+            {
+                active.polled = Instant::now();
+                let epoch = active.epoch;
+                out.send(epoch, json!({"op":"midi_recording","action":"status"}));
+            }
             if ui
-                .add_enabled(ready, egui::Button::new(tr(zh, "Stop and save")).small())
+                .add_enabled(save, egui::Button::new(tr(zh, "Stop and save")).small())
                 .clicked()
             {
                 out.end_take(false);
@@ -145,8 +193,16 @@ impl Keyboard {
                 ui.label(tr(zh, "Select a clip to record MIDI."));
                 return;
             };
+            crate::audio_recording::count_in_control(ui, &mut out.recording.count_in, zh);
+            ui.checkbox(
+                &mut out.recording.follow,
+                tr(zh, "Follow playback and loops"),
+            );
             let beat = if (clip.start..clip.start + clip.length).contains(&status.beat) {
                 status.beat
+            } else if out.recording.follow {
+                ui.label(tr(zh, "Move the playhead inside the selected clip."));
+                return;
             } else {
                 clip.start
             };

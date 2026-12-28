@@ -124,6 +124,7 @@ struct Playback {
     looping: bool,
     loop_start: u64,
     loop_end: u64,
+    wraps: u64,
 }
 
 impl Playback {
@@ -207,6 +208,7 @@ impl Playback {
             looping: state.looping,
             loop_start,
             loop_end,
+            wraps: 0,
         };
         // Prime scheduled sources on the control thread. Transport and exported
         // ranges stay in output time. Live input starts only in the callback.
@@ -275,6 +277,7 @@ impl Playback {
             if self.frame == self.loop_end {
                 if self.looping {
                     self.frame = self.loop_start;
+                    self.wraps = self.wraps.saturating_add(1);
                 } else {
                     self.playing = false;
                     self.live_tail = self.live_tail.max(self.host_tail);
@@ -318,6 +321,7 @@ impl Playback {
 #[derive(Clone)]
 struct Report {
     frame: u64,
+    wraps: u64,
     playing: bool,
     active: bool,
     peaks: Stereo,
@@ -381,6 +385,7 @@ impl Device {
             }
             let report = reports.input_buffer_mut();
             report.frame = playback.frame;
+            report.wraps = playback.wraps;
             report.playing = playback.playing;
             report.active = playback.playing || playback.live_tail > 0 || self.live.active();
             report.peaks = if report.active { self.peaks } else { [0.; 2] };
@@ -394,6 +399,7 @@ pub struct Audio {
     _stream: Option<cpal::Stream>,
     plans: Input<Option<Plan>>,
     reports: Option<Output<Report>>,
+    wraps: u64,
     pub(crate) live: live::Input,
     stats: Arc<devices::Stats>,
     info: Option<StreamInfo>,
@@ -410,6 +416,7 @@ impl Audio {
             _stream: None,
             plans,
             reports: None,
+            wraps: 0,
             live,
             stats: Arc::default(),
             info: None,
@@ -515,8 +522,12 @@ impl Audio {
         }
         let warning = playback.media_warning.take();
         self.live.reconcile(p);
+        // Republish from the same playhead and pass, even when inputs are
+        // many short loops apart or a gain change replaces the plan.
+        playback.wraps = self.wraps;
         let (reports, reader) = triple_buffer(&Report {
             frame: playback.frame,
+            wraps: playback.wraps,
             playing: playback.playing,
             active: playback.playing,
             peaks: [0.; 2],
@@ -527,9 +538,9 @@ impl Audio {
         Ok(warning)
     }
 
-    pub fn refresh(&mut self, status: &mut Status, project: &Project) {
+    pub fn refresh(&mut self, status: &mut Status, project: &Project) -> u64 {
         let Some(reader) = &mut self.reports else {
-            return;
+            return self.wraps;
         };
         let report = reader.read();
         // Opening a live stream at rest must not round a seek to a device frame.
@@ -544,6 +555,8 @@ impl Audio {
         if report.active {
             status.track_peaks.extend_from_slice(&report.tracks);
         }
+        self.wraps = report.wraps;
+        self.wraps
     }
 
     pub fn at_end(&self, project: &Project, beat: f64) -> bool {

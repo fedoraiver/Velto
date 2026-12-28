@@ -1,12 +1,12 @@
 //! One socket owns the armed input and one uncommitted take. The input frame
-//! clock starts at the requested beat and never follows output reports or seeks.
+//! clock reaches the requested beat after count-in and ignores output seeks.
 #[cfg(test)]
 #[path = "audio_recording/tests.rs"]
 mod tests;
 #[path = "audio_recording/writer.rs"]
 mod writer;
 
-use super::{Outcome, Session, Value, conflict, invalid, io_error, json};
+use super::{Outcome, Session, Value, conflict, count_in::CountIn, invalid, io_error, json};
 use crate::model::{
     Project,
     devices::{AudioRecording, Punch, TakeAction, TakeStatus},
@@ -28,6 +28,8 @@ trait Writer {
 pub(super) struct Take {
     writer: Box<dyn Writer>,
     status: TakeStatus,
+    count_in: CountIn,
+    elapsed: u64,
     first: u64,
     next: u64,
     limit: u64,
@@ -43,13 +45,15 @@ impl Take {
         }
         // Snapshot once so even a continuously refilled ring bounds one poll.
         let available = self.writer.pending() as u64;
-        let count = available.min(self.limit - self.next);
-        if count > 0 {
+        let lead = available.min(self.count_in.duration() - self.elapsed);
+        let count = (available - lead).min(self.limit - self.next);
+        if lead + count > 0 {
             let skip = self.first.saturating_sub(self.next).min(count);
             self.writer
-                .consume(skip as usize, (count - skip) as usize)
+                .consume((lead + skip) as usize, (count - skip) as usize)
                 .map_err(|e| format!("Cannot write the take: {e}"))?;
             self.next += count;
+            self.elapsed += lead;
             self.progress = Instant::now();
         } else if self.progress.elapsed() > self.timeout {
             return Err("The input stream stopped delivering frames.".into());
@@ -62,7 +66,8 @@ impl Take {
             ));
         }
         self.status.frames = self.next.saturating_sub(self.first);
-        self.status.waiting = self.next < self.first;
+        self.status.count_in_remaining = self.count_in.remaining(self.elapsed);
+        self.status.waiting = self.status.count_in_remaining > 0 || self.next < self.first;
         self.status.ready = self.next == self.limit;
         self.status.beat = if self.status.ready {
             self.status.end
@@ -132,6 +137,7 @@ impl Session {
             input,
             track,
             beat,
+            count_in_beats,
             punch,
             take_id,
         } = request;
@@ -140,7 +146,7 @@ impl Session {
             || start != input.is_some()
             || start != track.is_some()
             || start != beat.is_some()
-            || (!start && punch.is_some())
+            || (!start && (punch.is_some() || count_in_beats.is_some()))
             || matches!(action, Start | Stop) != revision.is_some()
             || matches!(action, Stop | Cancel) != take_id.is_some()
         {
@@ -227,6 +233,8 @@ impl Session {
             ));
         }
         let at = |b| project.frame_at(b, rate as f64);
+        let count_in_beats = count_in_beats.unwrap_or_default();
+        let count_in = CountIn::new(project, beat, count_in_beats, rate as f64)?;
         let (next, first, limit) = (at(beat), at(start), at(end));
         if limit <= first {
             return Err(invalid(
@@ -242,7 +250,9 @@ impl Session {
             beat,
             sample_rate: rate,
             frames: 0,
-            waiting: next < first,
+            count_in_beats,
+            count_in_remaining: count_in_beats,
+            waiting: count_in_beats > 0 || next < first,
             ready: false,
         };
         let xruns = stream.xruns;
@@ -257,6 +267,8 @@ impl Session {
         let writer = open(self, rate, limit - first).map_err(io_error)?;
         self.take = Some(Take {
             writer,
+            count_in,
+            elapsed: 0,
             status: status.clone(),
             next,
             first,

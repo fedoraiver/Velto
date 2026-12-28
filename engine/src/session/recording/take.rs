@@ -1,9 +1,13 @@
-use super::{Outcome, Value, invalid, json};
+use super::{
+    Outcome, Value, invalid, json,
+    timeline::{Follow, Map, Position, Stamp},
+};
 use crate::model::{
     BeatRange, Clip, Document, Project,
     live::{MAX_VOICES, MidiAction, MidiInput, Overlap, RecordingTarget},
 };
 use crate::model::{curves::MAX_POINTS, midi_ports::MidiPortEvent};
+use crate::session::count_in::CountIn;
 use crate::session::{
     midi::controls::{Control, Controls},
     midi_ports::raw_message,
@@ -15,8 +19,8 @@ use std::{
 
 // Onsets stay in press order even when keys are released out of order.
 struct Note {
-    start: u64,
-    end: Option<u64>,
+    start: Stamp,
+    end: Option<Stamp>,
     midi: u8,
     velocity: u8,
 }
@@ -24,7 +28,15 @@ struct Note {
 struct Destination {
     target: RecordingTarget,
     notes: Vec<Note>,
-    controls: Vec<(u64, u32, Control)>,
+    controls: Vec<Event>,
+    pending: usize,
+}
+
+struct Event {
+    time: Stamp,
+    end: Option<Stamp>,
+    order: u32,
+    control: Control,
 }
 
 type Trigger = (String, String, String);
@@ -45,7 +57,11 @@ pub(super) struct Take {
     overlap: Overlap,
     client_clock: bool,
     origin: u64,
+    armed: u64,
     last: u64,
+    count_in: CountIn,
+    pub(super) follow: Option<Follow>,
+    region: Option<BeatRange>,
     destinations: Vec<Destination>,
     held: HashMap<Trigger, Vec<(usize, usize)>>,
     releases: BTreeMap<Trigger, Vec<(usize, Control)>>,
@@ -97,13 +113,18 @@ impl Take {
             overlap,
             client_clock: time_us.is_some(),
             origin,
+            armed: now,
             last: origin,
+            count_in: CountIn::default(),
+            follow: None,
+            region: None,
             destinations: targets
                 .into_iter()
                 .map(|target| Destination {
                     target,
                     notes: vec![],
                     controls: vec![],
+                    pending: 0,
                 })
                 .collect(),
             held: HashMap::new(),
@@ -112,10 +133,53 @@ impl Take {
         })
     }
 
-    pub(super) fn status(&self) -> Value {
+    pub(super) fn timing(
+        &mut self,
+        project: &Project,
+        beats: u8,
+        region: Option<BeatRange>,
+        follow: Option<Follow>,
+    ) -> Outcome<()> {
+        self.count_in = CountIn::new(project, self.beat, beats, 1_000_000.)?;
+        if let Some(r) = region {
+            if !r.within(project.beats())
+                || !(r.start..r.end).contains(&self.beat)
+                || project.frame_at(r.end, 1_000_000.) <= project.frame_at(self.beat, 1_000_000.)
+            {
+                return Err(invalid(
+                    "Use a project loop containing the start beat with at least one microsecond left.",
+                ));
+            }
+        }
+        self.region = region;
+        self.follow = follow;
+        Ok(())
+    }
+
+    pub(super) fn status(&self, project: &Project, now: u64) -> Value {
         let targets: Vec<_> = self.destinations.iter().map(|d| &d.target).collect();
+        let elapsed = now.saturating_sub(self.armed).max(self.last - self.origin);
+        let (remaining, current, waiting, ready) = if let Some(f) = &self.follow {
+            (
+                f.remaining.ceil() as u8,
+                f.cursor.beat,
+                !f.playing && !f.ready,
+                f.ready,
+            )
+        } else {
+            let us = elapsed.saturating_sub(self.count_in.duration());
+            let current = project.beat_at_seconds(project.seconds_at(self.beat) + us as f64 * 1e-6);
+            (
+                self.count_in.remaining(elapsed),
+                current.min(project.beats()),
+                false,
+                false,
+            )
+        };
         json!({"active":true,"take_id":self.id,"project_id":self.project_id,
             "revision":self.revision,"beat":self.beat,"targets":targets,"overlap":self.overlap,
+            "count_in_beats":self.count_in.remaining(0),"count_in_remaining":remaining,
+            "current_beat":current,"waiting":waiting,"ready":ready,"follow_transport":self.follow.is_some(),
             "input_port":self.port.as_ref().map(|port|&port.id),
             "stream":self.port.as_ref().map(|port|port.stream),
             "started_us":self.origin,"notes":self.count,"controls":self.controls,
@@ -133,6 +197,49 @@ impl Take {
 
     pub fn lost_stream(&mut self) {
         self.failure = Some("MIDI input disconnected, rerouted or overflowed. Discard this take.");
+    }
+
+    pub(super) fn lost_transport(&mut self) {
+        if self.follow.as_ref().is_some_and(|f| !f.ready) {
+            self.failure = Some("Transport output closed. Discard this take.");
+        }
+    }
+
+    // Finish the old continuous interval before publishing a seek, pause or
+    // loop edit. A later key release cannot draw a note across the jump.
+    pub(super) fn transition(&mut self, cursor: Position, playing: bool, stop: bool) {
+        let Some(f) = &mut self.follow else { return };
+        if f.ready || self.failure.is_some() {
+            return;
+        }
+        let time = Stamp::Transport(f.cursor);
+        f.ready = stop;
+        f.playing = playing && !stop;
+        if !stop {
+            f.cursor = cursor;
+        }
+        for slots in self.held.drain().map(|(_, slots)| slots) {
+            for (i, n) in slots {
+                self.destinations[i].notes[n].end = Some(time);
+            }
+        }
+        for key in self.releases.keys().cloned().collect::<Vec<_>>() {
+            if let Err(error) = self.release(&key, time) {
+                self.failure = Some(error);
+                return;
+            }
+        }
+        for dest in &mut self.destinations {
+            for event in &mut dest.controls[dest.pending..] {
+                event.end = Some(time);
+            }
+            dest.pending = dest.controls.len();
+        }
+        if let Some(port) = &mut self.port {
+            // Packets queued before this discontinuity do not belong to the
+            // new interval. Keep the original driver timestamp anchor.
+            port.started = Instant::now();
+        }
     }
 
     pub fn port_input(&mut self, event: &MidiPortEvent, arrived: Instant) {
@@ -171,18 +278,21 @@ impl Take {
         self.input(&input, now);
     }
 
-    fn control(&mut self, i: usize, time: u64, control: Control) -> Result<(), &'static str> {
+    fn control(&mut self, i: usize, time: Stamp, control: Control) -> Result<(), &'static str> {
         if self.controls as usize >= MAX_POINTS {
             return Err("Too many recorded controls. Use at most 20,000 across destinations.");
         }
         self.controls += 1;
-        self.destinations[i]
-            .controls
-            .push((time, self.controls, control));
+        self.destinations[i].controls.push(Event {
+            time,
+            end: None,
+            order: self.controls,
+            control,
+        });
         Ok(())
     }
 
-    fn release(&mut self, key: &Trigger, time: u64) -> Result<(), &'static str> {
+    fn release(&mut self, key: &Trigger, time: Stamp) -> Result<(), &'static str> {
         if let Some(releases) = self.releases.remove(key) {
             for (i, control) in releases {
                 self.control(i, time, control)?;
@@ -198,11 +308,24 @@ impl Take {
     }
 
     fn accept(&mut self, input: &MidiInput, now: u64) -> Result<(), &'static str> {
+        if self.follow.as_ref().is_some_and(|f| !f.playing || f.ready) {
+            return Ok(());
+        }
+        let elapsed = self.timestamp(input.time_us, now)?;
+        let time = if let Some(f) = &self.follow {
+            if f.remaining > 0. {
+                return Ok(());
+            }
+            Stamp::Transport(f.cursor)
+        } else if let Some(us) = elapsed.checked_sub(self.count_in.duration()) {
+            Stamp::Elapsed(us)
+        } else {
+            return Ok(());
+        };
         if self.messages >= 16_384 {
             return Err("A MIDI take accepts at most 16,384 messages.");
         }
         self.messages += 1;
-        let time = self.timestamp(input.time_us, now)?;
         if input.action == MidiAction::Panic {
             let keys: Vec<_> = self
                 .releases
@@ -313,69 +436,81 @@ impl Take {
         } else {
             now
         };
-        let stop = self.timestamp(time_us, now).map_err(invalid)?;
+        let elapsed = self.timestamp(time_us, now).map_err(invalid)?;
+        let stop = self.follow.as_ref().map_or_else(
+            || Stamp::Elapsed(elapsed.saturating_sub(self.count_in.duration())),
+            |follow| Stamp::Transport(follow.cursor),
+        );
         for key in self.releases.keys().cloned().collect::<Vec<_>>() {
             self.release(&key, stop).map_err(invalid)?;
         }
         let mut controls = Controls::default();
-        let origin = project.seconds_at(self.beat);
+        let map = Map {
+            project,
+            beat: self.beat,
+            region: self.region,
+        };
         let mut edits = Vec::new();
         for dest in self.destinations {
             let clip = placement(project, &dest.target, self.beat)?;
-            let until = project.seconds_at(clip.start + clip.length);
-            let local = |us| {
-                let seconds = (origin + us as f64 * 1e-6).min(until);
-                (project.beat_at_seconds(seconds) - clip.start).clamp(0., clip.length)
-            };
             let limit = clip.start + clip.length;
-            let end = (clip.start + local(stop)).min(limit);
-            for (time, order, control) in dest.controls {
-                let at = if time == 0 {
-                    self.beat
-                } else {
-                    clip.start + local(time)
-                };
-                if at < limit
-                    || (at == limit && time == stop && origin + time as f64 * 1e-6 <= until)
+            for event in dest.controls {
+                let at = map.resolve(event.time);
+                let until = map.resolve(event.end.unwrap_or(stop));
+                let end = at.lane_end(until).min(limit);
+                if at.beat < clip.start
+                    || at.beat > limit
+                    || (at.beat == limit && (at.pass != until.pass || at.beat != until.beat))
                 {
-                    // A lane whose very first message coincides with stop
-                    // still needs room for its initial held value.
-                    let end = if BeatRange::same_beat(at, end) && at < limit {
-                        (at + 1. / 480.).min(limit)
-                    } else {
-                        end
-                    };
-                    controls.push(&dest.target.track, control, at, end, order);
+                    continue;
                 }
+                // A first value exactly at stop still needs a nonempty lane.
+                let end = if BeatRange::same_beat(at.beat, end) && at.beat < limit {
+                    (at.beat + 1. / 480.).min(at.region.map_or(limit, |r| r.end.min(limit)))
+                } else {
+                    end
+                };
+                controls.push(&dest.target.track, event.control, at.beat, end, event.order);
             }
             let mut spans: HashMap<u8, Vec<BeatRange>> = HashMap::new();
             for note in dest.notes {
-                let range = BeatRange {
-                    start: local(note.start),
-                    end: local(note.end.unwrap_or(stop)),
-                };
-                if !range.within(clip.length) {
-                    continue;
-                }
-                if self.overlap == Overlap::Replace {
-                    // Coalesce only the deletion mask. Overlapping performed
-                    // notes keep their individual velocities and releases.
-                    let mask = spans.entry(note.midi).or_default();
-                    if let Some(prev) = mask.last_mut()
-                        && range.start <= prev.end
-                    {
-                        prev.end = prev.end.max(range.end);
-                    } else {
-                        mask.push(range);
+                let start = map.resolve(note.start);
+                let end = map.resolve(note.end.unwrap_or(stop));
+                for range in start
+                    .split(
+                        end,
+                        BeatRange {
+                            start: clip.start,
+                            end: limit,
+                        },
+                        8192usize.saturating_sub(edits.len()),
+                    )
+                    .map_err(invalid)?
+                {
+                    if self.overlap == Overlap::Replace {
+                        spans.entry(note.midi).or_default().push(range);
                     }
+                    edits.push(
+                        json!({"op":"edit_note","action":"add","track":dest.target.track,
+                        "clip":clip.uid,"start":range.start,"length":range.end-range.start,
+                        "midi":note.midi,"velocity":note.velocity}),
+                    );
                 }
-                edits.push(
-                    json!({"op":"edit_note","action":"add","track":dest.target.track,
-                    "clip":clip.uid,"start":range.start,"length":range.end-range.start,
-                    "midi":note.midi,"velocity":note.velocity}),
-                );
             }
             if !spans.is_empty() {
+                // A loop or backward seek breaks onset order. Sort and merge
+                // only the deletion masks, never the performed notes.
+                for mask in spans.values_mut() {
+                    mask.sort_by(|a, b| a.start.total_cmp(&b.start));
+                    mask.dedup_by(|next, prev| {
+                        if next.start <= prev.end {
+                            prev.end = prev.end.max(next.end);
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                }
                 let ids: Vec<_> = clip
                     .notes
                     .iter()

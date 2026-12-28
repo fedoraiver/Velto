@@ -4,6 +4,13 @@ use egui::{Button, Ui};
 use serde_json::{Value, json};
 use velto_protocol::{Document, Status, devices::Punch};
 
+pub(crate) fn count_in_control(ui: &mut Ui, value: &mut u8, zh: bool) {
+    ui.horizontal(|ui| {
+        ui.label(tr(zh, "Count-in (beats)"));
+        ui.add(egui::DragValue::new(value).range(0..=velto_protocol::MAX_COUNT_IN_BEATS));
+    });
+}
+
 #[cfg(test)]
 #[test]
 fn menu_builds_explicit_requests_only_for_the_arming_window() {
@@ -68,7 +75,9 @@ pub fn controls(ui: &mut Ui, doc: &Document, status: &Status, zh: bool) -> Optio
         return None;
     }
     if let Some(take) = &d.recording {
-        let label = if take.ready {
+        let label = if take.count_in_remaining > 0 {
+            "Count-in"
+        } else if take.ready {
             "Take ready"
         } else if take.waiting {
             "Waiting for punch"
@@ -77,7 +86,11 @@ pub fn controls(ui: &mut Ui, doc: &Document, status: &Status, zh: bool) -> Optio
         };
         ui.colored_label(
             ui.visuals().error_fg_color,
-            format!("{} · {:.3}", t(label), take.beat),
+            if take.count_in_remaining > 0 {
+                format!("{} · {}", t(label), take.count_in_remaining)
+            } else {
+                format!("{} · {:.3}", t(label), take.beat)
+            },
         )
         .on_hover_text(format!(
             "{} · {} Hz · {} {}",
@@ -126,6 +139,10 @@ pub fn controls(ui: &mut Ui, doc: &Document, status: &Status, zh: bool) -> Optio
         ui.label(t(
             "Uses the input clock. Playback and seeking stay independent.",
         ));
+        let key = ui.id().with("audio-count-in");
+        let mut beats = ui.data(|d| d.get_temp::<u8>(key).unwrap_or_default());
+        count_in_control(ui, &mut beats, zh);
+        ui.data_mut(|d| d.insert_temp(key, beats));
         for (label, punch) in [
             (t("Start at playhead"), None),
             (
@@ -138,7 +155,10 @@ pub fn controls(ui: &mut Ui, doc: &Document, status: &Status, zh: bool) -> Optio
                 Some(range),
             ),
         ] {
-            let cmd = start(doc, status, punch);
+            let mut cmd = start(doc, status, punch);
+            if let Some(cmd) = &mut cmd {
+                cmd["count_in_beats"] = json!(beats);
+            }
             if ui.add_enabled(cmd.is_some(), Button::new(label)).clicked() {
                 request = cmd;
                 ui.close();

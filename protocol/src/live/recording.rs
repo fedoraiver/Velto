@@ -42,9 +42,22 @@ pub struct MidiRecording {
     )]
     pub take_id: Option<u64>,
     #[schemars(
-        description = "Start or commit at this zero-based project beat inside every destination."
+        description = "Start or commit at this zero-based project beat inside every destination. Omit when following transport."
     )]
     pub beat: Option<f64>,
+    #[schemars(
+        description = "Start or commit. Ignore input for this many project beats, default 0. In follow mode count only while playing.",
+        range(min = 0, max = 32)
+    )]
+    pub count_in_beats: Option<u8>,
+    #[schemars(
+        description = "Start only. Follow the shared playhead, seeks and loops. Omit beat and all time_us fields. Default false."
+    )]
+    pub follow_transport: Option<bool>,
+    #[schemars(
+        description = "Commit only. Wrap elapsed time in this half-open project beat range containing beat. Split sustained notes at each wrap."
+    )]
+    pub loop_range: Option<crate::BeatRange>,
     #[schemars(
         description = "Arm one placement per distinct input track for start or commit.",
         length(min = 1, max = 64)

@@ -216,11 +216,17 @@ class Midi(Snapshot):
         """Cancel a pending or active note from an earlier run of this action."""
         self._actions.invoke("midi.cancel", schedule=schedule)
 
-    def record(self, project_id, targets, events, *, beat, duration_us, overlap="merge"):
-        """Commit timestamped notes, CC, pitch bend and aftertouch in one silent take."""
+    def record(self, project_id, targets, events, *, beat, duration_us, overlap="merge",
+               count_in_beats=0, loop_range=None):
+        """Commit timed MIDI. Duration includes count-in. An optional loop uses project beats."""
+        timing = {}
+        if count_in_beats:
+            timing["count_in_beats"] = count_in_beats
+        if loop_range is not None:
+            timing["loop_range"] = loop_range
         self._actions.invoke("midi.recording", action="commit", project_id=project_id,
                              targets=targets, events=events, beat=beat,
-                             time_us=duration_us, overlap=overlap)
+                             time_us=duration_us, overlap=overlap, **timing)
 
 
 class UI(Snapshot):

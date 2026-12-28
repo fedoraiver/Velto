@@ -101,14 +101,15 @@ pub(in crate::session) struct Controls {
 
 impl Controls {
     pub fn push(&mut self, track: &str, control: Control, beat: f64, end: f64, order: u32) {
-        self.lanes
+        let lane = self
+            .lanes
             .entry(control.address(track))
             .or_insert_with(|| Lane {
                 end,
                 events: Vec::new(),
-            })
-            .events
-            .push((beat, order, control.value));
+            });
+        lane.end = lane.end.max(end);
+        lane.events.push((beat, order, control.value));
     }
 
     pub fn curves(self, existing: &Curves, reserved: &HashSet<String>) -> Result<Curves, String> {

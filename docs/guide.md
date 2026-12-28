@@ -181,7 +181,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `list_audio_devices` | None | Scan device IDs, default rates and supported formats. |
 | `configure_audio` | `settings` | Replace local `settings.audio` preferences. A change stops active streams. |
 | `set_audio_input` | `armed, input?, track?, monitor?` | Arm the selected input on a track, change monitoring or disarm. |
-| `audio_recording` | `action, project_id?, revision?, input?, track?, beat?, punch?, take_id?` | [Start, inspect, stop or cancel a take](devices.md). Stop adds one media reference and clip in one undo step. |
+| `audio_recording` | `action, project_id?, revision?, input?, track?, beat?, count_in_beats?, punch?, take_id?` | [Record with an optional count-in and punch range](devices.md). Stop adds one media reference and clip in one undo step. |
 | `set_settings` | `language?, desktop?, backups?` | Set the language (`"en"` or `"zh"`), replace desktop preferences or replace the automatic backup policy. Returns the same fields as `get_settings`. |
 | `new_project` | `revision, path` | Create and switch to a new 16-bar project. |
 | `open_project` | `revision, path` | Validate and open an existing project for all connected clients. |
@@ -237,7 +237,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `import_midi_controls` | `revision, path, track, beat?, from_beat?, channel?` | Add control curves to an existing track in one undo step. Keep notes and timing. |
 | `export_midi` | `path` | Write all tracks to a new Standard MIDI File. |
 | `midi_input` | `action, source, window?, trigger_id?, target?, targets?, channel?, note?, notes?, velocity?, controller?, value?, release_value?, program?, time_us?` | Send live notes and controls on this connection. Required fields depend on the action. |
-| `midi_recording` | `action, project_id?, revision?, targets?, input_port?, beat?, overlap?, take_id?, time_us?, events?` | [Record MIDI](midi-recording.md) on explicitly armed placements. Stop or commit saves the take in one undo step. |
+| `midi_recording` | `action, project_id?, revision?, targets?, input_port?, beat?, count_in_beats?, follow_transport?, loop_range?, overlap?, take_id?, time_us?, events?` | [Record MIDI](midi-recording.md) independently or follow playback and loops. Stop or commit saves the take in one undo step. |
 | `list_midi_ports` | — | List [locally approved MIDI ports](midi-ports.md) and routes. A query cannot approve devices. |
 | `connect_midi_port` | `port, targets?` | Connect an approved port. Set input targets or use an empty array to monitor only. |
 | `disconnect_midi_port` | `port` | Release held messages, close the port and remove its output routes. |

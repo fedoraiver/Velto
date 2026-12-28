@@ -4,6 +4,8 @@ mod audio_recording;
 mod automation;
 #[path = "session/backups.rs"]
 mod backups;
+#[path = "session/count_in.rs"]
+mod count_in;
 #[path = "session/curve_io.rs"]
 mod curve_io;
 #[path = "session/curves.rs"]
@@ -280,7 +282,8 @@ impl Session {
         // commands, never inside a save or a revision-checked operation.
         self.poll_devices();
         if let (Some(a), Some(p)) = (&mut self.audio, &self.doc.project) {
-            a.refresh(&mut self.state, p);
+            let pass = a.refresh(&mut self.state, p);
+            self.recordings.observe(&self.state, p.beats(), pass);
         }
     }
 
@@ -972,6 +975,7 @@ impl Session {
                 self.state.clip = clip;
             }
             Play {} => {
+                let resuming = !self.state.playing;
                 let project = self
                     .doc
                     .project
@@ -999,6 +1003,9 @@ impl Session {
                 }
                 self.state.playing = true;
                 self.update_audio();
+                if resuming {
+                    self.recording_transition(false);
+                }
             }
             Pause {} | Stop {} => {
                 self.state.playing = false;
@@ -1007,6 +1014,7 @@ impl Session {
                     self.state.beat = 0.0;
                 }
                 self.update_audio();
+                self.recording_transition(matches!(command, Stop {}));
             }
             Seek { beat } => {
                 if !(0.0..=self.project()?.beats()).contains(&beat) {
@@ -1014,10 +1022,15 @@ impl Session {
                 }
                 self.state.beat = beat;
                 self.update_audio();
+                self.recording_transition(false);
             }
             Loop { enabled } => {
+                let changed = self.state.looping != enabled;
                 self.state.looping = enabled;
                 self.update_audio();
+                if changed {
+                    self.recording_transition(false);
+                }
             }
         }
         self.state.can_undo = !self.undo.is_empty();

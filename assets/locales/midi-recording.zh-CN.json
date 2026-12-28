@@ -1,6 +1,13 @@
 {
   "Record MIDI": "录制 MIDI",
   "Recording MIDI": "正在录制 MIDI",
+  "Count-in (beats)": "预备拍数",
+  "Count-in": "预备拍",
+  "Follow playback and loops": "跟随播放和循环",
+  "Waiting for playback": "等待播放",
+  "MIDI take ready": "MIDI 录制待保存",
+  "MIDI take failed": "MIDI 录制失败",
+  "Move the playhead inside the selected clip.": "请将播放头移至所选片段内。",
   "Stop and save": "停止并保存",
   "Select a clip to record MIDI.": "请选择要录制 MIDI 的片段。",
   "Beat": "拍位置",

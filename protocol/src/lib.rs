@@ -28,6 +28,7 @@ pub const MAX_EXPORT_JOBS: usize = 128;
 pub const EXPORT_SAMPLE_RATES: [u32; 3] = [44100, 48000, 96000];
 pub const TAP_TEMPO: &str = "velto.tap_tempo";
 pub const MAX_ID_BYTES: usize = 128;
+pub const MAX_COUNT_IN_BEATS: u8 = 32;
 
 /// Identifier tokens in Velto project text. Compound addresses have their own grammar.
 pub fn identifier(id: &str) -> bool {
@@ -380,7 +381,7 @@ pub struct PianoMark {
 pub const MAX_PIANO_MARKS: usize = 256;
 
 /// Half-open interval in zero-based project beats, shared by both editors and the engine.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BeatRange {
     pub start: f64,
