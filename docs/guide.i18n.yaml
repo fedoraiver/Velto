@@ -8,17 +8,17 @@
   en: 61eec0d1bbd75e21
   zh: 38230e0008e69c38
 /velto/a-complete-velto-1-project:
-  en: 06e48e4db211331c
-  zh: 2064f4cccaff6d92
+  en: 6e5a9fd908eb1976
+  zh: 2d8336b9252a9d28
 /velto/one-operation-across-three-clients:
   en: a400f891756e2fe8
   zh: a344c6747461a790
 /velto/one-operation-across-three-clients/operation-reference:
-  en: 7f3f72e58c1c5b73
-  zh: e2d7be22b3e1f86d
+  en: 8c4d8a49f032df6d
+  zh: aa200b3167094b98
 /velto/one-operation-across-three-clients/project-identity:
-  en: 167b677686585985
-  zh: 4c4fa1ab74e74700
+  en: 451efd976c8e1663
+  zh: 07d8343d4d7940c7
 /velto/one-operation-across-three-clients/tempo-ramps-and-meter-changes:
   en: 1f2c493d937a032c
   zh: 53ba2a4b779d99fe
@@ -31,9 +31,12 @@
 /velto/one-operation-across-three-clients/editing-the-arrangement-and-routing-audio:
   en: b83261558076fcb1
   zh: 97f3269dac198745
+/velto/one-operation-across-three-clients/media-references-and-clips:
+  en: 0749f3f76857e284
+  zh: c7b0a99dd5aef22e
 /velto/one-operation-across-three-clients/previewing-and-committing-a-batch:
-  en: 25baf0b94efd93bc
-  zh: c874f42e094ffd6f
+  en: 45c8c9df1be52d77
+  zh: 6dbff6db9c4df4b7
 /velto/one-operation-across-three-clients/playing-live-notes:
   en: a4f75391d9222be1
   zh: a7dda0a932c3b576

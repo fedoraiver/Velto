@@ -2,6 +2,7 @@
 pub mod conditions;
 pub mod keyboard;
 pub mod live;
+pub mod media;
 pub mod parameters;
 pub mod time_map;
 use serde::{Deserialize, Serialize};
@@ -172,6 +173,8 @@ pub struct Project {
     #[serde(default)]
     pub time_map: time_map::TimeMap,
     pub sections: Vec<(u32, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<media::Source>,
     pub tracks: Vec<Track>,
 }
 
@@ -197,8 +200,13 @@ pub struct Clip {
     /// Project-wide placement identity, retained when moving to a different track.
     pub uid: String,
     pub id: String,
+    /// Present for a media placement. Only MIDI clips have pattern fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<media::Region>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pattern: String,
     pub line: usize,
+    #[serde(default, skip_serializing_if = "media::no_pattern")]
     pub pattern_line: usize,
     pub start: f64,
     pub length: f64,

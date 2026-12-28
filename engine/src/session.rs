@@ -415,6 +415,16 @@ impl Session {
                 return self.automation.unsubscribe(subscription, client == "mcp");
             }
             EditTrack(e) => self.arrange(e.revision, |p, s| edit::track(p, s, e))?,
+            EditMedia(e) => self.arrange(e.revision, |p, s| edit::media(p, s, e))?,
+            CheckMedia { revision, id } => {
+                self.check(revision)?;
+                if let Some(error) = &self.doc.error {
+                    return Err(invalid(error));
+                }
+                let items = crate::media::check(&self.path, self.project()?, id.as_deref())
+                    .map_err(invalid)?;
+                return Ok(json!({"revision":revision, "items":items}));
+            }
             EditClip(e) => self.arrange(e.revision, |p, s| edit::clip(p, s, e))?,
             EditNote(e) => self.arrange(e.revision, |p, s| edit::note(p, s, e))?,
             EditTimeMap { revision, changes } => {

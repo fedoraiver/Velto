@@ -106,7 +106,9 @@ impl Session {
             return Err(invalid(error));
         }
         let path = self.template_path(id, true)?;
-        files::write_new(&path, &self.doc.source, || {
+        let source = edit::copy_source(self.project()?, &self.doc.source, &self.path, &path)
+            .map_err(invalid)?;
+        files::write_new(&path, &source, || {
             self.template_dir(false)?;
             self.verify_source()
         })
@@ -125,8 +127,10 @@ impl Session {
         self.check(revision)?;
         let source = self.read_template(id)?;
         // Reject a malformed template before replacing its ID in the new file.
-        format::parse(&source).map_err(invalid)?;
-        files::write_new(path, &identity::independent(&source), || {
+        let project = format::parse(&source).map_err(invalid)?;
+        let copy = edit::copy_source(&project, &source, &self.template_path(id, false)?, path)
+            .map_err(invalid)?;
+        files::write_new(path, &identity::independent(&copy), || {
             self.verify_source()?;
             if self.read_template(id).as_ref() != Ok(&source) {
                 return Err(("conflict", "Template changed. Select it again.".into()));

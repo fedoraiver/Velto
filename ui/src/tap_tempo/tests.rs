@@ -9,6 +9,7 @@ fn studio() -> Studio {
             source: String::new(),
             error: None,
             project: Some(velto_protocol::Project {
+                media: vec![],
                 id: "example".into(),
                 id_persisted: false,
                 time_map: Default::default(),

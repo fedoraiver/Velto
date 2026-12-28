@@ -2,6 +2,8 @@
 use super::*;
 use std::fs;
 
+#[path = "media_tests.rs"]
+mod media;
 #[path = "parameter_tests.rs"]
 mod parameters;
 #[path = "range_tests.rs"]

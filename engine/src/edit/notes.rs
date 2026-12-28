@@ -331,6 +331,9 @@ pub fn note_batch(project: &Project, source: &str, edits: &[NoteEdit]) -> Result
     let first = edits.first().ok_or("No note edits.")?;
     let track = find_track(project, &first.track)?;
     let clip = find_clip(track, &first.clip)?;
+    if clip.media.is_some() {
+        return Err("Choose a MIDI clip to edit notes.".into());
+    }
     let mut text = Text::new(source, project);
     let mut pattern;
     let target = match first.scope.as_deref().unwrap_or("instance") {

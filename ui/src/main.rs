@@ -9,6 +9,7 @@ mod extensions;
 mod icon;
 mod keyboard;
 mod layout;
+mod media;
 mod panels;
 mod preferences;
 mod remote;
@@ -47,6 +48,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/exports.zh-CN.json"),
             include_str!("../../assets/locales/panels.zh-CN.json"),
             include_str!("../../assets/locales/time-map.zh-CN.json"),
+            include_str!("../../assets/locales/media.zh-CN.json"),
         ] {
             table.extend(
                 serde_json::from_str::<HashMap<String, String>>(text)
@@ -179,6 +181,7 @@ struct Studio {
     extensions: extensions::Extensions,
     tap: tap_tempo::Preview,
     time_map: Option<time_map::Editor>,
+    media: media::Browser,
     focus: Option<Panel>,
     views: Vec<Value>,
     settings: Preferences,
@@ -252,6 +255,7 @@ impl Studio {
                 }
                 Event::Automation(meta) => self.automation(meta),
                 Event::Offline(msg) => {
+                    self.media = Default::default();
                     self.tap = Default::default();
                     self.extensions.clear_pending();
                     self.extensions.keyboard.reload();
@@ -287,6 +291,9 @@ impl Studio {
                     }
                 }
                 Event::Response(op, reply) => {
+                    if op == "check_media" && reply["ok"] == true {
+                        self.media.receive(&reply["result"]);
+                    }
                     if op == "edit_time_map" && reply["ok"] == true {
                         self.time_map = None;
                     }
@@ -629,7 +636,7 @@ impl Studio {
                             self.canvas.selected_note(doc, s),
                             sp,
                         ),
-                        Panel::Browser => panels::browser(ui, doc, s, zh, &t),
+                        Panel::Browser => panels::browser(ui, doc, s, zh, &t, &mut self.media),
                         Panel::Mixer => panels::mixer(ui, doc, s, zh, &t, sp),
                         Panel::Steps => steps::draw(ui, doc, s, zh, &t),
                         _ => None,

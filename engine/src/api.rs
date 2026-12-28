@@ -112,7 +112,15 @@ pub enum Command {
     )]
     EditTrack(TrackEdit),
     #[schemars(
-        description = "Add, move, duplicate, resize, transpose, split, trim or delete a clip instance. Omit clip for add. Split at a project beat or give the left length. Trim retains [start,end) within the clip. Crossing notes are cut at each boundary."
+        description = "Add, relink or delete a project media reference by ID without touching the file. Add and relink require a local path (relative to the project or absolute). An optional positive duration_seconds bounds every placement. Relink keeps the previous bound when omitted. Delete requires an unused ID."
+    )]
+    EditMedia(MediaEdit),
+    #[schemars(
+        description = "Check file metadata for one media ID or all project references. Returns available, missing, not_file or inaccessible per ID. No decoding, writes or history changes."
+    )]
+    CheckMedia { revision: u64, id: Option<String> },
+    #[schemars(
+        description = "Add, move, duplicate, resize, transpose, split, trim or delete a clip instance. Omit clip for add. Supply media_id to place a region at native speed. Move preserves its duration in seconds. Transpose only applies to MIDI. Split at a project beat or give the left length. Trim retains [start,end) within the clip."
     )]
     EditClip(ClipEdit),
     #[schemars(
@@ -229,7 +237,7 @@ pub enum Command {
         selection: Option<Value>,
     },
     #[schemars(
-        description = "Page through tracks, clips, patterns, notes, nodes, actions, parameters or automation points (entity automation). Filter parameters and automation by address, e.g. track:keys:gain. Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
+        description = "Page through tracks, media, clips, patterns, notes, nodes, actions, parameters or automation points (entity automation). Filter parameters and automation by address, e.g. track:keys:gain. Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
     )]
     Query {
         entity: String,
@@ -273,7 +281,7 @@ pub enum Command {
     )]
     PreviewTransaction { revision: u64, edits: Vec<Value> },
     #[schemars(
-        description = "Commit ordered edit_track, edit_clip, edit_note, edit_time_map, set_track, set_tempo, set_parameter, edit_automation and persist_project_id commands in one undo step. Supply op in each edit and revision once at the top level."
+        description = "Commit ordered edit_track, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_tempo, set_parameter, edit_automation and persist_project_id commands in one undo step. Supply op in each edit and revision once at the top level."
     )]
     Transaction { revision: u64, edits: Vec<Value> },
     #[schemars(
@@ -345,6 +353,24 @@ pub struct TrackEdit {
 
 #[derive(Debug, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "snake_case")]
+pub enum MediaAction {
+    Add,
+    Relink,
+    Delete,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaEdit {
+    pub revision: u64,
+    pub action: MediaAction,
+    pub id: String,
+    pub path: Option<String>,
+    pub duration_seconds: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
 pub enum ClipAction {
     Add,
     Update,
@@ -361,6 +387,16 @@ pub struct ClipEdit {
     pub action: ClipAction,
     pub track: String,
     pub clip: Option<String>,
+    #[schemars(description = "Existing project media ID. Only for add. Omit for a MIDI clip.")]
+    pub media_id: Option<String>,
+    #[schemars(
+        description = "Nonnegative source offset in seconds for media add, update or duplicate."
+    )]
+    pub offset_seconds: Option<f64>,
+    #[schemars(
+        description = "Native media duration in seconds for add, update or duplicate instead of length or bars. Add defaults to the remaining declared source duration or one bar if unknown."
+    )]
+    pub duration_seconds: Option<f64>,
     #[schemars(description = "Zero-based project beat. For trim, the inclusive start.")]
     pub start: Option<f64>,
     #[schemars(description = "Exclusive project beat for trim.")]

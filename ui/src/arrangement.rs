@@ -169,6 +169,9 @@ impl Canvas {
         }
         let action = change.action();
         let (track, clip) = selected(doc, status)?;
+        if clip.media.is_some() && matches!(change, NoteChange::Transpose(_)) {
+            return None;
+        }
         if self.piano_focus {
             let notes = self.selection.indices(doc, status);
             if notes.is_empty() {
@@ -381,14 +384,27 @@ impl Canvas {
                         } else {
                             ui.set_cursor_icon(CursorIcon::Grabbing);
                             let lane = t.row_at(g.point.y).min(project.tracks.len() - 1);
-                            let start = t
-                                .snapped(clip.start + delta)
-                                .clamp(0., (project.beats() - clip.length).max(0.));
+                            let latest =
+                                clip.media
+                                    .as_ref()
+                                    .map_or(project.beats() - clip.length, |m| {
+                                        project.beat_at_seconds(
+                                            (project.seconds_at(project.beats())
+                                                - m.duration_seconds)
+                                                .max(0.),
+                                        )
+                                    });
+                            let start = t.snapped(clip.start + delta).clamp(0., latest.max(0.));
                             request["start"] = json!(start);
                             if track.id != project.tracks[lane].id {
                                 request["target_track"] = json!(project.tracks[lane].id);
                             }
-                            ghost(&t, lane, start, clip.length, theme);
+                            let length = clip
+                                .media
+                                .as_ref()
+                                .and_then(|m| m.range(project, start))
+                                .map_or(clip.length, |r| r.end - r.start);
+                            ghost(&t, lane, start, length, theme);
                             if g.commit
                                 && (copy
                                     || start != clip.start
@@ -701,7 +717,16 @@ fn draw_tracks(t: &Timeline, project: &Project, status: &Status, theme: &Theme, 
             label(
                 &grid,
                 Rect::from_min_size(r.min + vec2(6., 1.), vec2(r.width() - 10., 16.)),
-                &clip.id,
+                clip.media.as_ref().map_or_else(
+                    || clip.id.clone(),
+                    |m| {
+                        format!(
+                            "{} · {} s",
+                            m.source,
+                            (m.duration_seconds * 1000.).round() / 1000.
+                        )
+                    },
+                ),
                 11.5,
                 if focused { theme.text } else { ink },
             );

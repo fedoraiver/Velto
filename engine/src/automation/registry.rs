@@ -75,6 +75,8 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "edit_note"
                 | "edit_track"
                 | "edit_clip"
+                | "edit_media"
+                | "check_media"
                 | "edit_time_map"
                 | "convert_time"
                 | "set_tempo"
@@ -117,13 +119,14 @@ pub(in crate::session) fn builtin() -> Catalog {
             "play" | "pause" | "stop" | "loop" | "seek" | "select" | "set_transport" => {
                 ("Transport", "transport.write", "session")
             }
-            "edit_note" | "edit_track" | "edit_clip" | "edit_time_map" | "set_tempo"
-            | "set_track" | "set_parameter" | "edit_automation" | "persist_project_id"
-            | "apply" | "replace" | "transaction" | "import_midi" => {
+            "edit_note" | "edit_track" | "edit_clip" | "edit_media" | "edit_time_map"
+            | "set_tempo" | "set_track" | "set_parameter" | "edit_automation"
+            | "persist_project_id" | "apply" | "replace" | "transaction" | "import_midi" => {
                 ("Edit", "project.write", "single")
             }
             "undo" | "redo" => ("History", "project.write", "history"),
             "list_templates" => ("File", "templates.read", "none"),
+            "check_media" => ("File", "media.read", "none"),
             "save_template" => ("File", "templates.write", "external"),
             "new_from_template" => ("File", "files.write", "external"),
             "export_wav" | "queue_exports" | "cancel_export" | "retry_export" => {
@@ -137,6 +140,7 @@ pub(in crate::session) fn builtin() -> Catalog {
         };
         let permissions = match op {
             "save_template" => vec![permission, "project.read"],
+            "check_media" => vec![permission, "project.read", "actions.invoke"],
             "new_from_template" => vec![permission, "templates.read"],
             _ => vec![permission],
         };

@@ -4,6 +4,8 @@ mod events;
 mod input;
 mod keyboard;
 #[cfg(test)]
+mod media_tests;
+#[cfg(test)]
 mod performance_tests;
 mod registry;
 mod selection;
@@ -40,6 +42,7 @@ const PERMISSIONS: &[&str] = &[
     "templates.read",
     "templates.write",
     "files.write",
+    "media.read",
     "transport.read",
     "transport.write",
     "ui.read",
@@ -54,7 +57,7 @@ const PERMISSIONS: &[&str] = &[
 
 pub(super) fn capabilities() -> Value {
     json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
-    "query":["tracks","clips","patterns","notes","nodes","actions","parameters","automation"],"scopes":["instance","pattern"],
+    "query":["tracks","media","clips","patterns","notes","nodes","actions","parameters","automation"],"scopes":["instance","pattern"],
     "selection":selection::FIELDS,"script_preview":true,
     "keyboard":{"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind"],
         "read":"ui.read","activate":"ui.write","persist":"keyboard.write"},
@@ -338,6 +341,7 @@ impl Session {
             && has(&info, "project.read")
         {
             ctx["project"]["tracks"] = json!(p.tracks);
+            ctx["project"]["media"] = json!(p.media);
             ctx["project"]["parameters"] = Value::Array(context::parameters(p).collect());
         }
         if !has(&info, "ui.read") {
@@ -398,7 +402,12 @@ impl Session {
             && calls.iter().any(|c| {
                 matches!(
                     c["id"].as_str(),
-                    Some(TAP_TEMPO | "velto.save_template" | "velto.new_from_template")
+                    Some(
+                        TAP_TEMPO
+                            | "velto.save_template"
+                            | "velto.new_from_template"
+                            | "velto.check_media"
+                    )
                 )
             })
         {
@@ -497,7 +506,7 @@ impl Session {
                     let target = self.automation.describe(action, t.cause.source == "mcp")?;
                     let op = target["handler"].as_str().ok_or_else(denied)?;
                     match op {
-                        "save_template" | "new_from_template" => {
+                        "save_template" | "new_from_template" | "check_media" => {
                             if !target["permissions"]
                                 .as_array()
                                 .unwrap()
@@ -508,7 +517,7 @@ impl Session {
                             }
                             if calls.len() != 1 || !edits.is_empty() {
                                 return Err(invalid(
-                                    "Run a template operation separately from other actions and edits.",
+                                    "Run a file operation separately from other actions and edits.",
                                 ));
                             }
                             let mut request =
@@ -516,7 +525,10 @@ impl Session {
                             request["revision"] = json!(revision);
                             let cmd = serde_json::from_value(request)
                                 .map_err(|e| invalid(e.to_string()))?;
-                            self.command_events(cmd, &t.cause)?;
+                            let reply = self.command_events(cmd, &t.cause)?;
+                            if op == "check_media" {
+                                t.status["media"] = reply;
+                            }
                             return Ok(());
                         }
                         "play" | "stop" | "pause" | "seek" | "loop" | "select"
@@ -547,9 +559,9 @@ impl Session {
                                     .map_err(|e| invalid(e.to_string()))?,
                             );
                         }
-                        "edit_note" | "edit_track" | "edit_clip" | "edit_time_map"
-                        | "set_tempo" | "set_track" | "set_parameter" | "edit_automation"
-                        | "persist_project_id"
+                        "edit_note" | "edit_track" | "edit_clip" | "edit_media"
+                        | "edit_time_map" | "set_tempo" | "set_track" | "set_parameter"
+                        | "edit_automation" | "persist_project_id"
                             if has(&t.info, "project.write") =>
                         {
                             edits.push(

@@ -109,7 +109,7 @@ impl Canvas {
     }
 
     pub fn select_all(&mut self, doc: &Document, status: &Status) {
-        if let Some((track, clip)) = selected(doc, status) {
+        if let Some((track, clip)) = selected(doc, status).filter(|(_, c)| c.media.is_none()) {
             self.marquee = None;
             self.piano_focus = true;
             self.selection
@@ -151,7 +151,7 @@ impl Canvas {
         theme: &Theme,
         grid: f64,
     ) -> Option<Value> {
-        let Some((track, clip)) = selected(doc, status) else {
+        let Some((track, clip)) = selected(doc, status).filter(|(_, c)| c.media.is_none()) else {
             self.opened = None;
             self.selection = Selection::default();
             self.piano_focus = false;

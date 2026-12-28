@@ -342,6 +342,7 @@ impl Session {
             EditTrack(_) => "edit_track",
             EditNote(_) => "edit_note",
             EditClip(_) => "edit_clip",
+            EditMedia(_) => "edit_media",
             SetTrack { .. } => "set_track",
             SetParameter { .. } => "set_parameter",
             EditAutomation(_) => "edit_automation",

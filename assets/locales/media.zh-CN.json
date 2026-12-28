@@ -1,0 +1,20 @@
+{
+  "Media": "媒体素材",
+  "Media clip": "媒体片段",
+  "Source in (s)": "素材起点（秒）",
+  "Duration (s)": "时长（秒）",
+  "New reference": "新建素材引用",
+  "Media path": "素材文件路径",
+  "Browse…": "浏览…",
+  "Check files": "检查文件",
+  "Available": "可用",
+  "Unavailable": "不可用",
+  "Missing": "文件失联",
+  "Not a file": "不是文件",
+  "Inaccessible": "无法访问",
+  "Relink all uses": "重新链接全部实例",
+  "Remove reference": "移除引用",
+  "Place at playhead": "放在播放头位置",
+  "Add at playhead": "在播放头位置添加",
+  "Place a silent media clip on the selected track": "在所选轨道上放置无声的媒体片段"
+}

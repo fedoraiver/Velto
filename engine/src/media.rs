@@ -1,0 +1,81 @@
+//! Local media references. Loading, editing and copying projects never stat media.
+use crate::model::Project;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+pub fn validate_path(path: &str) -> Result<(), String> {
+    let normalized = path.replace('\\', "/");
+    let rest = if normalized.as_bytes().get(1) == Some(&b':')
+        && normalized.as_bytes()[0].is_ascii_alphabetic()
+        && normalized.as_bytes().get(2) == Some(&b'/')
+    {
+        &normalized[2..]
+    } else {
+        &normalized
+    };
+    if path.trim().is_empty()
+        || path.chars().any(char::is_control)
+        || rest.contains(':')
+        || rest.starts_with("//")
+        || path.starts_with('\\')
+        || normalized.ends_with('/')
+        || Path::new(path).file_name().is_none()
+    {
+        return Err("Use a nonempty local file path without URLs, network shares, device prefixes or file streams.".into());
+    }
+    Ok(())
+}
+
+/// Keep foreign absolute paths inert when a project moves between operating systems.
+fn foreign(path: &str) -> bool {
+    if cfg!(windows) {
+        path.starts_with('/')
+    } else {
+        path.as_bytes().get(1) == Some(&b':')
+    }
+}
+
+pub fn resolve(project: &Path, path: &str) -> Option<PathBuf> {
+    if foreign(path) {
+        return None;
+    }
+    let local = path.replace('\\', "/");
+    Some(project.with_file_name(local))
+}
+
+/// Rebase without canonicalizing the target, which may be offline. Project
+/// paths on Windows often have a verbatim prefix after opening a project.
+pub fn for_copy(project: &Path, destination: &Path, path: &str) -> Result<Option<String>, String> {
+    if project.parent() == destination.parent() || Path::new(path).is_absolute() || foreign(path) {
+        return Ok(None);
+    }
+    let target = resolve(project, path).ok_or("Cannot resolve media path.")?;
+    let absolute = std::path::absolute(target).map_err(|e| e.to_string())?;
+    let name = absolute.to_str().ok_or("Expected a UTF-8 media path.")?;
+    let name = name
+        .strip_prefix(r"\\?\")
+        .unwrap_or(name)
+        .replace('\\', "/");
+    validate_path(&name)?;
+    Ok(Some(name))
+}
+
+pub fn check(project: &Path, p: &Project, id: Option<&str>) -> Result<Vec<Value>, String> {
+    let mut items = Vec::new();
+    for source in &p.media {
+        if id.is_some_and(|id| id != source.id) {
+            continue;
+        }
+        let state = match resolve(project, &source.path).map(std::fs::metadata) {
+            Some(Ok(m)) if m.is_file() => "available",
+            Some(Ok(_)) => "not_file",
+            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => "inaccessible",
+            _ => "missing",
+        };
+        items.push(json!({"id":source.id,"state":state}));
+    }
+    if id.is_some() && items.is_empty() {
+        return Err("Unknown media ID.".into());
+    }
+    Ok(items)
+}

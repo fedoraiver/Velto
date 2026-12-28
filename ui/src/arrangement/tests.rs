@@ -16,6 +16,7 @@ fn document() -> (Document, Status) {
         output: None,
         automation: vec![],
         clips: vec![Clip {
+            media: None,
             uid: "test-clip".into(),
             id: "a".into(),
             pattern: "pattern".into(),
@@ -52,6 +53,7 @@ fn document() -> (Document, Status) {
         source: String::new(),
         error: None,
         project: Some(Project {
+            media: vec![],
             time_map: Default::default(),
             id: "example".into(),
             id_persisted: false,
@@ -269,6 +271,43 @@ fn drag_clip_between_lanes_and_snap_on_release() {
         json!({"op":"edit_clip","action":"update","revision":3,
         "track":"keys","clip":"a","target_track":"other","start":6.0})
     );
+}
+
+#[test]
+fn media_move_uses_native_duration_and_disables_midi_tools() {
+    let mut h = Harness::new(false);
+    let project = h.doc.project.as_mut().unwrap();
+    project
+        .push_tempo(
+            "slow".into(),
+            8.,
+            60.,
+            velto_protocol::time_map::Curve::Step,
+        )
+        .unwrap();
+    let clip = &mut project.tracks[0].clips[0];
+    clip.pattern.clear();
+    clip.pattern_line = 0;
+    clip.notes.clear();
+    clip.media = Some(velto_protocol::media::Region {
+        source: "mic".into(),
+        offset_seconds: 2.,
+        duration_seconds: 2.,
+    });
+    h.frame(vec![]);
+    let request = h.drag(h.point(4.5, 53.), h.point(15.5, 113.));
+    assert_eq!(
+        request,
+        json!({"op":"edit_clip","action":"update","revision":3,
+        "track":"keys","clip":"a","target_track":"other","start":14.0})
+    );
+    assert!(h.canvas.transpose(&h.doc, &h.status, 1).is_none());
+    assert!(h.canvas.quantize(&h.doc, &h.status, 0.25).is_none());
+    h.piano = true;
+    h.frame(vec![]);
+    let point = h.point(2., h.middle_c());
+    h.button(point, true);
+    assert!(h.button(point, false).is_none());
 }
 
 #[test]

@@ -131,6 +131,16 @@ impl Marquee {
         }
         let mut edits = Vec::new();
         for (track, clip, indices) in self.targets(doc.project.as_ref()?) {
+            if clip.media.is_some() {
+                if matches!(change, NoteChange::Delete | NoteChange::Duplicate) {
+                    let mut edit = json!({"op":"edit_clip","action":change.action(),"track":track.id,"clip":clip.uid});
+                    if matches!(change, NoteChange::Duplicate) {
+                        edit["start"] = json!(clip.start + (self.range.end - self.range.start));
+                    }
+                    edits.push(edit);
+                }
+                continue;
+            }
             let Some(&first) = indices.first() else {
                 continue;
             };

@@ -114,6 +114,7 @@ Write one command per line. Blank lines, indentation, and `//` comments outside 
 | Automation point | Inside a track, put each point on its own line, for example `point gain fade 1.5 -12 linear`. Specify `gain` or `pan`, point ID, zero-based project beat, value and outgoing curve (`linear` or `hold`). A project can hold up to 20,000 points. |
 | Output | Inside a track, use `output @master` for the master bus (the default) or `output id` to send the signal to another track. A destination can mix incoming tracks with its own clips. Forward references are valid. Missing targets, self-connections, and cycles are rejected. |
 | Clip | Inside a track, write `clip id bar:beat pattern_id [repeat count] [transpose semitones] [uid origin_track:origin_clip]`. The count ranges from 1 to 256 and includes the first play. Transposition ranges from −127 to 127 semitones. The full clip must fit within the project and all transposed pitches must stay within the MIDI range. |
+| Media | Declare `media id "path" [duration_seconds]` at project level. Inside a track use `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip]`. Forward references are valid. |
 | End of file | Include at least one track. End the project with `finish`. |
 
 Brackets mark optional arguments. A clip accepts `repeat` and `transpose` once each in either order. Track IDs must be unique across tracks, and pattern IDs across patterns. Clip IDs must be unique within their track. A track can reference a pattern defined later in the file.
@@ -140,7 +141,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | --- | --- | --- |
 | `describe` | None | Returns `version` and `tools`. |
 | `get_context` | `fields?, window?, selection?` | Read an immutable snapshot for one window or an explicit selection. |
-| `query` | `entity, filter?, fields?, offset?, limit?` | Page through tracks, clips, placed patterns, notes, nodes, parameters, automation points or exposed actions. |
+| `query` | `entity, filter?, fields?, offset?, limit?` | Page through tracks, media references, clips, placed patterns, notes, nodes, parameters, automation points or exposed actions. |
 | `list_capabilities` | None | Discover permissions, condition keys, topics and limits. |
 | `list_actions` | `origin?` | List registered actions and their argument schemas. |
 | `describe_action` | `id, origin?` | Inspect an action by ID. |
@@ -174,7 +175,9 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `set_parameter` | `revision, address, value, record_at?` | Set the base value. Supply `record_at` to record a point at that project beat and leave the base value unchanged. |
 | `edit_automation` | `revision, address, action, point_id?, beat?, value?, curve?` | Use `add`, `update` or `delete` on a gain or pan point. |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | Add, update, duplicate, or delete a track. The final track position is zero-based. Use `@master` to restore direct master output. |
-| `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?` | Add, update, duplicate, delete, trim or split a clip. Move or copy across tracks with `target_track`. Apply relative transposition in semitones. |
+| `edit_media` | `revision, action, id, path?, duration_seconds?` | Add or relink a file reference, or delete an unused reference. |
+| `check_media` | `revision, id?` | Check file metadata for one reference or all references. Returns `revision` and `items` with `id` and `state`. |
+| `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?, media_id?, offset_seconds?, duration_seconds?` | Add, update, duplicate, delete, trim or split a clip. Move or copy across tracks with `target_track`. Transpose MIDI clips in semitones. |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | Add, update, duplicate, delete, or quantize notes in one placement or the shared pattern. |
 | `preview_transaction` | `revision, edits` | Validate a batch and return its proposed `source` and `project` without saving. |
 | `transaction` | `revision, edits` | Apply the whole batch as one undoable edit. |
@@ -204,7 +207,8 @@ Read `project.id` and `project.id_persisted` from `get_context` or the same fiel
 
 With plain `velto 1`, the engine assigns a temporary ID for this open document. Reads, previews and ordinary edits leave the ID out of the file. The ID stays the same across edits and reloads, but reopening after a switch or restart generates another one. To keep it, choose **File → Save project ID** or call `persist_project_id` with the current revision. Undo removes the added ID and redo restores it. Repeating the operation still checks for conflicts and adds no undo step.
 
-`new_project`, `new_from_template` and `save_copy` each write a fresh project ID. A copy keeps the original track IDs, clip UIDs and note IDs. Include the project ID when storing references to these objects across projects. Copying a file outside Velto preserves any ID in its text. IDs do not grant permissions.
+`new_project`, `new_from_template` and `save_copy` each write a fresh project ID. A copy keeps the original track IDs, media IDs, clip UIDs and note IDs. Store `(project.id, media.id)` for a source and `(project.id, clip.uid)` for a placement. Relinking changes the source path and keeps both identities. Deleting references, undoing edits, clearing history or dropping old revisions leaves the files in place. Copying a file outside Velto preserves any ID in its text. IDs do not grant permissions.
+
 ### Tempo ramps and meter changes
 
 Open **Transport → Time map**. The graph shows the saved tempo against quarter notes, with vertical lines at meter changes and the playhead. Use **+ Tempo point** to set a target BPM, bar and beat. Check **Linear ramp** to reach that BPM gradually. Leave it clear for a jump. Use **+ Meter change** to choose a bar and time signature. **Apply time map** commits the draft in one undo step. The editable BPM and Tap Tempo still set the initial tempo. The second BPM readout follows the playhead.
@@ -284,9 +288,27 @@ if (-not $bus.ok) { throw $bus.error }
 
 A muted bus silences its inputs. Soloing a bus includes its routed inputs. Soloing one source keeps its output path open and excludes sibling sources unless they are also soloed.
 
+### Media references and clips
+
+Place a top-level `media voice "takes/voice.mock" 12` after the four header fields. Inside a track, `media_clip intro 2:1 voice 1.5 3` places source seconds [1.5, 4.5) at bar 2. The optional source duration (12 seconds here) bounds every use. Each reference has a project-local ID. Each placement shares the clip ID and optional `uid` rules with MIDI clips. A project can have up to 4,096 references and 20,000 clips in total. **Media clips are silent metadata.** The engine does not decode, render, copy or modify the referenced files.
+
+In **Browser → Media**, enter a path or use the Windows file picker. **Add at playhead** creates the reference and places it on the selected track in one undo step. To specify the interval when adding a clip, send a `transaction` with the current revision and these `edits` on a project with a `keys` track and room for three seconds.
+
+```json
+[
+  {"op":"edit_media","action":"add","id":"voice","path":"takes/voice.mock","duration_seconds":12},
+  {"op":"edit_clip","action":"add","track":"keys","media_id":"voice","start":4,"offset_seconds":1.5,"duration_seconds":3}
+]
+```
+
+- **Time.** Start positions, split points and trim ranges use project beats. Media offsets default to zero. Add, update and duplicate accept a positive `duration_seconds` or a beat length or bar count. Add defaults to the remaining declared duration, or one bar limited by the project end if unknown. A move or time map edit preserves source seconds and recalculates the beat span. Trim and split use elapsed time through ramps and meter changes. Regions must fit the project and any declared source bound.
+- **Paths.** Use local absolute paths or paths relative to the project directory. Forward slashes work in project text. Escape literal backslashes and quotes. Copies and templates saved in another directory convert relative references to absolute paths, including missing files. Opening, previewing and editing a project leave file availability unchecked.
+- **Recovery.** Use **Check files** or `check_media` to refresh `available`, `missing`, `not_file` or `inaccessible` without changing history. Availability means a regular file exists. Select a reference and change its path with **Relink all uses** or `edit_media` with `action: "relink"`. This preserves every placement and the declared bound unless supplied again. Check the new path explicitly. Undo restores the previous path. Only unused references accept `delete`.
+- **Automation.** Query `media` for references and `clips` with `filter.media_id` for placements. Each media clip carries `media.source`, `media.offset_seconds` and `media.duration_seconds`. Scripts read `ctx.project.media` with `project.read` and use `project.write` for edits. Invoke `velto.check_media` separately with `media.read`, `project.read` and `actions.invoke`. The completed job contains `media.items`. File checks cannot run in previews or transactions.
+
 ### Previewing and committing a batch
 
-Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Supported operations are `edit_note`, `edit_clip`, `edit_track`, `edit_time_map`, `persist_project_id`, `set_track`, `set_parameter`, `edit_automation`, and `set_tempo`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
+Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Supported operations are `edit_note`, `edit_clip`, `edit_media`, `edit_track`, `edit_time_map`, `persist_project_id`, `set_track`, `set_parameter`, `edit_automation`, and `set_tempo`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
 
 On the example copy, preview a velocity edit and a pan adjustment together.
 

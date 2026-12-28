@@ -1,0 +1,53 @@
+use super::*;
+
+#[test]
+fn media_permissions_separate_project_edits_from_explicit_file_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.velto");
+    std::fs::write(&path, "velto 1\ntitle \"Project\"\ntempo 120\nmeter 4/4\nbars 4\ntrack t \"Track\"\nend\nfinish\n").unwrap();
+    let mut session = Session::open(path, dir.path().join("settings.json"));
+    let mut run = |permissions: &[&str], preview: bool, calls: Value| {
+        let info = json!({"id":"user.media","kind":"script","permissions":permissions,"expose_to_mcp":false});
+        let mut task = Task {
+            worker: None,
+            status: json!({"base_revision":session.doc.revision,"preview":preview}),
+            cause: session.automation.action_cause("cli", &info).unwrap(),
+            info,
+            trigger: Trigger {
+                window: None,
+                sample: None,
+            },
+            catalog: 1,
+            stop_epoch: 0,
+        };
+        session
+            .complete(&mut task, &mut json!({"edits":[],"actions":calls}))
+            .map(|_| task.status)
+    };
+    let add = json!([{"id":"velto.edit_media","arguments":{"action":"add","id":"vox","path":"absent.mock"}}]);
+    assert_eq!(
+        run(&["project.read"], false, add.clone()).unwrap_err().0,
+        "denied"
+    );
+    assert!(run(&["project.write"], true, add.clone()).unwrap()["edits"].is_array());
+    run(&["project.write"], false, add).unwrap();
+    let check = json!([{"id":"velto.check_media","arguments":{}}]);
+    for permissions in [
+        ["project.read", "actions.invoke"],
+        ["media.read", "actions.invoke"],
+        ["media.read", "project.read"],
+    ] {
+        assert_eq!(
+            run(&permissions, false, check.clone()).unwrap_err().0,
+            "denied"
+        );
+    }
+    let all = ["media.read", "actions.invoke", "project.read"];
+    assert_eq!(run(&all, true, check.clone()).unwrap_err().0, "invalid");
+    let report = run(&all, false, check).unwrap();
+    assert_eq!(
+        report["media"]["items"],
+        json!([{"id":"vox","state":"missing"}])
+    );
+    assert_eq!(session.undo.len(), 1);
+}

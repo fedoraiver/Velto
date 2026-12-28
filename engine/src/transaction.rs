@@ -32,6 +32,7 @@ fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
                 Some(
                     "edit_note"
                         | "edit_clip"
+                        | "edit_media"
                         | "edit_track"
                         | "edit_time_map"
                         | "set_tempo"
@@ -87,6 +88,7 @@ impl Session {
             let result = match command {
                 Command::EditTrack(e) => edit::track(project, &source, e).map_err(invalid)?,
                 Command::EditClip(e) => edit::clip(project, &source, e).map_err(invalid)?,
+                Command::EditMedia(e) => edit::media(project, &source, e).map_err(invalid)?,
                 Command::EditTimeMap { changes, .. } => {
                     edit::time_map(project, &source, changes).map_err(invalid)?
                 }

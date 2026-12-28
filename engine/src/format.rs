@@ -1,5 +1,6 @@
 //! Velto 1. Read one complete revision, then resolve references before publishing it.
 mod time_map;
+use crate::model::media::{Region, Source};
 use crate::model::parameters::{Curve, Parameter, Point};
 use crate::model::{BeatRange, Clip, Note, Project, Sound, Track};
 use std::collections::{HashMap, HashSet};
@@ -346,6 +347,7 @@ struct Placement {
     id: String,
     uid: String,
     pattern: String,
+    media: Option<Region>,
     start: (u32, f64),
     repeat: usize,
     transpose: i16,
@@ -384,7 +386,7 @@ fn track(
                 track.line
             ));
         };
-        if !matches!(key, "clip" | "point") && !seen.insert(key) {
+        if !matches!(key, "clip" | "media_clip" | "point") && !seen.insert(key) {
             return Err(format!("Duplicate track property '{key}'."));
         }
         match key {
@@ -473,7 +475,7 @@ fn track(
                     .ok_or("Use #RRGGBB for the track color.")?;
                 track.color = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
             }
-            "clip" => {
+            "clip" | "media_clip" => {
                 *count += 1;
                 if *count > 20_000 {
                     return Err("Project exceeds the limit of 20,000 clips.".into());
@@ -483,14 +485,31 @@ fn track(
                     return Err(format!("Duplicate clip ID '{id}' in this track."));
                 }
                 let start = r.bar_beat(bars)?;
-                let pattern = r.id()?;
+                let media = if key == "media_clip" {
+                    Some(Region {
+                        source: r.id()?,
+                        offset_seconds: r.number("Source offset in seconds", 0., f64::MAX)?,
+                        duration_seconds: r.number(
+                            "Region duration in seconds",
+                            f64::EPSILON,
+                            f64::MAX,
+                        )?,
+                    })
+                } else {
+                    None
+                };
+                let pattern = if media.is_none() {
+                    r.id()?
+                } else {
+                    String::new()
+                };
                 let (mut repeat, mut transpose, mut uid) = (None, None, None);
                 while r.more() {
                     match r.word("clip option")? {
-                        "repeat" if repeat.is_none() => {
+                        "repeat" if media.is_none() && repeat.is_none() => {
                             repeat = Some(r.number("Repeat count", 1, 256)?)
                         }
-                        "transpose" if transpose.is_none() => {
+                        "transpose" if media.is_none() && transpose.is_none() => {
                             transpose = Some(r.number("Transposition in semitones", -127, 127)?)
                         }
                         "uid" if uid.is_none() => {
@@ -512,6 +531,7 @@ fn track(
                     uid: uid.unwrap_or_else(|| format!("{}:{id}", track.id)),
                     id,
                     pattern,
+                    media,
                     start,
                     repeat: repeat.unwrap_or(1),
                     transpose: transpose.unwrap_or(0),
@@ -571,16 +591,40 @@ fn read(r: &mut Reader, temporary_id: &str) -> Parsed<Project> {
         bars: bars.ok_or("Missing 'bars'.")?,
         time_map: Default::default(),
         sections: Vec::new(),
+        media: Vec::new(),
         tracks: Vec::new(),
     };
     let beats = project.meter.0;
     let mut timing = time_map::Points::default();
     let (mut patterns, mut tracks) = (HashMap::new(), Vec::new());
+    let mut sources = HashMap::new();
     let (mut ids, mut sections) = (HashSet::new(), HashSet::new());
     let (mut note_count, mut clip_count, mut point_count) = (0, 0, 0);
     loop {
         match r.next()? {
             Some(kind @ ("tempo_point" | "meter_point")) => timing.read(r, kind, project.bars)?,
+            Some("media") => {
+                let id = r.id()?;
+                if sources.insert(id.clone(), project.media.len()).is_some() {
+                    return Err(format!("Duplicate media ID '{id}'."));
+                }
+                if sources.len() > 4096 {
+                    return Err("Project exceeds the limit of 4,096 media references.".into());
+                }
+                let path = r.text()?;
+                crate::media::validate_path(&path)?;
+                let duration_seconds = if r.more() {
+                    Some(r.number("Source duration in seconds", f64::EPSILON, f64::MAX)?)
+                } else {
+                    None
+                };
+                project.media.push(Source {
+                    id,
+                    path,
+                    duration_seconds,
+                    line: r.at,
+                });
+            }
             Some("section") => {
                 let bar = r.number("Section start bar", 1, project.bars)?;
                 if !sections.insert(bar) {
@@ -647,11 +691,34 @@ fn read(r: &mut Reader, temporary_id: &str) -> Parsed<Project> {
             if !placements_seen.insert(p.uid.clone()) {
                 return Err(format!("Duplicate clip UID '{}'.", p.uid));
             }
+            let start = project.position_beat(p.start.0, p.start.1)?;
+            if let Some(region) = p.media {
+                let index = sources
+                    .get(&region.source)
+                    .ok_or_else(|| format!("Unknown media source '{}'.", region.source))?;
+                if !region.within(&project.media[*index]) {
+                    return Err(format!("Clip '{}' exceeds the source interval.", p.id));
+                }
+                let range = region
+                    .range(&project, start)
+                    .ok_or_else(|| format!("Media clip '{}' must fit in the project.", p.id))?;
+                track.clips.push(Clip {
+                    uid: p.uid,
+                    id: p.id,
+                    media: Some(region),
+                    pattern: String::new(),
+                    pattern_line: 0,
+                    line: p.line,
+                    start,
+                    length: range.end - start,
+                    notes: Vec::new(),
+                });
+                continue;
+            }
             let src = patterns
                 .get(&p.pattern)
                 .ok_or_else(|| format!("Unknown pattern '{}'.", p.pattern))?;
             let length = src.length * p.repeat as f64;
-            let start = project.position_beat(p.start.0, p.start.1)?;
             if start + length > project.beats() {
                 return Err(format!(
                     "Clip '{}' extends beyond the end of the project.",
@@ -697,6 +764,7 @@ fn read(r: &mut Reader, temporary_id: &str) -> Parsed<Project> {
             track.clips.push(Clip {
                 uid: p.uid,
                 id: p.id,
+                media: None,
                 pattern: p.pattern,
                 line: p.line,
                 pattern_line: src.line,

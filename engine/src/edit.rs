@@ -1,10 +1,12 @@
 //! Narrow source edits keep comments, CRLF, property order and untouched blocks byte-for-byte.
 mod clips;
+mod media;
 mod notes;
 pub mod parameters;
 mod time_map;
 
 pub use clips::clip;
+pub use media::{copy_source, media};
 pub use notes::{note, note_batch};
 pub use time_map::time_map;
 
@@ -235,7 +237,10 @@ pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, S
             block = block
                 .split_inclusive('\n')
                 .map(|line| {
-                    if code(line).split_whitespace().next() == Some("clip") {
+                    if matches!(
+                        code(line).split_whitespace().next(),
+                        Some("clip" | "media_clip")
+                    ) {
                         replace_body(line, &clips::without_uid(code(line)))
                     } else {
                         line.to_owned()
