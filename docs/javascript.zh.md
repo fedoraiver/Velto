@@ -207,3 +207,10 @@ try {
 ```powershell
 node --test tools/velto-js/client.test.mjs tools/velto-js/engine.test.mjs
 ```
+
+要核对各客户端的素材编辑结果，请确保 `PATH` 中有 Node.js 和 Python，再运行[素材测试](../tools/media_tests.py)。测试使用 [Media.velto](../examples/javascript/Media.velto) 的临时副本、声明的帧范围和占位字节。测试会将 JavaScript 预览与 CLI 和 MCP 的结果进行比较，检查已注册 Python Action 的权限，并在同一引擎上运行 [TypeScript 客户端测试](../tools/velto-js/media.mts)。加上 `--gui` 后，测试还会在无窗口的检查器中点击**预览**和**应用**，再通过 CLI 撤销整批编辑。
+
+```powershell
+cargo build --locked -j 1 -p velto-engine -p velto
+python tools/media_tests.py --gui
+```

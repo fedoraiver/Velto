@@ -5,17 +5,18 @@ import { once } from "node:events";
 import { copyFile, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, toNamespacedPath } from "node:path";
+import { join, resolve, toNamespacedPath } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { previewNote } from "../../examples/javascript/preview.mjs";
-import { previewSplit, previewTrim } from "../../examples/javascript/media.mjs";
+import { previewSplit, previewTrim, previewWarp } from "../../examples/javascript/media.mjs";
 import { connect, VeltoError } from "./index.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const engine = join(root, "target/debug", process.platform === "win32" ? "velto-engine.exe" : "velto-engine");
+const engine = resolve(process.env.CARGO_TARGET_DIR ?? join(root, "target"), "debug",
+  process.platform === "win32" ? "velto-engine.exe" : "velto-engine");
 
 async function unusedPort() {
   const server = createServer();
@@ -166,13 +167,11 @@ test("media creation and placement can be previewed together and undone once", a
   await writeFile(path, placeholder);
   const original = await readFile(project);
   const { tools } = await client.describe();
-  const framed = tools.find(tool => tool.name === "edit_media").inputSchema.properties.frames;
-  const bound = framed ? { sample_rate: 48000, frames: 144000 } : { duration_seconds: 3 };
-  const span = framed ? { offset_frames: 48000, duration_frames: 96000 }
-    : { offset_seconds: 1, duration_seconds: 2 };
+  assert.ok(tools.find(tool => tool.name === "edit_media").inputSchema.properties.frames);
   const edits = [
-    { op: "edit_media", action: "add", id: "new", path: "new.mock", ...bound },
-    { op: "edit_clip", action: "add", track: "keys", media_id: "new", start: 1, ...span },
+    { op: "edit_media", action: "add", id: "new", path: "new.mock", sample_rate: 48000, frames: 144000 },
+    { op: "edit_clip", action: "add", track: "keys", media_id: "new", start: 1,
+      offset_frames: 48000, duration_frames: 96000 },
   ];
   const preview = await client.previewTransaction(snapshot.revision, edits);
   assert.deepEqual(await readFile(project), original);
@@ -181,15 +180,13 @@ test("media creation and placement can be previewed together and undone once", a
   const saved = await client.transaction(preview.revision, edits);
   const { items } = await client.query("clips", { filter: { media_id: "new" } });
   assert.deepEqual(items.map(c => c.uid), [clip.uid]);
-  if (framed) {
-    const sources = await client.query("media", { filter: { id: "new" } });
-    assert.equal(sources.items[0].sample_rate, 48000);
-    assert.equal(sources.items[0].frames, 144000);
-    assert.deepEqual(items[0].source_frames, { start: 48000, end: 144000 });
-    const { events } = await client.getChanges({ since: snapshot.cursor, topics: ["media"] });
-    assert.ok(events.length);
-    assert.ok(!JSON.stringify(events).includes("new.mock"));
-  }
+  const sources = await client.query("media", { filter: { id: "new" } });
+  assert.equal(sources.items[0].sample_rate, 48000);
+  assert.equal(sources.items[0].frames, 144000);
+  assert.deepEqual(items[0].source_frames, { start: 48000, end: 144000 });
+  const { events } = await client.getChanges({ since: snapshot.cursor, topics: ["media"] });
+  assert.ok(events.length);
+  assert.ok(!JSON.stringify(events).includes("new.mock"));
   const undo = await client.undo(saved.revision);
   assert.equal(undo.status.can_undo, false);
   assert.deepEqual(await readFile(project), original);
@@ -234,12 +231,14 @@ test("media selection trim is atomic, emits clip IDs, undoes once and survives r
   const { items } = await next.client.query("clips", { filter: { media_id: "voice" } });
   assert.deepEqual(items.map(c => [c.uid, c.start, c.media.offset_seconds, c.media.duration_seconds]),
     [["lead:take", 1, 1.5, 3], ["double:take", 2, 3, 2.5]]);
-  const restore = "gain_db" in items[0].media
-    ? { action: "trim", start: 0, end: 8 }
-    : { action: "update", start: 0, offset_seconds: 1, duration_seconds: 4 };
-  await next.client.editClip(next.snapshot.revision, { ...restore, track: "lead", clip: "lead:take" });
-  const restored = await next.client.query("clips", { filter: { uid: "lead:take" } });
-  assert.equal(restored.items[0].media.duration_seconds, 4);
+  const restored = await next.client.transaction(next.snapshot.revision, items.map(c => ({
+    op: "edit_clip", action: "trim", track: c.track, clip: c.uid,
+    start: c.track === "lead" ? 0 : 2, end: c.track === "lead" ? 8 : 10,
+  })));
+  assert.deepEqual((await next.client.get()).document.project, snapshot.document.project);
+  const back = await next.client.undo(restored.revision);
+  assert.equal(back.status.can_undo, false);
+  assert.equal(await readFile(project, "utf8"), preview.source);
   assert.deepEqual(await readFile(path), placeholder);
 });
 
@@ -272,29 +271,31 @@ test("media split and duplicate share a source and keep independent UIDs", async
   assert.deepEqual(await readFile(path), placeholder);
 });
 
-test("media processing examples commit per-instance fades and gain when advertised", async t => {
+test("media selection fades and split copy gain match the preview and undo in one step", async t => {
   const { client, dir, project } = await startEngine(t, mediaExample);
-  const { tools } = await client.describe();
-  const fields = tools.find(tool => tool.name === "edit_clip").inputSchema.properties;
-  if (!fields.gain_db) return t.skip("This engine predates clip processing");
   const path = join(dir, "voice.mock");
   await writeFile(path, placeholder);
   const original = await readFile(project);
   const selection = { tracks: ["lead", "double"], range: { start: 1, end: 7 } };
   const trim = await previewTrim(client, selection, 0.05);
   assert.equal(trim.preview.count, 4);
+  assert.deepEqual(await readFile(project), original);
   const trimmed = await client.transaction(trim.preview.revision, trim.edits);
+  assert.equal(await readFile(project, "utf8"), trim.preview.source);
   const uses = await client.query("clips", { filter: { media_id: "voice" } });
-  assert.equal(uses.total, 2);
+  assert.deepEqual(uses.items.map(c => [c.uid, c.start, c.length]), [["lead:take", 1, 6], ["double:take", 2, 5]]);
   for (const { media } of uses.items) {
     assert.equal(media.fade_in_seconds, 0.05);
     assert.equal(media.fade_out_seconds, 0.05);
   }
-  await client.undo(trimmed.revision);
+  assert.equal((await client.undo(trimmed.revision)).status.can_undo, false);
   assert.deepEqual(await readFile(project), original);
   const split = await previewSplit(client, "lead:take", 4, 12, -6);
+  assert.deepEqual(await readFile(project), original);
   const saved = await client.transaction(split.preview.revision, split.edits);
+  assert.equal(await readFile(project, "utf8"), split.preview.source);
   const copies = await client.query("clips", { filter: { track: "lead", media_id: "voice" } });
+  assert.deepEqual(copies.items.map(c => [c.start, c.media.gain_db]), [[0, 0], [4, 0], [12, -6]]);
   const copy = copies.items.find(c => c.start === 12);
   assert.equal(copy.media.gain_db, -6);
   const address = `clip:${copy.uid}:gain_db`;
@@ -309,8 +310,46 @@ test("media processing examples commit per-instance fades and gain when advertis
   assert.equal(points.items[0].clip, copy.uid);
   assert.equal(points.items[0].seconds, 0.5);
   const restored = await client.undo(changed.revision);
-  await client.undo(restored.revision);
+  assert.equal((await client.undo(restored.revision)).status.can_undo, false);
   assert.deepEqual(await readFile(project), original);
+  assert.deepEqual(await readFile(path), placeholder);
+});
+
+test("media warp keeps hidden anchors across trim, reopen and pullback", async t => {
+  const { client, dir, project, snapshot, reopen } = await startEngine(t, mediaExample);
+  const path = join(dir, "voice.mock");
+  await writeFile(path, placeholder);
+  const clip = "lead:take";
+  const target = { action: "trim", track: "lead", clip };
+  const { edits, preview } = await previewWarp(client, clip, 5);
+  assert.equal(preview.revision, snapshot.revision);
+  assert.equal(await readFile(project, "utf8"), snapshot.document.source);
+  const saved = await client.transaction(preview.revision, edits);
+  assert.equal(await readFile(project, "utf8"), preview.source);
+  const moved = await previewWarp(client, clip, 6);
+  assert.equal(moved.edits[1].warp_edit.action, "update");
+  const updated = await client.transaction(moved.preview.revision, moved.edits);
+  assert.equal((await client.convertTime({ clip, source_seconds: 3 })).beat, 6);
+  const undone = await client.undo(updated.revision);
+  assert.equal(await readFile(project, "utf8"), preview.source);
+  await assert.rejects(client.transaction(saved.revision, moved.edits), { code: "conflict" });
+  const cut = await client.editClip(undone.revision, { ...target, start: 6, end: 10 });
+  assert.equal(cut.revision, undone.revision + 1);
+  const trimmed = await readFile(project);
+  const next = await reopen();
+  const { value } = await next.client.getParameter("clip:lead:take:warp");
+  assert.ok(value.some(p => p.id === "midpoint" && p.seconds < 0 && p.source_seconds < 0));
+  await assert.rejects(next.client.convertTime({ clip, source_seconds: 3 }), { code: "invalid" });
+  const restored = await next.client.editClip(next.snapshot.revision, { ...target, start: 0, end: 12 });
+  for (const [beat, source] of [[0, 1], [2.5, 2], [5, 3], [8.5, 4], [12, 5]]) {
+    const point = await next.client.convertTime({ clip, beat });
+    assert.equal(point.source_frame, null);
+    assert.ok(Math.abs(point.source_seconds - source) < 1e-9);
+    const inverse = await next.client.convertTime({ clip, source_seconds: source });
+    assert.ok(Math.abs(inverse.beat - beat) < 1e-9);
+  }
+  assert.equal((await next.client.undo(restored.revision)).status.can_undo, false);
+  assert.deepEqual(await readFile(project), trimmed);
   assert.deepEqual(await readFile(path), placeholder);
 });
 
