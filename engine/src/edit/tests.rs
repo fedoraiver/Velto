@@ -2,6 +2,8 @@
 use super::*;
 use std::fs;
 
+#[path = "key_map_tests.rs"]
+mod key_map;
 #[path = "media_tests.rs"]
 mod media;
 #[path = "media_placement_tests.rs"]

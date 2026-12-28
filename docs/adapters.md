@@ -164,7 +164,9 @@ Declare exactly the union of the required `permissions`. No grant implies anothe
 | `window` | Window control identifier | `plugins.load` and `windows.control` |
 | Optional top-level `path` and `sha256` | Relative UTF-8 Python file and lowercase digest following the [package file rules](packages.md) | `code.run` |
 
-Each of the 1–1024 `parameters` needs a unique local `id` of 1–96 ASCII letters, digits, dots, underscores or hyphens. Set `provider` from the table and `source` to its number or nonblank name of up to 256 characters. The source is metadata. It never selects a local file to open.
+An optional top-level `key_map` uses the [piano key map](guide.md) JSON format, for example `{"keys":[{"midi":24,"name":"Short","keyswitch":true}]}`. On a successful match with an approved, enabled adapter, `match` returns this field alongside the caller’s `instance_id` during discovery. To apply it, pass these values as `map` and `instance` to `set_key_map` with the track and revision. Matching leaves the project untouched and loads no plugin. For a nonempty map alone, use `"parameters":[]` and `"permissions":[]` and omit the handler.
+
+When declaring controls, each of the 1–1024 `parameters` needs a unique local `id` of 1–96 ASCII letters, digits, dots, underscores or hyphens. Set `provider` from the table and `source` to its number or nonblank name of up to 256 characters. The source is metadata. It never selects a local file to open.
 
 - Use `type` values `scalar`, `integer`, `boolean` or `enum` for scalar controls. Other than VST3 parameter, CC and Macro sources, providers can also declare `string`, `curve` or `array`. Supply distinct nonblank `choices` for enums. Optional `min` and `max` go together on numeric controls. Use `unit` for display.
 - Explicitly set `readable`, `writable`, `automatable`, `realtime` and `undoable` to booleans. Provide at least read or write access. Undo requires both. Writable state and preset fields must declare undo support.

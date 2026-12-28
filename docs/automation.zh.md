@@ -122,7 +122,7 @@ def run(ctx, velocity=96):
 
 - **查看快照。** 可按权限使用 `ctx.revision`、`ctx.selection`、`ctx.project`、`ctx.transport`、`ctx.mixer`、`ctx.graph`、`ctx.ui`、`ctx.trigger`、`ctx.capabilities` 和 `ctx.events`。音符的 `id` 定位当前实例，`source_id` 指向底层音型中的音符。 授予 `selection.read` 后，`ctx.selection.notes` 会固定脚本启动时跨轨选中的音符实例。用各音符的 `track`、`clip_uid` 和 `id` 编辑实例，用 `project_start` 对齐工程拍位，用 `start` 编辑片段内拍位。有意修改共享音型时才使用 `scope="pattern"`。先按 `source_id` 对重复引用分组，确保每个源音符只改一次。详见[选区和时间范围](guide.zh.md)。
 - **识别工程。** 有 `project.read` 权限时，跨会话保存 `(ctx.project.id, note.id)` 等引用前，请先检查 `ctx.project.id_persisted`。要保存临时 ID，需有 `project.write` 权限，可使用 `tx.edit("persist_project_id")` 或 `ctx.actions.invoke("velto.persist_project_id")`。两种方式都支持预览。下次调用时可读取更新后的快照。
-- **提出编辑。** 在事务中使用 `tx.update_note`、`tx.add_note`、`tx.delete_note`、`tx.set_track`、`tx.route` 或 `tx.edit(op, **fields)`。抛出异常会回滚当前事务块。不支持嵌套事务。脚本进程把所有成功的事务块合为一批编辑建议，由引擎校验后保存。
+- **提出编辑。** 在事务中使用 `tx.update_note`、`tx.add_note`、`tx.delete_note`、`tx.set_track`、`tx.set_key_map`、`tx.route` 或 `tx.edit(op, **fields)`。抛出异常会回滚当前事务块。不支持嵌套事务。脚本进程把所有成功的事务块合为一批编辑建议，由引擎校验后保存。
 - 有 `project.read` 权限时，从 `ctx.project.parameters` 查找轨道参数地址，从 `track.get("automation", ())` 读取点。有 `project.write` 权限时，在事务中调用 `tx.set_parameter(address, value)` 写入基础值，加上 `record_at=2.5` 可录制自动化点。`tx.edit_automation(address, "update", point_id="fade", curve="hold")` 会修改该点通向下一点的曲线。
 - 对于[已绑定的离线插件参数](adapters.zh.md)，同时授予 `project.read` 和 `plugins.read` 后，同一快照才会包含这些参数行。通过 `tx.set_parameter` 写入或预览需要 `project.write` 和 `plugins.write` 两项权限。嵌套宏及其调用方都需要这两项写权限。每个事务只操作一个实例。这些权限不能用于绑定实例或加载代码。
 - 发现、读取、预览或写入[模拟编辑器字段](adapter-runtime.zh.md)还需要 `windows.control`，嵌套宏也一样。请使用当前编辑器代次返回的地址。此权限无法打开编辑器或授权访问其他窗口。

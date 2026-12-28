@@ -1,0 +1,22 @@
+{
+  "Piano key map": "琴键映射",
+  "Edit key map…": "编辑琴键映射…",
+  "Key map scope": "映射范围",
+  "Instrument": "乐器",
+  "Key name": "琴键名称",
+  "Key comment": "琴键备注",
+  "Key color": "琴键颜色",
+  "Keyswitch": "奏法切换键",
+  "Restore default key": "恢复该键默认值",
+  "Load key preset": "载入琴键预设",
+  "Basic drums": "基础鼓组",
+  "String articulations": "弦乐奏法",
+  "mapped keys": "个已映射琴键",
+  "Clear map": "清空映射",
+  "Preset name": "预设名称",
+  "Update preset": "更新预设",
+  "Import or export JSON": "导入或导出 JSON",
+  "Paste key map JSON": "粘贴琴键映射 JSON",
+  "Apply key map": "应用琴键映射",
+  "Project changed. Reopen the key map to edit this revision.": "工程已更改，请重新打开琴键映射以编辑当前版本。"
+}

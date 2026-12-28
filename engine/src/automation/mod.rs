@@ -75,6 +75,8 @@ pub(super) fn capabilities() -> Value {
     "time_snap":{"settings":"desktop.snap_mode","modes":crate::model::time_snap::SnapMode::ALL,
         "context":["grid","snap_mode","snap","snap_bypassed"],"unit":"beats","read":"ui.read",
         "magnet_points":crate::model::time_snap::TimeSnap::MAGNET_POINTS},
+    "key_maps":{"operation":"set_key_map","scopes":["track","instance"],"read":"project.read","write":"project.write",
+        "instance_read":"plugins.read","instance_write":"plugins.write"},
     "devices":{"list":"devices.read","configure":"devices.write","arm_and_monitor":"audio.input","requires_engine_opt_in":true,
         "recording":{"action":"velto.audio_recording","permission":"audio.record","requires_armed_connection":true}},
     "keyboard":{"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind","velto.set_keymap"],
@@ -140,6 +142,7 @@ fn check_plugin_edits(session: &Session, info: &Value, edits: &[Value]) -> Outco
     }
     if edits.iter().any(|edit| {
         edit["op"] == "edit_plugin_device"
+            || edit["op"] == "set_key_map" && !edit["instance"].is_null()
             || edit["op"] == "edit_plugin_parameter"
             || edit["op"] == "set_parameter"
                 && edit["address"]
@@ -255,6 +258,30 @@ fn plugin_permission_session(source: &str) -> (tempfile::TempDir, Session) {
     );
     assert_eq!(session.doc.error, None);
     (dir, session)
+}
+
+#[test]
+fn key_map_script_grants_distinguish_tracks_from_instances() {
+    let (_dir, session) = plugin_permission_session(
+        "velto 1\ntitle \"Maps\"\ntempo 120\nmeter 4/4\nbars 1\ntrack a \"A\"\nend\nfinish",
+    );
+    let plain = json!({"permissions":["project.write"]});
+    let granted = json!({"permissions":["project.write","plugins.write"]});
+    let mut edit = json!({"op":"set_key_map","track":"a","map":{"keys":[]}});
+    check_plugin_edits(&session, &plain, std::slice::from_ref(&edit)).unwrap();
+    edit["instance"] = json!("synth");
+    assert_eq!(
+        check_plugin_edits(&session, &plain, std::slice::from_ref(&edit))
+            .unwrap_err()
+            .0,
+        "denied"
+    );
+    check_plugin_edits(&session, &granted, &[edit]).unwrap();
+    let actions = registry::builtin();
+    let action = &actions["velto.set_key_map"].info;
+    assert_eq!(action["permissions"], json!(["project.write"]));
+    assert_eq!(action["undo"], "single");
+    assert_eq!(action["expose_to_mcp"], true);
 }
 
 #[cfg(test)]
@@ -636,6 +663,9 @@ impl Session {
                 parameters.extend(self.plugin_parameters(None, has(&info, "windows.control"))?);
             } else if let Some(tracks) = ctx["project"]["tracks"].as_array_mut() {
                 for track in tracks {
+                    if let Some(maps) = track.get_mut("key_maps") {
+                        maps["instances"] = json!({});
+                    }
                     for slot in track
                         .get_mut("inserts")
                         .and_then(Value::as_array_mut)
@@ -1099,6 +1129,7 @@ impl Session {
                         | "edit_time_map"
                         | "set_tempo"
                         | "set_track"
+                        | "set_key_map"
                         | "set_parameter"
                         | "edit_automation"
                         | "edit_curves"

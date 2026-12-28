@@ -213,6 +213,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `edit_time_map` | `revision, initial_meter?, changes?` | Replaces the initial meter or edits tempo and meter points, together in one undo step. |
 | `convert_time` | `beat?, seconds?, frame?, bar?, beat_in_bar?, sample_rate?, clip?, local_seconds?, source_seconds?, source_frame?` | Converts one position without changing the playhead or project. |
 | `set_track` | `revision, track, mute?, solo?, gain?, pan?` | Supply at least one mix setting for the track ID. Use Booleans for `mute` and `solo`, −90 to +12 dB for `gain`, and −1 to 1 for `pan`. |
+| `set_key_map` | `revision, track, instance?, map` | Replace the key map of a track or one instrument instance on that track in one undo step. |
 | `get_parameter` | `address, beat?` | Return `revision`, the `parameter` descriptor, `beat` and `value`. Only tracks accept a beat. |
 | `set_parameter` | `revision, address, value, record_at?` | Set a writable track or bound plugin value. Only track gain and pan accept `record_at` to record a point and preserve the base value. |
 | `edit_plugin_parameter` | `revision, address, version, binding_id, change` | [Edit a simulated curve point or module order](adapters.md) by stable ID. Copy `version` and `binding_id` from the field's `edit` descriptor. |
@@ -347,6 +348,20 @@ The [quantization protocol](quantize.md) previews timing and native values indep
 Click **TAP** beside the BPM value or press **T** once per quarter note. The estimate appears after two taps. Five evenly spaced taps 500 ms apart give 120 BPM. Click **Restart tapping** to clear the estimate, or **Apply** to set the tempo. Only a change to the project adds an undo step. You can rebind `velto.tap_tempo` under **Settings → Shortcuts** or add it under **Toolbar**.
 
 The CLI and MCP use `execute_action` with the same ID. Supply a window ID and an input timestamp from the same monotonic clock for each tap. [Automation](automation.md) covers the request, preview, script permissions and confirmation.
+
+### Piano key maps
+
+Right-click a piano key and choose **Edit key map…**. Select the track or a placed instrument instance. Enter a name, color or comment, or mark a **Keyswitch** to keep that key available outside the scale. The MIDI address stays between 0 and 127. Renaming leaves notes, velocity and pitch unchanged. **Restore default key** removes the entry in that scope. A track entry takes precedence for the entire key. Otherwise the first instance that maps the key in insert order supplies its entry.
+
+Choose **Load key preset** for basic drums, string articulations or a saved preset. You can also paste JSON and choose **Import JSON**, or use **Copy JSON** to export the draft. Loading or importing replaces the draft for this scope. **Apply key map** writes the project. Named presets live in local `desktop.piano_key_presets` outside project undo history.
+
+Use `query` on `tracks` to read `key_maps.track` or `key_maps.instances[instance]`. Supply the current revision and optionally an instance ID on that track. Use each MIDI number once. Names and comments accept up to 64 and 512 characters respectively. Colors are RGB triples from 0 to 255. Pass `{"keys":[]}` to clear the chosen scope. This request replaces the track map.
+
+```json
+{"op":"set_key_map","revision":42,"track":"keys","map":{"keys":[{"midi":24,"name":"Short","color":[139,191,244],"comment":"Low key","keyswitch":true}]}}
+```
+
+In project text, write `key 24 name "Short" color #8BBFF4 comment "Low key" keyswitch` inside a track or `instrument_key synth 24 name "Short" keyswitch` at the top level. Instance maps follow moves, copy independently and disappear on deletion or replacement. [Trusted scripts](automation.md) can call `tx.set_key_map("keys", mapping, instance="synth")` in a transaction. Reads require `project.read` and writes require `project.write`. Instance access also requires `plugins.read` or `plugins.write` respectively. [Adapters](adapters.md) can supply mapping data.
 
 ### Track parameters and automation
 
@@ -553,7 +568,7 @@ The following example edits project metadata. On the three-second placement abov
 
 ### Previewing and committing a batch
 
-Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Arrangement batches support `edit_note`, `edit_clip`, `edit_track`, `edit_routing`, `edit_media`, `edit_time_map`, `persist_project_id`, `set_track`, `set_parameter`, `edit_automation`, `edit_curves`, and `set_tempo`. Use a separate batch for [one plugin's parameters](adapters.md) or a single `edit_plugin_device`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
+Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Arrangement batches support `edit_note`, `edit_clip`, `edit_track`, `edit_routing`, `edit_media`, `edit_time_map`, `persist_project_id`, `set_track`, `set_key_map`, `set_parameter`, `edit_automation`, `edit_curves`, and `set_tempo`. Use a separate batch for [one plugin's parameters](adapters.md) or a single `edit_plugin_device`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
 
 On the example copy, preview a velocity edit and a pan adjustment together.
 

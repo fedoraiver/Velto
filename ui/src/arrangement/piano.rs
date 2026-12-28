@@ -2,6 +2,7 @@ mod audition;
 mod key_map;
 mod keys;
 mod scale;
+pub(crate) use key_map::Editor as KeyEditor;
 
 use super::timeline::Gesture;
 use super::*;
@@ -465,6 +466,10 @@ impl Canvas {
             } else {
                 t.response.context_menu(|ui| {
                     match target {
+                        Target::Key(midi) => {
+                            result = self.key_map.menu(ui, doc, track, midi, zh);
+                            ui.separator();
+                        }
                         Target::Note(index, _) => {
                             let ids = self.selection.indices(doc, status);
                             let indices = if ids.contains(&index) {

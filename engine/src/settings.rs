@@ -59,7 +59,7 @@ fn decode(text: &str) -> Result<Settings, String> {
     }
     settings.backups.unwrap_or_default().validate()?;
     if let Some(desktop) = settings.other.get("desktop") {
-        check_bindings(desktop)?;
+        check_desktop(desktop)?;
         if let Some(value) = desktop.get("keymaps") {
             let maps: crate::model::keyboard::presets::Presets =
                 serde_json::from_value(value.clone())
@@ -70,7 +70,13 @@ fn decode(text: &str) -> Result<Settings, String> {
     Ok(settings)
 }
 
-fn check_bindings(desktop: &Value) -> Result<(), String> {
+fn check_desktop(desktop: &Value) -> Result<(), String> {
+    if let Some(value) = desktop.get("piano_key_presets") {
+        use crate::model::key_map::{Presets, validate_presets};
+        let presets: Presets = serde_json::from_value(value.clone())
+            .map_err(|e| format!("Invalid piano key presets: {e}"))?;
+        validate_presets(&presets)?;
+    }
     if let Some(value) = desktop.get("mouse_bindings") {
         use crate::model::keyboard::{actions::Keymap, identify};
         let mut bindings: Keymap = serde_json::from_value(value.clone())
@@ -302,7 +308,7 @@ impl SettingsStore {
             if !desktop.is_object() {
                 return Err("Expected a desktop settings object".into());
             }
-            check_bindings(&desktop)?;
+            check_desktop(&desktop)?;
             settings.other.insert("desktop".into(), desktop);
         }
         if let Some(paths) = paths {

@@ -213,6 +213,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `edit_time_map` | `revision, initial_meter?, changes?` | 替换初始拍号或编辑速度点与拍号变化，整批可一次撤销 |
 | `convert_time` | `beat?, seconds?, frame?, bar?, beat_in_bar?, sample_rate?, clip?, local_seconds?, source_seconds?, source_frame?` | 换算一个位置，不改变播放头或工程 |
 | `set_track` | `revision, track, mute?, solo?, gain?, pan?` | 按轨道 ID 提供至少一个混音参数。`mute` 和 `solo` 用布尔值，`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1 |
+| `set_key_map` | `revision, track, instance?, map` | 替换一条轨道或该轨道上一个乐器实例的琴键映射。可一步撤销。 |
 | `get_parameter` | `address, beat?` | 返回 `revision`、参数描述 `parameter`、`beat` 和 `value`。只有轨道参数接受拍位置。 |
 | `set_parameter` | `revision, address, value, record_at?` | 设置轨道或已绑定插件的可写参数。只有轨道增益和声像接受 `record_at`，可录制一个点并保留基础值。 |
 | `edit_plugin_parameter` | `revision, address, version, binding_id, change` | 按稳定 ID [编辑模拟曲线点或模块顺序](adapters.zh.md)。从字段的 `edit` 描述中复制 `version` 和 `binding_id`。 |
@@ -347,6 +348,20 @@ $revision = (& $velto get | ConvertFrom-Json).result.revision
 每个四分音符点一下 BPM 数值旁的**点拍**，或按一下 **T**。点两次就能看到估算值。以 500 毫秒的间隔连续点五次，结果为 120 BPM。点击**重新点拍**清空估算值，或点击**应用**设置速度。只有工程发生变化时才会增加一步撤销记录。可在**设置 → 快捷键**中重新绑定 `velto.tap_tempo`，也可以在**工具栏**中添加它。
 
 CLI 和 MCP 都通过 `execute_action` 调用同一 ID。每次点拍都要指定窗口 ID，并使用同一单调时钟记录输入时间戳。请求、预览、脚本权限和确认步骤见[脚本与自动化](automation.zh.md)。
+
+### 琴键映射
+
+在钢琴卷帘中右键单击琴键，选择**编辑琴键映射…**。选择轨道或已放置的乐器实例，填写名称、颜色或备注，也可以标记**奏法切换键**，让该键在调外仍然可用。MIDI 编号始终为 0 至 127，改名不会改变音符、力度或音高。**恢复该键默认值**移除当前范围内的条目。显示时先查找轨道上的整条覆盖记录，再按插槽顺序查找第一个映射该键的实例。
+
+**载入琴键预设**可选基础鼓组、弦乐奏法或自存预设。也可以粘贴 JSON 并选择**导入 JSON**，或选择**复制 JSON**导出当前草稿。载入和导入会替换当前范围的草稿。点击**应用琴键映射**才会写入工程。具名预设保存在本地 `desktop.piano_key_presets` 中，独立于工程撤销历史。
+
+通过 `query` 查询 `tracks`，读取 `key_maps.track` 或 `key_maps.instances[instance]`。写入时使用当前修订号，并在需要时指定当前轨道上的实例 ID。每个 MIDI 编号只能出现一次。名称和备注分别最多 64 和 512 个字符，颜色为三个 0 至 255 的 RGB 分量。传入 `{"keys":[]}` 可清空所选范围。下面的请求将整张映射写入轨道。
+
+```json
+{"op":"set_key_map","revision":42,"track":"keys","map":{"keys":[{"midi":24,"name":"Short","color":[139,191,244],"comment":"Low key","keyswitch":true}]}}
+```
+
+在工程文本中，轨道内可写 `key 24 name "Short" color #8BBFF4 comment "Low key" keyswitch`，顶层可写 `instrument_key synth 24 name "Short" keyswitch`。实例映射随实例移动，复制后可独立修改，删除或替换实例会移除原映射。[受信脚本](automation.zh.md)在事务中调用 `tx.set_key_map("keys", mapping, instance="synth")`。读写分别需要 `project.read` 和 `project.write`，实例范围还分别需要 `plugins.read` 和 `plugins.write`。[适配器](adapters.zh.md)可提供映射数据。
 
 ### 轨道参数与自动化
 
@@ -553,7 +568,7 @@ if (-not $bus.ok) { throw $bus.error }
 
 ### 预览与提交一批修改
 
-在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。编排批次支持 `edit_note`、`edit_clip`、`edit_track`、`edit_routing`、`edit_media`、`edit_time_map`、`persist_project_id`、`set_track`、`set_parameter`、`edit_automation`、`edit_curves` 和 `set_tempo`。请单独提交[同一插件实例的参数修改](adapters.zh.md)或单条 `edit_plugin_device`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
+在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。编排批次支持 `edit_note`、`edit_clip`、`edit_track`、`edit_routing`、`edit_media`、`edit_time_map`、`persist_project_id`、`set_track`、`set_key_map`、`set_parameter`、`edit_automation`、`edit_curves` 和 `set_tempo`。请单独提交[同一插件实例的参数修改](adapters.zh.md)或单条 `edit_plugin_device`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
 
 在示例副本中同时预览一次力度调整和一次声像调整。
 

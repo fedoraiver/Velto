@@ -1,5 +1,6 @@
 //! Velto 1. Read one complete revision, then resolve references before publishing it.
 mod curves;
+mod key_map;
 mod media;
 pub(crate) use media::MediaBounds;
 mod time_map;
@@ -140,6 +141,16 @@ impl<'a> Reader<'a> {
             ));
         }
         Ok(f64::from((bar - 1) * beats) + (beat - 1.0))
+    }
+
+    fn rgb(&mut self, target: &str) -> Parsed<[u8; 3]> {
+        let rgb = self
+            .word("color")?
+            .strip_prefix('#')
+            .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|s| u32::from_str_radix(s, 16).ok())
+            .ok_or_else(|| format!("Use #RRGGBB for the {target} color."))?;
+        Ok([(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8])
     }
 
     fn velocity(&mut self) -> Parsed<u8> {
@@ -376,6 +387,7 @@ fn track(
 ) -> Parsed<(Track, Vec<Placement>)> {
     let mut track = Track {
         id,
+        key_maps: Default::default(),
         midi_channel: None,
         name: r.text()?,
         line: r.at,
@@ -405,7 +417,7 @@ fn track(
         };
         if !matches!(
             key,
-            "clip" | "frozen_clip" | "media_clip" | "point" | "send" | "insert"
+            "clip" | "frozen_clip" | "media_clip" | "point" | "send" | "insert" | "key"
         ) && !seen.insert(key)
         {
             return Err(format!("Duplicate track property '{key}'."));
@@ -455,6 +467,7 @@ fn track(
                     curve,
                 });
             }
+            "key" => key_map::read(r, &mut track.key_maps.track)?,
             "midi_channel" => track.midi_channel = Some(r.number("MIDI channel", 1, 16)?),
             "gain" => track.gain_db = r.number("Gain (dB)", -90.0, 12.0)?,
             "pan" => track.pan = r.number("Pan", -1.0, 1.0)?,
@@ -509,15 +522,7 @@ fn track(
                     }
                 }
             }
-            "color" => {
-                let rgb = r
-                    .word("color")?
-                    .strip_prefix('#')
-                    .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-                    .and_then(|s| u32::from_str_radix(s, 16).ok())
-                    .ok_or("Use #RRGGBB for the track color.")?;
-                track.color = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
-            }
+            "color" => track.color = r.rgb("track")?,
             "clip" | "frozen_clip" | "media_clip" => {
                 *count += 1;
                 if *count > 20_000 {
@@ -660,12 +665,20 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
     let (mut patterns, mut tracks) = (HashMap::new(), Vec::new());
     let mut sources = HashMap::new();
     let mut devices = HashMap::new();
+    let mut instrument_keys = HashMap::new();
     let mut device_ids = HashSet::new();
     let (mut ids, mut sections) = (HashSet::new(), HashSet::new());
     let (mut note_count, mut clip_count, mut point_count) = (0, 0, 0);
     loop {
         match r.next()? {
             Some(kind @ ("tempo_point" | "meter_point")) => timing.read(r, kind, project.bars)?,
+            Some("instrument_key") => {
+                let id = r.id()?;
+                let (_, map) = instrument_keys
+                    .entry(id)
+                    .or_insert_with(|| (r.at, Default::default()));
+                key_map::read(r, map)?;
+            }
             Some("plugin_device") => {
                 let id = r.id()?;
                 let slot = (r.id()?, r.id()?);
@@ -902,6 +915,12 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
                     r.at = line;
                     return Err("Plugin state belongs to another processor class.".into());
                 }
+                if let Some((_, map)) = instrument_keys.remove(&device.instance_id) {
+                    track
+                        .key_maps
+                        .instances
+                        .insert(device.instance_id.clone(), map);
+                }
                 slot.device = Some(device);
             }
         }
@@ -910,6 +929,10 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
     if let Some((line, _)) = devices.into_values().min_by_key(|(line, _)| *line) {
         r.at = line;
         return Err("Unknown plugin insert. Move or remove its device first.".into());
+    }
+    if let Some((line, _)) = instrument_keys.into_values().min_by_key(|(line, _)| *line) {
+        r.at = line;
+        return Err("A key map requires a placed instrument instance.".into());
     }
     curves.resolve(r, &mut project)?;
     if let Err((line, reason)) = crate::audio::validate_routing(&project) {

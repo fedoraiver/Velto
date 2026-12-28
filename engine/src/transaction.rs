@@ -45,6 +45,7 @@ fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
                         | "edit_time_map"
                         | "set_tempo"
                         | "set_track"
+                        | "set_key_map"
                         | "set_parameter"
                         | "edit_plugin_parameter"
                         | "edit_automation"
@@ -164,6 +165,13 @@ impl Session {
                         select: None,
                     }
                 }
+                Command::SetKeyMap {
+                    track,
+                    instance,
+                    map,
+                    ..
+                } => edit::key_map(project, &source, &track, instance.as_deref(), &map)
+                    .map_err(invalid)?,
                 Command::SetTrack {
                     track,
                     mute,

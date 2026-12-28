@@ -79,6 +79,7 @@ pub struct Canvas {
     roll: View,
     pub(crate) piano_input: Option<crate::keyboard::PianoInput>,
     roll_rows: Option<piano::Rows>,
+    pub(crate) key_map: piano::KeyEditor,
     piano_focus: bool,
     opened: Option<(String, String)>,
     selection: piano::Selection,

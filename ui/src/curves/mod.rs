@@ -479,7 +479,10 @@ impl Studio {
                     .piano_scale
                     .clone_from(&self.canvas.piano_scale);
             }
-            command
+            self.canvas
+                .key_map
+                .show(ui, doc, zh, &mut self.desktop.piano_key_presets)
+                .or(command)
         } else {
             self.canvas.arrangement(
                 &mut main,

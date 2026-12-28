@@ -40,6 +40,33 @@ def valid_class_id(value):
     return isinstance(value, str) and CLASS_ID.fullmatch(value) is not None and int(value, 16) != 0
 
 
+def validate_key_map(value):
+    require(isinstance(value, dict) and value.keys() == {"keys"}
+            and isinstance(value["keys"], list) and len(value["keys"]) <= 128,
+            "Expected a key map with at most 128 keys")
+    used = set()
+    for key in value["keys"]:
+        require(isinstance(key, dict) and key.keys() <= {"midi", "name", "comment", "color", "keyswitch"},
+                "Invalid key map fields")
+        midi = key.get("midi")
+        require(type(midi) is int and 0 <= midi <= 127 and midi not in used,
+                "Expected a unique key map MIDI number from 0 to 127")
+        used.add(midi)
+        for field, limit in (("name", 64), ("comment", 512)):
+            text = key.get(field)
+            if text is not None:
+                require(isinstance(text, str) and text.strip() and len(text) <= limit
+                        and not re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", text),
+                        f"Invalid key map {field}")
+        color = key.get("color")
+        if color is not None:
+            require(isinstance(color, list) and len(color) == 3
+                    and all(type(c) is int and 0 <= c <= 255 for c in color), "Invalid key map color")
+        switch = key.get("keyswitch", False)
+        require(type(switch) is bool and (switch or color or key.get("name") or key.get("comment")),
+                "Invalid or empty key map entry")
+
+
 def validate_parameter(param):
     fields = {"id", "provider", "source", "type"} | FLAGS
     require(isinstance(param, dict) and fields <= param.keys()
@@ -92,6 +119,9 @@ def review(source):
             "Expected an adapter manifest of at most 512 KiB")
     manifest = packages.decode(source)
     fields = {"id", "version", "target", "permissions", "parameters"}
+    if isinstance(manifest, dict) and "key_map" in manifest:
+        validate_key_map(manifest["key_map"])
+        fields.add("key_map")
     require(isinstance(manifest, dict) and manifest.keys() in (fields, fields | {"path", "sha256"}),
             "Invalid adapter manifest fields")
     require(isinstance(manifest["id"], str), "Invalid adapter ID")
@@ -108,7 +138,11 @@ def review(source):
         packages.version(version)
     require(len(set(versions)) == len(versions), "Duplicate plugin version")
     params = manifest["parameters"]
-    require(isinstance(params, list) and 1 <= len(params) <= 1024, "Expected 1 to 1024 parameters")
+    if params == [] and "key_map" in manifest:
+        require(manifest["key_map"]["keys"] and "path" not in manifest,
+                "A key map without parameters must be nonempty and cannot run code")
+    else:
+        require(isinstance(params, list) and 1 <= len(params) <= 1024, "Expected 1 to 1024 parameters")
     required = set()
     ids = set()
     for param in params:
@@ -278,6 +312,7 @@ def match(root, *, format, class_id, version, instance_id, parameter_id=None,
         "registry_sha256": packages.digest(files[INDEX]),
         "adapter_version": manifest["version"], "sha256": entry["sha256"],
         "permissions": entry["permissions"], "parameters": params,
+        **({"key_map": manifest["key_map"]} if "key_map" in manifest and operation == "discover" else {}),
     }
 
 

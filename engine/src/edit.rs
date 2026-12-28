@@ -1,9 +1,11 @@
 //! Narrow source edits keep comments, CRLF, property order and untouched blocks byte-for-byte.
 mod clips;
 mod curves;
+mod key_map;
 mod media;
 mod notes;
 pub mod parameters;
+pub(super) use key_map::set as key_map;
 pub(crate) mod plugin_devices;
 mod regions;
 mod routing;
