@@ -267,6 +267,16 @@ impl<'a> Pitches<'a> {
             midi
         }
     }
+
+    // Shift in visible rows so a chord can cross unequal scale intervals.
+    // A horizontal drag must preserve even an existing out-of-scale pitch.
+    pub fn shifted(&self, midi: u8, rows: i16) -> u8 {
+        if rows == 0 {
+            return midi;
+        }
+        let row = self.rows.row(midi) as i16 + rows;
+        self.input(self.rows.midi(row.max(0) as usize))
+    }
 }
 
 // Keep piano-specific state out of the shared beat timeline.

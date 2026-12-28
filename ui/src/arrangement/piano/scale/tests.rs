@@ -3,6 +3,45 @@ use crate::arrangement::{Canvas, selected, tests::document};
 use serde_json::json;
 
 #[test]
+fn folded_chord_drag_uses_one_transaction_for_different_semitone_steps() {
+    let (mut doc, status) = document();
+    doc.project.as_mut().unwrap().tracks[0].clips[0].notes[1].midi = 64;
+    let (track, clip) = selected(&doc, &status).unwrap();
+    let mut scale = PianoScale {
+        outside: Outside::Fold,
+        ..Default::default()
+    };
+    let p = Pitches::new(&scale, track);
+    let up = |midi| p.shifted(midi, -1);
+    assert_eq!([60, 64, 67].map(up), [62, 65, 69]);
+    for action in ["update", "duplicate"] {
+        let mut request = super::super::note_request(doc.revision, action, track, clip, &[0, 1]);
+        request["start"] = json!(0.25);
+        let tx = super::super::grouped_move(&request, clip, &[0, 1], up, 0.25);
+        assert_eq!(tx["op"], "transaction");
+        assert_eq!(tx["revision"], doc.revision);
+        let edits = tx["edits"].as_array().unwrap();
+        assert_eq!(edits.len(), 2);
+        for (edit, (id, target, start)) in edits
+            .iter()
+            .zip([("note-1", 65, 1.25), ("note-0", 62, 0.25)])
+        {
+            assert_eq!(edit["note_ids"], json!([id]));
+            assert_eq!(edit["midi"], target);
+            assert_eq!(edit["action"], action);
+            assert_eq!(edit["start"], start);
+            assert!(edit.get("revision").is_none());
+        }
+    }
+    scale.outside = Outside::Dim;
+    scale.snap = true;
+    let p = Pitches::new(&scale, track);
+    assert_eq!(p.shifted(61, 0), 61);
+    assert_eq!(p.shifted(60, -1), 60);
+    assert_eq!(p.shifted(64, -1), 65);
+}
+
+#[test]
 fn all_roots_and_modes_round_trip_visible_rows_and_snap_at_the_limits() {
     let (doc, status) = document();
     let track = selected(&doc, &status).unwrap().0;

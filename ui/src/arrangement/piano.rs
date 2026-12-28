@@ -654,8 +654,7 @@ fn ghost(t: &Timeline, note: &Note, theme: &Theme) {
     theme.outline(&p, r, theme.radius.min(3));
 }
 
-// Constrain the entire selection as a unit. The command addresses the first
-// index and the engine applies that same delta to every selected note.
+// Constrain the entire selection as a unit in beats and visible rows.
 fn preview_change(
     t: &Timeline,
     clip: &Clip,
@@ -668,7 +667,8 @@ fn preview_change(
     let anchor = &clip.notes[indices[0]];
     let dx = f64::from((g.point.x - g.origin.x) / t.scale);
     let mut dt = 0.;
-    let mut dp = 0_i16;
+    let rows = &t.pitches.rows;
+    let mut dr = 0_i16;
     let mut dl = 0.;
     let mut dv = 0_i16;
     match part {
@@ -683,10 +683,7 @@ fn preview_change(
         }
         Part::Move => {
             dt = t.snapped(anchor.start + dx) - anchor.start;
-            let pitch = midi_at(t, g.point.y);
-            if pitch != midi_at(t, g.origin.y) {
-                dp = i16::from(t.pitches.input(pitch)) - i16::from(anchor.midi);
-            }
+            dr = rows.row(midi_at(t, g.point.y)) as i16 - rows.row(midi_at(t, g.origin.y)) as i16;
         }
     }
     for &i in indices {
@@ -694,14 +691,21 @@ fn preview_change(
         let room = (clip.length - n.start - n.length).max(0.);
         dt = dt.clamp(-n.start, room);
         dl = dl.clamp((1. / 960_f64).min(n.length) - n.length, room);
-        dp = dp.clamp(-i16::from(n.midi), 127 - i16::from(n.midi));
+        if dr != 0 {
+            let row = rows.row(n.midi) as i16;
+            dr = dr.clamp(-row, rows.len() as i16 - 1 - row);
+        }
         dv = dv.clamp(1 - i16::from(n.velocity), 127 - i16::from(n.velocity));
     }
+    let moved = |midi| t.pitches.shifted(midi, dr);
+    let dp = i16::from(moved(anchor.midi)) - i16::from(anchor.midi);
+    let mut mixed = false;
     for &i in indices {
         let mut n = clip.notes[i].clone();
         n.start += dt;
         n.length += dl;
-        n.midi = (i16::from(n.midi) + dp) as u8;
+        n.midi = moved(n.midi);
+        mixed |= i16::from(n.midi) - i16::from(clip.notes[i].midi) != dp;
         n.velocity = (i16::from(n.velocity) + dv) as u8;
         if part == Part::Velocity {
             stem(t, &n, theme.feedback(), true);
@@ -740,7 +744,44 @@ fn preview_change(
     if dv != 0 {
         request["velocity"] = json!(i16::from(anchor.velocity) + dv);
     }
-    dt.abs() > 1e-8 || dp != 0 || dl.abs() > 1e-8 || dv != 0
+    if mixed && g.commit {
+        *request = grouped_move(request, clip, indices, moved, dt);
+    }
+    dt.abs() > 1e-8 || dp != 0 || mixed || dl.abs() > 1e-8 || dv != 0
+}
+
+// One edit_note moves every addressed occurrence by the same semitone delta.
+// Batch differing deltas in a single revision-checked, undoable transaction.
+fn grouped_move(
+    request: &Value,
+    clip: &Clip,
+    indices: &[usize],
+    moved: impl Fn(u8) -> u8,
+    dt: f64,
+) -> Value {
+    let mut groups = std::collections::BTreeMap::<i16, Vec<&Note>>::new();
+    for &index in indices {
+        let n = &clip.notes[index];
+        let delta = i16::from(moved(n.midi)) - i16::from(n.midi);
+        groups.entry(delta).or_default().push(n);
+    }
+    let mut edits = Vec::with_capacity(groups.len());
+    for (delta, notes) in groups {
+        if delta == 0 && dt.abs() <= 1e-8 && request["action"] == "update" {
+            continue;
+        }
+        let anchor = notes[0];
+        let mut edit = json!({
+            "op":"edit_note", "action":request["action"], "track":request["track"], "clip":request["clip"],
+            "note_ids": notes.iter().map(|n| &n.id).collect::<Vec<_>>(),
+            "midi":i16::from(anchor.midi) + delta,
+        });
+        if request.get("start").is_some() {
+            edit["start"] = json!(anchor.start + dt);
+        }
+        edits.push(edit);
+    }
+    json!({"op":"transaction", "revision":request["revision"], "edits":edits})
 }
 
 fn draw(
