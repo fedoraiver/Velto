@@ -62,6 +62,16 @@ In the arrangement or piano roll, **Ctrl+D** duplicates the selection, **Delete*
 2. Drag the clip or its right edge in Arrangement. Use the context menu to trim or split. In Inspector, edit the project start in beats and the source offset and duration in seconds. A rectangle selects whole overlapping media clips for deletion or duplication. Note tools skip media.
 3. Click **Check files** to see unavailable references in the list. Choose one, change its path and click **Relink all uses**. Check again to confirm the new file is available. Removing the last placement leaves the reference available for reuse or removal. These edits leave the original files untouched.
 
+## Find, reuse and protect resources
+
+Open **View → Resource Manager**. You can dock, split, detach or pin it like other panels. To assign a shortcut, look for `velto.resources` in keyboard settings.
+
+1. **Users** counts current instances. Click **Find Users** to see instance IDs and source locations. Click a track and clip pair to select that placement. **Show Unused** lists resources with zero current users, including protected ones. History and backups do not add to this count.
+2. Toggle **Protected** to keep an unused resource or clear its protection. This changes the [project resource pool](guide.md) without adding an undo step. Clearing protection leaves the resource in place.
+3. Choose **Reuse…** to place a pattern or media clip on a track at a zero-based beat, or enter a new instance ID for an offline plugin placeholder. For a retained media reference or curve source, **Restore definition** restores its ID without adding an instance. Reuse takes one undo step.
+4. **Purge Unused Data…** previews the entire project, regardless of the current page or filter. Turn on **Recursive** for a new preview including dependencies. Expand rows to check history, backups and shared dependencies. **Reclaimable** shows the engine's estimate in bytes. Shared data can remain on disk even when a resource disappears. External originals stay untouched.
+5. Review candidates and skipped resources before clicking **Confirm purge**. Purging cannot be undone. **Force · include history** starts off and requires separate acceptance of the listed undo and redo losses. A changed project, an error or a new preview clears that acceptance. **Cancel** leaves the project untouched.
+
 ## Manage files and preferences
 
 - **File** lets you create or open a project, revisit recent files and save a copy without switching projects. Relative paths start in the current project folder. Switching projects clears the session history for all connected clients. Save or discard any draft first.

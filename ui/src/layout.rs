@@ -15,11 +15,12 @@ pub enum Panel {
     Steps,
     Source,
     Api,
+    Resources,
     Custom(u64),
 }
 use self::Panel::*;
 impl Panel {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Transport,
         Arrangement,
         Inspector,
@@ -29,6 +30,7 @@ impl Panel {
         Steps,
         Source,
         Api,
+        Resources,
     ];
     pub fn id(self) -> String {
         match self {
@@ -47,6 +49,7 @@ impl Panel {
             Steps => "Steps",
             Source => "Source",
             Api => "Actions",
+            Resources => "Resource Manager",
             Custom(id) => return library.title(id, zh),
         };
         tr(zh, name)

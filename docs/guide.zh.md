@@ -237,6 +237,8 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 
 ### 工程资源
 
+打开**视图 → 资源管理器**，即可[查找引用、复用资源和预览清理范围](studio.zh.md)。对应的桌面动作是 `velto.resources`，默认未绑定快捷键。
+
 使用 `{"filter":{"unused":true}}` 调用 `list_resources`，查找当前使用数为零的资源。响应包含 `project_id`、`revision`、`resources`、`offset` 和 `total`。默认每页最多 100 条，`limit` 可设为 1 至 500。要选取部分字段，请调用 `query`，指定 `entity: "resources"` 并读取 `items`。
 
 - 每条记录包含 `id`、`name`、`kind`、选用的 `version`、保留的 `versions`、逻辑大小 `size_bytes`、`users`、`references`、`in_source`、`unused` 和 `protected`。每个片段实例计一次，带重复播放的片段也只计一次。引用位置包含实例 ID 和从 1 起算的源码行号。片段引用还包含轨道、轨道内的片段 ID 和起始拍。历史、备份和保护标记都不计入使用数。不同资源可以共用相同的存储数据。

@@ -16,6 +16,7 @@ mod panels;
 mod plugins;
 mod preferences;
 mod remote;
+mod resources;
 mod steps;
 mod tap_tempo;
 mod theme;
@@ -52,6 +53,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/panels.zh-CN.json"),
             include_str!("../../assets/locales/time-map.zh-CN.json"),
             include_str!("../../assets/locales/media.zh-CN.json"),
+            include_str!("../../assets/locales/resources.zh-CN.json"),
             include_str!("../../assets/locales/midi-ports.zh-CN.json"),
             include_str!("../../assets/locales/plugins.zh-CN.json"),
             include_str!("../../assets/locales/devices.zh-CN.json"),
@@ -164,7 +166,13 @@ impl eframe::App for Application {
             if let Some(cmd) = request
                 && let Err(e) = self.remote.send(cmd)
             {
+                s.resources.cancel_review();
                 s.fail(e);
+            }
+            if let Some((ticket, cmd)) = s.resources.take_request()
+                && let Err(e) = self.remote.resources(ticket, cmd)
+            {
+                s.resources.fail(e);
             }
             if s.can_save()
                 && !ui.input(|i| i.pointer.any_down())
@@ -189,6 +197,7 @@ struct Studio {
     tap: tap_tempo::Preview,
     time_map: Option<time_map::Editor>,
     media: media::Browser,
+    resources: resources::Manager,
     focus: Option<Panel>,
     views: Vec<Value>,
     settings: Preferences,
@@ -271,6 +280,7 @@ impl Studio {
                     self.settings.plugins = Default::default();
                     self.settings.devices = Default::default();
                     self.media = Default::default();
+                    self.resources = Default::default();
                     self.tap = Default::default();
                     self.settings.ports = Default::default();
                     self.extensions.clear_pending();
@@ -298,6 +308,7 @@ impl Studio {
                     if reply["ok"] == true {
                         self.saved = sent;
                     } else {
+                        self.resources.cancel_review();
                         self.settings.error = Some(
                             reply["error"]
                                 .as_str()
@@ -306,7 +317,16 @@ impl Studio {
                         );
                     }
                 }
+                Event::Resources(ticket, reply) => self.resources.receive(ticket, reply),
                 Event::Response(op, reply) => {
+                    if reply["ok"] != true
+                        || matches!(
+                            op.as_str(),
+                            "preview_purge_unused_data" | "purge_unused_data"
+                        )
+                    {
+                        self.resources.cancel_review();
+                    }
                     self.settings.devices.receive(&op, &reply);
                     if op == "check_media" && reply["ok"] == true {
                         self.media.receive(&reply["result"]);
@@ -708,6 +728,14 @@ impl Studio {
                             sp,
                         ),
                         Panel::Browser => panels::browser(ui, doc, s, zh, &t, &mut self.media),
+                        Panel::Resources => {
+                            if self.offline.is_none() {
+                                self.resources.show(ui, doc, s, zh, &self.palette.tools);
+                            } else {
+                                ui.weak(tr(zh, "Waiting for engine"));
+                            }
+                            None
+                        }
                         Panel::Mixer => panels::mixer(ui, doc, s, zh, &t, sp),
                         Panel::Steps => steps::draw(ui, doc, s, zh, &t),
                         _ => None,

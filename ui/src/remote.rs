@@ -26,14 +26,23 @@ pub enum Event {
     MidiPorts(MidiPorts),
     Snapshot(Option<Box<Document>>, Box<Status>),
     Response(String, Value),
+    Resources(u64, Value),
     DeskSaved(Value),
     Offline(String),
+}
+
+// Keep local routing out of the wire protocol. The Actions editor can issue
+// the same operation while the Resource Manager is waiting for a reply.
+enum Destination {
+    Command,
+    Desktop,
+    Resources(u64),
 }
 
 pub struct Remote {
     pub port: u16,
     views: Arc<Mutex<Value>>,
-    tx: SyncSender<(Value, bool)>,
+    tx: SyncSender<(Value, Destination)>,
     rx: Mutex<Receiver<Event>>,
 }
 
@@ -69,12 +78,20 @@ impl Remote {
     }
     pub fn send(&self, request: Value) -> Result<(), String> {
         self.tx
-            .try_send((request, false))
+            .try_send((request, Destination::Command))
+            .map_err(|_| "Request queue unavailable".to_string())
+    }
+    pub fn resources(&self, ticket: u64, request: Value) -> Result<(), String> {
+        self.tx
+            .try_send((request, Destination::Resources(ticket)))
             .map_err(|_| "Request queue unavailable".to_string())
     }
     pub fn save_desktop(&self, desktop: &crate::preferences::Desktop) -> Result<(), String> {
         self.tx
-            .try_send((json!({"op":"set_settings","desktop":desktop}), true))
+            .try_send((
+                json!({"op":"set_settings","desktop":desktop}),
+                Destination::Desktop,
+            ))
             .map_err(|_| "Request queue unavailable".to_string())
     }
     pub fn receive(&self) -> Option<Event> {
@@ -84,7 +101,7 @@ impl Remote {
 
 fn connected(
     port: u16,
-    requests: &Receiver<(Value, bool)>,
+    requests: &Receiver<(Value, Destination)>,
     events: &SyncSender<Event>,
     views: &Mutex<Value>,
 ) -> Result<(), String> {
@@ -185,13 +202,13 @@ fn connected(
             return Ok(());
         }
         match requests.recv_timeout(Duration::from_millis(delay)) {
-            Ok((request, autosave)) => {
+            Ok((request, destination)) => {
                 let op = request["op"].as_str().unwrap_or_default().to_owned();
                 let response = client.request(request)?;
-                let event = if autosave {
-                    Event::DeskSaved(response)
-                } else {
-                    Event::Response(op, response)
+                let event = match destination {
+                    Destination::Desktop => Event::DeskSaved(response),
+                    Destination::Command => Event::Response(op, response),
+                    Destination::Resources(ticket) => Event::Resources(ticket, response),
                 };
                 if events.send(event).is_err() {
                     return Ok(());

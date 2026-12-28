@@ -44,6 +44,7 @@ pub enum Action {
     Api,
     Inspector,
     Browser,
+    Resources,
     Settings,
 }
 use Action::*;
@@ -96,6 +97,7 @@ pub const CATALOG: &[(Action, &str, &str)] = &[
     (Api, "Actions", "velto.api"),
     (Inspector, "Inspector", "velto.inspector"),
     (Browser, "Browser", "velto.browser"),
+    (Resources, "Resource Manager", "velto.resources"),
     (Settings, "Settings", "velto.settings"),
 ];
 

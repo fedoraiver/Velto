@@ -21,6 +21,7 @@ pub fn panel(action: Action) -> Option<Panel> {
         Api => Panel::Api,
         Inspector => Panel::Inspector,
         Browser => Panel::Browser,
+        Resources => Panel::Resources,
         _ => return None,
     })
 }
