@@ -83,6 +83,11 @@ pub fn set(
     value: ParameterValue,
     record_at: Option<f64>,
 ) -> Result<Edit, String> {
+    if address.starts_with("clip:") {
+        return super::regions::parameters::set(
+            project, source, revision, address, value, record_at,
+        );
+    }
     if let Some((track, send)) = crate::model::routing::SendRoute::resolve(project, &address) {
         let (ParameterValue::Number(value), None) = (value, record_at) else {
             return Err("Send gain accepts a numeric base value without record_at.".into());
@@ -143,6 +148,9 @@ pub fn set(
 }
 
 pub fn automation(project: &Project, source: &str, edit: AutomationEdit) -> Result<Edit, String> {
+    if edit.address.starts_with("clip:") {
+        return super::regions::parameters::automation(project, source, edit);
+    }
     use PointAction::*;
     let (track, parameter) = resolve(project, &edit.address)?;
     let range = parameter

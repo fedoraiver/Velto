@@ -25,7 +25,15 @@ pub struct Resources {
     pub limit: Option<usize>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Parameter {
+    pub address: String,
+    pub beat: Option<f64>,
+}
+
 pub enum ReadQuery {
+    Parameter(Parameter),
     Resources(Resources),
     Events(Query),
     Time(crate::api::TimeQuery),
@@ -58,6 +66,9 @@ pub(super) fn exchange(
         }
         let mut rpc: Value = serde_json::from_slice(&line)?;
         let query = match rpc["method"].as_str() {
+            Some("parameter/get") => {
+                ReadQuery::Parameter(serde_json::from_value(rpc["params"].take())?)
+            }
             Some("resources/list") => {
                 ReadQuery::Resources(serde_json::from_value(rpc["params"].take())?)
             }

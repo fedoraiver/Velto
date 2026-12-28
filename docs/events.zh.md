@@ -51,7 +51,7 @@ try {
 | 主题 | 何时刷新 |
 | --- | --- |
 | `project` | 引擎已接收新版本。`data.state` 可能是 `valid`、`invalid` 或 `unreadable`。外部保存出错时，用 `get` 读取诊断。如果此前有有效编曲，仍可继续使用。 |
-| `track`、`clip`、`note` | 新编曲改变了轨道属性或顺序、片段放置情况或音符实例。每个受影响的主题会报告总数 `count`，并在 `ids` 中列出最多 16 个新增、修改或删除的对象 ID。`more` 为真时应刷新整个集合。调用 `query` 时使用轨道 ID、片段 `uid` 和音符实例 ID。`source_ids` 按相同顺序列出原音型中的音符 ID，即使实例已删除也能核对。预览和被拒绝的编辑不会产生工程变更事件。 |
+| `track`、`media`、`clip`、`note` | 新编曲改变了轨道、素材引用、片段位置或设置、音符实例。每个受影响的主题会报告总数 `count`，并在 `ids` 中列出最多 16 个新增、修改或删除的对象 ID。`more` 为真时应刷新整个集合。调用 `query` 时使用轨道 ID、素材 ID、片段 `uid` 和音符实例 ID。素材事件不含文件路径。`source_ids` 按相同顺序列出原音型中的音符 ID，即使实例已删除也能核对。预览和被拒绝的编辑不会产生工程变更事件。 |
 | `selection`、`focus` | 共享的轨道或片段选区发生变化，或桌面窗口报告选区或焦点变化。窗口选区包括音符总数和最多 16 个音符 ID。用 `get_context` 读取该窗口的上下文。 |
 | `action`、`ui`、`registry` | 动作状态变为 `running`、`completed`、`failed` 或 `cancelled`，脚本请求更改桌面界面，或已批准的动作目录发生变化。用 `get_actions_status` 查看有权访问的任务详情。 |
 | `export` | 每次受理的音频导出先报告 `format`、`bit_depth` 和 `queued` 状态，再针对原始快照报告 `completed`、`cancelled` 或 `failed`。通过 `id` 和 `attempt` 在 `status.exports` 中查看进度。请求被拒绝时报告 `failed`。同步 MIDI 导出报告最终状态。 |
@@ -80,7 +80,7 @@ def run(ctx):
     return []
 ```
 
-`ctx.events.cursor` 表示调用时的快照游标。`ctx.events.read(topics=["note"])` 和 `ctx.events.subscribe()` 默认从这个游标开始，均可传入 `since` 和 `exclude_origin`。订阅在本地维护游标，直到调用 `cancel()` 或退出 `with` 块。每页有 1–32 条事件。每个任务在设定的超时时间内，事件分页读取和 `ctx.convert_time()` 调用合计最多 64 次。引擎自动排除脚本自身的动作 ID。事件不会自动启动脚本。任务取消、超时或授权被撤销时，尚未提交的编辑不会生效。
+`ctx.events.cursor` 表示调用时的快照游标。`ctx.events.read(topics=["note"])` 和 `ctx.events.subscribe()` 默认从这个游标开始，均可传入 `since` 和 `exclude_origin`。订阅在本地维护游标，直到调用 `cancel()` 或退出 `with` 块。每页有 1–32 条事件。每个任务在设定的超时时间内，事件分页读取、时间换算、曲线采样、参数读取和资源查询合计最多 64 次。引擎自动排除脚本自身的动作 ID。事件不会自动启动脚本。任务取消、超时或授权被撤销时，尚未提交的编辑不会生效。
 
 没有 `events.read` 权限时，上下文不会提供事件读取接口。查看相应主题的详情还需要 `project.read`、`selection.read`、`ui.read` 或 `transport.read`。MCP 和脚本无法查看未公开动作的动作事件和界面事件。这些动作引起的其他变更会将来源显示为 `private`。事件页不包含代码、参数、日志、错误文本或脚本结果。Python 仍然拥有当前系统账户的访问权限，请只运行受信代码。
 

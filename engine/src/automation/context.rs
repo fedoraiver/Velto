@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{Project, parameters::Parameter};
+use crate::model::{Project, media::ClipParameter, parameters::Parameter};
 use selection::{QueryScope, occurrence};
 use std::collections::HashSet;
 
@@ -9,6 +9,17 @@ pub(super) fn parameters(p: &Project) -> impl Iterator<Item = Value> + '_ {
             .map(|key| key.describe(track))
             .into_iter()
             .chain(track.sends.iter().map(|s| s.describe(track)))
+            .chain(
+                track
+                    .clips
+                    .iter()
+                    .filter_map(move |clip| Some((clip, clip.media.as_ref()?)))
+                    .flat_map(move |(clip, region)| {
+                        ClipParameter::ALL
+                            .into_iter()
+                            .map(move |key| key.describe(track, clip, region))
+                    }),
+            )
     })
 }
 
@@ -100,6 +111,38 @@ fn select(obj: &mut Value, fields: &[String]) -> Outcome<()> {
     Ok(())
 }
 impl Session {
+    pub(in crate::session) fn get_parameter(
+        &self,
+        address: &str,
+        beat: Option<f64>,
+    ) -> Outcome<Value> {
+        let project = self.project()?;
+        if beat.is_some_and(|b| !(0.0..=project.beats()).contains(&b)) {
+            return Err(invalid("Beat out of project range."));
+        }
+        let (parameter, value) =
+            if let Some((track, clip, key)) = ClipParameter::resolve(project, address) {
+                let region = clip.media.as_ref().unwrap();
+                (
+                    key.describe(track, clip, region),
+                    beat.and_then(|b| key.at_project(project, clip, b))
+                        .unwrap_or_else(|| key.value(region)),
+                )
+            } else if let Some((track, send)) =
+                crate::model::routing::SendRoute::resolve(project, address)
+            {
+                (send.describe(track), json!(send.gain_db))
+            } else {
+                let (track, key) = Parameter::resolve(project, address)
+                    .ok_or_else(|| invalid("Unknown parameter address."))?;
+                (
+                    key.describe(track),
+                    beat.map_or_else(|| key.value(track), |b| key.at_project(project, track, b)),
+                )
+            };
+        Ok(json!({"revision":self.doc.revision,"parameter":parameter,"beat":beat,"value":value}))
+    }
+
     pub(in crate::session) fn snapshot(
         &self,
         window: Option<&str>,
@@ -215,7 +258,23 @@ impl Session {
                 }
             }
             "automation" => {
-                for track in &self.project()?.tracks {
+                let project = self.project()?;
+                for track in &project.tracks {
+                    for clip in &track.clips {
+                        let Some(region) = &clip.media else { continue };
+                        for point in &region.edits.envelope {
+                            let visible = (0.0..=region.duration_seconds).contains(&point.seconds);
+                            let beat = visible.then(|| {
+                                project
+                                    .beat_at_seconds(project.seconds_at(clip.start) + point.seconds)
+                            });
+                            emit(
+                                json!({"id":point.id,"address":ClipParameter::Gain.address(&clip.uid),
+                              "track":track.id,"clip":clip.uid,"parameter":"gain_db","value":point.gain_db,
+                              "seconds":point.seconds,"beat":beat,"curve":point.curve}),
+                            )?;
+                        }
+                    }
                     for point in &track.automation {
                         let mut row = json!(point);
                         row["track"] = json!(track.id);
@@ -257,7 +316,16 @@ impl Session {
             }
             "tracks" | "clips" | "patterns" | "notes" => {
                 let mut seen = HashSet::new();
-                for t in &self.project()?.tracks {
+                let project = self.project()?;
+                let sources = (entity == "clips").then(|| {
+                    project
+                        .media
+                        .iter()
+                        .filter(|m| m.frames.is_some())
+                        .map(|m| (m.id.as_str(), m))
+                        .collect::<HashMap<_, _>>()
+                });
+                for t in &project.tracks {
                     if scope
                         .tracks
                         .as_ref()
@@ -283,9 +351,17 @@ impl Session {
                             continue;
                         }
                         match entity {
-                            "clips" => emit(
-                                json!({"track":t.id,"id":c.id,"uid":c.uid,"pattern":c.media.is_none().then_some(&c.pattern),"media":c.media,"media_id":c.media.as_ref().map(|m| &m.source),"start":c.start,"length":c.length,"notes":c.notes.len()}),
-                            )?,
+                            "clips" => {
+                                let frames = c.media.as_ref().and_then(|region| {
+                                    let source = sources.as_ref()?.get(region.source.as_str())?;
+                                    region.frame_range(source)
+                                });
+                                emit(
+                                    json!({"track":t.id,"id":c.id,"uid":c.uid,"pattern":c.media.is_none().then_some(&c.pattern),
+                                    "media":c.media,"media_id":c.media.as_ref().map(|m| &m.source),"source_frames":frames,
+                                    "start":c.start,"length":c.length,"notes":c.notes.len()}),
+                                )?;
+                            }
                             "patterns" => {
                                 if c.media.is_none() && seen.insert(&c.pattern) {
                                     emit(json!({"id":c.pattern,"line":c.pattern_line}))?;

@@ -1,6 +1,6 @@
 //! Reusable shapes in source beats. Instances map them to project beats and native units.
 //! These operations are for editors and control-thread preparation.
-use crate::{BeatRange, Project, identifier, parameters::Parameter};
+use crate::{BeatRange, Project, identifier, media::ClipParameter, parameters::Parameter};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -126,6 +126,10 @@ pub struct Domain {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target<'a> {
+    Clip {
+        track: &'a str,
+        parameter: ClipParameter,
+    },
     Parameter {
         track: &'a str,
         parameter: Parameter,
@@ -155,6 +159,13 @@ pub enum Target<'a> {
 
 impl<'a> Target<'a> {
     pub fn parse(address: &'a str) -> Option<Self> {
+        if let Some((uid, parameter)) = ClipParameter::parse(address) {
+            parameter.domain()?;
+            return Some(Self::Clip {
+                track: uid.split_once(':')?.0,
+                parameter,
+            });
+        }
         fn number(s: &str, min: u8, max: u8) -> Option<u8> {
             let n = s.parse::<u8>().ok()?;
             ((min..=max).contains(&n) && !s.starts_with('+') && (s == "0" || !s.starts_with('0')))
@@ -194,7 +205,8 @@ impl<'a> Target<'a> {
 
     pub fn track(self) -> &'a str {
         match self {
-            Self::Parameter { track, .. }
+            Self::Clip { track, .. }
+            | Self::Parameter { track, .. }
             | Self::Cc { track, .. }
             | Self::PitchBend { track, .. }
             | Self::ChannelPressure { track, .. }
@@ -205,6 +217,9 @@ impl<'a> Target<'a> {
 
     pub fn domain(self) -> Domain {
         let (unit, min, max, step) = match self {
+            Self::Clip { parameter, .. } => {
+                return parameter.domain().expect("automatable clip parameter");
+            }
             Self::Parameter { parameter, .. } => {
                 let range = parameter.range().expect("numeric parameter");
                 (parameter.unit(), *range.start(), *range.end(), 0.)
@@ -436,12 +451,23 @@ impl Curves {
     }
 
     pub fn validate(&self, project: &Project) -> Result<(), String> {
-        let legacy: usize = project.tracks.iter().map(|t| t.automation.len()).sum();
+        let legacy: usize = project
+            .tracks
+            .iter()
+            .map(|t| {
+                t.automation.len()
+                    + t.clips
+                        .iter()
+                        .filter_map(|c| c.media.as_ref())
+                        .map(|m| m.edits.envelope.len())
+                        .sum::<usize>()
+            })
+            .sum();
         if self.instances.len() > MAX_INSTANCES
             || legacy + self.sources.iter().map(|s| s.points.len()).sum::<usize>() > MAX_POINTS
         {
             return Err(
-                "Use at most 4,096 instances and 20,000 points including track automation.".into(),
+                "Use at most 4,096 instances and 20,000 points including track and clip automation.".into(),
             );
         }
         let mut sources = HashSet::new();
@@ -499,7 +525,16 @@ impl Curves {
 }
 
 impl Project {
-    pub fn curve_target<'a>(&self, address: &'a str) -> Result<Target<'a>, String> {
+    pub fn curve_target<'a>(&'a self, address: &'a str) -> Result<Target<'a>, String> {
+        if address.starts_with("clip:") {
+            return ClipParameter::resolve(self, address)
+                .filter(|(_, _, p)| p.domain().is_some())
+                .map(|(track, _, parameter)| Target::Clip {
+                    track: &track.id,
+                    parameter,
+                })
+                .ok_or_else(|| format!("Unknown clip curve target '{address}'."));
+        }
         Target::parse(address)
             .filter(|target| self.tracks.iter().any(|t| t.id == target.track()))
             .ok_or_else(|| format!("Unknown curve target '{address}'."))

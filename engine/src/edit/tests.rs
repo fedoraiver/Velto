@@ -4,6 +4,8 @@ use std::fs;
 
 #[path = "media_tests.rs"]
 mod media;
+#[path = "media_placement_tests.rs"]
+mod media_placements;
 #[path = "parameter_tests.rs"]
 mod parameters;
 #[path = "range_tests.rs"]

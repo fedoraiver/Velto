@@ -120,7 +120,7 @@ finish
 | 插入位 | `insert input 64` 在推子前名为 `input` 的位置预留 64 帧延迟。插入位按文本顺序执行，先于两种发送取信号的位置。空插入位不加载效果器。 |
 | 片段 | 在轨道内写 `clip ID 小节:拍 音型ID [repeat 次数] [transpose 半音数] [uid 原轨道ID:原片段ID]`。次数为 1–256，包含首次播放。移调为 −127 至 127 半音。片段不能超过工程末尾，移调后音高必须仍在 MIDI 范围内。 |
 | 离线插件状态 | 顶层命令 `plugin_state instance plugin version component [controller]` 保存[不透明状态引用](plugin-history.zh.md)。移动工程时请保留同级的 `.velto-resources` 目录。引擎不会运行插件。 |
-| 媒体素材 | 在工程顶层声明 `media id "path" [duration_seconds]`，在轨道内写 `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip]`。可先引用后声明。 |
+| 媒体素材 | 在工程顶层声明 `media id "path" [duration_seconds]` 或 `media id "path" frames count sample_rate`，在轨道内写 `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip] [options]`。可先引用后声明。 |
 | 文件尾 | 至少有一条轨道。最后一条命令为 `finish`。 |
 
 方括号表示可选参数。片段的 `repeat` 和 `transpose` 顺序任选，各自最多写一次。轨道 ID 和音型 ID 各自在工程内唯一，片段 ID 在所属轨道内唯一。可以先写轨道，后定义它引用的音型。
@@ -195,9 +195,9 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `sample_curve` | `address, beat?, note_id?` | 读取原生单位下的值、取值范围、位置和生效的实例。读取力度时用音符实例 ID。 |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | 新增、修改、复制或删除轨道。调整后的轨道位置从 0 起算。将输出设为 `@master` 可恢复直连主总线 |
 | `edit_routing` | `revision, track, kind, action, id?, target?, tap?, gain_db?, position?, latency_frames?` | 新增、修改或删除发送或插入位。每项修改都可以在事务中预览，也可以撤销。 |
-| `edit_media` | `revision, action, id, path?, duration_seconds?` | 新增或重新链接文件引用，也可删除未使用的引用。 |
+| `edit_media` | `revision, action, id, path?, duration_seconds?, frames?, sample_rate?` | 新增或重新链接文件引用，也可删除未使用的引用。 |
 | `check_media` | `revision, id?` | 检查单个或全部引用的文件元数据。返回 `revision` 以及包含 `id` 和 `state` 的 `items`。 |
-| `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?, media_id?, offset_seconds?, duration_seconds?` | 新增、修改、复制、删除、裁剪或切分片段。通过 `target_track` 跨轨移动或复制。MIDI 片段以半音为单位移调。 |
+| `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?, media_id?, offset_seconds?, duration_seconds?, offset_frames?, duration_frames?, gain_db?, fade_in_seconds?, fade_out_seconds?, fade_in_shape?, fade_out_shape?, reverse?, envelope?, other_clip?, shape?` | 新增、修改、复制、删除、裁剪或切分片段。媒体片段支持滑移和交叉淡化。通过 `target_track` 跨轨移动或复制。MIDI 片段以半音为单位移调。 |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | 在一个片段实例或共享音型中新增、修改、复制、删除或量化音符 |
 | `preview_transaction` | `revision, edits` | 校验整批修改，返回拟写入的 `source` 和 `project`，不保存 |
 | `transaction` | `revision, edits` | 整批保存，支持一次撤销 |
@@ -336,7 +336,7 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 
 - **轨道。** 使用 `action: add` 时省略 `track`。使用 `update`、`duplicate` 或 `delete` 时提供已有轨道的 ID。创建、修改或复制时可以设置名称、音色、颜色、位置和输出。删除总线前，先把接入它的轨道改接到其他输出。工程中至少要保留一条轨道。
 - **片段。** 使用 `add` 并省略 `clip` 来新建空片段，默认从第 0 拍开始，长度为一小节。`update` 或 `duplicate` 需要提供已有片段的 ID。`start` 从工程起点按拍计算。长度可用 `length` 指定拍数，或用 `bars` 指定整小节数，二选一。副本默认紧接原片段末尾。缩短片段会裁去新终点之后的音符。使用 `delete` 时，除操作类型和版本号外只需指定轨道与片段 ID。
-- **切分与裁剪。** 使用 `split` 时，`at` 从工程第 0 拍算起，必须严格位于片段内部。4/4 拍下，`at: 6` 对应第 2 小节第 3 拍。也可以用 `length` 或 `bars` 指定左侧长度。使用 `trim` 时，用工程拍位 `start` 和 `end` 指定要保留的片段内非空区间。每段只保留区间内的音符部分。恰好在切点结束的音符留在左侧，在切点开始的留在右侧，跨越切点的音符一分为二。左侧片段或裁剪后保留的片段沿用原 UID 和留存音符的实例 ID。右侧片段获得新的 UID 和音符实例 ID。其他片段的音乐内容不变。
+- **切分与裁剪。** 使用 `split` 时，`at` 从工程第 0 拍算起，必须严格位于片段内部。4/4 拍下，`at: 6` 对应第 2 小节第 3 拍。也可以用 `length` 或 `bars` 指定左侧长度。裁剪 MIDI 片段时，使用 `trim` 和工程拍位 `start`、`end` 指定要保留的片段内非空区间。每段只保留区间内的音符部分。恰好在切点结束的音符留在左侧，在切点开始的留在右侧，跨越切点的音符一分为二。左侧片段或裁剪后保留的片段沿用原 UID 和留存音符的实例 ID。右侧片段获得新的 UID 和音符实例 ID。其他片段的音乐内容不变。
 - **音符。** 使用 `add` 时，提供以拍为单位的 `start` 和音高 `midi`。默认时长为一拍，力度为 96。使用 `update`、`duplicate` 或 `delete` 时，提供单个 `note_id` 或非空且无重复的 `note_ids` 数组。从 0 起算的 `index` 和 `indices` 取决于音符在 `clip.notes` 中的当前顺序，编辑后可能变化。批量修改或复制时，其他音符按所选首个音符的变化量同步调整。使用 `quantize` 时，以拍为单位指定正数网格间距 `grid`。省略选择参数可量化目标中的全部音符。
 - **实例编辑。** 默认使用 `scope: "instance"`，传入界面所示音符的 `id`、音高和相对片段起点的拍位。每次重复中的音符都有不同的 ID。若片段引用了共享音型、包含重复或移调，编辑时会为其创建独立音型。实例 ID 保持不变，`source_id` 改为指向新音型。
 - **音型编辑。** 将 `scope` 设为 `"pattern"` 后，修改会作用于所有引用和重复。可以把界面所示音符的 `id` 或 `source_id` 传给 `note_id`。拍位相对音型起点计算，音高使用移调前的值。只要有一个片段的音高超出范围，整次修改就会被拒绝。
@@ -399,6 +399,24 @@ if (-not $bus.ok) { throw $bus.error }
 - **路径。** 使用本地绝对路径或相对于工程目录的路径。工程文本中可用正斜杠，反斜杠和引号需要转义。将副本或模板保存到其他目录时，相对引用会转换为绝对路径，失联文件也会保留引用。打开、预览和编辑工程时不会检查文件是否可用。
 - **恢复。** 点击**检查文件**或调用 `check_media` 刷新 `available`、`missing`、`not_file` 或 `inaccessible` 状态，不改变历史。可用表示常规文件存在。选中引用并修改路径，再点击**重新链接全部实例**，或调用 `edit_media` 并指定 `action: "relink"`。所有实例都会保留，未重新指定总时长时也会保留原值。请主动检查新路径。撤销可恢复原路径。只有未使用的引用才允许 `delete`。
 - **自动化。** 查询 `media` 获取素材引用，查询 `clips` 时按 `filter.media_id` 筛选实例。每个媒体片段都有 `media.source`、`media.offset_seconds` 和 `media.duration_seconds`。脚本需要 `project.read` 才能读取 `ctx.project.media`，编辑需要 `project.write`。单独调用 `velto.check_media` 需要 `media.read`、`project.read` 和 `actions.invoke`。已完成的任务包含 `media.items`。预览和事务中不能检查文件。
+
+### 非破坏性媒体片段编辑
+
+可用**动作**或 API 编辑实例，全程无需打开原文件。跨轨移动后仍使用当前轨道和稳定的片段 UID。先用 `preview_transaction` 预览以下编辑，再以相同版本号提交 `transaction`。本例假设 `keys:intro` 实例至少有一秒长，且偏移后仍在素材范围内。
+
+```json
+[
+  {"op":"edit_clip","action":"slip","track":"keys","clip":"keys:intro","offset_seconds":0.5},
+  {"op":"edit_clip","action":"update","track":"keys","clip":"keys:intro","gain_db":-3,"reverse":true,"fade_in_seconds":0.1,"fade_in_shape":"equal_power","envelope":[{"id":"a","seconds":0,"gain_db":-12},{"id":"b","seconds":1,"gain_db":-3,"curve":"hold"}]}
+]
+```
+
+- **范围。** 如需精确声明帧数，可写 `media voice "voice.mock" frames 480000 48000`，也可在 `edit_media` 中同时提供 `frames` 和 `sample_rate`（每秒帧数），省略 `duration_seconds`。对应的秒数可分别改用 `offset_frames` 或 `duration_frames`。用 `query` 查询 `clips` 时，`source_frames` 是由 `start` 和 `end` 表示的左闭右开区间，未声明帧信息时为 null。两个绝对端点分别四舍五入到最近一帧。空区间和越界区间会被拒绝。
+- **边界。** `trim` 接受与片段交叠的工程拍位区间 [start, end)。保存重开后仍可向外拉回任一边界，最远到素材和工程边界。`slip` 设置素材的绝对偏移，片段位置和长度不变。`reverse` 改变片段哪一端对应素材区间的起点。切分后左段保留原 UID。左右两段及副本都有独立的设置和包络点，共用原素材 ID。新切口默认没有淡化。
+- **淡化。** 新增、更新或复制时，用非负的 `fade_in_seconds` 和 `fade_out_seconds` 指定时长。两端的 `fade_in_shape` 和 `fade_out_shape` 可选 `linear`（默认）、`equal_power` 或 `s_curve`。如需匹配两端，使用 `action:"crossfade"`，传入左侧 `clip`、右侧 `other_clip` 和可选的 `shape`（默认 `equal_power`）。两个片段必须在同一轨道上部分重叠。引擎将两端的淡化时长同时设为重叠部分的实际秒数，整次操作可一步撤销。此后两端可独立编辑。
+- **增益。** `gain_db` 的范围为 −90 到 +12 dB，默认为 0。`envelope` 是包络点数组，各点 ID 互异，按片段内秒数递增排列，增益单位为 dB。到下一点的区段可选 `linear` 或 `hold`。空数组会清空包络。工程文本在时长后追加选项，例如 `gain_db -3 reverse true envelope a:0:-12:linear,b:1:-3:hold`。以 `x_` 开头的选项保留一个不带引号的单词值。裁剪时会平移局部时间并保留隐藏点。用 `query` 查询 `automation` 时，隐藏点的 `beat` 为 null。
+- **地址。** 按 `{"clip":"keys:intro"}` 筛选 `parameters`，用 `get_parameter` 和 `set_parameter` 读写 `clip:keys:intro:gain_db` 或返回的其他地址。写入增益时，`record_at` 和 `edit_automation` 使用工程拍位，可取片段终点。首个局部点之前使用基础值。通过 `edit_curves` 关联的共享曲线实例在有效范围内优先。增益和淡化时长按原单位映射。形状索引 0、1、2 对应上文列出的顺序。反向开关使用 0 或 1。离散参数在相邻点之间保持前一点的值。偏移、时长和整个包络数组只支持基础值编辑。
+- **受信 Python。** 取得 `project.read` 后，可用 `ctx.get_parameter(address, beat=4).value` 读取参数。取得 `project.write` 后，在 `with ctx.transaction() as tx:` 中调用 `tx.edit_clip("keys", "slip", clip="keys:intro", offset_seconds=0.5)`、`tx.edit_media` 或 `tx.set_parameter`。编辑工程无需检查文件的权限。[事件](events.zh.md)会区分引用和实例的变更。
 
 ### 预览与提交一批修改
 

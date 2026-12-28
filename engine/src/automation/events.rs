@@ -233,7 +233,7 @@ impl Filter<'_> {
         data.remove("arguments");
         if let Some(info) = self.script {
             let permission = match topic {
-                "track" | "clip" | "note" => "project.read",
+                "track" | "clip" | "note" | "media" => "project.read",
                 "selection" => "selection.read",
                 "focus" | "ui" => "ui.read",
                 "transport" => "transport.read",
@@ -310,6 +310,7 @@ pub(super) fn serve(
                 return match method {
                     ReadQuery::Time(q) => super::super::time_map::convert(p, doc.revision, q),
                     ReadQuery::Curve(q) => super::super::curves::sample(p, doc.revision, q),
+                    ReadQuery::Parameter(q) => return session.get_parameter(&q.address, q.beat),
                     ReadQuery::Resources(q) => {
                         return session.list_resources(q.filter, q.offset, q.limit);
                     }
