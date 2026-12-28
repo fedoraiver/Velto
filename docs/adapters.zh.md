@@ -164,7 +164,9 @@ python -I -S $tool --root $store list
 | `window` | 窗口控件标识符 | `plugins.load` 和 `windows.control` |
 | 可选的顶层 `path` 和 `sha256` | 符合[包文件规则](packages.zh.md)的 UTF-8 Python 文件相对路径和小写摘要 | `code.run` |
 
-`parameters` 包含 1 至 1024 个参数。每个参数的 `id` 在适配器内唯一，由 1 至 96 个 ASCII 字母、数字、点、下划线或连字符组成。按表中声明设置 `provider`，将 `source` 设为对应的编号或最多 256 个字符的非空白名称。来源只用于描述元数据，工具不会据此打开本地文件。
+可在顶层添加 `key_map`，使用[琴键映射](guide.zh.md)的 JSON 格式，例如 `{"keys":[{"midi":24,"name":"Short","keyswitch":true}]}`。已批准并启用的适配器匹配成功后，`match` 在发现结果中返回该字段和调用者提供的 `instance_id`。要应用映射，请将两者分别传给 `set_key_map` 的 `map` 和 `instance`，并指定轨道和修订号。匹配本身不会编辑工程或加载插件。只提供非空映射时，使用 `"parameters":[]` 和 `"permissions":[]`，省略处理程序。
+
+声明参数时，`parameters` 包含 1 至 1024 个参数。每个参数的 `id` 在适配器内唯一，由 1 至 96 个 ASCII 字母、数字、点、下划线或连字符组成。按表中声明设置 `provider`，将 `source` 设为对应的编号或最多 256 个字符的非空白名称。来源只用于描述元数据，工具不会据此打开本地文件。
 
 - 标量控件的 `type` 可用 `scalar`、`integer`、`boolean` 或 `enum`。除 VST3 参数、CC 和 Macro 外，其他来源也可以声明 `string`、`curve` 或 `array`。枚举必须提供互不重复且非空白的 `choices`。数值控件可选填成对的 `min` 和 `max`。`unit` 用于显示单位。
 - 必须明确填写 `readable`、`writable`、`automatable`、`realtime` 和 `undoable` 五个布尔值。参数至少可读或可写。支持撤销的参数必须可读且可写。可写的状态和预设字段必须声明支持撤销。

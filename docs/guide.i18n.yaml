@@ -14,8 +14,8 @@
   en: 0d1342f6683cbc22
   zh: dcf9ecbebd08fa7f
 /velto/one-operation-across-three-clients/operation-reference:
-  en: 4370126321606cd5
-  zh: 919a24d41db591f2
+  en: cbbe60d6f26658eb
+  zh: a1c865019165aff7
 /velto/one-operation-across-three-clients/project-identity:
   en: 451efd976c8e1663
   zh: 07d8343d4d7940c7
@@ -34,6 +34,9 @@
 /velto/one-operation-across-three-clients/tap-tempo:
   en: f98dedc568c44d17
   zh: 30935392b97a934c
+/velto/one-operation-across-three-clients/piano-key-maps:
+  en: fa8f99d1c1956cd4
+  zh: b90e71c9a986c678
 /velto/one-operation-across-three-clients/track-parameters-and-automation:
   en: fc5cfb86c8bb7856
   zh: d3d021dab303212c
@@ -65,8 +68,8 @@
   en: 35adff114eba9e5b
   zh: 663bd6adbda8ecf6
 /velto/one-operation-across-three-clients/previewing-and-committing-a-batch:
-  en: 4ab085d4fb38ca7a
-  zh: 16ad906a416bfff9
+  en: 135fbd7cda396388
+  zh: 118c2d9eb333fd5d
 /velto/one-operation-across-three-clients/playing-live-notes:
   en: 617bd11026e0f92e
   zh: 1c067c31bd2656b6
