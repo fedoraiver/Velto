@@ -116,6 +116,66 @@ fn channel_controls_preserve_wire_order_meter_changes_and_note_velocity() {
 }
 
 #[test]
+fn controls_rounding_to_one_tick_keep_chronology_and_same_beat_wire_order() {
+    let p = format::parse(
+        r#"velto 1
+title "Dense controls"
+tempo 120
+meter 4/4
+bars 1
+track keys "Keys"
+  clip a 1:1 phrase
+end
+pattern phrase 1
+  note 1:1 60 1 80
+  note 1:2 62 1 90
+end
+curve_source expression 1
+curve_point expression first 0 0.5 hold midi 6 before 4 0.25
+curve_point expression later 0.0005 1 hold midi 2
+curve_source wheel 1
+curve_point wheel start 0 0.75 hold midi 5
+curve_instance expr expression 1 1 midi:keys:1:cc:11 e 0 100
+curve_instance mod wheel 1 1 midi:keys:1:cc:1 m 0 100
+finish
+"#,
+    )
+    .unwrap();
+    let smf = export::encode(&p).unwrap();
+    let mut tick = 0;
+    let mut messages = Vec::new();
+    for event in &smf.tracks[1] {
+        tick += event.delta.as_int();
+        if let Midi { message, .. } = event.kind
+            && tick == u32::from(PPQ)
+        {
+            messages.push(message);
+        }
+    }
+    assert_eq!(
+        messages,
+        [
+            MidiMessage::NoteOff {
+                key: 60.into(),
+                vel: 0.into()
+            },
+            Kind::Cc(11).message(25.),
+            Kind::Cc(1).message(75.),
+            Kind::Cc(11).message(50.),
+            Kind::Cc(11).message(100.),
+            MidiMessage::NoteOn {
+                key: 62.into(),
+                vel: 90.into()
+            },
+        ]
+    );
+    let mut bytes = Vec::new();
+    smf.write_std(&mut bytes).unwrap();
+    let back = roundtrip(&bytes);
+    assert_eq!(back.curves.at("midi:t0:1:cc:11", 1.), Some(100.));
+}
+
+#[test]
 fn add_controls_chases_start_filters_channels_and_undo_restores_exact_text() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("take.velto");
