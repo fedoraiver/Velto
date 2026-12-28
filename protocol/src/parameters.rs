@@ -21,6 +21,7 @@ pub enum ParameterValue {
     Text(String),
     Points(Vec<CurvePoint>),
     Envelope(Vec<crate::media::EnvelopePoint>),
+    Warp(Vec<crate::media::WarpPoint>),
 }
 
 impl ParameterValue {

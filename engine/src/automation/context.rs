@@ -289,7 +289,7 @@ impl Session {
                     for clip in &track.clips {
                         let Some(region) = &clip.media else { continue };
                         for point in &region.edits.envelope {
-                            let visible = (0.0..=region.duration_seconds).contains(&point.seconds);
+                            let visible = (0.0..=region.output_seconds()).contains(&point.seconds);
                             let beat = visible.then(|| {
                                 project
                                     .beat_at_seconds(project.seconds_at(clip.start) + point.seconds)
@@ -385,6 +385,7 @@ impl Session {
                                 emit(
                                     json!({"track":t.id,"id":c.id,"uid":c.uid,"pattern":c.media.is_none().then_some(&c.pattern),
                                     "media":c.media,"media_id":c.media.as_ref().map(|m| &m.source),"source_frames":frames,
+                                    "output_seconds":c.media.as_ref().map(|m|m.output_seconds()),
                                     "start":c.start,"length":c.length,"notes":c.notes.len()}),
                                 )?;
                             }

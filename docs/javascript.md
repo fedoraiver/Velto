@@ -90,11 +90,15 @@ node .\examples\javascript\media.mjs 47352 trim
 node .\examples\javascript\media.mjs 47352 split
 node .\examples\javascript\media.mjs 47352 trim-fade
 node .\examples\javascript\media.mjs 47352 split-gain
+node .\examples\javascript\media.mjs 47352 warp
 ```
 
 - `trim` intersects each selected media clip with project beats [1, 7), ignoring MIDI. `trim-fade` also sets a 0.05-second fade at both ends of each trimmed clip.
 - `split` cuts `lead:take` at beat 4 and copies its left side to beat 12. The left side keeps its UID. The right side and copy get separate UIDs and share the source. `split-gain` sets only the copy to −6 dB.
+- `warp` stretches the four-second take to six seconds, shifts pitch down three semitones and anchors the source midpoint to project beat 5. Running `previewWarp` again on a committed result updates the `midpoint` ID.
 - The processing variants check the engine’s `describe()` catalog first. If a field is missing they stop before preview. Inspect `tools` for operation names and `inputSchema.properties` for supported fields.
+
+Use `client.convertTime({ clip: "lead:take", beat: 5 })` on the saved project to read `local_seconds`, absolute `source_seconds` and `source_frame` (null in this example without declared frames). In `WarpPoint` and `WarpEdit`, `source_seconds` is a distance from the playback start. For absolute coordinates use `beat` and `source_frame` in `warp_edit`. See [pitch, stretch and warp](guide.md) for ranges and edit conflicts.
 
 Keep the project ID with each source `id` and placement `uid`. Persist a temporary project ID before saving references across sessions. Query `media` for the declared `duration_seconds` (possibly null). Use `sample_rate` and `frames` when declared and returned. The rate passed to `convertTime` only controls frame conversion. `checkMedia` checks file availability without decoding the file. Omit the ID to check every reference. Call it outside transactions.
 

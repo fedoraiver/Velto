@@ -1,6 +1,7 @@
 //! Edits are scoped to one placement. The project parser checks the full result,
 //! including source bounds and all references, before it can be published.
 pub(super) mod parameters;
+mod warp;
 use super::{Edit, Text, clips::uid_suffix, find_clip, project_position};
 use crate::{
     api::{ClipAction, ClipEdit},
@@ -23,6 +24,7 @@ pub(super) fn row(project: &Project, id: &str, start: f64, region: &Region) -> S
     let e = &region.edits;
     for (key, value) in [
         ("gain_db", e.gain_db),
+        ("pitch_semitones", e.pitch_semitones),
         ("fade_in_seconds", e.fade_in_seconds),
         ("fade_out_seconds", e.fade_out_seconds),
     ] {
@@ -43,6 +45,13 @@ pub(super) fn row(project: &Project, id: &str, start: f64, region: &Region) -> S
     }
     if e.reverse {
         result.push_str(" reverse true")
+    }
+    if e.stretch_ratio != 1. {
+        write!(result, " stretch_ratio {}", e.stretch_ratio).unwrap();
+    }
+    for (i, p) in e.warp.iter().enumerate() {
+        result.push_str(if i == 0 { " warp " } else { "," });
+        write!(result, "{}:{}:{}", p.id, p.seconds, p.source_seconds).unwrap();
     }
     for (i, p) in e.envelope.iter().enumerate() {
         result.push_str(if i == 0 { " envelope " } else { "," });
@@ -66,7 +75,7 @@ pub(super) fn replace(
     region: &Region,
 ) -> Result<(), String> {
     if clip.media.as_ref() != Some(region) {
-        region.edits.validate()?;
+        region.validate()?;
         let mut body = row(project, &clip.id, clip.start, region);
         body.push_str(&uid_suffix(clip, track, &clip.id));
         text.replace(clip.line, &body);
@@ -117,6 +126,10 @@ pub(super) fn frames(e: &mut ClipEdit, source: &Source) -> Result<(), String> {
 pub(super) fn check(e: &ClipEdit, media: bool) -> Result<(), String> {
     use ClipAction::*;
     let properties = e.gain_db.is_some()
+        || e.pitch_semitones.is_some()
+        || e.stretch_ratio.is_some()
+        || e.warp.is_some()
+        || e.warp_edit.is_some()
         || e.reverse.is_some()
         || e.envelope.is_some()
         || e.fade_in_seconds.is_some()
@@ -133,6 +146,9 @@ pub(super) fn check(e: &ClipEdit, media: bool) -> Result<(), String> {
     }
     if properties && !matches!(e.action, Add | Update | Duplicate) {
         return Err("Only media add, update and duplicate accept clip properties.".into());
+    }
+    if e.warp_edit.is_some() && (e.action != Update || e.warp.is_some()) {
+        return Err("Use warp_edit only on update, without warp.".into());
     }
     if e.action != Crossfade && (e.other_clip.is_some() || e.shape.is_some()) {
         return Err("Only crossfade accepts other_clip and shape.".into());
@@ -159,7 +175,7 @@ fn set_envelope(
     region: &mut Region,
     points: Vec<crate::model::media::EnvelopePoint>,
 ) -> Result<(), String> {
-    let hidden = |time: f64| !(0.0..=region.duration_seconds).contains(&time);
+    let hidden = |time: f64| !(0.0..=region.output_seconds()).contains(&time);
     let retained: std::collections::HashMap<_, _> = region
         .edits
         .envelope
@@ -177,18 +193,36 @@ fn set_envelope(
     Ok(())
 }
 
-pub(super) fn apply(e: &ClipEdit, region: &mut Region) -> Result<(), String> {
+pub(super) fn apply(
+    project: &Project,
+    start: f64,
+    source: &Source,
+    e: &ClipEdit,
+    region: &mut Region,
+) -> Result<(), String> {
+    if let Some(ratio) = e.stretch_ratio {
+        region.edits.stretch(ratio);
+    }
+    if let Some(reverse) = e.reverse {
+        region.edits.reverse = reverse;
+    }
+    if let Some(points) = &e.warp {
+        warp::replace(region, points.clone())?;
+    }
+    if let Some(change) = &e.warp_edit {
+        warp::edit(project, start, source, region, change)?;
+    }
     if let Some(points) = &e.envelope {
         set_envelope(region, points.clone())?;
     }
     let props = &mut region.edits;
     props.gain_db = e.gain_db.unwrap_or(props.gain_db);
-    props.reverse = e.reverse.unwrap_or(props.reverse);
+    props.pitch_semitones = e.pitch_semitones.unwrap_or(props.pitch_semitones);
     props.fade_in_seconds = e.fade_in_seconds.unwrap_or(props.fade_in_seconds);
     props.fade_out_seconds = e.fade_out_seconds.unwrap_or(props.fade_out_seconds);
     props.fade_in_shape = e.fade_in_shape.unwrap_or(props.fade_in_shape);
     props.fade_out_shape = e.fade_out_shape.unwrap_or(props.fade_out_shape);
-    props.validate()
+    region.validate()
 }
 
 pub(super) fn crossfade(

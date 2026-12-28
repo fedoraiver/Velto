@@ -234,7 +234,7 @@ fn discover_record_and_link_clip_parameters_across_moves_without_changing_copies
         &mut s,
         json!({"op":"query","entity":"parameters","filter":{"clip":"a:take"}}),
     );
-    assert_eq!(rows["total"], 9);
+    assert_eq!(rows["total"], 12);
     let catalog = crate::api::describe();
     let edit = catalog["tools"]
         .as_array()
@@ -360,6 +360,9 @@ fn trusted_worker_separates_metadata_reads_from_batch_writes_and_denies_raw_read
         return [e.data for e in ctx.events.read(since=0, topics=["clip", "media"]).events]
     if mode == "read":
         return [ctx.project.tracks[0].clips[0].media.gain_db, ctx.get_parameter(address, beat=4).value]
+    if mode == "map":
+        point = ctx.convert_time(clip="a:take", source_frame=72000)
+        return [point.local_seconds, ctx.get_parameter("clip:a:take:pitch_semitones").value]
     if "project.read" not in ctx.capabilities:
         assert "project" not in ctx
         try:
@@ -370,6 +373,8 @@ fn trusted_worker_separates_metadata_reads_from_batch_writes_and_denies_raw_read
             raise AssertionError("Read without project.read")
     with ctx.transaction() as tx:
         tx.edit_clip("a", "slip", clip="a:take", offset_frames=24000)
+        tx.edit_clip("a", "update", clip="a:take", pitch_semitones=3.5, stretch_ratio=1.5,
+                     warp_edit=dict(action="add", id="hit", seconds=2, source_frame=72000))
         tx.set_parameter("clip:a:b:gain_db", -7)
         tx.edit_media("add", "new", path="not-checked.mock", sample_rate=48000, frames=48000)
         tx.edit_clip("b", "add", start=5, media_id="new", offset_frames=240, duration_frames=24000)
@@ -423,13 +428,17 @@ fn trusted_worker_separates_metadata_reads_from_batch_writes_and_denies_raw_read
     let preview = invoke(&mut s, "user.write", "edit", true);
     assert_eq!(
         preview["edits"].as_array().map(Vec::len),
-        Some(4),
+        Some(5),
         "{preview}"
     );
     assert_eq!(fs::read_to_string(&s.path).unwrap(), before);
     assert!(s.undo.is_empty());
     let commit = invoke(&mut s, "user.write", "edit", false);
     assert_eq!(commit["state"], "completed", "{commit}");
+    assert_eq!(
+        invoke(&mut s, "user.read", "map", false)["result"],
+        json!([2., 3.5])
+    );
     let observed = invoke(&mut s, "user.events", "observe", false);
     let events = observed["result"].as_array().unwrap();
     assert!(events.len() >= 2, "{observed}");

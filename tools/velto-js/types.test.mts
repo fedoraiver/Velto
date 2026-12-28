@@ -26,6 +26,21 @@ async function checkMedia(client: VeltoClient) {
   const { subscription } = await client.subscribeEvents({ topics: ["media", "clip"] });
   await client.unsubscribeEvents(subscription);
   const target = { track: clip.track, clip: clip.uid };
+  const warp = [{ id: "hit", seconds: 0.7, source_seconds: 0.5 }];
+  await client.editClip(revision, { action: "update", ...target, warp, pitch_semitones: -2, stretch_ratio: 1.25 });
+  await client.setParameter(revision, `clip:${clip.uid}:warp`, warp);
+  await client.editClip(revision, { action: "update", ...target, warp_edit: { action: "add", id: "late", beat: 3, source_frame: 48000 } });
+  await client.editClip(revision, { action: "update", ...target, warp_edit: { action: "update", id: "hit", seconds: 1 } });
+  const mapped = await client.convertTime({ clip: clip.uid, local_seconds: 0.7 });
+  if (mapped.source_frame != null) await client.convertTime({ clip: clip.uid, source_frame: mapped.source_frame });
+  // @ts-expect-error A source position belongs to a placement.
+  await client.convertTime({ source_frame: 10 });
+  // @ts-expect-error An anchor edit takes one unit per axis.
+  await client.editClip(revision, { action: "update", ...target, warp_edit: { action: "add", id: "hit", beat: 1, seconds: 1, source_seconds: 1 } });
+  // @ts-expect-error Replace the list or edit one point.
+  await client.editClip(revision, { action: "update", ...target, warp, warp_edit: { action: "delete", id: "hit" } });
+  // @ts-expect-error Pitch on a media placement uses pitch_semitones.
+  await client.editClip(revision, { action: "update", ...target, transpose: 2, pitch_semitones: 2 });
   const edits: Edit[] = [
     { op: "edit_media", action: "relink", id: source.id, path: source.path },
     { op: "edit_clip", action: "trim", ...target, ...selection.range },

@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 mod parameters;
+mod warp;
 pub use parameters::ClipParameter;
+pub use warp::WarpPoint;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Source {
@@ -56,7 +58,7 @@ pub struct EnvelopePoint {
     pub curve: Curve,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RegionEdits {
     pub gain_db: f64,
@@ -65,14 +67,42 @@ pub struct RegionEdits {
     pub fade_in_shape: FadeShape,
     pub fade_out_shape: FadeShape,
     pub reverse: bool,
+    pub pitch_semitones: f64,
+    /// Output duration divided by the length of the source interval.
+    pub stretch_ratio: f64,
+    pub warp: Vec<WarpPoint>,
     pub envelope: Vec<EnvelopePoint>,
     /// Opaque, single-token project options for extensions.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub extensions: BTreeMap<String, String>,
 }
 
+impl Default for RegionEdits {
+    fn default() -> Self {
+        Self {
+            gain_db: 0.,
+            fade_in_seconds: 0.,
+            fade_out_seconds: 0.,
+            fade_in_shape: FadeShape::Linear,
+            fade_out_shape: FadeShape::Linear,
+            reverse: false,
+            pitch_semitones: 0.,
+            stretch_ratio: 1.,
+            warp: Vec::new(),
+            envelope: Vec::new(),
+            extensions: BTreeMap::new(),
+        }
+    }
+}
+
 impl RegionEdits {
     pub fn validate(&self) -> Result<(), String> {
+        if !(-48.0..=48.0).contains(&self.pitch_semitones) {
+            return Err("Clip pitch must be between -48 and 48 semitones.".into());
+        }
+        if !(Self::MIN_STRETCH..=Self::MAX_STRETCH).contains(&self.stretch_ratio) {
+            return Err("Stretch ratio must be between 1/16 and 16.".into());
+        }
         if !(-90.0..=12.0).contains(&self.gain_db) {
             return Err("Clip gain must be between -90 and 12 dB.".into());
         }
@@ -118,7 +148,7 @@ impl RegionEdits {
     }
 }
 
-/// Half-open source interval at native speed, independent of project tempo.
+/// Half-open native source interval. Placement duration is measured in output seconds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Region {
     pub source: String,
@@ -133,6 +163,22 @@ pub(super) fn no_pattern(line: &usize) -> bool {
 }
 
 impl Region {
+    /// Convert an absolute frame boundary. A rounded cut maps back to its exact edge.
+    pub fn seconds_at_frame(&self, source: &Source, frame: u64) -> Result<f64, String> {
+        let range = self
+            .frame_range(source)
+            .ok_or("Expected a source with declared frames and sample rate.")?;
+        if frame == range.start {
+            Ok(self.offset_seconds)
+        } else if frame == range.end {
+            Ok(self.offset_seconds + self.duration_seconds)
+        } else if range.contains(&frame) {
+            source.seconds(frame)
+        } else {
+            Err("Source frame outside the media placement.".into())
+        }
+    }
+
     /// Round the two absolute endpoints independently so neighboring cuts share one boundary.
     pub fn frame_range(&self, source: &Source) -> Option<std::ops::Range<u64>> {
         let rate = f64::from(source.sample_rate?);
@@ -153,10 +199,10 @@ impl Region {
                 .is_none_or(|limit| end <= limit || BeatRange::same_beat(end, limit))
     }
 
-    /// Recompute the beat span after a move or time map change. Never stretch the source.
+    /// Recompute the beat span after a move or time map change, preserving output seconds.
     pub fn range(&self, project: &Project, start: f64) -> Option<BeatRange> {
         let limit = project.beats();
-        let seconds = project.seconds_at(start) + self.duration_seconds;
+        let seconds = project.seconds_at(start) + self.output_seconds();
         let last = project.seconds_at(limit);
         if !seconds.is_finite() || seconds > last && !BeatRange::same_beat(seconds, last) {
             return None;
@@ -197,32 +243,59 @@ impl Region {
             if BeatRange::same_beat(beat, start) {
                 0.
             } else if BeatRange::same_beat(beat, span.end) {
-                self.duration_seconds
+                self.output_seconds()
             } else {
-                project.seconds_at(beat) - project.seconds_at(start)
+                let elapsed = project.seconds_at(beat) - project.seconds_at(start);
+                // Beat to seconds round trips at a landmark must not create a tiny
+                // extra segment when the landmark lands on the new edge.
+                let i = self.edits.warp.partition_point(|p| p.seconds < elapsed);
+                self.edits.warp[i.saturating_sub(1)..]
+                    .iter()
+                    .take(2)
+                    .find(|p| {
+                        BeatRange::same_beat(
+                            project.seconds_at(start) + p.seconds,
+                            project.seconds_at(beat),
+                        )
+                    })
+                    .map_or(elapsed, |p| p.seconds)
             }
         };
         let from = position(range.start);
         let to = position(range.end);
-        let offset = self.offset_seconds
-            + if self.edits.reverse {
-                self.duration_seconds - to
-            } else {
-                from
-            };
+        let first = self.source_distance(from);
+        let last = self.source_distance(to);
+        let offset = self.absolute_source(if self.edits.reverse { last } else { first });
         let mut edits = self.edits.clone();
+        if !edits.warp.is_empty() {
+            // Retain hidden anchors so extending an edge restores the original map.
+            for point in &mut edits.warp {
+                point.seconds -= from;
+                point.source_seconds -= first;
+            }
+            edits.stretch_ratio = ((to - from) / (last - first))
+                .clamp(RegionEdits::MIN_STRETCH, RegionEdits::MAX_STRETCH);
+        }
         for point in &mut edits.envelope {
             point.seconds -= from;
         }
-        (to > from).then(|| Self {
+        if to <= from || last <= first {
+            return None;
+        }
+        let mut result = Self {
             source: self.source.clone(),
             offset_seconds: if BeatRange::same_beat(offset, 0.) {
                 0.
             } else {
                 offset
             },
-            duration_seconds: to - from,
+            duration_seconds: last - first,
             edits,
-        })
+        };
+        if !result.edits.warp.is_empty() {
+            result.retain_edge(-from, -first);
+            result.retain_edge(self.output_seconds() - from, self.duration_seconds - first);
+        }
+        Some(result)
     }
 }

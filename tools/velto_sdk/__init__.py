@@ -270,7 +270,11 @@ class Transaction:
         self.edit("edit_media", action=action, id=id, **fields)
 
     def edit_clip(self, track, action, *, clip=None, **fields):
-        """Use a placement UID or local ID. Omit clip when adding a placement."""
+        """Omit clip on add. Media accepts pitch_semitones, stretch_ratio and warp.
+
+        On update, warp_edit targets a point by ID. Its seconds and source_seconds
+        are local distances. Use beat and source_frame for absolute positions.
+        """
         if clip is not None:
             fields["clip"] = clip
         self.edit("edit_clip", track=track, action=action, **fields)
@@ -332,7 +336,9 @@ class Context(Snapshot):
         object.__setattr__(self, "_active", False)
 
     def convert_time(self, **position):
-        """Convert a position against this invocation's project revision."""
+        """Convert one position at the invocation revision. A media clip UID also
+        accepts local_seconds, absolute source_seconds or a declared source_frame.
+        """
         if "project" not in self:
             raise PermissionError("Time conversion requires project.read and a valid project.")
         return _read("time/convert", position)

@@ -1,6 +1,6 @@
 use super::{HashSet, Parsed, Reader};
 use crate::model::{
-    media::{EnvelopePoint, FadeShape, Region, Source},
+    media::{EnvelopePoint, FadeShape, Region, Source, WarpPoint},
     parameters::Curve,
 };
 
@@ -89,13 +89,27 @@ pub(super) fn option<'a>(
                 .parse()
                 .map_err(|_| "Use true or false for reverse.")?
         }
-        "envelope" => {
-            for value in r.word("envelope points")?.split(',') {
+        "pitch_semitones" => {
+            edits.pitch_semitones = r.number("Clip pitch in semitones", -48., 48.)?
+        }
+        "stretch_ratio" => edits.stretch_ratio = r.number("Stretch ratio", 1. / 16., 16.)?,
+        "envelope" | "warp" => {
+            for value in r.word("clip points")?.split(',') {
                 *count += 1;
                 if *count > crate::model::curves::MAX_POINTS {
                     return Err("Project exceeds the limit of 20,000 automation points.".into());
                 }
-                edits.envelope.push(point(value)?);
+                if key == "warp" {
+                    let mut parts = value.splitn(3, ':');
+                    let error = "Expected id:seconds:source_seconds for a warp point.";
+                    edits.warp.push(WarpPoint {
+                        id: parts.next().ok_or(error)?.into(),
+                        seconds: parts.next().ok_or(error)?.parse().map_err(|_| error)?,
+                        source_seconds: parts.next().ok_or(error)?.parse().map_err(|_| error)?,
+                    });
+                } else {
+                    edits.envelope.push(point(value)?);
+                }
             }
         }
         _ if key.starts_with("x_") && crate::model::identifier(key) => {

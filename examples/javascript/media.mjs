@@ -73,15 +73,41 @@ export async function previewSplit(client, uid, at, copyStart, gainDb) {
   return { edits, preview };
 }
 
+/**
+ * Preview a longer take, shift pitch and align a source landmark to a project beat.
+ * @param {VeltoClient} client
+ * @param {string} uid
+ * @param {number} beat
+ */
+export async function previewWarp(client, uid, beat) {
+  await requireClipFields(client, ["pitch_semitones", "stretch_ratio", "warp_edit"]);
+  const { revision, items: [clip] } = await client.query("clips", { filter: { uid } });
+  if (!clip?.media || clip.uid !== uid) throw new Error("Expected a media clip UID");
+  const target = { track: clip.track, clip: clip.uid };
+  const id = "midpoint";
+  const exists = clip.media.warp?.some(point => point.id === id);
+  const source_seconds = clip.media.duration_seconds / 2;
+  /** @type {Edit[]} */
+  const edits = [
+    { op: "edit_clip", action: "update", ...target, stretch_ratio: 1.5, pitch_semitones: -3 },
+    { op: "edit_clip", action: "update", ...target,
+      warp_edit: exists ? { action: "update", id, beat, source_seconds } : { action: "add", id, beat, source_seconds } },
+  ];
+  const preview = await client.previewTransaction(revision, edits);
+  return { edits, preview };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [, , port, mode] = process.argv;
-  if (!["trim", "trim-fade", "split", "split-gain"].includes(mode)) {
-    throw new Error("Usage: node media.mjs PORT trim|trim-fade|split|split-gain");
+  if (!["trim", "trim-fade", "split", "split-gain", "warp"].includes(mode)) {
+    throw new Error("Usage: node media.mjs PORT trim|trim-fade|split|split-gain|warp");
   }
   const client = await connect({ port: Number(port) });
   try {
     const selection = { tracks: ["lead", "double"], range: { start: 1, end: 7 } };
-    const { edits, preview } = mode.startsWith("trim")
+    const { edits, preview } = mode === "warp"
+      ? await previewWarp(client, "lead:take", 5)
+      : mode.startsWith("trim")
       ? await previewTrim(client, selection, mode === "trim-fade" ? 0.05 : undefined)
       : await previewSplit(client, "lead:take", 4, 12, mode === "split-gain" ? -6 : undefined);
     const clips = preview.project.tracks.flatMap(track => track.clips.filter(c => c.media));

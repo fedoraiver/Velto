@@ -77,6 +77,25 @@ export interface EnvelopePoint {
   curve?: "linear" | "hold";
 }
 
+export interface WarpPoint {
+  id: string;
+  /** Local output seconds from the playback start. */
+  seconds: number;
+  /** Native distance travelled in seconds. Increases even in reverse. */
+  source_seconds: number;
+}
+
+type WarpTime = { seconds: number; beat?: never } | { beat: number; seconds?: never };
+type WarpSource = { source_seconds: number; source_frame?: never }
+  | { source_frame: number; source_seconds?: never };
+
+/** Beat and source frame are absolute. Both seconds fields are clip-local. */
+export type WarpEdit = { id: string } & (
+  | ({ action: "add" } & WarpTime & WarpSource)
+  | ({ action: "update" } & ((WarpTime & Partial<WarpSource>) | (Partial<WarpTime> & WarpSource)))
+  | { action: "delete"; seconds?: never; beat?: never; source_frame?: never; source_seconds?: never }
+);
+
 export interface MediaProcessing {
   gain_db?: number;
   fade_in_seconds?: number;
@@ -84,6 +103,11 @@ export interface MediaProcessing {
   fade_in_shape?: FadeShape;
   fade_out_shape?: FadeShape;
   reverse?: boolean;
+  /** Fractional semitones, -48 to 48. Keeps output duration. */
+  pitch_semitones?: number;
+  /** Output duration divided by native duration, 1/16 to 16. Keeps pitch. */
+  stretch_ratio?: number;
+  warp?: readonly WarpPoint[];
   envelope?: readonly EnvelopePoint[];
 }
 
@@ -111,7 +135,7 @@ export type Clip = Placement & { line: number; notes: Note[] } & (
   | { media?: never; pattern: string; pattern_line: number }
 );
 
-export type ParameterValue = number | boolean | FadeShape | readonly EnvelopePoint[];
+export type ParameterValue = number | boolean | FadeShape | readonly EnvelopePoint[] | readonly WarpPoint[];
 
 export interface Parameter {
   address: string;
@@ -121,8 +145,9 @@ export interface Parameter {
   media_id?: string;
   key: "gain" | "pan" | "mute" | "solo" | "gain_db" | "reverse"
     | "fade_in_seconds" | "fade_out_seconds" | "fade_in_shape" | "fade_out_shape"
-    | "offset_seconds" | "duration_seconds" | "envelope";
-  unit: "dB" | "normalized" | "boolean" | "seconds" | "index" | "seconds,dB";
+    | "offset_seconds" | "duration_seconds" | "envelope" | "pitch_semitones" | "stretch_ratio" | "warp";
+  unit: "dB" | "normalized" | "boolean" | "seconds" | "index" | "seconds,dB"
+    | "semitones" | "ratio" | "seconds,source_seconds";
   type: "number" | "boolean" | "enum" | "array";
   choices?: FadeShape[];
   min: number | null;
@@ -203,11 +228,19 @@ interface Track {
   inserts?: Insert[];
 }
 
-export type TimePosition = { sample_rate?: number } & (
+type ProjectPosition =
   | { beat: number; seconds?: never; frame?: never; bar?: never; beat_in_bar?: never }
   | { seconds: number; beat?: never; frame?: never; bar?: never; beat_in_bar?: never }
   | { frame: number; beat?: never; seconds?: never; bar?: never; beat_in_bar?: never }
-  | { bar: number; beat_in_bar?: number; beat?: never; seconds?: never; frame?: never }
+  | { bar: number; beat_in_bar?: number; beat?: never; seconds?: never; frame?: never };
+
+/** In convertTime, source_seconds is absolute and sample_rate only controls project frames. */
+export type TimePosition = { sample_rate?: number } & (
+  | (ProjectPosition & { clip?: string; local_seconds?: never; source_seconds?: never; source_frame?: never })
+  | ({ clip: string; bar?: never; beat_in_bar?: never; beat?: never; seconds?: never; frame?: never } & (
+      | { local_seconds: number; source_seconds?: never; source_frame?: never }
+      | ({ local_seconds?: never } & WarpSource)
+    ))
 );
 
 export interface TimeMap {
@@ -291,6 +324,7 @@ export interface Rows {
     media_id: string | null; media: MediaRegion | null;
     /** Half-open source frame interval. Older engines omit this column. */
     source_frames?: { start: number; end: number } | null;
+    output_seconds?: number | null;
   };
   patterns: { id: string; line: number };
   notes: Note & { track: string; clip: string; clip_uid: string; pattern: string; project_start: number };
@@ -408,9 +442,13 @@ export type ClipEdit = { track: string } & (
       | ({ media_id?: never } & BeatLength)
     ))
   | ({ clip: string } & (
-      | ({ action: "update" | "duplicate"; start?: number; target_track?: string } & (
-          | (MediaPlacement & { transpose?: never })
-          | (BeatLength & { transpose: number })
+      | ({ start?: number; target_track?: string } & (
+          | (MediaPlacement & { transpose?: never } & (
+              | { action: "update" | "duplicate"; warp_edit?: never }
+              | { action: "update"; warp_edit: WarpEdit; warp?: never }
+            ))
+          | (BeatLength & { action: "update" | "duplicate"; transpose: number; warp_edit?: never; warp?: never;
+              pitch_semitones?: never; stretch_ratio?: never })
         ))
       | { action: "delete" }
       | { action: "trim"; start: number; end: number }
@@ -561,6 +599,8 @@ export interface VeltoClient {
   convertTime(position: TimePosition): Promise<{
     revision: number; beat: number; bar: number; beat_in_bar: number; quarter: number;
     seconds: number; frame: number; sample_rate: number; tempo: number; meter: [number, number];
+    clip?: string; local_seconds?: number; source_seconds?: number; source_frame?: number | null;
+    source_sample_rate?: number | null;
   }>;
   sampleCurve(address: string, position: { beat: number } | { note_id: string }): Promise<{
     revision: number; address: string; beat: number; seconds: number; note_id: string | null;
