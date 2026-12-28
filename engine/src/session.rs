@@ -72,6 +72,7 @@ enum Change {
     Plugin {
         instance: String,
         state: crate::plugin_state::Snapshot,
+        proposal: Option<Box<plugin_history::parameters::Proposal>>,
     },
     Undo,
     Redo,
@@ -289,7 +290,15 @@ impl Session {
         self.preserve_resources(Some((&project, &text, &states)), || {
             self.verify_resource_source()
         })?;
-        reload::replace(temp, &self.path, || self.verify_source(), io_error)?;
+        reload::replace(
+            temp,
+            &self.path,
+            || {
+                self.recheck_plugin_write(&change, &prepared)?;
+                self.verify_source()
+            },
+            io_error,
+        )?;
         if self.doc.error.is_some() {
             // A repaired external document cannot inherit a previous binding
             // just by repeating its instance ID and resource references.
@@ -734,6 +743,9 @@ impl Session {
                 self.save(source, Change::Edit)?;
             }
             GetParameter { address, beat } => return self.get_parameter(&address, beat),
+            edit @ EditPluginParameter { revision, .. } => {
+                return self.plugin_transaction(revision, [edit], false);
+            }
             SetParameter {
                 revision,
                 address,

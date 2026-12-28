@@ -85,9 +85,17 @@ impl Session {
                         "Use a trusted adapter to add or change plugin state.",
                     ));
                 }
-                Change::Plugin { instance, state } if instance == id => {
+                Change::Plugin {
+                    instance,
+                    state,
+                    proposal,
+                } if instance == id => {
                     if let Some(active) = self.plugins.active.get(id) {
-                        prepared.insert(id.clone(), restore(active.as_ref(), state)?);
+                        let staged = restore(active.as_ref(), state)?;
+                        if let Some(proposal) = proposal {
+                            self.verify_parameter_restore(id, staged.as_ref(), state, proposal)?;
+                        }
+                        prepared.insert(id.clone(), staged);
                     }
                     // An edit or a slow adapter may have raced an external change
                     // to the preimage. It must still be usable for the next undo.
@@ -123,20 +131,14 @@ impl Session {
                     if let Some(active) = self.plugins.active.get(id) {
                         // Whole-state recall must not bypass a revoked field
                         // provider or retarget a newly discovered module.
-                        let binding =
-                            if matches!(change, Change::Device) && active.parameters().is_some() {
-                                Some(self.restore_binding(id, old)?)
-                            } else {
-                                None
-                            };
+                        let binding = if active.parameters().is_some() {
+                            Some(self.restore_binding(id, old, matches!(change, Change::Device))?)
+                        } else {
+                            None
+                        };
                         let staged = restore(active.as_ref(), &state)?;
-                        if let Some(expected) = binding
-                            && self.restore_binding(id, old)? != expected
-                        {
-                            return Err((
-                                "denied",
-                                "Plugin binding changed during restore.".into(),
-                            ));
+                        if let Some(expected) = binding {
+                            self.recheck_binding(id, staged.as_ref(), &expected)?;
                         }
                         prepared.insert(id.clone(), staged);
                     }
@@ -146,9 +148,16 @@ impl Session {
         Ok(prepared)
     }
 
-    fn restore_binding(&self, id: &str, reference: &StateRef) -> Outcome<parameters::Binding> {
+    fn restore_binding(
+        &self,
+        id: &str,
+        reference: &StateRef,
+        preset: bool,
+    ) -> Outcome<parameters::Binding> {
         let (_, binding) = self.parameter_binding(id)?;
-        if binding.fallback.is_some()
+        // History may restore opaque bytes while an offline binding remains
+        // read-only. A new preset selection still requires an active grant.
+        if (preset && binding.fallback.is_some())
             || binding.plugin_id != reference.plugin
             || binding.state_version != reference.version
         {
@@ -252,23 +261,25 @@ impl Session {
     }
 
     fn write_plugin_state(&mut self, target: Target<'_>, state: Snapshot) -> Outcome<()> {
-        let Some((source, change)) = self.plugin_edit(target, state)? else {
+        let Some(source) = self.plugin_edit(target, &state)? else {
             return self.verify_source();
         };
-        self.save_plugin_change(source, change)?;
+        self.save_plugin_change(
+            source,
+            Change::Plugin {
+                instance: target.instance.into(),
+                state,
+                proposal: None,
+            },
+        )?;
         self.state.can_undo = !self.undo.is_empty();
         self.state.can_redo = !self.redo.is_empty();
         Ok(())
     }
 
-    fn plugin_edit(
-        &self,
-        target: Target<'_>,
-        state: Snapshot,
-    ) -> Outcome<Option<(String, Change)>> {
+    fn plugin_edit(&self, target: Target<'_>, state: &Snapshot) -> Outcome<Option<String>> {
         let id = target.instance;
-        let reference =
-            StateRef::capture(target.plugin, target.version, &state).map_err(invalid)?;
+        let reference = StateRef::capture(target.plugin, target.version, state).map_err(invalid)?;
         let old = self.plugins.index.get(id);
         if old == Some(&reference) {
             return Ok(None);
@@ -293,13 +304,7 @@ impl Session {
                 _ => source.push_str(line),
             }
         }
-        Ok(Some((
-            source,
-            Change::Plugin {
-                instance: id.into(),
-                state,
-            },
-        )))
+        Ok(Some(source))
     }
 }
 

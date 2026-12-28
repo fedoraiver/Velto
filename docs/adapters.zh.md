@@ -76,7 +76,7 @@ $port = 47832
 .\target\debug\velto-engine.exe (Join-Path $work 'Offline.velto') --port $port --settings (Join-Path $demo 'settings.json') --adapter-fixture $store $match
 ```
 
-在另一个终端查询可用字段，替换一条曲线，再撤销这次修改。GUI 命令面板、CLI 和 MCP 共用 `query`、`get_parameter`、`set_parameter`、`preview_transaction` 和 `transaction`。检查完毕后停止示例引擎。
+在另一个终端查询可用字段，替换一条曲线，再撤销这次修改。GUI 命令面板、CLI 和 MCP 共用 `query`、`get_parameter`、`set_parameter`、`edit_plugin_parameter`、`preview_transaction` 和 `transaction`。请保持示例引擎运行，以便继续下一节。
 
 ```powershell
 $velto = '.\target\debug\velto.exe'
@@ -90,12 +90,38 @@ $reply = $edit | ConvertTo-Json -Depth 6 | & $velto --port $port set_parameter -
 ```
 
 - **身份。** `instance_id` 选择工程实例。示例中的 `fx2` 与 `fx` 共用两份初始状态流，但仍未绑定。若要绑定两个实例，给 `fx2` 单独生成匹配结果并重复传入该启动选项。模拟插件类没有二进制文件，因此 `module_id` 和 `fingerprint` 为空。[发现的模块](plugin-discovery.zh.md)可以提供多个 Class ID。Class ID 和模块 ID 都不能授权访问实例。只有标准参数的 `param_id` 是数值型 VST3 ParamID。局部标识 `key`、`provider` 和 `source` 共同说明字段的访问方式。参数描述、插件、状态和适配器各自有独立版本。
-- **取值。** `mix` 是 0 到 1 的归一化数值（ParamID 42）。`voices` 模拟厂商接口，接受 1 到 16 的整数。`mode` 是宏，可选 `free` 或 `sync`。`enabled` 是布尔值。`label` 最多接受 1,024 个 UTF-8 字节。`model` 只读。`lfo.points` 接受 2 到 256 个对象，ID 必须唯一，由 1 到 96 个 ASCII 字母、数字、点、下划线或连字符组成。x 从 0 严格递增到 1，y 在 [0, 1] 范围内。模拟实例保留 `modules.order`，不对外暴露该字段。
+- **取值。** `mix` 是 0 到 1 的归一化数值（ParamID 42）。`voices` 模拟厂商接口，接受 1 到 16 的整数。`mode` 是宏，可选 `free` 或 `sync`。`enabled` 是布尔值。`label` 最多接受 1,024 个 UTF-8 字节。`model` 只读。`lfo.points` 接受 2 到 256 个对象，ID 必须唯一，由 1 到 96 个 ASCII 字母、数字、点、下划线或连字符组成。x 从 0 严格递增到 1，y 在 [0, 1] 范围内。`modules.order` 是包含 1 到 256 个唯一 ID 的数组，命名规则相同。替换时必须保留所有现有模块，每个模块恰好出现一次。
 - **能力。** 引擎逐字段优先选择可用的标准参数，其次是厂商 API、MIDI CC 或宏，最后是版本化状态。离线写入仅适用于可读且可撤销的字段。模拟实例不支持实时控制、自动化、MIDI 发送、文件提供方或窗口控制。不能仅凭清单判断字段可编辑，写入失败后也不应换来源重试。
 - **信任。** 匹配成功时返回 `format`、`class_id`、`plugin_version` 和已验证索引的摘要 `registry_sha256`。操作者在本机指定匹配文件和存储目录。连接到该会话的原生 API 客户端共享访问权限。[脚本](automation.zh.md)还需要额外权限。引擎每次调用都会复查存储目录。当注册表改变、忙碌或损坏时，只保留标准参数 `mix` 的只读访问，用 `fallback` 说明原因，直到原索引重新可用。若要改用新索引，请重新匹配并重启。启动时的匹配无效会在引擎开始处理请求前报错。打开或重新加载有效工程会清除绑定。
 - **历史与错误。** 每次实际改变状态的单次写入或同实例批量操作都走[快照验证与统一撤销](plugin-history.zh.md)。预览不写资源，数值未变时保留重做历史。值无效或字段不支持返回 `invalid`，缺少授权或绑定返回 `denied`，修订号过期返回 `conflict`，状态资源不可用返回 `io`。请求格式有误时可能在解码阶段返回 `bad_request`。
 
 [适配器接口](../engine/src/session/plugin_history/parameters.rs)只接受已显式绑定到历史系统的适配器提供的字段访问能力。后续桥接层还需另行授权运行环境，核对发现的模块和插件类，并在独立快照上提供可回读、可撤销的修改。模拟状态格式仅供本示例使用。目前未接入真实 VST 状态、厂商格式、处理器或 GUI 自动化。
+
+## 编辑曲线点和调整模块顺序
+
+请使用随附的 `demo.state` 版本 `1.2.0`。已注册旧版时，需审核新版并显式更新。在第二个终端完成上面的撤销后，用同一批操作插入一个点并将模块 `a` 移到首位。
+
+```powershell
+$curve = '{"address":"plugin:fx:lfo.points"}' | & $velto --port $port get_parameter - | ConvertFrom-Json
+$order = '{"address":"plugin:fx:modules.order"}' | & $velto --port $port get_parameter - | ConvertFrom-Json
+$c = $curve.result.parameter
+$o = $order.result.parameter
+$batch = @{revision=$curve.result.revision; edits=@(
+    @{op='edit_plugin_parameter'; address=$c.address; version=$c.edit.version; binding_id=$c.edit.binding_id
+      change=@{action='insert_point'; point=@{id='peak'; x=0.4; y=1}}}
+    @{op='edit_plugin_parameter'; address=$o.address; version=$o.edit.version; binding_id=$o.edit.binding_id
+      change=@{action='move_item'; id='a'; position=0}}
+)}
+$body = $batch | ConvertTo-Json -Depth 8
+$body | & $velto --port $port preview_transaction -
+$commit = $body | & $velto --port $port transaction - | ConvertFrom-Json
+@{revision=$commit.result.revision} | ConvertTo-Json | & $velto --port $port undo -
+```
+
+- **操作。** 读取各参数的 `edit.actions`。版本 1 的 `insert_point` 和 `move_point` 接受完整的 `point` 对象，`remove_point` 接受已有的 `id`，`move_item` 接受已有的 `id` 和从零开始的目标位置 `position`。插入时按 x 排序。移动时不能越过相邻点。每一步的结果都必须有效。同一批次中可以用 `set_parameter` 替换完整曲线、模块顺序或修改标准参数值。
+- **绑定。** 复制对应地址的 `edit.version` 和 `edit.binding_id`。标识涵盖实例、插件类、插件版本、状态版本、模块指纹（如有）、适配器身份和当前字段能力。`edit` 缺失或为空时不提供结构化操作。过期标识会返回 `denied`。绑定变化后请重新读取描述。标识匹配本身不授予权限。脚本查询字段需同时具备 `project.read` 和 `plugins.read`，提交或预览编辑需同时具备 `project.write` 和 `plugins.write`。Python 的 `tx.edit_plugin_parameter` 和 JavaScript 的 `client.editPluginParameter` 使用相同字段。
+- **手势。** 使用同一初始修订号预览每个方案。每次预览都从已保存的值开始。取消时直接丢弃方案，松手时只提交一次最终改动。发生编辑冲突后需重新读取。若一批操作结束时所有值都回到起点，则保留原始字节和重做历史。
+- **验证。** 模拟适配器只替换 `Velto.MockState/1` 中选定的记录。未知记录和控制器状态流逐字节保持不变。预览和提交都在独立实例中恢复状态，比较两份状态流，并复核目标值和绑定。失败时当前实例、工程和历史均保持原样。要测试停用，可在另一个设置了相同变量的终端运行 `python -I -S $tool --root $store disable demo.state`。运行中的绑定会降级为只读的 ParamID 42。撤销可恢复已保存的字节，不会授予写权限。
 
 ## 禁用、更新、启用和撤销注册
 

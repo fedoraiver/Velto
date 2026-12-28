@@ -111,23 +111,52 @@ export type Clip = Placement & { line: number; notes: Note[] } & (
   | { media?: never; pattern: string; pattern_line: number }
 );
 
-export type ParameterValue = number | boolean | FadeShape | readonly EnvelopePoint[];
+export interface PluginCurvePoint { id: string; x: number; y: number }
+export type PluginParameterChange =
+  | { action: "insert_point" | "move_point"; point: PluginCurvePoint }
+  | { action: "remove_point"; id: string }
+  | { action: "move_item"; id: string; position: number };
+export interface PluginParameterEdit {
+  address: string;
+  version: 1;
+  binding_id: string;
+  change: PluginParameterChange;
+}
+export type ParameterValue = number | boolean | string | readonly EnvelopePoint[]
+  | readonly PluginCurvePoint[] | readonly string[];
 
 export interface Parameter {
   address: string;
-  track: string;
+  track?: string;
+  instance_id?: string;
+  plugin_id?: string;
+  class_id?: string;
+  module_id?: string | null;
+  adapter_id?: string | null;
+  sha256?: string | null;
+  version?: number;
+  provider?: string;
+  source?: number | string;
+  param_id?: number | null;
+  state_version?: number;
+  plugin_version?: string;
+  adapter_version?: string | null;
+  fingerprint?: string | null;
+  fallback?: string | null;
+  edit?: { version: 1; binding_id: string; actions: PluginParameterChange["action"][] } | null;
   send?: string;
   clip?: string;
   media_id?: string;
-  key: "gain" | "pan" | "mute" | "solo" | "gain_db" | "reverse"
-    | "fade_in_seconds" | "fade_out_seconds" | "fade_in_shape" | "fade_out_shape"
-    | "offset_seconds" | "duration_seconds" | "envelope";
-  unit: "dB" | "normalized" | "boolean" | "seconds" | "index" | "seconds,dB";
-  type: "number" | "boolean" | "enum" | "array";
-  choices?: FadeShape[];
+  key: string;
+  unit: string | null;
+  type: "number" | "integer" | "boolean" | "enum" | "array" | "string" | "curve";
+  choices?: string[];
   min: number | null;
   max: number | null;
   value: ParameterValue;
+  readable?: boolean;
+  realtime?: boolean;
+  undoable?: boolean;
   writable: boolean;
   automatable: boolean;
 }
@@ -307,6 +336,11 @@ export type Topic = "project" | "track" | "note" | "media" | "clip" | "selection
   | "focus" | "action" | "settings" | "export" | "registry" | "ui";
 
 export interface Capabilities {
+  plugin_parameters: {
+    version: number; binding: string; address: string; types: string[]; max_edits: number;
+    read: string[]; write: string[];
+    edit: { operation: "edit_plugin_parameter"; version: 1 };
+  };
   version: number;
   permissions: string[];
   topics: Topic[];
@@ -470,6 +504,7 @@ export type Edit =
   | ({ op: "edit_media" } & MediaEdit)
   | ({ op: "edit_clip" } & ClipEdit)
   | PluginDeviceEdit
+  | ({ op: "edit_plugin_parameter" } & PluginParameterEdit)
   | { op: "edit_curves"; changes: CurveChange[] }
   | RoutingEdit
   | { op: "set_tempo"; tempo: number }
@@ -571,6 +606,7 @@ export interface VeltoClient {
     revision: number; parameter: Parameter; beat: number | null; value: ParameterValue;
   }>;
   setParameter(revision: number, address: string, value: ParameterValue, recordAt?: number): Promise<Session>;
+  editPluginParameter(revision: number, edit: PluginParameterEdit): Promise<Commit>;
   listPluginDevices(): Promise<PluginDevices>;
   editPluginDevice(revision: number, edit: PluginDeviceChange): Promise<Commit & { instance_id: string }>;
   previewTransaction(revision: number, edits: readonly Edit[]): Promise<Preview>;

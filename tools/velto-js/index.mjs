@@ -191,6 +191,10 @@ class Client {
     return this.#request("set_parameter", { revision, address, value, record_at: recordAt });
   }
 
+  editPluginParameter(revision, { address, version, binding_id, change }) {
+    return this.#request("edit_plugin_parameter", { revision, address, version, binding_id, change });
+  }
+
   convertTime(position) {
     return this.#request("convert_time", position);
   }

@@ -196,6 +196,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `set_track` | `revision, track, mute?, solo?, gain?, pan?` | Supply at least one mix setting for the track ID. Use Booleans for `mute` and `solo`, −90 to +12 dB for `gain`, and −1 to 1 for `pan`. |
 | `get_parameter` | `address, beat?` | Return `revision`, the `parameter` descriptor, `beat` and `value`. Only tracks accept a beat. |
 | `set_parameter` | `revision, address, value, record_at?` | Set a writable track or bound plugin value. Only track gain and pan accept `record_at` to record a point and preserve the base value. |
+| `edit_plugin_parameter` | `revision, address, version, binding_id, change` | [Edit a simulated curve point or module order](adapters.md) by stable ID. Copy `version` and `binding_id` from the field's `edit` descriptor. |
 | `edit_automation` | `revision, address, action, point_id?, beat?, value?, curve?` | Use `add`, `update` or `delete` on a gain or pan point. |
 | `edit_curves` | `revision, changes` | Apply source and instance edits together in one undo step. |
 | `sample_curve` | `address, beat?, note_id?` | Read the native value, domain, position and active instance. Use a note occurrence ID for velocity. |
@@ -356,7 +357,7 @@ Send a whole stroke as one sorted array. Begin at `start` and stay below `end`, 
 
 Follow the [adapter example](adapters.md) to launch the engine with `--adapter-fixture store match.json` on a project copy. This explicitly binds one simulated instance. Query `{"entity":"parameters","filter":{"instance_id":"fx"}}` and pass the returned address, such as `plugin:fx:mix`, to `get_parameter` or `set_parameter`. Unbound placeholders grant no access. No plugin code runs.
 
-Both track and plugin rows report descriptor `version`, `provider`, `source`, `type`, `unit`, `min`, `max`, `choices`, `readable`, `writable`, `automatable`, `realtime` and `undoable`. Use the current row to choose a value. A plugin transaction or preview accepts up to 128 `set_parameter` edits for one instance only. Submit other edits separately. Each changed batch adds one [project history](plugin-history.md) entry.
+Both track and plugin rows report descriptor `version`, `provider`, `source`, `type`, `unit`, `min`, `max`, `choices`, `readable`, `writable`, `automatable`, `realtime` and `undoable`. Use the current row to choose a value. A plugin transaction or preview accepts up to 128 `set_parameter` and `edit_plugin_parameter` edits for one instance. Submit other edits separately. For a drag, send the proposed changes to `preview_transaction` against the original revision and call `transaction` once on release. Each changed batch adds one [project history](plugin-history.md) entry.
 
 ### Editing the arrangement and routing audio
 
@@ -448,7 +449,7 @@ Use **Actions** or the API to edit a placement without opening the original file
 
 ### Previewing and committing a batch
 
-Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Supported operations are `edit_note`, `edit_clip`, `edit_track`, `edit_routing`, `edit_media`, `edit_time_map`, `persist_project_id`, `set_track`, `set_parameter`, `edit_automation`, `edit_curves`, and `set_tempo`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
+Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Arrangement batches support `edit_note`, `edit_clip`, `edit_track`, `edit_routing`, `edit_media`, `edit_time_map`, `persist_project_id`, `set_track`, `set_parameter`, `edit_automation`, `edit_curves`, and `set_tempo`. Use a separate batch for [one plugin's parameters](adapters.md) or a single `edit_plugin_device`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
 
 On the example copy, preview a velocity edit and a pan adjustment together.
 

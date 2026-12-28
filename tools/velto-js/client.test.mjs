@@ -166,6 +166,18 @@ test("curve samples preserve the note occurrence or project beat", async t => {
   client.close();
 });
 
+test("structured plugin edits forward version, binding and stable IDs", async t => {
+  const { client, socket } = await socketFixture(t);
+  const edit = { address: "plugin:fx:modules.order", version: 1, binding_id: "test",
+    change: { action: "move_item", id: "a", position: 0 } };
+  const reply = client.editPluginParameter(8, { ...edit, revision: 1, op: "other" });
+  await Promise.resolve();
+  assert.deepEqual(socket.sent, [{ op: "edit_plugin_parameter", revision: 8, ...edit }]);
+  socket.reply('{"ok":true,"result":{"revision":9,"count":1}}');
+  assert.equal((await reply).revision, 9);
+  client.close();
+});
+
 test("offline devices use explicit commands and the caller revision", async t => {
   const { client, socket } = await socketFixture(t);
   const page = client.listPluginDevices();
