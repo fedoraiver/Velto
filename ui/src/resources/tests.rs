@@ -1,14 +1,71 @@
-//! In-memory egui events and recorded wire shapes only. No engine, files or devices.
+//! In-memory egui events. Only the ignored integration test needs a private engine.
 use super::*;
 use crate::{
     Desktop, Studio,
     layout::{Op, Panel, Side},
 };
 
+#[derive(Default)]
 struct StudioTest {
     ctx: Context,
     studio: Studio,
     labels: Vec<(String, Pos2)>,
+}
+
+#[test]
+#[ignore = "python tools/resource_pool_tests.py --gui supplies a private engine"]
+fn live_resource_manager() {
+    use crate::{Remote, editor::live_tests::wait_for};
+
+    let port = std::env::var("VELTO_RESOURCE_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let remote = Remote::start(port);
+    let mut t = StudioTest::default();
+    wait_for(&mut t.studio, &remote, |s| s.doc.is_some());
+    let doc = t.studio.doc.as_ref().unwrap();
+    assert_eq!(doc.file, std::env::var("VELTO_RESOURCE_PROJECT").unwrap());
+    let revision = doc.revision;
+    t.studio.desktop.workspace.root = None;
+    t.studio.desktop.workspace.apply(Op::Show(Panel::Resources));
+
+    // Use the desktop's ticketed request channel and the engine's own catalog.
+    let send = |t: &mut StudioTest, request| {
+        remote
+            .resources(t.studio.resources.ticket, request)
+            .unwrap();
+        wait_for(&mut t.studio, &remote, |s| s.resources.pending.is_none());
+        assert_eq!(t.studio.resources.error, None);
+    };
+    let list = t.frame(vec![]).unwrap();
+    send(&mut t, list);
+    for label in [
+        "Show Unused",
+        "Purge Unused Data…",
+        "Force · include history",
+    ] {
+        let request = t.click(label).unwrap();
+        send(&mut t, request);
+    }
+    assert!(t.click("Confirm purge").is_none());
+    assert!(t.has("Affected history · redo:1") && t.has("Candidate · take"));
+    assert!(t.click("Cancel").is_none());
+    assert!(t.click("Reuse…").is_none());
+    let reuse = t.click("Reuse").unwrap();
+    assert_eq!(reuse["id"], "media:take");
+    send(&mut t, reuse);
+    wait_for(&mut t.studio, &remote, |s| {
+        s.doc.as_ref().unwrap().revision == revision + 1
+    });
+    let refresh = t.frame(vec![]).unwrap();
+    send(&mut t, refresh);
+    let all = t.click("Show Unused").unwrap();
+    assert!(t.has("No matching resources"));
+    send(&mut t, all);
+    assert!(t.click("Find Users").is_none());
+    assert!(t.frame(vec![]).is_none());
+    assert!(t.has("keys / "));
 }
 
 fn item(kind: &str) -> Value {
