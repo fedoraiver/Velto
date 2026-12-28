@@ -5,6 +5,7 @@ mod format;
 mod i18n;
 mod identity;
 mod plugin_state;
+mod plugins;
 mod reload;
 mod scripts;
 mod session;
@@ -152,12 +153,19 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>, id: u64) {
 
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if args.len() == 1
+        && env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--vst3-probe"))
+    {
+        return plugins::probe_child();
+    }
     let mut port = DEFAULT_PORT;
     let mut file = None;
     let mut config = settings::default_path();
     let mut actions = None;
+    let mut vst3_dirs = Vec::new();
     let mut midi_ports = vec![];
-    const USAGE: &str = "velto-engine <project.velto> [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-midi ID]...\nvelto-engine --list-midi-ports";
+    const USAGE: &str = "velto-engine <project.velto> [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-midi ID]... [--vst3-dir directory]...\nvelto-engine --list-midi-ports";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -177,6 +185,8 @@ fn run() -> Result<(), String> {
                 return Ok(());
             }
             "--allow-midi" => midi_ports.push(args.next().ok_or(USAGE)?),
+            "--vst3-dir" => vst3_dirs
+                .push(std::path::absolute(args.next().ok_or(USAGE)?).map_err(|e| e.to_string())?),
             "--settings" => config = PathBuf::from(args.next().ok_or(USAGE)?),
             _ if file.is_none() && !arg.starts_with('-') => file = Some(PathBuf::from(arg)),
             _ => return Err(USAGE.into()),
@@ -207,6 +217,7 @@ fn run() -> Result<(), String> {
     );
     let mut session = session::Session::open(path, config);
     session.allow_midi_ports(midi_ports)?;
+    session.discovery.set_roots(vst3_dirs);
     if let Some(path) = actions {
         session.trust_actions(path)?;
     }

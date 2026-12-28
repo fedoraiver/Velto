@@ -1,0 +1,214 @@
+//! Window-local controls. Only the engine can ask for native scan permission.
+use crate::tr;
+use egui::{Button, CollapsingHeader, TextEdit, Ui};
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+use velto_protocol::plugins::{PluginCatalog, PluginModule, PluginSource};
+
+#[derive(Default)]
+pub struct Manager {
+    catalog: PluginCatalog,
+    query: String,
+    problems: bool,
+    next_poll: Option<Instant>,
+}
+
+impl Manager {
+    pub fn receive(&mut self, op: &str, reply: &Value) {
+        if !matches!(op, "list_plugins" | "discover_plugins" | "scan_plugin") {
+            return;
+        }
+        if reply["ok"] == true {
+            if let Ok(catalog) = serde_json::from_value::<PluginCatalog>(reply["result"].clone()) {
+                if catalog.busy {
+                    self.catalog.busy = true;
+                    self.catalog.error = None;
+                } else {
+                    self.catalog = catalog;
+                }
+            }
+        } else {
+            self.catalog.error = reply["error"].as_str().map(str::to_owned);
+            self.catalog.busy = reply["code"] == "busy";
+        }
+        self.next_poll = self
+            .catalog
+            .busy
+            .then(|| Instant::now() + Duration::from_millis(400));
+    }
+
+    pub fn draw(&mut self, ui: &mut Ui, zh: bool) -> Option<Value> {
+        let t = |s: &str| tr(zh, s);
+        let mut request = None;
+        let busy = self.catalog.busy;
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("VST3  /  Windows x64");
+            if ui
+                .add_enabled(!busy, Button::new(t("Discover plug-ins")))
+                .clicked()
+            {
+                request = Some(json!({"op":"discover_plugins"}));
+            }
+            if ui.button(t("Refresh list")).clicked() {
+                request = Some(json!({"op":"list_plugins"}));
+            }
+            if busy {
+                ui.spinner();
+                ui.label(t("Waiting for approval or scan results"));
+            }
+        });
+        ui.weak(t(
+            "Discovery reads files only. Scanning a module runs its code after local confirmation.",
+        ));
+        if let Some(error) = &self.catalog.error {
+            ui.colored_label(ui.visuals().warn_fg_color, error);
+        }
+        let modules = &self.catalog.modules;
+        if self.catalog.discovered {
+            let count: usize = modules.iter().map(|m| m.classes.len()).sum();
+            let issues = modules.iter().filter(|m| m.error.is_some()).count();
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    TextEdit::singleline(&mut self.query)
+                        .desired_width(175.)
+                        .hint_text(t("Find name, path or class ID")),
+                );
+                ui.label(format!("{count} {}", t("processors")));
+                ui.toggle_value(&mut self.problems, format!("{} ({issues})", t("Problems")));
+            });
+            if modules.is_empty() {
+                ui.label(t("No VST3 modules found"));
+            }
+        }
+        let filter = self.query.trim().to_lowercase();
+        let matches = |s: &str| s.to_lowercase().contains(&filter);
+        for m in modules {
+            if self.problems && m.error.is_none() {
+                continue;
+            }
+            if !filter.is_empty()
+                && !matches(&m.path)
+                && !m
+                    .classes
+                    .iter()
+                    .any(|c| matches(&c.name) || matches(&c.vendor) || matches(&c.cid))
+                && !m.duplicates.iter().any(|id| matches(id))
+            {
+                continue;
+            }
+            ui.separator();
+            if row(ui, m, busy, zh) {
+                request = Some(json!({"op":"scan_plugin","id":m.id,"fingerprint":m.fingerprint}));
+            }
+        }
+        if request.is_none() && self.next_poll.is_some_and(|at| at <= Instant::now()) {
+            self.next_poll = Some(Instant::now() + Duration::from_secs(2));
+            request = Some(json!({"op":"list_plugins"}));
+        }
+        request
+    }
+}
+
+fn row(ui: &mut Ui, m: &PluginModule, busy: bool, zh: bool) -> bool {
+    let t = |s: &str| tr(zh, s);
+    let title = m.path.rsplit(['\\', '/']).next().unwrap_or(&m.path);
+    let label = match m.source {
+        PluginSource::File => "File",
+        PluginSource::ModuleInfo => "Metadata",
+        PluginSource::Factory => "Factory",
+        PluginSource::Cache => "Cached result",
+    };
+    let mut scan = false;
+    ui.push_id(&m.id, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if m.fingerprint.is_some() {
+                let action = if matches!(m.source, PluginSource::Factory | PluginSource::Cache) {
+                    "Rescan…"
+                } else {
+                    "Scan…"
+                };
+                scan = ui.add_enabled(!busy, Button::new(t(action))).clicked();
+            }
+            ui.strong(title).on_hover_text(&m.path);
+            ui.weak(t(label));
+        });
+        if let Some(e) = &m.error {
+            ui.colored_label(ui.visuals().warn_fg_color, e);
+        }
+        let names = m
+            .classes
+            .iter()
+            .take(2)
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let heading = if m.classes.len() > 2 {
+            format!("{names}  +{}", m.classes.len() - 2)
+        } else if names.is_empty() {
+            t("Details")
+        } else {
+            names
+        };
+        CollapsingHeader::new(heading)
+            .id_salt("details")
+            .show(ui, |ui| {
+                ui.label(&m.path);
+                if let Some(hash) = &m.fingerprint {
+                    ui.monospace(format!("SHA-256  {hash}"));
+                }
+                for c in &m.classes {
+                    ui.label(format!("{}  ·  {}", c.name, c.vendor));
+                    ui.monospace(&c.cid);
+                }
+                for id in &m.duplicates {
+                    ui.weak(format!("{}  ·  {id}", t("Duplicate class")));
+                }
+            });
+    });
+    scan
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Document, Studio, editor::live_tests::click};
+    use egui::Context;
+
+    #[test]
+    fn plug_in_controls_send_only_public_requests() {
+        let ctx = Context::default();
+        let mut studio = Studio {
+            doc: Some(Box::new(Document {
+                file: "mock.velto".into(),
+                revision: 1,
+                project: None,
+                source: String::new(),
+                error: None,
+            })),
+            ..Default::default()
+        };
+        studio.settings.open = true;
+        assert!(click(&ctx, &mut studio, 0, "Plug-ins").is_none());
+        assert_eq!(
+            click(&ctx, &mut studio, 0, "Discover plug-ins"),
+            Some(json!({"op":"discover_plugins"}))
+        );
+        studio.settings.plugins.receive(
+            "list_plugins",
+            &json!({"ok":true,"result":{
+                "busy":false,"discovered":true,"error":null,"modules":[{
+                    "id":"module","fingerprint":"digest","source":"file","path":"Fixture.vst3",
+                    "classes":[],"duplicates":[],"error":null
+                }]
+            }}),
+        );
+        assert_eq!(
+            click(&ctx, &mut studio, 0, "Scan…"),
+            Some(json!({"op":"scan_plugin","id":"module","fingerprint":"digest"}))
+        );
+        assert_eq!(
+            click(&ctx, &mut studio, 0, "Refresh list"),
+            Some(json!({"op":"list_plugins"}))
+        );
+    }
+}

@@ -153,6 +153,9 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `unsubscribe_events` | `subscription` | 取消订阅。 |
 | `get` | 无 | `revision`、事件游标 `cursor`、`document`、`status`、`settings`、`settings_file` 和 `settings_error` |
 | `get_settings` | 无 | 读取本机配置 `settings`、实际路径 `settings_file` 和诊断 `settings_error` |
+| `list_plugins` | 无 | 读取 [VST3 插件查找](plugin-discovery.zh.md)结果和任务状态 |
+| `discover_plugins` | 无 | 刷新 Windows x64 VST3 文件元数据和缓存结果。访问默认目录需要在本机授权 |
+| `scan_plugin` | `id, fingerprint` | 请求重新枚举单个模块的工厂。每次扫描都需要在本机确认 |
 | `set_settings` | `language?, desktop?` | 可以设置语言（`"en"` 或 `"zh"`）、替换整个桌面偏好对象，或同时修改两项。返回与 `get_settings` 相同的字段 |
 | `new_project` | `revision, path` | 新建一份 16 小节的工程并切换到该工程 |
 | `open_project` | `revision, path` | 校验并打开已有工程，所有已连接的客户端一起切换 |

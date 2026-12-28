@@ -12,6 +12,8 @@ mod engine {
     pub mod i18n;
     pub mod identity;
     pub mod plugin_state;
+    #[allow(unused_imports)]
+    pub mod plugins;
     pub mod reload;
     pub mod scripts;
     pub mod settings;

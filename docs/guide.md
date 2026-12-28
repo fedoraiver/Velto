@@ -153,6 +153,9 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `unsubscribe_events` | `subscription` | Release a subscription. |
 | `get` | None | Returns `revision`, the event `cursor`, `document`, `status`, `settings`, `settings_file`, and `settings_error`. |
 | `get_settings` | None | Returns the current `settings`, the active path in `settings_file`, and any diagnostic in `settings_error`. |
+| `list_plugins` | None | Read [VST3 discovery](plugin-discovery.md) results and job status. |
+| `discover_plugins` | None | Refresh Windows x64 VST3 file metadata and cached results. Default folders require local approval. |
+| `scan_plugin` | `id, fingerprint` | Request a fresh factory scan of one module. Each scan requires local confirmation. |
 | `set_settings` | `language?, desktop?` | Set the language (`"en"` or `"zh"`), replace the desktop preferences object, or both. Returns the same fields as `get_settings`. |
 | `new_project` | `revision, path` | Create and switch to a new 16-bar project. |
 | `open_project` | `revision, path` | Validate and open an existing project for all connected clients. |

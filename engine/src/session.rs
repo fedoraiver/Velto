@@ -61,6 +61,7 @@ enum Change {
 }
 
 pub struct Session {
+    pub(crate) discovery: crate::plugins::Manager,
     settings: SettingsStore,
     automation: automation::Runtime,
     export: exports::Queue,
@@ -89,6 +90,7 @@ impl Session {
             .unwrap_or_default()
             .as_micros() as u64;
         let mut session = Self {
+            discovery: Default::default(),
             settings,
             automation: Default::default(),
             export: Default::default(),
@@ -119,6 +121,7 @@ impl Session {
         reload::read_text(&self.path, String::new())
     }
     pub fn poll(&mut self) {
+        self.discovery.poll();
         self.poll_exports();
         self.poll_midi_ports();
         self.settings.poll();
@@ -467,6 +470,13 @@ impl Session {
             DisconnectMidiPort { port } => return self.disconnect_midi_port(&port),
             ReadMidiEvents { since, limit } => {
                 return self.ports.events(since, limit.unwrap_or(128));
+            }
+            ListPlugins {} => return Ok(self.discovery.list()),
+            DiscoverPlugins {} => return self.discovery.start(None, client, &self.settings),
+            ScanPlugin { id, fingerprint } => {
+                return self
+                    .discovery
+                    .start(Some((id, fingerprint)), client, &self.settings);
             }
             GetSettings {} => return Ok(self.settings.describe()),
             OpenProject { revision, path } => {

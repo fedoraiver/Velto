@@ -1,0 +1,283 @@
+//! Windows VST3 discovery is opt-in and independent of project, script and layout state.
+mod discovery;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod windows;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use windows::probe_child;
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+mod windows {
+    use super::*;
+    pub(super) fn confirm(_: Lang, _: Option<&PluginModule>) -> bool {
+        false
+    }
+    pub(super) fn default_roots() -> Vec<PathBuf> {
+        Vec::new()
+    }
+    pub(super) fn probe(_: &Path, _: &str) -> Result<Scan, String> {
+        Err("VST3 discovery requires Windows x64".into())
+    }
+}
+
+use crate::{i18n::Lang, settings::SettingsStore};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    fs::File,
+    io::{BufReader, Read},
+    path::{Path, PathBuf},
+    thread::{self, JoinHandle},
+};
+use velto_protocol::plugins::{PluginCatalog, PluginClass, PluginModule, PluginSource};
+
+const PROCESSOR: &str = "Audio Module Class";
+const MAX_CLASSES: usize = 4096;
+
+fn valid(class: &PluginClass) -> bool {
+    class.cid.len() == 32
+        && class.cid.bytes().all(|b| b.is_ascii_hexdigit())
+        && class.cid != "00000000000000000000000000000000"
+        && !class.name.trim().is_empty()
+        && class.name.len() <= 256
+        && class.vendor.len() <= 256
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Scan {
+    classes: Vec<PluginClass>,
+    discardable: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Cached {
+    fingerprint: String,
+    result: Result<Scan, String>,
+}
+
+struct Cache(PathBuf);
+
+impl Cache {
+    fn apply(&self, module: &mut PluginModule) {
+        let Some(hash) = &module.fingerprint else {
+            return;
+        };
+        let Ok(file) = File::open(self.0.join(&module.id)) else {
+            return;
+        };
+        let Ok(entry) =
+            serde_json::from_reader::<_, Cached>(BufReader::new(file.take(4 * 1024 * 1024)))
+        else {
+            return;
+        };
+        if &entry.fingerprint != hash {
+            return;
+        }
+        match &entry.result {
+            Ok(scan)
+                if scan.discardable
+                    || scan.classes.len() > MAX_CLASSES
+                    || !scan.classes.iter().all(valid) =>
+            {
+                return;
+            }
+            Err(e) if e.len() > 1024 => return,
+            _ => (),
+        }
+        install(module, entry.result, PluginSource::Cache);
+    }
+
+    fn save(&self, id: &str, entry: &Cached) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.0)?;
+        let path = self.0.join(id);
+        if entry.result.as_ref().is_ok_and(|s| s.discardable) {
+            return match std::fs::remove_file(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            };
+        }
+        let mut file = tempfile::NamedTempFile::new_in(&self.0)?;
+        serde_json::to_writer(&mut file, entry)?;
+        file.persist(path)?;
+        Ok(())
+    }
+}
+
+fn install(module: &mut PluginModule, scan: Result<Scan, String>, source: PluginSource) {
+    module.source = source;
+    match scan {
+        Ok(scan) => {
+            module.classes = scan.classes;
+            module.error = None;
+        }
+        Err(e) => {
+            module.classes.clear();
+            module.error = Some(e);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Manager {
+    roots: Vec<PathBuf>,
+    catalog: PluginCatalog,
+    job: Option<JoinHandle<PluginCatalog>>,
+}
+
+impl Manager {
+    pub fn set_roots(&mut self, roots: Vec<PathBuf>) {
+        self.roots = roots;
+    }
+
+    pub fn poll(&mut self) {
+        if self.job.as_ref().is_some_and(|job| job.is_finished()) {
+            match self.job.take().unwrap().join() {
+                Ok(catalog) => self.catalog = catalog,
+                Err(_) => self.catalog.error = Some("Plug-in discovery worker failed".into()),
+            }
+        }
+    }
+
+    pub fn list(&self) -> Value {
+        if self.job.is_some() {
+            return json!(PluginCatalog {
+                busy: true,
+                discovered: self.catalog.discovered,
+                ..Default::default()
+            });
+        }
+        // Keep originals intact so removing a winner restores the next copy.
+        let mut view = self.catalog.clone();
+        let mut seen = HashSet::new();
+        for source in [
+            PluginSource::Factory,
+            PluginSource::Cache,
+            PluginSource::ModuleInfo,
+        ] {
+            for module in view.modules.iter_mut().filter(|m| m.source == source) {
+                module.classes.retain_mut(|class| {
+                    class.cid.make_ascii_uppercase();
+                    if seen.insert(class.cid.clone()) {
+                        true
+                    } else {
+                        module.duplicates.push(class.cid.clone());
+                        false
+                    }
+                });
+            }
+        }
+        json!(view)
+    }
+
+    pub fn start(
+        &mut self,
+        request: Option<(String, String)>,
+        client: &str,
+        settings: &SettingsStore,
+    ) -> Result<Value, (&'static str, String)> {
+        self.start_with(request, client, settings, windows::confirm)
+    }
+
+    fn start_with(
+        &mut self,
+        request: Option<(String, String)>,
+        client: &str,
+        settings: &SettingsStore,
+        confirm: fn(Lang, Option<&PluginModule>) -> bool,
+    ) -> Result<Value, (&'static str, String)> {
+        if !cfg!(all(windows, target_arch = "x86_64")) {
+            return Err(("unsupported", "VST3 discovery requires Windows x64".into()));
+        }
+        if self.job.is_some() {
+            return Err(("busy", "A plug-in discovery job is already running".into()));
+        }
+        let consent = request.is_some() || (self.roots.is_empty() && !self.catalog.discovered);
+        // Client labels only suppress prompts. No label can stand in for local consent.
+        if consent && !matches!(client, "gui" | "cli") {
+            return Err((
+                "denied",
+                "Use the local plug-in manager to request permission".into(),
+            ));
+        }
+        let target = if let Some((id, hash)) = request {
+            let index = self
+                .catalog
+                .modules
+                .iter()
+                .position(|m| m.id == id && m.fingerprint.as_ref() == Some(&hash))
+                .ok_or_else(|| {
+                    (
+                        "invalid",
+                        "Unknown or stale VST3 module. Discover again.".to_owned(),
+                    )
+                })?;
+            Some((index, hash))
+        } else {
+            None
+        };
+        let roots = self.roots.clone();
+        let mut catalog = if target.is_some() {
+            self.catalog.clone()
+        } else {
+            PluginCatalog::default()
+        };
+        let cache = Cache(settings.path().with_extension("vst3-cache-v1"));
+        let lang = settings.language();
+        self.job = Some(
+            thread::Builder::new()
+                .name("vst3-discovery".into())
+                .spawn(move || {
+                    catalog.error = None;
+                    let selected = target.as_ref().map(|(index, _)| &catalog.modules[*index]);
+                    if consent && !confirm(lang, selected) {
+                        catalog.error = Some("Local permission was not granted".into());
+                    } else if let Some((index, fingerprint)) = target {
+                        catalog.error = scan_one(
+                            &mut catalog.modules[index],
+                            &cache,
+                            fingerprint,
+                            windows::probe,
+                        )
+                        .err();
+                    } else {
+                        let roots = if roots.is_empty() {
+                            windows::default_roots()
+                        } else {
+                            roots
+                        };
+                        catalog = discovery::discover(&roots, &cache);
+                    }
+                    catalog
+                })
+                .map_err(|e| ("io", e.to_string()))?,
+        );
+        Ok(self.list())
+    }
+}
+
+fn scan_one(
+    module: &mut PluginModule,
+    cache: &Cache,
+    fingerprint: String,
+    probe: impl FnOnce(&Path, &str) -> Result<Scan, String>,
+) -> Result<(), String> {
+    let path = Path::new(&module.path);
+    let Some((_, _lock, current)) = discovery::open_binary(path)
+        .ok()
+        .filter(|(_, _, hash)| *hash == fingerprint)
+    else {
+        let error = "Module changed or is unavailable. Discover again.".to_owned();
+        module.fingerprint = None;
+        install(module, Err(error.clone()), PluginSource::File);
+        return Err(error);
+    };
+    let entry = Cached {
+        result: probe(path, &current),
+        fingerprint,
+    };
+    let saved = cache.save(&module.id, &entry);
+    install(module, entry.result, PluginSource::Factory);
+    saved.map_err(|e| format!("Cannot save VST3 cache: {e}"))
+}
+
+#[cfg(test)]
+mod tests;

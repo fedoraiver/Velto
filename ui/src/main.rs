@@ -11,6 +11,7 @@ mod keyboard;
 mod layout;
 mod midi_ports;
 mod panels;
+mod plugins;
 mod preferences;
 mod remote;
 mod steps;
@@ -49,6 +50,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/panels.zh-CN.json"),
             include_str!("../../assets/locales/time-map.zh-CN.json"),
             include_str!("../../assets/locales/midi-ports.zh-CN.json"),
+            include_str!("../../assets/locales/plugins.zh-CN.json"),
         ] {
             table.extend(
                 serde_json::from_str::<HashMap<String, String>>(text)
@@ -255,6 +257,7 @@ impl Studio {
                 Event::Automation(meta) => self.automation(meta),
                 Event::MidiPorts(ports) => self.settings.ports.update(ports),
                 Event::Offline(msg) => {
+                    self.settings.plugins = Default::default();
                     self.tap = Default::default();
                     self.settings.ports = Default::default();
                     self.extensions.clear_pending();
@@ -294,6 +297,7 @@ impl Studio {
                     if op == "edit_time_map" && reply["ok"] == true {
                         self.time_map = None;
                     }
+                    self.settings.plugins.receive(&op, &reply);
                     if op == "list_templates" && self.file_action == Some(Action::NewFromTemplate) {
                         self.template_ids =
                             serde_json::from_value(reply["result"]["templates"].clone()).ok();

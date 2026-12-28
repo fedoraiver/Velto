@@ -207,6 +207,23 @@ pub enum Command {
         #[schemars(range(min = 1, max = 256))]
         limit: Option<usize>,
     },
+    #[schemars(
+        description = "Read the local VST3 discovery job and processor catalog without accessing plug-in files. Poll until busy is false."
+    )]
+    ListPlugins {},
+    #[schemars(
+        description = "Refresh Windows x64 VST3 metadata and unchanged cache entries asynchronously. Never loads code. Default folders require local user consent."
+    )]
+    DiscoverPlugins {},
+    #[schemars(
+        description = "Request a fresh isolated factory scan for one discovered VST3 module. Requires one-time approval from the local user. Poll list_plugins for results."
+    )]
+    ScanPlugin {
+        #[schemars(description = "Module ID from list_plugins.")]
+        id: String,
+        #[schemars(description = "Exact binary SHA-256 from list_plugins.")]
+        fingerprint: String,
+    },
     #[schemars(description = "Get the current app settings.")]
     GetSettings {},
     #[schemars(
