@@ -242,6 +242,10 @@ $revision = (& $velto get | ConvertFrom-Json).result.revision
 '{"bar":4,"sample_rate":44100}' | & $velto convert_time -
 ```
 
+### Curve quantization previews
+
+The [quantization protocol](quantize.md) previews timing and native values independently, reports same-beat conflicts and supports fixed-grid resampling and stepped curves. These Rust calculations use the project's time map and leave the project unchanged.
+
 ### Tap tempo
 
 Click **TAP** beside the BPM value or press **T** once per quarter note. The estimate appears after two taps. Five evenly spaced taps 500 ms apart give 120 BPM. Click **Restart tapping** to clear the estimate, or **Apply** to set the tempo. Only a change to the project adds an undo step. You can rebind `velto.tap_tempo` under **Settings → Shortcuts** or add it under **Toolbar**.

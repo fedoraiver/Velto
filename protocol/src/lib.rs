@@ -4,6 +4,7 @@ pub mod keyboard;
 pub mod live;
 pub mod midi_ports;
 pub mod parameters;
+pub mod quantize;
 pub mod time_map;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
