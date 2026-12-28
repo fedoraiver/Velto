@@ -128,7 +128,12 @@ impl Preferences {
             .then(|| json!({"op":"set_settings","backups":policy}))
     }
 
-    pub fn layouts(&mut self, ui: &mut Ui, d: &mut Desktop) {
+    pub fn layouts(
+        &mut self,
+        ui: &mut Ui,
+        d: &mut Desktop,
+        windows: &mut crate::detached::Windows,
+    ) {
         let t = |s: &str| tr(self.zh, s);
         for (p, label) in [
             (Panel::Piano, "Compose"),
@@ -146,6 +151,7 @@ impl Preferences {
             ui.horizontal(|ui| {
                 if ui.button(name).clicked() {
                     d.workspace = layout.clone();
+                    windows.restore_layout();
                     ui.close();
                 }
                 if ui
@@ -174,8 +180,9 @@ impl Preferences {
             )
             .clicked()
         {
-            d.layouts
-                .insert(self.layout_name.trim().to_owned(), d.workspace.clone());
+            let mut layout = d.workspace.clone();
+            windows.snapshot(&mut layout.windows);
+            d.layouts.insert(self.layout_name.trim().to_owned(), layout);
             self.layout_name.clear();
             ui.close();
         }

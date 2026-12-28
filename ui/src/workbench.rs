@@ -446,7 +446,8 @@ impl Studio {
             });
         }
         widgets::menu(ui, Control::new(&theme, &t("Layout")).quiet(), |ui| {
-            self.settings.layouts(ui, &mut self.desktop)
+            self.settings
+                .layouts(ui, &mut self.desktop, &mut self.detached)
         });
         pending
     }

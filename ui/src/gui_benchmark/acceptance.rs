@@ -204,7 +204,9 @@ fn detached(zh: bool, locale: &str, pixels: &Option<Pixels>, snapshots: &mut Val
     Context::set_immediate_viewport_renderer(move |ctx, viewport| {
         let id = viewport.ids.this;
         assert_eq!(id, Panel::Piano.viewport());
-        assert_eq!(viewport.builder.inner_size, Some(size));
+        if let Some(initial_size) = viewport.builder.inner_size {
+            assert_eq!(initial_size, size);
+        }
         captured.replace(viewport.builder);
         let mut raw = input(id, size, dpi.get(), ctx.input(|i| i.time), focused.get());
         let info = raw.viewports.get_mut(&id).unwrap();
@@ -222,6 +224,7 @@ fn detached(zh: bool, locale: &str, pixels: &Option<Pixels>, snapshots: &mut Val
     });
     for active in [false, false, true, true] {
         focus.set(active);
+        h.tick += 6;
         assert!(h.frame(vec![], !active).command.is_none());
         let views = &h.studio.views;
         assert_eq!(views.len(), 2);

@@ -6,6 +6,7 @@ mod audio_recording;
 mod beat_grid;
 mod curves;
 mod custom_panels;
+mod detached;
 mod devices;
 mod editor;
 mod exports;
@@ -255,6 +256,7 @@ struct Studio {
     canvas: Canvas,
     curves: curves::Editor,
     dock: Interaction,
+    detached: detached::Windows,
     offline: Option<String>,
     notice: String,
     error: bool,
@@ -595,6 +597,7 @@ impl Studio {
         self.stamp_pending(ui.ctx(), "main");
         self.dock.overlay(ui, &t);
         let main_hints = std::mem::take(&mut self.extensions.hints);
+        self.detached.retain(&self.desktop.workspace.windows);
         for window in self.desktop.workspace.windows.clone() {
             let p = window.panel;
             let window_theme = self.desktop.theme.for_panel(p);
@@ -603,14 +606,11 @@ impl Studio {
             } else {
                 WindowLevel::Normal
             };
-            let mut build = icon::viewport()
+            let build = icon::viewport()
                 .with_title(format!("Velto  /  {}", p.title(zh, &self.desktop.panels)))
-                .with_inner_size(window.size)
                 .with_min_inner_size([245., if p == Panel::Transport { 86. } else { 168. }])
                 .with_window_level(level);
-            if let Some(pos) = window.pos {
-                build = build.with_position(pos);
-            }
+            let build = self.detached.prepare(ui.ctx(), &window, build);
             let mut dock_drop = None;
             ui.ctx()
                 .show_viewport_immediate(p.viewport(), build, |child, class| {
@@ -627,19 +627,8 @@ impl Studio {
                                 .windows
                                 .iter_mut()
                                 .find(|w| w.panel == p)
-                                && info.minimized != Some(true)
-                                && info.maximized != Some(true)
                             {
-                                if let Some(r) = info.inner_rect
-                                    && r.is_positive()
-                                {
-                                    w.size = r.size().round();
-                                }
-                                if let Some(r) = info.outer_rect
-                                    && r.min.is_finite()
-                                {
-                                    w.pos = Some(r.min.round());
-                                }
+                                self.detached.observe(w, i);
                             }
                         });
                         if let Some(a) = self.shortcut(child.ctx(), &doc, p, &window) {
