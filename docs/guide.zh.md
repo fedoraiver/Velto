@@ -185,6 +185,9 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `edit_automation` | `revision, address, action, point_id?, beat?, value?, curve?` | 对增益或声像的自动化点执行 `add`、`update` 或 `delete`。 |
 | `edit_curves` | `revision, changes` | 同时修改曲线源和实例，整批可一次撤销。 |
 | `sample_curve` | `address, beat?, note_id?` | 读取原生单位下的值、取值范围、位置和生效的实例。读取力度时用音符实例 ID。 |
+| `preview_curve_import` | `input, options?, targets?` | 预览[曲线文件、剪贴板文本或采样点对](curve-io.zh.md)，生成一批可交给 `edit_curves` 的修改。 |
+| `preview_curve_transform` | `transform` | 对原生单位的点做量化、重采样或阶梯化，检查同拍冲突和误差，不保存。 |
+| `export_curve` | `source, format, path?, interval?` | 用曲线源 ID 或直接传入的形状导出文本、新文件或可复用的笔刷。 |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | 新增、修改、复制或删除轨道。调整后的轨道位置从 0 起算。将输出设为 `@master` 可恢复直连主总线 |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?` | 新增、修改、复制、删除、裁剪或切分片段。通过 `target_track` 跨轨移动或复制。移调值为相对当前音高的半音数 |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | 在一个片段实例或共享音型中新增、修改、复制、删除或量化音符 |

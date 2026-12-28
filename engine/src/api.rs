@@ -120,6 +120,20 @@ pub enum Command {
     )]
     SampleCurve(CurveQuery),
     #[schemars(
+        description = "Preview quantize, resample or staircase on {id,x,y} points in project beats and native units. Returns points, conflicts, generated IDs, interpolation and maximum value error at input beats. No edits."
+    )]
+    PreviewCurveTransform {
+        transform: crate::model::curve_io::Transform,
+    },
+    #[schemars(
+        description = "Preview SVG paths, CSV, TXT, JSON, a Velto brush preset or point pairs. Supply text, a local file path or points. Inspect paths and conflicts, then submit revision and changes to edit_curves for one undo step. No project writes."
+    )]
+    PreviewCurveImport(Box<crate::model::curve_io::Import>),
+    #[schemars(
+        description = "Export a curve source ID or inline shape as SVG, CSV, TXT, JSON or a reusable Velto preset. Omit path for clipboard text or choose a new file. No project edits."
+    )]
+    ExportCurve(crate::model::curve_io::Export),
+    #[schemars(
         description = "Add, duplicate, delete or update a track. Omit track for add. Changes can rename, set color (#RRGGBB), choose a sound, route output or reorder at a zero-based position."
     )]
     EditTrack(TrackEdit),
@@ -700,10 +714,28 @@ mod tests {
             for key in args["required"].as_array().unwrap() {
                 let k = key.as_str().unwrap();
                 let property = &args["properties"][k];
+                assert!(property.is_object(), "Missing {name}.{k} schema");
+                // Structured inputs need a valid variant even in a minimal request.
+                match (name, k) {
+                    ("preview_curve_import", "input") => {
+                        request[k] = json!({"format":"points","points":[]});
+                        continue;
+                    }
+                    ("preview_curve_transform", "transform") => {
+                        request[k] = json!({"kind":"staircase","points":[]});
+                        continue;
+                    }
+                    ("export_curve", "source") => {
+                        request[k] = json!("shape");
+                        continue;
+                    }
+                    _ => {}
+                }
                 request[k] = match property["type"]
                     .as_str()
                     .or_else(|| property["anyOf"][0]["type"].as_str())
-                    .unwrap()
+                    .or_else(|| property["oneOf"][0]["type"].as_str())
+                    .unwrap_or_else(|| panic!("Missing type for {name}.{k}: {property}"))
                 {
                     "string" => property["enum"]
                         .get(0)

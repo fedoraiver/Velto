@@ -33,7 +33,7 @@ pub(super) fn check_destination(path: &Path) -> Outcome<()> {
     Ok(())
 }
 
-fn linked(metadata: &fs::Metadata) -> bool {
+pub(super) fn linked(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

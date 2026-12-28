@@ -2,6 +2,8 @@
 use super::super::{Outcome, Session};
 use super::*;
 use std::fs;
+#[path = "io_tests.rs"]
+mod io_tests;
 
 const SOURCE: &str = r#"velto 1 id song
 title "Shapes"
@@ -391,6 +393,27 @@ fn scripts_require_separate_read_and_write_grants_for_curves() {
         return _read("curve/sample", {"address":"midi:keys:1:cc:1","beat":5})
     if mode == "read":
         return [ctx.project.curves.sources[0].id, ctx.sample_curve("midi:keys:1:cc:1", beat=5).value]
+    if mode == "curve_io":
+        data = [dict(id=f"p{i}", x=i / 200, y=i / 200) for i in range(201)]
+        snapped = ctx.preview_curve_transform("quantize", data, y={"grid":{"kind":"levels","min":0,"max":1,"count":3}})
+        samples = ctx.preview_curve_transform("resample", snapped.points, interval={"kind":"beats","step":0.5})
+        steps = ctx.preview_curve_transform("staircase", samples.points)
+        proposal = ctx.preview_curve_import({"format":"points","points":[[p.x,p.y] for p in steps.points]})
+        text = ctx.export_curve(proposal.paths[0].source).text
+        brush = ctx.preview_curve_import({"format":"preset","text":text})
+        with ctx.transaction() as tx:
+            tx.edit_curves(brush.changes)
+        return [steps.interpolation, len(steps.points), brush.paths[0].source.id]
+    if mode == "curve_file":
+        return ctx.preview_curve_import({"format":"csv","path":"stroke.csv"}).paths[0].source.length
+    if mode == "curve_save":
+        return ctx.export_curve("rise", "csv", path="stroke.csv")
+    if mode == "curve_raw":
+        from velto_sdk import _read
+        return _read("curve/export", {"source":"rise","format":"csv","path":"forbidden.csv"})
+    if mode == "curve_denied":
+        from velto_sdk import _read
+        return _read("curve/transform", {"kind":"staircase","points":[]})
     if "project.read" not in ctx.capabilities:
         assert "project" not in ctx
     changes = [dict(action="update_instance", id="modulation", to=100)]
@@ -408,7 +431,9 @@ fn scripts_require_separate_read_and_write_grants_for_curves() {
     };
     let manifest = dir.path().join("actions.json");
     fs::write(&manifest,json!({"actions":[action("user.read",&["project.read"]),action("user.events",&["events.read"]),
-        action("user.write",&["project.write"]),action("user.invoke",&["project.write","actions.invoke"])]}).to_string()).unwrap();
+        action("user.write",&["project.write"]),action("user.invoke",&["project.write","actions.invoke"]),
+        action("user.io",&["project.read","project.write","actions.invoke"]),
+        action("user.files",&["project.read","files.read","files.write","actions.invoke"])]}).to_string()).unwrap();
     s.trust_actions(manifest).unwrap();
     let invoke = |s: &mut Session, id: &str, mode: &str, preview: bool| {
         let r = run(
@@ -430,6 +455,41 @@ fn scripts_require_separate_read_and_write_grants_for_curves() {
         }
     };
     let read = invoke(&mut s, "user.read", "read", false);
+    let proposal = invoke(&mut s, "user.io", "curve_io", true);
+    assert_eq!(
+        proposal["result"],
+        json!(["hold", 3, "shape_1"]),
+        "{proposal}"
+    );
+    assert_eq!(proposal["edits"][0]["op"], "edit_curves");
+    assert_eq!(
+        invoke(&mut s, "user.io", "curve_save", false)["code"],
+        "denied"
+    );
+    assert_eq!(
+        invoke(&mut s, "user.files", "curve_save", true)["code"],
+        "invalid"
+    );
+    assert!(!dir.path().join("stroke.csv").exists());
+    for (action, mode) in [
+        ("user.io", "curve_file"),
+        ("user.files", "curve_raw"),
+        ("user.events", "curve_denied"),
+    ] {
+        let task = invoke(&mut s, action, mode, false);
+        assert!(
+            task["error"]
+                .as_str()
+                .unwrap()
+                .contains("permission denied"),
+            "{task}"
+        );
+    }
+    assert!(!dir.path().join("forbidden.csv").exists());
+    let saved = invoke(&mut s, "user.files", "curve_save", false);
+    assert_eq!(saved["state"], "completed", "{saved}");
+    let loaded = invoke(&mut s, "user.files", "curve_file", false);
+    assert_eq!(loaded["result"], 2., "{loaded}");
     assert_eq!(read["result"], json!(["rise", 65.]), "{read}");
     assert!(
         invoke(&mut s, "user.events", "raw", false)["error"]

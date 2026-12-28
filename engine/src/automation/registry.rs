@@ -85,6 +85,9 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "edit_automation"
                 | "edit_curves"
                 | "sample_curve"
+                | "preview_curve_import"
+                | "preview_curve_transform"
+                | "export_curve"
                 | "undo"
                 | "redo"
                 | "validate"
@@ -134,7 +137,7 @@ pub(in crate::session) fn builtin() -> Catalog {
             "export_wav" | "queue_exports" | "cancel_export" | "retry_export" => {
                 ("File", "exports.write", "external")
             }
-            "new_project" | "open_project" | "save_copy" | "export_midi" => {
+            "new_project" | "open_project" | "save_copy" | "export_midi" | "export_curve" => {
                 ("File", "files.write", "external")
             }
             "set_settings" => ("Settings", "settings.write", "external"),
@@ -144,7 +147,8 @@ pub(in crate::session) fn builtin() -> Catalog {
             _ => ("Read", "project.read", "none"),
         };
         let permissions = match op {
-            "save_template" => vec![permission, "project.read"],
+            "save_template" | "export_curve" => vec![permission, "project.read"],
+            "preview_curve_import" => vec![permission, "files.read"],
             "new_from_template" => vec![permission, "templates.read"],
             _ => vec![permission],
         };

@@ -185,6 +185,9 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `edit_automation` | `revision, address, action, point_id?, beat?, value?, curve?` | Use `add`, `update` or `delete` on a gain or pan point. |
 | `edit_curves` | `revision, changes` | Apply source and instance edits together in one undo step. |
 | `sample_curve` | `address, beat?, note_id?` | Read the native value, domain, position and active instance. Use a note occurrence ID for velocity. |
+| `preview_curve_import` | `input, options?, targets?` | Preview [curve files, clipboard text or sample pairs](curve-io.md) and prepare one `edit_curves` batch. |
+| `preview_curve_transform` | `transform` | Quantize, resample or step native points. Inspect same-beat conflicts and errors without saving. |
+| `export_curve` | `source, format, path?, interval?` | Export a source ID or inline shape as text, a new file or a reusable brush. |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | Add, update, duplicate, or delete a track. The final track position is zero-based. Use `@master` to restore direct master output. |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?` | Add, update, duplicate, delete, trim or split a clip. Move or copy across tracks with `target_track`. Apply relative transposition in semitones. |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | Add, update, duplicate, delete, or quantize notes in one placement or the shared pattern. |
