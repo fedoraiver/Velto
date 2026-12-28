@@ -54,38 +54,63 @@ impl Preview {
         }
     }
 
-    pub fn controls(
+    pub fn press(button: Response, pending: &mut Option<Value>) {
+        if !button.enabled() {
+            return;
+        }
+        if (button.is_pointer_button_down_on() && button.ctx.input(|i| i.pointer.primary_pressed()))
+            || (button.clicked()
+                && button
+                    .ctx
+                    .input(|i| !i.pointer.primary_released() || i.pointer.primary_pressed()))
+        {
+            *pending = Some(tap());
+        }
+    }
+
+    pub fn current(&self, revision: u64) -> Option<&Value> {
+        let (at, preview) = self.latest.as_ref()?;
+        (preview["revision"] == revision && at.elapsed().as_secs() < 30).then_some(preview)
+    }
+
+    pub fn confirmation(&self, ui: &mut Ui, zh: bool, revision: u64, pending: &mut Option<Value>) {
+        self.show_confirmation(ui, zh, revision, pending, None);
+    }
+
+    pub fn show_confirmation(
         &self,
         ui: &mut Ui,
         zh: bool,
         revision: u64,
         pending: &mut Option<Value>,
-        tooltip: String,
+        theme: Option<&theme::Theme>,
     ) {
-        let button = ui.button(tr(zh, "TAP")).on_hover_text(tooltip);
-        if (button.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()))
-            || (button.clicked()
-                && ui.input(|i| !i.pointer.primary_released() || i.pointer.primary_pressed()))
-        {
-            *pending = Some(tap());
-        }
-        self.confirmation(ui, zh, revision, pending);
-    }
-
-    pub fn confirmation(&self, ui: &mut Ui, zh: bool, revision: u64, pending: &mut Option<Value>) {
-        let Some((at, preview)) = &self.latest else {
+        let Some(preview) = self.current(revision) else {
             return;
         };
-        if preview["revision"] != revision || at.elapsed().as_secs() >= 30 {
-            return;
-        }
         let bpm = preview["bpm"].as_f64();
-        ui.monospace(bpm.map_or_else(|| tr(zh, "Tap again"), |v| format!("{v:.2} BPM")))
-            .on_hover_text(preview["window"].as_str().unwrap_or_default());
-        let apply = ui
-            .add_enabled(bpm.is_some(), Button::new(tr(zh, "Apply")))
-            .clicked();
-        let reset = ui.button(tr(zh, "Restart tapping")).clicked();
+        let estimate = bpm.map_or_else(|| tr(zh, "Tap again"), |v| format!("{v:.2} BPM"));
+        let mut label = RichText::new(estimate).monospace();
+        if let Some(theme) = theme {
+            label = label
+                .font(theme.font_id(theme::TextRole::Value))
+                .color(theme.accent);
+        }
+        widgets::hint(
+            ui.label(label),
+            preview["window"].as_str().unwrap_or_default(),
+        );
+        let mut button = |label: &str, enabled| {
+            let label = tr(zh, label);
+            if let Some(theme) = theme {
+                ui.add_enabled(enabled, widgets::Control::new(theme, &label))
+                    .clicked()
+            } else {
+                ui.add_enabled(enabled, Button::new(label)).clicked()
+            }
+        };
+        let apply = button("Apply", bpm.is_some());
+        let reset = button("Restart tapping", true);
         if apply || reset {
             let arguments = if apply {
                 json!({"mode":"apply","last_time_us":preview["last_time_us"]})

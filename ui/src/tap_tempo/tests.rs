@@ -195,3 +195,141 @@ fn preview_confirms_the_displayed_window_and_sample() {
         }
     }
 }
+
+fn strip(
+    ctx: &Context,
+    s: &mut Studio,
+    width: f32,
+    events: Vec<Event>,
+) -> (FullOutput, Option<Action>) {
+    let doc = s.doc.take().unwrap();
+    let mut action = None;
+    let mut out = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 680.))),
+            focused: true,
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            s.views.clear();
+            s.shortcut(ui.ctx(), &doc, Panel::Transport, "main");
+            let mut bounds = ui.available_rect_before_wrap();
+            bounds.set_height(42.);
+            let mut row = layout::child(
+                ui,
+                bounds,
+                Id::new("test-transport"),
+                Layout::top_down(Align::Min),
+            );
+            assert!(s.transport(&mut row, &doc, &mut action).is_none());
+        },
+    );
+    s.doc = Some(doc);
+    out.textures_delta.clear();
+    (out, action)
+}
+
+fn more_position(out: &FullOutput) -> Pos2 {
+    out.shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Circle(dot) => Some(dot.center),
+            _ => None,
+        })
+        .expect("Missing overflow menu")
+}
+
+#[test]
+fn compact_transport_keeps_tap_still_and_exposes_the_estimate_and_toolbar() {
+    for zh in [false, true] {
+        let mut s = studio();
+        let ctx = Context::default();
+        s.settings.zh = zh;
+        s.desktop.toolbar = vec![Action::Draw, Action::Undo];
+        s.desktop.theme.base.font = 17.;
+        s.desktop.theme.base.apply(&ctx);
+        let width = 246.;
+        strip(&ctx, &mut s, width, vec![]);
+        let (out, _) = strip(&ctx, &mut s, width, vec![]);
+        let tap = position(&out, &tr(zh, "TAP"));
+        s.tap
+            .receive(&json!({"id":TAP_TEMPO,"count":3,"revision":7,"bpm":114.0,
+            "last_time_us":3000000,"window":"main"}));
+        let (out, _) = strip(&ctx, &mut s, width, vec![]);
+        assert_eq!(position(&out, &tr(zh, "TAP")), tap);
+        let more = more_position(&out);
+        assert!(more.x > tap.x && more.x < width - 8.);
+        for pressed in [true, false] {
+            strip(&ctx, &mut s, width, pointer(more, pressed));
+        }
+        for _ in 0..3 {
+            strip(&ctx, &mut s, width, vec![]);
+        }
+        let out = strip(&ctx, &mut s, width, vec![]).0;
+        position(&out, "114.00 BPM");
+        position(&out, &tr(zh, "Apply"));
+        let draw = position(&out, &tr(zh, "Draw"));
+        assert!(draw.x < width && draw.y < 680.);
+        assert_eq!(strip(&ctx, &mut s, width, pointer(draw, true)).1, None);
+        assert_eq!(
+            strip(&ctx, &mut s, width, pointer(draw, false)).1,
+            Some(Action::Draw)
+        );
+    }
+}
+
+#[test]
+fn wide_transport_respects_empty_bindings_and_live_script_permissions() {
+    let ctx = Context::default();
+    let mut s = studio();
+    s.desktop.toolbar.clear();
+    s.desktop.keys.clear();
+    s.desktop.layers.clear();
+    s.desktop.placements.insert(
+        "user.check".into(),
+        crate::extensions::Placement {
+            toolbar: true,
+            ..Default::default()
+        },
+    );
+    s.extensions
+        .registry
+        .push(json!({"id":"user.check","kind":"script","trusted":true,
+        "name":"Check","when":"false"}));
+    let frame = |s: &mut Studio, events| strip(&ctx, s, 1450., events).0;
+    frame(&mut s, vec![]);
+    let out = frame(&mut s, key(true));
+    assert!(s.extensions.pending.is_none());
+    assert_eq!(
+        s.extensions.hints.tooltip(TAP_TEMPO, "Tap tempo"),
+        "Tap tempo"
+    );
+    position(&out, "Time map");
+    assert!(
+        !out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(v) if v.galley.text() == "Undo"))
+    );
+    let script = position(&out, "Check");
+    for pressed in [true, false] {
+        frame(&mut s, pointer(script, pressed));
+    }
+    assert!(s.extensions.pending.is_none());
+    s.extensions.registry[1]["when"] = json!("hasProject");
+    frame(&mut s, vec![]);
+    for pressed in [true, false] {
+        frame(&mut s, pointer(script, pressed));
+    }
+    assert_eq!(s.extensions.pending.take().unwrap()["id"], "user.check");
+    s.extensions.registry[1]["trusted"] = json!(false);
+    let out = frame(&mut s, vec![]);
+    assert!(
+        !out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape, Shape::Text(v) if v.galley.text() == "Check"))
+    );
+    assert!(
+        s.desktop.toolbar.is_empty() && s.desktop.keys.is_empty() && s.desktop.layers.is_empty()
+    );
+}

@@ -181,6 +181,44 @@ impl Harness {
 }
 
 #[test]
+fn header_buttons_select_and_reorder_without_cross_triggering() {
+    let mut h = Harness::new(false);
+    let origin = h.viewport.min;
+    for (x, field) in [(21., "mute"), (52., "solo")] {
+        let point = origin + vec2(x, 66.);
+        assert_eq!(h.button(point, true), None);
+        let track = &h.doc.project.as_ref().unwrap().tracks[0];
+        let expected = crate::panels::update(&h.doc, track, field, json!(true));
+        assert_eq!(h.button(point, false), Some(expected));
+    }
+    let second = origin + vec2(69., 96.);
+    assert_eq!(h.button(second, true), None);
+    assert_eq!(
+        h.button(second, false),
+        Some(json!({"op":"select","track":"other"}))
+    );
+    assert_eq!(
+        h.drag(second, origin + vec2(65., 37.)),
+        json!({
+            "op":"edit_track","action":"update","track":"other","revision":3,"position":0
+        })
+    );
+}
+
+#[test]
+fn header_toggle_ignores_stale_releases_and_invalid_sources() {
+    let mut h = Harness::new(false);
+    let p = h.viewport.min + vec2(21., 66.);
+    assert_eq!(h.button(p, true), None);
+    h.doc.revision += 1;
+    assert_eq!(h.button(p, false), None);
+    h.doc.error = Some("Invalid source".into());
+    h.frame(vec![]);
+    assert_eq!(h.button(p, true), None);
+    assert_eq!(h.button(p, false), None);
+}
+
+#[test]
 fn piano_marks_use_project_beats_and_never_become_edit_targets() {
     let mut h = Harness::new(true);
     let color = Color32::from_rgb(23, 42, 198);

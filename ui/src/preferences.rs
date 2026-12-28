@@ -158,7 +158,8 @@ impl Preferences {
         if let Some(name) = remove {
             d.layouts.remove(&name);
         }
-        ui.add(
+        crate::widgets::text_field(
+            ui,
             TextEdit::singleline(&mut self.layout_name)
                 .hint_text(t("Layout name"))
                 .desired_width(160.)
