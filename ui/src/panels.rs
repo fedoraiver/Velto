@@ -319,7 +319,7 @@ pub fn inspector(
         if let Some(cmd)=automation::inspector(ui,automation_id,doc,track,s.beat,zh){out=Some(cmd);}
         ui.colored_label(t.muted,text("Output"));
         if let Some(v)=route(ui,doc,project,track,zh){out=Some(v);}
-        if let Some(v)=routing::inspector(ui,doc,project,track,zh){out=Some(v);}
+        if let Some(v)=routing::inspector(ui,doc,project,track,zh,plugins){out=Some(v);}
         if let Some(v)=plugins.inspector(ui,doc,project,track,zh){out=Some(v);}
         ui.separator();
         if !targets.is_empty() {

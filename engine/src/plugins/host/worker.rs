@@ -1,6 +1,6 @@
 //! Native instances never exist in the engine. Tests replace the entire
 //! loader with metadata, including in the spawned test executable.
-use super::{Bindings, Device, Gesture, Info};
+use super::{Bindings, Checkpoint, Device, Gesture, Info};
 use crate::plugin_state::{Snapshot, StateRef};
 
 /// Control-thread state only. No plugin bytes or resource paths enter a Block.
@@ -8,7 +8,7 @@ pub(super) struct Binding {
     instance: String,
     plugin: String,
     current: Option<StateRef>,
-    initial: Option<Snapshot>,
+    pub(super) initial: Option<Checkpoint>,
     pub(super) enabled: bool,
 }
 
@@ -40,10 +40,16 @@ impl Binding {
                     }
                 }
                 Ok(Self {
+                    initial: match initial {
+                        Some(s) => Some(Checkpoint {
+                            reference: StateRef::capture(&plugin, 1, &s)?,
+                            bytes: Some(std::sync::Arc::new(s)),
+                        }),
+                        None => None,
+                    },
                     instance: device.instance.clone(),
                     plugin,
                     current: device.state.clone(),
-                    initial,
                     enabled,
                 })
             })
@@ -53,7 +59,7 @@ impl Binding {
     fn matches(&self, state: &Snapshot) -> bool {
         match &self.current {
             Some(saved) => StateRef::capture(&self.plugin, 1, state).as_ref() == Ok(saved),
-            None => self.initial.as_ref() == Some(state),
+            None => self.initial.as_ref().and_then(|c| c.bytes.as_deref()) == Some(state),
         }
     }
 
@@ -76,7 +82,7 @@ impl Binding {
             || {
                 self.initial
                     .as_ref()
-                    .is_some_and(|s| s.controller.is_some())
+                    .is_some_and(|c| c.reference.controller.is_some())
             },
             |s| s.controller.is_some(),
         );
@@ -117,7 +123,7 @@ impl Binding {
         }
         let target = state
             .as_ref()
-            .or(self.initial.as_ref())
+            .or_else(|| self.initial.as_ref().and_then(|c| c.bytes.as_deref()))
             .ok_or("Missing initial VST3 state")?;
         rack.restore(index, target)?;
         if rack.capture(index, 2)?.as_ref() != Some(target) {
@@ -232,6 +238,8 @@ impl Rack {
                 .into_iter()
                 .map(|state| Fixture {
                     info: Info {
+                        audio_inputs: 3,
+                        audio_outputs: 2,
                         latency_frames: 17,
                         ..Default::default()
                     },

@@ -138,6 +138,7 @@ impl Hosts {
             .filter_map(|(position, slot)| {
                 let device = slot.device.as_ref()?;
                 Some(super::Device {
+                    buses: Default::default(),
                     instance: device.instance_id.clone(),
                     class_id: device.class_id.clone(),
                     module_id: "fixture".into(),

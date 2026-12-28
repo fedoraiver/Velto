@@ -44,6 +44,7 @@ pub(crate) fn required<'a>(p: &'a Project, route: &Routing) -> Result<Vec<&'a st
             instances.extend(
                 t.inserts
                     .iter()
+                    .take(route.required_inserts[i])
                     .filter_map(|s| s.device.as_ref())
                     .filter(|d| !d.bypassed)
                     .map(|d| d.instance_id.as_str()),
@@ -129,8 +130,14 @@ impl Frozen {
             check()?;
             let generation = rand::random_range(1..1u64 << 53);
             let store = Store::beside(&self.resources.path().join("snapshot.velto"));
-            let mut worker =
-                ipc::Worker::launch(generation, job.sample_rate, &chain.devices, store, true)?;
+            let mut worker = ipc::Worker::launch(
+                generation,
+                job.sample_rate,
+                &chain.devices,
+                store,
+                true,
+                vec![],
+            )?;
             while worker.infos.is_empty() {
                 check()?;
                 worker.poll()?;

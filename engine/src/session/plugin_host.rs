@@ -40,9 +40,17 @@ impl Session {
                 self.hosts.stop(instance, generation).map_err(invalid)?;
                 self.update_audio();
             }
-            PluginHostAction::Start => {
-                if generation.is_some() {
-                    return Err(invalid("A generation is only valid for stop"));
+            PluginHostAction::Start | PluginHostAction::Restart => {
+                match action {
+                    PluginHostAction::Restart if generation.is_none() || isolated => {
+                        return Err(invalid(
+                            "Restart requires the failed generation and its original group",
+                        ));
+                    }
+                    PluginHostAction::Start if generation.is_some() => {
+                        return Err(invalid("Use restart for a failed VST3 generation"));
+                    }
+                    _ => {}
                 }
                 if self.doc.error.is_some() {
                     return Err(invalid("Fix the project before starting a VST3 host"));
@@ -64,6 +72,8 @@ impl Session {
                         &self.discovery,
                         instance,
                         isolated,
+                        generation,
+                        &Store::beside(&self.path),
                         self.settings.language(),
                     )
                     .map_err(|e| ("denied", e))?;
@@ -131,12 +141,24 @@ mod tests {
             serde_json::from_str::<Value>(&session.dispatch_from(1, c, source)).unwrap()
         };
         let request = json!({"op":"control_plugin_host","action":"start","revision":revision,"instance":"fx"});
+        let mut restart = json!({"op":"control_plugin_host","action":"restart","revision":revision,"instance":"fx"});
+        assert_eq!(
+            call("gui", &mut session, restart.clone())["code"],
+            "invalid"
+        );
+        restart["generation"] = json!(7);
         for source in ["mcp", "client", "script"] {
+            assert_eq!(
+                call(source, &mut session, restart.clone())["code"],
+                "denied"
+            );
             assert_eq!(
                 call(source, &mut session, request.clone())["code"],
                 "denied"
             );
         }
+        restart["isolated"] = json!(true);
+        assert_eq!(call("cli", &mut session, restart)["code"], "invalid");
         assert!(
             serde_json::from_value::<Command>(json!({"op":"control_plugin_host","action":"start",
             "revision":revision,"instance":"fx","approved":true}))

@@ -85,7 +85,7 @@ struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
     }
     tresult PLUGIN_API restartComponent(int32 flags) override {
         if (flags & (kLatencyChanged | kIoChanged | kReloadComponent | kIoTitlesChanged |
-                     kParamTitlesChanged | kParamIDMappingChanged))
+                     kParamTitlesChanged | kParamIDMappingChanged | kRoutingInfoChanged))
             invalid.store(true);
         return kResultOk;
     }
@@ -155,7 +155,25 @@ struct Device {
     bool instrument{}, midi{}, active{}, processing{};
     uint32_t rate{}, latency{}, tail{}, stage{};
     int32 mode{kRealtime};
-    float in[2][128]{}, out[2][128]{};
+    int32 inputs{}, outputs{};
+    uint32_t inputMask{}, outputMask{};
+    float in[4][2][128]{}, out[4][2][128]{};
+
+    bool configureBuses(BusDirection direction, int32 count, uint32_t mask) {
+        if (component->getBusCount(kAudio, direction) != count || (mask >> count)) return false;
+        for (int32 i = 0; i < count; ++i) {
+            BusInfo info{};
+            SpeakerArrangement layout{};
+            if (component->getBusInfo(kAudio, direction, i, info) != kResultOk ||
+                info.mediaType != kAudio || info.direction != direction || info.channelCount != 2 ||
+                (i == 0 && info.busType != kMain) ||
+                processor->getBusArrangement(direction, i, layout) != kResultOk ||
+                layout != SpeakerArr::kStereo ||
+                component->activateBus(kAudio, direction, i, (mask & (1u << i)) != 0) != kResultOk)
+                return false;
+        }
+        return true;
+    }
 
     ~Device() {
         editor->close();
@@ -248,25 +266,28 @@ struct Device {
         if (!processor || processor->canProcessSampleSize(kSample32) != kResultOk) return 3;
         if (!restore(main, ui)) return 4;
         if (controller && controller->setComponentHandler(handler) != kResultOk) return 5;
-        int32 inputs = component->getBusCount(kAudio, kInput);
+        inputs = component->getBusCount(kAudio, kInput);
+        outputs = component->getBusCount(kAudio, kOutput);
         instrument = inputs == 0;
         midi = component->getBusCount(kEvent, kInput) > 0;
-        if ((instrument && !midi) || inputs < 0 || inputs > 1 ||
-            component->getBusCount(kAudio, kOutput) != 1) return 6;
-        SpeakerArrangement stereo = SpeakerArr::kStereo;
-        if (processor->setBusArrangements(inputs ? &stereo : nullptr, inputs, &stereo, 1) != kResultOk ||
-            component->activateBus(kAudio, kOutput, 0, true) != kResultOk ||
-            (inputs && component->activateBus(kAudio, kInput, 0, true) != kResultOk) ||
+        if ((instrument && !midi) || inputs < 0 || inputs > 4 || outputs < 1 || outputs > 4) return 6;
+        if (inputs) inputMask |= 1;
+        outputMask |= 1;
+        SpeakerArrangement ins[4], outs[4];
+        for (int i = 0; i < 4; ++i) ins[i] = outs[i] = SpeakerArr::kStereo;
+        if (processor->setBusArrangements(inputs ? ins : nullptr, inputs, outs, outputs) != kResultOk ||
+            !configureBuses(kInput, inputs, inputMask) || !configureBuses(kOutput, outputs, outputMask) ||
             (midi && component->activateBus(kEvent, kInput, 0, true) != kResultOk)) return 6;
         rate = hz;
+        // From here on a reported layout change invalidates the negotiated buses.
+        handler->invalid = false;
         ProcessSetup setup{mode, kSample32, 128, double(rate)};
         if (processor->setupProcessing(setup) != kResultOk || component->setActive(true) != kResultOk)
             return 7;
         active = true;
         latency = processor->getLatencySamples();
         tail = processor->getTailSamples();
-        handler->invalid = false;
-        return 0;
+        return handler->invalid ? 6 : 0;
     }
 
     int32_t process(Block& b) {
@@ -332,41 +353,61 @@ struct Device {
             }
             if (events.addEvent(e) != kResultOk) return 8;
         }
-        for (uint32_t i = 0; i < b.frames; ++i) {
-            in[0][i] = b.samples[i][0]; in[1][i] = b.samples[i][1];
-            out[0][i] = out[1][i] = 0.f;
+        AudioBusBuffers input[4]{}, output[4]{};
+        float* inputChannels[4][2]{};
+        float* outputChannels[4][2]{};
+        for (int32 bus = 0; bus < inputs; ++bus) {
+            input[bus].numChannels = 2;
+            input[bus].channelBuffers32 = inputChannels[bus];
+            if (!(inputMask & (1u << bus))) continue;
+            const auto src = bus ? b.aux[bus - 1] : b.samples;
+            for (int ch = 0; ch < 2; ++ch) {
+                inputChannels[bus][ch] = in[bus][ch];
+                for (uint32_t i = 0; i < b.frames; ++i) in[bus][ch][i] = src[i][ch];
+            }
         }
-        float* leftRightIn[] = {in[0], in[1]};
-        float* leftRightOut[] = {out[0], out[1]};
-        AudioBusBuffers input{}, output{};
-        input.numChannels = output.numChannels = 2;
-        input.channelBuffers32 = leftRightIn;
-        output.channelBuffers32 = leftRightOut;
+        for (int32 bus = 0; bus < outputs; ++bus) {
+            output[bus].numChannels = 2;
+            output[bus].channelBuffers32 = outputChannels[bus];
+            if (!(outputMask & (1u << bus))) continue;
+            for (int ch = 0; ch < 2; ++ch) {
+                outputChannels[bus][ch] = out[bus][ch];
+                std::memset(out[bus][ch], 0, b.frames * sizeof(float));
+            }
+        }
         ProcessData data{};
         data.processMode = mode;
         data.symbolicSampleSize = kSample32;
         data.numSamples = b.frames;
-        data.numInputs = instrument ? 0 : 1;
-        data.inputs = instrument ? nullptr : &input;
-        data.numOutputs = 1;
-        data.outputs = &output;
+        data.numInputs = inputs;
+        data.inputs = instrument ? nullptr : input;
+        data.numOutputs = outputs;
+        data.outputs = output;
         data.inputEvents = midi ? &events : nullptr;
         data.inputParameterChanges = handler->drain(b, stage);
         if (!data.inputParameterChanges) return 8;
         data.processContext = &ctx;
         if (processor->process(data) != kResultOk || handler->invalid) return 8;
-        for (uint32_t i = 0; i < b.frames; ++i)
-            for (int ch = 0; ch < 2; ++ch)
-                b.samples[i][ch] = (output.silenceFlags & (1ull << ch)) ? 0.f : out[ch][i];
+        // Never echo a sidechain to a missing or inactive output.
+        for (int bus = 0; bus < 4; ++bus) {
+            auto dst = bus ? b.aux[bus - 1] : b.samples;
+            for (uint32_t i = 0; i < b.frames; ++i)
+                for (int ch = 0; ch < 2; ++ch)
+                    dst[i][ch] = !(outputMask & (1u << bus)) || (output[bus].silenceFlags & (1ull << ch))
+                        ? 0.f : out[bus][ch][i];
+        }
         return 0;
     }
 };
 
 int32_t create(const char* path, const char* cid, uint32_t rate, uint32_t stage, uint32_t offline,
+               uint32_t inputMask, uint32_t outputMask,
                State main, State ui, void** result) try {
     if (stage >= 16) return 8;
     auto device = std::make_unique<Device>();
     device->stage = stage;
+    device->inputMask = inputMask;
+    device->outputMask = outputMask;
     device->mode = offline ? kOffline : kRealtime;
     if (auto err = device->init(path, cid, rate, main, ui)) return err;
     *result = device.release();
@@ -392,6 +433,8 @@ int32_t inspect(void* ptr, Status* status) try {
     status->latency = d.latency;
     status->tail = d.tail;
     status->instrument = d.instrument;
+    status->audio_inputs = d.inputs;
+    status->audio_outputs = d.outputs;
     d.editor->inspect(*status);
     if (!status->open) {
         d.handler->muted = true;
@@ -447,7 +490,7 @@ void bindings(void* ptr, uint64_t epoch, const Shortcut* map, uint32_t count) no
 
 extern "C" __declspec(dllexport) const Api* velto_vst3_api() {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    static const Api api{4, sizeof(Api), sizeof(Block), sizeof(Status), create, parameter, inspect, editor,
+    static const Api api{5, sizeof(Api), sizeof(Block), sizeof(Status), create, parameter, inspect, editor,
                          process, release, pump, capture, restore, bindings};
     return &api;
 }

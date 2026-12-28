@@ -182,6 +182,7 @@ fn denied_or_outdated_prompt_never_creates_a_worker() {
     for approved in [false, true] {
         let chain = hosts.resolve(&p, &index, &catalog, "one", false).unwrap();
         hosts.approval = Some(Approval {
+            restart: None,
             revision: 5,
             instance: "one".into(),
             isolated: false,
@@ -211,6 +212,7 @@ fn silent_host() -> (Hosts, Project, Index, tempfile::TempDir) {
     let mut hosts = Hosts::default();
     let chain = hosts.resolve(&p, &index, &catalog, "one", false).unwrap();
     hosts.approval = Some(Approval {
+        restart: None,
         revision: 5,
         instance: "one".into(),
         isolated: false,
@@ -275,4 +277,320 @@ fn retired_instrument_preserves_silence_and_latency_without_a_live_mapping() {
     assert_eq!(hosts.list(5)["failed"][0]["fallback"], "silence");
     hosts.stop("two", Some(generation)).unwrap();
     assert!(hosts.prepare(&p, 48000).unwrap().is_none());
+}
+
+fn routed_project() -> Project {
+    let hash = "f".repeat(64);
+    crate::format::parse(&format!(
+        "velto 1
+title \"Ports\"
+tempo 120
+meter 4/4
+bars 1
+track keys \"Keys\"
+insert a 7
+insert b 3
+insert c 19
+send separate b:1 return 0
+end
+track key \"Key\"
+insert latency 20
+send first pre keys:b 0
+send second post keys:b:2 -6
+end
+track return \"Return\"
+end
+track late \"Late key\"
+insert post 0
+send later post keys:c 0
+end
+plugin_device one keys a vst3 {CID} {hash} on
+plugin_device two keys b vst3 {CID} {hash} on
+plugin_device three keys c vst3 {CID} {hash} on
+plugin_device four late post vst3 {CID} {hash} on
+finish"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn routed_slots_split_chains_align_keys_and_exclude_later_stem_dependencies() {
+    let p = routed_project();
+    let (_, catalog) = fixture();
+    let index = Index::new();
+    let hosts = Hosts::default();
+    for id in ["one", "two", "three"] {
+        let chain = hosts.resolve(&p, &index, &catalog, id, false).unwrap();
+        assert_eq!(chain.devices.len(), 1);
+        if id == "two" {
+            let buses = chain.devices[0].buses;
+            assert_eq!(
+                buses,
+                Buses {
+                    inputs: 6,
+                    outputs: 2
+                }
+            );
+            assert!(buses.valid(1) && !buses.valid(2));
+            assert!(buses.check(id, 3, 2).is_ok());
+            assert!(buses.check(id, 2, 2).is_err());
+            assert!(buses.check(id, 3, 1).is_err());
+        }
+    }
+    let mut route = p.routing().unwrap();
+    assert_eq!(route.timing[0].inserts[1].arrival, 20);
+    assert_eq!(route.timing[0].inserts[1].main_delay, 13);
+    assert_eq!(route.timing[2].source_delay, 23);
+    assert_eq!(route.timing[0].output_latency, 42);
+    assert_eq!(route.edges[2][0].delay_frames, 19);
+    assert_eq!(route.edges[1][1].input_bus, 1);
+    assert_eq!(route.edges[1][2].input_bus, 2);
+    assert_eq!(route.edges[0][1].output_bus, Some((1, 1)));
+    route.isolate(&p.tracks, 2, false);
+    assert_eq!(route.required, [true, true, true, false]);
+    assert_eq!(route.required_inserts[0], 2);
+    assert_eq!(offline::required(&p, &route).unwrap(), ["one", "two"]);
+    assert!(!route.edges[1][0].enabled && route.edges[1][1].enabled && route.edges[1][2].enabled);
+    assert_eq!(route.latency_frames, 23);
+    let mut bypass = p.clone();
+    bypass.tracks[0].inserts[1]
+        .device
+        .as_mut()
+        .unwrap()
+        .bypassed = true;
+    let mut route = bypass.routing().unwrap();
+    route.isolate(&bypass.tracks, 2, false);
+    assert_eq!(route.required, [false, false, true, false]);
+    assert!(offline::required(&bypass, &route).unwrap().is_empty());
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod recovery {
+    use super::*;
+
+    fn attempt(
+        hosts: &mut Hosts,
+        p: &Project,
+        index: &Index,
+        manager: &Manager,
+        chain: Chain,
+        restart: Option<u64>,
+        allow: bool,
+        dir: &tempfile::TempDir,
+    ) {
+        hosts.approval = Some(Approval {
+            restart,
+            revision: 5,
+            instance: "two".into(),
+            isolated: false,
+            chain,
+            decision: std::thread::spawn(move || allow),
+        });
+        hosts.launch(
+            true,
+            p,
+            index,
+            manager,
+            48000,
+            Store::beside(&dir.path().join("silent.velto")),
+        );
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while hosts.busy() {
+            assert!(std::time::Instant::now() < until);
+            hosts.poll(p);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn auxiliary_metadata_and_failed_delay_survive_denied_then_approved_restart() {
+        let p = routed_project();
+        let (_, mut manager) = fixture();
+        let index = Index::new();
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = Hosts::default();
+        let chain = hosts.resolve(&p, &index, &manager, "two", false).unwrap();
+        attempt(
+            &mut hosts,
+            &p,
+            &index,
+            &manager,
+            chain.clone(),
+            None,
+            true,
+            &dir,
+        );
+        let g = hosts.groups[0].generation;
+        let status = hosts.list(5);
+        let row = &status["hosts"][0]["instances"][0];
+        assert_eq!(row["audio_inputs"], 3);
+        assert_eq!(row["audio_outputs"], 2);
+        let mut invalid = p.clone();
+        invalid.tracks[1].sends[1].target = "keys:b:3".into();
+        assert!(hosts.check_buses(&invalid).is_err());
+        invalid = p.clone();
+        invalid.tracks[0].sends[0].tap = crate::model::routing::Tap::parse("b:2").unwrap();
+        assert!(hosts.check_buses(&invalid).is_err());
+        let before = hosts.plan(&p).unwrap().unwrap().project.routing().unwrap();
+        assert_eq!(before.timing[2].source_delay, 20 + 17 + shared::LEAD);
+        assert!(hosts.editor("two", g, "open").is_ok());
+        hosts.groups[0].worker.infos[0].tail_frames = 61;
+        hosts.groups[0].worker.map.fail();
+        assert!(hosts.poll(&p));
+        let fallback = hosts.plan(&p).unwrap().unwrap();
+        assert!(fallback.endpoints.is_empty() && fallback.silent.is_empty());
+        assert_eq!(fallback.tail_frames, 61);
+        assert_eq!(
+            fallback.project.routing().unwrap().latency_frames,
+            before.latency_frames
+        );
+        assert_eq!(hosts.list(5)["failed"][0]["fallback"], "dry");
+        assert!(
+            hosts
+                .requested_chain(&p, &index, &manager, "two", false, None)
+                .is_err()
+        );
+        assert!(
+            hosts
+                .requested_chain(&p, &index, &manager, "two", false, Some(g + 1))
+                .is_err()
+        );
+        assert!(
+            hosts
+                .requested_chain(&p, &index, &manager, "three", false, Some(g))
+                .is_err()
+        );
+        assert!(
+            hosts
+                .requested_chain(&p, &index, &manager, "two", false, Some(g))
+                .is_ok()
+        );
+        attempt(
+            &mut hosts,
+            &p,
+            &index,
+            &manager,
+            chain.clone(),
+            Some(g),
+            false,
+            &dir,
+        );
+        assert_eq!(hosts.failed[0].generation, g);
+        assert!(hosts.groups.is_empty());
+        manager.catalog.modules[0].fingerprint = Some("0".repeat(64));
+        attempt(
+            &mut hosts,
+            &p,
+            &index,
+            &manager,
+            chain.clone(),
+            Some(g),
+            true,
+            &dir,
+        );
+        assert_eq!(hosts.failed[0].generation, g);
+        assert!(hosts.groups.is_empty());
+        manager.catalog.modules[0].fingerprint = Some("f".repeat(64));
+        attempt(&mut hosts, &p, &index, &manager, chain, Some(g), true, &dir);
+        assert!(hosts.failed.is_empty());
+        assert!(!hosts.contains("two", g));
+        assert_ne!(hosts.groups[0].generation, g);
+        assert!(hosts.stop("two", Some(g)).is_err());
+        let status = hosts.list(5);
+        assert_eq!(status["hosts"][0]["instances"][0]["editor_open"], false);
+        assert!(!status.to_string().contains("initial"));
+        assert!(!status.to_string().contains("\"keys\":"));
+    }
+
+    #[test]
+    fn restart_restores_both_streams_and_keeps_the_first_undo_checkpoint() {
+        let (mut hosts, p, mut index, dir) = silent_host();
+        let (_, manager) = fixture();
+        let generation = hosts.groups[0].generation;
+        hosts.editor("two", generation, "open").unwrap();
+        for op in ["move", "end"] {
+            assert!(hosts.groups[0].worker.editor(1, op).unwrap());
+        }
+        let (_, capture) = hosts.take_gesture(&p, &index).unwrap();
+        let c = capture.unwrap();
+        let store = Store::beside(&dir.path().join("silent.velto"));
+        c.reference.save(&store, &c.state).unwrap();
+        index.insert(c.instance, c.reference);
+        hosts.groups[0].worker.map.fail();
+        hosts.poll(&p);
+        let chain = hosts
+            .requested_chain(&p, &index, &manager, "two", false, Some(generation))
+            .unwrap();
+        attempt(
+            &mut hosts,
+            &p,
+            &index,
+            &manager,
+            chain,
+            Some(generation),
+            true,
+            &dir,
+        );
+        assert!(hosts.failed.is_empty(), "{:?}", hosts.error);
+        assert!(hosts.running("two"));
+        let mut touched = vec![];
+        hosts
+            .restore_states(&p, &Index::new(), &mut touched)
+            .unwrap();
+        assert_eq!(touched, [hosts.groups[0].generation]);
+        hosts.restore_states(&p, &index, &mut vec![]).unwrap();
+        assert_eq!(
+            hosts.groups[0].chain.devices[1].state.as_ref(),
+            index.get("two")
+        );
+    }
+
+    #[test]
+    fn restart_rejects_missing_or_corrupt_initial_bytes_and_restores_exact_defaults() {
+        let (mut hosts, p, index, dir) = silent_host();
+        let (_, manager) = fixture();
+        let g = hosts.groups[0].generation;
+        hosts.groups[0].worker.map.fail();
+        hosts.poll(&p);
+        hosts.failed[0].initial[0] = None;
+        assert_eq!(hosts.list(5)["failed"][0]["restartable"], false);
+        assert!(
+            hosts
+                .requested_chain(&p, &index, &manager, "two", false, Some(g))
+                .is_err()
+        );
+        let changed = Snapshot {
+            component: vec![7],
+            controller: Some(vec![]),
+        };
+        hosts.failed[0].initial[0] = Some(Checkpoint {
+            reference: StateRef::capture(&format!("vst3_{CID}"), 1, &changed).unwrap(),
+            bytes: Some(std::sync::Arc::new(Snapshot {
+                component: vec![8],
+                controller: Some(vec![]),
+            })),
+        });
+        let chain = hosts
+            .requested_chain(&p, &index, &manager, "two", false, Some(g))
+            .unwrap();
+        attempt(
+            &mut hosts,
+            &p,
+            &index,
+            &manager,
+            chain.clone(),
+            Some(g),
+            true,
+            &dir,
+        );
+        assert!(hosts.groups.is_empty());
+        assert_eq!(hosts.failed[0].generation, g);
+        assert!(hosts.error.is_some());
+        hosts.failed[0].initial[0].as_mut().unwrap().bytes =
+            Some(std::sync::Arc::new(changed.clone()));
+        attempt(&mut hosts, &p, &index, &manager, chain, Some(g), true, &dir);
+        assert!(hosts.failed.is_empty());
+        let initial = hosts.groups[0].worker.infos[0].initial.as_ref().unwrap();
+        assert_eq!(initial.bytes.as_deref(), Some(&changed));
+    }
 }

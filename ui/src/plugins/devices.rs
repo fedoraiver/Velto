@@ -93,6 +93,11 @@ fn choose(ui: &mut Ui, catalog: &PluginCatalog, class_id: &mut String, zh: bool)
 }
 
 impl Manager {
+    pub(crate) fn buses(&self, revision: u64, instance: &str) -> Option<(usize, usize)> {
+        (self.devices.page["revision"] == revision)
+            .then(|| self.devices.hosts.buses(instance))
+            .flatten()
+    }
     // Keep background reads out of the command palette. Only a pending local
     // decision needs the full device page. Host polls carry no input events.
     pub(crate) fn take_status_request(&mut self, tools: &[Value]) -> Option<Value> {
@@ -312,10 +317,11 @@ impl Manager {
                         .tracks
                         .iter()
                         .flat_map(|t| &t.sends)
-                        .any(|s| s.target == key);
+                        .any(|s| s.targets(&key)) || track.sends.iter().any(|s|
+                            matches!(&s.tap, velto_protocol::routing::Tap::Output { insert, .. } if row["slot"] == *insert));
                     let delete = ui.add_enabled(!connected, Button::new(t("Delete")).small());
                     if delete
-                        .on_disabled_hover_text(t("Disconnect incoming sidechains first."))
+                        .on_disabled_hover_text(t("Disconnect sidechains and auxiliary outputs first."))
                         .clicked()
                     {
                         request = Some(action("delete", json!({})));
@@ -545,6 +551,25 @@ mod tests {
         );
         manager.receive("list_plugin_hosts", &status());
         assert!(find(&ctx, &mut manager, "Startup rejected").is_some());
+    }
+
+    #[test]
+    fn restart_uses_the_failed_generation_and_requires_a_checkpoint() {
+        let ctx = Context::default();
+        let mut manager = placed(&ctx);
+        let mut reply = status();
+        reply["result"]["failed"] =
+            json!([{"generation":77,"instances":["fx"],"fallback":"dry","restartable":false}]);
+        manager.receive("list_plugin_hosts", &reply);
+        assert!(find(&ctx, &mut manager, "Restart group…").is_none());
+        reply["result"]["failed"][0]["restartable"] = json!(true);
+        manager.receive("list_plugin_hosts", &reply);
+        assert_eq!(
+            click_label(&ctx, &mut manager, "Restart group…"),
+            Some(
+                json!({"op":"control_plugin_host","revision":42,"action":"restart","instance":"fx","generation":77})
+            )
+        );
     }
 
     #[test]

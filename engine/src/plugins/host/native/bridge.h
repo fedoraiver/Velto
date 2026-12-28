@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 
-// Version 4. Every pointer is borrowed for one call in the worker process.
+// Version 5. Every pointer is borrowed for one call in the worker process.
 // The main thread owns instances and UI. Only process runs on the DSP thread.
 struct Note {
     double quarter;
@@ -27,6 +27,7 @@ struct Block {
     Change changes[256];
     Note notes[256];
     float samples[128][2];
+    float aux[3][128][2];
 };
 struct Shortcut {
     uint32_t steps[8];
@@ -39,6 +40,7 @@ struct Key {
 struct Status {
     uint32_t latency, tail, instrument, open, focused, text, count;
     Key keys[32];
+    uint32_t audio_inputs, audio_outputs;
 };
 struct Parameter {
     double value;
@@ -52,7 +54,7 @@ struct State {
 using StateSink = int32_t (*)(void*, State, State);
 struct Api {
     uint32_t version, size, block_size, status_size;
-    int32_t (*create)(const char*, const char*, uint32_t, uint32_t, uint32_t, State, State, void**);
+    int32_t (*create)(const char*, const char*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, State, State, void**);
     int32_t (*parameter)(void*, int32_t, Parameter*);
     int32_t (*inspect)(void*, Status*);
     int32_t (*editor)(void*, uint32_t);
@@ -66,5 +68,5 @@ struct Api {
     int32_t (*restore)(void*, State, State);
     void (*bindings)(void*, uint64_t, const Shortcut*, uint32_t);
 };
-static_assert(sizeof(Note)==24 && sizeof(Block)==12072 && sizeof(Status)==412 &&
+static_assert(sizeof(Note)==24 && sizeof(Block)==15144 && sizeof(Status)==420 &&
               sizeof(Parameter)==280 && sizeof(Api)==96 && sizeof(Shortcut)==32);

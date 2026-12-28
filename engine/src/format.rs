@@ -464,7 +464,7 @@ fn track(
                 track.sends.push(SendRoute {
                     id: r.id()?,
                     tap: Tap::parse(r.word("send tap")?)?,
-                    target: r.word("track ID or track:insert")?.to_owned(),
+                    target: r.word("track ID or track:insert[:bus]")?.to_owned(),
                     gain_db: r.number::<f64>("Send gain (dB)", -90., 12.)? as f32,
                 });
             }
