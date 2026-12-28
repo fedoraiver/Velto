@@ -84,7 +84,7 @@ fn panel_drags_once_and_displays_authoritative_readback() {
     let binding = editor.page("fx").rows[0].binding(doc.project.as_ref().unwrap());
     let frame = |e: &mut Editor, doc: &Document, events| {
         let mut cmd = None;
-        let output = ctx.run_ui(
+        let mut output = ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(340., 160.))),
                 focused: true,
@@ -97,6 +97,7 @@ fn panel_drags_once_and_displays_authoritative_readback() {
                 });
             },
         );
+        output.textures_delta.clear();
         let texts = output
             .shapes
             .iter()
