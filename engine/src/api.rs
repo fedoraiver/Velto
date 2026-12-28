@@ -131,7 +131,7 @@ pub enum Command {
         changes: Vec<TimeChange>,
     },
     #[schemars(
-        description = "Convert one position (zero-based beat, seconds, frame or one-based bar with optional beat_in_bar) to all units, quarter notes, active tempo and meter. Includes the project end. Read-only."
+        description = "Convert one position (zero-based beat, seconds, frame or one-based bar with optional beat_in_bar) to all units, quarter notes, active tempo and meter. Supply a media clip UID to convert to or from local_seconds, absolute source_seconds or source_frame through its warp map. Includes end boundaries. Read-only."
     )]
     ConvertTime(TimeQuery),
     #[schemars(
@@ -150,7 +150,7 @@ pub enum Command {
     )]
     GetParameter { address: String, beat: Option<f64> },
     #[schemars(
-        description = "Set a writable track, send, media clip or plugin address from query entity parameters. Use a number, integer, Boolean, enum choice, string ordered curve [{id,x,y}] or clip envelope [{id,seconds,gain_db,curve}] per descriptor. Only track gain (dB), pan (-1 to 1) and clip gain (dB) accept record_at in project beats. Batch plugin writes for one bound instance separately."
+        description = "Set a writable track, send, media clip or plugin address from query entity parameters. Use a scalar, ordered curve [{id,x,y}], clip envelope [{id,seconds,gain_db,curve}] or warp [{id,seconds,source_seconds}] per descriptor. Only track gain (dB), pan (-1 to 1) and clip gain (dB) accept record_at in project beats. Batch plugin writes for one bound instance separately."
     )]
     SetParameter {
         revision: u64,
@@ -204,7 +204,7 @@ pub enum Command {
     )]
     CheckMedia { revision: u64, id: Option<String> },
     #[schemars(
-        description = "Edit one clip by ID or UID. Omit clip for add. Supply media_id to place media. Trim [start,end) in project beats, extending media up to source bounds. Slip changes only the absolute source offset. Crossfade two overlapping media clips. Add, update or duplicate with per-instance settings. Transpose only MIDI. Split at a beat or give the left length. One undo step, batchable with transaction."
+        description = "Edit one clip by ID or UID. Omit clip for add. Supply media_id to place media. Trim [start,end) in project beats, extending media up to source bounds. Slip changes only the absolute source offset. Crossfade two overlapping media clips. Add, update or duplicate with independent media pitch, stretch and warp settings. Transpose only MIDI. Split at a beat or give the left length. One undo step, batchable with transaction."
     )]
     EditClip(ClipEdit),
     #[schemars(
@@ -588,6 +588,22 @@ pub enum ClipAction {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct WarpEdit {
+    pub action: PointAction,
+    #[schemars(description = "Stable point ID within this placement. Delete takes only the ID.")]
+    pub id: String,
+    #[schemars(description = "Output seconds from the placement start, instead of beat.")]
+    pub seconds: Option<f64>,
+    #[schemars(description = "Absolute project beat instead of seconds.")]
+    pub beat: Option<f64>,
+    #[schemars(description = "Source seconds travelled from the playback start, even in reverse.")]
+    pub source_seconds: Option<f64>,
+    #[schemars(description = "Absolute declared source frame boundary instead of source_seconds.")]
+    pub source_frame: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ClipEdit {
     pub revision: u64,
     pub action: ClipAction,
@@ -621,6 +637,22 @@ pub struct ClipEdit {
     pub fade_out_shape: Option<crate::model::media::FadeShape>,
     #[schemars(description = "Read the same interval backwards. Keep timeline bounds.")]
     pub reverse: Option<bool>,
+    #[schemars(
+        description = "Independent pitch shift from -48 to 48 semitones, default 0. Keeps duration."
+    )]
+    pub pitch_semitones: Option<f64>,
+    #[schemars(
+        description = "Output seconds per native second from 1/16 to 16, default 1. Keeps pitch. Rescales existing warp times. Length or bars specify the resulting output span."
+    )]
+    pub stretch_ratio: Option<f64>,
+    #[schemars(
+        description = "Replace local warp points in strictly increasing output and source seconds. Each segment must stretch by 1/16 to 16. Empty clears."
+    )]
+    pub warp: Option<Vec<crate::model::media::WarpPoint>>,
+    #[schemars(
+        description = "On update only, edit one point by ID instead of replacing warp. Add requires both axes. Update accepts either or both."
+    )]
+    pub warp_edit: Option<WarpEdit>,
     #[schemars(
         description = "Replace local gain points in increasing seconds from the clip start. Empty clears."
     )]
@@ -754,6 +786,20 @@ pub struct CurveQuery {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TimeQuery {
+    #[schemars(
+        description = "Media placement UID. Restricts conversions to the clip including both boundaries."
+    )]
+    pub clip: Option<String>,
+    #[schemars(description = "Output seconds from clip start instead of a project position.")]
+    pub local_seconds: Option<f64>,
+    #[schemars(
+        description = "Absolute source seconds instead of a project position. Requires clip."
+    )]
+    pub source_seconds: Option<f64>,
+    #[schemars(
+        description = "Absolute source frame boundary. Requires clip and declared source frames and rate."
+    )]
+    pub source_frame: Option<u64>,
     pub beat: Option<f64>,
     pub seconds: Option<f64>,
     pub frame: Option<u64>,

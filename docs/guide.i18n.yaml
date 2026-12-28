@@ -14,8 +14,8 @@
   en: a400f891756e2fe8
   zh: a344c6747461a790
 /velto/one-operation-across-three-clients/operation-reference:
-  en: 4aad4d707d6235e7
-  zh: fb7b7523eeff26f5
+  en: 177ff55b8daf3563
+  zh: 57416cf51f042455
 /velto/one-operation-across-three-clients/project-identity:
   en: 451efd976c8e1663
   zh: 07d8343d4d7940c7
@@ -26,8 +26,8 @@
   en: 65171dd8aea49096
   zh: 7c8ef7c1ba5fc136
 /velto/one-operation-across-three-clients/tempo-ramps-and-meter-changes:
-  en: 1f2c493d937a032c
-  zh: 53ba2a4b779d99fe
+  en: 10af27db35d4d9bb
+  zh: 4ff238afdcbf0a9e
 /velto/one-operation-across-three-clients/curve-quantization-previews:
   en: fc1cc2bb653d7eff
   zh: 548bb262b52ae802
@@ -55,6 +55,9 @@
 /velto/one-operation-across-three-clients/non-destructive-media-edits:
   en: f109199fc8f19515
   zh: 4d14cdf44ef4a7ba
+/velto/one-operation-across-three-clients/pitch-stretch-and-warp:
+  en: 5cd0a8fdaa0dc310
+  zh: a1d5bd1ff75e20f3
 /velto/one-operation-across-three-clients/previewing-and-committing-a-batch:
   en: 1bafdac587a271ec
   zh: da661d87eb0eb10c

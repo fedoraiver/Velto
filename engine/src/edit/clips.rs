@@ -12,13 +12,14 @@ fn media_duration(
     start: f64,
     length: Option<f64>,
     seconds: Option<f64>,
+    ratio: f64,
 ) -> Result<Option<f64>, String> {
     if let Some(length) = length {
         if start + length > project.beats() {
             return Err("Clip extends beyond the end of the project.".into());
         }
         return Ok(Some(
-            project.seconds_at(start + length) - project.seconds_at(start),
+            (project.seconds_at(start + length) - project.seconds_at(start)) / ratio,
         ));
     }
     Ok(seconds)
@@ -253,12 +254,13 @@ pub fn clip(
         let beat = edit.start.unwrap_or(0.);
         if let Some(source) = media_source {
             let offset_seconds = edit.offset_seconds.unwrap_or(0.);
+            let ratio = edit.stretch_ratio.unwrap_or(1.);
             let duration_seconds =
-                media_duration(project, beat, length_at(beat), edit.duration_seconds)?
+                media_duration(project, beat, length_at(beat), edit.duration_seconds, ratio)?
                     .or_else(|| source.duration_seconds.map(|s| s - offset_seconds))
                     .unwrap_or_else(|| {
                         let end = (beat + f64::from(project.meter_at(beat).0)).min(project.beats());
-                        project.seconds_at(end) - project.seconds_at(beat)
+                        (project.seconds_at(end) - project.seconds_at(beat)) / ratio
                     });
             let mut region = Region {
                 edits: Default::default(),
@@ -266,7 +268,7 @@ pub fn clip(
                 offset_seconds,
                 duration_seconds,
             };
-            regions::apply(&edit, &mut region)?;
+            regions::apply(project, beat, source, &edit, &mut region)?;
             let row = regions::row(project, &id, beat, &region);
             text.insert(text.end(track.line), format!("  {row}{}", text.newline));
             return Ok(text.finish(Some((edit.track, Some(id)))));
@@ -377,10 +379,11 @@ pub fn clip(
                 start,
                 length_at(start),
                 edit.duration_seconds,
+                edit.stretch_ratio.unwrap_or(region.edits.stretch_ratio),
             )?
             .unwrap_or(region.duration_seconds),
         };
-        regions::apply(&edit, &mut next)?;
+        regions::apply(project, start, media_source.unwrap(), &edit, &mut next)?;
         if !duplicate && !moved && start == clip.start && next == *region {
             return Ok(text.finish(Some((track.id.clone(), Some(id)))));
         }

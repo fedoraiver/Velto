@@ -747,7 +747,7 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
             }
             let start = project.position_beat(p.start.0, p.start.1)?;
             if let Some(region) = p.media {
-                region.edits.validate()?;
+                region.validate()?;
                 let index = sources
                     .get(&region.source)
                     .ok_or_else(|| format!("Unknown media source '{}'.", region.source))?;

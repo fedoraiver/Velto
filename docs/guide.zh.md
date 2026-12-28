@@ -188,7 +188,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `replace` | `revision, from, to` | 按字面替换一处文本。`from` 必须非空且恰好出现一次 |
 | `set_tempo` | `revision, tempo` | 将工程初始速度设为 20–400 BPM 范围内的值 |
 | `edit_time_map` | `revision, changes` | 添加、修改或删除速度点和拍号变化，整批可一次撤销 |
-| `convert_time` | `beat?, seconds?, frame?, bar?, beat_in_bar?, sample_rate?` | 换算一个位置，不改变播放头或工程 |
+| `convert_time` | `beat?, seconds?, frame?, bar?, beat_in_bar?, sample_rate?, clip?, local_seconds?, source_seconds?, source_frame?` | 换算一个位置，不改变播放头或工程 |
 | `set_track` | `revision, track, mute?, solo?, gain?, pan?` | 按轨道 ID 提供至少一个混音参数。`mute` 和 `solo` 用布尔值，`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1 |
 | `get_parameter` | `address, beat?` | 返回 `revision`、参数描述 `parameter`、`beat` 和 `value`。只有轨道参数接受拍位置。 |
 | `set_parameter` | `revision, address, value, record_at?` | 设置轨道或已绑定插件的可写参数。只有轨道增益和声像接受 `record_at`，可录制一个点并保留基础值。 |
@@ -202,7 +202,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `edit_routing` | `revision, track, kind, action, id?, target?, tap?, gain_db?, position?, latency_frames?` | 新增、修改或删除发送或插入位。每项修改都可以在事务中预览，也可以撤销。 |
 | `edit_media` | `revision, action, id, path?, duration_seconds?, frames?, sample_rate?` | 新增或重新链接文件引用，也可删除未使用的引用。 |
 | `check_media` | `revision, id?` | 检查单个或全部引用的文件元数据。返回 `revision` 以及包含 `id` 和 `state` 的 `items`。 |
-| `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?, media_id?, offset_seconds?, duration_seconds?, offset_frames?, duration_frames?, gain_db?, fade_in_seconds?, fade_out_seconds?, fade_in_shape?, fade_out_shape?, reverse?, envelope?, other_clip?, shape?` | 新增、修改、复制、删除、裁剪或切分片段。媒体片段支持滑移和交叉淡化。通过 `target_track` 跨轨移动或复制。MIDI 片段以半音为单位移调。 |
+| `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?, media_id?, offset_seconds?, duration_seconds?, offset_frames?, duration_frames?, gain_db?, fade_in_seconds?, fade_out_seconds?, fade_in_shape?, fade_out_shape?, reverse?, envelope?, pitch_semitones?, stretch_ratio?, warp?, warp_edit?, other_clip?, shape?` | 新增、修改、复制、删除、裁剪或切分片段。媒体片段支持滑移和交叉淡化。通过 `target_track` 跨轨移动或复制。MIDI 片段以半音为单位移调。 |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | 在一个片段实例或共享音型中新增、修改、复制、删除或量化音符 |
 | `preview_transaction` | `revision, edits` | 校验整批修改，返回拟写入的 `source` 和 `project`，不保存 |
 | `transaction` | `revision, edits` | 整批保存，支持一次撤销 |
@@ -281,7 +281,7 @@ tempo_point return 4:1 120 step
 
 - **位置。** 拍号变化从第 2 至第 `bars` 小节的首拍生效。速度点必须晚于 `1:1`，最晚可到末小节之后的第 1 拍。两种点共用唯一 ID，合计最多 16,384 个，每个位置每种点最多一个。段落、速度点和片段起点都保留文本中的小节位置。如果修改拍号导致拍位失效或片段超出工程末尾，整次修改会失败。
 - **音型。** 可复用音型始终按文件头的拍号分子划分局部小节，音符和重复段的拍数保持不变。每个放置位置的实际拍长由当时生效的拍号分母决定。`edit_clip` 的 `bars` 从片段起点所在小节开始，累加连续几个工程小节的拍数。可用 `length` 精确指定拍数。
-- **换算。** 调用 `convert_time` 时从 `beat`、`seconds`、`frame`、`bar` 中选一项。仅 `bar` 可搭配 `beat_in_bar`（默认为 1）。拍数、秒数、采样帧和四分音符的偏移量均从 0 开始。响应包含所有位置以及 `revision`、`sample_rate`、`quarter`、`tempo` 和 `meter`。采样率默认为 48000 Hz，可选 1–768000 Hz，且工程必须至少有一帧。绝对位置四舍五入到最近的采样帧。整拍和速度点对应的帧反向换算时落在该边界上，包括精确的工程终点。其余帧的秒数等于帧序号除以采样率。负数、非有限值和越界位置均无效。
+- **换算。** 换算工程位置时，调用 `convert_time` 并从 `beat`、`seconds`、`frame`、`bar` 中选一项。仅 `bar` 可搭配 `beat_in_bar`（默认为 1）。拍数、秒数、采样帧和四分音符的偏移量均从 0 开始。响应包含所有位置以及 `revision`、`sample_rate`、`quarter`、`tempo` 和 `meter`。采样率默认为 48000 Hz，可选 1–768000 Hz，且工程必须至少有一帧。绝对位置四舍五入到最近的采样帧。整拍和速度点对应的帧反向换算时落在该边界上，包括精确的工程终点。其余帧的秒数等于帧序号除以采样率。负数、非有限值和越界位置均无效。
 - **编辑。** 每次提交 1–16,384 项修改，ID 不得重复。`add` 需要 `bar` 以及 `meter` 或 `tempo`，速度点还接受 `beat_in_bar` 和 `curve`（默认为 `step`）。使用 `update` 时传入 ID 和要修改的字段，使用 `delete` 时只需指定 ID。引擎检查整批修改后的结果，允许同时移动速度点和修改所在小节的拍号。请求失败或文本未改变时不增加撤销记录。
 - **脚本。** 有 `project.read` 权限时，可读取 `ctx.project.time_map`，并用 `ctx.convert_time(bar=3)` 按调用时的工程版本换算。时间换算和事件分页读取每个任务合计最多 64 次。有 `project.write` 权限时，可在事务中调用 `tx.edit("edit_time_map", changes=changes)`。
 
@@ -441,6 +441,25 @@ if (-not $bus.ok) { throw $bus.error }
 - **增益。** `gain_db` 的范围为 −90 到 +12 dB，默认为 0。`envelope` 是包络点数组，各点 ID 互异，按片段内秒数递增排列，增益单位为 dB。到下一点的区段可选 `linear` 或 `hold`。空数组会清空包络。工程文本在时长后追加选项，例如 `gain_db -3 reverse true envelope a:0:-12:linear,b:1:-3:hold`。以 `x_` 开头的选项保留一个不带引号的单词值。裁剪时会平移局部时间并保留隐藏点。用 `query` 查询 `automation` 时，隐藏点的 `beat` 为 null。
 - **地址。** 按 `{"clip":"keys:intro"}` 筛选 `parameters`，用 `get_parameter` 和 `set_parameter` 读写 `clip:keys:intro:gain_db` 或返回的其他地址。写入增益时，`record_at` 和 `edit_automation` 使用工程拍位，可取片段终点。首个局部点之前使用基础值。通过 `edit_curves` 关联的共享曲线实例在有效范围内优先。增益和淡化时长按原单位映射。形状索引 0、1、2 对应上文列出的顺序。反向开关使用 0 或 1。离散参数在相邻点之间保持前一点的值。偏移、时长和整个包络数组只支持基础值编辑。
 - **受信 Python。** 取得 `project.read` 后，可用 `ctx.get_parameter(address, beat=4).value` 读取参数。取得 `project.write` 后，在 `with ctx.transaction() as tx:` 中调用 `tx.edit_clip("keys", "slip", clip="keys:intro", offset_seconds=0.5)`、`tx.edit_media` 或 `tx.set_parameter`。编辑工程无需检查文件的权限。[事件](events.zh.md)会区分引用和实例的变更。
+
+### 音高、时间拉伸与 Warp 锚点
+
+以上文的三秒片段为例，一起预览以下编辑。输出时长为 4.5 秒，音高降低三个半音。最后一步把同一处素材标记移到片段开始后 2.25 秒的位置。通过事务提交后，整批编辑可一步撤销。
+
+```json
+[
+  {"op":"edit_clip","action":"update","track":"keys","clip":"keys:intro","pitch_semitones":-3,"stretch_ratio":1.5},
+  {"op":"edit_clip","action":"update","track":"keys","clip":"keys:intro","warp_edit":{"action":"add","id":"hit","seconds":2,"source_seconds":1.5}},
+  {"op":"edit_clip","action":"update","track":"keys","clip":"keys:intro","warp_edit":{"action":"update","id":"hit","seconds":2.25}}
+]
+```
+
+- **音高和时长。** 新增、更新或复制媒体片段时，`pitch_semitones` 可按半音小数变调，范围为 −48 到 +48，默认 0，时长不变。`stretch_ratio` 在保持音高的前提下拉伸时间，范围为 1/16 到 16，默认 1。源时长 `duration_seconds` 乘以该比例即为片段查询返回的 `output_seconds`。用 `length` 或 `bars` 指定输出跨度时，引擎将实际经过的秒数除以拉伸比例，算出源时长。时长只能选一种单位。`transpose` 用于 MIDI。
+- **坐标。** 每个 `warp` 点有片段内唯一的 `id`、输出秒数 `seconds` 和从播放起点起经过的源秒数 `source_seconds`。反向播放时，两者也都递增。新点必须严格位于隐含的起点和终点之间。引擎在点间线性插值，各段都遵守相同的拉伸比例范围。工程文本可写作 `pitch_semitones -3 stretch_ratio 1.5 warp hit:2.25:1.5,tail:3.5:2`。修改比例会按比例缩放已有锚点的输出时间。淡化时长与增益点保留原有的输出秒数。
+- **编辑。** 可整体替换有序的 `warp` 数组，用 `[]` 清空。仅在更新片段时可改用 `warp_edit`，指定一个 ID 和操作。新增时须指定两个坐标，更新时可指定任一坐标或两者，删除时只需 ID。绝对工程拍位 `beat` 可代替 `seconds`。素材源声明了帧数时，绝对源帧 `source_frame` 可代替 `source_seconds`。每个坐标轴只能选一种单位。换算采用本次修改后的片段起点、源偏移、方向和拉伸比例。字段冲突、ID 重复或坐标交叉都会使整批编辑失败。
+- **裁剪和切分。** 引擎根据映射确定源边界，为各段的可见区间重新计算拉伸比例。每段都保留原来的锚点 ID，包括窗口外的点。如果裁剪会丢失某段的斜率，引擎会把原边界保存为额外的锚点，分配 `warp_edge1` 这样的新 ID。拉回边缘时即可恢复映射。超出最外侧锚点后沿边缘斜率延伸，直到素材源或工程边界。滑移改变源偏移，保留局部映射。副本和模板也保留这些设置。
+- **读取和自动化。** 用 `get_parameter` 或 `set_parameter` 读写 `clip:<uid>:pitch_semitones`、`clip:<uid>:stretch_ratio` 和 `clip:<uid>:warp`。音高还支持以半音为单位的共享曲线。拉伸比例与 Warp 映射决定片段的时间范围，只能编辑基础值。Python 脚本有 `project.write` 权限时可调用 `tx.edit_clip("keys", "update", clip="keys:intro", stretch_ratio=1.5)`。
+- **换算。** 有 `project.read` 权限时，`ctx.convert_time(clip="keys:intro", local_seconds=2.25)` 与其他客户端共用 `convert_time`。传入 UID，再从工程位置、`local_seconds`、绝对源秒数 `source_seconds` 或绝对源帧 `source_frame` 中选一项。可取两端边界。这里的 `source_seconds` 从源文件开头算起。响应包含上述坐标及 `source_sample_rate`。未声明帧数时，源帧和源采样率均为 null。请求中的 `sample_rate` 只控制工程帧的换算。
 
 ### 预览与提交一批修改
 

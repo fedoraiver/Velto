@@ -10,7 +10,7 @@ fn seconds(project: &Project, clip: &Clip, beat: f64) -> Result<f64, String> {
         return Ok(0.);
     }
     if BeatRange::same_beat(beat, clip.start + clip.length) {
-        return Ok(clip.media.as_ref().unwrap().duration_seconds);
+        return Ok(clip.media.as_ref().unwrap().output_seconds());
     }
     if !(clip.start..clip.start + clip.length).contains(&beat) {
         return Err("Automation beat must be inside the media placement.".into());
@@ -89,6 +89,10 @@ pub(crate) fn set(
             }
         }
         (Reverse, Switch(v)) => e.reverse = v,
+        (Pitch, Number(v)) => e.pitch_semitones = v,
+        (Stretch, Number(v)) => e.stretch(v),
+        (ClipParameter::Warp, Points(points)) if points.is_empty() => e.warp.clear(),
+        (ClipParameter::Warp, ParameterValue::Warp(points)) => warp::replace(&mut region, points)?,
         (Offset, Number(v)) => region.offset_seconds = v,
         (Duration, Number(v)) => region.duration_seconds = v,
         // Empty arrays deserialize as the first untagged list variant.

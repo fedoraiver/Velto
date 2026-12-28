@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { connect } from "./index.mjs";
-import { previewSplit, previewTrim } from "../../examples/javascript/media.mjs";
+import { previewSplit, previewTrim, previewWarp } from "../../examples/javascript/media.mjs";
 
 // Control reply timing without opening a port or contacting an existing session.
 async function socketFixture(t, options) {
@@ -132,6 +132,54 @@ test("media scripts preview the selected trims and fades or a split and gain on 
   client.query = async () => ({ revision: 9, items: clips });
   await assert.rejects(previewTrim(client, selection), { code: "conflict", revision: 9 });
   assert.equal(previews.length, 2);
+});
+
+test("warp requests distinguish absolute source frames from output seconds", async t => {
+  const { client, socket } = await socketFixture(t);
+  const clip = "lead:take";
+  const position = { clip, source_frame: 96000, sample_rate: 44100 };
+  const read = client.convertTime(position);
+  await Promise.resolve();
+  assert.deepEqual(socket.sent[0], { op: "convert_time", ...position });
+  socket.reply('{"ok":true,"result":{"revision":3,"local_seconds":1.5,"source_sample_rate":48000}}');
+  const { revision, local_seconds } = await read;
+  const placement = { action: "update", track: "lead", clip, pitch_semitones: -3,
+    warp_edit: { action: "add", id: "hit", seconds: local_seconds, source_frame: position.source_frame } };
+  const write = client.editClip(revision, placement);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(socket.sent[1], { op: "edit_clip", revision, ...placement });
+  socket.reply('{"ok":true,"result":{"revision":4}}');
+  assert.equal((await write).revision, 4);
+  client.close();
+});
+
+test("warp preview edits the requested UID and reuses the midpoint ID", async () => {
+  const properties = { pitch_semitones: {}, stretch_ratio: {}, warp_edit: {} };
+  const uid = "lead:take";
+  const warp = [];
+  const client = {
+    async describe() { return { tools: [{ name: "edit_clip", inputSchema: { properties } }] }; },
+    async query(entity, { filter }) {
+      assert.equal(entity, "clips");
+      assert.deepEqual(filter, { uid });
+      return { revision: 7, items: [{ track: "moved", uid, media: { duration_seconds: 4, warp } }] };
+    },
+    async previewTransaction(revision, edits) {
+      assert.equal(revision, 7);
+      return { revision, edits };
+    },
+  };
+  const target = { op: "edit_clip", track: "moved", clip: uid, action: "update" };
+  for (const action of ["add", "update"]) {
+    const { preview } = await previewWarp(client, uid, 5);
+    assert.deepEqual(preview.edits, [
+      { ...target, stretch_ratio: 1.5, pitch_semitones: -3 },
+      { ...target, warp_edit: { action, id: "midpoint", beat: 5, source_seconds: 2 } },
+    ]);
+    warp.push({ id: "midpoint" });
+  }
+  delete properties.warp_edit;
+  await assert.rejects(previewWarp(client, uid, 5), /edit_clip.warp_edit/);
 });
 
 test("parameter reads distinguish base values and beat zero", async t => {

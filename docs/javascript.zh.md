@@ -86,11 +86,15 @@ node .\examples\javascript\media.mjs 47352 trim
 node .\examples\javascript\media.mjs 47352 split
 node .\examples\javascript\media.mjs 47352 trim-fade
 node .\examples\javascript\media.mjs 47352 split-gain
+node .\examples\javascript\media.mjs 47352 warp
 ```
 
 - `trim` 让每个选中的素材片段只保留与工程拍位 [1, 7) 重叠的部分，跳过 MIDI 片段。`trim-fade` 还会为裁剪后的每个片段设置 0.05 秒的淡入和淡出。
 - `split` 在第 4 拍处分割 `lead:take`，再将左段复制到第 12 拍。左段保留原 UID，右段和副本各有独立的 UID，三者共享同一素材源。`split-gain` 只把副本的增益设为 −6 dB。
+- `warp` 把四秒的片段拉伸到六秒，将音高降低三个半音，并把源区间的中点固定在工程第 5 拍。在已提交的结果上再次调用 `previewWarp` 会更新 ID 为 `midpoint` 的锚点。
 - 带处理参数的示例会先检查引擎的 `describe()` 目录。缺少字段时会在预览前停止。可从 `tools` 查看操作名称，从 `inputSchema.properties` 查看支持的字段。
+
+在已保存的工程中调用 `client.convertTime({ clip: "lead:take", beat: 5 })`，可读取 `local_seconds`、绝对源秒数 `source_seconds` 和 `source_frame`（本例未声明帧数，返回 null）。在 `WarpPoint` 和 `WarpEdit` 中，`source_seconds` 表示从播放起点起经过的源秒数。要指定绝对坐标，可在 `warp_edit` 中使用 `beat` 和 `source_frame`。范围和冲突规则参见[音高、时间拉伸与 Warp 锚点](guide.zh.md)。
 
 请把工程 ID 与素材源 `id`、片段实例 `uid` 一起保存。需要跨会话保存引用时，先持久化临时工程 ID。查询 `media` 可读取声明的 `duration_seconds`，其值可能为 null。仅在工程已声明且引擎已返回时使用 `sample_rate` 和 `frames`。传给 `convertTime` 的采样率只用于帧换算。`checkMedia` 检查文件是否可用，不解码文件。省略 ID 可检查所有引用。请在事务之外调用它。
 

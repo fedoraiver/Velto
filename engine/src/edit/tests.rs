@@ -12,6 +12,8 @@ mod parameters;
 mod ranges;
 #[path = "routing_tests.rs"]
 mod routing;
+#[path = "warp_tests.rs"]
+mod warp;
 
 const SOURCE: &str = r#"velto 1
 title "Working copy"

@@ -1,5 +1,5 @@
 //! Stable placement addresses use the original UID even after cross-track moves.
-use super::{FadeShape, Region};
+use super::{FadeShape, Region, RegionEdits};
 use crate::{Clip, Project, Track, curves::Domain};
 use serde_json::{Value, json};
 
@@ -14,10 +14,13 @@ pub enum ClipParameter {
     Offset,
     Duration,
     Envelope,
+    Pitch,
+    Stretch,
+    Warp,
 }
 
 impl ClipParameter {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::Gain,
         Self::FadeIn,
         Self::FadeOut,
@@ -27,6 +30,9 @@ impl ClipParameter {
         Self::Offset,
         Self::Duration,
         Self::Envelope,
+        Self::Pitch,
+        Self::Stretch,
+        Self::Warp,
     ];
 
     pub fn key(self) -> &'static str {
@@ -40,6 +46,9 @@ impl ClipParameter {
             Self::Offset => "offset_seconds",
             Self::Duration => "duration_seconds",
             Self::Envelope => "envelope",
+            Self::Pitch => "pitch_semitones",
+            Self::Stretch => "stretch_ratio",
+            Self::Warp => "warp",
         }
     }
 
@@ -76,12 +85,16 @@ impl ClipParameter {
             Self::Offset => json!(region.offset_seconds),
             Self::Duration => json!(region.duration_seconds),
             Self::Envelope => json!(edits.envelope),
+            Self::Pitch => json!(edits.pitch_semitones),
+            Self::Stretch => json!(edits.stretch_ratio),
+            Self::Warp => json!(edits.warp),
         }
     }
 
     pub fn domain(self) -> Option<Domain> {
         let (unit, min, max, step) = match self {
             Self::Gain => ("dB", -90., 12., 0.),
+            Self::Pitch => ("semitones", -48., 48., 0.),
             Self::FadeIn | Self::FadeOut => ("seconds", 0., f64::MAX, 0.),
             Self::FadeInShape | Self::FadeOutShape => ("index", 0., 2., 1.),
             Self::Reverse => ("boolean", 0., 1., 1.),
@@ -100,6 +113,9 @@ impl ClipParameter {
         let domain = self.domain();
         let (kind, unit) = match self {
             Self::Envelope => ("array", "seconds,dB"),
+            Self::Warp => ("array", "seconds,source_seconds"),
+            Self::Pitch => ("number", "semitones"),
+            Self::Stretch => ("number", "ratio"),
             Self::Reverse => ("boolean", "boolean"),
             Self::FadeInShape | Self::FadeOutShape => ("enum", "index"),
             Self::Gain => ("number", "dB"),
@@ -108,8 +124,10 @@ impl ClipParameter {
         let mut row = json!({"address":self.address(&clip.uid),"track":track.id,"clip":clip.uid,
             "media_id":region.source,"key":self.key(),"unit":unit,"type":kind,
             "value":self.value(region),"writable":true,"automatable":domain.is_some(),
-            "min":match self {Self::Offset=>Some(0.),Self::Duration=>Some(f64::EPSILON),_=>domain.map(|d|d.min)},
-            "max":domain.filter(|d|d.max != f64::MAX).map(|d|d.max)});
+            "min":match self {Self::Offset=>Some(0.),Self::Duration=>Some(f64::EPSILON),
+                Self::Stretch=>Some(RegionEdits::MIN_STRETCH),_=>domain.map(|d|d.min)},
+            "max":match self {Self::Stretch=>Some(RegionEdits::MAX_STRETCH),
+                _=>domain.filter(|d|d.max != f64::MAX).map(|d|d.max)}});
         if kind == "enum" {
             row["choices"] = json!(FadeShape::ALL);
         }
