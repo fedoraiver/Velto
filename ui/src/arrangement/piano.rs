@@ -220,6 +220,7 @@ impl Canvas {
             .as_ref()
             .filter(|(r, _)| *r == doc.revision)
             .map_or(&[][..], |(_, marks)| marks.as_slice());
+        self.curve_ruler = Some(t.curve_ruler(clip.start));
         draw(&t, track, clip, ids, theme, zh, overlay);
         let mut result = t.transport(clip.start, status, theme);
         if let Some(pos) = t.hover {

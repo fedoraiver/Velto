@@ -2,6 +2,7 @@
 
 mod actions;
 mod arrangement;
+mod curves;
 mod custom_panels;
 mod devices;
 mod editor;
@@ -46,6 +47,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/zh-CN.json"),
             include_str!("../../assets/locales/editor.zh-CN.json"),
             include_str!("../../assets/locales/canvas.zh-CN.json"),
+            include_str!("../../assets/locales/curves.zh-CN.json"),
             include_str!("../../assets/locales/steps.zh-CN.json"),
             include_str!("../../assets/locales/extensions.zh-CN.json"),
             include_str!("../../assets/locales/keyboard.zh-CN.json"),
@@ -205,6 +207,7 @@ struct Studio {
     draft: Draft,
     palette: Palette,
     canvas: Canvas,
+    curves: curves::Editor,
     dock: Interaction,
     offline: Option<String>,
     notice: String,
@@ -286,6 +289,7 @@ impl Studio {
                     self.settings.ports = Default::default();
                     self.extensions.clear_pending();
                     self.extensions.keyboard.reload();
+                    self.curves.cancel();
                     self.offline = Some(msg);
                     self.in_flight = None;
                 }
@@ -297,6 +301,7 @@ impl Studio {
                             self.extensions.keyboard.reload();
                             self.extensions.clear_pending();
                             self.canvas = Canvas::default();
+                            self.curves = curves::Editor::default();
                         }
                         self.draft.update(&doc);
                         self.doc = Some(doc);
@@ -318,6 +323,9 @@ impl Studio {
                     }
                 }
                 Event::Response(op, reply) => {
+                    if op == "edit_curves" && reply["ok"] != true {
+                        self.curves.rejected(&reply);
+                    }
                     self.settings.devices.receive(&op, &reply);
                     if op == "check_media" && reply["ok"] == true {
                         self.media.receive(&reply["result"]);
@@ -382,6 +390,7 @@ impl Studio {
             return None;
         };
         self.views.clear();
+        self.curves.refresh(&doc, &self.state);
         self.canvas.context_actions = self.extensions.context_actions(&self.desktop);
         self.canvas.gestures = self.desktop.gestures;
         let zh = self.settings.zh;
@@ -666,6 +675,7 @@ impl Studio {
             }
         }
         self.status_bar(&mut bar, &doc, port);
+        self.curves.finish_frame();
         self.doc = Some(doc);
         out
     }
@@ -679,16 +689,10 @@ impl Studio {
         let zh = self.settings.zh;
         let t = self.desktop.theme;
         let s = &self.state;
-        let grid = self.desktop.grid;
         let sp = self.desktop.sensitivity;
         match p {
-            Panel::Arrangement => {
-                self.canvas
-                    .arrangement(ui, doc, s, zh, &t, grid, t.row, &self.extensions.hints)
-            }
-            Panel::Piano => self
-                .canvas
-                .piano(ui, doc, s, zh, &t, grid, &self.extensions.hints),
+            Panel::Arrangement | Panel::Piano => self.timeline_panel(ui, p, doc),
+            Panel::Curves => self.curve_panel(ui, doc, None),
             Panel::Transport => self.transport(ui, doc, action),
             Panel::Custom(id) => self.custom_panel(ui, id, doc, action),
             _ => {

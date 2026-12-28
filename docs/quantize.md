@@ -8,6 +8,8 @@ Deserialize one of the inputs below and call `input.preview(&project)`. The resu
 
 ## Preview either axis or both
 
+For a [curve lane](studio.md), call `Quantize::preview_in` with the instance's project beat range. Input points must lie between its endpoints, inclusive. The point at the instance start stays there. Moved times stop at the instance edges before conflict resolution and Y snapping.
+
 Start each `Quantize` preview from the same input points. Omit both axes for the original coordinates, supply only `x` for timing, only `y` for values, or both for a combined preview. Each axis accepts `strength` from 0 to 1, default 1. At 0.5 the point travels halfway to the target in that axis's units.
 
 ```json

@@ -211,6 +211,84 @@
       "when": "windowFocus && !textInputFocus && !terminalFocus"
     },
     {
+      "id": "velto.curves",
+      "key": "f7",
+      "command": "velto.curves",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "curve.select",
+      "key": "1",
+      "command": "curve.select",
+      "when": "panel == curves && hasProject"
+    },
+    {
+      "id": "curve.pencil",
+      "key": "2",
+      "command": "curve.pencil",
+      "when": "panel == curves && hasProject"
+    },
+    {
+      "id": "curve.erase",
+      "key": "3",
+      "command": "curve.erase",
+      "when": "panel == curves && hasProject"
+    },
+    {
+      "id": "curve.line",
+      "key": "4",
+      "command": "curve.line",
+      "when": "panel == curves && hasProject"
+    },
+    {
+      "id": "curve.bezier",
+      "key": "5",
+      "command": "curve.bezier",
+      "when": "panel == curves && hasProject"
+    },
+    {
+      "id": "curve.step",
+      "key": "6",
+      "command": "curve.step",
+      "when": "panel == curves && hasProject"
+    },
+    {
+      "id": "curve.pick",
+      "key": "7",
+      "command": "curve.pick",
+      "when": "panel == curves && hasProject"
+    },
+    {
+      "id": "curve.smooth",
+      "key": "8",
+      "command": "curve.smooth",
+      "when": "panel == curves && hasProject"
+    },
+    {
+      "id": "curve.select_all",
+      "key": "ctrl+a",
+      "command": "curve.select_all",
+      "when": "panel == curves && hasProject"
+    },
+    {
+      "id": "curve.delete",
+      "key": "delete",
+      "command": "curve.delete",
+      "when": "panel == curves && hasProject"
+    },
+    {
+      "id": "curve.cancel",
+      "key": "backspace",
+      "command": "curve.cancel",
+      "when": "panel == curves && hasProject"
+    },
+    {
+      "id": "curve.quantize",
+      "key": "q",
+      "command": "curve.quantize",
+      "when": "panel == curves && hasProject"
+    },
+    {
       "id": "velto.settings",
       "key": "ctrl+comma",
       "command": "velto.settings",

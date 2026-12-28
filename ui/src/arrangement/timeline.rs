@@ -254,6 +254,17 @@ impl View {
 }
 
 impl Timeline {
+    pub fn curve_ruler(&self, start: f64) -> crate::curves::Ruler {
+        crate::curves::Ruler {
+            left: self.body.left(),
+            right: self.body.right(),
+            visible: velto_protocol::BeatRange {
+                start: start + self.beat(self.body.left()),
+                end: start + self.beat(self.body.right()),
+            },
+        }
+    }
+
     pub fn x(&self, beat: f64) -> f32 {
         self.origin.x + beat as f32 * self.scale
     }

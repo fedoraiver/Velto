@@ -22,7 +22,7 @@ pub struct Point {
     pub y: f64,
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Merge {
     #[default]
@@ -99,7 +99,7 @@ pub struct Staircase {
     pub merge: Merge,
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Modifier {
     #[default]
@@ -110,7 +110,7 @@ pub enum Modifier {
 
 /// Note grids use quarter notes, milliseconds use elapsed project time,
 /// and beats follow the active meter denominator.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Interval {
     Note {
@@ -162,7 +162,7 @@ pub enum Grid {
     },
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
     #[default]
@@ -446,7 +446,12 @@ impl X {
         }
     }
 
-    fn apply(&self, project: &Project, points: &mut [Point]) -> Checked<()> {
+    fn apply(
+        &self,
+        project: &Project,
+        points: &mut [Point],
+        bounds: Option<BeatRange>,
+    ) -> Checked<()> {
         let (interval, targets) = self.prepare(project)?;
         if self.strength == 0. || points.is_empty() {
             return Ok(());
@@ -455,6 +460,9 @@ impl X {
         let last = points[points.len() - 1].x;
         let end = interval.position(project, project.beats());
         for p in points.iter_mut() {
+            if bounds.is_some_and(|r| BeatRange::same_beat(r.start, p.x)) {
+                continue;
+            }
             let at = interval.position(project, p.x);
             let eligible = |t: &f64| {
                 (0.0..=end).contains(t)
@@ -495,7 +503,7 @@ impl X {
                     && !BeatRange::same_beat(x, last)
             };
             if !self.preserve_endpoints || (interior(p.x) && interior(beat)) {
-                p.x = beat;
+                p.x = bounds.map_or(beat, |r| beat.clamp(r.start, r.end));
             }
         }
         // Thresholds can leave a point in place while its neighbour moves past it.
@@ -630,9 +638,31 @@ impl ValueGrid {
 impl Quantize {
     /// Preview the chosen axes from the original points on every invocation.
     pub fn preview(&self, project: &Project) -> Checked<Preview> {
+        self.preview_with_bounds(project, None)
+    }
+
+    /// Keep the source origin fixed and clamp moved times to the instance
+    /// before resolving collisions and applying the native value grid.
+    pub fn preview_in(&self, project: &Project, bounds: BeatRange) -> Checked<Preview> {
+        if !bounds.within(project.beats())
+            || self
+                .points
+                .iter()
+                .any(|p| !(bounds.start..=bounds.end).contains(&p.x))
+        {
+            return Err("Use an instance within the project and points inside its endpoints.");
+        }
+        self.preview_with_bounds(project, Some(bounds))
+    }
+
+    fn preview_with_bounds(
+        &self,
+        project: &Project,
+        bounds: Option<BeatRange>,
+    ) -> Checked<Preview> {
         let mut points = sorted_points(project, &self.points)?;
         if let Some(x) = &self.x {
-            x.apply(project, &mut points)?;
+            x.apply(project, &mut points, bounds)?;
         }
         let grid = self.y.as_ref().map(|y| y.prepare(&points)).transpose()?;
         let mut preview = resolve(points, self.merge, None);

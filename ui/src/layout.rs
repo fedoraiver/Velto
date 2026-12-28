@@ -15,11 +15,12 @@ pub enum Panel {
     Steps,
     Source,
     Api,
+    Curves,
     Custom(u64),
 }
 use self::Panel::*;
 impl Panel {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Transport,
         Arrangement,
         Inspector,
@@ -29,6 +30,7 @@ impl Panel {
         Steps,
         Source,
         Api,
+        Curves,
     ];
     pub fn id(self) -> String {
         match self {
@@ -47,6 +49,7 @@ impl Panel {
             Steps => "Steps",
             Source => "Source",
             Api => "Actions",
+            Curves => "Curves",
             Custom(id) => return library.title(id, zh),
         };
         tr(zh, name)
@@ -406,7 +409,7 @@ pub struct Interaction {
 impl Workspace {
     pub fn preset(focus: Panel) -> Self {
         let lower = Node::Group {
-            tabs: vec![Piano, Mixer, Steps, Source, Api],
+            tabs: vec![Piano, Mixer, Steps, Source, Api, Curves],
             active: focus,
         };
         let center = Node::split(
