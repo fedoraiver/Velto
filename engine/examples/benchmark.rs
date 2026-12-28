@@ -13,6 +13,7 @@ mod engine {
     pub mod identity;
     pub mod plugin_state;
     pub mod reload;
+    pub mod resource_pool;
     pub mod scripts;
     pub mod settings;
 }

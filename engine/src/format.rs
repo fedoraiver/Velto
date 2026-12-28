@@ -197,6 +197,23 @@ struct Pattern {
     notes: Vec<(Note, usize)>,
 }
 
+/// A detached block must never smuggle other commands into a project.
+pub(crate) fn validate_pattern_block(block: &str, id: &str, beats: u32) -> Parsed<()> {
+    let mut reader = Reader {
+        lines: block.lines(),
+        at: 0,
+        rest: "",
+    };
+    if reader.next()? != Some("pattern") || reader.id()? != id {
+        return Err("Stored pattern has a different identity.".into());
+    }
+    pattern(&mut reader, beats, &mut 0)?;
+    if reader.next()?.is_some() {
+        return Err("Expected exactly one stored pattern.".into());
+    }
+    Ok(())
+}
+
 /// Use the parser's stable ordering to map piano-roll indices back to chord and step lines.
 pub fn pattern_data(block: &str, beats: u32) -> Parsed<(f64, Vec<(Note, usize)>)> {
     let mut reader = Reader {

@@ -1,0 +1,162 @@
+//! The manifest is an index of immutable versions, never an instruction to
+//! load plugins, open user paths or remove files.
+use super::{Entry, Project, Store, invalid};
+use crate::{plugin_state::resources::linked, reload};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Read, Write},
+    path::Path,
+};
+use tempfile::NamedTempFile;
+
+const MAX_INDEX: u64 = 64 * 1024 * 1024;
+const FORMAT: u32 = 1;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Index {
+    format: u32,
+    owner: String,
+    entries: BTreeMap<String, Entry>,
+}
+
+pub(super) struct Manifest {
+    pub(super) store: Store,
+    owner: String,
+    original: Option<Vec<u8>>,
+    pub(super) entries: BTreeMap<String, Entry>,
+}
+
+fn owner(path: &Path, project: &Project) -> String {
+    // Templates and backup snapshots are independent even when several
+    // documents in their directory carry the same persisted project ID.
+    let mut hash = Sha256::new();
+    if project.id_persisted
+        && path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("velto"))
+    {
+        hash.update(b"project:");
+        hash.update(project.id.as_bytes());
+    } else {
+        hash.update(b"file:");
+        hash.update(path.file_name().unwrap_or_default().as_encoded_bytes());
+    }
+    format!("{:x}", hash.finalize())
+}
+
+impl Manifest {
+    pub(super) fn open(path: &Path, project: &Project) -> io::Result<Self> {
+        let mut file = Self {
+            store: Store::beside(path),
+            owner: owner(path, project),
+            original: None,
+            entries: BTreeMap::new(),
+        };
+        if let Some(bytes) = file.read()? {
+            let index: Index = serde_json::from_slice(&bytes)
+                .map_err(|e| invalid(format!("Invalid resource pool: {e}")))?;
+            if index.format != FORMAT
+                || index.owner != file.owner
+                || index.entries.iter().any(|(id, entry)| {
+                    entry.versions.is_empty()
+                        || entry.versions.iter().any(|version| !version.valid_for(id))
+                })
+            {
+                return Err(invalid("Unsupported or inconsistent resource pool."));
+            }
+            file.entries = index.entries;
+            file.original = Some(bytes);
+        }
+        Ok(file)
+    }
+
+    fn name(&self) -> String {
+        format!("pool-{}.json", self.owner)
+    }
+
+    fn read(&self) -> io::Result<Option<Vec<u8>>> {
+        let dir = match self.store.directory(false) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            result => result?,
+        };
+        let path = dir.join(self.name());
+        let metadata = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            result => result?,
+        };
+        if !metadata.is_file() || linked(&metadata) || metadata.len() > MAX_INDEX {
+            return Err(invalid(
+                "Expected a regular resource pool index up to 64 MiB.",
+            ));
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(path)?
+            .take(MAX_INDEX + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_INDEX {
+            return Err(invalid("Resource pool index exceeds 64 MiB."));
+        }
+        Ok(Some(bytes))
+    }
+
+    pub(super) fn merge(&mut self, from: &Self) {
+        for (id, incoming) in &from.entries {
+            let item = self.entries.entry(id.clone()).or_default();
+            for version in &incoming.versions {
+                item.select(version);
+            }
+            item.protected = incoming.protected;
+        }
+    }
+
+    pub(super) fn verify(&self) -> io::Result<()> {
+        if self.original != self.read()? {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Resource pool changed during the operation.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn save(&mut self, verify: impl Fn() -> io::Result<()>) -> io::Result<()> {
+        if self.entries.is_empty() {
+            return self.verify();
+        }
+        let index = Index {
+            format: FORMAT,
+            owner: self.owner.clone(),
+            entries: std::mem::take(&mut self.entries),
+        };
+        let bytes = serde_json::to_vec(&index)?;
+        self.entries = index.entries;
+        if bytes.len() as u64 > MAX_INDEX {
+            return Err(invalid("Resource pool index exceeds 64 MiB."));
+        }
+        if self.original.as_ref() == Some(&bytes) {
+            verify()?;
+            return self.verify();
+        }
+        let dir = self.store.directory(true)?;
+        let path = dir.join(self.name());
+        let mut file = NamedTempFile::new_in(dir)?;
+        file.write_all(&bytes)?;
+        file.as_file().sync_all()?;
+        let check = || {
+            self.verify()?;
+            verify()
+        };
+        if self.original.is_none() {
+            check()?;
+            file.persist_noclobber(path).map_err(|e| e.error)?;
+        } else {
+            reload::replace(file, &path, check, |e| e)?;
+        }
+        self.original = Some(bytes);
+        Ok(())
+    }
+}

@@ -1,4 +1,4 @@
-use super::{Edit, Text, clips::uid_suffix, code, find_clip, find_track, new_id};
+use super::{Edit, Text, clips::uid_suffix, code, find_clip, find_track, new_id, replace_body};
 use crate::{
     api::{NoteAction, NoteEdit},
     format,
@@ -7,6 +7,36 @@ use crate::{
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 impl Text<'_> {
+    /// Keep steps, chords, IDs and comments while converting local bar
+    /// positions to a different project numerator.
+    pub(super) fn rebar(&self, block: &str, beats: u32) -> Result<String, String> {
+        if beats == self.beats {
+            return Ok(block.to_owned());
+        }
+        let (length, notes) = format::pattern_data(block, beats)?;
+        let starts: HashMap<_, _> = notes
+            .into_iter()
+            .map(|(note, line)| (line, note.start))
+            .collect();
+        let mut result = String::new();
+        for (index, line) in block.split_inclusive('\n').enumerate() {
+            let mut fields = code(line).split_whitespace();
+            match fields.next() {
+                Some("pattern") => {
+                    let id = fields.next().ok_or("Missing pattern ID.")?;
+                    result.push_str(&replace_body(line, &format!("pattern {id} beats {length}")));
+                }
+                Some("note") => {
+                    let start = starts.get(&(index + 1)).ok_or("Missing pattern note.")?;
+                    let position = fields.next().ok_or("Missing note position.")?;
+                    result.push_str(&line.replacen(position, &self.position(*start), 1));
+                }
+                _ => result.push_str(line),
+            }
+        }
+        Ok(result)
+    }
+
     fn pattern_header(&self, id: &str, length: f64) -> String {
         let beats = f64::from(self.beats);
         if length % beats == 0. && length / beats <= 4096. {
@@ -40,7 +70,13 @@ impl Text<'_> {
                 }
             }
         }
-        let id = new_id("pattern", self.patterns.iter().map(String::as_str));
+        let id = new_id(
+            "pattern",
+            self.patterns
+                .iter()
+                .chain(self.reserved.into_iter().flatten())
+                .map(String::as_str),
+        );
         self.patterns.insert(id.clone());
         let nl = self.newline;
         let mut block = self.pattern_header(&id, length);
@@ -322,16 +358,18 @@ fn validate(n: &Note, length: f64) -> Result<(), String> {
     Ok(())
 }
 
-pub fn note(project: &Project, source: &str, e: NoteEdit) -> Result<Edit, String> {
-    note_batch(project, source, &[e])
-}
-
 /// Consecutive ID-addressed changes on a clip use a single index and source pass.
-pub fn note_batch(project: &Project, source: &str, edits: &[NoteEdit]) -> Result<Edit, String> {
+pub fn note_batch(
+    project: &Project,
+    source: &str,
+    edits: &[NoteEdit],
+    reserved: &HashSet<String>,
+) -> Result<Edit, String> {
     let first = edits.first().ok_or("No note edits.")?;
     let track = find_track(project, &first.track)?;
     let clip = find_clip(track, &first.clip)?;
     let mut text = Text::new(source, project);
+    text.reserved = Some(reserved);
     let mut pattern;
     let target = match first.scope.as_deref().unwrap_or("instance") {
         "instance" => clip,

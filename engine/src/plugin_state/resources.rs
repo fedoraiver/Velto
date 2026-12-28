@@ -10,10 +10,25 @@ use tempfile::NamedTempFile;
 
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub(crate) struct Resource {
     digest: String,
     len: usize,
+}
+
+impl TryFrom<String> for Resource {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
+impl From<Resource> for String {
+    fn from(value: Resource) -> Self {
+        value.to_string()
+    }
 }
 
 impl Resource {
@@ -73,7 +88,7 @@ pub(crate) struct Prepared<'a> {
     file: Option<NamedTempFile>,
 }
 
-fn linked(meta: &fs::Metadata) -> bool {
+pub(crate) fn linked(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -95,12 +110,22 @@ impl Store {
         Self(project.with_file_name(".velto-resources"))
     }
 
-    fn path(&self, key: &Resource) -> io::Result<PathBuf> {
+    pub(crate) fn directory(&self, create: bool) -> io::Result<&Path> {
+        if create
+            && let Err(e) = fs::create_dir(&self.0)
+            && e.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(e);
+        }
         let meta = fs::symlink_metadata(&self.0)?;
         if !meta.is_dir() || linked(&meta) {
             return Err(bad_resource());
         }
-        Ok(self.0.join(format!("{}.blob", key.digest)))
+        Ok(&self.0)
+    }
+
+    fn path(&self, key: &Resource) -> io::Result<PathBuf> {
+        Ok(self.directory(false)?.join(format!("{}.blob", key.digest)))
     }
 
     pub fn read(&self, key: &Resource) -> io::Result<Vec<u8>> {
@@ -124,11 +149,7 @@ impl Store {
         if Resource::of(bytes).as_ref() != Ok(key) {
             return Err(bad_resource());
         }
-        if let Err(e) = fs::create_dir(&self.0)
-            && e.kind() != io::ErrorKind::AlreadyExists
-        {
-            return Err(e);
-        }
+        self.directory(true)?;
         let path = self.path(key)?;
         let file = if path.try_exists()? {
             if self.read(key)? != bytes {

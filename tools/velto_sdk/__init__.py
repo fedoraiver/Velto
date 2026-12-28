@@ -305,6 +305,12 @@ class Context(Snapshot):
             raise PermissionError("Time conversion requires project.read and a valid project.")
         return _read("time/convert", position)
 
+    def list_resources(self, *, filter=None, offset=0, limit=100):
+        """Read project resource metadata for this invocation's revision."""
+        if "project" not in self:
+            raise PermissionError("Listing resources requires project.read and a valid project.")
+        return _read("resources/list", {"filter": filter, "offset": offset, "limit": limit})
+
     @contextmanager
     def transaction(self, label="Script edits"):
         """Accumulate one batch. An exception rolls this block back."""

@@ -106,10 +106,15 @@ impl Session {
             return Err(invalid(error));
         }
         let path = self.template_path(id, true)?;
-        files::write_new(&path, &self.doc.source, Some(&self.path), || {
-            self.template_dir(false)?;
-            self.verify_source()
-        })
+        files::write_new(
+            &path,
+            &self.doc.source,
+            Some((&self.path, &self.doc.source)),
+            || {
+                self.template_dir(false)?;
+                self.verify_source()
+            },
+        )
     }
 
     fn read_template(&self, id: &str) -> Outcome<String> {
@@ -129,7 +134,7 @@ impl Session {
         files::write_new(
             path,
             &identity::independent(&source),
-            Some(&self.template_path(id, false)?),
+            Some((&self.template_path(id, false)?, &source)),
             || {
                 self.verify_source()?;
                 if self.read_template(id).as_ref() != Ok(&source) {

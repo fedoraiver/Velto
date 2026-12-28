@@ -6,6 +6,7 @@ mod i18n;
 mod identity;
 mod plugin_state;
 mod reload;
+mod resource_pool;
 mod scripts;
 mod session;
 mod settings;

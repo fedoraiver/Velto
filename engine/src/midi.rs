@@ -52,7 +52,7 @@ impl Session {
         if bytes.len() > MAX_BYTES {
             return Err(invalid("MIDI file exceeds 4 MiB."));
         }
-        let mut source = decode(&bytes).map_err(invalid)?;
+        let mut source = decode_with_ids(&bytes, &self.pattern_ids()?).map_err(invalid)?;
         let project = self.project()?;
         if project.id_persisted {
             identity::set(&mut source, &project.id);
@@ -149,7 +149,15 @@ fn name(bytes: &[u8]) -> Option<String> {
     (!s.trim().is_empty()).then(|| s.trim().to_owned())
 }
 
+#[cfg(test)]
 fn decode(bytes: &[u8]) -> Result<String, String> {
+    decode_with_ids(bytes, &Default::default())
+}
+
+fn decode_with_ids(
+    bytes: &[u8],
+    reserved: &std::collections::HashSet<String>,
+) -> Result<String, String> {
     let (header, tracks) = midly::parse(bytes).map_err(|e| e.to_string())?;
     let declared = tracks.size_hint().0;
     if !(1..=1025).contains(&declared)
@@ -288,10 +296,14 @@ fn decode(bytes: &[u8]) -> Result<String, String> {
         "velto 1\ntitle {}\ntempo {bpm}\nmeter {numerator}/{denominator}\nbars {bars}\n",
         quoted(&title)
     );
+    let mut ids = (0..)
+        .map(|n| format!("p{n}"))
+        .filter(|id| !reserved.contains(id));
     for (i, (name, notes)) in lanes.into_iter().enumerate() {
+        let pattern = ids.next().unwrap();
         writeln!(
             source,
-            "\ntrack t{i} {}\n  sound triangle\n  clip part 1:1 p{i}\nend\npattern p{i} {bars}",
+            "\ntrack t{i} {}\n  sound triangle\n  clip part 1:1 {pattern}\nend\npattern {pattern} {bars}",
             quoted(&name)
         )
         .unwrap();

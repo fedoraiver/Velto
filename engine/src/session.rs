@@ -12,6 +12,8 @@ mod midi_input;
 pub(crate) mod midi_ports;
 #[path = "session/plugin_history.rs"]
 pub(crate) mod plugin_history;
+#[path = "session/resources.rs"]
+mod resources;
 #[path = "templates.rs"]
 mod templates;
 #[path = "session/time_map.rs"]
@@ -52,6 +54,10 @@ fn conflict() -> (&'static str, String) {
 }
 enum Change {
     Edit,
+    ReusePlugin {
+        instance: String,
+        reference: crate::plugin_state::StateRef,
+    },
     Plugin {
         instance: String,
         state: crate::plugin_state::Snapshot,
@@ -149,8 +155,20 @@ impl Session {
         match update {
             Err(e) => self.doc.error = Some(e),
             Ok(source) => {
+                let parsed = format::parse_document(&source, &self.temporary_id);
+                let next = parsed
+                    .as_ref()
+                    .ok()
+                    .map(|(p, states)| (p, source.as_str(), states));
+                if let Err((_, message)) = self.preserve_resources(next, || Ok(())) {
+                    // Retry the same external save once its resources are writable.
+                    self.read_error = Some(message.clone());
+                    self.doc.error = Some(message);
+                    self.watcher.reset();
+                    return;
+                }
                 self.doc.source = source;
-                match format::parse_document(&self.doc.source, &self.temporary_id) {
+                match parsed {
                     Ok((p, states)) => {
                         self.refresh();
                         self.plugins.reset(states);
@@ -237,12 +255,16 @@ impl Session {
         temp.write_all(text.as_bytes()).map_err(io_error)?;
         temp.as_file().sync_all().map_err(io_error)?;
         let prepared = self.prepare_plugin_change(&states, &change)?;
+        self.verify_source()?;
+        self.preserve_resources(Some((&project, &text, &states)), || {
+            self.verify_resource_source()
+        })?;
         reload::replace(temp, &self.path, || self.verify_source(), io_error)?;
         self.plugins.install(states, prepared);
         self.watcher.saved(&text);
         let previous = std::mem::replace(&mut self.doc.source, text);
         match change {
-            Change::Edit | Change::Plugin { .. } => {
+            Change::Edit | Change::Plugin { .. } | Change::ReusePlugin { .. } => {
                 self.redo.clear();
                 if self.doc.error.is_none() {
                     if self.undo.len() >= 20 {
@@ -336,6 +358,37 @@ impl Session {
                 return self.snapshot(window.as_deref(), None, selection, "api", fields.as_deref());
             }
             ListCapabilities {} => return Ok(automation::capabilities()),
+            ListResources {
+                filter,
+                offset,
+                limit,
+            } => {
+                return self.list_resources(filter, offset, limit);
+            }
+            ProtectResource {
+                revision,
+                id,
+                protected,
+            } => {
+                self.protect_resource(revision, &id, protected)?;
+            }
+            ReuseResource {
+                revision,
+                id,
+                version,
+                track,
+                start,
+                instance,
+            } => {
+                self.reuse_resource(
+                    revision,
+                    &id,
+                    version.as_deref(),
+                    track.as_deref(),
+                    start,
+                    instance,
+                )?;
+            }
             Query {
                 entity,
                 filter,
@@ -432,8 +485,16 @@ impl Session {
                 return self.automation.unsubscribe(subscription, client == "mcp");
             }
             EditTrack(e) => self.arrange(e.revision, |p, s| edit::track(p, s, e))?,
-            EditClip(e) => self.arrange(e.revision, |p, s| edit::clip(p, s, e))?,
-            EditNote(e) => self.arrange(e.revision, |p, s| edit::note(p, s, e))?,
+            EditClip(e) => {
+                self.check(e.revision)?;
+                let ids = self.pattern_ids()?;
+                self.arrange(e.revision, |p, s| edit::clip(p, s, e, &ids))?;
+            }
+            EditNote(e) => {
+                self.check(e.revision)?;
+                let ids = self.pattern_ids()?;
+                self.arrange(e.revision, |p, s| edit::note_batch(p, s, &[e], &ids))?;
+            }
             EditTimeMap { revision, changes } => {
                 self.arrange(revision, |p, s| edit::time_map(p, s, changes))?
             }

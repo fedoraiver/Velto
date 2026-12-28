@@ -22,7 +22,7 @@ type Instances = BTreeMap<String, Box<dyn Adapter>>;
 
 #[derive(Default)]
 pub(super) struct Plugins {
-    index: Index,
+    pub(super) index: Index,
     active: Instances,
 }
 
@@ -83,6 +83,16 @@ impl Session {
                     new.save(&store, state).map_err(io_error)?;
                 }
                 Change::Plugin { .. } => return Err(invalid("Unexpected plugin instance.")),
+                Change::ReusePlugin {
+                    instance,
+                    reference,
+                } => {
+                    if old.is_some() || instance != id || new != reference {
+                        return Err(invalid("Unexpected plugin state change."));
+                    }
+                    // Reuse verifies both streams but never binds an adapter.
+                    new.load(&store).map_err(io_error)?;
+                }
                 Change::Undo | Change::Redo => {
                     // Restoring a removed declaration never grants permission to
                     // load a plugin. It remains an inert placeholder until bound.

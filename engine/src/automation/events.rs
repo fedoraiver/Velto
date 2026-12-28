@@ -284,16 +284,26 @@ fn page(
 }
 
 pub(super) fn serve(
-    events: &VecDeque<Record>,
-    latest: u64,
+    session: &Session,
     info: &Value,
-    doc: &crate::model::Document,
     revision: &Value,
     request: scripts::events::Request,
 ) {
     use scripts::events::ReadQuery;
+    let doc = &session.doc;
+    let events = &session.automation.events;
+    let latest = session.automation.cursor;
     let read = || -> Outcome<Value> {
         let q = match request.query {
+            ReadQuery::Resources(q) => {
+                if !has(info, "project.read") {
+                    return Err(denied());
+                }
+                if revision.as_u64() != Some(doc.revision) {
+                    return Err(super::super::conflict());
+                }
+                return session.list_resources(q.filter, q.offset, q.limit);
+            }
             ReadQuery::Time(query) => {
                 if !has(info, "project.read") {
                     return Err(denied());
@@ -348,6 +358,8 @@ impl Session {
             SetTempo { .. } => "set_tempo",
             EditTimeMap { .. } => "edit_time_map",
             PersistProjectId { .. } => "persist_project_id",
+            ReuseResource { .. } => "reuse_resource",
+            ProtectResource { .. } => "protect_resource",
             Transaction { .. } => "transaction",
             Apply { .. } => "apply",
             Replace { .. } => "replace",

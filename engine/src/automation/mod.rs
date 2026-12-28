@@ -54,7 +54,7 @@ const PERMISSIONS: &[&str] = &[
 
 pub(super) fn capabilities() -> Value {
     json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
-    "query":["tracks","clips","patterns","notes","nodes","actions","parameters","automation"],"scopes":["instance","pattern"],
+    "query":["tracks","clips","patterns","resources","notes","nodes","actions","parameters","automation"],"scopes":["instance","pattern"],
     "selection":selection::FIELDS,"script_preview":true,
     "keyboard":{"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind"],
         "read":"ui.read","activate":"ui.write","persist":"keyboard.write"},
@@ -497,7 +497,13 @@ impl Session {
                     let target = self.automation.describe(action, t.cause.source == "mcp")?;
                     let op = target["handler"].as_str().ok_or_else(denied)?;
                     match op {
-                        "save_template" | "new_from_template" => {
+                        "save_template" | "new_from_template" | "reuse_resource"
+                        | "protect_resource" => {
+                            if matches!(op, "reuse_resource" | "protect_resource")
+                                && (!has(&t.info, "actions.invoke") || t.status["preview"] == true)
+                            {
+                                return Err(denied());
+                            }
                             if !target["permissions"]
                                 .as_array()
                                 .unwrap()
@@ -508,7 +514,7 @@ impl Session {
                             }
                             if calls.len() != 1 || !edits.is_empty() {
                                 return Err(invalid(
-                                    "Run a template operation separately from other actions and edits.",
+                                    "Run this operation separately from other actions and edits.",
                                 ));
                             }
                             let mut request =
@@ -629,14 +635,9 @@ impl Session {
                 worker.cancel();
                 Err("Action approval changed.".into())
             } else if let Some(request) = worker.event_request() {
-                events::serve(
-                    &self.automation.events,
-                    self.automation.cursor,
-                    &task.info,
-                    &self.doc,
-                    &task.status["base_revision"],
-                    request,
-                );
+                let info = task.info.clone();
+                let base = task.status["base_revision"].clone();
+                events::serve(self, &info, &base, request);
                 continue;
             } else if let Some(result) = worker.poll() {
                 result

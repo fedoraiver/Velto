@@ -63,6 +63,7 @@ impl Session {
             return Err(invalid(error));
         }
         let mut queue = decode(revision, edits)?;
+        let reserved = self.pattern_ids()?;
         let count = queue.len();
         let mut source = self.doc.source.clone();
         let mut staged = None;
@@ -86,7 +87,9 @@ impl Session {
             }
             let result = match command {
                 Command::EditTrack(e) => edit::track(project, &source, e).map_err(invalid)?,
-                Command::EditClip(e) => edit::clip(project, &source, e).map_err(invalid)?,
+                Command::EditClip(e) => {
+                    edit::clip(project, &source, e, &reserved).map_err(invalid)?
+                }
                 Command::EditTimeMap { changes, .. } => {
                     edit::time_map(project, &source, changes).map_err(invalid)?
                 }
@@ -108,7 +111,7 @@ impl Session {
                             batch.push(next);
                         }
                     }
-                    edit::note_batch(project, &source, &batch).map_err(invalid)?
+                    edit::note_batch(project, &source, &batch, &reserved).map_err(invalid)?
                 }
                 Command::PersistProjectId { .. } => crate::identity::persist(project, source),
                 Command::SetTempo { tempo, .. } => {

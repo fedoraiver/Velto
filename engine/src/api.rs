@@ -38,6 +38,33 @@ pub enum Command {
     )]
     Source {},
     #[schemars(
+        description = "List project resources with stable IDs, selected versions, users, reference locations, size_bytes, unused and protected. Optional exact filter, offset and limit (1 to 500, default 100). No raw data or paths."
+    )]
+    ListResources {
+        filter: Option<Value>,
+        offset: Option<usize>,
+        limit: Option<usize>,
+    },
+    #[schemars(
+        description = "Place a retained pattern on track at start (zero-based beats), or restore a stored plugin state under a new instance ID as an unbound placeholder. Specify id from list_resources and optionally a retained version. One undo step. Never loads a plugin."
+    )]
+    ReuseResource {
+        revision: u64,
+        id: String,
+        version: Option<String>,
+        track: Option<String>,
+        start: Option<f64>,
+        instance: Option<String>,
+    },
+    #[schemars(
+        description = "Set persistent protection for a resource ID. A change advances the project revision without editing source, changing user counts or moving undo and redo."
+    )]
+    ProtectResource {
+        revision: u64,
+        id: String,
+        protected: bool,
+    },
+    #[schemars(
         description = "Get the playhead position, loop setting, selection, audio status, and current revision."
     )]
     Status {},
@@ -256,7 +283,7 @@ pub enum Command {
         selection: Option<Value>,
     },
     #[schemars(
-        description = "Page through tracks, clips, patterns, notes, nodes, actions, parameters or automation points (entity automation). Filter parameters and automation by address, e.g. track:keys:gain. Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
+        description = "Page through tracks, clips, patterns, resources, notes, nodes, actions, parameters or automation points (entity automation). Filter parameters and automation by address, e.g. track:keys:gain. Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
     )]
     Query {
         entity: String,
