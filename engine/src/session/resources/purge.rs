@@ -64,13 +64,19 @@ fn stage(path: &Path, text: &str, bom: bool) -> Outcome<NamedTempFile> {
     Ok(file)
 }
 
-fn discard(stack: &mut Vec<String>, name: &str, affected: &BTreeSet<String>) {
+fn discard(stack: &mut Vec<String>, name: &str, affected: &BTreeSet<String>, current: &str) {
     let mut position = stack.len();
     stack.retain(|_| {
         let keep = !affected.contains(&format!("{name}:{position}"));
         position -= 1;
         keep
     });
+    // Purging a definition or an intervening state can make neighbors identical.
+    // Saving identical text is a no-op, so such a step would block the stack.
+    stack.dedup();
+    if stack.last().is_some_and(|text| text == current) {
+        stack.pop();
+    }
 }
 
 impl Session {
@@ -289,8 +295,8 @@ impl Session {
                 ));
             }
             self.publish_purge(&mut plan, &inputs)?;
-            discard(&mut self.undo, "undo", &plan.affected_history);
-            discard(&mut self.redo, "redo", &plan.affected_history);
+            discard(&mut self.undo, "undo", &plan.affected_history, &plan.source);
+            discard(&mut self.redo, "redo", &plan.affected_history, &plan.source);
             self.doc.revision += 1;
             if plan.source != self.doc.source {
                 self.watcher.saved(&plan.source);

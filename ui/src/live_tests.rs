@@ -1,11 +1,11 @@
 //! Exercise the real egui controls and WebSocket worker against the isolated
-//! engines created by tools/e2e.py and tools/template_tests.py.
+//! engines created by the Python integration tests.
 use super::*;
 use crate::{Remote, Studio};
 use std::time::{Duration, Instant};
 use velto_protocol::Client;
 
-fn wait_for(studio: &mut Studio, remote: &Remote, ready: impl Fn(&Studio) -> bool) {
+pub(crate) fn wait_for(studio: &mut Studio, remote: &Remote, ready: impl Fn(&Studio) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(6);
     loop {
         studio.receive(remote);

@@ -158,6 +158,8 @@ fn backups_distinguish_undone_media_and_curves_and_verify_retained_shapes() {
 fn purge_rechecks_backup_manifests_and_preserves_independent_recovery() {
     let (dir, mut s) = fixture();
     configure(&mut s, true, 5).unwrap();
+    let initial = s.doc.source.clone();
+    tempo(&mut s, 132.);
     let added = s
         .doc
         .source
@@ -204,7 +206,8 @@ fn purge_rechecks_backup_manifests_and_preserves_independent_recovery() {
     let plan = s.preview_purge(s.doc.revision, false, false).unwrap();
     s.purge(s.doc.revision, plan["preview_id"].as_str().unwrap(), false)
         .unwrap();
-    assert_eq!(s.undo.len(), 1);
+    // Only the tempo edit remains. Undoing the added definition would be a no-op.
+    assert_eq!(s.undo, [initial]);
     assert_eq!(fs::read(&path).unwrap(), saved);
     s.recover_backup(s.doc.revision, &first.info.id, "restored.velto")
         .unwrap();

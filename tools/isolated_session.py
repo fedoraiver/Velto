@@ -15,11 +15,11 @@ EXE = ".exe" if os.name == "nt" else ""
 
 
 @cache
-def test_programs():
+def test_programs(packages=("velto-ui", "velto-engine", "velto")):
     """Compile once, then use only test binaries reported by this Cargo invocation."""
     result = subprocess.run(
         ["cargo", "test", "--locked", "--no-run", "--bins", "-j", "1",
-         "-p", "velto-ui", "-p", "velto-engine", "-p", "velto",
+         *(arg for package in packages for arg in ("-p", package)),
          "--message-format=json-render-diagnostics"],
         cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
     )
@@ -28,14 +28,16 @@ def test_programs():
         item = json.loads(line)
         if item["reason"] == "compiler-artifact" and item["profile"]["test"] and item["executable"]:
             programs[item["target"]["name"]] = item["executable"]
-    if missing := {"velto-ui", "velto-engine"} - programs.keys():
+    if missing := set(packages) - programs.keys():
         raise RuntimeError(f"Missing test programs: {sorted(missing)}")
     return programs
 
 
-def run_case(package, name, *args, env=None):
+def run_case(package, name, *args, env=None, programs=None):
+    if programs is None:
+        programs = test_programs()
     result = subprocess.run(
-        [test_programs()[package], "--exact", name, "--nocapture", *args], cwd=ROOT,
+        [programs[package], "--exact", name, "--nocapture", *args], cwd=ROOT,
         check=True, env=env, stdout=subprocess.PIPE, encoding="utf-8",
     )
     print(result.stdout, end="")
@@ -65,10 +67,11 @@ def session(path, *, actions=None):
                                capture_output=True, encoding="utf-8", timeout=15)
         return json.loads(reply.stdout)["result"]
 
-    def mcp(op, **fields):
+    def mcp(op, *, success=True, **fields):
         result = rpc("tools/call", name=op, arguments=fields)
-        assert not result["isError"], result
-        return json.loads(result["content"][0]["text"])["result"]
+        msg = json.loads(result["content"][0]["text"])
+        assert msg["ok"] == success == (not result["isError"]), msg
+        return msg["result"] if success else msg
 
     grants = ["--actions", str(actions)] if actions is not None else []
     with subprocess.Popen([BIN / ("velto-engine" + EXE), path, *args, "--settings",

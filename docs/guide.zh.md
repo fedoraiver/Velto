@@ -265,7 +265,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 
 1. 用当前 `revision` 调用 `preview_purge_unused_data`，核对 `candidates` 和 `resources` 中的每项资源。当前使用数为零只是清理条件之一。`reasons` 可能包含 `unused`、`in_use`、`protected`、`history`、`backup` 和 `dependency`。当前在用或受保护的资源始终保留。
 2. 对照 `dependencies`、`recursive_dependencies` 和 `shared_dependencies`。单次清理仅选择开始时没有父资源引用的闲置资源。设为 `recursive: true` 后，最后一个父资源被移除时，子资源也可纳入清理。音型和插件状态只依赖内容块，两种模式对它们给出相同的候选项。其他工程也可能使用这些块，因此磁盘上的块始终保留。`reclaimable_bytes` 仅计算正文和清单减少的字节数。
-3. 逐项检查 `history` 和 `backups`。已验证的备份保有独立副本，中断的副本会阻止清理对应资源。遇到未知或损坏的依赖、归属不明的资源时，操作会停止。普通清理保留撤销和重做栈。如需考虑删除历史，请设置 `include_history: true` 重新预览。仔细核对 `affected_history`。其中的 `undo:1`、`redo:2` 等条目从下一次撤销或重做开始计数，每项代表一个**完整工程状态**。丢弃该状态也可能导致无法回到这一步的其他编辑结果。
+3. 逐项检查 `history` 和 `backups`。已验证的备份保有独立副本，中断的副本会阻止清理对应资源。遇到未知或损坏的依赖、归属不明的资源时，操作会停止。普通清理会保留撤销和重做栈中不同的工程状态。如果清理后相邻状态的原文完全相同，撤销或重做一次就能到达下一处不同的原文。如需考虑删除历史，请设置 `include_history: true` 重新预览。仔细核对 `affected_history`。其中的 `undo:1`、`redo:2` 等条目从下一次撤销或重做开始计数，每项代表一个**完整工程状态**。丢弃该状态也可能导致无法回到这一步的其他编辑结果。
 4. 用返回的 `revision` 和 `preview_id` 调用 `purge_unused_data`。如果 `affected_history` 非空，还须传入 `confirm_history: true` 才能丢弃这些状态。操作会从本工程永久移除选中的定义和对应的所有保留版本，保留备份、模板及外部原件。读取 `purged`、`reclaimed_bytes`、`affected_history` 和执行后的 `revision`。未清理任何资源时，版本号保持不变。只有当前会话最后一次预览有效。如遇冲突，请重新预览并核对新结果。
 
 受信任的 Python 动作可以单独调用 `ctx.actions.invoke("velto.preview_purge_unused_data", recursive=True)`，需要 `project.read`、`backups.read` 和 `actions.invoke`。从已完成任务的 `purge` 字段读取结果。核对后，另一次调用可单独执行 `ctx.actions.invoke("velto.purge_unused_data", preview_id=token)`，另需授予 `project.write` 和 `resources.purge`。两次调用都使用各自开始时的版本号，都须在脚本预览之外正常运行。
@@ -650,3 +650,14 @@ python .\tools\e2e.py --gui
 构建后，运行 `python .\tools\e2e.py --no-audio --gui` 可检查设置、脚本、事务和快捷键，跳过播放和渲染。测试将 egui 捕获的键盘消息通过 WebSocket 发送给只接收输入的引擎，检查切层、换轨、松键和断线清理，全程不打开音频设备。另可单独使用 `--events-only` 检查[事件订阅](events.zh.md)。
 
 运行 `python .\tools\resource_tests.py` 可在临时工程中验证资源保留。测试通过 CLI 和 MCP 撤销、重做共享音型，在不改工程正文的情况下切换保护标记，再将两个版本分别恢复成独立工程。重新打开副本后，测试会核对能否按原 ID 复用音型，以及素材引用是否仍指向同一个外部文件。测试不打开音频设备，也不执行资源清理。
+
+要单独对素材和共享曲线进行无声检查，在仓库根目录运行以下命令。省略 `--gui` 可只检查 CLI 和 MCP。脚本为每个会话启动独立引擎，使用随机回环端口。它不接受工程路径，只清理自己在临时目录中创建的数据，各临时工程使用独立设置。
+
+```powershell
+cargo build --locked -j 1 -p velto-engine -p velto
+python .\tools\resource_pool_tests.py --gui
+```
+
+- 撤销和重做创建操作，逐个移除两个实例，再检查旧历史被挤出、工程重新打开后，两个内容版本是否都保留。按 ID 复用旧版本。
+- 拒绝已被取代、已过期或已用过的预览。单独确认后才能移除列出的撤销和重做状态，随后撤销一项无关编辑。检查保护标记、未完成及可恢复的备份，并逐字节核对交错曲线声明周围的内容。外部文件只用作测试标记。
+- 加上 `--gui` 后，测试会模拟点击资源管理器，查看并取消清理预览，复用保留的素材引用并查找新实例。CLI 核对实例，MCP 撤销复用。
