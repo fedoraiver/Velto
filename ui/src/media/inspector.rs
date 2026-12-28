@@ -31,8 +31,13 @@ impl Editor {
         } else {
             first.clip.id.clone()
         };
-        ui.strong(format!("{} · {id}", text("Media clip")))
+        let title = ui
+            .strong(format!("{} · {id}", text("Media clip")))
             .on_hover_text(&first.clip.uid);
+        if self.reveal.as_deref() == Some(&first.clip.uid) {
+            title.scroll_to_me(Some(Align::Min));
+            self.reveal = None;
+        }
         let r = first.region;
         let mut out = None;
         if !batch {

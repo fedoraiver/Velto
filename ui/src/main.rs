@@ -20,6 +20,7 @@ mod layout;
 mod media;
 mod midi_learn;
 mod midi_ports;
+mod mouse;
 mod music_controls;
 mod panels;
 mod playhead;
@@ -73,6 +74,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/devices.zh-CN.json"),
             include_str!("../../assets/locales/midi-recording.zh-CN.json"),
             include_str!("../../assets/locales/midi-learn.zh-CN.json"),
+            include_str!("../../assets/locales/mouse.zh-CN.json"),
         ] {
             table.extend(
                 serde_json::from_str::<HashMap<String, String>>(text)
@@ -866,7 +868,7 @@ impl Studio {
         }
         let s = &self.state;
         let sp = self.desktop.sensitivity;
-        match p {
+        let request = match p {
             Panel::Arrangement | Panel::Piano => self.timeline_panel(ui, p, doc),
             Panel::Curves => self.curve_panel(ui, doc, None),
             Panel::Transport => self.transport(ui, doc, action),
@@ -948,6 +950,7 @@ impl Studio {
                     })
                     .inner
             }
-        }
+        };
+        self.finish_mouse(ui.ctx(), action, request)
     }
 }

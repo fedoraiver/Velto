@@ -64,29 +64,66 @@ pub(super) fn show(
             pos2(mute.left(), y + 1.),
             pos2(row.right() - 4., mute.top()),
         );
-        let mut start = title.left_center();
         let mut unit = theme.font_id(TextRole::Unit);
         unit.size = unit.size.min(mute.height() - 3.);
-        if title.width() >= 90. {
-            let number = painter.text(
-                start,
-                Align2::LEFT_CENTER,
-                format!("{:02}", i + 1),
-                unit.clone(),
-                theme.muted,
+        let edit = id.with(("rename", &doc.file, doc.revision));
+        let begin = doc.error.is_none()
+            && response
+                .interact_pointer_pos()
+                .is_some_and(|p| title.contains(p))
+            && crate::mouse::hit(
+                &response,
+                crate::mouse::Target::TrackName,
+                &track.id,
+                json!({"track":track.id}),
             );
-            start.x = number.right() + theme.padding;
+        let draft = ui.data_mut(|d| d.remove_temp::<String>(edit));
+        if begin || draft.is_some() {
+            let mut name = draft.unwrap_or_else(|| track.name.clone());
+            let field = ui.put(title, TextEdit::singleline(&mut name).id(edit));
+            if begin {
+                field.request_focus();
+                let mut state = TextEdit::load_state(ui.ctx(), edit).unwrap_or_default();
+                state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::default(),
+                        egui::text::CCursor::new(name.chars().count()),
+                    )));
+                state.store(ui.ctx(), edit);
+            }
+            if !ui.input(|i| i.key_pressed(Key::Escape)) && doc.error.is_none() {
+                if field.has_focus() || begin {
+                    ui.data_mut(|d| d.insert_temp(edit, name));
+                } else if field.lost_focus() && !name.trim().is_empty() && name != track.name {
+                    request = Some(crate::panels::update(doc, track, "name", json!(name)));
+                }
+            } else {
+                field.surrender_focus();
+            }
+        } else {
+            let mut start = title.left_center();
+            if title.width() >= 90. {
+                let number = painter.text(
+                    start,
+                    Align2::LEFT_CENTER,
+                    format!("{:02}", i + 1),
+                    unit.clone(),
+                    theme.muted,
+                );
+                start.x = number.right() + theme.padding;
+            }
+            let mut font = theme.font_id(TextRole::Parameter);
+            font.size = font.size.min((title.height() - 2.).max(9.));
+            let mut job = text::LayoutJob::simple_singleline(track.name.clone(), font, theme.text);
+            job.wrap = text::TextWrapping::truncate_at_width((title.right() - start.x).max(1.));
+            let name = painter.layout_job(job);
+            painter.with_clip_rect(title).galley(
+                start - vec2(0., name.size().y * 0.5),
+                name,
+                theme.text,
+            );
         }
-        let mut font = theme.font_id(TextRole::Parameter);
-        font.size = font.size.min((title.height() - 2.).max(9.));
-        let mut job = text::LayoutJob::simple_singleline(track.name.clone(), font, theme.text);
-        job.wrap = text::TextWrapping::truncate_at_width((title.right() - start.x).max(1.));
-        let name = painter.layout_job(job);
-        painter.with_clip_rect(title).galley(
-            start - vec2(0., name.size().y * 0.5),
-            name,
-            theme.text,
-        );
         let gain = painter.layout_no_wrap(format!("{:.1} dB", track.gain_db), unit, theme.muted);
         if row.right() - solo.right() >= gain.size().x + 2. * theme.padding {
             painter.galley(

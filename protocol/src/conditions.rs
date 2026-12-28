@@ -5,6 +5,7 @@ pub const KEYS: &[&str] = &[
     "windowFocus",
     "panel",
     "window",
+    "mouseTarget",
     "textInputFocus",
     "terminalFocus",
     "pianoRollFocus",
@@ -46,7 +47,7 @@ pub fn validate(rule: &str) -> Result<(), String> {
     let mut context = serde_json::json!({});
     for &key in KEYS {
         context[key] = match key {
-            "panel" | "window" | "tool" | "snap_mode" => Value::String(String::new()),
+            "panel" | "window" | "tool" | "snap_mode" | "mouseTarget" => Value::String(String::new()),
             "grid" => Value::from(0.),
             _ => Value::Bool(false),
         };
@@ -135,7 +136,7 @@ impl<'a> Parser<'a> {
             .get(key)
             .ok_or_else(|| format!("Missing context key '{key}'"))?;
         let valid = match key {
-            "panel" | "window" | "tool" | "snap_mode" => actual.is_string(),
+            "panel" | "window" | "tool" | "snap_mode" | "mouseTarget" => actual.is_string(),
             "grid" => actual.is_number(),
             _ => actual.is_boolean(),
         };

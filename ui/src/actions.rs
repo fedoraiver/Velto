@@ -240,7 +240,7 @@ pub fn context(
     let snap = mode.effective(bypass) != velto_protocol::time_snap::SnapMode::Continuous
         && (panel != "curves" || desktop.curves.time_snapping());
     json!({"windowFocus":focused,"window":window,"panel":panel,"textInputFocus":text,
-        "terminalFocus":false,"pianoRollFocus":panel=="piano","arrangementFocus":panel=="arrangement",
+        "terminalFocus":false,"mouseTarget":"","pianoRollFocus":panel=="piano","arrangementFocus":panel=="arrangement",
         "notesSelected":canvas.selected_note(doc,s).is_some(),"clipSelected":s.clip.is_some(),
         "trackSelected":s.track.is_some(),"playing":s.playing,"hasProject":doc.project.is_some(),"tool":tool,
         "grid":desktop.grid,"snap_mode":mode,"snap":snap,"snap_bypassed":bypass})

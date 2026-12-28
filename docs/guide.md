@@ -75,6 +75,8 @@ Set `desktop.snap_mode` to `grid`, `relative`, `magnetic` or `continuous`. The g
 
 Discover the modes and context keys in `capabilities.time_snap`. With `ui.read`, scripts can read `ctx.ui.grid`, `ctx.ui.snap_mode`, `ctx.ui.snap` (time snapping active in this panel) and `ctx.ui.snap_bypassed` (temporary bypass). The same keys work in `when` conditions such as `snap && snap_mode == relative`. Clients can request `get_context` with `fields: ["ui"]`. The UI context can be null when no window is available.
 
+The ordered list `desktop.mouse_bindings` uses the same `key`, `command`, `when`, `enabled`, `priority` and optional `args` fields as keyboard bindings. For example, `{"key":"alt+double_left","command":"clip.open_piano","when":"mouseTarget == midi_clip && tool == select"}` requires Alt and a double-click on a MIDI clip with Select. See [Mouse actions](studio.md) for the conflict rules and [factory bindings](../assets/mouse.json) for target names. Omitting the list loads defaults. An explicit `[]` stays empty across restarts.
+
 If the settings file becomes invalid or is deleted while the engine is running, the engine keeps the last valid preferences. Check `result.settings_error`, repair or restore the file at `result.settings_file`, and wait for it to reload before editing preferences again.
 
 To reuse a settings file across sessions, you can specify a fixed path with `--settings`. For example, replace the engine command in the first terminal with this one.

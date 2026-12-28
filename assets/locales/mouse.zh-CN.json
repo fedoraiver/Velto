@@ -1,0 +1,16 @@
+{
+  "Mouse actions": "鼠标动作",
+  "Use left or double_left with optional ctrl+, alt+ and shift+. The highest priority wins for each target and modifier combination. Later rows win ties.": "左键单击用 left，双击用 double_left，可加 ctrl+、alt+ 和 shift+。同一目标和修饰键组合只执行优先级最高的动作，同级时下方的绑定优先。",
+  "Clear mouse bindings": "清空鼠标绑定",
+  "Reset mouse bindings": "重置鼠标绑定",
+  "Invalid mouse gesture": "鼠标手势无效",
+  "Open MIDI clip in piano roll": "在钢琴卷帘中打开 MIDI 片段",
+  "Open media clip editor": "打开素材片段编辑器",
+  "Create clip at pointer": "在指针处创建片段",
+  "Create note at pointer": "在指针处创建音符",
+  "Rename track": "重命名轨道",
+  "Reset parameter": "重置参数",
+  "Reset divider": "重置分隔线",
+  "Add automation point": "添加自动化点",
+  "Select notes of this pitch": "选中此音高的全部音符"
+}

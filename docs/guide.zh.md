@@ -75,6 +75,8 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 可在 `capabilities.time_snap` 中查看模式和上下文字段。具有 `ui.read` 权限的脚本可读取 `ctx.ui.grid`、`ctx.ui.snap_mode`、`ctx.ui.snap`（当前面板的时间吸附是否生效）和 `ctx.ui.snap_bypassed`（是否临时绕过吸附）。这些字段也能用于 `when` 条件，例如 `snap && snap_mode == relative`。客户端可调用 `get_context` 并传入 `fields: ["ui"]`。没有可用窗口时，界面上下文可能为 null。
 
+有序列表 `desktop.mouse_bindings` 与键盘绑定共用 `key`、`command`、`when`、`enabled`、`priority` 和可选的 `args` 字段。例如，`{"key":"alt+double_left","command":"clip.open_piano","when":"mouseTarget == midi_clip && tool == select"}` 要求使用选择工具，按住 Alt 双击 MIDI 片段。冲突规则见[鼠标动作](studio.zh.md)，目标名称见[出厂绑定](../assets/mouse.json)。省略列表会加载默认设置。显式写入 `[]` 后，重启仍为空。
+
 引擎运行期间，如果设置文件失效或被删除，引擎会保留上一次有效的设置。请查看 `result.settings_error`，在 `result.settings_file` 指定的路径修复或恢复文件，等引擎重新加载后再修改设置。
 
 若要在不同会话中沿用同一份设置，可用 `--settings` 指定固定路径。例如，将第一个终端中的引擎启动命令换成下面这条。

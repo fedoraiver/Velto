@@ -60,8 +60,8 @@ pub(super) fn hit(t: &Timeline, pos: Pos2) -> Option<u8> {
     })
 }
 
-pub(super) fn select_pitch(response: &Response, _midi: u8) -> bool {
-    response.clicked()
+pub(super) fn select_pitch(response: &Response, midi: u8) -> bool {
+    crate::mouse::dispatch_at(response, crate::mouse::Target::PianoKey, midi)
 }
 
 pub(super) fn draw(t: &Timeline, theme: &Theme) {

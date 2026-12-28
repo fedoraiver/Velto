@@ -33,7 +33,6 @@ pub struct Gestures {
     pub reverse_zoom: bool,
     pub audition_edits: bool,
     pub right_erase: bool,
-    pub double_click_draw: bool,
     pub shift_bypass_snap: bool,
 }
 
@@ -43,7 +42,6 @@ impl Default for Gestures {
             reverse_zoom: false,
             audition_edits: false,
             right_erase: false,
-            double_click_draw: true,
             shift_bypass_snap: true,
         }
     }
@@ -410,6 +408,29 @@ impl Canvas {
             if !selecting && g.origin.y >= t.body.top() {
                 self.clear_note_selection();
             }
+            let create = if !g.drag && g.commit && self.tool == Tool::Select {
+                use crate::mouse::{Target, hit};
+                match target {
+                    Hit::Clip(_, clip, _) => {
+                        let kind = if clip.media.is_some() {
+                            Target::MediaClip
+                        } else {
+                            Target::MidiClip
+                        };
+                        hit(&t.response, kind, &clip.uid, self.mouse.clone());
+                        false
+                    }
+                    Hit::Space(track) => hit(
+                        &t.response,
+                        Target::EmptyLane,
+                        &track.id,
+                        self.mouse.clone(),
+                    ),
+                    _ => false,
+                }
+            } else {
+                false
+            };
             match target {
                 _ if selecting => {
                     previewing_selection = true;
@@ -434,9 +455,7 @@ impl Canvas {
                         }
                     }
                 }
-                Hit::Space(track)
-                    if self.tool == Tool::Draw || (g.double && self.gestures.double_click_draw) =>
-                {
+                Hit::Space(track) if self.tool == Tool::Draw || create => {
                     let (start, length) = new_clip(&t, project, g.origin.x, g.point.x);
                     let lane = t.row_at(g.origin.y);
                     ghost(&t, lane, start, length, theme);

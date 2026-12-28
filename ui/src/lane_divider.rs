@@ -9,7 +9,7 @@ pub enum Change {
 }
 
 fn reset_requested(response: &Response) -> bool {
-    response.double_clicked()
+    crate::mouse::dispatch(response, crate::mouse::Target::Divider)
 }
 
 /// Read the captured divider before placing the timeline or the scroll rows.

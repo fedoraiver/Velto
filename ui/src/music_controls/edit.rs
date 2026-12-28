@@ -150,7 +150,7 @@ impl Controls<'_> {
         {
             return (base, None);
         }
-        if r.double_clicked() {
+        if crate::mouse::dispatch(r, crate::mouse::Target::Parameter) {
             return (reading.default, Some(reading.default));
         }
         if r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {

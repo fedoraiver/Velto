@@ -26,6 +26,7 @@ pub struct Desktop {
     pub layouts: BTreeMap<String, Workspace>,
     pub keys: Keymap,
     pub keymaps: velto_protocol::keyboard::presets::Presets,
+    pub mouse_bindings: Keymap,
     pub layers: Vec<keyboard::Layer>,
     pub midi_bindings: Vec<velto_protocol::midi_learn::Mapping>,
     pub placements: BTreeMap<String, Placement>,
@@ -49,6 +50,7 @@ impl Default for Desktop {
             layouts: Default::default(),
             keys: keyboard::keys(),
             keymaps: Default::default(),
+            mouse_bindings: velto_protocol::mouse::defaults(),
             layers: keyboard::layers(),
             midi_bindings: Vec::new(),
             placements: Default::default(),
@@ -66,7 +68,19 @@ impl Desktop {
         if value.is_null() {
             return Ok(Self::default());
         }
+        let drawing_disabled = value.get("mouse_bindings").is_none()
+            && value["gestures"]["double_click_draw"] == false;
         let mut result: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        if drawing_disabled {
+            use velto_protocol::mouse::{Target, local};
+            result.mouse_bindings.retain(|b| {
+                !matches!(
+                    local(&b.command),
+                    Some(Target::EmptyLane | Target::EmptyRoll)
+                )
+            });
+        }
+        keyboard::identify(&mut result.mouse_bindings)?;
         keyboard::validate(&result.keys, &result.layers)?;
         velto_protocol::midi_learn::validate(&result.midi_bindings)?;
         keyboard::identify(&mut result.keys)?;
@@ -317,9 +331,9 @@ impl Preferences {
                         ui.checkbox(&mut d.gestures.reverse_zoom,t("Reverse wheel zoom"));
                         ui.checkbox(&mut d.gestures.audition_edits,t("Audition note edits"));
                         ui.checkbox(&mut d.gestures.right_erase,t("Right-click erases"));
-                        ui.checkbox(&mut d.gestures.double_click_draw,t("Double-click to draw"));
                         ui.checkbox(&mut d.gestures.shift_bypass_snap,t("Shift bypasses snap"));
                         ui.add(Slider::new(&mut d.sensitivity,0.1..=4.).text(t("Drag sensitivity")));
+                        crate::mouse::editor(ui, &mut d.mouse_bindings, extensions, zh);
                     }
                 }
             });

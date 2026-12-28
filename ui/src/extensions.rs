@@ -110,18 +110,20 @@ impl Extensions {
         self.chords.clear();
         self.hints = Hints::default();
     }
+    pub(crate) fn arguments_for(&self, a: &Value) -> Option<Value> {
+        self.arguments
+            .get(text(a, "id"))
+            .map_or_else(|| Some(defaults_for(a)), |v| serde_json::from_str(v).ok())
+            .filter(Value::is_object)
+    }
     pub fn queue(&mut self, id: &str) {
         if let Some(a) = self
             .registry
             .iter()
             .find(|a| text(a, "id") == id && registered(a))
         {
-            let parsed = self
-                .arguments
-                .get(id)
-                .map_or_else(|| Ok(defaults_for(a)), |v| serde_json::from_str(v));
-            match parsed {
-                Ok(arguments) if arguments.is_object() => {
+            match self.arguments_for(a) {
+                Some(arguments) => {
                     self.pending = Some(json!({"id":id,"arguments":arguments}));
                     self.message.clear();
                 }

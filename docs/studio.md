@@ -167,7 +167,15 @@ Open **View → Resource Manager**. You can dock, split, detach or pin it like o
 - In **Import MIDI**, choose **Add controls only** to add curves at the playhead on the selected track. **Replace arrangement** imports notes, controls and timing together. Either edit takes one undo. **Export MIDI** writes all three.
 - **Export audio** opens the [export queue](guide.md). Choose the full mix or select tracks and buses. Set the [format and bit depth](export-formats.md), sample rate, folder, names, beat range and signal path, then click **Add to queue**. Reopen this window to check paths and progress, cancel a job or retry a failure under a new name.
 - Open **Settings → Appearance** to customize the theme.
-- **Settings → Toolbar** lets you add, remove and reorder actions. **Mouse** controls zoom direction, right-click erase, double-click drawing, Shift snap bypass and drag sensitivity.
+- **Settings → Toolbar** lets you add, remove and reorder actions. **Mouse** controls zoom direction, right-click erase, mouse actions, Shift snap bypass and drag sensitivity.
+
+## Mouse actions
+
+With the factory bindings and Select, double-click a MIDI clip to select it and open Piano roll. Double-click a media clip to reveal its editor in Inspector. If the panel is detached, Velto focuses its window. Double-click an empty lane or an empty area of the piano roll to draw at the pointer. Double-click a track name to rename it, a knob or fader to reset it, or empty space in the Inspector automation graph to add a point at that beat and value.
+
+In **Settings → Mouse**, edit the gesture, command and `when` condition. **Add binding** starts with a target's factory row. Choose a desktop action or a trusted action and keep the `mouseTarget` condition to restrict it to that object. Scripts receive the window, `ui.mouseTarget` and `ui.mouse` hit details. Their own conditions and permissions still apply.
+
+Use `left` or `double_left`, optionally with `ctrl+`, `alt+` and `shift+`. The highest priority eligible row owns both click counts for the same target and modifiers. Later rows win ties. The first click can still select an object. Dragging, text editing and right-click menus do not trigger these bindings. Remove individual rows or use **Clear mouse bindings** to remove them all. **Reset mouse bindings** restores the factory list.
 - Desktop preferences save outside the project and its undo history. **Settings → General** switches the interface language. Engine diagnostics, command names and operation descriptions stay in English.
 
 ## Customize the theme
