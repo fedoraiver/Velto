@@ -349,6 +349,50 @@ mod tests {
     use crate::editor::live_tests::click;
 
     #[test]
+    fn grouped_meter_transport_targets_the_captured_bar_or_header() {
+        let ctx = Context::default();
+        let (mut doc, mut state) = crate::arrangement::tests::document();
+        let p = doc.project.as_mut().unwrap();
+        p.push_grouped_meter(
+            "odd".into(),
+            2,
+            (7, 8),
+            velto_protocol::time_map::Grouping {
+                groups: vec![2, 2, 3],
+                accents: vec![3, 2, 2],
+            },
+        )
+        .unwrap();
+        state.beat = 6.5;
+        let mut studio = Studio {
+            doc: Some(Box::new(doc)),
+            state,
+            ..Default::default()
+        };
+        assert!(click(&ctx, &mut studio, 0, "7/8").is_none());
+        studio.state.beat = 12.;
+        let cmd = click(&ctx, &mut studio, 0, "Apply time map").unwrap();
+        assert_eq!(
+            cmd,
+            json!({"op":"edit_time_map","revision":3,"changes":[
+            {"id":"odd","action":"update","meter":[7,8],"groups":[2,2,3],"accents":[3,2,2]}]})
+        );
+        assert!(click(&ctx, &mut studio, 0, "Initial meter").is_none());
+        let cmd = click(&ctx, &mut studio, 0, "Apply time map").unwrap();
+        assert_eq!(
+            cmd["initial_meter"],
+            json!({"meter":[4,4],"groups":[],"accents":[]})
+        );
+        assert!(cmd.get("changes").is_none());
+        studio.time_map = None;
+        assert!(click(&ctx, &mut studio, 0, "7/8").is_none());
+        let cmd = click(&ctx, &mut studio, 0, "Apply time map").unwrap();
+        assert_eq!(cmd["changes"][0]["action"], "add");
+        assert_eq!(cmd["changes"][0]["bar"], 3);
+        assert_eq!(cmd["changes"][0]["groups"], json!([2, 2, 3]));
+    }
+
+    #[test]
     fn transport_stages_a_ramp_and_meter_in_one_request() {
         let ctx = Context::default();
         let project = serde_json::from_value(json!({"id":"map_test","id_persisted":true,

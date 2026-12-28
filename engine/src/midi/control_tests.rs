@@ -36,6 +36,31 @@ fn roundtrip(data: &[u8]) -> crate::model::Project {
 }
 
 #[test]
+fn grouped_meter_messages_keep_irregular_accents_and_group_only_changes() {
+    let p = format::parse("velto 1\ntitle \"Groups\"\ntempo 120\nmeter 7/8 groups 2+2+3 accents 3+2+2\nbars 3\nmeter_point m 2 7/8 groups 3+2+2\nmeter_point n 3 6/8 groups 3+3\ntrack keys \"Keys\"\nclip a 1:1 p\nend\npattern p beats 20\nnote 2:4 60 6 81\nend\nfinish").unwrap();
+    let arena = midly::Arena::new();
+    let smf = export::encode(&p, &arena).unwrap();
+    let mut at = 0;
+    let mut meters = vec![];
+    for message in &smf.tracks[0] {
+        at += message.delta.as_int();
+        if let Metadata(Meta::TimeSignature(n, d, clocks, _)) = message.kind {
+            meters.push((at, n, d, clocks));
+        }
+    }
+    assert_eq!(meters, [(0, 7, 3, 12), (1680, 7, 3, 12), (3360, 6, 3, 36)]);
+    let mut bytes = vec![];
+    smf.write_std(&mut bytes).unwrap();
+    let again = roundtrip(&bytes);
+    for beat in [0., 7., 14.] {
+        assert_eq!(p.grouping_at(beat), again.grouping_at(beat));
+        assert_eq!(p.meter_at(beat), again.meter_at(beat));
+    }
+    let note = &again.tracks[0].clips[0].notes[0];
+    assert_eq!((note.start, note.length, note.velocity), (10., 6., 81));
+}
+
+#[test]
 fn channel_controls_preserve_wire_order_meter_changes_and_note_velocity() {
     let bytes = write(vec![
         event(0, Metadata(Meta::Tempo(500000.into()))),

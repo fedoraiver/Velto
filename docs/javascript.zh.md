@@ -53,6 +53,17 @@ try {
 
 用 `client.convertTime({ bar: 2, beat_in_bar: 3 })` 查询从 1 起算的小节与拍位。也可单独传入从 0 起算的 `beat`、`seconds` 或 `frame`，用 `sample_rate` 指定帧换算的采样率。返回结果包含该位置的四分音符数、速度和拍号。一个 `edit_time_map` 事务可以同时修改速度和拍号，提交前可从预览中读取 `project.time_map`。`client.get()` 的 `midi_ports` 字段列出本机已批准的端口及其连接状态。
 
+用 `client.editTimeMap(revision, options)` 同时设置初始拍号和拍号变化，整次修改可一次撤销。可在至少有三小节且第 3 小节没有拍号变化的工程中试用以下示例。前两小节从第 1、3、5 拍开始分组，独立设置的重音落在第 1、4、6 拍。从第 3 小节起，每三拍一组，重音跟随这两组节拍。
+
+```js
+const { revision } = await client.get();
+await client.editTimeMap(revision, {
+  initial_meter: { meter: [7, 8], groups: [2, 2, 3], accents: [3, 2, 2] },
+  changes: [{ action: "add", id: "compound", bar: 3, meter: [6, 8], groups: [3, 3] }],
+});
+const { groups, accents } = await client.convertTime({ bar: 3 });
+```
+
 ```js
 const page = await client.query("notes", { limit: 1 });
 const [note] = page.items;

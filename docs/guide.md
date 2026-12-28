@@ -199,7 +199,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `apply` | `revision, source` | Validates and saves the complete source. Use it to repair a file that failed to parse on first load. |
 | `replace` | `revision, from, to` | Replaces a literal string. `from` must be nonempty and occur exactly once. |
 | `set_tempo` | `revision, tempo` | Sets the initial tempo to 20–400 BPM. |
-| `edit_time_map` | `revision, changes` | Adds, updates or deletes tempo and meter points in one undo step. |
+| `edit_time_map` | `revision, initial_meter?, changes?` | Replaces the initial meter or edits tempo and meter points, together in one undo step. |
 | `convert_time` | `beat?, seconds?, frame?, bar?, beat_in_bar?, sample_rate?, clip?, local_seconds?, source_seconds?, source_frame?` | Converts one position without changing the playhead or project. |
 | `set_track` | `revision, track, mute?, solo?, gain?, pan?` | Supply at least one mix setting for the track ID. Use Booleans for `mute` and `solo`, −90 to +12 dB for `gain`, and −1 to 1 for `pan`. |
 | `get_parameter` | `address, beat?` | Return `revision`, the `parameter` descriptor, `beat` and `value`. Only tracks accept a beat. |
@@ -288,13 +288,21 @@ For a trusted Python action, queue `ctx.actions.invoke("velto.preview_purge_unus
 
 ### Tempo ramps and meter changes
 
+Click the time signature beside **BPM** in Transport. Choose **Initial meter** to edit bar 1 or **From bar** to start a change at the bar where you opened the dialog. An existing change at that bar keeps its ID. At the project end the dialog uses the last bar. In a narrow window, look under **More controls**.
+
+For 7/8, set the numerator to 7 and denominator to 8. Enter `2+2+3` in **Groups** to mark beats 1, 3 and 5. Leave **Accents** blank to accent those beats or enter `3+2+2` to accent 1, 4 and 6. Each list must contain positive integers totaling the numerator. With both fields blank, only the downbeat is accented. Click **Apply time map**. Grouping changes ruler marks and metronome accents without moving notes or changing velocities.
+
+MIDI files store each meter in a standard time signature message. When the accent interval is regular and fits the MIDI clock field, Velto writes that interval. Otherwise it writes one denominator beat per click. A Velto sequencer-specific message preserves the exact lists on reimport. Other editors may discard this message. Without it, Velto infers uniform groups when a click spans several whole beats and divides the bar evenly.
+
+The header accepts `meter 7/8 groups 2+2+3 accents 3+2+2`. Both options also work on a change such as `meter_point bridge 5 7/8 groups 2+2+3`. The arrangement, piano roll, embedded curves and step pages follow project bars. A placement can start or end partway through a bar. Note edits still use offsets from the clip start.
+
 Open **Transport → Time map**. The graph shows the saved tempo against quarter notes, with vertical lines at meter changes and the playhead. Use **+ Tempo point** to set a target BPM, bar and beat. Check **Linear ramp** to reach that BPM gradually. Leave it clear for a jump. Use **+ Meter change** to choose a bar and time signature. **Apply time map** commits the draft in one undo step. The editable BPM and Tap Tempo still set the initial tempo. The second BPM readout follows the playhead.
 
 Try these top-level lines in a project with at least four bars, an initial tempo of 120 BPM and a 4/4 header.
 
 ```text
 tempo_point rise 2:1 180 linear
-meter_point compound 3 6/8
+meter_point compound 3 6/8 groups 3+3
 tempo_point return 4:1 120 step
 ```
 
@@ -303,7 +311,8 @@ The first four beats accelerate from 120 to 180 BPM. Bar 3 starts at beat 8. Its
 - **Positions.** Meter changes take effect on the first beat of bars 2 through `bars`. Tempo points must follow `1:1` and may reach beat 1 of the bar just past the last bar. IDs are unique across both kinds. Use at most 16,384 points, one per kind at a given position. Sections, tempo points and clip starts stay at their written bar positions. A meter edit fails if it invalidates a position or leaves a clip past the project end.
 - **Patterns.** A reusable pattern always counts local bars using the header numerator. Its notes and repeats retain their lengths in beats. At each placement, the active denominator determines how long each beat lasts. For `edit_clip`, `bars` sums the widths of consecutive project bars starting with the bar containing the placement. Use `length` for an exact beat count.
 - **Conversion.** For a project position, pass exactly one of `beat`, `seconds`, `frame` or `bar` to `convert_time`. Only `bar` accepts `beat_in_bar` (default 1). Offsets in beats, seconds, frames and quarter notes start at zero. The response includes all positions, `revision`, `sample_rate`, `quarter`, `tempo` and `meter`. The sample rate defaults to 48000 Hz. Choose 1–768000 Hz with at least one frame in the project. Frames round to the nearest absolute sample. A frame at a whole beat or tempo change maps back to that boundary, including the exact end. Other frames use seconds equal to the frame index divided by the rate. Negative, nonfinite and out-of-project inputs fail.
-- **Editing.** Send 1–16,384 changes with distinct IDs. Use `add` with `bar` and either `meter` or `tempo`. A tempo point accepts `beat_in_bar` and `curve` (default `step`). Use `update` with the ID and changed fields, or `delete` with only the ID. The engine checks the final map, so a single request can move a point and change its bar's meter. A failed or unchanged edit adds no undo step.
+- **Editing.** Pass `initial_meter` as `{"meter":[7,8],"groups":[2,2,3],"accents":[3,2,2]}` to replace the header meter, including its grouping. Supply this field, 1–16,384 entries in `changes` with distinct IDs, or both. Use `add` with `bar` and either `meter` or `tempo`. A tempo point accepts `beat_in_bar` and `curve` (default `step`). Use `update` with the ID and changed fields, or `delete` with only the ID. The engine checks the final map, so a single request can move a point and change its bar's meter. A failed or unchanged edit adds no undo step.
+- **Grouping.** Meter changes accept the same optional `groups` and `accents` arrays as the header. On update, omitted fields keep their values and `[]` clears a list. Read the stored lists in `project.time_map.initial_grouping` and on each entry in `project.time_map.meters`. The `convert_time` response includes `groups` and the effective `accents` at the requested position.
 - **Scripts.** With `project.read`, inspect `ctx.project.time_map` and call `ctx.convert_time(bar=3)` on the invocation revision. Time conversions and event pages share a limit of 64 reads per job. With `project.write`, call `tx.edit("edit_time_map", changes=changes)` inside a transaction.
 
 The CLI and MCP take the same arguments. For example, apply the following to a fresh copy of the four-bar project before adding the lines above.
@@ -312,7 +321,7 @@ The CLI and MCP take the same arguments. For example, apply the following to a f
 $revision = (& $velto get | ConvertFrom-Json).result.revision
 @{ revision = $revision; changes = @(
     @{ action = 'add'; id = 'rise'; bar = 2; tempo = 180; curve = 'linear' }
-    @{ action = 'add'; id = 'compound'; bar = 3; meter = @(6,8) }
+    @{ action = 'add'; id = 'compound'; bar = 3; meter = @(6,8); groups = @(3,3) }
     @{ action = 'add'; id = 'return'; bar = 4; tempo = 120 }
 ) } | ConvertTo-Json -Depth 5 -Compress | & $velto edit_time_map -
 '{"bar":4,"sample_rate":44100}' | & $velto convert_time -

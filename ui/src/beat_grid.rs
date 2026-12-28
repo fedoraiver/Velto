@@ -117,6 +117,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn grouped_meter_marks_grid_and_independent_accents_across_a_change() {
+        let mut p = crate::arrangement::tests::document().0.project.unwrap();
+        p.push_grouped_meter(
+            "bridge".into(),
+            2,
+            (7, 8),
+            Grouping {
+                groups: vec![2, 2, 3],
+                accents: vec![3, 2, 2],
+            },
+        )
+        .unwrap();
+        let mut marks = Vec::new();
+        Meter::Project(&p).ticks(
+            BeatRange {
+                start: 3.25,
+                end: 11.25,
+            },
+            640.,
+            1.,
+            &CanvasStyle::default(),
+            |beat, tick| marks.push((beat, tick)),
+        );
+        assert_eq!(
+            marks,
+            [
+                (4., Tick::Bar(2)),
+                (5., Tick::Beat),
+                (6., Tick::Group),
+                (7., Tick::Accent),
+                (8., Tick::Group),
+                (9., Tick::Accent),
+                (10., Tick::Beat),
+                (11., Tick::Bar(3))
+            ]
+        );
+    }
+
+    #[test]
     fn grids_respect_meter_changes_local_origins_and_visible_density() {
         let mut project = crate::arrangement::tests::document().0.project.unwrap();
         project.push_meter("odd".into(), 2, (3, 4)).unwrap();
