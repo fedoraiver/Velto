@@ -200,6 +200,9 @@ impl Session {
         }
         let changed = source != self.doc.source;
         if preview {
+            if let Some(project) = &staged {
+                self.hosts.check_buses(project).map_err(invalid)?;
+            }
             if self.read().as_ref() != Ok(&self.doc.source) {
                 return Err(conflict());
             }

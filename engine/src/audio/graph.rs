@@ -6,7 +6,7 @@ use super::{Click, MAX_VOICES, Note, Project, Status, live, media};
 use crate::model::{Routing, Track, routing::Tap};
 use crate::plugins::host::{
     Plan,
-    shared::{Block, Endpoint},
+    shared::{Block, Bus, Endpoint},
 };
 use std::collections::BTreeMap;
 mod hosted;
@@ -153,7 +153,8 @@ impl Delay {
 struct Insert {
     worker: Option<Box<Endpoint>>,
     arrival: usize,
-    key: Box<[Stereo; BLOCK]>,
+    keys: Vec<Bus>,
+    returns: Vec<Bus>,
     align: Delay,
     latency: Delay,
 }
@@ -161,7 +162,9 @@ struct Insert {
 struct Output {
     target: Option<usize>,
     sidechain: Option<usize>,
-    tap: Tap,
+    input_bus: usize,
+    output_bus: Option<(usize, usize)>,
+    pre: bool,
     gain: f32,
     delay: Delay,
 }
@@ -196,7 +199,10 @@ impl Channel {
             .map(|(slot, time)| Insert {
                 worker: None,
                 arrival: time.arrival,
-                key: Box::new([[0.; 2]; BLOCK]),
+                // Bus zero uses the strip itself. Only reserve buffers through
+                // the highest connected auxiliary index, including any gaps.
+                keys: vec![[[0.; 2]; BLOCK]; time.input_mask.max(1).ilog2() as usize],
+                returns: vec![[[0.; 2]; BLOCK]; time.output_mask.max(1).ilog2() as usize],
                 align: Delay::new(time.main_delay),
                 latency: Delay::new(slot.latency_frames),
             })
@@ -211,7 +217,9 @@ impl Channel {
                 Output {
                     target: e.target.map(|j| slots[j]),
                     sidechain: e.sidechain,
-                    tap: send.map_or(Tap::Post, |s| s.tap),
+                    pre: send.is_some_and(|s| s.tap == Tap::Pre),
+                    input_bus: e.input_bus,
+                    output_bus: e.output_bus,
                     gain: send.map_or(1., |s| 10f32.powf(s.gain_db / 20.)),
                     delay: Delay::new(e.delay_frames),
                 }
@@ -293,6 +301,8 @@ impl Channel {
                     slot.arrival,
                     midi,
                     main,
+                    &slot.keys,
+                    &mut slot.returns,
                     &mut slot.latency,
                 );
                 continue;
@@ -315,9 +325,10 @@ impl Channel {
             }
         }
         for output in &mut self.outputs {
-            let input = match output.tap {
-                Tap::Pre => &*main,
-                Tap::Post => &post[..frames],
+            let input = match output.output_bus {
+                Some((slot, bus)) => &self.inserts[slot].returns[bus - 1][..frames],
+                None if output.pre => &*main,
+                None => &post[..frames],
             };
             let dest = match output.target {
                 None => &mut *master,
@@ -325,7 +336,9 @@ impl Channel {
                     let channel = &mut rest[target - index - 1];
                     match output.sidechain {
                         None => channel.input(frames),
-                        Some(slot) => &mut channel.inserts[slot].key[..frames],
+                        Some(slot) => {
+                            &mut channel.inserts[slot].keys[output.input_bus - 1][..frames]
+                        }
                     }
                 }
             };
@@ -406,7 +419,9 @@ impl SerialSchedule {
                         .controls
                         .prepare(&node.midi, start, out.len());
                     for insert in &mut node.inserts {
-                        insert.key[..out.len()].fill([0.; 2]);
+                        for bus in insert.keys.iter_mut().chain(insert.returns.iter_mut()) {
+                            bus[..out.len()].fill([0.; 2]);
+                        }
                     }
                     if let Some(midi) = &mut node.host_midi {
                         midi.begin(start, out.len(), &node.instrument);

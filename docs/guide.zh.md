@@ -175,7 +175,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `scan_plugin` | `id, fingerprint` | 请求重新枚举单个模块的工厂。每次扫描都需要在本机确认 |
 | `list_plugin_devices` | 无 | 列出已放置的离线设备、未放置的快照和保留的预设。 |
 | `list_plugin_hosts` | 无 | 查看 [VST3 工作进程](plugin-host.zh.md)、启动状态、以帧计的延迟、故障及各实例的[手势历史支持情况](plugin-history.zh.md)（`state_history`）和 `state_version`。 |
-| `control_plugin_host` | `revision`、`instance`、`action` | 仅限本机 GUI 或 CLI。请求 `start` 时需在 Windows 上重新确认，或用 `stop` 停止整组。用 `isolated: true` 单独启动一个实例，或用 `generation` 核对要停止的代次。 |
+| `control_plugin_host` | `revision`、`instance`、`action` | 仅限本机 GUI 或 CLI。用 `start` 启动（可选 `isolated: true`）、`stop` 停止（可选 `generation` 核对代次），或用 `restart` 加上故障代次 `generation` 重新启动。每次启动都需重新在本机确认。 |
 | `control_plugin_editor` | `revision, instance, generation, action` | 对已运行宿主的[原生窗口](plugin-history.zh.md)请求 `open`、`focus` 或 `close`。打开窗口需在本机单独确认。没有宿主时不可用。 |
 | `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, class_id?, fingerprint?, bypassed?, preset?` | [添加、放置、移动、复制、替换、删除、旁通设备或调用预设](plugin-history.zh.md)。每个事务仅包含一项设备编辑。 |
 | `list_audio_devices` | 无 | 扫描设备 ID、默认采样率和支持的格式 |
@@ -439,7 +439,8 @@ if (-not $bus.ok) { throw $bus.error }
 ```
 
 - **标识与编辑。** 同一轨道内，同类对象的 ID 必须唯一。`add` 时省略 `id` 可自动分配。`update` 时提供 ID 和待改字段。`delete` 时除轨道和类型外只需提供 ID。移除目标前先断开接入的路由。脚本编辑需要 `project.write`。
-- **发送电平。** `target` 可填轨道 ID 或 `track:insert`。默认为 `post` 和 0 dB。通过 `gain_db` 调整 −90 至 +12 dB 的电平，也可以用 `set_parameter` 写入 `send:keys:room:gain`。通过 `query` 发现参数，用 `get_parameter` 读取基础值。发送增益不接受 `record_at`。
+- **发送电平。** `target` 可填轨道 ID 或 `track:insert[:bus]`。默认为 `post` 和 0 dB。通过 `gain_db` 调整 −90 至 +12 dB 的电平，也可以用 `set_parameter` 写入 `send:keys:room:gain`。通过 `query` 发现参数，用 `get_parameter` 读取基础值。发送增益不接受 `record_at`。
+- **VST3 总线。** 对于[已放置的处理器](plugin-host.zh.md)，`send key pre bus:input 0` 使用第 1 路立体声输入。将 `target` 设为 `bus:input:2` 可使用第 2 路输入。发送来源可选**辅助输出**，或将 `tap` 设为 `insert:bus`。例如，`send snare drums:1 room -6` 从插入位 `drums` 的第 1 路输出以 −6 dB 直接送到轨道 `room`，跳过后续插入位和推子。额外总线在协商的布局内使用编号 1 至 3。路由图会在相应连接上报告 `input_bus` 和 `output_bus`。脚本更改插件侧链、辅助发送及其电平还需 `plugins.write`。更改启用的总线集合后需重新启动插件。
 - **对齐。** 插入位的 `position` 从 0 起算，默认追加到末尾。每个插入位可预留 0 至 16,384 帧，默认为 0。总线、侧链汇合点和主总线上的较短分支都会等待最晚到达的输入。调用 `get_context` 并指定 `fields:["graph"]`，可查看顺序、启用的连接、补偿帧数和总延迟帧数。脚本读取该计划需要 `graph.read`。
 - **限制。** 每条轨道最多容纳 16 条发送和 16 个插入位，全工程两类合计不超过 2,048 个。每条路径的延迟上限为 65,536 帧，整张图最多为延迟预留 2,097,152 个立体声帧。目标缺失、环路（含侧链）和越界编辑都会在保存前被拒绝。
 

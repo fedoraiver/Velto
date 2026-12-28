@@ -4,6 +4,7 @@ use crate::plugins::host::{Chain, Group, Hosts};
 
 fn device(id: &str) -> Device {
     Device {
+        buses: Default::default(),
         instance: id.into(),
         class_id: "0123456789ABCDEF0123456789ABCDEF".into(),
         module_id: "module".into(),
@@ -50,6 +51,59 @@ impl Hosts {
             .keys
             .push(super::super::Key { epoch, index: 0 });
     }
+}
+
+#[test]
+fn invalid_layout_and_unrequested_bus_masks_are_rejected() {
+    use super::super::Buses;
+    assert!(
+        !Buses {
+            inputs: 1,
+            outputs: 0
+        }
+        .valid(1)
+    );
+    assert!(
+        !Buses {
+            inputs: 0,
+            outputs: 16
+        }
+        .valid(1)
+    );
+    for (inputs, outputs, instrument) in [
+        (0, 1, false),
+        (1, 0, false),
+        (5, 2, false),
+        (1, 5, false),
+        (1, 1, true),
+    ] {
+        assert!(
+            !Info {
+                audio_inputs: inputs,
+                audio_outputs: outputs,
+                instrument,
+                ..Default::default()
+            }
+            .valid_layout()
+        );
+    }
+    let (_dir, mut worker) = start();
+    worker.send(Call::Idle(None), DEADLINE).unwrap();
+    let mut infos = worker.infos.clone();
+    infos[0].initial = None;
+    infos[0].audio_outputs = 3;
+    assert!(
+        worker
+            .accept((
+                worker.token.clone(),
+                Ok(Response {
+                    infos,
+                    accepted: true,
+                    gesture: None
+                })
+            ))
+            .is_err()
+    );
 }
 
 #[test]

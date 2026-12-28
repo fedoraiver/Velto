@@ -38,13 +38,17 @@ impl Text<'_> {
 
     fn reconnect(&mut self, project: &Project, from: &str, to: &str) {
         for track in &project.tracks {
-            if !track.sends.iter().any(|s| s.target == from) {
+            if !track.sends.iter().any(|s| s.targets(from)) {
                 continue;
             }
             for i in track.line + 1..self.end(track.line) {
                 let body = code(self.lines[i]);
                 let mut fields = body.split_whitespace();
-                if fields.next() == Some("send") && fields.nth(2) == Some(from) {
+                if fields.next() == Some("send")
+                    && fields.nth(2).is_some_and(|dest| {
+                        dest == from || dest.strip_prefix(from).is_some_and(|s| s.starts_with(':'))
+                    })
+                {
                     self.replace(i, &body.replacen(from, to, 1));
                 }
             }

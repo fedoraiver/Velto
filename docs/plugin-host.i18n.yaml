@@ -1,9 +1,12 @@
 /choosing-a-vst3-host-for-velto:
-  en: 46785be8f53ef1ad
-  zh: a18510878eaa4003
+  en: d3808db07066f33f
+  zh: 91ac60617e629a30
 /choosing-a-vst3-host-for-velto/start-and-stop-a-native-chain:
-  en: 1eafb36e104b397e
-  zh: a99214f0ef5f66e5
+  en: c200575a6d536a28
+  zh: cb7ddbdd6c68d977
+/choosing-a-vst3-host-for-velto/route-auxiliary-buses-and-recover-a-failed-group:
+  en: ebb67e24373f9633
+  zh: 8f93b27f51bd0807
 /choosing-a-vst3-host-for-velto/build-the-optional-bridge:
   en: bb84a4d4a5310333
   zh: 32e5a8d89a43f3e8
@@ -20,8 +23,8 @@
   en: b96ff7cb8a4701e2
   zh: 0a567fd95436f729
 /choosing-a-vst3-host-for-velto/align-time-routing-and-exports:
-  en: ddcddd151339ced3
-  zh: 5f5ea642809346be
+  en: 83e84dee52a2eec6
+  zh: 807ae805c15ff679
 /choosing-a-vst3-host-for-velto/build-and-distribution:
   en: d9246ae9b31862ba
   zh: 588f3a097663b396

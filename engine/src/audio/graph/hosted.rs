@@ -1,7 +1,7 @@
 //! Compile project identity and event admission on the owner thread. Each
 //! fragment reuses the same note storage, including live releases at offset 0.
 use super::{Block, Channel, Graph, Instrument, MAX_VOICES, Note, Plan, Project, Status, live};
-use super::{Delay, Endpoint, Stereo, StripClock};
+use super::{Bus, Delay, Endpoint, Stereo, StripClock};
 use crate::plugins::host::{
     Schedule,
     shared::{Context, NOTES, Note as Event},
@@ -71,6 +71,8 @@ impl Clock {
         arrival: usize,
         midi: &Midi,
         main: &mut [Stereo],
+        keys: &[Bus],
+        returns: &mut [Bus],
         latency: &mut Delay,
     ) {
         let mut offset = 0;
@@ -105,12 +107,15 @@ impl Clock {
             }
             let part = &mut main[offset..end];
             block.samples[..frames].copy_from_slice(part);
+            for (input, key) in block.aux.iter_mut().zip(keys) {
+                input[..frames].copy_from_slice(&key[offset..end]);
+            }
             if worker.instrument {
                 part.fill([0.; 2])
             } else {
                 latency.apply(part)
             }
-            worker.exchange(block, part);
+            worker.exchange(block, part, returns, offset);
             offset = end;
         }
     }

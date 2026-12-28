@@ -8,6 +8,8 @@ use std::collections::HashMap;
 struct Group {
     generation: u64,
     failure: Option<&'static str>,
+    restartable: bool,
+    buses: Option<(usize, usize)>,
 }
 
 #[derive(Default)]
@@ -32,6 +34,8 @@ impl Hosts {
                         Group {
                             generation,
                             failure: None,
+                            restartable: false,
+                            buses: None,
                         },
                     );
                 }
@@ -76,6 +80,11 @@ impl Hosts {
                             Group {
                                 generation,
                                 failure,
+                                restartable: host["restartable"] == true,
+                                buses: row["audio_inputs"]
+                                    .as_u64()
+                                    .zip(row["audio_outputs"].as_u64())
+                                    .map(|(inputs, outputs)| (inputs as usize, outputs as usize)),
                             },
                         );
                     }
@@ -113,6 +122,8 @@ impl Hosts {
         if let Some(&Group {
             generation,
             failure,
+            restartable,
+            buses,
         }) = self.groups.get(instance)
         {
             // A restart between pointer down and release must invalidate the click.
@@ -120,8 +131,20 @@ impl Hosts {
                 .push_id((revision, generation), |ui| {
                     if let Some(label) = failure {
                         ui.colored_label(ui.visuals().warn_fg_color, t(label));
+                        if restartable {
+                            if ui.add_enabled(!self.busy && self.available == Some(true), Button::new(t("Restart group…")).small()).clicked() {
+                                self.busy = true;
+                                return Some(json!({"op":"control_plugin_host","action":"restart",
+                                    "revision":revision,"instance":instance,"generation":generation}));
+                            }
+                        } else {
+                            ui.weak(t("No verified checkpoint"));
+                        }
                     } else {
                         ui.weak(t("Host running"));
+                        if let Some((inputs, outputs)) = buses {
+                            ui.weak(format!("{}  {inputs} / {outputs}", t("Stereo inputs / outputs")));
+                        }
                     }
                     ui.small_button(format!("{} · #{generation}", t("Stop group")))
                         .on_hover_text(t("Stop all instances in this host group."))
@@ -166,5 +189,9 @@ impl Hosts {
 
     pub(super) fn contains(&self, instance: &str) -> bool {
         self.groups.contains_key(instance)
+    }
+
+    pub(super) fn buses(&self, instance: &str) -> Option<(usize, usize)> {
+        self.groups.get(instance)?.buses
     }
 }

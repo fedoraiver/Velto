@@ -1,6 +1,6 @@
 //! Private, length-delimited control pipe. One outstanding call per endpoint.
 //! The bounded reply deadline covers writes as well as reads.
-use super::{Bindings, Device, Gesture, Info, shared::Mapping, worker::Binding};
+use super::{Bindings, Checkpoint, Device, Gesture, Info, shared::Mapping, worker::Binding};
 use crate::plugin_state::{Snapshot, StateRef, resources::Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u32 = 4;
+pub(super) const VERSION: u32 = 5;
 const LIMIT: usize = 1024 * 1024;
 const START: Duration = Duration::from_secs(12);
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -30,6 +30,7 @@ struct Token {
 #[derive(Serialize, Deserialize)]
 enum Call {
     Start {
+        initial: Vec<Option<Checkpoint>>,
         rate: u32,
         offline: bool,
         devices: Vec<Device>,
@@ -108,6 +109,37 @@ fn write_snapshot(w: &mut impl Write, state: &Snapshot) -> io::Result<()> {
     w.flush()
 }
 
+fn read_initial<'a>(
+    r: &mut impl Read,
+    checkpoints: impl Iterator<Item = &'a mut Checkpoint>,
+) -> io::Result<()> {
+    let mut total = 0;
+    for c in checkpoints {
+        total +=
+            c.reference.component.len() + c.reference.controller.as_ref().map_or(0, |r| r.len());
+        if total > 256 * 1024 * 1024 {
+            return Err(io::Error::other("VST3 initial snapshots exceed 256 MiB"));
+        }
+        c.bytes = Some(Arc::new(read_snapshot(r, &c.reference)?));
+    }
+    Ok(())
+}
+
+fn write_initial<'a>(
+    w: &mut impl Write,
+    checkpoints: impl Iterator<Item = &'a Checkpoint>,
+) -> io::Result<()> {
+    for c in checkpoints {
+        write_snapshot(
+            w,
+            c.bytes
+                .as_deref()
+                .ok_or_else(|| io::Error::other("Missing VST3 initial snapshot"))?,
+        )?;
+    }
+    Ok(())
+}
+
 fn transfer(
     mut w: impl Write,
     mut r: impl Read,
@@ -132,12 +164,16 @@ fn transfer(
     }
     for (token, call) in incoming {
         write_frame(&mut w, &(&token, &call))?;
-        if let Call::Start { devices, .. } = &call {
+        if let Call::Start {
+            devices, initial, ..
+        } = &call
+        {
             for device in devices {
                 if let Some(reference) = &device.state {
                     write_snapshot(&mut w, &reference.load(&store)?)?;
                 }
             }
+            write_initial(&mut w, initial.iter().flatten())?;
         } else if let Call::Restore {
             after: Some(reference),
             ..
@@ -151,6 +187,14 @@ fn transfer(
         let mut response: Wire = read_frame(&mut r)?;
         if response.0 != token {
             return Err(io::Error::other("Unexpected VST3 response token"));
+        }
+        if matches!(call, Call::Start { offline: false, .. })
+            && let Ok(reply) = &mut response.1
+        {
+            read_initial(
+                &mut r,
+                reply.infos.iter_mut().filter_map(|i| i.initial.as_mut()),
+            )?;
         }
         if let Ok(Response {
             gesture: Some(g), ..
@@ -181,13 +225,14 @@ pub(super) struct Worker {
 }
 
 impl Worker {
+    #[cfg(test)]
     pub(super) fn start(
         generation: u64,
         rate: u32,
         devices: &[Device],
         store: Store,
     ) -> Result<Self, String> {
-        Self::launch(generation, rate, devices, store, false)
+        Self::launch(generation, rate, devices, store, false, vec![])
     }
 
     pub(super) fn launch(
@@ -196,6 +241,7 @@ impl Worker {
         devices: &[Device],
         store: Store,
         offline: bool,
+        initial: Vec<Option<Checkpoint>>,
     ) -> Result<Self, String> {
         let scope = format!("{:032x}", rand::random::<u128>());
         let map = Mapping::open(&scope, true)?;
@@ -248,6 +294,7 @@ impl Worker {
             .map_err(|e| e.to_string())?;
         worker.send(
             Call::Start {
+                initial,
                 rate,
                 offline,
                 devices: devices.to_vec(),
@@ -279,11 +326,16 @@ impl Worker {
         } = result?;
         if infos.len() != self.count
             || infos.iter().enumerate().any(|(i, s)| {
-                s.latency_frames > 16_384
+                !s.valid_layout()
+                    || s.latency_frames > 16_384
                     || (s.instrument && i != 0)
                     || s.keys.len() > 1
                     || self.infos.get(i).is_some_and(|old| {
                         old.latency_frames != s.latency_frames
+                            || old.audio_inputs != s.audio_inputs
+                            || old.audio_outputs != s.audio_outputs
+                            || s.initial.is_some()
+                            || old.history != s.history
                             || old.instrument != s.instrument
                             || old.tail_frames != s.tail_frames
                             || !s.parameters.is_empty()
@@ -323,6 +375,7 @@ impl Worker {
             *approved &= info.editor_open;
         }
         for (old, new) in self.infos.iter_mut().zip(&mut infos) {
+            new.initial = old.initial.take();
             new.parameters = std::mem::take(&mut old.parameters);
             if !new.editor_open || !new.editor_focused || new.text_input {
                 new.keys.clear();
@@ -475,6 +528,7 @@ fn serve() -> io::Result<()> {
     }
     let (mut token, start): (Token, Call) = read_frame(&mut input)?;
     let Call::Start {
+        mut initial,
         rate,
         devices,
         offline,
@@ -487,6 +541,8 @@ fn serve() -> io::Result<()> {
         || token.scope.len() != 32
         || !token.scope.bytes().all(|c| c.is_ascii_hexdigit())
         || !(1..=16).contains(&devices.len())
+        || devices.iter().any(|d| !d.buses.valid(devices.len()))
+        || (!initial.is_empty() && (offline || initial.len() != devices.len()))
         || !(1..=768000).contains(&rate)
     {
         return Err(io::Error::other("Invalid VST3 handshake"));
@@ -501,6 +557,20 @@ fn serve() -> io::Result<()> {
                 .transpose()?,
         );
     }
+    read_initial(&mut input, initial.iter_mut().flatten())?;
+    // A freshly created processor may choose different defaults. Restore
+    // the verified startup bytes if the project has no saved state yet.
+    for ((device, state), old) in devices.iter().zip(&mut states).zip(&mut initial) {
+        if let Some(c) = old {
+            if c.reference.plugin != format!("vst3_{}", device.class_id) || c.reference.version != 1
+            {
+                return Err(io::Error::other("Invalid VST3 undo checkpoint"));
+            }
+            if state.is_none() {
+                *state = c.bytes.take().map(Arc::unwrap_or_clone);
+            }
+        }
+    }
     let mut rack = match super::worker::Rack::new(&devices, states, rate, offline) {
         Ok(r) => r,
         Err(e) => return write_frame(&mut output, &(token, Reply::Err(e))),
@@ -509,6 +579,21 @@ fn serve() -> io::Result<()> {
         Ok(b) => b,
         Err(e) => return write_frame(&mut output, &(token, Reply::Err(e))),
     };
+    for ((binding, device), old) in bindings.iter_mut().zip(&devices).zip(initial) {
+        if let Some(c) = old {
+            if device.state.is_some() {
+                binding.initial = Some(c);
+            } else if binding.initial.as_ref().map(|v| &v.reference) != Some(&c.reference) {
+                return write_frame(
+                    &mut output,
+                    &(
+                        token,
+                        Reply::Err("VST3 initial checkpoint readback mismatch".into()),
+                    ),
+                );
+            }
+        }
+    }
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
         while let Ok(message) = read_frame::<(Token, Call)>(&mut input) {
@@ -572,6 +657,9 @@ fn serve() -> io::Result<()> {
                 let reply = rack.inspect().and_then(|mut infos| {
                     for (info, binding) in infos.iter_mut().zip(&bindings) {
                         info.history = binding.enabled;
+                        if token.seq == 0 && !offline {
+                            info.initial.clone_from(&binding.initial);
+                        }
                     }
                     let mut gesture = None;
                     if observe {
@@ -590,6 +678,15 @@ fn serve() -> io::Result<()> {
                     })
                 });
                 write_frame(&mut output, &(&token, &reply))?;
+                if token.seq == 0
+                    && !offline
+                    && let Ok(first) = &reply
+                {
+                    write_initial(
+                        &mut output,
+                        first.infos.iter().filter_map(|i| i.initial.as_ref()),
+                    )?;
+                }
                 if let Ok(Response {
                     gesture: Some(g), ..
                 }) = &reply

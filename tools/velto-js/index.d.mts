@@ -349,7 +349,7 @@ export type CurveChange =
 export interface SendRoute {
   id: string;
   target: string;
-  tap: "pre" | "post";
+  tap: "pre" | "post" | `${string}:${1 | 2 | 3}`;
   gain_db: number;
 }
 
@@ -553,6 +553,7 @@ export interface Context {
     edges: {
       from: string; to: string; kind: "source" | "insert" | "output" | "send" | "sidechain";
       id?: string; tap?: SendRoute["tap"]; gain_db?: number; delay_frames?: number; enabled?: boolean;
+      input_bus?: number; output_bus?: number;
     }[];
     order: string[];
     latency_frames: number;

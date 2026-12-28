@@ -68,15 +68,23 @@ pub fn routing(project: &Project, source: &str, e: RoutingEdit) -> Result<Edit, 
                 .as_deref()
                 .or_else(|| original.map(|s| s.target.as_str()))
                 .ok_or("Specify a send destination.")?;
-            if target.split(':').count() > 2 || !target.split(':').all(identifier) {
-                return Err("Use a track ID or track:insert for the send destination.".into());
+            let mut parts = target.split(':');
+            if !parts.next().is_some_and(identifier)
+                || parts.next().is_some_and(|s| !identifier(s))
+                || parts.next().is_some_and(|s| !matches!(s, "1" | "2" | "3"))
+                || parts.next().is_some()
+            {
+                return Err(
+                    "Use a track ID, track:insert or track:insert:bus for the send destination."
+                        .into(),
+                );
             }
             let tap = e
                 .tap
                 .as_deref()
                 .map(Tap::parse)
                 .transpose()?
-                .unwrap_or_else(|| original.map_or(Tap::Post, |s| s.tap));
+                .unwrap_or_else(|| original.map_or(Tap::Post, |s| s.tap.clone()));
             let gain = e
                 .gain_db
                 .unwrap_or_else(|| original.map_or(0., |s| f64::from(s.gain_db)));

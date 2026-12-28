@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 #[serde(rename_all = "snake_case")]
 pub enum PluginHostAction {
     Start,
+    Restart,
     Stop,
 }
 
@@ -217,7 +218,7 @@ pub enum Command {
     )]
     EditTrack(TrackEdit),
     #[schemars(
-        description = "Add, update or delete a send or insert on a track. Sends tap pre or post fader at -90 to +12 dB. Target a track or track:insert sidechain. Inserts reserve pipeline frames without loading effects. Use stable IDs and zero-based insert positions. One undo step, also available in transactions."
+        description = "Add, update or delete a send or insert. Tap pre, post or insert:bus at -90 to +12 dB. Target a track or track:insert[:bus] sidechain. Auxiliary stereo buses 1 to 3 require host support. No loading. Use stable IDs and zero-based insert positions. One undo step, also available in transactions."
     )]
     EditRouting(RoutingEdit),
     #[schemars(
@@ -383,11 +384,11 @@ pub enum Command {
     )]
     ListPluginDevices {},
     #[schemars(
-        description = "Read session-only VST3 worker metadata, per-instance state_history and state_version, native and pipeline latency, tail_frames (4294967295 means infinite), parameter IDs and startup values, missed deadlines and faults. No loading, file scan or editor access."
+        description = "Read VST3 audio_inputs and audio_outputs (including main), state_history and state_version, native and pipeline latency, tail_frames (4294967295 means infinite), parameter IDs and startup values, misses and failed generations. No loading, file scan or editor access."
     )]
     ListPluginHosts {},
     #[schemars(
-        description = "Request a locally confirmed Windows x64 VST3 chain or stop its worker. Start is asynchronous. Poll list_plugin_hosts until busy is false. No project or history changes. Local GUI and CLI requests only."
+        description = "Start a Windows x64 VST3 chain, restart a failed generation with its original devices and verified state, or stop a group. Each launch needs fresh local confirmation. Poll list_plugin_hosts until busy is false. No project or history changes. Local GUI and CLI requests only."
     )]
     ControlPluginHost {
         revision: u64,
@@ -397,7 +398,9 @@ pub enum Command {
         #[serde(default)]
         #[schemars(description = "Start only this instance instead of its contiguous chain.")]
         isolated: bool,
-        #[schemars(description = "Optional guard against stopping a replacement generation.")]
+        #[schemars(
+            description = "Required failed generation for restart. Optional guard for stop."
+        )]
         generation: Option<u64>,
     },
     #[schemars(
@@ -656,9 +659,13 @@ pub struct RoutingEdit {
     pub kind: RouteKind,
     #[schemars(description = "Stable ID within this track and kind. Optional only on add.")]
     pub id: Option<String>,
-    #[schemars(description = "Send destination track ID or track:insert. Required on send add.")]
+    #[schemars(
+        description = "Destination track or track:insert[:bus]. Sidechain defaults to bus 1. Required on send add."
+    )]
     pub target: Option<String>,
-    #[schemars(description = "Send tap, pre or post (default).")]
+    #[schemars(
+        description = "Send tap, pre, post (default) or insert:bus for an additional stereo output (1 to 3)."
+    )]
     pub tap: Option<String>,
     #[schemars(description = "Send level in dB, -90 to +12. Default 0.")]
     pub gain_db: Option<f64>,

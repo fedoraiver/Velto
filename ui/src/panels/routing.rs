@@ -3,7 +3,7 @@ use egui::*;
 use serde_json::{Value, json};
 use velto_protocol::{
     Document, Project, Track,
-    routing::{MAX_INSERT_FRAMES, MAX_INSERTS, MAX_SENDS, Tap},
+    routing::{AUX_BUSES, MAX_INSERT_FRAMES, MAX_INSERTS, MAX_SENDS, Tap},
 };
 
 /// A new connection cannot point to the source or any of its upstream dependencies.
@@ -25,7 +25,15 @@ pub(super) fn destinations<'a>(p: &'a Project, source: &Track) -> Vec<&'a Track>
         .collect()
 }
 
-fn target(ui: &mut Ui, tracks: &[&Track], current: Option<&str>, zh: bool) -> Option<String> {
+type Layout<'a> = &'a dyn Fn(&str) -> Option<(usize, usize)>;
+
+fn target(
+    ui: &mut Ui,
+    tracks: &[&Track],
+    current: Option<&str>,
+    zh: bool,
+    layout: Layout<'_>,
+) -> Option<String> {
     let mut result = None;
     let name = |t: &Track| format!("{} · {}", t.name, t.id);
     let key = |s: &str| format!("{} · {s}", tr(zh, "Sidechain"));
@@ -43,12 +51,22 @@ fn target(ui: &mut Ui, tracks: &[&Track], current: Option<&str>, zh: bool) -> Op
         .selected_text(label)
         .show_ui(ui, |ui| {
             for t in tracks {
-                let choices =
-                    std::iter::once((t.id.clone(), name(t))).chain(t.inserts.iter().map(|slot| {
-                        let id = format!("{}:{}", t.id, slot.id);
-                        let label = key(&id);
-                        (id, label)
-                    }));
+                let choices = std::iter::once((t.id.clone(), name(t))).chain(
+                    t.inserts.iter().flat_map(|slot| {
+                        let inputs = slot
+                            .device
+                            .as_ref()
+                            .map_or(2, |d| layout(&d.instance_id).map_or(1 + AUX_BUSES, |v| v.0));
+                        (1..inputs).map(move |bus| {
+                            let mut id = format!("{}:{}", t.id, slot.id);
+                            if bus > 1 {
+                                id.push_str(&format!(":{bus}"));
+                            }
+                            let label = key(&id);
+                            (id, label)
+                        })
+                    }),
+                );
                 for (id, label) in choices {
                     let selected = current == Some(id.as_str());
                     if ui.selectable_label(selected, label).clicked() && !selected {
@@ -62,12 +80,47 @@ fn target(ui: &mut Ui, tracks: &[&Track], current: Option<&str>, zh: bool) -> Op
     result
 }
 
+fn source(ui: &mut Ui, track: &Track, current: &Tap, zh: bool, layout: Layout<'_>) -> Option<Tap> {
+    let name = |tap: &Tap| match tap {
+        Tap::Pre => tr(zh, "Pre-fader"),
+        Tap::Post => tr(zh, "Post-fader"),
+        Tap::Output { .. } => format!("{} · {}", tr(zh, "Auxiliary output"), tap.key()),
+    };
+    let mut result = None;
+    ComboBox::from_id_salt("send-source")
+        .width(ui.available_width().max(64.))
+        .selected_text(name(current))
+        .show_ui(ui, |ui| {
+            let outputs = track
+                .inserts
+                .iter()
+                .filter_map(|slot| {
+                    let d = slot.device.as_ref()?;
+                    let n = layout(&d.instance_id).map_or(AUX_BUSES + 1, |v| v.1);
+                    Some((1..n).map(move |bus| Tap::Output {
+                        insert: slot.id.clone(),
+                        bus,
+                    }))
+                })
+                .flatten();
+            for tap in [Tap::Pre, Tap::Post].into_iter().chain(outputs) {
+                if ui.selectable_label(current == &tap, name(&tap)).clicked() && current != &tap {
+                    result = Some(tap);
+                }
+            }
+        })
+        .response
+        .on_hover_text(tr(zh, "Send source"));
+    result
+}
+
 pub(super) fn inspector(
     ui: &mut Ui,
     doc: &Document,
     p: &Project,
     track: &Track,
     zh: bool,
+    plugins: &crate::plugins::Manager,
 ) -> Option<Value> {
     let id = Id::new((
         "routing",
@@ -86,14 +139,31 @@ pub(super) fn inspector(
     if !open {
         return None;
     }
-    ui.add_enabled_ui(doc.error.is_none(), |ui| editor(ui, doc, p, track, zh))
-        .inner
+    ui.add_enabled_ui(doc.error.is_none(), |ui| {
+        editor(ui, doc, p, track, zh, &|id| plugins.buses(doc.revision, id))
+    })
+    .inner
 }
 
-fn editor(ui: &mut Ui, doc: &Document, p: &Project, track: &Track, zh: bool) -> Option<Value> {
+fn editor(
+    ui: &mut Ui,
+    doc: &Document,
+    p: &Project,
+    track: &Track,
+    zh: bool,
+    layout: Layout<'_>,
+) -> Option<Value> {
     let mut request = None;
     let text = |s: &str| tr(zh, s);
     let destinations = destinations(p, track);
+    let has_outputs = track.inserts.iter().any(|s| s.device.is_some());
+    if has_outputs
+        || destinations
+            .iter()
+            .any(|t| t.inserts.iter().any(|s| s.device.is_some()))
+    {
+        ui.small(text("Changing active buses stops the affected group. Start it again to approve the new wiring."));
+    }
     let edit = |kind: &str, action: &str, id: Option<&str>, mut args: Value| {
         args["op"] = json!("edit_routing");
         args["revision"] = json!(doc.revision);
@@ -113,21 +183,25 @@ fn editor(ui: &mut Ui, doc: &Document, p: &Project, track: &Track, zh: bool) -> 
                     request = Some(edit("send", "delete", Some(&send.id), json!({})));
                 }
             });
-            if let Some(id) = target(ui, &destinations, Some(&send.target), zh) {
+            if has_outputs && let Some(tap) = source(ui, track, &send.tap, zh, layout) {
+                request = Some(edit("send", "update", Some(&send.id), json!({"tap":tap})));
+            }
+            if let Some(id) = target(ui, &destinations, Some(&send.target), zh, layout) {
                 request = Some(edit("send", "update", Some(&send.id), json!({"target":id})));
             }
             ui.horizontal_wrapped(|ui| {
                 let mut pre = send.tap == Tap::Pre;
-                if ui
-                    .toggle_value(
-                        &mut pre,
-                        text(if send.tap == Tap::Pre {
-                            "Pre-fader"
-                        } else {
-                            "Post-fader"
-                        }),
-                    )
-                    .changed()
+                if !has_outputs
+                    && ui
+                        .toggle_value(
+                            &mut pre,
+                            text(if send.tap == Tap::Pre {
+                                "Pre-fader"
+                            } else {
+                                "Post-fader"
+                            }),
+                        )
+                        .changed()
                 {
                     request = Some(edit(
                         "send",
@@ -145,8 +219,14 @@ fn editor(ui: &mut Ui, doc: &Document, p: &Project, track: &Track, zh: bool) -> 
     ui.add_enabled_ui(
         !destinations.is_empty() && track.sends.len() < MAX_SENDS,
         |ui| {
-            if let Some(id) = target(ui, &destinations, None, zh) {
-                request = Some(edit("send", "add", None, json!({"target":id})));
+            let key = ui.id().with(("new-send", &track.id, doc.revision));
+            let mut tap = ui.data(|d| d.get_temp::<Tap>(key)).unwrap_or(Tap::Post);
+            if has_outputs && let Some(next) = source(ui, track, &tap, zh, layout) {
+                tap = next;
+                ui.data_mut(|d| d.insert_temp(key, tap.clone()));
+            }
+            if let Some(id) = target(ui, &destinations, None, zh, layout) {
+                request = Some(edit("send", "add", None, json!({"target":id,"tap":tap})));
             }
         },
     );
@@ -206,7 +286,7 @@ fn editor(ui: &mut Ui, doc: &Document, p: &Project, track: &Track, zh: bool) -> 
                     .tracks
                     .iter()
                     .flat_map(|t| &t.sends)
-                    .any(|s| s.target == key);
+                    .any(|s| s.targets(&key));
                 if ui
                     .add_enabled(!connected, Button::new(text("Delete")).small())
                     .on_disabled_hover_text(text("Disconnect incoming sidechains first."))
@@ -269,7 +349,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    request = editor(ui, &doc, p, keys, false);
+                    request = editor(ui, &doc, p, keys, false, &|_| None);
                 },
             );
             output.textures_delta.clear();

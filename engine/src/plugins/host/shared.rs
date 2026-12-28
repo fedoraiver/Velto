@@ -11,6 +11,7 @@ use std::{
     },
 };
 pub(crate) const FRAMES: usize = 128;
+pub(crate) type Bus = [[f32; 2]; FRAMES];
 pub(crate) const NOTES: usize = 256;
 pub(crate) const POINTS: usize = 256;
 pub(crate) const STAGES: usize = 16;
@@ -67,8 +68,11 @@ pub(crate) struct Block {
     pub changes: [Point; POINTS],
     pub notes: [Note; NOTES],
     pub samples: [[f32; 2]; FRAMES],
+    // A routed insert has a dedicated endpoint. The bridge overwrites every
+    // auxiliary input with its corresponding output or silence before reply.
+    pub aux: [Bus; crate::model::routing::AUX_BUSES],
 }
-const _: () = assert!(size_of::<Block>() == 12072);
+const _: () = assert!(size_of::<Block>() == 15144);
 
 impl Default for Block {
     fn default() -> Self {
@@ -301,7 +305,13 @@ impl Endpoint {
 
     /// The caller has already supplied aligned dry frames or silence. Read
     /// only the due range, even when request and response fragments differ.
-    pub(crate) fn exchange(&mut self, mut block: Block, out: &mut [[f32; 2]]) {
+    pub(crate) fn exchange(
+        &mut self,
+        mut block: Block,
+        out: &mut [[f32; 2]],
+        aux: &mut [Bus],
+        offset: usize,
+    ) {
         if !self.map.healthy() {
             return;
         }
@@ -339,14 +349,12 @@ impl Endpoint {
                 && std::time::Instant::now() < deadline
             {
                 if let Some(p) = self.map.data().outputs.pop() {
-                    let src = &p.block.samples[..out.len()];
                     if p.valid(self.generation)
                         && p.plan == self.plan
                         && p.block.continuous == start
                         && p.block.frames as usize == out.len()
-                        && src.iter().flatten().all(|x| x.is_finite())
+                        && p.block.copy_outputs(0, out, aux, offset)
                     {
-                        out.copy_from_slice(src);
                         return;
                     }
                     break;
@@ -389,13 +397,17 @@ impl Endpoint {
                 break;
             }
             let until = stop.min(end);
-            let src = &p.block.samples[(cursor - begin) as usize..(until - begin) as usize];
-            if !src.iter().flatten().all(|x| x.is_finite()) {
+            let at = (cursor - start) as usize;
+            if !self.map.healthy()
+                || !p.block.copy_outputs(
+                    (cursor - begin) as usize,
+                    &mut out[at..(until - start) as usize],
+                    aux,
+                    offset + at,
+                )
+            {
                 self.fail();
                 return;
-            }
-            if self.map.healthy() {
-                out[(cursor - start) as usize..(until - start) as usize].copy_from_slice(src);
             }
             cursor = until;
             if end > stop {
@@ -412,5 +424,28 @@ impl Endpoint {
         } else {
             self.late = 0
         }
+    }
+}
+
+impl Block {
+    fn copy_outputs(
+        &self,
+        start: usize,
+        main: &mut [[f32; 2]],
+        aux: &mut [Bus],
+        offset: usize,
+    ) -> bool {
+        let range = start..start + main.len();
+        if std::iter::once(&self.samples)
+            .chain(&self.aux)
+            .any(|bus| bus[range.clone()].iter().flatten().any(|s| !s.is_finite()))
+        {
+            return false;
+        }
+        main.copy_from_slice(&self.samples[range.clone()]);
+        for (from, to) in self.aux.iter().zip(aux) {
+            to[offset..offset + main.len()].copy_from_slice(&from[range.clone()]);
+        }
+        true
     }
 }

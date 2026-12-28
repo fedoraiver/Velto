@@ -9,8 +9,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{sync::atomic::Ordering, thread::JoinHandle};
 
+mod buses;
 pub(crate) mod offline;
 mod plan;
+mod recovery;
+use buses::Buses;
 mod schedule;
 pub(crate) use schedule::Schedule;
 pub(crate) mod shared;
@@ -40,13 +43,11 @@ mod ipc {
             _: &[Device],
             _: Store,
             _: bool,
+            _: Vec<Option<Checkpoint>>,
         ) -> Result<Self, String> {
             Err(UNAVAILABLE.into())
         }
         pub(super) fn verify(&mut self) -> Result<(), String> {
-            Err(UNAVAILABLE.into())
-        }
-        pub(super) fn start(_: u64, _: u32, _: &[Device], _: Store) -> Result<Self, String> {
             Err(UNAVAILABLE.into())
         }
         pub(super) fn poll(&mut self) -> Result<(), String> {
@@ -80,6 +81,7 @@ fn available() -> bool {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct Device {
+    buses: Buses,
     instance: String,
     class_id: String,
     module_id: String,
@@ -113,8 +115,20 @@ struct Param {
     title: String,
 }
 
+// The reference crosses the private JSON channel. Bounded opaque bytes
+// follow separately and never enter the public host list or project text.
+#[derive(Clone, Serialize, Deserialize)]
+struct Checkpoint {
+    reference: StateRef,
+    #[serde(skip)]
+    bytes: Option<std::sync::Arc<Snapshot>>,
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Info {
+    audio_inputs: u32,
+    audio_outputs: u32,
+    initial: Option<Checkpoint>,
     latency_frames: usize,
     tail_frames: u32,
     parameters: Vec<Param>,
@@ -180,6 +194,9 @@ struct Fallback {
     chain: Chain,
     latency: usize,
     instrument: bool,
+    initial: Vec<Option<Checkpoint>>,
+    tail_frames: usize,
+    layouts: Vec<(u32, u32)>,
 }
 
 impl Group {
@@ -189,6 +206,24 @@ impl Group {
             chain: self.chain.clone(),
             latency: self.latency(),
             instrument: self.worker.infos.first()?.instrument,
+            initial: self
+                .worker
+                .infos
+                .iter()
+                .map(|i| i.initial.clone())
+                .collect(),
+            tail_frames: self
+                .worker
+                .infos
+                .iter()
+                .map(|i| i.tail_frames as usize)
+                .sum(),
+            layouts: self
+                .worker
+                .infos
+                .iter()
+                .map(|i| (i.audio_inputs, i.audio_outputs))
+                .collect(),
         })
     }
     fn latency(&self) -> usize {
@@ -203,6 +238,7 @@ impl Group {
 }
 
 struct Approval {
+    restart: Option<u64>,
     revision: u64,
     chain: Chain,
     isolated: bool,
@@ -272,6 +308,7 @@ impl Hosts {
         let hosts:Vec<_>=self.groups.iter().filter(|g|g.ready()).map(|g|{
             let instances:Vec<_>=g.chain.devices.iter().zip(&g.worker.infos).map(|(d,i)|json!({
                 "instance":d.instance,"module_id":d.module_id,"class_id":d.class_id,"fingerprint":d.fingerprint,
+                "audio_inputs":i.audio_inputs,"audio_outputs":i.audio_outputs,
                 "latency_frames":i.latency_frames,"tail_frames":i.tail_frames,"parameters":i.parameters,"instrument":i.instrument,"editor_open":i.editor_open,
                 "editor_focused":i.editor_focused,"text_input":i.text_input,
                 "state_history":if i.history {"notified_gestures"} else {"unavailable"},
@@ -286,6 +323,7 @@ impl Hosts {
             .map(|f| {
                 json!({
                     "generation":f.generation,"track":f.chain.track,"latency_frames":f.latency,
+                    "tail_frames":f.tail_frames,"restartable":f.has_checkpoint(),
                     "instances":f.chain.devices.iter().map(|d|&d.instance).collect::<Vec<_>>(),
                     "fallback":if f.instrument {"silence"} else {"dry"}
                 })
@@ -309,6 +347,7 @@ impl Hosts {
             self.approval = None
         }
         self.groups.retain(|g| g.chain.current(p, index));
+        self.reconcile_buses(p);
         self.failed.retain_mut(|g| {
             g.chain.follow(index);
             g.chain.current(p, index)
@@ -449,16 +488,21 @@ impl Hosts {
         if device.bypassed {
             return Err("Enable the VST3 device before starting".into());
         }
+        let buses = Buses::resolve(p)?;
         let free = |i: usize| {
             track.inserts[i].device.as_ref().is_some_and(|d| {
-                !d.bypassed && !self.groups.iter().any(|g| g.chain.contains(&d.instance_id))
+                !d.bypassed
+                    && !self.groups.iter().any(|g| g.chain.contains(&d.instance_id))
+                    && (i == pos
+                        || (!buses.contains_key(d.instance_id.as_str())
+                            && !self.failed.iter().any(|f| f.chain.contains(&d.instance_id))))
             })
         };
         if !free(pos) {
             return Err("VST3 instance already hosted".into());
         }
         let (mut start, mut end) = (pos, pos + 1);
-        if !isolated {
+        if !isolated && !buses.contains_key(id) {
             while start > 0 && free(start - 1) {
                 start -= 1
             }
@@ -496,6 +540,10 @@ impl Hosts {
                 }
             }
             devices.push(Device {
+                buses: buses
+                    .get(d.instance_id.as_str())
+                    .copied()
+                    .unwrap_or_default(),
                 instance: d.instance_id.clone(),
                 class_id: d.class_id.clone(),
                 module_id: module.id.clone(),
@@ -505,11 +553,6 @@ impl Hosts {
                 position,
                 state,
             });
-        }
-        if self.failed.iter().any(|f| {
-            f.chain.devices != devices && devices.iter().any(|d| f.chain.contains(&d.instance))
-        }) {
-            return Err("Stop the failed VST3 group before changing its isolation".into());
         }
         let chain = Chain {
             track: track.id.clone(),
@@ -527,18 +570,28 @@ impl Hosts {
         manager: &Manager,
         id: &str,
         isolated: bool,
+        restart: Option<u64>,
+        store: &Store,
         lang: Lang,
     ) -> Result<(), String> {
         if !available() {
             return Err(UNAVAILABLE.into());
         }
-        let chain = self.resolve(p, states, manager, id, isolated)?;
+        let chain = self.requested_chain(p, states, manager, id, isolated, restart)?;
+        if restart.is_some() {
+            for state in chain.devices.iter().filter_map(|d| d.state.as_ref()) {
+                state
+                    .load(store)
+                    .map_err(|e| format!("Cannot verify the saved VST3 checkpoint: {e}"))?;
+            }
+        }
         let devices = chain.devices.clone();
         let decision = std::thread::Builder::new()
             .name("vst3-permission".into())
             .spawn(move || confirm(lang, &devices, None))
             .map_err(|e| e.to_string())?;
         self.approval = Some(Approval {
+            restart,
             revision,
             chain,
             isolated,
@@ -570,11 +623,28 @@ impl Hosts {
             if !a.decision.join().unwrap_or(false) {
                 return Err("Local VST3 permission was not granted".into());
             }
-            if !valid || self.resolve(p, states, manager, &a.instance, a.isolated)? != a.chain {
+            if !valid
+                || self.requested_chain(p, states, manager, &a.instance, a.isolated, a.restart)?
+                    != a.chain
+            {
                 return Err("VST3 request changed while awaiting approval".into());
             }
-            let generation = rand::random_range(1..1u64 << 53);
-            let worker = ipc::Worker::start(generation, rate, &a.chain.devices, store)?;
+            let generation = loop {
+                let value = rand::random_range(1..1u64 << 53);
+                if !self.groups.iter().any(|g| g.generation == value)
+                    && !self.failed.iter().any(|f| f.generation == value)
+                {
+                    break value;
+                }
+            };
+            let initial = self
+                .failed
+                .iter()
+                .find(|f| Some(f.generation) == a.restart)
+                .map(|f| f.initial.clone())
+                .unwrap_or_default();
+            let worker =
+                ipc::Worker::launch(generation, rate, &a.chain.devices, store, false, initial)?;
             Ok(Group {
                 generation,
                 chain: a.chain,
@@ -590,12 +660,13 @@ impl Hosts {
 
     pub(crate) fn poll(&mut self, p: &Project) -> bool {
         let mut changed = false;
+        let mut candidate = None;
         self.groups.retain_mut(|g| {
             let starting = g.worker.infos.is_empty();
             match g.worker.poll() {
                 Ok(()) => {
                     if starting && g.ready() {
-                        self.failed.retain(|f| f.chain != g.chain);
+                        candidate = Some(g.generation);
                     }
                     changed |= starting && g.ready();
                     true
@@ -613,6 +684,9 @@ impl Hosts {
                 }
             }
         });
+        if let Some(generation) = candidate {
+            self.admit(p, generation);
+        }
         if changed {
             self.validate_groups(p);
         }
@@ -628,8 +702,13 @@ impl Hosts {
             .failed
             .iter()
             .position(|g| g.chain.contains(id) && generation.is_none_or(|n| n == g.generation))
-            && !self.groups.iter().any(|g| g.chain.contains(id))
         {
+            // Stopping a failed generation cancels any outstanding restart
+            // before discarding the checkpoint and its compensation.
+            if self.approval.as_ref().is_some_and(|a| a.chain.contains(id)) {
+                self.approval = None;
+            }
+            self.groups.retain(|g| !g.chain.contains(id));
             self.failed.remove(index);
             return Ok(());
         }

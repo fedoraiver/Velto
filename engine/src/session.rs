@@ -325,6 +325,9 @@ impl Session {
         temp.write_all(text.as_bytes()).map_err(io_error)?;
         temp.as_file().sync_all().map_err(io_error)?;
         self.check_device_change(&project, &states, &change)?;
+        if matches!(change, Change::Edit) {
+            self.hosts.check_buses(&project).map_err(invalid)?;
+        }
         let prepared = self.prepare_plugin_change(&states, &change)?;
         self.verify_source()?;
         let recording_version =

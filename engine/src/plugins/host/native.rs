@@ -35,6 +35,8 @@ struct Status {
     text: u32,
     count: u32,
     keys: [KeyData; 32],
+    audio_inputs: u32,
+    audio_outputs: u32,
 }
 
 #[repr(C)]
@@ -74,6 +76,8 @@ struct Api {
         u32,
         u32,
         u32,
+        u32,
+        u32,
         State,
         State,
         *mut Handle,
@@ -109,7 +113,7 @@ unsafe extern "C" fn copy_state(context: Handle, component: State, controller: S
     0
 }
 const _: () =
-    assert!(size_of::<Status>() == 412 && size_of::<Api>() == 96 && size_of::<Parameter>() == 280);
+    assert!(size_of::<Status>() == 420 && size_of::<Api>() == 96 && size_of::<Parameter>() == 280);
 
 pub(super) struct Bridge(&'static Api);
 
@@ -132,7 +136,7 @@ impl Bridge {
             let get: unsafe extern "C" fn() -> *const Api = std::mem::transmute(symbol);
             let ptr = get();
             if ptr.is_null()
-                || (*ptr).version != 4
+                || (*ptr).version != super::ipc::VERSION
                 || (*ptr).size as usize != size_of::<Api>()
                 || (*ptr).block_size as usize != size_of::<Block>()
                 || (*ptr).status_size as usize != size_of::<Status>()
@@ -167,6 +171,8 @@ impl Bridge {
                 rate,
                 stage as u32,
                 offline.into(),
+                device.buses.inputs,
+                device.buses.outputs,
                 State::of(state.map(|s| &s.component)),
                 State::of(state.and_then(|s| s.controller.as_ref())),
                 &mut ptr,
@@ -179,7 +185,7 @@ impl Bridge {
                 3 => "sample format",
                 4 => "state restore or readback",
                 5 => "component handler",
-                6 => "stereo bus negotiation",
+                6 => "stereo bus negotiation (check input and output indices and layouts)",
                 7 => "activation",
                 _ => "bridge call",
             };
@@ -262,6 +268,9 @@ impl Instance {
             return Err("VST3 configuration changed or status failed. Restart the chain.".into());
         }
         Ok(Info {
+            initial: None,
+            audio_inputs: s.audio_inputs,
+            audio_outputs: s.audio_outputs,
             latency_frames: s.latency as usize,
             tail_frames: s.tail,
             parameters: std::mem::take(&mut self.parameters),

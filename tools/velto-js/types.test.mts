@@ -217,6 +217,10 @@ async function checkClient(client: VeltoClient) {
     action: "add", id: "key", position: 0, latency_frames: 64 });
   edits.push({ op: "edit_routing", track: "kick", kind: "send", action: "add",
     id: "control", target: "keys:key", tap: "post", gain_db: -6 });
+  edits.push({ op: "edit_routing", track: "kit", kind: "send", action: "add",
+    id: "snare", target: "keys:key:2", tap: "sampler:1" });
+  // @ts-expect-error Auxiliary outputs start at one.
+  edits.push({ op: "edit_routing", track: "kit", kind: "send", action: "add", target: "bus", tap: "sampler:0" });
   // @ts-expect-error A new send needs a stable target.
   edits.push({ op: "edit_routing", track: "keys", kind: "send", action: "add" });
   if (project && !project.id_persisted) edits.push({ op: "persist_project_id" });

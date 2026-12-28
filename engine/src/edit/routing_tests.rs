@@ -15,6 +15,127 @@ fn example() -> Vec<Value> {
 }
 
 #[test]
+fn auxiliary_routes_share_revision_preview_gain_and_global_undo() {
+    let (mut s, _dir) = session();
+    for (track, instance) in [("keys", "drums"), ("master", "comp")] {
+        save(
+            &mut s,
+            json!({"op":"edit_plugin_device","action":"add","track":track,
+            "new_instance":instance,"class_id":"0123456789ABCDEF0123456789ABCDEF"}),
+        );
+    }
+    let before = s.doc.source.clone();
+    let revision = s.doc.revision;
+    let edits = json!([{"op":"edit_routing","kind":"send","action":"add","track":"keys",
+        "id":"hit","tap":"drums:1","target":"master:comp:2","gain_db":-4}]);
+    let preview = query(
+        &mut s,
+        json!({"op":"preview_transaction","revision":revision,"edits":edits}),
+    );
+    assert_eq!(s.doc.source, before);
+    save(&mut s, json!({"op":"transaction","edits":edits}));
+    assert_eq!(s.doc.source, preview["source"]);
+    let wired = s.doc.source.clone();
+    assert!(wired.contains("send hit drums:1 master:comp:2 -4\r\n"));
+    let graph = query(&mut s, json!({"op":"get_context","fields":["graph"]}));
+    let row = graph["graph"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == "send:keys:hit")
+        .unwrap();
+    assert_eq!(row["from"], "insert:keys:drums");
+    assert_eq!(row["to"], "insert:master:comp");
+    assert_eq!(row["input_bus"], 2);
+    assert_eq!(row["output_bus"], 1);
+    assert_eq!(row["tap"], "drums:1");
+    save(
+        &mut s,
+        json!({"op":"set_parameter","address":"send:keys:hit:gain","value":-3}),
+    );
+    assert!(s.doc.source.contains("send hit drums:1 master:comp:2 -3"));
+    save(&mut s, json!({"op":"undo"}));
+    assert_eq!(s.doc.source, wired);
+    for (tap, target) in [
+        ("drums:0", "master"),
+        ("drums:4", "master"),
+        ("drums:01", "master"),
+        ("absent:1", "master"),
+        ("pre", "master:comp:4"),
+        ("post", "master:comp:0"),
+        ("drums:1", "keys:drums"),
+        ("pre", "master:comp:2:1"),
+    ] {
+        let bad = send(
+            &mut s,
+            json!({"op":"edit_routing","track":"keys","kind":"send","id":"hit",
+            "action":"update","tap":tap,"target":target}),
+        );
+        assert_eq!(bad["code"], "invalid", "{bad}");
+        assert_eq!(s.doc.source, wired);
+    }
+    save(&mut s, json!({"op":"undo"}));
+    assert_eq!(s.doc.source, before);
+    save(&mut s, json!({"op":"redo"}));
+    assert_eq!(s.doc.source, wired);
+    assert!(
+        query(&mut s, json!({"op":"list_plugin_hosts"}))["hosts"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn numbered_keys_follow_moves_and_output_taps_keep_their_track() {
+    let (mut s, _dir) = session();
+    save(
+        &mut s,
+        json!({"op":"edit_plugin_device","action":"add","track":"master",
+        "new_instance":"fx","class_id":"0123456789ABCDEF0123456789ABCDEF"}),
+    );
+    save(
+        &mut s,
+        json!({"op":"edit_track","action":"add","name":"Bus"}),
+    );
+    let bus = s
+        .project()
+        .unwrap()
+        .tracks
+        .iter()
+        .find(|t| t.name == "Bus")
+        .unwrap()
+        .id
+        .clone();
+    save(
+        &mut s,
+        json!({"op":"edit_routing","action":"add","track":"keys","kind":"send",
+        "target":"master:fx:2","id":"key"}),
+    );
+    save(
+        &mut s,
+        json!({"op":"edit_plugin_device","action":"move","instance":"fx","track":bus}),
+    );
+    assert!(
+        s.doc
+            .source
+            .contains(&format!("send key post {bus}:fx:2 0"))
+    );
+    save(
+        &mut s,
+        json!({"op":"edit_routing","action":"add","track":bus,"kind":"send",
+        "target":"master","tap":"fx:1","id":"aux"}),
+    );
+    let before = s.doc.source.clone();
+    let bad = send(
+        &mut s,
+        json!({"op":"edit_plugin_device","action":"move","instance":"fx","track":"master"}),
+    );
+    assert_eq!(bad["code"], "invalid");
+    assert_eq!(s.doc.source, before);
+}
+
+#[test]
 fn routing_transactions_expose_stable_parameters_and_restore_exact_source() {
     let (mut s, _dir) = session();
     let original = s.doc.source.clone();

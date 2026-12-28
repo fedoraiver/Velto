@@ -85,6 +85,8 @@ pub(super) fn capabilities() -> Value {
         "read":["project.read","plugins.read"],"write":["project.write","plugins.write"],
         "native_load":false,"native_gui":false},
     "plugin_hosts":{"operations":["list_plugin_hosts","control_plugin_host"],"native_load":"local_confirmation",
+        "actions":["start","stop","restart"],"routing":{"operation":"edit_routing","auxiliary_buses":crate::model::routing::AUX_BUSES,
+        "input":"track:insert[:bus]","output":"insert:bus","write":["project.write","plugins.write"]},
         "isolation":["chain","instance"],"editor_grant":false,"script_control":false},
     "plugin_discovery":{"format":"vst3","supported":cfg!(all(windows,target_arch="x86_64")),
         "operations":["list_plugins","discover_plugins","scan_plugin"],"native_scan":"local_confirmation"},
@@ -142,6 +144,9 @@ fn check_plugin_edits(session: &Session, info: &Value, edits: &[Value]) -> Outco
         if edits.len() > 8192 {
             return Err(invalid("Use at most 8192 edits per transaction."));
         }
+        if edits.iter().any(|e| changes_plugin_send(p, e)) {
+            return Err(denied());
+        }
         let protected = p
             .curves
             .instances
@@ -194,6 +199,67 @@ fn check_plugin_edits(session: &Session, info: &Value, edits: &[Value]) -> Outco
         }
     }
     Ok(())
+}
+
+fn changes_plugin_send(p: &crate::model::Project, e: &Value) -> bool {
+    use crate::model::routing::{SendRoute, Tap};
+    let inlet = |target: &str| {
+        let Some((track, slot)) = target.split_once(':') else {
+            return false;
+        };
+        let slot = slot.split(':').next().unwrap();
+        p.tracks
+            .iter()
+            .any(|t| t.id == track && t.inserts.iter().any(|s| s.id == slot && s.device.is_some()))
+    };
+    let protected = |s: &SendRoute| matches!(s.tap, Tap::Output { .. }) || inlet(&s.target);
+    if e["op"] == "set_parameter" {
+        return e["address"]
+            .as_str()
+            .and_then(|a| SendRoute::resolve(p, a))
+            .is_some_and(|(_, s)| protected(s));
+    }
+    if e["op"] == "edit_track" && matches!(e["action"].as_str(), Some("delete" | "duplicate")) {
+        return p
+            .tracks
+            .iter()
+            .any(|t| e["track"] == t.id && t.sends.iter().any(protected));
+    }
+    e["op"] == "edit_routing"
+        && e["kind"] == "send"
+        && (e["tap"].as_str().is_some_and(|s| s.contains(':'))
+            || e["target"].as_str().is_some_and(inlet)
+            || p.tracks.iter().any(|t| {
+                e["track"] == t.id && t.sends.iter().any(|s| e["id"] == s.id && protected(s))
+            }))
+}
+
+#[cfg(test)]
+#[test]
+fn native_bus_edits_and_gain_require_plugin_write() {
+    let p=crate::format::parse("velto 1\ntitle \"Silent\"\ntempo 120\nmeter 4/4\nbars 1\ntrack a \"A\"\nsend key post b:slot 0\nend\ntrack b \"B\"\ninsert slot 0\nend\nplugin_device fx b slot vst3 0123456789ABCDEF0123456789ABCDEF - on\nfinish").unwrap();
+    let plain = json!({"permissions":["project.write"]});
+    let granted = json!({"permissions":["project.write","plugins.write"]});
+    for edit in [
+        json!({"op":"edit_routing","track":"a","action":"delete","kind":"send","id":"key"}),
+        json!({"op":"edit_routing","track":"a","action":"add","kind":"send","target":"b:slot:2"}),
+        json!({"op":"edit_routing","track":"b","action":"add","kind":"send","tap":"slot:1","target":"a"}),
+        json!({"op":"set_parameter","address":"send:a:key:gain","value":-4}),
+    ] {
+        assert_eq!(
+            check_plugin_edits(Some(&p), &plain, std::slice::from_ref(&edit))
+                .unwrap_err()
+                .0,
+            "denied"
+        );
+        check_plugin_edits(Some(&p), &granted, &[edit]).unwrap();
+    }
+    check_plugin_edits(
+        Some(&p),
+        &plain,
+        &[json!({"op":"edit_routing","track":"a","action":"add","kind":"send","target":"b"})],
+    )
+    .unwrap();
 }
 
 #[cfg(test)]

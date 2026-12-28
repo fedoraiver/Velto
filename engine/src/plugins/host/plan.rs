@@ -31,9 +31,14 @@ impl Hosts {
             return Ok(None);
         }
         let mut project = p.clone();
+        let buses = super::Buses::resolve(p)?;
         let mut endpoints = BTreeMap::new();
         let mut silent = Vec::new();
-        let mut tails = vec![0usize; p.tracks.len()];
+        let mut tails: Vec<_> = p
+            .tracks
+            .iter()
+            .map(|t| vec![0usize; t.inserts.len()])
+            .collect();
         let mut budget = super::schedule::BUDGET;
         let lanes = p.curves.prepare_lanes()?;
         for failed in &self.failed {
@@ -48,6 +53,7 @@ impl Hosts {
                 project.tracks[i].inserts[d.position].latency_frames =
                     if n == 0 { failed.latency } else { 0 };
             }
+            tails[i][failed.chain.devices[0].position] = failed.tail_frames;
             if failed.instrument {
                 check_instrument_track(&project.tracks[i])?;
                 silent.push(i)
@@ -67,9 +73,6 @@ impl Hosts {
             } else {
                 group.latency()
             };
-            for info in &group.worker.infos {
-                tails[i] = tails[i].saturating_add(info.tail_frames as usize);
-            }
             if instrument {
                 check_instrument_track(track)?;
             }
@@ -82,7 +85,8 @@ impl Hosts {
             {
                 return Err("A VST3 instrument must be the first insert on a source track".into());
             }
-            for device in &group.chain.devices {
+            for (device, info) in group.chain.devices.iter().zip(&group.worker.infos) {
+                tails[i][device.position] = info.tail_frames as usize;
                 let slot = track
                     .inserts
                     .get_mut(device.position)
@@ -94,12 +98,13 @@ impl Hosts {
                 {
                     return Err("Stale VST3 placement".into());
                 }
-                let target = format!("{}:{}", track.id, slot.id);
-                if p.tracks
-                    .iter()
-                    .any(|t| t.sends.iter().any(|s| s.target == target))
-                {
-                    return Err("This VST3 host supports stereo main buses only".into());
+                let requested = buses
+                    .get(device.instance.as_str())
+                    .copied()
+                    .unwrap_or_default();
+                requested.check(&device.instance, info.audio_inputs, info.audio_outputs)?;
+                if requested != device.buses || !requested.valid(group.chain.devices.len()) {
+                    return Err("VST3 bus activation changed. Restart the affected device.".into());
                 }
                 slot.latency_frames = if device.position == first { latency } else { 0 };
             }
@@ -110,11 +115,25 @@ impl Hosts {
         }
         let route = project.routing().map_err(|(_, e)| e)?;
         let mut incoming = vec![0usize; tails.len()];
+        let mut keys: Vec<_> = p
+            .tracks
+            .iter()
+            .map(|t| vec![0usize; t.inserts.len()])
+            .collect();
         let mut tail_frames = 0;
         for &i in &route.order {
-            let end = incoming[i].saturating_add(tails[i]);
+            // A key joins at its destination slot. An auxiliary return
+            // leaves before later processors and cannot carry their tails.
+            let mut end = incoming[i];
+            for (tail, key) in tails[i].iter_mut().zip(&keys[i]) {
+                end = end.max(*key).saturating_add(*tail);
+                *tail = end;
+            }
             for edge in route.edges[i].iter().filter(|e| e.enabled) {
-                if let Some(j) = edge.target {
+                let end = edge.output_bus.map_or(end, |(slot, _)| tails[i][slot]);
+                if let (Some(j), Some(slot)) = (edge.target, edge.sidechain) {
+                    keys[j][slot] = keys[j][slot].max(end);
+                } else if let Some(j) = edge.target {
                     incoming[j] = incoming[j].max(end)
                 } else {
                     tail_frames = tail_frames.max(end)

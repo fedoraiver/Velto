@@ -9,11 +9,23 @@ pub const MAX_INSERT_FRAMES: usize = 16_384;
 const MAX_PATH_FRAMES: usize = 65_536;
 const MAX_BUFFER_FRAMES: usize = 2_097_152;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// Bus zero is the main stereo path. Public auxiliary addresses are one-based.
+pub const AUX_BUSES: usize = 3;
+
+fn bus_index(value: &str) -> Result<usize, String> {
+    value
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=AUX_BUSES).contains(n) && n.to_string() == value)
+        .ok_or_else(|| "Use a stereo auxiliary bus index from 1 to 3.".into())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub enum Tap {
     Pre,
     Post,
+    Output { insert: String, bus: usize },
 }
 
 impl Tap {
@@ -21,15 +33,38 @@ impl Tap {
         match value {
             "pre" => Ok(Self::Pre),
             "post" => Ok(Self::Post),
-            _ => Err("Choose pre or post for the send tap.".into()),
+            _ => {
+                let (insert, bus) = value
+                    .split_once(':')
+                    .filter(|(id, _)| crate::identifier(id))
+                    .ok_or("Choose pre, post or insert:bus for the send tap.")?;
+                Ok(Self::Output {
+                    insert: insert.into(),
+                    bus: bus_index(bus)?,
+                })
+            }
         }
     }
 
-    pub fn key(self) -> &'static str {
+    pub fn key(&self) -> String {
         match self {
-            Self::Pre => "pre",
-            Self::Post => "post",
+            Self::Pre => "pre".into(),
+            Self::Post => "post".into(),
+            Self::Output { insert, bus } => format!("{insert}:{bus}"),
         }
+    }
+}
+
+impl TryFrom<String> for Tap {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+
+impl From<Tap> for String {
+    fn from(value: Tap) -> String {
+        value.key()
     }
 }
 
@@ -42,6 +77,14 @@ pub struct SendRoute {
 }
 
 impl SendRoute {
+    pub fn targets(&self, inlet: &str) -> bool {
+        self.target == inlet
+            || self
+                .target
+                .strip_prefix(inlet)
+                .is_some_and(|s| s.starts_with(':'))
+    }
+
     pub fn address(&self, track: &Track) -> String {
         format!("send:{}:{}:gain", track.id, self.id)
     }
@@ -76,14 +119,31 @@ pub struct Edge {
     pub send: Option<usize>,
     pub target: Option<usize>,
     pub sidechain: Option<usize>,
+    pub input_bus: usize,
+    /// Source insert position and auxiliary output bus, before later inserts.
+    pub output_bus: Option<(usize, usize)>,
     pub delay_frames: usize,
     pub enabled: bool,
+}
+
+impl Edge {
+    fn connected(&self, source: &Track) -> bool {
+        self.output_bus.is_none_or(|(slot, _)| {
+            source.inserts[slot]
+                .device
+                .as_ref()
+                .is_some_and(|d| !d.bypassed)
+        })
+    }
 }
 
 #[derive(Debug, Default, Clone)]
 pub struct InsertTiming {
     pub arrival: usize,
     pub main_delay: usize,
+    /// Bit n corresponds to auxiliary bus n. Main bus zero is implicit.
+    pub input_mask: u32,
+    pub output_mask: u32,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -104,6 +164,9 @@ pub struct Routing {
     pub channels: Vec<bool>,
     /// Strips needed by active audio and sidechain dependencies.
     pub required: Vec<bool>,
+    /// Prefix needed for the last active tap. Auxiliary-only stems can stop
+    /// before later devices and must not authorize their sidechain sources.
+    pub required_inserts: Vec<usize>,
     pub timing: Vec<StripTiming>,
     pub latency_frames: usize,
 }
@@ -141,7 +204,7 @@ impl Project {
             }
             seen.clear();
             let mut outgoing = Vec::with_capacity(1 + t.sends.len());
-            let mut connect = |send, target: Option<&str>, slot: Option<&str>| {
+            let mut connect = |send, target: Option<&str>, slot: Option<&str>, output_bus| {
                 let target = target
                     .map(|id| {
                         ids.get(id)
@@ -153,33 +216,40 @@ impl Project {
                     return Err(error("Routing to the same track creates a cycle."));
                 }
                 let mut sidechain = None;
+                let mut input_bus = 0;
                 if let Some(j) = target {
                     dependencies[j] += 1;
                     if let Some(id) = slot {
-                        sidechain = Some(
-                            tracks[j]
-                                .inserts
-                                .iter()
-                                .position(|s| s.id == id)
-                                .ok_or_else(|| {
-                                    error(&format!(
-                                        "Unknown sidechain insert '{}:{id}'.",
-                                        tracks[j].id
-                                    ))
-                                })?,
-                        );
+                        let (id, bus) = id.split_once(':').unwrap_or((id, "1"));
+                        input_bus = bus_index(bus).map_err(|msg| error(&msg))?;
+                        let position = tracks[j]
+                            .inserts
+                            .iter()
+                            .position(|s| s.id == id)
+                            .ok_or_else(|| {
+                                error(&format!(
+                                    "Unknown sidechain insert '{}:{id}'.",
+                                    tracks[j].id
+                                ))
+                            })?;
+                        if input_bus > 1 && tracks[j].inserts[position].device.is_none() {
+                            return Err(error("Additional inputs require a placed plugin."));
+                        }
+                        sidechain = Some(position);
                     }
                 }
                 outgoing.push(Edge {
                     send,
                     target,
                     sidechain,
+                    input_bus,
+                    output_bus,
                     delay_frames: 0,
                     enabled: false,
                 });
                 Ok(())
             };
-            connect(None, t.output.as_deref(), None)?;
+            connect(None, t.output.as_deref(), None, None)?;
             for (k, send) in t.sends.iter().enumerate() {
                 if !seen.insert(&send.id) || !(-90.0..=12.0).contains(&send.gain_db) {
                     return Err(error("Use unique send IDs and -90 to +12 dB."));
@@ -188,7 +258,22 @@ impl Project {
                     .target
                     .split_once(':')
                     .map_or((send.target.as_str(), None), |(id, slot)| (id, Some(slot)));
-                connect(Some(k), Some(target), slot)?;
+                let output_bus = if let Tap::Output { insert, bus } = &send.tap {
+                    let position = t
+                        .inserts
+                        .iter()
+                        .position(|s| s.id == *insert && s.device.is_some())
+                        .ok_or_else(|| {
+                            error("Auxiliary outputs require a placed plugin on this track.")
+                        })?;
+                    if !(1..=AUX_BUSES).contains(bus) {
+                        return Err(error("Unsupported auxiliary output index."));
+                    }
+                    Some((position, *bus))
+                } else {
+                    None
+                };
+                connect(Some(k), Some(target), slot, output_bus)?;
             }
             edges.push(outgoing);
         }
@@ -223,6 +308,7 @@ impl Project {
             sources: vec![false; n],
             channels: vec![false; n],
             required: vec![false; n],
+            required_inserts: vec![0; n],
             timing: tracks
                 .iter()
                 .map(|t| StripTiming {
@@ -258,6 +344,15 @@ impl Routing {
             }
             strip.output_latency = latency;
             for edge in &self.edges[i] {
+                if let Some((slot, bus)) = edge.output_bus {
+                    self.timing[i].inserts[slot].output_mask |= 1 << bus;
+                }
+                if let (Some(j), Some(slot)) = (edge.target, edge.sidechain) {
+                    self.timing[j].inserts[slot].input_mask |= 1 << edge.input_bus;
+                }
+                let latency = edge.output_bus.map_or(latency, |(k, _)| {
+                    self.timing[i].inserts[k].arrival + tracks[i].inserts[k].latency_frames
+                });
                 let arrival = match (edge.target, edge.sidechain) {
                     (None, _) => &mut self.latency_frames,
                     (Some(j), None) => &mut self.timing[j].source_delay,
@@ -273,7 +368,12 @@ impl Routing {
                     (Some(j), None) => self.timing[j].source_delay,
                     (Some(j), Some(k)) => self.timing[j].inserts[k].arrival,
                 };
-                edge.delay_frames = arrival - self.timing[i].output_latency;
+                let departure = edge
+                    .output_bus
+                    .map_or(self.timing[i].output_latency, |(k, _)| {
+                        self.timing[i].inserts[k].arrival + tracks[i].inserts[k].latency_frames
+                    });
+                edge.delay_frames = arrival - departure;
                 frames += edge.delay_frames;
             }
             if frames > MAX_BUFFER_FRAMES {
@@ -290,7 +390,9 @@ impl Routing {
         let solo = tracks.iter().any(|t| t.solo);
         let mut audible = vec![false; tracks.len()];
         for &i in self.order.iter().rev() {
-            let main = self.edges[i].iter().filter(|e| e.sidechain.is_none());
+            let main = self.edges[i]
+                .iter()
+                .filter(|e| e.sidechain.is_none() && e.connected(&tracks[i]));
             audible[i] =
                 !tracks[i].mute && main.clone().any(|e| e.target.is_none_or(|j| audible[j]));
             self.sources[i] = audible[i]
@@ -304,7 +406,7 @@ impl Routing {
             downstream[i] |= tracks[i].solo && audible[i];
             self.channels[i] = self.sources[i] || downstream[i];
             for e in &mut self.edges[i] {
-                if e.sidechain.is_some() || !self.channels[i] {
+                if e.sidechain.is_some() || !self.channels[i] || !e.connected(&tracks[i]) {
                     continue;
                 }
                 e.enabled = e.target.map_or(!solo || downstream[i], |j| {
@@ -318,6 +420,7 @@ impl Routing {
 
     fn include_keys(&mut self, tracks: &[Track]) {
         self.required.clone_from(&self.channels);
+        self.required_inserts.fill(0);
         let mut keys = vec![false; tracks.len()];
         for &i in self.order.iter().rev() {
             if tracks[i].mute {
@@ -325,8 +428,14 @@ impl Routing {
             }
             for e in &mut self.edges[i] {
                 if let Some(j) = e.target
-                    && (if e.sidechain.is_some() {
+                    && e.connected(&tracks[i])
+                    && (if let Some(slot) = e.sidechain {
                         self.required[j]
+                            && slot < self.required_inserts[j]
+                            && tracks[j].inserts[slot]
+                                .device
+                                .as_ref()
+                                .is_none_or(|d| !d.bypassed)
                     } else {
                         keys[j]
                     })
@@ -337,6 +446,10 @@ impl Routing {
                         keys[i] = true;
                         self.sources[i] = true;
                     }
+                }
+                if e.enabled {
+                    let end = e.output_bus.map_or(tracks[i].inserts.len(), |(k, _)| k + 1);
+                    self.required_inserts[i] = self.required_inserts[i].max(end);
                 }
             }
         }
@@ -375,6 +488,8 @@ impl Routing {
                 send: None,
                 target: None,
                 sidechain: None,
+                input_bus: 0,
+                output_bus: None,
                 delay_frames: 0,
                 enabled: self.channels[target],
             };

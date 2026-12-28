@@ -97,6 +97,7 @@ fn graph(p: &Project) -> Value {
                 let send = &t.sends[k];
                 let j = edge.target.unwrap();
                 let (kind, to) = if let Some(slot) = edge.sidechain {
+                    row["input_bus"] = json!(edge.input_bus);
                     let dest = &p.tracks[j];
                     (
                         "sidechain",
@@ -106,6 +107,10 @@ fn graph(p: &Project) -> Value {
                     ("send", inlet(j))
                 };
                 row["kind"] = json!(kind);
+                if let Some((slot, bus)) = edge.output_bus {
+                    row["from"] = json!(format!("insert:{}:{}", t.id, t.inserts[slot].id));
+                    row["output_bus"] = json!(bus);
+                }
                 row["to"] = json!(to);
                 row["id"] = json!(format!("send:{}:{}", t.id, send.id));
                 row["tap"] = json!(send.tap);
