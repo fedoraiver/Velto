@@ -187,6 +187,10 @@ class Client {
     return this.#request("prepare_media", { ...options, revision });
   }
 
+  collectProject(revision, options) {
+    return this.#request("collect_project", { ...options, revision });
+  }
+
   editMedia(revision, options) {
     return this.#request("edit_media", { ...options, revision });
   }

@@ -3017,6 +3017,7 @@ dependencies = [
  "rand",
  "ringbuf",
  "roxmltree",
+ "rustix 1.1.7",
  "schemars",
  "serde",
  "serde_json",

@@ -13,6 +13,7 @@ pub use clips::{clip, place_pattern};
 pub(crate) use curves::curve_block;
 pub use curves::curves;
 pub(crate) use curves::write_curves;
+pub(crate) use media::map_media;
 pub use media::{copy_source, media};
 pub use notes::note_batch;
 pub use routing::routing;

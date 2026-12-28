@@ -1,6 +1,7 @@
 //! Persistent resources are independent of the undo stacks. The current text
 //! selects live versions. Save the preimage before replacing that text, so
 //! either side of a failed rename can be opened without a two-file commit.
+mod collect;
 mod manifest;
 pub(crate) mod purge;
 
@@ -66,7 +67,7 @@ impl Content {
         matches!(self, Self::Media { attributes, .. } if attributes.starts_with("frames "))
     }
 
-    fn valid_for(&self, id: &str) -> bool {
+    fn valid_for(&self, id: &str, portable: bool) -> bool {
         match self {
             Self::Pattern { block, beats } => {
                 id.strip_prefix("pattern:").is_some_and(format::identifier)
@@ -79,7 +80,7 @@ impl Content {
             Self::Media { path, attributes } => {
                 id.strip_prefix("media:").is_some_and(format::identifier)
                     && media::validate_path(path).is_ok()
-                    && media::is_anchored(path)
+                    && (media::is_anchored(path) || (portable && collect::relative(path)))
                     && !attributes.chars().any(char::is_control)
                     && format::MediaBounds::retained(attributes).is_ok()
             }
@@ -125,9 +126,9 @@ struct Entry {
 }
 
 impl Entry {
-    fn valid_for(&self, id: &str) -> bool {
+    fn valid_for(&self, id: &str, portable: bool) -> bool {
         !self.versions.is_empty()
-            && self.versions.iter().all(|v| v.valid_for(id))
+            && self.versions.iter().all(|v| v.valid_for(id, portable))
             && self.recording_version.as_ref().is_none_or(|version| {
                 self.versions
                     .iter()
@@ -191,6 +192,7 @@ fn definitions<'a>(
     project: &Project,
     text: &'a str,
     states: &Index,
+    portable: bool,
 ) -> io::Result<Definitions<'a>> {
     let mut rows = Definitions::new();
     for source in &project.curves.sources {
@@ -256,7 +258,11 @@ fn definitions<'a>(
                     attributes = seconds.to_string();
                 }
                 let mut def = Definition::new(Content::Media {
-                    path: media::anchored(path, &source.path).map_err(invalid)?,
+                    path: if portable && collect::relative(&source.path) {
+                        source.path.clone()
+                    } else {
+                        media::anchored(path, &source.path).map_err(invalid)?
+                    },
                     attributes,
                 });
                 def.block = Some((start, row));
@@ -348,10 +354,9 @@ impl<'a> Pool<'a> {
         text: &'a str,
         states: &Index,
     ) -> io::Result<Self> {
-        Ok(Self {
-            archive: Manifest::open(path, p)?,
-            current: definitions(path, p, text, states)?,
-        })
+        let archive = Manifest::open(path, p)?;
+        let current = definitions(path, p, text, states, archive.portable)?;
+        Ok(Self { archive, current })
     }
 
     fn retain(archive: &mut Manifest, id: &str, live: &Definition<'_>) -> io::Result<()> {
@@ -387,7 +392,7 @@ impl<'a> Pool<'a> {
             if previous.id_persisted != p.id_persisted {
                 migration = Some(Manifest::open(path, p)?);
             }
-            definitions(path, p, text, states)?
+            definitions(path, p, text, states, self.archive.portable)?
         } else {
             Definitions::new()
         };
@@ -652,7 +657,9 @@ pub(crate) fn manifest_digest(
     project: &Project,
     verify_blobs: bool,
 ) -> io::Result<String> {
-    let archive = Manifest::open(path, project)?;
+    let mut archive = Manifest::open(path, project)?;
+    // Backups store anchored references even for a movable source folder.
+    archive.anchor_media(path)?;
     if verify_blobs {
         let keys: BTreeSet<_> = archive
             .entries
@@ -680,6 +687,7 @@ pub(crate) fn copy_resources(
     let (project, states) = format::parse_with_states(source).map_err(invalid)?;
     let (target, target_states) = format::parse_with_states(destination_source).map_err(invalid)?;
     let mut archive = Manifest::open(origin, &project)?;
+    archive.anchor_media(origin)?;
     let mut output = Manifest::open(destination, &target)?;
     if output.original.is_some() {
         return Err(invalid("The destination already has a resource manifest."));
@@ -717,7 +725,7 @@ mod tests {
             "curve_point rise a 0 0 linear\r\nfinish"
         );
         let (project, states) = format::parse_with_states(text).unwrap();
-        let rows = definitions(&path, &project, text, &states).unwrap();
+        let rows = definitions(&path, &project, text, &states, false).unwrap();
         let curve = &rows["curve_source:rise"];
         let media = &rows["media:rise"];
         assert_eq!(curve.content.dependencies().count(), 1);
@@ -738,7 +746,7 @@ mod tests {
             .replace("2.0 // source", "2")
             .replace("\r\n", "\n");
         let (project, states) = format::parse_with_states(&reformatted).unwrap();
-        let changed = definitions(&path, &project, &reformatted, &states).unwrap();
+        let changed = definitions(&path, &project, &reformatted, &states, false).unwrap();
         for (id, row) in &rows {
             assert_eq!(row.content.version(), changed[id].content.version());
         }

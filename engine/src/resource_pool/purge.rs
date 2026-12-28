@@ -284,7 +284,7 @@ pub(crate) fn history_ids(
     for key in plugin_state::referenced_resources(states) {
         store.read(key)?;
     }
-    Ok(definitions(path, project, source, states)?
+    Ok(definitions(path, project, source, states, false)?
         .into_keys()
         .collect())
 }

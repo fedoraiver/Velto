@@ -157,12 +157,7 @@ impl Directories {
         Ok(canonical)
     }
 
-    pub(crate) fn read(
-        &self,
-        project: &Path,
-        name: &str,
-        pin: Option<&str>,
-    ) -> io::Result<(Vec<u8>, String)> {
+    pub(crate) fn checked_path(&self, project: &Path, name: &str) -> io::Result<PathBuf> {
         super::validate_path(name).map_err(|_| denied())?;
         let path = local(&super::resolve(&local(project)?, name).ok_or_else(denied)?)?;
         if !path.extension().is_some_and(|ext| {
@@ -175,7 +170,17 @@ impl Directories {
                 "Choose a WAV or AIFF file.",
             ));
         }
-        let canonical = self.checked(&path)?;
+        self.checked(&path)
+    }
+
+    pub(crate) fn read(
+        &self,
+        project: &Path,
+        name: &str,
+        pin: Option<&str>,
+    ) -> io::Result<(Vec<u8>, String)> {
+        let canonical = self.checked_path(project, name)?;
+        let path = local(&canonical)?;
         let mut options = File::options();
         options.read(true);
         #[cfg(windows)]

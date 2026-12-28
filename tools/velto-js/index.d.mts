@@ -8,6 +8,22 @@ export class VeltoError extends Error {
   readonly revision?: number;
 }
 
+export interface CollectionOptions {
+  /** New folder, absolute or relative to the current project. */
+  path: string;
+  /** Omit to preview. Supply the returned ID to publish that exact plan. */
+  preview_id?: string;
+}
+
+export type CollectionResult = {
+  revision: number;
+  path: string;
+  project: string;
+  preview_id: string;
+  media_bytes: number;
+  files: { source: string; path: string; bytes: number; fingerprint: string }[];
+} & ({ created: false } | { created: true; project_id: string });
+
 export interface ConsolidateOptions {
   /** Distinct media placement UIDs on one track, fully inside [start, end) in beats. */
   clips: readonly string[];
@@ -596,6 +612,7 @@ interface Job {
   preview: boolean;
   edits?: Edit[];
   media?: MediaCheck;
+  collection?: CollectionResult;
   export_jobs?: number[];
   tap_tempo?: Fields;
   change_id: number;
@@ -835,6 +852,7 @@ export interface VeltoClient {
   checkMedia(revision: number, id?: string): Promise<MediaCheck>;
   /** Load with the exact project path and optional lowercase SHA-256, or unload by ID. */
   prepareMedia(revision: number, options: MediaPreparation): Promise<MediaPreparationResult>;
+  collectProject(revision: number, options: CollectionOptions): Promise<CollectionResult>;
   editMedia(revision: number, options: MediaEdit): Promise<Session>;
   consolidate(revision: number, options: ConsolidateOptions): Promise<Session & { jobs: [number] }>;
   freezeTrack(revision: number, options: {

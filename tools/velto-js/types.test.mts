@@ -1,6 +1,15 @@
 // Compile with tsc --strict --noEmit --module nodenext. No engine is required.
 import type { Edit, ProcessingCapability, VeltoClient } from "./index.mjs";
 
+async function collectProject(client: VeltoClient, revision: number, path: string) {
+  const plan = await client.collectProject(revision, { path });
+  plan.files.map(file => [file.path, file.source, file.bytes, file.fingerprint]);
+  const result = await client.collectProject(revision, { path, preview_id: plan.preview_id });
+  if (result.created) result.project_id.toUpperCase();
+  // @ts-expect-error A file operation cannot run in an edit batch.
+  await client.transaction(revision, [{ op: "collect_project", path }]);
+}
+
 async function checkMediaPreparation(client: VeltoClient) {
   if (!(await client.describe()).tools.some(tool => tool.name === "prepare_media")) return;
   const { revision, items: [source] } = await client.query("media", { fields: ["id", "path", "prepared"] });
