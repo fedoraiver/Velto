@@ -7,6 +7,8 @@ mod devices;
 mod editor;
 mod exports;
 mod extensions;
+#[cfg(test)]
+mod gui_benchmark;
 mod icon;
 mod keyboard;
 mod layout;

@@ -2,6 +2,8 @@
 
 English | [中文](performance.zh.md)
 
+For the desktop, see [Headless studio checks and frame timings](gui-benchmark.md). Its separate runner needs only the UI test binary.
+
 ## Record and compare runs
 
 Use Python 3.10 or later, Git and the workspace Rust toolchain. The [runner](../tools/benchmark.py) uses the Python standard library and runs a single [Rust example](../engine/examples/benchmark.rs) with `cargo run --release --locked`. Run the following from the repository root. For a code change, run the first command before the change and the second after it on the same machine.

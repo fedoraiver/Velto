@@ -1,0 +1,80 @@
+"""Check GUI report contracts without running the desktop or Cargo."""
+
+from copy import deepcopy
+import json
+from pathlib import Path
+import subprocess
+import unittest
+from unittest.mock import patch
+
+import gui_benchmark as gui
+
+
+def fixture():
+    frames = [
+        dict.fromkeys(gui.COUNTERS, i) | {"ui_ns": 100 * i, "tessellation_ns": 200 * i}
+        for i in range(20, 0, -1)
+    ]
+    return {"frames": {name: frames for name in gui.GESTURES}, "scale": {"tracks": 24}}
+
+
+def report():
+    cases, resources = gui.measurements(fixture(), 20)
+    return {"cases": cases, "resources": resources, "method": {"samples": 20},
+            "environment": {}, "run": {}, "snapshots": {"en": {"mesh_hash": "old"}}}
+
+
+class GuiBenchmarkTests(unittest.TestCase):
+    @patch("gui_benchmark.subprocess.run")
+    def test_only_the_current_ui_artifact_is_used(self, run):
+        artifact = {"reason": "compiler-artifact", "profile": {"test": True},
+                    "target": {"name": "velto-ui", "src_path": str(gui.ROOT / "ui/src/main.rs")},
+                    "executable": "current"}
+        other = dict(artifact, target={"name": "velto-ui", "src_path": str(Path("other.rs"))})
+        run.return_value.stdout = "\n".join(map(json.dumps, [other, artifact]))
+        self.assertEqual(gui.build()[0], "current")
+        self.assertEqual(run.call_args.kwargs["env"]["CARGO_BUILD_BUILD_DIR"], str(gui.BUILD))
+        run.return_value.stdout = json.dumps(other)
+        with self.assertRaises(ValueError):
+            gui.build()
+
+    @patch("gui_benchmark.subprocess.run")
+    def test_exact_name_and_one_result_are_required(self, run):
+        passed = f"test {gui.ACCEPTANCE} ... ok\n"
+        row = 'VELTO_GUI {"case":1}\n'
+        run.return_value = subprocess.CompletedProcess([], 0, passed + row)
+        self.assertEqual(gui.experiment("binary", gui.ACCEPTANCE), {"case": 1})
+        for lines in (row, passed, passed + row * 2, passed.replace("ok", "ignored") + row,
+                      passed.replace(gui.ACCEPTANCE, gui.TIMING) + row, passed * 2 + row):
+            run.return_value.stdout = lines
+            with self.assertRaises(ValueError):
+                gui.experiment("binary", gui.ACCEPTANCE)
+
+    def test_stages_use_independent_distributions_and_resource_ranges(self):
+        data = report()
+        self.assertEqual(data["cases"]["piano/zoom/ui"]["median_ns"], 1050)
+        self.assertEqual(data["cases"]["piano/zoom/tessellation"]["p95_ns"], 3800)
+        self.assertEqual(data["resources"]["arrangement/scroll"]["vertices"], {"min": 1, "max": 20})
+        bad = fixture()
+        bad["frames"]["piano/zoom"][0]["vertices"] = -1
+        with self.assertRaises(ValueError):
+            gui.measurements(bad, 20)
+        with self.assertRaises(ValueError):
+            gui.measurements(fixture(), 21)
+
+    def test_comparison_reports_visual_and_resource_changes_separately(self):
+        old = report()
+        current = deepcopy(old)
+        current["snapshots"]["en"]["mesh_hash"] = "new"
+        current["resources"]["piano/zoom"]["primitives"]["max"] += 2
+        delta = gui.compare(current, old)
+        self.assertEqual(delta["changed_snapshots"], {"en": ["mesh_hash"]})
+        self.assertEqual(delta["peak_delta"]["piano/zoom"]["primitives"], 2)
+        self.assertEqual(delta["cases"]["arrangement/drag/ui"]["median_pct"], 0)
+        for key, value in [("snapshots", {}), ("method", {"samples": 0}), ("cases", {})]:
+            with self.assertRaises(ValueError):
+                gui.compare(current, dict(old, **{key: value}))
+
+
+if __name__ == "__main__":
+    unittest.main()
