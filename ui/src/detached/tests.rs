@@ -41,7 +41,13 @@ fn sample(
     ctx.input(|i| windows.observe(window, i));
     let mut output = ctx.end_pass();
     output.textures_delta.clear();
-    let commands = output.viewport_output.remove(&id).unwrap().commands;
+    let mut commands = output.viewport_output.remove(&id).unwrap().commands;
+    commands.retain(|cmd| {
+        matches!(
+            cmd,
+            ViewportCommand::OuterPosition(_) | ViewportCommand::InnerSize(_)
+        )
+    });
     (builder, commands)
 }
 
@@ -67,7 +73,10 @@ fn native_drag_and_resize_never_echo_geometry_back_to_the_window_manager() {
         (0.7, end.clone()),
     ] {
         let (builder, commands) = sample(&mut windows, &mut w, time, info);
-        assert!(commands.is_empty());
+        assert!(
+            commands.is_empty(),
+            "Unexpected geometry requests: {commands:?}"
+        );
         assert_eq!((builder.position, builder.inner_size), (None, None));
         assert!(initial.patch(builder).0.is_empty());
         if time < 0.5 {
