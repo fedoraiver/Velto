@@ -297,7 +297,7 @@ fn links(ui: &mut Ui, project: &Project, i: &CurveInstance, zh: bool) -> Option<
             );
         });
         if let Some(target) = Target::parse(&i.target)
-            && !matches!(target, Target::Parameter { .. })
+            && target.supports_note_binding()
             && let Some(track) = project.tracks.iter().find(|t| t.id == target.track())
         {
             ui.menu_button(t("Follow note"), |ui| {

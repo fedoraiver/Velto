@@ -35,15 +35,15 @@ pub(super) fn sample(project: &Project, revision: u64, query: CurveQuery) -> Res
         }
         (Target::Velocity { .. }, ..) => return Err("Supply only note_id for velocity.".into()),
         (_, Some(b), Some(id)) if (0.0..=project.beats()).contains(&b) => {
+            if !target.supports_note_binding() {
+                return Err("Omit note_id for track and clip parameters.".into());
+            }
             if !track
                 .clips
                 .iter()
                 .any(|c| c.notes.iter().any(|n| n.id == id))
             {
                 return Err("Unknown note occurrence on the specified track.".into());
-            }
-            if matches!(target, Target::Parameter { .. }) {
-                return Err("Omit note_id for track parameters.".into());
             }
             (b, json!(project.curves.at_for_note(&address, b, Some(id))))
         }

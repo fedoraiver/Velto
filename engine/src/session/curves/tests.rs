@@ -234,6 +234,51 @@ fn native_units_switches_velocity_onsets_and_legacy_fallback() {
 }
 
 #[test]
+fn track_and_clip_parameters_reject_note_specific_queries_and_bindings() {
+    let text = SOURCE
+        .replace("track keys", "media file \"missing.mock\" 1\ntrack keys")
+        .replace(
+            "  clip melody",
+            "  media_clip take 1:1 file 0 1\n  clip melody",
+        );
+    let project = crate::format::parse(&text).unwrap();
+    let id = &project.tracks[0]
+        .clips
+        .iter()
+        .flat_map(|c| &c.notes)
+        .next()
+        .unwrap()
+        .id;
+    for address in ["track:keys:pan", "clip:keys:take:pitch_semitones"] {
+        let read = |note_id| {
+            super::sample(
+                &project,
+                1,
+                CurveQuery {
+                    address: address.into(),
+                    beat: Some(0.),
+                    note_id,
+                },
+            )
+        };
+        assert_eq!(read(None).unwrap()["value"], 0.);
+        assert!(read(Some(id.clone())).is_err(), "{address}");
+        let text = text.replace(
+            "finish",
+            &format!(
+                "curve_source shape 1\ncurve_point shape p 0 0 hold\n\
+             curve_instance i shape note {id} {address} map 0 1\nfinish"
+            ),
+        );
+        assert!(
+            crate::format::parse(&text)
+                .unwrap_err()
+                .contains("note expression")
+        );
+    }
+}
+
+#[test]
 fn long_stroke_preview_cancel_commit_undo_redo_and_conflict() {
     let (_dir, mut s) = session();
     edit(&mut s, shared()).unwrap();

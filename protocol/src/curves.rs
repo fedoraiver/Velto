@@ -289,6 +289,18 @@ impl<'a> Target<'a> {
         }
     }
 
+    /// Whether the target can override a global curve for one note occurrence.
+    pub fn supports_note_binding(self) -> bool {
+        matches!(
+            self,
+            Self::Velocity { .. }
+                | Self::Cc { .. }
+                | Self::PitchBend { .. }
+                | Self::ChannelPressure { .. }
+                | Self::Mock { .. }
+        )
+    }
+
     pub fn domain(self) -> Domain {
         let (unit, min, max, step) = match self {
             Self::Clip { parameter, .. } => {
