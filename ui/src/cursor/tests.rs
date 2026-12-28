@@ -32,6 +32,46 @@ fn frame(
 const CANVAS: Rect = Rect::from_min_max(pos2(10., 10.), pos2(200., 200.));
 
 #[test]
+fn piano_hover_uses_the_existing_note_edges_and_velocity_lane() {
+    use crate::{
+        actions::Hints,
+        arrangement::{Canvas, Tool, tests::document},
+    };
+    let (doc, status) = document();
+    let ctx = Context::default();
+    let mut canvas = Canvas::default();
+    let theme = Appearance::default();
+    let mut hover = |tool, pos| {
+        canvas.tool = tool;
+        frame(
+            &ctx,
+            &theme.cursor,
+            ViewportId::ROOT,
+            1.25,
+            Event::PointerMoved(pos),
+            |ui| {
+                let request =
+                    canvas.piano(ui, &doc, &status, false, &theme, 0.25, &Hints::default());
+                assert!(request.is_none());
+            },
+        )
+    };
+    hover(Tool::Select, Pos2::ZERO);
+    for (tool, pos, icon) in [
+        (Tool::Select, pos2(77., 130.), CursorIcon::Grab),
+        (Tool::Select, pos2(102., 130.), CursorIcon::ResizeHorizontal),
+        (Tool::Erase, pos2(77., 130.), CursorIcon::PointingHand),
+        (Tool::Draw, pos2(77., 70.), CursorIcon::Crosshair),
+        (Tool::Erase, pos2(66., 265.), CursorIcon::ResizeVertical),
+    ] {
+        let out = hover(tool, pos);
+        assert_eq!(out.cursor_icon, icon, "Target at {pos:?}");
+        assert!(out.cursor_image.is_some());
+    }
+    assert!(hover(Tool::Draw, pos2(396., 250.)).cursor_image.is_none());
+}
+
+#[test]
 fn all_tools_scale_with_dpi_and_reuse_the_native_bitmap() {
     let ctx = Context::default();
     let settings = Settings::default();
@@ -150,7 +190,7 @@ fn custom_assets_roundtrip_in_theme_and_leave_empty_bindings_alone() {
     let mut settings = theme.cursor;
     assert!(!settings.assets.contains_key(&Kind::Move));
     let ctx = Context::default();
-    let get = |settings| {
+    let get = |settings: &Settings| {
         frame(
             &ctx,
             settings,

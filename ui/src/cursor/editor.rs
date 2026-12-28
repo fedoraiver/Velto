@@ -171,3 +171,46 @@ impl Editor {
         p.circle_filled(center, 1.5, v.warn_fg_color);
     }
 }
+
+#[cfg(test)]
+#[test]
+fn cursor_grid_replaces_one_shape_on_release_and_moves_its_hotspot() {
+    let ctx = Context::default();
+    let mut editor = Editor {
+        replace: true,
+        ..Default::default()
+    };
+    let mut glyph = Kind::Copy.builtin();
+    let mut frame = |events| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| editor.grid(ui, &mut glyph));
+        out.textures_delta.clear();
+        glyph.clone()
+    };
+    let button = |pos, pressed| {
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    };
+    frame(vec![]);
+    let a = pos2(40., 48.);
+    let b = pos2(120., 152.);
+    frame(button(a, true));
+    assert_eq!(frame(vec![Event::PointerMoved(b)]), Kind::Copy.builtin());
+    let edited = frame(button(b, false));
+    assert_eq!(edited.lines, [[4, 5, 14, 18]]);
+    frame(button(a, true));
+    let result = frame(button(a, false));
+    assert_eq!(result.hotspot, [4, 5]);
+    assert_eq!(result.lines, edited.lines);
+}
