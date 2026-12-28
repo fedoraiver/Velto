@@ -98,6 +98,7 @@ fn invalid_layout_and_unrequested_bus_masks_are_rejected() {
             .accept((
                 worker.token.clone(),
                 Ok(Response {
+                    mapped: None,
                     infos,
                     accepted: true,
                     gesture: None
@@ -174,6 +175,7 @@ fn worker_exit_and_stale_generation_cannot_complete_an_idle_call() {
     };
     worker.send(Call::Exit, DEADLINE).unwrap();
     let reply = Ok(Response {
+        mapped: None,
         infos: vec![Info::default()],
         accepted: true,
         gesture: None,
@@ -224,6 +226,7 @@ fn clap_rejects_foreign_checkpoints_editors_and_extra_ports() {
     worker.send(Call::Idle(None), DEADLINE).unwrap();
     for invalid in [wrong, editor, info] {
         let reply = Ok(Response {
+            mapped: None,
             infos: vec![invalid],
             accepted: true,
             gesture: None,
@@ -243,6 +246,7 @@ fn worker_metadata_cannot_approve_a_state_edit() {
         controller: None,
     };
     let reply = Ok(Response {
+        mapped: None,
         infos: worker.infos.clone(),
         accepted: true,
         gesture: Some(Gesture {

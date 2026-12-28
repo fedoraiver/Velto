@@ -1,0 +1,24 @@
+{
+  "id": "demo.host-range",
+  "version": "1.0.0",
+  "target": {
+    "format": "vst3",
+    "class_id": "0123456789ABCDEF0123456789ABCDEF",
+    "versions": ["1.2.3"]
+  },
+  "permissions": ["plugins.load"],
+  "parameters": [
+    {
+      "id": "trim", "provider": "vst3", "source": 42,
+      "type": "scalar", "unit": "dB", "min": -24, "max": 24,
+      "readable": true, "writable": true, "undoable": true,
+      "automatable": false, "realtime": false
+    },
+    {
+      "id": "mix", "provider": "vst3", "source": 43,
+      "type": "scalar", "unit": "%", "min": 0, "max": 100,
+      "readable": true, "writable": true, "undoable": true,
+      "automatable": false, "realtime": false
+    }
+  ]
+}

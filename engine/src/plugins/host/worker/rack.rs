@@ -170,6 +170,25 @@ impl Rack {
         }
     }
 
+    pub(super) fn mapped_value(&self, index: usize, version: &str, id: u32) -> Result<f64, String> {
+        match &self.instances[index] {
+            Instance::Vst3(v) => v.mapped_value(version, id),
+            _ => Err("Expected a VST3 instance".into()),
+        }
+    }
+
+    pub(super) fn stage(
+        &self,
+        index: usize,
+        state: &Snapshot,
+        edits: &[(u32, f64)],
+    ) -> Result<Snapshot, String> {
+        match &self.instances[index] {
+            Instance::Vst3(v) => v.stage(state, edits),
+            _ => Err("Expected a VST3 instance".into()),
+        }
+    }
+
     pub(in super::super) fn bindings(&self, map: Option<&Bindings>) {
         for (index, instance) in self.instances.iter().enumerate() {
             if let Instance::Vst3(v) = instance {

@@ -152,7 +152,7 @@ struct Device {
     IPtr<IAudioProcessor> processor;
     EventList events{256};
     Note held[128]{};
-    bool instrument{}, midi{}, active{}, processing{};
+    bool instrument{}, midi{}, active{}, processing{}, attached{};
     uint32_t rate{}, latency{}, tail{}, stage{};
     int32 mode{kRealtime};
     int32 inputs{}, outputs{};
@@ -178,10 +178,17 @@ struct Device {
     ~Device() {
         editor->close();
         if (active) component->setActive(false);
-        if (controller) controller->setComponentHandler(nullptr);
+        if (attached) controller->setComponentHandler(nullptr);
     }
 
-    bool restore(State main, State ui, const Handler::Point* point = nullptr) {
+    bool matches(const Handler::Point* points, uint32_t count) {
+        for (uint32_t i = 0; i < count; ++i)
+            if (!controller || controller->getParamNormalized(points[i].id) != points[i].value)
+                return false;
+        return true;
+    }
+
+    bool restore(State main, State ui, const Handler::Point* points = nullptr, uint32_t count = 0) {
         if (!main.data) return !ui.data;
         // Feed private copies to the plugin. Readback compares against the
         // original input bytes even if the callee wrote into its stream.
@@ -193,7 +200,7 @@ struct Device {
         if (controller) {
             input.seek(0, IBStream::kIBSeekSet, nullptr);
             if (controller->setComponentState(&input) != kResultOk) return false;
-            if (point && controller->getParamNormalized(point->id) != point->value) return false;
+            if (!matches(points, count)) return false;
         }
         if (ui.data) {
             MemoryStream state;
@@ -205,13 +212,14 @@ struct Device {
             if (controller->getState(&readback) != kResultOk || !equal(readback, ui)) return false;
         }
         StateStream readback;
-        return (!point || (controller && controller->getParamNormalized(point->id) == point->value))
+        return matches(points, count)
             && component->getState(&readback) == kResultOk && equal(readback, main);
     }
 
     // Serialize only on the worker's owning thread. The detached provider
     // uses the already approved factory and never acquires a view or handler.
-    int32_t capture(uint32_t mode, void* context, StateSink sink) {
+    int32_t capture(uint32_t mode, void* context, StateSink sink,
+                    const Handler::Point* points = nullptr, uint32_t count = 0) {
         if (handler->invalid) return -1;
         if (mode == 1 && !handler->pending) return 1;
         if (mode == 0 && (handler->editing || handler->pending)) return 1;
@@ -235,10 +243,11 @@ struct Device {
             probe.controller = probe.provider->getControllerPtr();
             if (!probe.component || probe.component == component ||
                 (controller && probe.controller == controller)) return -1;
-            const auto point = mode == 1 ? &handler->latest : nullptr;
-            if (point && (!controller || controller->getParamNormalized(point->id) != point->value))
-                return -1;
-            if (!probe.restore(a, b, point)) return -1;
+            if (mode == 1) {
+                points = &handler->latest;
+                count = 1;
+            }
+            if (!matches(points, count) || !probe.restore(a, b, points, count)) return -1;
         }
         if (handler->invalid || sink(context, a, b) != 0) return -1;
         handler->tracking = true;
@@ -260,13 +269,20 @@ struct Device {
             provider = std::make_unique<PlugProvider>(factory, info);
             break;
         }
+        return prepare(hz, main, ui);
+    }
+
+    int32_t prepare(uint32_t hz, State main, State ui, const Device* live = nullptr) {
         if (!provider || !provider->initialize()) return 2;
         component = provider->getComponentPtr();
         controller = provider->getControllerPtr();
+        if (live && (!controller || component == live->component || controller == live->controller))
+            return 2;
         processor = U::cast<IAudioProcessor>(component);
         if (!processor || processor->canProcessSampleSize(kSample32) != kResultOk) return 3;
         if (!restore(main, ui)) return 4;
         if (controller && controller->setComponentHandler(handler) != kResultOk) return 5;
+        attached = controller != nullptr;
         inputs = component->getBusCount(kAudio, kInput);
         outputs = component->getBusCount(kAudio, kOutput);
         instrument = inputs == 0;
@@ -495,3 +511,57 @@ extern "C" __declspec(dllexport) const Api* velto_vst3_api() {
                          process, release, pump, capture, restore, bindings};
     return &api;
 }
+
+// Optional exports alongside ABI 5. Older bridges still host ordinary devices.
+extern "C" __declspec(dllexport) int32_t velto_vst3_version_v1(void* ptr, char* out, uint32_t size) try {
+    const auto& version = static_cast<Device*>(ptr)->provider->getClassInfo().version();
+    if (version.empty() || version.size() > size) return -1;
+    std::memcpy(out, version.data(), version.size());
+    return int32_t(version.size());
+} catch (...) { return -1; }
+
+// Use only the approved factory. A zero-sample parameter flush on a private
+// processor leaves the live controller, its queue and the timeline untouched.
+struct MappedParameter {
+    uint32_t id, index;
+    double value;
+};
+static_assert(sizeof(MappedParameter) == 16);
+extern "C" __declspec(dllexport) int32_t velto_vst3_stage_v1(
+    void* ptr, State main, State ui, const MappedParameter* edits, uint32_t count,
+    void* context, StateSink sink) try {
+    auto& live = *static_cast<Device*>(ptr);
+    if (!count || count > 64 || !main.data || !live.controller || live.handler->invalid ||
+        live.handler->editing || live.handler->pending || !live.handler->tracking) return -1;
+    Device staged;
+    staged.module = live.module;
+    staged.provider = std::make_unique<PlugProvider>(live.module->getFactory(), live.provider->getClassInfo());
+    staged.inputMask = live.inputMask;
+    staged.outputMask = live.outputMask;
+    if (staged.prepare(live.rate, main, ui, &live)) return -1;
+    Handler::Point points[64]{};
+    ParameterChanges changes{64};
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto& edit = edits[i];
+        ParameterInfo info{};
+        int32 index{};
+        if (!(edit.value >= 0. && edit.value <= 1.) ||
+            staged.controller->getParameterInfo(edit.index, info) != kResultOk ||
+            info.id != edit.id || info.stepCount != 0 ||
+            !(info.flags & ParameterInfo::kCanAutomate) ||
+            (info.flags & (ParameterInfo::kIsReadOnly | ParameterInfo::kIsHidden)) ||
+            staged.controller->setParamNormalized(edit.id, edit.value) != kResultOk) return -1;
+        points[i] = {edit.id, edit.value};
+        auto queue = changes.addParameterData(edit.id, index);
+        if (!queue || queue->addPoint(0, edit.value, index) != kResultOk) return -1;
+    }
+    ProcessData data{};
+    data.processMode = kRealtime;
+    data.symbolicSampleSize = kSample32;
+    data.inputParameterChanges = &changes;
+    if (staged.processor->setProcessing(true) != kResultOk) return -1;
+    const auto result = staged.processor->process(data);
+    if (staged.processor->setProcessing(false) != kResultOk || result != kResultOk ||
+        live.handler->invalid) return -1;
+    return staged.capture(0, context, sink, points, count);
+} catch (...) { return -1; }

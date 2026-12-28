@@ -65,6 +65,61 @@ impl Binding {
         }
     }
 
+    pub(super) fn mapped(
+        &self,
+        rack: &mut Rack,
+        request: super::mapped::Request,
+    ) -> Result<super::mapped::Reply, String> {
+        let index = request.index;
+        if self.instance != request.instance
+            || self.current != request.before
+            || !(1..=64).contains(&request.points.len())
+        {
+            return Err("Stale or invalid VST3 mapping request".into());
+        }
+        let mut values = Vec::new();
+        let mut edits = Vec::new();
+        for (id, desired) in request.points {
+            if values.iter().any(|&(old, _)| old == id)
+                || desired.is_some_and(|n| !self.enabled || !(0.0..=1.0).contains(&n))
+            {
+                return Err("Invalid or duplicate VST3 parameter".into());
+            }
+            let value = rack.mapped_value(index, &request.version, id)?;
+            values.push((id, value));
+            if let Some(n) = desired {
+                edits.push((id, n));
+            }
+        }
+        if edits.is_empty() {
+            return Ok((values, None));
+        }
+        let before = rack
+            .capture(index, 2)?
+            .filter(|s| self.matches(s))
+            .ok_or("The live VST3 state differs from the saved revision")?;
+        if values == edits {
+            return Ok((values, None));
+        }
+        let state = rack.stage(index, &before, &edits)?;
+        if state == before
+            || (before.controller.is_some() && state.controller.is_none())
+            || rack.capture(index, 2)?.as_ref() != Some(&before)
+        {
+            return Err("VST3 parameter staging changed or lost the original state".into());
+        }
+        Ok((
+            values,
+            Some(Gesture {
+                index,
+                instance: self.instance.clone(),
+                before: self.current.clone(),
+                after: StateRef::capture(&self.plugin, 1, &state)?,
+                state: Some(state),
+            }),
+        ))
+    }
+
     pub(super) fn gesture(
         &mut self,
         rack: &mut Rack,
@@ -178,6 +233,8 @@ impl Rack {
                 .zip(devices)
                 .map(|(state, device)| Fixture {
                     info: Info {
+                        plugin_version: (device.format == super::PluginFormat::Vst3)
+                            .then(|| "1.2.3".into()),
                         audio_inputs: if device.format == super::PluginFormat::Clap {
                             1
                         } else {
@@ -189,20 +246,36 @@ impl Rack {
                             2
                         },
                         latency_frames: 17,
-                        parameters: (device.format == super::PluginFormat::Clap
-                            || state
-                                .as_ref()
-                                .is_some_and(|s| s.component.starts_with(b"LFO")))
-                        .then(|| super::Param {
-                            id: 42,
-                            value: 0.125,
-                            steps: 0,
-                            automatable: true,
-                            declared_automatable: true,
-                            title: "Depth".into(),
-                        })
-                        .into_iter()
-                        .collect(),
+                        parameters: if state
+                            .as_ref()
+                            .is_some_and(|s| s.component.starts_with(b"MAP1"))
+                        {
+                            [42, 43]
+                                .map(|id| super::Param {
+                                    id,
+                                    value: 0.25,
+                                    steps: 0,
+                                    automatable: true,
+                                    declared_automatable: true,
+                                    title: format!("Mapped {id}"),
+                                })
+                                .to_vec()
+                        } else {
+                            (device.format == super::PluginFormat::Clap
+                                || state
+                                    .as_ref()
+                                    .is_some_and(|s| s.component.starts_with(b"LFO")))
+                            .then(|| super::Param {
+                                id: 42,
+                                value: 0.125,
+                                steps: 0,
+                                automatable: true,
+                                declared_automatable: true,
+                                title: "Depth".into(),
+                            })
+                            .into_iter()
+                            .collect()
+                        },
                         ..Default::default()
                     },
                     live: state.unwrap_or(Snapshot {
@@ -245,6 +318,9 @@ impl Rack {
             }
             "begin" if status.editor_open => f.editing = true,
             "unstable" => f.unstable = true,
+            "mapped_silent" if status.editor_open && f.live.component.starts_with(b"MAP1") => {
+                f.live.component[4..12].copy_from_slice(&0.625f64.to_le_bytes());
+            }
             "move_point" if status.editor_open => {
                 // Three (x, y) pairs in percent. Select and drag the middle point.
                 let [b'L', b'F', b'O', 0, 0, 50, y, 100, 0, ..] = f.live.component.as_mut_slice()
@@ -267,6 +343,27 @@ impl Rack {
         true
     }
     pub(super) fn pump(&self) {}
+    fn mapped_value(&self, index: usize, version: &str, id: u32) -> Result<f64, String> {
+        let fixture = &self.0[index];
+        if fixture.info.plugin_version.as_deref() != Some(version) || !(42..=43).contains(&id) {
+            return Err("Unknown fixture parameter".into());
+        }
+        let offset = 4 + 8 * (id - 42) as usize;
+        let bytes = fixture
+            .live
+            .component
+            .get(offset..offset + 8)
+            .ok_or("Missing fixture value")?;
+        Ok(f64::from_le_bytes(bytes.try_into().unwrap()))
+    }
+    fn stage(&self, _: usize, before: &Snapshot, edits: &[(u32, f64)]) -> Result<Snapshot, String> {
+        let mut state = before.clone();
+        for &(id, value) in edits {
+            let offset = 4 + 8 * (id - 42) as usize;
+            state.component[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        Ok(state)
+    }
     fn capture(&mut self, index: usize, mode: u32) -> Result<Option<Snapshot>, String> {
         let f = &mut self.0[index];
         if mode == 0 && (f.editing || f.pending) {

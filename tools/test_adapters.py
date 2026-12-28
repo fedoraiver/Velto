@@ -63,6 +63,20 @@ class AdapterTests(unittest.TestCase):
     def match(self, **changes):
         return adapters.match(self.store, **dict(INSTANCE, **changes))
 
+    def test_host_match_pins_the_complete_manifest_and_binary(self):
+        path = EXAMPLES / "host-range.json"
+        self.register(path)
+        args = ["match", "--format", "vst3", "--class-id", INSTANCE["class_id"],
+                "--version", "1.2.3", "--instance-id", "fx"]
+        target = ["--module-id", "module", "--fingerprint", "a" * 64]
+        plain = self.cli(*args)
+        self.assertEqual(self.cli(*args, *target), {
+            "version": 1, "module_id": "module", "fingerprint": "a" * 64, "binding": plain,
+        })
+        for invalid in [target[:2], target[2:], [*target[:-1], "short"],
+                        [*target, "--parameter-id", "trim"], [*target, "--failed"]]:
+            self.cli(*args, *invalid, error="complete adapter match")
+
     def fallback(self, reason, **changes):
         self.assertEqual(self.match(**changes), {
             "interface": "standard", "instance_id": changes.get("instance_id", INSTANCE["instance_id"]),

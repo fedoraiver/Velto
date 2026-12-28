@@ -292,9 +292,17 @@ def run(args):
         return adapter_runtime.prepare(args)
     if args.command == "match":
         require(args.root is not None, "Choose a dedicated local directory with --root before the command")
-        return match(args.root, format=args.format, class_id=args.class_id, version=args.version,
-                     instance_id=args.instance_id, parameter_id=args.parameter_id,
-                     operation=args.operation, failed=args.failed)
+        result = match(args.root, format=args.format, class_id=args.class_id, version=args.version,
+                       instance_id=args.instance_id, parameter_id=args.parameter_id,
+                       operation=args.operation, failed=args.failed)
+        if args.module_id is None and args.fingerprint is None:
+            return result
+        require(args.module_id and args.module_id.strip() and args.fingerprint
+                and re.fullmatch("[0-9a-f]{64}", args.fingerprint)
+                and args.parameter_id is None and result["interface"] == "adapter",
+                "Expected one complete adapter match, module ID and lowercase binary SHA-256")
+        return {"version": 1, "module_id": args.module_id, "fingerprint": args.fingerprint,
+                "binding": result}
     with packages.locked_store(args.root, create=args.command == "register"):
         return manage(args)
 
@@ -316,6 +324,8 @@ def main(argv=None):
     for key in ("format", "class-id", "version", "instance-id"):
         sub.add_argument("--" + key, required=True)
     sub.add_argument("--parameter-id", help="restrict discovery or check a single parameter")
+    sub.add_argument("--module-id", help="pin a discovered VST3 module with --fingerprint")
+    sub.add_argument("--fingerprint", help="pin the exact VST3 binary SHA-256 with --module-id")
     sub.add_argument("--operation", default="discover", choices=["discover", *CAPABILITIES])
     sub.add_argument("--failed", action="store_true", help="fall back after an adapter failure")
     sub = commands.add_parser("run", allow_abbrev=False, help="run an approved offline mapping")

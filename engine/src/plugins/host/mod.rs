@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use std::{sync::atomic::Ordering, thread::JoinHandle};
 
 mod buses;
+mod mapped;
+pub(crate) use mapped::MappingTarget;
 pub(crate) mod offline;
 mod plan;
 mod recovery;
@@ -62,6 +64,9 @@ mod ipc {
             Err(UNAVAILABLE.into())
         }
         pub(super) fn capture(&mut self, _: usize) -> Result<Option<Gesture>, String> {
+            Err(UNAVAILABLE.into())
+        }
+        pub(super) fn mapped(&mut self, _: mapped::Request) -> Result<mapped::Reply, String> {
             Err(UNAVAILABLE.into())
         }
         pub(super) fn restore(
@@ -149,6 +154,7 @@ struct Checkpoint {
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Info {
+    plugin_version: Option<String>,
     audio_inputs: u32,
     audio_outputs: u32,
     initial: Option<Checkpoint>,
@@ -349,7 +355,7 @@ impl Hosts {
         let hosts:Vec<_>=self.groups.iter().filter(|g|g.ready()).map(|g|{
             let instances:Vec<_>=g.chain.devices.iter().zip(&g.worker.infos).map(|(d,i)|json!({
                 "instance":d.instance,"format":d.format,"plugin_id":d.plugin_id(),"editor_supported":d.format == PluginFormat::Vst3,"module_id":d.module_id,"class_id":d.class_id,"fingerprint":d.fingerprint,
-                "audio_inputs":i.audio_inputs,"audio_outputs":i.audio_outputs,
+                "plugin_version":i.plugin_version,"audio_inputs":i.audio_inputs,"audio_outputs":i.audio_outputs,
                 "latency_frames":i.latency_frames,"tail_frames":i.tail_frames,"parameters":i.parameters,"instrument":i.instrument,"editor_open":i.editor_open,
                 "editor_focused":i.editor_focused,"text_input":i.text_input,
                 "state_history":if !i.history {"unavailable"} else if d.format == PluginFormat::Clap {"explicit_capture"} else {"notified_gestures"},

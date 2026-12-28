@@ -32,11 +32,13 @@ type Instances = BTreeMap<String, Box<dyn Adapter>>;
 pub(super) struct Plugins {
     pub(super) index: Index,
     active: Instances,
+    hosted: BTreeMap<String, parameters::HostGrant>,
 }
 
 impl Plugins {
     pub(super) fn reset(&mut self, index: Index) {
         self.active.clear();
+        self.hosted.clear();
         self.index = index;
     }
 

@@ -340,16 +340,18 @@ impl Session {
                 self.verify_resource_source()
             })?;
         let mut touched = Vec::new();
+        self.check_host_write(&change)?;
         let publication = self
             .hosts
             .restore_states(&project, &states, &mut touched)
             .map_err(invalid)
             .and_then(|()| {
+                let path = self.path.clone();
                 reload::replace(
                     temp,
-                    &self.path,
+                    &path,
                     || {
-                        self.recheck_plugin_write(&change, &prepared)?;
+                        self.recheck_plugin_write(&change, &prepared, &states)?;
                         self.verify_source()
                     },
                     io_error,

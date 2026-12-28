@@ -1,10 +1,7 @@
 //! Local, in-memory accessibility tree for the fictional offline editor.
 //! Only the host creates roots, generations and control identities. Neither
 //! the handler nor the project can supply a root or a system window handle.
-use super::{
-    Definition, Grant, Header, ParameterValue, Snapshot,
-    plan::{Match, WindowMode},
-};
+use super::{Definition, Grant, Header, Match, ParameterValue, Snapshot, plan::WindowMode};
 use std::{cell::Cell, collections::BTreeMap, ops::Range};
 
 const CLASS: &str = "731EDCC112AB46CB9C983EAE210807F2";
