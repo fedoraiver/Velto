@@ -28,11 +28,20 @@ Open **View → Manage panels**. Select **New panel** to start empty, or select 
 2. Choose **+ Button → Choose action**. Find an action by name or ID. For example, choose `velto.export` to open the export dialog. Add another button for `velto.tap_tempo` and set **Label** to **TAP**. Tap at least twice. The panel shows an estimate and an **Apply** button even when Transport is hidden. Applying the estimate creates one undo step.
 3. For a script button, select an action installed through the [trusted manifest](automation.md). Adjust its arguments and optionally enter a `when` condition and **Panel shortcut** such as `ctrl+k ctrl+j`. The shortcut works while the panel has focus. The action's own condition still applies. A missing action, invalid arguments or a false condition disables the button. Loading a panel never authorizes a script.
 4. Add a **Fader** for tempo or master gain, a **Switch** for Loop or Metronome, or **Read-only status** for the selected track, beat or another context value. Select a numbered control to change its label, size, text color or order. Leave **Text color** off to follow the theme.
-5. Choose **Track parameter** to bind a Number or Fader to track gain or pan, or a Switch to mute or solo. Controls read and write base values by track ID in the current project. A missing ID shows **Unavailable** and preserves your binding.
+5. Choose **Track parameter** to bind a Number, Knob or Fader to track gain or pan, or a Switch to mute or solo. Controls read and write base values by track ID in the current project. A missing ID shows **Unavailable** and preserves your binding.
 
 **Visible** hides or shows a panel. Turn off **Enabled** to remove it from **View** and prevent it from reopening in this workspace. You can disable all built-in panels. Double-click a custom tab to detach it and turn on **Always on top** in that window. The desktop saves the arrangement, window positions, sizes and individual pin settings locally for the next launch.
 
 Named layouts share panel definitions. Renaming a panel preserves its ID. **Reset workspace** restores the built-in arrangement and keeps your panels available in **View**. **Delete panel → Delete from all layouts** removes that definition and its placements from local settings. Panel management leaves the project and its undo history unchanged.
+
+## Configure mixer controls
+
+Open **View → Manage panels → Mixer**. Choose **Arc**, **Ring** or **Minimal** for the pan knob and **Cap** or **Slim** for the gain fader. **Reset mixer controls** restores these controls and their interaction settings. In a custom panel, add **+ Knob** or **+ Fader** and choose settings separately for each control. Both also support **BPM** and **Master gain (dB)**.
+
+- **Drag** a knob up to increase its value, or enable **Drag horizontally** and drag right. Faders follow the pointer during a drag. **Relative drag** starts at the current value and uses the desktop drag sensitivity. Double-click the knob or fader to restore the default of 0 for gain and pan or 120 BPM for tempo.
+- **Click the readout** to enter a precise value. The editor shows the full value and allowed range. **Default value** fills in the reset value. Choose **Apply** to commit or **Cancel** to discard. Releasing a drag or applying a changed project value creates one undo step. Master gain is a session setting.
+- **Automation** appears as a dot at the playhead value. The readout edits the base value. Add **+ Envelope** to a custom panel and select a track parameter for a read-only overview across project beats. It includes shared curve instances and shows the playhead position.
+- **Level meter** shows two segmented bars. Set **Peak hold** to one second, three seconds or **Off**. A separate mark on each bar holds its highest level. Use **+ Level meter** to follow the master or a specific track in a custom panel.
 
 ## Edit a clip and play it back
 

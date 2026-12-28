@@ -1,6 +1,7 @@
 use super::*;
 use crate::layout::Panel;
 use crate::theme::{Appearance, State};
+use egui::*;
 
 fn key(key: Key) -> Event {
     Event::Key {

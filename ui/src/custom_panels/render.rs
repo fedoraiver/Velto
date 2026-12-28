@@ -1,41 +1,7 @@
 use super::*;
+use crate::music_controls::{self, Controls, ShapeKind};
 use crate::{Action, Document, Status, Studio, layout::Panel, widgets};
 use egui::*;
-use std::ops::RangeInclusive;
-
-impl Number {
-    pub(super) fn name(&self) -> &str {
-        match self {
-            Self::Tempo => "BPM",
-            Self::MasterGain => "Master gain (dB)",
-            Self::Track(address) => address,
-        }
-    }
-    fn read(&self, doc: &Document, state: &Status) -> Option<(f64, RangeInclusive<f64>, f64)> {
-        match self {
-            Self::Tempo => Some((doc.project.as_ref()?.tempo, 20.0..=400.0, 0.25)),
-            Self::MasterGain => Some((state.master_gain as f64, -90.0..=12.0, 0.25)),
-            Self::Track(address) => {
-                let project = doc.project.as_ref()?;
-                if let Some((_, send)) =
-                    velto_protocol::routing::SendRoute::resolve(project, address)
-                {
-                    return Some((send.gain_db.into(), Parameter::Gain.range()?, 0.2));
-                }
-                let (track, key) = Parameter::resolve(project, address)?;
-                let speed = if key == Parameter::Pan { 0.01 } else { 0.2 };
-                Some((key.value(track).as_f64()?, key.range()?, speed))
-            }
-        }
-    }
-    fn write(&self, doc: &Document, value: f64) -> Value {
-        match self {
-            Self::Tempo => json!({"op":"set_tempo","tempo":value,"revision":doc.revision}),
-            Self::MasterGain => json!({"op":"set_transport","master_gain":value}),
-            Self::Track(address) => crate::panels::write_parameter(doc, address, json!(value)),
-        }
-    }
-}
 
 impl Switch {
     pub(super) fn name(&self) -> &str {
@@ -62,22 +28,81 @@ fn status(key: &str, doc: &Document, state: &Status, view: &Value) -> Option<Str
     }
 }
 
-// Keep drag previews local. One release yields one revision-checked project edit.
-fn slider(ui: &mut Ui, value: f64, range: RangeInclusive<f64>) -> Option<f64> {
-    let id = ui.id().with("preview");
-    let mut preview = ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(value);
-    ui.spacing_mut().slider_width = (ui.available_width() - 54.).max(32.);
-    let r = ui.add(Slider::new(&mut preview, range).max_decimals(2));
-    if r.is_pointer_button_down_on() || r.dragged() {
-        ui.data_mut(|d| d.insert_temp(id, preview));
-        None
-    } else {
-        let previous = ui.data_mut(|d| d.remove_temp::<f64>(id));
-        (preview != value
-            && (r.changed()
-                || r.drag_stopped()
-                || (previous.is_some() && ui.input(|i| i.pointer.any_released()))))
-        .then_some(preview)
+fn meter_values(doc: &Document, state: &Status, track: Option<&str>) -> Option<[f32; 2]> {
+    let Some(id) = track else {
+        return Some(state.peaks);
+    };
+    let index = doc
+        .project
+        .as_ref()?
+        .tracks
+        .iter()
+        .position(|t| t.id == id)?;
+    state.track_peaks.get(index).copied()
+}
+
+fn display_rect(ui: &mut Ui, label: &str, size: Vec2) -> Rect {
+    ui.add_sized([size.x * 0.32, size.y], Label::new(label).truncate())
+        .on_hover_text(label);
+    ui.available_rect_before_wrap()
+}
+
+impl Control {
+    fn numeric(
+        &self,
+        ui: &mut Ui,
+        doc: &Document,
+        state: &Status,
+        param: &Number,
+        label: &str,
+        controls: &Controls<'_>,
+    ) -> Option<Value> {
+        let Some(reading) = param.read(doc, state) else {
+            ui.weak(tr(controls.zh, "Unavailable"))
+                .on_hover_text(param.name());
+            return None;
+        };
+        if *param != Number::MasterGain && doc.error.is_some() {
+            ui.disable();
+        }
+        let size = ui.available_size();
+        let next = ui
+            .push_id((&doc.file, doc.revision, param.name()), |ui| {
+                let plain = matches!(self.kind, Kind::Number(_));
+                if plain && !matches!(param, Number::Track(_)) {
+                    ui.label(label);
+                } else {
+                    let width = if plain { 0.4 } else { 0.30 };
+                    ui.add_sized([size.x * width, size.y], Label::new(label).truncate())
+                        .on_hover_text(param.name());
+                }
+                if plain {
+                    widgets::number(
+                        ui,
+                        reading.value,
+                        reading.range,
+                        f64::from(controls.sensitivity) * reading.speed,
+                        2,
+                        "",
+                    )
+                } else {
+                    let kind = if matches!(self.kind, Kind::Knob(_)) {
+                        ShapeKind::Knob
+                    } else {
+                        ShapeKind::Horizontal
+                    };
+                    controls.edit(
+                        ui,
+                        kind,
+                        label,
+                        &reading,
+                        vec2(ui.available_width(), size.y),
+                    )
+                }
+            })
+            .inner;
+        next.filter(|_| ui.is_enabled())
+            .map(|n| param.write(doc, n))
     }
 }
 
@@ -92,6 +117,7 @@ impl Studio {
         let panel = self.desktop.panels.items.get(&id)?;
         let zh = self.settings.zh;
         let base = panel.base;
+        let theme = self.desktop.theme.for_panel(Panel::Custom(id));
         let mut cmd = None;
         let mut clicked = None;
         let registry = &self.extensions.registry;
@@ -189,46 +215,29 @@ impl Studio {
                                                 *action = Some(a);
                                             }
                                         }
-                                        Kind::Number(param) | Kind::Fader(param) => {
-                                            let Some((value, range, speed)) = param.read(doc, &self.state)
-                                            else {
+                                        Kind::Meter(track) => {
+                                            let rect = display_rect(ui, &label, size);
+                                            if let Some(peaks) = meter_values(doc, &self.state, track.as_deref()) {
+                                                ui.push_id((&doc.file, track), |ui| {
+                                                    music_controls::meter(ui, rect, peaks, c.options.hold, &theme, &label, zh);
+                                                });
+                                            } else {
                                                 ui.weak(tr(zh, "Unavailable"));
-                                                continue;
-                                            };
-                                            if *param != Number::MasterGain && doc.error.is_some() {
-                                                ui.disable();
                                             }
-                                            let next = ui
-                                                .push_id(
-                                                    (doc.file.as_str(), doc.revision, param.name()),
-                                                    |ui| {
-                                                        if let Number::Track(address) = param {
-                                                            ui.add_sized(
-                                                                [ui.available_width() * 0.4, size.y],
-                                                                Label::new(label).truncate(),
-                                                            ).on_hover_text(address);
-                                                        } else {
-                                                            ui.label(label);
-                                                        }
-                                                        if matches!(c.kind, Kind::Fader(_)) {
-                                                            slider(ui, value, range)
-                                                        } else {
-                                                            widgets::number(
-                                                                ui,
-                                                                value,
-                                                                range,
-                                                                self.desktop.sensitivity as f64 * speed,
-                                                                2,
-                                                                "",
-                                                            )
-                                                        }
-                                                    },
-                                                )
-                                                .inner;
-                                            if let Some(n) = next
-                                                && ui.is_enabled()
-                                            {
-                                                cmd = Some(param.write(doc, n));
+                                        }
+                                        Kind::Envelope(address) => {
+                                            let rect = display_rect(ui, &label, size);
+                                            if music_controls::envelope(ui, rect, doc, address, self.state.beat, &theme, zh).is_none() {
+                                                ui.weak(tr(zh, "Unavailable"));
+                                            }
+                                        }
+                                        Kind::Number(param) | Kind::Knob(param) | Kind::Fader(param) => {
+                                            let controls = Controls {
+                                                theme: &theme, options: c.options,
+                                                sensitivity: self.desktop.sensitivity, zh,
+                                            };
+                                            if let Some(request) = c.numeric(ui, doc, &self.state, param, &label, &controls) {
+                                                cmd = Some(request);
                                             }
                                         }
                                     }

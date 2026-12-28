@@ -192,6 +192,15 @@ impl Editor {
             ui.weak(panel.id());
         });
         ui.separator();
+        if panel == Panel::Mixer {
+            d.mixer.knob_editor(ui, zh);
+            d.mixer.fader_editor(ui, zh);
+            d.mixer.meter_editor(ui, zh);
+            if ui.button(t("Reset mixer controls")).clicked() {
+                d.mixer = Default::default();
+            }
+            ui.separator();
+        }
         let Panel::Custom(id) = panel else {
             ui.label(t(
                 "Copy this panel to add controls, or start with a blank panel.",
@@ -220,8 +229,13 @@ impl Editor {
             });
         }
         ui.horizontal_wrapped(|ui| {
-            for kind in Kind::choices() {
+            for mut kind in Kind::choices() {
                 if ui.button(format!("+ {}", t(kind.name()))).clicked() {
+                    if let Kind::Envelope(address) = &mut kind
+                        && let Some(track) = project.and_then(|p| p.tracks.first())
+                    {
+                        *address = Parameter::Gain.address(&track.id);
+                    }
                     self.control = definition.add(kind);
                     self.search.clear();
                 }
@@ -306,16 +320,18 @@ impl Editor {
             ui.add(DragValue::new(&mut c.width).range(64..=800));
             ui.label(t("Height"));
             ui.add(DragValue::new(&mut c.height).range(24..=240));
-            ui.weak(t(if matches!(c.kind, Kind::Status(_)) {
-                "Read only"
-            } else if matches!(c.kind, Kind::Button { .. }) {
-                "Action"
-            } else {
-                "Writable"
-            }));
+            ui.weak(t(
+                if matches!(c.kind, Kind::Status(_) | Kind::Meter(_) | Kind::Envelope(_)) {
+                    "Read only"
+                } else if matches!(c.kind, Kind::Button { .. }) {
+                    "Action"
+                } else {
+                    "Writable"
+                },
+            ));
         });
         match &mut c.kind {
-            Kind::Number(value) | Kind::Fader(value) => {
+            Kind::Number(value) | Kind::Fader(value) | Kind::Knob(value) => {
                 ui.horizontal_wrapped(|ui| {
                     if let Some(address) = track_choice(ui, project, value.name(), true, zh) {
                         *value = Number::Track(address);
@@ -325,6 +341,31 @@ impl Editor {
                         ui.selectable_value(value, p, name);
                     }
                 });
+                match c.kind {
+                    Kind::Knob(_) => c.options.knob_editor(ui, zh),
+                    Kind::Fader(_) => c.options.fader_editor(ui, zh),
+                    _ => {}
+                }
+            }
+            Kind::Envelope(address) => {
+                if let Some(next) = track_choice(ui, project, address, true, zh) {
+                    *address = next;
+                }
+            }
+            Kind::Meter(target) => {
+                ComboBox::from_label(t("Level meter"))
+                    .selected_text(target.clone().unwrap_or_else(|| t("Master")))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(target, None, t("Master"));
+                        for track in project.into_iter().flat_map(|p| &p.tracks) {
+                            ui.selectable_value(
+                                target,
+                                Some(track.id.clone()),
+                                format!("{} · {}", track.name, track.id),
+                            );
+                        }
+                    });
+                c.options.meter_editor(ui, zh);
             }
             Kind::Switch(value) => {
                 ui.horizontal_wrapped(|ui| {

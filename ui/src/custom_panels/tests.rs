@@ -7,6 +7,8 @@ use egui::*;
 use std::{cell::RefCell, rc::Rc};
 use velto_protocol::Project;
 
+mod music_controls;
+
 fn catalog() -> Vec<Value> {
     vec![
         json!({"kind":"builtin","id":"velto.tap_tempo","name":"TAP","when":"hasProject","inputSchema":{"type":"object","properties":{}}}),
