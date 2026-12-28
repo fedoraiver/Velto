@@ -24,6 +24,12 @@ async function checkClient(client: VeltoClient) {
   }
   const { project } = await client.getContext({ fields: ["project"] });
   if (project && !project.id_persisted) edits.push({ op: "persist_project_id" });
+  const time = await client.convertTime({ bar: 2, beat_in_bar: 1.5 });
+  await client.convertTime({ frame: time.frame, sample_rate: time.sample_rate });
+  // @ts-expect-error Specify exactly one time coordinate.
+  await client.convertTime({ beat: 1, seconds: 1 });
+  edits.push({ op: "edit_time_map", changes: [{ id: "rise", action: "add",
+    bar: time.bar, tempo: 130, curve: "linear" }] });
   const preview = await client.previewTransaction(ctx.revision, edits);
   if (project && project.id !== preview.project.id) throw new Error("Unexpected project ID");
   if (preview.project.tracks.length && preview.changed) {

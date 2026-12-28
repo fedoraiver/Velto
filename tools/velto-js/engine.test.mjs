@@ -74,6 +74,29 @@ async function startEngine(t, withWorker = false) {
   return { client, port, project, snapshot };
 }
 
+test("one time-map edit converts position and restores both curves on undo", async t => {
+  const { client, snapshot, project } = await startEngine(t);
+  const before = await readFile(project);
+  assert.deepEqual(snapshot.midi_ports.ports, []);
+  const edits = [{ op: "edit_time_map", changes: [
+    { action: "add", id: "six", bar: 2, meter: [6, 8] },
+    { action: "add", id: "rise", bar: 3, tempo: 135, curve: "linear" },
+  ] }];
+  const preview = await client.previewTransaction(snapshot.revision, edits);
+  assert.equal(preview.project.time_map.tempos[0].quarter, 7);
+  assert.deepEqual(await readFile(project), before);
+  const commit = await client.transaction(snapshot.revision, edits);
+  const pos = await client.convertTime({ bar: 2, beat_in_bar: 3, sample_rate: 44100 });
+  assert.equal(pos.revision, commit.revision);
+  assert.equal(pos.quarter, 5);
+  assert.equal(pos.beat, 6);
+  const roundtrip = await client.convertTime({ frame: pos.frame, sample_rate: pos.sample_rate });
+  assert.ok(Math.abs(roundtrip.seconds - pos.seconds) <= 1 / pos.sample_rate);
+  assert.deepEqual(roundtrip.meter, [6, 8]);
+  await client.undo(commit.revision);
+  assert.deepEqual(await readFile(project), before);
+});
+
 test("project ID is shared across context, preview, action and undo", async t => {
   const { client, snapshot, project } = await startEngine(t);
   const original = await readFile(project);

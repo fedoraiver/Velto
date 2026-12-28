@@ -155,6 +155,10 @@ class Client {
     return this.#request("get_parameter", { address, beat });
   }
 
+  convertTime(position) {
+    return this.#request("convert_time", position);
+  }
+
   previewTransaction(revision, edits) {
     return this.#request("preview_transaction", { revision, edits });
   }

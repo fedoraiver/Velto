@@ -51,6 +51,8 @@ Calls return the engine's `result`. A rejected operation throws `VeltoError` wit
 
 Use `client.getParameter(address, beat)` to read the curve value at a project beat. Omit `beat` for the base value. Include `set_parameter` and `edit_automation` in the same batch to preview and commit them together.
 
+Use `client.convertTime({ bar: 2, beat_in_bar: 3 })` for a one-based bar and beat. You can instead pass a zero-based `beat`, `seconds` or `frame`. Supply `sample_rate` for frame conversion. The result includes quarter notes, tempo and meter at that position. A single `edit_time_map` transaction can change both tempo and meter. Read `project.time_map` from the preview before committing. The `midi_ports` field of `client.get()` lists locally approved ports and their connections.
+
 ```js
 const page = await client.query("notes", { limit: 1 });
 const [note] = page.items;

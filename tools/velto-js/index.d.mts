@@ -97,7 +97,31 @@ interface Track {
   output: string | null;
 }
 
+export type TimePosition = { sample_rate?: number } & (
+  | { beat: number; seconds?: never; frame?: never; bar?: never; beat_in_bar?: never }
+  | { seconds: number; beat?: never; frame?: never; bar?: never; beat_in_bar?: never }
+  | { frame: number; beat?: never; seconds?: never; bar?: never; beat_in_bar?: never }
+  | { bar: number; beat_in_bar?: number; beat?: never; seconds?: never; frame?: never }
+);
+
+export interface TimeMap {
+  meters: { id: string; bar: number; meter: [number, number]; beat: number; quarter: number }[];
+  tempos: { id: string; beat: number; tempo: number; curve: "step" | "linear";
+            quarter: number; seconds: number }[];
+}
+
+export interface TimeChange {
+  id: string;
+  action: "add" | "update" | "delete";
+  bar?: number;
+  beat_in_bar?: number;
+  tempo?: number;
+  curve?: "step" | "linear";
+  meter?: readonly [number, number];
+}
+
 interface Arrangement {
+  time_map: TimeMap;
   id: string;
   id_persisted: boolean;
   title: string;
@@ -227,6 +251,7 @@ export type Edit =
   | { op: "set_parameter"; address: string; value: number | boolean; record_at?: number }
   | { op: "edit_automation"; address: string; action: "add" | "update" | "delete";
       point_id?: string; beat?: number; value?: number; curve?: "linear" | "hold" }
+  | { op: "edit_time_map"; changes: readonly TimeChange[] }
   | { op: "persist_project_id" }
   | { op: "set_track"; track: string; mute?: boolean; solo?: boolean; gain?: number; pan?: number }
   | {
@@ -250,6 +275,11 @@ export interface Session {
 }
 
 export interface Snapshot extends Session {
+  midi_ports: {
+    enabled: boolean; os_virtual_ports: boolean; create_virtual_port: boolean; error: string | null;
+    ports: { id: string; name: string; direction: "input" | "output";
+             connected: boolean; targets: string[] }[];
+  };
   cursor: number;
   document: { file: string; revision: number; project: Project | null; source: string; error: string | null };
   settings: Fields;
@@ -299,6 +329,10 @@ export interface VeltoClient {
     filter?: Partial<Rows[E]> & (E extends "clips" | "notes" ? Region : unknown); fields?: readonly K[]; offset?: number; limit?: number;
   }): Promise<{ revision: number; items: Pick<Rows[E], K>[]; offset: number; total: number }>;
 
+  convertTime(position: TimePosition): Promise<{
+    revision: number; beat: number; bar: number; beat_in_bar: number; quarter: number;
+    seconds: number; frame: number; sample_rate: number; tempo: number; meter: [number, number];
+  }>;
   getParameter(address: string, beat?: number): Promise<{
     revision: number; parameter: Parameter; beat: number | null; value: number | boolean;
   }>;

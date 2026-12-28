@@ -51,6 +51,8 @@ try {
 
 用 `client.getParameter(address, beat)` 读取指定工程拍位置的曲线值。省略 `beat` 可获取基础值。将 `set_parameter` 和 `edit_automation` 放入同一批次即可一起预览和提交。
 
+用 `client.convertTime({ bar: 2, beat_in_bar: 3 })` 查询从 1 起算的小节与拍位。也可单独传入从 0 起算的 `beat`、`seconds` 或 `frame`，用 `sample_rate` 指定帧换算的采样率。返回结果包含该位置的四分音符数、速度和拍号。一个 `edit_time_map` 事务可以同时修改速度和拍号，提交前可从预览中读取 `project.time_map`。`client.get()` 的 `midi_ports` 字段列出本机已批准的端口及其连接状态。
+
 ```js
 const page = await client.query("notes", { limit: 1 });
 const [note] = page.items;
