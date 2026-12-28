@@ -158,7 +158,7 @@ mod tests {
     fn click(ctx: &Context, ports: &mut Ports, label: &str) -> Option<Value> {
         let mut command = None;
         let mut frame = |events| {
-            ctx.run_ui(
+            let mut output = ctx.run_ui(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 480.))),
                     events,
@@ -169,7 +169,9 @@ mod tests {
                         command = Some(value);
                     }
                 },
-            )
+            );
+            output.textures_delta.clear();
+            output
         };
         let _ = frame(vec![]);
         let output = frame(vec![]);
