@@ -371,15 +371,27 @@ impl Dialog {
                             ui.colored_label(warning, error);
                         }
                         if let Some(selection) = &job.consolidation {
+                            let freeze = selection.freeze_track.is_some();
                             if let Some(error) = &selection.error {
                                 ui.colored_label(
                                     warning,
                                     format!("{} {error}", t("WAV saved. Clips unchanged.")),
                                 );
                             } else if let Some(uid) = &selection.clip_uid {
-                                ui.small(format!("{} · {uid}", t("Clips replaced")));
+                                ui.small(format!(
+                                    "{} · {uid}",
+                                    t(if freeze {
+                                        "Frozen track"
+                                    } else {
+                                        "Clips replaced"
+                                    })
+                                ));
                             } else {
-                                ui.small(t("Consolidate"));
+                                ui.small(t(if freeze {
+                                    "Freeze track"
+                                } else {
+                                    "Consolidate"
+                                }));
                             }
                         }
                         if let Some((id, path)) = &mut self.retry

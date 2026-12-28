@@ -112,7 +112,7 @@ impl Text<'_> {
         let shared = project
             .tracks
             .iter()
-            .flat_map(|t| &t.clips)
+            .flat_map(|t| t.all_clips())
             .any(|c| c.pattern_line == clip.pattern_line && c.line != clip.line);
         if copy || options || shared {
             return Ok(self.new_pattern(length, notes.iter().flatten()));

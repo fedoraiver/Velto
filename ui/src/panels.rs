@@ -321,8 +321,11 @@ pub fn inspector(
         if let Some(v)=route(ui,doc,project,track,zh){out=Some(v);}
         if let Some(v)=routing::inspector(ui,doc,project,track,zh){out=Some(v);}
         if let Some(v)=plugins.inspector(ui,doc,project,track,zh){out=Some(v);}
+        if let Some(v)=crate::media::freeze::inspector(ui,doc,track,zh,preparation){out=Some(v);}
         ui.separator();
-        if !targets.is_empty() {
+        if !track.frozen_clips.is_empty() {
+            media.cancel();
+        } else if !targets.is_empty() {
             if let Some(cmd) = media.draw(ui,doc,&targets,zh,t,sensitivity,preparation) {
                 out=Some(cmd);
             }

@@ -15,6 +15,7 @@ const SIZE: Vec2 = vec2(1360., 850.);
 fn document() -> Document {
     let tracks = (0..TRACKS)
         .map(|row| Track {
+            frozen_clips: vec![],
             inserts: vec![],
             sends: vec![],
             midi_channel: None,

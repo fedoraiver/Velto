@@ -220,6 +220,23 @@ impl StudioTest {
 }
 
 #[test]
+fn frozen_pattern_users_select_the_track_for_thaw() {
+    let mut t = StudioTest::new();
+    let mut row = item("pattern");
+    row["references"] = json!([{"instance":"demo:a","track":"keys","clip":"a","frozen":true}]);
+    row["users"] = json!(1);
+    row["unused"] = json!(false);
+    row["in_source"] = json!(true);
+    t.load(row);
+    assert!(t.click("Find Users").is_none());
+    assert_eq!(
+        t.click("keys / a"),
+        Some(json!({"op":"select","track":"keys"}))
+    );
+    assert!(t.has("Frozen track"));
+}
+
+#[test]
 fn find_shared_clip_users_filter_and_protect_without_optimistic_edits() {
     let mut t = StudioTest::new();
     let mut row = item("pattern");

@@ -3,6 +3,8 @@ use super::*;
 use crate::{api::Command, format};
 #[path = "consolidation_tests.rs"]
 mod consolidation;
+#[path = "freeze_tests.rs"]
+mod freeze;
 use std::{
     fs, thread,
     time::{Duration, Instant},

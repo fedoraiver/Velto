@@ -192,6 +192,8 @@ const { jobs: [jobId] } = await client.consolidate(revision, {
 });
 ```
 
+用 `client.freezeTrack(revision, { track: "keys", path: "takes/keys.wav" })` 冻结[内置乐器轨道](guide.zh.md)。查看任务时使用与合并片段相同的字段。编辑提交后，单独准备新素材。要恢复乐器，请用最新版本号调用 `client.thawTrack(revision, "keys")`。此操作会保留媒体资源和文件。
+
 ## 查看可用操作并跟踪任务
 
 `listActions()` 返回本机操作目录，包括未向 MCP 公开的操作。检查 `error` 了解清单加载错误，通过 `describeAction(id)` 查看 `inputSchema`、`when` 和权限。内置操作和宏直接返回操作结果。调用脚本时，第二个参数传入 `{ arguments, selection, revision }`，使用查询选区时获得的修订号。默认调用来源是 `node`。

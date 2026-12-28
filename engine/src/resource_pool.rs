@@ -311,7 +311,7 @@ fn definitions<'a>(
         }
     }
     for track in &project.tracks {
-        for clip in &track.clips {
+        for clip in track.all_clips() {
             let id = match &clip.media {
                 Some(region) => format!("media:{}", region.source),
                 None => format!("pattern:{}", clip.pattern),
@@ -321,6 +321,9 @@ fn definitions<'a>(
                 .ok_or_else(|| invalid("Missing clip source."))?;
             let mut reference = json!({"track":track.id,"clip":clip.id,
                 "instance":clip.uid,"line":clip.line,"start":clip.start});
+            if clip.media.is_none() && !track.frozen_clips.is_empty() {
+                reference["frozen"] = json!(true);
+            }
             if let Some(region) = &clip.media {
                 let source = media_by_id[region.source.as_str()];
                 reference["source_frames"] = json!(region.frame_range(source));
@@ -606,6 +609,23 @@ impl<'a> Pool<'a> {
             Content::PluginState { .. } => return Err(invalid("Expected a source declaration.")),
         };
         Ok(Some(text))
+    }
+
+    /// An offline file may still be the original of a retained media version.
+    pub(crate) fn media_paths(&self) -> impl Iterator<Item = &str> {
+        self.current
+            .values()
+            .map(|d| &d.content)
+            .chain(
+                self.archive
+                    .entries
+                    .values()
+                    .flat_map(|entry| &entry.versions),
+            )
+            .filter_map(|content| match content {
+                Content::Media { path, .. } => Some(path.as_str()),
+                _ => None,
+            })
     }
 
     pub(crate) fn curve_source_ids(&self) -> impl Iterator<Item = &str> {

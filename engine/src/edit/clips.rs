@@ -29,7 +29,7 @@ fn clip_id(project: &Project, track: &Track) -> String {
     let origins = project
         .tracks
         .iter()
-        .flat_map(|t| &t.clips)
+        .flat_map(|t| t.all_clips())
         .filter_map(|c| {
             let (origin, id) = c.uid.split_once(':')?;
             (origin == track.id).then_some(id)

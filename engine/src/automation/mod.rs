@@ -596,6 +596,8 @@ impl Session {
                             | "velto.check_media"
                             | "velto.prepare_media"
                             | "velto.consolidate"
+                            | "velto.freeze_track"
+                            | "velto.thaw_track"
                     )
                 )
             })
@@ -846,8 +848,8 @@ impl Session {
                             return Ok(());
                         }
                         "save_template" | "new_from_template" | "recover_backup"
-                        | "check_media" | "prepare_media" | "consolidate" | "reuse_resource"
-                        | "protect_resource" => {
+                        | "check_media" | "prepare_media" | "consolidate" | "freeze_track"
+                        | "thaw_track" | "reuse_resource" | "protect_resource" => {
                             if matches!(op, "reuse_resource" | "protect_resource")
                                 && (!has(&t.info, "actions.invoke") || t.status["preview"] == true)
                             {
@@ -868,7 +870,7 @@ impl Session {
                             }
                             let mut request =
                                 crate::model::command(op, arguments.clone()).map_err(invalid)?;
-                            if op == "consolidate"
+                            if matches!(op, "consolidate" | "freeze_track" | "thaw_track")
                                 && request.get("revision").is_some_and(|r| r != revision)
                             {
                                 return Err(super::conflict());
@@ -879,7 +881,7 @@ impl Session {
                             let reply = self.command_events(cmd, &t.cause)?;
                             if matches!(op, "check_media" | "prepare_media") {
                                 t.status["media"] = reply;
-                            } else if op == "consolidate" {
+                            } else if matches!(op, "consolidate" | "freeze_track") {
                                 t.status["export_jobs"] = reply["jobs"].clone();
                             }
                             return Ok(());

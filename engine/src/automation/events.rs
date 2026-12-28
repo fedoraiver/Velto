@@ -420,6 +420,8 @@ impl Session {
             ExportWav { .. } => "export_wav",
             QueueExports(_) => "queue_exports",
             Consolidate { .. } => "consolidate",
+            FreezeTrack { .. } => "freeze_track",
+            ThawTrack { .. } => "thaw_track",
             RetryExport { .. } => "retry_export",
             ExportMidi { .. } => "export_midi",
             SetSettings { .. } => "set_settings",
@@ -445,7 +447,9 @@ impl Session {
         let midi_export = matches!(cmd, ExportMidi { .. });
         let export = match &cmd {
             ExportWav { .. } => Some(json!({"format":"wav", "bit_depth":16})),
-            Consolidate { .. } => Some(json!({"format":"wav", "bit_depth":32})),
+            Consolidate { .. } | FreezeTrack { .. } => {
+                Some(json!({"format":"wav", "bit_depth":32}))
+            }
             QueueExports(batch) => {
                 Some(json!({"format":batch.format, "bit_depth":batch.bit_depth}))
             }
@@ -519,6 +523,7 @@ impl Session {
         id: u64,
         revision: u64,
         edits: Vec<Value>,
+        freeze: Option<&str>,
     ) -> Outcome<()> {
         let cause = self
             .automation
@@ -527,7 +532,12 @@ impl Session {
             .cloned()
             .ok_or_else(|| invalid("Missing export submission."))?;
         let before = self.before_change();
-        self.transaction(revision, edits, false)?;
+        self.transaction_with_publication(
+            revision,
+            edits,
+            false,
+            freeze.map(crate::session::transaction::Publication::Freeze),
+        )?;
         self.publish(&cause, before);
         Ok(())
     }

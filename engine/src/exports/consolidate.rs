@@ -2,6 +2,7 @@
 //! independent of project history, including a rejected or undone replacement.
 use super::*;
 use crate::media;
+use crate::session::transaction::Publication;
 
 impl Session {
     pub(in crate::session) fn consolidate(
@@ -12,6 +13,43 @@ impl Session {
         end: f64,
         path: String,
         sample_rate: Option<u32>,
+    ) -> Outcome<Value> {
+        self.queue_replacement(revision, clips, start..end, path, sample_rate, None)
+    }
+
+    pub(in crate::session) fn freeze_track(
+        &mut self,
+        revision: u64,
+        track: String,
+        path: String,
+        sample_rate: Option<u32>,
+    ) -> Outcome<Value> {
+        self.check(revision)?;
+        let p = self.project()?;
+        let source = p
+            .tracks
+            .iter()
+            .find(|t| t.id == track)
+            .ok_or_else(|| invalid("Unknown track."))?;
+        let clips = source.clips.iter().map(|c| c.uid.clone()).collect();
+        self.queue_replacement(
+            revision,
+            clips,
+            0.0..p.beats(),
+            path,
+            sample_rate,
+            Some(track),
+        )
+    }
+
+    fn queue_replacement(
+        &mut self,
+        revision: u64,
+        clips: Vec<String>,
+        range: std::ops::Range<f64>,
+        path: String,
+        sample_rate: Option<u32>,
+        freeze_track: Option<String>,
     ) -> Outcome<Value> {
         self.check(revision)?;
         if let Some(error) = &self.doc.error {
@@ -29,18 +67,25 @@ impl Session {
                 "Choose a destination without parent directory components.",
             ));
         }
-        let key = path_key(&target.to_string_lossy());
-        if self.project()?.media.iter().any(|source| {
-            media::resolve(&self.path, &source.path)
-                .is_some_and(|p| path_key(&p.to_string_lossy()) == key)
-        }) || target.try_exists().map_err(io_error)?
+        let key = path_key(&media::anchored(&self.path, &path).map_err(invalid)?);
+        if self
+            .resource_pool()?
+            .media_paths()
+            .any(|p| path_key(p) == key)
+            || target.try_exists().map_err(io_error)?
         {
             return Err(invalid("Choose a new WAV path unused by existing media."));
         }
+        let prefix = if freeze_track.is_some() {
+            "frozen"
+        } else {
+            "consolidated"
+        };
         let selection = Consolidation {
+            freeze_track,
             clips,
             media_path: path.clone(),
-            media_id: format!("consolidated_{:032x}", rand::random::<u128>()),
+            media_id: format!("{prefix}_{:032x}", rand::random::<u128>()),
             clip_uid: None,
             committed_revision: None,
             error: None,
@@ -53,8 +98,8 @@ impl Session {
                     source: None,
                     through_master: Some(false),
                 }],
-                start: Some(start),
-                end: Some(end),
+                start: Some(range.start),
+                end: Some(range.end),
                 sample_rate,
                 format: ExportFormat::Wav,
                 bit_depth: 32,
@@ -81,17 +126,24 @@ impl Session {
             json!({"op":"edit_clip","action":"add","track":track,"start":job.start,
                    "media_id":selection.media_id,"duration_seconds":duration}),
         ];
-        edits.extend(
-            selection
-                .clips
-                .iter()
-                .map(|uid| json!({"op":"edit_clip","action":"delete","track":track,"clip":uid})),
-        );
+        if selection.freeze_track.is_none() {
+            edits.extend(
+                selection.clips.iter().map(
+                    |uid| json!({"op":"edit_clip","action":"delete","track":track,"clip":uid}),
+                ),
+            );
+        }
         Ok(edits)
     }
 
     pub(super) fn preview_consolidation(&mut self, job: &ExportJob) -> Outcome<()> {
-        self.transaction(job.revision, self.replacement(job)?, true)?;
+        let freeze = job.consolidation.as_ref().unwrap().freeze_track.as_deref();
+        self.transaction_with_publication(
+            job.revision,
+            self.replacement(job)?,
+            true,
+            freeze.map(Publication::Freeze),
+        )?;
         Ok(())
     }
 
@@ -100,7 +152,8 @@ impl Session {
         if !Path::new(&job.path).is_file() {
             return Err(invalid("The published WAV is no longer available."));
         }
-        self.commit_export_edits(job.id, job.revision, edits)?;
+        let freeze = job.consolidation.as_ref().unwrap().freeze_track.as_deref();
+        self.commit_export_edits(job.id, job.revision, edits, freeze)?;
         let uid = format!(
             "{}:{}",
             job.source.as_deref().unwrap(),
