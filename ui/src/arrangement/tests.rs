@@ -85,6 +85,7 @@ struct Harness {
     doc: Document,
     status: Status,
     ctx: Context,
+    desktop: crate::Desktop,
     canvas: Canvas,
     piano: bool,
     viewport: Rect,
@@ -146,6 +147,7 @@ impl Harness {
             doc,
             status,
             ctx: Context::default(),
+            desktop: Default::default(),
             canvas: Canvas::default(),
             piano,
             viewport: Rect::NOTHING,
@@ -165,6 +167,17 @@ impl Harness {
         };
         let mut command = None;
         let mut output = self.ctx.run_ui(input, |ui| {
+            crate::mouse::prepare(
+                ui.ctx(),
+                &self.desktop,
+                &Default::default(),
+                &json!({
+                    "window":"main", "windowFocus":true, "terminalFocus":false,
+                    "textInputFocus":false, "revision":self.doc.revision,
+                    "panel": if self.piano {"piano"} else {"arrangement"}, "tool":"select"
+                }),
+                false,
+            );
             self.viewport = ui.available_rect_before_wrap();
             command = if self.piano {
                 self.canvas.piano(
@@ -336,6 +349,14 @@ fn velocity_divider_cancels_on_blur_and_resets_to_automatic_sizing() {
         assert!(h.button(grip, false).is_none());
     }
     assert_eq!(h.theme.canvas.velocity_height, None);
+    h.desktop.mouse_bindings.clear();
+    h.theme.canvas.velocity_height = Some(80.);
+    h.frame(vec![]);
+    for _ in 0..2 {
+        h.button(grip, true);
+        h.button(grip, false);
+    }
+    assert_eq!(h.theme.canvas.velocity_height, Some(80.));
 }
 
 #[test]

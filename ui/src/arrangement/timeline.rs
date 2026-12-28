@@ -329,6 +329,7 @@ impl Timeline {
 
     pub fn curve_ruler(&self, start: f64) -> crate::curves::Ruler {
         crate::curves::Ruler {
+            snap_origin: start,
             left: self.body.left(),
             right: self.body.right(),
             visible: velto_protocol::BeatRange {

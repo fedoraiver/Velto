@@ -25,7 +25,12 @@ impl Desktop {
 }
 
 impl Studio {
-    pub(super) fn common_edit(&mut self, action: Action, doc: &Document) -> Option<Value> {
+    pub(super) fn common_edit(
+        &mut self,
+        action: Action,
+        doc: &Document,
+        target: Option<&Status>,
+    ) -> Option<Value> {
         // Detached shortcuts are collected before execute runs in the main viewport.
         let panel = self
             .views
@@ -36,9 +41,19 @@ impl Studio {
             .or_else(|| self.focus.map(Panel::id))
             .unwrap_or_default();
         if SELECTION_EDITS.contains(&action) {
-            let selection = self
-                .canvas
-                .edit_selection(doc, &self.state, &panel, action)?;
+            let selection = if let Some(hit) = target {
+                // A mouse binding can run before the engine sees the new focus.
+                let track = hit.track.as_ref()?;
+                if matches!(action, ToggleMute | ToggleSolo) {
+                    json!({"track":track})
+                } else {
+                    let (_, clip) = crate::arrangement::selected(doc, hit)?;
+                    json!({"track":track, "clip":clip.uid})
+                }
+            } else {
+                self.canvas
+                    .edit_selection(doc, &self.state, &panel, action)?
+            };
             return Some(
                 json!({"op":"execute_action","origin":"gui","id":action.id(),
                 "revision":doc.revision,"selection":selection}),

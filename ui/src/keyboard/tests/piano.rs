@@ -54,6 +54,13 @@ impl Roll {
             ..Default::default()
         };
         let mut output = self.ctx.run_ui(input, |ui| {
+            crate::mouse::prepare(
+                ui.ctx(),
+                &self.rig.desktop,
+                &self.rig.e,
+                &self.rig.view,
+                false,
+            );
             let bounds = ui.available_rect_before_wrap();
             self.origin = bounds.min + vec2(0., 22. + (bounds.height() * 0.82 - 30.) * 0.5);
             command = self.canvas.piano(
@@ -61,7 +68,7 @@ impl Roll {
                 &self.doc,
                 &self.status,
                 false,
-                &Theme::default(),
+                &mut Theme::default(),
                 0.25,
                 &Hints::default(),
             );
@@ -123,6 +130,37 @@ fn piano_key_presses_have_constant_velocity_and_no_edit() {
         roll.rig.empty();
     }
     assert_eq!(roll.doc.revision, 3);
+}
+
+#[test]
+fn piano_selection_uses_the_effective_gesture_without_changing_audition() {
+    for gesture in [None, Some("left"), Some("double_left")] {
+        let mut roll = Roll::new();
+        if let Some(gesture) = gesture {
+            roll.rig
+                .desktop
+                .mouse_bindings
+                .iter_mut()
+                .find(|b| b.command == "piano.select_pitch")
+                .unwrap()
+                .key = gesture.into();
+        } else {
+            roll.rig.desktop.mouse_bindings.clear();
+        }
+        let p = roll.origin + vec2(10., 0.);
+        for count in 1..=2 {
+            roll.press(p);
+            let on = roll.on(60, 100);
+            assert!(roll.frame(vec![button(p, false)]).is_none());
+            roll.off(&on);
+            let selected = gesture == Some("left") || (gesture.is_some() && count == 2);
+            assert_eq!(
+                roll.canvas.selected_note(&roll.doc, &roll.status).is_some(),
+                selected
+            );
+        }
+        roll.rig.empty();
+    }
 }
 
 #[test]

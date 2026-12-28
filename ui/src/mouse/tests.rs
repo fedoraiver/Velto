@@ -131,6 +131,47 @@ fn single_click_edit_uses_the_hit_placement_and_leaves_session_selection_alone()
 }
 
 #[test]
+fn mouse_edits_use_the_hit_track_and_clip_before_the_selection_reply() {
+    let mut studio = Studio::default();
+    studio.state.track = Some("other".into());
+    studio.state.beat = 5.;
+    studio
+        .views
+        .push(json!({"window":"main","panel":"piano","windowFocus":true,"revision":3}));
+    let (doc, _) = crate::arrangement::tests::document();
+    let ctx = Context::default();
+    for action in [
+        Action::ToggleMute,
+        Action::ToggleSolo,
+        Action::OctaveUp,
+        Action::SplitClip,
+    ] {
+        let run = Invocation {
+            window: "main".into(),
+            target: Target::MidiClip,
+            binding: Binding {
+                command: action.id().into(),
+                ..Default::default()
+            },
+            object: json!({"track":"keys","clip":"a","clip_uid":"test-clip"}),
+        };
+        let id = state(&ctx);
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Window>(id).queued = Some(run));
+        let request = studio.finish_mouse(&ctx, &doc, &mut None, None).unwrap();
+        if action == Action::SplitClip {
+            assert_eq!(request["edits"][0]["clip"], "test-clip");
+            assert_eq!(request["edits"][0]["at"], 5.);
+        } else {
+            assert_eq!(request["selection"]["track"], "keys");
+            if action == Action::OctaveUp {
+                assert_eq!(request["selection"]["clip"], "test-clip");
+            }
+        }
+        assert_eq!(studio.state.track.as_deref(), Some("other"));
+    }
+}
+
+#[test]
 fn opening_a_detached_editor_focuses_it_without_docking_or_duplicating_it() {
     let mut studio = Studio::default();
     let (doc, _) = crate::arrangement::tests::document();

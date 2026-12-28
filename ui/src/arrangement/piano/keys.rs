@@ -83,10 +83,6 @@ pub(super) fn hit(t: &Timeline, pos: Pos2) -> Option<u8> {
         .find(covers)
 }
 
-pub(super) fn select_pitch(response: &Response, midi: u8) -> bool {
-    crate::mouse::dispatch_at(response, crate::mouse::Target::PianoKey, midi)
-}
-
 pub(super) fn draw(t: &Timeline, theme: &Theme) {
     let p = t.p.with_clip_rect(bounds(t));
     let hover = t.hover.and_then(|pos| hit(t, pos));
@@ -234,10 +230,10 @@ mod tests {
                         footer: 0.,
                         keep_center: true,
                         length: 4.,
-                        bar: 4,
                     },
                     1,
                     0.25,
+                    Default::default(),
                     Default::default(),
                     &theme,
                 )

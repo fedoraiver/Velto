@@ -245,6 +245,11 @@ impl Studio {
                         Action::Delete
                             | Action::DeleteClip
                             | Action::Duplicate
+                            | Action::SplitClip
+                            | Action::ToggleMute
+                            | Action::ToggleSolo
+                            | Action::OctaveUp
+                            | Action::OctaveDown
                             | Action::Up
                             | Action::Down
                             | Action::Quantize

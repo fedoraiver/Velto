@@ -186,7 +186,7 @@ impl Studio {
         target: Option<&Status>,
     ) -> Option<Value> {
         if common_edits::handles(action) {
-            return self.common_edit(action, doc);
+            return self.common_edit(action, doc, target);
         }
         let s = target.unwrap_or(&self.state);
         let rev = doc.revision;

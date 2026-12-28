@@ -562,6 +562,7 @@ impl Editor {
             let span = project.beats() / self.zoom;
             self.scroll = self.scroll.clamp(0., project.beats() - span);
             Ruler {
+                snap_origin: 0.,
                 left: available.left() + (available.width() * 0.15).clamp(70., 142.),
                 right: available.right() - 12.,
                 visible: BeatRange {
@@ -576,7 +577,7 @@ impl Editor {
         let snap = TimeSnap {
             mode,
             step: division,
-            origin: ruler.pattern.unwrap_or_default(),
+            origin: ruler.snap_origin,
             points_per_beat: f64::from(ruler.right - ruler.left)
                 / (ruler.visible.end - ruler.visible.start),
         };
@@ -755,7 +756,7 @@ impl Editor {
                     if let Some(pos) = drag.map(|d| d.last).or_else(|| response.hover_pos()) {
                         let kind = match drag.map(|d| &d.mode) {
                             Some(Mode::Marquee) => Kind::Select,
-                            Some(Mode::Move) => Kind::Move,
+                            Some(Mode::Move(_)) => Kind::Move,
                             Some(Mode::Handle(..)) => Kind::Curve,
                             Some(Mode::Brush(tool)) => tool.cursor(),
                             None if self.preview.is_some() => Kind::Forbidden,

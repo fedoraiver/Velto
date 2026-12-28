@@ -41,6 +41,7 @@ fn piano_hover_uses_the_existing_note_edges_and_velocity_lane() {
     let ctx = Context::default();
     let mut canvas = Canvas::default();
     let theme = Appearance::default();
+    let mut roll_theme = theme.base;
     let mut hover = |tool, pos| {
         canvas.tool = tool;
         frame(
@@ -50,8 +51,15 @@ fn piano_hover_uses_the_existing_note_edges_and_velocity_lane() {
             1.25,
             Event::PointerMoved(pos),
             |ui| {
-                let request =
-                    canvas.piano(ui, &doc, &status, false, &theme, 0.25, &Hints::default());
+                let request = canvas.piano(
+                    ui,
+                    &doc,
+                    &status,
+                    false,
+                    &mut roll_theme,
+                    0.25,
+                    &Hints::default(),
+                );
                 assert!(request.is_none());
             },
         )

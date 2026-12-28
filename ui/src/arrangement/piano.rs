@@ -440,7 +440,13 @@ impl Canvas {
         }
         if let Some(pos) = t.hover
             && let Target::Key(midi) = hit(&t, clip, pos)
-            && keys::select_pitch(&t.response, midi)
+            && t.response.clicked()
+            && crate::mouse::hit(
+                &t.response,
+                crate::mouse::Target::PianoKey,
+                (&clip.uid, midi),
+                json!({"track":track.id, "clip":clip.id, "clip_uid":clip.uid, "midi":midi}),
+            )
         {
             self.piano_focus = true;
             self.marquee = None;
