@@ -12,6 +12,8 @@ mod parameters;
 mod ranges;
 #[path = "routing_tests.rs"]
 mod routing;
+#[path = "split_tests.rs"]
+mod split_actions;
 #[path = "warp_tests.rs"]
 mod warp;
 

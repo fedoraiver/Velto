@@ -3,6 +3,10 @@
 use super::*;
 use velto_protocol::BeatRange;
 
+#[cfg(test)]
+#[path = "split_tests.rs"]
+mod split_actions;
+
 #[derive(Clone, Copy)]
 pub(super) enum NoteChange {
     Delete,
