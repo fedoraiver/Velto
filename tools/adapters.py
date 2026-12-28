@@ -1,4 +1,4 @@
-"""Register and match local plugin adapter declarations without running them."""
+"""Manage local plugin adapters. Only the explicit run command executes mappings."""
 
 import argparse
 import json
@@ -284,6 +284,12 @@ def match(root, *, format, class_id, version, instance_id, parameter_id=None,
 def run(args):
     if args.command == "inspect":
         return inspect(args.manifest)[0]
+    if args.command == "run":
+        if __package__:
+            from . import adapter_runtime
+        else:
+            import adapter_runtime
+        return adapter_runtime.prepare(args)
     if args.command == "match":
         require(args.root is not None, "Choose a dedicated local directory with --root before the command")
         return match(args.root, format=args.format, class_id=args.class_id, version=args.version,
@@ -312,9 +318,20 @@ def main(argv=None):
     sub.add_argument("--parameter-id", help="restrict discovery or check a single parameter")
     sub.add_argument("--operation", default="discover", choices=["discover", *CAPABILITIES])
     sub.add_argument("--failed", action="store_true", help="fall back after an adapter failure")
+    sub = commands.add_parser("run", allow_abbrev=False, help="run an approved offline mapping")
+    for key in ("format", "class-id", "version", "instance-id", "approve"):
+        sub.add_argument("--" + key, required=True)
+    sub.add_argument("--allow", action="append", default=[])
+    sub.add_argument("--vendor", action="append", default=[], help="one approved offline API name")
+    sub.add_argument("--preset", type=Path, help="one local read-only JSON input")
+    sub.add_argument("--preset-sha256")
+    sub.add_argument("--timeout-ms", type=int, default=3000)
+    sub.add_argument("--output", required=True, type=Path, help="new private mapping file")
     args = parser.parse_args(argv)
     try:
         print(json.dumps(run(args), indent=2))
+    except KeyboardInterrupt:
+        parser.exit(1, "Adapter cancelled.\n")
     except ERRORS as error:
         parser.exit(1, f"Adapter error: {error}\n")
 

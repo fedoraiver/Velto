@@ -356,6 +356,8 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 
 按[适配器示例](adapters.zh.md)在工程副本上启动引擎，传入 `--adapter-fixture store match.json` 显式绑定一个模拟实例。用 `{"entity":"parameters","filter":{"instance_id":"fx"}}` 查询，将返回的地址（如 `plugin:fx:mix`）传给 `get_parameter` 或 `set_parameter`。未绑定的占位实例不授予任何访问权限。引擎不会运行插件代码。
 
+要使用[用户编写的离线映射](adapter-runtime.zh.md)，请在本机用 `tools/adapters.py run` 运行已批准的处理器，启动引擎时传入 `--adapter-runtime store plan.json sha256`。只有指定的模拟实例能使用这些经摘要核验的映射。可写参数的 `write_source` 会标明写入所用的提供方和来源。
+
 轨道和插件的参数行都返回描述版本 `version`、`provider`、`source`、`type`、`unit`、`min`、`max`、`choices`、`readable`、`writable`、`automatable`、`realtime` 和 `undoable`。请根据当前参数行选择值。插件事务或预览只接受同一实例的最多 128 条 `set_parameter`，其他编辑请另行提交。整批修改生效后只增加一条[工程历史](plugin-history.zh.md)记录。
 
 ### 编排编辑与音频路由

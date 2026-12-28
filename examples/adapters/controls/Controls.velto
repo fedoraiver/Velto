@@ -1,0 +1,13 @@
+velto 1
+title "Offline controls"
+tempo 120
+meter 4/4
+bars 4
+
+plugin_state synth offline_controls 1 sha256:501:7c1ba18a2ac481f60d87ca420443b0f65f30f2e0b04294d3b03c190ade76fdf1
+plugin_device synth keys input vst3 ABCDEF1234567890ABCDEF1234567890 - on
+
+track keys "Keys"
+  insert input 0
+end
+finish

@@ -85,6 +85,7 @@ pub(super) fn capabilities() -> Value {
         "operations":["list_plugins","discover_plugins","scan_plugin"],"native_scan":"local_confirmation"},
     "plugin_parameters":{"version":crate::model::parameters::Definition::VERSION,
         "binding":"explicit_offline_fixture","address":"plugin:<instance_id>:<key>",
+        "offline_mapping":{"version":1,"binding":"local_startup","write_route":"write_source"},
         "read":["project.read","plugins.read"],"write":["project.write","plugins.write"],
         "types":["number","integer","boolean","enum","string","curve"],
         "max_edits":super::plugin_history::parameters::MAX_EDITS},

@@ -4,7 +4,7 @@ English | [中文](adapters.zh.md)
 
 Use [adapters.py](../tools/adapters.py) with Python 3.10 or later to review a shared manifest and find parameter declarations for a plugin instance. The [Macro and MIDI CC](../examples/adapters/mock-macros.json) and [curve and module order](../examples/adapters/mock-state.json) examples use fictional VST3 classes. They provide no evidence of compatibility with a real plugin.
 
-The tool only reviews and matches declarations. For a working parameter example, explicitly bind a simulated instance using the match result below. Neither step loads plugin or handler code.
+Inspection, registration and matching keep handler code inert. To [run an approved mapping](adapter-runtime.md), use the separate `run` command and explicitly bind its result at engine startup. The fixture below also works without a handler.
 
 ## Review and register
 
@@ -95,7 +95,7 @@ $reply = $edit | ConvertTo-Json -Depth 6 | & $velto --port $port set_parameter -
 - **Trust.** A successful match includes `format`, `class_id`, `plugin_version` and a `registry_sha256` pin for the verified index. The operator supplies the match file and store locally. All connected native API clients share that session access. [Scripts](automation.md) require additional permissions. Every call rechecks the store. A changed, busy or damaged registry leaves only read-only standard `mix` with a `fallback` reason until the original index is available again. Rematch and restart for a new index. An invalid startup match fails before serving requests. Opening or reloading a valid project clears bindings.
 - **History and errors.** Each changed write or single-instance batch passes through [snapshot verification and shared undo](plugin-history.md). Previews write no blobs. Unchanged values preserve redo. Invalid values or unsupported fields return `invalid`, absent grants or bindings return `denied`, stale revisions return `conflict` and unavailable state resources return `io`. Malformed requests can fail decoding with `bad_request`.
 
-The [adapter boundary](../engine/src/session/plugin_history/parameters.rs) accepts field access from an explicitly bound history adapter. A future bridge must independently authorize the runtime, verify the discovered module and class, and provide reversible reads and edits of a detached snapshot. The fixture format applies only to this example. No real VST state, vendor format, handler or GUI automation is implemented.
+The [adapter boundary](../engine/src/session/plugin_history/parameters.rs) accepts field access from an explicitly bound history adapter. The fixture format applies only to this example. The [offline mapping runtime](adapter-runtime.md) uses a separate simulated device. Neither format authorizes a native module, vendor program or GUI automation.
 
 ## Disable, update, enable and revoke
 

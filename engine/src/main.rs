@@ -170,8 +170,9 @@ fn run() -> Result<(), String> {
     let mut allow_audio_input = false;
     let mut vst3_dirs = Vec::new();
     let mut adapter_fixtures = Vec::new();
+    let mut adapter_plans = Vec::new();
     let mut midi_ports = vec![];
-    const USAGE: &str = "velto-engine <project.velto> [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input] [--allow-midi ID]... [--vst3-dir directory]... [--adapter-fixture store match.json]...\nvelto-engine --list-midi-ports";
+    const USAGE: &str = "velto-engine <project.velto> [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input] [--allow-midi ID]... [--vst3-dir directory]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256]...\nvelto-engine --list-midi-ports";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -186,6 +187,11 @@ fn run() -> Result<(), String> {
                     .ok_or(USAGE)?
             }
             "--actions" => actions = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            "--adapter-runtime" => adapter_plans.push((
+                PathBuf::from(args.next().ok_or(USAGE)?),
+                PathBuf::from(args.next().ok_or(USAGE)?),
+                args.next().ok_or(USAGE)?,
+            )),
             "--adapter-fixture" => adapter_fixtures.push((
                 PathBuf::from(args.next().ok_or(USAGE)?),
                 PathBuf::from(args.next().ok_or(USAGE)?),
@@ -232,6 +238,9 @@ fn run() -> Result<(), String> {
     session.allow_audio_input(allow_audio_input);
     for (store, result) in adapter_fixtures {
         session.bind_adapter_fixture(store, &result)?;
+    }
+    for (store, plan, pin) in adapter_plans {
+        session.bind_adapter_runtime(store, &plan, &pin)?;
     }
     if let Some(path) = actions {
         session.trust_actions(path)?;
