@@ -34,6 +34,7 @@ pub struct Parameter {
 }
 
 pub enum ReadQuery {
+    Keymaps(crate::api::KeymapQuery),
     Parameter(Parameter),
     MediaPeaks(crate::model::media::PeakQuery),
     Resources(Resources),
@@ -73,12 +74,15 @@ pub(super) fn exchange(
         if line.len() > 4096
             && !matches!(
                 rpc["method"].as_str(),
-                Some("curve/transform" | "curve/import" | "curve/export")
+                Some("curve/transform" | "curve/import" | "curve/export" | "keyboard/keymaps")
             )
         {
             return Ok(line);
         }
         let query = match rpc["method"].as_str() {
+            Some("keyboard/keymaps") => {
+                ReadQuery::Keymaps(serde_json::from_value(rpc["params"].take())?)
+            }
             Some("parameter/get") => {
                 ReadQuery::Parameter(serde_json::from_value(rpc["params"].take())?)
             }

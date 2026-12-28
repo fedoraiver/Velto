@@ -129,6 +129,8 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "save_template"
                 | "new_from_template"
                 | "get_settings"
+                | "get_keymaps"
+                | "set_keymap"
                 | "list_audio_devices"
                 | "configure_audio"
                 | "set_audio_input"
@@ -190,6 +192,8 @@ pub(in crate::session) fn builtin() -> Catalog {
             "new_project" | "open_project" | "save_copy" | "collect_project" | "export_midi"
             | "export_curve" => ("File", "files.write", "external"),
             "set_settings" => ("Settings", "settings.write", "external"),
+            "get_keymaps" => ("Keyboard", "ui.read", "none"),
+            "set_keymap" => ("Keyboard", "keyboard.write", "external"),
             "list_audio_devices" => ("Audio", "devices.read", "none"),
             "configure_audio" => ("Audio", "devices.write", "external"),
             "set_audio_input" => ("Audio", "audio.input", "session"),
@@ -246,7 +250,8 @@ pub(in crate::session) fn builtin() -> Catalog {
             ],
             _ => vec![permission],
         };
-        let info = json!({"id":id,"name":op,"kind":"builtin","handler":op,"category":category,"description":tool["description"],"inputSchema":tool["inputSchema"],"when":"","permissions":permissions,"undo":undo,"expose_to_mcp":true});
+        let handler = if op == "set_keymap" { "keyboard" } else { op };
+        let info = json!({"id":id,"name":op,"kind":"builtin","handler":handler,"category":category,"description":tool["description"],"inputSchema":tool["inputSchema"],"when":"","permissions":permissions,"undo":undo,"expose_to_mcp":true});
         entries.insert(
             id,
             Action {

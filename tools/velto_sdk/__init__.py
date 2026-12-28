@@ -59,7 +59,7 @@ class Snapshot(Mapping):
 def _read(method, params):
     request = dict(jsonrpc="2.0", id=2, method=method, params=params)
     wire = json.dumps(request, allow_nan=False, default=_snapshot_fields).encode()
-    limit = 1024 * 1024 if method in ("curve/import", "curve/export", "curve/transform") else 4096
+    limit = 1024 * 1024 if method in ("curve/import", "curve/export", "curve/transform", "keyboard/keymaps") else 4096
     if len(wire) > limit:
         raise ValueError(f"Script query exceeds {limit} bytes")
     # Regular stdout is captured for logs during run().
@@ -176,6 +176,15 @@ class Keyboard(Snapshot):
     def __init__(self, fields, actions):
         super().__init__(fields)
         object.__setattr__(self, "_actions", actions)
+
+    def get_keymaps(self, **query):
+        """Read or preview local presets with ui.read. No command is executed."""
+        return _read("keyboard/keymaps", query)
+
+    def set_keymap(self, settings_version, action, **fields):
+        """Queue one version-checked change with keyboard.write."""
+        self._actions.invoke("velto.set_keymap", settings_version=settings_version,
+                             change=dict(action=action, **fields))
 
     def activate_layer(self, layer):
         """Replace this window's stack. Use 'default' to clear it."""

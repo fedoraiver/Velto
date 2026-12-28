@@ -24,6 +24,7 @@ fn fixture() -> (tempfile::TempDir, Session) {
 
 fn configure(s: &mut Session, enabled: bool, keep: u16) -> Outcome<Value> {
     s.execute(Command::SetSettings {
+        settings_version: None,
         language: None,
         desktop: None,
         backups: Some(BackupSettings {

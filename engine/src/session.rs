@@ -793,6 +793,8 @@ impl Session {
                 return self.set_audio_input(armed, input, track, monitor, client);
             }
             GetSettings {} => return Ok(self.settings.describe()),
+            GetKeymaps(query) => return self.get_keymaps(query, client == "mcp"),
+            SetKeymap(write) => return self.set_keymap(write, client == "mcp"),
             OpenProject { revision, path } => {
                 self.project_file(revision, path, files::Action::Open)?
             }
@@ -822,17 +824,24 @@ impl Session {
                 self.project_file(revision, path, files::Action::Template(id))?
             }
             SetSettings {
+                settings_version,
                 language,
-                desktop,
+                mut desktop,
                 backups,
             } => {
                 if language.is_none() && desktop.is_none() && backups.is_none() {
                     return Err(invalid("Specify language, desktop or backups"));
                 }
-                if client == "mcp"
-                    && let Some(desktop) = &desktop
-                {
-                    self.check_controller_actions(desktop)?;
+                if let Some(version) = settings_version.as_deref() {
+                    self.settings
+                        .check_version(version)
+                        .map_err(|e| ("conflict", e))?;
+                }
+                if let Some(desktop) = &mut desktop {
+                    self.prepare_keymaps(desktop, settings_version.is_some(), client == "mcp")?;
+                    if client == "mcp" {
+                        self.check_controller_actions(desktop)?;
+                    }
                 }
                 self.settings
                     .update(language, desktop, backups, None)

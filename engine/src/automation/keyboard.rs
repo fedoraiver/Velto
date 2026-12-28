@@ -128,6 +128,13 @@ impl Session {
         window: Option<&str>,
         calls: &[Value],
     ) -> Outcome<Value> {
+        if calls.iter().any(|call| call["id"] == "velto.set_keymap") {
+            if calls.len() != 1 {
+                return Err(invalid("Send one keymap change per settings_version."));
+            }
+            let write = decode(&calls[0]["arguments"])?;
+            return self.command_events(Command::SetKeymap(write), cause);
+        }
         let mut desktop = self
             .settings
             .desktop()
@@ -244,6 +251,7 @@ impl Session {
         if !changes.is_empty() {
             self.command_events(
                 Command::SetSettings {
+                    settings_version: self.settings.version().map(str::to_owned),
                     language: None,
                     desktop: Some(desktop),
                     backups: None,

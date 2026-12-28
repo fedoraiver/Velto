@@ -297,6 +297,12 @@ pub(super) fn serve(
         let latest = session.automation.cursor;
         let q = match request.query {
             ReadQuery::Events(q) => q,
+            ReadQuery::Keymaps(q) => {
+                if !has(info, "ui.read") {
+                    return Err(denied());
+                }
+                return session.get_keymaps(q, false);
+            }
             method => {
                 if !has(info, "project.read") {
                     return Err(denied());
@@ -355,7 +361,7 @@ pub(super) fn serve(
                         }
                         curve_io::export_text(p, doc.revision, &q)
                     }
-                    ReadQuery::Events(_) => unreachable!(),
+                    ReadQuery::Events(_) | ReadQuery::Keymaps(_) => unreachable!(),
                 }
                 .map_err(invalid);
             }
@@ -434,6 +440,7 @@ impl Session {
             RetryExport { .. } => "retry_export",
             ExportMidi { .. } => "export_midi",
             SetSettings { .. } => "set_settings",
+            SetKeymap(_) => "set_keymap",
             ConfigureAudio { .. } => "configure_audio",
             _ => return self.execute_from(cmd, source),
         };
@@ -475,7 +482,10 @@ impl Session {
             ExportMidi { .. } => Some(json!({"format":"midi"})),
             _ => None,
         };
-        let settings = matches!(cmd, SetSettings { .. } | ConfigureAudio { .. });
+        let settings = matches!(
+            cmd,
+            SetSettings { .. } | SetKeymap(_) | ConfigureAudio { .. }
+        );
         let transport = matches!(
             cmd,
             Play {} | Stop {} | Pause {} | Loop { .. } | SetTransport { .. } | Seek { .. }
