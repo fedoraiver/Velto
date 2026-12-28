@@ -96,9 +96,17 @@ pub fn copy_source(
     from: &Path,
     to: &Path,
 ) -> Result<String, String> {
+    map_media(project, source, |path| media::for_copy(from, to, path))
+}
+
+pub(crate) fn map_media(
+    project: &Project,
+    source: &str,
+    map: impl Fn(&str) -> Result<Option<String>, String>,
+) -> Result<String, String> {
     let mut text = Text::new(source, project);
     for m in &project.media {
-        if let Some(path) = media::for_copy(from, to, &m.path)? {
+        if let Some(path) = map(&m.path)? {
             replace(&mut text, m, Some(&path), None);
         }
     }

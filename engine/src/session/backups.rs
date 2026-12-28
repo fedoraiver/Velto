@@ -67,7 +67,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn windows_alias(name: &std::ffi::OsStr) -> bool {
+pub(super) fn windows_alias(name: &std::ffi::OsStr) -> bool {
     let name = name.to_string_lossy();
     let stem = name
         .split('.')

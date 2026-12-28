@@ -113,6 +113,25 @@ test("media page requests pin both revision and preparation generation", async t
   client.close();
 });
 
+test("collect_project previews and confirms only the reviewed folder and revision", async t => {
+  const { client, socket } = await socketFixture(t);
+  const path = "Road copy", revision = 9;
+  const plan = { path, revision, preview_id: "plan", project: "Road copy/project.velto",
+    created: false, files: [], media_bytes: 0 };
+  const preview = client.collectProject(revision, { path, revision: 0 });
+  await Promise.resolve();
+  assert.deepEqual(socket.sent.shift(), { op: "collect_project", path, revision });
+  socket.reply(JSON.stringify({ ok: true, result: plan }));
+  const { preview_id } = await preview;
+  const commit = client.collectProject(revision, { path, preview_id });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(socket.sent.shift(), { op: "collect_project", path, revision, preview_id });
+  socket.reply(JSON.stringify({ ok: true, result: { ...plan, created: true, project_id: "p_new" } }));
+  assert.equal((await commit).project_id, "p_new");
+  await assert.rejects(client.collectProject(revision, { op: "undo", path }), TypeError);
+  client.close();
+});
+
 test("media preparation uses the declared path and keeps session and clip state separate", async t => {
   const { client, socket } = await socketFixture(t);
   const source = { id: "voice", path: "takes/./Lead Part.mock", prepared: false };

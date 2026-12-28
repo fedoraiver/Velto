@@ -497,6 +497,14 @@ pub enum Command {
     )]
     SaveCopy { revision: u64, path: String },
     #[schemars(
+        description = "Preview a portable copy in a new local folder (relative to the project or absolute). Check all current and retained WAV/AIFF files under --media-dir and return files, media_bytes and preview_id without writing. Repeat with the same revision, path and preview_id to create project.velto with a fresh ID, Media and the resource pool. Never overwrite, switch projects or change undo history."
+    )]
+    CollectProject {
+        revision: u64,
+        path: String,
+        preview_id: Option<String>,
+    },
+    #[schemars(
         description = "List local automatic backups across projects, newest first, including the original file, project ID, revision and creation time in Unix milliseconds. No project changes."
     )]
     ListBackups {},

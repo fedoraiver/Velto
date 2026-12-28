@@ -168,11 +168,14 @@ impl eframe::App for Application {
         if s.offline.is_none() {
             if let Some(cmd) = request {
                 let preparing = cmd["op"] == "prepare_media";
+                let collecting = cmd["op"] == "collect_project";
                 if let Err(e) = self.remote.send(cmd) {
                     s.resources.cancel_review();
                     s.fail(e);
                 } else if preparing {
                     s.preparation.busy = true;
+                } else if collecting {
+                    s.collecting = true;
                 }
             }
             if let Some(cmd) = s.preparation.take_request()
@@ -257,6 +260,8 @@ struct Studio {
     error: bool,
     file_action: Option<Action>,
     file_path: String,
+    collection: Option<Value>,
+    collecting: bool,
     exports: exports::Dialog,
     template_ids: Option<Vec<String>>,
     backups: Option<Vec<velto_protocol::BackupInfo>>,
@@ -326,6 +331,8 @@ impl Studio {
                 Event::MidiRead(at, reply) => self.controller.receive(at, reply),
                 Event::Offline(msg) => {
                     self.canvas.waveforms = Default::default();
+                    self.collecting = false;
+                    self.collection = None;
                     self.playhead = Default::default();
                     self.settings.plugins = Default::default();
                     self.settings.devices = Default::default();
@@ -392,6 +399,24 @@ impl Studio {
                 Event::MediaQuery(reply) => self.preparation.receive(&reply),
                 Event::MediaPeaks(ticket, page) => self.canvas.waveforms.receive(ticket, page),
                 Event::Response(op, reply) => {
+                    if op == "collect_project" {
+                        self.collecting = false;
+                    }
+                    if op == "collect_project" && self.file_action == Some(Action::Collect) {
+                        let result = &reply["result"];
+                        if reply["ok"] != true {
+                            self.collection = None;
+                        } else if result["revision"] == self.file_revision
+                            && result["path"] == self.file_path.trim()
+                        {
+                            if result["created"] == true {
+                                self.file_action = None;
+                                self.collection = None;
+                            } else if result["preview_id"].is_string() {
+                                self.collection = Some(result.clone());
+                            }
+                        }
+                    }
                     if op == "prepare_media" {
                         self.preparation.completed(&reply);
                         if reply["ok"] == true {
@@ -448,6 +473,12 @@ impl Studio {
                         tr(self.settings.zh, "Valid project")
                     } else if op == "save_template" {
                         tr(self.settings.zh, "Template saved")
+                    } else if op == "collect_project" && reply["result"]["created"] == true {
+                        format!(
+                            "{}  {}",
+                            tr(self.settings.zh, "Portable project saved"),
+                            reply["result"]["project"].as_str().unwrap_or_default()
+                        )
                     } else if op == "recover_backup" {
                         format!(
                             "{}  {}",

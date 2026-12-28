@@ -213,10 +213,11 @@ impl Studio {
                     json!({"op":"edit_clip","action":"add","revision":rev,"track":s.track.as_ref()?,"start":start}),
                 );
             }
-            New | Open | Copy | Export | ImportMidi | ExportMidi | SaveTemplate
+            New | Open | Copy | Collect | Export | ImportMidi | ExportMidi | SaveTemplate
             | NewFromTemplate | RecoverBackup => {
                 self.file_action = Some(action);
                 self.file_path.clear();
+                self.collection = None;
                 self.file_revision = rev;
                 self.file_id.clear();
                 self.template_ids = None;
@@ -326,6 +327,7 @@ impl Studio {
                     NewFromTemplate,
                     Open,
                     Copy,
+                    Collect,
                     RecoverBackup,
                     SaveTemplate,
                     PersistProjectId,
@@ -460,6 +462,7 @@ impl Studio {
             NewFromTemplate => ("new_from_template", "velto"),
             SaveTemplate => ("save_template", ""),
             Copy => ("save_copy", "velto"),
+            Collect => ("collect_project", ""),
             RecoverBackup => ("recover_backup", "velto"),
             ImportMidi => ("import_midi", "mid"),
             ExportMidi => ("export_midi", "mid"),
@@ -470,9 +473,10 @@ impl Studio {
         let mut open = true;
         let mut request = None;
         let template = matches!(a, SaveTemplate | NewFromTemplate);
-        let dirty = (template || matches!(a, New | Open | ImportMidi)) && self.draft.dirty;
+        let dirty =
+            (template || matches!(a, New | Open | ImportMidi | Collect)) && self.draft.dirty;
         let needs_id = template || a == RecoverBackup;
-        let stale = needs_id && doc.revision != self.file_revision;
+        let stale = (needs_id || a == Collect) && doc.revision != self.file_revision;
         let mut submitted = false;
         egui::Window::new(t(a.name()))
             .id(Id::new("files"))
@@ -535,6 +539,9 @@ impl Studio {
                         }
                     }
                 }
+                if a == Collect {
+                    ui.label(t("Choose a new folder. The copy includes unused and protected versions. All media must be in approved --media-dir folders."));
+                }
                 ui.label(t(if a == SaveTemplate {
                     "Template name"
                 } else {
@@ -545,14 +552,24 @@ impl Studio {
                         widgets::text_field(ui, TextEdit::singleline(&mut self.file_id));
                         return;
                     }
-                    widgets::text_field(
+                    let hint = if a == Collect { t("New folder") } else { format!("name.{ext}") };
+                    if widgets::text_field(
                         ui,
                         TextEdit::singleline(&mut self.file_path)
-                            .hint_text(format!("name.{ext}"))
+                            .hint_text(hint)
                             .desired_width(ui.available_width() - 88.),
-                    );
+                    ).changed() {
+                        self.collection = None;
+                    }
                     #[cfg(windows)]
                     if ui.button(t("Browse")).clicked() {
+                        if a == Collect {
+                            if let Some(parent) = rfd::FileDialog::new().pick_folder() {
+                                self.file_path = parent.join(t("New folder")).to_string_lossy().into_owned();
+                                self.collection = None;
+                            }
+                            return;
+                        }
                         let mut dialog = rfd::FileDialog::new().add_filter(
                             ext,
                             if ext == "mid" {
@@ -573,6 +590,18 @@ impl Studio {
                         }
                     }
                 });
+                if a == Collect && let Some(plan) = &self.collection {
+                    ui.separator();
+                    ui.label(plan["project"].as_str().unwrap_or_default());
+                    if let Some(files) = plan["files"].as_array() {
+                        ui.strong(format!("{} {} · {} {}", files.len(), t("media files"), plan["media_bytes"], t("bytes")));
+                        ScrollArea::vertical().max_height(180.).show(ui, |ui| {
+                            for file in files {
+                                ui.label(format!("{} → {}", file["source"].as_str().unwrap_or_default(), file["path"].as_str().unwrap_or_default()));
+                            }
+                        });
+                    }
+                }
                 if a == ImportMidi {
                     if let Some(track) = &self.state.track {
                         let beat = self.state.beat;
@@ -608,18 +637,24 @@ impl Studio {
                 } else if dirty {
                     ui.colored_label(
                         self.desktop.theme.warning,
-                        t(if a == SaveTemplate {
+                        t(if matches!(a, SaveTemplate | Collect) {
                             "Save or discard the source draft first."
                         } else {
                             "Save or discard the source draft before switching."
                         }),
                     );
                 }
+                if a == Collect && self.collecting {
+                    ui.spinner();
+                }
                 let ready = !dirty
+                    && (a != Collect || !self.collecting)
                     && !stale
                     && (a == SaveTemplate || !self.file_path.trim().is_empty())
                     && (!needs_id || !self.file_id.trim().is_empty());
                 let submit = match a {
+                    Collect if self.collection.is_none() => "Preview",
+                    Collect => "Save portable copy",
                     ImportMidi => "Replace arrangement",
                     SaveTemplate => "Save template",
                     NewFromTemplate => "Create project",
@@ -634,11 +669,14 @@ impl Studio {
                     if needs_id {
                         value["id"] = json!(self.file_id.trim());
                     }
+                    if a == Collect && let Some(plan) = &self.collection {
+                        value["preview_id"] = plan["preview_id"].clone();
+                    }
                     if a != ExportMidi {
                         value["revision"] = json!(doc.revision);
                     }
                     request = Some(value);
-                    submitted = true;
+                    submitted = a != Collect;
                 }
             });
         if !open || submitted || ctx.input(|i| i.key_pressed(Key::Escape)) {

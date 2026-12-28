@@ -122,6 +122,7 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "open_project"
                 | "new_project"
                 | "save_copy"
+                | "collect_project"
                 | "list_backups"
                 | "recover_backup"
                 | "list_templates"
@@ -186,9 +187,8 @@ pub(in crate::session) fn builtin() -> Catalog {
             "export_wav" | "queue_exports" | "cancel_export" | "retry_export" => {
                 ("File", "exports.write", "external")
             }
-            "new_project" | "open_project" | "save_copy" | "export_midi" | "export_curve" => {
-                ("File", "files.write", "external")
-            }
+            "new_project" | "open_project" | "save_copy" | "collect_project" | "export_midi"
+            | "export_curve" => ("File", "files.write", "external"),
             "set_settings" => ("Settings", "settings.write", "external"),
             "list_audio_devices" => ("Audio", "devices.read", "none"),
             "configure_audio" => ("Audio", "devices.write", "external"),
@@ -215,6 +215,14 @@ pub(in crate::session) fn builtin() -> Catalog {
             "prepare_media" | "read_media_peaks" => {
                 vec![permission, "project.read", "files.read", "actions.invoke"]
             }
+            "collect_project" => vec![
+                permission,
+                "project.read",
+                "media.read",
+                "plugins.read",
+                "files.read",
+                "actions.invoke",
+            ],
             "thaw_track" => vec![permission, "project.read", "actions.invoke"],
             "consolidate" | "freeze_track" => vec![
                 permission,

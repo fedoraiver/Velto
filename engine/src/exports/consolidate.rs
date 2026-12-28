@@ -71,7 +71,7 @@ impl Session {
         if self
             .resource_pool()?
             .media_paths()
-            .any(|p| path_key(p) == key)
+            .any(|p| media::anchored(&self.path, p).is_ok_and(|p| path_key(&p) == key))
             || target.try_exists().map_err(io_error)?
         {
             return Err(invalid("Choose a new WAV path unused by existing media."));

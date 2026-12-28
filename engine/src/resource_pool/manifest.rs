@@ -14,6 +14,7 @@ use tempfile::NamedTempFile;
 
 const MAX_INDEX: u64 = 64 * 1024 * 1024;
 const FORMAT: u32 = 1;
+const PORTABLE: u32 = 2;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -55,6 +56,7 @@ fn unique_entries<'de, D: serde::Deserializer<'de>>(
 
 pub(super) struct Manifest {
     pub(super) store: Store,
+    pub(super) portable: bool,
     owner: String,
     pub(super) original: Option<Vec<u8>>,
     pub(super) entries: BTreeMap<String, Entry>,
@@ -82,6 +84,7 @@ impl Manifest {
     pub(super) fn open(path: &Path, project: &Project) -> io::Result<Self> {
         let mut file = Self {
             store: Store::beside(path),
+            portable: false,
             owner: owner(path, project),
             original: None,
             entries: BTreeMap::new(),
@@ -89,9 +92,13 @@ impl Manifest {
         if let Some(bytes) = file.read()? {
             let index: Index = serde_json::from_slice(&bytes)
                 .map_err(|e| invalid(format!("Invalid resource pool: {e}")))?;
-            if index.format != FORMAT
+            file.portable = index.format == PORTABLE;
+            if !matches!(index.format, FORMAT | PORTABLE)
                 || index.owner != file.owner
-                || index.entries.iter().any(|(id, entry)| !entry.valid_for(id))
+                || index
+                    .entries
+                    .iter()
+                    .any(|(id, entry)| !entry.valid_for(id, file.portable))
             {
                 return Err(invalid("Unsupported or inconsistent resource pool."));
             }
@@ -163,7 +170,7 @@ impl Manifest {
 
     pub(super) fn encode(&mut self) -> io::Result<Vec<u8>> {
         let index = Index {
-            format: FORMAT,
+            format: if self.portable { PORTABLE } else { FORMAT },
             owner: self.owner.clone(),
             entries: std::mem::take(&mut self.entries),
         };

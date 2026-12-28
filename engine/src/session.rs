@@ -4,6 +4,8 @@ mod audio_recording;
 mod automation;
 #[path = "session/backups.rs"]
 mod backups;
+#[path = "session/collect.rs"]
+mod collect;
 #[path = "session/count_in.rs"]
 mod count_in;
 #[path = "session/curve_io.rs"]
@@ -793,6 +795,13 @@ impl Session {
             }
             SaveCopy { revision, path } => {
                 self.project_file(revision, path, files::Action::Copy)?
+            }
+            CollectProject {
+                revision,
+                path,
+                preview_id,
+            } => {
+                return self.collect_project(revision, &path, preview_id.as_deref());
             }
             ListBackups {} => return self.list_backups(),
             RecoverBackup { revision, id, path } => {
