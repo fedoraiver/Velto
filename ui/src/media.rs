@@ -1,4 +1,10 @@
-//! Project media in the Browser. File checks are explicit, revision-bound requests.
+//! Reference management and non-destructive placement edits. Only the engine checks files.
+mod edit;
+mod inspector;
+#[cfg(test)]
+pub(crate) mod tests;
+pub(crate) use edit::{Editor, Target, output_seconds};
+
 use crate::tr;
 use egui::*;
 use serde_json::{Value, json};
@@ -11,6 +17,15 @@ pub(super) struct Browser {
     source: Option<String>,
     path: String,
     states: HashMap<String, String>,
+    bound: Bound,
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Bound {
+    #[default]
+    Unknown,
+    Seconds(f64),
+    Frames(u64, u32),
 }
 
 impl Browser {
@@ -30,12 +45,18 @@ impl Browser {
     fn request(&self, project: &Project, status: &Status) -> Option<Value> {
         let track = status.track.as_deref()?;
         let revision = self.revision?;
-        let place = |id: &str| {
-            json!({"op":"edit_clip","action":"add","track":track,
-            "media_id":id,"start":status.beat})
+        let place = |id: &str, bound: Option<f64>| {
+            let mut command = json!({"op":"edit_clip","action":"add","track":track,
+            "media_id":id,"start":status.beat});
+            let remaining = project.seconds_at(project.beats()) - project.seconds_at(status.beat);
+            if bound.is_some_and(|n| n > remaining) {
+                command["duration_seconds"] = json!(remaining);
+            }
+            command
         };
         if let Some(id) = &self.source {
-            let mut edit = place(id);
+            let source = project.media.iter().find(|source| &source.id == id)?;
+            let mut edit = place(id, source.duration_seconds);
             edit["revision"] = json!(revision);
             return Some(edit);
         }
@@ -48,10 +69,20 @@ impl Browser {
         let id = (revision..)
             .map(|i| format!("media{i}"))
             .find(|id| !ids.contains(id))?;
-        Some(json!({"op":"transaction","revision":revision,"edits":[
-            {"op":"edit_media","action":"add","id":id,"path":self.path},
-            place(&id)
-        ]}))
+        let mut add = json!({"op":"edit_media","action":"add","id":id,"path":self.path});
+        let duration = match self.bound {
+            Bound::Unknown => None,
+            Bound::Seconds(n) => {
+                add["duration_seconds"] = json!(n);
+                Some(n)
+            }
+            Bound::Frames(count, rate) => {
+                add["frames"] = json!(count);
+                add["sample_rate"] = json!(rate);
+                Some(count as f64 / f64::from(rate))
+            }
+        };
+        Some(json!({"op":"transaction","revision":revision,"edits":[add,place(&id,duration)]}))
     }
 
     fn label(&self, zh: bool, id: &str) -> String {
@@ -77,6 +108,7 @@ impl Browser {
         if self.revision != Some(doc.revision) {
             self.revision = Some(doc.revision);
             self.states.clear();
+            self.bound = Bound::Unknown;
             self.source = p
                 .tracks
                 .iter()
@@ -106,8 +138,33 @@ impl Browser {
             let selected = p.media.iter().find(|m| Some(&m.id) == self.source.as_ref());
             if previous != self.source {
                 self.path = selected.map_or(String::new(), |m| m.path.clone());
+                self.bound = Bound::Unknown;
             }
             ui.add(TextEdit::singleline(&mut self.path).hint_text(text("Media path")).desired_width(f32::INFINITY));
+            if selected.is_none() {
+                ui.horizontal_wrapped(|ui| {
+                    let label = match self.bound {
+                        Bound::Unknown => "Unknown length",
+                        Bound::Seconds(_) => "Source length (s)",
+                        Bound::Frames(..) => "Source frames",
+                    };
+                    ComboBox::from_id_salt("source_bound").selected_text(text(label)).show_ui(ui,|ui| {
+                        for (name,bound) in [("Unknown length",Bound::Unknown),("Source length (s)",Bound::Seconds(1.)),("Source frames",Bound::Frames(48000,48000))] {
+                            if ui.selectable_label(name==label,text(name)).clicked() && name!=label {
+                                self.bound=bound;
+                            }
+                        }
+                    });
+                    match &mut self.bound {
+                        Bound::Unknown => {},
+                        Bound::Seconds(n) => {ui.add(DragValue::new(n).range(f64::EPSILON..=f64::MAX).speed(0.01).max_decimals(8).suffix(" s"));},
+                        Bound::Frames(count,rate) => {
+                            ui.add(DragValue::new(count).range(1..=((1_u64<<52)-1))).on_hover_text(text("Source frames"));
+                            ui.add(DragValue::new(rate).range(1..=768000).suffix(" Hz")).on_hover_text("1 … 768000 Hz");
+                        }
+                    }
+                });
+            }
             ui.horizontal_wrapped(|ui| {
                 #[cfg(windows)]
                 if ui.small_button(text("Browse…")).clicked()
@@ -128,7 +185,7 @@ impl Browser {
             ui.horizontal_wrapped(|ui| {
                 if let Some(source) = selected {
                     if self.path != source.path {
-                        if ui.add_enabled(!self.path.trim().is_empty(), Button::new(text("Relink all uses"))).clicked() {
+                        if ui.add_enabled(doc.error.is_none() && !self.path.trim().is_empty(), Button::new(text("Relink all uses"))).clicked() {
                             request = Some(json!({"op":"edit_media","action":"relink","id":source.id,
                                 "path":self.path,"revision":doc.revision}));
                         }
@@ -143,60 +200,16 @@ impl Browser {
                     }
                 }
                 let label = if selected.is_some() { "Place at playhead" } else { "Add at playhead" };
-                if ui.add_enabled(!self.path.trim().is_empty() && status.track.is_some() && status.beat < p.beats(),
+                if ui.add_enabled(doc.error.is_none() && !self.path.trim().is_empty() && status.track.is_some() && status.beat < p.beats(),
                     Button::new(text(label))).on_hover_text(text("Place a silent media clip on the selected track")).clicked() {
                     request = self.request(p,status);
+                }
+                if selected.is_none() && !self.path.is_empty() && ui.small_button(text("Cancel")).clicked() {
+                    self.path.clear();
+                    self.bound = Bound::Unknown;
                 }
             });
         });
         request
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn browser_links_and_places_once_and_rejects_stale_checks() {
-        let doc: Document = serde_json::from_value(json!({
-            "revision":8,"file":"demo.velto","source":"",
-            "project":{"id":"demo","id_persisted":true,"title":"Demo","tempo":120.,
-            "meter":[4,4],"bars":8,"sections":[],"tracks":[],
-            "media":[{"id":"media1","line":6,"path":"old.mock"}]}
-        }))
-        .unwrap();
-        let p = doc.project.as_ref().unwrap();
-        let status = Status {
-            track: Some("keys".into()),
-            beat: 3.,
-            ..Default::default()
-        };
-        let mut browser = Browser::default();
-        let ctx = Context::default();
-        let mut output = ctx.run_ui(RawInput::default(), |ui| {
-            assert!(browser.draw(ui, &doc, &status, false).is_none());
-        });
-        output.textures_delta.clear();
-        assert!(browser.request(p, &status).is_none());
-        browser.path = "new.mock".into();
-        assert_eq!(
-            browser.request(p, &status).unwrap(),
-            json!({"op":"transaction","revision":8,"edits":[
-                {"op":"edit_media","action":"add","id":"media8","path":"new.mock"},
-                {"op":"edit_clip","action":"add","track":"keys","start":3.,"media_id":"media8"}
-            ]})
-        );
-        browser.receive(&json!({"revision":8,"items":[{"id":"media1","state":"missing"}]}));
-        browser.receive(&json!({"revision":7,"items":[{"id":"media1","state":"available"}]}));
-        assert_eq!(browser.label(false, "media1"), "media1 · Missing");
-        browser.source = Some("media1".into());
-        assert_eq!(browser.request(p, &status).unwrap()["media_id"], "media1");
-        browser.source = None;
-        browser.revision = Some(10);
-        assert_eq!(
-            browser.request(p, &status).unwrap()["edits"][0]["id"],
-            "media10"
-        );
     }
 }

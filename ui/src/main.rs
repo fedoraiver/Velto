@@ -160,6 +160,11 @@ impl eframe::App for Application {
                 s.fail(e);
             }
             s.midi_frame(ui.ctx(), &self.remote);
+            if let Some((ticket, cmd)) = s.clip_editor.take_preview()
+                && let Err(e) = self.remote.media_preview(ticket, cmd)
+            {
+                s.clip_editor.fail(e);
+            }
             if let Some((ticket, cmd)) = s.resources.take_request()
                 && let Err(e) = self.remote.resources(ticket, cmd)
             {
@@ -189,6 +194,7 @@ struct Studio {
     tap: tap_tempo::Preview,
     time_map: Option<time_map::Editor>,
     media: media::Browser,
+    clip_editor: media::Editor,
     resources: resources::Manager,
     focus: Option<Panel>,
     views: Vec<Value>,
@@ -278,6 +284,7 @@ impl Studio {
                     self.settings.plugins = Default::default();
                     self.settings.devices = Default::default();
                     self.media = Default::default();
+                    self.clip_editor.cancel();
                     self.controller = Default::default();
                     self.settings.learn.cancel();
                     self.resources = Default::default();
@@ -294,11 +301,13 @@ impl Studio {
                     self.state = *status;
                     if let Some(doc) = doc {
                         if self.doc.as_ref().is_some_and(|d| d.file != doc.file) {
+                            self.media = Default::default();
                             self.extensions.keyboard.reload();
                             self.extensions.clear_pending();
                             self.canvas = Canvas::default();
                             self.curves = curves::Editor::default();
                         }
+                        self.clip_editor.cancel();
                         self.draft.update(&doc);
                         self.doc = Some(doc);
                         self.error = false;
@@ -320,6 +329,7 @@ impl Studio {
                     }
                 }
                 Event::Resources(ticket, reply) => self.resources.receive(ticket, reply),
+                Event::MediaPreview(ticket, reply) => self.clip_editor.receive(ticket, reply),
                 Event::Response(op, reply) => {
                     if op == "edit_curves" && reply["ok"] != true {
                         self.curves.rejected(&reply);
@@ -734,7 +744,8 @@ impl Studio {
                             s,
                             zh,
                             &t,
-                            self.canvas.selected_note(doc, s),
+                            &self.canvas,
+                            &mut self.clip_editor,
                             sp,
                         ),
                         Panel::Browser => panels::browser(ui, doc, s, zh, &t, &mut self.media),

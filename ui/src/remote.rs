@@ -27,6 +27,7 @@ pub enum Event {
     MidiRead(Instant, Value),
     Snapshot(Option<Box<Document>>, Box<Status>),
     Response(String, Value),
+    MediaPreview(u64, Value),
     Resources(u64, Value),
     DeskSaved(Value),
     Offline(String),
@@ -37,6 +38,7 @@ pub enum Event {
 enum Destination {
     Command,
     Desktop,
+    MediaPreview(u64),
     Resources(u64),
     MidiRead(Instant),
 }
@@ -86,6 +88,11 @@ impl Remote {
     pub fn resources(&self, ticket: u64, request: Value) -> Result<(), String> {
         self.tx
             .try_send((request, Destination::Resources(ticket)))
+            .map_err(|_| "Request queue unavailable".to_string())
+    }
+    pub fn media_preview(&self, ticket: u64, request: Value) -> Result<(), String> {
+        self.tx
+            .try_send((request, Destination::MediaPreview(ticket)))
             .map_err(|_| "Request queue unavailable".to_string())
     }
     pub fn read_midi(&self, since: Option<u64>, at: Instant) -> bool {
@@ -217,6 +224,7 @@ fn connected(
                 let event = match destination {
                     Destination::Desktop => Event::DeskSaved(response),
                     Destination::Command => Event::Response(op, response),
+                    Destination::MediaPreview(ticket) => Event::MediaPreview(ticket, response),
                     Destination::Resources(ticket) => Event::Resources(ticket, response),
                     Destination::MidiRead(at) => Event::MidiRead(at, response),
                 };
