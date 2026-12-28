@@ -37,7 +37,7 @@
 | 本机偏好 | [settings.rs](../../engine/src/settings.rs) · `SettingsStore` | 独立于工程加载、监听和保存语言、桌面、设备和备份偏好，提供当前配置路径和错误信息。 |
 | 工程文件 | [files.rs](../../engine/src/files.rs)、[templates.rs](../../engine/src/templates.rs)、[backups.rs](../../engine/src/session/backups.rs) | 切换工程、保存独立副本、从模板新建工程、从快照恢复。 |
 | 资源管理器 | [resource_pool.rs](../../engine/src/resource_pool.rs)、[resources.rs](../../engine/src/session/resources.rs)、[purge.rs](../../engine/src/session/resources/purge.rs) | 保留版本，列出使用位置，复用或保护资源，校验清理预览。 |
-| 插件 | [discovery.rs](../../engine/src/plugins/discovery.rs)、[windows.rs](../../engine/src/plugins/windows.rs)、[plugin_history.rs](../../engine/src/session/plugin_history.rs) | 将发现和离线历史与[宿主工作进程](../../engine/src/plugins/host/mod.rs)及[编辑器授权](../../engine/src/session/plugin_editor.rs)分开处理。 |
+| 插件 | [discovery.rs](../../engine/src/plugins/discovery.rs)、[windows.rs](../../engine/src/plugins/windows.rs)、[CLAP 宿主](../../engine/src/plugins/host/clap/mod.rs)、[plugin_history.rs](../../engine/src/session/plugin_history.rs) | 将发现和离线历史与[宿主工作进程](../../engine/src/plugins/host/mod.rs)及[编辑器授权](../../engine/src/session/plugin_editor.rs)分开处理。 |
 
 ## 工作站窗口内部
 

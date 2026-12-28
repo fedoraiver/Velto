@@ -21,7 +21,7 @@
 
 - [音频图](ARCHITECTURE.zh.md)与[设备模块](../devices.zh.md)用 `cpal` 0.18.2 处理输入输出，用 `ringbuf` 构建有界队列，用 `triple_buffer` 交换播放计划和报告。引擎自带 [WAV 和 AIFF 写入器](../../engine/src/audio/export_format.rs)。
 - `midly` 处理 [MIDI 文件](../../engine/src/midi.rs)。`midir` 连接[已批准的端口](../midi-ports.zh.md)，在 Windows 上使用 WinRT 后端。[SVG 曲线导入](../../engine/src/session/curve_io/svg.rs)使用 `roxmltree` 和 `svgtypes`。
-- 在 Windows x64 上，引擎使用 `windows-sys` [发现 VST3 模块并扫描插件工厂](../plugin-discovery.zh.md)。可选的[插件处理器宿主](../plugin-host.zh.md)在独立进程中通过 C++ 桥接 SDK。
+- 在 Windows x64 上，引擎使用 `windows-sys` [查找 VST3 和 CLAP 模块](../plugin-discovery.zh.md)。两种格式都在独立的[宿主工作进程](../plugin-host.zh.md)中运行。VST3 需要 C++ SDK 桥接库，CLAP 由 Rust 工作进程直接处理。
 
 ## 从启动脚本到首帧
 
@@ -38,7 +38,7 @@ cargo build --workspace --locked
 
 ## 配置与开发工具
 
-启动脚本接受 `-Project`、`-Port` 和 `-Settings`。`-Actions` 指定受信清单，`-MidiPorts` 供用户批准端口，`-AllowAudioInput` 允许监听输入，`-AllowAudioRecording` 则同时允许输入和录音。传入的相对路径从调用目录解析，脚本根据自身位置查找随附示例与程序。关闭窗口后引擎仍在运行。在启动终端按 Ctrl+C 可以退出脚本并停止它启动的引擎。配置路径和超时请看[客户端连接](INTEGRATIONS.zh.md)。
+启动脚本接受 `-Project`、`-Port` 和 `-Settings`。`-Actions` 指定受信清单，`-MidiPorts` 供用户批准端口，`-AllowAudioInput` 允许监听输入，`-AllowAudioRecording` 则同时允许输入和录音。用 `-MediaDir` 授权素材访问，用 `-Vst3Dir` 或 `-ClapDir` 指定插件搜索目录。各项授权范围独立。传入的相对路径从调用目录解析，脚本根据自身位置查找随附示例与程序。关闭窗口后引擎仍在运行。在启动终端按 Ctrl+C 可以退出脚本并停止它启动的引擎。配置路径和超时请看[客户端连接](INTEGRATIONS.zh.md)。
 
 [Python 动作](../automation.zh.md)在独立的 Python 3.10 或更高版本进程中运行。[JavaScript SDK](../javascript.zh.md)使用 Node.js 22.13 及以上版本内置的 WebSocket，并附带 TypeScript 类型声明。桌面端本身无需这两种运行时。
 

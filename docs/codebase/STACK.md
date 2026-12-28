@@ -21,7 +21,7 @@ The [UI build script](../../ui/build.rs) uses `image` to resize icons and `winre
 
 - [Audio graph](ARCHITECTURE.md) and [devices](../devices.md) use `cpal` 0.18.2 for input and output, `ringbuf` for bounded queues and `triple_buffer` for playback plans and reports. The engine has its own [WAV and AIFF writer](../../engine/src/audio/export_format.rs).
 - `midly` handles [MIDI files](../../engine/src/midi.rs). `midir` connects [approved ports](../midi-ports.md) with the WinRT backend on Windows. [SVG curve import](../../engine/src/session/curve_io/svg.rs) uses `roxmltree` and `svgtypes`.
-- On Windows x64 the engine uses `windows-sys` for [VST3 discovery and factory scans](../plugin-discovery.md). The optional [processor host](../plugin-host.md) uses a C++ SDK bridge in a separate process.
+- On Windows x64 the engine uses `windows-sys` for [VST3 and CLAP discovery](../plugin-discovery.md). The [worker](../plugin-host.md) hosts both formats in a separate process. VST3 requires a C++ SDK bridge. The Rust worker handles CLAP directly.
 
 ## From the launcher to the first frame
 
@@ -38,7 +38,7 @@ cargo build --workspace --locked
 
 ## Configuration and development tools
 
-The launcher accepts `-Project`, `-Port`, and `-Settings`. Use `-Actions` for a trusted manifest, `-MidiPorts` to approve ports, `-AllowAudioInput` for input monitoring or `-AllowAudioRecording` for input and recording. Relative arguments resolve from the caller's directory. The launcher locates the bundled example and binaries from its own path. Closing the GUI leaves the engine running. Ctrl+C in the launch terminal ends the launcher and stops its engine. See [client connections](INTEGRATIONS.md) for settings paths and timeouts.
+The launcher accepts `-Project`, `-Port`, and `-Settings`. Use `-Actions` for a trusted manifest, `-MidiPorts` to approve ports, `-AllowAudioInput` for input monitoring or `-AllowAudioRecording` for input and recording. Use `-MediaDir` for media access and `-Vst3Dir` or `-ClapDir` for search folders. Each grant has a separate scope. Relative arguments resolve from the caller's directory. The launcher locates the bundled example and binaries from its own path. Closing the GUI leaves the engine running. Ctrl+C in the launch terminal ends the launcher and stops its engine. See [client connections](INTEGRATIONS.md) for settings paths and timeouts.
 
 [Python actions](../automation.md) run in separate Python 3.10+ processes. The [JavaScript SDK](../javascript.md) uses the built-in WebSocket in Node.js 22.13+ and includes TypeScript declarations. Both runtimes are optional for the desktop.
 
