@@ -171,7 +171,8 @@ fn mock_cc_sink_follows_linked_chain_seams_without_broadcasting_note_overrides()
     let mut lanes = compiler.tracks.remove("keys").unwrap().midi;
     assert!(!lanes.contains_key(&(1, Control::Cc(123))));
     lanes.retain(|key, _| *key == (1, Control::Cc(11)));
-    let events = Midi::compile(&mut compiler, lanes).unwrap();
+    let (events, bindings) = Midi::compile(&mut compiler, lanes, 1).unwrap();
+    assert!(bindings.contains_key(id.as_str()));
     let mut received = Vec::new();
     for (beat, offset) in [(4., 0), (5., 0), (6., 0), (7., 0), (8., 0), (8., 1)] {
         let at = frame(&p, beat) + offset;
