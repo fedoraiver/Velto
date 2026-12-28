@@ -321,3 +321,17 @@ fn transaction_preview_rollback_stale_revision_and_midi_guards() {
     );
     assert_eq!(fs::read_to_string(&s.path).unwrap(), "external change");
 }
+
+#[test]
+fn pattern_users_exclude_media_in_mixed_tracks() {
+    let (mut s, _dir) = fixture();
+    let result = get(
+        &mut s,
+        json!({"op":"query","entity":"resources","filter":{"id":"pattern:phrase"}}),
+    );
+    let row = &result["items"][0];
+    assert_eq!(row["users"], 2);
+    let refs = row["references"].as_array().unwrap();
+    assert_eq!(refs.len(), 2);
+    assert!(refs.iter().all(|r| r["instance"] != "keys:take"));
+}

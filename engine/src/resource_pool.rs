@@ -165,7 +165,7 @@ fn definitions<'a>(
         }
     }
     for track in &project.tracks {
-        for clip in &track.clips {
+        for clip in track.clips.iter().filter(|clip| clip.media.is_none()) {
             let definition = rows
                 .get_mut(&format!("pattern:{}", clip.pattern))
                 .ok_or_else(|| invalid("Missing pattern definition."))?;
