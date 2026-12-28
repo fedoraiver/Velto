@@ -3,6 +3,7 @@ mod headers;
 mod marquee;
 mod piano;
 mod previews;
+mod split;
 #[cfg(test)]
 pub(crate) mod tests;
 mod timeline;

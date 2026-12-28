@@ -231,6 +231,8 @@ impl Studio {
             }
             DeleteNotes => return self.canvas.delete_notes(doc, s),
             DeleteClip => return self.canvas.delete_clip(doc, s),
+            SplitClip => return self.canvas.split_clip(doc, s),
+            SplitNotes => return self.canvas.split_notes(doc, s, self.desktop.grid),
             Delete => return self.canvas.delete(doc, s),
             Duplicate => return self.canvas.duplicate(doc, s),
             Up | Down => {
@@ -339,7 +341,8 @@ impl Studio {
             (
                 "Edit",
                 &[
-                    Undo, Redo, AddTrack, AddClip, Duplicate, Delete, SelectAll, Quantize, Up, Down,
+                    Undo, Redo, AddTrack, AddClip, Duplicate, Delete, SplitClip, SplitNotes,
+                    SelectAll, Quantize, Up, Down,
                 ][..],
             ),
             (
