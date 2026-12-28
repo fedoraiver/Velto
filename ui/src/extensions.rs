@@ -303,26 +303,27 @@ impl Extensions {
             .map(|a| (text(a, "id").into(), text(a, "name").into()))
             .collect()
     }
-    pub fn toolbar(&mut self, ui: &mut Ui, d: &Desktop, _zh: bool) {
-        let mut run = None;
-        for a in self.registry.iter().filter(|a| installed(a)) {
-            let id = text(a, "id");
-            if d.placements.get(id).is_some_and(|p| p.toolbar)
-                && ui
-                    .button(text(a, "name"))
-                    .on_hover_text(self.hints.tooltip(id, text(a, "description")))
-                    .clicked()
-            {
-                run = Some(id.to_owned());
-            }
-        }
-        if let Some(id) = run {
-            self.queue(&id);
-        }
+    pub fn toolbar<'a>(&'a self, d: &'a Desktop) -> impl Iterator<Item = &'a Value> {
+        self.registry
+            .iter()
+            .filter(|a| installed(a) && d.placements.get(text(a, "id")).is_some_and(|p| p.toolbar))
+    }
+    pub fn available(&self, id: &str, view: &Value) -> bool {
+        self.registry
+            .iter()
+            .find(|a| text(a, "id") == id)
+            .is_some_and(|a| {
+                registered(a)
+                    && a.get("when").is_none_or(|rule| {
+                        rule.as_str()
+                            .is_some_and(|s| conditions::evaluate(s, view) == Ok(true))
+                    })
+            })
     }
     pub fn menu(&mut self, ui: &mut Ui, d: &Desktop, zh: bool) {
         let mut run = None;
-        ui.add(
+        crate::widgets::text_field(
+            ui,
             TextEdit::singleline(&mut self.search)
                 .hint_text(tr(zh, "Find an action"))
                 .desired_width(215.),

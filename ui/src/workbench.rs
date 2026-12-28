@@ -1,6 +1,9 @@
 use super::*;
 use actions::Action::*;
 use arrangement::Tool;
+use widgets::{Control, Icon};
+
+mod transport;
 
 impl Studio {
     fn can_persist_project_id(&self, doc: &Document) -> bool {
@@ -234,12 +237,69 @@ impl Studio {
         let t = |k: &str| tr(zh, k);
         let theme = self.desktop.theme.base;
         let mut pending = None;
-        ui.label(
-            RichText::new("Velto")
-                .font(theme.font_id(theme::TextRole::Title))
-                .strong(),
-        );
-        ui.add_space(6.);
+        let gap = ui.spacing().item_spacing.x;
+        let width = |label: &str| Control::new(&theme, &t(label)).size(ui).x + gap;
+        let menus = ["File", "Edit", "Tools", "View", "Scripts", "Layout"]
+            .iter()
+            .map(|name| width(name))
+            .sum::<f32>();
+        let settings = width("Settings") + gap + 12.;
+        let compact = ui.available_width() < menus + settings + 125.;
+        crate::icon::image(ui, 23.).on_hover_text("Velto");
+        if compact {
+            widgets::menu(ui, Control::new(&theme, &t("Menu")).quiet(), |ui| {
+                pending = self.main_menus(ui, doc);
+            });
+        } else {
+            ui.label(
+                RichText::new("Velto")
+                    .font(theme.font_id(theme::TextRole::Title))
+                    .strong(),
+            );
+            pending = self.main_menus(ui, doc);
+        }
+        let title_width = ui.available_width() - settings - 2. * gap;
+        if title_width > 20. {
+            widgets::divider(ui, &theme);
+            let title = doc.project.as_ref().map_or("Velto", |p| p.title.as_str());
+            let modified = if self.draft.dirty { " *" } else { "" };
+            ui.add_sized(
+                [title_width, ui.available_height()],
+                Label::new(RichText::new(format!("{title}{modified}")).strong()).truncate(),
+            )
+            .on_hover_text(&doc.file);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let response = ui.add(Control::new(&theme, &t("Settings")));
+            if widgets::hint(
+                response,
+                self.extensions
+                    .hints
+                    .tooltip(Settings.id(), t(Settings.name())),
+            )
+            .clicked()
+            {
+                pending = Some(Settings);
+            }
+            let (r, _) = ui.allocate_exact_size(vec2(10., 12.), Sense::hover());
+            ui.painter().circle_filled(
+                r.center(),
+                3.,
+                if self.offline.is_some() {
+                    theme.warning
+                } else {
+                    theme.success
+                },
+            );
+        });
+        pending
+    }
+
+    fn main_menus(&mut self, ui: &mut Ui, doc: &Document) -> Option<Action> {
+        let zh = self.settings.zh;
+        let t = |k: &str| tr(zh, k);
+        let theme = self.desktop.theme.base;
+        let mut pending = None;
         for (name, items) in [
             (
                 "File",
@@ -268,7 +328,7 @@ impl Studio {
                 ][..],
             ),
         ] {
-            ui.menu_button(t(name), |ui| {
+            widgets::menu(ui, Control::new(&theme, &t(name)).quiet(), |ui| {
                 for &a in items {
                     let hint = self.extensions.hints.action(a);
                     let enabled = match a {
@@ -298,45 +358,61 @@ impl Studio {
                 }
             });
         }
-        ui.menu_button(t("View"), |ui| {
+        widgets::menu(ui, Control::new(&theme, &t("View")).quiet(), |ui| {
             if ui.button(t("Manage panels")).clicked() {
                 self.panel_editor.open = true;
                 ui.close();
             }
             ui.separator();
-            ScrollArea::vertical().max_height(400.).show(ui, |ui| {
-                for p in self.desktop.panels.all() {
-                    if self.desktop.workspace.disabled.contains(&p) {
-                        continue;
-                    }
-                    let active = self.desktop.workspace.active(p);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(
-                                Button::selectable(active, p.title(zh, &self.desktop.panels))
-                                    .shortcut_text(self.extensions.hints.panel(p)),
-                            )
-                            .on_hover_text(p.id())
-                            .clicked()
-                        {
-                            if self.desktop.workspace.windows.iter().any(|w| w.panel == p) {
-                                ui.ctx()
-                                    .send_viewport_cmd_to(p.viewport(), ViewportCommand::Focus);
+            widgets::scroll(ui.id().with("panels"), false)
+                .max_height(400.)
+                .show(ui, |ui| {
+                    for p in self.desktop.panels.all() {
+                        if self.desktop.workspace.disabled.contains(&p) {
+                            continue;
+                        }
+                        let active = self.desktop.workspace.active(p);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(
+                                    Button::selectable(active, p.title(zh, &self.desktop.panels))
+                                        .shortcut_text(self.extensions.hints.panel(p)),
+                                )
+                                .on_hover_text(p.id())
+                                .clicked()
+                            {
+                                if self.desktop.workspace.windows.iter().any(|w| w.panel == p) {
+                                    ui.ctx()
+                                        .send_viewport_cmd_to(p.viewport(), ViewportCommand::Focus);
+                                }
+                                self.dock.op = Some(Op::Show(p));
+                                ui.close();
                             }
-                            self.dock.op = Some(Op::Show(p));
-                            ui.close();
-                        }
-                        if ui.small_button("↗").on_hover_text(t("Detach")).clicked() {
-                            self.dock.op = Some(Op::Detach(p));
-                            ui.close();
-                        }
-                        if ui.small_button("×").on_hover_text(t("Hide")).clicked() {
-                            self.dock.op = Some(Op::Hide(p));
-                            ui.close();
-                        }
-                    });
-                }
-            });
+                            if widgets::hint(
+                                ui.add(
+                                    Control::new(&theme, &t("Detach"))
+                                        .quiet()
+                                        .icon(Icon::Detach),
+                                ),
+                                t("Detach"),
+                            )
+                            .clicked()
+                            {
+                                self.dock.op = Some(Op::Detach(p));
+                                ui.close();
+                            }
+                            if widgets::hint(
+                                ui.add(Control::new(&theme, &t("Hide")).quiet().icon(Icon::Close)),
+                                t("Hide"),
+                            )
+                            .clicked()
+                            {
+                                self.dock.op = Some(Op::Hide(p));
+                                ui.close();
+                            }
+                        });
+                    }
+                });
         });
         if self
             .extensions
@@ -344,184 +420,14 @@ impl Studio {
             .iter()
             .any(|a| a["kind"] != "builtin")
         {
-            ui.menu_button(t("Scripts"), |ui| {
+            widgets::menu(ui, Control::new(&theme, &t("Scripts")).quiet(), |ui| {
                 self.extensions.menu(ui, &self.desktop, zh)
             });
         }
-        ui.menu_button(t("Layout"), |ui| {
+        widgets::menu(ui, Control::new(&theme, &t("Layout")).quiet(), |ui| {
             self.settings.layouts(ui, &mut self.desktop)
         });
-        ui.separator();
-        let title = doc.project.as_ref().map_or("Velto", |p| p.title.as_str());
-        let modified = if self.draft.dirty { " *" } else { "" };
-        ui.add_sized(
-            [(ui.available_width() - 166.).max(40.), 24.],
-            Label::new(RichText::new(format!("{title}{modified}")).strong()).truncate(),
-        )
-        .on_hover_text(&doc.file);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .button(t("Settings"))
-                .on_hover_text(
-                    self.extensions
-                        .hints
-                        .tooltip(Settings.id(), t(Settings.name())),
-                )
-                .clicked()
-            {
-                pending = Some(Settings);
-            }
-            let (r, _) = ui.allocate_exact_size(vec2(10., 12.), Sense::hover());
-            ui.painter().circle_filled(
-                r.center(),
-                3.,
-                if self.offline.is_some() {
-                    theme.warning
-                } else {
-                    theme.success
-                },
-            );
-        });
         pending
-    }
-
-    pub(super) fn transport(
-        &mut self,
-        ui: &mut Ui,
-        doc: &Document,
-        action: &mut Option<Action>,
-    ) -> Option<Value> {
-        let zh = self.settings.zh;
-        let t = |s: &str| tr(zh, s);
-        let theme = self.desktop.theme.for_panel(Panel::Transport);
-        let theme = &theme;
-        let s = &self.state;
-        let mut command = None;
-        ui.painter()
-            .rect_filled(ui.available_rect_before_wrap(), 0, theme.panel);
-        ScrollArea::horizontal()
-            .id_salt("transport")
-            .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let tooltip = |a: Action| self.extensions.hints.tooltip(a.id(), t(a.name()));
-                    ui.spacing_mut().item_spacing.x = 5.;
-                    ui.add_space(3.);
-                    if widgets::transport(ui, true, s.playing, theme)
-                        .on_hover_text(tooltip(Play))
-                        .clicked()
-                    {
-                        *action = Some(Play);
-                    }
-                    if widgets::transport(ui, false, false, theme)
-                        .on_hover_text(tooltip(Stop))
-                        .clicked()
-                    {
-                        *action = Some(Stop);
-                    }
-                    for (a, on, name) in [(Loop, s.looping, "Loop"), (Click, s.metronome, "Click")]
-                    {
-                        if ui
-                            .selectable_label(on, t(name))
-                            .on_hover_text(tooltip(a))
-                            .clicked()
-                        {
-                            *action = Some(a);
-                        }
-                    }
-                    if let Some(p) = &doc.project {
-                        let (bar, beat) = p.bar_position(s.beat);
-                        let at = format!(
-                            "{:03}.{:02}.{:02}",
-                            bar,
-                            beat as usize,
-                            (s.beat.fract() * 100.) as usize
-                        );
-                        theme.timecode(ui, at);
-                        if let Some(n) = widgets::number(
-                            ui,
-                            p.tempo,
-                            20.0..=400.,
-                            self.desktop.sensitivity as f64 * 0.25,
-                            2,
-                            " BPM",
-                        ) {
-                            command =
-                                Some(json!({"op":"set_tempo","tempo":n,"revision":doc.revision}));
-                        }
-                        self.tap.controls(
-                            ui,
-                            zh,
-                            doc.revision,
-                            &mut self.extensions.pending,
-                            tooltip(TapTempo),
-                        );
-                        let (n, d) = p.meter_at(s.beat);
-                        ui.colored_label(theme.muted, format!("{n}/{d}"));
-                        if !p.time_map.tempos.is_empty() {
-                            ui.label(format!("{:.2} BPM", p.tempo_at(s.beat)))
-                                .on_hover_text(t("Tempo at playhead"));
-                        }
-                        if ui.button(t("Time map")).clicked() {
-                            self.time_map = Some(crate::time_map::Editor::new(doc.revision, p));
-                        }
-                    }
-                    ui.separator();
-                    let options = [
-                        (0., "Off"),
-                        (0.125, "1/8"),
-                        (0.25, "1/4"),
-                        (1. / 3., "1/3"),
-                        (0.5, "1/2"),
-                        (1., "1"),
-                        (2., "2"),
-                        (4., "4"),
-                    ];
-                    let current = options
-                        .iter()
-                        .find(|(v, _)| *v == self.desktop.grid)
-                        .map_or("Custom", |(_, s)| *s);
-                    ComboBox::from_id_salt("grid")
-                        .width(87.)
-                        .selected_text(format!("{}  {}", t("Grid"), t(current)))
-                        .show_ui(ui, |ui| {
-                            ui.label(t("Snap in beats"));
-                            for (v, label) in options {
-                                ui.selectable_value(&mut self.desktop.grid, v, t(label));
-                            }
-                        });
-                    for a in &self.desktop.toolbar {
-                        let selected = matches!(
-                            (a, self.canvas.tool),
-                            (Select, Tool::Select) | (Draw, Tool::Draw) | (Erase, Tool::Erase)
-                        );
-                        let enabled = match a {
-                            Undo => s.can_undo,
-                            Redo => s.can_redo,
-                            _ => true,
-                        };
-                        let name = match a {
-                            AddTrack => format!("+ {}", t("Track")),
-                            ZoomIn => "+".into(),
-                            ZoomOut => "-".into(),
-                            _ => t(a.name()),
-                        };
-                        if ui
-                            .add_enabled(enabled, Button::selectable(selected, name))
-                            .on_hover_text(tooltip(*a))
-                            .clicked()
-                        {
-                            if *a == TapTempo {
-                                self.extensions.pending = Some(tap_tempo::tap());
-                            } else {
-                                *action = Some(*a);
-                            }
-                        }
-                    }
-                    self.extensions.toolbar(ui, &self.desktop, zh);
-                });
-            });
-        command
     }
 
     pub(super) fn file_dialog(&mut self, ctx: &Context, doc: &Document) -> Option<Value> {
@@ -579,10 +485,11 @@ impl Studio {
                 }));
                 ui.horizontal(|ui| {
                     if a == SaveTemplate {
-                        ui.text_edit_singleline(&mut self.template_id);
+                        widgets::text_field(ui, TextEdit::singleline(&mut self.template_id));
                         return;
                     }
-                    ui.add(
+                    widgets::text_field(
+                        ui,
                         TextEdit::singleline(&mut self.file_path)
                             .hint_text(format!("name.{ext}"))
                             .desired_width(ui.available_width() - 88.),

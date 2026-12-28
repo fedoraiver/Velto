@@ -3,6 +3,7 @@ use crate::{
     custom_panels::Library,
     theme::{Appearance, Component, TextRole, Theme},
     tr,
+    widgets::{self, Control, Icon},
 };
 use egui::*;
 use serde::{Deserialize, Serialize};
@@ -231,7 +232,8 @@ impl Node {
                     header.max.x = rect.left() + 20.;
                     body.min.x = header.right();
                 } else {
-                    header.max.y = rect.top() + 30.;
+                    header.max.y =
+                        rect.top() + (t.font_id(TextRole::Parameter).size + 14.).max(30.);
                     body.min.y = header.bottom();
                 }
                 let mut bar = child(
@@ -250,40 +252,18 @@ impl Node {
                 }
                 let mut tab_strip = |ui: &mut Ui| {
                     for &p in tabs.iter() {
-                        let text = if slim {
-                            String::new()
-                        } else {
-                            p.title(zh, state.library)
-                        };
-                        let label = RichText::new(text)
-                            .font(t.font_id(TextRole::Parameter))
-                            .color(if p == *active { tab.text } else { t.muted });
-                        let r = ui
-                            .add(
-                                Button::new(label)
-                                    .frame(false)
-                                    .sense(Sense::click_and_drag())
-                                    .min_size(vec2(if slim { 16. } else { 24. }, 26.)),
+                        let text = p.title(zh, state.library);
+                        let control = Control::new(t, &text).tab(p == *active).id(id.with(p));
+                        let r = if slim {
+                            widgets::hint(
+                                control
+                                    .icon(Icon::Grip)
+                                    .at(ui, id.with(p), header.shrink(1.)),
+                                text,
                             )
-                            .on_hover_cursor(CursorIcon::Grab);
-                        if slim {
-                            for dy in [-5., 0., 5.] {
-                                ui.painter().circle_filled(
-                                    r.rect.center() + vec2(0., dy),
-                                    1.35,
-                                    t.muted,
-                                );
-                            }
                         } else {
-                            ui.add_space(11.);
-                        }
-                        if p == *active && !slim {
-                            ui.painter().hline(
-                                r.rect.x_range(),
-                                header.bottom() - 1.,
-                                (2., t.accent),
-                            );
-                        }
+                            ui.add(control)
+                        };
                         if r.clicked() {
                             *active = p;
                         }
@@ -326,24 +306,25 @@ impl Node {
                 if slim {
                     tab_strip(&mut bar);
                 } else {
-                    let width = (bar.available_width() - 53.).max(20.);
-                    bar.allocate_ui(vec2(width, 28.), |ui| {
-                        ScrollArea::horizontal()
-                            .id_salt(id)
+                    let hide_label = tr(zh, "Hide");
+                    let detach_label = tr(zh, "Detach");
+                    let close = Control::new(t, &hide_label).icon(Icon::Close).quiet();
+                    let detach = Control::new(t, &detach_label).icon(Icon::Detach).quiet();
+                    let width =
+                        (bar.available_width() - close.size(&bar).x - detach.size(&bar).x - 3.)
+                            .max(1.);
+                    bar.allocate_ui(vec2(width, header.height()), |ui| {
+                        widgets::scroll(id, true)
                             .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| tab_strip(ui));
                             });
                     });
                     bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("×").on_hover_text(tr(zh, "Hide")).clicked() {
+                        if widgets::hint(ui.add(close), tr(zh, "Hide")).clicked() {
                             state.op = Some(Op::Hide(*active));
                         }
-                        if ui
-                            .small_button("↗")
-                            .on_hover_text(tr(zh, "Detach"))
-                            .clicked()
-                        {
+                        if widgets::hint(ui.add(detach), tr(zh, "Detach")).clicked() {
                             state.op = Some(Op::Detach(*active));
                         }
                     });

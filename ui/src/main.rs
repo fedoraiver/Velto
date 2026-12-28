@@ -337,7 +337,7 @@ impl Studio {
         let t = self.desktop.theme.base;
         let bounds = ui.available_rect_before_wrap();
         let mut work = bounds;
-        work.min.y += 34.;
+        work.min.y += (t.font_id(theme::TextRole::Parameter).size + 14.).max(34.);
         work.max.y -= 24.;
         let mut header = bounds;
         header.max.y = work.top();
@@ -381,7 +381,7 @@ impl Studio {
         if let Some((p, r)) = self.dock.tab.take() {
             let keys = self.extensions.hints.panel(p);
             if !keys.is_empty() {
-                r.on_hover_text(keys);
+                widgets::hint(r, keys);
             }
         }
         let mut action = self.header(

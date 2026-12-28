@@ -1,4 +1,5 @@
 //! The two editors draw optimistic drag previews, then send one revisioned command on release.
+mod headers;
 mod marquee;
 mod piano;
 #[cfg(test)]
@@ -265,7 +266,7 @@ impl Canvas {
             length: project.beats(),
             bar: project.meter.0,
         };
-        let t = ui
+        let mut t = ui
             .push_id("arrangement", |ui| {
                 self.tracks
                     .open(ui, geometry, doc.revision, grid, self.gestures, theme)
@@ -295,6 +296,10 @@ impl Canvas {
                 "clip_uid":clip.map(|v|&v.uid),"x":pos.x,"y":pos.y});
         }
         let mut result = t.transport(0., status, theme);
+        if let Some(command) = headers::show(ui, &mut t, doc, status, theme, zh) {
+            self.clear_note_selection();
+            result = Some(command);
+        }
         if let Some(pos) = t.hover {
             let icon = match hit(&t, project, pos) {
                 Hit::Clip(_, _, true) if self.tool != Tool::Erase => CursorIcon::ResizeHorizontal,
@@ -324,9 +329,6 @@ impl Canvas {
                     } else if let Some(m) = area {
                         m.draw(&t, theme);
                     }
-                }
-                Hit::Toggle(track, field, active) if g.commit && !g.drag => {
-                    result = Some(crate::panels::update(doc, track, field, json!(!active)));
                 }
                 Hit::Header(track) if g.drag => {
                     let index = project.tracks.iter().position(|v| v.id == track.id)?;
@@ -459,7 +461,7 @@ impl Canvas {
                                     "track":track.id,"start":start,"length":length}));
                             }
                         }
-                        Hit::Header(track) | Hit::Toggle(track,..) => {
+                        Hit::Header(track) | Hit::Toggle(track) => {
                             if menu_item(ui,zh,"Duplicate track", "") {
                                 result = Some(json!({"op":"edit_track","revision":doc.revision,"action":"duplicate","track":track.id}));
                             }
@@ -516,18 +518,9 @@ fn ghost(t: &Timeline, lane: usize, start: f64, length: f64, theme: &Theme) {
 enum Hit<'a> {
     None,
     Header(&'a Track),
-    Toggle(&'a Track, &'static str, bool),
+    Toggle(&'a Track),
     Space(&'a Track),
     Clip(&'a Track, &'a Clip, bool),
-}
-
-fn toggles(t: &Timeline, index: usize) -> [Rect; 2] {
-    [0., 26.].map(|dx| {
-        Rect::from_min_size(
-            pos2(t.view.left() + 12. + dx, t.y(index) + t.row * 0.72 - 9.),
-            vec2(22., 18.),
-        )
-    })
 }
 
 fn hit<'a>(t: &Timeline, project: &'a Project, pos: Pos2) -> Hit<'a> {
@@ -539,11 +532,8 @@ fn hit<'a>(t: &Timeline, project: &'a Project, pos: Pos2) -> Hit<'a> {
         return Hit::None;
     };
     if pos.x < t.body.left() {
-        let [mute, solo] = toggles(t, index);
-        return if mute.contains(pos) {
-            Hit::Toggle(track, "mute", track.mute)
-        } else if solo.contains(pos) {
-            Hit::Toggle(track, "solo", track.solo)
+        return if headers::over_button(t, index, pos) {
+            Hit::Toggle(track)
         } else {
             Hit::Header(track)
         };
@@ -593,10 +583,6 @@ fn draw_tracks(t: &Timeline, project: &Project, status: &Status, theme: &Theme, 
     }
     let rows =
         t.p.with_clip_rect(Rect::from_min_max(pos2(left, t.body.top()), t.view.max));
-    let headers = rows.with_clip_rect(Rect::from_min_max(
-        pos2(left, t.body.top()),
-        t.body.left_bottom(),
-    ));
     let grid = t.p.with_clip_rect(t.body);
     let audibility = project.audibility();
     for (index, track) in project.tracks.iter().enumerate() {
@@ -608,69 +594,12 @@ fn draw_tracks(t: &Timeline, project: &Project, status: &Status, theme: &Theme, 
         let selected = status.track.as_ref() == Some(&track.id);
         let header = Rect::from_min_max(pos2(left, y), pos2(t.body.left(), y + t.row));
         if selected {
-            headers.rect_filled(header, 0, theme.raised);
             grid.rect_filled(
                 Rect::from_min_max(header.right_top(), pos2(t.body.right(), y + t.row)),
                 0,
                 theme.text.gamma_multiply(0.025),
             );
         }
-        headers.rect_filled(
-            Rect::from_min_size(pos2(left + 2., y + 3.), vec2(3., t.row - 6.)),
-            1,
-            color,
-        );
-        let cy = y + t.row * 0.28;
-        label(
-            &headers,
-            Rect::from_min_size(pos2(left + 12., cy - 9.), vec2(22., 18.)),
-            format!("{:02}", index + 1),
-            11.,
-            theme.muted,
-        );
-        label(
-            &headers,
-            Rect::from_min_size(pos2(left + 36., cy - 10.), vec2(header.width() - 39., 20.)),
-            &track.name,
-            theme.font.min(16.),
-            theme.text,
-        );
-        let [mute, solo] = toggles(t, index);
-        for (r, key, enabled) in [(mute, "M", track.mute), (solo, "S", track.solo)] {
-            let over = t.hover.is_some_and(|p| r.contains(p));
-            headers.rect_filled(
-                r,
-                theme.radius,
-                if enabled {
-                    theme.accent
-                } else if over {
-                    theme.muted
-                } else {
-                    theme.line
-                },
-            );
-            headers.text(
-                r.center(),
-                Align2::CENTER_CENTER,
-                key,
-                FontId::proportional(11.),
-                if enabled || over {
-                    theme.bg
-                } else {
-                    theme.text
-                },
-            );
-        }
-        label(
-            &headers,
-            Rect::from_min_size(
-                solo.right_top() + vec2(8., 0.),
-                vec2(header.width() - 70., 18.),
-            ),
-            format!("{:.1} dB", track.gain_db),
-            11.,
-            theme.muted,
-        );
         rows.hline(t.view.x_range(), y + t.row, (1., theme.line));
         let audible = audibility[index];
         let ink = if audible {

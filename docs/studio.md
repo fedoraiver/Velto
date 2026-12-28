@@ -14,6 +14,12 @@ Use **View** to show a panel or focus its detached window. The default layout pu
 - **Detach and pin.** Double-click a tab or choose **Detach** from its context menu. Turn on **Always on top** to keep the window visible over other windows. Use **Dock** or close the detached window to return the panel to the main window. You can also drag **Dock** to a target in the main window or choose a position from the adjacent menu.
 - **Save a layout.** Open **Layout**, enter a name and click **Save layout**. Choose a saved name or try **Compose**, **Mix** or **Code**. Use **Settings → General → Reset workspace** to recover the default arrangement of panels.
 
+In a narrow window, open **Menu** for the main menus. Transport keeps playback and **TAP** near the left edge. Open **More controls** (the three horizontal dots) for any controls that no longer fit, including toolbar actions. Widening the panel brings them back in your saved order.
+
+Tap **TAP** at least twice to estimate the tempo. If the estimate is in **More controls**, the dots gain an underline. **Apply** writes the displayed tempo as one undoable edit. **Restart tapping** clears the estimate. To enter a tempo directly, click the BPM value and type, or drag the value and release.
+
+In Arrangement, select a track by its header or drag the header to change the track order. **M** toggles mute and **S** toggles solo for that track. Hover over the header to read the full name and gain when space is tight.
+
 ## Build a panel
 
 Open **View → Manage panels**. Select **New panel** to start empty, or select a panel and choose **Copy panel**. A copy of a built-in panel keeps its original content below your controls. You can remove that content. Give the panel a name, then choose how many controls fit on a row with **Columns**.
