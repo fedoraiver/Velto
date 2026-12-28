@@ -125,6 +125,7 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "list_audio_devices"
                 | "configure_audio"
                 | "set_audio_input"
+                | "audio_recording"
                 | "set_settings"
                 | "transaction"
                 | "midi_recording"
@@ -181,11 +182,20 @@ pub(in crate::session) fn builtin() -> Catalog {
             "list_audio_devices" => ("Audio", "devices.read", "none"),
             "configure_audio" => ("Audio", "devices.write", "external"),
             "set_audio_input" => ("Audio", "audio.input", "session"),
+            "audio_recording" => ("Audio", "audio.record", "single_on_commit"),
             _ => ("Read", "project.read", "none"),
         };
         let permissions = match op {
             "list_plugin_devices" => vec![permission, "plugins.read"],
             "edit_plugin_device" => vec![permission, "plugins.write"],
+            "audio_recording" => vec![
+                permission,
+                "audio.input",
+                "devices.read",
+                "project.write",
+                "files.write",
+                "actions.invoke",
+            ],
             "midi_recording" => vec![permission, "midi.write", "actions.invoke"],
             "save_template" | "export_curve" | "reuse_resource" | "protect_resource" => {
                 vec![permission, "project.read"]

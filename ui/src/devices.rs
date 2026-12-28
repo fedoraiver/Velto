@@ -22,6 +22,17 @@ pub fn disarm() -> Value {
     json!({"op":"set_audio_input", "armed":false})
 }
 
+pub fn disarm_label(status: &Status, zh: bool) -> String {
+    tr(
+        zh,
+        if status.devices.recording.is_some() {
+            "Disarm and discard"
+        } else {
+            "Disarm"
+        },
+    )
+}
+
 fn arm(settings: &AudioSettings, track: &str, monitor: bool) -> Value {
     json!({"op":"set_audio_input","input":settings.input,"track":track,"armed":true,"monitor":monitor})
 }
@@ -271,6 +282,15 @@ impl Editor {
         if let Some(info) = &state.input {
             stream(ui, zh, "Input active", info);
         }
+        if !state.recording_allowed {
+            ui.weak(t("Start with -AllowAudioRecording to enable recording."));
+        } else if state.armed_track.is_some() {
+            ui.weak(t(if state.owns_input {
+                "Use Record audio on the status bar to start a take."
+            } else {
+                "Another client armed this input. Disarming discards any pending take."
+            }));
+        }
         if !state.input_allowed {
             ui.label(t(
                 "Input is locked. Start with -AllowAudioInput to enable arming.",
@@ -278,12 +298,15 @@ impl Editor {
         } else if let Some(track) = state.armed_track.as_deref() {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(format!("{} · {}", t("Input armed"), track));
-                if ui.button(t("Disarm")).clicked() {
+                if ui.button(disarm_label(status, zh)).clicked() {
                     request = Some(disarm());
                 }
                 let mut monitor = state.monitoring;
                 if ui
-                    .checkbox(&mut monitor, t("Monitor through track"))
+                    .add_enabled(
+                        !state.recording_allowed || state.owns_input,
+                        egui::Checkbox::new(&mut monitor, t("Monitor through track")),
+                    )
                     .changed()
                 {
                     request = Some(arm(&state.settings, track, monitor));

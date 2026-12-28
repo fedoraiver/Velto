@@ -8,10 +8,10 @@ const MODERN: &str = "2026-07-28";
 
 pub fn serve(port: u16) -> io::Result<()> {
     let mut out = io::stdout().lock();
-    let mut midi = None;
+    let mut live = None;
     for line in io::stdin().lock().split(b'\n') {
         let line = line?;
-        if let Some(response) = reply(&line, |request| forward(port, &mut midi, request)) {
+        if let Some(response) = reply(&line, |request| forward(port, &mut live, request)) {
             writeln!(out, "{response}")?;
             out.flush()?;
         }
@@ -19,30 +19,31 @@ pub fn serve(port: u16) -> io::Result<()> {
     Ok(())
 }
 
-fn uses_midi_connection(request: &Value) -> bool {
+fn uses_live_connection(request: &Value) -> bool {
     matches!(
         request["op"].as_str(),
-        Some("midi_input" | "midi_recording")
+        Some("midi_input" | "midi_recording" | "set_audio_input" | "audio_recording")
     ) || (request["op"] == "execute_action"
-        && request["id"]
-            .as_str()
-            .is_some_and(|id| id.starts_with("midi.")))
+        && request["id"].as_str().is_some_and(|id| {
+            id.starts_with("midi.")
+                || matches!(id, "velto.audio_recording" | "velto.set_audio_input")
+        }))
 }
 
-fn forward(port: u16, midi: &mut Option<Client>, request: Value) -> Value {
-    if !uses_midi_connection(&request) {
+fn forward(port: u16, live: &mut Option<Client>, request: Value) -> Value {
+    if live.is_none() && !uses_live_connection(&request) {
         return super::forward(port, request, "mcp");
     }
-    // The engine owns notes by socket. Keep one for this stdio session,
-    // drop it on error, and never replay a press with an uncertain outcome.
-    let result = match midi {
+    // The engine owns live input by socket. Never replay a request with an
+    // uncertain outcome after a disconnect.
+    let result = match live {
         Some(client) => client.request(request),
         None => {
-            Client::connect_as(port, "mcp").and_then(|client| midi.insert(client).request(request))
+            Client::connect_as(port, "mcp").and_then(|client| live.insert(client).request(request))
         }
     };
     result.unwrap_or_else(|error| {
-        *midi = None;
+        *live = None;
         json!({"ok":false,"code":"transport","error":error})
     })
 }
@@ -167,12 +168,16 @@ mod tests {
             "midi.recording",
             "midi_input",
             "midi.note_off",
+            "audio_recording",
+            "set_audio_input",
+            "velto.audio_recording",
+            "velto.set_audio_input",
             "status",
         ] {
             let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
                 "params":{"name":name,"arguments":{}}});
             let response = reply(call.to_string().as_bytes(), |request| {
-                assert_eq!(uses_midi_connection(&request), name != "status");
+                assert_eq!(uses_live_connection(&request), name != "status");
                 json!({"ok":true})
             })
             .unwrap();

@@ -664,6 +664,7 @@ impl Studio {
             .or(doc.error.as_ref())
             .or(self.settings.error.as_ref())
             .or(self.state.devices.input_error.as_ref())
+            .or(self.state.devices.recording_error.as_ref())
             .or(self.settings.backup_error.as_ref())
             .or(self.state.audio_error.as_ref());
         let mut warning = error.is_some() || self.error;

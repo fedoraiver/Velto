@@ -111,8 +111,11 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>, id: u64) {
                     if !live
                         && (matches!(
                             &request,
-                            api::Command::MidiInput(_) | api::Command::MidiRecording(_)
-                        ) || matches!(&request, api::Command::ExecuteAction { id, .. } if id.starts_with("midi.")))
+                            api::Command::MidiInput(_)
+                                | api::Command::MidiRecording(_)
+                                | api::Command::AudioRecording(_)
+                                | api::Command::SetAudioInput { .. }
+                        ) || matches!(&request, api::Command::ExecuteAction { id, .. } if id.starts_with("midi.") || matches!(id.as_str(), "velto.audio_recording" | "velto.set_audio_input")))
                     {
                         live = ws.get_mut().set_read_timeout(None).is_ok();
                     }
@@ -168,10 +171,11 @@ fn run() -> Result<(), String> {
     let mut config = settings::default_path();
     let mut actions = None;
     let mut allow_audio_input = false;
+    let mut allow_audio_recording = false;
     let mut vst3_dirs = Vec::new();
     let mut adapter_fixtures = Vec::new();
     let mut midi_ports = vec![];
-    const USAGE: &str = "velto-engine <project.velto> [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input] [--allow-midi ID]... [--vst3-dir directory]... [--adapter-fixture store match.json]...\nvelto-engine --list-midi-ports";
+    const USAGE: &str = "velto-engine <project.velto> [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--vst3-dir directory]... [--adapter-fixture store match.json]...\nvelto-engine --list-midi-ports";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -198,6 +202,7 @@ fn run() -> Result<(), String> {
             "--vst3-dir" => vst3_dirs
                 .push(std::path::absolute(args.next().ok_or(USAGE)?).map_err(|e| e.to_string())?),
             "--allow-audio-input" => allow_audio_input = true,
+            "--allow-audio-recording" => allow_audio_recording = true,
             "--settings" => config = PathBuf::from(args.next().ok_or(USAGE)?),
             _ if file.is_none() && !arg.starts_with('-') => file = Some(PathBuf::from(arg)),
             _ => return Err(USAGE.into()),
@@ -229,7 +234,8 @@ fn run() -> Result<(), String> {
     let mut session = session::Session::open(path, config);
     session.allow_midi_ports(midi_ports)?;
     session.discovery.set_roots(vst3_dirs);
-    session.allow_audio_input(allow_audio_input);
+    session.allow_audio_input(allow_audio_input || allow_audio_recording);
+    session.allow_audio_recording(allow_audio_recording);
     for (store, result) in adapter_fixtures {
         session.bind_adapter_fixture(store, &result)?;
     }

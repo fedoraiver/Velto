@@ -394,6 +394,7 @@ impl Session {
             PurgeUnusedData { .. } => "purge_unused_data",
             Transaction { .. } => "transaction",
             MidiRecording(_) => "midi_recording",
+            AudioRecording(_) => "audio_recording",
             Apply { .. } => "apply",
             Replace { .. } => "replace",
             Undo { .. } => "undo",

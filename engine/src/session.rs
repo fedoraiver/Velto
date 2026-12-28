@@ -1,3 +1,5 @@
+#[path = "session/audio_recording.rs"]
+mod audio_recording;
 #[path = "automation/mod.rs"]
 mod automation;
 #[path = "session/backups.rs"]
@@ -95,6 +97,7 @@ pub struct Session {
     provider: Box<dyn crate::audio::devices::Provider>,
     capture: Option<crate::audio::capture::Capture>,
     input_owner: Option<u64>,
+    take: Option<audio_recording::Take>,
     pending_midi: crate::audio::live::Input,
     ports: midi_ports::Ports,
     recordings: recording::Recordings,
@@ -136,6 +139,7 @@ impl Session {
             provider: Box::new(crate::audio::devices::System),
             capture: None,
             input_owner: None,
+            take: None,
             pending_midi: Default::default(),
             ports: Default::default(),
             recordings: Default::default(),
@@ -178,6 +182,7 @@ impl Session {
         }
     }
     fn external(&mut self, update: Result<String, String>) {
+        self.abort_take("The project changed during recording.");
         self.recordings.clear();
         self.undo.clear();
         self.redo.clear();
@@ -211,6 +216,7 @@ impl Session {
         }
     }
     fn install(&mut self, p: Project) {
+        self.abort_take("The project changed during recording.");
         self.recordings.clear();
         if let Some(track) = &self.state.devices.armed_track
             && !p.tracks.iter().any(|t| t.id == *track)
@@ -353,9 +359,12 @@ impl Session {
         self.refresh();
         self.state.can_undo = !self.undo.is_empty();
         self.state.can_redo = !self.redo.is_empty();
-        // Only synchronous actions inherit a live input connection.
+        // Live control is scoped to this dispatch. Approved recording jobs
+        // additionally check the original arm when their worker completes.
         self.connection = Some(connection);
+        self.state.devices.owns_input = self.input_owner == Some(connection);
         let result = self.run_command(command, source);
+        self.state.devices.owns_input = false;
         self.connection = None;
         match result {
             Ok(result) => json!({"ok":true,"result":result}),
@@ -625,6 +634,7 @@ impl Session {
                     .start(Some((id, fingerprint)), client, &self.settings);
             }
             ListAudioDevices {} => return self.list_audio_devices(),
+            AudioRecording(request) => return self.audio_recording(request),
             ConfigureAudio { settings } => return self.configure_audio(settings),
             SetAudioInput {
                 armed,

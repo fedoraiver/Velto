@@ -41,7 +41,7 @@ impl FileSpec {
         })
     }
 
-    pub(super) fn header(&self, out: &mut impl Write, rate: u32) -> io::Result<()> {
+    pub(crate) fn header(&self, out: &mut impl Write, rate: u32) -> io::Result<()> {
         let bits = u16::from(self.bits);
         match self.format {
             ExportFormat::Wav => {
@@ -85,7 +85,7 @@ impl FileSpec {
         }
     }
 
-    pub(super) fn write_block(&self, out: &mut impl Write, block: &[[f32; 2]]) -> io::Result<()> {
+    pub(crate) fn write_block(&self, out: &mut impl Write, block: &[[f32; 2]]) -> io::Result<()> {
         use ExportFormat::*;
         for &sample in block.iter().flatten() {
             match (self.format, self.bits) {

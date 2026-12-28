@@ -21,7 +21,26 @@ Input is locked by default. To permit arming for this session, pass `-AllowAudio
 2. Use headphones to avoid feedback. Enable **Monitor through track** to hear the selected input through that track's gain, pan, mute, solo, buses and master. The monitor also works with the transport stopped. It requires matching input and output sample rates. Choose a common rate if the defaults differ. Independent device clocks can drift.
 3. Clear the monitor checkbox to keep the input ready without hearing it. Click **Disarm** in settings or on the status bar to close the input. Disarm before changing the target track.
 
-Changing the selected track does not move an armed input. Removing its track, switching projects, changing device preferences or losing a stream disarms it. Disconnecting the desktop that armed it directly also disarms it. Commands from one-shot clients and scripts affect the shared session until disarmed, even after the request finishes. Stopping playback leaves input armed.
+Changing the selected track does not move an armed input. Removing its track, switching projects, changing device preferences or losing a stream disarms it. Disconnecting the desktop that armed it directly also disarms it. With monitoring permission alone, one-shot clients and scripts can leave the shared input armed after a request. Stopping playback leaves input armed.
+
+## Record a take or punch into a range
+
+1. Launch with `-AllowAudioRecording` or start the engine with `--allow-audio-recording`. This allows any local client to arm, monitor and explicitly request recording for this run. Use it only with trusted clients. Selecting a device, arming, opening a project or restoring a layout never starts a take.
+2. Arm the input directly in **Settings → Audio devices**, then close Settings. Set the playhead and choose **Record audio → Start at playhead** on the status bar. For punch, first set **Inspector → Loop range**, seek to or before its start and choose **Punch in loop range**. Loop playback can stay off. Frames before punch-in are discarded. At punch-out or project end, the take waits for your decision.
+3. Choose **Stop and save** to keep the frames received so far, or **Cancel** to discard them. Both leave input armed. **Disarm and discard** also closes the input. Saving creates a new stereo 32-bit float WAV beside the project, a media reference and a clip on the armed track. Overlapping clips stay intact. Undo removes both additions together and keeps the file. Media clips are silent in this version.
+
+Use one persistent connection for arming and the take. The desktop, MCP bridge and `velto session` each keep one. Substitute the configured input, track, `document.project.id` and revision from `get`, then use the returned `take_id`. To discard instead of saving, send `cancel` with only the take ID.
+
+```json
+{"op":"set_audio_input","armed":true,"input":"IN_ID","track":"keys"}
+{"op":"audio_recording","action":"start","project_id":"p_example","revision":42,"input":"IN_ID","track":"keys","beat":2,"punch":{"start":4,"end":8}}
+{"op":"audio_recording","action":"status"}
+{"op":"audio_recording","action":"stop","revision":42,"take_id":"take_example"}
+```
+
+- **Clock.** The first incoming frame anchors `beat`. The engine rounds absolute positions through the project time map at the input rate and keeps the half-open punch range. Omitting `punch` uses the interval from `beat` to project end. The range must contain at least one frame and fit a classic WAV under 4 GiB. Recording follows the input clock independently of playback, seeking and looping. There is no output latency or drift compensation.
+- **Ownership.** Check `status.devices.recording_allowed`, `owns_input`, `recording` and `recording_error`. Any client can inspect progress or disarm for safety. Only the connection that directly armed the input can start, save or cancel the single take. Disconnecting it releases the input and discards the take. The `status` action reports `take` with the current beat, kept frame count, rate, range, `waiting` and `ready`, or null when idle.
+- **Failures.** Losing input, a stalled stream, dropped frames, driver overruns, a write error or a changed project invalidate the take. An empty take cannot be saved. Stop requires the original revision. An incorrect ID or revision cannot end a different take. A conflict before publication leaves no new media. If the final project save fails after file publication, use the path in the error with **Browser → Media** to recover the file. Existing files are never replaced.
 
 ## Use the public operations
 
@@ -43,13 +62,14 @@ The [CLI and MCP](guide.md) accept the same operations. Send these requests indi
 
 [Trusted scripts](packages.md) use `ctx.actions.invoke` with the corresponding `velto.` action ID. Each call requires `actions.invoke` and the grant below. Run one device action per job, separately from edits and previews. Read its response in the completed job's `devices` field. Access to `ctx.transport.devices` requires both `transport.read` and `devices.read`.
 
-Changing or revoking the trusted manifest disarms any input a script has armed or controlled.
+Changing or revoking the trusted manifest disarms any input a script has armed or controlled. A recording action needs a direct arm on the calling connection before the job starts. Script arming alone cannot grant that ownership. Read the result in the job's `recording` field.
 
 | Action | Additional permission |
 | --- | --- |
 | `velto.list_audio_devices` | `devices.read` |
 | `velto.configure_audio` | `devices.write` |
 | `velto.set_audio_input` | `audio.input` and the engine startup flag for arming |
+| `velto.audio_recording` | `audio.record`, `audio.input`, `devices.read`, `project.write`, `files.write` and the recording startup flag |
 
 Inspect `status.devices` in `get`, `sync` or `status`. It includes the preferences, `input_allowed`, `armed_track`, `monitoring`, and active `input` and `output` details. Compare `requested_frames` with the last observed `callback_frames`, which may vary. `xruns` counts driver underruns or overruns. `monitor_drops` and `monitor_misses` count frames discarded when the queue fills and unavailable when it empties. Try a larger buffer if these counters keep rising.
 

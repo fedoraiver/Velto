@@ -2,6 +2,7 @@
 
 mod actions;
 mod arrangement;
+mod audio_recording;
 mod curves;
 mod custom_panels;
 mod devices;
@@ -690,8 +691,14 @@ impl Studio {
                 self.desktop.theme.warning,
                 format!("{} · {track}", tr(zh, label)),
             );
-            if bar.small_button(tr(zh, "Disarm")).clicked() {
+            if bar
+                .small_button(devices::disarm_label(&self.state, zh))
+                .clicked()
+            {
                 out = Some(devices::disarm());
+            }
+            if let Some(request) = audio_recording::controls(&mut bar, &doc, &self.state, zh) {
+                out = Some(request);
             }
         }
         self.status_bar(&mut bar, &doc, port);

@@ -20,7 +20,7 @@ TRUSTED = "trusted.json"
 PERMISSIONS = {
     "project.read", "selection.read", "project.write", "transport.read", "transport.write",
     "ui.read", "ui.write", "keyboard.write", "midi.write", "graph.read", "plugins.read", "plugins.write", "events.read", "actions.invoke", "exports.write",
-    "devices.read", "devices.write", "audio.input",
+    "devices.read", "devices.write", "audio.input", "audio.record",
     "templates.read", "templates.write", "backups.read", "media.read", "files.read", "files.write",
     "resources.purge",
 }

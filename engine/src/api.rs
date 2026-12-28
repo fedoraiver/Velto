@@ -360,6 +360,10 @@ pub enum Command {
     )]
     ListAudioDevices {},
     #[schemars(
+        description = "Record an explicitly armed input to a new stereo float WAV. Requires --allow-audio-recording. Start on the arming connection with project_id, revision, input, track, beat and optional punch. Status reads progress. Stop with take_id and the original revision to add one media source and clip in one undo step. Cancel with take_id or disconnect to discard."
+    )]
+    AudioRecording(crate::model::devices::AudioRecording),
+    #[schemars(
         description = "Validate and replace local audio device preferences. Changing them stops streams and disarms input. Does not open streams or affect undo."
     )]
     ConfigureAudio {

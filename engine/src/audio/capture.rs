@@ -99,13 +99,18 @@ impl Source {
                 if let Some(queue) = dest.queue.output_buffer_mut()
                     && queue.try_push(pair).is_err()
                 {
+                    // Publish the first gap before any subsequent frame can
+                    // reach a consumer that is concurrently finishing a take.
+                    if *lost == 0 {
+                        dest.drops.fetch_add(1, Relaxed);
+                    }
                     *lost += 1;
                 }
             }
         }
         for (dest, lost) in self.destinations.iter().zip(drops) {
-            if lost != 0 {
-                dest.drops.fetch_add(lost, Relaxed);
+            if lost > 1 {
+                dest.drops.fetch_add(lost - 1, Relaxed);
             }
         }
     }
