@@ -259,6 +259,9 @@ class Transaction:
     def edit_automation(self, address, action, **fields):
         self.edit("edit_automation", address=address, action=action, **fields)
 
+    def edit_curves(self, changes):
+        self.edit("edit_curves", changes=changes)
+
     def set_track(self, track, **fields):
         self.edit("set_track", track=track, **fields)
 
@@ -304,6 +307,12 @@ class Context(Snapshot):
         if "project" not in self:
             raise PermissionError("Time conversion requires project.read and a valid project.")
         return _read("time/convert", position)
+
+    def sample_curve(self, address, **position):
+        """Sample at a project beat or velocity note_id on the invocation revision."""
+        if "project" not in self:
+            raise PermissionError("Curve sampling requires project.read and a valid project.")
+        return _read("curve/sample", {"address": address, **position})
 
     @contextmanager
     def transaction(self, label="Script edits"):

@@ -1,5 +1,6 @@
 //! Wire data and a synchronous JSON client. No filesystem, audio or GUI dependency.
 pub mod conditions;
+pub mod curves;
 pub mod keyboard;
 pub mod live;
 pub mod parameters;
@@ -17,6 +18,18 @@ pub const DEFAULT_PORT: u16 = 47351;
 pub const ENDPOINT: &str = "/v1";
 pub const MAX_EXPORT_JOBS: usize = 128;
 pub const TAP_TEMPO: &str = "velto.tap_tempo";
+pub const MAX_ID_BYTES: usize = 128;
+
+/// Identifier tokens in Velto project text. Compound addresses have their own grammar.
+pub fn identifier(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ID_BYTES
+        && !id.as_bytes()[0].is_ascii_digit()
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
 
 /// Shared by the command palette, CLI and MCP. The selected operation owns the tag.
 pub fn command(op: &str, mut args: Value) -> Result<Value, &'static str> {
@@ -171,6 +184,8 @@ pub struct Project {
     pub bars: u32,
     #[serde(default)]
     pub time_map: time_map::TimeMap,
+    #[serde(default)]
+    pub curves: curves::Curves,
     pub sections: Vec<(u32, String)>,
     pub tracks: Vec<Track>,
 }

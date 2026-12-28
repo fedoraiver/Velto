@@ -18,6 +18,13 @@ async function checkClient(client: VeltoClient) {
   const { items: parameters } = await client.query("parameters", { filter: { automatable: true } });
   const { address } = parameters[0];
   const { value } = await client.getParameter(address, 0);
+  const { items: curves } = await client.query("curve_instances");
+  for (const curve of curves) {
+    const position = curve.domain.unit === "velocity" ? { note_id: note.id } : { beat: 0 };
+    const result = await client.sampleCurve(curve.target, position);
+    if (result.source === curve.source) edits.push({ op: "edit_curves",
+      changes: [{ action: "update_instance", id: curve.id, from: curve.transform.from }] });
+  }
   if (typeof value === "number") {
     edits.push({ op: "set_parameter", address, value, record_at: 1.5 });
     edits.push({ op: "edit_automation", address, action: "add", beat: 2, value, curve: "hold" });

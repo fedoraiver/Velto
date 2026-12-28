@@ -155,6 +155,10 @@ class Client {
     return this.#request("get_parameter", { address, beat });
   }
 
+  sampleCurve(address, position) {
+    return this.#request("sample_curve", { address, ...position });
+  }
+
   previewTransaction(revision, edits) {
     return this.#request("preview_transaction", { revision, edits });
   }

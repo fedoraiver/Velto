@@ -38,6 +38,7 @@ fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
                         | "set_track"
                         | "set_parameter"
                         | "edit_automation"
+                        | "edit_curves"
                         | "persist_project_id"
                 )
             ) {
@@ -136,6 +137,9 @@ impl Session {
                     .map_err(invalid)?,
                 Command::EditAutomation(e) => {
                     edit::parameters::automation(project, &source, e).map_err(invalid)?
+                }
+                Command::EditCurves { changes, .. } => {
+                    edit::curves(project, &source, changes).map_err(invalid)?
                 }
                 _ => return Err(invalid("Unsupported transaction operation.")),
             };

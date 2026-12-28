@@ -20,6 +20,7 @@ pub struct Query {
 pub enum ReadQuery {
     Events(Query),
     Time(crate::api::TimeQuery),
+    Curve(crate::api::CurveQuery),
 }
 
 pub struct Request {
@@ -50,6 +51,7 @@ pub(super) fn exchange(
         let query = match rpc["method"].as_str() {
             Some("events/read") => ReadQuery::Events(serde_json::from_value(rpc["params"].take())?),
             Some("time/convert") => ReadQuery::Time(serde_json::from_value(rpc["params"].take())?),
+            Some("curve/sample") => ReadQuery::Curve(serde_json::from_value(rpc["params"].take())?),
             _ => return Ok(line),
         };
         if n == MAX_READS || rpc["jsonrpc"] != "2.0" || rpc["id"] != 2 {

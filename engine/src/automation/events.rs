@@ -294,7 +294,7 @@ pub(super) fn serve(
     use scripts::events::ReadQuery;
     let read = || -> Outcome<Value> {
         let q = match request.query {
-            ReadQuery::Time(query) => {
+            method @ (ReadQuery::Time(_) | ReadQuery::Curve(_)) => {
                 if !has(info, "project.read") {
                     return Err(denied());
                 }
@@ -305,7 +305,12 @@ pub(super) fn serve(
                     .project
                     .as_ref()
                     .ok_or_else(|| invalid("No valid project."))?;
-                return super::super::time_map::convert(p, doc.revision, query).map_err(invalid);
+                return match method {
+                    ReadQuery::Time(q) => super::super::time_map::convert(p, doc.revision, q),
+                    ReadQuery::Curve(q) => super::super::curves::sample(p, doc.revision, q),
+                    ReadQuery::Events(_) => unreachable!(),
+                }
+                .map_err(invalid);
             }
             ReadQuery::Events(q) => q,
         };
@@ -345,6 +350,7 @@ impl Session {
             SetTrack { .. } => "set_track",
             SetParameter { .. } => "set_parameter",
             EditAutomation(_) => "edit_automation",
+            EditCurves { .. } => "edit_curves",
             SetTempo { .. } => "set_tempo",
             EditTimeMap { .. } => "edit_time_map",
             PersistProjectId { .. } => "persist_project_id",

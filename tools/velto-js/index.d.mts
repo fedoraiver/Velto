@@ -85,6 +85,36 @@ export interface AutomationPoint {
   curve: "linear" | "hold";
 }
 
+export interface CurvePoint {
+  id: string;
+  beat: number;
+  value: number;
+  curve?: "linear" | "hold" | "bezier";
+  handles?: [[number, number], [number, number]];
+  incoming?: number;
+  step_value?: number;
+}
+export interface CurveSource { id: string; length: number; points: CurvePoint[] }
+export interface CurveInstance {
+  id: string;
+  source: string;
+  target: string;
+  start: number;
+  length: number;
+  transform: { id: string; from: number; to: number };
+}
+export interface CurveDomain {
+  unit: string; min: number; max: number; step: number; stepped: boolean;
+}
+export type CurveChange =
+  | { action: "add_source"; source: CurveSource }
+  | { action: "add_instance"; instance: CurveInstance }
+  | { action: "replace_range"; source: string; start: number; end: number; points: CurvePoint[] }
+  | { action: "update_instance"; id: string; target?: string; start?: number; length?: number;
+      from?: number; to?: number }
+  | { action: "detach"; id: string; source: string }
+  | { action: "delete_instance" | "delete_source"; id: string };
+
 interface Track {
   id: string;
   name: string;
@@ -108,6 +138,7 @@ interface Arrangement {
 }
 
 export interface Project extends Arrangement {
+  curves: { sources: CurveSource[]; instances: CurveInstance[] };
   tracks: (Track & {
     automation?: AutomationPoint[];
     line: number;
@@ -133,6 +164,9 @@ export interface Action {
 }
 
 export interface Rows {
+  curve_sources: { id: string; length: number; points: number };
+  curve_instances: CurveInstance & { track: string; domain: CurveDomain };
+  curve_points: CurvePoint & { source: string };
   parameters: Parameter;
   automation: AutomationPoint & { address: string; track: string };
   tracks: Track & { clips: number };
@@ -223,6 +257,7 @@ export type FinishedJob = CancelledJob
 
 type Change = "add" | "update" | "duplicate" | "delete";
 export type Edit =
+  | { op: "edit_curves"; changes: CurveChange[] }
   | { op: "set_tempo"; tempo: number }
   | { op: "set_parameter"; address: string; value: number | boolean; record_at?: number }
   | { op: "edit_automation"; address: string; action: "add" | "update" | "delete";
@@ -299,6 +334,11 @@ export interface VeltoClient {
     filter?: Partial<Rows[E]> & (E extends "clips" | "notes" ? Region : unknown); fields?: readonly K[]; offset?: number; limit?: number;
   }): Promise<{ revision: number; items: Pick<Rows[E], K>[]; offset: number; total: number }>;
 
+  sampleCurve(address: string, position: { beat: number } | { note_id: string }): Promise<{
+    revision: number; address: string; beat: number; seconds: number; note_id: string | null;
+    domain: CurveDomain; value: number | null; instance: string | null;
+    source: string | null; local_beat: number | null;
+  }>;
   getParameter(address: string, beat?: number): Promise<{
     revision: number; parameter: Parameter; beat: number | null; value: number | boolean;
   }>;

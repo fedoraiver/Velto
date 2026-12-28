@@ -1,4 +1,5 @@
 //! Velto 1. Read one complete revision, then resolve references before publishing it.
+mod curves;
 mod time_map;
 use crate::model::parameters::{Curve, Parameter, Point};
 use crate::model::{BeatRange, Clip, Note, Project, Sound, Track};
@@ -145,17 +146,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub(crate) const MAX_ID_BYTES: usize = 128;
-
-pub(crate) fn identifier(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= MAX_ID_BYTES
-        && !id.as_bytes()[0].is_ascii_digit()
-        && !id.starts_with('-')
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
+pub(crate) use crate::model::{MAX_ID_BYTES, identifier};
 
 fn pitch(name: &str) -> Parsed<u8> {
     let invalid = || {
@@ -403,7 +394,7 @@ fn track(
             }
             "point" => {
                 *point_count += 1;
-                if *point_count > 20_000 {
+                if *point_count > crate::model::curves::MAX_POINTS {
                     return Err("Project exceeds the limit of 20,000 automation points.".into());
                 }
                 let parameter = Parameter::from_key(r.word("parameter")?)
@@ -570,17 +561,22 @@ fn read(r: &mut Reader, temporary_id: &str) -> Parsed<Project> {
         meter: meter.ok_or("Missing 'meter'.")?,
         bars: bars.ok_or("Missing 'bars'.")?,
         time_map: Default::default(),
+        curves: Default::default(),
         sections: Vec::new(),
         tracks: Vec::new(),
     };
     let beats = project.meter.0;
     let mut timing = time_map::Points::default();
+    let mut curves = curves::Pending::default();
     let (mut patterns, mut tracks) = (HashMap::new(), Vec::new());
     let (mut ids, mut sections) = (HashSet::new(), HashSet::new());
     let (mut note_count, mut clip_count, mut point_count) = (0, 0, 0);
     loop {
         match r.next()? {
             Some(kind @ ("tempo_point" | "meter_point")) => timing.read(r, kind, project.bars)?,
+            Some(kind @ ("curve_source" | "curve_point" | "curve_instance")) => {
+                curves.read(r, kind, &mut project.curves, &mut point_count)?
+            }
             Some("section") => {
                 let bar = r.number("Section start bar", 1, project.bars)?;
                 if !sections.insert(bar) {
@@ -707,6 +703,7 @@ fn read(r: &mut Reader, temporary_id: &str) -> Parsed<Project> {
         }
         project.tracks.push(track);
     }
+    curves.resolve(r, &mut project)?;
     if let Err((line, reason)) = crate::audio::validate_routing(&project) {
         // The graph identifies the offending track. Highlight its output argument.
         r.at = lines

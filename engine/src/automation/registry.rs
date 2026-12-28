@@ -83,6 +83,8 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "get_parameter"
                 | "set_parameter"
                 | "edit_automation"
+                | "edit_curves"
+                | "sample_curve"
                 | "undo"
                 | "redo"
                 | "validate"
@@ -118,8 +120,8 @@ pub(in crate::session) fn builtin() -> Catalog {
                 ("Transport", "transport.write", "session")
             }
             "edit_note" | "edit_track" | "edit_clip" | "edit_time_map" | "set_tempo"
-            | "set_track" | "set_parameter" | "edit_automation" | "persist_project_id"
-            | "apply" | "replace" | "transaction" | "import_midi" => {
+            | "set_track" | "set_parameter" | "edit_automation" | "edit_curves"
+            | "persist_project_id" | "apply" | "replace" | "transaction" | "import_midi" => {
                 ("Edit", "project.write", "single")
             }
             "undo" | "redo" => ("History", "project.write", "history"),

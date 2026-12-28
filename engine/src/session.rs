@@ -1,5 +1,7 @@
 #[path = "automation/mod.rs"]
 mod automation;
+#[path = "session/curves.rs"]
+mod curves;
 #[path = "exports.rs"]
 mod exports;
 #[path = "files.rs"]
@@ -551,7 +553,10 @@ impl Session {
                 if beat.is_some_and(|b| !(0.0..=project.beats()).contains(&b)) {
                     return Err(invalid("Beat out of project range."));
                 }
-                let value = beat.map_or_else(|| parameter.value(track), |b| parameter.at(track, b));
+                let value = beat.map_or_else(
+                    || parameter.value(track),
+                    |b| parameter.at_project(project, track, b),
+                );
                 return Ok(
                     json!({"revision":current, "parameter":parameter.describe(track),"beat":beat,"value":value}),
                 );
@@ -566,6 +571,12 @@ impl Session {
             })?,
             EditAutomation(e) => {
                 self.arrange(e.revision, |p, s| edit::parameters::automation(p, s, e))?
+            }
+            EditCurves { revision, changes } => {
+                self.arrange(revision, |p, s| edit::curves(p, s, changes))?
+            }
+            SampleCurve(query) => {
+                return curves::sample(self.project()?, current, query).map_err(invalid);
             }
             SetTrack {
                 revision,
