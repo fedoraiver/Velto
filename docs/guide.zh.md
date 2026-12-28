@@ -224,7 +224,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `freeze_track` | `revision, track, path, sample_rate?` | 将一条内置乐器轨道加入队列，生成新的 WAV 文件。`jobs` 返回一个任务 ID，提交时保留原片段实例。 |
 | `thaw_track` | `revision, track` | 一步恢复原片段实例，可撤销。保留 WAV 文件和媒体资源。 |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?, media_id?, offset_seconds?, duration_seconds?, offset_frames?, duration_frames?, gain_db?, fade_in_seconds?, fade_out_seconds?, fade_in_shape?, fade_out_shape?, reverse?, envelope?, pitch_semitones?, stretch_ratio?, warp?, warp_edit?, other_clip?, shape?` | 新增、修改、复制、删除、裁剪或切分片段。媒体片段支持滑移和交叉淡化。通过 `target_track` 跨轨移动或复制。MIDI 片段以半音为单位移调。 |
-| `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | 在一个片段实例或共享音型中新增、修改、复制、删除或量化音符 |
+| `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?, range?` | 在片段实例或共享音型中新增、修改、复制、删除或量化音符。切分所选音符实例。 |
 | `preview_transaction` | `revision, edits` | 校验整批修改，返回拟写入的 `source` 和 `project`，不保存 |
 | `transaction` | `revision, edits` | 整批保存，支持一次撤销 |
 | `undo`、`redo` | `revision` | 撤销、重做 |
@@ -409,6 +409,9 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 - **片段。** 使用 `add` 并省略 `clip` 来新建空片段，默认从第 0 拍开始，长度为一小节。`update` 或 `duplicate` 需要提供已有片段的 ID。`start` 从工程起点按拍计算。长度可用 `length` 指定拍数，或用 `bars` 指定整小节数，二选一。副本默认紧接原片段末尾。缩短片段会裁去新终点之后的音符。使用 `delete` 时，除操作类型和版本号外只需指定轨道与片段 ID。
 - **切分与裁剪。** 使用 `split` 时，`at` 从工程第 0 拍算起，必须严格位于片段内部。4/4 拍下，`at: 6` 对应第 2 小节第 3 拍。也可以用 `length` 或 `bars` 指定左侧长度。裁剪 MIDI 片段时，使用 `trim` 和工程拍位 `start`、`end` 指定要保留的片段内非空区间。每段只保留区间内的音符部分。恰好在切点结束的音符留在左侧，在切点开始的留在右侧，跨越切点的音符一分为二。左侧片段或裁剪后保留的片段沿用原 UID 和留存音符的实例 ID。右侧片段获得新的 UID 和音符实例 ID。其他片段的音乐内容不变。
 - **音符。** 使用 `add` 时，提供以拍为单位的 `start` 和音高 `midi`。默认时长为一拍，力度为 96。使用 `update`、`duplicate` 或 `delete` 时，提供单个 `note_id` 或非空且无重复的 `note_ids` 数组。从 0 起算的 `index` 和 `indices` 取决于音符在 `clip.notes` 中的当前顺序，编辑后可能变化。批量修改或复制时，其他音符按所选首个音符的变化量同步调整。使用 `quantize` 时，以拍为单位指定正数网格间距 `grid`。省略选择参数可量化目标中的全部音符。
+- **在播放头处切分片段**（`velto.split_clip`）。选中一个片段或跨轨框选，再选择**编辑 → 在播放头处切分片段**。Velto 只切分跨过播放头的所选 MIDI 和媒体片段。其他客户端可为每个目标片段各提交一条 `action: "split"` 的 `edit_clip`，使用相同的 `at`，合并到一次 `transaction` 中。
+- **切分音符**（`velto.split_notes`）。在钢琴卷帘中选中音符，选择**编辑 → 切分音符**。在钢琴卷帘中或跨轨拖出时间选区时，按选区的两条边界切分。没有时间选区时，从片段起点算起，按所选音符内部的每条网格线切分。关闭网格后需先选定时间范围。首段保留原实例 ID，后续各段获得新 ID，所有分段均保留音高和力度。
+- **自动切分音符。** 对 `edit_note` 使用 `action: "split"`，在实例范围内明确指定所选音符。传入按工程拍位计算的 `"range":{"start":1.5,"end":2}` 或以拍为单位的正数 `grid`，二选一。要切分示例工程的首个音符，可在 `transaction.edits` 中放入 `{"op":"edit_note","action":"split","track":"keys","clip":"keys:Ripple","note_ids":["keys:Ripple:n3e_0"],"grid":0.25}`。请使用 `get` 或 `query` 返回的 ID，在事务外层填写版本号。两条切分命令都会一次提交所有目标片段。切点与已有边界重合时跳过。整批修改可一步撤销，失败时不做任何修改。
 - **实例编辑。** 默认使用 `scope: "instance"`，传入界面所示音符的 `id`、音高和相对片段起点的拍位。每次重复中的音符都有不同的 ID。若片段引用了共享音型、包含重复或移调，编辑时会为其创建独立音型。实例 ID 保持不变，`source_id` 改为指向新音型。
 - **音型编辑。** 将 `scope` 设为 `"pattern"` 后，修改会作用于所有引用和重复。可以把界面所示音符的 `id` 或 `source_id` 传给 `note_id`。拍位相对音型起点计算，音高使用移调前的值。只要有一个片段的音高超出范围，整次修改就会被拒绝。
 
