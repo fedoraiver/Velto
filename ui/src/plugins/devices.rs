@@ -591,6 +591,32 @@ mod tests {
     }
 
     #[test]
+    fn inspector_saves_only_the_current_verified_vst3_instance() {
+        let ctx = Context::default();
+        let mut manager = placed(&ctx);
+        let mut reply = status();
+        reply["result"]["hosts"] = json!([{"generation":7,"track":"keys",
+            "instances":[{"instance":"fx","format":"vst3","editor_open":false,
+                "state_history":"notified_gestures","can_save_state":false}]}]);
+        manager.receive("list_plugin_hosts", &reply);
+        let label = "Save plug-in state";
+        assert!(find(&ctx, &mut manager, label).is_none());
+        reply["result"]["hosts"][0]["instances"][0]["can_save_state"] = true.into();
+        manager.receive("list_plugin_hosts", &reply);
+        let pos = find(&ctx, &mut manager, label).unwrap();
+        assert!(frame(&ctx, &mut manager, pointer(pos, true)).1.is_none());
+        reply["result"]["hosts"][0]["generation"] = 8.into();
+        manager.receive("list_plugin_hosts", &reply);
+        assert!(frame(&ctx, &mut manager, pointer(pos, false)).1.is_none());
+        assert_eq!(
+            click_label(&ctx, &mut manager, label),
+            Some(
+                json!({"op":"control_plugin_host","action":"save_state","revision":42,"instance":"fx","generation":8})
+            )
+        );
+    }
+
+    #[test]
     fn inspector_stops_the_displayed_generation_including_failed_groups() {
         let ctx = Context::default();
         let mut manager = placed(&ctx);

@@ -74,12 +74,14 @@ impl Binding {
         if !self.enabled {
             return Ok(None);
         }
-        let Some(state) = rack.capture(index, if explicit { 2 } else { 1 })? else {
+        // Mode 0 also verifies VST3 streams on a detached instance. Read
+        // back the live streams under the same processing gate before commit.
+        let Some(state) = rack.capture(index, if explicit { 0 } else { 1 })? else {
             return Ok(None);
         };
         if explicit {
-            if state.controller.is_some() || rack.capture(index, 2)?.as_ref() != Some(&state) {
-                return Err("CLAP snapshot readback mismatch".into());
+            if rack.capture(index, 2)?.as_ref() != Some(&state) {
+                return Err("Plugin snapshot readback mismatch".into());
             }
         } else if self.matches(&state) {
             return Ok(None);
@@ -155,6 +157,8 @@ struct Fixture {
     live: Snapshot,
     pending: bool,
     bad_restore: bool,
+    editing: bool,
+    unstable: bool,
 }
 
 #[cfg(test)]
@@ -207,6 +211,8 @@ impl Rack {
                     }),
                     pending: false,
                     bad_restore: false,
+                    editing: false,
+                    unstable: false,
                 })
                 .collect(),
         ))
@@ -234,6 +240,11 @@ impl Rack {
                 status.editor_focused = true;
             }
             "move" | "silent" if status.editor_open => f.live.component[0] += 1,
+            "silent_controller" if status.editor_open => {
+                f.live.controller.as_mut().unwrap().push(42);
+            }
+            "begin" if status.editor_open => f.editing = true,
+            "unstable" => f.unstable = true,
             "move_point" if status.editor_open => {
                 // Three (x, y) pairs in percent. Select and drag the middle point.
                 let [b'L', b'F', b'O', 0, 0, 50, y, 100, 0, ..] = f.live.component.as_mut_slice()
@@ -246,7 +257,10 @@ impl Rack {
                 *y = y.saturating_add(10).min(100);
                 *selection = 1;
             }
-            "end" if status.editor_open => f.pending = true,
+            "end" if status.editor_open => {
+                f.editing = false;
+                f.pending = true;
+            }
             "bad_restore" => f.bad_restore = true,
             _ => return false,
         }
@@ -255,6 +269,12 @@ impl Rack {
     pub(super) fn pump(&self) {}
     fn capture(&mut self, index: usize, mode: u32) -> Result<Option<Snapshot>, String> {
         let f = &mut self.0[index];
+        if mode == 0 && (f.editing || f.pending) {
+            return Ok(None);
+        }
+        if mode == 2 && f.unstable {
+            f.live.component[0] ^= 1;
+        }
         if mode == 1 && !std::mem::take(&mut f.pending) {
             return Ok(None);
         }

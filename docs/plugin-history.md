@@ -42,7 +42,11 @@ The [private channel](../engine/src/session/plugin_editor/bindings.rs) carries e
 
 ## Saving native gestures
 
-Check the instance in `list_plugin_hosts`. With `state_history: "notified_gestures"`, a completed `beginEdit` / `performEdit` / `endEdit` sequence for one parameter can add one undo step. Intermediate values, an unchanged snapshot, playback and restoration add none. Check the new revision and the instance's preset in `list_plugin_devices` before stopping. An incomplete or unreported edit may be lost. A later whole-state capture may include unreported changes, but they have no separate undo step.
+Check the instance in `list_plugin_hosts`. With `state_history: "notified_gestures"`, a completed `beginEdit` / `performEdit` / `endEdit` sequence for one parameter can add one undo step. Intermediate values, an unchanged snapshot, playback and restoration add none. Check the new revision and the instance's preset in `list_plugin_devices` before stopping. The host cannot automatically distinguish individual edits that a plug-in does not report.
+
+For an unreported VST3 edit, finish the gesture and click **Save plug-in state** in **Inspector → Plug-in devices** before the next edit. A running instance must report `can_save_state: true`. A local GUI or CLI can also send `control_plugin_host` with `action: "save_state"`, the current `revision`, `instance` and `generation`. This does not open a window or authorize a new host. The worker verifies the snapshot on a separate instance and compares a second read of both live streams. A pending gesture must finish first. A failed stream check stops the group without replacing the saved project or moving history.
+
+A first saved reference or a change since the last saved snapshot adds one undo step, even if several edits occurred between saves. Saving the same reference again leaves redo intact. To undo two unreported changes separately, save after each one.
 
 The worker checks the final normalized value and both opaque streams on a detached instance. Serialization runs on the worker control thread. The engine checks the approved generation, placement, instance, state format, previous references and stream digests before saving through the same [resource pool](guide.md) as `edit_plugin_parameter`. Native state capture grants no new parameter access. Overlapping gestures, a processor that has yet to reflect the final value, or a failed readback can prevent a safe commit.
 

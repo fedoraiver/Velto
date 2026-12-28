@@ -214,6 +214,7 @@ struct Device {
     int32_t capture(uint32_t mode, void* context, StateSink sink) {
         if (handler->invalid) return -1;
         if (mode == 1 && !handler->pending) return 1;
+        if (mode == 0 && (handler->editing || handler->pending)) return 1;
         if (handler->editing || (mode != 1 && handler->pending)) return -1;
         StateStream main, ui;
         if (component->getState(&main) != kResultOk) return -1;

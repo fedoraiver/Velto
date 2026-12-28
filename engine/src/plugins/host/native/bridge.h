@@ -62,8 +62,8 @@ struct Api {
     int32_t (*process)(void*, Block*);
     void (*release)(void*);
     void (*pump)();
-    // Capture mode 0 probes the initial state, 1 takes a completed edit and
-    // 2 checks the live preimage. The sink copies both borrowed streams.
+    // Mode 0 probes a verified state (1 means a gesture is in flight),
+    // 1 takes a completed edit and 2 checks the live preimage.
     int32_t (*capture)(void*, uint32_t, void*, StateSink);
     int32_t (*restore)(void*, State, State);
     void (*bindings)(void*, uint64_t, const Shortcut*, uint32_t);

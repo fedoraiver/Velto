@@ -61,7 +61,7 @@ mod ipc {
         pub(super) fn ready_to_capture(&mut self) -> Result<bool, String> {
             Err(UNAVAILABLE.into())
         }
-        pub(super) fn capture(&mut self, _: usize) -> Result<Gesture, String> {
+        pub(super) fn capture(&mut self, _: usize) -> Result<Option<Gesture>, String> {
             Err(UNAVAILABLE.into())
         }
         pub(super) fn restore(
@@ -353,6 +353,7 @@ impl Hosts {
                 "latency_frames":i.latency_frames,"tail_frames":i.tail_frames,"parameters":i.parameters,"instrument":i.instrument,"editor_open":i.editor_open,
                 "editor_focused":i.editor_focused,"text_input":i.text_input,
                 "state_history":if !i.history {"unavailable"} else if d.format == PluginFormat::Clap {"explicit_capture"} else {"notified_gestures"},
+                "can_save_state":i.history,
                 "state_version":d.state.as_ref().map(|s|s.version)
             })).collect();
             json!({"generation":g.generation,"track":g.chain.track,"instances":instances,"sample_rate":g.rate,

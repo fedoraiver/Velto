@@ -85,7 +85,7 @@ impl Hosts {
                                 generation,
                                 failure,
                                 restartable: host["restartable"] == true,
-                                capture: row["state_history"] == "explicit_capture",
+                                capture: row["can_save_state"] == true,
                                 buses: row["audio_inputs"]
                                     .as_u64()
                                     .zip(row["audio_outputs"].as_u64())

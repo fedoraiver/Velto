@@ -98,17 +98,20 @@ impl Hosts {
             .chain
             .devices
             .iter()
-            .position(|d| d.instance == instance && d.format == super::PluginFormat::Clap)
-            .ok_or("Explicit capture requires a running CLAP instance")?;
+            .position(|d| d.instance == instance)
+            .ok_or("Explicit capture requires a running plugin instance")?;
+        let format = g.chain.devices[index].format;
         if !g.worker.infos[index].history {
-            return Err("CLAP state is unavailable".into());
+            return Err("Plugin state is unavailable".into());
         }
         if !g.worker.ready_to_capture()? {
             return Err("Wait for the pending editor change".into());
         }
-        let capture = g.worker.capture(index).and_then(|gesture| {
-            Self::reserve(g, gesture, project, current, super::PluginFormat::Clap)
-        });
+        let capture = match g.worker.capture(index) {
+            Ok(Some(gesture)) => Self::reserve(g, gesture, project, current, format),
+            Ok(None) => return Err("Finish the pending editor change before saving".into()),
+            Err(error) => Err(error),
+        };
         if let Err(e) = &capture {
             self.retire_states(&[generation], current, e.clone());
         }

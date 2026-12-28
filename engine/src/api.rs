@@ -402,11 +402,11 @@ pub enum Command {
     )]
     ListPluginDevices {},
     #[schemars(
-        description = "Read VST3 and CLAP formats, audio_inputs and audio_outputs (including main), state_history and state_version, native and pipeline latency, tail_frames (4294967295 means infinite), parameter IDs and startup values, misses and failed generations. No loading, file scan or editor access."
+        description = "Read VST3 and CLAP formats, audio_inputs and audio_outputs (including main), state_history, can_save_state and state_version, native and pipeline latency, tail_frames (4294967295 means infinite), parameter IDs and startup values, misses and failed generations. No loading, file scan or editor access."
     )]
     ListPluginHosts {},
     #[schemars(
-        description = "Start a Windows x64 VST3 or CLAP chain, restart a failed generation with its original devices and verified state, or stop a group. Each launch needs fresh local confirmation. Poll list_plugin_hosts until busy is false. Only save_state edits the project. It captures a running CLAP instance with state_history explicit_capture in one undo step when changed. Local GUI and CLI requests only."
+        description = "Start a Windows x64 VST3 or CLAP chain, restart a failed generation with its original devices and verified state, or stop a group. Each launch needs fresh local confirmation. Poll list_plugin_hosts until busy is false. Only save_state edits the project. Supply the current generation of a running instance with can_save_state to store its verified state in one undo step if changed. Local GUI and CLI requests only."
     )]
     ControlPluginHost {
         revision: u64,

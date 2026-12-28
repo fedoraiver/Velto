@@ -426,18 +426,21 @@ impl Worker {
         self.accept(reply)
     }
 
-    pub(super) fn capture(&mut self, index: usize) -> Result<Gesture, String> {
+    pub(super) fn capture(&mut self, index: usize) -> Result<Option<Gesture>, String> {
         // Consume only the response to this exact request. Never relax the
         // editor approval checks for unsolicited changes on ordinary polls.
         self.send(Call::Capture(index), DEADLINE)?;
         let mut reply = self.receive()?;
         let snapshot = reply.1.as_mut().ok().and_then(|r| r.gesture.take());
-        if !self.accept(reply)? || !self.map.healthy() {
-            return Err("CLAP capture refused".into());
+        let accepted = self.accept(reply)?;
+        if !self.map.healthy() {
+            return Err("Plugin worker unavailable during capture".into());
         }
-        snapshot
-            .filter(|s| s.index == index)
-            .ok_or_else(|| "Missing or mismatched CLAP capture".into())
+        match (accepted, snapshot) {
+            (true, Some(s)) if s.index == index => Ok(Some(s)),
+            (false, None) => Ok(None),
+            _ => Err("Missing or mismatched plugin capture".into()),
+        }
     }
 
     pub(super) fn ready_to_capture(&mut self) -> Result<bool, String> {
@@ -715,6 +718,7 @@ fn serve() -> io::Result<()> {
                     if let Some(index) = capture.take() {
                         let _guard = exclusive.lock().map_err(|_| "Plugin processor failed")?;
                         gesture = bindings[index].gesture(&mut rack, index, true)?;
+                        accepted = gesture.is_some();
                     } else if observe {
                         let _guard = exclusive.lock().map_err(|_| "Plugin processor failed")?;
                         for (index, binding) in bindings.iter_mut().enumerate() {
@@ -768,12 +772,8 @@ fn serve() -> io::Result<()> {
                 observe = !matches!(call, Call::Restore { .. });
                 accepted = match call {
                     Call::Capture(index) => {
-                        if offline
-                            || !devices.get(index).is_some_and(|d| {
-                                d.format == super::PluginFormat::Clap && bindings[index].enabled
-                            })
-                        {
-                            return Err(io::Error::other("Invalid CLAP capture request"));
+                        if offline || !bindings.get(index).is_some_and(|b| b.enabled) {
+                            return Err(io::Error::other("Invalid plugin capture request"));
                         }
                         capture = Some(index);
                         true

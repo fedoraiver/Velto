@@ -699,6 +699,7 @@ export interface PluginHosts {
       tail_frames: number;
       parameters: { id: number; title: string; steps: number; value: number; automatable: boolean; declared_automatable: boolean }[];
       state_history: "notified_gestures" | "explicit_capture" | "unavailable"; state_version: number | null;
+      can_save_state: boolean;
     })[];
   })[];
   failed: (HostGroup & { restartable: boolean; instances: string[]; fallback: "dry" | "silence" })[];

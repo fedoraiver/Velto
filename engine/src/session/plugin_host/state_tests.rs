@@ -168,6 +168,71 @@ fn unnotified_changes_are_never_polled_into_project_history() {
     assert!(s.redo.is_empty());
 }
 
+fn save_native(s: &mut Session, client: &'static str, generation: u64) -> Value {
+    let req = json!({"op":"control_plugin_host","action":"save_state",
+                     "revision":s.doc.revision,"instance":"fx","generation":generation});
+    serde_json::from_str(&s.dispatch_from(1, serde_json::from_value(req).unwrap(), client)).unwrap()
+}
+
+#[test]
+fn explicit_capture_groups_unreported_vst3_edits_without_duplicate_history() {
+    let (_dir, mut s) = fixture();
+    let original = s.doc.source.clone();
+    let before = state(&s, "fx");
+    let rev = s.doc.revision;
+    assert_eq!(
+        s.host_status()["hosts"][0]["instances"][0]["can_save_state"],
+        true
+    );
+    s.hosts.silent_input(0, "silent");
+    s.hosts.silent_input(0, "silent_controller");
+    s.poll_hosts();
+    for source in ["mcp", "script", "client"] {
+        assert_eq!(save_native(&mut s, source, 7)["code"], "denied");
+    }
+    assert_eq!(save_native(&mut s, "gui", 8)["code"], "invalid");
+    assert_eq!(s.doc.revision, rev);
+    assert_eq!(s.doc.source, original);
+    let reply = save_native(&mut s, "gui", 7);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let mut after = before.clone();
+    after.component[0] += 1;
+    after.controller.as_mut().unwrap().push(42);
+    assert_eq!(state(&s, "fx"), after);
+    assert_eq!(save_native(&mut s, "cli", 7)["ok"], true);
+    assert_eq!(s.doc.revision, rev + 1);
+    assert_eq!(s.undo.len(), 1);
+    assert_eq!(request(&mut s, 2, "undo")["ok"], true);
+    assert_eq!(s.doc.source, original);
+    assert_eq!(state(&s, "fx"), before);
+    assert_eq!(save_native(&mut s, "gui", 7)["ok"], true);
+    assert_eq!(s.redo.len(), 1);
+    assert_eq!(request(&mut s, 1, "redo")["ok"], true);
+    assert_eq!(state(&s, "fx"), after);
+    assert!(s.hosts.contains("fx", 7));
+}
+
+#[test]
+fn manual_save_waits_for_a_gesture_and_rejects_unstable_streams() {
+    let (_dir, mut s) = fixture();
+    let rev = s.doc.revision;
+    s.hosts.silent_input(0, "begin");
+    s.hosts.silent_input(0, "move");
+    assert_eq!(save_native(&mut s, "cli", 7)["code"], "invalid");
+    assert!(s.hosts.contains("fx", 7));
+    assert_eq!(s.doc.revision, rev);
+    s.hosts.silent_input(0, "end");
+    s.poll_hosts();
+    assert_eq!(s.doc.revision, rev + 1);
+    let last = s.doc.source.clone();
+    s.hosts.silent_input(0, "unstable");
+    assert_eq!(save_native(&mut s, "gui", 7)["code"], "invalid");
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), last);
+    assert_eq!(s.doc.revision, rev + 1);
+    assert_eq!((s.undo.len(), s.redo.len()), (1, 0));
+    assert!(!s.hosts.running("fx"));
+}
+
 #[test]
 fn external_save_during_gesture_preserves_disk_and_revokes_host() {
     let (_dir, mut s) = fixture();
@@ -248,8 +313,10 @@ fn clap_capture_uses_one_shared_history_without_editor_or_script_grants() {
         assert_eq!(call(&mut s, source, save(rev, "fx", 7))["code"], "denied");
     }
     assert_eq!(call(&mut s, "cli", save(rev, "fx", 8))["code"], "invalid");
+    assert_eq!(rows[0]["can_save_state"], true);
+    assert_eq!(rows[1]["can_save_state"], true);
     assert_eq!(
-        call(&mut s, "gui", save(rev, "second", 7))["code"],
+        call(&mut s, "gui", save(rev, "unknown", 7))["code"],
         "invalid"
     );
     assert_eq!(s.doc.revision, rev);

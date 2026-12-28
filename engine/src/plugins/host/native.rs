@@ -247,7 +247,7 @@ impl Instance {
             unsafe { (self.api.capture)(self.ptr, mode, (&raw mut state).cast(), copy_state) };
         match result {
             0 if state.is_some() => Ok(state),
-            1 if mode == 1 => Ok(None),
+            1 if mode == 0 || mode == 1 => Ok(None),
             _ => Err("VST3 state capture or detached readback failed".into()),
         }
     }
