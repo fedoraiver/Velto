@@ -2,7 +2,7 @@
 //! schedule. Every node owns its state and destination indices remain stable
 //! until the entire playback plan is replaced.
 use super::controls::{Compiler, Expression, Fader, Midi, Receiver, StripClock};
-use super::{Click, MAX_VOICES, Note, Project, Status, live};
+use super::{Click, MAX_VOICES, Note, Project, Status, live, media};
 use crate::model::{Routing, Track, routing::Tap};
 use crate::plugins::host::{
     Plan,
@@ -81,6 +81,7 @@ impl Instrument {
 pub(super) struct Channel {
     instrument: Instrument,
     host_midi: Option<Box<HostMidi>>,
+    media: media::Timeline,
     buffer: Box<[Stereo; BLOCK]>,
     active: bool,
     fader: Fader,
@@ -196,6 +197,7 @@ impl Channel {
             })
             .collect();
         Self {
+            media: media::Timeline::default(),
             instrument: Instrument {
                 controls: midi.receiver(),
                 channel: t.midi_channel,
@@ -399,8 +401,9 @@ impl SerialSchedule {
                         }
                     }
                     node.active = start.is_some_and(|start| {
-                        node.instrument
-                            .render(start, rate, &mut node.buffer[..out.len()])
+                        let input = &mut node.buffer[..out.len()];
+                        let active = node.instrument.render(start, rate, input);
+                        node.media.mix(start, input, active)
                     });
                 }
                 Job::Live => {
@@ -460,6 +463,7 @@ impl Graph {
         loop_start: u64,
         loop_end: u64,
         routing: Routing,
+        media: Vec<media::Timeline>,
     ) -> Result<Self, String> {
         let mut slots = vec![0usize; p.tracks.len()];
         let order: Vec<_> = routing
@@ -500,14 +504,12 @@ impl Graph {
                     notes.push((index, onset.id, voice));
                 }
             }
-            channels.push(Channel::new(
-                index,
-                t,
-                &routing,
-                &slots,
-                controls.fader,
-                controls.midi,
-            ));
+            let mut channel =
+                Channel::new(index, t, &routing, &slots, controls.fader, controls.midi);
+            if let Some(timeline) = media.get(index) {
+                channel.media = timeline.clone();
+            }
+            channels.push(channel);
         }
         // Admission is global and deterministic even with more than 64
         // simultaneous notes or when a user moves a track in the arrangement.

@@ -30,10 +30,13 @@ impl Session {
             {
                 self.state.beat = self.state.loop_start;
             }
-            if let Err(message) = audio.update_hosted(project, &self.state, &self.hosts) {
-                self.state.playing = false;
-                self.state.audio_error = Some(message);
-                self.close_devices();
+            match audio.update_hosted(project, &self.state, &self.hosts, &mut self.media) {
+                Ok(warning) => self.state.audio_error = warning,
+                Err(message) => {
+                    self.state.playing = false;
+                    self.state.audio_error = Some(message);
+                    self.close_devices();
+                }
             }
         }
     }

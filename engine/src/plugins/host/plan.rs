@@ -46,6 +46,7 @@ impl Hosts {
                     if n == 0 { failed.latency } else { 0 };
             }
             if failed.instrument {
+                check_instrument_track(&project.tracks[i])?;
                 silent.push(i)
             }
         }
@@ -58,6 +59,9 @@ impl Hosts {
             let track = &mut project.tracks[i];
             let first = group.chain.devices[0].position;
             let instrument = group.worker.infos[0].instrument;
+            if instrument {
+                check_instrument_track(track)?;
+            }
             if instrument
                 && (first != 0
                     || p.tracks.iter().any(|t| {
@@ -111,4 +115,13 @@ impl Hosts {
         }
         self.plan(p)
     }
+}
+
+// A hosted instrument replaces the channel input. Do not let that discard
+// media at the head of the same chain, including after worker failure.
+fn check_instrument_track(track: &crate::model::Track) -> Result<(), String> {
+    if track.clips.iter().any(|clip| clip.media.is_some()) {
+        return Err("Place media clips and VST3 instruments on separate tracks.".into());
+    }
+    Ok(())
 }

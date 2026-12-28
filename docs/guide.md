@@ -213,6 +213,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `edit_routing` | `revision, track, kind, action, id?, target?, tap?, gain_db?, position?, latency_frames?` | Add, update or delete a send or insert. Each change supports preview in a transaction and undo. |
 | `edit_media` | `revision, action, id, path?, duration_seconds?, frames?, sample_rate?` | Add or relink a file reference, or delete an unused reference. |
 | `check_media` | `revision, id?` | Check file metadata for one reference or all references. Returns `revision` and `items` with `id` and `state`. |
+| `prepare_media` | `revision, id, action, path?, fingerprint?` | Load or unload one read-only source for this session. Load requires its exact path inside a startup media directory. Returns `revision`, `id`, `prepared` and, on load, `frames`, `sample_rate` and `fingerprint`. |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?, media_id?, offset_seconds?, duration_seconds?, offset_frames?, duration_frames?, gain_db?, fade_in_seconds?, fade_out_seconds?, fade_in_shape?, fade_out_shape?, reverse?, envelope?, pitch_semitones?, stretch_ratio?, warp?, warp_edit?, other_clip?, shape?` | Add, update, duplicate, delete, trim or split a clip. Slip or crossfade media. Move or copy across tracks with `target_track`. Transpose MIDI clips in semitones. |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | Add, update, duplicate, delete, or quantize notes in one placement or the shared pattern. |
 | `preview_transaction` | `revision, edits` | Validate a batch and return its proposed `source` and `project` without saving. |
@@ -435,7 +436,7 @@ For example, preview these edits together on the example project. The first send
 
 ### Media references and clips
 
-Place a top-level `media voice "takes/voice.mock" 12` after the four header fields. Inside a track, `media_clip intro 2:1 voice 1.5 3` places source seconds [1.5, 4.5) at bar 2. The optional source duration (12 seconds here) bounds every use. Each reference has a project-local ID. Each placement shares the clip ID and optional `uid` rules with MIDI clips. A project can have up to 4,096 references and 20,000 clips in total. **Media clips are silent metadata.** The engine does not decode, render, copy or modify the referenced files.
+Place a top-level `media voice "takes/voice.mock" 12` after the four header fields. Inside a track, `media_clip intro 2:1 voice 1.5 3` places source seconds [1.5, 4.5) at bar 2. The optional source duration (12 seconds here) bounds every use. Each reference has a project-local ID. Each placement shares the clip ID and optional `uid` rules with MIDI clips. A project can have up to 4,096 references and 20,000 clips in total. References start offline. Editing a placement always leaves the original file untouched.
 
 In **Browser → Media**, enter a path or use the Windows file picker. **Add at playhead** creates the reference and places it on the selected track in one undo step. To specify the interval when adding a clip, send a `transaction` with the current revision and these `edits` on a project with a `keys` track and room for three seconds.
 
@@ -450,6 +451,18 @@ In **Browser → Media**, enter a path or use the Windows file picker. **Add at 
 - **Paths.** Use local absolute paths or paths relative to the project directory. Forward slashes work in project text. Escape literal backslashes and quotes. Copies and templates saved in another directory convert relative references to absolute paths, including missing files. Opening, previewing and editing a project leave file availability unchecked.
 - **Recovery.** Use **Check files** or `check_media` to refresh `available`, `missing`, `not_file` or `inaccessible` without changing history. Availability means a regular file exists. Select a reference and change its path with **Relink all uses** or `edit_media` with `action: "relink"`. This preserves every placement and the declared bound unless supplied again. Check the new path explicitly. Undo restores the previous path. Only unused references accept `delete`.
 - **Automation.** Query `media` for references and `clips` with `filter.media_id` for placements. Each media clip carries `media.source`, `media.offset_seconds` and `media.duration_seconds`. Scripts read `ctx.project.media` with `project.read` and use `project.write` for edits. Invoke `velto.check_media` separately with `media.read`, `project.read` and `actions.invoke`. The completed job contains `media.items`. File checks cannot run in previews or transactions.
+
+### Preparing media for playback and export
+
+1. Start the engine with `--media-dir` for each local folder you choose to share with session clients, or pass an array of paths to `-MediaDir` in the PowerShell launcher. The default list is empty. Choose a dedicated folder. Anyone controlling the session can request files under it, including through CLI and MCP. Drive roots, links and parent traversal are excluded.
+2. Add or relink the reference to a real file in that folder. For example, with `takes` next to the project and approved at startup, set the path to `takes/voice.wav`. In **Actions**, run `prepare_media` with `{"revision":7,"id":"voice","action":"load","path":"takes/voice.wav"}`, substituting the current revision. Use the exact path from `query` on `media`. A successful load sets `prepared` to true. Supply the returned lowercase SHA-256 `fingerprint` on a later load to require the same contents.
+3. Play or export the arrangement. All placements of that ID share the loaded snapshot. The engine applies each placement’s cuts, direction, gain and fades before the track inserts and fader. Overlapping clips add together, including both edges of a crossfade. Shared clip curves override the corresponding local settings within their active range.
+
+- **Files.** Use mono or stereo WAV or AIFF with 8, 16, 24 or 32-bit integer PCM, or 32-bit float WAV. Rates must be whole numbers from 1 to 768000 Hz. Declared frames and rate must match. A declared duration cannot exceed the file. The limits are 256 MiB per file, 512 MiB of decoded stereo sources including retained jobs, and 256 MiB of stereo frames across the active placements in one plan, counting overlaps separately.
+- **Lifetime.** A load reads once for the session and rechecks the file fingerprint. A failed reload leaves the previous snapshot intact. Disk changes and client disconnects do not refresh it. Load again to pick up changes. Use `action:"unload"` with only the ID and revision to release it. Changing the reference path or bounds, deleting it, switching projects or restarting also releases the session copy. These load and unload operations leave project history unchanged.
+- **Offline clips.** Playback skips unavailable or out-of-bounds placements and reports the first problem in `status.audio_error`. Exports require every source used by the requested range and routing. A missing source rejects the batch before any job starts. Accepted jobs and retries retain the original source data even after an unload, file change or project switch.
+- **Processing support.** Check `unsupported_processing` in a `clips` query separately from `prepared` in a `media` query. An empty array means the native path supports the placement. MIDI clips return null. Nonzero pitch or active pitch automation needs `pitch_shift`, a duration ratio other than 1 needs `time_stretch`, and a visible change of slope needs `warp`. Velto preserves these settings, anchors, time conversions and undo history. They require a compatible processor. Adding an ordinary track insert does not enable these capabilities. Preview skips the affected placement and reports its UID and missing processing in `status.audio_error`. An export that needs it fails before any job starts. Reset the affected settings or use a separately processed source.
+- **Scripts.** Invoke `velto.prepare_media` separately with `actions.invoke`, `project.read`, `media.read` and `files.read`. Read `media` on the completed job. Previews and transactions cannot load or unload files. Checking availability, opening projects and restoring layouts never grants read access.
 
 ### Non-destructive media edits
 
@@ -471,7 +484,7 @@ Use **Actions** or the API to edit a placement without opening the original file
 
 ### Pitch, stretch and warp
 
-On the three-second placement above, preview these edits together. The output lasts 4.5 seconds and pitch shifts down three semitones. The last edit moves the same source landmark to 2.25 seconds after the clip starts. A transaction commits the batch as one undo step.
+The following example edits project metadata. On the three-second placement above, the requested output lasts 4.5 seconds with pitch shifted down three semitones. The last edit moves the same source landmark to 2.25 seconds after the clip starts. A transaction commits the batch as one undo step. Native playback and export cannot apply these edits.
 
 ```json
 [
@@ -647,7 +660,7 @@ The MCP bridge reads and writes one JSON-RPC message per line. Include a string 
 
 ## Current limits
 
-- **Audio** uses the built-in synthesizer. Plugin hosting and media clip playback are unavailable. Playback, live notes on internal tracks and monitoring open the selected output on demand. Check `status.devices` and `status.audio_error` for stream details and errors.
+- **Audio** uses the built-in synthesizer and prepared media. Audio recording and the optional [VST3 host](plugin-host.md) require separate local approval. Keep media clips and hosted instruments on separate tracks. Playback, live notes on internal tracks and monitoring open the selected output on demand. Check `status.devices` and `status.audio_error` for stream details and errors.
 - **[MIDI ports](midi-ports.md)** are optional. Use `-MidiPorts` for local approval, then `list_midi_ports`, `connect_midi_port`, `read_midi_events` and `disconnect_midi_port`.
 - **[MIDI Learn](midi-ports.md)** in **Settings → MIDI ports** maps notes and CCs to actions or CCs to track gain and pan. Read and replace `desktop.midi_bindings` with `get_settings` and `set_settings`. A mapping never grants device access.
 - **Project size** is limited to 4 MiB per file and 16 KiB per line. A project can hold up to 1,024 tracks and 20,000 clips. The source patterns and the expanded arrangement each have a limit of 100,000 notes.

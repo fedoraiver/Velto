@@ -77,7 +77,12 @@ pub(crate) fn isolate(p: &mut Project, id: &str, through_master: bool) -> Result
     Ok(routing)
 }
 
-pub(crate) fn write_file(source: &str, job: &ExportJob, progress: &Progress) -> Result<(), String> {
+pub(crate) fn write_file(
+    source: &str,
+    job: &ExportJob,
+    progress: &Progress,
+    media: &super::media::Snapshot,
+) -> Result<(), String> {
     let path = Path::new(&job.path);
     if path.try_exists().map_err(|e| e.to_string())? {
         return Err("The destination already exists. Choose a new file.".into());
@@ -110,6 +115,7 @@ pub(crate) fn write_file(source: &str, job: &ExportJob, progress: &Progress) -> 
         f64::from(job.sample_rate),
         routing,
         Some(end),
+        super::media::Input::Export(media, progress),
     )?;
     if plan.frame != job.first_frame || end > plan.length || job.frames == 0 {
         return Err("Export bounds disagree with the frozen project.".into());

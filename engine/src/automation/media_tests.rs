@@ -109,6 +109,20 @@ fn media_permissions_separate_project_edits_from_explicit_file_checks() {
         report["media"]["items"],
         json!([{"id":"vox","state":"missing"}])
     );
+    let load = json!([{"id":"velto.prepare_media","arguments":{"action":"load","id":"vox","path":"absent.mock"}}]);
+    let grants = ["media.read", "project.read", "files.read", "actions.invoke"];
+    for i in 0..grants.len() {
+        let mut missing = grants.to_vec();
+        missing.remove(i);
+        assert_eq!(run(&missing, false, load.clone()).unwrap_err().0, "denied");
+    }
+    assert_eq!(run(&grants, true, load.clone()).unwrap_err().0, "invalid");
+    assert!(run(&grants, false, load).is_err());
+    let unload = json!([{"id":"velto.prepare_media","arguments":{"action":"unload","id":"vox"}}]);
+    assert_eq!(
+        run(&grants, false, unload).unwrap()["media"]["prepared"],
+        false
+    );
     let reuse = json!([{"id":"velto.reuse_resource","arguments":{"id":"media:vox","track":"t"}}]);
     let permissions = ["project.read", "project.write", "actions.invoke"];
     for missing in [

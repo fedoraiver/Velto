@@ -4,6 +4,7 @@ use super::{Outcome, Session, Value, invalid, io_error, json};
 use crate::{
     api::{ExportBatch, ExportOutput},
     audio::export_format::FileSpec,
+    audio::media::Snapshot,
     audio::wav::{self, Progress},
     model::{
         ExportFormat, ExportJob, ExportState::*, ExportStatus, MAX_EXPORT_JOBS as LIMIT,
@@ -31,8 +32,9 @@ struct Worker {
 pub(super) struct Queue {
     next: u64,
     snapshots: HashMap<u64, Arc<str>>,
+    media: HashMap<u64, Arc<Snapshot>>,
     active: Option<Worker>,
-    render: fn(&str, &ExportJob, &Progress) -> Result<(), String>,
+    render: fn(&str, &ExportJob, &Progress, &Snapshot) -> Result<(), String>,
 }
 
 impl Default for Queue {
@@ -40,6 +42,7 @@ impl Default for Queue {
         Self {
             next: 0,
             snapshots: HashMap::new(),
+            media: HashMap::new(),
             active: None,
             render: wav::write_file,
         }
@@ -135,22 +138,46 @@ impl Session {
         // Reject malformed batches before consuming IDs or evicting history.
         // Filesystem failures belong to individual attempts.
         let mut jobs = Vec::new();
+        let mut media = Vec::new();
         for output in batch.outputs {
             let path = destination(&self.doc.file, &output.path, batch.format)?;
             if !paths.insert(path_key(&path)) {
                 return Err(invalid("Each pending export needs a distinct path."));
             }
-            if let Some(id) = &output.source
-                && !p.tracks.iter().any(|t| t.id == *id)
-            {
-                return Err(invalid(format!("Unknown export source '{id}'.")));
-            }
+            let selected = output
+                .source
+                .as_ref()
+                .map(|id| {
+                    p.tracks
+                        .iter()
+                        .position(|t| t.id == *id)
+                        .ok_or_else(|| invalid(format!("Unknown export source '{id}'.")))
+                })
+                .transpose()?;
             let through_master = output.through_master.unwrap_or(output.source.is_none());
             if !through_master && output.source.is_none() {
                 return Err(invalid("The full mix must include the master."));
             }
+            let id = self.export.next + jobs.len() as u64 + 1;
+            let frozen = if p.media.is_empty() {
+                Snapshot::default()
+            } else {
+                let mut routing = p.routing().map_err(|(_, e)| invalid(e))?;
+                if let Some(target) = selected {
+                    routing.isolate(&p.tracks, target, through_master);
+                }
+                self.media
+                    .freeze(
+                        p,
+                        &routing,
+                        f64::from(rate),
+                        first_frame..first_frame + frames,
+                    )
+                    .map_err(invalid)?
+            };
+            media.push((id, Arc::new(frozen)));
             jobs.push(ExportJob {
-                id: self.export.next + jobs.len() as u64 + 1,
+                id,
                 attempt: 1,
                 state: Queued,
                 priority: batch.priority.unwrap_or(0),
@@ -174,6 +201,7 @@ impl Session {
 
         let ids: Vec<_> = jobs.iter().map(|j| j.id).collect();
         self.export.next += ids.len() as u64;
+        self.export.media.extend(media);
         let mut evict = (self.state.exports.len() + jobs.len()).saturating_sub(LIMIT);
         self.state.exports.retain(|j| {
             if evict > 0 && j.state.finished() {
@@ -197,6 +225,12 @@ impl Session {
     }
 
     fn release_snapshots(&mut self) {
+        self.export.media.retain(|id, _| {
+            self.state
+                .exports
+                .iter()
+                .any(|j| j.id == *id && j.state != Completed)
+        });
         self.export.snapshots.retain(|revision, _| {
             self.state
                 .exports
@@ -287,6 +321,7 @@ impl Session {
             return;
         };
         let source = self.export.snapshots[&job.revision].clone();
+        let media = self.export.media[&job.id].clone();
         let progress = Arc::new(Progress::default());
         let control = progress.clone();
         let render = self.export.render;
@@ -294,7 +329,7 @@ impl Session {
         let plan = job.clone();
         match Builder::new()
             .name("velto-export".into())
-            .spawn(move || render(&source, &plan, &control))
+            .spawn(move || render(&source, &plan, &control, &media))
         {
             Ok(handle) => {
                 self.export.active = Some(Worker {

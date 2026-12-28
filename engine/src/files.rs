@@ -123,6 +123,7 @@ impl Session {
         };
         self.watcher = Watcher::start(path.clone());
         self.path = path;
+        self.media.clear();
         self.read_error = None;
         self.doc.source = text;
         self.doc.revision += 1;

@@ -14,6 +14,8 @@ mod devices;
 mod exports;
 #[path = "files.rs"]
 mod files;
+#[path = "session/media.rs"]
+mod media;
 #[path = "midi.rs"]
 mod midi;
 #[path = "session/midi_input.rs"]
@@ -93,6 +95,8 @@ pub struct Session {
     purge_preview: Option<resources::Preview>,
     automation: automation::Runtime,
     export: exports::Queue,
+    media_dirs: crate::media::access::Directories,
+    media: crate::audio::media::Pool,
     path: PathBuf,
     watcher: Watcher,
     doc: Document,
@@ -131,6 +135,8 @@ impl Session {
             purge_preview: None,
             automation: Default::default(),
             export: Default::default(),
+            media_dirs: Default::default(),
+            media: Default::default(),
             path,
             watcher,
             temporary_id: identity::fresh(),
@@ -231,6 +237,10 @@ impl Session {
         self.abort_take("The project changed during recording.");
         self.hosts
             .reconcile(&p, &self.plugins.index, self.doc.revision);
+        if self.doc.project.as_ref().is_some_and(|old| old.id != p.id) {
+            self.media.clear();
+        }
+        self.media.reconcile(&p);
         self.recordings.clear();
         if let Some(track) = &self.state.devices.armed_track
             && !p.tracks.iter().any(|t| t.id == *track)
@@ -574,6 +584,21 @@ impl Session {
             }
             EditTrack(e) => self.arrange(e.revision, |p, s| edit::track(p, s, e))?,
             EditMedia(e) => self.arrange(e.revision, |p, s| edit::media(p, s, e))?,
+            PrepareMedia {
+                revision,
+                id,
+                action,
+                path,
+                fingerprint,
+            } => {
+                return self.prepare_media(
+                    revision,
+                    &id,
+                    action,
+                    path.as_deref(),
+                    fingerprint.as_deref(),
+                );
+            }
             CheckMedia { revision, id } => {
                 self.check(revision)?;
                 if let Some(error) = &self.doc.error {

@@ -247,7 +247,9 @@ impl Session {
             }
             "media" => {
                 for source in &self.project()?.media {
-                    emit(json!(source))?;
+                    let mut row = json!(source);
+                    row["prepared"] = json!(self.media.prepared(&source.id));
+                    emit(row)?;
                 }
             }
             "actions" => {
@@ -356,6 +358,8 @@ impl Session {
                         .map(|m| (m.id.as_str(), m))
                         .collect::<HashMap<_, _>>()
                 });
+                let requirements =
+                    (entity == "clips").then(|| crate::audio::media::Requirements::new(project));
                 for t in &project.tracks {
                     if scope
                         .tracks
@@ -391,6 +395,7 @@ impl Session {
                                     json!({"track":t.id,"id":c.id,"uid":c.uid,"pattern":c.media.is_none().then_some(&c.pattern),
                                     "media":c.media,"media_id":c.media.as_ref().map(|m| &m.source),"source_frames":frames,
                                     "output_seconds":c.media.as_ref().map(|m|m.output_seconds()),
+                                    "unsupported_processing":c.media.as_ref().map(|region|requirements.as_ref().unwrap().missing(c,region)),
                                     "start":c.start,"length":c.length,"notes":c.notes.len()}),
                                 )?;
                             }

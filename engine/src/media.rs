@@ -3,6 +3,8 @@ use crate::model::Project;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+pub(crate) mod access;
+
 pub fn validate_path(path: &str) -> Result<(), String> {
     let normalized = path.replace('\\', "/");
     let rest = if normalized.as_bytes().get(1) == Some(&b':')

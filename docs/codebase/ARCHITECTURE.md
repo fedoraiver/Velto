@@ -44,9 +44,9 @@ An ordinary [transaction](../../engine/src/transaction.rs) stages edits in order
 
 ## Media edits and processing limits
 
-Today each [media placement](../../engine/src/edit/regions.rs) keeps its source range, gain, fades, pitch, stretch and [Warp time map](../../protocol/src/media/warp.rs). The project and undo history preserve these edits. The engine can save recorded takes as WAV files. It does not yet decode media clips for playback or export.
+Today each [media placement](../../engine/src/edit/regions.rs) keeps its source range, gain, fades, pitch, stretch and [Warp time map](../../protocol/src/media/warp.rs). The project and undo history preserve these edits. The engine can save recorded takes as WAV files. Only explicitly prepared files can supply media clips for playback and export.
 
-The native scope covers basic recording and playback, non-destructive editing, gain, pan, fades, routing, automation and export. Professional effects, pitch correction, complex pitch shifting and pitch-preserving stretch belong in specialized plug-ins. A future host must check the requested capability, including explicit Warp support, and report any gap. It must preserve the existing parameters, anchors and history without silently substituting a speed change that alters pitch.
+The native scope covers basic recording and playback, non-destructive editing, gain, pan, fades, routing, automation and export. Professional effects, pitch correction, complex pitch shifting and pitch-preserving stretch belong in specialized plug-ins. A processor must declare the requested capability, including explicit Warp support, and report any gap. It must preserve the existing parameters, anchors and history without silently substituting a speed change that alters pitch.
 
 ## What an external save changes
 
@@ -66,6 +66,12 @@ frame = round(project.seconds_at(project_beat) * sample_rate)
 The [time map](../../protocol/src/time_map.rs) resolves meter changes before placing clips. It counts beats in the current denominator and stores the cumulative quarter notes at each meter change. Tempo points store cumulative seconds. A linear ramp integrates 60 divided by BPM over quarter notes. The inverse maps a device frame back to the playhead beat. The control thread prepares note and metronome frames, including downbeats, before publishing a plan. Loop boundaries and WAV ranges use the same absolute rounding.
 
 In [Glass Tide](../../examples/Sketch.velto), `Coda` starts at bar 15 in 4/4, so `clip.start` is 56. Its first note starts at offset 0. At 108 BPM, that onset is about 31.11 seconds into the song. The piano roll subtracts the clip start to draw its local playhead. Seeking inside the clip adds it back.
+
+## From media references to channel inputs
+
+Only [prepare_media](../../engine/src/session/media.rs) can load file contents. The [access checks](../../engine/src/media/access.rs) confine the read to a directory approved at startup, check the opened file and verify its fingerprint. All placements of a source share immutable decoded frames. The session discards its reference when the source changes. Each export retains only the sources its route and range require, keyed by job ID because the loaded contents can change without a project edit.
+
+The [media plan](../../engine/src/audio/media.rs) intersects half-open clip intervals with the scheduled range. Clip queries, preview and export share the same check for unavailable pitch, stretch and Warp processing. A track insert grants no clip processing capability. The [processor](../../engine/src/audio/media/process.rs) uses the region’s absolute source map for cuts and reverse, converts frame centers between sample rates, and applies local envelopes and shared curves before publication. The control thread or export worker sums overlaps into disjoint spans. The device reads these by absolute frame alongside the instrument, before live input, source delay and inserts.
 
 ## Curves and MIDI
 

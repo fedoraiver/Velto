@@ -7,6 +7,7 @@ mod graph;
 #[cfg(test)]
 mod graph_tests;
 pub(crate) mod live;
+pub(crate) mod media;
 pub(crate) mod wav;
 use graph::{BLOCK, Graph, Stereo};
 
@@ -112,6 +113,7 @@ impl Click {
 struct Playback {
     graph: Graph,
     priming: usize,
+    media_warning: Option<String>,
     input_frame: u64,
     latency: usize,
     live_tail: usize,
@@ -124,9 +126,17 @@ struct Playback {
 }
 
 impl Playback {
+    #[cfg(test)]
     fn project(p: &Project, state: &Status, rate: f64) -> Result<Self, String> {
         let routing = p.routing().map_err(|(_, message)| message)?;
-        Self::routed(p, state, rate, routing, None)
+        Self::routed(
+            p,
+            state,
+            rate,
+            routing,
+            None,
+            media::Input::Preview(&mut media::Pool::default()),
+        )
     }
 
     fn routed(
@@ -135,8 +145,9 @@ impl Playback {
         rate: f64,
         routing: Routing,
         range_end: Option<u64>,
+        sources: media::Input<'_>,
     ) -> Result<Self, String> {
-        Self::compiled(p, state, rate, routing, range_end, false)
+        Self::compiled(p, state, rate, routing, range_end, sources, false)
     }
 
     fn compiled(
@@ -145,6 +156,7 @@ impl Playback {
         rate: f64,
         routing: Routing,
         range_end: Option<u64>,
+        sources: media::Input<'_>,
         hosted: bool,
     ) -> Result<Self, String> {
         let length = p.frame_at(p.beats(), rate).max(1);
@@ -163,10 +175,26 @@ impl Playback {
             }
         }
         let latency = routing.latency_frames;
-        let graph = Graph::compile(p, state, rate, frame, loop_start, loop_end, routing)?;
+        let first = if state.looping { loop_start } else { frame };
+        let media = if state.playing {
+            sources.compile(p, &routing, rate, first..loop_end)?
+        } else {
+            media::Plan::default()
+        };
+        let graph = Graph::compile(
+            p,
+            state,
+            rate,
+            frame,
+            loop_start,
+            loop_end,
+            routing,
+            media.tracks,
+        )?;
         let mut plan = Self {
             graph,
             priming: 0,
+            media_warning: media.warning,
             input_frame: frame,
             latency,
             live_tail: 0,
@@ -444,9 +472,10 @@ impl Audio {
         Ok(audio)
     }
 
+    #[cfg(test)]
     pub fn update(&mut self, p: &Project, state: &Status) -> Result<(), String> {
-        let playback = Playback::project(p, state, self.rate)?;
-        self.publish(p, playback)
+        self.update_hosted(p, state, &Default::default(), &mut media::Pool::default())
+            .map(|_| ())
     }
 
     pub(crate) fn update_hosted(
@@ -454,18 +483,24 @@ impl Audio {
         p: &Project,
         state: &Status,
         hosts: &crate::plugins::host::Hosts,
-    ) -> Result<(), String> {
-        let Some(plan) = hosts.prepare(p, self.sample_rate())? else {
-            return self.update(p, state);
-        };
-        let routing = plan.project.routing().map_err(|(_, e)| e)?;
-        let mut playback =
-            Playback::compiled(&plan.project, state, self.rate, routing, None, true)?;
-        playback.graph.attach(plan, state);
-        self.publish(p, playback)
-    }
-
-    fn publish(&mut self, p: &Project, playback: Playback) -> Result<(), String> {
+        pool: &mut media::Pool,
+    ) -> Result<Option<String>, String> {
+        let plan = hosts.prepare(p, self.sample_rate())?;
+        let project = plan.as_ref().map_or(p, |plan| &plan.project);
+        let routing = project.routing().map_err(|(_, message)| message)?;
+        let mut playback = Playback::compiled(
+            project,
+            state,
+            self.rate,
+            routing,
+            None,
+            media::Input::Preview(pool),
+            plan.is_some(),
+        )?;
+        if let Some(plan) = plan {
+            playback.graph.attach(plan, state);
+        }
+        let warning = playback.media_warning.take();
         self.live.reconcile(p);
         let (reports, reader) = triple_buffer(&Report {
             frame: playback.frame,
@@ -476,7 +511,7 @@ impl Audio {
         });
         self.reports = Some(reader);
         self.plans.write(Some(Plan { playback, reports }));
-        Ok(())
+        Ok(warning)
     }
 
     pub fn refresh(&mut self, status: &mut Status, project: &Project) {

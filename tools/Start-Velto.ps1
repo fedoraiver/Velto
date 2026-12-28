@@ -4,6 +4,7 @@ param(
     [ValidateRange(1, 65535)] [int] $Port = 47351,
     [string] $Settings,
     [string] $Actions,
+    [string[]] $MediaDir = @(),
     [switch] $MidiPorts,
     [switch] $AllowAudioInput,
     [switch] $AllowAudioRecording
@@ -55,6 +56,14 @@ if ($Settings) {
 }
 if ($AllowAudioInput) { $engineArgs += '--allow-audio-input' }
 if ($AllowAudioRecording) { $engineArgs += '--allow-audio-recording' }
+foreach ($directory in $MediaDir) {
+    $mediaPath = (Resolve-Path -LiteralPath $directory).ProviderPath
+    if (!(Test-Path -LiteralPath $mediaPath -PathType Container) -or $mediaPath.Contains('"') -or
+        [IO.Path]::GetPathRoot($mediaPath) -eq $mediaPath) {
+        throw 'Expected a local media directory.'
+    }
+    $engineArgs += @('--media-dir', ('"' + $mediaPath.TrimEnd('\') + '"'))
+}
 if ($Actions) {
     $manifest = (Resolve-Path -LiteralPath $Actions).ProviderPath
     $engineArgs += @('--actions', ('"' + $manifest + '"'))

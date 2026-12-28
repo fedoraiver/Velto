@@ -42,7 +42,12 @@ impl Session {
                     .output(&self.state.devices.settings)
                     .and_then(|mut audio| {
                         self.hosts.reconcile_rate(audio.sample_rate());
-                        audio.update_hosted(project, &self.state, &self.hosts)?;
+                        self.state.audio_error = audio.update_hosted(
+                            project,
+                            &self.state,
+                            &self.hosts,
+                            &mut self.media,
+                        )?;
                         Ok(audio)
                     });
             self.audio = Some(opened.map_err(|message| {
@@ -54,7 +59,6 @@ impl Session {
                 .unwrap()
                 .live
                 .attach(&mut self.pending_midi);
-            self.state.audio_error = None;
             self.state.devices.output = self.audio.as_ref().and_then(|audio| audio.stream_info());
         }
         Ok(())

@@ -179,10 +179,11 @@ fn run() -> Result<(), String> {
     let mut allow_audio_input = false;
     let mut allow_audio_recording = false;
     let mut vst3_dirs = Vec::new();
+    let mut media_dirs = Vec::new();
     let mut adapter_fixtures = Vec::new();
     let mut adapter_plans = Vec::new();
     let mut midi_ports = vec![];
-    const USAGE: &str = "velto-engine <project.velto> [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--vst3-dir directory]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256]...\nvelto-engine --list-midi-ports";
+    const USAGE: &str = "velto-engine <project.velto> [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--media-dir directory]... [--vst3-dir directory]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256]...\nvelto-engine --list-midi-ports";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -211,6 +212,7 @@ fn run() -> Result<(), String> {
                 return Ok(());
             }
             "--allow-midi" => midi_ports.push(args.next().ok_or(USAGE)?),
+            "--media-dir" => media_dirs.push(PathBuf::from(args.next().ok_or(USAGE)?)),
             "--vst3-dir" => vst3_dirs
                 .push(std::path::absolute(args.next().ok_or(USAGE)?).map_err(|e| e.to_string())?),
             "--allow-audio-input" => allow_audio_input = true,
@@ -245,6 +247,7 @@ fn run() -> Result<(), String> {
     );
     let mut session = session::Session::open(path, config);
     session.allow_midi_ports(midi_ports)?;
+    session.allow_media_dirs(media_dirs)?;
     session.discovery.set_roots(vst3_dirs);
     session.allow_audio_input(allow_audio_input || allow_audio_recording);
     session.allow_audio_recording(allow_audio_recording);
