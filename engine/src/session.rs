@@ -329,15 +329,30 @@ impl Session {
             self.preserve_resources(Some((&project, &text, &states)), recording, || {
                 self.verify_resource_source()
             })?;
-        reload::replace(
-            temp,
-            &self.path,
-            || {
-                self.recheck_plugin_write(&change, &prepared)?;
-                self.verify_source()
-            },
-            io_error,
-        )?;
+        let mut touched = Vec::new();
+        let publication = self
+            .hosts
+            .restore_states(&project, &states, &mut touched)
+            .map_err(invalid)
+            .and_then(|()| {
+                reload::replace(
+                    temp,
+                    &self.path,
+                    || {
+                        self.recheck_plugin_write(&change, &prepared)?;
+                        self.verify_source()
+                    },
+                    io_error,
+                )
+            });
+        if let Err((code, reason)) = publication {
+            if !touched.is_empty() {
+                self.hosts
+                    .retire_states(&touched, &self.plugins.index, reason.clone());
+                self.update_audio();
+            }
+            return Err((code, reason));
+        }
         if self.doc.error.is_some() {
             // A repaired external document cannot inherit a previous binding
             // just by repeating its instance ID and resource references.

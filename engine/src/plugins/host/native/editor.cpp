@@ -148,9 +148,9 @@ void Editor::key(const MSG& msg) {
     keys[count++] = {static_cast<uint32_t>(msg.wParam), uint32_t((msg.lParam >> 16) & 511), flags};
 }
 
-void Editor::pump() {
+void Editor::pump(const uint32_t& pendingGestures) {
     MSG msg;
-    for (int i = 0; i < 256 && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE); ++i) {
+    for (int i = 0; i < 256 && !pendingGestures && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE); ++i) {
         if (msg.hwnd && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) &&
             GetClassLongPtrW(msg.hwnd, GCLP_WNDPROC) == reinterpret_cast<ULONG_PTR>(dispatch)) {
             auto frame = reinterpret_cast<Editor*>(GetWindowLongPtrW(msg.hwnd, GWLP_USERDATA));

@@ -3,7 +3,7 @@
 use super::{Lang, Manager};
 use crate::{
     model::Project,
-    plugin_state::{Index, StateRef, resources::Store},
+    plugin_state::{Index, Snapshot, StateRef, resources::Store},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -11,6 +11,7 @@ use std::{sync::atomic::Ordering, thread::JoinHandle};
 
 mod plan;
 pub(crate) mod shared;
+mod state;
 pub(crate) use plan::Plan;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod ipc;
@@ -26,6 +27,7 @@ mod ipc {
     pub(super) struct Worker {
         pub(super) infos: Vec<Info>,
         pub(super) map: std::sync::Arc<shared::Mapping>,
+        pub(super) gesture: Option<Gesture>,
     }
     impl Worker {
         pub(super) fn start(_: u64, _: u32, _: &[Device], _: Store) -> Result<Self, String> {
@@ -35,6 +37,14 @@ mod ipc {
             Err(UNAVAILABLE.into())
         }
         pub(super) fn editor(&mut self, _: usize, _: &str) -> Result<bool, String> {
+            Err(UNAVAILABLE.into())
+        }
+        pub(super) fn restore(
+            &mut self,
+            _: usize,
+            _: &Device,
+            _: Option<&StateRef>,
+        ) -> Result<(), String> {
             Err(UNAVAILABLE.into())
         }
     }
@@ -85,6 +95,18 @@ struct Info {
     editor_focused: bool,
     text_input: bool,
     keys: Vec<Key>,
+    history: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Gesture {
+    index: usize,
+    instance: String,
+    before: Option<StateRef>,
+    after: StateRef,
+    #[serde(skip)]
+    state: Option<Snapshot>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -178,7 +200,9 @@ impl Hosts {
             let instances:Vec<_>=g.chain.devices.iter().zip(&g.worker.infos).map(|(d,i)|json!({
                 "instance":d.instance,"module_id":d.module_id,"class_id":d.class_id,"fingerprint":d.fingerprint,
                 "latency_frames":i.latency_frames,"instrument":i.instrument,"editor_open":i.editor_open,
-                "editor_focused":i.editor_focused,"text_input":i.text_input
+                "editor_focused":i.editor_focused,"text_input":i.text_input,
+                "state_history":if i.history {"notified_gestures"} else {"unavailable"},
+                "state_version":d.state.as_ref().map(|s|s.version)
             })).collect();
             json!({"generation":g.generation,"track":g.chain.track,"instances":instances,"sample_rate":g.rate,
                 "latency_frames":g.latency(),"pipeline_frames":shared::LEAD,"misses":g.worker.map.misses.load(Ordering::Relaxed)})
@@ -212,7 +236,10 @@ impl Hosts {
             self.approval = None
         }
         self.groups.retain(|g| g.chain.current(p, index));
-        self.failed.retain(|g| g.chain.current(p, index));
+        self.failed.retain_mut(|g| {
+            g.chain.follow(index);
+            g.chain.current(p, index)
+        });
         self.validate_groups(p);
     }
 
@@ -328,7 +355,6 @@ impl Hosts {
             }
         }
         let mut devices = vec![];
-        let mut total = 0;
         for position in start..end {
             let slot = &track.inserts[position];
             let d = slot.device.as_ref().unwrap();
@@ -356,10 +382,6 @@ impl Hosts {
                 if s.plugin != d.plugin_id() || s.version != 1 {
                     return Err("Unsupported VST3 state identity or version".into());
                 }
-                total += s.component.len() + s.controller.as_ref().map_or(0, |k| k.len());
-                if total > 256 * 1024 * 1024 {
-                    return Err("VST3 chain snapshots exceed 256 MiB".into());
-                }
             }
             devices.push(Device {
                 instance: d.instance_id.clone(),
@@ -377,10 +399,12 @@ impl Hosts {
         }) {
             return Err("Stop the failed VST3 group before changing its isolation".into());
         }
-        Ok(Chain {
+        let chain = Chain {
             track: track.id.clone(),
             devices,
-        })
+        };
+        chain.check_size()?;
+        Ok(chain)
     }
 
     pub(crate) fn request(

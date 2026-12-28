@@ -3,6 +3,10 @@
 use super::{Outcome, Session, Value, invalid};
 use crate::{api::PluginHostAction, plugin_state::resources::Store};
 
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[path = "plugin_host/state_tests.rs"]
+mod state_tests;
+
 impl Session {
     pub(super) fn control_plugin_host(
         &mut self,
@@ -81,6 +85,21 @@ impl Session {
         if self.hosts.poll(project) {
             self.refresh();
             self.update_audio()
+        }
+        while let Some((generation, capture)) = self
+            .doc
+            .project
+            .as_ref()
+            .and_then(|p| self.hosts.take_gesture(p, &self.plugins.index))
+        {
+            let result = capture
+                .map_err(invalid)
+                .and_then(|c| self.commit_host_gesture(&c.instance, &c.reference, c.state));
+            if let Err((_, reason)) = result {
+                self.hosts
+                    .retire_states(&[generation], &self.plugins.index, reason);
+                self.update_audio();
+            }
         }
     }
 }

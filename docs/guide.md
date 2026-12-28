@@ -172,7 +172,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `discover_plugins` | None | Refresh Windows x64 VST3 file metadata and cached results. Default folders require local approval. |
 | `scan_plugin` | `id, fingerprint` | Request a fresh factory scan of one module. Each scan requires local confirmation. |
 | `list_plugin_devices` | None | List placed offline devices, unplaced snapshots and retained presets. |
-| `list_plugin_hosts` | None | Inspect [VST3 workers](plugin-host.md), startup status, latency in frames and faults. |
+| `list_plugin_hosts` | None | Inspect [VST3 workers](plugin-host.md), startup status, latency in frames, faults and each instance's [gesture history support](plugin-history.md) (`state_history`) and `state_version`. |
 | `control_plugin_host` | `revision`, `instance`, `action` | Local GUI or CLI only. Request `start` with fresh Windows confirmation or `stop` the group. Use `isolated: true` for one instance or guard stop with `generation`. |
 | `control_plugin_editor` | `revision, instance, generation, action` | Request `open`, `focus` or `close` for a [native view](plugin-history.md) on an already running host. Opening requires separate local confirmation. Unavailable without a host. |
 | `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, class_id?, fingerprint?, bypassed?, preset?` | [Add, place, move, copy, replace, delete, bypass or recall a preset](plugin-history.md). Use one device edit per transaction. |

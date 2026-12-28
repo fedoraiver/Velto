@@ -646,6 +646,7 @@ export interface PluginHosts {
     instances: (EditorStatus & {
       instance: string; class_id: string; module_id: string; fingerprint: string;
       latency_frames: number; instrument: boolean;
+      state_history: "notified_gestures" | "unavailable"; state_version: number | null;
     })[];
   })[];
   failed: (HostGroup & { instances: string[]; fallback: "dry" | "silence" })[];
