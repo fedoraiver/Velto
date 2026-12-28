@@ -102,9 +102,8 @@ fn denied_or_outdated_prompt_never_creates_a_worker() {
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-#[test]
-fn silent_chain_latency_is_private_and_bypass_revokes_all_members() {
-    let (mut p, catalog) = fixture();
+fn silent_host() -> (Hosts, Project, Index, tempfile::TempDir) {
+    let (p, catalog) = fixture();
     let dir = tempfile::tempdir().unwrap();
     let index = Index::new();
     let mut hosts = Hosts::default();
@@ -131,6 +130,13 @@ fn silent_chain_latency_is_private_and_bypass_revokes_all_members() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(hosts.error, None);
+    (hosts, p, index, dir)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn silent_chain_latency_is_private_and_bypass_revokes_all_members() {
+    let (mut hosts, mut p, index, _dir) = silent_host();
     let plan = hosts.prepare(&p, 48000).unwrap().unwrap();
     assert_eq!(plan.endpoints.len(), 1);
     assert_eq!(
@@ -143,4 +149,28 @@ fn silent_chain_latency_is_private_and_bypass_revokes_all_members() {
     p.tracks[0].inserts[1].device.as_mut().unwrap().bypassed = true;
     hosts.reconcile(&p, &index, 6);
     assert!(hosts.groups.is_empty() && !mapping.healthy());
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn retired_instrument_preserves_silence_and_latency_without_a_live_mapping() {
+    let (mut hosts, p, _index, _dir) = silent_host();
+    let g = &mut hosts.groups[0];
+    g.worker.infos[0].instrument = true;
+    let generation = g.generation;
+    let weak = std::sync::Arc::downgrade(&g.worker.map);
+    g.worker.map.fail();
+    assert!(hosts.poll(&p));
+    assert!(weak.upgrade().is_none());
+    assert!(!hosts.contains("one", generation));
+    let plan = hosts.prepare(&p, 48000).unwrap().unwrap();
+    assert!(plan.endpoints.is_empty());
+    assert_eq!(plan.silent, vec![0]);
+    assert_eq!(
+        plan.project.routing().unwrap().latency_frames,
+        shared::LEAD + 3 * 17
+    );
+    assert_eq!(hosts.list(5)["failed"][0]["fallback"], "silence");
+    hosts.stop("two", Some(generation)).unwrap();
+    assert!(hosts.prepare(&p, 48000).unwrap().is_none());
 }
