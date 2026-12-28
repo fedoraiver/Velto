@@ -86,9 +86,6 @@ pub fn launch(source: String, context: Value, args: Value, timeout_ms: u64) -> R
     let cancelled = Arc::<AtomicBool>::default();
     let flag = Arc::clone(&cancelled);
     let (tx, requests) = mpsc::sync_channel(1);
-    let events = (context["events"]["cursor"].is_u64()
-        || context["project"]["time_map"].is_object())
-    .then_some(tx);
     let params = Params {
         source,
         context,
@@ -97,7 +94,7 @@ pub fn launch(source: String, context: Value, args: Value, timeout_ms: u64) -> R
     thread::Builder::new()
         .name("velto-script".into())
         .spawn(move || {
-            let _ = send.send(supervise(params, &flag, deadline, events));
+            let _ = send.send(supervise(params, &flag, deadline, tx));
         })
         .map_err(|e| e.to_string())?;
     Ok(Job {
@@ -236,7 +233,7 @@ fn supervise(
     params: Params,
     cancelled: &AtomicBool,
     deadline: Instant,
-    events: Option<mpsc::SyncSender<events::Request>>,
+    requests: mpsc::SyncSender<events::Request>,
 ) -> Reply {
     check(cancelled, deadline)?;
     let input = encode(params)?;
@@ -273,13 +270,9 @@ fn supervise(
             stdin.write_all(&input)?;
             stdin.write_all(b"\n")?;
             drop(input);
-            if let Some(tx) = events {
-                return events::exchange(&mut stdin, stdout, tx, deadline);
-            }
-            drop(stdin);
-            let mut out = Vec::new();
-            stdout.take((MAX_OUTPUT + 1) as u64).read_to_end(&mut out)?;
-            Ok(out)
+            // A settings-only worker has no project or event snapshot. Frame
+            // its queries too, so the session can authorize or deny each read.
+            events::exchange(&mut stdin, stdout, requests, deadline)
         })
         .map_err(|e| e.to_string())?;
     loop {

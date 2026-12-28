@@ -89,6 +89,52 @@ async function startEngine(t, { withWorker = false, example = "Sketch.velto" } =
 const mediaExample = { example: "javascript/Media.velto" };
 const placeholder = Buffer.from([0, 7, 255, 13, 10]);
 
+test("keyboard presets keep custom edits, removals and layer choices across clients", async t => {
+  const { client, port, project, snapshot, reopen } = await startEngine(t, mediaExample);
+  const before = await readFile(project);
+  const peer = await connect({ port });
+  t.after(() => peer.close());
+  const initial = await client.getKeymaps();
+  assert.equal(initial.active, "velto");
+  const bundled = initial.presets.filter(p => p.builtin);
+  assert.equal(bundled.length, 9);
+  for (const { id } of bundled) {
+    const map = await peer.getKeymaps({ id });
+    assert.deepEqual(map.unavailable, [], id);
+    assert.equal(map.settings_version, initial.settings_version);
+  }
+  const mixer = "velto.toggle_mixer";
+  const fl = await peer.getKeymaps({ id: "fl_studio", key: "F9" });
+  assert.deepEqual(fl.preview.keys.map(b => b.command), [mixer]);
+  const both = await client.getKeymaps({ id: "fl_studio", key: "F9", keep_switches: true });
+  assert.ok(both.preview.conflicts.some(c => c.binding === "switch-drums"));
+  const copied = await client.setKeymap(fl.settings_version, {
+    action: "clone", id: "fl_studio", new_id: "mine", name: "My Studio", inherit: true,
+  });
+  await assert.rejects(peer.setKeymap(initial.settings_version, { action: "replace", keys: [] }),
+    { code: "conflict" });
+  await peer.setKeymap(copied.settings_version, { action: "switch", id: "mine" });
+  const local = await client.getKeymaps();
+  const keys = local.preview.keys.filter(b => b.command !== "velto.toggle_piano")
+    .map(b => b.command === mixer ? { ...b, key: "ctrl+f11" } : b);
+  const changed = await client.setKeymap(local.settings_version, { action: "replace", keys });
+  const delta = (await peer.getKeymaps()).preset;
+  assert.equal(delta.base.id, "fl_studio");
+  assert.equal(delta.keys.length, 1);
+  assert.equal(delta.removed.length, 1);
+  const away = await peer.setKeymap(changed.settings_version, { action: "switch", id: "cubase" });
+  await client.setKeymap(away.settings_version, { action: "switch", id: "mine" });
+  assert.equal((await client.get()).revision, snapshot.revision);
+  peer.close();
+  const next = await reopen();
+  assert.deepEqual((await next.client.getKeymaps()).preview.keys, keys);
+  assert.deepEqual((await next.client.getKeymaps({ key: "F9" })).preview.keys, []);
+  assert.deepEqual((await next.client.getKeymaps({ command: mixer })).preview.keys.map(b => b.key),
+    ["ctrl+f11"]);
+  assert.equal((await next.client.get()).revision, next.snapshot.revision);
+  assert.deepEqual(await readFile(project), before);
+});
+
 test("a MIDI event batch skips the count-in, wraps at the loop and undoes once", async t => {
   const { client, snapshot, project } = await startEngine(t, mediaExample);
   const before = await readFile(project);

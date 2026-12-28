@@ -32,6 +32,27 @@ fn run(source: &str, args: Value) -> Reply {
 }
 
 #[test]
+fn settings_only_worker_keeps_queries_separate_from_its_final_reply() {
+    let job = launch(
+        "def run(ctx): return ctx.keyboard.get_keymaps(command='velto.settings').active".into(),
+        json!({"capabilities":["ui.read"]}),
+        json!({}),
+        5000,
+    )
+    .unwrap();
+    let request = job.requests.recv_timeout(Duration::from_secs(5)).unwrap();
+    let events::ReadQuery::Keymaps(query) = request.query else {
+        panic!("Expected a keymap query");
+    };
+    assert_eq!(query.command.as_deref(), Some("velto.settings"));
+    request
+        .reply
+        .send(json!({"jsonrpc":"2.0","id":2,"result":{"active":"mine"}}))
+        .unwrap();
+    assert_eq!(finish(job).unwrap()["result"], "mine");
+}
+
+#[test]
 fn example_returns_deterministic_selection_only_changes_at_both_limits() {
     let source = include_str!("../../../examples/actions/humanize_notes.py");
     let run_once = || run(source, json!({"amount":9,"seed":123})).unwrap();
