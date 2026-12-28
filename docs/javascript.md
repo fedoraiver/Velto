@@ -108,6 +108,8 @@ Use `previewCurveTransform` for [quantization, resampling or staircase previews]
 
 Undoing an import leaves its ID in the resource pool. Use `client.query("resources", { filter: { id: "media:take" } })` to inspect references and retained versions. To restore a source, pass the returned revision and ID to `client.reuseResource(revision, id, { version })`. Add `track` and `start` in project beats to place it in the same edit. Use `client.protectResource(revision, id, true)` to exclude the resource from manual cleanup. A change to protection advances the revision independently of project undo.
 
+For media, match `recording_version` against `media_versions[].version` to find the original take and its declared frame bounds after relinking. The `recording` flag describes the current version only. For plug-ins, `listPluginDevices()` returns `preset` and `preset_version` for placed and unplaced instances. A device with no saved state has neither value. These references confer no file or plug-in permissions.
+
 Start a fresh engine as above, copying [Media.velto](../examples/javascript/Media.velto) instead of Sketch.velto. Its two tracks each have a clip called `take` that references `voice`. The file `voice.mock` can stay missing. Run the [media example](../examples/javascript/media.mjs) in the second terminal. Each command prints one transaction preview and leaves the project untouched.
 
 ```powershell

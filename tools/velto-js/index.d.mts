@@ -72,14 +72,10 @@ export type MediaPreparation =
   | { action: "load"; id: string; path: string; fingerprint?: string }
   | { action: "unload"; id: string; path?: never; fingerprint?: never };
 
-export interface MediaPreparationResult {
-  revision: number;
-  id: string;
-  prepared: boolean;
-  frames?: number;
-  sample_rate?: number;
-  fingerprint?: string;
-}
+export type MediaPreparationResult = { revision: number; id: string } & (
+  | { prepared: true; frames: number; sample_rate: number; fingerprint: string }
+  | { prepared: false; frames?: never; sample_rate?: never; fingerprint?: never }
+);
 
 export type ProcessingCapability = "pitch_shift" | "time_stretch" | "warp";
 
@@ -451,6 +447,15 @@ export interface Rows {
     id: string; kind: string; name: string; version: string; versions: string[];
     size_bytes: number; protected: boolean; unused: boolean; users: number;
     references: Fields[]; in_source: boolean;
+    recording?: boolean;
+    recording_version?: string | null;
+    media_versions?: {
+      version: string; duration_seconds: number | null; sample_rate: number | null; frames: number | null;
+    }[];
+    plugin_id?: string;
+    state_version?: number;
+    component_bytes?: number;
+    controller_bytes?: number | null;
   };
   curve_presets: CurvePreset;
   curve_sources: { id: string; length: number; points: number };
@@ -649,12 +654,13 @@ export interface PluginDevices {
   editors: Record<string, EditorStatus & { generation: number; pending: boolean; error: string | null }>;
   devices: (PluginDevice & {
     track: string; slot: string; position: number; format: "vst3"; plugin_id: string;
-    state_version: number | null; preset: string | null; bound: boolean;
+    state_version: number | null; preset: string | null; preset_version: string | null; bound: boolean;
     status: "unknown" | "missing" | "unauthorized" | "unpinned" | "fingerprint_mismatch";
     load_authorized: boolean; gui_authorized: boolean;
   })[];
   unplaced: {
     instance_id: string; plugin_id: string; state_version: number; bound: boolean;
+    preset: string; preset_version: string;
     class_id: string | null; fingerprint: string | null;
   }[];
   presets: {

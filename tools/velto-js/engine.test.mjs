@@ -120,6 +120,11 @@ test("media references, explicit checks and parameter edits share the live revis
   await assert.rejects(client.transaction(added.revision, edits), { code: "conflict" });
   const filter = { id: "media:take" };
   const [retained] = (await client.query("resources", { filter })).items;
+  assert.equal(retained.recording, false);
+  assert.equal(retained.recording_version, null);
+  assert.deepEqual(retained.media_versions.find(item => item.version === retained.version), {
+    version: retained.version, duration_seconds: 10, frames: null, sample_rate: null,
+  });
   const undone = await client.undo(saved.revision);
   assert.equal((await client.getParameter(address)).value, value);
   assert.equal((await client.checkMedia(undone.revision)).items[0].state, "missing");
@@ -132,6 +137,7 @@ test("media references, explicit checks and parameter edits share the live revis
     { action: "add", id: "take", path: "take.mock" }), { code: "invalid" });
   const [unused] = (await client.query("resources", { filter })).items;
   assert.ok(unused.unused && !unused.in_source && unused.versions.includes(retained.version));
+  assert.ok(unused.media_versions.some(item => item.version === retained.version && item.duration_seconds === 10));
   const pinned = await client.protectResource(clean.revision, retained.id, true);
   await assert.rejects(client.reuseResource(clean.revision, retained.id), { code: "conflict" });
   await client.reuseResource(pinned.revision, retained.id, { version: retained.version });

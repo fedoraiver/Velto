@@ -8,8 +8,8 @@ async function checkMediaPreparation(client: VeltoClient) {
   if (source.prepared === false) {
     const result = await client.prepareMedia(revision, { action: "load", id, path });
     if (result.prepared) {
-      result.frames?.toFixed();
-      result.sample_rate?.toFixed();
+      result.frames.toFixed();
+      result.sample_rate.toFixed();
       await client.prepareMedia(result.revision, { action: "unload", id });
       await client.prepareMedia(revision, { action: "load", id, path, fingerprint: result.fingerprint });
     }
@@ -49,6 +49,9 @@ async function checkMedia(client: VeltoClient) {
   const { revision, items: [source] } = await client.query("media", { filter: { id: "take" } });
   await client.checkMedia(revision, source.id);
   const { items: [row] } = await client.query("resources", { filter: { id: "media:take" } });
+  const retained = row.media_versions?.find(v => v.version === row.recording_version);
+  const frames: number | null | undefined = retained?.frames;
+  void frames;
   const pinned = await client.protectResource(revision, row.id, true);
   await client.reuseResource(pinned.revision, row.id, { version: row.version });
   const selection = { tracks: ["keys"], range: { start: 1, end: 4 } };
@@ -185,6 +188,9 @@ async function checkClient(client: VeltoClient) {
     edits.push({ op: "edit_automation", address, action: "add", beat: 2, value, curve: "hold" });
   }
   const devices = await client.listPluginDevices();
+  const assigned: (string | null)[] = devices.devices.map(d => d.preset_version);
+  const detached: string[] = devices.unplaced.map(d => d.preset_version);
+  void [assigned, detached];
   for (const { instance_id: instance } of devices.devices) {
     await client.editPluginDevice(devices.revision, { action: "bypass", instance, bypassed: true });
     // @ts-expect-error Project edits cannot approve native execution.
