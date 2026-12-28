@@ -1,0 +1,292 @@
+{
+  "schema": 1,
+  "id": "logic_pro",
+  "name": "Logic Pro",
+  "version": 1,
+  "platform": "Windows",
+  "reference": "Logic Pro for Mac 12.3, U.S. defaults adapted to Windows",
+  "keys": [
+    {
+      "id": "logic_pro.new_from_template",
+      "key": "ctrl+n",
+      "command": "velto.new_from_template",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "logic_pro.new",
+      "key": "ctrl+shift+n",
+      "command": "velto.new",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "logic_pro.open",
+      "key": "ctrl+o",
+      "command": "velto.open",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "logic_pro.settings",
+      "key": "ctrl+comma",
+      "command": "velto.settings",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "logic_pro.undo",
+      "key": "ctrl+z",
+      "command": "velto.undo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "logic_pro.redo",
+      "key": "ctrl+shift+z",
+      "command": "velto.redo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "logic_pro.add_track",
+      "key": "ctrl+alt+n",
+      "command": "velto.add_track",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "logic_pro.export",
+      "key": "ctrl+b",
+      "command": "velto.export",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "logic_pro.play",
+      "key": "space",
+      "command": "velto.play",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "logic_pro.stop",
+      "key": "enter",
+      "command": "velto.stop",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && !playing && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "logic_pro.loop",
+      "key": "c",
+      "command": "velto.loop",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "logic_pro.click",
+      "key": "k",
+      "command": "velto.click",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "logic_pro.toggle_mute",
+      "key": "m",
+      "command": "velto.toggle_mute",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && trackSelected"
+    },
+    {
+      "id": "logic_pro.toggle_solo",
+      "key": "s",
+      "command": "velto.toggle_solo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && trackSelected"
+    },
+    {
+      "id": "logic_pro.toggle_inspector",
+      "key": "i",
+      "command": "velto.toggle_inspector",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "logic_pro.toggle_mixer",
+      "key": "x",
+      "command": "velto.toggle_mixer",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "logic_pro.toggle_piano",
+      "key": "p",
+      "command": "velto.toggle_piano",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "logic_pro.toggle_browser",
+      "key": "o",
+      "command": "velto.toggle_browser",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "logic_pro.mixer",
+      "key": "ctrl+2",
+      "command": "velto.mixer",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "logic_pro.steps",
+      "key": "ctrl+3",
+      "command": "velto.steps",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "logic_pro.piano",
+      "key": "ctrl+4",
+      "command": "velto.piano",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "logic_pro.curves",
+      "key": "a",
+      "command": "velto.curves",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "logic_pro.toggle_snap",
+      "key": "ctrl+g",
+      "command": "velto.toggle_snap",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "logic_pro.zoom_in",
+      "key": "ctrl+right",
+      "command": "velto.zoom_in",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "logic_pro.zoom_out",
+      "key": "ctrl+left",
+      "command": "velto.zoom_out",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "logic_pro.zoom_selection",
+      "key": "z",
+      "command": "velto.zoom_selection",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && ((arrangementFocus && clipSelected) || (pianoRollFocus && notesSelected))"
+    },
+    {
+      "id": "logic_pro.fit",
+      "key": "z",
+      "command": "velto.fit",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && ((arrangementFocus && !clipSelected) || (pianoRollFocus && !notesSelected))"
+    },
+    {
+      "id": "logic_pro.select_all",
+      "key": "ctrl+a",
+      "command": "velto.select_all",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && clipSelected"
+    },
+    {
+      "id": "logic_pro.deselect",
+      "key": "shift+d",
+      "command": "velto.deselect",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "logic_pro.duplicate",
+      "key": "ctrl+r",
+      "command": "velto.duplicate",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && ((arrangementFocus && clipSelected) || (pianoRollFocus && notesSelected))"
+    },
+    {
+      "id": "logic_pro.clip_delete",
+      "key": "backspace",
+      "command": "clip.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "logic_pro.note_delete",
+      "key": "backspace",
+      "command": "note.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "logic_pro.split_clip",
+      "key": "ctrl+t",
+      "command": "velto.split_clip",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "logic_pro.split_notes",
+      "key": "ctrl+alt+t",
+      "command": "velto.split_notes",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "logic_pro.quantize",
+      "key": "q",
+      "command": "velto.quantize",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected && grid != 0"
+    },
+    {
+      "id": "logic_pro.up",
+      "key": "alt+up",
+      "command": "velto.up",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && ((arrangementFocus && clipSelected) || (pianoRollFocus && notesSelected))"
+    },
+    {
+      "id": "logic_pro.down",
+      "key": "alt+down",
+      "command": "velto.down",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && ((arrangementFocus && clipSelected) || (pianoRollFocus && notesSelected))"
+    },
+    {
+      "id": "logic_pro.octave_up",
+      "key": "alt+shift+up",
+      "command": "velto.octave_up",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && ((arrangementFocus && clipSelected) || (pianoRollFocus && notesSelected))"
+    },
+    {
+      "id": "logic_pro.octave_down",
+      "key": "alt+shift+down",
+      "command": "velto.octave_down",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && ((arrangementFocus && clipSelected) || (pianoRollFocus && notesSelected))"
+    },
+    {
+      "id": "logic_pro.tool_select",
+      "key": "t t",
+      "command": "velto.tool_select",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "logic_pro.draw",
+      "key": "t p",
+      "command": "velto.draw",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "logic_pro.erase",
+      "key": "t e",
+      "command": "velto.erase",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "logic_pro.curve_select",
+      "key": "t t",
+      "command": "curve.select",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && panel == curves"
+    },
+    {
+      "id": "logic_pro.curve_pencil",
+      "key": "t p",
+      "command": "curve.pencil",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && panel == curves"
+    },
+    {
+      "id": "logic_pro.curve_erase",
+      "key": "t e",
+      "command": "curve.erase",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && panel == curves"
+    },
+    {
+      "id": "logic_pro.curve_select_all",
+      "key": "ctrl+a",
+      "command": "curve.select_all",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && panel == curves"
+    },
+    {
+      "id": "logic_pro.curve_delete",
+      "key": "backspace",
+      "command": "curve.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && panel == curves"
+    }
+  ]
+}
