@@ -9,6 +9,7 @@ use velto_protocol::time_snap::{SnapMode, TimeSnap};
 pub(super) struct View {
     offset: Vec2,
     scale: Option<f32>,
+    pub points_per_beat: Option<f64>,
     center_row: Option<f32>,
     row_metrics: Option<(f32, f32)>,
     zoom: Option<f32>,
@@ -205,6 +206,7 @@ impl View {
             self.offset.x = (self.offset.x + pivot) * new_scale / scale - pivot;
         }
         self.scale = (new_scale > fit).then_some(new_scale);
+        self.points_per_beat = Some(f64::from(new_scale));
         if let Some(center) = self.center_row.take() {
             self.offset.y = (center + 0.5) * row - body.height() * 0.5;
         }
