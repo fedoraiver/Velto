@@ -3,7 +3,27 @@ use super::*;
 fn project() -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("edit.velto");
-    std::fs::write(&path, include_str!("../../../../examples/Sketch.velto")).unwrap();
+    // The first quarter beat intersects one note on each selected track.
+    let source = r#"velto 1
+title "Selection scope"
+tempo 120
+meter 4/4
+bars 2
+track keys "Keys"
+  clip Ripple 1:1 motif
+end
+track pad "Pad"
+  clip Mist 1:1 motif
+end
+track other "Other"
+  clip Spare 1:1 motif
+end
+pattern motif 1
+  note 1:1 62 0.5 90 id first
+  note 1:2 65 0.5 80 id later
+end
+finish"#;
+    std::fs::write(&path, source).unwrap();
     let session = Session::open(path, dir.path().join("settings.json"));
     (dir, session)
 }
@@ -105,14 +125,19 @@ fn multi_track_mix_and_octave_edits_are_single_revision_checked_transactions() {
         match id {
             "velto.toggle_mute" => assert!(tracks[0].mute && tracks[1].mute && !tracks[2].mute),
             "velto.toggle_solo" => assert!(tracks[0].solo && tracks[1].solo && !tracks[2].solo),
-            _ => assert_eq!(
-                tracks[0].clips[0].notes[0].midi,
-                if id.ends_with("_up") {
+            _ => {
+                let shifted = if id.ends_with("_up") {
                     before + 12
                 } else {
                     before - 12
+                };
+                for track in &tracks[..2] {
+                    let notes = &track.clips[0].notes;
+                    assert_eq!(notes[0].midi, shifted);
+                    assert_eq!(notes[1].midi, 65);
                 }
-            ),
+                assert_eq!(tracks[2].clips[0].notes[0].midi, before);
+            }
         }
         assert_eq!(run(&mut s, request).unwrap_err().0, "conflict");
         let revision = s.doc.revision;

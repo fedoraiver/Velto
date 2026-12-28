@@ -1249,6 +1249,10 @@ mod tests {
                 assert!(property.is_object(), "Missing {name}.{k} schema");
                 // Structured inputs need a valid variant even in a minimal request.
                 match (name, k) {
+                    ("set_key_map", "map") => {
+                        request[k] = json!({"keys":[]});
+                        continue;
+                    }
                     ("set_keymap", "change") => {
                         request[k] = json!({"action":"reset"});
                         continue;
@@ -1287,7 +1291,8 @@ mod tests {
                     _ => json!(1),
                 };
             }
-            serde_json::from_value::<Command>(request).unwrap();
+            serde_json::from_value::<Command>(request)
+                .unwrap_or_else(|error| panic!("Invalid minimal request for {name}: {error}"));
         }
         assert!(names.contains("set_tempo") && names.contains("describe"));
         assert!(names.contains("get_settings") && names.contains("set_settings"));

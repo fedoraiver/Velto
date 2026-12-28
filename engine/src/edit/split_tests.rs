@@ -40,7 +40,19 @@ fn advertised_edit_note_splits_the_guide_example() {
         .unwrap();
     assert!(tool["inputSchema"]["properties"]["range"].is_object());
     assert!(tool["inputSchema"].to_string().contains("\"split\""));
-    let source = include_str!("../../../examples/Sketch.velto");
+    // Keep the guide's occurrence ID and grid independent of local sketch edits.
+    let source = r#"velto 1
+title "Grid cut"
+tempo 120
+meter 4/4
+bars 1
+track keys "Keys"
+  clip Ripple 1:1 riff
+end
+pattern riff 1
+  note 1:1 62 0.75 90 id n3e_0
+end
+finish"#;
     let project = format::parse(source).unwrap();
     let Command::EditNote(edit) = serde_json::from_value(json!({"op":"edit_note",
         "revision":1,"action":"split","track":"keys","clip":"keys:Ripple",
