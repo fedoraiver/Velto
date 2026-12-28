@@ -14,8 +14,8 @@
   en: 0d1342f6683cbc22
   zh: dcf9ecbebd08fa7f
 /velto/one-operation-across-three-clients/operation-reference:
-  en: 87a603ded0e3d618
-  zh: b54ac48c1da01e53
+  en: 8abd994d5e39a1a0
+  zh: beeb95d1a601dd01
 /velto/one-operation-across-three-clients/project-identity:
   en: 451efd976c8e1663
   zh: 07d8343d4d7940c7
@@ -76,6 +76,9 @@
 /velto/one-operation-across-three-clients/project-files-midi-and-audio:
   en: e939bb839640619c
   zh: 343d0fcdc4915feb
+/velto/one-operation-across-three-clients/consolidate-media-clips:
+  en: 310865b12f1f464d
+  zh: 42dbb29f2f63c6c0
 /velto/one-operation-across-three-clients/export-aligned-stems-and-manage-the-queue:
   en: 220d3e8666cf2bc9
   zh: d398ceab29051c55

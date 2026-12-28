@@ -103,6 +103,7 @@ impl Editor {
                     }
                 });
         }
+        let consolidate = matches!(draft, Change::Consolidate { .. });
         let pending = matches!(self.preview, Some(Preview::Pending(_) | Preview::Queued(_)));
         let ready = matches!(self.preview, Some(Preview::Ready(_)));
         if let Some(Preview::Error(message)) = &self.preview {
@@ -112,7 +113,13 @@ impl Editor {
         }
         let mut out = None;
         ui.horizontal_wrapped(|ui| {
-            let label = if batch && !ready { "Preview" } else { "Apply" };
+            let label = if consolidate {
+                "Queue consolidation"
+            } else if batch && !ready {
+                "Preview"
+            } else {
+                "Apply"
+            };
             if ui
                 .add_enabled(!pending && doc.error.is_none(), Button::new(text(label)))
                 .clicked()
@@ -154,6 +161,7 @@ impl Change {
         use Change::*;
         match self {
             Gain(_) => "Clip gain",
+            Consolidate { .. } => "Consolidate",
             Fade { incoming: true, .. } => "Fade in",
             Fade { .. } => "Fade out",
             Reverse(_) => "Reverse",
@@ -214,6 +222,7 @@ impl Change {
                     });
                 }
                 choice(Reverse(e.reverse));
+                choice(Change::consolidate(targets));
                 if single {
                     choice(Envelope(e.envelope.clone()));
                 }
@@ -271,6 +280,16 @@ impl Change {
             });
         };
         match self {
+            Consolidate { range, path } => {
+                number(ui, &mut range.start, 0., p.beats(), "Start (beats)");
+                number(ui, &mut range.end, 0., p.beats(), "End (beats)");
+                ui.add(
+                    TextEdit::singleline(path)
+                        .hint_text(text("New WAV path"))
+                        .desired_width(ui.available_width()),
+                );
+                ui.weak(text("Queue a pre-fader WAV. Replace complete clips on one track after export. Undo keeps both files. Follow File → Export audio."));
+            }
             Gain(db) => number(ui, db, -90., 12., "Gain (dB)"),
             Fade { seconds, shape, .. } => {
                 number(ui, seconds, 0., f64::MAX, "Duration (s)");

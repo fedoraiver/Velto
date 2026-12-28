@@ -112,6 +112,7 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "import_midi_controls"
                 | "export_wav"
                 | "queue_exports"
+                | "consolidate"
                 | "cancel_export"
                 | "retry_export"
                 | "export_midi"
@@ -175,6 +176,7 @@ pub(in crate::session) fn builtin() -> Catalog {
             "recover_backup" => ("File", "files.write", "external"),
             "check_media" => ("File", "media.read", "none"),
             "prepare_media" => ("File", "media.read", "session"),
+            "consolidate" => ("Edit", "project.write", "single_on_commit"),
             "save_template" => ("File", "templates.write", "external"),
             "new_from_template" => ("File", "files.write", "external"),
             "export_wav" | "queue_exports" | "cancel_export" | "retry_export" => {
@@ -207,6 +209,15 @@ pub(in crate::session) fn builtin() -> Catalog {
             }
             "check_media" => vec![permission, "project.read", "actions.invoke"],
             "prepare_media" => vec![permission, "project.read", "files.read", "actions.invoke"],
+            "consolidate" => vec![
+                permission,
+                "project.read",
+                "media.read",
+                "files.read",
+                "files.write",
+                "exports.write",
+                "actions.invoke",
+            ],
             "preview_curve_import" => vec![permission, "files.read"],
             "new_from_template" => vec![permission, "templates.read"],
             "recover_backup" => vec![permission, "backups.read", "actions.invoke"],

@@ -8,6 +8,15 @@ export class VeltoError extends Error {
   readonly revision?: number;
 }
 
+export interface ConsolidateOptions {
+  /** Distinct media placement UIDs on one track, fully inside [start, end) in beats. */
+  clips: readonly string[];
+  start: number;
+  end: number;
+  path: string;
+  sample_rate?: 44100 | 48000 | 96000;
+}
+
 export interface ExportJob {
   id: number;
   attempt: number;
@@ -28,6 +37,14 @@ export interface ExportJob {
   written: number;
   path: string;
   error: string | null;
+  consolidation?: {
+    clips: string[];
+    media_id: string;
+    media_path: string;
+    clip_uid: string | null;
+    committed_revision: number | null;
+    error: string | null;
+  };
 }
 
 export interface Status {
@@ -707,6 +724,7 @@ export interface VeltoClient {
   protectResource(revision: number, id: string, value: boolean): Promise<Session>;
   checkMedia(revision: number, id?: string): Promise<MediaCheck>;
   editMedia(revision: number, options: MediaEdit): Promise<Session>;
+  consolidate(revision: number, options: ConsolidateOptions): Promise<Session & { jobs: [number] }>;
   editClip(revision: number, options: ClipEdit): Promise<Session>;
   convertTime(position: TimePosition): Promise<{
     revision: number; beat: number; bar: number; beat_in_bar: number; quarter: number;

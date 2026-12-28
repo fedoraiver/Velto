@@ -486,6 +486,10 @@ fn media_marquee_follows_uids_and_skips_note_clips_in_the_inspector() {
     assert!(h.button(to, false).is_none());
     let selected = h.canvas.media_targets(&h.doc, &h.status);
     assert_eq!(
+        json!(selected[0].selection),
+        h.canvas.context(&h.doc, &h.status)["range"]
+    );
+    assert_eq!(
         selected
             .iter()
             .map(|t| t.clip.uid.as_str())

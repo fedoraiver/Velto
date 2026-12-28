@@ -335,6 +335,7 @@ impl Dialog {
                                 request = Some(json!({"op":"cancel_export","job":job.id}));
                             }
                             if matches!(job.state, Cancelled | Failed)
+                                && job.consolidation.is_none()
                                 && ui.small_button(t("Retry")).clicked()
                             {
                                 self.retry = Some((job.id, job.path.clone()));
@@ -354,6 +355,18 @@ impl Dialog {
                         });
                         if let Some(error) = &job.error {
                             ui.colored_label(warning, error);
+                        }
+                        if let Some(selection) = &job.consolidation {
+                            if let Some(error) = &selection.error {
+                                ui.colored_label(
+                                    warning,
+                                    format!("{} {error}", t("WAV saved. Clips unchanged.")),
+                                );
+                            } else if let Some(uid) = &selection.clip_uid {
+                                ui.small(format!("{} · {uid}", t("Clips replaced")));
+                            } else {
+                                ui.small(t("Consolidate"));
+                            }
                         }
                         if let Some((id, path)) = &mut self.retry
                             && *id == job.id

@@ -369,6 +369,36 @@ fn inspector_clicker<'a>(
 }
 
 #[test]
+fn inspector_queues_only_the_explicit_range_and_selected_uids() {
+    let (doc, _) = document();
+    let items = targets(doc.project.as_ref().unwrap());
+    let click = inspector_clicker(&doc, &items);
+    let mut editor = Editor::default();
+    editor.focus(doc.revision, &items);
+    editor.change = Some(Change::consolidate(&items));
+    assert!(click(&mut editor, "Queue consolidation").is_none());
+    let Change::Consolidate { range, path } = editor.change.as_mut().unwrap() else {
+        panic!("Expected the consolidation draft");
+    };
+    let end = range.end;
+    *path = "joined.wav".into();
+    range.end = items[1].clip.start;
+    assert!(click(&mut editor, "Queue consolidation").is_none());
+    let Change::Consolidate { range, .. } = editor.change.as_mut().unwrap() else {
+        panic!("Expected the consolidation draft");
+    };
+    range.end = end;
+    let start = range.start;
+    let request = click(&mut editor, "Queue consolidation").unwrap();
+    assert_eq!(
+        request,
+        json!({"op":"consolidate","revision":doc.revision,
+        "clips":["original:take","keys:right"], "start":start,"end":end,"path":"joined.wav"})
+    );
+    assert!(editor.change.is_none() && editor.take_preview().is_none());
+}
+
+#[test]
 fn inspector_pointer_actions_stage_cancel_and_apply_a_checked_batch() {
     let (doc, _) = document();
     let items = targets(doc.project.as_ref().unwrap());

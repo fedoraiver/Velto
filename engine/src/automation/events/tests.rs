@@ -41,6 +41,7 @@ fn completion_uses_export_snapshot_and_emits_once() {
             written: 0,
             path: "private path".into(),
             error: None,
+            consolidation: None,
         };
         s.automation.export_event(&job);
         s.automation.submitting = None;

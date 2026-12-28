@@ -62,6 +62,7 @@ test("invalid local inputs cannot change the endpoint, operation or revision gua
   await assert.rejects(connect({ timeoutMs: 0 }), RangeError);
   await assert.rejects(client.getContext({ op: "undo", revision: 1 }), TypeError);
   await assert.rejects(client.editMedia(1, { op: "undo" }), TypeError);
+  await assert.rejects(client.consolidate(1, { op: "undo" }), TypeError);
   await assert.rejects(client.editClip(1, { toJSON() { return { op: "undo" }; } }), TypeError);
   await assert.rejects(client.setParameter(1, "clip:lead:take:gain_db", Infinity), TypeError);
   await assert.rejects(client.executeAction("velto.undo", { revision: NaN }), TypeError);
@@ -77,6 +78,7 @@ test("media commands keep the outer revision, frame units and parameter timestam
   const address = "clip:lead:take:gain_db";
   const calls = [
     client.editMedia(1, { ...source, revision: 99 }),
+    client.consolidate(2, { clips: ["lead:take"], start: 1, end: 5, path: "joined.wav", revision: 99 }),
     client.editClip(2, { ...placement, revision: 99 }),
     client.setParameter(3, address, -3, 0),
     client.checkMedia(4, "voice"),
@@ -88,6 +90,7 @@ test("media commands keep the outer revision, frame units and parameter timestam
   }
   assert.deepEqual(socket.sent, [
     { op: "edit_media", ...source, revision: 1 },
+    { op: "consolidate", clips: ["lead:take"], start: 1, end: 5, path: "joined.wav", revision: 2 },
     { op: "edit_clip", ...placement, revision: 2 },
     { op: "set_parameter", revision: 3, address, value: -3, record_at: 0 },
     { op: "check_media", revision: 4, id: "voice" },

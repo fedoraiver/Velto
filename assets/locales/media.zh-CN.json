@@ -1,5 +1,13 @@
 {
   "Media": "媒体素材",
+  "Consolidate": "合并片段",
+  "Queue consolidation": "加入合并队列",
+  "New WAV path": "新 WAV 文件路径",
+  "Enter a new WAV path.": "请输入新 WAV 文件路径。",
+  "Include complete clips from one track.": "范围须包含同一轨道上的完整片段。",
+  "Queue a pre-fader WAV. Replace complete clips on one track after export. Undo keeps both files. Follow File → Export audio.": "导出推子前的 WAV，成功后替换同轨的完整片段。撤销会保留原文件和新文件。在“文件 → 导出音频”中查看进度。",
+  "WAV saved. Clips unchanged.": "WAV 已保存，片段未更改。",
+  "Clips replaced": "片段已替换",
   "Media clip": "媒体片段",
   "Clip gain": "片段增益",
   "Slip": "滑移",

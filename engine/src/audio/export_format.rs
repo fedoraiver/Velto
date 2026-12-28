@@ -12,6 +12,10 @@ pub(crate) struct FileSpec {
 }
 
 impl FileSpec {
+    pub(crate) fn file_bytes(&self) -> u64 {
+        u64::from(self.chunk_size) + 8
+    }
+
     /// Validate before admitting any jobs. All stereo frames have even byte lengths.
     pub(crate) fn new(format: ExportFormat, bits: u8, frames: u64) -> Result<Self, &'static str> {
         if !format.bit_depths().contains(&bits) {

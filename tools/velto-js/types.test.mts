@@ -79,6 +79,12 @@ async function checkMedia(client: VeltoClient) {
   const points = await client.query("automation", { filter: { clip: clip.uid, parameter: "gain_db" } });
   points.items.filter(p => p.beat === null && p.seconds !== undefined);
   await client.editMedia(revision, { action: "add", id: "new", path: "take.mock", sample_rate: 48000, frames: 96000 });
+  const queued = await client.consolidate(revision, {
+    clips: ["keys:take"], start: 0, end: 4, path: "joined.wav", sample_rate: 48000,
+  });
+  queued.status.exports.find(job => job.id === queued.jobs[0])?.consolidation?.committed_revision;
+  // @ts-expect-error Consolidation is a separate export, never a transaction edit.
+  edits.push({ op: "consolidate", clips: ["keys:take"], start: 0, end: 4, path: "joined.wav" });
   await client.editClip(revision, { action: "crossfade", ...target, other_clip: "keys:next", shape: "equal_power" });
   // @ts-expect-error File checks are separate from project edits.
   edits.push({ op: "check_media", id: source.id });

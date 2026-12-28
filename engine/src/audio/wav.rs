@@ -90,6 +90,15 @@ pub(crate) fn write_file(
     let parent = path.parent().ok_or("Invalid export directory.")?;
     let mut temp = NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     let mut project = crate::format::parse(source)?;
+    if let Some(selection) = &job.consolidation {
+        crate::media::isolate_clips(
+            &mut project,
+            &selection.clips,
+            job.start,
+            job.end,
+            job.sample_rate,
+        )?;
+    }
     let routing = if let Some(id) = &job.source {
         isolate(&mut project, id, job.through_master)?
     } else {

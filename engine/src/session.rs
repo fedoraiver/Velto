@@ -275,7 +275,8 @@ impl Session {
         self.poll_timed(self.midi_time_us());
     }
     fn refresh(&mut self) {
-        self.poll_exports();
+        // Export completion may commit a consolidation. Only poll between
+        // commands, never inside a save or a revision-checked operation.
         self.poll_devices();
         if let (Some(a), Some(p)) = (&mut self.audio, &self.doc.project) {
             a.refresh(&mut self.state, p);
@@ -388,6 +389,7 @@ impl Session {
         command: Command,
         source: &'static str,
     ) -> String {
+        self.poll_exports();
         self.refresh();
         self.state.can_undo = !self.undo.is_empty();
         self.state.can_redo = !self.redo.is_empty();
@@ -635,6 +637,16 @@ impl Session {
             }
             ExportWav { path } => return self.export_wav(path),
             QueueExports(batch) => return self.queue_exports(batch),
+            Consolidate {
+                revision,
+                clips,
+                start,
+                end,
+                path,
+                sample_rate,
+            } => {
+                return self.consolidate(revision, clips, start, end, path, sample_rate);
+            }
             CancelExport { job } => return self.cancel_export(job),
             RetryExport {
                 job,

@@ -214,6 +214,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `edit_media` | `revision, action, id, path?, duration_seconds?, frames?, sample_rate?` | 新增或重新链接文件引用，也可删除未使用的引用。 |
 | `check_media` | `revision, id?` | 检查单个或全部引用的文件元数据。返回 `revision` 以及包含 `id` 和 `state` 的 `items`。 |
 | `prepare_media` | `revision, id, action, path?, fingerprint?` | 为本次会话加载或卸载一份只读素材。加载时需传入启动时授权目录内的准确路径。返回 `revision`、`id`、`prepared`，加载成功还会返回 `frames`、`sample_rate` 和 `fingerprint`。 |
+| `consolidate` | `revision, clips, start, end, path, sample_rate?` | 按所选媒体片段的 UID 排队生成一个 WAV 文件。`jobs` 返回一个任务 ID。在 `status.exports[].consolidation` 中查看替换结果。 |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?, media_id?, offset_seconds?, duration_seconds?, offset_frames?, duration_frames?, gain_db?, fade_in_seconds?, fade_out_seconds?, fade_in_shape?, fade_out_shape?, reverse?, envelope?, pitch_semitones?, stretch_ratio?, warp?, warp_edit?, other_clip?, shape?` | 新增、修改、复制、删除、裁剪或切分片段。媒体片段支持滑移和交叉淡化。通过 `target_track` 跨轨移动或复制。MIDI 片段以半音为单位移调。 |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | 在一个片段实例或共享音型中新增、修改、复制、删除或量化音符 |
 | `preview_transaction` | `revision, edits` | 校验整批修改，返回拟写入的 `source` 和 `project`，不保存 |
@@ -227,7 +228,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `export_wav` | `path` | 将 48 kHz 整曲混音加入队列 |
 | `queue_exports` | `revision, outputs, start?, end?, sample_rate?, format?, bit_depth?, priority?` | 将对齐的 [WAV 或 AIFF 文件](export-formats.zh.md)加入队列。返回的 `jobs` 按请求顺序列出任务 ID |
 | `cancel_export` | `job` | 在后台线程开始写入最终文件前取消一个排队中或正在运行的任务 |
-| `retry_export` | `job, path?, priority?` | 重试失败或已取消的任务，沿用原 ID、快照和范围 |
+| `retry_export` | `job, path?, priority?` | 重试失败或已取消的混音或分轨导出，沿用原 ID、快照和范围。合并片段需要重新提交。 |
 | `import_midi` | `revision, path` | 用 MIDI 音符、控制事件和时间图替换编排，可通过一次撤销恢复 |
 | `import_midi_controls` | `revision, path, track, beat?, from_beat?, channel?` | 在已有轨道上添加控制曲线，保留音符和时间图，一次即可撤销 |
 | `export_midi` | `path` | 将所有轨道写入新的标准 MIDI 文件 |
@@ -589,6 +590,19 @@ $preview.result.source
 - **替换编排**调用 `import_midi`，要求至少一个完整音符。每个含音符或控制事件的轨道与通道组合生成独立轨道及覆盖全曲的片段，播放头回到第 0 拍。两种导入都支持按四分音符划分时钟的格式 0 或 1 文件，支持变速和小节边界上的变拍。上限包括 4 MiB、500,000 条消息、100,000 个音符、20,000 个控制事件和 16,384 个时间图变化点。忽略音色切换和设备消息。
 - **导出 MIDI** 使用格式 1，每个四分音符 480 个时钟，包含静音轨道。导入的音符沿用 `midi_channel`，未指定时按轨道顺序分配通道，跳过通道 10。每个控制事件使用自身地址中的通道。同一时钟位置先松开音符，再发送控制消息，最后按下音符。CC11 不影响起音力度，只有力度曲线会改变导出的音符力度。速度渐变转成阶跃。连续控制段每个四分音符采样 32 次，最多采样 500,000 次、写出 20,000 个控制事件。MIDI 保存离散消息，再次导入时生成保持型曲线点，原有曲线链接和手柄不保留。
 - **导出音频**默认写入立体声 16 位 WAV，可按批次选择[格式和位深](export-formats.zh.md)。导出无需播放设备，忽略试听用的节拍器和循环。队列完成前请保持引擎运行。
+
+### 合并媒体片段
+
+先准备好各个素材，再选择同一轨道上的完整片段。在**检查器 → 媒体片段 → 合并片段**中核对起止拍，填写尚未使用的 WAV 路径，点击**加入合并队列**。在**文件 → 导出音频**中查看进度。若要在本次会话中准备新文件，请选择已授权的文件夹。
+
+```json
+{"op":"consolidate","revision":7,"clips":["voice:a","voice:b"],"start":0,"end":8,"path":"takes/joined.wav"}
+```
+
+- **选择范围。** 传入不重复的实例 UID 和覆盖所有所选片段的左闭右开拍区间。文件包含间隙、重叠及片段自身的编辑，不包含其他实例、轨道处理、路由、静音、独奏或主增益。片段越过边界、素材离线、处理能力不足、存在未知片段扩展或所选片段绑定了共享曲线时，无法提交。常规事务限制仍然适用。
+- **输出。** 采样率可选 44100、48000（默认）或 96000 Hz。新文件为立体声 32 位浮点 WAV，须符合素材准备的 256 MiB 上限。请使用不含 `..` 的新路径。引擎保留原文件及其引用，不会自动准备新文件。
+- **结果。** 将返回的 ID 与 `status.exports[].id` 匹配。只有 `completed` 表示文件已生成。替换成功后，`consolidation.committed_revision`、`media_id` 和 `clip_uid` 会给出提交版本和新标识。播放或导出前，需用 `prepare_media` 显式加载新素材。一次全局撤销即可恢复所有所选实例，两版文件都会保留在磁盘上。如果版本或磁盘工程文件发生了变化，新 WAV 会单独保留，`consolidation.error` 会说明原因。任务失败或取消时保留原编辑。可在文件发布前调用 `cancel_export`，重试时请重新提交选择。
+- **受信脚本。** 单独调用 `velto.consolidate`，不能放入预览或事务。需要 `actions.invoke`、`project.read`、`project.write`、`media.read`、`files.read`、`files.write` 和 `exports.write`。脚本任务通过 `export_jobs` 返回任务 ID。[JavaScript 客户端](javascript.zh.md)提供相同操作。
 
 ### 导出对齐的分轨并管理队列
 
