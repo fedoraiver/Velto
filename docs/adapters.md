@@ -99,6 +99,8 @@ The [adapter boundary](../engine/src/session/plugin_history/parameters.rs) accep
 
 ## Edit points and reorder modules
 
+For a writable ordered list in **Inspector → Plug-in devices → Parameters** or a bound custom panel, click the item count. Use **Up** and **Down** to reorder the existing IDs. **Cancel** discards the draft. **Apply** submits the complete order at the current revision as one undoable edit. Reordering does not create or delete modules.
+
 Use the bundled `demo.state` version `1.2.0`. An older registration requires review and an explicit update. In the second terminal after the undo above, insert a point and move module `a` to the front in one batch.
 
 ```powershell

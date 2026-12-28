@@ -97,7 +97,7 @@ impl Field {
                         });
                     choice
                 }
-                (Kind::String | Kind::Curve, _) => self.structured(ui, zh),
+                (Kind::String | Kind::Curve | Kind::Array, _) => self.structured(ui, zh),
                 _ => self.number(ui),
             }
         });
@@ -143,50 +143,84 @@ impl Field {
         let title = match &self.value {
             ParameterValue::Text(v) if !v.is_empty() => v.clone(),
             ParameterValue::Text(_) => tr(zh, "Edit text"),
+            ParameterValue::Order(items) => format!("{} {}", items.len(), tr(zh, "items")),
             ParameterValue::Points(points) => format!("{} {}", points.len(), tr(zh, "points")),
             _ => return None,
         };
         let id = ui.id().with("draft");
         let mut next = None;
-        let response = ui.menu_button(title, |ui| {
-            ui.set_min_width(240.);
-            let mut draft = ui
-                .data_mut(|data| {
-                    let draft = data.get_temp::<ParameterValue>(id);
-                    data.remove::<ParameterValue>(id);
-                    draft
-                })
-                .unwrap_or_else(|| self.value.clone());
-            match &mut draft {
-                ParameterValue::Text(text) => {
-                    widgets::text_field(ui, TextEdit::multiline(text).desired_rows(2));
-                    ui.small(format!("{} / {} B", text.len(), Definition::MAX_BYTES));
+        let config = egui::containers::menu::MenuConfig::default()
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let (_, popup) = egui::containers::menu::MenuButton::new(title)
+            .config(config)
+            .ui(ui, |ui| {
+                ui.set_min_width(240.);
+                let mut draft = ui
+                    .data_mut(|data| {
+                        let draft = data.get_temp::<ParameterValue>(id);
+                        data.remove::<ParameterValue>(id);
+                        draft
+                    })
+                    .unwrap_or_else(|| self.value.clone());
+                match &mut draft {
+                    ParameterValue::Text(text) => {
+                        widgets::text_field(ui, TextEdit::multiline(text).desired_rows(2));
+                        ui.small(format!("{} / {} B", text.len(), Definition::MAX_BYTES));
+                    }
+                    ParameterValue::Points(points) => edit_curve(ui, points, zh),
+                    ParameterValue::Order(items) => edit_order(ui, items, zh),
+                    _ => return,
                 }
-                ParameterValue::Points(points) => edit_curve(ui, points, zh),
-                _ => return,
-            }
-            let valid = self.definition.accepts(&draft);
-            if !valid {
-                ui.weak(tr(zh, "Check parameter limits"));
-            }
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(valid && draft != self.value, Button::new(tr(zh, "Apply")))
-                    .clicked()
-                {
-                    next = Some(draft);
-                    ui.close();
-                } else if ui.button(tr(zh, "Cancel")).clicked() {
-                    ui.close();
-                } else {
-                    ui.data_mut(|data| data.insert_temp(id, draft));
+                let valid = self.definition.accepts(&draft);
+                if !valid {
+                    ui.weak(tr(zh, "Check parameter limits"));
                 }
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(valid && draft != self.value, Button::new(tr(zh, "Apply")))
+                        .clicked()
+                    {
+                        next = Some(draft);
+                        ui.close();
+                    } else if ui.button(tr(zh, "Cancel")).clicked() {
+                        ui.close();
+                    } else {
+                        ui.data_mut(|data| data.insert_temp(id, draft));
+                    }
+                });
             });
-        });
-        if response.inner.is_none() {
+        if popup.is_none() {
             ui.data_mut(|d| d.remove::<ParameterValue>(id));
         }
         next
+    }
+}
+
+fn edit_order(ui: &mut Ui, items: &mut [String], zh: bool) {
+    let mut movement = None;
+    egui::ScrollArea::vertical()
+        .max_height(196.)
+        .show(ui, |ui| {
+            for (i, item) in items.iter().enumerate() {
+                ui.push_id(item, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_sized([136., 20.], Label::new(item).truncate())
+                            .on_hover_text(item);
+                        if ui.add_enabled(i > 0, Button::new(tr(zh, "Up"))).clicked() {
+                            movement = Some((i, i - 1));
+                        }
+                        if ui
+                            .add_enabled(i + 1 < items.len(), Button::new(tr(zh, "Down")))
+                            .clicked()
+                        {
+                            movement = Some((i, i + 1));
+                        }
+                    });
+                });
+            }
+        });
+    if let Some((from, to)) = movement {
+        items.swap(from, to);
     }
 }
 

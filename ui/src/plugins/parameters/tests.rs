@@ -84,7 +84,7 @@ fn panel_drags_once_and_displays_authoritative_readback() {
     let binding = editor.page("fx").rows[0].binding(doc.project.as_ref().unwrap());
     let frame = |e: &mut Editor, doc: &Document, events| {
         let mut cmd = None;
-        let output = ctx.run_ui(
+        let mut output = ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(340., 160.))),
                 focused: true,
@@ -97,6 +97,7 @@ fn panel_drags_once_and_displays_authoritative_readback() {
                 });
             },
         );
+        output.textures_delta.clear();
         let texts = output
             .shapes
             .iter()
@@ -162,5 +163,75 @@ impl Editor {
     fn receive_for_test(&mut self, response: Value) {
         let (ticket, _) = self.take_request().unwrap();
         self.receive(ticket, response);
+    }
+}
+
+#[test]
+fn module_order_is_a_local_draft_until_apply_and_keeps_stable_ids() {
+    let doc = document();
+    let ctx = Context::default();
+    let field: Field = serde_json::from_value(json!({
+        "instance_id":"fx","class_id":"demo","key":"order","address":"plugin:fx:order",
+        "provider":"vendor_api","source":"rack","type":"array","value":["filter","compressor"],
+        "readable":true,"writable":true,"undoable":true,"automatable":false,
+        "declared_automatable":false,"realtime":false
+    }))
+    .unwrap();
+    let frame = |events| {
+        let mut cmd = None;
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(560., 400.))),
+                focused: true,
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.horizontal(|ui| {
+                    cmd = field.control(ui, &doc, "Modules", false);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        let labels = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some((
+                    t.galley.text().to_string(),
+                    t.pos + t.galley.rect.center().to_vec2(),
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        (labels, cmd)
+    };
+    let click = |label: &str| {
+        assert!(frame(vec![]).1.is_none());
+        let (texts, cmd) = frame(vec![]);
+        assert!(cmd.is_none());
+        let pos = texts
+            .iter()
+            .find(|(name, _)| name == label)
+            .unwrap_or_else(|| panic!("Missing {label} in {texts:?}"))
+            .1;
+        assert!(frame(pointer(pos, true)).1.is_none());
+        frame(pointer(pos, false)).1
+    };
+    for end in ["Cancel", "Apply"] {
+        assert!(click("2 items").is_none());
+        assert!(click("Down").is_none());
+        let result = click(end);
+        if end == "Cancel" {
+            assert!(result.is_none());
+        } else {
+            assert_eq!(
+                result,
+                Some(json!({
+                    "op":"set_parameter","revision":42,"address":"plugin:fx:order",
+                    "value":["compressor","filter"]
+                }))
+            );
+        }
     }
 }
