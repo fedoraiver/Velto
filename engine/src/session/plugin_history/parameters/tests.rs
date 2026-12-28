@@ -160,6 +160,17 @@ fn descriptors_distinguish_sources_instances_and_effective_permissions() {
     assert_eq!(mix["provider"], "vst3");
     assert_eq!(mix["realtime"], false);
     assert_eq!(mix["automatable"], false);
+    assert_eq!(mix["declared_automatable"], true);
+    assert!(mix["step"].is_null());
+    for row in page["items"].as_array().unwrap() {
+        let result = ok(s, json!({"op":"get_parameter","address":row["address"]}));
+        assert_eq!(result["parameter"], *row);
+        assert_eq!(result["value"], row["value"]);
+        if row["key"] == "voices" {
+            assert_eq!(row["step"], 1.);
+            assert_eq!(row["unit"], "voices");
+        }
+    }
     let choice = ok(
         s,
         json!({"op":"query","entity":"parameters","filter":{"address":"plugin:fx:mode"},
@@ -185,6 +196,24 @@ fn descriptors_distinguish_sources_instances_and_effective_permissions() {
         "denied"
     );
     assert!(s.undo.is_empty());
+}
+
+#[test]
+fn adapter_steps_use_native_units_for_reads_and_writes() {
+    let demo = Demo::bound();
+    let (_, mut binding) = demo.session.parameter_binding("fx").unwrap();
+    let mut field = binding.field("mix").unwrap().clone();
+    field.min = Some(-0.25);
+    field.max = Some(0.75);
+    field.step = Some(0.1);
+    assert!(field.accepts(&ParameterValue::Number(0.05)));
+    assert!(!field.accepts(&ParameterValue::Number(0.)));
+    assert!((field.snap(0.066) - 0.05).abs() < 1e-12);
+    for step in [-0.2, 0., f64::INFINITY] {
+        field.step = Some(step);
+        binding.fields = vec![field.clone()];
+        assert!(binding.resolve().is_err());
+    }
 }
 
 #[test]

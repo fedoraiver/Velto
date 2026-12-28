@@ -60,6 +60,7 @@ enum Kind {
     Meter(Option<String>),
     Envelope(String),
     Switch(Switch),
+    Plugin(Option<crate::plugins::parameters::Binding>),
     Status(String),
 }
 
@@ -149,7 +150,7 @@ impl Definition {
             id: self.last_control,
             label: String::new(),
             width: match kind {
-                Kind::Fader(_) | Kind::Knob(_) | Kind::Meter(_) => 220,
+                Kind::Fader(_) | Kind::Knob(_) | Kind::Meter(_) | Kind::Plugin(_) => 220,
                 Kind::Envelope(_) => 284,
                 _ => 144,
             },
@@ -167,7 +168,7 @@ impl Definition {
 }
 
 impl Kind {
-    fn choices() -> [Self; 8] {
+    fn choices() -> [Self; 9] {
         [
             Self::Button {
                 binding: Box::default(),
@@ -180,6 +181,7 @@ impl Kind {
             Self::Envelope(String::new()),
             Self::Switch(Switch::Metronome),
             Self::Status("track".into()),
+            Self::Plugin(None),
         ]
     }
     fn name(&self) -> &'static str {
@@ -192,6 +194,7 @@ impl Kind {
             Self::Envelope(_) => "Envelope",
             Self::Switch(_) => "Switch",
             Self::Status(_) => "Read-only status",
+            Self::Plugin(_) => "Plug-in parameter",
         }
     }
 }
@@ -249,6 +252,10 @@ impl Control {
             Kind::Envelope(address) => binding_label(address, zh),
             Kind::Switch(p) => tr(zh, p.name()),
             Kind::Status(key) => tr(zh, key),
+            Kind::Plugin(b) => b
+                .as_ref()
+                .map(|b| b.label().to_owned())
+                .unwrap_or_else(|| tr(zh, "Choose parameter")),
         }
     }
 }

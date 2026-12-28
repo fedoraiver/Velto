@@ -38,6 +38,14 @@ pub enum ResourceInstance {
     Curve(crate::model::curves::CurveInstance),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginEditorAction {
+    Open,
+    Close,
+    Focus,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
@@ -360,6 +368,15 @@ pub enum Command {
         isolated: bool,
         #[schemars(description = "Optional guard against stopping a replacement generation.")]
         generation: Option<u64>,
+    },
+    #[schemars(
+        description = "Request open, close or focus for one native view on an already running plugin host. Use the current project revision, device instance ID and exact host generation. Opening requires separate one-time local approval. Never starts a host, loads a plugin, grants access or edits project history."
+    )]
+    ControlPluginEditor {
+        revision: u64,
+        instance: String,
+        generation: u64,
+        action: PluginEditorAction,
     },
     #[schemars(
         description = "Edit one offline VST3 device in a single undo step. Add a class on a track, place an unplaced state, move, copy, replace, delete, bypass or recall a preset. No loading or GUI approval. Use a separate transaction for this operation."

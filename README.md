@@ -36,7 +36,7 @@ The interface defaults to English. Choose **Settings → General → Language** 
 
 Arrange notes in the piano roll or step sequencer, link [automation curves](docs/curve-links.md), [record MIDI](docs/midi-recording.md), and export [WAV or AIFF stems](docs/export-formats.md). The engine requires local approval for [MIDI ports](docs/midi-ports.md) and [audio recording](docs/devices.md).
 
-You can trim and split media clips and edit fades, pitch, stretch and Warp anchors without changing the originals. These settings persist in the project. Arrangement playback currently uses the built-in synthesizer. Media clips remain silent. Velto supports [VST3 discovery](docs/plugin-discovery.md) on Windows x64 and [offline plug-in state](docs/plugin-history.md). Third-party audio processing is unavailable.
+You can trim and split media clips and edit fades, pitch, stretch and Warp anchors without changing the originals. These settings persist in the project. Media clips remain silent until a source is available for playback. Velto supports [VST3 discovery](docs/plugin-discovery.md) on Windows x64 and [offline plug-in state](docs/plugin-history.md). The optional [VST3 host](docs/plugin-host.md) requires its SDK bridge and separate approval for each launch. Plugin compatibility depends on the device.
 
 ## Development and testing
 

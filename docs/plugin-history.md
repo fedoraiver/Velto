@@ -26,6 +26,16 @@ Call `list_plugin_devices` to get `project_id`, `revision`, ordered `devices`, `
 - `bypass` takes a Boolean `bypassed`. **State presets** lists snapshot hashes. Protect one to retain it independently of current users. Use action `preset` with a `preset` resource ID to recall both streams. For a device with state, the plugin ID and state format version must match. For an initial snapshot on `add` or `replace`, the plugin ID must match the class.
 - Use the latest `revision` for each write. Each change joins the shared undo order. A single `edit_plugin_device` can also be previewed or committed in a transaction. Scripts read `ctx.project.plugin_devices` with `project.read` and `plugins.read`. Use `tx.edit_plugin_device(action, **fields)` with `project.write` and `plugins.write`. Keep parameter writes in a separate transaction.
 
+## Native editor requests
+
+Start an approved [VST3 worker](plugin-host.md) before requesting a view. Without a running instance, the Inspector disables **Open native editor…** and the [editor command](../engine/src/session/plugin_editor.rs) returns `denied`. Use **Parameters** on an explicitly bound [offline adapter](adapters.md) to edit simulated state. Successful offline undo provides no evidence of native plugin restoration.
+
+With a host connected, refresh **Plug-in devices**. The `editors` map in `list_plugin_devices` reports each live instance's `generation`, `editor_open`, `editor_focused`, `text_input`, `pending` and `error`. The desktop or CLI can send `control_plugin_editor` with the current `revision`, `instance`, `generation` and an `action`. Neither a client label nor any saved permission approves a window. MCP and scripts cannot prompt or grant access.
+
+- `open` requests one local confirmation for the running module, class, fingerprint, instance and generation. A pending reply means the dialog was requested. Refresh to check the outcome. The engine rechecks the project and host before forwarding approval. A restart, changed revision, cancellation or lost host invalidates the request.
+- `focus` targets an open view. `close` cancels an outstanding approval or closes the view. The host owns the window, per-monitor scaling, size negotiation and teardown. No native handle crosses the API. None of these operations changes project history.
+- Native key forwarding remains disconnected pending an authenticated private desktop channel. Public results never carry keystrokes. The simulated route checks focus, text input, generation and sequence before resolving the current undo and redo bindings. The desktop's own text editors keep their local editing keys.
+
 ## References and recovery
 
 The [project format](guide.md) accepts this top-level declaration after the header and before `finish`.

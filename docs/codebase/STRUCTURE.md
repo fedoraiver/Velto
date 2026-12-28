@@ -37,7 +37,7 @@ Find a feature below and follow its links from the public request to its impleme
 | Local preferences | [settings.rs](../../engine/src/settings.rs) · `SettingsStore` | Loads, watches, and saves language, desktop, device and backup preferences separately from the project. Reports the active path and configuration errors. |
 | Project files | [files.rs](../../engine/src/files.rs), [templates.rs](../../engine/src/templates.rs), [backups.rs](../../engine/src/session/backups.rs) | Switch projects, save independent copies, instantiate templates and recover snapshots. |
 | Resource Manager | [resource_pool.rs](../../engine/src/resource_pool.rs), [resources.rs](../../engine/src/session/resources.rs), [purge.rs](../../engine/src/session/resources/purge.rs) | Retain versions, list users, reuse or protect resources, and validate a purge preview. |
-| Plug-ins | [discovery.rs](../../engine/src/plugins/discovery.rs), [windows.rs](../../engine/src/plugins/windows.rs), [plugin_history.rs](../../engine/src/session/plugin_history.rs) | Separate VST3 metadata and factory scans from offline state history. |
+| Plug-ins | [discovery.rs](../../engine/src/plugins/discovery.rs), [windows.rs](../../engine/src/plugins/windows.rs), [plugin_history.rs](../../engine/src/session/plugin_history.rs) | Separate discovery and offline history from the [worker](../../engine/src/plugins/host/mod.rs) and [editor approval](../../engine/src/session/plugin_editor.rs). |
 
 ## Inside the studio window
 

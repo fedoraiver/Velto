@@ -1,5 +1,8 @@
 //! Window-local controls. Only the engine can ask for native scan permission.
 mod devices;
+mod editor_keys;
+mod native;
+pub(crate) mod parameters;
 use crate::tr;
 use egui::{Button, CollapsingHeader, TextEdit, Ui};
 use serde_json::{Value, json};
@@ -10,6 +13,8 @@ use velto_protocol::plugins::{PluginCatalog, PluginModule, PluginSource};
 pub struct Manager {
     catalog: PluginCatalog,
     devices: devices::Devices,
+    pub(crate) parameters: parameters::Editor,
+    pub(crate) keys: editor_keys::Keys,
     query: String,
     problems: bool,
     next_poll: Option<Instant>,
@@ -17,7 +22,20 @@ pub struct Manager {
 
 impl Manager {
     pub fn receive(&mut self, op: &str, reply: &Value) {
+        if op == "list_plugin_hosts" {
+            self.host_status(&reply["result"]);
+            return;
+        }
+        if matches!(op, "control_plugin_editor" | "control_plugin_host") {
+            self.keys.observe(&Value::Null);
+            self.devices.changed();
+            return;
+        }
+        if op == "set_parameter" && reply["ok"] != true {
+            self.parameters = Default::default();
+        }
         if op == "list_plugin_devices" {
+            self.keys.observe(&reply["result"]);
             self.devices.receive(reply);
             return;
         }
@@ -32,6 +50,7 @@ impl Manager {
                 } else {
                     self.catalog = catalog;
                     self.devices = Default::default();
+                    self.parameters = Default::default();
                 }
             }
         } else {

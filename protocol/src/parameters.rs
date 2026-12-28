@@ -81,6 +81,9 @@ pub struct Definition {
     pub unit: Option<String>,
     pub min: Option<f64>,
     pub max: Option<f64>,
+    /// Native units per increment, counted from min (or zero without bounds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
     #[serde(default)]
     pub choices: Vec<String>,
     pub readable: bool,
@@ -95,11 +98,24 @@ impl Definition {
     pub const MAX_POINTS: usize = 256;
     pub const MAX_BYTES: usize = 1024;
 
+    /// Snap a gesture in native units. Clients still have to check the range.
+    pub fn snap(&self, n: f64) -> f64 {
+        let Some(step) = self.step else { return n };
+        let base = self.min.unwrap_or_default();
+        base + ((n - base) / step).round() * step
+    }
+
     pub fn accepts(&self, value: &ParameterValue) -> bool {
         let in_range = |n: f64| {
             n.is_finite()
                 && self.min.is_none_or(|min| min <= n)
                 && self.max.is_none_or(|max| n <= max)
+                && self.step.is_none_or(|step| {
+                    step.is_finite()
+                        && step > 0.
+                        && (n - self.snap(n)).abs()
+                            <= (8. * f64::EPSILON * n.abs().max(step)).min(step * 1e-6)
+                })
         };
         match (self.kind, value) {
             (Kind::Scalar, v) => v.number().is_some_and(in_range),
@@ -245,6 +261,7 @@ impl Parameter {
             unit: Some(unit.into()),
             min: range.as_ref().map(|r| *r.start()),
             max: range.as_ref().map(|r| *r.end()),
+            step: None,
             choices: vec![],
             readable: true,
             writable: true,

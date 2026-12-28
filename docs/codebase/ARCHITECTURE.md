@@ -75,7 +75,7 @@ A curve source holds points. Each instance maps the shape onto a target and beat
 
 ## How the Audio Graph runs
 
-The `output` property routes a track to another track or to `@master` by default. A group sums its inputs with its own instrument before gain and pan. The graph runs built-in synthesis. Insert slots reserve latency and routing. [Offline plug-in devices](../plugin-history.md) store state without running third-party processors.
+The `output` property routes a track to another track or to `@master` by default. A group sums its inputs with its own instrument before gain and pan. The graph runs built-in synthesis. Insert slots reserve latency and routing. [Offline plug-in devices](../plugin-history.md) store state without running third-party processors. A separately approved [VST3 worker](../plugin-host.md) can process an enabled insert chain through bounded shared memory.
 
 1. [Project::routing](../../protocol/src/routing.rs) resolves outputs, sends and sidechain inlets, rejects missing targets and cycles, and sorts channels by dependency. Stable track IDs break ties. Soloing a group includes its inputs. Soloing one input keeps the downstream buses open while excluding unrelated sources. A sidechain producer can run with its direct output closed.
 2. For device playback the control thread calls [Graph::compile](../../engine/src/audio/graph.rs) to prepare instrument voices, fader and MIDI controls, stereo buffers, delay lines and a serial schedule. Delay compensation aligns branches and sidechains. The arrangement shares a pool of 64 voices.

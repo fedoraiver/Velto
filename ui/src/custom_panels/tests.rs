@@ -525,6 +525,69 @@ fn fader_stages_until_release_and_uses_the_current_project_revision() {
 }
 
 #[test]
+fn plugin_picker_persists_the_exact_source_and_never_grants_writes() {
+    let ctx = Context::default();
+    let mut s = track_studio();
+    let track = &mut s.doc.as_mut().unwrap().project.as_mut().unwrap().tracks[0];
+    track.inserts.push(serde_json::from_value(json!({
+        "id":"slot","latency_frames":0,"device":{"instance_id":"fx","class_id":"demo","bypassed":false}
+    })).unwrap());
+    for label in [
+        "View",
+        "Manage panels",
+        "New panel",
+        "+ Plug-in parameter",
+        "Choose parameter",
+        "Keys · fx",
+    ] {
+        assert!(click(&ctx, &mut s, label).is_none());
+    }
+    // The first expanded frame schedules discovery for this instance.
+    assert!(frame(&ctx, &mut s, vec![]).1.is_none());
+    let provide = |s: &mut Studio, revision, source, writable| {
+        let editor = &mut s.settings.plugins.parameters;
+        let (ticket, request) = editor.take_request().unwrap();
+        assert_eq!(request["filter"]["instance_id"], "fx");
+        editor.receive(
+            ticket,
+            json!({"ok":true,"result":{"revision":revision,"total":1,"offset":0,"items":[{
+                "instance_id":"fx","address":"plugin:fx:enabled","key":"enabled","class_id":"demo",
+                "provider":"vst3","source":source,"type":"boolean","value":true,
+                "readable":true,"writable":writable,"undoable":writable,
+                "automatable":false,"declared_automatable":true,"realtime":false
+            }]}}),
+        );
+    };
+    provide(&mut s, 42, 77, true);
+    assert!(click(&ctx, &mut s, "enabled").is_none());
+    s.panel_editor.open = false;
+    s.desktop = Desktop::load(json!(s.desktop)).unwrap();
+    assert_eq!(
+        click(&ctx, &mut s, "fx:enabled"),
+        Some(json!({
+            "op":"set_parameter","revision":42,"address":"plugin:fx:enabled","value":false
+        }))
+    );
+    for (revision, source) in [(43, 77), (44, 78)] {
+        s.doc.as_mut().unwrap().revision = revision;
+        assert!(frame(&ctx, &mut s, vec![]).1.is_none());
+        provide(&mut s, revision, source, false);
+        assert!(
+            click(
+                &ctx,
+                &mut s,
+                if source == 77 {
+                    "fx:enabled"
+                } else {
+                    "Unavailable"
+                }
+            )
+            .is_none()
+        );
+    }
+}
+
+#[test]
 fn choose_a_track_parameter_in_the_panel_editor() {
     let ctx = Context::default();
     let mut s = track_studio();

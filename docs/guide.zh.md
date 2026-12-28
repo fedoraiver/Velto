@@ -174,6 +174,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `list_plugin_devices` | 无 | 列出已放置的离线设备、未放置的快照和保留的预设。 |
 | `list_plugin_hosts` | 无 | 查看 [VST3 工作进程](plugin-host.zh.md)、启动状态、以帧计的延迟和故障。 |
 | `control_plugin_host` | `revision`、`instance`、`action` | 仅限本机 GUI 或 CLI。请求 `start` 时需在 Windows 上重新确认，或用 `stop` 停止整组。用 `isolated: true` 单独启动一个实例，或用 `generation` 核对要停止的代次。 |
+| `control_plugin_editor` | `revision, instance, generation, action` | 对已运行宿主的[原生窗口](plugin-history.zh.md)请求 `open`、`focus` 或 `close`。打开窗口需在本机单独确认。没有宿主时不可用。 |
 | `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, class_id?, fingerprint?, bypassed?, preset?` | [添加、放置、移动、复制、替换、删除、旁通设备或调用预设](plugin-history.zh.md)。每个事务仅包含一项设备编辑。 |
 | `list_audio_devices` | 无 | 扫描设备 ID、默认采样率和支持的格式 |
 | `configure_audio` | `settings` | 替换本地偏好 `settings.audio`。更改会停止活动的流 |
@@ -368,6 +369,10 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 用 `brush` 将笔画与输入合并。用 `set_link` 让两栏共享时间位置或归一化数值。用 `bind_note` 按音符实例 ID 跟随其起点和时长。在工程文本中，用 `note OCCURRENCE_ID` 代替起始拍和时长，在各变换前写入 `link time DRIVER` 或 `link value DRIVER`。
 
 ### 离线插件参数
+
+在已绑定的实例上打开**检查器 → 插件设备 → 参数**。也可以展开已绑定但未放置的状态。拖动或输入数值，选择枚举项，切换开关，或编辑文本和曲线点后选择**应用**。每次改变值的手势只提交一项编辑，并检查修订号。[自建面板](studio.zh.md)可为已放置的设备使用同一组控件。
+
+`query` 和 `get_parameter` 的插件参数行都包含以原生单位表示的步长 `step`，从 `min` 或零开始计算。步长为 null 时不限制网格。整数步长默认为 1。`declared_automatable` 表示提供方声明的自动化能力。请用 `automatable` 判断引擎当前是否支持自动化，离线时为 false。
 
 按[适配器示例](adapters.zh.md)在工程副本上启动引擎，传入 `--adapter-fixture store match.json` 显式绑定一个模拟实例。用 `{"entity":"parameters","filter":{"instance_id":"fx"}}` 查询，将返回的地址（如 `plugin:fx:mix`）传给 `get_parameter` 或 `set_parameter`。未绑定的占位实例不授予任何访问权限。引擎不会运行插件代码。
 

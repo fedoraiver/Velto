@@ -20,6 +20,8 @@ mod midi;
 mod midi_input;
 #[path = "session/midi_ports/mod.rs"]
 pub(crate) mod midi_ports;
+#[path = "session/plugin_editor.rs"]
+mod plugin_editor;
 #[path = "session/plugin_history.rs"]
 pub(crate) mod plugin_history;
 #[path = "session/plugin_host.rs"]
@@ -84,6 +86,7 @@ enum Change {
 pub struct Session {
     pub(crate) discovery: crate::plugins::Manager,
     hosts: crate::plugins::host::Hosts,
+    editors: plugin_editor::Editors,
     settings: SettingsStore,
     backups: backups::Scheduler,
     purge_preview: Option<resources::Preview>,
@@ -121,6 +124,7 @@ impl Session {
         let mut session = Self {
             discovery: Default::default(),
             hosts: Default::default(),
+            editors: Default::default(),
             settings,
             backups: Default::default(),
             purge_preview: None,
@@ -161,6 +165,7 @@ impl Session {
     pub fn poll(&mut self) {
         self.discovery.poll();
         self.poll_hosts();
+        self.poll_plugin_editor();
         self.poll_exports();
         self.poll_midi_ports();
         self.settings.poll();
@@ -645,6 +650,14 @@ impl Session {
                 return self.control_plugin_host(
                     client, revision, action, &instance, isolated, generation,
                 );
+            }
+            ControlPluginEditor {
+                revision,
+                instance,
+                generation,
+                action,
+            } => {
+                return self.control_plugin_editor(revision, &instance, generation, action, client);
             }
             EditPluginDevice(edit) => return self.edit_plugin_device(edit, false),
             DiscoverPlugins {} => return self.discovery.start(None, client, &self.settings),

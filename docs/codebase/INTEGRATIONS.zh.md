@@ -48,7 +48,7 @@
 - [用户动作](../automation.zh.md)来自本机通过 `--actions` 指定的清单。引擎核对脚本摘要、授权和执行条件。[Python 工作进程](../../engine/src/scripts.rs)接收按权限筛选的快照，返回编辑提案或待执行请求。这些检查约束 SDK 的使用。Python 仍以当前用户的操作系统权限运行。用户动作必须启用 `expose_to_mcp` 才能通过 MCP 调用。
 - 启动时要用 `--allow-midi` 逐个批准 [MIDI 端口](../midi-ports.zh.md)。监听[音频输入](../devices.zh.md)需要 `--allow-audio-input`，`--allow-audio-recording` 同时允许输入和录音。授权适用于该引擎的所有客户端。工程、模板、布局和已保存的设备偏好都不能授权。
 - [录制 MIDI](../midi-recording.zh.md)时，同一次录制要使用同一条连接。录音时请使用直接准备该输入的连接。保存录音会生成独立的 WAV，并在一个撤销步骤中加入媒体引用和片段。撤销后 WAV 文件仍在。
-- Windows x64 上的 [VST3 发现](../plugin-discovery.zh.md)可以读取元数据。每次扫描插件工厂都要在本机确认，子进程以当前用户权限运行原生代码。[离线适配器](../adapters.zh.md)模拟状态和参数变化。这两条路径都不会在音频图中运行插件处理器。
+- Windows x64 上的 [VST3 发现](../plugin-discovery.zh.md)可以读取元数据。每次扫描插件工厂都要在本机确认，子进程以当前用户权限运行原生代码。[离线适配器](../adapters.zh.md)模拟状态和参数变化。要运行处理器，需使用准确的模块指纹另行申请启动[宿主](../plugin-host.zh.md)。打开编辑器还需再次授权。
 
 ## 失败与恢复
 

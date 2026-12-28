@@ -100,7 +100,16 @@ impl Session {
 
     pub(in crate::session) fn list_plugin_devices(&self) -> Outcome<Value> {
         let project = self.project()?;
-        let devices = self.device_rows(project);
+        let mut devices = self.device_rows(project);
+        let editors = self.editor_status();
+        for row in &mut devices {
+            if let Some(id) = row["instance_id"].as_str()
+                && let Some(view) = editors.get(id)
+            {
+                row["load_authorized"] = true.into();
+                row["gui_authorized"] = view["editor_open"].clone();
+            }
+        }
         let placed: HashSet<_> = project
             .plugin_devices()
             .map(|(_, _, _, d)| &d.instance_id)
@@ -108,14 +117,14 @@ impl Session {
         let unplaced: Vec<_> = self.plugins.index.iter().filter(|(id,_)| !placed.contains(id))
             .map(|(id,state)| {
                 let binding = self.plugins.active.get(id).and_then(|a| a.parameters()).and_then(|a|a.binding().ok());
-                json!({"instance_id":id,"plugin_id":state.plugin,"state_version":state.version,
+                json!({"instance_id":id,"plugin_id":state.plugin,"state_version":state.version,"bound":binding.is_some(),
                     "class_id":binding.as_ref().map(|b|b.class_id.as_str()).or_else(||state.plugin.strip_prefix("vst3_")),
                     "fingerprint":binding.as_ref().and_then(|b|b.module.as_ref()).map(|m| &m.fingerprint)})
             }).collect();
         let presets: Vec<_> = self.resource_pool()?.plugin_presets().collect();
         Ok(
             json!({"revision":self.doc.revision,"project_id":project.id,"devices":devices,
-            "unplaced":unplaced,"presets":presets}),
+            "unplaced":unplaced,"presets":presets,"editors":editors}),
         )
     }
 

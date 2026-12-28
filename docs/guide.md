@@ -174,6 +174,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `list_plugin_devices` | None | List placed offline devices, unplaced snapshots and retained presets. |
 | `list_plugin_hosts` | None | Inspect [VST3 workers](plugin-host.md), startup status, latency in frames and faults. |
 | `control_plugin_host` | `revision`, `instance`, `action` | Local GUI or CLI only. Request `start` with fresh Windows confirmation or `stop` the group. Use `isolated: true` for one instance or guard stop with `generation`. |
+| `control_plugin_editor` | `revision, instance, generation, action` | Request `open`, `focus` or `close` for a [native view](plugin-history.md) on an already running host. Opening requires separate local confirmation. Unavailable without a host. |
 | `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, class_id?, fingerprint?, bypassed?, preset?` | [Add, place, move, copy, replace, delete, bypass or recall a preset](plugin-history.md). Use one device edit per transaction. |
 | `list_audio_devices` | None | Scan device IDs, default rates and supported formats. |
 | `configure_audio` | `settings` | Replace local `settings.audio` preferences. A change stops active streams. |
@@ -368,6 +369,10 @@ Use [instance chains](curve-links.md) for ordered, non-destructive stages, linke
 Use `brush` to combine a stroke with the input. With `set_link`, two lanes can share time positions or normalized values. Use `bind_note` to follow the onset and length of a note occurrence by ID. In project text, `note OCCURRENCE_ID` replaces the start and length, and `link time DRIVER` or `link value DRIVER` goes before the stages.
 
 ### Offline plugin parameters
+
+Open **Inspector → Plug-in devices → Parameters** on a bound instance. You can also expand an unplaced bound state. Drag a number or type it, select an enum option, toggle a switch or edit text or curve points and choose **Apply**. Each changed gesture submits one revision-checked edit. A [custom panel](studio.md) can use the same controls on a placed device.
+
+Plugin rows in both `query` and `get_parameter` include `step` in native units, measured from `min` or zero. A null step imposes no grid. Integer values default to a step of one. `declared_automatable` reports the provider's declaration. Use `automatable` for the current engine capability, which is false offline.
 
 Follow the [adapter example](adapters.md) to launch the engine with `--adapter-fixture store match.json` on a project copy. This explicitly binds one simulated instance. Query `{"entity":"parameters","filter":{"instance_id":"fx"}}` and pass the returned address, such as `plugin:fx:mix`, to `get_parameter` or `set_parameter`. Unbound placeholders grant no access. No plugin code runs.
 

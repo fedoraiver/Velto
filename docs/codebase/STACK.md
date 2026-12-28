@@ -21,7 +21,7 @@ The [UI build script](../../ui/build.rs) uses `image` to resize icons and `winre
 
 - [Audio graph](ARCHITECTURE.md) and [devices](../devices.md) use `cpal` 0.18.2 for input and output, `ringbuf` for bounded queues and `triple_buffer` for playback plans and reports. The engine has its own [WAV and AIFF writer](../../engine/src/audio/export_format.rs).
 - `midly` handles [MIDI files](../../engine/src/midi.rs). `midir` connects [approved ports](../midi-ports.md) with the WinRT backend on Windows. [SVG curve import](../../engine/src/session/curve_io/svg.rs) uses `roxmltree` and `svgtypes`.
-- On Windows x64 the engine uses `windows-sys` for [VST3 discovery and factory scans](../plugin-discovery.md). The [processor host](../plugin-host.md) is a proposal.
+- On Windows x64 the engine uses `windows-sys` for [VST3 discovery and factory scans](../plugin-discovery.md). The optional [processor host](../plugin-host.md) uses a C++ SDK bridge in a separate process.
 
 ## From the launcher to the first frame
 

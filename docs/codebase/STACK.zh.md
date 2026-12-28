@@ -21,7 +21,7 @@
 
 - [音频图](ARCHITECTURE.zh.md)与[设备模块](../devices.zh.md)用 `cpal` 0.18.2 处理输入输出，用 `ringbuf` 构建有界队列，用 `triple_buffer` 交换播放计划和报告。引擎自带 [WAV 和 AIFF 写入器](../../engine/src/audio/export_format.rs)。
 - `midly` 处理 [MIDI 文件](../../engine/src/midi.rs)。`midir` 连接[已批准的端口](../midi-ports.zh.md)，在 Windows 上使用 WinRT 后端。[SVG 曲线导入](../../engine/src/session/curve_io/svg.rs)使用 `roxmltree` 和 `svgtypes`。
-- 在 Windows x64 上，引擎使用 `windows-sys` [发现 VST3 模块并扫描插件工厂](../plugin-discovery.zh.md)。[插件处理器宿主](../plugin-host.zh.md)仍处于设计提案阶段。
+- 在 Windows x64 上，引擎使用 `windows-sys` [发现 VST3 模块并扫描插件工厂](../plugin-discovery.zh.md)。可选的[插件处理器宿主](../plugin-host.zh.md)在独立进程中通过 C++ 桥接 SDK。
 
 ## 从启动脚本到首帧
 
