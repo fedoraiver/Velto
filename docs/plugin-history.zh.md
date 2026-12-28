@@ -15,8 +15,8 @@ plugin_state instance plugin version component [controller]
 - `instance` 是工程内唯一且稳定的实例 ID，`plugin` 标识插件实现。两者都遵循通用标识符规则。同一插件的两个实例可以共用相同的字节，各自保留不同的 ID。`version` 是状态格式版本，取非零的 32 位无符号整数。所有编辑仍按工程修订号排序。
 - 每个数据流使用 `sha256:<byte count>:<64 lowercase hex digits>`。字节数用规范十进制表示，范围为 0 到 64 MiB。[资源存储模块](../engine/src/plugin_state/resources.rs)将摘要解析为文档同级目录中的 `.velto-resources/<digest>.blob`。控制器数据流可以缺省，也可以为空。引擎保留两个流中的未知字节。
 - 打开文件时只解析引用，不读取二进制文件，也不加载插件。资源缺失时保留占位，仍可进行无关的文本编辑。请在预期摘要对应的位置恢复原始字节，再重试受影响的编辑或历史操作。长度或摘要不符会导致读取失败。引擎拒绝资源目录和二进制文件路径上的符号链接及 Windows 重解析点。
-- 移动或备份工程时，请同时保留资源。跨目录执行 `save_copy`、`save_template`、`new_from_template`、自动备份和 `recover_backup` 时，引擎复制所保存文本引用的资源，去重后总计最多 256 MiB。复制失败时不会发布目标文档。[恢复功能](../engine/src/session/backups.rs)通过共用的文件写入流程调用 [parse_with_states](../engine/src/format.rs) 和 [copy_resources](../engine/src/plugin_state.rs)。即使原始资源丢失，也能从备份库恢复。
-- 同一目录内的文档共享不可变资源。撤销、重做、淘汰旧历史或在撤销后重新编辑都会保留资源。保存中断也可能留下未使用的文件。其他文档、备份或模板可能仍在引用这些文件，因此引擎不会自动清理目录。
+- 移动或备份工程时，请同时保留资源。`save_copy`、`save_template`、`new_from_template`、自动备份和 `recover_backup` 会一并复制[工程资源池](guide.zh.md)，包括闲置版本和保护标记。跨目录复制时，去重后的二进制文件总计最多 256 MiB。复制失败时不会发布目标文档。[恢复工具](../engine/src/session/backups.rs)会向 [copy_resources](../engine/src/resource_pool.rs) 传入源文本、原路径、目标路径和目标文本。即使工程 ID 相同，各个模板和 `.velto-backup` 文件也按文件名使用独立清单。
+- 同一目录内的文档共享不可变资源。撤销、重做、淘汰旧历史或在撤销后重新编辑都会保留资源。引擎先将不可变数据写入磁盘，再原子替换资源清单，最后替换工程正文。替换正文失败时可能留下闲置资源，当前版本仍由原正文决定，历史位置保持不变。其他文档、备份或模板可能仍在引用这些文件，因此引擎不会自动清理目录。
 
 ## 受信任的适配器接口
 

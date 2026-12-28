@@ -7,6 +7,7 @@ mod identity;
 mod plugin_state;
 mod plugins;
 mod reload;
+mod resource_pool;
 mod scripts;
 mod session;
 mod settings;

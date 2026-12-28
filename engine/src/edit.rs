@@ -6,9 +6,9 @@ pub mod parameters;
 mod routing;
 mod time_map;
 
-pub use clips::clip;
+pub use clips::{clip, place_pattern};
 pub use curves::curves;
-pub use notes::{note, note_batch};
+pub use notes::note_batch;
 pub use routing::routing;
 pub use time_map::time_map;
 
@@ -31,6 +31,7 @@ struct Text<'a> {
     newline: &'static str,
     beats: u32,
     patterns: HashSet<String>,
+    reserved: Option<&'a HashSet<String>>,
 }
 
 impl<'a> Text<'a> {
@@ -49,6 +50,7 @@ impl<'a> Text<'a> {
             },
             beats: project.meter.0,
             patterns: HashSet::new(),
+            reserved: None,
         }
     }
 

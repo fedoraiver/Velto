@@ -10,7 +10,8 @@ use std::{
 
 pub(crate) type Index = BTreeMap<String, StateRef>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct StateRef {
     pub plugin: String,
     pub version: u32,
@@ -87,17 +88,16 @@ pub(crate) fn referenced_resources(index: &Index) -> BTreeSet<&Resource> {
 
 /// Copy only resources reachable from this source, one at a time. Neither
 /// directory enumeration nor an unbounded allocation is needed.
-pub(crate) fn copy_resources(index: &Index, from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn copy_blobs(keys: BTreeSet<&Resource>, from: &Path, to: &Path) -> io::Result<()> {
     let source = Store::beside(from);
     let target = Store::beside(to);
     if source == target {
         return Ok(());
     }
-    let keys = referenced_resources(index);
     let mut remaining = 256 * 1024 * 1024_usize;
     for key in &keys {
         remaining = remaining.checked_sub(key.len()).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "State copy exceeds 256 MiB.")
+            io::Error::new(io::ErrorKind::InvalidData, "Resource copy exceeds 256 MiB.")
         })?;
     }
     for key in keys {

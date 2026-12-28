@@ -16,21 +16,19 @@ pub(super) fn write_new(
     origin: Option<(&Path, &str)>,
     verify: impl Fn() -> Outcome<()>,
 ) -> Outcome<()> {
-    let (_, states) = format::parse_with_states(source).map_err(invalid)?;
+    format::parse_with_states(source).map_err(invalid)?;
     let parent = path
         .parent()
         .ok_or_else(|| invalid("Missing project directory"))?;
     let mut tmp = NamedTempFile::new_in(parent).map_err(io_error)?;
     tmp.write_all(source.as_bytes()).map_err(io_error)?;
     tmp.as_file().sync_all().map_err(io_error)?;
-    // A resource pool may use both project identities, even when the text
-    // contains no plugin_state declarations. Preserve the source of each side.
-    if let Some((origin, _origin_source)) = origin {
+    if let Some((origin, original)) = origin {
         verify()?;
-        if !states.is_empty() && path.try_exists().map_err(io_error)? {
+        if path.try_exists().map_err(io_error)? {
             return Err(invalid("The destination already exists."));
         }
-        crate::plugin_state::copy_resources(&states, origin, path).map_err(io_error)?;
+        crate::resource_pool::copy_resources(original, origin, path, source).map_err(io_error)?;
     }
     verify()?;
     tmp.persist_noclobber(path).map_err(|e| io_error(e.error))?;
@@ -99,6 +97,9 @@ impl Session {
             identity::fresh()
         };
         let (project, states) = format::parse_document(&text, &temporary_id).map_err(invalid)?;
+        if same_file {
+            self.preserve_resources(Some((&project, &text, &states)), || Ok(()))?;
+        }
         self.temporary_id = temporary_id;
         let file = path.to_string_lossy().into_owned();
         let previous = std::mem::replace(&mut self.doc.file, file);

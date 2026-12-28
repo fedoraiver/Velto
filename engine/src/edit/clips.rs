@@ -96,10 +96,46 @@ fn split(
     Ok(text.finish(Some((track.id.clone(), Some(right_id)))))
 }
 
-pub fn clip(project: &Project, source: &str, edit: ClipEdit) -> Result<Edit, String> {
+pub fn place_pattern(
+    project: &Project,
+    source: &str,
+    track: &str,
+    start: f64,
+    name: &str,
+    block: Option<(&str, u32)>,
+) -> Result<Edit, String> {
+    let track = find_track(project, track)?;
+    if !(0.0..project.beats()).contains(&start) {
+        return Err("Clip start is outside the project.".into());
+    }
+    let id = clip_id(project, track);
+    let mut text = Text::new(source, project);
+    let pos = project_position(project, start);
+    text.insert(
+        text.end(track.line),
+        format!("  clip {id} {pos} {name}{}", text.newline),
+    );
+    if let Some((block, beats)) = block {
+        let finish = text
+            .lines
+            .iter()
+            .position(|line| code(line) == "finish")
+            .ok_or("Missing finish.")?;
+        text.insert(finish, text.rebar(block, beats)?);
+    }
+    Ok(text.finish(Some((track.id.clone(), Some(id)))))
+}
+
+pub fn clip(
+    project: &Project,
+    source: &str,
+    edit: ClipEdit,
+    reserved: &std::collections::HashSet<String>,
+) -> Result<Edit, String> {
     use ClipAction::*;
     let track = find_track(project, &edit.track)?;
     let mut text = Text::new(source, project);
+    text.reserved = Some(reserved);
     if edit.bars.is_some_and(|n| !(1..=4096).contains(&n)) {
         return Err("Clip length must be 1 to 4096 bars.".into());
     }

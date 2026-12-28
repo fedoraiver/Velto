@@ -65,6 +65,35 @@ fn history(s: &Session) -> (u64, PathBuf, String, Vec<String>, Vec<String>) {
 }
 
 #[test]
+fn backups_distinguish_protection_changes_without_text_edits() {
+    let (dir, mut s) = fixture();
+    configure(&mut s, true, 5).unwrap();
+    let now = Instant::now();
+    let before = s.doc.source.clone();
+    let id = "pattern:ripple";
+    s.protect_resource(s.doc.revision, id, true).unwrap();
+    let first = tick(&mut s, now).pop().unwrap();
+    s.protect_resource(s.doc.revision, id, false).unwrap();
+    let copies = tick(&mut s, now + Duration::from_secs(6));
+    assert_eq!(copies.len(), 2);
+    assert_eq!(tick(&mut s, now + Duration::from_secs(12)).len(), 2);
+    assert_eq!(before, s.doc.source);
+    let second = copies.iter().find(|b| b.info.id != first.info.id).unwrap();
+    for (entry, name, expected) in [
+        (&first, "pinned.velto", true),
+        (second, "free.velto", false),
+    ] {
+        s.recover_backup(s.doc.revision, &entry.info.id, name)
+            .unwrap();
+        let copy = Session::open(dir.path().join(name), dir.path().join("copy.json"));
+        let page = copy
+            .list_resources(Some(json!({"id":id})), None, None)
+            .unwrap();
+        assert_eq!(page["resources"][0]["protected"], expected);
+    }
+}
+
+#[test]
 fn automatic_backups_coalesce_retain_and_resume_without_duplicate_copies() {
     let (_dir, mut s) = fixture();
     let now = Instant::now();

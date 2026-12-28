@@ -17,7 +17,16 @@ pub struct Query {
     pub limit: usize,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Resources {
+    pub filter: Option<Value>,
+    pub offset: Option<usize>,
+    pub limit: Option<usize>,
+}
+
 pub enum ReadQuery {
+    Resources(Resources),
     Events(Query),
     Time(crate::api::TimeQuery),
     Curve(crate::api::CurveQuery),
@@ -49,6 +58,9 @@ pub(super) fn exchange(
         }
         let mut rpc: Value = serde_json::from_slice(&line)?;
         let query = match rpc["method"].as_str() {
+            Some("resources/list") => {
+                ReadQuery::Resources(serde_json::from_value(rpc["params"].take())?)
+            }
             Some("events/read") => ReadQuery::Events(serde_json::from_value(rpc["params"].take())?),
             Some("time/convert") => ReadQuery::Time(serde_json::from_value(rpc["params"].take())?),
             Some("curve/sample") => ReadQuery::Curve(serde_json::from_value(rpc["params"].take())?),

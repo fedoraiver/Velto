@@ -15,6 +15,7 @@ mod engine {
     #[allow(unused_imports)]
     pub mod plugins;
     pub mod reload;
+    pub mod resource_pool;
     pub mod scripts;
     pub mod settings;
 }

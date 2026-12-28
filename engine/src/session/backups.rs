@@ -29,7 +29,6 @@ fn record_path(root: &Path, id: &str) -> PathBuf {
 pub(super) struct Scheduler {
     worker: Option<JoinHandle<Outcome<()>>>,
     last: Option<(PathBuf, Instant)>,
-    saved: Option<u64>,
     pub(super) error: Option<String>,
 }
 
@@ -38,6 +37,7 @@ pub(super) struct Scheduler {
 struct Backup {
     info: BackupInfo,
     sha256: String,
+    pool_sha256: String,
 }
 
 fn directory(path: &Path) -> Outcome<()> {
@@ -164,8 +164,23 @@ impl Backup {
         Ok(text)
     }
 
+    fn check_pool(
+        &self,
+        path: &Path,
+        project: &crate::model::Project,
+        verify_blobs: bool,
+    ) -> Outcome<()> {
+        let digest =
+            crate::resource_pool::manifest_digest(path, project, verify_blobs).map_err(io_error)?;
+        if digest != self.pool_sha256 {
+            return Err(invalid("Backup resource manifest mismatch."));
+        }
+        Ok(())
+    }
+
     fn intact(&self, root: &Path) -> Outcome<()> {
-        let (_, states) = format::parse_with_states(&self.source(root)?).map_err(invalid)?;
+        let (project, states) = format::parse_with_states(&self.source(root)?).map_err(invalid)?;
+        self.check_pool(&source_path(root, &self.info.id), &project, true)?;
         let store = Store::beside(&source_path(root, &self.info.id));
         for key in plugin_state::referenced_resources(&states) {
             store.read(key).map_err(io_error)?;
@@ -202,14 +217,18 @@ impl Backup {
                 && (!self.info.id_persisted || entry.info.project_id == self.info.project_id)
         });
         self.sha256 = digest(text);
-        let duplicate = previous
-            .first()
-            .is_some_and(|e| e.sha256 == self.sha256 && e.intact(root).is_ok());
+        let project = format::parse(text).map_err(invalid)?;
+        self.pool_sha256 = crate::resource_pool::manifest_digest(&self.info.file, &project, false)
+            .map_err(io_error)?;
+        let duplicate = previous.first().is_some_and(|e| {
+            e.sha256 == self.sha256 && e.pool_sha256 == self.pool_sha256 && e.intact(root).is_ok()
+        });
         if !duplicate {
             let path = source_path(root, &self.info.id);
             files::write_new(&path, text, Some((&self.info.file, text)), || {
                 directory(root)
             })?;
+            self.check_pool(&path, &project, true)?;
             // The record is the commit marker. No reader can select this
             // copy until the document and all its resources are synced.
             let mut marker = NamedTempFile::new_in(root).map_err(io_error)?;
@@ -301,9 +320,6 @@ impl Session {
             self.backups.error = result
                 .err()
                 .map(|(_, error)| format!("Automatic backup failed. {error}"));
-            if self.backups.error.is_some() {
-                self.backups.saved = None;
-            }
         }
         let Some(settings) = self.settings.backups().filter(|s| s.enabled) else {
             return;
@@ -312,7 +328,6 @@ impl Session {
             return;
         };
         if self.doc.error.is_some()
-            || self.backups.saved == Some(self.doc.revision)
             || self.backups.last.as_ref().is_some_and(|(path, time)| {
                 path == &self.path
                     && now.duration_since(*time)
@@ -334,6 +349,7 @@ impl Session {
                     .as_millis() as u64,
             },
             sha256: String::new(),
+            pool_sha256: String::new(),
         };
         let text = self.doc.source.clone();
         let root = self.backup_root();
@@ -343,7 +359,6 @@ impl Session {
             .spawn(move || entry.save(&root, &text, settings))
         {
             Ok(worker) => {
-                self.backups.saved = Some(self.doc.revision);
                 self.backups.worker = Some(worker);
             }
             Err(e) => self.backups.error = Some(format!("Could not start automatic backup. {e}")),
@@ -423,6 +438,7 @@ impl Session {
         }
         let copy = identity::independent(&text);
         files::write_new(&path, &copy, Some((&source_path(&root, id), &text)), || {
+            entry.check_pool(&source_path(&root, id), &project, false)?;
             if self.recovery_path(name, &entry.info.file)? != path || entry.source(&root)? != text {
                 return Err(conflict());
             }

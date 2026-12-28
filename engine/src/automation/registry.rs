@@ -80,6 +80,9 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "convert_time"
                 | "set_tempo"
                 | "persist_project_id"
+                | "list_resources"
+                | "reuse_resource"
+                | "protect_resource"
                 | "set_track"
                 | "get_parameter"
                 | "set_parameter"
@@ -136,6 +139,8 @@ pub(in crate::session) fn builtin() -> Catalog {
             | "persist_project_id" | "apply" | "replace" | "transaction" | "import_midi" => {
                 ("Edit", "project.write", "single")
             }
+            "reuse_resource" => ("Edit", "project.write", "single"),
+            "protect_resource" => ("Edit", "project.write", "none"),
             "undo" | "redo" => ("History", "project.write", "history"),
             "list_templates" => ("File", "templates.read", "none"),
             "list_backups" => ("File", "backups.read", "none"),
@@ -156,7 +161,9 @@ pub(in crate::session) fn builtin() -> Catalog {
         };
         let permissions = match op {
             "midi_recording" => vec![permission, "midi.write", "actions.invoke"],
-            "save_template" => vec![permission, "project.read"],
+            "save_template" | "reuse_resource" | "protect_resource" => {
+                vec![permission, "project.read"]
+            }
             "new_from_template" => vec![permission, "templates.read"],
             "recover_backup" => vec![permission, "backups.read", "actions.invoke"],
             _ => vec![permission],

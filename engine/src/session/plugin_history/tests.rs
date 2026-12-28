@@ -255,6 +255,7 @@ fn blobs(s: &Session) -> Vec<std::path::PathBuf> {
     let mut paths = fs::read_dir(s.path.with_file_name(".velto-resources"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "blob"))
         .collect::<Vec<_>>();
     paths.sort();
     paths
@@ -571,7 +572,8 @@ fn reopening_copy_and_template_restore_references_without_granting_trust() {
         copy.plugin_snapshot(copy.doc.revision, EQ).unwrap(),
         changed
     );
-    assert_eq!(blobs(&copy).len(), 3);
+    // The previous EQ version is now an unused resource in the copy.
+    assert_eq!(blobs(&copy).len(), 4);
     assert!(copy.plugins.active.is_empty());
     s.edit_plugin_state(s.doc.revision, EQ, bump).unwrap();
     let fresh = dir.path().join("fresh");
@@ -590,7 +592,7 @@ fn reopening_copy_and_template_restore_references_without_granting_trust() {
     assert_eq!(s.doc.source, expected);
     assert_eq!(s.plugin_snapshot(s.doc.revision, EQ).unwrap(), changed);
     assert!(s.plugins.active.is_empty() && s.undo.is_empty() && s.redo.is_empty());
-    assert_eq!(blobs(&s).len(), 3);
+    assert_eq!(blobs(&s).len(), 4);
     assert_eq!(fs::read_to_string(&foreign).unwrap(), "user data");
     bind(&mut s, EQ);
     s.edit_plugin_state(s.doc.revision, EQ, bump).unwrap();

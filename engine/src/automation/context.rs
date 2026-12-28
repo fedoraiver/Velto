@@ -189,6 +189,11 @@ impl Session {
             Ok(())
         };
         match entity {
+            "resources" => {
+                for row in self.resource_pool()?.rows() {
+                    emit(row)?;
+                }
+            }
             "actions" => {
                 for a in self
                     .automation

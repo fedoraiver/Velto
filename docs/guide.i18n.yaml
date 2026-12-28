@@ -14,11 +14,14 @@
   en: a400f891756e2fe8
   zh: a344c6747461a790
 /velto/one-operation-across-three-clients/operation-reference:
-  en: 610752293c68d0e4
-  zh: 169fa5356cbb78bc
+  en: a4da16e567b20d36
+  zh: 27fc8230a2fad1c8
 /velto/one-operation-across-three-clients/project-identity:
   en: 167b677686585985
   zh: 4c4fa1ab74e74700
+/velto/one-operation-across-three-clients/project-resources:
+  en: df3351f950de2fd3
+  zh: 6973849a76b9ca31
 /velto/one-operation-across-three-clients/tempo-ramps-and-meter-changes:
   en: 1f2c493d937a032c
   zh: 53ba2a4b779d99fe
@@ -50,8 +53,8 @@
   en: 5767b34136965302
   zh: af4d4ecb8e0a5802
 /velto/one-operation-across-three-clients/automatic-backups-and-crash-recovery:
-  en: 504fcb266b62c2b2
-  zh: 4262037128e3edf2
+  en: ea0728ffe4bcd8f5
+  zh: e5aa2ffdcfa576ce
 /velto/one-operation-across-three-clients/project-files-midi-and-audio:
   en: 97044844cdd30322
   zh: 6489ae30649af339
