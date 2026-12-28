@@ -23,7 +23,7 @@ impl Fixture {
                 })
                 .unwrap();
         }
-        session.hosts.silent_frame();
+        session.hosts.silent_frame(&session.path);
         let (tx, requests) = mpsc::sync_channel(1);
         let (replies, rx) = mpsc::sync_channel(1);
         session.editors.desktop = Some(Desktop {
@@ -111,6 +111,48 @@ fn one_private_match_moves_the_existing_project_timeline_once() {
     assert_eq!(f.session.doc.revision, revision + 2);
     assert_eq!(f.session.doc.project.as_ref().unwrap().tempo, 130.);
     assert_eq!((f.session.undo.len(), f.session.redo.len()), (2, 0));
+}
+
+#[test]
+fn private_matches_restore_the_first_gesture_without_recording_an_echo() {
+    let mut f = Fixture::new();
+    let initial = f.session.doc.source.clone();
+    let revision = f.session.doc.revision;
+    f.reply(Some(History::Undo));
+    let old = f.epoch();
+    f.session.hosts.silent_input(0, "move");
+    f.session.hosts.silent_input(0, "end");
+    f.session.poll_hosts();
+    let changed = f.session.doc.source.clone();
+    assert_ne!(changed, initial);
+    assert_eq!(f.session.doc.revision, revision + 1);
+
+    // The gesture invalidates the previous revision's map and any old hit.
+    f.session.hosts.simulate_match(old);
+    f.reply(Some(History::Undo));
+    f.reply(Some(History::Undo));
+    assert_eq!(f.session.doc.revision, revision + 1);
+    for (action, expected, undo, redo) in [
+        (History::Undo, initial, 2, 1),
+        (History::Redo, changed, 3, 0),
+    ] {
+        let before = f.session.doc.revision;
+        f.session.hosts.simulate_match(f.epoch());
+        f.reply(Some(action));
+        assert_eq!(f.session.doc.revision, before);
+        f.reply(Some(action));
+        f.session.hosts.silent_input(0, "end");
+        f.session.poll_hosts();
+        assert!(f.session.hosts.contains("fx", 7));
+        assert_eq!(f.session.doc.revision, before + 1);
+        assert_eq!(f.session.doc.source, expected);
+        assert_eq!(fs::read_to_string(&f.session.path).unwrap(), expected);
+        assert_eq!((f.session.undo.len(), f.session.redo.len()), (undo, redo));
+        if redo != 0 {
+            f.session.poll_editor_bindings();
+            f.reply(Some(History::Redo));
+        }
+    }
 }
 
 #[test]

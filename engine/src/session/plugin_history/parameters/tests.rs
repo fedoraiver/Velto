@@ -11,6 +11,9 @@ use tempfile::TempDir;
 
 #[path = "tests/structured.rs"]
 mod structured;
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "tests/timeline.rs"]
+mod timeline;
 
 const CID: &str = "FEDCBA9876543210FEDCBA9876543210";
 const MIX: &str = "plugin:fx:mix";
@@ -54,6 +57,10 @@ impl Demo {
             let file = item.unwrap();
             fs::copy(file.path(), blobs.join(file.file_name())).unwrap();
         }
+        Self::register(dir, path)
+    }
+
+    fn register(dir: TempDir, path: PathBuf) -> Self {
         let session = Session::open(path, dir.path().join("settings.json"));
         assert_eq!(session.doc.error, None);
         let store = dir.path().join("store");

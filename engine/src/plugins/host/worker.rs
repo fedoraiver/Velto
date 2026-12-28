@@ -233,6 +233,18 @@ impl Rack {
                 .map(|state| Fixture {
                     info: Info {
                         latency_frames: 17,
+                        parameters: state
+                            .as_ref()
+                            .filter(|s| s.component.starts_with(b"LFO"))
+                            .map(|_| super::Param {
+                                id: 42,
+                                value: 0.125,
+                                steps: 0,
+                                automatable: true,
+                                title: "Depth".into(),
+                            })
+                            .into_iter()
+                            .collect(),
                         ..Default::default()
                     },
                     live: state.unwrap_or(Snapshot {
@@ -245,8 +257,13 @@ impl Rack {
                 .collect(),
         ))
     }
-    pub(super) fn inspect(&self) -> Result<Vec<Info>, String> {
-        Ok(self.0.iter().map(|f| f.info.clone()).collect())
+    pub(super) fn inspect(&mut self) -> Result<Vec<Info>, String> {
+        // As in a native handshake, send parameter metadata only at startup.
+        let infos = self.0.iter().map(|f| f.info.clone()).collect();
+        for fixture in &mut self.0 {
+            fixture.info.parameters.clear();
+        }
+        Ok(infos)
     }
     pub(super) fn editor(&mut self, index: usize, action: &str) -> bool {
         let Some(f) = self.0.get_mut(index) else {
@@ -263,6 +280,18 @@ impl Rack {
                 status.editor_focused = true;
             }
             "move" | "silent" if status.editor_open => f.live.component[0] += 1,
+            "move_point" if status.editor_open => {
+                // Three (x, y) pairs in percent. Select and drag the middle point.
+                let [b'L', b'F', b'O', 0, 0, 50, y, 100, 0, ..] = f.live.component.as_mut_slice()
+                else {
+                    return false;
+                };
+                let Some([selection, ..]) = f.live.controller.as_deref_mut() else {
+                    return false;
+                };
+                *y = y.saturating_add(10).min(100);
+                *selection = 1;
+            }
             "end" if status.editor_open => f.pending = true,
             "bad_restore" => f.bad_restore = true,
             _ => return false,
