@@ -101,6 +101,7 @@ pub(super) fn point(id: String, beat: f64, value: f64) -> CurvePoint {
         handles: None,
         incoming: None,
         step_value: None,
+        midi: None,
     }
 }
 

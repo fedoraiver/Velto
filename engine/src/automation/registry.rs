@@ -107,6 +107,7 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "apply"
                 | "replace"
                 | "import_midi"
+                | "import_midi_controls"
                 | "export_wav"
                 | "queue_exports"
                 | "cancel_export"
@@ -143,10 +144,23 @@ pub(in crate::session) fn builtin() -> Catalog {
             "play" | "pause" | "stop" | "loop" | "seek" | "select" | "set_transport" => {
                 ("Transport", "transport.write", "session")
             }
-            "edit_note" | "edit_track" | "edit_media" | "edit_routing" | "edit_clip"
-            | "edit_time_map" | "set_tempo" | "set_track" | "set_parameter" | "edit_automation"
-            | "edit_curves" | "persist_project_id" | "apply" | "replace" | "transaction"
-            | "import_midi" => ("Edit", "project.write", "single"),
+            "edit_note"
+            | "edit_track"
+            | "edit_media"
+            | "edit_routing"
+            | "edit_clip"
+            | "edit_time_map"
+            | "set_tempo"
+            | "set_track"
+            | "set_parameter"
+            | "edit_automation"
+            | "edit_curves"
+            | "persist_project_id"
+            | "apply"
+            | "replace"
+            | "transaction"
+            | "import_midi"
+            | "import_midi_controls" => ("Edit", "project.write", "single"),
             "reuse_resource" | "edit_plugin_device" => ("Edit", "project.write", "single"),
             "protect_resource" => ("Edit", "project.write", "none"),
             "purge_unused_data" => ("Edit", "resources.purge", "none"),

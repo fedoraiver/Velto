@@ -1,7 +1,7 @@
 //! Resolve track connections on the control thread, then compile a serial
 //! schedule. Every node owns its state and destination indices remain stable
 //! until the entire playback plan is replaced.
-use super::controls::{Compiler, Expression, Fader, Midi, NOTE_CHANNEL, Receiver, StripClock};
+use super::controls::{Compiler, Expression, Fader, Midi, Receiver, StripClock};
 use super::{Click, MAX_VOICES, Note, Project, Status, live};
 use crate::model::{Routing, Track, routing::Tap};
 use std::collections::BTreeMap;
@@ -18,6 +18,7 @@ struct Voice {
 
 #[derive(Default)]
 struct Instrument {
+    channel: Option<u8>,
     voices: Vec<Voice>,
     controls: Receiver,
 }
@@ -36,7 +37,7 @@ impl Instrument {
     }
 
     fn render(&mut self, start: u64, rate: f64, out: &mut [Stereo]) -> bool {
-        let controls = self.controls.block(NOTE_CHANNEL);
+        let controls = self.controls.block(self.channel.unwrap_or(1));
         let end = start + out.len() as u64;
         let mut active = false;
         for voice in &mut self.voices {
@@ -188,6 +189,7 @@ impl Channel {
         Self {
             instrument: Instrument {
                 controls: midi.receiver(),
+                channel: t.midi_channel,
                 ..Default::default()
             },
             buffer: Box::new([[0.; 2]; BLOCK]),

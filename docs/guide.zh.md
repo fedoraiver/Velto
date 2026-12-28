@@ -112,7 +112,7 @@ finish
 | 音型 | 用 `pattern id bars`（1–4096 个整小节）或 `pattern id beats length`（正拍数，最长 131,072 拍）开始一个包含 `note` 和 `step` 的代码块。例如 `pattern fill beats 2.75` 的长度为 2.75 拍。用 `end` 结束。 |
 | 音符 | `note 小节:拍 音高 拍数 [力度] [id 标识符]`。音高可用 `C4`、`F#3`、`Bb2` 或 MIDI 数字 0–127。用 `+` 连写同时发声的音高。时长必须为正，不能超出音型。 |
 | 步进 | `step 音高 "x... .... .... ...." [力度] [id 标识符]`。忽略空白，将整个音型等分。`x` 发声半格，`.` 休止。两种写法的力度均为 1–127，省略时为 96。 |
-| 轨道 | `track ID "名称"` 到 `end`。可选属性各占一行，且各写一次。`sound` 可选 `sine`、`triangle`、`saw`、`square`、`noise`。`color` 用 `#RRGGBB`。`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1，`mute` 和 `solo` 为 `true` 或 `false`。 |
+| 轨道 | `track ID "名称"` 到 `end`。可选属性各占一行，且各写一次。`sound` 可选 `sine`、`triangle`、`saw`、`square`、`noise`。`color` 用 `#RRGGBB`。`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1，`mute` 和 `solo` 为 `true` 或 `false`。可把 `midi_channel` 设为 1–16，指定导出 MIDI 时的音符通道。 |
 | 自动化点 | 在轨道内每行写一个 `point gain fade 1.5 -12 linear` 这样的点。依次填写 `gain` 或 `pan`、点 ID、从 0 起算的工程拍位置、参数值及通向下一个点的曲线类型 `linear` 或 `hold`。每个工程最多 20,000 个点。 |
 | 共享曲线 | 在轨道和音型之外写入 `curve_source`、`curve_point` 和 `curve_instance`。各字段见下文的**共享曲线**。两类点共用工程上限。 |
 | 输出 | 在轨道内写 `output @master` 输出到主总线（默认），或写 `output ID` 将信号送到另一条轨道。目标轨道可以混合输入信号和自身片段，也可以在文件后面定义。引擎会拒绝指向不存在的轨道、自身或形成环路的连接。 |
@@ -220,10 +220,11 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `queue_exports` | `revision, outputs, start?, end?, sample_rate?, format?, bit_depth?, priority?` | 将对齐的 [WAV 或 AIFF 文件](export-formats.zh.md)加入队列。返回的 `jobs` 按请求顺序列出任务 ID |
 | `cancel_export` | `job` | 在后台线程开始写入最终文件前取消一个排队中或正在运行的任务 |
 | `retry_export` | `job, path?, priority?` | 重试失败或已取消的任务，沿用原 ID、快照和范围 |
-| `import_midi` | `revision, path` | 用导入的 MIDI 音符替换当前工程文本，可通过一次撤销恢复原版本 |
+| `import_midi` | `revision, path` | 用 MIDI 音符、控制事件和时间图替换编排，可通过一次撤销恢复 |
+| `import_midi_controls` | `revision, path, track, beat?, from_beat?, channel?` | 在已有轨道上添加控制曲线，保留音符和时间图，一次即可撤销 |
 | `export_midi` | `path` | 将所有轨道写入新的标准 MIDI 文件 |
 | `midi_input` | `action, source, window?, trigger_id?, target?, targets?, channel?, note?, notes?, velocity?, controller?, value?, release_value?, program?, time_us?` | 在当前连接上发送实时音符和控制消息，必填字段取决于操作类型 |
-| `midi_recording` | `action, project_id?, revision?, targets?, beat?, overlap?, take_id?, time_us?, events?` | 在明确选定的片段实例中[录制 MIDI](midi-recording.zh.md)。停止录制或提交时一次保存，撤销一步即可还原 |
+| `midi_recording` | `action, project_id?, revision?, targets?, input_port?, beat?, overlap?, take_id?, time_us?, events?` | 在明确选定的片段实例中[录制 MIDI](midi-recording.zh.md)。停止录制或提交时一次保存，撤销一步即可还原 |
 | `list_midi_ports` | — | 列出[本机已批准的 MIDI 端口](midi-ports.zh.md)及路由。查询不能批准设备。 |
 | `connect_midi_port` | `port, targets?` | 连接已批准的端口。可指定输入目标，传空数组时仅监视输入。 |
 | `disconnect_midi_port` | `port` | 释放保持中的消息，关闭端口并移除指向该输出的路由。 |
@@ -336,9 +337,10 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 - **实例。** 依次指定实例 ID、源 ID、工程起始拍、正数时长、目标地址、变换 ID，以及源取值为 0 和 1 时对应的两个不同的原生值。实例 ID 和变换 ID 在工程内分别唯一。每个工程最多有 4096 个实例。同一目标的实例可以首尾相接，交界拍归后一个实例。时间映射负责将工程拍换算成秒。
 - **目标。** 可用 `track:keys:gain`（−90 到 +12 dB）或 `track:keys:pan`（−1 到 1）。在 `midi:keys:1:cc:11` 中，1 可换成通道 1–16，11 可换成任意控制器 0–127。CC 与 `midi:keys:1:channel_pressure` 的值为 0–127。CC64 在下一点之前保持当前值。`midi:keys:1:pitch_bend` 的值为 −8192 到 8191，中心为零。`track:keys:velocity` 在音符起点取值，范围为 1–127，音符原有力度保持不变。MIDI 映射端点必须为整数。采样值取最近整数，正好居中时向远离零的方向取整。`mock:keys:reverb` 保存 0 到 100 的百分数，不加载插件。
 - **读取。** 用 `query` 查询 `curve_sources`、`curve_instances` 或 `curve_points`。可按 `target` 筛选实例，按 `source` 筛选点。调用 `sample_curve` 时传入 `address` 和工程拍 `beat`，读取力度时用 `note_id` 代替 `beat`。上例第 5 拍的结果依次为 65、85 和 20%。在实例之外，含 `get_parameter` 在内的混音参数读取沿用已有轨道点或基础值，力度取音符原值，其他目标返回 `null`。读取曲线不会启动播放。
-- **播放和音频导出。** 引擎在每个音符实例的起点读取一次力度，每次重复分别计算。编排音符使用 MIDI 通道 1，实时声部则区分通道 1–16。内置乐器用 CC1 控制频率为 5 Hz、深度最高为 50% 的震音，CC7 控制音量，CC11 控制表情，CC64 在值达到 64 时开启延音。弯音可上下各调两个半音，通道压力最多将增益加倍。编排音符可延续到松开踏板或工程结束，仍受声部数量限制。
+- **播放和音频导出。** 引擎在每个音符实例的起点读取一次力度，每次重复分别计算。编排音符使用轨道的 MIDI 通道，默认为 1，实时声部则区分通道 1–16。内置乐器用 CC1 控制频率为 5 Hz、深度最高为 50% 的震音，CC7 控制音量，CC11 控制表情，CC64 在值达到 64 时开启延音。弯音可上下各调两个半音，通道压力最多将增益加倍。编排音符可延续到松开踏板或工程结束，仍受声部数量限制。
 - **时序。** 混音自动化按工程拍位跟随变速和变拍。引擎在预先算好的立体声增益控制点之间插值，并补偿各通道的延迟。MIDI 控制值在映射后的点和实例边界更新，中间值按工程时间轴上约 4 毫秒的间隔更新。CC64 在两点间保持原值。两个实例相接时，新实例优先。实例最后一帧结束后恢复原有值。自动化过密时，准备计划所需的点数可能超过 2,000,000，引擎会在使用新计划前报错。
 - **状态恢复。** 跳转、替换计划、循环回绕或从乐段中途开始导出混音和分轨时，引擎都会恢复该位置的音符、踏板和控制值。停止时监听使用推子基础值。音频导出使用任务冻结的工程，不含实时覆盖值。0–119 中的其他 CC 可由内部事件接收端读取，内置乐器没有相应的声音映射。CC120–127 和模拟目标只供编辑。曲线不会向硬件发送消息或加载插件。
+- **MIDI 顺序。** 导入和录制的点使用 `hold`。同拍最后一条消息决定该拍的值。要在导出时保留全部消息，可以在点的行尾写 `midi 5 before 2 0.5`。这表示第 2 条消息的归一化值为 0.5，随后第 5 条消息将其改为当前点的值。对应的 JSON 为 `midi: {"order":5,"before":[[2,0.5]]}`。前序消息也计入点数上限。`before` 各对的序号须严格递增并小于 `order`。
 
 一次 `edit_curves` 可按顺序提交 1–128 项修改。`add_source` 需要 `source: {id,length,points}`，`add_instance` 需要 `instance: {id,source,start,length,target,transform:{id,from,to}}`。`update_instance` 需要 `id` 和 `start`、`length`、`target`、`from`、`to` 中要改的字段。`delete_instance` 或 `delete_source` 需要 `id`。解除最后一个实例的共享或删除它后，原曲线源仍可复用。要删除源，先用 `filter: {"source":"rise"}` 查询 `curve_instances` 并移除引用。
 
@@ -477,7 +479,7 @@ $preview.result.source
 
 ### 实时演奏
 
-保持一条连接到 `/v1` 的 WebSocket，每行作为一条单独的文本消息发送。停止播放时也能演奏。实时音符使用轨道的乐器、静音、独奏、路由、声像、增益和主增益设置。演奏不会改变播放头、选区、工程版本或撤销历史，也不会写入导出的 MIDI 和音频文件。
+保持一条连接到 `/v1` 的 WebSocket，每行作为一条单独的文本消息发送。停止播放时也能演奏。实时音符使用轨道的乐器、静音、独奏、路由、声像、增益和主增益设置。除非[录制后保存](midi-recording.zh.md)，演奏不会改变播放头、选区、工程版本或撤销历史，也不会写入导出的 MIDI 和音频文件。
 
 ```jsonl
 {"op":"midi_input","action":"note_on","source":"keyboard","window":"main","trigger_id":"press-1","target":"selected_track","note":60,"velocity":100,"channel":1}
@@ -533,8 +535,9 @@ $preview.result.source
 
 引擎命令中的相对路径从当前工程所在目录算起。工程文件使用 `.velto`，MIDI 文件使用 `.mid` 或 `.midi`，音频文件使用 `.wav`、`.aiff` 或 `.aif`。新建文件、保存副本和导出都要求目标路径尚未被占用。打开或新建工程会切换共享会话、停止播放，并重置选区和撤销历史。可以通过 `get` 查看新路径。
 
-- **导入 MIDI 会覆盖当前编排。** 如有需要，请先用 `save_copy` 保存副本。导入前须确保当前工程有效。支持按四分音符划分时钟、采用单一受支持拍号和固定速度的格式 0 或 1 文件。上限为 4 MiB、500,000 个事件、100,000 个音符。每个含音符的轨道与通道组合都会生成独立轨道及覆盖全曲的片段。引擎使用三角波音色，停止播放并回到第 0 拍。控制器、延音踏板、音色切换和设备消息会被忽略。
-- **导出 MIDI** 使用格式 1，每个四分音符 480 个时钟。文件包含名称、速度和拍号变化，以及所有轨道的音符，包括静音轨道。速度渐变会转换为一连串阶跃变化。仅支持固定速度的导入功能无法还原变化的速度与拍号。混音与合成器设置保留在 Velto 工程中。
+- **仅添加控制事件**位于**文件 → 导入 MIDI**，可在选中轨道的播放头处插入 CC（包括 CC1 调制、CC11 表情和 CC64 延音）、弯音和通道压力。`import_midi_controls` 的目标拍 `beat` 和源文件起始拍 `from_beat` 默认为 0。可用 `channel` 选定 1–16 中的一个通道。引擎按通道和目标合并文件中的各轨，起始拍没有消息时沿用此前最后一个值，按四分音符对齐并截去工程终点以后的部分。同一目标的实例重叠时会拒绝整次编辑。
+- **替换编排**调用 `import_midi`，要求至少一个完整音符。每个含音符或控制事件的轨道与通道组合生成独立轨道及覆盖全曲的片段，播放头回到第 0 拍。两种导入都支持按四分音符划分时钟的格式 0 或 1 文件，支持变速和小节边界上的变拍。上限包括 4 MiB、500,000 条消息、100,000 个音符、20,000 个控制事件和 16,384 个时间图变化点。忽略音色切换和设备消息。
+- **导出 MIDI** 使用格式 1，每个四分音符 480 个时钟，包含静音轨道。导入的音符沿用 `midi_channel`，未指定时按轨道顺序分配通道，跳过通道 10。每个控制事件使用自身地址中的通道。同一时钟位置先松开音符，再发送控制消息，最后按下音符。CC11 不影响起音力度，只有力度曲线会改变导出的音符力度。速度渐变转成阶跃。连续控制段每个四分音符采样 32 次，最多采样 500,000 次、写出 20,000 个控制事件。MIDI 保存离散消息，再次导入时生成保持型曲线点，原有曲线链接和手柄不保留。
 - **导出音频**默认写入立体声 16 位 WAV，可按批次选择[格式和位深](export-formats.zh.md)。导出无需播放设备，忽略试听用的节拍器和循环。队列完成前请保持引擎运行。
 
 ### 导出对齐的分轨并管理队列

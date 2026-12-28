@@ -58,6 +58,14 @@ impl Ports {
             .filter(|p| p.direction == Direction::Input && p.connected)
     }
 
+    pub fn recording_inputs(&self) -> impl Iterator<Item = (&str, String)> {
+        self.catalog
+            .ports
+            .iter()
+            .filter(|p| p.connected && p.direction == Direction::Input)
+            .map(|p| (p.id.as_str(), name(p)))
+    }
+
     pub fn update(&mut self, ports: MidiPorts) {
         self.drafts.retain(|id, _| {
             let old = self.catalog.ports.iter().find(|p| &p.id == id);

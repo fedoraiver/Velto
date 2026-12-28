@@ -53,6 +53,18 @@ pub struct CurvePoint {
     /// Preserve a switch's held state when a continuous segment is split.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step_value: Option<f64>,
+    /// Equal-time MIDI messages have one right-hand value but retain their wire order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi: Option<MidiSequence>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MidiSequence {
+    pub order: u32,
+    /// Earlier (order, normalized value) pairs at the same beat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<(u32, f64)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -418,7 +430,13 @@ impl Curves {
                     next.sources.remove(index);
                 }
             }
-            if next.sources.iter().map(|s| s.points.len()).sum::<usize>() > MAX_POINTS {
+            if next
+                .sources
+                .iter()
+                .map(CurveSource::event_count)
+                .sum::<usize>()
+                > MAX_POINTS
+            {
                 return Err("Too many curve points.".into());
             }
         }
@@ -464,7 +482,13 @@ impl Curves {
             })
             .sum();
         if self.instances.len() > MAX_INSTANCES
-            || legacy + self.sources.iter().map(|s| s.points.len()).sum::<usize>() > MAX_POINTS
+            || legacy
+                + self
+                    .sources
+                    .iter()
+                    .map(CurveSource::event_count)
+                    .sum::<usize>()
+                > MAX_POINTS
         {
             return Err(
                 "Use at most 4,096 instances and 20,000 points including track and clip automation.".into(),

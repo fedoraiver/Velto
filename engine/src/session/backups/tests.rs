@@ -650,7 +650,7 @@ fn recovered_device_and_unused_preset_keep_versions_and_protection() {
         None,
         None,
         None,
-        Some(TARGET.instance.into()),
+        Some(crate::api::ResourceInstance::Plugin(TARGET.instance.into())),
     )
     .unwrap();
     assert_eq!(

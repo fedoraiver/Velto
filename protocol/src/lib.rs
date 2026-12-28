@@ -288,6 +288,9 @@ pub struct Project {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Track {
     pub id: String,
+    /// One-based note channel for arrangement controls and Standard MIDI File exchange.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_channel: Option<u8>,
     pub name: String,
     pub color: [u8; 3],
     pub sound: Sound,

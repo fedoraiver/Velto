@@ -70,7 +70,7 @@ impl Pending {
                 } else {
                     None
                 };
-                let (mut incoming, mut step_value) = (None, None);
+                let (mut incoming, mut step_value, mut midi) = (None, None, None);
                 while r.more() {
                     match r.word("point option")? {
                         "incoming" if incoming.is_none() => {
@@ -78,6 +78,22 @@ impl Pending {
                         }
                         "step" if step_value.is_none() => {
                             step_value = Some(r.number("Held value", 0., 1.)?)
+                        }
+                        "midi" if midi.is_none() => {
+                            let order = r.number("MIDI event order", 0, u32::MAX)?;
+                            let mut before = Vec::new();
+                            while r.more() && r.rest.split_whitespace().next() == Some("before") {
+                                r.word("before")?;
+                                *count += 1;
+                                if *count > MAX_POINTS {
+                                    return Err("Too many MIDI control events.".into());
+                                }
+                                before.push((
+                                    r.number("Earlier MIDI order", 0, u32::MAX)?,
+                                    r.number("Earlier MIDI value", 0., 1.)?,
+                                ));
+                            }
+                            midi = Some(MidiSequence { order, before });
                         }
                         _ => return Err("Unknown or duplicate curve point option.".into()),
                     }
@@ -90,6 +106,7 @@ impl Pending {
                     handles,
                     incoming,
                     step_value,
+                    midi,
                 });
             }
             _ => unreachable!(),

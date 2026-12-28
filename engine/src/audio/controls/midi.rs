@@ -4,7 +4,7 @@ use crate::model::curves::Interpolation;
 use std::{collections::BTreeMap, ops::Range};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub(in crate::audio) enum Control {
+pub(in super::super) enum Control {
     Cc(u8),
     Bend,
     Pressure,
@@ -38,7 +38,7 @@ impl Pitch {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(in crate::audio) struct Expression {
+pub(in super::super) struct Expression {
     pitch: Pitch,
     pub(super) modulation: u8,
     pub(super) volume: Option<u8>,
@@ -47,7 +47,7 @@ pub(in crate::audio) struct Expression {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(in crate::audio) struct Overrides {
+pub(in super::super) struct Overrides {
     pub modulation: Option<u8>,
     pub volume: Option<u8>,
     pub expression: Option<u8>,
@@ -56,21 +56,21 @@ pub(in crate::audio) struct Overrides {
 }
 
 impl Overrides {
-    pub(in crate::audio) fn set_bend(&mut self, value: i16) {
+    pub(in super::super) fn set_bend(&mut self, value: i16) {
         self.bend_ratio = Some(ratio(value));
     }
 }
 
 impl Expression {
-    pub(in crate::audio) fn pitch_time(self, frame: u64) -> f64 {
+    pub(in super::super) fn pitch_time(self, frame: u64) -> f64 {
         self.pitch.time(frame)
     }
 
-    pub(in crate::audio) fn pitch_ratio(self) -> f64 {
+    pub(in super::super) fn pitch_ratio(self) -> f64 {
         self.pitch.ratio
     }
 
-    pub(in crate::audio) fn overlay(mut self, live: Overrides) -> Self {
+    pub(in super::super) fn overlay(mut self, live: Overrides) -> Self {
         self.volume = live.volume.or(self.volume);
         self.expression = live.expression.or(self.expression);
         self.modulation = live.modulation.unwrap_or(self.modulation);
@@ -81,7 +81,7 @@ impl Expression {
         self
     }
 
-    pub(in crate::audio) fn gain(self, age: u64, rate: f64) -> f32 {
+    pub(in super::super) fn gain(self, age: u64, rate: f64) -> f32 {
         let tremolo = if self.modulation == 0 {
             1.
         } else {
@@ -96,7 +96,7 @@ impl Expression {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(in crate::audio) struct Change {
+pub(in super::super) struct Change {
     pub frame: u64,
     pub value: Option<i16>,
     pitch: Pitch,
@@ -204,7 +204,7 @@ struct Channel {
 }
 
 #[derive(Default)]
-pub(in crate::audio) struct Midi {
+pub(in super::super) struct Midi {
     channels: Vec<Channel>,
 }
 
@@ -261,7 +261,7 @@ impl Midi {
             .map_or(frame as f64, |lane| lane.at(frame).0.pitch.time(frame))
     }
 
-    pub(in crate::audio) fn receiver(&self) -> Receiver {
+    pub(in super::super) fn receiver(&self) -> Receiver {
         let mut receiver = Receiver::default();
         for channel in &self.channels {
             receiver.blocks[channel.number as usize - 1] =
@@ -272,7 +272,7 @@ impl Midi {
 
     // The built-in instrument consumes a subset of the channel events. The
     // typed sink can receive every routable CC without touching a MIDI port.
-    pub(in crate::audio) fn dispatch(
+    pub(in super::super) fn dispatch(
         &self,
         start: Option<u64>,
         frames: usize,
@@ -292,16 +292,16 @@ impl Midi {
 /// instrument's mappings belong here. Pedal intervals were applied to note
 /// releases before voice admission.
 #[derive(Default)]
-pub(in crate::audio) struct Receiver {
+pub(in super::super) struct Receiver {
     blocks: [Option<Box<[Expression; BLOCK]>>; 16],
 }
 
 impl Receiver {
-    pub(in crate::audio) fn block(&self, channel: u8) -> Option<&[Expression; BLOCK]> {
+    pub(in super::super) fn block(&self, channel: u8) -> Option<&[Expression; BLOCK]> {
         self.blocks[channel as usize - 1].as_deref()
     }
 
-    pub(in crate::audio) fn prepare(&mut self, midi: &Midi, start: Option<u64>, frames: usize) {
+    pub(in super::super) fn prepare(&mut self, midi: &Midi, start: Option<u64>, frames: usize) {
         midi.dispatch(start, frames, |channel, control, span, event| {
             let Some(block) = &mut self.blocks[channel as usize - 1] else {
                 return;

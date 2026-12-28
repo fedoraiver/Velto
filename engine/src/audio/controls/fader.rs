@@ -3,7 +3,7 @@ use super::{Compiler, Lanes, Parameter, Track};
 // The graph may have primed several loop passes before the first audible
 // frame. Count unwrapped input frames, including the final pipeline drain.
 #[derive(Clone, Copy, Default)]
-pub(in crate::audio) struct StripClock {
+pub(in super::super) struct StripClock {
     first: u64,
     end: u64,
     restart: Option<u64>,
@@ -11,7 +11,7 @@ pub(in crate::audio) struct StripClock {
 }
 
 impl StripClock {
-    pub(in crate::audio) fn new(first: u64, end: u64, restart: Option<u64>) -> Self {
+    pub(in super::super) fn new(first: u64, end: u64, restart: Option<u64>) -> Self {
         Self {
             first,
             end,
@@ -20,11 +20,11 @@ impl StripClock {
         }
     }
 
-    pub(in crate::audio) fn advance(&mut self, frames: usize) {
+    pub(in super::super) fn advance(&mut self, frames: usize) {
         self.elapsed += frames as u64;
     }
 
-    pub(in crate::audio) fn at(self, offset: usize, latency: usize) -> Option<u64> {
+    pub(in super::super) fn at(self, offset: usize, latency: usize) -> Option<u64> {
         let frame = self.first + (self.elapsed + offset as u64).checked_sub(latency as u64)?;
         if frame < self.end {
             return Some(frame);
@@ -41,7 +41,7 @@ struct Point {
     value: Pair,
 }
 
-pub(in crate::audio) struct Fader {
+pub(in super::super) struct Fader {
     base: Pair,
     points: Vec<Point>,
 }
@@ -151,14 +151,14 @@ impl Fader {
         Ok(())
     }
 
-    pub(in crate::audio) fn prepare(&mut self, coefficients: impl Fn(Pair) -> Pair) {
+    pub(in super::super) fn prepare(&mut self, coefficients: impl Fn(Pair) -> Pair) {
         self.base = coefficients(self.base);
         for point in &mut self.points {
             point.value = coefficients(point.value);
         }
     }
 
-    pub(in crate::audio) fn at(&self, frame: Option<u64>) -> Pair {
+    pub(in super::super) fn at(&self, frame: Option<u64>) -> Pair {
         let Some(frame) = frame.filter(|_| !self.points.is_empty()) else {
             return self.base;
         };

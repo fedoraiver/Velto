@@ -51,7 +51,7 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination "$demo.velto"
 
 `read_midi_events` 使用独立历史，保留路由前最近 1,024 条受支持的输入事件，包含仅监看的输入。每个读取方传入自己的 `since` 游标和 1 至 256 的 `limit`（默认 128）。下次从返回的 `cursor` 继续。如果 `more` 为真，请继续读取。游标过期时会设置 `truncated`。发现缺口后，应丢弃先前推断的按键状态。
 
-每条事件都有 `sequence`、`port`、`stream`、`timestamp_us`、`channel`、`action` 和原始 MIDI 1.0 字节 `bytes`。仅在同一事件流内比较微秒时间戳。重新连接会改变流编号。引擎接受音符按下和松开、CC 0–119、音色切换、弯音和通道触后。力度为零的 Note On 按 Note Off 处理。收到 CC 120 和 123 时仅清理对应来源的当前通道。其他通道模式消息、系统消息和复音触后消息会被忽略。事件流不会创建绑定或录制音符。
+每条事件都有 `sequence`、`port`、`stream`、`timestamp_us`、`channel`、`action` 和原始 MIDI 1.0 字节 `bytes`。仅在同一事件流内比较微秒时间戳。重新连接会改变流编号。引擎接受音符按下和松开、CC 0–119、音色切换、弯音和通道触后。力度为零的 Note On 按 Note Off 处理。收到 CC 120 和 123 时仅清理对应来源的当前通道。其他通道模式消息、系统消息和复音触后消息会被忽略。读取事件流不会创建绑定或编辑工程。要[录制](midi-recording.zh.md)，请在开始时明确选择一个已连接的输入端口。
 
 `head` 是本次读取时最新的序号。只想接收新事件时，先用 `since: 0, limit: 1` 读取一次并丢弃该页，下一次将 `head` 作为 `since`。`streams` 按当前连接的输入 ID 列出流编号。对实时控制，只处理 `streams[event.port]` 与 `event.stream` 一致的事件。
 

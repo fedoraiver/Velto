@@ -52,6 +52,12 @@ impl<'a> Row<'a> {
                 if let Some(value) = p.step_value {
                     write!(body, " step {value}").unwrap();
                 }
+                if let Some(sequence) = &p.midi {
+                    write!(body, " midi {}", sequence.order).unwrap();
+                    for (order, value) in &sequence.before {
+                        write!(body, " before {order} {value}").unwrap();
+                    }
+                }
                 body
             }
         }
@@ -79,6 +85,12 @@ pub(crate) fn curve_block(source: &CurveSource) -> String {
         block.push('\n');
     }
     block
+}
+
+pub(crate) fn write_curves(text: &mut String, curves: &Curves) {
+    for row in rows(curves) {
+        writeln!(text, "{}", row.body()).unwrap();
+    }
 }
 
 pub fn curves(project: &Project, source: &str, changes: Vec<CurveChange>) -> Result<Edit, String> {

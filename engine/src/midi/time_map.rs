@@ -1,5 +1,5 @@
-use super::{Meta, Metadata, PPQ, Project, TrackEvent, event};
-use crate::model::time_map::Curve;
+use super::{Meta, Metadata, PPQ, TrackEvent, event};
+use crate::model::{Project, time_map::Curve};
 
 pub(super) fn conductor(p: &Project, end: u32) -> Vec<TrackEvent<'_>> {
     let ppq = f64::from(PPQ);
@@ -13,7 +13,10 @@ pub(super) fn conductor(p: &Project, end: u32) -> Vec<TrackEvent<'_>> {
 
     // SMF only supports tempo steps. Use the exact elapsed time per slice,
     // limiting subdivisions even on the longest supported project.
-    let stride = end.div_ceil(131_072).max(u32::from(PPQ) / 16);
+    let remaining = 16_384usize.saturating_sub(p.time_map.meters.len() + p.time_map.tempos.len());
+    let stride = end
+        .div_ceil(remaining.max(1) as u32)
+        .max(u32::from(PPQ) / 16);
     let mut from = 0;
     let mut bpm = p.tempo;
     let seconds = |at: u32| p.seconds_at(p.beat_at_quarter(f64::from(at) / ppq));

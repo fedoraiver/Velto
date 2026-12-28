@@ -111,6 +111,8 @@ Open **View → Resource Manager**. You can dock, split, detach or pin it like o
 - Use **File → Save as template** to name a reusable snapshot. Choose **File → New from template**, select the name, enter a new `.velto` path and click **Create project**. Use **File → New project** for a blank project.
 - After a crash, choose **File → Recover backup** to [save a recovered copy](guide.md) under a new name. The current project stays open. Change the interval and number of copies in **Settings → General → Automatic backups**, then click **Apply backup settings**.
 - **Import MIDI** replaces the current arrangement and can be undone. **Export MIDI** writes note data.
+
+- In **Import MIDI**, choose **Add controls only** to add curves at the playhead on the selected track. **Replace arrangement** imports notes, controls and timing together. Either edit takes one undo. **Export MIDI** writes all three.
 - **Export audio** opens the [export queue](guide.md). Choose the full mix or select tracks and buses. Set the [format and bit depth](export-formats.md), sample rate, folder, names, beat range and signal path, then click **Add to queue**. Reopen this window to check paths and progress, cancel a job or retry a failure under a new name.
 - Open **Settings → Appearance** to customize the theme.
 - **Settings → Toolbar** lets you add, remove and reorder actions. **Mouse** controls zoom direction, right-click erase, double-click drawing, Shift snap bypass and drag sensitivity.

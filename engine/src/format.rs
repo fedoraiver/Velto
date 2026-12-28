@@ -374,6 +374,7 @@ fn track(
 ) -> Parsed<(Track, Vec<Placement>)> {
     let mut track = Track {
         id,
+        midi_channel: None,
         name: r.text()?,
         line: r.at,
         color: [126, 146, 252],
@@ -448,6 +449,7 @@ fn track(
                     curve,
                 });
             }
+            "midi_channel" => track.midi_channel = Some(r.number("MIDI channel", 1, 16)?),
             "gain" => track.gain_db = r.number("Gain (dB)", -90.0, 12.0)?,
             "pan" => track.pan = r.number("Pan", -1.0, 1.0)?,
             "output" => {

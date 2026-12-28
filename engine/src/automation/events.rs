@@ -399,6 +399,7 @@ impl Session {
             Undo { .. } => "undo",
             Redo { .. } => "redo",
             ImportMidi { .. } => "import_midi",
+            ImportMidiControls { .. } => "import_midi_controls",
             OpenProject { .. } => "open_project",
             NewProject { .. } => "new_project",
             NewFromTemplate { .. } => "new_from_template",

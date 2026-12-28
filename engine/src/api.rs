@@ -267,11 +267,30 @@ pub enum Command {
         priority: Option<i8>,
     },
     #[schemars(
-        description = "Replace the current arrangement with notes from a metrical format 0 or 1 MIDI file (4 MiB maximum, fixed tempo and meter). One undo step restores the original source. Relative paths use the project directory."
+        description = "Replace the arrangement with MIDI notes, channel controls and tempo and meter changes (metrical format 0 or 1, up to 4 MiB). Requires notes. Undo restores the original. Use import_midi_controls to keep the arrangement."
     )]
     ImportMidi { revision: u64, path: String },
     #[schemars(
-        description = "Export all tracks' notes, names, tempo and meter to a new format 1 MIDI file at 480 PPQ. Relative paths use the project directory. Existing files are never overwritten."
+        description = "Add only MIDI CC, pitch bend and channel pressure to one existing track in one undo step. Keep notes and the project time map. Reject overlapping instances. Relative paths use the project directory."
+    )]
+    ImportMidiControls {
+        revision: u64,
+        path: String,
+        track: String,
+        #[schemars(description = "Destination project beat, default zero.")]
+        beat: Option<f64>,
+        #[schemars(
+            description = "Start at this beat of the MIDI file with prior controller state. Default zero."
+        )]
+        from_beat: Option<f64>,
+        #[schemars(
+            description = "Import only this channel, or omit for all.",
+            range(min = 1, max = 16)
+        )]
+        channel: Option<u8>,
+    },
+    #[schemars(
+        description = "Export notes with onset velocity, MIDI control curves, names, tempo and meter to a new format 1 MIDI file at 480 PPQ. Relative paths use the project directory. Existing files are never overwritten."
     )]
     ExportMidi { path: String },
     #[schemars(
@@ -279,7 +298,7 @@ pub enum Command {
     )]
     MidiInput(MidiInput),
     #[schemars(
-        description = "Record internal MIDI notes. Start with project_id, revision, beat and targets on a persistent MIDI connection. Status reads this connection's take. Stop with take_id and the original project_id and revision to commit once, or cancel with take_id. Commit accepts a complete timestamped event list and duration time_us instead of a live take."
+        description = "Record MIDI notes, CC, pitch bend and channel pressure. Start with project_id, revision, beat and targets on a persistent connection, optionally choosing one approved input_port. Stop with take_id and the original project_id and revision to commit once, or cancel with take_id. Status reads this connection's take. Commit accepts up to 16384 timestamped messages and duration time_us."
     )]
     MidiRecording(crate::model::live::MidiRecording),
     #[schemars(

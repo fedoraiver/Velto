@@ -17,6 +17,7 @@ fn document() -> Document {
         .map(|row| Track {
             inserts: vec![],
             sends: vec![],
+            midi_channel: None,
             id: format!("t{row}"),
             name: format!("Track {row:02}"),
             color: [80 + row as u8 * 4, 160, 202],

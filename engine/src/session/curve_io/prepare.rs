@@ -172,6 +172,7 @@ pub(super) fn paths(project: &Project, data: Data, o: &Options) -> Checked<Vec<P
                 curve: Interpolation::Linear,
                 handles: None,
                 step_value: None,
+                midi: None,
             })
             .collect();
         let source = CurveSource {

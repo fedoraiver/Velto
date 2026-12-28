@@ -117,6 +117,7 @@ impl<'a> Compiler<'a> {
         let track = &self.project.tracks[index];
         let lanes = self.tracks.remove(track.id.as_str()).unwrap_or_default();
         Ok(Controls {
+            channel: track.midi_channel.unwrap_or(1),
             fader: Fader::compile(self, track, &lanes)?,
             midi: if routing.sources[index] {
                 Midi::compile(self, lanes.midi)?
@@ -129,14 +130,11 @@ impl<'a> Compiler<'a> {
 }
 
 pub(super) struct Controls<'a> {
+    channel: u8,
     pub fader: Fader,
     pub midi: Midi,
     velocity: Lane<'a>,
 }
-
-// Notes currently carry occurrence IDs, but no MIDI channel in project text.
-// Keep channel selection at the occurrence boundary, independent of track order.
-pub(super) const NOTE_CHANNEL: u8 = 1;
 
 pub(super) struct Onset<'a> {
     pub id: &'a str,
@@ -161,12 +159,12 @@ impl Controls<'_> {
             id: &note.id,
             start,
             end: if end > start {
-                self.midi.release(NOTE_CHANNEL, end)
+                self.midi.release(self.channel, end)
             } else {
                 end
             },
             velocity: self.velocity.at(beat).map_or(note.velocity, |v| v as u8),
-            pitch_origin: self.midi.pitch_time(NOTE_CHANNEL, start),
+            pitch_origin: self.midi.pitch_time(self.channel, start),
         }
     }
 }

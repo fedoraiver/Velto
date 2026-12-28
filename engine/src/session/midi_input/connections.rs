@@ -86,6 +86,51 @@ fn replay_keyboard_layer_trace() {
 }
 
 #[test]
+fn loopback_recording_owns_its_controls_until_disconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("take.velto");
+    let source = "velto 1\ntitle \"CC\"\ntempo 120\nmeter 4/4\nbars 2\ntrack t \"T\"\nclip c 1:1 p\nend\npattern p 1\nend\nfinish\n";
+    std::fs::write(&path, source).unwrap();
+    let mut session = Session::open(path, dir.path().join("settings.json"));
+    let (tx, rx) = mpsc::sync_channel(1);
+    let (mut a, first) = connect(tx.clone(), 1);
+    let (mut b, second) = connect(tx, 2);
+    let arm = json!({"op":"midi_recording","action":"start","project_id":session.project().unwrap().id,
+        "revision":session.doc.revision,"beat":0,"time_us":0,"targets":[{"track":"t","clip_uid":"t:c"}]});
+    let press = json!({"op":"midi_input","action":"cc","source":"keyboard","window":"main",
+        "trigger_id":"wheel","target":"t","channel":3,"controller":1,"value":73,"time_us":100});
+    request(&mut a, &mut session, &rx, arm.clone());
+    request(&mut b, &mut session, &rx, press.clone());
+    let status = json!({"op":"midi_recording","action":"status"});
+    assert_eq!(
+        request(&mut a, &mut session, &rx, status.clone())["controls"],
+        0
+    );
+    request(&mut a, &mut session, &rx, press.clone());
+    assert_eq!(request(&mut a, &mut session, &rx, status)["controls"], 1);
+    drop(a);
+    receive(&rx).handle(&mut session);
+    first.join().unwrap();
+    assert!(session.undo.is_empty());
+    assert_eq!(session.read().unwrap(), source);
+    let take = request(&mut b, &mut session, &rx, arm);
+    request(&mut b, &mut session, &rx, press);
+    let stop = json!({"op":"midi_recording","action":"stop","project_id":take["project_id"],
+        "revision":take["revision"],"take_id":take["take_id"],"time_us":500000});
+    let result = request(&mut b, &mut session, &rx, stop);
+    assert_eq!(result["controls"], 1);
+    assert_eq!(
+        session.project().unwrap().curves.at("midi:t:3:cc:1", 0.5),
+        Some(73.)
+    );
+    assert!(session.audio.is_none());
+    assert_eq!(session.undo.len(), 1);
+    drop(b);
+    receive(&rx).handle(&mut session);
+    second.join().unwrap();
+}
+
+#[test]
 fn close_eof_and_reconnect_release_only_the_owning_socket() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.velto");

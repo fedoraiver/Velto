@@ -102,6 +102,14 @@ impl Session {
         .map_err(pool_error)
     }
 
+    pub(super) fn retained_curve_ids(&self) -> Outcome<HashSet<String>> {
+        Ok(self
+            .resource_pool()?
+            .curve_source_ids()
+            .map(str::to_owned)
+            .collect())
+    }
+
     pub(super) fn pattern_ids(&self) -> Outcome<HashSet<String>> {
         Ok(self
             .resource_pool()?

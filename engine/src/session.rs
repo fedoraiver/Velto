@@ -586,6 +586,23 @@ impl Session {
                 priority,
             } => return self.retry_export(job, path, priority),
             ImportMidi { revision, path } => self.import_midi(revision, &path)?,
+            ImportMidiControls {
+                revision,
+                path,
+                track,
+                beat,
+                from_beat,
+                channel,
+            } => {
+                return self.import_midi_controls(
+                    revision,
+                    &path,
+                    &track,
+                    beat.unwrap_or(0.),
+                    from_beat.unwrap_or(0.),
+                    channel,
+                );
+            }
             ExportMidi { path } => self.export_midi(&path)?,
             MidiInput(input) => return self.midi_input(input),
             MidiRecording(request) => return self.midi_recording(request),
