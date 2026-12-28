@@ -1,0 +1,104 @@
+{
+  "id": "demo.controls",
+  "version": "1.0.0",
+  "target": {
+    "format": "vst3",
+    "class_id": "ABCDEF1234567890ABCDEF1234567890",
+    "versions": [
+      "2.0.0"
+    ]
+  },
+  "path": "handler.py",
+  "sha256": "7951997e3ca8a14c73b9fe58b4f38a0736312ea5c898b678f5219679760e1b46",
+  "permissions": [
+    "code.run",
+    "plugins.load",
+    "files.read"
+  ],
+  "parameters": [
+    {
+      "id": "level",
+      "provider": "vst3",
+      "source": 42,
+      "type": "scalar",
+      "min": 0,
+      "max": 1,
+      "unit": "normalized",
+      "readable": true,
+      "writable": false,
+      "automatable": false,
+      "realtime": false,
+      "undoable": false
+    },
+    {
+      "id": "level_macro",
+      "provider": "macro",
+      "source": "macro.level",
+      "type": "scalar",
+      "min": 0,
+      "max": 1,
+      "unit": "normalized",
+      "readable": true,
+      "writable": true,
+      "automatable": false,
+      "realtime": false,
+      "undoable": true
+    },
+    {
+      "id": "brightness",
+      "provider": "macro",
+      "source": "macro.brightness",
+      "type": "scalar",
+      "min": 0,
+      "max": 1,
+      "unit": "normalized",
+      "readable": true,
+      "writable": true,
+      "automatable": false,
+      "realtime": false,
+      "undoable": true
+    },
+    {
+      "id": "expression",
+      "provider": "midi_cc",
+      "source": 11,
+      "type": "integer",
+      "min": 0,
+      "max": 127,
+      "unit": "steps",
+      "readable": true,
+      "writable": true,
+      "automatable": false,
+      "realtime": false,
+      "undoable": true
+    },
+    {
+      "id": "voices",
+      "provider": "vendor_api",
+      "source": "voiceCount",
+      "type": "integer",
+      "min": 0,
+      "max": 127,
+      "unit": "steps",
+      "readable": true,
+      "writable": true,
+      "automatable": false,
+      "realtime": false,
+      "undoable": true
+    },
+    {
+      "id": "program",
+      "provider": "preset_file",
+      "source": "programNumber",
+      "type": "integer",
+      "min": 0,
+      "max": 127,
+      "unit": "steps",
+      "readable": true,
+      "writable": false,
+      "automatable": false,
+      "realtime": false,
+      "undoable": false
+    }
+  ]
+}

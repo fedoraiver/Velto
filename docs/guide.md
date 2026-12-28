@@ -377,6 +377,8 @@ Plugin rows in both `query` and `get_parameter` include `step` in native units, 
 
 Follow the [adapter example](adapters.md) to launch the engine with `--adapter-fixture store match.json` on a project copy. This explicitly binds one simulated instance. Query `{"entity":"parameters","filter":{"instance_id":"fx"}}` and pass the returned address, such as `plugin:fx:mix`, to `get_parameter` or `set_parameter`. Unbound placeholders grant no access. No plugin code runs.
 
+For a [user-written offline mapping](adapter-runtime.md), run the approved handler locally with `tools/adapters.py run`. Pass `--adapter-runtime store plan.json sha256` at engine startup. Only the named simulated instance can use the pinned routes. A writable parameter reports its write provider and source in `write_source`.
+
 Both track and plugin rows report descriptor `version`, `provider`, `source`, `type`, `unit`, `min`, `max`, `choices`, `readable`, `writable`, `automatable`, `realtime` and `undoable`. Use the current row to choose a value. A plugin transaction or preview accepts up to 128 `set_parameter` and `edit_plugin_parameter` edits for one instance. Submit other edits separately. For a drag, send the proposed changes to `preview_transaction` against the original revision and call `transaction` once on release. Each changed batch adds one [project history](plugin-history.md) entry.
 
 ### Editing the arrangement and routing audio

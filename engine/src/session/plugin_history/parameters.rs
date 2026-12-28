@@ -12,6 +12,10 @@ use std::collections::{BTreeMap, btree_map::Entry};
 mod changes;
 #[path = "parameters/fixture.rs"]
 mod fixture;
+#[path = "parameters/registry.rs"]
+mod registry;
+#[path = "parameters/runtime.rs"]
+mod runtime;
 #[cfg(test)]
 #[path = "parameters/tests.rs"]
 mod tests;
@@ -47,6 +51,9 @@ pub(crate) struct Binding {
 /// describes a single instance. It cannot be constructed by a wire request.
 pub(crate) trait Access {
     fn binding(&self) -> Result<Binding, String>;
+    fn write_source(&self, field: &Definition) -> Value {
+        json!({"provider":field.provider,"source":field.source})
+    }
     fn read(&self, state: &Snapshot, field: &Definition) -> Result<ParameterValue, String>;
     fn write(
         &self,
@@ -91,7 +98,8 @@ impl Binding {
                 Provider::MidiCc if field.source.as_u64().is_some_and(|n| n <= 127) => 2,
                 Provider::Macro => 2,
                 Provider::PluginState => 3,
-                // No file, window or other execution provider is authorized.
+                // A pinned, imported value only. No path or file operation.
+                Provider::PresetFile if !field.writable => 4,
                 _ => continue,
             };
             if rank != 0 && (self.registration.is_none() || self.fallback.is_some()) {
@@ -141,7 +149,13 @@ impl Binding {
         })
     }
 
-    fn describe(&self, instance: &str, field: &Definition, value: ParameterValue) -> Value {
+    fn describe(
+        &self,
+        access: &dyn Access,
+        instance: &str,
+        field: &Definition,
+        value: ParameterValue,
+    ) -> Value {
         let mut row = field.describe(
             format!("plugin:{instance}:{}", field.key),
             Some(json!(value)),
@@ -165,6 +179,9 @@ impl Binding {
         row["sha256"] = json!(reg.map(|r| &r.sha256));
         row["fallback"] = json!(self.fallback);
         row["edit"] = self.edit_descriptor(instance, field);
+        if field.writable {
+            row["write_source"] = access.write_source(field);
+        }
         row
     }
 }
@@ -282,7 +299,7 @@ impl Session {
             let (access, binding) = self.parameter_binding(id)?;
             let state = self.plugin_snapshot(self.doc.revision, binding.target(id))?;
             for field in &binding.fields {
-                rows.push(binding.describe(id, field, read(access, &state, field)?));
+                rows.push(binding.describe(access, id, field, read(access, &state, field)?));
             }
             Ok(())
         };
@@ -304,7 +321,7 @@ impl Session {
         let field = binding.field(key)?;
         let state = self.plugin_snapshot(self.doc.revision, binding.target(id))?;
         let value = read(access, &state, field)?;
-        let row = binding.describe(id, field, value);
+        let row = binding.describe(access, id, field, value);
         Ok(json!({"revision":self.doc.revision,"value":row["value"],"beat":null,"parameter":row}))
     }
 

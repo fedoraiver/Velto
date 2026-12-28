@@ -4,7 +4,7 @@
 
 使用 Python 3.10 或更高版本运行 [adapters.py](../tools/adapters.py)，即可检查他人分享的清单，查找适用于某个插件实例的参数声明。[Macro 和 MIDI CC](../examples/adapters/mock-macros.json) 以及[曲线和模块排列](../examples/adapters/mock-state.json) 两个示例使用虚构的 VST3 插件类型，无法据此判断真实插件的兼容性。
 
-工具仅用于检查和匹配声明。要实际读写参数，请按下方示例使用匹配结果显式绑定模拟实例。这两个步骤都不会加载插件或处理器代码。
+检查、注册和匹配都不会执行处理器代码。要[运行已批准的映射](adapter-runtime.zh.md)，请单独使用 `run` 命令，并在引擎启动时显式绑定结果。下方模拟实例无需处理器即可使用。
 
 ## 检查并注册
 
@@ -95,7 +95,7 @@ $reply = $edit | ConvertTo-Json -Depth 6 | & $velto --port $port set_parameter -
 - **信任。** 匹配成功时返回 `format`、`class_id`、`plugin_version` 和已验证索引的摘要 `registry_sha256`。操作者在本机指定匹配文件和存储目录。连接到该会话的原生 API 客户端共享访问权限。[脚本](automation.zh.md)还需要额外权限。引擎每次调用都会复查存储目录。当注册表改变、忙碌或损坏时，只保留标准参数 `mix` 的只读访问，用 `fallback` 说明原因，直到原索引重新可用。若要改用新索引，请重新匹配并重启。启动时的匹配无效会在引擎开始处理请求前报错。打开或重新加载有效工程会清除绑定。
 - **历史与错误。** 每次实际改变状态的单次写入或同实例批量操作都走[快照验证与统一撤销](plugin-history.zh.md)。预览不写资源，数值未变时保留重做历史。值无效或字段不支持返回 `invalid`，缺少授权或绑定返回 `denied`，修订号过期返回 `conflict`，状态资源不可用返回 `io`。请求格式有误时可能在解码阶段返回 `bad_request`。
 
-[适配器接口](../engine/src/session/plugin_history/parameters.rs)只接受已显式绑定到历史系统的适配器提供的字段访问能力。后续桥接层还需另行授权运行环境，核对发现的模块和插件类，并在独立快照上提供可回读、可撤销的修改。模拟状态格式仅供本示例使用。目前未接入真实 VST 状态、厂商格式、处理器或 GUI 自动化。
+[适配器接口](../engine/src/session/plugin_history/parameters.rs)只接受已显式绑定到历史系统的适配器提供的字段访问能力。此处的模拟状态格式仅供本示例使用。[离线映射运行环境](adapter-runtime.zh.md)使用另一种模拟设备。两种格式都不授权运行原生模块、厂商程序或 GUI 自动化。
 
 ## 编辑曲线点和调整模块顺序
 
