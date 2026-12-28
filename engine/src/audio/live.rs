@@ -51,11 +51,15 @@ pub(crate) struct Input {
 }
 
 pub(super) struct Voices {
+    monitor: triple_buffer::Output<Option<super::capture::Monitor>>,
     slots: [Option<Voice>; POLYPHONY],
     events: HeapCons<Event>,
 }
 
-pub(super) fn queue(rate: f64) -> (Input, Voices) {
+pub(super) fn queue(
+    rate: f64,
+    monitor: triple_buffer::Output<Option<super::capture::Monitor>>,
+) -> (Input, Voices) {
     let (events, receiver) = HeapRb::new(CAPACITY).split();
     (
         Input {
@@ -65,6 +69,7 @@ pub(super) fn queue(rate: f64) -> (Input, Voices) {
             rate,
         },
         Voices {
+            monitor,
             slots: [None; POLYPHONY],
             events: receiver,
         },
@@ -73,10 +78,15 @@ pub(super) fn queue(rate: f64) -> (Input, Voices) {
 
 impl Voices {
     pub(super) fn active(&self) -> bool {
-        self.slots.iter().any(Option::is_some)
+        self.monitor.output_buffer().is_some() || self.slots.iter().any(Option::is_some)
     }
 
     pub(super) fn begin_block(&mut self, graph: &Graph, changed: bool, rate: f64) {
+        if (self.monitor.update() || changed)
+            && let Some(monitor) = self.monitor.output_buffer_mut()
+        {
+            monitor.resolve(graph);
+        }
         if changed {
             for voice in self.slots.iter_mut().flatten() {
                 voice.route = graph.routes.get(&voice.track).copied();
@@ -114,6 +124,9 @@ impl Voices {
     }
 
     pub(super) fn render(&mut self, rate: f64, frames: usize, channels: &mut [Channel]) {
+        if let Some(monitor) = self.monitor.output_buffer_mut() {
+            monitor.render(frames, channels);
+        }
         for slot in &mut self.slots {
             let Some(voice) = slot else { continue };
             let count = (voice.note.end - voice.age).min(frames as u64) as usize;

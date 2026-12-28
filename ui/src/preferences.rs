@@ -78,6 +78,7 @@ pub struct Preferences {
     pub recent: Vec<String>,
     pub keyboard: keyboard::Editor,
     pub ports: crate::midi_ports::Ports,
+    pub devices: crate::devices::Editor,
     page: usize,
     pub layout_name: String,
     buffer: String,
@@ -140,6 +141,7 @@ impl Preferences {
         ctx: &Context,
         d: &mut Desktop,
         extensions: &mut Extensions,
+        state: &velto_protocol::Status,
         project: Option<&velto_protocol::Project>,
     ) -> Option<Value> {
         let mut open = self.open;
@@ -148,7 +150,7 @@ impl Preferences {
         let mut request = None;
         egui::Window::new(t("Settings")).id(Id::new("preferences")).open(&mut open).collapsible(false).default_size(vec2(544.,430.)).min_width(420.).anchor(Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
             ui.horizontal_wrapped(|ui|{
-                for (i,name) in ["General","Appearance","Keyboard & Layers","Toolbar","Mouse","Extensions","MIDI ports","Plug-ins"].iter().enumerate(){
+                for (i,name) in ["General","Appearance","Keyboard & Layers","Toolbar","Mouse","Extensions","MIDI ports","Plug-ins","Audio devices"].iter().enumerate(){
                     if ui.selectable_value(&mut self.page,i,t(name)).clicked() {self.keyboard.cancel();self.message.clear();}
                 }
             });
@@ -214,6 +216,7 @@ impl Preferences {
                     5=>request=extensions.settings(ui,d,zh),
                     6=>request=self.ports.draw(ui,project,zh),
                     7=>request=self.plugins.draw(ui,zh),
+                    8=>request=self.devices.draw(ui,state,project,zh),
                     3=>{
                         if ui.button(t("Reset toolbar")).clicked(){d.toolbar=actions::toolbar();}
                         for (i,a) in d.toolbar.clone().into_iter().enumerate(){

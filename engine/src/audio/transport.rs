@@ -32,8 +32,7 @@ impl Session {
             if let Err(message) = audio.update(project, &self.state) {
                 self.state.playing = false;
                 self.state.audio_error = Some(message);
-                self.stop_timed();
-                self.audio = None;
+                self.close_devices();
             }
         }
     }

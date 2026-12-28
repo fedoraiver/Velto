@@ -112,6 +112,7 @@ fn template(tool: &Value, doc: &Document, state: &Status) -> Value {
                 "value" if tool["name"] == "set_parameter" => json!(0.),
                 "beat" => json!(state.beat),
                 "enabled" => json!(!state.looping),
+                "settings" if tool["name"] == "configure_audio" => json!(state.devices.settings),
                 "outputs" if tool["name"] == "queue_exports" => json!([{"path":"mix.wav"}]),
                 _ if desc["enum"].is_array() => desc["enum"][0].clone(),
                 _ => match desc["type"].as_str() {

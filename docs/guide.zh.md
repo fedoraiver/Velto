@@ -50,6 +50,8 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 ## 本机设置
 
+在**设置 → 音频设备**中选择输出、可选输入、采样率、缓冲大小和通道。要允许本次引擎会话手动准备输入，请给启动脚本加上 `-AllowAudioInput`，或给引擎加上 `--allow-audio-input`。权限和监听操作见[音频设备](devices.zh.md)。
+
 引擎启动时，如果设置文件不存在，就会创建该文件。Windows 默认路径为 `%APPDATA%\Velto\settings.json`。上面的示例使用独立的临时 `.json` 文件。修改当前使用的文件并保存，引擎会自动重新加载设置。`en` 表示英文，`zh` 表示简体中文。新文件的默认内容如下。
 
 ```json
@@ -156,6 +158,9 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `list_plugins` | 无 | 读取 [VST3 插件查找](plugin-discovery.zh.md)结果和任务状态 |
 | `discover_plugins` | 无 | 刷新 Windows x64 VST3 文件元数据和缓存结果。访问默认目录需要在本机授权 |
 | `scan_plugin` | `id, fingerprint` | 请求重新枚举单个模块的工厂。每次扫描都需要在本机确认 |
+| `list_audio_devices` | 无 | 扫描设备 ID、默认采样率和支持的格式 |
+| `configure_audio` | `settings` | 替换本地偏好 `settings.audio`。更改会停止活动的流 |
+| `set_audio_input` | `armed, input?, track?, monitor?` | 为音轨准备所选输入、更改监听或解除准备 |
 | `set_settings` | `language?, desktop?` | 可以设置语言（`"en"` 或 `"zh"`）、替换整个桌面偏好对象，或同时修改两项。返回与 `get_settings` 相同的字段 |
 | `new_project` | `revision, path` | 新建一份 16 小节的工程并切换到该工程 |
 | `open_project` | `revision, path` | 校验并打开已有工程，所有已连接的客户端一起切换 |
@@ -444,7 +449,7 @@ MCP 桥接程序通过标准输入输出逐行收发 JSON-RPC 消息。工具请
 
 ## 当前限制
 
-- **音频**使用内置合成器。当前版本尚未提供第三方插件宿主和音频录制。首次调用 `play` 或向内部轨道发送 `note_on` 或 `chord` 时打开音频设备。如果设备不可用，可以查看 `status.audio_error`，恢复设备后重试。
+- **音频**使用内置合成器。当前版本尚未提供第三方插件宿主和音频录制。播放、内部轨道的现场演奏和监听会按需打开所选输出设备。可通过 `status.devices` 和 `status.audio_error` 查看流的详情和错误。
 - **[MIDI 端口](midi-ports.zh.md)**为可选功能。用 `-MidiPorts` 在本机授权后，可以使用 `list_midi_ports`、`connect_midi_port`、`read_midi_events` 和 `disconnect_midi_port`。
 - **工程大小**上限为单文件 4 MiB，单行 16 KiB。工程最多包含 1,024 条轨道、20,000 个片段。音型中的源音符和编排展开后的音符各自最多 100,000 个。
 - **持久化**仅涵盖工程原文和独立的本机设置文件。会话状态保存在内存中。如上文所述，外部写入仍可能与最终的文件替换发生冲突。

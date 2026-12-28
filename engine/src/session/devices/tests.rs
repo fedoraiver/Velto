@@ -1,0 +1,420 @@
+//! State and permissions only. The provider cannot start a stream or callback.
+use super::*;
+use crate::{
+    audio::{Audio, capture::Capture, devices::Provider},
+    model::devices::{DeviceList, Endpoint, Format},
+};
+use std::{
+    fs,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
+};
+
+#[derive(Default)]
+struct Fake {
+    opens: Arc<AtomicUsize>,
+    fail: bool,
+}
+
+fn endpoint(id: &str, channels: u16) -> Endpoint {
+    Endpoint {
+        id: id.into(),
+        name: "Same name".into(),
+        is_default: id == "first",
+        default_rate: Some(48000),
+        formats: vec![Format {
+            channels,
+            min_rate: 44100,
+            max_rate: 48000,
+            sample_format: "f32".into(),
+            buffer_frames: Some([64, 1024]),
+        }],
+    }
+}
+
+impl Provider for Fake {
+    fn list(&self) -> Result<DeviceList, String> {
+        Ok(DeviceList {
+            outputs: vec![endpoint("first", 2), endpoint("second", 8)],
+            inputs: vec![endpoint("mic", 6)],
+            warnings: vec![],
+        })
+    }
+    fn output(&self, _: &AudioSettings) -> Result<Audio, String> {
+        panic!("State checks must not start output")
+    }
+    fn input(&self, settings: &AudioSettings) -> Result<Capture, String> {
+        self.opens.fetch_add(1, Relaxed);
+        if self.fail {
+            return Err("Input refused".into());
+        }
+        Ok(Capture::simulated(
+            Direction::Input.select(&self.list()?, settings)?,
+        ))
+    }
+}
+
+fn fixture() -> (tempfile::TempDir, Session, Arc<AtomicUsize>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.velto");
+    fs::write(&path, include_str!("../../../../examples/Sketch.velto")).unwrap();
+    let mut s = Session::open(path, dir.path().join("settings.json"));
+    let fake = Fake::default();
+    let count = fake.opens.clone();
+    s.provider = Box::new(fake);
+    (dir, s, count)
+}
+
+fn call(s: &mut Session, request: Value, source: &'static str) -> Value {
+    serde_json::from_str(&s.dispatch_from(7, serde_json::from_value(request).unwrap(), source))
+        .unwrap()
+}
+
+fn configure(s: &mut Session) {
+    let result = call(
+        s,
+        json!({"op":"configure_audio","settings":{
+            "output":"second","input":"mic","buffer_frames":128,"output_channels":[8,5],"input_channels":[3,4]
+        }}),
+        "cli",
+    );
+    assert_eq!(result["ok"], true, "{result}");
+}
+
+fn arm(monitor: bool) -> Value {
+    json!({"op":"set_audio_input","input":"mic","track":"keys","armed":true,"monitor":monitor})
+}
+
+#[test]
+fn routes_use_ids_one_based_channels_and_joint_format_limits() {
+    let mut list = Fake::default().list().unwrap();
+    let mut settings = AudioSettings::default();
+    let first = Direction::Output.select(&list, &settings).unwrap();
+    assert_eq!(first.id, "first");
+    assert_eq!(first.route, [1, 2]);
+    assert!(Direction::Input.select(&list, &settings).is_err());
+    settings.input = Some("mic".into());
+    assert_eq!(
+        Direction::Input.select(&list, &settings).unwrap().route,
+        [1]
+    );
+    settings.output = Some("second".into());
+    settings.output_channels = vec![8, 5];
+    settings.buffer_frames = Some(1024);
+    let info = Direction::Output.select(&list, &settings).unwrap();
+    assert_eq!(info.route, [8, 5]);
+    assert_eq!(info.requested_frames, Some(1024));
+    assert_eq!(info.callback_frames, None);
+    list.outputs[1].formats.push(Format {
+        channels: 2,
+        min_rate: 96000,
+        max_rate: 96000,
+        buffer_frames: None,
+        sample_format: "i16".into(),
+    });
+    settings.sample_rate = Some(96000);
+    assert!(Direction::Output.select(&list, &settings).is_err());
+    settings.output_channels = vec![2];
+    assert_eq!(
+        Direction::Output
+            .select(&list, &settings)
+            .unwrap()
+            .sample_format,
+        "i16"
+    );
+    settings.output = Some("gone".into());
+    assert!(Direction::Output.select(&list, &settings).is_err());
+}
+
+#[test]
+fn invalid_preferences_preserve_file_revision_and_last_selection() {
+    let (dir, mut s, count) = fixture();
+    let rev = s.doc.revision;
+    configure(&mut s);
+    let path = dir.path().join("settings.json");
+    let saved = fs::read(&path).unwrap();
+    for settings in [
+        json!({"output_channels":[0]}),
+        json!({"input_channels":[1]}),
+        json!({"input":"mic","input_channels":[2,2]}),
+        json!({"output_channels":[1,2,3]}),
+        json!({"output":"missing"}),
+        json!({"output_channels":[3]}),
+        json!({"output":""}),
+        json!({"input":"mic","input_channels":[7]}),
+        json!({"sample_rate":0}),
+        json!({"sample_rate":96000}),
+        json!({"buffer_frames":0}),
+        json!({"buffer_frames":63}),
+        json!({"buffer_frames":65537}),
+    ] {
+        let result = call(
+            &mut s,
+            json!({"op":"configure_audio","settings":settings}),
+            "mcp",
+        );
+        assert_eq!(result["ok"], false, "{result}");
+        assert_eq!(fs::read(&path).unwrap(), saved);
+    }
+    assert!(
+        serde_json::from_value::<crate::api::Command>(
+            json!({"op":"configure_audio","settings":{"armed":true}})
+        )
+        .is_err()
+    );
+    assert_eq!(s.doc.revision, rev);
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+    assert_eq!(
+        s.settings.describe()["settings"]["audio"]["output_channels"],
+        json!([8, 5])
+    );
+    fs::write(&path, r#"{"language":"en","external":true}"#).unwrap();
+    assert_eq!(
+        s.configure_audio(AudioSettings::default()).unwrap_err().0,
+        "settings"
+    );
+    assert_eq!(s.state.devices.settings.input.as_deref(), Some("mic"));
+    assert_eq!(count.load(Relaxed), 0);
+}
+
+#[test]
+fn reopening_settings_and_layouts_never_authorizes_input() {
+    let (dir, mut s, count) = fixture();
+    configure(&mut s);
+    let reply = call(
+        &mut s,
+        json!({"op":"set_settings","desktop":{"audio":{"input_allowed":true}}}),
+        "mcp",
+    );
+    assert_eq!(reply["ok"], true);
+    let mut restored = Session::open(
+        dir.path().join("test.velto"),
+        dir.path().join("settings.json"),
+    );
+    restored.provider = Box::new(Fake {
+        opens: count.clone(),
+        fail: false,
+    });
+    assert_eq!(s.state.devices.settings, restored.state.devices.settings);
+    assert!(restored.capture.is_none() && restored.audio.is_none());
+    for source in ["cli", "gui", "mcp"] {
+        assert_eq!(call(&mut restored, arm(false), source)["code"], "denied");
+        let mut args = arm(true);
+        args.as_object_mut().unwrap().remove("op");
+        assert_eq!(
+            call(
+                &mut restored,
+                json!({"op":"execute_action","id":"velto.set_audio_input","arguments":args}),
+                source
+            )["code"],
+            "denied"
+        );
+    }
+    assert_eq!(count.load(Relaxed), 0);
+}
+
+#[test]
+fn fake_arming_monitor_toggle_and_owner_disconnect_are_session_only() {
+    let (_dir, mut s, count) = fixture();
+    configure(&mut s);
+    s.allow_audio_input(true);
+    let revision = s.doc.revision;
+    let list = call(&mut s, json!({"op":"list_audio_devices"}), "mcp");
+    assert_eq!(list["result"]["inputs"][0]["id"], "mic");
+    for (key, bad) in [("input", "changed"), ("track", "missing")] {
+        let mut args = arm(false);
+        args[key] = json!(bad);
+        assert_eq!(call(&mut s, args, "gui")["code"], "invalid");
+    }
+    assert_eq!(count.load(Relaxed), 0);
+    assert_eq!(
+        call(&mut s, arm(false), "gui")["result"]["armed_track"],
+        "keys"
+    );
+    assert!(s.audio.is_none());
+    assert_eq!(s.state.devices.input.as_ref().unwrap().route, [3, 4]);
+    let _independent_reader = s.capture.as_mut().unwrap().feeds[1].subscribe(128);
+    s.audio = Some(Audio::input_only());
+    for enabled in [true, true, false, true] {
+        let result = call(&mut s, arm(enabled), "gui");
+        assert_eq!(result["result"]["monitoring"], enabled, "{result}");
+    }
+    let mut second = arm(false);
+    second["track"] = json!("pad");
+    assert_eq!(call(&mut s, second, "client")["code"], "busy");
+    s.capture.as_mut().unwrap().feeds[1].unsubscribe();
+    s.disconnect(1);
+    assert!(s.state.devices.monitoring);
+    s.disconnect(7);
+    assert!(s.capture.is_none() && !s.state.devices.monitoring);
+    assert_eq!(s.doc.revision, revision);
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+    assert_eq!(count.load(Relaxed), 1);
+}
+
+#[test]
+fn refused_input_and_reconfiguration_leave_no_stale_arm() {
+    let (_dir, mut s, count) = fixture();
+    configure(&mut s);
+    s.allow_audio_input(true);
+    s.provider = Box::new(Fake {
+        opens: count,
+        fail: true,
+    });
+    assert_eq!(call(&mut s, arm(false), "cli")["code"], "audio");
+    assert_eq!(
+        s.state.devices.input_error.as_deref(),
+        Some("Input refused")
+    );
+    assert!(s.capture.is_none() && s.state.devices.armed_track.is_none());
+    s.provider = Box::new(Fake::default());
+    assert_eq!(call(&mut s, arm(false), "cli")["ok"], true);
+    assert!(s.state.devices.input_error.is_none());
+    configure(&mut s);
+    assert!(s.capture.is_some());
+    s.configure_audio(AudioSettings::default()).unwrap();
+    assert!(s.capture.is_none() && s.state.devices.input.is_none());
+    assert_eq!(
+        call(
+            &mut s,
+            json!({"op":"set_audio_input","armed":false,"monitor":true}),
+            "cli"
+        )["code"],
+        "invalid"
+    );
+}
+
+#[test]
+fn incompatible_rates_never_enable_monitoring_or_leak_a_new_arm() {
+    let (_dir, mut s, _) = fixture();
+    configure(&mut s);
+    s.allow_audio_input(true);
+    let mut config = s.state.devices.settings.clone();
+    config.sample_rate = Some(44100);
+    s.configure_audio(config).unwrap();
+    s.audio = Some(Audio::input_only());
+    assert_eq!(call(&mut s, arm(true), "cli")["code"], "invalid");
+    assert!(s.capture.is_none() && !s.state.devices.monitoring);
+    assert_eq!(call(&mut s, arm(false), "cli")["ok"], true);
+    assert_eq!(call(&mut s, arm(true), "cli")["code"], "invalid");
+    assert!(s.capture.is_some() && !s.state.devices.monitoring);
+    assert_eq!(
+        call(&mut s, json!({"op":"set_audio_input","armed":false}), "cli")["ok"],
+        true
+    );
+    assert!(s.capture.is_none());
+}
+
+#[test]
+fn failed_source_and_removed_track_disarm_without_auto_reconnect() {
+    let (_dir, mut s, count) = fixture();
+    configure(&mut s);
+    s.allow_audio_input(true);
+    assert_eq!(call(&mut s, arm(false), "cli")["ok"], true);
+    s.capture.as_ref().unwrap().simulate_disconnect();
+    s.poll_devices();
+    assert!(s.state.devices.input_error.is_some());
+    assert!(s.capture.is_none() && s.state.devices.armed_track.is_none());
+    s.poll_devices();
+    assert_eq!(count.load(Relaxed), 1);
+    assert_eq!(call(&mut s, arm(false), "cli")["ok"], true);
+    let mut project = s.doc.project.clone().unwrap();
+    project.tracks.retain(|t| t.id != "keys");
+    s.install(project);
+    assert!(s.capture.is_none() && s.state.devices.armed_track.is_none());
+    assert_eq!(count.load(Relaxed), 2);
+}
+
+#[test]
+fn catalog_reports_separate_permissions_and_effects() {
+    let (_dir, mut s, _) = fixture();
+    let capabilities = call(&mut s, json!({"op":"list_capabilities"}), "mcp");
+    for (op, grant, undo) in [
+        ("list_audio_devices", "devices.read", "none"),
+        ("configure_audio", "devices.write", "external"),
+        ("set_audio_input", "audio.input", "session"),
+    ] {
+        let description = call(
+            &mut s,
+            json!({"op":"describe_action","id":format!("velto.{op}")}),
+            "mcp",
+        );
+        assert_eq!(description["result"]["permissions"], json!([grant]));
+        assert_eq!(description["result"]["undo"], undo);
+        assert!(
+            capabilities["result"]["permissions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p == grant)
+        );
+    }
+}
+
+#[test]
+fn scripts_require_invocation_and_input_grants_and_cannot_arm_in_preview() {
+    use sha2::{Digest, Sha256};
+    use std::time::{Duration, Instant};
+    let (dir, mut s, count) = fixture();
+    configure(&mut s);
+    s.allow_audio_input(true);
+    let source = r#"def run(ctx):
+    assert "devices" not in ctx.transport
+    ctx.actions.invoke("velto.set_audio_input", armed=True, input="mic", track="keys")
+"#;
+    fs::write(dir.path().join("access.py"), source).unwrap();
+    let manifest = dir.path().join("actions.json");
+    for (invoke, input, preview, code) in [
+        (true, false, false, "denied"),
+        (false, true, false, "denied"),
+        (true, true, true, "invalid"),
+        (true, true, false, ""),
+    ] {
+        let mut grants = vec!["transport.read", "transport.write"];
+        if invoke {
+            grants.push("actions.invoke");
+        }
+        if input {
+            grants.push("audio.input");
+        }
+        let entry = json!({"id":"user.access","name":"Access","description":"Test input permissions",
+            "path":"access.py","sha256":format!("{:x}",Sha256::digest(source.as_bytes())),
+            "permissions":grants,"timeout_ms":30000});
+        fs::write(&manifest, json!({"actions":[entry]}).to_string()).unwrap();
+        s.trust_actions(manifest.clone()).unwrap();
+        let started = call(
+            &mut s,
+            json!({"op":"execute_action","id":"user.access","preview":preview}),
+            "client",
+        );
+        assert_eq!(started["ok"], true, "{started}");
+        let deadline = Instant::now() + Duration::from_secs(40);
+        let job = loop {
+            s.poll_automation();
+            let reply = call(
+                &mut s,
+                json!({"op":"get_actions_status","job":started["result"]["job"]}),
+                "client",
+            );
+            let job = &reply["result"]["tasks"][0];
+            if job["state"] != "running" {
+                break job.clone();
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        if code.is_empty() {
+            assert_eq!(job["devices"]["armed_track"], "keys", "{job}");
+            assert_eq!(count.load(Relaxed), 1);
+            fs::write(&manifest, r#"{"actions":[]}"#).unwrap();
+            s.trust_actions(manifest.clone()).unwrap();
+            s.poll_automation();
+            assert!(s.capture.is_none());
+        } else {
+            assert_eq!(job["code"], code, "{job}");
+            assert_eq!(count.load(Relaxed), 0);
+        }
+    }
+}

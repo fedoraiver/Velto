@@ -1,4 +1,6 @@
 //! The device preview and offline renderer share one sample mixer.
+pub(crate) mod capture;
+pub(crate) mod devices;
 pub(crate) mod export_format;
 mod graph;
 #[cfg(test)]
@@ -7,13 +9,11 @@ pub(crate) mod live;
 pub(crate) mod wav;
 use graph::{BLOCK, Graph, Stereo};
 
+use crate::model::devices::StreamInfo;
 use crate::model::{Project, Sound, Status};
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, SampleFormat, SizedSample};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use cpal::traits::{DeviceTrait, StreamTrait};
+use cpal::{FromSample, SizedSample};
+use std::sync::{Arc, atomic::Ordering};
 use triple_buffer::{Input, Output, TripleBuffer, triple_buffer};
 
 const MAX_VOICES: usize = 64;
@@ -200,6 +200,7 @@ struct Plan {
 /// The device swaps plans only before a block. Crossfade hot edits and seeks
 /// from the previous rendered frame without retaining or dropping the old graph.
 struct Device {
+    route: (usize, Option<usize>),
     plans: Output<Option<Plan>>,
     live: live::Voices,
     buffer: [Stereo; BLOCK],
@@ -237,12 +238,13 @@ impl Device {
                     self.last[i] = self.from[i] * self.fade + sample * (1. - self.fade);
                     self.peaks[i] = self.peaks[i].max(self.last[i].abs());
                 }
-                if channels == 1 {
-                    frame[0] = T::from_sample((self.last[0] + self.last[1]) * 0.5);
+                frame.fill(T::EQUILIBRIUM);
+                let (left, right) = self.route;
+                if let Some(right) = right {
+                    frame[left] = T::from_sample(self.last[0]);
+                    frame[right] = T::from_sample(self.last[1]);
                 } else {
-                    frame[0] = T::from_sample(self.last[0]);
-                    frame[1] = T::from_sample(self.last[1]);
-                    frame[2..].fill(T::EQUILIBRIUM);
+                    frame[left] = T::from_sample((self.last[0] + self.last[1]) * 0.5);
                 }
             }
             let report = reports.input_buffer_mut();
@@ -261,23 +263,29 @@ pub struct Audio {
     plans: Input<Option<Plan>>,
     reports: Option<Output<Report>>,
     pub(crate) live: live::Input,
-    failed: Arc<AtomicBool>,
+    stats: Arc<devices::Stats>,
+    info: Option<StreamInfo>,
+    pub(crate) monitor: Input<Option<capture::Monitor>>,
     rate: f64,
 }
 
 impl Audio {
     fn pair(rate: f64) -> (Self, Device) {
         let (plans, receiver) = TripleBuffer::default().split();
-        let (live, voices) = live::queue(rate);
+        let (monitor, subscriber) = TripleBuffer::default().split();
+        let (live, voices) = live::queue(rate, subscriber);
         let audio = Self {
             _stream: None,
             plans,
             reports: None,
             live,
-            failed: Arc::default(),
+            stats: Arc::default(),
+            info: None,
+            monitor,
             rate,
         };
         let device = Device {
+            route: (0, Some(1)),
             plans: receiver,
             live: voices,
             buffer: [[0.; 2]; BLOCK],
@@ -301,45 +309,41 @@ impl Audio {
         (audio, move || device.write(&mut [0f32; 2], 2, rate))
     }
 
-    pub fn new() -> Result<Self, String> {
-        let device = cpal::default_host()
-            .default_output_device()
-            .ok_or_else(|| "No audio output device found".to_string())?;
-        let config = device.default_output_config().map_err(|e| e.to_string())?;
-        if config.channels() == 0 || config.sample_rate() == 0 {
-            return Err("Invalid audio device configuration".into());
-        }
-        match config.sample_format() {
-            SampleFormat::F32 => Self::open::<f32>(device, config.into()),
-            SampleFormat::F64 => Self::open::<f64>(device, config.into()),
-            SampleFormat::I16 => Self::open::<i16>(device, config.into()),
-            SampleFormat::I24 => Self::open::<cpal::I24>(device, config.into()),
-            SampleFormat::I32 => Self::open::<i32>(device, config.into()),
-            SampleFormat::U16 => Self::open::<u16>(device, config.into()),
-            other => Err(format!("Unsupported audio sample format {other:?}")),
-        }
+    pub(crate) fn sample_rate(&self) -> u32 {
+        self.rate as u32
+    }
+
+    pub(crate) fn stream_info(&self) -> Option<StreamInfo> {
+        let mut info = self.info.clone()?;
+        self.stats.update(&mut info);
+        Some(info)
     }
 
     fn open<T: SizedSample + FromSample<f32>>(
         device: cpal::Device,
-        config: cpal::StreamConfig,
+        info: StreamInfo,
     ) -> Result<Self, String> {
+        let config = devices::config(&info);
         let rate = config.sample_rate as f64;
         let channels = config.channels as usize;
         let (mut audio, mut renderer) = Self::pair(rate);
-        let error = audio.failed.clone();
+        renderer.route = (
+            usize::from(info.route[0] - 1),
+            info.route.get(1).map(|n| usize::from(*n - 1)),
+        );
+        audio.info = Some(info);
+        let stats = audio.stats.clone();
+        let errors = stats.clone();
         let stream = device
             .build_output_stream(
                 config,
-                move |out: &mut [T], _| renderer.write(out, channels, rate),
-                move |e| {
-                    if !matches!(
-                        e.kind(),
-                        cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied
-                    ) {
-                        error.store(true, Ordering::Relaxed);
-                    }
+                move |out: &mut [T], _| {
+                    stats
+                        .frames
+                        .store((out.len() / channels) as u32, Ordering::Relaxed);
+                    renderer.write(out, channels, rate)
                 },
+                move |e| errors.error(e),
                 None,
             )
             .map_err(|e| e.to_string())?;
@@ -388,7 +392,7 @@ impl Audio {
     }
 
     pub fn failed(&self) -> bool {
-        self.failed.load(Ordering::Relaxed)
+        self.stats.failed.load(Ordering::Relaxed)
     }
 }
 

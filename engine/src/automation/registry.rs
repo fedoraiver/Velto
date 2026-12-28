@@ -104,6 +104,9 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "save_template"
                 | "new_from_template"
                 | "get_settings"
+                | "list_audio_devices"
+                | "configure_audio"
+                | "set_audio_input"
                 | "set_settings"
                 | "transaction"
                 | "preview_transaction"
@@ -133,6 +136,9 @@ pub(in crate::session) fn builtin() -> Catalog {
                 ("File", "files.write", "external")
             }
             "set_settings" => ("Settings", "settings.write", "external"),
+            "list_audio_devices" => ("Audio", "devices.read", "none"),
+            "configure_audio" => ("Audio", "devices.write", "external"),
+            "set_audio_input" => ("Audio", "audio.input", "session"),
             _ => ("Read", "project.read", "none"),
         };
         let permissions = match op {
@@ -264,12 +270,14 @@ pub(in crate::session) fn load(path: &Path) -> Result<(Catalog, String), String>
         let undo = if entry.permissions.iter().any(|p| {
             matches!(
                 p.as_str(),
-                "templates.write" | "files.write" | "keyboard.write"
+                "templates.write" | "files.write" | "keyboard.write" | "devices.write"
             )
         }) {
             "external"
         } else if entry.permissions.iter().any(|p| p == "project.write") {
             "single"
+        } else if entry.permissions.iter().any(|p| p == "audio.input") {
+            "session"
         } else {
             "none"
         };

@@ -1,5 +1,6 @@
 //! Wire data and a synchronous JSON client. No filesystem, audio or GUI dependency.
 pub mod conditions;
+pub mod devices;
 pub mod keyboard;
 pub mod live;
 pub mod midi_ports;
@@ -104,6 +105,8 @@ pub struct Status {
     pub can_undo: bool,
     pub can_redo: bool,
     pub audio_error: Option<String>,
+    #[serde(default)]
+    pub devices: devices::DeviceStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

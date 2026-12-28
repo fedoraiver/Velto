@@ -369,6 +369,7 @@ impl Session {
             RetryExport { .. } => "retry_export",
             ExportMidi { .. } => "export_midi",
             SetSettings { .. } => "set_settings",
+            ConfigureAudio { .. } => "configure_audio",
             _ => return self.execute_from(cmd, source),
         };
         self.command_events(cmd, &self.automation.cause(source, op))
@@ -396,7 +397,7 @@ impl Session {
             ExportMidi { .. } => Some(json!({"format":"midi"})),
             _ => None,
         };
-        let settings = matches!(cmd, SetSettings { .. });
+        let settings = matches!(cmd, SetSettings { .. } | ConfigureAudio { .. });
         let transport = matches!(
             cmd,
             Play {} | Stop {} | Pause {} | Loop { .. } | SetTransport { .. } | Seek { .. }

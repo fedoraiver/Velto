@@ -1,4 +1,5 @@
 //! Preferences are local to the installation and never enter project history.
+use crate::model::devices::AudioSettings;
 use crate::{
     i18n::Lang,
     reload::{self, Watcher},
@@ -38,15 +39,21 @@ pub fn default_path() -> PathBuf {
 #[derive(Default, Serialize, Deserialize)]
 struct Settings {
     language: Lang,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    audio: Option<AudioSettings>,
     #[serde(flatten)]
     other: BTreeMap<String, Value>,
 }
 
 fn decode(text: &str) -> Result<Settings, String> {
-    serde_json::from_str(text).map_err(|e| {
+    let settings: Settings = serde_json::from_str(text).map_err(|e| {
         let reason = "Settings must be a JSON object with language set to 'en' or 'zh'";
         format!("{reason} ({e})")
-    })
+    })?;
+    if let Some(audio) = &settings.audio {
+        audio.validate()?;
+    }
+    Ok(settings)
 }
 
 fn encode(settings: &Settings) -> Result<String, String> {
@@ -163,8 +170,15 @@ impl SettingsStore {
         self.current.other.get("desktop")
     }
 
+    pub fn audio(&self) -> Option<&AudioSettings> {
+        self.current.audio.as_ref()
+    }
+
     pub fn describe(&self) -> Value {
         let mut public = json!({"language":self.current.language});
+        if let Some(audio) = self.audio() {
+            public["audio"] = json!(audio);
+        }
         for key in ["desktop", "recent"] {
             if let Some(v) = self.current.other.get(key) {
                 public[key] = v.clone();
@@ -187,6 +201,21 @@ impl SettingsStore {
         desktop: Option<Value>,
         paths: Option<[String; 2]>,
     ) -> Result<(), String> {
+        self.save(language, desktop, paths, None)
+    }
+
+    pub fn configure_audio(&mut self, settings: AudioSettings) -> Result<(), String> {
+        settings.validate()?;
+        self.save(None, None, None, Some(settings))
+    }
+
+    fn save(
+        &mut self,
+        language: Option<Lang>,
+        desktop: Option<Value>,
+        paths: Option<[String; 2]>,
+        audio: Option<AudioSettings>,
+    ) -> Result<(), String> {
         let conflict = || "Settings changed on disk. Reload them and try again.".to_owned();
         let disk = read(&self.path)?;
         let mut settings = decode(&disk)?;
@@ -195,6 +224,9 @@ impl SettingsStore {
         }
         if let Some(language) = language {
             settings.language = language;
+        }
+        if let Some(audio) = audio {
+            settings.audio = Some(audio);
         }
         if let Some(desktop) = desktop {
             if !desktop.is_object() {

@@ -234,6 +234,25 @@ pub enum Command {
     #[schemars(description = "Get the current app settings.")]
     GetSettings {},
     #[schemars(
+        description = "Scan CPAL input and output devices and their format ranges without starting streams. Device IDs are opaque."
+    )]
+    ListAudioDevices {},
+    #[schemars(
+        description = "Validate and replace local audio device preferences. Changing them stops streams and disarms input. Does not open streams or affect undo."
+    )]
+    ConfigureAudio {
+        settings: crate::model::devices::AudioSettings,
+    },
+    #[schemars(
+        description = "Arm one track for the selected input, optionally enabling monitoring through its mixer strip. Requires --allow-audio-input and the selected input ID and track ID when arming. Send armed=false alone to release input. No recording or project edit."
+    )]
+    SetAudioInput {
+        armed: bool,
+        input: Option<String>,
+        track: Option<String>,
+        monitor: Option<bool>,
+    },
+    #[schemars(
         description = "Update the interface language (en or zh) or replace the desktop preferences object."
     )]
     SetSettings {
@@ -672,6 +691,7 @@ mod tests {
                         .cloned()
                         .unwrap_or_else(|| json!("value")),
                     "array" => json!([]),
+                    "object" => json!({}),
                     "boolean" => json!(true),
                     _ => json!(1),
                 };
