@@ -243,6 +243,7 @@ pub fn inspector(
     t: &Theme,
     canvas: &crate::arrangement::Canvas,
     media: &mut crate::media::Editor,
+    preparation: &mut crate::media::Preparation,
     sensitivity: f32,
     plugins: &mut crate::plugins::Manager,
 ) -> Option<Value> {
@@ -261,7 +262,9 @@ pub fn inspector(
     else {
         if !targets.is_empty() {
             return ScrollArea::vertical()
-                .show(ui, |ui| media.draw(ui, doc, &targets, zh, t, sensitivity))
+                .show(ui, |ui| {
+                    media.draw(ui, doc, &targets, zh, t, sensitivity, preparation)
+                })
                 .inner;
         }
         ui.label(text("Select a track"));
@@ -320,7 +323,7 @@ pub fn inspector(
         if let Some(v)=plugins.inspector(ui,doc,project,track,zh){out=Some(v);}
         ui.separator();
         if !targets.is_empty() {
-            if let Some(cmd) = media.draw(ui,doc,&targets,zh,t,sensitivity) {
+            if let Some(cmd) = media.draw(ui,doc,&targets,zh,t,sensitivity,preparation) {
                 out=Some(cmd);
             }
         } else if let Some(c)=clip && c.media.is_none() {
@@ -387,11 +390,12 @@ pub fn browser(
     zh: bool,
     t: &Theme,
     media: &mut crate::media::Browser,
+    preparation: &mut crate::media::Preparation,
 ) -> Option<Value> {
     let project = doc.project.as_ref()?;
     let mut out = None;
     ScrollArea::vertical().show(ui, |ui| {
-        if let Some(request) = media.draw(ui, doc, s, zh) {
+        if let Some(request) = media.draw(ui, doc, s, zh, preparation) {
             out = Some(request);
         }
         if ui

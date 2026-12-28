@@ -116,7 +116,7 @@ node .\examples\javascript\media.mjs 47352 warp
 
 - `trim` intersects each selected media clip with project beats [1, 7), ignoring MIDI. `trim-fade` also sets a 0.05-second fade at both ends of each trimmed clip.
 - `split` cuts `lead:take` at beat 4 and copies its left side to beat 12. The left side keeps its UID. The right side and copy get separate UIDs and share the source. `split-gain` sets only the copy to −6 dB.
-- `warp` stretches the four-second take to six seconds, shifts pitch down three semitones and anchors the source midpoint to project beat 5. Running `previewWarp` again on a committed result updates the `midpoint` ID.
+- `warp` sets a six-second output span for the four-second take, requests a pitch shift of −3 semitones and anchors the source midpoint to project beat 5. Running `previewWarp` again on a committed result updates the `midpoint` ID.
 - The processing variants check the engine’s `describe()` catalog first. If a field is missing they stop before preview. Inspect `tools` for operation names and `inputSchema.properties` for supported fields.
 
 Use `client.convertTime({ clip: "lead:take", beat: 5 })` on the saved project to read `local_seconds`, absolute `source_seconds` and `source_frame` (null in this example without declared frames). In `WarpPoint` and `WarpEdit`, `source_seconds` is a distance from the playback start. For absolute coordinates use `beat` and `source_frame` in `warp_edit`. See [pitch, stretch and warp](guide.md) for ranges and edit conflicts.
@@ -130,6 +130,22 @@ const uses = await client.query("clips", { filter: { media_id: source.id } });
 if (uses.revision !== revision) throw new Error("Refresh the references");
 console.log(source, uses.items, await client.checkMedia(revision, source.id));
 ```
+
+Check `describe()` for `prepare_media` before using `client.prepareMedia(revision, options)`. Start the engine with `--media-dir` or the launcher with `-MediaDir` and the directory you authorize. Only request a load after reviewing the source. Pass its exact `path` from the query, optionally with a lowercase SHA-256 `fingerprint`. The missing example file is suitable for editing only.
+
+```js
+async function prepareReviewedSource(client, revision, { id, path }, fingerprint) {
+  const { tools } = await client.describe();
+  if (!tools.some(tool => tool.name === "prepare_media")) {
+    throw new Error("Media preparation unavailable");
+  }
+  return client.prepareMedia(revision, { action: "load", id, path, fingerprint });
+}
+```
+
+The reply includes `revision`, `id`, `prepared` and optionally `frames`, `sample_rate` and `fingerprint`. Release a source with `client.prepareMedia(revision, { action: "unload", id: source.id })`. These session operations stay outside transactions and undo history. Read `prepared` on the `media` query row. Another client can change it without advancing the revision. Use `editMedia(revision, { action: "relink", id: source.id, path })` to change the saved path for all uses, then query again.
+
+Each `clips` row reports `unsupported_processing` at the top level. An empty array means the basic path supports the edit. A list containing `pitch_shift`, `time_stretch` or `warp` identifies missing capabilities. Preview skips the clip and export is blocked. A prepared source or an installed plugin alone cannot establish Warp support. MIDI returns `null`. Treat omitted fields on older engines as unknown.
 
 In clip rows `media` and `media_id` are null for MIDI and `pattern` is null for media. In `get()` and preview projects the corresponding fields are omitted. Read `clip.media.source`, `offset_seconds` and `duration_seconds` for the source interval. Pass `track` and `clip: uid` to edit a placement. For example, `slip` takes an absolute source offset and preserves the timeline span. Use `offset_frames` or `duration_frames` in place of the corresponding seconds when the engine supports declared frame bounds. Envelope points use clip-local seconds and dB.
 

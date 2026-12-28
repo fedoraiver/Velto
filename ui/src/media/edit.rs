@@ -257,6 +257,7 @@ pub(crate) struct Editor {
     revision: u64,
     uids: Vec<String>,
     ticket: u64,
+    pub(super) relink: Option<String>,
     pub(super) change: Option<Change>,
     pub(super) preview: Option<Preview>,
 }
@@ -271,6 +272,7 @@ pub(super) enum Preview {
 impl Editor {
     pub fn cancel(&mut self) {
         self.uids.clear();
+        self.relink = None;
         self.change = None;
         self.preview = None;
     }

@@ -10,6 +10,7 @@ use velto_protocol::{
 };
 
 impl Editor {
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         ui: &mut Ui,
@@ -18,6 +19,7 @@ impl Editor {
         zh: bool,
         theme: &Theme,
         sensitivity: f32,
+        preparation: &mut super::Preparation,
     ) -> Option<Value> {
         let project = doc.project.as_ref()?;
         let first = *targets.first()?;
@@ -32,6 +34,7 @@ impl Editor {
         ui.strong(format!("{} · {id}", text("Media clip")))
             .on_hover_text(&first.clip.uid);
         let r = first.region;
+        let mut out = None;
         if !batch {
             let source = first.source(project);
             ui.add(
@@ -66,6 +69,35 @@ impl Editor {
                     r.edits.gain_db
                 ),
             );
+            if let Some(source) = source {
+                ui.push_id(("clip_source", doc.revision, &source.id), |ui| {
+                    if let Some(path) = &mut self.relink {
+                        ui.add(TextEdit::singleline(path).desired_width(f32::INFINITY));
+                        let cancel = ui
+                            .horizontal_wrapped(|ui| {
+                                #[cfg(windows)]
+                                super::browse(ui, doc, path, zh);
+                                out = super::relink(ui, doc, source, path, zh);
+                                ui.small_button(text("Cancel")).clicked()
+                            })
+                            .inner;
+                        if cancel {
+                            self.relink = None;
+                        }
+                    } else {
+                        ui.add(Label::new(&source.path).truncate())
+                            .on_hover_text(&source.path);
+                        out = preparation.source(ui, doc, source, zh);
+                        if ui.small_button(text("Relink…")).clicked() {
+                            self.relink = Some(source.path.clone());
+                        }
+                    }
+                });
+            }
+            preparation.processing(ui, doc.revision, &first.clip.uid, zh);
+            if self.relink.is_some() {
+                return out;
+            }
         }
 
         let draft = self
@@ -110,7 +142,6 @@ impl Editor {
         } else if ready {
             ui.colored_label(theme.accent, text("Preview valid · one undo step"));
         }
-        let mut out = None;
         ui.horizontal_wrapped(|ui| {
             let label = if batch && !ready { "Preview" } else { "Apply" };
             if ui

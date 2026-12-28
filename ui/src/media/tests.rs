@@ -9,6 +9,8 @@ use velto_protocol::{
     parameters::Curve,
 };
 
+mod preparation;
+
 pub(crate) fn document() -> (Document, Status) {
     let (mut doc, status) = crate::arrangement::tests::document();
     let p = doc.project.as_mut().unwrap();
@@ -335,7 +337,15 @@ fn inspector_clicker<'a>(
                 ..Default::default()
             },
             |ui| {
-                request = editor.draw(ui, doc, items, false, &crate::theme::Theme::default(), 1.);
+                request = editor.draw(
+                    ui,
+                    doc,
+                    items,
+                    false,
+                    &crate::theme::Theme::default(),
+                    1.,
+                    &mut Default::default(),
+                );
             },
         );
         output.textures_delta.clear();
@@ -466,7 +476,11 @@ fn browser_links_and_places_once_and_rejects_stale_checks() {
     let mut browser = Browser::default();
     let ctx = Context::default();
     let mut output = ctx.run_ui(RawInput::default(), |ui| {
-        assert!(browser.draw(ui, &doc, &status, false).is_none());
+        assert!(
+            browser
+                .draw(ui, &doc, &status, false, &mut Default::default())
+                .is_none()
+        );
     });
     output.textures_delta.clear();
     assert!(browser.request(p, &status).is_none());
@@ -515,7 +529,7 @@ fn relink_requires_an_explicit_click_and_keeps_the_source_id() {
                 events,
                 ..Default::default()
             },
-            |ui| command = browser.draw(ui, &doc, &status, false),
+            |ui| command = browser.draw(ui, &doc, &status, false, &mut Default::default()),
         );
         output.textures_delta.clear();
         let pos = output.shapes.into_iter().find_map(|s| match s.shape {

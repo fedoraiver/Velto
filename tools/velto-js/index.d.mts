@@ -68,6 +68,21 @@ export interface MediaSource {
   frames?: number;
 }
 
+export type MediaPreparation =
+  | { action: "load"; id: string; path: string; fingerprint?: string }
+  | { action: "unload"; id: string; path?: never; fingerprint?: never };
+
+export interface MediaPreparationResult {
+  revision: number;
+  id: string;
+  prepared: boolean;
+  frames?: number;
+  sample_rate?: number;
+  fingerprint?: string;
+}
+
+export type ProcessingCapability = "pitch_shift" | "time_stretch" | "warp";
+
 export type FadeShape = "linear" | "equal_power" | "s_curve";
 
 export interface EnvelopePoint {
@@ -409,7 +424,8 @@ export interface Action {
 }
 
 export interface Rows {
-  media: MediaSource;
+  /** Session state is absent on older engines and never part of the project. */
+  media: MediaSource & { prepared?: boolean };
   resources: {
     id: string; kind: string; name: string; version: string; versions: string[];
     size_bytes: number; protected: boolean; unused: boolean; users: number;
@@ -431,6 +447,8 @@ export interface Rows {
     /** Half-open source frame interval. Older engines omit this column. */
     source_frames?: { start: number; end: number } | null;
     output_seconds?: number | null;
+    /** Empty for supported media, null for MIDI. Older engines omit this column. */
+    unsupported_processing?: ProcessingCapability[] | null;
   };
   patterns: { id: string; line: number };
   notes: Note & { track: string; clip: string; clip_uid: string; pattern: string; project_start: number };
@@ -706,6 +724,8 @@ export interface VeltoClient {
   }): Promise<Session>;
   protectResource(revision: number, id: string, value: boolean): Promise<Session>;
   checkMedia(revision: number, id?: string): Promise<MediaCheck>;
+  /** Load with the exact project path and optional lowercase SHA-256, or unload by ID. */
+  prepareMedia(revision: number, options: MediaPreparation): Promise<MediaPreparationResult>;
   editMedia(revision: number, options: MediaEdit): Promise<Session>;
   editClip(revision: number, options: ClipEdit): Promise<Session>;
   convertTime(position: TimePosition): Promise<{
