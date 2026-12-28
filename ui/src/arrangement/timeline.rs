@@ -22,7 +22,6 @@ pub(super) struct Geometry {
     pub row: f32,
     pub keep_center: bool,
     pub length: f64,
-    pub bar: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -41,7 +40,6 @@ pub(super) struct Timeline {
     pub body: Rect,
     pub row: f32,
     pub length: f64,
-    pub bar: f64,
     pub scale: f32,
     pub hover: Option<Pos2>,
     pub gesture: Option<Gesture>,
@@ -116,7 +114,6 @@ impl View {
             rows,
             keep_center,
             length,
-            bar,
             footer,
         } = geometry;
         let (outer, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
@@ -236,7 +233,6 @@ impl View {
             body,
             row,
             length,
-            bar: bar as f64,
             scale: new_scale,
             origin: body.min - self.offset,
             hover,
@@ -278,10 +274,8 @@ impl Timeline {
         }
     }
 
-    pub fn curve_ruler(&self, pattern: Option<f64>) -> crate::curves::Ruler {
-        let start = pattern.unwrap_or_default();
+    pub fn curve_ruler(&self, start: f64) -> crate::curves::Ruler {
         crate::curves::Ruler {
-            pattern,
             left: self.body.left(),
             right: self.body.right(),
             visible: velto_protocol::BeatRange {
@@ -402,23 +396,17 @@ impl Timeline {
         ));
     }
 
-    pub fn ruler(&self, theme: &Theme, project: Option<&velto_protocol::Project>) {
+    pub fn ruler(&self, theme: &Theme, project: &velto_protocol::Project, origin: f64) {
         let top = self.body.top() - 22.;
         let p = self.p.with_clip_rect(Rect::from_min_max(
             pos2(self.body.left(), top),
             self.view.max,
         ));
         use crate::beat_grid::{Meter, Tick};
-        let meter = project.map_or(
-            Meter::Pattern {
-                origin: 0.,
-                beats: self.bar,
-            },
-            Meter::Project,
-        );
+        let meter = Meter::Project(project);
         let visible = velto_protocol::BeatRange {
-            start: self.beat(self.body.left()),
-            end: self.beat(self.body.right()),
+            start: origin + self.beat(self.body.left()),
+            end: origin + self.beat(self.body.right()),
         };
         let mut next_label = self.body.left();
         meter.ticks(
@@ -427,20 +415,39 @@ impl Timeline {
             self.division,
             &theme.canvas,
             |beat, tick| {
-                let x = self.x(beat);
+                let x = self.x(beat - origin);
                 if let Tick::Bar(bar) = tick {
                     p.vline(x, top..=self.body.top(), (1., theme.line));
                     if x >= next_label {
                         let font = theme.font_id(crate::theme::TextRole::Unit);
+                        let label = if bar == 1
+                            || project
+                                .time_map
+                                .meters
+                                .binary_search_by_key(&bar, |m| m.bar)
+                                .is_ok()
+                        {
+                            let (n, d) = project.meter_at(beat);
+                            format!("{bar}  {n}/{d}")
+                        } else {
+                            bar.to_string()
+                        };
                         let bounds = p.text(
                             pos2(x + 5., top + 11.),
                             Align2::LEFT_CENTER,
-                            bar,
+                            label,
                             font,
                             theme.muted,
                         );
                         next_label = bounds.right() + 8.;
                     }
+                } else if matches!(tick, Tick::Group | Tick::Accent) {
+                    let color = if tick == Tick::Accent {
+                        theme.accent
+                    } else {
+                        theme.muted
+                    };
+                    p.vline(x, self.body.top() - 9. ..=self.body.top(), (1.5, color));
                 } else if tick == Tick::Beat {
                     p.vline(x, self.body.top() - 4. ..=self.body.top(), (1., theme.line));
                 }

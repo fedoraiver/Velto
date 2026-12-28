@@ -247,6 +247,10 @@ class Client {
     return this.#request("convert_time", position);
   }
 
+  editTimeMap(revision, options) {
+    return this.#request("edit_time_map", { ...options, revision });
+  }
+
   previewCurveImport(request) {
     return this.#request("preview_curve_import", request);
   }

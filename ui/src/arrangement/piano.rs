@@ -196,7 +196,6 @@ impl Canvas {
             row: theme.piano_row.clamp(10., 30.),
             keep_center: true,
             length: clip.length,
-            bar: doc.project.as_ref()?.meter.0,
         };
         let t = ui
             .push_id("piano", |ui| {
@@ -224,8 +223,16 @@ impl Canvas {
             .as_ref()
             .filter(|(r, _)| *r == doc.revision)
             .map_or(&[][..], |(_, marks)| marks.as_slice());
-        self.curve_ruler = Some(t.curve_ruler(Some(clip.start)));
-        draw(&t, track, clip, ids, theme, zh, overlay);
+        self.curve_ruler = Some(t.curve_ruler(clip.start));
+        draw(
+            &t,
+            doc.project.as_ref()?,
+            (track, clip),
+            ids,
+            theme,
+            zh,
+            overlay,
+        );
         let mut result = t.transport(clip.start, status, theme);
         if let Some(pos) = t.hover {
             ui.set_cursor_icon(match hit(&t, clip, pos) {
@@ -665,8 +672,8 @@ fn preview_change(
 
 fn draw(
     t: &Timeline,
-    track: &Track,
-    clip: &Clip,
+    project: &velto_protocol::Project,
+    (track, clip): (&Track, &Clip),
     ids: &[usize],
     theme: &Theme,
     zh: bool,
@@ -742,7 +749,7 @@ fn draw(
             theme.muted,
         );
     }
-    t.ruler(theme, None);
+    t.ruler(theme, project, clip.start);
     // Paint behind real notes. Hit testing, marquee selection and velocity bars
     // always use the actual clip alone.
     let visible = BeatRange {

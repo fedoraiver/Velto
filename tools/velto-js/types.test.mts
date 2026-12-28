@@ -277,6 +277,13 @@ async function checkClient(client: VeltoClient) {
   edits.push({ op: "edit_routing", track: "keys", kind: "send", action: "add" });
   if (project && !project.id_persisted) edits.push({ op: "persist_project_id" });
   const time = await client.convertTime({ bar: 2, beat_in_bar: 1.5 });
+  const initial_meter = { meter: [7, 8], groups: [2, 2, 3], accents: [3, 2, 2] } as const;
+  await client.editTimeMap(time.revision, { initial_meter });
+  edits.push({ op: "edit_time_map", initial_meter, changes: [
+    { action: "add", id: "later", bar: 3, meter: time.meter, groups: time.groups, accents: time.accents },
+  ] });
+  // @ts-expect-error An edit needs an initial meter or point changes.
+  await client.editTimeMap(time.revision, {});
   await client.convertTime({ frame: time.frame, sample_rate: time.sample_rate });
   // @ts-expect-error Specify exactly one time coordinate.
   await client.convertTime({ beat: 1, seconds: 1 });

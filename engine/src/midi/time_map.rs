@@ -1,14 +1,42 @@
 use super::{Meta, Metadata, PPQ, TrackEvent, event};
-use crate::model::{Project, time_map::Curve};
+use crate::model::{
+    Project,
+    time_map::{Curve, Grouping},
+};
 
-pub(super) fn conductor(p: &Project, end: u32) -> Vec<TrackEvent<'_>> {
+// SMF has one regular click interval. Keep irregular groups and independent
+// accents in a versioned sequencer-specific message at the same tick.
+pub(super) const GROUP_TAG: &[u8] = b"\x7dVeltoGroups\x01";
+
+pub(super) fn conductor<'a>(
+    p: &'a Project,
+    end: u32,
+    arena: &'a midly::Arena,
+) -> Vec<TrackEvent<'a>> {
     let ppq = f64::from(PPQ);
     let tick = |q: f64| (q * ppq).round() as u32;
-    let signature = |(n, d): (u32, u32)| Meta::TimeSignature(n as u8, d.ilog2() as u8, 24, 8);
     let tempo = |micros: f64| Meta::Tempo((micros.round() as u32).into());
-    let mut events = vec![(0, signature(p.meter))];
+    let mut events = Vec::new();
+    let mut signature = |at, (n, d): (u32, u32), grouping: &Grouping| {
+        let accents = grouping.accent_lengths();
+        let unit = (96 / d) as u8;
+        let clocks = accents
+            .first()
+            .filter(|v| accents.iter().all(|x| x == *v))
+            .and_then(|v| unit.checked_mul(*v))
+            .unwrap_or(unit);
+        events.push((at, Meta::TimeSignature(n as u8, d.ilog2() as u8, clocks, 8)));
+        if !grouping.groups.is_empty() || !grouping.accents.is_empty() {
+            let mut data = GROUP_TAG.to_vec();
+            data.push(grouping.groups.len() as u8);
+            data.extend_from_slice(&grouping.groups);
+            data.extend_from_slice(&grouping.accents);
+            events.push((at, Meta::SequencerSpecific(arena.add(&data))));
+        }
+    };
+    signature(0, p.meter, &p.time_map.initial_grouping);
     for point in &p.time_map.meters {
-        events.push((tick(point.quarter), signature(point.meter)));
+        signature(tick(point.quarter), point.meter, &point.grouping);
     }
 
     // SMF only supports tempo steps. Use the exact elapsed time per slice,
@@ -61,7 +89,7 @@ mod tests {
         let mut micros = 0;
         let mut elapsed = 0.;
         let mut meters = Vec::new();
-        for msg in conductor(&p, 4800) {
+        for msg in conductor(&p, 4800, &midly::Arena::new()) {
             let delta = msg.delta.as_int();
             at += delta;
             elapsed += f64::from(delta) / f64::from(PPQ) * f64::from(micros) / 1e6;

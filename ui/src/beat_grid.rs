@@ -1,11 +1,13 @@
-//! The arrangement follows meter changes. Patterns and their embedded curves
-//! share a fixed local meter, even for placements starting between beats.
+//! Project views use absolute beats, including the piano roll and its curves.
+//! A standalone preview can also supply a fixed meter with a local origin.
 use crate::theme::{CanvasStyle, GridDetail};
-use velto_protocol::{BeatRange, Project};
+use velto_protocol::{BeatRange, Project, time_map::Grouping};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tick {
     Bar(u32),
+    Group,
+    Accent,
     Beat,
     Division,
 }
@@ -14,6 +16,8 @@ impl Tick {
     pub fn alpha(self) -> f32 {
         match self {
             Self::Bar(_) => 0.36,
+            Self::Group => 0.30,
+            Self::Accent => 0.32,
             Self::Beat => 0.22,
             Self::Division => 0.10,
         }
@@ -73,12 +77,21 @@ impl Meter<'_> {
                 visit(beat, Tick::Bar(bar));
             }
             if matches!(style.grid, GridDetail::Full | GridDetail::Beats) && scale >= spacing {
+                let grouping = match self {
+                    Self::Project(p) => Some(p.grouping_at(beat)),
+                    Self::Pattern { .. } => None,
+                };
                 let first = ((visible.start - beat) / step).ceil().max(1.) as usize;
                 let last = ((visible.end - beat).min(length) / step).ceil() as usize;
                 for i in first..last {
                     let offset = i as f64 * step;
                     let tick = if (offset - offset.round()).abs() < 1e-6 {
-                        Tick::Beat
+                        let index = offset.round() as u32;
+                        match grouping {
+                            Some(g) if Grouping::starts(g.accent_lengths(), index) => Tick::Accent,
+                            Some(g) if Grouping::starts(&g.groups, index) => Tick::Group,
+                            _ => Tick::Beat,
+                        }
                     } else {
                         Tick::Division
                     };

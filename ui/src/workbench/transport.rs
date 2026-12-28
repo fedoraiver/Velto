@@ -68,7 +68,7 @@ impl Item {
                     + 2. * spacing.button_padding.x
                     + 2.
             }
-            Self::Meter(label) => text(label, TextRole::Unit),
+            Self::Meter(label) => button(label),
             Self::Map => button(&tr(zh, "Time map")),
         }
     }
@@ -86,6 +86,12 @@ impl Studio {
             // The tap target must stay put when the estimate arrives.
             items.push(Item::Tap);
             items.push(Item::Tempo);
+            let (n, d) = p.meter_at(s.beat);
+            let mut label = format!("{n}/{d}");
+            if !p.time_map.tempos.is_empty() {
+                label.push_str(&format!("   {:.2} BPM", p.tempo_at(s.beat)));
+            }
+            items.push(Item::Meter(label));
             if self.tap.current(doc.revision).is_some() {
                 items.push(Item::Estimate);
             }
@@ -107,13 +113,7 @@ impl Studio {
             tr(zh, "Grid"),
             tr(zh, current)
         )));
-        if let Some(p) = &doc.project {
-            let (n, d) = p.meter_at(s.beat);
-            let mut label = format!("{n}/{d}");
-            if !p.time_map.tempos.is_empty() {
-                label.push_str(&format!("   {:.2} BPM", p.tempo_at(s.beat)));
-            }
-            items.push(Item::Meter(label));
+        if doc.project.is_some() {
             items.push(Item::Map);
         }
         let toolbar_start = items.len();
@@ -361,17 +361,36 @@ impl Studio {
                 }
             }
             Item::Meter(label) => {
-                let r = ui.label(
-                    RichText::new(label)
-                        .font(theme.font_id(TextRole::Unit))
-                        .color(theme.muted),
+                let p = doc.project.as_ref()?;
+                let name = t("Time signature");
+                let r = ui.add_enabled(
+                    editable,
+                    Control::new(theme, label).name(&name).id(id.with("meter")),
                 );
-                if doc
-                    .project
-                    .as_ref()
-                    .is_some_and(|p| !p.time_map.tempos.is_empty())
+                let mut hint = name;
+                let grouping = p.grouping_at(self.state.beat);
+                for (key, lengths) in [("Groups", &grouping.groups), ("Accents", &grouping.accents)]
                 {
-                    widgets::hint(r, t("Tempo at playhead"));
+                    if !lengths.is_empty() {
+                        hint.push_str(&format!(
+                            " · {} {}",
+                            t(key),
+                            velto_protocol::time_map::Grouping::lengths(lengths)
+                        ));
+                    }
+                }
+                if !p.time_map.tempos.is_empty() {
+                    hint.push_str(&format!(" · {}", t("Tempo at playhead")));
+                }
+                if widgets::hint(r, hint).clicked() {
+                    self.time_map = Some(crate::time_map::Editor::meter(
+                        doc.revision,
+                        p,
+                        self.state.beat,
+                    ));
+                    if popup {
+                        ui.close();
+                    }
                 }
             }
             Item::Map => {

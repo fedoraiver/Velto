@@ -1,8 +1,8 @@
 use super::{HashSet, Parsed, Project, Reader};
-use crate::model::time_map::Curve;
+use crate::model::time_map::{Curve, Grouping};
 
 impl Reader<'_> {
-    pub(super) fn meter(&mut self) -> Parsed<(u32, u32)> {
+    pub(super) fn meter(&mut self) -> Parsed<((u32, u32), Grouping)> {
         let (n, d) = self
             .word("time signature")?
             .split_once('/')
@@ -17,7 +17,17 @@ impl Reader<'_> {
             .ok()
             .filter(|d| [1, 2, 4, 8, 16].contains(d))
             .ok_or("The time signature denominator must be 1, 2, 4, 8 or 16.")?;
-        Ok((n, d))
+        let mut grouping = Grouping::default();
+        while self.more() {
+            let lengths = match self.word("meter option")? {
+                "groups" if grouping.groups.is_empty() => &mut grouping.groups,
+                "accents" if grouping.accents.is_empty() => &mut grouping.accents,
+                _ => return Err("Use groups and accents at most once per meter.".into()),
+            };
+            *lengths = Grouping::parse_lengths(self.word("group lengths")?)?;
+        }
+        grouping.validate(n)?;
+        Ok(((n, d), grouping))
     }
 }
 
@@ -32,7 +42,7 @@ struct Tempo {
 #[derive(Default)]
 pub(super) struct Points {
     ids: HashSet<String>,
-    meters: Vec<(u32, usize, String, (u32, u32))>,
+    meters: Vec<(u32, usize, String, ((u32, u32), Grouping))>,
     tempos: Vec<Tempo>,
 }
 
@@ -74,9 +84,9 @@ impl Points {
     // Resolve bar-relative positions only after the entire meter map is known.
     pub(super) fn resolve(mut self, r: &mut Reader, p: &mut Project) -> Parsed<()> {
         self.meters.sort_by_key(|m| m.0);
-        for (bar, line, id, meter) in self.meters {
+        for (bar, line, id, (meter, grouping)) in self.meters {
             r.at = line;
-            p.push_meter(id, bar, meter)?;
+            p.push_grouped_meter(id, bar, meter, grouping)?;
         }
         self.tempos
             .sort_by(|a, b| a.at.0.cmp(&b.at.0).then_with(|| a.at.1.total_cmp(&b.at.1)));

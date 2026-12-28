@@ -657,9 +657,13 @@ impl Session {
                 let ids = self.pattern_ids()?;
                 self.arrange(e.revision, |p, s| edit::note_batch(p, s, &[e], &ids))?;
             }
-            EditTimeMap { revision, changes } => {
-                self.arrange(revision, |p, s| edit::time_map(p, s, changes))?
-            }
+            EditTimeMap {
+                revision,
+                initial_meter,
+                changes,
+            } => self.arrange(revision, |p, s| {
+                edit::time_map(p, s, initial_meter, changes)
+            })?,
             ConvertTime(query) => {
                 return time_map::convert(self.project()?, current, query).map_err(invalid);
             }

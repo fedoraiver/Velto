@@ -637,14 +637,18 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
             }
         }
     }
+    let (meter, initial_grouping) = meter.ok_or("Missing 'meter'.")?;
     let mut project = Project {
         id,
         id_persisted,
         title: title.ok_or("Missing 'title'.")?,
         tempo: tempo.ok_or("Missing 'tempo'.")?,
-        meter: meter.ok_or("Missing 'meter'.")?,
+        meter,
         bars: bars.ok_or("Missing 'bars'.")?,
-        time_map: Default::default(),
+        time_map: crate::model::time_map::TimeMap {
+            initial_grouping,
+            ..Default::default()
+        },
         curves: Default::default(),
         sections: Vec::new(),
         media: Vec::new(),

@@ -167,7 +167,9 @@ pub(super) fn convert(p: &Project, revision: u64, q: TimeQuery) -> Result<Value,
         return Err("Beat is outside the project.".into());
     }
     let (bar, beat_in_bar) = p.bar_position(beat);
+    let grouping = p.grouping_at(beat);
     let mut result = json!({"revision":revision,"beat":beat,"bar":bar,"beat_in_bar":beat_in_bar,
+        "groups":grouping.groups,"accents":grouping.accent_lengths(),
         "quarter":p.quarter_at(beat),"seconds":p.seconds_at(beat),"frame":p.frame_at(beat,hz),
         "sample_rate":rate,"tempo":p.tempo_at(beat),"meter":p.meter_at(beat)});
     if let Some(media) = placement {

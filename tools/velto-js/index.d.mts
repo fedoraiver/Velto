@@ -539,21 +539,36 @@ export type TimePosition = { sample_rate?: number } & (
     ))
 );
 
+export interface MeterGrouping {
+  groups: number[];
+  accents: number[];
+}
+
 export interface TimeMap {
-  meters: { id: string; bar: number; meter: [number, number]; beat: number; quarter: number }[];
+  initial_grouping: MeterGrouping;
+  meters: (MeterGrouping & { id: string; bar: number; meter: [number, number]; beat: number; quarter: number })[];
   tempos: { id: string; beat: number; tempo: number; curve: "step" | "linear";
             quarter: number; seconds: number }[];
 }
 
-export interface TimeChange {
+export interface MeterOptions {
+  meter: readonly [number, number];
+  groups?: readonly number[];
+  accents?: readonly number[];
+}
+
+export interface TimeChange extends Partial<MeterOptions> {
   id: string;
   action: "add" | "update" | "delete";
   bar?: number;
   beat_in_bar?: number;
   tempo?: number;
   curve?: "step" | "linear";
-  meter?: readonly [number, number];
 }
+
+export type TimeMapEdit =
+  | { initial_meter: MeterOptions; changes?: readonly TimeChange[] }
+  | { initial_meter?: MeterOptions; changes: readonly TimeChange[] };
 
 interface Arrangement {
   time_map: TimeMap;
@@ -888,7 +903,7 @@ export type Edit =
   | { op: "set_parameter"; address: string; value: ParameterValue; record_at?: number }
   | { op: "edit_automation"; address: string; action: "add" | "update" | "delete";
       point_id?: string; beat?: number; value?: number; curve?: "linear" | "hold" }
-  | { op: "edit_time_map"; changes: readonly TimeChange[] }
+  | ({ op: "edit_time_map" } & TimeMapEdit)
   | { op: "persist_project_id" }
   | { op: "set_track"; track: string; mute?: boolean; solo?: boolean; gain?: number; pan?: number }
   | {
@@ -998,9 +1013,11 @@ export interface VeltoClient {
   }): Promise<Session & { jobs: [number] }>;
   thawTrack(revision: number, track: string): Promise<Session>;
   editClip(revision: number, options: ClipEdit): Promise<Session>;
+  editTimeMap(revision: number, options: TimeMapEdit): Promise<Session>;
   convertTime(position: TimePosition): Promise<{
     revision: number; beat: number; bar: number; beat_in_bar: number; quarter: number;
     seconds: number; frame: number; sample_rate: number; tempo: number; meter: [number, number];
+    groups: number[]; accents: number[];
     clip?: string; local_seconds?: number; source_seconds?: number; source_frame?: number | null;
     source_sample_rate?: number | null;
   }>;

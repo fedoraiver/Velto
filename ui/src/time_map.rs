@@ -3,11 +3,13 @@ use crate::{Document, Studio, tr};
 use egui::*;
 use serde_json::{Value, json};
 use velto_protocol::{Project, time_map::Curve};
+mod meter;
+use meter::{MeterDraft, Quick};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Kind {
     Tempo { beat: f64, bpm: f64, linear: bool },
-    Meter(u32, u32),
+    Meter(MeterDraft),
 }
 
 struct Row {
@@ -23,9 +25,14 @@ impl Row {
         if self.removed {
             return self
                 .original
+                .as_ref()
                 .map(|_| json!({"action":"delete","id":self.id}));
         }
-        if self.original == Some((self.bar, self.kind)) {
+        if self
+            .original
+            .as_ref()
+            .is_some_and(|(bar, kind)| *bar == self.bar && kind == &self.kind)
+        {
             return None;
         }
         let action = if self.original.is_some() {
@@ -33,10 +40,10 @@ impl Row {
         } else {
             "add"
         };
-        let mut change = match self.kind {
+        let mut change = match &self.kind {
             Kind::Tempo { beat, bpm, linear } => json!({"beat_in_bar":beat,"tempo":bpm,
-                "curve": if linear {"linear"} else {"step"}}),
-            Kind::Meter(n, d) => json!({"meter":[n,d]}),
+                "curve": if *linear {"linear"} else {"step"}}),
+            Kind::Meter(meter) => meter.value()?,
         };
         change["action"] = action.into();
         change["bar"] = self.bar.into();
@@ -73,19 +80,7 @@ impl Row {
                         );
                         ui.checkbox(linear, t("Linear ramp"));
                     }
-                    Kind::Meter(n, d) => {
-                        ui.label(t("Time signature"));
-                        ui.add(DragValue::new(n).range(1..=32));
-                        ui.label("/");
-                        ComboBox::from_id_salt("denominator")
-                            .width(48.)
-                            .selected_text(d.to_string())
-                            .show_ui(ui, |ui| {
-                                for value in [1, 2, 4, 8, 16] {
-                                    ui.selectable_value(d, value, value.to_string());
-                                }
-                            });
-                    }
+                    Kind::Meter(meter) => meter.draw(ui, zh),
                 }
             });
             if ui
@@ -104,23 +99,38 @@ impl Row {
 
 pub(super) struct Editor {
     revision: u64,
+    initial: MeterDraft,
+    quick: Option<Quick>,
     rows: Vec<Row>,
 }
 
 impl Editor {
+    pub fn meter(revision: u64, p: &Project, cursor: f64) -> Self {
+        Self {
+            revision,
+            initial: MeterDraft::new(p.meter, &p.time_map.initial_grouping),
+            quick: Some(Quick::new(p, cursor)),
+            rows: vec![],
+        }
+    }
+
     pub fn new(revision: u64, p: &Project) -> Self {
         let mut rows = Vec::new();
         let mut existing = |id: &str, bar: u32, kind: Kind| {
             rows.push(Row {
                 id: id.into(),
                 bar,
-                kind,
+                kind: kind.clone(),
                 original: Some((bar, kind)),
                 removed: false,
             });
         };
         for m in &p.time_map.meters {
-            existing(&m.id, m.bar, Kind::Meter(m.meter.0, m.meter.1));
+            existing(
+                &m.id,
+                m.bar,
+                Kind::Meter(MeterDraft::new(m.meter, &m.grouping)),
+            );
         }
         for point in &p.time_map.tempos {
             let (bar, beat) = p.bar_position(point.beat);
@@ -135,20 +145,29 @@ impl Editor {
             );
         }
         rows.sort_by_key(|r| r.bar);
-        Self { revision, rows }
+        Self {
+            revision,
+            rows,
+            initial: MeterDraft::new(p.meter, &p.time_map.initial_grouping),
+            quick: None,
+        }
+    }
+
+    fn fresh_id<'a>(prefix: &str, ids: impl Iterator<Item = &'a str>) -> String {
+        let used = ids.collect::<std::collections::HashSet<_>>();
+        (1..)
+            .map(|i| format!("{prefix}{i}"))
+            .find(|id| !used.contains(id.as_str()))
+            .unwrap()
     }
 
     fn add(&mut self, p: &Project, cursor: f64, meter: bool) {
-        let used: std::collections::HashSet<_> = self.rows.iter().map(|r| r.id.as_str()).collect();
         let prefix = if meter { "meter" } else { "tempo" };
-        let id = (1..)
-            .map(|i| format!("{prefix}{i}"))
-            .find(|id| !used.contains(id.as_str()))
-            .unwrap();
+        let id = Self::fresh_id(prefix, self.rows.iter().map(|r| r.id.as_str()));
         let (mut bar, mut beat) = p.bar_position(cursor);
         let kind = if meter {
             bar = bar.clamp(2, p.bars);
-            Kind::Meter(3, 4)
+            Kind::Meter(MeterDraft::new((3, 4), &Default::default()))
         } else {
             if cursor == 0. {
                 bar = 2;
@@ -174,6 +193,21 @@ impl Editor {
 
     fn controls(&mut self, ui: &mut Ui, p: &Project, cursor: f64, zh: bool) -> Option<Value> {
         let t = |key| tr(zh, key);
+        ui.small(t(
+            "Enter groups like 2+2+3 for 7/8. Leave accents blank to follow groups.",
+        ));
+        let invalid = t("Each grouping must contain positive lengths adding up to the numerator.");
+        if let Some(quick) = &mut self.quick {
+            let result = quick.controls(ui, p, self.revision, zh);
+            if !quick.valid() {
+                ui.colored_label(ui.visuals().error_fg_color, invalid);
+            }
+            return result;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(t("Initial meter"));
+            self.initial.draw(ui, zh);
+        });
         ui.horizontal(|ui| {
             if ui.button(t("+ Tempo point")).clicked() {
                 self.add(p, cursor, false);
@@ -194,13 +228,26 @@ impl Editor {
                 }
             });
         ui.separator();
-        if ui.button(t("Apply time map")).clicked() {
+        let valid = self.initial.value().is_some()
+            && self
+                .rows
+                .iter()
+                .all(|r| r.removed || !matches!(&r.kind, Kind::Meter(m) if m.value().is_none()));
+        if !valid {
+            ui.colored_label(ui.visuals().error_fg_color, invalid);
+        }
+        if ui
+            .add_enabled(valid, Button::new(t("Apply time map")))
+            .clicked()
+        {
             let changes: Vec<_> = self.rows.iter().filter_map(Row::change).collect();
-            if !changes.is_empty() {
-                return Some(
-                    json!({"op":"edit_time_map","revision":self.revision,"changes":changes}),
-                );
+            let mut request =
+                json!({"op":"edit_time_map","revision":self.revision,"changes":changes});
+            if self.initial != MeterDraft::new(p.meter, &p.time_map.initial_grouping) {
+                request["initial_meter"] = self.initial.value()?;
             }
+            return (!changes.is_empty() || request.get("initial_meter").is_some())
+                .then_some(request);
         }
         None
     }
@@ -262,18 +309,25 @@ impl Studio {
         let zh = self.settings.zh;
         let mut open = true;
         let mut request = None;
-        Window::new(tr(zh, "Time map"))
+        let quick = editor.quick.is_some();
+        Window::new(tr(zh, if quick { "Time signature" } else { "Time map" }))
             .id(Id::new("time_map"))
             .open(&mut open)
-            .default_width(640.)
+            .default_width(if quick { 480. } else { 720. })
             .show(ctx, |ui| {
-                curve(ui, p, self.state.beat, zh);
+                if !quick {
+                    curve(ui, p, self.state.beat, zh);
+                }
                 if let Some(error) = &doc.error {
                     ui.label(error);
                 } else if doc.revision != editor.revision {
                     ui.label(tr(zh, "The project changed. Reload to discard this draft."));
                     if ui.button(tr(zh, "Reload time map")).clicked() {
-                        *editor = Editor::new(doc.revision, p);
+                        *editor = if quick {
+                            Editor::meter(doc.revision, p, self.state.beat)
+                        } else {
+                            Editor::new(doc.revision, p)
+                        };
                     }
                 } else {
                     request = editor.controls(ui, p, self.state.beat, zh);
@@ -282,7 +336,7 @@ impl Studio {
                     }
                 }
             });
-        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if !open {
             self.time_map = None;
         }
         request

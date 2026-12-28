@@ -412,7 +412,6 @@ impl Editor {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Ruler {
-    pub pattern: Option<f64>,
     pub left: f32,
     pub right: f32,
     pub visible: BeatRange,

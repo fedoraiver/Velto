@@ -111,7 +111,7 @@ impl Session {
         }
         let path = self.midi_path(path)?;
         let mut file = NamedTempFile::new_in(path.parent().unwrap()).map_err(io_error)?;
-        export::encode(self.project()?)
+        export::encode(self.project()?, &midly::Arena::new())
             .map_err(invalid)?
             .write_std(file.as_file_mut())
             .map_err(io_error)?;

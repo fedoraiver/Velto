@@ -536,7 +536,6 @@ impl Editor {
             let span = project.beats() / self.zoom;
             self.scroll = self.scroll.clamp(0., project.beats() - span);
             Ruler {
-                pattern: None,
                 left: available.left() + (available.width() * 0.15).clamp(70., 142.),
                 right: available.right() - 12.,
                 visible: BeatRange {
@@ -549,12 +548,7 @@ impl Editor {
             return None;
         }
         use crate::beat_grid::{Meter, Tick};
-        let meter = ruler
-            .pattern
-            .map_or(Meter::Project(project), |origin| Meter::Pattern {
-                origin,
-                beats: f64::from(project.meter.0),
-            });
+        let meter = Meter::Project(project);
         let mut ticks = Vec::new();
         meter.ticks(
             ruler.visible,
