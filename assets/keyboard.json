@@ -79,6 +79,12 @@
       "when": "windowFocus && !textInputFocus && !terminalFocus"
     },
     {
+      "id": "redo-alternate",
+      "key": "ctrl+y",
+      "command": "velto.redo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
       "id": "velto.add_track",
       "key": "ctrl+t",
       "command": "velto.add_track",

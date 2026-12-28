@@ -130,3 +130,39 @@ fn desktop_suspends_on_modal_stale_settings_and_disconnect_without_fallback() {
     s.saved = Some(s.desktop.clone());
     assert!(bindings(&ctx, &s, &q).is_empty());
 }
+
+#[test]
+fn editor_redo_uses_only_the_saved_bindings_after_reload() {
+    let (mut s, q) = fixture();
+    s.desktop = Default::default();
+    let ctx = Context::default();
+    let check = |s: &mut Studio, expected: &[&str]| {
+        s.desktop = crate::preferences::Desktop::load(json!(s.desktop)).unwrap();
+        s.saved = Some(s.desktop.clone());
+        let mut actual: Vec<_> = bindings(&ctx, s, &q)
+            .into_iter()
+            .filter(|binding| binding.action == History::Redo)
+            .map(|binding| binding.steps)
+            .collect();
+        let mut expected: Vec<_> = expected
+            .iter()
+            .map(|key| [stroke(key, false).unwrap(), 0, 0, 0, 0, 0, 0, 0])
+            .collect();
+        actual.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(actual, expected);
+    };
+    check(&mut s, &["ctrl+shift+z", "ctrl+y"]);
+    s.desktop.keys.retain(|key| key.key != "ctrl+y");
+    check(&mut s, &["ctrl+shift+z"]);
+    s.desktop
+        .keys
+        .iter_mut()
+        .find(|key| key.command == "velto.redo")
+        .unwrap()
+        .key = "alt+u".into();
+    check(&mut s, &["alt+u"]);
+    s.desktop.keys.clear();
+    check(&mut s, &[]);
+    assert!(bindings(&ctx, &s, &q).is_empty());
+}
