@@ -232,9 +232,13 @@ impl Studio {
     pub(super) fn header(&mut self, ui: &mut Ui, doc: &Document) -> Option<Action> {
         let zh = self.settings.zh;
         let t = |k: &str| tr(zh, k);
-        let theme = self.desktop.theme;
+        let theme = self.desktop.theme.base;
         let mut pending = None;
-        ui.label(RichText::new("Velto").size(17.).strong());
+        ui.label(
+            RichText::new("Velto")
+                .font(theme.font_id(theme::TextRole::Title))
+                .strong(),
+        );
         ui.add_space(6.);
         for (name, items) in [
             (
@@ -389,7 +393,7 @@ impl Studio {
     ) -> Option<Value> {
         let zh = self.settings.zh;
         let t = |s: &str| tr(zh, s);
-        let theme = self.desktop.theme;
+        let theme = self.desktop.theme.for_panel(Panel::Transport);
         let theme = &theme;
         let s = &self.state;
         let mut command = None;
@@ -433,15 +437,7 @@ impl Studio {
                             beat as usize,
                             (s.beat.fract() * 100.) as usize
                         );
-                        Frame::new()
-                            .fill(theme.bg)
-                            .inner_margin(Margin::symmetric(9, 4))
-                            .corner_radius(theme.radius)
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(at).monospace().size(16.).color(theme.accent),
-                                );
-                            });
+                        theme.timecode(ui, at);
                         if let Some(n) = widgets::number(
                             ui,
                             p.tempo,
@@ -664,7 +660,7 @@ impl Studio {
         request
     }
     pub(super) fn status_bar(&mut self, ui: &mut Ui, doc: &Document, port: u16) {
-        let t = self.desktop.theme;
+        let t = self.desktop.theme.base;
         let zh = self.settings.zh;
         if let Some(view) = self.views.first() {
             self.extensions

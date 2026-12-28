@@ -5,7 +5,7 @@ use crate::{
     extensions::{Extensions, Placement},
     keyboard,
     layout::{Panel, Workspace},
-    theme::Theme,
+    theme::{self, Appearance},
     tr,
 };
 use egui::*;
@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Desktop {
-    pub theme: Theme,
+    pub theme: Appearance,
     pub workspace: Workspace,
     pub panels: Library,
     pub layouts: BTreeMap<String, Workspace>,
@@ -27,6 +27,9 @@ pub struct Desktop {
     pub grid: f64,
     pub gestures: Gestures,
     pub sensitivity: f32,
+    // set_settings replaces desktop as a whole. Preserve other clients' fields.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 impl Default for Desktop {
     fn default() -> Self {
@@ -42,6 +45,7 @@ impl Default for Desktop {
             grid: 0.25,
             gestures: Default::default(),
             sensitivity: 1.,
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -81,8 +85,7 @@ pub struct Preferences {
     pub devices: crate::devices::Editor,
     page: usize,
     pub layout_name: String,
-    buffer: String,
-    message: String,
+    appearance: theme::Editor,
 }
 impl Preferences {
     pub fn layouts(&mut self, ui: &mut Ui, d: &mut Desktop) {
@@ -148,15 +151,26 @@ impl Preferences {
         let zh = self.zh;
         let t = |s: &str| tr(zh, s);
         let mut request = None;
-        egui::Window::new(t("Settings")).id(Id::new("preferences")).open(&mut open).collapsible(false).default_size(vec2(544.,430.)).min_width(420.).anchor(Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
-            ui.horizontal_wrapped(|ui|{
-                for (i,name) in ["General","Appearance","Keyboard & Layers","Toolbar","Mouse","Extensions","MIDI ports","Plug-ins","Audio devices"].iter().enumerate(){
-                    if ui.selectable_value(&mut self.page,i,t(name)).clicked() {self.keyboard.cancel();self.message.clear();}
-                }
-            });
-            ui.separator();
-            ScrollArea::vertical().id_salt(self.page).max_height((ctx.viewport_rect().height()-160.).clamp(160.,480.)).show(ui,|ui|{
+        let available = (ctx.viewport_rect().size() - vec2(36., 76.)).max(vec2(200., 100.));
+        egui::Window::new(t("Settings"))
+            .id(Id::new("preferences"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_size(vec2(560., 600.).min(available))
+            .min_width(420_f32.min(available.x))
+            .max_size(available)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+            ScrollArea::vertical().id_salt(self.page).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    for (i, name) in ["General", "Appearance", "Keyboard & Layers", "Toolbar", "Mouse", "Extensions", "MIDI ports", "Plug-ins", "Audio devices"].iter().enumerate() {
+                        if ui.selectable_value(&mut self.page, i, t(name)).clicked() {
+                            self.keyboard.cancel();
+                        }
+                    }
+                });
+                ui.separator();
                 match self.page {
                     0=>{
                         ui.horizontal(|ui|{
@@ -177,38 +191,7 @@ impl Preferences {
                         ui.label(t("Changes save automatically. Project edits go directly to disk."));
                         if ui.button(t("Reset workspace")).clicked(){d.workspace=Workspace::default();}
                     }
-                    1=>{
-                        let v=&mut d.theme;
-                        Grid::new("palette").num_columns(4).spacing(vec2(12.,5.)).show(ui,|ui|{
-                            for (i,(key,c)) in [
-                                ("Background",&mut v.bg),("Panel",&mut v.panel),("Control",&mut v.raised),("Divider",&mut v.line),
-                                ("Text",&mut v.text),("Secondary",&mut v.muted),("Accent",&mut v.accent),("Meter",&mut v.success),("Warning",&mut v.warning)
-                            ].into_iter().enumerate(){
-                                ui.label(t(key));ui.color_edit_button_srgba(c);if i%2==1{ui.end_row();}
-                            }
-                        });
-                        ui.separator();
-                        ui.add(Slider::new(&mut v.zoom_percent,crate::theme::ZOOM_PERCENT).suffix("%").text(t("Interface zoom")));
-                        ui.add(Slider::new(&mut v.font,10.0..=20.).text(t("Font size")));
-                        ui.add(Slider::new(&mut v.radius,0..=12).text(t("Corner radius")));
-                        ui.add(Slider::new(&mut v.padding,2.0..=12.).text(t("Spacing")));
-                        ui.add(Slider::new(&mut v.row,38.0..=152.).text(t("Track height")));
-                        ui.add(Slider::new(&mut v.piano_row,10.0..=30.).text(t("Piano row height")));ui.checkbox(&mut v.velocity_lane,t("Velocity lane"));ui.add(Slider::new(&mut v.strip,92.0..=190.).text(t("Mixer width")));
-                        ui.add(Slider::new(&mut v.fader,12.0..=40.).text(t("Fader width")));
-                        ui.horizontal(|ui|{
-                            if ui.button(t("Reset theme")).clicked(){*v=Theme::default();}
-                            if ui.button(t("Copy theme JSON")).clicked(){
-                                self.buffer=serde_json::to_string_pretty(&v).unwrap();ui.ctx().copy_text(self.buffer.clone());
-                            }
-                            if ui.button(t("Apply JSON")).clicked(){
-                                match serde_json::from_str::<Theme>(&self.buffer) {
-                                    Ok(mut theme)=>{theme.normalize();*v=theme;self.message.clear();}
-                                    Err(e)=>self.message=e.to_string()
-                                }
-                            }
-                        });
-                        ui.add(TextEdit::multiline(&mut self.buffer).code_editor().desired_rows(3).desired_width(f32::INFINITY).hint_text(t("Paste theme JSON")));
-                    }
+                    1=>self.appearance.draw(ui,&mut d.theme,&d.panels,zh),
                     2=>{
                         self.keyboard.destinations = self.ports.choices(project, zh);
                         self.keyboard.draw(ui,d,zh,extensions);
@@ -240,7 +223,6 @@ impl Preferences {
                         ui.add(Slider::new(&mut d.sensitivity,0.1..=4.).text(t("Drag sensitivity")));
                     }
                 }
-                if self.page==1&&!self.message.is_empty(){ui.colored_label(d.theme.warning,&self.message);}
             });
         });
         self.open = open;

@@ -42,6 +42,7 @@ fn tr(zh: bool, key: &str) -> String {
         let mut table = HashMap::new();
         for text in [
             include_str!("../../assets/locales/zh-CN.json"),
+            include_str!("../../assets/locales/theme.zh-CN.json"),
             include_str!("../../assets/locales/editor.zh-CN.json"),
             include_str!("../../assets/locales/canvas.zh-CN.json"),
             include_str!("../../assets/locales/steps.zh-CN.json"),
@@ -69,23 +70,7 @@ fn tr(zh: bool, key: &str) -> String {
 }
 
 fn style(ctx: &Context) {
-    let mut fonts = FontDefinitions::default();
-    if let Some(bytes) = [
-        "C:/Windows/Fonts/msyh.ttc",
-        "/System/Library/Fonts/PingFang.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    ]
-    .iter()
-    .find_map(|path| std::fs::read(path).ok())
-    {
-        fonts
-            .font_data
-            .insert("CJK".into(), FontData::from_owned(bytes).into());
-        for family in [FontFamily::Proportional, FontFamily::Monospace] {
-            fonts.families.entry(family).or_default().push("CJK".into());
-        }
-        ctx.set_fonts(fonts);
-    }
+    theme::install_fonts(ctx);
     theme::Theme::default().apply(ctx);
 }
 
@@ -139,9 +124,10 @@ impl eframe::App for Application {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let s = &mut self.studio;
         s.receive(&self.remote);
-        if s.applied != Some(s.desktop.theme) {
+        if s.applied != Some(s.desktop.theme.base) {
             s.desktop.theme.apply(ui.ctx());
-            s.applied = Some(s.desktop.theme);
+            ui.reset_style();
+            s.applied = Some(s.desktop.theme.base);
         }
         let request = CentralPanel::default()
             .frame(Frame::new().fill(s.desktop.theme.bg))
@@ -348,7 +334,7 @@ impl Studio {
         self.canvas.context_actions = self.extensions.context_actions(&self.desktop);
         self.canvas.gestures = self.desktop.gestures;
         let zh = self.settings.zh;
-        let t = self.desktop.theme;
+        let t = self.desktop.theme.base;
         let bounds = ui.available_rect_before_wrap();
         let mut work = bounds;
         work.min.y += 34.;
@@ -360,10 +346,14 @@ impl Studio {
         ui.painter().rect_filled(header, 0, t.panel);
         ui.painter().rect_filled(footer, 0, t.panel);
         let mut out = None;
-        let jobs =
-            self.desktop
-                .workspace
-                .draw(ui, work, &t, zh, &self.desktop.panels, &mut self.dock);
+        let jobs = self.desktop.workspace.draw(
+            ui,
+            work,
+            &self.desktop.theme,
+            zh,
+            &self.desktop.panels,
+            &mut self.dock,
+        );
         if let Some((p, r)) = &self.dock.tab
             && r.clicked()
         {
@@ -640,7 +630,12 @@ impl Studio {
         action: &mut Option<Action>,
     ) -> Option<Value> {
         let zh = self.settings.zh;
-        let t = self.desktop.theme;
+        let t = self.desktop.theme.for_panel(p);
+        if t != self.desktop.theme.base {
+            t.apply_style(ui.style_mut());
+            ui.painter()
+                .rect_filled(ui.available_rect_before_wrap(), 0, t.bg);
+        }
         let s = &self.state;
         let grid = self.desktop.grid;
         let sp = self.desktop.sensitivity;

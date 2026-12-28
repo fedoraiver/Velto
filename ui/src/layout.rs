@@ -1,5 +1,9 @@
 //! Dock tree independent of the native windows. A panel can occur in exactly one place.
-use crate::{custom_panels::Library, theme::Theme, tr};
+use crate::{
+    custom_panels::Library,
+    theme::{Appearance, Component, TextRole, Theme},
+    tr,
+};
 use egui::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -219,6 +223,7 @@ impl Node {
                 second.paint(ui, b, id.with(1), state);
             }
             Self::Group { tabs, active } => {
+                let t = &state.theme.for_panel(*active);
                 let slim = tabs == &[Transport];
                 let mut header = rect;
                 let mut body = rect;
@@ -235,7 +240,10 @@ impl Node {
                     id.with("tabs"),
                     Layout::left_to_right(Align::Center),
                 );
-                bar.painter().rect_filled(header, 0, t.panel);
+                let tab = t.component(Component::Tabs);
+                bar.painter().rect_filled(header, tab.radius, tab.fill);
+                bar.painter()
+                    .hline(header.x_range(), header.bottom() - 1., tab.stroke);
                 bar.spacing_mut().item_spacing.x = 1.;
                 if !slim {
                     bar.add_space(9.);
@@ -247,11 +255,9 @@ impl Node {
                         } else {
                             p.title(zh, state.library)
                         };
-                        let label = RichText::new(text).size(t.font).color(if p == *active {
-                            t.text
-                        } else {
-                            t.muted
-                        });
+                        let label = RichText::new(text)
+                            .font(t.font_id(TextRole::Parameter))
+                            .color(if p == *active { tab.text } else { t.muted });
                         let r = ui
                             .add(
                                 Button::new(label)
@@ -387,7 +393,7 @@ pub enum Op {
 }
 struct Render<'a> {
     library: &'a Library,
-    theme: &'a Theme,
+    theme: &'a Appearance,
     maximized: bool,
     zh: bool,
     jobs: Vec<(Panel, Rect)>,
@@ -613,7 +619,7 @@ impl Workspace {
         &mut self,
         ui: &mut Ui,
         rect: Rect,
-        theme: &Theme,
+        theme: &Appearance,
         zh: bool,
         library: &Library,
         state: &mut Interaction,
@@ -728,7 +734,7 @@ mod tests {
         let mut workspace = Workspace::default();
         let mut interaction = Interaction::default();
         let ctx = Context::default();
-        let theme = Theme::default();
+        let theme = Appearance::default();
         let viewport = Rect::from_min_size(Pos2::ZERO, vec2(1320., 840.));
         let mut frame = |events: Vec<Event>| {
             let mut output = ctx.run_ui(
