@@ -16,6 +16,8 @@ pub enum Event {
         tools: Option<Vec<Value>>,
         zh: bool,
         desktop: Value,
+        backups: velto_protocol::BackupSettings,
+        backup_error: Option<String>,
         recent: Vec<String>,
         file: String,
         error: Option<String>,
@@ -133,9 +135,19 @@ fn connected(
         let zh = result["settings"]["language"] == "zh";
         let error = result["settings_error"].as_str().map(str::to_string);
         let desktop = result["settings"]["desktop"].take();
+        let backups =
+            serde_json::from_value(result["settings"]["backups"].take()).unwrap_or_default();
+        let backup_error = result["backup_error"].as_str().map(str::to_string);
         let recent: Vec<String> =
             serde_json::from_value(result["settings"]["recent"].take()).unwrap_or_default();
-        let prefs = (zh, error.clone(), desktop.clone(), recent.clone());
+        let prefs = (
+            zh,
+            error.clone(),
+            desktop.clone(),
+            recent.clone(),
+            backups,
+            backup_error.clone(),
+        );
         if last_preferences.as_ref() != Some(&prefs) {
             let file = result["settings_file"]
                 .as_str()
@@ -147,6 +159,8 @@ fn connected(
                     tools: catalog.take(),
                     zh,
                     desktop,
+                    backups,
+                    backup_error,
                     recent,
                     file,
                     error,

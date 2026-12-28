@@ -272,11 +272,12 @@ pub enum Command {
         monitor: Option<bool>,
     },
     #[schemars(
-        description = "Update the interface language (en or zh) or replace the desktop preferences object."
+        description = "Update the interface language (en or zh), replace desktop preferences or replace local backups settings (enabled, interval_seconds, keep)."
     )]
     SetSettings {
         language: Option<crate::i18n::Lang>,
         desktop: Option<Value>,
+        backups: Option<crate::model::BackupSettings>,
     },
     #[schemars(
         description = "Open an existing .velto project in this session. Stops playback and clears selection and history. Relative paths use the current project directory."
@@ -290,6 +291,18 @@ pub enum Command {
         description = "Save a validated copy with a fresh project ID to a new .velto path without switching projects or overwriting files."
     )]
     SaveCopy { revision: u64, path: String },
+    #[schemars(
+        description = "List local automatic backups across projects, newest first, including the original file, project ID, revision and creation time in Unix milliseconds. No project changes."
+    )]
+    ListBackups {},
+    #[schemars(
+        description = "Recover a backup from list_backups to an unused .velto path with a fresh project ID. Supply the current session revision. Relative paths start in the current project folder. Keeps the current project and history open."
+    )]
+    RecoverBackup {
+        revision: u64,
+        id: String,
+        path: String,
+    },
     #[schemars(
         description = "Write the current temporary project ID into the version line in one undoable edit. An existing project ID is unchanged. Read project.id and project.id_persisted with get_context."
     )]

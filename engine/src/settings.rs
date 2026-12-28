@@ -2,6 +2,7 @@
 use crate::model::devices::AudioSettings;
 use crate::{
     i18n::Lang,
+    model::BackupSettings,
     reload::{self, Watcher},
 };
 use serde::{Deserialize, Serialize};
@@ -41,6 +42,8 @@ struct Settings {
     language: Lang,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     audio: Option<AudioSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backups: Option<BackupSettings>,
     #[serde(flatten)]
     other: BTreeMap<String, Value>,
 }
@@ -53,6 +56,7 @@ fn decode(text: &str) -> Result<Settings, String> {
     if let Some(audio) = &settings.audio {
         audio.validate()?;
     }
+    settings.backups.unwrap_or_default().validate()?;
     Ok(settings)
 }
 
@@ -173,11 +177,19 @@ impl SettingsStore {
     pub fn audio(&self) -> Option<&AudioSettings> {
         self.current.audio.as_ref()
     }
+    pub fn backups(&self) -> Option<BackupSettings> {
+        self.source
+            .as_ref()
+            .map(|_| self.current.backups.unwrap_or_default())
+    }
 
     pub fn describe(&self) -> Value {
         let mut public = json!({"language":self.current.language});
         if let Some(audio) = self.audio() {
             public["audio"] = json!(audio);
+        }
+        if let Some(backups) = self.current.backups {
+            public["backups"] = json!(backups);
         }
         for key in ["desktop", "recent"] {
             if let Some(v) = self.current.other.get(key) {
@@ -193,26 +205,28 @@ impl SettingsStore {
 
     #[cfg(test)]
     fn set_language(&mut self, language: Lang) -> Result<(), String> {
-        self.update(Some(language), None, None)
+        self.update(Some(language), None, None, None)
     }
     pub fn update(
         &mut self,
         language: Option<Lang>,
         desktop: Option<Value>,
+        backups: Option<BackupSettings>,
         paths: Option<[String; 2]>,
     ) -> Result<(), String> {
-        self.save(language, desktop, paths, None)
+        self.save(language, desktop, backups, paths, None)
     }
 
     pub fn configure_audio(&mut self, settings: AudioSettings) -> Result<(), String> {
         settings.validate()?;
-        self.save(None, None, None, Some(settings))
+        self.save(None, None, None, None, Some(settings))
     }
 
     fn save(
         &mut self,
         language: Option<Lang>,
         desktop: Option<Value>,
+        backups: Option<BackupSettings>,
         paths: Option<[String; 2]>,
         audio: Option<AudioSettings>,
     ) -> Result<(), String> {
@@ -227,6 +241,10 @@ impl SettingsStore {
         }
         if let Some(audio) = audio {
             settings.audio = Some(audio);
+        }
+        if let Some(backups) = backups {
+            backups.validate()?;
+            settings.backups = Some(backups);
         }
         if let Some(desktop) = desktop {
             if !desktop.is_object() {
@@ -314,7 +332,9 @@ mod tests {
             json!({"keys":[],"layers":[]}),
         ] {
             let mut store = SettingsStore::open(path.clone());
-            store.update(None, Some(desktop.clone()), None).unwrap();
+            store
+                .update(None, Some(desktop.clone()), None, None)
+                .unwrap();
             drop(store);
             let mut restored = SettingsStore::open(path.clone());
             assert_eq!(restored.desktop(), Some(&desktop));

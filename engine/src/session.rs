@@ -1,5 +1,7 @@
 #[path = "automation/mod.rs"]
 mod automation;
+#[path = "session/backups.rs"]
+mod backups;
 #[path = "session/curves.rs"]
 mod curves;
 #[path = "session/devices.rs"]
@@ -69,6 +71,7 @@ enum Change {
 pub struct Session {
     pub(crate) discovery: crate::plugins::Manager,
     settings: SettingsStore,
+    backups: backups::Scheduler,
     automation: automation::Runtime,
     export: exports::Queue,
     path: PathBuf,
@@ -102,6 +105,7 @@ impl Session {
         let mut session = Self {
             discovery: Default::default(),
             settings,
+            backups: Default::default(),
             automation: Default::default(),
             export: Default::default(),
             path,
@@ -143,6 +147,7 @@ impl Session {
         self.apply_audio_settings();
         self.poll_devices();
         self.poll_automation();
+        self.poll_backups(std::time::Instant::now());
         let Some(update) = self.watcher.poll() else {
             return;
         };
@@ -516,6 +521,10 @@ impl Session {
             SaveCopy { revision, path } => {
                 self.project_file(revision, path, files::Action::Copy)?
             }
+            ListBackups {} => return self.list_backups(),
+            RecoverBackup { revision, id, path } => {
+                return self.recover_backup(revision, &id, &path);
+            }
             PersistProjectId { revision } => {
                 self.arrange(revision, |p, s| Ok(identity::persist(p, s.to_owned())))?;
             }
@@ -524,12 +533,16 @@ impl Session {
             NewFromTemplate { revision, id, path } => {
                 self.project_file(revision, path, files::Action::Template(id))?
             }
-            SetSettings { language, desktop } => {
-                if language.is_none() && desktop.is_none() {
-                    return Err(invalid("Specify language or desktop"));
+            SetSettings {
+                language,
+                desktop,
+                backups,
+            } => {
+                if language.is_none() && desktop.is_none() && backups.is_none() {
+                    return Err(invalid("Specify language, desktop or backups"));
                 }
                 self.settings
-                    .update(language, desktop, None)
+                    .update(language, desktop, backups, None)
                     .map_err(|e| ("settings", e))?;
                 return Ok(self.settings.describe());
             }
@@ -564,6 +577,7 @@ impl Session {
                 result["midi_ports"] = json!(self.ports.status());
                 result["revision"] = json!(current);
                 result["status"] = json!(self.state);
+                result["backup_error"] = json!(self.backups.error);
                 result["document"] = json!(changed.then_some(&self.doc));
                 return Ok(result);
             }

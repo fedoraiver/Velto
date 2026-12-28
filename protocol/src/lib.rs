@@ -37,6 +37,45 @@ pub fn identifier(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BackupInfo {
+    pub id: String,
+    pub file: std::path::PathBuf,
+    pub project_id: String,
+    pub id_persisted: bool,
+    pub revision: u64,
+    pub created_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct BackupSettings {
+    pub enabled: bool,
+    #[schemars(range(min = 1, max = 86400))]
+    pub interval_seconds: u32,
+    #[schemars(range(min = 1, max = 100))]
+    pub keep: u16,
+}
+
+impl Default for BackupSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_seconds: 300,
+            keep: 10,
+        }
+    }
+}
+
+impl BackupSettings {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=86400).contains(&self.interval_seconds) || !(1..=100).contains(&self.keep) {
+            return Err("Use a backup interval of 1-86400 seconds and keep 1-100 copies.".into());
+        }
+        Ok(())
+    }
+}
+
 /// Shared by the command palette, CLI and MCP. The selected operation owns the tag.
 pub fn command(op: &str, mut args: Value) -> Result<Value, &'static str> {
     let fields = args.as_object_mut().ok_or("Expected a JSON object")?;

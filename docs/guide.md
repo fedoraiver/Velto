@@ -164,10 +164,12 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `list_audio_devices` | None | Scan device IDs, default rates and supported formats. |
 | `configure_audio` | `settings` | Replace local `settings.audio` preferences. A change stops active streams. |
 | `set_audio_input` | `armed, input?, track?, monitor?` | Arm the selected input on a track, change monitoring or disarm. |
-| `set_settings` | `language?, desktop?` | Set the language (`"en"` or `"zh"`), replace the desktop preferences object, or both. Returns the same fields as `get_settings`. |
+| `set_settings` | `language?, desktop?, backups?` | Set the language (`"en"` or `"zh"`), replace desktop preferences or replace the automatic backup policy. Returns the same fields as `get_settings`. |
 | `new_project` | `revision, path` | Create and switch to a new 16-bar project. |
 | `open_project` | `revision, path` | Validate and open an existing project for all connected clients. |
 | `save_copy` | `revision, path` | Save a validated copy with a fresh project ID and keep the current project open. |
+| `list_backups` | None | List local snapshots across projects, newest first. Each entry in `backups` has `id`, `file`, `project_id`, `id_persisted`, `revision` and `created_ms` (Unix milliseconds). |
+| `recover_backup` | `revision, id, path` | Write a verified copy with a new project ID. Returns the current revision and destination path. Keeps the active session and history unchanged. |
 | `persist_project_id` | `revision` | Save the current temporary ID in the header. Leave an existing ID unchanged. |
 | `save_template` | `revision, id` | Save the current project source under a new template name. |
 | `list_templates` | None | Return the sorted array of template IDs in `templates`. |
@@ -431,6 +433,16 @@ Use `keyboard.create_layer` and `keyboard.bind` to save local shortcuts. Use `ke
 
 The engine stores `project-<id>.velto-template` files in the `templates` directory beside the active settings file. Choose another settings directory for a separate collection. The engine never overwrites a template. If a name or destination is taken, choose another. A stale revision, a missing or invalid template, or a failed write leaves the current project open. Template files contain project text. The engine copies referenced [state resources](plugin-history.md) separately. Templates cannot grant permissions or launch scripts. Run any [trusted initialization action](automation.md) separately after creation.
 
+### Automatic backups and crash recovery
+
+1. After a crash, open any project with the same settings file. Even a project with a syntax error can show **File → Recover backup**. Select a saved version by file, age and revision, enter an unused path such as `recovered.velto` and choose **Save recovered copy**. Open the copy separately when ready. Recovery leaves the current project, Source draft, selection and undo history in place.
+2. In the API, use the backup `id` from `list_backups` and the **current session revision** from `get`. The backup revision identifies the saved version. Relative paths start in the active project folder. Choose an existing directory outside the backup store. Original paths, existing files, parent traversal, links and file streams are refused. Stale revisions return `conflict`. A damaged source or missing or corrupt resource prevents publication.
+3. **Settings → General → Automatic backups** controls the interval and number of copies. Select **Apply backup settings** to save. The equivalent `set_settings` argument is `{"backups":{"enabled":true,"interval_seconds":300,"keep":10}}`. These defaults apply when omitted. The interval accepts 1–86400 seconds and the count accepts 1–100. Disabling automatic backups leaves existing copies available.
+
+The engine schedules the first valid saved version on opening, then takes the latest changed version at each eligible interval. Rapid edits can fall between snapshots. Unsaved drafts, session state and trust decisions are excluded. An invalid project or settings file suspends new snapshots. Check `backup_error` in `get`, `sync` or `list_backups` after a failed attempt. The engine retries without adding an undo step.
+
+The settings path `settings.json` gives a sibling `settings.backups` directory. Keep this entire directory together. Each published copy includes the saved text and verified [plugin state resources](plugin-history.md), including unknown component and controller bytes. The engine publishes metadata last and ignores incomplete records. Retention applies to each original path and persisted project ID. Older projects without a saved ID use the path across restarts. Rotation removes old records and source files after a successful backup and leaves all shared blobs intact. Recovery loads no plugin or script. See [script permissions](automation.md).
+
 ### Project files, MIDI, and audio
 
 Relative paths in engine commands start in the current project's directory. Use `.velto` for projects, `.mid` or `.midi` for MIDI, and `.wav`, `.aiff` or `.aif` for audio. New files, copies, and exports require unused paths. Opening or creating a project switches the shared session, stops playback, and resets selection and undo history. Check the new path with `get`.
@@ -512,7 +524,7 @@ The MCP bridge reads and writes one JSON-RPC message per line. Include a string 
 - **Audio** uses the built-in synthesizer. Plugin hosting and audio recording are unavailable. Playback, live notes on internal tracks and monitoring open the selected output on demand. Check `status.devices` and `status.audio_error` for stream details and errors.
 - **[MIDI ports](midi-ports.md)** are optional. Use `-MidiPorts` for local approval, then `list_midi_ports`, `connect_midi_port`, `read_midi_events` and `disconnect_midi_port`.
 - **Project size** is limited to 4 MiB per file and 16 KiB per line. A project can hold up to 1,024 tracks and 20,000 clips. The source patterns and the expanded arrangement each have a limit of 100,000 notes.
-- **Persistence** covers the project text and a separate local settings file. Session state lives in memory, and external writers can still race the final file replacement as described above.
+- **Persistence** covers project text, referenced resources, automatic backups and local settings. Session state lives in memory, and external writers can still race the final file replacement as described above.
 
 ## Tests
 

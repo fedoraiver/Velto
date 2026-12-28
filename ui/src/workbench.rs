@@ -197,12 +197,16 @@ impl Studio {
                 );
             }
             New | Open | Copy | Export | ImportMidi | ExportMidi | SaveTemplate
-            | NewFromTemplate => {
+            | NewFromTemplate | RecoverBackup => {
                 self.file_action = Some(action);
                 self.file_path.clear();
-                self.template_revision = rev;
-                self.template_id.clear();
+                self.file_revision = rev;
+                self.file_id.clear();
                 self.template_ids = None;
+                self.backups = None;
+                if action == RecoverBackup {
+                    return Some(json!({"op":"list_backups"}));
+                }
                 if action == NewFromTemplate {
                     return Some(json!({"op":"list_templates"}));
                 }
@@ -244,6 +248,7 @@ impl Studio {
                     NewFromTemplate,
                     Open,
                     Copy,
+                    RecoverBackup,
                     SaveTemplate,
                     PersistProjectId,
                     ImportMidi,
@@ -539,6 +544,7 @@ impl Studio {
             NewFromTemplate => ("new_from_template", "velto"),
             SaveTemplate => ("save_template", ""),
             Copy => ("save_copy", "velto"),
+            RecoverBackup => ("recover_backup", "velto"),
             ImportMidi => ("import_midi", "mid"),
             ExportMidi => ("export_midi", "mid"),
             _ => return None,
@@ -549,7 +555,8 @@ impl Studio {
         let mut request = None;
         let template = matches!(a, SaveTemplate | NewFromTemplate);
         let dirty = (template || matches!(a, New | Open | ImportMidi)) && self.draft.dirty;
-        let stale = template && doc.revision != self.template_revision;
+        let needs_id = template || a == RecoverBackup;
+        let stale = needs_id && doc.revision != self.file_revision;
         let mut submitted = false;
         egui::Window::new(t(a.name()))
             .id(Id::new("files"))
@@ -559,6 +566,42 @@ impl Studio {
             .resizable(true)
             .default_width(512.)
             .show(ctx, |ui| {
+                if a == RecoverBackup {
+                    ui.label(t(
+                        "Recovery saves a new copy and keeps the current project open.",
+                    ));
+                    match &self.backups {
+                        None => {
+                            ui.spinner();
+                        }
+                        Some(entries) if entries.is_empty() => {
+                            ui.label(t("No backups available."));
+                        }
+                        Some(entries) => {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_millis() as u64;
+                            ScrollArea::vertical().max_height(180.).show(ui, |ui| {
+                                for entry in entries {
+                                    let minutes = now.saturating_sub(entry.created_ms) / 60_000;
+                                    let name = entry
+                                        .file
+                                        .file_name()
+                                        .unwrap_or_default()
+                                        .to_string_lossy();
+                                    let label = format!(
+                                        "{name}  ·  {minutes} {}  ·  #{}",
+                                        t("min ago"),
+                                        entry.revision
+                                    );
+                                    ui.selectable_value(&mut self.file_id, entry.id.clone(), label)
+                                        .on_hover_text(entry.file.display().to_string());
+                                }
+                            });
+                        }
+                    }
+                }
                 if a == NewFromTemplate {
                     match &self.template_ids {
                         None => {
@@ -570,7 +613,7 @@ impl Studio {
                         Some(ids) => {
                             ScrollArea::vertical().max_height(150.).show(ui, |ui| {
                                 for id in ids {
-                                    ui.selectable_value(&mut self.template_id, id.clone(), id);
+                                    ui.selectable_value(&mut self.file_id, id.clone(), id);
                                 }
                             });
                         }
@@ -583,7 +626,7 @@ impl Studio {
                 }));
                 ui.horizontal(|ui| {
                     if a == SaveTemplate {
-                        ui.text_edit_singleline(&mut self.template_id);
+                        ui.text_edit_singleline(&mut self.file_id);
                         return;
                     }
                     ui.add(
@@ -637,10 +680,11 @@ impl Studio {
                 let ready = !dirty
                     && !stale
                     && (a == SaveTemplate || !self.file_path.trim().is_empty())
-                    && (!template || !self.template_id.trim().is_empty());
+                    && (!needs_id || !self.file_id.trim().is_empty());
                 let submit = match a {
                     SaveTemplate => "Save template",
                     NewFromTemplate => "Create project",
+                    RecoverBackup => "Save recovered copy",
                     _ => a.name(),
                 };
                 if ui.add_enabled(ready, Button::new(t(submit))).clicked() {
@@ -648,8 +692,8 @@ impl Studio {
                     if a != SaveTemplate {
                         value["path"] = json!(self.file_path.trim());
                     }
-                    if template {
-                        value["id"] = json!(self.template_id.trim());
+                    if needs_id {
+                        value["id"] = json!(self.file_id.trim());
                     }
                     if a != ExportMidi {
                         value["revision"] = json!(doc.revision);
@@ -681,10 +725,16 @@ impl Studio {
             .or(doc.error.as_ref())
             .or(self.settings.error.as_ref())
             .or(self.state.devices.input_error.as_ref())
+            .or(self.settings.backup_error.as_ref())
             .or(self.state.audio_error.as_ref());
         let mut warning = error.is_some() || self.error;
         let message = if let Some(label) = self.extensions.pending_label("main", zh) {
             label
+        } else if let Some(e) = error
+            && !self.notice.is_empty()
+        {
+            // Recovery can succeed while the open document remains invalid.
+            format!("{}  ·  {e}", self.notice)
         } else if let Some(e) = error {
             e.clone()
         } else if !self.notice.is_empty() {

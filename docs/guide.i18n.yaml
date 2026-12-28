@@ -14,8 +14,8 @@
   en: a400f891756e2fe8
   zh: a344c6747461a790
 /velto/one-operation-across-three-clients/operation-reference:
-  en: e8943c774d196bb8
-  zh: 54db912edbb66fe6
+  en: 610752293c68d0e4
+  zh: 169fa5356cbb78bc
 /velto/one-operation-across-three-clients/project-identity:
   en: 167b677686585985
   zh: 4c4fa1ab74e74700
@@ -49,6 +49,9 @@
 /velto/one-operation-across-three-clients/project-templates:
   en: 5767b34136965302
   zh: af4d4ecb8e0a5802
+/velto/one-operation-across-three-clients/automatic-backups-and-crash-recovery:
+  en: 504fcb266b62c2b2
+  zh: 4262037128e3edf2
 /velto/one-operation-across-three-clients/project-files-midi-and-audio:
   en: 97044844cdd30322
   zh: 6489ae30649af339
@@ -62,8 +65,8 @@
   en: 31be5dc1b7644109
   zh: a607177b3060552d
 /velto/current-limits:
-  en: 8475b3459433d735
-  zh: da3ff59ebfe30444
+  en: 56521a6ad526c4fd
+  zh: 955992de9a239e7e
 /velto/tests:
   en: 9d0061a0093ca3ed
   zh: a57c535a0a8b723f

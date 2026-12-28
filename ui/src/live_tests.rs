@@ -98,6 +98,72 @@ fn press(
 }
 
 #[test]
+fn automatic_backup_settings_submit_only_the_local_policy() {
+    let mut studio = Studio {
+        doc: Some(Box::new(Document {
+            file: "draft.velto".into(),
+            revision: 41,
+            source: String::new(),
+            error: Some("Invalid project".into()),
+            project: None,
+        })),
+        ..Default::default()
+    };
+    let ctx = Context::default();
+    studio.settings.open = true;
+    assert!(click(&ctx, &mut studio, 0, "Automatic backups").is_none());
+    assert_eq!(
+        click(&ctx, &mut studio, 0, "Apply backup settings"),
+        Some(json!({
+            "op":"set_settings","backups":{"enabled":false,"keep":10,"interval_seconds":300}
+        }))
+    );
+}
+
+#[test]
+fn recovery_menu_uses_snapshot_ids_and_keeps_unsaved_drafts() {
+    let mut studio = Studio {
+        doc: Some(Box::new(Document {
+            file: "broken.velto".into(),
+            revision: 31,
+            source: "broken".into(),
+            error: Some("Invalid project".into()),
+            project: None,
+        })),
+        ..Default::default()
+    };
+    studio.draft.dirty = true;
+    let ctx = Context::default();
+    assert!(click(&ctx, &mut studio, 0, "File").is_none());
+    assert_eq!(
+        click(&ctx, &mut studio, 0, "Recover backup"),
+        Some(json!({"op":"list_backups"}))
+    );
+    studio.backups = Some(vec![velto_protocol::BackupInfo {
+        file: "saved.velto".into(),
+        project_id: "example".into(),
+        id: "0123456789abcdef0123456789abcdef".into(),
+        revision: 12,
+        id_persisted: true,
+        created_ms: u64::MAX,
+    }]);
+    assert!(click(&ctx, &mut studio, 0, "saved.velto  ·  0 min ago  ·  #12").is_none());
+    studio.file_path = "fresh.velto".into();
+    studio.file_revision = 30;
+    assert!(click(&ctx, &mut studio, 0, "Save recovered copy").is_none());
+    studio.file_revision = 31;
+    assert_eq!(
+        click(&ctx, &mut studio, 0, "Save recovered copy"),
+        Some(json!({
+            "op":"recover_backup","id":"0123456789abcdef0123456789abcdef",
+            "path":"fresh.velto", "revision":31
+        }))
+    );
+    assert!(studio.draft.dirty);
+    assert_eq!(studio.doc.unwrap().file, "broken.velto");
+}
+
+#[test]
 fn save_project_id_uses_the_visible_revision_and_guards_drafts() {
     let mut studio = Studio {
         doc: Some(Box::new(Document {
@@ -168,7 +234,7 @@ fn live_template_menu() {
     assert!(press(&ctx, &mut studio, port, Key::Escape, Modifiers::NONE).is_none());
     assert!(studio.file_action.is_none());
     assert!(menu(&mut studio, "Save as template").is_none());
-    studio.template_id = "Menu fixture".into();
+    studio.file_id = "Menu fixture".into();
     studio.draft.dirty = true;
     assert!(click(&ctx, &mut studio, port, "Save template").is_none());
     studio.draft.dirty = false;
@@ -185,10 +251,10 @@ fn live_template_menu() {
         remote.send(list).unwrap();
         wait_for(&mut studio, &remote, |s| s.template_ids.is_some());
         assert!(click(&ctx, &mut studio, port, "Menu fixture").is_none());
-        assert_eq!(studio.template_id, "Menu fixture");
+        assert_eq!(studio.file_id, "Menu fixture");
         studio.file_path = "menu.velto".into();
         if cancel {
-            studio.template_revision -= 1;
+            studio.file_revision -= 1;
             assert!(click(&ctx, &mut studio, port, "Create project").is_none());
             assert!(press(&ctx, &mut studio, port, Key::Escape, Modifiers::NONE).is_none());
             assert!(studio.file_action.is_none());

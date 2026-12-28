@@ -1,0 +1,420 @@
+use super::*;
+use crate::{plugin_state::Snapshot, session::plugin_history::Target};
+
+const TARGET: Target<'static> = Target {
+    instance: "opaque",
+    plugin: "unknown",
+    version: 73,
+};
+
+fn fixture() -> (tempfile::TempDir, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.velto");
+    let text = include_str!("../../../../examples/Sketch.velto")
+        .lines()
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    fs::write(&path, format!("// keep this comment\r\n{text}\r\n")).unwrap();
+    let s = Session::open(
+        path.canonicalize().unwrap(),
+        dir.path().join("prefs/test.json"),
+    );
+    (dir, s)
+}
+
+fn configure(s: &mut Session, enabled: bool, keep: u16) -> Outcome<Value> {
+    s.execute(Command::SetSettings {
+        language: None,
+        desktop: None,
+        backups: Some(BackupSettings {
+            enabled,
+            keep,
+            interval_seconds: 5,
+        }),
+    })
+}
+
+fn tick(s: &mut Session, now: Instant) -> Vec<Backup> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        s.poll_backups(now);
+        if s.backups.worker.is_none() {
+            return catalog(&s.backup_root()).unwrap();
+        }
+        assert!(Instant::now() < deadline, "Backup timed out");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn tempo(s: &mut Session, tempo: f64) {
+    s.execute(Command::SetTempo {
+        revision: s.doc.revision,
+        tempo,
+    })
+    .unwrap();
+}
+
+fn history(s: &Session) -> (u64, PathBuf, String, Vec<String>, Vec<String>) {
+    (
+        s.doc.revision,
+        s.path.clone(),
+        s.doc.source.clone(),
+        s.undo.clone(),
+        s.redo.clone(),
+    )
+}
+
+#[test]
+fn automatic_backups_coalesce_retain_and_resume_without_duplicate_copies() {
+    let (_dir, mut s) = fixture();
+    let now = Instant::now();
+    let before = history(&s);
+    assert!(configure(&mut s, true, 0).is_err());
+    configure(&mut s, false, 2).unwrap();
+    assert!(tick(&mut s, now).is_empty());
+    assert!(!s.backup_root().exists());
+    configure(&mut s, true, 2).unwrap();
+    let first = tick(&mut s, now).pop().unwrap();
+    assert_eq!(first.info.project_id, s.project().unwrap().id);
+    assert!(!first.info.id_persisted);
+    assert_eq!(history(&s), before);
+    tempo(&mut s, 123.);
+    tempo(&mut s, 124.);
+    assert_eq!(tick(&mut s, now + Duration::from_secs(4)).len(), 1);
+    let two = tick(&mut s, now + Duration::from_secs(5));
+    assert_eq!(two.len(), 2);
+    assert_eq!(two[0].source(&s.backup_root()).unwrap(), s.doc.source);
+    tempo(&mut s, 125.);
+    let kept = tick(&mut s, now + Duration::from_secs(10));
+    assert_eq!(kept.len(), 2);
+    assert!(!source_path(&s.backup_root(), &first.info.id).exists());
+    let mut reopened = Session::open(s.path.clone(), s.settings.path().to_owned());
+    assert_eq!(tick(&mut reopened, now), kept);
+    assert_eq!(reopened.settings.backups().unwrap().keep, 2);
+    reopened.external(Ok("invalid".into()));
+    assert_eq!(tick(&mut reopened, now + Duration::from_secs(30)), kept);
+    assert!(reopened.doc.error.is_some());
+}
+
+#[test]
+fn recovery_preserves_unknown_state_when_original_and_resources_are_gone() {
+    let (dir, mut s) = fixture();
+    s.execute(Command::PersistProjectId {
+        revision: s.doc.revision,
+    })
+    .unwrap();
+    let opaque = Snapshot {
+        component: vec![0, 255, 128, 0, 1],
+        controller: Some(vec![9, 0, 253]),
+    };
+    s.insert_plugin_state(s.doc.revision, TARGET, opaque.clone())
+        .unwrap();
+    let original = s.doc.source.clone();
+    let entry = tick(&mut s, Instant::now()).pop().unwrap();
+    assert!(entry.info.id_persisted);
+    let path = s.path.clone();
+    let config = s.settings.path().to_owned();
+    drop(s);
+    fs::rename(&path, dir.path().join("lost.velto")).unwrap();
+    fs::rename(
+        dir.path().join(".velto-resources"),
+        dir.path().join("lost-resources"),
+    )
+    .unwrap();
+    let other = dir.path().join("other.velto");
+    fs::write(&other, include_str!("../../../../examples/Sketch.velto")).unwrap();
+    let mut s = Session::open(other.canonicalize().unwrap(), config);
+    tempo(&mut s, 151.);
+    tempo(&mut s, 153.);
+    s.execute(Command::Undo {
+        revision: s.doc.revision,
+    })
+    .unwrap();
+    let before = history(&s);
+    let list = s.execute(Command::ListBackups {}).unwrap();
+    assert_eq!(list["backups"][0]["id"], entry.info.id);
+    assert!(
+        s.recover_backup(before.0, &entry.info.id, "original.velto")
+            .is_err()
+    );
+    assert!(!path.exists());
+    s.execute(Command::RecoverBackup {
+        revision: before.0,
+        id: entry.info.id,
+        path: "recovered.velto".into(),
+    })
+    .unwrap();
+    assert_eq!(before, history(&s));
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), before.2);
+    let mut copy = Session::open(
+        dir.path().join("recovered.velto"),
+        dir.path().join("isolated.json"),
+    );
+    let id = copy.project().unwrap().id.clone();
+    assert_ne!(id, entry.info.project_id);
+    assert_eq!(
+        copy.doc.source,
+        original.replacen(&entry.info.project_id, &id, 1)
+    );
+    assert_eq!(
+        copy.plugin_snapshot(copy.doc.revision, TARGET).unwrap(),
+        opaque
+    );
+    assert_eq!(
+        copy.edit_plugin_state(copy.doc.revision, TARGET, |_| Ok(()))
+            .unwrap_err()
+            .0,
+        "denied"
+    );
+    assert!(
+        copy.execute(Command::ListBackups {}).unwrap()["backups"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn corrupt_inputs_and_unsafe_destinations_never_publish_or_change_history() {
+    let (dir, mut s) = fixture();
+    let now = Instant::now();
+    configure(&mut s, true, 1).unwrap();
+    let first = tick(&mut s, now).pop().unwrap();
+    s.insert_plugin_state(
+        s.doc.revision,
+        TARGET,
+        Snapshot {
+            component: vec![1, 2],
+            controller: None,
+        },
+    )
+    .unwrap();
+    let key = plugin_state::resources::Resource::of(&[1, 2]).unwrap();
+    let blob = format!("{}.blob", key.to_string().rsplit(':').next().unwrap());
+    let original = dir.path().join(".velto-resources").join(&blob);
+    fs::write(&original, [1, 3]).unwrap();
+    let before = history(&s);
+    assert_eq!(tick(&mut s, now + Duration::from_secs(5)), [first]);
+    assert!(s.execute(Command::Get {}).unwrap()["backup_error"].is_string());
+    assert_eq!(history(&s), before);
+    fs::write(&original, [1, 2]).unwrap();
+    let backup = tick(&mut s, now + Duration::from_secs(10)).pop().unwrap();
+    assert!(s.backups.error.is_none());
+    let id = &backup.info.id;
+    let root = s.backup_root();
+    let orphan = source_path(&root, "00000000000000000000000000000000");
+    fs::write(&orphan, &s.doc.source).unwrap();
+    fs::write(record_path(&root, "11111111111111111111111111111111"), "{}").unwrap();
+    assert_eq!(catalog(&root).unwrap().len(), 1);
+    let r = s.doc.revision;
+    assert_eq!(
+        s.recover_backup(r - 1, id, "bad.velto").unwrap_err().0,
+        "conflict"
+    );
+    for bad in ["", "..", "../invalid", "C:stream", "not-an-id"] {
+        assert!(s.recover_backup(r, bad, "bad.velto").is_err());
+    }
+    fs::hard_link(&s.path, dir.path().join("alias.velto")).unwrap();
+    for path in [
+        "original.velto",
+        "./alias.velto",
+        "bad.txt",
+        "../bad.velto",
+        "prefs/../bad.velto",
+        "original.velto:bad.velto",
+        "prefs/test.backups/bad.velto",
+    ] {
+        assert!(s.recover_backup(r, id, path).is_err(), "{path}");
+    }
+    fs::write(root.join(".velto-resources").join(blob), [9, 9]).unwrap();
+    assert_eq!(s.recover_backup(r, id, "bad.velto").unwrap_err().0, "io");
+    fs::write(source_path(&root, id), s.doc.source.replace("108", "109")).unwrap();
+    assert_eq!(
+        s.recover_backup(r, id, "bad.velto").unwrap_err().0,
+        "invalid"
+    );
+    assert!(!dir.path().join("bad.velto").exists());
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), before.2);
+    assert_eq!(history(&s), before);
+}
+
+#[test]
+fn retention_preserves_blobs_and_exposes_history_and_interrupted_copies() {
+    let (_dir, mut s) = fixture();
+    let now = Instant::now();
+    configure(&mut s, true, 1).unwrap();
+    s.insert_plugin_state(
+        s.doc.revision,
+        TARGET,
+        Snapshot {
+            component: vec![42],
+            controller: Some(Vec::new()),
+        },
+    )
+    .unwrap();
+    let protected = s.doc.source.clone();
+    tick(&mut s, now);
+    let root = s.backup_root();
+    s.execute(Command::Undo {
+        revision: s.doc.revision,
+    })
+    .unwrap();
+    let external = root.join("interrupted.velto-backup");
+    fs::write(&external, &protected).unwrap();
+    assert_eq!(tick(&mut s, now + Duration::from_secs(5)).len(), 1);
+    assert_eq!(
+        fs::read_dir(root.join(".velto-resources")).unwrap().count(),
+        2
+    );
+    let mut visited = Vec::new();
+    s.visit_recovery_sources(|path, source| {
+        if source == protected {
+            visited.push(path.to_path_buf());
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(visited, [s.path.clone(), external]);
+}
+
+#[test]
+fn an_unreadable_project_can_recover_an_external_save_without_switching() {
+    let (dir, mut s) = fixture();
+    let now = Instant::now();
+    let first = tick(&mut s, now).pop().unwrap();
+    let external = first
+        .source(&s.backup_root())
+        .unwrap()
+        .replace("tempo 108", "tempo 133");
+    fs::write(&s.path, &external).unwrap();
+    s.external(Ok(external.clone()));
+    assert_eq!(tick(&mut s, now + Duration::from_secs(299)), [first]);
+    let entries = tick(&mut s, now + Duration::from_secs(300));
+    assert_eq!(entries.len(), 2);
+    let id = &entries[0].info.id;
+    fs::rename(&s.path, dir.path().join("moved.velto")).unwrap();
+    s.external(s.read());
+    assert!(s.read_error.is_some());
+    let before = history(&s);
+    #[cfg(windows)]
+    for bad in [
+        "CON.velto",
+        "coM1.velto",
+        "original.velto:stream.velto",
+        r"C:other.velto",
+    ] {
+        assert_eq!(
+            s.recover_backup(before.0, id, bad).unwrap_err().0,
+            "invalid"
+        );
+    }
+    assert!(s.recover_backup(before.0, id, "original.velto").is_err());
+    s.recover_backup(before.0, id, "restored.velto").unwrap();
+    assert_eq!(history(&s), before);
+    assert!(!s.path.exists());
+    let restored = fs::read_to_string(dir.path().join("restored.velto")).unwrap();
+    assert_eq!(format::parse(&restored).unwrap().tempo, 133.);
+}
+
+#[test]
+fn only_explicit_script_permissions_allow_standalone_recovery() {
+    let (dir, mut s) = fixture();
+    let backup = tick(&mut s, Instant::now()).pop().unwrap();
+    let before = history(&s);
+    let source = r#"def run(ctx, id):
+    if ctx.trigger.id == "user.blind":
+        assert "backups" not in ctx
+    else:
+        assert ctx.backups[0].id == id
+    ctx.actions.invoke("velto.recover_backup", id=id, path="script.velto")
+"#;
+    let entry = |name: &str, permissions: Value| {
+        json!({"id":format!("user.{name}"), "name":name, "description":"Request recovery",
+            "path":"recover.py","sha256":digest(source),"timeout_ms":30000,
+            "inputSchema":{"type":"object","properties":{"id":{"type":"string"}}},
+            "permissions":permissions})
+    };
+    let manifest = dir.path().join("approved.json");
+    fs::write(dir.path().join("recover.py"), source).unwrap();
+    fs::write(
+        &manifest,
+        json!({"actions":[
+            entry("blind", json!(["files.write","actions.invoke","project.read"])),
+            entry("read", json!(["backups.read","actions.invoke"])),
+            entry("noinvoke", json!(["backups.read","files.write"])),
+            entry("approved", json!(["backups.read","files.write","actions.invoke"]))
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    s.trust_actions(manifest).unwrap();
+    for (name, preview, code) in [
+        ("blind", false, "denied"),
+        ("read", false, "denied"),
+        ("noinvoke", false, "denied"),
+        ("approved", true, "invalid"),
+        ("approved", false, ""),
+    ] {
+        let job = s
+            .execute(
+                serde_json::from_value(json!({
+                    "op":"execute_action","id":format!("user.{name}"),"preview":preview,
+                    "arguments":{"id":backup.info.id}
+                }))
+                .unwrap(),
+            )
+            .unwrap()["job"]
+            .as_u64()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(35);
+        loop {
+            s.poll_automation();
+            let result = s
+                .execute(Command::GetActionsStatus {
+                    job: Some(job),
+                    origin: None,
+                })
+                .unwrap();
+            let task = &result["tasks"][0];
+            if task["state"] != "running" {
+                if code.is_empty() {
+                    assert_eq!(task["state"], "completed", "{task}");
+                } else {
+                    assert_eq!(task["code"], code, "{task}");
+                }
+                break;
+            }
+            assert!(Instant::now() < deadline, "{task}");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(dir.path().join("script.velto").exists(), code.is_empty());
+        assert_eq!(history(&s), before);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn links_cannot_redirect_the_store_or_recovery() {
+    use std::os::unix::fs::symlink;
+    let (dir, mut s) = fixture();
+    let now = Instant::now();
+    let root = s.backup_root();
+    symlink(dir.path(), &root).unwrap();
+    assert!(s.list_backups().is_err());
+    fs::remove_file(&root).unwrap();
+    let entry = tick(&mut s, now).pop().unwrap();
+    let link = dir.path().join("link");
+    symlink(dir.path(), link).unwrap();
+    assert!(
+        s.recover_backup(s.doc.revision, &entry.info.id, "link/bad.velto")
+            .is_err()
+    );
+    let path = source_path(&root, &entry.info.id);
+    fs::remove_file(&path).unwrap();
+    symlink(&s.path, &path).unwrap();
+    assert!(
+        s.recover_backup(s.doc.revision, &entry.info.id, "bad.velto")
+            .is_err()
+    );
+    assert!(!dir.path().join("bad.velto").exists());
+}
