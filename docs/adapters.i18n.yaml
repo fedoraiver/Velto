@@ -20,5 +20,17 @@
   en: 83f4482fd6c3dffa
   zh: e39ff84b61a3571c
 /register-and-match-plugin-adapters/state-and-trust-boundaries:
-  en: ae3d27c0f2c313d7
-  zh: 065677ced0225dd2
+  en: 396064564df71375
+  zh: ce19777aa6cf6421
+/register-and-match-plugin-adapters/map-a-running-vst3-instance:
+  en: 4f80b7de76b28de6
+  zh: 39ecba3e1a55f341
+/register-and-match-plugin-adapters/map-a-running-vst3-instance/try-the-mapping-without-a-plugin:
+  en: 7a4bf34df4717bf6
+  zh: 98d1dc34c15b2988
+/register-and-match-plugin-adapters/map-a-running-vst3-instance/author-and-approve-a-mapping:
+  en: d05fdca38fdebd12
+  zh: 677589987cfad818
+/register-and-match-plugin-adapters/map-a-running-vst3-instance/read-and-commit-a-change:
+  en: d6cc392daab3e56b
+  zh: e94e6c93a2c0efff

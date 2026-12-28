@@ -379,6 +379,10 @@ Use [instance chains](curve-links.md) for ordered, non-destructive stages, linke
 
 Use `brush` to combine a stroke with the input. With `set_link`, two lanes can share time positions or normalized values. Use `bind_note` to follow the onset and length of a note occurrence by ID. In project text, `note OCCURRENCE_ID` replaces the start and length, and `link time DRIVER` or `link value DRIVER` goes before the stages.
 
+### Mapped VST3 parameters
+
+Follow the [host adapter example](adapters.md) to register your range mapping and launch the engine with `--adapter-host store match.json sha256`. Approve the VST3 instance separately, query `parameters` and look for `value_source` equal to `host_controller`. Pass the returned address, including the current generation, to `get_parameter` or `set_parameter`. Values use the units you declared. One changed batch for one instance adds one undo step. Query again after a host restart.
+
 ### Offline plugin parameters
 
 Open **Inspector → Plug-in devices → Parameters** on a bound instance. You can also expand an unplaced bound state. Drag a number or type it, select an enum option, toggle a switch or edit text or curve points and choose **Apply**. Each changed gesture submits one revision-checked edit. A [custom panel](studio.md) can use the same controls on a placed device.

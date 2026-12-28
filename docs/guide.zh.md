@@ -379,6 +379,10 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 
 用 `brush` 将笔画与输入合并。用 `set_link` 让两栏共享时间位置或归一化数值。用 `bind_note` 按音符实例 ID 跟随其起点和时长。在工程文本中，用 `note OCCURRENCE_ID` 代替起始拍和时长，在各变换前写入 `link time DRIVER` 或 `link value DRIVER`。
 
+### 映射 VST3 参数
+
+按[宿主适配器示例](adapters.zh.md)注册自编的范围映射，在启动引擎时传入 `--adapter-host store match.json sha256`。另行批准启动对应的 VST3 实例后，查询 `parameters`，选用 `value_source` 为 `host_controller` 的行。将含当前代次的地址原样传给 `get_parameter` 或 `set_parameter`。映射值使用清单声明的单位。每批修改只涉及一个实例并共用一步撤销。重新启动宿主后请重新查询地址。
+
 ### 离线插件参数
 
 在已绑定的实例上打开**检查器 → 插件设备 → 参数**。也可以展开已绑定但未放置的状态。拖动或输入数值，选择枚举项，切换开关，或编辑文本和曲线点后选择**应用**。每次改变值的手势只提交一项编辑，并检查修订号。[自建面板](studio.zh.md)可为已放置的设备使用同一组控件。

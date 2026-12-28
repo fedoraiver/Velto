@@ -172,7 +172,7 @@ Each of the 1–1024 `parameters` needs a unique local `id` of 1–96 ASCII lett
 
 ## State and trust boundaries
 
-The caller retains the original opaque state, including unknown fields. `undoable` describes a capability. A future host must validate and restore snapshots and use the engine's single public `undo`/`redo` history, with one step per changed gesture or transaction. Registration, matching, scanning, readback, restoration, unchanged values, live performance and modulation create no project history. Undo and restoration never grant code or permissions.
+The caller retains the original opaque state, including unknown fields. `undoable` describes a capability. A host must validate and restore snapshots and use the engine's single public `undo`/`redo` history, with one step per changed gesture or transaction. Registration, matching, scanning, readback, restoration, unchanged values, live performance and modulation create no project history. Undo and restoration never grant code or permissions.
 
 The local manager locks the store, stages and rechecks the contents and atomically replaces `adapters.json`. It stores handler text as inert data and verifies its hash. Limits are 512 KiB per manifest, 256 KiB per handler, 128 adapters and 4 MiB for the encoded index. Hashes cannot prove authorship or protect against replacement of the entire store. After suspected tampering or an interrupted update, rebuild in a fresh directory from reviewed sources.
 
@@ -181,3 +181,79 @@ Run the offline checks without building Velto.
 ```powershell
 python -m unittest discover -s tools -p test_adapters.py -v
 ```
+
+## Map a running VST3 instance
+
+The [range example](../examples/adapters/host-range.json) is a user-editable manifest. Normalized ParamID 42 maps linearly to `trim` from −24 to +24 dB. ParamID 43 maps to `mix` from 0 to 100%. A controller value of 0.25 reads as −12 dB. Writing +6 dB requests 0.625. Use these labels only for parameters with the corresponding linear scale.
+
+### Try the mapping without a plugin
+
+From the repository root on Windows x64, run this focused test. It uses Python 3.10 or later to register and match the example in a temporary directory. A silent test worker exercises the private pipe, state checks, revocation and shared history. It contains no native loader or processing thread.
+
+```powershell
+cargo test --locked -j 1 -p velto-engine 'session::plugin_history::parameters::tests::hosted::' -- --test-threads=1
+```
+
+The following PowerShell blocks also work through match creation with the supplied fictional identity. Use a fresh store. A fictional match cannot bind a native device.
+
+```powershell
+$demo = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP "Velto-$([guid]::NewGuid())")).FullName
+$store = Join-Path $demo 'private'
+$tool = '.\tools\adapters.py'
+$manifest = Join-Path $demo 'adapter.json'
+Copy-Item -LiteralPath '.\examples\adapters\host-range.json' -Destination $manifest
+$module = 'fixture'
+$binary = 'a' * 64
+$instance = 'fx'
+$version = '1.2.3'
+```
+
+### Author and approve a mapping
+
+For real use, first inspect a separately approved [host](plugin-host.md) on a project copy. From the same instance in `list_plugin_hosts`, copy `module_id`, `fingerprint`, `instance` and `plugin_version` into the four variables above. Edit the copied manifest before inspection. Set a unique adapter ID and version, the exact Class ID, supported factory versions and the desired ParamIDs, ranges and units. Increment the adapter version and approve an update when changing an installed manifest.
+
+Use 1–64 distinct, readable `vst3` scalar controls with numeric bounds. The host requires continuous, visible, automatable standard parameters. Declare both `writable` and `undoable` for writes or set both to false for read-only access. Only `plugins.load` is accepted. No Python handler, private state field, window, MIDI, file or vendor endpoint runs through this interface.
+
+```powershell
+$review = python -I -S $tool inspect $manifest | ConvertFrom-Json
+$review | ConvertTo-Json -Depth 12
+```
+
+Review the complete declaration before granting access. Supply both module pins and take the digest from your own complete match.
+
+```powershell
+python -I -S $tool --root $store register $manifest --approve $review.sha256 --allow plugins.load
+if ($LASTEXITCODE -ne 0) { throw 'Registration failed' }
+$file = Join-Path $demo 'host.json'
+$target = @('--format', 'vst3', '--class-id', $review.manifest.target.class_id, '--version', $version, '--instance-id', $instance)
+python -I -S $tool --root $store match @target --module-id $module --fingerprint $binary | Set-Content -LiteralPath $file -Encoding utf8
+if ($LASTEXITCODE -ne 0) { throw 'Match failed' }
+Get-Content -LiteralPath $file
+$pin = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+```
+
+### Read and commit a change
+
+With the [rebuilt Windows x64 bridge](plugin-host.md), set `$project` to the path of your project copy containing the enabled, fingerprinted device. Use a free loopback port. Launch with the private store and match. [Discover](plugin-discovery.md) the module and approve the host separately. A project or client cannot grant either permission.
+
+```powershell
+$port = 47835
+.\target\debug\velto-engine.exe $project --settings (Join-Path $demo 'settings.json') --port $port --adapter-host $store $file $pin
+```
+
+In another terminal, substitute your instance ID, key and an in-range value. The example uses `fx` and `trim`. The Inspector, CLI, MCP and authorized actions share the returned address. Scripts need `project.read` and `plugins.read` for discovery or reads and `project.write` and `plugins.write` for edits and previews.
+
+```powershell
+$velto = '.\target\debug\velto.exe'
+$port = 47835
+$filter = @{entity='parameters'; filter=@{instance_id='fx'; value_source='host_controller'}}
+$page = $filter | ConvertTo-Json | & $velto --port $port query - | ConvertFrom-Json
+$row = $page.result.items | Where-Object address -like '*.trim'
+if (!$row.writable) { throw 'Check the approved mapping and state support' }
+$read = @{address=$row.address} | ConvertTo-Json | & $velto --port $port get_parameter - | ConvertFrom-Json
+@{address=$row.address; value=6; revision=$read.result.revision} | ConvertTo-Json | & $velto --port $port set_parameter -
+```
+
+- **Identity.** Use the exact address, for example `plugin:fx:host.7.trim`. The generation changes on restart. The engine checks the registration, module, fingerprint, class, factory version, instance, state version and running generation. A missing version, older bridge without the optional exports, unavailable registration or incompatible mapping leaves standard rows with `fallback: adapter_unavailable`. A stale write never switches to another address. Disable or revoke the registration to withdraw access. A valid external reload or project switch clears the binding.
+- **Values.** `value_source: host_controller` reads the current controller. `normalized_value` reports the underlying value. Mapped addresses reject beat reads, automation and recording. Standard `vst3_42` retains its startup and curve semantics. Without verified state history mapped controls are read-only.
+- **History.** Use `preview_transaction` and `transaction` for up to 128 scalar edits to one instance at one revision. The worker checks the live preimage, stages a zero-sample parameter flush on a separate instance from the approved factory and verifies both streams and all requested values. A preview leaves the live instance and project untouched. Commit restores the candidate to the running device and verifies controller values before replacing the project. A changed batch adds one undo step. A failed restore or final readback retires the group and preserves the previous project and history. Plugins that reject a flush, round values or fail deterministic state checks may reject writes. Real plugin compatibility remains unverified.
