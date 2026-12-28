@@ -483,6 +483,15 @@ impl Session {
         {
             transport.remove("devices");
         }
+        if !has(&info, "project.read")
+            && let Some(jobs) = ctx
+                .pointer_mut("/transport/exports")
+                .and_then(Value::as_array_mut)
+        {
+            for job in jobs.iter_mut().filter_map(Value::as_object_mut) {
+                job.remove("consolidation");
+            }
+        }
         if let Some(p) = &self.doc.project
             && has(&info, "project.read")
         {
@@ -586,6 +595,7 @@ impl Session {
                             | "velto.recover_backup"
                             | "velto.check_media"
                             | "velto.prepare_media"
+                            | "velto.consolidate"
                     )
                 )
             })
@@ -836,7 +846,7 @@ impl Session {
                             return Ok(());
                         }
                         "save_template" | "new_from_template" | "recover_backup"
-                        | "check_media" | "prepare_media" | "reuse_resource"
+                        | "check_media" | "prepare_media" | "consolidate" | "reuse_resource"
                         | "protect_resource" => {
                             if matches!(op, "reuse_resource" | "protect_resource")
                                 && (!has(&t.info, "actions.invoke") || t.status["preview"] == true)
@@ -858,12 +868,19 @@ impl Session {
                             }
                             let mut request =
                                 crate::model::command(op, arguments.clone()).map_err(invalid)?;
+                            if op == "consolidate"
+                                && request.get("revision").is_some_and(|r| r != revision)
+                            {
+                                return Err(super::conflict());
+                            }
                             request["revision"] = json!(revision);
                             let cmd = serde_json::from_value(request)
                                 .map_err(|e| invalid(e.to_string()))?;
                             let reply = self.command_events(cmd, &t.cause)?;
                             if matches!(op, "check_media" | "prepare_media") {
                                 t.status["media"] = reply;
+                            } else if op == "consolidate" {
+                                t.status["export_jobs"] = reply["jobs"].clone();
                             }
                             return Ok(());
                         }

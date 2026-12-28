@@ -83,7 +83,10 @@ impl<'a> Automation<'a> {
         let bounds = region
             .frame_range(&loaded.native)
             .ok_or("Invalid media interval.")?;
-        let source = &loaded.frames[bounds.start as usize..bounds.end as usize];
+        let source = loaded
+            .frames
+            .get(bounds.start as usize..bounds.end as usize)
+            .ok_or("Invalid media interval.")?;
         // Discrete direction changes select between two complete time maps.
         // Never reflect an already reversed absolute source coordinate.
         let alternate = direction.map(|_| {

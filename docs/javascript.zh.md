@@ -184,6 +184,14 @@ try {
 
 直接调用使用本机会话的权限。已注册的 Python 工作进程需要 `project.read` 读取素材源、`selection.read` 读取选区、`project.write` 提交编辑。调用 `velto.check_media` 需要 `media.read`、`project.read` 和 `actions.invoke` 三项权限。检查结果见已完成任务的 `media.items`。SDK 和 MCP 都不接受提交到引擎执行的 JavaScript 代码。
 
+要[合并片段](guide.zh.md)，先准备好素材，确认所选媒体片段都在同一轨道上且完整落在指定拍区间内。单独提交任务。稍后用返回的 ID 在 `(await client.get()).status.exports` 中查找该任务。读取 `consolidation.clip_uid` 前，请同时检查 `state` 和 `consolidation.committed_revision`。如果其他客户端保存了编辑，即使 WAV 已生成，`consolidation.error` 也可能报告替换错误。
+
+```js
+const { jobs: [jobId] } = await client.consolidate(revision, {
+  clips: ["voice:a", "voice:b"], start: 0, end: 8, path: "takes/joined.wav",
+});
+```
+
 ## 查看可用操作并跟踪任务
 
 `listActions()` 返回本机操作目录，包括未向 MCP 公开的操作。检查 `error` 了解清单加载错误，通过 `describeAction(id)` 查看 `inputSchema`、`when` 和权限。内置操作和宏直接返回操作结果。调用脚本时，第二个参数传入 `{ arguments, selection, revision }`，使用查询选区时获得的修订号。默认调用来源是 `node`。

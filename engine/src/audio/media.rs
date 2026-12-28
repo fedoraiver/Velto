@@ -67,7 +67,7 @@ impl<'a> Requirements<'a> {
         missing
     }
 
-    fn check(&self, clip: &Clip, region: &Region) -> Result<(), String> {
+    pub(crate) fn check(&self, clip: &Clip, region: &Region) -> Result<(), String> {
         let missing = self.missing(clip, region);
         if missing.is_empty() {
             return Ok(());
@@ -87,13 +87,6 @@ pub(crate) struct Loaded {
     frames: Vec<Stereo>,
 }
 
-impl Loaded {
-    fn window(&self, region: &Region) -> Option<&[Stereo]> {
-        let range = region.frame_range(&self.native)?;
-        self.frames.get(range.start as usize..range.end as usize)
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct Snapshot(HashMap<String, Arc<Loaded>>);
 
@@ -106,6 +99,17 @@ pub(crate) struct Pool {
 }
 
 impl Pool {
+    /// Metadata fixture for queue tests using a simulated worker only.
+    #[cfg(test)]
+    pub(crate) fn install_metadata(&mut self, source: Source) {
+        self.install(Arc::new(Loaded {
+            fingerprint: String::new(),
+            native: source.clone(),
+            declared: source,
+            frames: Vec::new(),
+        }));
+    }
+
     pub(crate) fn prepared(&self, id: &str) -> bool {
         self.current.0.contains_key(id)
     }
@@ -213,7 +217,8 @@ impl Snapshot {
             .0
             .get(id)
             .ok_or_else(|| format!("Media '{id}' is offline. Use prepare_media to load it."))?;
-        if loaded.window(region).is_none() {
+        // The native count comes from the decoded buffer, never the declaration.
+        if region.frame_range(&loaded.native).is_none() {
             return Err(format!(
                 "Media '{id}' has an empty or out-of-bounds source interval."
             ));

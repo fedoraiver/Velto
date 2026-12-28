@@ -106,7 +106,18 @@ pub(crate) fn write_hosted(
     let (mut project, states) = crate::format::parse_with_states(source)?;
     let mut workers = Hosts::default();
     let mut hosted = None;
-    if let Some(frozen) = frozen {
+    if let Some(selection) = &job.consolidation {
+        crate::media::isolate_clips(
+            &mut project,
+            &selection.clips,
+            job.start,
+            job.end,
+            job.sample_rate,
+        )?;
+        if frozen.is_some() {
+            return Err("Consolidation cannot use a hosted processor.".into());
+        }
+    } else if let Some(frozen) = frozen {
         let (hosts, plan) = frozen.prepare(&project, &states, job, progress.closed.clone())?;
         workers = hosts;
         project = plan.project.clone();

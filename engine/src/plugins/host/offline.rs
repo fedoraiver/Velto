@@ -272,6 +272,7 @@ mod tests {
             written: 0,
             path: "mix.wav".into(),
             error: None,
+            consolidation: None,
         };
         let cancelled = AtomicBool::new(false);
         let mut prompted = vec![];

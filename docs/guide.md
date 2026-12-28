@@ -216,6 +216,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `edit_media` | `revision, action, id, path?, duration_seconds?, frames?, sample_rate?` | Add or relink a file reference, or delete an unused reference. |
 | `check_media` | `revision, id?` | Check file metadata for one reference or all references. Returns `revision` and `items` with `id` and `state`. |
 | `prepare_media` | `revision, id, action, path?, fingerprint?` | Load or unload one read-only source for this session. Load requires its exact path inside a startup media directory. Returns `revision`, `id`, `prepared` and, on load, `frames`, `sample_rate` and `fingerprint`. |
+| `consolidate` | `revision, clips, start, end, path, sample_rate?` | Queue selected media clip UIDs as one WAV. Returns one ID in `jobs`. Check `status.exports[].consolidation` for the replacement result. |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?, media_id?, offset_seconds?, duration_seconds?, offset_frames?, duration_frames?, gain_db?, fade_in_seconds?, fade_out_seconds?, fade_in_shape?, fade_out_shape?, reverse?, envelope?, pitch_semitones?, stretch_ratio?, warp?, warp_edit?, other_clip?, shape?` | Add, update, duplicate, delete, trim or split a clip. Slip or crossfade media. Move or copy across tracks with `target_track`. Transpose MIDI clips in semitones. |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | Add, update, duplicate, delete, or quantize notes in one placement or the shared pattern. |
 | `preview_transaction` | `revision, edits` | Validate a batch and return its proposed `source` and `project` without saving. |
@@ -229,7 +230,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `export_wav` | `path` | Queue the whole mix at 48 kHz. |
 | `queue_exports` | `revision, outputs, start?, end?, sample_rate?, format?, bit_depth?, priority?, request_plugin_hosts?, tail_frames?` | Queue aligned [WAV or AIFF files](export-formats.md). Read the returned `jobs` IDs in request order. |
 | `cancel_export` | `job` | Cancel one pending job before the worker begins publishing its file. |
-| `retry_export` | `job, path?, priority?` | Retry a failed or cancelled job using the same ID, snapshot and range. |
+| `retry_export` | `job, path?, priority?` | Retry a failed or cancelled mix or stem using the same ID, snapshot and range. Submit a fresh request for consolidation. |
 | `import_midi` | `revision, path` | Replace the arrangement with MIDI notes, controls and the time map. Undo once to restore it. |
 | `import_midi_controls` | `revision, path, track, beat?, from_beat?, channel?` | Add control curves to an existing track in one undo step. Keep notes and timing. |
 | `export_midi` | `path` | Write all tracks to a new Standard MIDI File. |
@@ -596,6 +597,19 @@ Relative paths in engine commands start in the current project's directory. Use 
 - **MIDI export** writes format 1 at 480 ticks per quarter, including muted tracks. It uses `midi_channel` for imported notes and otherwise assigns channels in track order, skipping 10. Each control uses its own address. At one tick, releases precede controls and then note attacks. CC11 leaves onset velocity alone. Only a velocity curve changes the exported velocity. Tempo ramps become steps. Continuous control segments are sampled 32 times per quarter, with up to 500,000 samples and 20,000 output control events. MIDI stores messages, so reimport creates held points without the original curve links or handles.
 - **Audio export** defaults to stereo 16-bit WAV. Choose [format and bit depth](export-formats.md) per batch. Export runs without a playback device, preview click or loop. Keep the engine running until the queue finishes.
 - **Plugin exports.** If an audible route needs VST3, check **Request separate VST3 approval for each export** or send `queue_exports` from the local CLI with `request_plugin_hosts: true`. Approve each chain for each file and retry. Without a request the batch is rejected, including via `export_wav`. Live workers and editor gestures are excluded. Use **Tail (frames)** or `tail_frames` to append the same number of frames to every output, from zero by default to 30 seconds at the selected rate. Unprepared media on a required source blocks export.
+
+### Consolidate media clips
+
+Prepare each source, then select complete media placements on one track. In **Inspector → Media clip → Consolidate**, check the start and end beats, enter an unused WAV path and click **Queue consolidation**. Follow the job in **File → Export audio**. Choose an approved folder if you want to prepare the new file in this session.
+
+```json
+{"op":"consolidate","revision":7,"clips":["voice:a","voice:b"],"start":0,"end":8,"path":"takes/joined.wav"}
+```
+
+- **Selection.** Use distinct placement UIDs and an enclosing half-open beat range. The file includes gaps, overlaps and local clip edits. It excludes other placements, track processing, routing, mute, solo and master gain. Partial clips, offline sources, unsupported processing, unknown clip extensions and shared curve bindings on selected clips prevent submission. Normal transaction limits apply.
+- **Output.** Choose 44100, 48000 (default) or 96000 Hz. The new stereo 32-bit float WAV must fit the 256 MiB preparation limit. Use a new path without `..`. The engine keeps the original files and references. It never prepares the output automatically.
+- **Result.** Match the returned ID to `status.exports[].id`. Only `completed` confirms publication. A successful replacement sets `consolidation.committed_revision`, `media_id` and `clip_uid`. Load that new source explicitly with `prepare_media` before playback or export. One global undo restores all selected placements and leaves both versions on disk. If the revision or project file changed, the published WAV remains separate and `consolidation.error` explains why. Failed and cancelled jobs leave the edit intact. Use `cancel_export` before publication and submit a fresh selection to try again.
+- **Trusted scripts.** Invoke `velto.consolidate` alone, outside previews and transactions. It requires `actions.invoke`, `project.read`, `project.write`, `media.read`, `files.read`, `files.write` and `exports.write`. The script task returns `export_jobs`. The [JavaScript client](javascript.md) exposes the same operation.
 
 ### Export aligned stems and manage the queue
 

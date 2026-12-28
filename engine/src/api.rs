@@ -290,11 +290,22 @@ pub enum Command {
     )]
     QueueExports(ExportBatch),
     #[schemars(
+        description = "Consolidate prepared media clips by UID on one track. Supply the enclosing [start,end) in project beats and an unused WAV path. Queue a 32-bit float file before track processing (default 48000 Hz). After publication replace the selected placements in one undo step only if the revision still matches. Follow status.exports[].consolidation for the new IDs or a commit error. Original files are retained."
+    )]
+    Consolidate {
+        revision: u64,
+        clips: Vec<String>,
+        start: f64,
+        end: f64,
+        path: String,
+        sample_rate: Option<u32>,
+    },
+    #[schemars(
         description = "Cancel one queued or running audio export before publication. No undo."
     )]
     CancelExport { job: u64 },
     #[schemars(
-        description = "Requeue a failed or cancelled export with its original ID, snapshot, format and bit depth. Optionally change its path (relative to the original project, same format) or priority. VST3 attempts require a local GUI or CLI and fresh approval. No undo."
+        description = "Requeue a failed or cancelled export with its original ID, snapshot, format and bit depth. Optionally change its path (relative to the original project, same format) or priority. VST3 attempts require a local GUI or CLI and fresh approval. Consolidation requires a fresh request. No undo."
     )]
     RetryExport {
         job: u64,

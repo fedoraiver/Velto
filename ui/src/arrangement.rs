@@ -126,6 +126,10 @@ impl Canvas {
             return m
                 .targets(p)
                 .filter_map(|(track, clip, _)| crate::media::Target::new(track, clip))
+                .map(|mut target| {
+                    target.selection = Some(m.range);
+                    target
+                })
                 .collect();
         }
         selected(doc, status)

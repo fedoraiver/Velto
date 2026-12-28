@@ -25,6 +25,7 @@ pub(crate) struct Target<'a> {
     pub track: &'a Track,
     pub clip: &'a Clip,
     pub region: &'a Region,
+    pub selection: Option<BeatRange>,
 }
 
 impl<'a> Target<'a> {
@@ -33,6 +34,7 @@ impl<'a> Target<'a> {
             track,
             clip,
             region: clip.media.as_ref()?,
+            selection: None,
         })
     }
 
@@ -80,6 +82,10 @@ impl<'a> Target<'a> {
 
 #[derive(Clone, PartialEq)]
 pub(super) enum Change {
+    Consolidate {
+        range: BeatRange,
+        path: String,
+    },
     Gain(f64),
     Fade {
         incoming: bool,
@@ -116,6 +122,20 @@ pub(super) enum Change {
 }
 
 impl Change {
+    pub(super) fn consolidate(targets: &[Target<'_>]) -> Self {
+        let range = targets[0].selection.unwrap_or_else(|| {
+            targets.iter().fold(targets[0].span(), |mut range, t| {
+                range.start = range.start.min(t.clip.start);
+                range.end = range.end.max(t.span().end);
+                range
+            })
+        });
+        Self::Consolidate {
+            range,
+            path: String::new(),
+        }
+    }
+
     pub fn edits(
         &self,
         project: &Project,
@@ -146,6 +166,7 @@ impl Change {
             let region = target.region;
             let mut edit = target.edit("update");
             match self {
+                Consolidate { .. } => return Err("Submit consolidation separately."),
                 Gain(db) => edit["gain_db"] = json!(db),
                 Reverse(reverse) => edit["reverse"] = json!(reverse),
                 Fade {
@@ -255,6 +276,7 @@ impl Change {
 #[derive(Default)]
 pub(crate) struct Editor {
     revision: u64,
+    selection: Option<BeatRange>,
     uids: Vec<String>,
     ticket: u64,
     pub(super) relink: Option<String>,
@@ -278,7 +300,9 @@ impl Editor {
     }
 
     pub(super) fn focus(&mut self, revision: u64, targets: &[Target<'_>]) {
+        let selection = targets.first().and_then(|t| t.selection);
         if revision != self.revision
+            || selection != self.selection
             || !self
                 .uids
                 .iter()
@@ -287,11 +311,34 @@ impl Editor {
         {
             self.cancel();
             self.revision = revision;
+            self.selection = selection;
             self.uids.extend(targets.iter().map(|t| t.clip.uid.clone()));
         }
     }
 
     pub(super) fn prepare(&mut self, project: &Project, targets: &[Target<'_>]) -> Option<Value> {
+        if let Change::Consolidate { range, path } = self.change.as_ref()? {
+            if !range.within(project.beats())
+                || targets.iter().any(|t| {
+                    t.track.id != targets[0].track.id
+                        || (t.clip.start < range.start
+                            && !BeatRange::same_beat(t.clip.start, range.start))
+                        || (t.span().end > range.end
+                            && !BeatRange::same_beat(t.span().end, range.end))
+                })
+            {
+                self.fail("Include complete clips from one track.".into());
+                return None;
+            }
+            if !velto_protocol::ExportFormat::Wav.matches_path(std::path::Path::new(path.trim())) {
+                self.fail("Enter a new WAV path.".into());
+                return None;
+            }
+            let request = json!({"op":"consolidate","revision":self.revision,
+                "clips":self.uids,"start":range.start,"end":range.end,"path":path.trim()});
+            self.cancel();
+            return Some(request);
+        }
         let mut edits = match self.change.as_ref()?.edits(project, targets) {
             Ok(edits) => edits,
             Err(message) => {

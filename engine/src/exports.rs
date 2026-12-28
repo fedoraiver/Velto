@@ -7,8 +7,8 @@ use crate::{
     audio::media::Snapshot,
     audio::wav::{self, Progress},
     model::{
-        ExportFormat, ExportJob, ExportState::*, ExportStatus, MAX_EXPORT_JOBS as LIMIT,
-        default_export_bit_depth,
+        Consolidation, ExportFormat, ExportJob, ExportState::*, ExportStatus,
+        MAX_EXPORT_JOBS as LIMIT, default_export_bit_depth,
     },
     plugins::host::offline::{self, Frozen},
 };
@@ -20,6 +20,8 @@ use std::{
     thread::{Builder, JoinHandle},
 };
 
+#[path = "exports/consolidate.rs"]
+mod consolidate;
 #[cfg(test)]
 #[path = "exports/tests.rs"]
 mod tests;
@@ -131,6 +133,14 @@ impl Session {
     }
 
     pub(super) fn queue_exports(&mut self, batch: ExportBatch) -> Outcome<Value> {
+        self.enqueue(batch, None)
+    }
+
+    fn enqueue(
+        &mut self,
+        batch: ExportBatch,
+        mut consolidation: Option<Consolidation>,
+    ) -> Outcome<Value> {
         self.check(batch.revision)?;
         if let Some(error) = &self.doc.error {
             return Err(invalid(error));
@@ -146,7 +156,21 @@ impl Session {
         let frames = frames
             .checked_add(u64::from(batch.tail_frames))
             .ok_or_else(|| invalid("Export frame count overflow."))?;
-        FileSpec::new(batch.format, batch.bit_depth, frames).map_err(invalid)?;
+        let spec = FileSpec::new(batch.format, batch.bit_depth, frames).map_err(invalid)?;
+        let mut isolated;
+        let p = if let Some(selection) = &consolidation {
+            if spec.file_bytes() > crate::media::access::MAX_BYTES {
+                return Err(invalid(
+                    "Consolidated WAV exceeds the 256 MiB media preparation limit.",
+                ));
+            }
+            isolated = p.clone();
+            crate::media::isolate_clips(&mut isolated, &selection.clips, start, end, rate)
+                .map_err(invalid)?;
+            &isolated
+        } else {
+            p
+        };
         let mut paths: HashSet<_> = self
             .state
             .exports
@@ -164,7 +188,10 @@ impl Session {
         // Filesystem failures belong to individual attempts.
         let mut jobs = Vec::new();
         let mut media = Vec::new();
-        for output in batch.outputs {
+        for mut output in batch.outputs {
+            if consolidation.is_some() {
+                output.source = Some(p.tracks[0].id.clone());
+            }
             let path = destination(&self.doc.file, &output.path, batch.format)?;
             if !paths.insert(path_key(&path)) {
                 return Err(invalid("Each pending export needs a distinct path."));
@@ -222,37 +249,42 @@ impl Session {
                 written: 0,
                 path,
                 error: None,
+                consolidation: consolidation.take(),
             });
         }
 
-        let mut required = std::collections::BTreeSet::new();
-        let mut hosted = vec![];
-        for job in &jobs {
-            let route = offline::routing(p, job).map_err(invalid)?;
-            let instances = offline::required(p, &route).map_err(invalid)?;
-            if !instances.is_empty() {
-                if !batch.request_plugin_hosts {
-                    return Err(("denied","Export requires VST3 processing. Use queue_exports with request_plugin_hosts or explicitly bypass the devices.".into()));
+        if jobs[0].consolidation.is_some() {
+            self.preview_consolidation(&jobs[0])?;
+        } else {
+            let mut required = std::collections::BTreeSet::new();
+            let mut hosted = vec![];
+            for job in &jobs {
+                let route = offline::routing(p, job).map_err(invalid)?;
+                let instances = offline::required(p, &route).map_err(invalid)?;
+                if !instances.is_empty() {
+                    if !batch.request_plugin_hosts {
+                        return Err(("denied","Export requires VST3 processing. Use queue_exports with request_plugin_hosts or explicitly bypass the devices.".into()));
+                    }
+                    hosted.push(job.id);
+                    required.extend(instances);
                 }
-                hosted.push(job.id);
-                required.extend(instances);
             }
-        }
-        if !required.is_empty() {
-            self.verify_source()?;
-            let frozen = Arc::new(
-                Frozen::capture(
-                    p,
-                    required,
-                    &self.plugins.index,
-                    &self.discovery,
-                    &self.path,
-                    self.settings.language(),
-                )
-                .map_err(invalid)?,
-            );
-            for id in hosted {
-                self.export.hosted.insert(id, frozen.clone());
+            if !required.is_empty() {
+                self.verify_source()?;
+                let frozen = Arc::new(
+                    Frozen::capture(
+                        p,
+                        required,
+                        &self.plugins.index,
+                        &self.discovery,
+                        &self.path,
+                        self.settings.language(),
+                    )
+                    .map_err(invalid)?,
+                );
+                for id in hosted {
+                    self.export.hosted.insert(id, frozen.clone());
+                }
             }
         }
         let ids: Vec<_> = jobs.iter().map(|j| j.id).collect();
@@ -285,7 +317,7 @@ impl Session {
             self.state
                 .exports
                 .iter()
-                .any(|j| j.id == *id && j.state != Completed)
+                .any(|j| j.id == *id && retains_snapshot(j))
         };
         self.export.media.retain(|id, _| keep(id));
         self.export.hosted.retain(|id, _| keep(id));
@@ -293,7 +325,7 @@ impl Session {
             self.state
                 .exports
                 .iter()
-                .any(|j| j.revision == *revision && j.state != Completed)
+                .any(|j| j.revision == *revision && retains_snapshot(j))
         });
     }
 
@@ -318,7 +350,9 @@ impl Session {
             }
             _ => return Err(invalid("Only queued or running exports can be cancelled.")),
         }
-        Ok(json!({"job":job}))
+        let result = json!({"job":job});
+        self.release_snapshots();
+        Ok(result)
     }
 
     pub(super) fn retry_export(
@@ -333,6 +367,11 @@ impl Session {
             .position(|j| j.id == id)
             .ok_or_else(|| invalid("Unknown export job."))?;
         let job = &jobs[index];
+        if job.consolidation.is_some() {
+            return Err(invalid(
+                "Submit a new consolidation against the current revision.",
+            ));
+        }
         if !matches!(job.state, Cancelled | Failed) {
             return Err(invalid("Only a failed or cancelled export can be retried."));
         }
@@ -406,16 +445,20 @@ impl Session {
             }
         }
         self.state.export = Some(summary(job));
+        if job.state == Failed {
+            self.release_snapshots();
+        }
     }
 
     pub(super) fn poll_exports(&mut self) {
         if let Some(worker) = &self.export.active {
-            let job = self
+            let index = self
                 .state
                 .exports
-                .iter_mut()
-                .find(|j| j.id == worker.id)
+                .iter()
+                .position(|j| j.id == worker.id)
                 .unwrap();
+            let job = &mut self.state.exports[index];
             job.written = worker.progress.written.load(Ordering::Relaxed);
             if !worker.handle.is_finished() {
                 self.state.export.as_mut().unwrap().written = job.written;
@@ -438,10 +481,28 @@ impl Session {
                 job.written = job.frames;
                 job.state = Completed;
             }
+            if job.state == Completed && job.consolidation.is_some() {
+                let finished = job.clone();
+                let result = self.commit_consolidation(&finished);
+                let job = &mut self.state.exports[index];
+                let selection = job.consolidation.as_mut().unwrap();
+                match result {
+                    Ok((revision, uid)) => {
+                        selection.committed_revision = Some(revision);
+                        selection.clip_uid = Some(uid);
+                    }
+                    Err((_, error)) => selection.error = Some(error),
+                }
+            }
+            let job = &self.state.exports[index];
             self.state.export = Some(summary(job));
             self.automation.export_event(job);
             self.release_snapshots();
         }
         self.start_next_export();
     }
+}
+
+fn retains_snapshot(job: &ExportJob) -> bool {
+    !job.state.finished() || (job.consolidation.is_none() && job.state != Completed)
 }

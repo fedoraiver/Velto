@@ -184,6 +184,14 @@ Filter `parameters` or `automation` by `{ clip: uid }`. For a fade shape, pass o
 
 Direct calls use the local session’s authority. A registered Python worker needs `project.read` for sources, `selection.read` for selection and `project.write` for edits. Invoking `velto.check_media` requires `media.read`, `project.read` and `actions.invoke`. Read the completed job’s `media.items`. Neither the SDK nor MCP accepts JavaScript to run in the engine.
 
+For a [consolidation](guide.md), first prepare the sources and check that each selected media clip fits entirely inside the beat range on one track. Submit the job separately. Use the returned ID to find the job in a later `(await client.get()).status.exports`. Check both `state` and `consolidation.committed_revision` before reading `consolidation.clip_uid`. A completed WAV can have a replacement error in `consolidation.error` if another client saved an edit.
+
+```js
+const { jobs: [jobId] } = await client.consolidate(revision, {
+  clips: ["voice:a", "voice:b"], start: 0, end: 8, path: "takes/joined.wav",
+});
+```
+
 ## Discover actions and follow jobs
 
 `listActions()` returns the local catalog, including actions kept private from MCP. Inspect `error` for manifest failures and `describeAction(id)` for `inputSchema`, `when` and permissions. Built-ins and macros return their result directly. For a script, pass `{ arguments, selection, revision }` as the second argument using the revision from the selection query. The default invocation origin is `node`.

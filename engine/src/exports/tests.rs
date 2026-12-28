@@ -1,6 +1,8 @@
 //! Queue and planning tests only. No device, DSP or audio writer is involved.
 use super::*;
 use crate::{api::Command, format};
+#[path = "consolidation_tests.rs"]
+mod consolidation;
 use std::{
     fs, thread,
     time::{Duration, Instant},

@@ -24,7 +24,7 @@ impl NoteChange {
 
 pub(super) struct Marquee {
     pub revision: u64,
-    range: BeatRange,
+    pub(super) range: BeatRange,
     lanes: std::ops::RangeInclusive<usize>,
     groups: Vec<Group>,
 }

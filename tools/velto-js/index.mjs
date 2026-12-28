@@ -187,6 +187,10 @@ class Client {
     return this.#request("edit_media", { ...options, revision });
   }
 
+  consolidate(revision, options) {
+    return this.#request("consolidate", { ...options, revision });
+  }
+
   editClip(revision, options) {
     return this.#request("edit_clip", { ...options, revision });
   }

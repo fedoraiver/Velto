@@ -419,6 +419,7 @@ impl Session {
             SetTransport { .. } => "set_transport",
             ExportWav { .. } => "export_wav",
             QueueExports(_) => "queue_exports",
+            Consolidate { .. } => "consolidate",
             RetryExport { .. } => "retry_export",
             ExportMidi { .. } => "export_midi",
             SetSettings { .. } => "set_settings",
@@ -444,6 +445,7 @@ impl Session {
         let midi_export = matches!(cmd, ExportMidi { .. });
         let export = match &cmd {
             ExportWav { .. } => Some(json!({"format":"wav", "bit_depth":16})),
+            Consolidate { .. } => Some(json!({"format":"wav", "bit_depth":32})),
             QueueExports(batch) => {
                 Some(json!({"format":batch.format, "bit_depth":batch.bit_depth}))
             }
@@ -510,6 +512,24 @@ impl Session {
             self.state.track.clone(),
             self.state.clip.clone(),
         )
+    }
+
+    pub(in crate::session) fn commit_export_edits(
+        &mut self,
+        id: u64,
+        revision: u64,
+        edits: Vec<Value>,
+    ) -> Outcome<()> {
+        let cause = self
+            .automation
+            .exports
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| invalid("Missing export submission."))?;
+        let before = self.before_change();
+        self.transaction(revision, edits, false)?;
+        self.publish(&cause, before);
+        Ok(())
     }
 
     pub(in crate::session) fn external_change(&mut self, update: Result<String, String>) {

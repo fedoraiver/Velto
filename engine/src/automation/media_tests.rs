@@ -118,6 +118,40 @@ fn media_permissions_separate_project_edits_from_explicit_file_checks() {
     }
     assert_eq!(run(&grants, true, load.clone()).unwrap_err().0, "invalid");
     assert!(run(&grants, false, load).is_err());
+    let consolidate = json!([{"id":"velto.consolidate","arguments":{
+        "clips":["t:absent"], "start":0, "end":4, "path":"joined.wav"}}]);
+    let required = [
+        "project.read",
+        "project.write",
+        "files.read",
+        "files.write",
+        "media.read",
+        "exports.write",
+        "actions.invoke",
+    ];
+    for i in 0..required.len() {
+        let mut missing = required.to_vec();
+        missing.remove(i);
+        assert_eq!(
+            run(&missing, false, consolidate.clone()).unwrap_err().0,
+            "denied"
+        );
+    }
+    assert_eq!(
+        run(&required, true, consolidate.clone()).unwrap_err().0,
+        "invalid"
+    );
+    let mut stale = consolidate.clone();
+    stale[0]["arguments"]["revision"] = json!(0);
+    assert_eq!(run(&required, false, stale).unwrap_err().0, "conflict");
+    let mixed = json!([consolidate[0], consolidate[0]]);
+    assert_eq!(run(&required, false, mixed).unwrap_err().0, "invalid");
+    assert!(
+        run(&required, false, consolidate)
+            .unwrap_err()
+            .1
+            .contains("Unknown media clip UID")
+    );
     let unload = json!([{"id":"velto.prepare_media","arguments":{"action":"unload","id":"vox"}}]);
     assert_eq!(
         run(&grants, false, unload).unwrap()["media"]["prepared"],
@@ -140,4 +174,36 @@ fn media_permissions_separate_project_edits_from_explicit_file_checks() {
     assert!(result.get("media").is_none());
     assert_eq!(session.undo.len(), 2);
     assert_eq!(session.project().unwrap().tracks[0].clips.len(), 1);
+}
+
+impl Session {
+    pub(in crate::session) fn simulate_consolidate_action(
+        &mut self,
+        arguments: Value,
+    ) -> Outcome<Value> {
+        let descriptor = self.automation.describe("velto.consolidate", true)?;
+        assert_eq!(descriptor["undo"], "single_on_commit");
+        let info = json!({"id":"user.join","kind":"script","permissions":descriptor["permissions"],
+            "expose_to_mcp":false});
+        let mut task = Task {
+            armed_connection: None,
+            worker: None,
+            status: json!({"base_revision":self.doc.revision,"preview":false}),
+            cause: self.automation.action_cause("cli", &info)?,
+            info,
+            trigger: Trigger {
+                window: None,
+                sample: None,
+            },
+            catalog: 1,
+            stop_epoch: 0,
+        };
+        self.complete(
+            &mut task,
+            &mut json!({"edits":[],"actions":[
+                {"id":"velto.consolidate","arguments":arguments}
+            ]}),
+        )?;
+        Ok(task.status)
+    }
 }

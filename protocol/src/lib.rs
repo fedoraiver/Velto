@@ -230,6 +230,17 @@ impl ExportState {
     }
 }
 
+/// A selection frozen by UID. Publication and project replacement can succeed independently.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Consolidation {
+    pub clips: Vec<String>,
+    pub media_id: String,
+    pub media_path: String,
+    pub clip_uid: Option<String>,
+    pub committed_revision: Option<u64>,
+    pub error: Option<String>,
+}
+
 /// One file in the session queue. Frame offsets are absolute, written is relative.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportJob {
@@ -256,6 +267,8 @@ pub struct ExportJob {
     pub written: u64,
     pub path: String,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consolidation: Option<Consolidation>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
