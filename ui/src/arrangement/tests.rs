@@ -5,6 +5,7 @@ use velto_protocol::{Note, Sound};
 fn document() -> (Document, Status) {
     let track = Track {
         id: "keys".into(),
+        midi_channel: None,
         name: "Keys".into(),
         color: [70, 123, 160],
         sound: Sound::Sine,

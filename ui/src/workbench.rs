@@ -614,6 +614,27 @@ impl Studio {
                     }
                 });
                 if a == ImportMidi {
+                    if let Some(track) = &self.state.track {
+                        let beat = self.state.beat;
+                        let label = format!(
+                            "{} · {track} · {} {beat:.3}",
+                            t("Add controls only"),
+                            t("Beat")
+                        );
+                        if ui
+                            .add_enabled(
+                                !dirty && !self.file_path.trim().is_empty(),
+                                Button::new(label),
+                            )
+                            .clicked()
+                        {
+                            request =
+                                Some(json!({"op":"import_midi_controls","revision":doc.revision,
+                                "path":self.file_path.trim(),"track":track,"beat":beat}));
+                            submitted = true;
+                        }
+                        ui.separator();
+                    }
                     ui.colored_label(
                         self.desktop.theme.warning,
                         t("Import replaces the current arrangement. Undo restores it."),
@@ -639,6 +660,7 @@ impl Studio {
                     && (a == SaveTemplate || !self.file_path.trim().is_empty())
                     && (!template || !self.template_id.trim().is_empty());
                 let submit = match a {
+                    ImportMidi => "Replace arrangement",
                     SaveTemplate => "Save template",
                     NewFromTemplate => "Create project",
                     _ => a.name(),
@@ -673,7 +695,7 @@ impl Studio {
         }
         self.extensions
             .keyboard
-            .recording_ui(ui, doc, &self.state, zh);
+            .recording_ui(ui, doc, &self.state, &self.settings.ports, zh);
         let error = self
             .offline
             .as_ref()

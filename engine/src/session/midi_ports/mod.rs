@@ -2,6 +2,7 @@
 //! contents, settings and action arguments have no path to change it.
 mod backend;
 mod events;
+pub(super) use events::raw_message;
 mod output;
 #[cfg(test)]
 mod tests;
@@ -78,6 +79,15 @@ impl Default for Ports {
 }
 
 impl Ports {
+    pub(super) fn input_stream(&self, id: &str) -> Outcome<u64> {
+        self.approved(id)?;
+        self.inputs
+            .get(id)
+            .filter(|i| !i.stream.disconnected() && !i.stream.overflowed())
+            .map(|i| i.number)
+            .ok_or_else(|| invalid("Expected a connected MIDI input."))
+    }
+
     fn approved(&self, id: &str) -> Outcome<()> {
         self.allowed.contains(id).then_some(()).ok_or_else(|| {
             (
@@ -207,7 +217,9 @@ impl Session {
     }
 
     fn close_input(&mut self, id: &str) {
-        if self.ports.inputs.remove(id).is_some() {
+        if let Some(input) = self.ports.inputs.remove(id) {
+            self.recordings.lost_stream(input.number);
+            drop(input);
             self.live_input()
                 .release(|h| h.connection == DRIVER && h.input.source == id);
             let _ = self
@@ -352,33 +364,45 @@ impl Session {
         }
         let ids: Vec<_> = self.ports.inputs.keys().cloned().collect();
         for id in ids {
-            for _ in 0..32 {
-                let input = self.ports.inputs.get_mut(&id).unwrap();
-                if input.stream.disconnected() {
-                    self.close_input(&id);
-                    self.ports.error = Some(format!("MIDI input disconnected: {id}"));
-                    break;
-                }
-                if input.stream.overflowed() {
-                    self.close_input(&id);
-                    self.ports.error = Some(format!("MIDI input queue overflow. Reconnect {id}."));
-                    break;
-                }
-                let Some(event) = input.stream.pop(&id, input.number, self.ports.cursor + 1) else {
-                    break;
-                };
-                self.ports.cursor = event.sequence;
-                let message =
-                    (!input.targets.is_empty()).then(|| events::message(&event, &input.targets));
-                if self.ports.history.len() == HISTORY {
-                    self.ports.history.pop_front();
-                }
-                self.ports.history.push_back(event);
-                if let Some(message) = message
-                    && let Err((_, error)) = self.route_midi(DRIVER, message)
-                {
-                    self.ports.error = Some(error);
-                }
+            self.drain_midi_input(&id, Some(32));
+        }
+    }
+
+    pub(super) fn drain_midi_input(&mut self, id: &str, limit: Option<usize>) {
+        let Some(input) = self.ports.inputs.get(id) else {
+            return;
+        };
+        // Stop consumes the finite queue snapshot, even if more than one
+        // normal poll's worth of packets arrived since the last poll.
+        let pending = limit.unwrap_or_else(|| input.stream.pending().max(1));
+        for _ in 0..pending {
+            let input = self.ports.inputs.get_mut(id).unwrap();
+            if input.stream.disconnected() {
+                self.close_input(id);
+                self.ports.error = Some(format!("MIDI input disconnected: {id}"));
+                break;
+            }
+            if input.stream.overflowed() {
+                self.close_input(id);
+                self.ports.error = Some(format!("MIDI input queue overflow. Reconnect {id}."));
+                break;
+            }
+            let Some((arrived, event)) = input.stream.pop(id, input.number, self.ports.cursor + 1)
+            else {
+                break;
+            };
+            self.recordings.port_input(&event, arrived);
+            self.ports.cursor = event.sequence;
+            let message =
+                (!input.targets.is_empty()).then(|| events::message(&event, &input.targets));
+            if self.ports.history.len() == HISTORY {
+                self.ports.history.pop_front();
+            }
+            self.ports.history.push_back(event);
+            if let Some(message) = message
+                && let Err((_, error)) = self.route_midi(DRIVER, message)
+            {
+                self.ports.error = Some(error);
             }
         }
     }

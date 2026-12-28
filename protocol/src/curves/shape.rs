@@ -60,17 +60,36 @@ impl CurvePoint {
 }
 
 impl CurveSource {
+    pub fn event_count(&self) -> usize {
+        self.points.len()
+            + self
+                .points
+                .iter()
+                .filter_map(|p| p.midi.as_ref())
+                .map(|m| m.before.len())
+                .sum::<usize>()
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !identifier(&self.id)
             || !(0. < self.length && self.length <= 4096. * 32.)
             || BeatRange::same_beat(0., self.length)
-            || self.points.len() > MAX_POINTS
+            || self.event_count() > MAX_POINTS
             || self.points.first().is_none_or(|p| p.beat != 0.)
         {
             return Err("Use a valid source ID, a positive length up to 131072 beats and 1 to 20000 points starting at beat zero.".into());
         }
         let mut ids = HashSet::new();
         for (index, p) in self.points.iter().enumerate() {
+            if let Some(sequence) = &p.midi {
+                let mut next = sequence.order;
+                for &(order, value) in sequence.before.iter().rev() {
+                    if order >= next || !(0.0..=1.0).contains(&value) {
+                        return Err("Use increasing MIDI event order and normalized values.".into());
+                    }
+                    next = order;
+                }
+            }
             if !identifier(&p.id) || !ids.insert(&p.id) {
                 return Err(format!(
                     "Invalid or duplicate point ID in source '{}'.",
@@ -160,6 +179,7 @@ impl CurveSource {
             handles: after,
             incoming: None,
             step_value: (held != value).then_some(held),
+            midi: None,
         };
         self.points[i - 1].handles = before;
         self.points.insert(i, guard);

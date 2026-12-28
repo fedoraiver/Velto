@@ -8,7 +8,8 @@ mod tests;
 
 use super::{Outcome, Session, Value, conflict, invalid, json};
 use crate::model::live::{MidiInput, MidiRecording, RecordingAction};
-use std::collections::HashMap;
+use crate::model::midi_ports::MidiPortEvent;
+use std::{collections::HashMap, time::Instant};
 use take::Take;
 
 #[derive(Default)]
@@ -29,8 +30,24 @@ impl Recordings {
     /// Feed only admitted messages, after resolving any selected track.
     /// An invalid take must never prevent the live release from succeeding.
     pub(super) fn input(&mut self, connection: u64, input: &MidiInput, now: u64) {
-        if let Some(take) = self.active.get_mut(&connection) {
+        if let Some(take) = self.active.get_mut(&connection)
+            && take.port.is_none()
+        {
             take.input(input, now);
+        }
+    }
+
+    pub(super) fn port_input(&mut self, event: &MidiPortEvent, arrived: Instant) {
+        for take in self.active.values_mut() {
+            take.port_input(event, arrived);
+        }
+    }
+
+    pub(super) fn lost_stream(&mut self, stream: u64) {
+        for take in self.active.values_mut() {
+            if take.port.as_ref().is_some_and(|p| p.stream == stream) {
+                take.lost_stream();
+            }
         }
     }
 }
@@ -38,11 +55,11 @@ impl Recordings {
 impl Session {
     fn recording_base(&self, project_id: &str, revision: u64) -> Outcome<()> {
         self.check(revision)?;
-        if project_id != self.doc.file {
-            return Err(conflict());
-        }
         if let Some(error) = &self.doc.error {
             return Err(invalid(error));
+        }
+        if project_id != self.project()?.id {
+            return Err(conflict());
         }
         Ok(())
     }
@@ -56,6 +73,7 @@ impl Session {
             take_id,
             beat,
             targets,
+            input_port,
             overlap,
             time_us,
             events,
@@ -67,6 +85,7 @@ impl Session {
         let arming = matches!(action, Start | Commit);
         let writing = matches!(action, Start | Stop | Commit);
         if arming != beat.is_some()
+            || (input_port.is_some() && action != Start)
             || arming != targets.is_some()
             || (!arming && overlap.is_some())
             || (action == Commit) != events.is_some()
@@ -103,6 +122,10 @@ impl Session {
                 if Some(&take.project_id) != project_id.as_ref() || Some(take.revision) != revision
                 {
                     return Err(conflict());
+                }
+                if let Some(port) = &take.port {
+                    let id = port.id.clone();
+                    self.drain_midi_input(&id, None);
                 }
                 let take = self.recordings.active.remove(&connection).unwrap();
                 self.commit_take(take, time_us, now)
@@ -141,6 +164,23 @@ impl Session {
                     return self.commit_take(take, time_us, now);
                 }
                 let connection = connection?;
+                if let Some(id) = input_port {
+                    let stream = self.ports.input_stream(&id)?;
+                    if self
+                        .recordings
+                        .active
+                        .values()
+                        .any(|t| t.port.as_ref().is_some_and(|p| p.stream == stream))
+                    {
+                        return Err(("busy", "This MIDI input already belongs to a take.".into()));
+                    }
+                    take.port = Some(take::Port {
+                        id,
+                        stream,
+                        started: Instant::now(),
+                        anchor: None,
+                    });
+                }
                 if self.recordings.active.contains_key(&connection)
                     || self.recordings.active.len() >= 8
                 {
@@ -160,7 +200,7 @@ impl Session {
 
     fn commit_take(&mut self, take: Take, time_us: Option<u64>, now: u64) -> Outcome<Value> {
         let revision = take.revision;
-        let edits = take.edits(self.project()?, time_us, now)?;
+        let (edits, controls) = take.edits(self.project()?, time_us, now)?;
         let recorded = edits.iter().filter(|edit| edit["action"] == "add").count();
         let mut result = if edits.is_empty() {
             self.verify_source()?;
@@ -169,6 +209,7 @@ impl Session {
             self.transaction(revision, edits, false)?
         };
         result["recorded"] = json!(recorded);
+        result["controls"] = json!(controls);
         result["active"] = json!(false);
         Ok(result)
     }

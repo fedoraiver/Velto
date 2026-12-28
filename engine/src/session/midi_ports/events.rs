@@ -11,10 +11,12 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Instant;
 
 const QUEUE: usize = 256;
 
 struct Packet {
+    arrived: Instant,
     timestamp_us: u64,
     action: MidiAction,
     bytes: [u8; 3],
@@ -67,6 +69,7 @@ impl Sink {
         if self
             .tx
             .try_push(Packet {
+                arrived: Instant::now(),
                 timestamp_us,
                 action,
                 bytes,
@@ -89,31 +92,54 @@ impl Stream {
         self.overflow.load(Ordering::Acquire)
     }
 
-    pub fn pop(&mut self, port: &str, stream: u64, sequence: u64) -> Option<MidiPortEvent> {
+    pub fn pending(&self) -> usize {
+        self.rx.occupied_len()
+    }
+
+    pub fn pop(
+        &mut self,
+        port: &str,
+        stream: u64,
+        sequence: u64,
+    ) -> Option<(Instant, MidiPortEvent)> {
         let packet = self.rx.try_pop()?;
-        Some(MidiPortEvent {
-            sequence,
-            port: port.into(),
-            stream,
-            timestamp_us: packet.timestamp_us,
-            channel: 1 + (packet.bytes[0] & 15),
-            action: packet.action,
-            bytes: packet.bytes[..packet.len].to_vec(),
-        })
+        Some((
+            packet.arrived,
+            MidiPortEvent {
+                sequence,
+                port: port.into(),
+                stream,
+                timestamp_us: packet.timestamp_us,
+                channel: 1 + (packet.bytes[0] & 15),
+                action: packet.action,
+                bytes: packet.bytes[..packet.len].to_vec(),
+            },
+        ))
     }
 }
 
 pub(super) fn message(event: &MidiPortEvent, targets: &[String]) -> MidiInput {
+    let mut input = raw_message(event, targets);
+    if input.controller == Some(64) {
+        // A live pedal release follows the original selection. Recording
+        // receives the unmodified CC value, including half-pedal positions.
+        if event.bytes[2] < 64 {
+            input.action = MidiAction::NoteOff;
+            input.controller = None;
+            input.channel = None;
+            input.targets = None;
+            input.value = None;
+        } else {
+            input.release_value = Some(0);
+        }
+    }
+    input
+}
+
+pub(in crate::session) fn raw_message(event: &MidiPortEvent, targets: &[String]) -> MidiInput {
     use MidiAction::*;
     let first = event.bytes[1];
-    // Treat pedal-up as the release of the original hold, even if the
-    // selection has changed. The event history retains both raw CC values.
-    let pedal = event.action == Cc && first == 64;
-    let action = if pedal && event.bytes[2] < 64 {
-        NoteOff
-    } else {
-        event.action
-    };
+    let action = event.action;
     let trigger_id = match event.action {
         NoteOff | NoteOn => Some(format!("key-{first}")),
         Panic => None,
@@ -141,6 +167,6 @@ pub(super) fn message(event: &MidiPortEvent, targets: &[String]) -> MidiInput {
             _ => None,
         },
         program: (action == ProgramChange).then_some(first),
-        release_value: (pedal && attack).then_some(0),
+        release_value: None,
     }
 }

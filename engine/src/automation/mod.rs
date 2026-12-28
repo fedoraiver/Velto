@@ -552,6 +552,7 @@ impl Session {
                                 .map_err(|e| invalid(e.to_string()))?;
                             let result = self.command_events(cmd, &t.cause)?;
                             t.status["recorded"] = result["recorded"].clone();
+                            t.status["controls"] = result["controls"].clone();
                             return Ok(());
                         }
                         "list_audio_devices" | "configure_audio" | "set_audio_input"

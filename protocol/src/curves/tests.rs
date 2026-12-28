@@ -13,6 +13,27 @@ fn near(a: f64, b: f64) {
 }
 
 #[test]
+fn midi_sequence_counts_all_messages_and_rejects_ambiguous_order() {
+    let mut shape = source();
+    shape.points[0].midi = Some(MidiSequence {
+        order: 5,
+        before: vec![(1, 0.7), (3, 0.1)],
+    });
+    shape.validate().unwrap();
+    assert_eq!(shape.event_count(), 4);
+    assert_eq!(shape.at(0., false), Some(0.2));
+    for invalid in [vec![(5, 0.1)], vec![(1, 0.1), (1, 0.5)], vec![(2, 1.1)]] {
+        shape.points[0].midi.as_mut().unwrap().before = invalid;
+        assert!(shape.validate().is_err());
+    }
+    shape.points[0].midi = Some(MidiSequence {
+        order: MAX_POINTS as u32,
+        before: (0..MAX_POINTS as u32).map(|n| (n, 0.2)).collect(),
+    });
+    assert!(shape.validate().is_err());
+}
+
+#[test]
 fn bezier_inverts_time_and_keeps_both_sides_of_a_stroke() {
     let shape = source();
     shape.validate().unwrap();

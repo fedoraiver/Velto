@@ -33,7 +33,7 @@ pub struct RecordingTarget {
 pub struct MidiRecording {
     pub action: RecordingAction,
     #[schemars(
-        description = "Required for start, stop and commit. Use get_context.project.id or document.file."
+        description = "Required for start, stop and commit. Use get_context.project.id or document.project.id."
     )]
     pub project_id: Option<String>,
     pub revision: Option<u64>,
@@ -50,6 +50,10 @@ pub struct MidiRecording {
         length(min = 1, max = 64)
     )]
     pub targets: Option<Vec<RecordingTarget>>,
+    #[schemars(
+        description = "Start only. Exclusively capture one approved, connected MIDI input stream before routing, instead of this connection's live input. Omit time_us for automatic clock alignment."
+    )]
+    pub input_port: Option<String>,
     #[schemars(
         description = "Merge keeps existing notes. Replace deletes existing same-pitch notes intersecting a recorded note in the placement."
     )]

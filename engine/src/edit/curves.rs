@@ -52,6 +52,12 @@ impl<'a> Row<'a> {
                 if let Some(value) = p.step_value {
                     write!(body, " step {value}").unwrap();
                 }
+                if let Some(sequence) = &p.midi {
+                    write!(body, " midi {}", sequence.order).unwrap();
+                    for (order, value) in &sequence.before {
+                        write!(body, " before {order} {value}").unwrap();
+                    }
+                }
                 body
             }
         }
@@ -67,6 +73,12 @@ fn rows(curves: &Curves) -> impl Iterator<Item = Row<'_>> {
                 .chain(s.points.iter().map(|p| Row::Point(&s.id, p)))
         })
         .chain(curves.instances.iter().map(Row::Instance))
+}
+
+pub(crate) fn write_curves(text: &mut String, curves: &Curves) {
+    for row in rows(curves) {
+        writeln!(text, "{}", row.body()).unwrap();
+    }
 }
 
 pub fn curves(project: &Project, source: &str, changes: Vec<CurveChange>) -> Result<Edit, String> {

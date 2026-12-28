@@ -8,6 +8,7 @@ mod time_map;
 
 pub use clips::clip;
 pub use curves::curves;
+pub(crate) use curves::write_curves;
 pub use notes::{note, note_batch};
 pub use routing::routing;
 pub use time_map::time_map;

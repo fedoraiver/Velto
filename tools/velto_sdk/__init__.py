@@ -210,7 +210,7 @@ class Midi(Snapshot):
         self._actions.invoke("midi.cancel", schedule=schedule)
 
     def record(self, project_id, targets, events, *, beat, duration_us, overlap="merge"):
-        """Commit timestamped messages at the invocation revision without auditioning."""
+        """Commit timestamped notes, CC, pitch bend and aftertouch in one silent take."""
         self._actions.invoke("midi.recording", action="commit", project_id=project_id,
                              targets=targets, events=events, beat=beat,
                              time_us=duration_us, overlap=overlap)

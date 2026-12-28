@@ -124,6 +124,153 @@ fn connect(s: &mut Session, id: &str, targets: &[&str]) {
     ok(s, 1, cmd);
 }
 
+fn arm(s: &Session, port: &str) -> Value {
+    json!({"op":"midi_recording","action":"start","project_id":s.project().unwrap().id,
+        "revision":s.doc.revision,"input_port":port,"beat":0,"time_us":10_000,
+        "targets":[{"track":"keys","clip_uid":"keys:Ripple"}]})
+}
+
+fn save_take(take: &Value) -> Value {
+    json!({"op":"midi_recording","action":"stop","project_id":take["project_id"],
+        "revision":take["revision"],"take_id":take["take_id"],"time_us":1_010_000})
+}
+
+#[test]
+fn approved_monitor_records_raw_timestamps_only_after_start_on_its_own_stream() {
+    let (_dir, mut s, fake) = fixture();
+    let original = s.read().unwrap();
+    let request = arm(&s, IN);
+    assert_eq!(send(&mut s, 1, request.clone())["code"], "denied");
+    assert_eq!(fake.0.borrow().scans, 0);
+    allow(&mut s);
+    assert_eq!(send(&mut s, 1, request.clone())["code"], "invalid");
+    connect(&mut s, IN, &[]);
+    connect(&mut s, OTHER, &[]);
+    fake.emit(IN, &[0xb1, 7, 1]);
+    let take = ok(&mut s, 1, request.clone());
+    assert_eq!(send(&mut s, 2, request)["code"], "busy");
+    assert_eq!(send(&mut s, 2, save_take(&take))["code"], "invalid");
+    fake.emit(OTHER, &[0xb1, 7, 2]);
+    ok(
+        &mut s,
+        1,
+        json!({"op":"midi_input","action":"cc","source":IN,"controller":7,
+        "value":3,"channel":2,"trigger_id":"fake","target":"keys","window":"main"}),
+    );
+    let emit = |t, data: &[u8]| {
+        fake.0
+            .borrow_mut()
+            .sinks
+            .get_mut(IN)
+            .unwrap()
+            .receive(t, data)
+    };
+    emit(10_000, &[0x91, 60, 103]);
+    emit(10_000, &[0xb1, 64, 99]);
+    emit(110_000, &[0xb1, 64, 86]);
+    emit(120_000, &[0xb1, 64, 40]);
+    emit(260_000, &[0xe1, 0, 64]);
+    emit(260_000, &[0xd1, 80]);
+    emit(510_000, &[0x81, 60, 0]);
+    for value in 0..40 {
+        emit(510_000, &[0xb1, 11, value]);
+    }
+    // No intervening poll. Stop must drain more than a 32-message poll.
+    assert_eq!(s.read().unwrap(), original);
+    let result = ok(&mut s, 1, save_take(&take));
+    assert_eq!(result["recorded"], 1);
+    assert_eq!(result["controls"], 45);
+    let p = s.project().unwrap();
+    let at = |t| p.beat_at_seconds(t);
+    assert_eq!(p.curves.at("midi:keys:2:cc:64", at(0.1)), Some(86.));
+    assert_eq!(p.curves.at("midi:keys:2:cc:64", at(0.11)), Some(40.));
+    assert_eq!(p.curves.at("midi:keys:2:cc:11", at(0.5)), Some(39.));
+    assert_eq!(p.curves.at("midi:keys:2:cc:7", 0.), None);
+    assert_eq!(p.curves.at("midi:keys:2:pitch_bend", at(0.25)), Some(0.));
+    assert_eq!(
+        p.curves.at("midi:keys:2:channel_pressure", at(0.25)),
+        Some(80.)
+    );
+    assert!(
+        p.tracks[0].clips[0]
+            .notes
+            .iter()
+            .any(|n| n.velocity == 103 && (n.length - at(0.5)).abs() < 1e-8)
+    );
+    assert!(s.audio.is_none());
+    assert_eq!(s.undo.len(), 1);
+    ok(
+        &mut s,
+        1,
+        json!({"op":"undo","revision":result["revision"]}),
+    );
+    assert_eq!(s.read().unwrap(), original);
+}
+
+#[test]
+fn lost_input_clock_and_overflow_invalidate_the_entire_take() {
+    let (_dir, mut s, fake) = fixture();
+    allow(&mut s);
+    let original = s.read().unwrap();
+    for reason in ["disconnect", "overflow", "reversed"] {
+        connect(&mut s, IN, &[]);
+        let request = arm(&s, IN);
+        let take = ok(&mut s, 1, request);
+        fake.0
+            .borrow_mut()
+            .sinks
+            .get_mut(IN)
+            .unwrap()
+            .receive(30_000, &[0xb1, 1, 72]);
+        s.poll_midi_ports();
+        match reason {
+            "disconnect" => {
+                ok(&mut s, 2, json!({"op":"disconnect_midi_port","port":IN}));
+            }
+            "overflow" => {
+                for _ in 0..257 {
+                    fake.emit(IN, &[0xb1, 1, 53]);
+                }
+            }
+            _ => fake.emit(IN, &[0xb1, 1, 42]),
+        }
+        assert_eq!(send(&mut s, 1, save_take(&take))["code"], "invalid");
+        assert!(s.undo.is_empty() && s.audio.is_none());
+        assert_eq!(s.read().unwrap(), original);
+    }
+}
+
+#[test]
+fn automatic_port_clock_preserves_original_intervals_across_polls() {
+    let (_dir, mut s, fake) = fixture();
+    allow(&mut s);
+    connect(&mut s, IN, &[]);
+    let mut request = arm(&s, IN);
+    request.as_object_mut().unwrap().remove("time_us");
+    let take = ok(&mut s, 1, request);
+    for (at, value) in [(12_000_000, 25), (12_125_000, 85)] {
+        fake.0
+            .borrow_mut()
+            .sinks
+            .get_mut(IN)
+            .unwrap()
+            .receive(at, &[0xb1, 1, value]);
+        s.poll_midi_ports();
+    }
+    let mut stop = save_take(&take);
+    stop.as_object_mut().unwrap().remove("time_us");
+    let result = ok(&mut s, 1, stop);
+    assert_eq!(result["controls"], 2);
+    let p = s.project().unwrap();
+    let i = &p.curves.instances[0];
+    let s = p.curves.source(&i.source).unwrap();
+    let times: Vec<_> = i
+        .native_points(s)
+        .map(|(_, beat, _)| p.seconds_at(beat))
+        .collect();
+    assert!((times[1] - times[0] - 0.125).abs() < 1e-9);
+}
+
 fn on(targets: &[&str]) -> Value {
     json!({"op":"midi_input","source":"keys","window":"main","trigger_id":"hold",
         "action":"chord","channel":16,"velocity":91,"notes":[60,64],"targets":targets})

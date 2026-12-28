@@ -1,20 +1,20 @@
 //! Standard MIDI files exchange musical events. File parsing and writing stay off
 //! the device callback, and imports go through the same revision checks as text edits.
+#[path = "midi/controls.rs"]
+pub(super) mod controls;
+#[path = "midi/export.rs"]
+mod export;
+#[path = "midi/import.rs"]
+mod import;
 #[path = "midi/time_map.rs"]
 mod time_map;
 use super::{Change, Outcome, Session, invalid, io_error};
-use crate::{edit::quoted, format::MAX_NOTES, identity, model::Project};
+use crate::identity;
 use midly::{
-    Format, Header, MetaMessage as Meta, MidiMessage, Smf, Timing, TrackEvent,
-    TrackEventKind::{self, Meta as Metadata, Midi},
+    MetaMessage as Meta, TrackEvent,
+    TrackEventKind::{self, Meta as Metadata},
 };
-use std::{
-    collections::{BTreeMap, VecDeque},
-    fmt::Write,
-    fs::File,
-    io::Read,
-    path::PathBuf,
-};
+use std::{fs::File, io::Read, path::PathBuf};
 use tempfile::NamedTempFile;
 
 const MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -34,7 +34,7 @@ impl Session {
         Ok(path)
     }
 
-    pub(super) fn import_midi(&mut self, revision: u64, path: &str) -> Outcome<()> {
+    fn read_midi(&self, revision: u64, path: &str) -> Outcome<import::FileData> {
         self.check(revision)?;
         if let Some(error) = &self.doc.error {
             return Err(invalid(error));
@@ -52,7 +52,40 @@ impl Session {
         if bytes.len() > MAX_BYTES {
             return Err(invalid("MIDI file exceeds 4 MiB."));
         }
-        let mut source = decode(&bytes).map_err(invalid)?;
+        import::FileData::read(&bytes).map_err(invalid)
+    }
+
+    pub(super) fn import_midi_controls(
+        &mut self,
+        revision: u64,
+        path: &str,
+        track: &str,
+        beat: f64,
+        from: f64,
+        channel: Option<u8>,
+    ) -> Outcome<serde_json::Value> {
+        let data = self.read_midi(revision, path)?;
+        let project = self.project()?;
+        let (edits, count) = data
+            .controls(project, track, beat, from, channel)
+            .map_err(invalid)?
+            .edits(&project.curves)
+            .map_err(invalid)?;
+        if edits.is_empty() {
+            return Err(invalid(
+                "No MIDI controls in the selected range and channel.",
+            ));
+        }
+        let mut result = self.transaction(revision, edits, false)?;
+        result["controls"] = count.into();
+        Ok(result)
+    }
+
+    pub(super) fn import_midi(&mut self, revision: u64, path: &str) -> Outcome<()> {
+        let mut source = self
+            .read_midi(revision, path)?
+            .arrangement()
+            .map_err(invalid)?;
         let project = self.project()?;
         if project.id_persisted {
             identity::set(&mut source, &project.id);
@@ -78,7 +111,8 @@ impl Session {
         }
         let path = self.midi_path(path)?;
         let mut file = NamedTempFile::new_in(path.parent().unwrap()).map_err(io_error)?;
-        encode(self.project()?)
+        export::encode(self.project()?)
+            .map_err(invalid)?
             .write_std(file.as_file_mut())
             .map_err(io_error)?;
         file.as_file().sync_all().map_err(io_error)?;
@@ -93,44 +127,6 @@ fn event(delta: u32, kind: TrackEventKind<'_>) -> TrackEvent<'_> {
         delta: delta.into(),
         kind,
     }
-}
-
-fn encode(project: &Project) -> Smf<'_> {
-    let mut smf = Smf::new(Header::new(Format::Parallel, Timing::Metrical(PPQ.into())));
-    let tick = |beat| (project.quarter_at(beat) * f64::from(PPQ)).round() as u32;
-    let end = tick(project.beats());
-    smf.tracks.push(time_map::conductor(project, end));
-    for (i, track) in project.tracks.iter().enumerate() {
-        let mut events = Vec::new();
-        for c in &track.clips {
-            for n in &c.notes {
-                let start = c.start + n.start;
-                let on = tick(start).min(end - 1);
-                let off = tick(start + n.length).clamp(on + 1, end);
-                events.push((on, true, n.midi, n.velocity));
-                events.push((off, false, n.midi, 0));
-            }
-        }
-        // Release before retriggering at the same tick. Leave channel 10 for percussion.
-        events.sort_by_key(|&(tick, on, ..)| (tick, on));
-        let index = (i % 15) as u8;
-        let channel = (index + u8::from(index >= 9)).into();
-        let mut lane = vec![event(0, Metadata(Meta::TrackName(track.name.as_bytes())))];
-        let mut last = 0;
-        for (tick, on, key, vel) in events {
-            let (key, vel) = (key.into(), vel.into());
-            let message = if on {
-                MidiMessage::NoteOn { key, vel }
-            } else {
-                MidiMessage::NoteOff { key, vel }
-            };
-            lane.push(event(tick - last, Midi { channel, message }));
-            last = tick;
-        }
-        lane.push(event(end - last, Metadata(Meta::EndOfTrack)));
-        smf.tracks.push(lane);
-    }
-    smf
 }
 
 struct TickNote {
@@ -149,178 +145,18 @@ fn name(bytes: &[u8]) -> Option<String> {
     (!s.trim().is_empty()).then(|| s.trim().to_owned())
 }
 
-fn decode(bytes: &[u8]) -> Result<String, String> {
-    let (header, tracks) = midly::parse(bytes).map_err(|e| e.to_string())?;
-    let declared = tracks.size_hint().0;
-    if !(1..=1025).contains(&declared)
-        || header.format == Format::Sequential
-        || (header.format == Format::SingleTrack && declared != 1)
-    {
-        return Err("Use MIDI format 0 or 1 with at most 1024 note tracks.".into());
-    }
-    let ppq = match header.timing {
-        Timing::Metrical(q) if q.as_int() != 0 => u64::from(q.as_int()),
-        _ => return Err("MIDI input requires metrical timing with positive PPQ.".into()),
-    };
-    let mut title = String::from("MIDI import");
-    let mut tempo = None;
-    let mut meter = None;
-    let mut lanes = Vec::new();
-    let mut end = 0;
-    let (mut track_count, mut events, mut note_count) = (0, 0, 0);
-    // Stream each track instead of allocating an event object for every message.
-    for track in tracks {
-        track_count += 1;
-        if track_count > declared {
-            return Err("MIDI track count does not match its header.".into());
-        }
-        let mut tick = 0_u64;
-        let mut track_name = None;
-        let mut ended = false;
-        let mut active = BTreeMap::<(u8, u8), VecDeque<(u64, u8)>>::new();
-        let mut notes = BTreeMap::<u8, Vec<TickNote>>::new();
-        for e in track.map_err(|e| e.to_string())? {
-            if ended {
-                return Err("Unexpected data after a MIDI track end.".into());
-            }
-            events += 1;
-            if events > 500_000 {
-                return Err("MIDI file exceeds 500,000 events.".into());
-            }
-            let e = e.map_err(|e| e.to_string())?;
-            tick += u64::from(e.delta.as_int());
-            match e.kind {
-                Metadata(Meta::TrackName(s)) => track_name = name(s),
-                Metadata(Meta::EndOfTrack) => ended = true,
-                Metadata(Meta::Tempo(t)) => {
-                    let value = t.as_int();
-                    if !(150_000..=3_000_000).contains(&value)
-                        || (tempo.is_some() || tick > 0) && tempo.unwrap_or(500_000) != value
-                    {
-                        return Err("MIDI requires a fixed tempo of 20 to 400 BPM.".into());
-                    }
-                    tempo = Some(value);
-                }
-                Metadata(Meta::TimeSignature(n, d, ..)) => {
-                    if !(1..=32).contains(&n)
-                        || d > 4
-                        || (meter.is_some() || tick > 0) && meter.unwrap_or((4, 2)) != (n, d)
-                    {
-                        return Err("MIDI requires a single supported time signature.".into());
-                    }
-                    meter = Some((n, d));
-                }
-                Midi { channel, message } => {
-                    let channel = channel.as_int();
-                    match message {
-                        MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => {
-                            note_count += 1;
-                            if note_count > MAX_NOTES {
-                                return Err("MIDI file exceeds 100,000 notes.".into());
-                            }
-                            active
-                                .entry((channel, key.as_int()))
-                                .or_default()
-                                .push_back((tick, vel.as_int()));
-                        }
-                        MidiMessage::NoteOff { key, .. } | MidiMessage::NoteOn { key, .. } => {
-                            let key = key.as_int();
-                            if let Some((start, velocity)) = active
-                                .get_mut(&(channel, key))
-                                .and_then(VecDeque::pop_front)
-                            {
-                                let stop = tick.max(start + 1);
-                                end = end.max(stop);
-                                notes.entry(channel).or_default().push(TickNote {
-                                    start,
-                                    end: stop,
-                                    key,
-                                    velocity,
-                                });
-                            }
-                        }
-                        _ => (),
-                    }
-                }
-                _ => (),
-            }
-        }
-        if !ended || active.values().any(|q| !q.is_empty()) {
-            return Err("Incomplete MIDI track or unterminated notes.".into());
-        }
-        end = end.max(tick);
-        if track_count == 1
-            && let Some(name) = &track_name
-        {
-            title = name.clone();
-        }
-        let base = track_name.unwrap_or_else(|| format!("Track {track_count}"));
-        let multi = notes.len() > 1;
-        for (channel, mut notes) in notes {
-            if lanes.len() >= 1024 {
-                return Err("MIDI exceeds 1024 track/channel pairs.".into());
-            }
-            let name = if multi {
-                format!("{base} (ch {})", channel + 1)
-            } else {
-                base.clone()
-            };
-            notes.sort_by_key(|n| n.start);
-            lanes.push((name, notes));
-        }
-    }
-    if track_count != declared {
-        return Err("MIDI track count does not match its header.".into());
-    }
-    if lanes.is_empty() {
-        return Err("No complete MIDI notes to import.".into());
-    }
-
-    let (numerator, exponent) = meter.unwrap_or((4, 2));
-    let denominator = 1_u64 << exponent;
-    let ticks_per_bar = ppq * 4 * u64::from(numerator);
-    let bars = (end * denominator).div_ceil(ticks_per_bar);
-    if bars > 4096 {
-        return Err("MIDI arrangement exceeds 4096 bars.".into());
-    }
-    let bpm = 60_000_000. / f64::from(tempo.unwrap_or(500_000));
-    let mut source = format!(
-        "velto 1\ntitle {}\ntempo {bpm}\nmeter {numerator}/{denominator}\nbars {bars}\n",
-        quoted(&title)
-    );
-    for (i, (name, notes)) in lanes.into_iter().enumerate() {
-        writeln!(
-            source,
-            "\ntrack t{i} {}\n  sound triangle\n  clip part 1:1 p{i}\nend\npattern p{i} {bars}",
-            quoted(&name)
-        )
-        .unwrap();
-        for n in notes {
-            let start = n.start * denominator;
-            let bar = start / ticks_per_bar + 1;
-            let beat = (start % ticks_per_bar) as f64 / (ppq * 4) as f64 + 1.;
-            let length = ((n.end - n.start) * denominator) as f64 / (ppq * 4) as f64;
-            writeln!(
-                source,
-                "  note {bar}:{beat} {} {length} {}",
-                n.key, n.velocity
-            )
-            .unwrap();
-            if source.len() > MAX_BYTES {
-                return Err("Converted MIDI project exceeds 4 MiB.".into());
-            }
-        }
-        source.push_str("end\n");
-    }
-    source.push_str("finish\n");
-    Ok(source)
-}
-
+#[cfg(test)]
+#[path = "midi/control_tests.rs"]
+mod control_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{api::Command, format};
+    use midly::{Format, Header, MidiMessage, Smf, Timing, TrackEventKind::Midi};
     use std::fs;
+    fn decode(bytes: &[u8]) -> Result<String, String> {
+        import::FileData::read(bytes)?.arrangement()
+    }
 
     const ORIGINAL: &str = "velto 1\ntitle \"Test\"\ntempo 100\nmeter 6/8\nbars 2\ntrack t \"Example\"\n  clip a 1:2.5 motif\nend\npattern motif 1\n  note 1:1 C4 0.75 79\nend\nfinish\n";
 
@@ -401,7 +237,8 @@ mod tests {
         smf.tracks[0].insert(2, event(10, Metadata(Meta::Tempo(600_000.into()))));
         bytes.clear();
         smf.write_std(&mut bytes).unwrap();
-        assert!(decode(&bytes).unwrap_err().contains("fixed tempo"));
+        let p = format::parse(&decode(&bytes).unwrap()).unwrap();
+        assert_eq!(p.time_map.tempos[0].tempo, 100.);
     }
 
     #[test]
