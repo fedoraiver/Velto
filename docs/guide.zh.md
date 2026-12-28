@@ -186,6 +186,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `new_project` | `revision, path` | 新建一份 16 小节的工程并切换到该工程 |
 | `open_project` | `revision, path` | 校验并打开已有工程，所有已连接的客户端一起切换 |
 | `save_copy` | `revision, path` | 校验并保存具有新工程 ID 的副本，继续使用当前工程 |
+| `collect_project` | `revision, path, preview_id?` | 预览新文件夹将收集的当前素材和保留版本。带上返回的预览 ID 再次调用，即可保存便携副本。 |
 | `list_backups` | 无 | 按从新到旧的顺序列出本机各工程的快照。`backups` 中每项包含 `id`、`file`、`project_id`、`id_persisted`、`revision` 和 `created_ms`（Unix 毫秒时间戳） |
 | `recover_backup` | `revision, id, path` | 校验后写出具有新工程 ID 的副本，返回当前版本号和目标路径。当前会话与历史保持不变 |
 | `persist_project_id` | `revision` | 将当前临时 ID 写入文件头，已有 ID 保持不变 |
@@ -256,7 +257,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 
 如果文件头只有 `velto 1`，引擎会为本次打开的工程分配临时 ID。读取、预览和常规编辑都不会把 ID 写入文件。编辑和热重载期间临时 ID 保持不变，切换到其他工程或重启后再打开则会重新分配。要保留它，请选择**文件 → 保存工程 ID**，或用当前版本号调用 `persist_project_id`。撤销会移除新增的 ID，重做会恢复它。重复执行仍会检查冲突，且不会增加撤销记录。
 
-`new_project`、`new_from_template` 和 `save_copy` 都会写入新的工程 ID。副本会保留原有的轨道 ID、素材 ID、片段 UID 和音符 ID。保存素材引用时记录 `(project.id, media.id)`，保存片段实例引用时记录 `(project.id, clip.uid)`。重新链接会改变素材路径，两种身份均保持不变。删除引用、撤销编辑、清空历史或淘汰旧版本都会保留原文件。在 Velto 外部复制文件会保留文本中已有的 ID。ID 不会授予权限。
+`new_project`、`new_from_template`、`save_copy` 和 `collect_project` 都会写入新的工程 ID。副本会保留原有的轨道 ID、素材 ID、片段 UID 和音符 ID。保存素材引用时记录 `(project.id, media.id)`，保存片段实例引用时记录 `(project.id, clip.uid)`。重新链接会改变素材路径，两种身份均保持不变。删除引用、撤销编辑、清空历史或淘汰旧版本都会保留原文件。在 Velto 外部复制文件会保留文本中已有的 ID。ID 不会授予权限。
 
 
 ### 工程资源
@@ -269,7 +270,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 - 要放置音型，请使用 `{"revision":42,"id":"pattern:riff","track":"keys","start":4}` 调用 `reuse_resource`，将版本号和 ID 换成当前值。引擎会恢复缺失的定义并插入新片段。如果已有定义，其内容必须与指定版本一致。若工程拍号的分子已经改变，Velto 会换算所恢复音型的小节位置，保留原来的起始拍和时长。原版本仍可复用。要复用[插件快照](plugin-history.zh.md)，请传入查询返回的 ID 和新的 `instance`，省略 `track` 和 `start`。插件标识、状态格式版本和数据流都相同的实例共用一份不可变资源。编辑已绑定的实例会选用另一份快照。复用操作不会绑定或加载插件。
 - 复用素材或共享曲线时，调用 `reuse_resource`，传入当前 `revision` 和 `media:voice` 或 `curve_source:rise` 这样的 ID，还可指定保留的 `version`。引擎会按原 ID 恢复声明。若正文中已有同一版本，声明保持不变。若要恢复不同的旧版本，请先移除当前版本的全部引用及其声明。即使删除或撤销后，新增素材、曲线源或分离出的副本也要使用新 ID。
 - 要在同一步放置素材，请传入 `track`，还可用 `start` 指定工程起始拍。默认值与 `edit_clip` 新增片段时一致。要放置曲线，请传入与 `edit_curves` 的 `add_instance` 相同的 `instance` 对象，其中的源 ID 必须匹配。每个片段 UID 或曲线实例 ID 计一次。调整实例位置或变换不会改变源版本。
-- 素材版本记录路径和声明的时间范围。保留的相对路径以原工程目录为基准，恢复引用时会转换为绝对路径，通过副本、模板或备份恢复时也一样。素材占用的二进制存储字节数为零。资源池不会检查、复制、改写或删除外部文件。曲线版本保存源长度和控制点，包括手柄和边界值。
+- 素材版本记录路径和声明的时间范围。普通副本、模板和备份以原工程目录为基准解析保留的路径，恢复引用时使用绝对路径。收集到便携工程文件夹中的素材保留相对路径，复用时也一样。素材占用的二进制存储字节数为零。资源池不会改动外部文件。曲线版本保存源长度和控制点，包括手柄和边界值。
 - 用 `audio_recording` 停止并保存录音后，可通过返回的 `resource_id` 和 `resource_version` 查找原始录音。`media_versions` 的每一项都列出版本、`duration_seconds`、`frames` 和以 Hz 为单位的 `sample_rate`，未声明的边界信息为 null。片段引用给出以秒为单位的源偏移量和时长，还会在有帧信息时给出左闭右开的 `source_frames` 范围。用 `{"filter":{"recording":true}}` 可查找当前选中录音版本的素材。重新链接后，仍可通过 `recording_version` 找到并复用原始版本。导入的素材及缺少此标记的旧工程中，`recording_version` 为 null。标记和文件名均不授予更改文件的权限。
 - 插件预设按状态声明计数，每条声明算一次引用。已放置的实例会列出轨道、插槽、从零开始的插入位置和旁通状态。未放置的状态也计一次。`list_plugin_devices` 的 `presets` 返回同样的资源条目。用设备或未放置状态的 `preset` 和 `preset_version` 可找到对应快照。脚本在查询或预览清理时查看放置位置、状态格式和数据流详情，除 `project.read` 外还需 `plugins.read`。
 - 调用 `protect_resource`，传入当前版本号、资源 ID 和 `protected: true`，即可在资源闲置时继续保护它。用 `false` 取消保护。更改保护标记会推进版本号，保留正文和撤销、重做栈。重复设置相同的值没有影响。如果同一目录下的其他文件共用该工程 ID，Velto 会拒绝解除保护。
@@ -589,6 +590,20 @@ $preview.result.source
 如需自动释放音符，可调用 `execute_action`，指定 `id: "midi.play_note"` 和 `arguments: {"note":60,"duration_ms":250}`。CLI 退出后引擎仍负责计时。要提前取消，将返回的 `notes[0].schedule` 作为 `schedule` 传给 `midi.cancel`。调用 `get_context` 并指定 `fields: ["midi","keyboard"]` 可读取以微秒计的引擎时间，以及指定窗口或焦点窗口的键盘层状态。
 
 用 `keyboard.create_layer` 和 `keyboard.bind` 保存本地快捷键。用 `keyboard.activate_layer` 和 `arguments: {"layer":"piano"}` 为单个窗口临时切层。可通过 `execute_action.window` 指定分离窗口。MCP 会将这五个动作列为工具。限制、错误和示例见[脚本权限与调度](automation.zh.md)。
+
+### 收集便携工程
+
+1. 启动引擎时，用 `--media-dir` 逐个授权原文件所在的目录，包括重新链接或移除引用前的旧版本所在目录。保存源码草稿，选择**文件 → 收集工程**，在已有的本地目录下指定新文件夹。相对路径从当前工程目录算起。不能选择驱动器根目录。
+2. 点击**预览**，核对文件列表、目标文件名和素材总字节数。分享前请检查闲置和受保护的内容。Velto 对同一源文件只复制一次，用编号区分同名文件，并保留原始字节。一次最多收集 4,096 个 WAV 或 AIFF 文件，单个文件不超过 256 MiB，总计不超过 1 GiB。另行复制的二进制资源去重后总计不超过 256 MiB。文件缺失、路径未授权、链接、上级目录跳转和资源损坏都会阻止收集。
+3. 点击**保存便携副本**。移动整个文件夹后打开 `project.velto`，保留同级的 `Media/` 和可能存在的 `.velto-resources/` 目录。需要访问新位置的素材时另行授权。**保存副本**仍引用已有的文件。
+
+新工程保留片段实例、声明的时间范围、音型、曲线和素材的保留版本、保护标记，以及引用的插件组件和控制器状态。素材版本标识随新的相对路径更新，录音标记跟随对应版本。副本不包含插件程序、插件不透明状态内部引用的文件、无关二进制资源、备份快照、会话的撤销与重做栈、设置或权限。当前打开的工程、原件、修订号和历史均保持不变。撤销无法删除新文件夹。
+
+在 CLI 或 MCP 中调用 `collect_project`，传入当前 `revision` 和文件夹 `path`，例如 `{"revision":7,"path":"Road copy"}`。预览不会写入文件，返回 `created: false`、工程文件路径 `project`、`media_bytes`、`files` 和 `preview_id`。每个文件都列出 `source`、相对路径 `path`、`bytes` 和 SHA-256 指纹 `fingerprint`。在同一请求中加上返回的 `preview_id` 再次调用即可保存。成功后返回 `created: true` 和新的 `project_id`。已有目标不会被覆盖。遇到 `conflict` 时，刷新工程并重新预览。
+
+受信任脚本需要 `actions.invoke`、`project.read`、`media.read`、`plugins.read`、`files.read` 和 `files.write` 权限。单独调用 `ctx.actions.invoke("velto.collect_project", path="Road copy")`，任务完成后读取 `collection`，核对后在另一次运行中传入 `preview_id`。两次调用都必须在脚本预览和事务之外执行。[JavaScript 客户端](javascript.zh.md)使用相同的两次请求。
+
+构建 CLI 和引擎后，运行 `python tools/collect_project_tests.py`，使用临时目录和占位字节验证[隔离的收集流程](../tools/collect_project_tests.py)。
 
 ### 工程模板
 

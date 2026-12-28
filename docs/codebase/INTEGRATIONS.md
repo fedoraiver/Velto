@@ -39,7 +39,7 @@ With no pending commands the GUI worker waits up to 33 ms during playback or 100
 | [Templates](../../engine/src/templates.rs) | `save_template` writes `templates/project-<id>.velto-template` beside the settings file and copies resources. `new_from_template` creates a new project ID and switches all clients to that file. |
 | [Automatic backups](../../engine/src/session/backups.rs) | For `settings.json` keep the entire sibling `settings.backups` directory. A worker saves valid text and resources, including unused versions, then publishes metadata. Drafts, session history and trust decisions stay out of backups. |
 
-Use `save_copy` for an independent project or `recover_backup` to restore a verified snapshot. Both write a new file with a fresh project ID and leave the session open on the current file. Keep external originals separately. The [guide](../guide.md) covers retention, conflicts and recovery.
+Use `save_copy` for an independent project or `recover_backup` to restore a verified snapshot. Both keep references to external originals. Use `collect_project` to include approved originals and retained media versions in a movable folder. Its [portable index](../../engine/src/resource_pool/collect.rs) keeps relative paths for reuse and anchors them for ordinary copies and backups. All three operations assign a fresh project ID and leave the session open on the current file. The [guide](../guide.md) covers retention, conflicts and recovery.
 
 ## Permissions and process boundaries
 

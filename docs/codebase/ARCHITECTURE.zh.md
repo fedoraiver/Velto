@@ -38,7 +38,7 @@
 
 一个源可以有多个实例。片段跨轨移动后，UID 仍标识同一实例。[编辑音符](../../engine/src/edit/notes.rs)时可以为单个片段生成独立音型。修改共享定义会影响仍在使用它的所有片段。
 
-[切换工程](../../engine/src/files.rs)会影响所有客户端。引擎切换监听文件、递增版本、停止播放、关闭 MIDI 端口、解除输入准备并清空历史。排队的导出任务保留各自的快照。`save_copy` 和 `recover_backup` 让当前工程保持打开。详见[存储与恢复](INTEGRATIONS.zh.md)。
+[切换工程](../../engine/src/files.rs)会影响所有客户端。引擎切换监听文件、递增版本、停止播放、关闭 MIDI 端口、解除输入准备并清空历史。排队的导出任务保留各自的快照。`save_copy`、`collect_project` 和 `recover_backup` 让当前工程保持打开。详见[存储与恢复](INTEGRATIONS.zh.md)。
 
 普通[事务](../../engine/src/transaction.rs)以同一版本为基准，按顺序暂存编辑。`preview_transaction` 返回提案，`transaction` 重新校验整批编辑，有变化时保存为一个撤销步骤。[资源清理](../../engine/src/session/resources/purge.rs)有单独的预览流程。清理不可撤销，丢弃受影响的历史状态还需要明确确认。
 
@@ -69,7 +69,7 @@ frame = round(project.seconds_at(project_beat) * sample_rate)
 
 ## 从素材引用到通道输入
 
-只有 [prepare_media](../../engine/src/session/media.rs) 可以加载素材文件内容。[访问检查](../../engine/src/media/access.rs)将读取范围限制在启动时授权的目录内，检查已打开的文件并核对指纹。同一素材的所有实例共享不可变的解码帧。素材定义变化后，会话会释放对应的引用。各导出任务只保留自身路由和范围需要的素材。加载的内容可以在工程没有修改的情况下变化，因此快照按任务 ID 保存。
+[prepare_media](../../engine/src/session/media.rs) 加载文件供播放使用。[collect_project](../../engine/src/session/collect.rs) 直接复制原始字节，无需解码。[访问检查](../../engine/src/media/access.rs)将读取范围限制在启动时授权的目录内，检查已打开的文件并核对指纹。同一已准备素材的所有实例共享不可变的解码帧。素材定义变化后，会话会释放对应的引用。各导出任务只保留自身路由和范围需要的素材。加载的内容可以在工程没有修改的情况下变化，因此快照按任务 ID 保存。
 
 [素材计划](../../engine/src/audio/media.rs)会取片段的左闭右开区间与调度范围的交集。片段查询、预览和导出共用同一套检查，判断是否缺少变调、拉伸或 Warp 处理能力。添加轨道插入插件不会自动启用片段处理能力。[处理器](../../engine/src/audio/media/process.rs)使用片段的绝对素材时间映射处理裁剪和反向，在不同采样率之间换算帧中心，并在发布计划前应用局部包络和共享曲线。控制线程或导出线程会将重叠部分相加，生成互不重叠的连续区段。设备按绝对帧位置将这些区段与乐器输出相加，之后再处理实时输入、音源延迟和插入位。
 

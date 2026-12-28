@@ -138,6 +138,7 @@ Open **View → Resource Manager**. You can dock, split, detach or pin it like o
 ## Manage files and preferences
 
 - **File** lets you create or open a project, revisit recent files and save a copy without switching projects. Relative paths start in the current project folder. Switching projects clears the session history for all connected clients. Save or discard any draft first.
+- To move a project with its media, choose **File → Collect project**. Enter a new folder and choose **Preview**. Check the files, including unused and protected versions, then choose **Save portable copy**. Move the whole folder and open `project.velto`. See the [guide](guide.md) for directory permissions and limits.
 - Choose **File → Save project ID** to keep an older project's temporary ID across restarts and file moves. This adds one undo step. The command is available for a valid project with no saved ID and no unsaved Source draft. New projects and copies get their own IDs automatically.
 - Use **File → Save as template** to name a reusable snapshot. Choose **File → New from template**, select the name, enter a new `.velto` path and click **Create project**. Use **File → New project** for a blank project.
 - After a crash, choose **File → Recover backup** to [save a recovered copy](guide.md) under a new name. The current project stays open. Change the interval and number of copies in **Settings → General → Automatic backups**, then click **Apply backup settings**.
