@@ -99,6 +99,8 @@ fn focused_window_controls_the_target_and_ui_events_cannot_write_projects() {
     assert_eq!(cmd["selection"]["note_ids"], json!(["note-0", "note-1"]));
     s.execute(Deselect, &doc, &ctx);
     assert!(s.execute(OctaveDown, &doc, &ctx).is_none());
+    assert!(s.execute(Delete, &doc, &ctx).is_none());
+    assert!(s.execute(Up, &doc, &ctx).is_none());
     s.views[0]["windowFocus"] = json!(true);
     s.views[1]["windowFocus"] = json!(false);
     let clip = s.execute(OctaveDown, &doc, &ctx).unwrap();
