@@ -386,6 +386,8 @@ pub struct Workspace {
     pub maximized: Option<Panel>,
     pub root: Option<Node>,
     pub windows: Vec<Detached>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hidden_windows: Vec<Detached>,
 }
 impl Default for Workspace {
     fn default() -> Self {
@@ -440,12 +442,13 @@ impl Workspace {
             maximized: None,
             root: Some(Node::split(true, 0.05, Node::tabs(&[Transport]), center)),
             windows: vec![],
+            hidden_windows: vec![],
         }
     }
     pub fn valid(&self, library: &Library) -> bool {
         let mut seen = HashSet::new();
         self.root.as_ref().is_none_or(|n| n.valid(&mut seen))
-            && self.windows.iter().all(|w| {
+            && self.windows.iter().chain(&self.hidden_windows).all(|w| {
                 seen.insert(w.panel)
                     && w.size.is_finite()
                     && w.size.x > 0.
@@ -468,7 +471,8 @@ impl Workspace {
             self.apply(Op::Hide(p));
         }
         self.disabled.retain(|other| *other != p);
-        for w in &mut self.windows {
+        self.hidden_windows.retain(|w| w.panel != p);
+        for w in self.windows.iter_mut().chain(&mut self.hidden_windows) {
             if w.previous_tab == Some(p) {
                 w.previous_tab = None;
             }
@@ -477,6 +481,24 @@ impl Workspace {
     pub fn active(&mut self, p: Panel) -> bool {
         matches!(self.root.as_mut().and_then(|n|n.containing(p)),Some(Node::Group{active,..}) if *active==p)
             || self.windows.iter().any(|w| w.panel == p)
+    }
+    /// A background tab or a pane covered by another maximized group needs showing.
+    pub fn toggle(&mut self, p: Panel) -> bool {
+        if self.disabled.contains(&p) {
+            return false;
+        }
+        if let Some(i) = self.windows.iter().position(|w| w.panel == p) {
+            self.hidden_windows.push(self.windows.remove(i));
+            return false;
+        }
+        let showing = if let Some(maximized) = self.maximized {
+            matches!(self.root.as_mut().and_then(|n| n.containing(maximized)),
+                Some(Node::Group { active, .. }) if *active == p)
+        } else {
+            self.active(p)
+        };
+        self.apply(if showing { Op::Hide(p) } else { Op::Show(p) });
+        !showing
     }
     pub fn apply(&mut self, action: Op) {
         let panel = match action {
@@ -489,6 +511,13 @@ impl Workspace {
         };
         if self.disabled.contains(&panel) {
             return;
+        }
+        if let Some(i) = self.hidden_windows.iter().position(|w| w.panel == panel) {
+            let window = self.hidden_windows.remove(i);
+            if matches!(action, Op::Show(_) | Op::Detach(_)) {
+                self.windows.push(window);
+                return;
+            }
         }
         if let Op::Maximize(p) = action {
             if let Some(Node::Group { active, .. }) =

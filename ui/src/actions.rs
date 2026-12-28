@@ -12,6 +12,18 @@ pub use velto_protocol::keyboard::actions::{
 #[cfg(test)]
 use velto_protocol::keyboard::keys as defaults;
 pub use velto_protocol::keyboard::normalize;
+pub fn toggle_panel(action: Action) -> Option<Panel> {
+    Some(match action {
+        ToggleArrangement => Panel::Arrangement,
+        TogglePiano => Panel::Piano,
+        ToggleMixer => Panel::Mixer,
+        ToggleSteps => Panel::Steps,
+        ToggleInspector => Panel::Inspector,
+        ToggleBrowser => Panel::Browser,
+        _ => return None,
+    })
+}
+
 pub fn panel(action: Action) -> Option<Panel> {
     Some(match action {
         Piano => Panel::Piano,
@@ -23,7 +35,7 @@ pub fn panel(action: Action) -> Option<Panel> {
         Inspector => Panel::Inspector,
         Browser => Panel::Browser,
         Resources => Panel::Resources,
-        _ => return None,
+        _ => return toggle_panel(action),
     })
 }
 
@@ -114,7 +126,7 @@ impl Hints {
     pub fn panel(&self, p: Panel) -> String {
         CATALOG
             .iter()
-            .find(|(a, _, _)| panel(*a) == Some(p))
+            .find(|(a, _, id)| panel(*a) == Some(p) && self.0.contains_key(*id))
             .map(|(a, _, _)| self.action(*a))
             .unwrap_or_default()
     }

@@ -586,6 +586,11 @@ For an automatically released note, call `execute_action` with `id: "midi.play_n
 
 Use `keyboard.create_layer` and `keyboard.bind` to save local shortcuts. Use `keyboard.activate_layer` with `arguments: {"layer":"piano"}` to switch one window temporarily. Specify `execute_action.window` to target a detached window. MCP lists these five actions as tools. See [script permissions and scheduling](automation.md) for limits, errors and examples.
 
+These built-in actions take no arguments. Assign them to shortcuts or custom buttons, use `execute_action`, or call `ctx.actions.invoke` in a trusted script with `actions.invoke` and the grants below.
+
+- **Workspace** — `velto.toggle_arrangement`, `velto.toggle_piano`, `velto.toggle_mixer`, `velto.toggle_steps`, `velto.toggle_browser` and `velto.toggle_inspector` bring background tabs forward and hide visible panels, including detached windows. Disabled panels stay disabled. `velto.toggle_draw` switches between Draw and Select. `velto.toggle_snap` restores the previous grid when re-enabled. `velto.zoom_selection` fits the selected range, notes or clip. These actions require a desktop window and `ui.write`. `velto.deselect` clears the selection, keeping the clip open in Piano roll and releasing it in Arrangement. It also requires `transport.write`. None changes project history.
+- **Project** — `velto.toggle_mute` and `velto.toggle_solo` invert each selected track's switch. `velto.octave_up` and `velto.octave_down` shift selected notes or MIDI clips by 12 semitones. An empty note selection leaves the clip untouched. Each batch takes one undo step and fails as a whole if any pitch would exceed 0–127. Scripts need `selection.read` and `project.write`. Without a desktop, supply `revision` and `selection` on `execute_action`, for example `{"op":"execute_action","id":"velto.toggle_mute","revision":3,"selection":{"tracks":["keys","pad"]}}`.
+
 ### Project templates
 
 1. Set up the tracks, sounds, routing and mix you want to reuse. Save any Source draft, then choose **File → Save as template**. The name is the stable template ID. Use letters, numbers, hyphens, underscores and internal spaces, up to 120 UTF-8 bytes. Saving leaves the current file, revision and undo history unchanged.

@@ -586,6 +586,11 @@ $preview.result.source
 
 用 `keyboard.create_layer` 和 `keyboard.bind` 保存本地快捷键。用 `keyboard.activate_layer` 和 `arguments: {"layer":"piano"}` 为单个窗口临时切层。可通过 `execute_action.window` 指定分离窗口。MCP 会将这五个动作列为工具。限制、错误和示例见[脚本权限与调度](automation.zh.md)。
 
+以下内置动作均无参数。可将它们绑定到快捷键或自定义按钮，通过 `execute_action` 执行，或在受信脚本中用 `ctx.actions.invoke` 调用。脚本需要 `actions.invoke` 和下列相应权限。
+
+- **工作区** — `velto.toggle_arrangement`、`velto.toggle_piano`、`velto.toggle_mixer`、`velto.toggle_steps`、`velto.toggle_browser` 和 `velto.toggle_inspector` 会把后台标签页切到前台，或隐藏已显示的面板，包括分离窗口。已禁用的面板保持禁用。`velto.toggle_draw` 在绘制和选择工具之间切换。`velto.toggle_snap` 重新开启吸附时恢复之前的网格。`velto.zoom_selection` 缩放至所选范围、音符或片段。这些动作需要桌面窗口和 `ui.write`。`velto.deselect` 清除选区，在钢琴卷帘中保持片段打开，在编曲中取消片段选择，还需要 `transport.write`。这些动作均不改变工程历史。
+- **工程** — `velto.toggle_mute` 和 `velto.toggle_solo` 分别反转每条选中音轨的静音或独奏状态。`velto.octave_up` 和 `velto.octave_down` 将所选音符或 MIDI 片段升降 12 个半音。音符选区为空时不会改动整个片段。每批编辑只需撤销一次，任一音高超出 0–127 时整批失败。脚本需要 `selection.read` 和 `project.write`。未打开桌面时，在 `execute_action` 顶层提供 `revision` 和 `selection`，例如 `{"op":"execute_action","id":"velto.toggle_mute","revision":3,"selection":{"tracks":["keys","pad"]}}`。
+
 ### 工程模板
 
 1. 设置要复用的轨道、音色、路由和混音参数。保存源码草稿，再选择**文件 → 另存为模板**。模板名称就是稳定的模板 ID，可用字母、数字、连字符、下划线和非首尾空格，最长 120 个 UTF-8 字节。保存后，当前文件、版本号和撤销历史均保持不变。
