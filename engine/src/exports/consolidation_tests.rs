@@ -188,9 +188,12 @@ fn trusted_action_uses_the_invocation_revision_and_the_same_queue() {
     prepare(&mut s);
     let revision = s.doc.revision;
     let result = s
-        .simulate_consolidate_action(json!({
-            "clips":["t:clip1", "old:b"], "start":0, "end":8, "path":"action.wav"
-        }))
+        .simulate_media_action(
+            "velto.consolidate",
+            json!({
+                "clips":["t:clip1", "old:b"], "start":0, "end":8, "path":"action.wav"
+            }),
+        )
         .unwrap();
     assert_eq!(result["export_jobs"], json!([s.state.exports[0].id]));
     assert_eq!(s.doc.revision, revision);

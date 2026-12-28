@@ -165,7 +165,7 @@ impl Session {
                 ));
             }
             isolated = p.clone();
-            crate::media::isolate_clips(&mut isolated, &selection.clips, start, end, rate)
+            crate::media::isolate_selection(&mut isolated, selection, start, end, rate)
                 .map_err(invalid)?;
             &isolated
         } else {
@@ -369,7 +369,7 @@ impl Session {
         let job = &jobs[index];
         if job.consolidation.is_some() {
             return Err(invalid(
-                "Submit a new consolidation against the current revision.",
+                "Submit a new consolidation or freeze against the current revision.",
             ));
         }
         if !matches!(job.state, Cancelled | Failed) {

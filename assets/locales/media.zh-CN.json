@@ -1,5 +1,12 @@
 {
   "Media": "媒体素材",
+  "Freeze track": "冻结轨道",
+  "Freeze track…": "冻结轨道…",
+  "Frozen track": "已冻结的轨道",
+  "Thaw track": "解冻轨道",
+  "Queue freeze": "加入冻结队列",
+  "Restore the instrument clips. Keep the WAV and media resource.": "恢复乐器片段，保留 WAV 文件和媒体资源。",
+  "Whole track before gain and pan. Follow File → Export audio, then prepare the WAV from an approved folder.": "导出增益和声像处理前的整轨。在“文件 → 导出音频”中查看进度，然后从已批准的文件夹准备 WAV。",
   "Consolidate": "合并片段",
   "Queue consolidation": "加入合并队列",
   "New WAV path": "新 WAV 文件路径",

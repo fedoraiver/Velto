@@ -144,6 +144,40 @@ fn find_clip<'a>(track: &'a Track, id: &str) -> Result<&'a Clip, String> {
         .ok_or_else(|| "Unknown clip.".into())
 }
 
+/// Only switch the placement keyword. Preserve explicit UIDs, pattern options,
+/// indentation, comments and each line's original terminator.
+pub(crate) fn freeze(project: &Project, source: &str, id: &str) -> Result<Edit, String> {
+    let track = find_track(project, id)?;
+    let mut text = Text::new(source, project);
+    for clip in track.clips.iter().filter(|c| c.media.is_none()) {
+        let row = text.lines[clip.line];
+        text.patches.push((
+            clip.line..clip.line + 1,
+            row.replacen("clip", "frozen_clip", 1),
+        ));
+    }
+    Ok(text.finish(None))
+}
+
+pub(crate) fn thaw(project: &Project, source: &str, id: &str) -> Result<Edit, String> {
+    let track = find_track(project, id)?;
+    let first = track
+        .frozen_clips
+        .first()
+        .ok_or("This track is not frozen.")?;
+    let mut text = Text::new(source, project);
+    for clip in &track.frozen_clips {
+        let row = text.lines[clip.line];
+        text.patches.push((
+            clip.line..clip.line + 1,
+            row.replacen("frozen_clip", "clip", 1),
+        ));
+    }
+    // A frozen track has exactly one media placement. Keep its source and file.
+    text.replace(track.clips[0].line, "");
+    Ok(text.finish(Some((id.into(), Some(first.id.clone())))))
+}
+
 pub(crate) fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -250,7 +284,7 @@ pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, S
     } else {
         let origins = tracks
             .iter()
-            .flat_map(|t| &t.clips)
+            .flat_map(|t| t.all_clips())
             .filter_map(|c| c.uid.split_once(':').map(|p| p.0));
         new_id("track", tracks.iter().map(|t| t.id.as_str()).chain(origins))
     };
@@ -269,7 +303,7 @@ pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, S
                 .map(|line| {
                     if matches!(
                         code(line).split_whitespace().next(),
-                        Some("clip" | "media_clip")
+                        Some("clip" | "frozen_clip" | "media_clip")
                     ) {
                         replace_body(line, &clips::without_uid(code(line)))
                     } else {

@@ -7,6 +7,12 @@ use std::collections::VecDeque;
 const MAX_EDITS: usize = 8192;
 const MAX_STAGES: usize = 128;
 
+/// Only engine-owned jobs can attach a take ID or deactivate instrument clips.
+pub(super) enum Publication<'a> {
+    Recording(&'a str),
+    Freeze(&'a str),
+}
+
 fn can_batch(e: &NoteEdit) -> bool {
     e.action == NoteAction::Add
         || (matches!(e.action, NoteAction::Update | NoteAction::Delete)
@@ -63,17 +69,15 @@ impl Session {
         edits: Vec<Value>,
         preview: bool,
     ) -> Outcome<Value> {
-        self.transaction_with_take(revision, edits, preview, None)
+        self.transaction_with_publication(revision, edits, preview, None)
     }
 
-    // Only the recording writer can supply a take ID. Client edits with the
-    // same path, ID or frame metadata remain ordinary media references.
-    pub(super) fn transaction_with_take(
+    pub(super) fn transaction_with_publication(
         &mut self,
         revision: u64,
         edits: Vec<Value>,
         preview: bool,
-        recording: Option<&str>,
+        publication: Option<Publication<'_>>,
     ) -> Outcome<Value> {
         self.check(revision)?;
         if let Some(error) = &self.doc.error {
@@ -112,7 +116,7 @@ impl Session {
             expanded += project
                 .tracks
                 .iter()
-                .flat_map(|t| &t.clips)
+                .flat_map(|t| t.all_clips())
                 .map(|c| c.notes.len())
                 .sum::<usize>();
             if stages > MAX_STAGES || bytes > 64 * 1024 * 1024 || expanded > 2_000_000 {
@@ -198,6 +202,17 @@ impl Session {
             }
             staged = Some(parsed);
         }
+        let recording = match publication {
+            Some(Publication::Recording(id)) => Some(id),
+            Some(Publication::Freeze(track)) => {
+                source = edit::freeze(staged.as_ref().unwrap(), &source, track)
+                    .map_err(invalid)?
+                    .source;
+                staged = Some(format::parse_with_id(&source, &self.temporary_id).map_err(invalid)?);
+                None
+            }
+            None => None,
+        };
         let changed = source != self.doc.source;
         if preview {
             if let Some(project) = &staged {

@@ -1,5 +1,6 @@
 //! Reference management and non-destructive placement edits. Only the engine checks files.
 mod edit;
+pub(crate) mod freeze;
 mod inspector;
 mod preparation;
 #[cfg(test)]

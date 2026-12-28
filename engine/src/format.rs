@@ -356,6 +356,7 @@ fn pattern(r: &mut Reader, beats: u32, count: &mut usize) -> Parsed<Pattern> {
 }
 
 struct Placement {
+    frozen: bool,
     id: String,
     uid: String,
     pattern: String,
@@ -389,6 +390,7 @@ fn track(
         inserts: Vec::new(),
         automation: Vec::new(),
         clips: Vec::new(),
+        frozen_clips: Vec::new(),
     };
     let mut seen = HashSet::new();
     let mut ids = HashSet::new();
@@ -401,7 +403,10 @@ fn track(
                 track.line
             ));
         };
-        if !matches!(key, "clip" | "media_clip" | "point" | "send" | "insert") && !seen.insert(key)
+        if !matches!(
+            key,
+            "clip" | "frozen_clip" | "media_clip" | "point" | "send" | "insert"
+        ) && !seen.insert(key)
         {
             return Err(format!("Duplicate track property '{key}'."));
         }
@@ -513,7 +518,7 @@ fn track(
                     .ok_or("Use #RRGGBB for the track color.")?;
                 track.color = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
             }
-            "clip" | "media_clip" => {
+            "clip" | "frozen_clip" | "media_clip" => {
                 *count += 1;
                 if *count > 20_000 {
                     return Err("Project exceeds the limit of 20,000 clips.".into());
@@ -577,6 +582,7 @@ fn track(
                     }
                 }
                 placements.push(Placement {
+                    frozen: key == "frozen_clip",
                     uid: uid.unwrap_or_else(|| format!("{}:{id}", track.id)),
                     id,
                     pattern,
@@ -845,7 +851,12 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
                     });
                 }
             }
-            track.clips.push(Clip {
+            let destination = if p.frozen {
+                &mut track.frozen_clips
+            } else {
+                &mut track.clips
+            };
+            destination.push(Clip {
                 uid: p.uid,
                 id: p.id,
                 media: None,
@@ -856,6 +867,12 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
                 length,
                 notes,
             });
+        }
+        if !track.frozen_clips.is_empty()
+            && (track.clips.len() != 1 || track.clips[0].media.is_none())
+        {
+            r.at = track.line;
+            return Err("A frozen track requires exactly one active media clip. Thaw it before changing placements.".into());
         }
         for slot in &mut track.inserts {
             if let Some((line, device)) = devices.remove(&(track.id.clone(), slot.id.clone())) {

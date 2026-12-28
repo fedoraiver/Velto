@@ -422,11 +422,12 @@ impl Session {
                     }
                     if entity == "tracks" {
                         emit(
-                            json!({"id":t.id,"name":t.name,"sound":t.sound,"color":t.color,"gain_db":t.gain_db,"pan":t.pan,"solo":t.solo,"mute":t.mute,"output":t.output,"sends":t.sends,"inserts":t.inserts,"clips":t.clips.len()}),
+                            json!({"id":t.id,"name":t.name,"sound":t.sound,"color":t.color,"gain_db":t.gain_db,"pan":t.pan,"solo":t.solo,"mute":t.mute,"output":t.output,"sends":t.sends,"inserts":t.inserts,"clips":t.clips.len(),"frozen":!t.frozen_clips.is_empty()}),
                         )?;
                         continue;
                     }
-                    for c in &t.clips {
+                    let retained = (entity == "patterns").then_some(&t.frozen_clips);
+                    for c in t.clips.iter().chain(retained.into_iter().flatten()) {
                         if scope
                             .clip_uids
                             .as_ref()

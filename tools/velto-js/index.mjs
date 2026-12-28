@@ -191,6 +191,14 @@ class Client {
     return this.#request("consolidate", { ...options, revision });
   }
 
+  freezeTrack(revision, options) {
+    return this.#request("freeze_track", { ...options, revision });
+  }
+
+  thawTrack(revision, track) {
+    return this.#request("thaw_track", { revision, track });
+  }
+
   editClip(revision, options) {
     return this.#request("edit_clip", { ...options, revision });
   }

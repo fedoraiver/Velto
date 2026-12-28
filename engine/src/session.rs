@@ -685,6 +685,17 @@ impl Session {
             } => {
                 return self.consolidate(revision, clips, start, end, path, sample_rate);
             }
+            FreezeTrack {
+                revision,
+                track,
+                path,
+                sample_rate,
+            } => {
+                return self.freeze_track(revision, track, path, sample_rate);
+            }
+            ThawTrack { revision, track } => {
+                self.arrange(revision, |p, s| edit::thaw(p, s, &track))?;
+            }
             CancelExport { job } => return self.cancel_export(job),
             RetryExport {
                 job,

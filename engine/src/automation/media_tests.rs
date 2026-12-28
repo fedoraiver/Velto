@@ -146,6 +146,33 @@ fn media_permissions_separate_project_edits_from_explicit_file_checks() {
     assert_eq!(run(&required, false, stale).unwrap_err().0, "conflict");
     let mixed = json!([consolidate[0], consolidate[0]]);
     assert_eq!(run(&required, false, mixed).unwrap_err().0, "invalid");
+    for (id, grants, args) in [
+        (
+            "velto.freeze_track",
+            &required[..],
+            json!({"track":"t","path":"freeze.wav"}),
+        ),
+        (
+            "velto.thaw_track",
+            &["actions.invoke", "project.read", "project.write"][..],
+            json!({"track":"t"}),
+        ),
+    ] {
+        let call = json!([{"id":id,"arguments":args}]);
+        for i in 0..grants.len() {
+            let mut missing = grants.to_vec();
+            missing.remove(i);
+            assert_eq!(run(&missing, false, call.clone()).unwrap_err().0, "denied");
+        }
+        assert_eq!(run(grants, true, call.clone()).unwrap_err().0, "invalid");
+        assert_eq!(
+            run(grants, false, json!([call[0], call[0]])).unwrap_err().0,
+            "invalid"
+        );
+        let mut stale = call;
+        stale[0]["arguments"]["revision"] = json!(0);
+        assert_eq!(run(grants, false, stale).unwrap_err().0, "conflict");
+    }
     assert!(
         run(&required, false, consolidate)
             .unwrap_err()
@@ -177,12 +204,20 @@ fn media_permissions_separate_project_edits_from_explicit_file_checks() {
 }
 
 impl Session {
-    pub(in crate::session) fn simulate_consolidate_action(
+    pub(in crate::session) fn simulate_media_action(
         &mut self,
+        action: &str,
         arguments: Value,
     ) -> Outcome<Value> {
-        let descriptor = self.automation.describe("velto.consolidate", true)?;
-        assert_eq!(descriptor["undo"], "single_on_commit");
+        let descriptor = self.automation.describe(action, true)?;
+        assert_eq!(
+            descriptor["undo"],
+            if action == "velto.thaw_track" {
+                "single"
+            } else {
+                "single_on_commit"
+            }
+        );
         let info = json!({"id":"user.join","kind":"script","permissions":descriptor["permissions"],
             "expose_to_mcp":false});
         let mut task = Task {
@@ -201,7 +236,7 @@ impl Session {
         self.complete(
             &mut task,
             &mut json!({"edits":[],"actions":[
-                {"id":"velto.consolidate","arguments":arguments}
+                {"id":action,"arguments":arguments}
             ]}),
         )?;
         Ok(task.status)

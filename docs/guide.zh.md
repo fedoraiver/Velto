@@ -217,6 +217,8 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `check_media` | `revision, id?` | 检查单个或全部引用的文件元数据。返回 `revision` 以及包含 `id` 和 `state` 的 `items`。 |
 | `prepare_media` | `revision, id, action, path?, fingerprint?` | 为本次会话加载或卸载一份只读素材。加载时需传入启动时授权目录内的准确路径。返回 `revision`、`id`、`prepared`，加载成功还会返回 `frames`、`sample_rate` 和 `fingerprint`。 |
 | `consolidate` | `revision, clips, start, end, path, sample_rate?` | 按所选媒体片段的 UID 排队生成一个 WAV 文件。`jobs` 返回一个任务 ID。在 `status.exports[].consolidation` 中查看替换结果。 |
+| `freeze_track` | `revision, track, path, sample_rate?` | 将一条内置乐器轨道加入队列，生成新的 WAV 文件。`jobs` 返回一个任务 ID，提交时保留原片段实例。 |
+| `thaw_track` | `revision, track` | 一步恢复原片段实例，可撤销。保留 WAV 文件和媒体资源。 |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?, media_id?, offset_seconds?, duration_seconds?, offset_frames?, duration_frames?, gain_db?, fade_in_seconds?, fade_out_seconds?, fade_in_shape?, fade_out_shape?, reverse?, envelope?, pitch_semitones?, stretch_ratio?, warp?, warp_edit?, other_clip?, shape?` | 新增、修改、复制、删除、裁剪或切分片段。媒体片段支持滑移和交叉淡化。通过 `target_track` 跨轨移动或复制。MIDI 片段以半音为单位移调。 |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | 在一个片段实例或共享音型中新增、修改、复制、删除或量化音符 |
 | `preview_transaction` | `revision, edits` | 校验整批修改，返回拟写入的 `source` 和 `project`，不保存 |
@@ -230,7 +232,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `export_wav` | `path` | 将 48 kHz 整曲混音加入队列 |
 | `queue_exports` | `revision, outputs, start?, end?, sample_rate?, format?, bit_depth?, priority?, request_plugin_hosts?, tail_frames?` | 将对齐的 [WAV 或 AIFF 文件](export-formats.zh.md)加入队列。返回的 `jobs` 按请求顺序列出任务 ID |
 | `cancel_export` | `job` | 在后台线程开始写入最终文件前取消一个排队中或正在运行的任务 |
-| `retry_export` | `job, path?, priority?` | 重试失败或已取消的混音或分轨导出，沿用原 ID、快照和范围。合并片段需要重新提交。 |
+| `retry_export` | `job, path?, priority?` | 重试失败或已取消的混音或分轨导出，沿用原 ID、快照和范围。合并片段或冻结轨道需要重新提交。 |
 | `import_midi` | `revision, path` | 用 MIDI 音符、控制事件和时间图替换编排，可通过一次撤销恢复 |
 | `import_midi_controls` | `revision, path, track, beat?, from_beat?, channel?` | 在已有轨道上添加控制曲线，保留音符和时间图，一次即可撤销 |
 | `export_midi` | `path` | 将所有轨道写入新的标准 MIDI 文件 |
@@ -613,6 +615,19 @@ $preview.result.source
 - **输出。** 采样率可选 44100、48000（默认）或 96000 Hz。新文件为立体声 32 位浮点 WAV，须符合素材准备的 256 MiB 上限。请使用不含 `..` 的新路径。引擎保留原文件及其引用，不会自动准备新文件。
 - **结果。** 将返回的 ID 与 `status.exports[].id` 匹配。只有 `completed` 表示文件已生成。替换成功后，`consolidation.committed_revision`、`media_id` 和 `clip_uid` 会给出提交版本和新标识。播放或导出前，需用 `prepare_media` 显式加载新素材。一次全局撤销即可恢复所有所选实例，两版文件都会保留在磁盘上。如果版本或磁盘工程文件发生了变化，新 WAV 会单独保留，`consolidation.error` 会说明原因。任务失败或取消时保留原编辑。可在文件发布前调用 `cancel_export`，重试时请重新提交选择。
 - **受信脚本。** 单独调用 `velto.consolidate`，不能放入预览或事务。需要 `actions.invoke`、`project.read`、`project.write`、`media.read`、`files.read`、`files.write` 和 `exports.write`。脚本任务通过 `export_jobs` 返回任务 ID。[JavaScript 客户端](javascript.zh.md)提供相同操作。
+
+### 冻结和解冻乐器轨道
+
+选择含内置乐器音符的轨道。在**检查器 → 冻结轨道…**中，填写通过 `--media-dir` 授权的文件夹内的新 WAV 路径，点击**加入冻结队列**。在**文件 → 导出音频**中查看进度。编辑提交后，在检查器中点击**准备素材**来加载 WAV。打开工程和冻结轨道都不会授予文件或插件访问权限。
+
+```json
+{"op":"freeze_track","revision":7,"track":"keys","path":"takes/keys.wav"}
+```
+
+- **范围。** 立体声 32 位浮点 WAV 覆盖整个工程，不额外延长尾音。采样率可选 44100、48000（默认）或 96000 Hz，文件上限为 256 MiB。轨道保留增益、声像及其自动化，以及静音和独奏设置。轨道须直接输出到主总线。含有媒体片段、发送、传入路由、插入槽（含已旁通的设备）、乐器或 MIDI 曲线时，无法冻结。冻结不会启动插件。
+- **提交。** 在 `status.exports` 中按任务 ID 查找。`consolidation` 对象用 `freeze_track` 标明轨道，用 `clips` 列出保留的片段 UID。成功后还会返回 `committed_revision`、`media_id` 和 `clip_uid`。如果工程有变，即使文件已生成，`consolidation.error` 也可能报告编辑错误。任务取消或失败时轨道保持原样。一次撤销即可恢复乐器。
+- **恢复。** 原 `clip` 变为 `frozen_clip`，参数和 UID 均不变。这些实例列在 `track.frozen_clips` 中，引用的音型仍算在用。只有 `track.clips` 中唯一的 `media_clip` 生效。用 `{"frozen":true}` 过滤 `tracks` 查询即可查找已冻结的轨道。即使 WAV 丢失，仍可点击**解冻轨道**，或用当前版本号和轨道 ID 调用 `thaw_track`。此操作只移除冻结时生成的媒体实例，保留当前混音设置，一步恢复音型引用，可撤销。对共享音型的显式编辑也会影响恢复后的片段。
+- **受信脚本。** 单独调用 `velto.freeze_track` 或 `velto.thaw_track`，不能放入预览或事务。两者都需要 `actions.invoke`、`project.read` 和 `project.write`。冻结还需要 `files.read`、`files.write`、`media.read` 和 `exports.write`，任务 ID 通过 `export_jobs` 返回。准备素材时须单独调用 `prepare_media` 并传入准确的素材路径。
 
 ### 导出对齐的分轨并管理队列
 

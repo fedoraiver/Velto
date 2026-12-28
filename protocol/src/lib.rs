@@ -233,6 +233,9 @@ impl ExportState {
 /// A selection frozen by UID. Publication and project replacement can succeed independently.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Consolidation {
+    /// For a track freeze, clips names the retained instrument placements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freeze_track: Option<String>,
     pub clips: Vec<String>,
     pub media_id: String,
     pub media_path: String,
@@ -320,8 +323,18 @@ pub struct Track {
     pub inserts: Vec<routing::Insert>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub automation: Vec<parameters::Point>,
+    /// Inactive pattern placements. Only `clips` feeds playback and export.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frozen_clips: Vec<Clip>,
     pub clips: Vec<Clip>,
     pub line: usize,
+}
+
+impl Track {
+    /// Resource references and identity allocation include inactive placements.
+    pub fn all_clips(&self) -> impl Iterator<Item = &Clip> {
+        self.clips.iter().chain(&self.frozen_clips)
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

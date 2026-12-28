@@ -299,7 +299,12 @@ impl Session {
         // Never delete a published file. A racing edit or failed project
         // replacement leaves a recoverable source, with no partial edit.
         let mut result = self
-            .transaction_with_take(s.revision, edits, false, Some(&s.take_id))
+            .transaction_with_publication(
+                s.revision,
+                edits,
+                false,
+                Some(super::transaction::Publication::Recording(&s.take_id)),
+            )
             .map_err(|(code, message)| {
                 (
                     code,

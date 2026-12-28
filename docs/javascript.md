@@ -192,6 +192,8 @@ const { jobs: [jobId] } = await client.consolidate(revision, {
 });
 ```
 
+Use `client.freezeTrack(revision, { track: "keys", path: "takes/keys.wav" })` for a [built-in instrument](guide.md). Follow the same job fields as consolidation. After the edit commits, prepare the new media separately. To restore the instrument, pass the latest revision to `client.thawTrack(revision, "keys")`. This keeps the media resource and file.
+
 ## Discover actions and follow jobs
 
 `listActions()` returns the local catalog, including actions kept private from MCP. Inspect `error` for manifest failures and `describeAction(id)` for `inputSchema`, `when` and permissions. Built-ins and macros return their result directly. For a script, pass `{ arguments, selection, revision }` as the second argument using the revision from the selection query. The default invocation origin is `node`.

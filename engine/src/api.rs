@@ -302,11 +302,28 @@ pub enum Command {
         sample_rate: Option<u32>,
     },
     #[schemars(
+        description = "Freeze a built-in instrument track by stable ID to a new 32-bit float WAV for the whole project (44100, 48000 default or 96000 Hz). Requires direct master routing, no inserts, sends, inputs, media or instrument curves. Follow status.exports[].consolidation for the published file and single undoable replacement. Prepare the media separately. No plug-in execution."
+    )]
+    FreezeTrack {
+        revision: u64,
+        track: String,
+        #[schemars(
+            description = "New local .wav path, absolute or relative to the project, without parent traversal. To prepare it later choose an approved media directory."
+        )]
+        path: String,
+        #[schemars(description = "44100, 48000 (default) or 96000 Hz.")]
+        sample_rate: Option<u32>,
+    },
+    #[schemars(
+        description = "Thaw a frozen track by stable ID in one undo step. Restore its original pattern placements and remove only the frozen media placement. Keep the WAV, media resource and current track settings. Requires no media access."
+    )]
+    ThawTrack { revision: u64, track: String },
+    #[schemars(
         description = "Cancel one queued or running audio export before publication. No undo."
     )]
     CancelExport { job: u64 },
     #[schemars(
-        description = "Requeue a failed or cancelled export with its original ID, snapshot, format and bit depth. Optionally change its path (relative to the original project, same format) or priority. VST3 attempts require a local GUI or CLI and fresh approval. Consolidation requires a fresh request. No undo."
+        description = "Requeue a failed or cancelled export with its original ID, snapshot, format and bit depth. Optionally change its path (relative to the original project, same format) or priority. VST3 attempts require a local GUI or CLI and fresh approval. Consolidation and freeze require a fresh request. No undo."
     )]
     RetryExport {
         job: u64,

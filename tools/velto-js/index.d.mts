@@ -38,6 +38,7 @@ export interface ExportJob {
   path: string;
   error: string | null;
   consolidation?: {
+    freeze_track?: string;
     clips: string[];
     media_id: string;
     media_path: string;
@@ -429,6 +430,7 @@ export interface Project extends Arrangement {
     automation?: AutomationPoint[];
     line: number;
     clips: Clip[];
+    frozen_clips?: Clip[];
   })[];
 }
 
@@ -486,7 +488,7 @@ export interface Rows {
     address: string; track: string; parameter: "gain" | "pan" | "gain_db";
     clip?: string; seconds?: number; beat: number | null;
   };
-  tracks: Track & { clips: number };
+  tracks: Track & { clips: number; frozen: boolean };
   clips: Placement & {
     track: string; notes: number; pattern: string | null;
     media_id: string | null; media: MediaRegion | null;
@@ -808,6 +810,10 @@ export interface VeltoClient {
   prepareMedia(revision: number, options: MediaPreparation): Promise<MediaPreparationResult>;
   editMedia(revision: number, options: MediaEdit): Promise<Session>;
   consolidate(revision: number, options: ConsolidateOptions): Promise<Session & { jobs: [number] }>;
+  freezeTrack(revision: number, options: {
+    track: string; path: string; sample_rate?: 44100 | 48000 | 96000;
+  }): Promise<Session & { jobs: [number] }>;
+  thawTrack(revision: number, track: string): Promise<Session>;
   editClip(revision: number, options: ClipEdit): Promise<Session>;
   convertTime(position: TimePosition): Promise<{
     revision: number; beat: number; bar: number; beat_in_bar: number; quarter: number;

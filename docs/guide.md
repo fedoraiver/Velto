@@ -217,6 +217,8 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `check_media` | `revision, id?` | Check file metadata for one reference or all references. Returns `revision` and `items` with `id` and `state`. |
 | `prepare_media` | `revision, id, action, path?, fingerprint?` | Load or unload one read-only source for this session. Load requires its exact path inside a startup media directory. Returns `revision`, `id`, `prepared` and, on load, `frames`, `sample_rate` and `fingerprint`. |
 | `consolidate` | `revision, clips, start, end, path, sample_rate?` | Queue selected media clip UIDs as one WAV. Returns one ID in `jobs`. Check `status.exports[].consolidation` for the replacement result. |
+| `freeze_track` | `revision, track, path, sample_rate?` | Queue one built-in instrument track as a new WAV. Return a job ID in `jobs` and retain the original placements on commit. |
+| `thaw_track` | `revision, track` | Restore the original placements in one undo step. Keep the WAV and media resource. |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?, media_id?, offset_seconds?, duration_seconds?, offset_frames?, duration_frames?, gain_db?, fade_in_seconds?, fade_out_seconds?, fade_in_shape?, fade_out_shape?, reverse?, envelope?, pitch_semitones?, stretch_ratio?, warp?, warp_edit?, other_clip?, shape?` | Add, update, duplicate, delete, trim or split a clip. Slip or crossfade media. Move or copy across tracks with `target_track`. Transpose MIDI clips in semitones. |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | Add, update, duplicate, delete, or quantize notes in one placement or the shared pattern. |
 | `preview_transaction` | `revision, edits` | Validate a batch and return its proposed `source` and `project` without saving. |
@@ -230,7 +232,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `export_wav` | `path` | Queue the whole mix at 48 kHz. |
 | `queue_exports` | `revision, outputs, start?, end?, sample_rate?, format?, bit_depth?, priority?, request_plugin_hosts?, tail_frames?` | Queue aligned [WAV or AIFF files](export-formats.md). Read the returned `jobs` IDs in request order. |
 | `cancel_export` | `job` | Cancel one pending job before the worker begins publishing its file. |
-| `retry_export` | `job, path?, priority?` | Retry a failed or cancelled mix or stem using the same ID, snapshot and range. Submit a fresh request for consolidation. |
+| `retry_export` | `job, path?, priority?` | Retry a failed or cancelled mix or stem using the same ID, snapshot and range. Submit a fresh request for consolidation or freeze. |
 | `import_midi` | `revision, path` | Replace the arrangement with MIDI notes, controls and the time map. Undo once to restore it. |
 | `import_midi_controls` | `revision, path, track, beat?, from_beat?, channel?` | Add control curves to an existing track in one undo step. Keep notes and timing. |
 | `export_midi` | `path` | Write all tracks to a new Standard MIDI File. |
@@ -613,6 +615,19 @@ Prepare each source, then select complete media placements on one track. In **In
 - **Output.** Choose 44100, 48000 (default) or 96000 Hz. The new stereo 32-bit float WAV must fit the 256 MiB preparation limit. Use a new path without `..`. The engine keeps the original files and references. It never prepares the output automatically.
 - **Result.** Match the returned ID to `status.exports[].id`. Only `completed` confirms publication. A successful replacement sets `consolidation.committed_revision`, `media_id` and `clip_uid`. Load that new source explicitly with `prepare_media` before playback or export. One global undo restores all selected placements and leaves both versions on disk. If the revision or project file changed, the published WAV remains separate and `consolidation.error` explains why. Failed and cancelled jobs leave the edit intact. Use `cancel_export` before publication and submit a fresh selection to try again.
 - **Trusted scripts.** Invoke `velto.consolidate` alone, outside previews and transactions. It requires `actions.invoke`, `project.read`, `project.write`, `media.read`, `files.read`, `files.write` and `exports.write`. The script task returns `export_jobs`. The [JavaScript client](javascript.md) exposes the same operation.
+
+### Freeze and thaw an instrument track
+
+Select a track with built-in instrument notes. In **Inspector → Freeze track…**, enter a new WAV path in a folder approved with `--media-dir` and click **Queue freeze**. Follow the job in **File → Export audio**. After the edit commits, click **Prepare** in the Inspector to load the WAV. Opening the project and freezing a track grant no file or plug-in access.
+
+```json
+{"op":"freeze_track","revision":7,"track":"keys","path":"takes/keys.wav"}
+```
+
+- **Scope.** The stereo 32-bit float WAV spans the whole project, with no extra tail. Choose 44100, 48000 (default) or 96000 Hz, up to 256 MiB. Gain, pan, their automation, mute and solo remain on the track. Use a direct master output. Media placements, sends, incoming routes, inserts (including bypassed devices) and instrument or MIDI curves prevent freezing. Freeze never launches a plug-in.
+- **Commit.** Match the job ID in `status.exports`. The `consolidation` object reports `freeze_track`, the retained clip UIDs in `clips` and, on success, `committed_revision`, `media_id` and `clip_uid`. A completed file can have a separate edit error in `consolidation.error` if the project changed. Cancellation and failure leave the track intact. Undo restores the instrument in one step.
+- **Restore.** Each original `clip` becomes a `frozen_clip` with the same arguments and UID. These placements appear in `track.frozen_clips` and keep their patterns in use. Only the single `media_clip` in `track.clips` is active. Query `tracks` with `{"frozen":true}` to find frozen tracks. Choose **Thaw track** or call `thaw_track` with the current revision and track ID, even if the WAV is missing. This removes only the frozen placement, keeps current mix settings and restores the pattern references in one undo step. Explicit edits to a shared pattern also affect the restored clips.
+- **Trusted scripts.** Invoke `velto.freeze_track` or `velto.thaw_track` separately, outside previews and transactions. Both require `actions.invoke`, `project.read` and `project.write`. Freeze also requires `files.read`, `files.write`, `media.read` and `exports.write` and returns `export_jobs`. Use `prepare_media` separately with the exact source path.
 
 ### Export aligned stems and manage the queue
 

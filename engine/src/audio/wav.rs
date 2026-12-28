@@ -107,9 +107,9 @@ pub(crate) fn write_hosted(
     let mut workers = Hosts::default();
     let mut hosted = None;
     if let Some(selection) = &job.consolidation {
-        crate::media::isolate_clips(
+        crate::media::isolate_selection(
             &mut project,
-            &selection.clips,
+            selection,
             job.start,
             job.end,
             job.sample_rate,

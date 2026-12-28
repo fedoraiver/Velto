@@ -10,6 +10,7 @@ struct Controls {
     browser: Browser,
     session: Preparation,
     panel: Panel,
+    freeze: bool,
     clip: usize,
 }
 
@@ -28,6 +29,7 @@ impl Controls {
                 json!({"name":"prepare_media"}),
             ]),
             panel: Panel::Inspector,
+            freeze: false,
             clip: 0,
         }
     }
@@ -46,6 +48,13 @@ impl Controls {
                         self.browser
                             .draw(ui, &self.doc, &self.status, false, &mut self.session)
                     }
+                    Panel::Inspector if self.freeze => crate::media::freeze::inspector(
+                        ui,
+                        &self.doc,
+                        &self.doc.project.as_ref().unwrap().tracks[0],
+                        false,
+                        &mut self.session,
+                    ),
                     Panel::Inspector => self.editor.draw(
                         ui,
                         &self.doc,
@@ -102,6 +111,40 @@ impl Controls {
         self.session
             .receive(&json!({"ok":true,"result":{"revision":self.doc.revision,"items":[item]}}));
     }
+}
+
+#[test]
+fn freeze_requires_submission_and_thaw_works_without_preparation() {
+    let mut view = Controls::new();
+    view.freeze = true;
+    let (doc, _) = crate::arrangement::tests::document();
+    let source = doc.project.unwrap().tracks.remove(0).clips;
+    let track = &mut view.doc.project.as_mut().unwrap().tracks[0];
+    let mut media = std::mem::replace(&mut track.clips, source);
+    assert!(view.click("Freeze track…").is_none());
+    assert!(view.click("Cancel").is_none());
+    assert!(view.click("Freeze track…").is_none());
+    assert_eq!(
+        view.click("Queue freeze").unwrap(),
+        json!({
+            "op":"freeze_track","revision":3,"track":"keys","path":"freeze_keys_3.wav"
+        })
+    );
+    assert!(view.session.take_request().is_none());
+    view.doc.revision += 1;
+    let track = &mut view.doc.project.as_mut().unwrap().tracks[0];
+    media.truncate(1);
+    track.frozen_clips = std::mem::replace(&mut track.clips, media);
+    assert!(view.labels().contains_key("Frozen track"));
+    assert_eq!(view.session.take_request().unwrap()["op"], "query");
+    view.reply(json!({"id":"voice","prepared":false}));
+    assert!(view.labels().contains_key("Prepare"));
+    assert_eq!(
+        view.click("Thaw track").unwrap(),
+        json!({
+            "op":"thaw_track","revision":4,"track":"keys"
+        })
+    );
 }
 
 #[test]

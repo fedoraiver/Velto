@@ -5,8 +5,66 @@ use std::path::{Path, PathBuf};
 
 pub(crate) mod access;
 
-/// Build the same pre-fader input for admission and the frozen export worker.
-/// The original track, its mix and its routing remain in the live project.
+/// Admission and the export worker must agree on exactly what feeds the WAV.
+pub(crate) fn isolate_selection(
+    project: &mut Project,
+    selection: &crate::model::Consolidation,
+    start: f64,
+    end: f64,
+    sample_rate: u32,
+) -> Result<(), String> {
+    let Some(id) = &selection.freeze_track else {
+        return isolate_clips(project, &selection.clips, start, end, sample_rate);
+    };
+    let track = project
+        .tracks
+        .iter()
+        .find(|t| &t.id == id)
+        .ok_or("Unknown track.")?;
+    if !track.frozen_clips.is_empty() {
+        return Err("This track is already frozen. Thaw it first.".into());
+    }
+    if !track.inserts.is_empty() {
+        return Err("Freeze supports built-in instruments without inserts or plug-ins. Remove the inserts first.".into());
+    }
+    if track.output.is_some()
+        || !track.sends.is_empty()
+        || project.tracks.iter().any(|t| {
+            t.output.as_ref() == Some(id)
+                || t.sends
+                    .iter()
+                    .any(|s| s.target.split(':').next() == Some(id.as_str()))
+        })
+    {
+        return Err(
+            "Freeze requires a direct master output without sends, sidechains or incoming routes."
+                .into(),
+        );
+    }
+    if track.clips.iter().any(|c| c.media.is_some())
+        || !track.clips.iter().any(|c| !c.notes.is_empty())
+    {
+        return Err("Freeze requires a track with instrument notes and no media clips.".into());
+    }
+    if start != 0.
+        || end != project.beats()
+        || !track.clips.iter().map(|c| &c.uid).eq(&selection.clips)
+    {
+        return Err("Freeze requires the complete track and project range.".into());
+    }
+    for instance in &project.curves.instances {
+        let target = project.curve_target(&instance.target)?;
+        if target.track() == id && !matches!(target, crate::model::curves::Target::Parameter { .. })
+        {
+            return Err("Freeze supports gain and pan automation only. Remove instrument, MIDI or note curves first.".into());
+        }
+    }
+    project.tracks.retain(|t| &t.id == id);
+    project.media.clear();
+    neutralize_track(project);
+    Ok(())
+}
+
 pub(crate) fn isolate_clips(
     project: &mut Project,
     clips: &[String],
@@ -64,8 +122,19 @@ pub(crate) fn isolate_clips(
     }
     let id = track_id.unwrap().to_owned();
     project.tracks.retain(|t| t.id == id);
+    if !project.tracks[0].frozen_clips.is_empty() {
+        return Err("Thaw the track before consolidating its media clip.".into());
+    }
+    project.tracks[0]
+        .clips
+        .retain(|c| selected.contains(c.uid.as_str()));
+    neutralize_track(project);
+    Ok(())
+}
+
+/// Leave the original mix in the document so it is applied exactly once.
+fn neutralize_track(project: &mut Project) {
     let track = &mut project.tracks[0];
-    track.clips.retain(|c| selected.contains(c.uid.as_str()));
     track.output = None;
     track.sends.clear();
     track.inserts.clear();
@@ -75,7 +144,6 @@ pub(crate) fn isolate_clips(
     track.mute = false;
     track.solo = false;
     project.curves = Default::default();
-    Ok(())
 }
 
 pub fn validate_path(path: &str) -> Result<(), String> {

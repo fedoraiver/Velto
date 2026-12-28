@@ -204,7 +204,14 @@ impl Item {
                 if let Some(track) = reference["track"].as_str() {
                     if let Some(clip) = reference["clip"].as_str() {
                         if ui.button(format!("{track} / {clip}")).clicked() {
-                            request = Some(json!({"op":"select","track":track,"clip":clip}));
+                            request = Some(if reference["frozen"] == true {
+                                json!({"op":"select","track":track})
+                            } else {
+                                json!({"op":"select","track":track,"clip":clip})
+                            });
+                        }
+                        if reference["frozen"] == true {
+                            ui.weak(text("Frozen track"));
                         }
                     } else if let Some(slot) = reference["slot"].as_str() {
                         if ui.button(format!("{track} / {slot}")).clicked() {
