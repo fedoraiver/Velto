@@ -59,14 +59,30 @@ impl Scope {
     pub(super) fn targets(self, resolved: &Value, view: &Value) -> Targets {
         // A piano roll with no selected notes must never transpose the whole clip.
         // Conversely, Arrangement can have a focused clip and inactive piano notes.
-        let notes = self.explicit_notes.unwrap_or_else(|| {
-            view["panel"] == "piano"
-                || !view["range"].is_null()
-                || (view["panel"] != "arrangement"
-                    && view["note_ids"]
-                        .as_array()
-                        .is_some_and(|ids| !ids.is_empty()))
-        });
+        let marquee = view["tracks"].is_array();
+        if self.explicit_notes.is_none() && view["panel"] == "piano" && marquee {
+            return Targets {
+                tracks: view["track"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .into_iter()
+                    .collect(),
+                clips: HashSet::new(),
+                notes: None,
+            };
+        }
+        let notes = self
+            .explicit_notes
+            .unwrap_or_else(|| match view["panel"].as_str() {
+                Some("piano") => true,
+                Some("arrangement") => marquee && !view["range"].is_null(),
+                _ => {
+                    !view["range"].is_null()
+                        || view["note_ids"]
+                            .as_array()
+                            .is_some_and(|ids| !ids.is_empty())
+                }
+            });
         let ids = |field: &str| {
             resolved[field]
                 .as_array()
@@ -160,19 +176,23 @@ impl Session {
         revision: Option<u64>,
     ) -> Outcome<Targets> {
         let scope = Scope::new(selection.as_ref());
-        if selection.is_some() {
-            if revision.is_none() {
+        if ui
+            .as_ref()
+            .is_some_and(|v| v["revision"] != self.doc.revision)
+        {
+            return Err(super::super::conflict());
+        }
+        let view = match (selection.as_ref(), ui.as_ref()) {
+            (Some(_), _) if revision.is_none() => {
                 return Err(invalid("Supply revision with an explicit selection."));
             }
-        } else if ui.is_none() {
-            self.require_window(window)?;
-        }
-        let fields = ["selection".into(), "ui".into()];
-        let ctx = self.snapshot(window, ui, selection, "action", Some(&fields))?;
-        if scope.explicit_notes.is_none() {
-            check_input(&ctx["ui"])?;
-        }
-        Ok(scope.targets(&ctx["selection"], &ctx["ui"]))
+            (Some(_), _) => &Value::Null,
+            (_, Some(view)) => view,
+            _ => self.require_window(window)?,
+        };
+        check_input(view)?;
+        let resolved = selection::resolve(self.doc.project.as_ref(), selection, view)?;
+        Ok(scope.targets(&resolved, view))
     }
 
     pub(super) fn workspace_request(

@@ -83,7 +83,7 @@ impl Studio {
             return;
         }
         match action {
-            Deselect => self.canvas.clear_note_selection(),
+            Deselect => self.canvas.deselect(panel),
             ToggleDraw => {
                 self.canvas.tool = if self.canvas.tool == Tool::Draw {
                     Tool::Select

@@ -285,6 +285,27 @@ impl View {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn common_edits_zoom_uses_editor_beats_and_follows_focus() {
+    let (doc, status) = super::tests::document();
+    let mut canvas = super::Canvas::default();
+    canvas.select_all(&doc, &status);
+    canvas.zoom_selection(&doc, &status, "piano");
+    let (revision, range) = canvas.roll.selection.unwrap();
+    assert_eq!(revision, doc.revision);
+    assert_eq!((range.start, range.end), (0., 2.));
+    assert_eq!(canvas.roll.center_row, Some(67.));
+    assert!(canvas.tracks.selection.is_none());
+    canvas.zoom_selection(&doc, &status, "arrangement");
+    let (_, range) = canvas.tracks.selection.unwrap();
+    assert_eq!((range.start, range.end), (4., 8.));
+    canvas.fit();
+    canvas.deselect("piano");
+    canvas.zoom_selection(&doc, &status, "piano");
+    assert!(canvas.roll.selection.is_none() && canvas.tracks.selection.is_none());
+}
+
 impl Timeline {
     pub fn range_guides(&self, theme: &Theme, start: f64, end: f64) {
         if self.style.guides

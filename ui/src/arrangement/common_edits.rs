@@ -2,12 +2,20 @@ use super::*;
 use velto_protocol::BeatRange;
 
 impl Canvas {
-    pub(crate) fn piano_target(&self, panel: &str) -> bool {
+    fn piano_target(&self, panel: &str) -> bool {
         match panel {
             "piano" => true,
             "arrangement" => false,
             _ => self.piano_focus,
         }
+    }
+
+    pub(crate) fn deselect(&mut self, panel: &str) {
+        // Keep the editor target so a subsequent Delete or transpose cannot fall
+        // through from an empty note selection to the whole clip.
+        let piano = self.piano_target(panel);
+        self.clear_note_selection();
+        self.piano_focus = piano;
     }
 
     pub(crate) fn zoom_selection(&mut self, doc: &Document, s: &Status, panel: &str) {

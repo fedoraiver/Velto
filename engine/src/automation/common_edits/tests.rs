@@ -58,6 +58,31 @@ fn discover_all_actions_and_address_only_current_desktop_views() {
 }
 
 #[test]
+fn desktop_selection_follows_the_editor_unless_a_caller_supplies_targets() {
+    let (_dir, s) = project();
+    let p = s.project().unwrap();
+    let clip = &p.tracks[0].clips[0];
+    let mut view = json!({"revision":s.doc.revision,"panel":"piano",
+        "track":"keys","clip":"Ripple","note_ids":[clip.notes[0].id],
+        "range":{"start":0,"end":0.25}});
+    let edits = |view: &Value, selection: Option<Value>| {
+        s.edit_targets(None, Some(view.clone()), selection, Some(s.doc.revision))
+            .unwrap()
+            .edits(p, Action::OctaveUp)
+    };
+    assert_eq!(edits(&view, None).unwrap()[0]["op"], "edit_note");
+    view["panel"] = json!("arrangement");
+    assert_eq!(edits(&view, None).unwrap()[0]["op"], "edit_clip");
+    view["tracks"] = json!(["keys"]);
+    view["clip_uids"] = json!([clip.uid]);
+    assert_eq!(edits(&view, None).unwrap()[0]["op"], "edit_note");
+    view["panel"] = json!("piano");
+    assert!(edits(&view, None).is_err());
+    let explicit = json!({"track":"pad","clip":"Mist"});
+    assert_eq!(edits(&view, Some(explicit)).unwrap()[0]["track"], "pad");
+}
+
+#[test]
 fn multi_track_mix_and_octave_edits_are_single_revision_checked_transactions() {
     let (_dir, mut s) = project();
     let original = s.doc.source.clone();
