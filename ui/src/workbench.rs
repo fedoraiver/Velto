@@ -16,7 +16,7 @@ impl Studio {
         panel: Panel,
         window: &str,
     ) -> Option<Action> {
-        let name = panel.id();
+        let name = self.curves.context_panel(ctx, panel).id();
         let mut view = actions::context(
             ctx,
             doc,
@@ -51,6 +51,10 @@ impl Studio {
         view["cursor"] = json!({"beat":self.state.beat});
         view["layout"] = json!(self.desktop.workspace);
         view["snap"] = json!(self.desktop.grid > 0.);
+        if name == Panel::Curves.id() {
+            view["tool"] = json!(self.desktop.curves.describe_tool());
+            view["snap"] = json!(self.desktop.curves.snapping());
+        }
         tap_tempo::remember_press(ctx, &view);
         let mut result = if self.settings.open
             || self.file_action.is_some()
@@ -74,6 +78,10 @@ impl Studio {
             }
             result
         };
+        if result == Some(CurveCancel) {
+            self.curves.cancel();
+            result = None;
+        }
         if result == Some(TapTempo) {
             let mut cmd = tap_tempo::tap();
             tap_tempo::stamp(ctx, &view, &mut cmd, true);
@@ -164,6 +172,12 @@ impl Studio {
     ) -> Option<Value> {
         let s = &self.state;
         let rev = doc.revision;
+        if action.id().starts_with("curve.") {
+            if self.desktop.workspace.disabled.contains(&Panel::Curves) {
+                return None;
+            }
+            return self.curves.command(action, doc, &mut self.desktop.curves);
+        }
         if let Some(p) = actions::panel(action) {
             if self.desktop.workspace.disabled.contains(&p) {
                 return None;

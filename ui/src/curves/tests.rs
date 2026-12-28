@@ -1,0 +1,528 @@
+//! Simulated desktop input, without an engine connection or a native window.
+use super::*;
+use crate::{actions::Binding, layout::Op, preferences::Desktop};
+
+fn instance(id: &str, source: &str, target: &str) -> CurveInstance {
+    let domain = Target::parse(target).unwrap().domain();
+    CurveInstance {
+        id: id.into(),
+        source: source.into(),
+        start: 0.,
+        length: 16.,
+        target: target.into(),
+        transform: CurveTransform {
+            id: format!("map_{id}"),
+            from: domain.min,
+            to: domain.max,
+        },
+    }
+}
+
+fn setup() -> Studio {
+    let (mut doc, state) = crate::arrangement::tests::document();
+    let p = doc.project.as_mut().unwrap();
+    for id in ["shared", "other"] {
+        p.curves.sources.push(CurveSource {
+            id: id.into(),
+            length: 8.,
+            points: vec![
+                edit::point("a".into(), 0., 0.),
+                edit::point("b".into(), 2., 0.5),
+                edit::point("c".into(), 4., 0.75),
+                edit::point("d".into(), 8., 1.),
+            ],
+        });
+    }
+    p.curves.instances = vec![
+        instance("main", "shared", "track:keys:gain"),
+        instance("linked", "shared", "track:keys:pan"),
+        instance("independent", "other", "midi:keys:1:cc:11"),
+    ];
+    p.curves.validate(p).unwrap();
+    let mut studio = Studio {
+        doc: Some(Box::new(doc)),
+        state,
+        focus: Some(Panel::Curves),
+        ..Default::default()
+    };
+    studio.desktop.workspace.apply(Op::Maximize(Panel::Curves));
+    studio
+}
+
+fn press(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        pressed,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+fn key(key: Key) -> Event {
+    Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+#[derive(Default)]
+struct Rig {
+    ctx: Context,
+    studio: Studio,
+    knots: Vec<Pos2>,
+    labels: Vec<(String, Pos2)>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let mut r = Rig {
+            studio: setup(),
+            ..Default::default()
+        };
+        r.settle();
+        r
+    }
+    fn settle(&mut self) {
+        for _ in 0..2 {
+            assert!(self.frame(vec![]).is_none());
+        }
+    }
+    fn frame(&mut self, events: Vec<Event>) -> Option<Value> {
+        let mut cmd = None;
+        let mut output = self.ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1250., 760.))),
+                events,
+                focused: true,
+                ..Default::default()
+            },
+            |ui| {
+                if let Some(out) = self.studio.draw(ui, 0) {
+                    assert!(cmd.replace(out).is_none());
+                }
+            },
+        );
+        self.knots.clear();
+        self.labels.clear();
+        for clipped in &output.shapes {
+            match &clipped.shape {
+                Shape::Circle(c) if c.fill == self.studio.desktop.theme.accent => {
+                    self.knots.push(c.center)
+                }
+                Shape::Text(t) => self.labels.push((
+                    t.galley.text().into(),
+                    t.pos + t.galley.rect.center().to_vec2(),
+                )),
+                _ => {}
+            }
+        }
+        output.textures_delta.clear();
+        cmd
+    }
+    fn click(&mut self, label: &str) -> Option<Value> {
+        let pos = self
+            .labels
+            .iter()
+            .find(|(s, _)| s == label)
+            .unwrap_or_else(|| panic!("Missing {label}: {:?}", self.labels))
+            .1;
+        self.frame(vec![Event::PointerMoved(pos)]);
+        assert!(self.frame(vec![press(pos, true)]).is_none());
+        self.frame(vec![press(pos, false)])
+    }
+    fn bounds(&self) -> Rect {
+        assert_eq!(self.knots.len(), 4, "{:?}", self.labels);
+        Rect::from_two_pos(self.knots[0], self.knots[3])
+    }
+    fn start(&mut self, pos: Pos2) {
+        assert!(
+            self.frame(vec![Event::PointerMoved(pos), press(pos, true)])
+                .is_none()
+        );
+        assert!(
+            self.studio.curves.drag.is_some(),
+            "{}",
+            self.studio.curves.message
+        );
+    }
+    fn command(&mut self, action: Action) -> Option<Value> {
+        self.studio.curves.command(
+            action,
+            self.studio.doc.as_ref().unwrap(),
+            &mut self.studio.desktop.curves,
+        )
+    }
+    fn edited(&self, cmd: &Value) -> Curves {
+        let doc = self.studio.doc.as_ref().unwrap();
+        assert_eq!(cmd["op"], "edit_curves");
+        assert_eq!(cmd["revision"], doc.revision);
+        let p = doc.project.as_ref().unwrap();
+        p.curves
+            .edited(p, serde_json::from_value(cmd["changes"].clone()).unwrap())
+            .unwrap()
+    }
+}
+
+#[test]
+fn long_pencil_stroke_commits_all_samples_once_per_source() {
+    let mut r = Rig::new();
+    r.studio.curves.multi = true;
+    r.studio
+        .curves
+        .lanes
+        .extend(["linked".into(), "independent".into()]);
+    r.studio.desktop.curves.overlay = true;
+    r.settle();
+    let rect = r.bounds();
+    let pos = |i: usize| {
+        rect.lerp_inside(vec2(
+            0.1 + i as f32 / 2000.,
+            if i % 2 == 0 { 0.1 } else { 0.9 },
+        ))
+    };
+    r.start(pos(0));
+    assert!(
+        r.frame((1..1500).map(|n| Event::PointerMoved(pos(n))).collect())
+            .is_none()
+    );
+    let cmd = r.frame(vec![press(pos(1500), false)]).unwrap();
+    assert_eq!(cmd["changes"].as_array().unwrap().len(), 2);
+    let curves = r.edited(&cmd);
+    for source in &curves.sources {
+        assert_eq!(source.points.len(), 1503);
+        assert_eq!(source.points[0].id, "a");
+        assert_eq!(source.points.last().unwrap().id, "d");
+    }
+    assert!(r.frame(vec![]).is_none());
+}
+
+#[test]
+fn chord_cancels_before_release_and_removed_keys_stay_removed() {
+    let mut r = Rig::new();
+    let rect = r.bounds();
+    r.studio.desktop.keys = vec![Binding {
+        key: "j k".into(),
+        command: Action::CurveCancel.id().into(),
+        when: "panel == curves".into(),
+        ..Default::default()
+    }];
+    r.start(rect.center());
+    assert_eq!(r.studio.extensions.hints.action(Action::CurveCancel), "j k");
+    assert!(r.frame(vec![key(Key::J)]).is_none());
+    assert!(
+        r.frame(vec![key(Key::K), press(rect.center(), false)])
+            .is_none()
+    );
+    assert!(r.studio.curves.drag.is_none() && r.studio.curves.preview.is_none());
+    r.studio.desktop.keys.clear();
+    r.studio.desktop = Desktop::load(serde_json::to_value(&r.studio.desktop).unwrap()).unwrap();
+    r.settle();
+    assert_eq!(r.studio.extensions.hints.action(Action::CurveCancel), "");
+    assert!(r.studio.desktop.keys.is_empty());
+    r.start(rect.center());
+    assert!(r.frame(vec![Event::WindowFocused(false)]).is_none());
+    assert!(r.frame(vec![press(rect.center(), false)]).is_none());
+    r.start(rect.center());
+    r.studio.doc.as_mut().unwrap().revision += 1;
+    assert!(r.frame(vec![press(rect.center(), false)]).is_none());
+}
+
+#[test]
+fn select_marquee_moves_multiple_knots_without_changing_ids() {
+    let mut r = Rig::new();
+    r.command(Action::CurveSelect);
+    let b = r.knots[1];
+    let c = r.knots[2];
+    let start = b + vec2(-18., 18.);
+    let end = c + vec2(18., -18.);
+    r.start(start);
+    assert!(
+        r.frame(vec![Event::PointerMoved(end), press(end, false)])
+            .is_none()
+    );
+    assert_eq!(r.studio.curves.selected["shared"].len(), 2);
+    r.start(b);
+    let cmd = r.frame(vec![press(b + vec2(50., 20.), false)]).unwrap();
+    let curves = r.edited(&cmd);
+    let knots = &curves.sources[0].points;
+    assert_eq!(knots[1].id, "b");
+    assert_eq!(knots[2].id, "c");
+    assert!(knots[1].beat > 2. && knots[1].value < 0.5);
+    assert!((knots[2].beat - knots[1].beat - 2.).abs() < 1e-6);
+}
+
+#[test]
+fn binding_flow_creates_a_lane_then_detaches_without_changing_instance_identity() {
+    let mut r = Rig::new();
+    let doc = r.studio.doc.as_mut().unwrap();
+    doc.project.as_mut().unwrap().curves = Curves::default();
+    doc.revision += 1;
+    r.settle();
+    r.click("+ Target");
+    r.settle();
+    let cmd = r.click("Create lane").unwrap();
+    let curves = r.edited(&cmd);
+    assert_eq!(curves.instances.len(), 1);
+    assert_eq!(curves.sources.len(), 1);
+    let lane = &curves.instances[0];
+    assert_eq!(lane.target, "track:keys:gain");
+    assert_eq!(lane.start, 4.);
+    let doc = r.studio.doc.as_mut().unwrap();
+    doc.project.as_mut().unwrap().curves = curves.clone();
+    doc.revision += 1;
+    r.settle();
+    let cmd = r.command(Action::CurveDetach).unwrap();
+    let detached = r.edited(&cmd);
+    assert_eq!(detached.instances[0].id, lane.id);
+    assert_eq!(detached.instances[0].transform.id, lane.transform.id);
+    assert_ne!(detached.instances[0].source, lane.source);
+}
+
+#[test]
+fn restart_retains_detached_pinned_curves_style_and_embedded_choices() {
+    let mut r = Rig::new();
+    r.studio.desktop.workspace.apply(Op::Detach(Panel::Curves));
+    let w = &mut r.studio.desktop.workspace.windows[0];
+    w.pos = Some(pos2(50., 100.));
+    w.size = vec2(740., 330.);
+    w.pinned = true;
+    r.studio.desktop.curves.arrangement = true;
+    r.studio.desktop.curves.piano = true;
+    r.studio.desktop.curves.spacing = 2.;
+    r.studio.desktop.curves.grid.live = [true, false];
+    let restored = Desktop::load(serde_json::to_value(&r.studio.desktop).unwrap()).unwrap();
+    assert!(restored == r.studio.desktop);
+    r.studio = setup();
+    r.studio.desktop = restored;
+    r.studio.desktop.workspace.apply(Op::Return(Panel::Curves));
+    assert!(r.studio.desktop.workspace.active(Panel::Curves));
+    r.settle();
+    assert!(r.labels.iter().any(|(label, _)| label == "+ Target"));
+}
+
+#[test]
+fn arrangement_and_piano_use_their_own_project_beat_windows() {
+    for host in [Panel::Arrangement, Panel::Piano] {
+        let mut r = Rig::new();
+        r.studio.desktop.workspace.apply(Op::Hide(Panel::Curves));
+        r.studio.desktop.workspace.apply(Op::Show(host));
+        r.studio.desktop.workspace.apply(Op::Maximize(host));
+        r.studio.focus = Some(host);
+        r.settle();
+        r.click("Curves");
+        r.settle();
+        assert!(r.labels.iter().any(|(s, _)| s == "+ Target"));
+        let top = r.labels.iter().find(|(s, _)| s == "+ Target").unwrap().1.y;
+        let first = *r.knots.iter().find(|p| p.y > top).unwrap();
+        let p = first + vec2(42., -30.);
+        r.start(p);
+        let cmd = r.frame(vec![press(p, false)]).unwrap();
+        let curves = r.edited(&cmd);
+        let new = curves.sources[0]
+            .points
+            .iter()
+            .find(|p| p.id.starts_with("knot"))
+            .unwrap();
+        if host == Panel::Piano {
+            assert!(new.beat > 2. && new.beat < 4.);
+        } else {
+            assert!(new.beat < 2.);
+        }
+        assert_eq!(r.studio.views[0]["panel"], "curves");
+    }
+}
+
+#[test]
+fn live_and_post_axes_are_independent_in_native_units() {
+    let r = Rig::new();
+    let project = r.studio.doc.as_ref().unwrap().project.as_ref().unwrap();
+    let lane = Lane::get(&project.curves, "main").unwrap();
+    for live in [false, true] {
+        for axes in [[false, false], [true, false], [false, true], [true, true]] {
+            let mut grid = GridOptions::default();
+            if live {
+                grid.live = axes;
+            } else {
+                grid.post = axes;
+            }
+            let p = q::Point {
+                id: "x".into(),
+                x: 1.08,
+                y: -6.4,
+            };
+            let result = grid.snap(project, lane, vec![p], live).unwrap();
+            assert_eq!(result.points[0].x, if axes[0] { 1. } else { 1.08 });
+            assert_eq!(result.points[0].y, if axes[1] { -6. } else { -6.4 });
+        }
+    }
+}
+
+#[test]
+fn staircase_resampling_and_quantization_have_separate_previews() {
+    let mut r = Rig::new();
+    assert!(r.command(Action::CurveStaircase).is_none());
+    assert!(r.studio.curves.preview.is_some());
+    r.command(Action::CurveCancel);
+    assert!(r.command(Action::CurveApply).is_none());
+    r.command(Action::CurveStaircase);
+    let cmd = r.command(Action::CurveApply).unwrap();
+    let c = r.edited(&cmd);
+    assert_eq!(c.sources[0].points.len(), 4);
+    assert!(
+        c.sources[0]
+            .points
+            .iter()
+            .all(|p| p.curve == Interpolation::Hold)
+    );
+    r.command(Action::CurveResample);
+    let cmd = r.command(Action::CurveApply).unwrap();
+    let c = r.edited(&cmd);
+    assert_eq!(c.sources[0].points.len(), 65);
+    assert_eq!(c.sources[0].points[16].id, "b");
+    r.studio.desktop.curves.grid.interval = q::Interval::Beats { step: 8. };
+    r.studio.desktop.curves.grid.merge = q::Merge::Average;
+    r.command(Action::CurveQuantize);
+    assert_eq!(r.studio.curves.preview.as_ref().unwrap().batch.conflicts, 1);
+    let cmd = r.command(Action::CurveApply).unwrap();
+    let c = r.edited(&cmd);
+    assert_eq!(c.sources[0].points.len(), 3);
+    assert_eq!(c.sources[0].points[0].id, "b");
+    assert_eq!(c.sources[0].points[0].value, 0.25);
+    r.command(Action::CurveResample);
+    r.studio.doc.as_mut().unwrap().revision += 1;
+    assert!(r.command(Action::CurveApply).is_none());
+    assert!(!r.studio.curves.message.is_empty());
+}
+
+#[test]
+fn brushes_and_picker_use_the_same_graph_and_release_boundary() {
+    let mut r = Rig::new();
+    let rect = r.bounds();
+    let a = rect.lerp_inside(vec2(0.125, 0.25));
+    let b = rect.lerp_inside(vec2(0.875, 0.75));
+    for (action, shape) in [
+        (Action::CurveLine, Interpolation::Linear),
+        (Action::CurveStep, Interpolation::Hold),
+        (Action::CurveBezier, Interpolation::Bezier),
+    ] {
+        r.command(action);
+        r.start(a);
+        assert!(r.frame(vec![Event::PointerMoved(rect.center())]).is_none());
+        let cmd = r.frame(vec![press(b, false)]).unwrap();
+        let c = r.edited(&cmd);
+        let points = &c.sources[0].points;
+        assert_eq!(points[1].curve, shape);
+        assert_eq!(points[1].handles.is_some(), shape == Interpolation::Bezier);
+        assert_eq!(
+            points.len(),
+            if shape == Interpolation::Hold { 5 } else { 4 }
+        );
+        r.settle();
+    }
+    r.command(Action::CurvePick);
+    let at = rect.lerp_inside(vec2(0.25, 0.12));
+    assert!(
+        r.frame(vec![Event::PointerMoved(at), press(at, true)])
+            .is_none()
+    );
+    assert!(r.frame(vec![press(at, false)]).is_none());
+    assert!((r.studio.curves.picked.unwrap().value - 0.5).abs() < 1e-5);
+    for action in [Action::CurveSmooth, Action::CurveErase] {
+        r.command(action);
+        r.start(at);
+        let cmd = r.frame(vec![press(at, false)]).unwrap();
+        let c = r.edited(&cmd);
+        if action == Action::CurveErase {
+            assert_eq!(c.sources[0].points.len(), 3);
+        } else {
+            assert!(c.sources[0].points[1].value < 0.5);
+        }
+        r.settle();
+    }
+}
+
+#[test]
+fn invalid_or_oversized_edits_never_submit_a_partial_batch() {
+    let mut r = Rig::new();
+    let rect = r.bounds();
+    r.start(rect.center());
+    let events = (0..MAX_POINTS)
+        .map(|n| Event::PointerMoved(rect.lerp_inside(vec2(n as f32 / MAX_POINTS as f32, 0.4))))
+        .collect();
+    assert!(r.frame(events).is_none());
+    assert!(r.studio.curves.message.contains("20,000"));
+    assert!(r.frame(vec![press(rect.center(), false)]).is_none());
+    let doc = r.studio.doc.as_ref().unwrap();
+    let changes = vec![
+        CurveChange::DeleteInstance { id: "main".into() },
+        CurveChange::DeleteSource {
+            id: "shared".into(),
+        },
+    ];
+    assert!(edit_request(doc, doc.revision, changes).is_err());
+    assert_eq!(doc.project.as_ref().unwrap().curves.instances.len(), 3);
+}
+
+#[test]
+fn off_grid_instance_origin_and_edge_conflicts_precede_native_snapping() {
+    let mut r = Rig::new();
+    let p = r.studio.doc.as_mut().unwrap().project.as_mut().unwrap();
+    let i = &mut p.curves.instances[0];
+    i.start = 0.2;
+    i.length = 3.7;
+    let lane = Lane::get(&p.curves, "main").unwrap();
+    let mut grid = GridOptions::default();
+    grid.post = [true, true];
+    grid.merge = q::Merge::Average;
+    let samples = [(0.2, 1.1), (3.88, -4.49), (3.89, -5.49)]
+        .into_iter()
+        .enumerate()
+        .map(|(id, (x, y))| q::Point {
+            id: id.to_string(),
+            x,
+            y,
+        })
+        .collect();
+    let preview = grid.snap(p, lane, samples, false).unwrap();
+    assert_eq!(preview.points[0].x, 0.2);
+    assert_eq!(preview.points[1].x, lane.end());
+    assert_eq!(preview.points[1].y, -5.);
+    assert_eq!(preview.conflicts.len(), 1);
+    assert_eq!(preview.conflicts[0].candidates[0].x, lane.end());
+}
+
+#[test]
+fn a_crossing_line_clips_at_the_instance_edge_and_preserves_the_left_segment() {
+    let mut r = Rig::new();
+    let p = r.studio.doc.as_mut().unwrap().project.as_mut().unwrap();
+    p.curves.instances[0].length = 8.;
+    let draws = [
+        Sample {
+            beat: 1.,
+            value: 1.,
+        },
+        Sample {
+            beat: 15.,
+            value: 0.,
+        },
+    ];
+    let batch = Batch::build(
+        p,
+        &["main".into()],
+        &Selection::new(),
+        Edit::Draw(Tool::Line, &draws),
+        &Settings::default(),
+    )
+    .unwrap();
+    let next = p.curves.edited(p, batch.changes).unwrap();
+    assert_eq!(
+        next.at("track:keys:gain", 0.5),
+        p.curves.at("track:keys:gain", 0.5)
+    );
+    let source = next.source("shared").unwrap();
+    assert_eq!(source.at(1., false), Some(1.));
+    assert_eq!(source.at(8., false), Some(0.5));
+}

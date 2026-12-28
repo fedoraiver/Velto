@@ -15,6 +15,7 @@ pub use velto_protocol::keyboard::normalize;
 pub fn panel(action: Action) -> Option<Panel> {
     Some(match action {
         Piano => Panel::Piano,
+        Curves => Panel::Curves,
         Mixer => Panel::Mixer,
         Steps => Panel::Steps,
         Source => Panel::Source,

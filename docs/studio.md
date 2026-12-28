@@ -55,6 +55,24 @@ With **Select**, drag from empty space in Arrangement across lanes or Alt-drag f
 
 In the arrangement or piano roll, **Ctrl+D** duplicates the selection, **Delete** removes it and the up and down arrows transpose by semitones. The piano roll follows selected notes by ID when edits change their order. Deleted notes drop out of the selection.
 
+## Draw and edit shared curves
+
+Open **View → Curves**, or use **Curves** at the left of the ruler in Arrangement or Piano roll. The embedded lanes follow the timeline above them. Piano roll adds the clip start so both editors show project beats. The separate panel has its own **Zoom → Fit instance**. It supports the same docking, pinning and saved layouts as the other panels.
+
+1. Choose **+ Target**, a track and a parameter. Set the start and duration in project beats. **New source** creates a shape and binds it in one step. Choose an existing source to link another target. **Binding** changes the mapping or placement. Reverse the two native endpoints to invert a mapping. **Edit → Make independent** copies the source for this instance.
+2. Check the instances to display under **Lanes**. Click a name to focus it. **Overlay** stacks the shapes on one normalized scale. **Focused only** edits one source. **Edit together** draws into the checked sources with each target's own mapping. Linked instances share one edit, using the focused mapping first.
+3. Use **Pencil** for freehand strokes, **Line** or **Bézier** for two endpoints and **Steps brush** for held values. Use **Select points** to drag a Bézier handle, move a point or draw a selection box from empty space. Drag a selected point to move the group. The first knot stays at source beat zero. **Eraser** removes other knots and **Smooth brush** blends interior values with their neighbors.
+4. **Pick value** samples the shape. Under **Edit**, apply the picked value to selected points or preview a transform. Time scales around the first selected point. Vertical scale uses the normalized midpoint and vertical shift uses a fraction of the mapped range. Review the preview before choosing **Apply** or **Cancel**.
+5. Set line and point sizes, color, lane height and brush behavior in **Style**. At zero pencil spacing, the editor takes every delivered pointer movement, including several in one frame. Positive spacing skips intermediate movements closer than that many screen points. The release position is included. A stroke over 20,000 samples or a project over the [point limit](guide.md) fails as a whole.
+
+**Grid** separates live X and Y snapping from the two switches for **Quantize points**. Each pair supports neither axis, timing only, values only or both. X uses beats, note durations, milliseconds, note edges or sections. Y uses native steps, levels, a comma-separated list or pitch bend semitones. Discrete targets round in native units. Choose a same-beat rule and check the conflict count. A move onto an unselected knot is rejected.
+
+- **Quantize points** moves existing points. With no selection it uses all points in the edit scope.
+- **Resample** reads the curve at a fixed interval between the selected endpoints, including held and Bézier segments. Select a contiguous range or the whole shape. The interval and offset apply independently of the two axis switches.
+- **Make staircase** changes outgoing interpolation to hold without inserting samples. See [quantization previews](quantize.md) for grid units and collision rules.
+
+A stroke previews locally and sends one revision-checked `edit_curves` on release. A confirmed preview also makes one request. Undo reverses the entire change, including edits to several targets. Losing focus during a stroke, cancelling it or receiving a newer revision discards the pending stroke. Configure the cancel action and other curve commands in **Settings → Keyboard & Layers** with `panel == curves`. The desktop stores these bindings separately from the project.
+
 ## Manage files and preferences
 
 - **File** lets you create or open a project, revisit recent files and save a copy without switching projects. Relative paths start in the current project folder. Switching projects clears the session history for all connected clients. Save or discard any draft first.

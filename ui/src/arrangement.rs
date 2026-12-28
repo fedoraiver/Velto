@@ -2,7 +2,7 @@
 mod marquee;
 mod piano;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod timeline;
 
 use crate::{Action, actions::Hints, theme::Theme, tr};
@@ -44,6 +44,7 @@ impl Default for Gestures {
 #[derive(Default)]
 pub struct Canvas {
     pub tool: Tool,
+    pub curve_ruler: Option<crate::curves::Ruler>,
     pub gestures: Gestures,
     pub context_actions: Vec<(String, String)>,
     pub pending_action: Option<String>,
@@ -271,6 +272,7 @@ impl Canvas {
                     .open(ui, geometry, doc.revision, grid, self.gestures, theme)
             })
             .inner?;
+        self.curve_ruler = Some(t.curve_ruler(0.));
         draw_tracks(&t, project, status, theme, zh);
         if self
             .marquee

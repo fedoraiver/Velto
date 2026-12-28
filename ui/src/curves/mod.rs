@@ -1,0 +1,520 @@
+//! Shared desktop editor for normalized sources and their project-time instances.
+mod bind;
+mod canvas;
+mod edit;
+mod grid;
+#[cfg(test)]
+mod tests;
+mod toolbar;
+
+use crate::{
+    Action, Studio,
+    actions::Hints,
+    layout::{self, Panel},
+    theme::Theme,
+    tr,
+};
+pub(crate) use canvas::paint_path;
+use edit::{Batch, Edit, Lane, Sample, Selection, Transform};
+use egui::*;
+use grid::GridOptions;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use velto_protocol::{BeatRange, Document, Project, Status, curves::*, quantize as q};
+
+fn same(a: f64, b: f64) -> bool {
+    BeatRange::same_beat(a, b)
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Debug, Serialize, Deserialize)]
+enum Tool {
+    Select,
+    #[default]
+    Pencil,
+    Line,
+    Bezier,
+    Step,
+    Pick,
+    Erase,
+    Smooth,
+}
+
+const TOOLS: [(Tool, Action); 8] = [
+    (Tool::Select, Action::CurveSelect),
+    (Tool::Pencil, Action::CurvePencil),
+    (Tool::Line, Action::CurveLine),
+    (Tool::Bezier, Action::CurveBezier),
+    (Tool::Step, Action::CurveStep),
+    (Tool::Pick, Action::CurvePick),
+    (Tool::Erase, Action::CurveErase),
+    (Tool::Smooth, Action::CurveSmooth),
+];
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Settings {
+    tool: Tool,
+    grid: GridOptions,
+    overlay: bool,
+    arrangement: bool,
+    piano: bool,
+    width: f32,
+    radius: f32,
+    tint: Option<Color32>,
+    lane_height: f32,
+    spacing: f32,
+    brush: f32,
+    tension: f64,
+    smoothing: f64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            tool: Tool::Pencil,
+            grid: Default::default(),
+            overlay: false,
+            arrangement: false,
+            piano: false,
+            width: 2.,
+            radius: 3.,
+            tint: None,
+            lane_height: 140.,
+            spacing: 0.,
+            brush: 7.,
+            tension: 0.4,
+            smoothing: 0.65,
+        }
+    }
+}
+
+impl Settings {
+    pub(crate) fn describe_tool(&self) -> &str {
+        let action = TOOLS.iter().find(|(tool, _)| *tool == self.tool).unwrap().1;
+        action.id().trim_start_matches("curve.")
+    }
+
+    pub(crate) fn snapping(&self) -> bool {
+        self.grid.live.iter().any(|on| *on)
+    }
+
+    pub fn normalize(&mut self) {
+        self.width = self.width.clamp(0.5, 6.);
+        self.radius = self.radius.clamp(1., 8.);
+        self.lane_height = self.lane_height.clamp(72., 380.);
+        self.spacing = self.spacing.clamp(0., 32.);
+        self.brush = self.brush.clamp(1., 60.);
+        self.tension = self.tension.clamp(0., 0.5);
+        self.smoothing = self.smoothing.clamp(0., 1.);
+    }
+}
+
+struct Preview {
+    revision: u64,
+    curves: Curves,
+    batch: Batch,
+}
+
+#[derive(Default)]
+pub(crate) struct Editor {
+    revision: Option<u64>,
+    touched: bool,
+    lanes: Vec<String>,
+    pending_lane: Option<(u64, String)>,
+    focus: String,
+    multi: bool,
+    selected: Selection,
+    binding: bind::Binding,
+    transform: Transform,
+    picked: Option<Sample>,
+    drag: Option<canvas::Drag>,
+    preview: Option<Preview>,
+    message: String,
+    embedded: Option<(Panel, ViewportId, Rect)>,
+    zoom: f64,
+    scroll: f64,
+}
+
+/// Confirmation boundary shared by gestures, operations and imported path previews.
+/// Keep the revision returned by the preview even if a new snapshot arrives.
+pub(crate) fn edit_request(
+    doc: &Document,
+    revision: u64,
+    changes: Vec<CurveChange>,
+) -> Result<Value, String> {
+    if doc.revision != revision || doc.error.is_some() {
+        return Err("Project changed. Reopen the preview.".into());
+    }
+    let project = doc.project.as_ref().ok_or("No project.")?;
+    project.curves.edited(project, changes.clone())?;
+    Ok(json!({"op":"edit_curves","revision":revision,"changes":changes}))
+}
+
+impl Editor {
+    pub(crate) fn rejected(&mut self, reply: &Value) {
+        self.pending_lane = None;
+        self.message = reply["error"]
+            .as_str()
+            .unwrap_or("Operation failed")
+            .to_string();
+    }
+
+    pub fn refresh(&mut self, doc: &Document, status: &Status) {
+        self.touched = false;
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|g| g.revision != doc.revision)
+            || self
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.revision != doc.revision)
+            || doc.error.is_some()
+        {
+            self.cancel();
+        }
+        let Some(project) = &doc.project else { return };
+        if self.revision.replace(doc.revision) == Some(doc.revision) {
+            return;
+        }
+        let c = &project.curves;
+        if let Some((revision, id)) = &self.pending_lane
+            && *revision != doc.revision
+        {
+            let id = id.clone();
+            self.pending_lane = None;
+            if Lane::get(c, &id).is_some() {
+                if !self.lanes.contains(&id) {
+                    self.lanes.push(id.clone());
+                }
+                self.focus_lane(&id);
+            }
+        }
+        self.lanes
+            .retain(|id| c.instances.iter().any(|i| i.id == *id));
+        if self.lanes.is_empty()
+            && let Some(i) = c
+                .instances
+                .iter()
+                .find(|i| {
+                    Target::parse(&i.target)
+                        .is_some_and(|t| Some(t.track()) == status.track.as_deref())
+                })
+                .or_else(|| c.instances.first())
+        {
+            self.lanes.push(i.id.clone());
+        }
+        if !self.lanes.contains(&self.focus) {
+            self.focus = self.lanes.first().cloned().unwrap_or_default();
+        }
+        self.selected.retain(|id, ids| {
+            let Some(s) = c.source(id) else { return false };
+            let valid: HashSet<_> = s.points.iter().map(|p| p.id.as_str()).collect();
+            ids.retain(|id| valid.contains(id.as_str()));
+            !ids.is_empty()
+                && self
+                    .lanes
+                    .iter()
+                    .any(|i| Lane::get(c, i).is_some_and(|l| l.s.id == *id))
+        });
+    }
+
+    pub fn cancel(&mut self) {
+        self.drag = None;
+        self.preview = None;
+        self.message.clear();
+    }
+
+    pub fn finish_frame(&mut self) {
+        if self.drag.is_some() && !self.touched {
+            self.cancel();
+        }
+    }
+
+    pub fn context_panel(&mut self, ctx: &Context, panel: Panel) -> Panel {
+        if let Some((host, view, rect)) = self.embedded
+            && view == ctx.viewport_id()
+        {
+            if panel != host
+                || ctx.input(|i| {
+                    i.pointer.any_pressed()
+                        && i.pointer
+                            .interact_pos()
+                            .is_none_or(|pos| !rect.contains(pos))
+                })
+            {
+                self.embedded = None;
+            } else {
+                return Panel::Curves;
+            }
+        }
+        panel
+    }
+
+    fn targets(&self) -> Vec<String> {
+        std::iter::once(&self.focus)
+            .filter(|s| !s.is_empty())
+            .chain(
+                self.lanes
+                    .iter()
+                    .filter(|s| self.multi && **s != self.focus),
+            )
+            .cloned()
+            .collect()
+    }
+
+    fn focus_lane(&mut self, id: &str) {
+        if self.focus != id {
+            self.focus = id.into();
+            self.selected.clear();
+            self.picked = None;
+            self.cancel();
+        }
+    }
+
+    fn stage(&mut self, doc: &Document, op: Edit<'_>, settings: &Settings) {
+        self.preview = None;
+        let Some(project) = doc.project.as_ref() else {
+            return;
+        };
+        let result = Batch::build(project, &self.targets(), &self.selected, op, settings).and_then(
+            |batch| {
+                if batch.changes.is_empty() {
+                    return Ok(None);
+                }
+                let curves = project.curves.edited(project, batch.changes.clone())?;
+                Ok(Some(Preview {
+                    revision: doc.revision,
+                    curves,
+                    batch,
+                }))
+            },
+        );
+        match result {
+            Ok(preview) => {
+                self.preview = preview;
+                self.message.clear();
+            }
+            Err(message) => self.message = message,
+        }
+    }
+
+    fn request(
+        &mut self,
+        doc: &Document,
+        revision: u64,
+        changes: Vec<CurveChange>,
+    ) -> Option<Value> {
+        match edit_request(doc, revision, changes) {
+            Ok(cmd) => {
+                self.message.clear();
+                Some(cmd)
+            }
+            Err(msg) => {
+                self.message = msg;
+                None
+            }
+        }
+    }
+
+    fn apply(&mut self, doc: &Document) -> Option<Value> {
+        let p = self.preview.take()?;
+        self.request(doc, p.revision, p.batch.changes)
+    }
+
+    pub fn command(
+        &mut self,
+        action: Action,
+        doc: &Document,
+        settings: &mut Settings,
+    ) -> Option<Value> {
+        use Action::*;
+        if action == CurveCancel {
+            self.cancel();
+            return None;
+        }
+        if self.drag.is_some() {
+            return None;
+        }
+        if action == CurveApply {
+            return self.apply(doc);
+        }
+        if let Some((tool, _)) = TOOLS.iter().find(|(_, a)| *a == action) {
+            self.cancel();
+            settings.tool = *tool;
+            return None;
+        }
+        let project = doc.project.as_ref()?;
+        self.cancel();
+        match action {
+            CurveAll => {
+                self.selected.clear();
+                for id in self.targets() {
+                    let lane = Lane::get(&project.curves, &id)?;
+                    self.selected.insert(
+                        lane.s.id.clone(),
+                        lane.s.points.iter().map(|p| p.id.clone()).collect(),
+                    );
+                }
+            }
+            CurveSnapX => settings.grid.live[0] ^= true,
+            CurveSnapY => settings.grid.live[1] ^= true,
+            CurveQuantize => self.stage(doc, Edit::Quantize, settings),
+            CurveResample => self.stage(doc, Edit::Resample, settings),
+            CurveStaircase => self.stage(doc, Edit::Staircase, settings),
+            CurveDelete => {
+                self.stage(doc, Edit::Delete, settings);
+                return self.apply(doc);
+            }
+            CurveDetach => {
+                let lane = Lane::get(&project.curves, &self.focus)?;
+                let source = bind::unused(&project.curves, "shape");
+                return self.request(
+                    doc,
+                    doc.revision,
+                    vec![CurveChange::Detach {
+                        id: lane.i.id.clone(),
+                        source,
+                    }],
+                );
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Ruler {
+    pub left: f32,
+    pub right: f32,
+    pub visible: BeatRange,
+}
+
+impl Studio {
+    pub(crate) fn timeline_panel(
+        &mut self,
+        ui: &mut Ui,
+        host: Panel,
+        doc: &Document,
+    ) -> Option<Value> {
+        let t = self.desktop.theme;
+        let zh = self.settings.zh;
+        let piano = host == Panel::Piano;
+        let enabled = !self.desktop.workspace.disabled.contains(&Panel::Curves);
+        let show = if piano {
+            &mut self.desktop.curves.piano
+        } else {
+            &mut self.desktop.curves.arrangement
+        };
+        let rect = ui.available_rect_before_wrap();
+        let mut top = rect;
+        let open = enabled && *show && rect.height() > 142.;
+        if open {
+            top.max.y -= (rect.height() * 0.45).clamp(85., self.desktop.curves.lane_height + 32.);
+        }
+        let mut main = layout::child(
+            ui,
+            top,
+            ui.id().with("timeline"),
+            Layout::top_down(Align::Min),
+        );
+        self.canvas.curve_ruler = None;
+        let hints = &self.extensions.hints;
+        let cmd = if piano {
+            self.canvas.piano(
+                &mut main,
+                doc,
+                &self.state,
+                zh,
+                &t,
+                self.desktop.grid,
+                hints,
+            )
+        } else {
+            self.canvas.arrangement(
+                &mut main,
+                doc,
+                &self.state,
+                zh,
+                &t,
+                self.desktop.grid,
+                t.row,
+                hints,
+            )
+        };
+        if !enabled {
+            return cmd;
+        }
+        let right = self
+            .canvas
+            .curve_ruler
+            .map_or(rect.left() + 64., |r| r.left);
+        let button = Rect::from_min_max(
+            pos2((right - 63.).max(rect.left()), rect.top() + 1.),
+            pos2(right - 2., rect.top() + 21.),
+        );
+        ui.painter().rect_filled(button, 0, t.panel);
+        let response = ui
+            .put(button, Button::selectable(*show, tr(zh, "Curves")))
+            .on_hover_text(tr(zh, "Toggle curve lanes"));
+        if response.clicked() {
+            *show = !*show;
+            self.curves.cancel();
+            self.curves.embedded = None;
+        }
+        if !open {
+            return cmd;
+        }
+        let lower = Rect::from_min_max(top.left_bottom(), rect.max);
+        if ui.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer.interact_pos().is_some_and(|p| lower.contains(p))
+        }) {
+            self.curves.embedded = Some((host, ui.ctx().viewport_id(), lower));
+        }
+        let mut child = layout::child(
+            ui,
+            lower,
+            ui.id().with("curves"),
+            Layout::top_down(Align::Min),
+        );
+        self.curve_panel(&mut child, doc, self.canvas.curve_ruler)
+            .or(cmd)
+    }
+
+    pub(crate) fn curve_panel(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Document,
+        ruler: Option<Ruler>,
+    ) -> Option<Value> {
+        let project = doc.project.as_ref()?;
+        if doc.error.is_some() || self.offline.is_some() {
+            ui.disable();
+        }
+        let zh = self.settings.zh;
+        let t = &self.desktop.theme;
+        let ed = &mut self.curves;
+        let settings = &mut self.desktop.curves;
+        let request = ed.toolbar(
+            ui,
+            doc,
+            &self.state,
+            settings,
+            &self.extensions.hints,
+            zh,
+            ruler.is_none(),
+        );
+        if !ed.message.is_empty() {
+            ui.colored_label(t.warning, tr(zh, &ed.message));
+        }
+        if ed.lanes.is_empty() {
+            ui.centered_and_justified(|ui| ui.label(tr(zh, "Add a target to start a curve.")));
+            return request;
+        }
+        ed.canvas(ui, doc, project, settings, t, ruler, self.state.beat)
+            .or(request)
+    }
+}

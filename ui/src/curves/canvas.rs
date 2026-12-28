@@ -1,0 +1,603 @@
+use super::*;
+
+#[derive(Clone, Copy)]
+struct Plot {
+    rect: Rect,
+    visible: BeatRange,
+}
+impl Plot {
+    fn width(self) -> f64 {
+        self.visible.end - self.visible.start
+    }
+    fn x(self, beat: f64) -> f32 {
+        self.rect.left() + ((beat - self.visible.start) / self.width()) as f32 * self.rect.width()
+    }
+    fn pos(self, beat: f64, value: f64) -> Pos2 {
+        pos2(
+            self.x(beat),
+            self.rect.bottom() - self.rect.height() * value as f32,
+        )
+    }
+    fn sample(self, p: Pos2) -> Sample {
+        Sample {
+            beat: self.visible.start
+                + self.width()
+                    * f64::from(((p.x - self.rect.left()) / self.rect.width()).clamp(0., 1.)),
+            value: f64::from(((self.rect.bottom() - p.y) / self.rect.height()).clamp(0., 1.)),
+        }
+    }
+}
+
+/// Draw normalized data in project beats. For an unstretched import preview use
+/// the path start and source.length. No binding or active project is needed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_path(
+    p: &Painter,
+    rect: Rect,
+    visible: BeatRange,
+    start: f64,
+    length: f64,
+    source: &CurveSource,
+    stepped: bool,
+    stroke: Stroke,
+) {
+    if !rect.is_positive()
+        || visible.start >= visible.end
+        || source.length <= 0.
+        || source.points.is_empty()
+    {
+        return;
+    }
+    let p = p.with_clip_rect(rect.expand(stroke.width));
+    let plot = Plot { rect, visible };
+    let pos = |beat: f64, value: f64| plot.pos(start + beat / source.length * length, value);
+    let first = source
+        .points
+        .partition_point(|a| start + a.beat / source.length * length < visible.start)
+        .saturating_sub(1);
+    let mut path = Vec::new();
+    for (j, a) in source.points.iter().enumerate().skip(first) {
+        let value = if stepped {
+            a.step_value.unwrap_or(a.value)
+        } else {
+            a.value
+        };
+        let from = pos(a.beat, value);
+        path.push(from);
+        if from.x > rect.right() {
+            break;
+        }
+        let Some(b) = source.points.get(j + 1) else {
+            path.push(pos(source.length, value));
+            break;
+        };
+        let end = pos(b.beat, b.incoming.unwrap_or(b.value));
+        if stepped || a.curve == Interpolation::Hold {
+            path.push(pos(b.beat, value));
+        } else if let Some([[x1, y1], [x2, y2]]) = a.handles {
+            if path.len() > 1 {
+                p.add(Shape::line(std::mem::take(&mut path), stroke));
+            }
+            path.clear();
+            p.add(epaint::CubicBezierShape::from_points_stroke(
+                [from, pos(x1, y1), pos(x2, y2), end],
+                false,
+                Color32::TRANSPARENT,
+                stroke,
+            ));
+            path.push(end);
+        } else if b.incoming.is_some() {
+            path.push(end);
+        }
+    }
+    if path.len() > 1 {
+        p.add(Shape::line(path, stroke));
+    }
+}
+
+enum Mode {
+    Marquee,
+    Move,
+    Handle(String, usize),
+    Brush(Tool),
+}
+
+pub(super) struct Drag {
+    pub revision: u64,
+    owner: Id,
+    mode: Mode,
+    plot: Plot,
+    origin: Pos2,
+    last: Pos2,
+    samples: Vec<Sample>,
+    extent: [f64; 2],
+}
+
+impl Drag {
+    fn append(&mut self, pos: Pos2, spacing: f32, final_point: bool) -> Result<(), String> {
+        if self.last == pos {
+            return Ok(());
+        }
+        if matches!(self.mode, Mode::Brush(Tool::Pencil | Tool::Step))
+            && !final_point
+            && self.last.distance(pos) < spacing
+        {
+            return Ok(());
+        }
+        self.last = pos;
+        let sample = self.plot.sample(pos);
+        self.extent[0] = self.extent[0].min(sample.beat);
+        self.extent[1] = self.extent[1].max(sample.beat);
+        if !matches!(self.mode, Mode::Brush(Tool::Pencil | Tool::Step)) {
+            self.samples.truncate(1);
+        }
+        if self.samples.len() >= MAX_POINTS {
+            return Err(
+                "Stroke exceeds 20,000 samples. Increase pencil spacing or split the stroke."
+                    .into(),
+            );
+        }
+        self.samples.push(sample);
+        Ok(())
+    }
+
+    fn operation(&self, settings: &Settings) -> Option<Edit<'_>> {
+        let a = self.samples[0];
+        let b = *self.samples.last()?;
+        let radius = self.plot.width() * f64::from(settings.brush / self.plot.rect.width());
+        let [lo, hi] = self.extent;
+        match &self.mode {
+            Mode::Marquee => None,
+            Mode::Move => (self.last.distance(self.origin) > 1.).then_some(Edit::Move(Transform {
+                shift: b.beat - a.beat,
+                lift: b.value - a.value,
+                ..Default::default()
+            })),
+            Mode::Handle(id, n) => Some(Edit::Handle(id, *n, b)),
+            Mode::Brush(Tool::Erase) => Some(Edit::Erase(lo - radius, hi + radius)),
+            Mode::Brush(Tool::Smooth) => Some(Edit::Smooth(lo - radius, hi + radius)),
+            Mode::Brush(tool) => Some(Edit::Draw(*tool, &self.samples)),
+        }
+    }
+}
+
+impl Editor {
+    fn begin(
+        &mut self,
+        lane: Lane<'_>,
+        plot: Plot,
+        origin: Pos2,
+        settings: &Settings,
+    ) -> Option<Mode> {
+        self.focus_lane(&lane.i.id);
+        let sample = plot.sample(origin);
+        if settings.tool == Tool::Pick {
+            if lane.i.contains(sample.beat) {
+                self.picked = lane
+                    .s
+                    .at(lane.local(sample.beat), lane.domain.stepped)
+                    .map(|value| Sample { value, ..sample });
+            }
+            return None;
+        }
+        if settings.tool != Tool::Select {
+            if !lane.i.contains(sample.beat) {
+                self.message = "Start inside the focused instance.".into();
+                return None;
+            }
+            return Some(Mode::Brush(settings.tool));
+        }
+        for knot in &lane.s.points {
+            if let Some(handles) = knot.handles
+                && !lane.domain.stepped
+                && !self.multi
+            {
+                for (n, [beat, value]) in handles.into_iter().enumerate() {
+                    if plot.pos(lane.x(beat), value).distance(origin) <= 6. {
+                        return Some(Mode::Handle(knot.id.clone(), n));
+                    }
+                }
+            }
+        }
+        let hit = lane
+            .s
+            .points
+            .iter()
+            .filter_map(|knot| {
+                let dist = plot.pos(lane.x(knot.beat), lane.y(knot)).distance(origin);
+                (dist < settings.radius + 5.).then_some((dist, knot))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, knot)) = hit {
+            if !self
+                .selected
+                .get(&lane.s.id)
+                .is_some_and(|set| set.contains(&knot.id))
+            {
+                self.selected.clear();
+                self.selected
+                    .insert(lane.s.id.clone(), HashSet::from([knot.id.clone()]));
+            }
+            Some(Mode::Move)
+        } else {
+            self.selected.clear();
+            Some(Mode::Marquee)
+        }
+    }
+
+    fn interact(
+        &mut self,
+        response: &Response,
+        plot: Plot,
+        lane: Lane<'_>,
+        doc: &Document,
+        settings: &Settings,
+    ) -> Option<Value> {
+        let ctx = &response.ctx;
+        if !response.enabled()
+            || ctx.input(|i| {
+                !i.focused
+                    || i.viewport().close_requested()
+                    || i.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            Event::WindowFocused(false)
+                                | Event::PointerGone
+                                | Event::Touch {
+                                    phase: TouchPhase::Cancel,
+                                    ..
+                                }
+                        )
+                    })
+            })
+        {
+            if self.drag.as_ref().is_some_and(|d| d.owner == response.id) {
+                self.cancel();
+            }
+            return None;
+        }
+        let active = self.drag.as_ref().is_some_and(|d| d.owner == response.id);
+        if !active
+            && (self.drag.is_some()
+                || self.preview.is_some()
+                || !(response.is_pointer_button_down_on() || response.clicked())
+                || !ctx.input(|i| i.pointer.primary_pressed()))
+        {
+            return None;
+        }
+        let mut drag = self.drag.take();
+        let mut release = false;
+        // Consume every delivered sample, including multiple moves in the same frame.
+        for event in ctx.input(|i| i.events.clone()) {
+            match event {
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    ..
+                } if plot.rect.expand(4.).contains(pos) && drag.is_none() => {
+                    self.message.clear();
+                    let mode = self.begin(lane, plot, pos, settings)?;
+                    let a = plot.sample(pos);
+                    drag = Some(Drag {
+                        revision: doc.revision,
+                        owner: response.id,
+                        mode,
+                        plot,
+                        origin: pos,
+                        last: pos,
+                        samples: vec![a],
+                        extent: [a.beat, a.beat],
+                    });
+                }
+                Event::PointerMoved(pos)
+                | Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    ..
+                } => {
+                    let Some(d) = &mut drag else { continue };
+                    release = matches!(event, Event::PointerButton { .. });
+                    if let Err(message) = d.append(pos, settings.spacing, release) {
+                        self.cancel();
+                        self.message = message;
+                        return None;
+                    }
+                    if release {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let d = drag?;
+        if !release && !ctx.input(|i| i.pointer.primary_down()) {
+            self.cancel();
+            return None;
+        }
+        if matches!(d.mode, Mode::Marquee) {
+            let rect = Rect::from_two_pos(d.origin, d.last);
+            let ids: HashSet<_> = lane
+                .s
+                .points
+                .iter()
+                .filter(|p| rect.contains(d.plot.pos(lane.x(p.beat), lane.y(p))))
+                .map(|p| p.id.clone())
+                .collect();
+            self.selected.clear();
+            if !ids.is_empty() {
+                self.selected.insert(lane.s.id.clone(), ids);
+            }
+        } else if let Some(op) = d.operation(settings) {
+            self.stage(doc, op, settings);
+        } else {
+            self.preview = None;
+        }
+        if release {
+            return self.apply(doc);
+        }
+        self.touched = true;
+        self.drag = Some(d);
+        None
+    }
+
+    fn draw_lane(
+        &self,
+        ui: &Ui,
+        lane: Lane<'_>,
+        plot: Plot,
+        color: Color32,
+        settings: &Settings,
+        t: &Theme,
+        focused: bool,
+    ) {
+        let p = ui.painter_at(plot.rect.expand(6.));
+        let mut source = lane.s;
+        let render = |s: &CurveSource, stroke| {
+            super::paint_path(
+                &p,
+                plot.rect,
+                plot.visible,
+                lane.i.start,
+                lane.i.length,
+                s,
+                lane.domain.stepped,
+                stroke,
+            )
+        };
+        if let Some(next) = self
+            .preview
+            .as_ref()
+            .and_then(|v| v.curves.source(&source.id))
+            && next != source
+        {
+            render(source, Stroke::new(1., t.muted.gamma_multiply(0.6)));
+            source = next;
+        }
+        render(source, Stroke::new(settings.width, color));
+        let ids = self.selected.get(&source.id);
+        let mut last = None;
+        for (j, knot) in source.points.iter().enumerate() {
+            let pos = plot.pos(lane.x(knot.beat), lane.y(knot));
+            if focused
+                && settings.tool == Tool::Select
+                && !lane.domain.stepped
+                && !self.multi
+                && let Some(handles) = knot.handles
+                && let Some(end) = source.points.get(j + 1)
+            {
+                for ([x, y], base) in handles.into_iter().zip([
+                    pos,
+                    plot.pos(lane.x(end.beat), end.incoming.unwrap_or(end.value)),
+                ]) {
+                    let handle = plot.pos(lane.x(x), y);
+                    p.line_segment([base, handle], (1., t.muted));
+                    p.rect_filled(Rect::from_center_size(handle, Vec2::splat(6.)), 1, t.text);
+                }
+            }
+            if !plot.rect.expand(1.).contains(pos) {
+                continue;
+            }
+            let selected = ids.is_some_and(|set| set.contains(&knot.id));
+            if !selected && last.is_some_and(|prev: Pos2| prev.distance(pos) < settings.radius) {
+                continue;
+            }
+            last = Some(pos);
+            if selected {
+                p.circle_filled(pos, settings.radius + 2., t.text);
+            }
+            p.circle_filled(pos, settings.radius, if selected { t.bg } else { color });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn canvas(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Document,
+        project: &Project,
+        settings: &Settings,
+        t: &Theme,
+        ruler: Option<Ruler>,
+        cursor: f64,
+    ) -> Option<Value> {
+        let c = &project.curves;
+        let available = ui.available_rect_before_wrap();
+        if available.height() < 32. || available.width() < 110. {
+            return None;
+        }
+        let ruler = ruler.unwrap_or_else(|| {
+            self.zoom = self.zoom.clamp(1., 4096.);
+            let span = project.beats() / self.zoom;
+            self.scroll = self.scroll.clamp(0., project.beats() - span);
+            Ruler {
+                left: available.left() + (available.width() * 0.15).clamp(70., 142.),
+                right: available.right() - 12.,
+                visible: BeatRange {
+                    start: self.scroll,
+                    end: self.scroll + span,
+                },
+            }
+        });
+        if ruler.right <= ruler.left || ruler.visible.start >= ruler.visible.end {
+            return None;
+        }
+        let count = if settings.overlay {
+            1
+        } else {
+            self.lanes.len()
+        };
+        let height = (available.height() / count as f32)
+            .max(settings.lane_height.min(available.height()))
+            - ui.spacing().item_spacing.y;
+        let mut cmd = None;
+        ScrollArea::vertical()
+            .id_salt("curve-lanes")
+            .auto_shrink([false, false])
+            .show_rows(ui, height.max(30.), count, |ui, rows| {
+                for row in rows {
+                    let (bounds, _) = ui.allocate_exact_size(
+                        vec2(available.width(), height.max(30.)),
+                        Sense::hover(),
+                    );
+                    let plot = Plot {
+                        rect: Rect::from_min_max(
+                            pos2(ruler.left, bounds.top() + 13.),
+                            pos2(ruler.right, bounds.bottom() - 6.),
+                        ),
+                        visible: ruler.visible,
+                    };
+                    let id = if settings.overlay {
+                        &self.focus
+                    } else {
+                        &self.lanes[row]
+                    };
+                    let Some(lane) = Lane::get(c, id) else {
+                        continue;
+                    };
+                    let label =
+                        Rect::from_min_max(bounds.min, pos2(ruler.left - 4., bounds.bottom()));
+                    let header = ui.interact(label, ui.id().with(("target", id)), Sense::click());
+                    let response = ui.interact(
+                        plot.rect.expand(5.),
+                        ui.id().with(("graph", id)),
+                        Sense::click_and_drag(),
+                    );
+                    if header.clicked() {
+                        self.focus_lane(&lane.i.id);
+                    }
+                    header.on_hover_text(format!(
+                        "{} → {}\n{} … {} {}",
+                        lane.s.id,
+                        lane.i.target,
+                        lane.i.transform.from,
+                        lane.i.transform.to,
+                        lane.domain.unit
+                    ));
+                    if let Some(request) = self.interact(&response, plot, lane, doc, settings) {
+                        cmd = Some(request);
+                    }
+                    let p = ui.painter_at(bounds);
+                    let focused = self.focus == lane.i.id;
+                    let accent = settings.tint.unwrap_or(t.accent);
+                    p.rect_filled(bounds, t.radius, t.bg);
+                    p.rect_filled(label, t.radius, if focused { t.raised } else { t.panel });
+                    let label_p = p.with_clip_rect(label);
+                    label_p.text(
+                        label.left_center() + vec2(5., -7.),
+                        Align2::LEFT_CENTER,
+                        &lane.i.target,
+                        FontId::proportional(11.),
+                        if focused { accent } else { t.text },
+                    );
+                    label_p.text(
+                        label.left_center() + vec2(5., 7.),
+                        Align2::LEFT_CENTER,
+                        format!("{} · {}", lane.i.id, lane.domain.unit),
+                        FontId::proportional(10.),
+                        t.muted,
+                    );
+                    let grid = p.with_clip_rect(Rect::from_min_max(
+                        pos2(ruler.left, bounds.top()),
+                        pos2(ruler.right, bounds.bottom()),
+                    ));
+                    for y in [0., 0.5, 1.] {
+                        grid.hline(
+                            plot.rect.x_range(),
+                            plot.pos(0., y).y,
+                            (1., t.line.gamma_multiply(0.5)),
+                        );
+                    }
+                    let step = (plot.width() * 54. / f64::from(plot.rect.width()))
+                        .log2()
+                        .ceil()
+                        .exp2();
+                    let mut x = (plot.visible.start / step).ceil() * step;
+                    for _ in 0..256 {
+                        if x > plot.visible.end {
+                            break;
+                        }
+                        let px = plot.x(x);
+                        grid.vline(px, plot.rect.y_range(), (1., t.line));
+                        grid.text(
+                            pos2(px + 3., bounds.top()),
+                            Align2::LEFT_TOP,
+                            format!("{x}"),
+                            FontId::proportional(10.),
+                            t.muted,
+                        );
+                        x += step;
+                    }
+                    grid.vline(plot.x(cursor), plot.rect.y_range(), (1., t.warning));
+                    if settings.overlay {
+                        for (n, other) in
+                            self.lanes.iter().filter(|s| **s != self.focus).enumerate()
+                        {
+                            if let Some(l) = Lane::get(c, other) {
+                                let color = [t.success, t.warning, t.text, t.muted][n % 4]
+                                    .gamma_multiply(0.6);
+                                self.draw_lane(ui, l, plot, color, settings, t, false);
+                            }
+                        }
+                    }
+                    self.draw_lane(
+                        ui,
+                        lane,
+                        plot,
+                        if focused { accent } else { t.success },
+                        settings,
+                        t,
+                        focused,
+                    );
+                    if let Some(d) = &self.drag
+                        && d.owner == response.id
+                        && matches!(d.mode, Mode::Marquee)
+                    {
+                        let r = Rect::from_two_pos(d.origin, d.last);
+                        grid.rect_filled(r, 0, accent.gamma_multiply(0.15));
+                        grid.rect_stroke(r, 0, (1., accent), StrokeKind::Inside);
+                    }
+                    if let Some(pos) = response.hover_pos() {
+                        let sample = plot.sample(pos);
+                        let value = lane.native(sample.value);
+                        grid.vline(pos.x, plot.rect.y_range(), (1., t.muted));
+                        if matches!(settings.tool, Tool::Erase | Tool::Smooth) {
+                            grid.circle_stroke(pos, settings.brush, (1., t.text));
+                        }
+                        let text =
+                            format!("{:.4}  ·  {:.4} {}", sample.beat, value, lane.domain.unit);
+                        grid.text(
+                            pos2(ruler.right - 5., bounds.top()),
+                            Align2::RIGHT_TOP,
+                            text,
+                            FontId::monospace(11.),
+                            t.text,
+                        );
+                        response.on_hover_cursor(CursorIcon::Crosshair);
+                    }
+                }
+            });
+        cmd
+    }
+}

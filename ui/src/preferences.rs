@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 #[serde(default)]
 pub struct Desktop {
     pub theme: Theme,
+    pub curves: crate::curves::Settings,
     pub workspace: Workspace,
     pub panels: Library,
     pub layouts: BTreeMap<String, Workspace>,
@@ -32,6 +33,7 @@ impl Default for Desktop {
     fn default() -> Self {
         Self {
             theme: Default::default(),
+            curves: Default::default(),
             workspace: Default::default(),
             panels: Default::default(),
             layouts: Default::default(),
@@ -63,6 +65,7 @@ impl Desktop {
             return Err("Invalid workspace".into());
         }
         result.theme.normalize();
+        result.curves.normalize();
         result.grid = result.grid.clamp(0., 32.);
         result.sensitivity = result.sensitivity.clamp(0.1, 4.);
         Ok(result)
