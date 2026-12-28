@@ -262,6 +262,36 @@ fn clipboard_files_and_native_brush_round_trip_without_replacing_files() {
 }
 
 #[test]
+fn preset_vertical_remap_includes_earlier_messages_at_the_same_beat() {
+    let (_dir, mut s) = session();
+    let preset = run(
+        &mut s,
+        json!({"op":"export_curve","format":"preset","source":{
+            "id":"commands","length":2,"points":[{
+                "id":"p","beat":0,"value":1,"curve":"hold",
+                "midi":{"order":6,"before":[[1,0],[4,0.25]]}
+            }]
+        }}),
+    )
+    .unwrap();
+    let result = preview(
+        &mut s,
+        json!({"format":"preset","text":preset["text"]}),
+        json!({"flip_y":true,"range":[0.25,0.75]}),
+    )
+    .unwrap();
+    let path = &result["paths"][0];
+    assert_eq!(path["sampled_preset"], false);
+    let point = &path["source"]["points"][0];
+    assert_eq!(point["value"], 0.25);
+    assert_eq!(
+        point["midi"],
+        json!({"order":6,"before":[[1,0.75],[4,0.625]]})
+    );
+    assert!(s.undo.is_empty());
+}
+
+#[test]
 fn malformed_and_oversized_input_never_installs_shapes_or_loads_resources() {
     let (dir, mut s) = session();
     let before = s.doc.source.clone();

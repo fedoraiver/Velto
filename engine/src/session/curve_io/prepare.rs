@@ -36,6 +36,11 @@ fn direct(mut source: CurveSource, o: &Options) -> Checked<PathPreview> {
         p.value = map_value(p.value, o);
         p.incoming = p.incoming.map(|y| map_value(y, o));
         p.step_value = p.step_value.map(|y| map_value(y, o));
+        if let Some(sequence) = &mut p.midi {
+            for (_, value) in &mut sequence.before {
+                *value = map_value(*value, o);
+            }
+        }
         for [x, y] in p.handles.iter_mut().flatten() {
             *x = scale(*x);
             *y = map_value(*y, o);

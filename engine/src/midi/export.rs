@@ -1,6 +1,6 @@
 use super::{PPQ, controls::Kind, event, time_map};
 use crate::model::{
-    Project,
+    BeatRange, Project,
     curves::{Interpolation, MAX_POINTS, Target},
 };
 use midly::{
@@ -35,16 +35,11 @@ pub(super) fn encode(project: &Project) -> Result<Smf<'_>, String> {
                     .and_then(|lane| lane.at_for_note(start, &n.id))
                     .map_or(n.velocity, |value| value as u8)
                     .into();
-                events.push((on, 2, 0, channel, MidiMessage::NoteOn { key, vel }));
-                events.push((
-                    off,
-                    0,
-                    0,
-                    channel,
-                    MidiMessage::NoteOff { key, vel: 0.into() },
-                ));
+                events.push((on, 2, channel, MidiMessage::NoteOn { key, vel }));
+                events.push((off, 0, channel, MidiMessage::NoteOff { key, vel: 0.into() }));
             }
         }
+        let mut controls = Vec::new();
         for (&address, lane) in &lanes {
             let target = project.curve_target(address)?;
             if target.track() != track.id {
@@ -65,12 +60,12 @@ pub(super) fn encode(project: &Project) -> Result<Smf<'_>, String> {
             let mut placements = lane.global().peekable();
             while let Some((inst, source)) = placements.next() {
                 let next = placements.peek().map(|(i, _)| *i);
-                let mut push = |at, order, value| -> Result<(), String> {
+                let mut push = |beat: f64, order, value| -> Result<(), String> {
                     control_count += 1;
                     if control_count > MAX_POINTS {
                         return Err("MIDI export exceeds 20,000 control events.".into());
                     }
-                    events.push((at, 1, order, (channel - 1).into(), kind.message(value)));
+                    controls.push((beat, order, (channel - 1).into(), kind.message(value)));
                     Ok(())
                 };
                 for (k, (_, beat, value)) in inst.native_points(source).enumerate() {
@@ -78,19 +73,19 @@ pub(super) fn encode(project: &Project) -> Result<Smf<'_>, String> {
                         continue;
                     }
                     let point = &source.points[k];
-                    let at = tick(beat);
                     let mut order = u32::MAX;
                     if let Some(seq) = &point.midi {
                         for &(prev, y) in &seq.before {
-                            push(at, prev, inst.transform.native(y, domain))?;
+                            push(beat, prev, inst.transform.native(y, domain))?;
                         }
                         order = seq.order;
                     }
-                    push(at, order, value)?;
+                    push(beat, order, value)?;
                     if !domain.stepped
                         && point.curve != Interpolation::Hold
                         && let Some(right) = source.points.get(k + 1)
                     {
+                        let at = tick(beat);
                         let until = tick(inst.project_beat(source, right.beat));
                         let mut last = value;
                         // MIDI carries discrete changes. Keep exact knots, and
@@ -104,7 +99,7 @@ pub(super) fn encode(project: &Project) -> Result<Smf<'_>, String> {
                             if let Some(value) = inst.at_effective(source, beat)
                                 && value != last
                             {
-                                push(t, u32::MAX, value)?;
+                                push(beat, u32::MAX, value)?;
                                 last = value;
                             }
                         }
@@ -112,11 +107,22 @@ pub(super) fn encode(project: &Project) -> Result<Smf<'_>, String> {
                 }
             }
         }
-        // Release old notes, establish controller state, then attack new notes.
-        events.sort_by_key(|&(tick, phase, order, ..)| (tick, phase, order));
+        // Wire order only breaks ties at the same project beat. Distinct beats
+        // can round to one tick after stretching or repeating a curve.
+        controls.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for group in controls.chunk_by_mut(|a, b| BeatRange::same_beat(a.0, b.0)) {
+            group.sort_by_key(|c| c.1);
+        }
+        events.extend(
+            controls
+                .into_iter()
+                .map(|(beat, _, channel, message)| (tick(beat), 1, channel, message)),
+        );
+        // Stable sort keeps controller chronology between releases and attacks.
+        events.sort_by_key(|&(tick, phase, ..)| (tick, phase));
         let mut lane = vec![event(0, Metadata(Meta::TrackName(track.name.as_bytes())))];
         let mut last = 0;
-        for (tick, _, _, channel, message) in events {
+        for (tick, _, channel, message) in events {
             lane.push(event(tick - last, Midi { channel, message }));
             last = tick;
         }
