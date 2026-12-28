@@ -1,6 +1,75 @@
 use super::*;
 
 #[test]
+fn media_page_metadata_requires_all_read_grants_before_lookup() {
+    use scripts::events::{ReadQuery, Request};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("permissions.velto");
+    std::fs::write(&path, include_str!("../../../examples/Sketch.velto")).unwrap();
+    let mut session = Session::open(path, dir.path().join("settings.json"));
+    let revision = session.doc.revision;
+    let args = json!({"revision":revision,"clip_uid":"unknown","start":0,"end":1,"columns":32});
+    let read = |permissions: &[&str]| {
+        let (reply, rx) = std::sync::mpsc::sync_channel(1);
+        events::serve(
+            &session,
+            &json!({"permissions":permissions}),
+            &json!(revision),
+            Request {
+                query: ReadQuery::MediaPeaks(serde_json::from_value(args.clone()).unwrap()),
+                reply,
+            },
+        );
+        rx.try_recv().unwrap()["error"]["message"].clone()
+    };
+    let direct = ["project.read", "files.read", "media.read"];
+    for i in 0..direct.len() {
+        let mut grants = direct.to_vec();
+        grants.remove(i);
+        assert_eq!(read(&grants), denied().1);
+    }
+    assert_eq!(read(&direct), "Unknown clip UID.");
+    let action = session
+        .automation
+        .describe("velto.read_media_peaks", true)
+        .unwrap();
+    let all = ["media.read", "project.read", "files.read", "actions.invoke"];
+    assert_eq!(action["permissions"], json!(all));
+    assert_eq!(action["undo"], "none");
+    let mut invoke = |permissions: &[&str], preview: bool| {
+        let info = json!({"id":"user.read","kind":"script","permissions":permissions});
+        let mut task = Task {
+            worker: None,
+            armed_connection: None,
+            status: json!({"base_revision":revision,"preview":preview}),
+            cause: session.automation.action_cause("cli", &info).unwrap(),
+            info,
+            trigger: Trigger {
+                window: None,
+                sample: None,
+            },
+            catalog: 1,
+            stop_epoch: 0,
+        };
+        session
+            .complete(
+                &mut task,
+                &mut json!({"edits":[], "actions":[
+                    {"id":"velto.read_media_peaks","arguments":args}
+                ]}),
+            )
+            .unwrap_err()
+    };
+    for i in 0..all.len() {
+        let mut grants = all.to_vec();
+        grants.remove(i);
+        assert_eq!(invoke(&grants, false).0, "denied");
+    }
+    assert_eq!(invoke(&all, true).0, "invalid");
+    assert_eq!(invoke(&all, false).1, "Unknown clip UID.");
+}
+
+#[test]
 fn take_actions_require_explicit_grants_an_armed_connection_and_no_preview() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("project.velto");

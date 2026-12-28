@@ -5,14 +5,14 @@ use crate::model::{
     media::{Region, Source},
 };
 
-struct Placement<'a> {
-    clip: &'a Clip,
-    region: &'a Region,
+pub(super) struct Placement<'a> {
+    pub(super) clip: &'a Clip,
+    pub(super) region: &'a Region,
     source: &'a Source,
 }
 
 impl<'a> Placement<'a> {
-    fn find(project: &'a Project, uid: &str) -> Result<Self, String> {
+    pub(super) fn find(project: &'a Project, uid: &str) -> Result<Self, String> {
         let clip = project
             .tracks
             .iter()
@@ -62,10 +62,10 @@ impl<'a> Placement<'a> {
         Ok(project.beat_at_seconds(project.seconds_at(self.clip.start) + local))
     }
 
-    fn describe(&self, project: &Project, beat: f64, result: &mut Value) -> Result<(), String> {
+    pub(super) fn local(&self, project: &Project, beat: f64) -> Result<f64, String> {
         let start = self.clip.start;
         let end = start + self.clip.length;
-        let local = if BeatRange::same_beat(start, beat) {
+        Ok(if BeatRange::same_beat(start, beat) {
             0.
         } else if BeatRange::same_beat(end, beat) {
             self.region.output_seconds()
@@ -73,7 +73,11 @@ impl<'a> Placement<'a> {
             project.seconds_at(beat) - project.seconds_at(start)
         } else {
             return Err("Project position outside the media placement.".into());
-        };
+        })
+    }
+
+    fn describe(&self, project: &Project, beat: f64, result: &mut Value) -> Result<(), String> {
+        let local = self.local(project, beat)?;
         let absolute = self.region.source_at(local);
         result["clip"] = json!(self.clip.uid);
         result["local_seconds"] = json!(local);

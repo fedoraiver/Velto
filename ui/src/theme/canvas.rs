@@ -17,6 +17,7 @@ pub enum GridDetail {
 pub struct CanvasStyle {
     pub grid: GridDetail,
     pub grid_color: Option<Color32>,
+    pub waveform_color: Option<Color32>,
     pub min_spacing: f32,
     pub feedback: Option<Color32>,
     pub guides: bool,
@@ -34,6 +35,7 @@ impl Default for CanvasStyle {
         Self {
             grid: GridDetail::Full,
             grid_color: None,
+            waveform_color: None,
             min_spacing: 7.,
             feedback: None,
             guides: true,

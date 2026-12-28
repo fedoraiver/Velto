@@ -5,8 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 mod parameters;
+mod peaks;
 mod warp;
 pub use parameters::ClipParameter;
+pub use peaks::{PeakPage, PeakQuery};
 pub use warp::WarpPoint;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

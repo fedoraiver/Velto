@@ -1,6 +1,7 @@
 //! One immutable native source per load and one sparse, pre-mixed timeline
 //! per routed channel. The device only adds contiguous spans to its input.
 mod decode;
+mod peaks;
 mod process;
 
 use super::{Project, Routing, Stereo, wav::Progress};
@@ -85,6 +86,7 @@ pub(crate) struct Loaded {
     pub native: Source,
     declared: Source,
     frames: Vec<Stereo>,
+    overview: peaks::Overview,
 }
 
 #[derive(Default)]
@@ -93,6 +95,7 @@ pub(crate) struct Snapshot(HashMap<String, Arc<Loaded>>);
 #[derive(Default)]
 pub(crate) struct Pool {
     current: Snapshot,
+    generation: u64,
     // Include loads retained by queued, running and retryable exports.
     retained: Vec<Weak<Loaded>>,
     preview: Option<Preview>,
@@ -107,6 +110,7 @@ impl Pool {
             native: source.clone(),
             declared: source,
             frames: Vec::new(),
+            overview: Default::default(),
         }));
     }
 
@@ -114,8 +118,17 @@ impl Pool {
         self.current.0.contains_key(id)
     }
 
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(crate) fn loaded(&self, id: &str) -> Option<&Loaded> {
+        self.current.0.get(id).map(Arc::as_ref)
+    }
+
     pub(crate) fn clear(&mut self) {
         self.preview = None;
+        self.generation += u64::from(!self.current.0.is_empty());
         self.current.0.clear();
     }
 
@@ -125,6 +138,7 @@ impl Pool {
             return;
         }
         let refs: HashMap<_, _> = project.media.iter().map(|s| (&s.id, s)).collect();
+        let before = self.current.0.len();
         self.current.0.retain(|id, loaded| {
             refs.get(id).is_some_and(|s| {
                 let old = &loaded.declared;
@@ -134,6 +148,7 @@ impl Pool {
                     && old.duration_seconds == s.duration_seconds
             })
         });
+        self.generation += u64::from(self.current.0.len() != before);
     }
 
     pub(crate) fn decode(
@@ -160,19 +175,21 @@ impl Pool {
             fingerprint,
             native,
             declared: source,
+            overview: peaks::Overview::build(&frames)?,
             frames,
         }))
     }
 
     pub(crate) fn install(&mut self, source: Arc<Loaded>) {
         self.preview = None;
+        self.generation += 1;
         self.retained.push(Arc::downgrade(&source));
         self.current.0.insert(source.native.id.clone(), source);
     }
 
     pub(crate) fn unload(&mut self, id: &str) {
         self.preview = None;
-        self.current.0.remove(id);
+        self.generation += u64::from(self.current.0.remove(id).is_some());
     }
 
     /// Validate the exact stem and range before taking job IDs. Two batches

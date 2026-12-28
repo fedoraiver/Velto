@@ -216,6 +216,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `edit_media` | `revision, action, id, path?, duration_seconds?, frames?, sample_rate?` | Add or relink a file reference, or delete an unused reference. |
 | `check_media` | `revision, id?` | Check file metadata for one reference or all references. Returns `revision` and `items` with `id` and `state`. |
 | `prepare_media` | `revision, id, action, path?, fingerprint?` | Load or unload one read-only source for this session. Load requires its exact path inside a startup media directory. Returns `revision`, `id`, `prepared` and, on load, `frames`, `sample_rate` and `fingerprint`. |
+| `read_media_peaks` | `revision, clip_uid, start, end, columns, offset?, limit?, media_generation?` | Read one page of signed source extrema for a media placement in project beats. Uses only the prepared session copy. |
 | `consolidate` | `revision, clips, start, end, path, sample_rate?` | Queue selected media clip UIDs as one WAV. Returns one ID in `jobs`. Check `status.exports[].consolidation` for the replacement result. |
 | `freeze_track` | `revision, track, path, sample_rate?` | Queue one built-in instrument track as a new WAV. Return a job ID in `jobs` and retain the original placements on commit. |
 | `thaw_track` | `revision, track` | Restore the original placements in one undo step. Keep the WAV and media resource. |
@@ -475,6 +476,16 @@ In **Browser → Media**, enter a path or use the Windows file picker. **Add at 
 - **Offline clips.** Playback skips unavailable or out-of-bounds placements and reports the first problem in `status.audio_error`. Exports require every source used by the requested range and routing. A missing source rejects the batch before any job starts. Accepted jobs and retries retain the original source data even after an unload, file change or project switch.
 - **Processing support.** Check `unsupported_processing` in a `clips` query separately from `prepared` in a `media` query. An empty array means the native path supports the placement. MIDI clips return null. Nonzero pitch or active pitch automation needs `pitch_shift`, a duration ratio other than 1 needs `time_stretch`, and a visible change of slope needs `warp`. Velto preserves these settings, anchors, time conversions and undo history. They require a compatible processor. Adding an ordinary track insert does not enable these capabilities. Preview skips the affected placement and reports its UID and missing processing in `status.audio_error`. An export that needs it fails before any job starts. Reset the affected settings or use a separately processed source.
 - **Scripts.** Invoke `velto.prepare_media` separately with `actions.invoke`, `project.read`, `media.read` and `files.read`. Read `media` on the completed job. Previews and transactions cannot load or unload files. Checking availability, opening projects and restoring layouts never grants read access.
+
+### Reading a waveform
+
+After **Prepare**, Arrangement shows each visible clip’s source peaks before gain, fades and effects. The display follows the tempo map, trim, offset, reverse, stretch and Warp anchors even when a processor is unavailable. Preparing a source builds one shared index with up to 8 MiB of extra storage across the decoded pool. Reading it opens no files and leaves the project and history unchanged.
+
+1. Query `clips` for the placement UID and bounds. For the example above, if `keys:intro` covers beats 4 through 6, call `read_media_peaks` with `{"revision":7,"clip_uid":"keys:intro","start":4,"end":6,"columns":1500}` using the current revision. The half-open range must lie inside the clip. Divide it into 1–65,536 equal columns in project beats.
+2. The reply includes `revision`, `media_generation`, `clip_uid`, source `id`, `prepared`, `start`, `end`, `columns`, `offset`, `next_offset` and `peaks`. Each pair is the signed `[min,max]` across both channels in project order. At high zoom several columns can share a frame. An unloaded source returns `prepared:false`, an empty array and no next page. A placement outside the loaded source is invalid.
+3. Start at `offset` 0. Set `limit` to 1–1,024 columns per page (default 1,024). Repeat the same range and column count with the returned `next_offset` until it is null. Pass the first page’s `media_generation` on subsequent calls. Compare it with `get` or `sync` to detect loads and unloads without a revision change. On `conflict`, refresh both values and start over. Discard pages on disconnect.
+
+Trusted Python scripts can call `ctx.read_media_peaks(clip_uid, start, end, columns, offset=0, limit=1024, media_generation=None)` with `project.read`, `media.read` and `files.read`. Queuing `velto.read_media_peaks` separately as an action also requires `actions.invoke`. Read the page under `media` on the completed job.
 
 ### Non-destructive media edits
 

@@ -36,6 +36,85 @@ fn fixture() -> (tempfile::TempDir, Session) {
 }
 
 #[test]
+fn media_page_metadata_checks_bounds_and_unloaded_state() {
+    let (_dir, mut s) = fixture();
+    let revision = s.doc.revision;
+    let request = json!({"op":"read_media_peaks","revision":revision,"clip_uid":"voice:first",
+        "start":4,"end":12,"columns":1500});
+    let run =
+        |s: &mut Session, request| s.run_command(serde_json::from_value(request).unwrap(), "mcp");
+    let reply = run(&mut s, request.clone()).unwrap();
+    assert_eq!(reply["prepared"], false);
+    assert_eq!(reply["id"], "take");
+    assert_eq!(reply["peaks"], json!([]));
+    assert!(reply["next_offset"].is_null());
+    assert_eq!(reply["media_generation"], 0);
+    for (key, value) in [
+        ("start", json!(3.99)),
+        ("end", json!(12.01)),
+        ("end", json!(4)),
+        ("columns", json!(0)),
+        ("columns", json!(65537)),
+        ("limit", json!(0)),
+        ("limit", json!(1025)),
+        ("offset", json!(1500)),
+        ("clip_uid", json!("first")),
+    ] {
+        let mut invalid = request.clone();
+        invalid[key] = value;
+        assert_eq!(run(&mut s, invalid).unwrap_err().0, "invalid", "{key}");
+    }
+    let mut extra = request.clone();
+    extra["path"] = json!("any.mock");
+    assert!(serde_json::from_value::<Command>(extra).is_err());
+    let mut stale = request;
+    stale["revision"] = json!(revision - 1);
+    assert_eq!(run(&mut s, stale).unwrap_err().0, "conflict");
+    assert!(s.undo.is_empty() && s.redo.is_empty() && s.audio.is_none());
+    assert_eq!(s.doc.revision, revision);
+}
+
+#[test]
+fn media_page_metadata_invalidates_after_replacement_unload_and_relink() {
+    let (_dir, mut s) = fixture();
+    let project = s.project().unwrap().clone();
+    let source = &project.media[0];
+    let revision = s.doc.revision;
+    let generation = |s: &mut Session| {
+        let sync = json!({"op":"sync","since":revision});
+        let reply = s.execute(serde_json::from_value(sync).unwrap()).unwrap();
+        assert!(reply["document"].is_null());
+        reply["media_generation"].as_u64().unwrap()
+    };
+    s.media.install_metadata(source.clone());
+    let first = generation(&mut s);
+    s.media.reconcile(&project);
+    assert_eq!(generation(&mut s), first);
+    s.media.install_metadata(source.clone());
+    let second = generation(&mut s);
+    assert_ne!(first, second);
+    s.media.unload("take");
+    assert_ne!(generation(&mut s), second);
+    let stale = json!({"op":"read_media_peaks","revision":revision,"clip_uid":"voice:first",
+        "start":4,"end":12,"columns":1500,"offset":1024,"media_generation":second});
+    assert_eq!(
+        s.execute(serde_json::from_value(stale).unwrap())
+            .unwrap_err()
+            .0,
+        "conflict"
+    );
+    s.media.install_metadata(source.clone());
+    let before = generation(&mut s);
+    let mut relinked = project.clone();
+    relinked.media[0].path = "other.mock".into();
+    s.media.reconcile(&relinked);
+    assert!(!s.media.prepared("take"));
+    assert_ne!(generation(&mut s), before);
+    assert_eq!(s.doc.revision, revision);
+    assert!(s.undo.is_empty());
+}
+
+#[test]
 fn path_echo_project_text_and_connection_kind_cannot_grant_access() {
     let (dir, mut s) = fixture();
     let revision = s.doc.revision;
