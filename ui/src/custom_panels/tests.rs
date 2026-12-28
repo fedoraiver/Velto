@@ -186,6 +186,15 @@ fn create_configure_copy_and_delete_with_pointer_input() {
         "Shape notes",
         "Copy panel",
     ] {
+        if label == "Export audio" {
+            // The catalog can grow past the bottom of the popup.
+            assert_eq!(click(&ctx, &mut s, "Find an action"), None);
+            assert!(
+                frame(&ctx, &mut s, vec![Event::Text("velto.export".into())])
+                    .1
+                    .is_none()
+            );
+        }
         assert_eq!(click(&ctx, &mut s, label), None);
     }
     let copy = &s.desktop.panels.items[&2];
