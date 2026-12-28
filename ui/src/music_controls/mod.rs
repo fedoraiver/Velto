@@ -142,6 +142,17 @@ impl Number {
                 0.,
                 Scale::Gain,
             ),
+            Self::Track(address) if address.starts_with("send:") => {
+                let (_, send) =
+                    velto_protocol::routing::SendRoute::resolve(doc.project.as_ref()?, address)?;
+                (
+                    f64::from(send.gain_db),
+                    Parameter::Gain.range()?,
+                    0.2,
+                    0.,
+                    Scale::Gain,
+                )
+            }
             Self::Track(address) => {
                 let project = doc.project.as_ref()?;
                 let (track, key) = Parameter::resolve(project, address)?;

@@ -589,6 +589,9 @@ mod tests {
         let mut view = input();
         view["window"] = json!("detached:piano");
         let ctrl = |k| key(k, true, true, false);
+        e.registry.push(json!({
+            "id":velto_protocol::TAP_TEMPO, "kind":"builtin", "when":"hasProject"
+        }));
         for &(a, _, _) in actions::CATALOG {
             d.keys = vec![Binding {
                 key: "Ctrl+K Ctrl+J".into(),
@@ -600,7 +603,7 @@ mod tests {
             assert_eq!(e.hints.action(a), "");
             assert_eq!(e.prefix("main"), None);
             assert_eq!(dispatch(&mut e, &d, &view, vec![ctrl(Key::K)]), None);
-            assert_eq!(e.prefix("detached:piano"), Some("ctrl+k"));
+            assert_eq!(e.prefix("detached:piano"), Some("ctrl+k"), "{}", a.id());
             assert_eq!(e.prefix("main"), None);
             assert_eq!(e.hints.action(a), "ctrl+k ctrl+j");
             if let Some(p) = actions::panel(a) {
