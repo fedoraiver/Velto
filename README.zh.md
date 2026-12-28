@@ -50,4 +50,4 @@ python .\tools\e2e.py --gui
 | [tools](tools/) | 启动和验证脚本 |
 | [examples](examples/) | 示例工程 |
 
-可以在钢琴卷帘或步进编辑器编辑音符，在混音台设置轨道输出，导入或导出 MIDI 文件，也可以导出 WAV。暂不支持录音和第三方插件。[开发约定](AGENTS.zh.md)介绍了双语文档的维护流程。安装文档检查依赖后，运行 `python .\tools\doc_sync.py` 即可检查全部文档。
+可以在钢琴卷帘或步进编辑器编辑音符，在混音台设置轨道输出，也可以[分轨导出 WAV 或 AIFF](docs/export-formats.zh.md)。Velto 支持导入和导出 MIDI 文件，以及连接[已批准的 MIDI 端口](docs/midi-ports.zh.md)。目前可以[发现 VST3 插件](docs/plugin-discovery.zh.md)，暂不支持通过第三方插件播放或录制音频。[开发约定](AGENTS.zh.md)介绍了双语文档的维护流程。安装文档检查依赖后，运行 `python .\tools\doc_sync.py` 即可检查全部文档。

@@ -14,6 +14,11 @@ Velto stores an arrangement in a single `.velto` text file. One running engine o
 | Find a control or understand what it changes | [Studio tour](studio.md) | Follow a clip through the arrangement, piano roll, source editor, and Actions panel. |
 | Play notes with the computer keyboard | [Keyboard and layers](keyboard.md) | Switch layers, map physical keys and adjust MIDI defaults. |
 | Choose audio devices | [Audio devices](devices.md) | Set the buffer and channel routes, arm an input and monitor a track. |
+| Connect a controller | [MIDI ports](midi-ports.md) | Approve local ports, check input events and choose output routes. |
+| Export a mix or stems | [Export formats](export-formats.md) | Choose WAV or AIFF and review the bit depth and alignment of each output. |
+| Preview changes to curve points | [Quantization](quantize.md) | Use the protocol to snap time and values independently and inspect collisions. |
+| Find installed VST3 modules | [Plugin discovery](plugin-discovery.md) | Distinguish metadata discovery from a confirmed factory scan. |
+| Preserve offline plugin snapshots | [Plugin history](plugin-history.md) | Follow opaque state through undo, redo and copies using simulated adapters. |
 | Write a project or call an operation | [User guide](guide.md) | Look up syntax, project templates, operation arguments, and MCP setup. |
 | Run a script from a shortcut or AI client | [Automation](automation.md) | Approve local scripts, inspect the selection and undo a batch. |
 | Track changes across clients | [Events](events.md) | Subscribe, filter by source and recover from a truncated history. |

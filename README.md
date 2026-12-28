@@ -50,4 +50,4 @@ The end-to-end test requires Python 3.10 or later. It checks that GUI, CLI, and 
 | [tools](tools/) | Launcher and verification scripts |
 | [examples](examples/) | Example projects |
 
-Edit notes in the piano roll or step sequencer, route tracks through the mixer, and export WAV or MIDI files. Velto supports MIDI file import. Recording and third-party plug-ins are still unavailable. See the [development guidelines](AGENTS.md) for the bilingual documentation workflow. After installing the documentation dependencies, run `python .\tools\doc_sync.py` to check all pairs.
+Edit notes in the piano roll or step sequencer, route tracks through the mixer, and export [WAV or AIFF stems](docs/export-formats.md). Velto imports and exports MIDI files and connects to [approved MIDI ports](docs/midi-ports.md). You can [discover VST3 plug-ins](docs/plugin-discovery.md). Playback through third-party plug-ins and audio recording are still unavailable. See the [development guidelines](AGENTS.md) for the bilingual documentation workflow. After installing the documentation dependencies, run `python .\tools\doc_sync.py` to check all pairs.

@@ -35,7 +35,7 @@ The [project ID](../../engine/src/identity.rs) in the version line scopes all ob
 
 The same save path handles track, clip, and [note edits](../../engine/src/edit/notes.rs). Note indices address the expanded notes in one clip. Editing a clip that shares a pattern can create a separate pattern to preserve other placements. Editing the shared definition in Source changes every placement that still references it.
 
-[Opening or creating a project](../../engine/src/files.rs) changes the active document for every client on this engine. The engine switches watchers, advances the revision, stops playback, and clears history. `save_copy` leaves the active project in place. Relative paths resolve from the active project's directory. A running WAV export keeps the snapshot it started with.
+[Opening or creating a project](../../engine/src/files.rs) changes the active document for every client on this engine. The engine switches watchers, advances the revision, stops playback, and clears history. `save_copy` leaves the active project in place. Relative paths resolve from the active project's directory. A running WAV or AIFF export keeps the snapshot it started with.
 
 ## What an external save changes
 
