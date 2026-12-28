@@ -1,6 +1,7 @@
 //! Window-local controls. Only the engine can ask for native scan permission.
 mod devices;
 mod editor_keys;
+mod hosts;
 mod native;
 pub(crate) mod parameters;
 use crate::tr;
@@ -22,11 +23,11 @@ pub struct Manager {
 
 impl Manager {
     pub fn receive(&mut self, op: &str, reply: &Value) {
-        if op == "list_plugin_hosts" {
-            self.host_status(&reply["result"]);
+        if matches!(op, "list_plugin_hosts" | "control_plugin_host") {
+            self.host_status(op, reply);
             return;
         }
-        if matches!(op, "control_plugin_editor" | "control_plugin_host") {
+        if op == "control_plugin_editor" {
             self.keys.observe(&Value::Null);
             self.devices.changed();
             return;

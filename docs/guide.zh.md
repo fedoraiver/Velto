@@ -660,7 +660,7 @@ MCP 桥接程序通过标准输入输出逐行收发 JSON-RPC 消息。工具请
 
 ## 当前限制
 
-- **音频**使用内置合成器和已加载的素材。录音和可选的 [VST3 宿主](plugin-host.zh.md)各自需要本机授权。请把素材片段和宿主乐器放在不同轨道上。播放、内部轨道的现场演奏和监听会按需打开所选输出设备。可通过 `status.devices` 和 `status.audio_error` 查看流的详情和错误。
+- **音频**默认使用内置合成器。安装可选的 [Windows x64 VST3 桥接库](plugin-host.zh.md)后，可在**检查器 → 插件设备**中对已放置的设备选择**启动插件链…**或**单独启动…**。每次启动都需要本机确认。请将已加载的素材与宿主乐器分轨放置。录音需要独立授权。播放、内部轨道的现场演奏和监听会按需打开所选输出设备。可通过 `status.devices` 和 `status.audio_error` 查看流的详情和错误。
 - **[MIDI 端口](midi-ports.zh.md)**为可选功能。用 `-MidiPorts` 在本机授权后，可以使用 `list_midi_ports`、`connect_midi_port`、`read_midi_events` 和 `disconnect_midi_port`。
 - **[MIDI 学习](midi-ports.zh.md)**位于**设置 → MIDI 端口**，可将音符和 CC 映射到动作，也可将 CC 映射到轨道增益和声像。使用 `get_settings` 和 `set_settings` 读取和替换 `desktop.midi_bindings`。映射不会授予设备访问权限。
 - **工程大小**上限为单文件 4 MiB，单行 16 KiB。工程最多包含 1,024 条轨道、20,000 个片段。音型中的源音符和编排展开后的音符各自最多 100,000 个。

@@ -122,6 +122,40 @@ async function checkMedia(client: VeltoClient) {
   edits.push({ op: "edit_clip", action: "trim", ...target, start: 1 });
 }
 
+async function checkPlugins(client: VeltoClient) {
+  const status = await client.listPluginHosts();
+  const group = status.hosts[0];
+  const { instance, editor_open } = group.instances[0];
+  const fallback: "dry" | "silence" = status.failed[0].fallback;
+  // @ts-expect-error Native host control is unavailable to this client.
+  await client.controlPluginHost({ instance, action: "start" });
+  // @ts-expect-error Public status excludes native input.
+  group.instances[0].keys;
+  const { revision, items } = await client.query("parameters", { filter: { instance_id: instance } });
+  for (const row of items) {
+    const { parameter, beat } = await client.getParameter(row.address);
+    const offline: null = beat;
+    if (parameter.type === "curve" && parameter.writable) {
+      const first: number = parameter.value[0].x;
+      await client.setParameter(revision, parameter.address, parameter.value);
+    }
+    if (row.type === "string" && row.writable) {
+      const limit: number = row.max_bytes;
+      await client.setParameter(revision, row.address, row.value);
+    }
+    // @ts-expect-error Offline adapter reads do not take a beat.
+    await client.getParameter(row.address, 1);
+    // @ts-expect-error Offline adapter writes cannot record automation.
+    await client.setParameter(revision, row.address, row.value, 1);
+  }
+  const page = await client.query("parameters", {
+    filter: { address: "plugin:fx:mix" }, fields: ["provider", "param_id", "step"],
+  });
+  const step: number | null = page.items[0].step;
+  // @ts-expect-error Only requested fields are returned.
+  page.items[0].value;
+}
+
 async function checkClient(client: VeltoClient) {
   const page = await client.query("notes", { fields: ["track", "id", "clip"], limit: 1 });
   const [note] = page.items;

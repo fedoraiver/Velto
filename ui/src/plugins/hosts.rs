@@ -1,0 +1,170 @@
+//! Session-only host controls. Only the engine resolves a chain and requests consent.
+use crate::tr;
+use egui::{Button, Ui};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy)]
+struct Group {
+    generation: u64,
+    failure: Option<&'static str>,
+}
+
+#[derive(Default)]
+pub(super) struct Hosts {
+    available: Option<bool>,
+    busy: bool,
+    error: Option<String>,
+    groups: HashMap<String, Group>,
+    request_error: Option<String>,
+}
+
+impl Hosts {
+    // During editor approval the desktop polls only the device page. Its
+    // current generations still allow an explicit stop, never a new launch.
+    pub(super) fn from_editors(editors: &Value) -> Self {
+        let mut hosts = Self::default();
+        if let Some(views) = editors.as_object() {
+            for (id, view) in views {
+                if let Some(generation) = view["generation"].as_u64() {
+                    hosts.groups.insert(
+                        id.clone(),
+                        Group {
+                            generation,
+                            failure: None,
+                        },
+                    );
+                }
+            }
+        }
+        hosts
+    }
+
+    pub(super) fn rejected(&mut self, reply: &Value) {
+        self.busy = false;
+        self.available = None;
+        self.request_error = reply["error"].as_str().map(str::to_owned);
+    }
+
+    pub(super) fn observe(&mut self, result: &Value, controlled: bool) {
+        if controlled {
+            self.request_error = None;
+        }
+        self.available = result["available"].as_bool();
+        self.busy = result["busy"] != false;
+        self.error = result["error"].as_str().map(str::to_owned);
+        self.groups.clear();
+        for key in ["failed", "hosts"] {
+            for host in result[key].as_array().into_iter().flatten() {
+                let Some(generation) = host["generation"].as_u64() else {
+                    continue;
+                };
+                let failure = (key == "failed").then(|| match host["fallback"].as_str() {
+                    Some("dry") => "Host failed · Dry signal",
+                    Some("silence") => "Host failed · Silence",
+                    _ => "Host failed",
+                });
+                for row in host["instances"].as_array().into_iter().flatten() {
+                    let instance = if key == "failed" {
+                        row
+                    } else {
+                        &row["instance"]
+                    };
+                    if let Some(id) = instance.as_str() {
+                        self.groups.insert(
+                            id.to_owned(),
+                            Group {
+                                generation,
+                                failure,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn notice(&self, ui: &mut Ui, zh: bool) {
+        if self.busy {
+            ui.horizontal_wrapped(|ui| {
+                ui.spinner();
+                ui.label(tr(zh, "Waiting for local approval or host startup"));
+            });
+        } else if self.available == Some(false) {
+            ui.weak(tr(
+                zh,
+                "VST3 host unavailable. Check the Windows x64 bridge.",
+            ));
+        }
+        if let Some(message) = self.request_error.as_ref().or(self.error.as_ref()) {
+            ui.colored_label(ui.visuals().warn_fg_color, message);
+        }
+    }
+
+    pub(super) fn buttons(
+        &mut self,
+        ui: &mut Ui,
+        row: &Value,
+        instance: &str,
+        revision: u64,
+        zh: bool,
+    ) -> Option<Value> {
+        let t = |key| tr(zh, key);
+        if let Some(&Group {
+            generation,
+            failure,
+        }) = self.groups.get(instance)
+        {
+            // A restart between pointer down and release must invalidate the click.
+            return ui
+                .push_id((revision, generation), |ui| {
+                    if let Some(label) = failure {
+                        ui.colored_label(ui.visuals().warn_fg_color, t(label));
+                    } else {
+                        ui.weak(t("Host running"));
+                    }
+                    ui.small_button(format!("{} · #{generation}", t("Stop group")))
+                        .on_hover_text(t("Stop all instances in this host group."))
+                        .clicked()
+                        .then(|| {
+                            json!({
+                                "op":"control_plugin_host", "action":"stop",
+                                "revision":revision, "instance":instance, "generation":generation
+                            })
+                        })
+                })
+                .inner;
+        }
+        // Discovery calls a fingerprint match "unauthorized" until a local grant.
+        if row["status"] != "unauthorized" || !row["fingerprint"].is_string() {
+            return None;
+        }
+        let mut request = None;
+        let enabled = self.available == Some(true) && !self.busy && row["bypassed"] == false;
+        ui.push_id(("start", revision), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (label, isolated, hint) in [
+                    ("Start chain…", false, "Request approval for this plug-in and adjacent enabled, unhosted plug-ins."),
+                    ("Start isolated…", true, "Request approval for this plug-in alone."),
+                ] {
+                    if ui.add_enabled(enabled, Button::new(t(label)).small())
+                        .on_hover_text(t(hint))
+                        .on_disabled_hover_text(t("Enable the device and wait for an available host."))
+                        .clicked()
+                    {
+                        self.busy = true;
+                        self.error = None;
+                        self.request_error = None;
+                        request = Some(json!({"op":"control_plugin_host","action":"start",
+                            "revision":revision,"instance":instance,"isolated":isolated}));
+                    }
+                }
+            });
+        });
+        request
+    }
+
+    pub(super) fn contains(&self, instance: &str) -> bool {
+        self.groups.contains_key(instance)
+    }
+}

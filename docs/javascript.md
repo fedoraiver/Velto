@@ -79,6 +79,10 @@ if (preview.changed) {
 
 Use `listPluginDevices()` to inspect [offline devices and retained presets](plugin-history.md). Pass its revision and one change to `editPluginDevice(revision, change)`. To preview, use a single `edit_plugin_device` entry in `previewTransaction`. Supply `new_instance` for a stable ID across preview and commit. None of these calls loads a plugin or opens an editor.
 
+Call `listPluginHosts()` to read [host status](plugin-host.md). Check `busy` and `error` during startup. Each running group in `hosts` lists instance details, while each group in `failed` lists instance IDs and a `dry` or `silence` fallback. Request a launch in the desktop Inspector or local CLI. The JavaScript client has no host or native editor controls.
+
+For offline parameters, use `query("parameters", { filter: { instance_id: "fx" } })`. Check each row's `type`, `writable` and constraints before editing. Use its `plugin:<instance>:<key>` address with `getParameter` or `setParameter` without a beat. A curve value contains ordered `{ id, x, y }` points.
+
 ## Import a shared curve
 
 Pass inline text, a permitted file path or numeric pairs to `previewCurveImport`. Project time uses beats. The following example maps the same shape to two controllers on the `keys` track of a Sketch copy. It only previews the changes.

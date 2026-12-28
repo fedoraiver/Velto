@@ -660,7 +660,7 @@ The MCP bridge reads and writes one JSON-RPC message per line. Include a string 
 
 ## Current limits
 
-- **Audio** uses the built-in synthesizer and prepared media. Audio recording and the optional [VST3 host](plugin-host.md) require separate local approval. Keep media clips and hosted instruments on separate tracks. Playback, live notes on internal tracks and monitoring open the selected output on demand. Check `status.devices` and `status.audio_error` for stream details and errors.
+- **Audio** uses the built-in synthesizer by default. With the optional [Windows x64 VST3 bridge](plugin-host.md), choose **Start chain…** or **Start isolated…** on a placed device in **Inspector → Plug-in devices**. Each launch requires local approval. Use prepared media on a separate track from hosted instruments. Recording requires separate permission. Playback, live notes on internal tracks and monitoring open the selected output on demand. Check `status.devices` and `status.audio_error` for stream details and errors.
 - **[MIDI ports](midi-ports.md)** are optional. Use `-MidiPorts` for local approval, then `list_midi_ports`, `connect_midi_port`, `read_midi_events` and `disconnect_midi_port`.
 - **[MIDI Learn](midi-ports.md)** in **Settings → MIDI ports** maps notes and CCs to actions or CCs to track gain and pan. Read and replace `desktop.midi_bindings` with `get_settings` and `set_settings`. A mapping never grants device access.
 - **Project size** is limited to 4 MiB per file and 16 KiB per line. A project can hold up to 1,024 tracks and 20,000 clips. The source patterns and the expanded arrangement each have a limit of 100,000 notes.
