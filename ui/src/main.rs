@@ -674,7 +674,7 @@ impl Studio {
                                 if handle.clicked() {
                                     self.dock.op = Some(Op::Return(p));
                                 }
-                                if handle.dragged() || handle.drag_stopped() {
+                                if layout::dragging_tab(&handle) {
                                     let point = ui.input(|i| {
                                         let screen = i.viewport().inner_rect?.min
                                             + i.pointer.interact_pos()?.to_vec2();

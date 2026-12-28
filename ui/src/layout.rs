@@ -74,6 +74,8 @@ pub enum Side {
     Above,
     Below,
     Center,
+    /// Insertion index in the destination group after removing the dragged panel.
+    Tab(usize),
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub enum Node {
@@ -235,11 +237,12 @@ impl Node {
                 let mut header = rect;
                 let mut body = rect;
                 if slim {
-                    header.max.x = rect.left() + 20.;
+                    header.max.x = (rect.left() + 20.).min(rect.right());
                     body.min.x = header.right();
                 } else {
-                    header.max.y =
-                        rect.top() + (t.font_id(TextRole::Parameter).size + 14.).max(30.);
+                    header.max.y = (rect.top()
+                        + (t.font_id(TextRole::Parameter).size + 14.).max(30.))
+                    .min(rect.bottom());
                     body.min.y = header.bottom();
                 }
                 let mut bar = child(
@@ -256,6 +259,7 @@ impl Node {
                 if !slim {
                     bar.add_space(9.);
                 }
+                let mut tab_rects = Vec::with_capacity(tabs.len());
                 let mut tab_strip = |ui: &mut Ui, width: f32| {
                     let gap = ui.spacing().item_spacing.x;
                     let items: Vec<_> = tabs
@@ -278,7 +282,7 @@ impl Node {
                     } else {
                         f32::INFINITY
                     };
-                    for (p, text, mut size) in items {
+                    for (index, (p, text, mut size)) in items.into_iter().enumerate() {
                         let control = Control::new(t, &text).tab(p == *active);
                         let r = if slim {
                             widgets::hint(
@@ -292,19 +296,27 @@ impl Node {
                             let (_, rect) = ui.allocate_space(size);
                             control.at(ui, id.with(p), rect)
                         };
+                        tab_rects.push((p, r.rect));
                         if r.clicked() {
                             *active = p;
                         }
                         if r.hovered() || r.clicked() {
                             state.tab = Some((p, r.clone()));
                         }
-                        if r.drag_started() {
+                        if dragging_tab(&r) {
                             state.drag = Some(p);
                         }
                         if r.double_clicked() {
                             state.op = Some(Op::Detach(p));
                         }
                         r.context_menu(|ui| {
+                            if tabs.len() > 1 {
+                                if let Some(op) = tab_order_menu(ui, zh, tabs, index) {
+                                    state.op = Some(op);
+                                    ui.close();
+                                }
+                                ui.separator();
+                            }
                             if !slim
                                 && ui
                                     .button(tr(
@@ -331,8 +343,9 @@ impl Node {
                         });
                     }
                 };
-                if slim {
+                let strip = if slim {
                     tab_strip(&mut bar, header.width());
+                    header
                 } else {
                     let hide_label = tr(zh, "Hide");
                     let detach_label = tr(zh, "Detach");
@@ -341,13 +354,18 @@ impl Node {
                     let width =
                         (bar.available_width() - close.size(&bar).x - detach.size(&bar).x - 3.)
                             .max(1.);
-                    bar.allocate_ui(vec2(width, header.height()), |ui| {
-                        widgets::scroll(id, true)
-                            .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| tab_strip(ui, width));
-                            });
-                    });
+                    let strip = bar
+                        .allocate_ui(vec2(width, header.height()), |ui| {
+                            widgets::scroll(id, true)
+                                .scroll_bar_visibility(
+                                    scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                )
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| tab_strip(ui, width));
+                                })
+                                .inner_rect
+                        })
+                        .inner;
                     bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::hint(ui.add(close), tr(zh, "Hide")).clicked() {
                             state.op = Some(Op::Hide(*active));
@@ -356,13 +374,43 @@ impl Node {
                             state.op = Some(Op::Detach(*active));
                         }
                     });
-                }
+                    strip
+                };
                 state.jobs.push((*active, body));
-                state.zones.push((rect, tabs.clone()));
+                state.zones.push(DropZone {
+                    header,
+                    strip,
+                    body,
+                    tabs: tab_rects,
+                });
             }
         }
     }
 }
+
+// egui stops dragging on cancellation too. Only a button release commits the drop.
+pub fn dragging_tab(response: &Response) -> bool {
+    response.dragged_by(PointerButton::Primary) || response.drag_stopped_by(PointerButton::Primary)
+}
+
+fn tab_order_menu(ui: &mut Ui, zh: bool, tabs: &[Panel], index: usize) -> Option<Op> {
+    let last = tabs.len() - 1;
+    for (label, to) in [
+        ("Move left", index.saturating_sub(1)),
+        ("Move right", (index + 1).min(last)),
+        ("Move to first", 0),
+        ("Move to last", last),
+    ] {
+        if ui
+            .add_enabled(to != index, Button::new(tr(zh, label)))
+            .clicked()
+        {
+            return Some(Op::Move(tabs[index], Some(tabs[to]), Side::Tab(to)));
+        }
+    }
+    None
+}
+
 pub fn child(ui: &mut Ui, r: Rect, id: Id, layout: Layout) -> Ui {
     let mut c = ui.new_child(UiBuilder::new().id_salt(id).max_rect(r).layout(layout));
     c.set_clip_rect(ui.clip_rect().intersect(r));
@@ -406,7 +454,7 @@ struct Render<'a> {
     maximized: bool,
     zh: bool,
     jobs: Vec<(Panel, Rect)>,
-    zones: Vec<(Rect, Vec<Panel>)>,
+    zones: Vec<DropZone>,
     op: Option<Op>,
     drag: Option<Panel>,
     tab: Option<(Panel, Response)>,
@@ -414,7 +462,7 @@ struct Render<'a> {
 #[derive(Default)]
 pub struct Interaction {
     pub drag: Option<Panel>,
-    pub zones: Vec<(Rect, Vec<Panel>)>,
+    zones: Vec<DropZone>,
     pub op: Option<Op>,
     pub tab: Option<(Panel, Response)>,
 }
@@ -503,7 +551,15 @@ impl Workspace {
             }
             return;
         }
-        self.maximized = None;
+        if let Op::Move(_, target, Side::Tab(_)) = action {
+            // A tab drop always names a surviving member of the destination group.
+            let Some(anchor) = target else { return };
+            if !self.root.as_ref().is_some_and(|root| root.contains(anchor)) {
+                return;
+            }
+        } else {
+            self.maximized = None;
+        }
         if matches!(action, Op::Detach(_)) && self.windows.iter().any(|w| w.panel == panel) {
             return;
         }
@@ -603,10 +659,14 @@ impl Workspace {
         } else {
             root
         };
-        if side == Side::Center
+        if matches!(side, Side::Center | Side::Tab(_))
             && let Node::Group { tabs, active } = dest
         {
-            tabs.push(panel);
+            let index = match side {
+                Side::Tab(index) => index.min(tabs.len()),
+                _ => tabs.len(),
+            };
+            tabs.insert(index, panel);
             *active = panel;
         } else {
             let new = Node::tabs(&[panel]);
@@ -641,7 +701,7 @@ impl Workspace {
             jobs: vec![],
             zones: vec![],
             op: None,
-            drag: state.drag,
+            drag: None,
             tab: None,
         };
         if let Some(root) = &mut self.root {
@@ -671,20 +731,65 @@ impl Workspace {
         render.jobs
     }
 }
+
+struct DropZone {
+    header: Rect,
+    strip: Rect,
+    body: Rect,
+    tabs: Vec<(Panel, Rect)>,
+}
+
+impl DropZone {
+    fn target(&self, panel: Panel, pos: Pos2) -> Option<(Panel, Side, Rect)> {
+        if !self.header.contains(pos) && !self.body.contains(pos) {
+            return None;
+        }
+        let &(anchor, _) = self.tabs.iter().find(|(p, _)| *p != panel)?;
+        if self.header.contains(pos) {
+            // Use the actual scrolled tab positions for both the line and the drop.
+            let x = pos.x.clamp(self.strip.left(), self.strip.right());
+            let slot = self.tabs.partition_point(|(_, r)| r.center().x <= x);
+            let edge = self
+                .tabs
+                .get(slot)
+                .map_or_else(|| self.tabs.last().unwrap().1.right(), |(_, r)| r.left());
+            let index = self.tabs[..slot]
+                .iter()
+                .filter(|(p, _)| *p != panel)
+                .count();
+            let mut line = self.header.shrink2(vec2(0., 2.));
+            let x = edge.clamp(self.strip.left(), self.strip.right());
+            line.min.x = x - 1.5;
+            line.max.x = x + 1.5;
+            return Some((anchor, Side::Tab(index), line));
+        }
+
+        let mut rect = self.body;
+        let offset = pos - rect.min;
+        let side = if offset.x < rect.width() * 0.24 {
+            rect.max.x = rect.left() + rect.width() * 0.28;
+            Side::Left
+        } else if offset.x > rect.width() * 0.76 {
+            rect.min.x = rect.right() - rect.width() * 0.38;
+            Side::Right
+        } else if offset.y < rect.height() * 0.24 {
+            rect.max.y = rect.top() + rect.height() * 0.28;
+            Side::Above
+        } else if offset.y > rect.height() * 0.76 {
+            rect.min.y = rect.bottom() - rect.height() * 0.38;
+            Side::Below
+        } else {
+            Side::Center
+        };
+        Some((anchor, side, rect))
+    }
+}
+
 impl Interaction {
     pub fn overlay(&mut self, ui: &Ui, t: &Theme) {
         let Some(panel) = self.drag else { return };
-        let (pos, released, escape) = ui.input(|i| {
-            (
-                i.pointer.latest_pos(),
-                i.pointer.any_released(),
-                i.key_pressed(Key::Escape),
-            )
-        });
-        if escape {
-            self.drag = None;
-            return;
-        }
+        let (pos, released) =
+            ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_released()));
         self.drop_at(ui, t, panel, pos, released, true);
         if released {
             self.drag = None;
@@ -699,38 +804,30 @@ impl Interaction {
         released: bool,
         detach: bool,
     ) {
-        if let Some(pos) = pos
-            && let Some((area, tabs)) = self.zones.iter().find(|(r, _)| r.contains(pos))
+        let Some(pos) = pos.filter(|p| p.is_finite()) else {
+            return;
+        };
+        if !ui.ctx().viewport_rect().contains(pos) {
+            if released && detach {
+                self.op = Some(Op::Detach(panel));
+            }
+            return;
+        }
+        if let Some((target, side, rect)) =
+            self.zones.iter().find_map(|zone| zone.target(panel, pos))
         {
-            let Some(target) = tabs.iter().copied().find(|p| *p != panel) else {
-                return;
-            };
-            let mut rect = *area;
-            let offset = pos - rect.min;
-            let side = if offset.x < rect.width() * 0.24 {
-                rect.max.x = rect.left() + rect.width() * 0.28;
-                Side::Left
-            } else if offset.x > rect.width() * 0.76 {
-                rect.min.x = rect.right() - rect.width() * 0.38;
-                Side::Right
-            } else if offset.y < rect.height() * 0.24 {
-                rect.max.y = rect.top() + rect.height() * 0.28;
-                Side::Above
-            } else if offset.y > rect.height() * 0.76 {
-                rect.min.y = rect.bottom() - rect.height() * 0.38;
-                Side::Below
+            let color = if matches!(side, Side::Tab(_)) {
+                t.accent
             } else {
-                Side::Center
+                t.accent.gamma_multiply(0.27)
             };
             ui.ctx()
                 .layer_painter(LayerId::new(Order::Tooltip, Id::new("dock")))
-                .rect_filled(rect, 2, t.accent.gamma_multiply(0.27));
+                .rect_filled(rect, 2, color);
             if released {
                 self.op = Some(Op::Move(panel, Some(target), side));
             }
-        } else if released && detach {
-            self.op = Some(Op::Detach(panel));
-        } else if released && self.zones.is_empty() {
+        } else if released && !detach && self.zones.is_empty() {
             self.op = Some(Op::Move(panel, None, Side::Center));
         }
     }
@@ -738,77 +835,227 @@ impl Interaction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn dragging_a_tab_splits_then_merges_a_group() {
-        let mut workspace = Workspace::default();
-        let mut interaction = Interaction::default();
-        let ctx = Context::default();
-        let theme = Appearance::default();
-        let viewport = Rect::from_min_size(Pos2::ZERO, vec2(1320., 840.));
-        let mut frame = |events: Vec<Event>| {
-            let mut output = ctx.run_ui(
+
+    #[derive(Default)]
+    struct Dock {
+        ctx: Context,
+        workspace: Workspace,
+        interaction: Interaction,
+        library: Library,
+    }
+
+    impl Dock {
+        fn frame(&mut self, events: Vec<Event>) -> FullOutput {
+            let theme = Appearance::default();
+            let viewport = Rect::from_min_size(Pos2::ZERO, vec2(1320., 840.));
+            let mut output = self.ctx.run_ui(
                 RawInput {
                     screen_rect: Some(viewport),
                     events,
                     ..Default::default()
                 },
                 |ui| {
-                    workspace.draw(
+                    self.workspace.draw(
                         ui,
-                        viewport,
+                        viewport.shrink2(vec2(0., 30.)),
                         &theme,
                         false,
-                        &Library::default(),
-                        &mut interaction,
+                        &self.library,
+                        &mut self.interaction,
                     );
-                    interaction.overlay(ui, &theme);
-                    if let Some(op) = interaction.op.take() {
-                        workspace.apply(op);
+                    self.interaction.overlay(ui, &theme);
+                    if let Some(op) = self.interaction.op.take() {
+                        self.workspace.apply(op);
                     }
                 },
             );
             output.textures_delta.clear();
-            assert!(workspace.valid(&Library::default()));
-            interaction.zones.clone()
-        };
-        let zones = frame(vec![]);
-        let roll = zones
-            .iter()
-            .find(|(_, tabs)| tabs.contains(&Piano))
-            .unwrap()
-            .0;
-        let arrange = zones
-            .iter()
-            .find(|(_, tabs)| tabs.contains(&Arrangement))
-            .unwrap()
-            .0;
-        let button = |pos, pressed| Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        let mut drag = |start, end| {
-            frame(vec![Event::PointerMoved(start), button(start, true)]);
-            frame(vec![Event::PointerMoved(end)]);
-            frame(vec![Event::PointerMoved(end), button(end, false)]);
-            frame(vec![])
-        };
-        let a = roll.min + vec2(23., 14.);
-        let b = arrange.right_center() - vec2(12., 0.);
-        let split = drag(a, b);
-        let pane = split
-            .iter()
-            .find(|(_, tabs)| tabs == &[Piano])
-            .expect("drop at edge should split")
-            .0;
-        assert!(pane.left() > arrange.center().x);
-        let merged = drag(pane.min + vec2(23., 14.), roll.center());
-        assert!(
-            merged
+            assert!(self.workspace.valid(&self.library));
+            output
+        }
+
+        fn group(&self, panel: Panel) -> &DropZone {
+            self.interaction
+                .zones
                 .iter()
-                .any(|(_, tabs)| tabs.contains(&Piano) && tabs.contains(&Mixer))
+                .find(|zone| zone.tabs.iter().any(|(p, _)| *p == panel))
+                .unwrap()
+        }
+
+        fn tab(&self, panel: Panel) -> Rect {
+            self.group(panel)
+                .tabs
+                .iter()
+                .find(|(p, _)| *p == panel)
+                .unwrap()
+                .1
+        }
+
+        fn order(&self, panel: Panel) -> Vec<Panel> {
+            self.group(panel).tabs.iter().map(|(p, _)| *p).collect()
+        }
+
+        fn pointer(&mut self, pos: Pos2, button: PointerButton, pressed: bool) {
+            self.frame(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+
+        fn drag(&mut self, panel: Panel, end: Pos2) {
+            self.pointer(self.tab(panel).center(), PointerButton::Primary, true);
+            self.frame(vec![Event::PointerMoved(end)]);
+            assert_eq!(self.interaction.drag, Some(panel));
+            self.pointer(end, PointerButton::Primary, false);
+            self.frame(vec![]);
+        }
+    }
+
+    #[test]
+    fn dragging_a_tab_splits_then_merges_a_group() {
+        let mut dock = Dock::default();
+        dock.frame(vec![]);
+        let arrange = dock.group(Arrangement).body;
+        dock.drag(Piano, arrange.right_center() - vec2(12., 0.));
+        assert_eq!(dock.order(Piano), [Piano]);
+        assert!(dock.group(Piano).body.left() > arrange.center().x);
+        dock.drag(Piano, dock.group(Mixer).body.center());
+        assert!(dock.order(Mixer).contains(&Piano));
+    }
+
+    #[test]
+    fn steps_drops_before_mixer_without_splitting_and_moves_right_by_one_slot() {
+        let mut dock = Dock::default();
+        *dock
+            .workspace
+            .root
+            .as_mut()
+            .unwrap()
+            .containing(Mixer)
+            .unwrap() = Node::tabs(&[Mixer, Source, Api, Curves, Piano, Steps]);
+        dock.frame(vec![]);
+        let groups = dock.interaction.zones.len();
+        let mixer = dock.tab(Mixer);
+        let before = mixer.left_center() + vec2(2., 0.);
+        let (_, side, marker) = dock.group(Mixer).target(Steps, before).unwrap();
+        assert_eq!(side, Side::Tab(0));
+        assert_eq!(marker.center().x, mixer.left());
+        assert!(marker.width() < 4. && marker.height() > 15.);
+        dock.drag(Steps, before);
+        assert_eq!(
+            dock.order(Mixer),
+            [Steps, Mixer, Source, Api, Curves, Piano]
         );
+        assert_eq!(dock.interaction.zones.len(), groups);
+        assert!(dock.workspace.windows.is_empty() && dock.workspace.active(Steps));
+        dock.drag(Steps, dock.tab(Mixer).right_center() - vec2(2., 0.));
+        assert_eq!(
+            dock.order(Mixer),
+            [Mixer, Steps, Source, Api, Curves, Piano]
+        );
+        dock.drag(Steps, dock.group(Mixer).strip.right_center());
+        assert_eq!(
+            dock.order(Mixer),
+            [Mixer, Source, Api, Curves, Piano, Steps]
+        );
+    }
+
+    #[test]
+    fn tab_menu_moves_the_clicked_tab_and_keeps_the_group_maximized() {
+        for (label, index) in [
+            ("Move left", 1),
+            ("Move right", 3),
+            ("Move to first", 0),
+            ("Move to last", 5),
+        ] {
+            let mut dock = Dock::default();
+            dock.workspace.apply(Op::Maximize(Piano));
+            dock.frame(vec![]);
+            let tab = dock.tab(Steps).center();
+            dock.pointer(tab, PointerButton::Secondary, true);
+            dock.pointer(tab, PointerButton::Secondary, false);
+            dock.frame(vec![]);
+            let menu = dock.frame(vec![]);
+            let item = menu
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.pos + text.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+                .expect(label);
+            dock.pointer(item, PointerButton::Primary, true);
+            dock.pointer(item, PointerButton::Primary, false);
+            dock.frame(vec![]);
+            assert_eq!(dock.order(Piano)[index], Steps, "{label}");
+            assert!(dock.workspace.active(Steps));
+            assert_eq!(dock.workspace.maximized, Some(Piano));
+        }
+    }
+
+    #[test]
+    fn custom_tabs_cross_groups_and_redock_at_the_requested_slot() {
+        let mut dock = Dock::default();
+        dock.library = serde_json::from_value(serde_json::json!({
+            "last_id":1,"items":{"1":{"name":"Custom","columns":2,"base":null,
+                "last_control":0,"controls":[]}}
+        }))
+        .unwrap();
+        let custom = Custom(1);
+        dock.workspace.apply(Op::Show(custom));
+        dock.frame(vec![]);
+        dock.drag(custom, dock.tab(Browser).left_center() + vec2(2., 0.));
+        assert_eq!(dock.order(Browser), [Inspector, custom, Browser]);
+        assert!(!dock.order(Piano).contains(&custom));
+        dock.drag(custom, pos2(-15., 400.));
+        assert_eq!(dock.workspace.windows[0].panel, custom);
+        let pos = dock.tab(Mixer).right_center() - vec2(2., 0.);
+        let _ = dock.ctx.run_ui(RawInput::default(), |ui| {
+            dock.interaction
+                .drop_at(ui, &Theme::default(), custom, Some(pos), true, false);
+        });
+        dock.workspace.apply(dock.interaction.op.take().unwrap());
+        assert!(dock.workspace.windows.is_empty() && dock.workspace.active(custom));
+        dock.workspace =
+            serde_json::from_value(serde_json::to_value(&dock.workspace).unwrap()).unwrap();
+        dock.frame(vec![]);
+        assert_eq!(
+            dock.order(custom),
+            [Piano, Mixer, custom, Steps, Source, Api, Curves]
+        );
+    }
+
+    #[test]
+    fn escape_and_non_docking_areas_inside_the_window_cancel_a_drag() {
+        let mut dock = Dock::default();
+        dock.frame(vec![]);
+        let original = dock.workspace.clone();
+        let divider = dock.group(Arrangement).body.center_bottom() + vec2(0., 2.);
+        for point in [divider, pos2(15., 15.), pos2(100., 830.)] {
+            dock.drag(Steps, point);
+            assert!(dock.workspace == original);
+        }
+        let end = dock.tab(Mixer).left_center();
+        dock.pointer(dock.tab(Steps).center(), PointerButton::Primary, true);
+        dock.frame(vec![Event::PointerMoved(end)]);
+        assert_eq!(dock.interaction.drag, Some(Steps));
+        dock.frame(vec![Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        assert!(dock.interaction.drag.is_none());
+        dock.pointer(end, PointerButton::Primary, false);
+        assert!(dock.workspace == original);
     }
 
     #[test]
