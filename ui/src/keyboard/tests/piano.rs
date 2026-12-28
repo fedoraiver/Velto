@@ -53,7 +53,7 @@ impl Roll {
             events,
             ..Default::default()
         };
-        let _ = self.ctx.run_ui(input, |ui| {
+        let mut output = self.ctx.run_ui(input, |ui| {
             let bounds = ui.available_rect_before_wrap();
             self.origin = bounds.min + vec2(0., 22. + (bounds.height() * 0.82 - 30.) * 0.5);
             command = self.canvas.piano(
@@ -71,6 +71,7 @@ impl Roll {
                 self.canvas.piano_input.take(),
             );
         });
+        output.textures_delta.clear();
         command
     }
 
@@ -194,11 +195,12 @@ fn piano_window_close_and_reconnect_never_retarget_a_held_trigger() {
     input
         .viewports
         .insert(input.viewport_id, Default::default());
-    let _ = Context::default().run_ui(input, |ui| {
+    let mut output = Context::default().run_ui(input, |ui| {
         let mut contact = PianoInput::new(ui, crate::layout::Panel::Piano);
         contact.notes.push(Some((60, 100)));
         sample = Some(contact);
     });
+    output.textures_delta.clear();
     roll.rig
         .e
         .keyboard

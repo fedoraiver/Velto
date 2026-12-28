@@ -221,7 +221,7 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 2700.))),
             ..Default::default()
         };
-        let _ = Context::default().run_ui(input, |ui| {
+        let mut output = Context::default().run_ui(input, |ui| {
             let mut theme = Theme::default();
             theme.canvas.piano_keys.width = 100.;
             let timeline = View::default()
@@ -270,6 +270,7 @@ mod tests {
             assert_eq!(hit(&t, t.body.center()), None);
             assert_eq!(hit(&t, t.view.left_bottom()), None);
         });
+        output.textures_delta.clear();
     }
 
     #[test]
