@@ -153,7 +153,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `get_changes` | `since?, topics?, subscription?, limit?` | [读取游标后的事件](events.zh.md)或轮询订阅。历史被截断时用 `get` 刷新。 |
 | `subscribe_events` | `topics?, exclude_origin?, min_interval_ms?` | 订阅事件，可按主题、来源和最短间隔筛选。 |
 | `unsubscribe_events` | `subscription` | 取消订阅。 |
-| `get` | 无 | `revision`、事件游标 `cursor`、`document`、`status`、`settings`、`settings_file` 和 `settings_error` |
+| `get` | 无 | `revision`、事件游标 `cursor`、`document`、`status`、`midi_ports`、`settings`、`settings_file` 和 `settings_error` |
 | `get_settings` | 无 | 读取本机配置 `settings`、实际路径 `settings_file` 和诊断 `settings_error` |
 | `list_plugins` | 无 | 读取 [VST3 插件查找](plugin-discovery.zh.md)结果和任务状态 |
 | `discover_plugins` | 无 | 刷新 Windows x64 VST3 文件元数据和缓存结果。访问默认目录需要在本机授权 |
@@ -171,7 +171,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `new_from_template` | `revision, id, path` | 校验模板，在未占用的 `.velto` 路径创建并打开独立副本 |
 | `source` | 无 | 读取 `source`、`revision` 和 `error`，适合编辑前获取原文 |
 | `status` | 无 | `revision` 和 `status` |
-| `sync` | `since?, view?, cursor?, catalog?` | 返回与 `get` 相同的字段。`since` 与当前版本号相同时，`document` 为 `null`，仍返回 `revision`、`cursor`、`status`、`settings`、`settings_file` 和 `settings_error`。省略 `since` 或传入不同的版本号时返回完整文档 |
+| `sync` | `since?, view?, cursor?, catalog?` | 返回与 `get` 相同的字段。`since` 与当前版本号相同时，`document` 为 `null`，仍返回 `revision`、`cursor`、`status`、`midi_ports`、`settings`、`settings_file` 和 `settings_error`。省略 `since` 或传入不同的版本号时返回完整文档 |
 | `validate` | `source` | 校验文本，成功返回 `valid: true`、轨道数 `tracks` 和小节数 `bars`，不写盘 |
 | `apply` | `revision, source` | 校验并写入完整源码，也可用于修复首次加载时解析失败的文件 |
 | `replace` | `revision, from, to` | 按字面替换一处文本。`from` 必须非空且恰好出现一次 |

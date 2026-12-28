@@ -153,7 +153,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `get_changes` | `since?, topics?, subscription?, limit?` | [Read events](events.md) after a cursor or poll a subscription. Refresh with `get` on truncation. |
 | `subscribe_events` | `topics?, exclude_origin?, min_interval_ms?` | Subscribe with optional topic, origin and rate filters. |
 | `unsubscribe_events` | `subscription` | Release a subscription. |
-| `get` | None | Returns `revision`, the event `cursor`, `document`, `status`, `settings`, `settings_file`, and `settings_error`. |
+| `get` | None | Returns `revision`, the event `cursor`, `document`, `status`, `midi_ports`, `settings`, `settings_file`, and `settings_error`. |
 | `get_settings` | None | Returns the current `settings`, the active path in `settings_file`, and any diagnostic in `settings_error`. |
 | `list_plugins` | None | Read [VST3 discovery](plugin-discovery.md) results and job status. |
 | `discover_plugins` | None | Refresh Windows x64 VST3 file metadata and cached results. Default folders require local approval. |
@@ -171,7 +171,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `new_from_template` | `revision, id, path` | Validate a template and open an independent copy at an unused `.velto` path. |
 | `source` | None | Returns `source`, `revision`, and `error`. Use this before editing. |
 | `status` | None | Returns `revision` and `status`. |
-| `sync` | `since?, view?, cursor?, catalog?` | Returns the same fields as `get`. When `since` matches the current revision, `document` is `null`. The response still includes `revision`, `cursor`, `status`, `settings`, `settings_file`, and `settings_error`. Omit `since` or supply a different revision to get the full document. |
+| `sync` | `since?, view?, cursor?, catalog?` | Returns the same fields as `get`. When `since` matches the current revision, `document` is `null`. The response still includes `revision`, `cursor`, `status`, `midi_ports`, `settings`, `settings_file`, and `settings_error`. Omit `since` or supply a different revision to get the full document. |
 | `validate` | `source` | Checks the text without writing it. Returns `valid: true`, the track count in `tracks`, and the bar count in `bars`. |
 | `apply` | `revision, source` | Validates and saves the complete source. Use it to repair a file that failed to parse on first load. |
 | `replace` | `revision, from, to` | Replaces a literal string. `from` must be nonempty and occur exactly once. |

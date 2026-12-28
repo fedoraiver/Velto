@@ -31,7 +31,7 @@ pub enum Command {
     )]
     Describe {},
     #[schemars(
-        description = "Get the revision, source text, diagnostics, last valid project, transport state, and matching event cursor."
+        description = "Get the revision, source text, diagnostics, last valid project, transport state, approved MIDI ports, and matching event cursor."
     )]
     Get {},
     #[schemars(
@@ -43,7 +43,7 @@ pub enum Command {
     )]
     Status {},
     #[schemars(
-        description = "Always return revision, cursor, status, settings, settings_file, and settings_error. If since matches revision, document is null. Otherwise it contains the full document."
+        description = "Always return revision, cursor, status, midi_ports, settings, settings_file, and settings_error. If since matches revision, document is null. Otherwise it contains the full document."
     )]
     Sync {
         since: Option<u64>,

@@ -170,7 +170,7 @@ def verify_events(path, cli, mcp, wait_for):
     assert finish(start("write"), "failed")["code"] == "denied"
     assert finish(start("recurse", "write"), "failed")["code"] == "denied"
     exhausted = finish(start("excess"), "failed")
-    assert exhausted["code"] == "worker" and "excessive event reads" in exhausted["error"], exhausted
+    assert exhausted["code"] == "worker" and "excessive script reads" in exhausted["error"], exhausted
     after = cursor()
     skip = cli("subscribe_events", exclude_origin="user.write")["subscription"]
     task = finish(start("edit", "write"))
