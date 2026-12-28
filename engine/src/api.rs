@@ -25,6 +25,13 @@ pub struct ActionInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ResourceInstance {
+    Plugin(String),
+    Curve(crate::model::curves::CurveInstance),
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     #[schemars(
@@ -48,7 +55,7 @@ pub enum Command {
         limit: Option<usize>,
     },
     #[schemars(
-        description = "Place a retained pattern on track at start (zero-based beats), or restore a stored plugin state under a new instance ID as an unbound placeholder. Specify id from list_resources and optionally a retained version. One undo step. Never loads a plugin."
+        description = "Reuse id from list_resources and optionally a retained version in one undo step. Place a pattern with track and start (zero-based beats). Restore media or a curve source under its original ID. Optionally place media with track and start, or a curve with the full add_instance object in instance. For plugin state supply a fresh instance ID string. Never opens media or loads a plugin."
     )]
     ReuseResource {
         revision: u64,
@@ -56,7 +63,7 @@ pub enum Command {
         version: Option<String>,
         track: Option<String>,
         start: Option<f64>,
-        instance: Option<String>,
+        instance: Option<ResourceInstance>,
     },
     #[schemars(
         description = "Set persistent protection for a resource ID. A change advances the project revision without editing source, changing user counts or moving undo and redo."
@@ -71,7 +78,7 @@ pub enum Command {
     )]
     Status {},
     #[schemars(
-        description = "Always return revision, cursor, status, midi_ports, settings, settings_file, and settings_error. If since matches revision, document is null. Otherwise it contains the full document."
+        description = "Always return revision, cursor, status, midi_ports, backup_error, settings, settings_file, and settings_error. If since matches revision, document is null. Otherwise it contains the full document."
     )]
     Sync {
         since: Option<u64>,

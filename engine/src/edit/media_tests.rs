@@ -211,7 +211,10 @@ fn references_relink_offline_and_survive_reopen_copies_and_templates() {
         assert_eq!(s.project().unwrap().tracks[0].clips[1].uid, "keys:take");
     }
     assert_ne!(s.project().unwrap().id, "demo");
-    assert_eq!(fs::read_dir(dir.path().join("copies")).unwrap().count(), 2);
+    let copies = dir.path().join("copies");
+    assert!(copies.join(".velto-resources").is_dir());
+    assert_eq!(fs::read_dir(&copies).unwrap().count(), 3);
+    assert!(!copies.join("pool").exists());
     assert_eq!(fs::read(&mock).unwrap(), b"placeholder");
     fs::remove_file(&mock).unwrap();
     assert_eq!(check(&mut s)[0]["state"], "missing");

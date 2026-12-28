@@ -8,6 +8,7 @@ mod routing;
 mod time_map;
 
 pub use clips::{clip, place_pattern};
+pub(crate) use curves::curve_block;
 pub use curves::curves;
 pub use media::{copy_source, media};
 pub use notes::note_batch;
@@ -142,6 +143,25 @@ fn find_clip<'a>(track: &'a Track, id: &str) -> Result<&'a Clip, String> {
 
 pub(crate) fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The pool only supplies checked source declarations. Follow the document's
+/// line endings and keep existing rows, including trailing comments, intact.
+pub(crate) fn restore_source(
+    project: &Project,
+    source: &str,
+    block: Option<&str>,
+) -> Result<Edit, String> {
+    let mut text = Text::new(source, project);
+    if let Some(block) = block {
+        let finish = text
+            .lines
+            .iter()
+            .position(|line| code(line) == "finish")
+            .ok_or("Missing finish.")?;
+        text.insert(finish, block.replace('\n', text.newline));
+    }
+    Ok(text.finish(None))
 }
 
 pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, String> {

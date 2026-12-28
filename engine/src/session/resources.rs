@@ -1,8 +1,9 @@
 //! Resource commands run on the control thread. The document and the
 //! immutable streams stay authoritative for playback and adapter binding.
-use super::{Change, Outcome, Session, conflict, edit, format, invalid, io_error};
+use super::{Change, Command, Outcome, Session, conflict, edit, format, invalid, io_error};
 use crate::{
-    model::Project,
+    api::{MediaAction, ResourceInstance},
+    model::{Project, curves::CurveChange},
     plugin_state::Index,
     resource_pool::{Content, Pool},
 };
@@ -18,6 +19,53 @@ fn pool_error(e: io::Error) -> (&'static str, String) {
 }
 
 impl Session {
+    /// A deletion in the same transaction must not free an ID for an
+    /// unrelated import. Undo, redo and explicit reuse restore existing IDs.
+    pub(super) fn check_source_ids<'a>(
+        &self,
+        commands: impl IntoIterator<Item = &'a Command>,
+    ) -> Outcome<()> {
+        let mut ids = HashSet::new();
+        let mut reserve = |id: String| {
+            if ids.insert(id) {
+                Ok(())
+            } else {
+                Err(invalid("Use a fresh ID for each new resource."))
+            }
+        };
+        for command in commands {
+            match command {
+                Command::EditMedia(e) if e.action == MediaAction::Add => {
+                    reserve(format!("media:{}", e.id))?
+                }
+                Command::EditCurves { changes, .. } => {
+                    for change in changes {
+                        match change {
+                            CurveChange::AddSource { source } => {
+                                reserve(format!("curve_source:{}", source.id))?
+                            }
+                            CurveChange::Detach { source, .. } => {
+                                reserve(format!("curve_source:{source}"))?
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !ids.is_empty() {
+            self.verify_source()?;
+            let pool = self.resource_pool()?;
+            if ids.iter().any(|id| pool.resolve(id, None).is_some()) {
+                return Err(invalid(
+                    "Resource ID already exists. Use a fresh ID or reuse_resource.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn list_resources(
         &self,
         filter: Option<Value>,
@@ -109,7 +157,7 @@ impl Session {
         version: Option<&str>,
         track: Option<&str>,
         start: Option<f64>,
-        instance: Option<String>,
+        instance: Option<ResourceInstance>,
     ) -> Outcome<()> {
         self.check(revision)?;
         self.verify_source()?;
@@ -139,8 +187,50 @@ impl Session {
                     )
                 })
             }
+            Content::Media { .. } => {
+                if instance.is_some() || (start.is_some() && track.is_none()) {
+                    return Err(invalid("Use only track and optional start to place media."));
+                }
+                let name = id.strip_prefix("media:").unwrap();
+                let block = pool.block(id, resource).map_err(pool_error)?;
+                self.arrange(revision, |p, source| {
+                    let text = edit::restore_source(p, source, block.as_deref())?;
+                    let Some(track) = track else { return Ok(text) };
+                    let project = format::parse(&text.source)?;
+                    let clip = serde_json::from_value(json!({"revision":revision,"action":"add",
+                        "track":track,"media_id":name,"start":start}))
+                    .map_err(|e| e.to_string())?;
+                    edit::clip(&project, &text.source, clip, &HashSet::new())
+                })
+            }
+            Content::CurveSource { .. } => {
+                if track.is_some() || start.is_some() {
+                    return Err(invalid("Set the curve position inside instance."));
+                }
+                let name = id.strip_prefix("curve_source:").unwrap();
+                let placement = match instance {
+                    None => None,
+                    Some(ResourceInstance::Curve(i)) if i.source == name => Some(i),
+                    _ => return Err(invalid("Specify a curve instance for the selected source.")),
+                };
+                let block = pool.block(id, resource).map_err(pool_error)?;
+                self.arrange(revision, |p, source| {
+                    let text = edit::restore_source(p, source, block.as_deref())?;
+                    let Some(instance) = placement else {
+                        return Ok(text);
+                    };
+                    let project = format::parse(&text.source)?;
+                    edit::curves(
+                        &project,
+                        &text.source,
+                        vec![CurveChange::AddInstance { instance }],
+                    )
+                })
+            }
             Content::PluginState { state } => {
-                let instance = instance.ok_or_else(|| invalid("Specify a plugin instance ID."))?;
+                let Some(ResourceInstance::Plugin(instance)) = instance else {
+                    return Err(invalid("Specify a plugin instance ID."));
+                };
                 if track.is_some()
                     || start.is_some()
                     || !format::identifier(&instance)
