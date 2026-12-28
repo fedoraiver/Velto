@@ -50,7 +50,7 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 ## 本机设置
 
-在**设置 → 音频设备**中选择输出、可选输入、采样率、缓冲大小和通道。要允许本次引擎会话手动准备输入，请给启动脚本加上 `-AllowAudioInput`，或给引擎加上 `--allow-audio-input`。权限和监听操作见[音频设备](devices.zh.md)。
+在**设置 → 音频设备**中选择输出、可选输入、采样率、缓冲大小和通道。要允许本次会话手动准备和监听输入，请给启动脚本加上 `-AllowAudioInput`，或给引擎加上 `--allow-audio-input`。如还要允许[录音和切入录音](devices.zh.md)，请改用 `-AllowAudioRecording` 或 `--allow-audio-recording`。两种选项都会向本机客户端授权，请仅在可信会话中使用。
 
 引擎启动时，如果设置文件不存在，就会创建该文件。Windows 默认路径为 `%APPDATA%\Velto\settings.json`。上面的示例使用独立的临时 `.json` 文件。修改当前使用的文件并保存，引擎会自动重新加载设置。`en` 表示英文，`zh` 表示简体中文。新文件的默认内容如下。
 
@@ -139,6 +139,8 @@ finish
 
 CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默认传 `{}`。`-` 从标准输入读 UTF-8，适合多行源码，也能避开 PowerShell 传递命令行引号时的差异。操作名由各入口填入 `op`，参数中不能再传 `op`。
 
+需要共用一条连接时，请运行 `velto [--port N] session`。每行发送一条包含 `op` 的完整 JSON 对象，每行会收到一条响应。关闭标准输入即可释放连接。
+
 ### 操作清单
 
 三种入口共享同一份操作清单。`describe` 返回的 `result.tools` 提供每项操作的名称、说明和参数 JSON Schema。下表用 `?` 表示可省略的参数。
@@ -168,6 +170,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `list_audio_devices` | 无 | 扫描设备 ID、默认采样率和支持的格式 |
 | `configure_audio` | `settings` | 替换本地偏好 `settings.audio`。更改会停止活动的流 |
 | `set_audio_input` | `armed, input?, track?, monitor?` | 为音轨准备所选输入、更改监听或解除准备 |
+| `audio_recording` | `action, project_id?, revision?, input?, track?, beat?, punch?, take_id?` | [开始、查看、停止或取消录音](devices.zh.md)。停止并保存时添加一条媒体引用和一个片段，可一次撤销。 |
 | `set_settings` | `language?, desktop?, backups?` | 可以设置语言（`"en"` 或 `"zh"`）、替换整个桌面偏好对象或自动备份策略。返回与 `get_settings` 相同的字段 |
 | `new_project` | `revision, path` | 新建一份 16 小节的工程并切换到该工程 |
 | `open_project` | `revision, path` | 校验并打开已有工程，所有已连接的客户端一起切换 |
@@ -558,7 +561,7 @@ MCP 桥接程序通过标准输入输出逐行收发 JSON-RPC 消息。工具请
 
 ## 当前限制
 
-- **音频**使用内置合成器。当前版本尚未提供第三方插件宿主和音频录制。播放、内部轨道的现场演奏和监听会按需打开所选输出设备。可通过 `status.devices` 和 `status.audio_error` 查看流的详情和错误。
+- **音频**使用内置合成器。当前版本尚未提供第三方插件宿主和媒体片段播放。播放、内部轨道的现场演奏和监听会按需打开所选输出设备。可通过 `status.devices` 和 `status.audio_error` 查看流的详情和错误。
 - **[MIDI 端口](midi-ports.zh.md)**为可选功能。用 `-MidiPorts` 在本机授权后，可以使用 `list_midi_ports`、`connect_midi_port`、`read_midi_events` 和 `disconnect_midi_port`。
 - **工程大小**上限为单文件 4 MiB，单行 16 KiB。工程最多包含 1,024 条轨道、20,000 个片段。音型中的源音符和编排展开后的音符各自最多 100,000 个。
 - **持久化**涵盖工程原文、引用的资源、自动备份和本机设置。会话状态保存在内存中。如上文所述，外部写入仍可能与最终的文件替换发生冲突。

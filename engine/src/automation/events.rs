@@ -364,6 +364,7 @@ impl Session {
             ProtectResource { .. } => "protect_resource",
             Transaction { .. } => "transaction",
             MidiRecording(_) => "midi_recording",
+            AudioRecording(_) => "audio_recording",
             Apply { .. } => "apply",
             Replace { .. } => "replace",
             Undo { .. } => "undo",

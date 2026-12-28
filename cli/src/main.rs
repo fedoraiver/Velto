@@ -32,15 +32,30 @@ fn run() -> Result<Option<Value>, String> {
     let op = args.next().unwrap_or_default();
     if matches!(op.as_str(), "" | "-h" | "--help") {
         return Ok(Some(json!({"ok":true, "result":{
-            "usage":"velto [--port N] <op> [JSON|-] | velto [--port N] mcp",
+            "usage":"velto [--port N] <op> [JSON|-] | velto [--port N] mcp | velto [--port N] session",
             "port":port,
             "help":"Run 'velto describe' to list all backend commands. Pass arguments as a JSON object or use - to read UTF-8 JSON from stdin.",
             "examples":["velto get","velto play",r#"velto seek '{"beat":4}'"#]
         }})));
     }
     let raw = args.next();
-    if args.next().is_some() || (op == "mcp" && raw.is_some()) {
+    if args.next().is_some() || (matches!(op.as_str(), "mcp" | "session") && raw.is_some()) {
         return Err("Too many arguments. Run 'velto --help' for usage.".into());
+    }
+    if op == "session" {
+        // Keep one socket for commands that own live input until EOF.
+        use std::io::{BufRead, Write};
+        let mut client = Client::connect_as(port, "cli")?;
+        let mut out = io::stdout().lock();
+        for line in io::stdin().lock().lines() {
+            let line = line.map_err(|e| e.to_string())?;
+            let request = serde_json::from_str(line.trim_start_matches('\u{feff}'))
+                .map_err(|e| format!("Invalid command ({e})"))?;
+            writeln!(out, "{}", client.request(request)?)
+                .and_then(|_| out.flush())
+                .map_err(|e| e.to_string())?;
+        }
+        return Ok(None);
     }
     if op == "mcp" {
         // stdout belongs exclusively to the MCP transport.

@@ -50,7 +50,7 @@ To try hot reload, find the open copy's path in `result.document.file` from `& $
 
 ## Local settings
 
-Use **Settings → Audio devices** to choose an output, optional input, sample rate, buffer and channels. To allow explicit input arming for this engine session, start the launcher with `-AllowAudioInput` or the engine with `--allow-audio-input`. See [Audio devices](devices.md) for permissions and monitoring.
+Use **Settings → Audio devices** to choose an output, optional input, sample rate, buffer and channels. To allow explicit input arming and monitoring for this session, start the launcher with `-AllowAudioInput` or the engine with `--allow-audio-input`. To also permit [recording and punch](devices.md), use `-AllowAudioRecording` or `--allow-audio-recording` instead. Both options grant access to local clients. Use them only in a trusted session.
 
 At startup, the engine creates the settings file if it is missing. On Windows the default path is `%APPDATA%\Velto\settings.json`. The demo above uses its own temporary `.json` file. Edit the active file and save it to reload settings automatically. Use `en` for English or `zh` for Simplified Chinese. A new file contains the following default.
 
@@ -139,6 +139,8 @@ To jump to bar 2 in a 4/4 project, each client sends the engine `{"op":"seek","b
 
 The CLI accepts `velto [--port N] <operation> [JSON|-]`. The argument defaults to `{}`. Use `-` to read a UTF-8 JSON object from standard input. This works well for multiline source text and avoids differences in PowerShell argument quoting. Each client supplies `op` from the operation name. Include only the operation's parameters in the arguments object.
 
+For operations that share a connection, run `velto [--port N] session`. Send one complete JSON object including `op` per line. Each line receives one reply. Closing standard input releases the connection.
+
 ### Operation reference
 
 All three clients share the operation catalog. Run `describe` to get the name, description, and JSON Schema for each operation in `result.tools`. A `?` marks an optional argument in the table.
@@ -168,6 +170,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `list_audio_devices` | None | Scan device IDs, default rates and supported formats. |
 | `configure_audio` | `settings` | Replace local `settings.audio` preferences. A change stops active streams. |
 | `set_audio_input` | `armed, input?, track?, monitor?` | Arm the selected input on a track, change monitoring or disarm. |
+| `audio_recording` | `action, project_id?, revision?, input?, track?, beat?, punch?, take_id?` | [Start, inspect, stop or cancel a take](devices.md). Stop adds one media reference and clip in one undo step. |
 | `set_settings` | `language?, desktop?, backups?` | Set the language (`"en"` or `"zh"`), replace desktop preferences or replace the automatic backup policy. Returns the same fields as `get_settings`. |
 | `new_project` | `revision, path` | Create and switch to a new 16-bar project. |
 | `open_project` | `revision, path` | Validate and open an existing project for all connected clients. |
@@ -558,7 +561,7 @@ The MCP bridge reads and writes one JSON-RPC message per line. Include a string 
 
 ## Current limits
 
-- **Audio** uses the built-in synthesizer. Plugin hosting and audio recording are unavailable. Playback, live notes on internal tracks and monitoring open the selected output on demand. Check `status.devices` and `status.audio_error` for stream details and errors.
+- **Audio** uses the built-in synthesizer. Plugin hosting and media clip playback are unavailable. Playback, live notes on internal tracks and monitoring open the selected output on demand. Check `status.devices` and `status.audio_error` for stream details and errors.
 - **[MIDI ports](midi-ports.md)** are optional. Use `-MidiPorts` for local approval, then `list_midi_ports`, `connect_midi_port`, `read_midi_events` and `disconnect_midi_port`.
 - **Project size** is limited to 4 MiB per file and 16 KiB per line. A project can hold up to 1,024 tracks and 20,000 clips. The source patterns and the expanded arrangement each have a limit of 100,000 notes.
 - **Persistence** covers project text, referenced resources, automatic backups and local settings. Session state lives in memory, and external writers can still race the final file replacement as described above.

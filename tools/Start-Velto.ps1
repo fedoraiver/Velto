@@ -5,7 +5,8 @@ param(
     [string] $Settings,
     [string] $Actions,
     [switch] $MidiPorts,
-    [switch] $AllowAudioInput
+    [switch] $AllowAudioInput,
+    [switch] $AllowAudioRecording
 )
 
 $ErrorActionPreference = 'Stop'
@@ -53,6 +54,7 @@ if ($Settings) {
     $engineArgs += @('--settings', ('"' + $settingsPath + '"'))
 }
 if ($AllowAudioInput) { $engineArgs += '--allow-audio-input' }
+if ($AllowAudioRecording) { $engineArgs += '--allow-audio-recording' }
 if ($Actions) {
     $manifest = (Resolve-Path -LiteralPath $Actions).ProviderPath
     $engineArgs += @('--actions', ('"' + $manifest + '"'))

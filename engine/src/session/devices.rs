@@ -72,12 +72,14 @@ impl Session {
     }
 
     pub(super) fn disarm(&mut self) {
+        self.abort_take("Audio input was released during recording.");
         if let Some(audio) = self.audio.as_mut() {
             audio.monitor.write(None);
         }
         self.capture = None;
         self.input_owner = None;
-        self.automation.input_catalog = None;
+        self.state.devices.owns_input = false;
+        self.automation.release_input();
         let state = &mut self.state.devices;
         state.input = None;
         state.armed_track = None;
@@ -105,6 +107,7 @@ impl Session {
             }
             input.report(&mut self.state.devices);
         }
+        self.poll_take();
     }
 
     pub(super) fn set_audio_input(
@@ -149,6 +152,9 @@ impl Session {
                 ));
             }
             let opening = self.capture.is_none();
+            if state.recording_allowed && !opening && self.input_owner != self.connection {
+                return Err(("busy", "Disarm the input before changing its owner.".into()));
+            }
             let monitoring = monitor.unwrap_or(state.monitoring);
             if let Err((code, message)) = self.arm(&track, monitoring) {
                 if opening {
@@ -157,8 +163,11 @@ impl Session {
                 self.state.devices.input_error = Some(message.clone());
                 return Err((code, message));
             }
-            if opening && client == "gui" {
+            if opening && (client == "gui" || self.state.devices.recording_allowed) {
                 self.input_owner = self.connection;
+            }
+            if opening {
+                self.state.devices.recording_error = None;
             }
             self.state.devices.armed_track = Some(track);
             self.state.devices.monitoring = monitoring;

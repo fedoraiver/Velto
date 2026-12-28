@@ -1,6 +1,65 @@
 use super::*;
 
 #[test]
+fn take_actions_require_explicit_grants_an_armed_connection_and_no_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.velto");
+    std::fs::write(&path, "velto 1\ntitle \"Project\"\ntempo 120\nmeter 4/4\nbars 4\ntrack t \"Track\"\nend\nfinish\n").unwrap();
+    let mut s = Session::open(path, dir.path().join("settings.json"));
+    s.input_owner = Some(7);
+    let all = [
+        "audio.record",
+        "audio.input",
+        "devices.read",
+        "project.write",
+        "files.write",
+        "actions.invoke",
+    ];
+    let descriptor = s
+        .automation
+        .describe("velto.audio_recording", true)
+        .unwrap();
+    assert_eq!(descriptor["permissions"], json!(all));
+    let mut run = |permissions: &[&str], preview: bool, armed_connection| {
+        let info = json!({"id":"user.take","kind":"script","permissions":permissions,"expose_to_mcp":false});
+        let mut task = Task {
+            worker: None,
+            armed_connection,
+            status: json!({"base_revision":s.doc.revision,"preview":preview}),
+            cause: s.automation.action_cause("cli", &info).unwrap(),
+            info,
+            trigger: Trigger {
+                window: None,
+                sample: None,
+            },
+            catalog: 1,
+            stop_epoch: 0,
+        };
+        s.complete(
+            &mut task,
+            &mut json!({"edits":[],"actions":[
+            {"id":"velto.audio_recording","arguments":{"action":"status"}}]}),
+        )
+        .map(|_| task.status)
+    };
+    for missing in all {
+        let grants = all
+            .into_iter()
+            .filter(|g| *g != missing)
+            .collect::<Vec<_>>();
+        assert_eq!(run(&grants, false, Some(7)).unwrap_err().0, "denied");
+    }
+    assert_eq!(run(&all, true, Some(7)).unwrap_err().0, "invalid");
+    assert_eq!(run(&all, false, None).unwrap_err().0, "denied");
+    assert_eq!(run(&all, false, Some(8)).unwrap_err().0, "denied");
+    let report = run(&all, false, Some(7)).unwrap();
+    assert_eq!(report["recording"]["owns_input"], true);
+    assert_eq!(report["recording"]["allowed"], false);
+    assert!(s.connection.is_none());
+    assert!(s.undo.is_empty());
+}
+
+#[test]
 fn media_permissions_separate_project_edits_from_explicit_file_checks() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("project.velto");
@@ -9,6 +68,7 @@ fn media_permissions_separate_project_edits_from_explicit_file_checks() {
     let mut run = |permissions: &[&str], preview: bool, calls: Value| {
         let info = json!({"id":"user.media","kind":"script","permissions":permissions,"expose_to_mcp":false});
         let mut task = Task {
+            armed_connection: None,
             worker: None,
             status: json!({"base_revision":session.doc.revision,"preview":preview}),
             cause: session.automation.action_cause("cli", &info).unwrap(),

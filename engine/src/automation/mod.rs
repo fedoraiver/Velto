@@ -50,6 +50,7 @@ const PERMISSIONS: &[&str] = &[
     "devices.read",
     "devices.write",
     "audio.input",
+    "audio.record",
     "ui.read",
     "ui.write",
     "keyboard.write",
@@ -64,7 +65,8 @@ pub(super) fn capabilities() -> Value {
     json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
     "query":["tracks","media","clips","patterns","resources","notes","nodes","actions","parameters","automation","curve_sources","curve_instances","curve_points"],"scopes":["instance","pattern"],
     "selection":selection::FIELDS,"script_preview":true,
-    "devices":{"list":"devices.read","configure":"devices.write","arm_and_monitor":"audio.input","requires_engine_opt_in":true},
+    "devices":{"list":"devices.read","configure":"devices.write","arm_and_monitor":"audio.input","requires_engine_opt_in":true,
+        "recording":{"action":"velto.audio_recording","permission":"audio.record","requires_armed_connection":true}},
     "keyboard":{"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind"],
         "read":"ui.read","activate":"ui.write","persist":"keyboard.write"},
     "midi":{"actions":["midi.play_note","midi.cancel"],"permission":"midi.write","clock":"time_us",
@@ -96,6 +98,7 @@ pub(super) struct Invocation {
     pub origin: String,
 }
 struct Task {
+    armed_connection: Option<u64>,
     worker: Option<scripts::Job>,
     status: Value,
     info: Value,
@@ -301,7 +304,7 @@ impl Session {
                     request["window"] = json!(trigger.window);
                 }
             }
-            if op == "midi_recording" {
+            if matches!(op, "midi_recording" | "audio_recording") {
                 if matches!(
                     request["action"].as_str(),
                     Some("start" | "stop" | "commit")
@@ -410,6 +413,7 @@ impl Session {
             self.automation.jobs.remove(i);
         }
         self.automation.jobs.push_back(Task {
+            armed_connection: self.connection.filter(|id| Some(*id) == self.input_owner),
             worker: Some(worker),
             status: status.clone(),
             cause: cause.clone(),
@@ -540,6 +544,45 @@ impl Session {
                     let target = self.automation.describe(action, t.cause.source == "mcp")?;
                     let op = target["handler"].as_str().ok_or_else(denied)?;
                     match op {
+                        "audio_recording" if target["kind"] == "builtin" => {
+                            if t.armed_connection.is_none()
+                                || t.armed_connection != self.input_owner
+                                || !target["permissions"]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .all(|p| has(&t.info, p.as_str().unwrap()))
+                            {
+                                return Err(denied());
+                            }
+                            if t.status["preview"] == true || calls.len() != 1 || !edits.is_empty()
+                            {
+                                return Err(invalid(
+                                    "Run audio recording separately from previews, other actions and edits.",
+                                ));
+                            }
+                            let mut request =
+                                crate::model::command(op, arguments.clone()).map_err(invalid)?;
+                            if matches!(request["action"].as_str(), Some("start" | "stop")) {
+                                if request.get("revision").is_some_and(|r| r != revision) {
+                                    return Err(super::conflict());
+                                }
+                                request["revision"] = json!(revision);
+                            }
+                            let cmd = serde_json::from_value(request)
+                                .map_err(|e| invalid(e.to_string()))?;
+                            let previous = self.connection;
+                            self.connection = t.armed_connection;
+                            let result = self.command_events(cmd, &t.cause);
+                            self.connection = previous;
+                            let mut result = result?;
+                            if arguments["action"] == "start" {
+                                self.automation.input_catalog = Some(t.catalog);
+                            }
+                            result.as_object_mut().unwrap().remove("status");
+                            t.status["recording"] = result;
+                            return Ok(());
+                        }
                         "midi_recording" if target["kind"] == "builtin" => {
                             if arguments["action"] != "commit"
                                 || !target["permissions"]
@@ -779,6 +822,16 @@ impl Session {
                 t.status["job"].as_u64(),
             );
             self.automation.jobs.insert(i, t);
+        }
+    }
+}
+
+impl Runtime {
+    pub(super) fn release_input(&mut self) {
+        self.input_catalog = None;
+        // A delayed worker must not inherit a subsequent arm, even on the same socket.
+        for task in &mut self.jobs {
+            task.armed_connection = None;
         }
     }
 }

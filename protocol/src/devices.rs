@@ -94,6 +94,10 @@ pub struct StreamInfo {
 pub struct DeviceStatus {
     pub settings: AudioSettings,
     pub input_allowed: bool,
+    pub recording_allowed: bool,
+    pub owns_input: bool,
+    pub recording: Option<TakeStatus>,
+    pub recording_error: Option<String>,
     pub output: Option<StreamInfo>,
     pub input: Option<StreamInfo>,
     pub armed_track: Option<String>,
@@ -101,4 +105,56 @@ pub struct DeviceStatus {
     pub monitor_drops: u64,
     pub monitor_misses: u64,
     pub input_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Punch {
+    pub start: f64,
+    pub end: f64,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TakeAction {
+    Start,
+    Status,
+    Stop,
+    Cancel,
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AudioRecording {
+    pub action: TakeAction,
+    #[schemars(description = "Start only. The current project.id from get.")]
+    pub project_id: Option<String>,
+    #[schemars(description = "Start and stop. The project revision when starting the take.")]
+    pub revision: Option<u64>,
+    #[schemars(description = "Start only. The selected input ID armed on this connection.")]
+    pub input: Option<String>,
+    #[schemars(description = "Start only. The armed track ID.")]
+    pub track: Option<String>,
+    #[schemars(description = "Start only. Zero-based project beat of the first incoming frame.")]
+    pub beat: Option<f64>,
+    #[schemars(
+        description = "Optional on start. Keep only [start, end) in project beats, at or after beat."
+    )]
+    pub punch: Option<Punch>,
+    #[schemars(description = "Stop and cancel only. Use the take ID returned on start.")]
+    pub take_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TakeStatus {
+    pub take_id: String,
+    pub revision: u64,
+    pub track: String,
+    pub start: f64,
+    pub end: f64,
+    pub beat: f64,
+    pub sample_rate: u32,
+    pub frames: u64,
+    pub waiting: bool,
+    pub ready: bool,
 }
