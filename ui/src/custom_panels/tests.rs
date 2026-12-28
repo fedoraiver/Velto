@@ -540,6 +540,8 @@ fn plugin_picker_persists_the_exact_source_and_never_grants_writes() {
     ] {
         assert!(click(&ctx, &mut s, label).is_none());
     }
+    // The first expanded frame schedules discovery for this instance.
+    assert!(frame(&ctx, &mut s, vec![]).1.is_none());
     let provide = |s: &mut Studio, revision, source, writable| {
         let editor = &mut s.settings.plugins.parameters;
         let (ticket, request) = editor.take_request().unwrap();

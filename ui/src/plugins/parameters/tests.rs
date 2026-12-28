@@ -111,8 +111,10 @@ fn panel_drags_once_and_displays_authoritative_readback() {
         (texts, cmd)
     };
     let (texts, _) = frame(&mut editor, &doc, vec![]);
-    let start = texts["4 voices"];
-    let end = start + vec2(6., 0.);
+    // DragValue paints its number and suffix as separate text atoms.
+    let start = texts["4"];
+    assert!(texts.contains_key(" voices"));
+    let end = start + vec2(10., 0.);
     assert_eq!(frame(&mut editor, &doc, pointer(start, true)).1, None);
     assert_eq!(
         frame(&mut editor, &doc, vec![Event::PointerMoved(end)]).1,
@@ -131,7 +133,23 @@ fn panel_drags_once_and_displays_authoritative_readback() {
     let mut readback = reply(8);
     readback["result"]["revision"] = 43.into();
     editor.receive_for_test(readback);
-    assert!(frame(&mut editor, &doc, vec![]).0.contains_key("8 voices"));
+    let start = frame(&mut editor, &doc, vec![]).0["8"];
+    let end = start + vec2(10., 0.);
+    assert!(frame(&mut editor, &doc, pointer(start, true)).1.is_none());
+    assert!(
+        frame(&mut editor, &doc, vec![Event::PointerMoved(end)])
+            .1
+            .is_none()
+    );
+    doc.revision += 1;
+    editor.sync(&doc);
+    editor.page("fx");
+    let mut newer = reply(6);
+    newer["result"]["revision"] = 44.into();
+    editor.receive_for_test(newer);
+    let (readback, edit) = frame(&mut editor, &doc, pointer(end, false));
+    assert!(edit.is_none());
+    assert!(readback.contains_key("6"));
     doc.project.as_mut().unwrap().id = "another".into();
     assert!(
         frame(&mut editor, &doc, vec![])
