@@ -8,14 +8,14 @@
   en: 61eec0d1bbd75e21
   zh: 38230e0008e69c38
 /velto/a-complete-velto-1-project:
-  en: 06e48e4db211331c
-  zh: 2064f4cccaff6d92
+  en: df1ab45676f63f89
+  zh: c01954d0ab907549
 /velto/one-operation-across-three-clients:
   en: a400f891756e2fe8
   zh: a344c6747461a790
 /velto/one-operation-across-three-clients/operation-reference:
-  en: 7f3f72e58c1c5b73
-  zh: e2d7be22b3e1f86d
+  en: 1b0008702ac715c0
+  zh: 8377e19511f86e54
 /velto/one-operation-across-three-clients/project-identity:
   en: 167b677686585985
   zh: 4c4fa1ab74e74700
@@ -29,11 +29,14 @@
   en: f376944bace0221b
   zh: 5c40646f18432f59
 /velto/one-operation-across-three-clients/editing-the-arrangement-and-routing-audio:
-  en: b83261558076fcb1
-  zh: 97f3269dac198745
+  en: 49dffe03844c2599
+  zh: 0a70c0130f2c665f
+/velto/one-operation-across-three-clients/sends-sidechains-and-insert-order:
+  en: 1945f8b9255f8c27
+  zh: 7ec768c7907a9ed7
 /velto/one-operation-across-three-clients/previewing-and-committing-a-batch:
-  en: 25baf0b94efd93bc
-  zh: c874f42e094ffd6f
+  en: fe46651bf9907eaa
+  zh: e941c9ea0e310e4b
 /velto/one-operation-across-three-clients/playing-live-notes:
   en: a4f75391d9222be1
   zh: a7dda0a932c3b576

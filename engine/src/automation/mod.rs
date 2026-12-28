@@ -547,9 +547,9 @@ impl Session {
                                     .map_err(|e| invalid(e.to_string()))?,
                             );
                         }
-                        "edit_note" | "edit_track" | "edit_clip" | "edit_time_map"
-                        | "set_tempo" | "set_track" | "set_parameter" | "edit_automation"
-                        | "persist_project_id"
+                        "edit_note" | "edit_track" | "edit_routing" | "edit_clip"
+                        | "edit_time_map" | "set_tempo" | "set_track" | "set_parameter"
+                        | "edit_automation" | "persist_project_id"
                             if has(&t.info, "project.write") =>
                         {
                             edits.push(

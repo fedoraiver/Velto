@@ -1,0 +1,383 @@
+//! Resolve stable project IDs once, before allocating the engine's delay lines.
+use crate::{Project, Track};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+pub const MAX_SENDS: usize = 16;
+pub const MAX_INSERTS: usize = 16;
+pub const MAX_INSERT_FRAMES: usize = 16_384;
+const MAX_PATH_FRAMES: usize = 65_536;
+const MAX_BUFFER_FRAMES: usize = 2_097_152;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tap {
+    Pre,
+    Post,
+}
+
+impl Tap {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "pre" => Ok(Self::Pre),
+            "post" => Ok(Self::Post),
+            _ => Err("Choose pre or post for the send tap.".into()),
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Pre => "pre",
+            Self::Post => "post",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SendRoute {
+    pub id: String,
+    pub tap: Tap,
+    pub target: String,
+    pub gain_db: f32,
+}
+
+impl SendRoute {
+    pub fn address(&self, track: &Track) -> String {
+        format!("send:{}:{}:gain", track.id, self.id)
+    }
+
+    pub fn resolve<'a>(p: &'a Project, address: &str) -> Option<(&'a Track, &'a Self)> {
+        let (track, id) = address
+            .strip_prefix("send:")?
+            .strip_suffix(":gain")?
+            .split_once(':')?;
+        let track = p.tracks.iter().find(|t| t.id == track)?;
+        Some((track, track.sends.iter().find(|s| s.id == id)?))
+    }
+
+    pub fn describe(&self, track: &Track) -> serde_json::Value {
+        serde_json::json!({"address":self.address(track),"track":track.id,"send":self.id,
+            "key":"gain","type":"number","unit":"dB","min":-90,"max":12,
+            "value":self.gain_db,"writable":true,"automatable":false})
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Insert {
+    pub id: String,
+    pub latency_frames: usize,
+}
+
+/// Indices refer to the immutable project. A missing send denotes the main output.
+#[derive(Debug)]
+pub struct Edge {
+    pub send: Option<usize>,
+    pub target: Option<usize>,
+    pub sidechain: Option<usize>,
+    pub delay_frames: usize,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct InsertTiming {
+    pub arrival: usize,
+    pub main_delay: usize,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct StripTiming {
+    pub source_delay: usize,
+    pub inserts: Vec<InsertTiming>,
+    pub output_latency: usize,
+}
+
+#[derive(Debug)]
+pub struct Routing {
+    pub outputs: Vec<Option<usize>>,
+    pub edges: Vec<Vec<Edge>>,
+    pub order: Vec<usize>,
+    /// Instruments admitted to the executor, including isolated sidechain inputs.
+    pub sources: Vec<bool>,
+    /// Strips with an audible path to the master (for display).
+    pub channels: Vec<bool>,
+    /// Strips needed by active audio and sidechain dependencies.
+    pub required: Vec<bool>,
+    pub timing: Vec<StripTiming>,
+    pub latency_frames: usize,
+}
+
+type Diagnostic = (usize, String);
+
+impl Project {
+    pub fn routing(&self) -> Result<Routing, Diagnostic> {
+        let tracks = &self.tracks;
+        let n = tracks.len();
+        let mut ids = HashMap::new();
+        for (i, t) in tracks.iter().enumerate() {
+            if ids.insert(t.id.as_str(), i).is_some() {
+                return Err((t.line, format!("Duplicate track ID '{}'.", t.id)));
+            }
+        }
+        let mut edges = Vec::with_capacity(n);
+        let mut dependencies = vec![0usize; n];
+        let mut count = 0;
+        for (i, t) in tracks.iter().enumerate() {
+            let error = |msg: &str| (t.line, msg.to_owned());
+            count += t.sends.len() + t.inserts.len();
+            if count > 2048 || t.sends.len() > MAX_SENDS || t.inserts.len() > MAX_INSERTS {
+                return Err(error(
+                    "Use up to 16 sends and 16 inserts per track, 2048 total per project.",
+                ));
+            }
+            let mut seen = HashSet::new();
+            for slot in &t.inserts {
+                if slot.latency_frames > MAX_INSERT_FRAMES || !seen.insert(&slot.id) {
+                    return Err(error(
+                        "Use unique insert IDs and 0 to 16384 latency frames.",
+                    ));
+                }
+            }
+            seen.clear();
+            let mut outgoing = Vec::with_capacity(1 + t.sends.len());
+            let mut connect = |send, target: Option<&str>, slot: Option<&str>| {
+                let target = target
+                    .map(|id| {
+                        ids.get(id)
+                            .copied()
+                            .ok_or_else(|| error(&format!("Unknown output track '{id}'.")))
+                    })
+                    .transpose()?;
+                if target == Some(i) {
+                    return Err(error("Routing to the same track creates a cycle."));
+                }
+                let mut sidechain = None;
+                if let Some(j) = target {
+                    dependencies[j] += 1;
+                    if let Some(id) = slot {
+                        sidechain = Some(
+                            tracks[j]
+                                .inserts
+                                .iter()
+                                .position(|s| s.id == id)
+                                .ok_or_else(|| {
+                                    error(&format!(
+                                        "Unknown sidechain insert '{}:{id}'.",
+                                        tracks[j].id
+                                    ))
+                                })?,
+                        );
+                    }
+                }
+                outgoing.push(Edge {
+                    send,
+                    target,
+                    sidechain,
+                    delay_frames: 0,
+                    enabled: false,
+                });
+                Ok(())
+            };
+            connect(None, t.output.as_deref(), None)?;
+            for (k, send) in t.sends.iter().enumerate() {
+                if !seen.insert(&send.id) || !(-90.0..=12.0).contains(&send.gain_db) {
+                    return Err(error("Use unique send IDs and -90 to +12 dB."));
+                }
+                let (target, slot) = send
+                    .target
+                    .split_once(':')
+                    .map_or((send.target.as_str(), None), |(id, slot)| (id, Some(slot)));
+                connect(Some(k), Some(target), slot)?;
+            }
+            edges.push(outgoing);
+        }
+
+        // Stable tie breaking also fixes floating-point summation order across track moves.
+        let mut ready: BTreeSet<_> = tracks
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| dependencies[*i] == 0)
+            .map(|(i, t)| (&t.id, i))
+            .collect();
+        let mut order = Vec::with_capacity(n);
+        while let Some((_, i)) = ready.pop_first() {
+            order.push(i);
+            for j in edges[i].iter().filter_map(|e| e.target) {
+                dependencies[j] -= 1;
+                if dependencies[j] == 0 {
+                    ready.insert((&tracks[j].id, j));
+                }
+            }
+        }
+        if let Some(i) = dependencies.iter().position(|&d| d > 0) {
+            return Err((
+                tracks[i].line,
+                format!("Routing creates a cycle at '{}'.", tracks[i].id),
+            ));
+        }
+        let mut route = Routing {
+            outputs: edges.iter().map(|row| row[0].target).collect(),
+            order,
+            edges,
+            sources: vec![false; n],
+            channels: vec![false; n],
+            required: vec![false; n],
+            timing: tracks
+                .iter()
+                .map(|t| StripTiming {
+                    inserts: vec![InsertTiming::default(); t.inserts.len()],
+                    ..Default::default()
+                })
+                .collect(),
+            latency_frames: 0,
+        };
+        route.align(tracks)?;
+        route.audibility(tracks);
+        Ok(route)
+    }
+}
+
+impl Routing {
+    /// Align local input and all bus feeds, then the main and key at each insert.
+    /// Retain the same timing across mute/solo changes.
+    fn align(&mut self, tracks: &[Track]) -> Result<(), Diagnostic> {
+        let mut frames = 0;
+        for &i in &self.order {
+            let strip = &mut self.timing[i];
+            let mut latency = strip.source_delay;
+            frames += latency;
+            for (slot, timing) in tracks[i].inserts.iter().zip(&mut strip.inserts) {
+                timing.arrival = timing.arrival.max(latency);
+                timing.main_delay = timing.arrival - latency;
+                frames += timing.main_delay + slot.latency_frames;
+                latency = timing.arrival + slot.latency_frames;
+                if latency > MAX_PATH_FRAMES {
+                    return Err((tracks[i].line, "Routing path exceeds 65536 frames.".into()));
+                }
+            }
+            strip.output_latency = latency;
+            for edge in &self.edges[i] {
+                let arrival = match (edge.target, edge.sidechain) {
+                    (None, _) => &mut self.latency_frames,
+                    (Some(j), None) => &mut self.timing[j].source_delay,
+                    (Some(j), Some(k)) => &mut self.timing[j].inserts[k].arrival,
+                };
+                *arrival = (*arrival).max(latency);
+            }
+        }
+        for (i, row) in self.edges.iter_mut().enumerate() {
+            for edge in row {
+                let arrival = match (edge.target, edge.sidechain) {
+                    (None, _) => self.latency_frames,
+                    (Some(j), None) => self.timing[j].source_delay,
+                    (Some(j), Some(k)) => self.timing[j].inserts[k].arrival,
+                };
+                edge.delay_frames = arrival - self.timing[i].output_latency;
+                frames += edge.delay_frames;
+            }
+            if frames > MAX_BUFFER_FRAMES {
+                return Err((
+                    tracks[i].line,
+                    "Routing exceeds the 2097152 frame delay budget.".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn audibility(&mut self, tracks: &[Track]) {
+        let solo = tracks.iter().any(|t| t.solo);
+        let mut audible = vec![false; tracks.len()];
+        for &i in self.order.iter().rev() {
+            let main = self.edges[i].iter().filter(|e| e.sidechain.is_none());
+            audible[i] =
+                !tracks[i].mute && main.clone().any(|e| e.target.is_none_or(|j| audible[j]));
+            self.sources[i] = audible[i]
+                && (!solo
+                    || tracks[i].solo
+                    || main.filter_map(|e| e.target).any(|j| self.sources[j]));
+        }
+        // Soloing a bus must not open a parallel dry output of one of its inputs.
+        let mut downstream = vec![false; tracks.len()];
+        for &i in &self.order {
+            downstream[i] |= tracks[i].solo && audible[i];
+            self.channels[i] = self.sources[i] || downstream[i];
+            for e in &mut self.edges[i] {
+                if e.sidechain.is_some() || !self.channels[i] {
+                    continue;
+                }
+                e.enabled = e.target.map_or(!solo || downstream[i], |j| {
+                    downstream[j] |= downstream[i] && audible[j];
+                    self.sources[j] || (downstream[i] && audible[j])
+                });
+            }
+        }
+        self.include_keys(tracks);
+    }
+
+    fn include_keys(&mut self, tracks: &[Track]) {
+        self.required.clone_from(&self.channels);
+        let mut keys = vec![false; tracks.len()];
+        for &i in self.order.iter().rev() {
+            if tracks[i].mute {
+                continue;
+            }
+            for e in &mut self.edges[i] {
+                if let Some(j) = e.target
+                    && (if e.sidechain.is_some() {
+                        self.required[j]
+                    } else {
+                        keys[j]
+                    })
+                {
+                    e.enabled = true;
+                    self.required[i] = true;
+                    if !self.channels[i] {
+                        keys[i] = true;
+                        self.sources[i] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Keep only active main paths that cross the requested strip. A sidechain
+    /// may still need a source whose dry route must stay disconnected.
+    pub fn isolate(&mut self, tracks: &[Track], target: usize, through_master: bool) {
+        let mut upstream = vec![false; tracks.len()];
+        let mut downstream = vec![false; tracks.len()];
+        upstream[target] = self.channels[target];
+        for &i in self.order.iter().rev() {
+            upstream[i] |= self.edges[i].iter().any(|e| {
+                e.enabled && e.sidechain.is_none() && e.target.is_some_and(|j| upstream[j])
+            });
+        }
+        downstream[target] = through_master && self.channels[target];
+        for &i in &self.order {
+            for e in &mut self.edges[i] {
+                e.enabled &= e.sidechain.is_none()
+                    && self.channels[i]
+                    && (downstream[i] || (upstream[i] && e.target.is_some_and(|j| upstream[j])));
+                if downstream[i]
+                    && e.enabled
+                    && let Some(j) = e.target
+                {
+                    downstream[j] = true;
+                }
+            }
+            self.sources[i] &= upstream[i];
+            self.channels[i] = upstream[i] || downstream[i];
+        }
+        if !through_master {
+            self.outputs[target] = None;
+            self.edges[target][0] = Edge {
+                send: None,
+                target: None,
+                sidechain: None,
+                delay_frames: 0,
+                enabled: self.channels[target],
+            };
+            self.latency_frames = self.timing[target].output_latency;
+        }
+        self.include_keys(tracks);
+    }
+}

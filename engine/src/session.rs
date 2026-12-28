@@ -415,6 +415,7 @@ impl Session {
                 return self.automation.unsubscribe(subscription, client == "mcp");
             }
             EditTrack(e) => self.arrange(e.revision, |p, s| edit::track(p, s, e))?,
+            EditRouting(e) => self.arrange(e.revision, |p, s| edit::routing(p, s, e))?,
             EditClip(e) => self.arrange(e.revision, |p, s| edit::clip(p, s, e))?,
             EditNote(e) => self.arrange(e.revision, |p, s| edit::note(p, s, e))?,
             EditTimeMap { revision, changes } => {
@@ -545,12 +546,19 @@ impl Session {
             }
             GetParameter { address, beat } => {
                 let project = self.project()?;
-                let (track, parameter) =
-                    crate::model::parameters::Parameter::resolve(project, &address)
-                        .ok_or_else(|| invalid("Unknown parameter address."))?;
                 if beat.is_some_and(|b| !(0.0..=project.beats()).contains(&b)) {
                     return Err(invalid("Beat out of project range."));
                 }
+                if let Some((track, send)) =
+                    crate::model::routing::SendRoute::resolve(project, &address)
+                {
+                    return Ok(
+                        json!({"revision":current,"parameter":send.describe(track),"beat":beat,"value":send.gain_db}),
+                    );
+                }
+                let (track, parameter) =
+                    crate::model::parameters::Parameter::resolve(project, &address)
+                        .ok_or_else(|| invalid("Unknown parameter address."))?;
                 let value = beat.map_or_else(|| parameter.value(track), |b| parameter.at(track, b));
                 return Ok(
                     json!({"revision":current, "parameter":parameter.describe(track),"beat":beat,"value":value}),

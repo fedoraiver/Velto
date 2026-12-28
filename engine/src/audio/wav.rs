@@ -1,6 +1,6 @@
 //! Offline WAV rendering uses absolute project time and never opens a device.
 use super::{BLOCK, Playback, Project, Status};
-use crate::model::ExportJob;
+use crate::model::{ExportJob, Routing};
 use cpal::FromSample;
 use std::{
     io::{self, BufWriter, Write},
@@ -59,18 +59,16 @@ pub(crate) fn frame_range(
 
 /// Resolve audibility on the original graph before disconnecting a strip.
 /// A downstream bus may pass the selected signal but never adds its own clips.
-pub(crate) fn isolate(p: &mut Project, id: &str, through_master: bool) -> Result<(), String> {
+pub(crate) fn isolate(p: &mut Project, id: &str, through_master: bool) -> Result<Routing, String> {
     let target = p
         .tracks
         .iter()
         .position(|t| t.id == id)
         .ok_or("Unknown export source.")?;
-    let routing = p.routing().map_err(|(_, message)| message)?;
-    let mut feeds_target = vec![false; p.tracks.len()];
-    for &i in routing.order.iter().rev() {
-        feeds_target[i] = i == target || routing.outputs[i].is_some_and(|j| feeds_target[j]);
-        let track = &mut p.tracks[i];
-        if !feeds_target[i] || !routing.sources[i] {
+    let mut routing = p.routing().map_err(|(_, message)| message)?;
+    routing.isolate(&p.tracks, target, through_master);
+    for (i, track) in p.tracks.iter_mut().enumerate() {
+        if !routing.sources[i] {
             track.clips.clear();
         }
         // The original solo mask has already been applied to source clips.
@@ -79,7 +77,7 @@ pub(crate) fn isolate(p: &mut Project, id: &str, through_master: bool) -> Result
     if !through_master {
         p.tracks[target].output = None;
     }
-    Ok(())
+    Ok(routing)
 }
 
 pub(crate) fn write_file(source: &str, job: &ExportJob, progress: &Progress) -> Result<(), String> {
@@ -90,9 +88,11 @@ pub(crate) fn write_file(source: &str, job: &ExportJob, progress: &Progress) -> 
     let parent = path.parent().ok_or("Invalid export directory.")?;
     let mut temp = NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     let mut project = crate::format::parse(source)?;
-    if let Some(id) = &job.source {
-        isolate(&mut project, id, job.through_master)?;
-    }
+    let routing = if let Some(id) = &job.source {
+        isolate(&mut project, id, job.through_master)?
+    } else {
+        project.routing().map_err(|(_, message)| message)?
+    };
     let state = Status {
         playing: true,
         beat: job.start,
@@ -103,7 +103,7 @@ pub(crate) fn write_file(source: &str, job: &ExportJob, progress: &Progress) -> 
         },
         ..Default::default()
     };
-    let mut plan = Playback::project(&project, &state, f64::from(job.sample_rate))?;
+    let mut plan = Playback::routed(&project, &state, f64::from(job.sample_rate), routing);
     if plan.frame != job.first_frame || plan.frame + job.frames > plan.length {
         return Err("Export bounds disagree with the frozen project.".into());
     }

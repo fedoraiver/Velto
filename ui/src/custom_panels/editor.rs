@@ -446,7 +446,7 @@ fn track_choice(
     zh: bool,
 ) -> Option<String> {
     let mut selected = None;
-    let label = if current.starts_with("track:") {
+    let label = if current.starts_with("track:") || current.starts_with("send:") {
         binding_label(current, zh)
     } else {
         tr(zh, "Track parameter")
@@ -455,11 +455,16 @@ fn track_choice(
         .selected_text(label)
         .show_ui(ui, |ui| {
             for track in project.into_iter().flat_map(|p| &p.tracks) {
-                for key in Parameter::ALL
+                let track_params = Parameter::ALL
                     .into_iter()
                     .filter(|p| p.range().is_some() == numeric)
-                {
-                    let address = key.address(&track.id);
+                    .map(|key| key.address(&track.id));
+                let sends = track
+                    .sends
+                    .iter()
+                    .filter(|_| numeric)
+                    .map(|send| send.address(track));
+                for address in track_params.chain(sends) {
                     let name = format!("{} · {}", track.name, binding_label(&address, zh));
                     if ui
                         .selectable_label(current == address, name)

@@ -186,6 +186,12 @@ impl Kind {
 }
 
 fn binding_label(address: &str, zh: bool) -> String {
+    if let Some(id) = address
+        .strip_prefix("send:")
+        .and_then(|s| s.strip_suffix(":gain"))
+    {
+        return format!("{id} · {}", tr(zh, "Send gain (dB)"));
+    }
     let Some((id, key)) = address
         .strip_prefix("track:")
         .and_then(|s| s.split_once(':'))

@@ -6,7 +6,7 @@ pub(crate) mod live;
 pub(crate) mod wav;
 use graph::{BLOCK, Graph, Stereo};
 
-use crate::model::{Project, Sound, Status};
+use crate::model::{Project, Routing, Sound, Status};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use std::sync::{
@@ -103,6 +103,9 @@ impl Click {
 #[derive(Default)]
 struct Playback {
     graph: Graph,
+    input_frame: u64,
+    latency: usize,
+    live_tail: usize,
     frame: u64,
     length: u64,
     playing: bool,
@@ -113,6 +116,11 @@ struct Playback {
 
 impl Playback {
     fn project(p: &Project, state: &Status, rate: f64) -> Result<Self, String> {
+        let routing = p.routing().map_err(|(_, message)| message)?;
+        Ok(Self::routed(p, state, rate, routing))
+    }
+
+    fn routed(p: &Project, state: &Status, rate: f64, routing: Routing) -> Self {
         let length = p.frame_at(p.beats(), rate).max(1);
         let mut frame = p.frame_at(state.beat, rate).min(length);
         let mut loop_start = 0;
@@ -126,16 +134,52 @@ impl Playback {
                 frame = loop_start;
             }
         }
-        let graph = Graph::compile(p, state, rate, frame, loop_start)?;
-        Ok(Self {
+        let latency = routing.latency_frames;
+        let graph = Graph::compile(p, state, rate, frame, loop_start, routing);
+        let mut plan = Self {
             graph,
+            input_frame: frame,
+            latency,
+            live_tail: 0,
             frame,
             length,
             playing: state.playing && frame < length,
             looping: state.looping,
             loop_start,
             loop_end,
-        })
+        };
+        // Prime scheduled sources on the control thread. Transport and exported
+        // ranges stay in output time. Live input starts only in the callback.
+        if plan.playing && latency != 0 {
+            let mut discard = [[0.; 2]; BLOCK];
+            let mut remaining = latency;
+            while remaining > 0 {
+                let n = remaining.min(BLOCK);
+                plan.feed(rate, &mut discard[..n], None);
+                remaining -= n;
+            }
+            plan.graph.clear_peaks();
+        }
+        plan
+    }
+
+    fn feed(&mut self, rate: f64, mut out: &mut [Stereo], mut live: Option<&mut live::Voices>) {
+        while !out.is_empty() {
+            if self.input_frame >= self.loop_end {
+                if !self.looping {
+                    self.graph.render(None, rate, out, live);
+                    return;
+                }
+                self.input_frame = self.loop_start;
+                self.graph.rewind();
+            }
+            let n = (self.loop_end - self.input_frame).min(out.len() as u64) as usize;
+            let (part, rest) = out.split_at_mut(n);
+            self.graph
+                .render(Some(self.input_frame), rate, part, live.as_deref_mut());
+            self.input_frame += n as u64;
+            out = rest;
+        }
     }
 
     /// Split on exact sample boundaries even if a single block crosses a loop
@@ -149,21 +193,29 @@ impl Playback {
         while self.playing && !out.is_empty() {
             let frames = (self.loop_end - self.frame).min(BLOCK as u64) as usize;
             let (part, rest) = out.split_at_mut(frames.min(out.len()));
-            self.graph
-                .render(Some(self.frame), rate, part, live.as_deref_mut());
+            if live.as_ref().is_some_and(|v| v.active()) {
+                self.live_tail = self.latency;
+            } else {
+                self.live_tail = self.live_tail.saturating_sub(part.len());
+            }
+            self.feed(rate, part, live.as_deref_mut());
             self.frame += part.len() as u64;
             if self.frame == self.loop_end {
                 if self.looping {
                     self.frame = self.loop_start;
-                    self.graph.rewind();
                 } else {
                     self.playing = false;
                 }
             }
             out = rest;
         }
-        if let Some(voices) = live.filter(|v| v.active()) {
+        if let Some(voices) = live.filter(|v| v.active() || self.live_tail > 0) {
             for part in out.chunks_mut(BLOCK) {
+                self.live_tail = if voices.active() {
+                    self.latency
+                } else {
+                    self.live_tail.saturating_sub(part.len())
+                };
                 self.graph.render(None, rate, part, Some(voices));
             }
         } else {
