@@ -1,6 +1,6 @@
 //! Inspector controls share the discovery view. Opening the section requests
 //! project metadata only. Native discovery and scanning remain explicit.
-use super::{Manager, tr};
+use super::{Manager, hosts::Hosts, tr};
 use egui::{Button, Ui};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -12,13 +12,25 @@ pub(super) struct Devices {
     page: Value,
     refresh: Option<Instant>,
     poll: bool,
+    hosts: Hosts,
     class_id: String,
 }
 
 impl Devices {
     pub(super) fn receive(&mut self, reply: &Value) {
         self.page = reply["result"].clone();
+        self.hosts = Hosts::from_editors(&self.page["editors"]);
+        self.poll = self.page["devices"]
+            .as_array()
+            .is_some_and(|d| !d.is_empty())
+            && !self.editor_pending();
         self.refresh = Some(Instant::now() + Duration::from_secs(1));
+    }
+
+    fn editor_pending(&self) -> bool {
+        self.page["editors"]
+            .as_object()
+            .is_some_and(|v| v.values().any(|r| r["pending"] == true))
     }
 
     pub(super) fn changed(&mut self) {
@@ -26,6 +38,7 @@ impl Devices {
         self.page = Value::Null;
         self.refresh = None;
         self.poll = false;
+        self.hosts = Hosts::default();
     }
 }
 
@@ -86,11 +99,7 @@ impl Manager {
         if !std::mem::take(&mut self.devices.poll) {
             return None;
         }
-        let views = &self.devices.page["editors"];
-        if views
-            .as_object()
-            .is_some_and(|v| v.values().any(|r| r["pending"] == true))
-        {
+        if self.devices.editor_pending() {
             return Some(json!({"op":"list_plugin_devices"}));
         }
         tools
@@ -99,15 +108,24 @@ impl Manager {
             .then(|| json!({"op":"list_plugin_hosts"}))
     }
 
-    pub(super) fn host_status(&mut self, result: &Value) {
+    pub(super) fn host_status(&mut self, op: &str, reply: &Value) {
+        let result = &reply["result"];
         let page = &mut self.devices.page;
+        let hosts = &mut self.devices.hosts;
+        if op == "control_plugin_host" && reply["ok"] != true {
+            hosts.rejected(reply);
+            self.devices.poll = true;
+            return;
+        }
         if page.is_null() || result["revision"] != page["revision"] {
+            *hosts = Hosts::default();
             self.keys.observe(&Value::Null);
             if let Some(views) = page.get_mut("editors") {
                 *views = json!({});
             }
             return;
         }
+        hosts.observe(result, op == "control_plugin_host");
         let mut views = serde_json::Map::new();
         if result["available"] == true {
             for host in result["hosts"].as_array().into_iter().flatten() {
@@ -119,8 +137,10 @@ impl Manager {
                         continue;
                     };
                     let old = &page["editors"][id];
-                    let error = (old["generation"] == generation).then_some(&old["error"]);
+                    let same = old["generation"] == generation;
+                    let error = same.then_some(&old["error"]);
                     views.insert(id.to_owned(),json!({"generation":generation,"editor_open":row["editor_open"],
+                        "pending":same && old["pending"] == true,
                         "editor_focused":row["editor_focused"],"text_input":row["text_input"],"error":error}));
                 }
             }
@@ -167,6 +187,7 @@ impl Manager {
         if page["revision"] != rev || page["project_id"] != project.id {
             return None;
         }
+        state.hosts.notice(ui, zh);
         ui.add_enabled_ui(track.inserts.len() < MAX_INSERTS, |ui| {
             ui.menu_button(t("Add plug-in"), |ui| {
                 for row in page["unplaced"].as_array().into_iter().flatten() {
@@ -222,14 +243,18 @@ impl Manager {
                 ui.strong(format!("{}. {name}", i + 1))
                     .on_hover_text(format!("{id}\n{cid}\n{fingerprint}"));
                 let label = match row["status"].as_str() {
-                    _ if page["editors"][id]["generation"].is_u64() => "Host running",
                     _ if row["bound"] == true => "Bound offline",
                     Some("missing") => "Missing processor",
                     Some("unauthorized") => "Not authorized",
                     Some("fingerprint_mismatch") => "Module changed",
                     _ => "Offline placeholder",
                 };
-                ui.weak(t(label));
+                if !state.hosts.contains(id) {
+                    ui.weak(t(label));
+                }
+                if let Some(cmd) = state.hosts.buttons(ui, row, id, rev, zh) {
+                    request = Some(cmd);
+                }
                 if let Some(cmd) = super::native::buttons(ui, &page["editors"][id], id, rev, zh) {
                     request = Some(cmd);
                 }
@@ -389,60 +414,223 @@ mod tests {
         assert_eq!(manager.devices.page["editors"], json!({}));
     }
 
-    #[test]
-    fn inspector_requests_only_metadata_and_explicit_device_edits() {
-        let doc:Document=serde_json::from_value(json!({
+    fn document() -> Document {
+        serde_json::from_value(json!({
             "file":"mock.velto","revision":42,"source":"",
             "project":{"id":"test","id_persisted":true,"title":"Mock","tempo":120.,"meter":[4,4],
                 "bars":1,"sections":[],"tracks":[{"id":"keys","name":"Keys","sound":"sine","color":[0,0,0],"line":1,
                 "gain_db":0,"pan":0,"mute":false,"solo":false,"clips":[],
                 "inserts":[{"id":"slot","latency_frames":0}]}]}
-        })).unwrap();
+        })).unwrap()
+    }
+
+    fn frame(
+        ctx: &Context,
+        manager: &mut Manager,
+        events: Vec<Event>,
+    ) -> (egui::FullOutput, Option<Value>) {
+        let doc = document();
         let p = doc.project.as_ref().unwrap();
+        let mut request = None;
+        let output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(410., 640.))),
+                focused: true,
+                events,
+                ..Default::default()
+            },
+            |ui| request = manager.inspector(ui, &doc, p, &p.tracks[0], false),
+        );
+        (output, request)
+    }
+
+    fn find(ctx: &Context, manager: &mut Manager, label: &str) -> Option<Pos2> {
+        let (view, command) = frame(ctx, manager, vec![]);
+        assert_eq!(command, None);
+        view.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == label => {
+                Some(t.pos + t.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+    }
+
+    fn pointer(pos: Pos2, pressed: bool) -> Vec<Event> {
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    }
+
+    fn click_label(ctx: &Context, manager: &mut Manager, label: &str) -> Option<Value> {
+        let pos = find(ctx, manager, label).unwrap_or_else(|| panic!("Missing {label}"));
+        assert!(frame(ctx, manager, pointer(pos, true)).1.is_none());
+        frame(ctx, manager, pointer(pos, false)).1
+    }
+
+    fn placed(ctx: &Context) -> Manager {
+        let mut manager = Manager::default();
+        assert_eq!(
+            click_label(ctx, &mut manager, "Plug-in devices"),
+            Some(json!({"op":"list_plugin_devices"}))
+        );
+        manager.receive(
+            "list_plugin_devices",
+            &json!({"ok":true,"result":{
+                "project_id":"test","revision":42,"editors":{},
+                "devices":[{"instance_id":"fx","track":"keys","slot":"slot","position":0,
+                    "status":"unauthorized","fingerprint":"digest","bypassed":false}],
+                "unplaced":[{"instance_id":"other","bound":false}]
+            }}),
+        );
+        assert_eq!(
+            manager.take_status_request(&[json!({"name":"list_plugin_hosts"})]),
+            Some(json!({"op":"list_plugin_hosts"}))
+        );
+        manager
+    }
+
+    fn status() -> Value {
+        json!({"ok":true,"result":{"revision":42,"available":true,"busy":false,
+            "hosts":[],"failed":[],"error":null}})
+    }
+
+    #[test]
+    fn inspector_requests_each_host_launch_explicitly_and_reports_approval_errors() {
         let ctx = Context::default();
-        let click = |manager: &mut Manager, label: &str| {
-            let mut frame = |events| {
-                let mut request = None;
-                let mut output = ctx.run_ui(
-                    RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(410., 640.))),
-                        focused: true,
-                        events,
-                        ..Default::default()
-                    },
-                    |ui| {
-                        request = manager.inspector(ui, &doc, p, &p.tracks[0], false);
-                    },
-                );
-                output.textures_delta.clear();
-                (output, request)
-            };
-            let (view, command) = frame(vec![]);
-            assert_eq!(command, None);
-            let pos = view
-                .shapes
-                .iter()
-                .find_map(|s| match &s.shape {
-                    Shape::Text(t) if t.galley.text() == label => {
-                        Some(t.pos + t.galley.rect.center().to_vec2())
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("Missing {label}"));
-            let input = |pressed| {
-                vec![
-                    Event::PointerMoved(pos),
-                    Event::PointerButton {
-                        pos,
-                        pressed,
-                        button: PointerButton::Primary,
-                        modifiers: Modifiers::NONE,
-                    },
-                ]
-            };
-            assert!(frame(input(true)).1.is_none());
-            frame(input(false)).1.unwrap()
-        };
+        let mut manager = placed(&ctx);
+        assert_eq!(click_label(&ctx, &mut manager, "Start chain…"), None);
+        manager.receive("list_plugin_hosts", &status());
+        assert_eq!(
+            click_label(&ctx, &mut manager, "Start chain…"),
+            Some(
+                json!({"op":"control_plugin_host","revision":42,"instance":"fx","action":"start","isolated":false})
+            )
+        );
+        let mut reply = status();
+        reply["result"]["busy"] = true.into();
+        manager.receive("control_plugin_host", &reply);
+        assert!(
+            find(
+                &ctx,
+                &mut manager,
+                "Waiting for local approval or host startup"
+            )
+            .is_some()
+        );
+        assert_eq!(click_label(&ctx, &mut manager, "Start isolated…"), None);
+        manager.devices.refresh = Some(Instant::now());
+        assert!(frame(&ctx, &mut manager, vec![]).1.is_none());
+        assert_eq!(
+            manager.take_status_request(&[json!({"name":"list_plugin_hosts"})]),
+            Some(json!({"op":"list_plugin_hosts"}))
+        );
+        reply["result"]["busy"] = false.into();
+        reply["result"]["error"] = "Local approval denied".into();
+        manager.receive("list_plugin_hosts", &reply);
+        assert!(find(&ctx, &mut manager, "Local approval denied").is_some());
+        assert_eq!(
+            click_label(&ctx, &mut manager, "Start isolated…"),
+            Some(
+                json!({"op":"control_plugin_host","revision":42,"instance":"fx","action":"start","isolated":true})
+            )
+        );
+        manager.receive(
+            "control_plugin_host",
+            &json!({"ok":false,"error":"Startup rejected"}),
+        );
+        manager.receive("list_plugin_hosts", &status());
+        assert!(find(&ctx, &mut manager, "Startup rejected").is_some());
+    }
+
+    #[test]
+    fn inspector_stops_the_displayed_generation_including_failed_groups() {
+        let ctx = Context::default();
+        let mut manager = placed(&ctx);
+        let mut reply = status();
+        reply["result"]["hosts"] = json!([{"generation":7,"track":"keys",
+            "instances":[{"instance":"fx","editor_open":false}]}]);
+        manager.receive("list_plugin_hosts", &reply);
+        assert!(find(&ctx, &mut manager, "Start chain…").is_none());
+        let pos = find(&ctx, &mut manager, "Stop group · #7").unwrap();
+        assert!(frame(&ctx, &mut manager, pointer(pos, true)).1.is_none());
+        reply["result"]["hosts"][0]["generation"] = 8.into();
+        manager.receive("list_plugin_hosts", &reply);
+        assert!(frame(&ctx, &mut manager, pointer(pos, false)).1.is_none());
+        assert_eq!(
+            click_label(&ctx, &mut manager, "Stop group · #8"),
+            Some(
+                json!({"op":"control_plugin_host","revision":42,"action":"stop","instance":"fx","generation":8})
+            )
+        );
+        manager.receive("control_plugin_host", &status());
+        assert!(find(&ctx, &mut manager, "Host running").is_none());
+        reply["result"]["hosts"] = json!([]);
+        reply["result"]["failed"] =
+            json!([{"generation":9,"track":"keys","instances":["fx"],"fallback":"silence"}]);
+        manager.receive("list_plugin_hosts", &reply);
+        assert!(find(&ctx, &mut manager, "Host failed · Silence").is_some());
+        assert_eq!(
+            click_label(&ctx, &mut manager, "Stop group · #9"),
+            Some(
+                json!({"op":"control_plugin_host","revision":42,"action":"stop","instance":"fx","generation":9})
+            )
+        );
+        reply["result"]["revision"] = 41.into();
+        manager.receive("list_plugin_hosts", &reply);
+        assert!(find(&ctx, &mut manager, "Stop group · #9").is_none());
+    }
+
+    #[test]
+    fn inspector_requires_a_pinned_enabled_device_and_an_available_bridge() {
+        let ctx = Context::default();
+        let mut manager = placed(&ctx);
+        let mut unavailable = status();
+        unavailable["result"]["available"] = false.into();
+        manager.receive("list_plugin_hosts", &unavailable);
+        assert_eq!(click_label(&ctx, &mut manager, "Start chain…"), None);
+        manager.receive("list_plugin_hosts", &status());
+        manager.devices.page["devices"][0]["bypassed"] = true.into();
+        assert_eq!(click_label(&ctx, &mut manager, "Start isolated…"), None);
+        manager.devices.page["devices"][0]["bypassed"] = false.into();
+        manager.devices.page["devices"][0]["fingerprint"] = Value::Null;
+        assert!(find(&ctx, &mut manager, "Start chain…").is_none());
+        manager.devices.page["devices"][0]["fingerprint"] = "digest".into();
+        manager.devices.page["devices"][0]["status"] = "fingerprint_mismatch".into();
+        assert!(find(&ctx, &mut manager, "Start isolated…").is_none());
+    }
+
+    #[test]
+    fn pending_editor_approval_keeps_the_host_generation_without_authorizing_launch() {
+        let ctx = Context::default();
+        let mut manager = placed(&ctx);
+        let mut page = manager.devices.page.clone();
+        page["editors"]["fx"] = json!({"generation":7,"editor_open":false,"pending":true});
+        manager.receive("list_plugin_devices", &json!({"ok":true,"result":page}));
+        manager.devices.refresh = Some(Instant::now());
+        assert!(find(&ctx, &mut manager, "Waiting for local approval").is_some());
+        assert_eq!(
+            manager.take_status_request(&[json!({"name":"list_plugin_hosts"})]),
+            Some(json!({"op":"list_plugin_devices"}))
+        );
+        assert!(find(&ctx, &mut manager, "Start chain…").is_none());
+        assert_eq!(
+            click_label(&ctx, &mut manager, "Stop group · #7"),
+            Some(
+                json!({"op":"control_plugin_host","action":"stop","revision":42,"instance":"fx","generation":7})
+            )
+        );
+    }
+
+    #[test]
+    fn inspector_requests_only_metadata_and_explicit_device_edits() {
+        let ctx = Context::default();
+        let click = |manager: &mut Manager, label: &str| click_label(&ctx, manager, label).unwrap();
         let mut manager = Manager::default();
         assert_eq!(
             click(&mut manager, "Plug-in devices"),

@@ -214,6 +214,21 @@ test("curve samples preserve the note occurrence or project beat", async t => {
   client.close();
 });
 
+test("host status is read-only and needs no desktop identity", async t => {
+  const { client, socket } = await socketFixture(t);
+  const page = client.listPluginHosts();
+  await Promise.resolve();
+  assert.deepEqual(socket.sent, [{ op: "list_plugin_hosts" }]);
+  const result = { revision: 42, available: true, busy: false, hosts: [], retired_misses: 3,
+    error: "Worker stopped", failed: [{ generation: 7, track: "keys", instances: ["fx"],
+      latency_frames: 1024, fallback: "dry" }] };
+  socket.reply(JSON.stringify({ ok: true, result }));
+  assert.deepEqual(await page, result);
+  assert.equal(client.controlPluginHost, undefined);
+  assert.equal(client.controlPluginEditor, undefined);
+  client.close();
+});
+
 test("offline devices use explicit commands and the caller revision", async t => {
   const { client, socket } = await socketFixture(t);
   const page = client.listPluginDevices();

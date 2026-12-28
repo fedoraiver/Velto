@@ -135,9 +135,38 @@ export type Clip = Placement & { line: number; notes: Note[] } & (
   | { media?: never; pattern: string; pattern_line: number }
 );
 
-export type ParameterValue = number | boolean | FadeShape | readonly EnvelopePoint[] | readonly WarpPoint[];
+export type PluginAddress = `plugin:${string}:${string}`;
+export interface PluginCurvePoint { id: string; x: number; y: number }
 
-export interface Parameter {
+export type PluginParameter = {
+  address: PluginAddress;
+  version: number; instance_id: string; plugin_id: string; state_version: number;
+  format: "vst3"; class_id: string; plugin_version: string;
+  module_id: string | null; fingerprint: string | null; param_id: number | null;
+  adapter_id: string | null; adapter_version: string | null; sha256: string | null;
+  fallback: string | null;
+  provider: "vst3" | "vendor_api" | "midi_cc" | "macro" | "plugin_state";
+  source: Json; key: string; unit: string | null; choices: string[];
+  min: number | null; max: number | null; step: number | null;
+  readable: boolean; writable: boolean; undoable: boolean; realtime: boolean;
+  declared_automatable: boolean; automatable: boolean;
+} & (
+  | { type: "number" | "integer"; value: number }
+  | { type: "boolean"; value: boolean }
+  | { type: "enum"; value: string }
+  | { type: "string"; value: string; max_bytes: number }
+  | { type: "curve"; value: readonly PluginCurvePoint[]; constraints: {
+      min_points: number; max_points: number; x: [number, number]; y: [number, number];
+      strictly_increasing: boolean; endpoints_required: boolean; unique_ids: boolean;
+    } }
+);
+
+export type Parameter = BuiltinParameter | PluginParameter;
+export type ParameterValue = Parameter["value"];
+type ParameterAt<A extends string> = string extends A ? Parameter :
+  A extends PluginAddress ? PluginParameter : BuiltinParameter;
+
+export interface BuiltinParameter {
   address: string;
   track: string;
   send?: string;
@@ -152,7 +181,7 @@ export interface Parameter {
   choices?: FadeShape[];
   min: number | null;
   max: number | null;
-  value: ParameterValue;
+  value: number | boolean | FadeShape | readonly EnvelopePoint[] | readonly WarpPoint[];
   writable: boolean;
   automatable: boolean;
 }
@@ -380,6 +409,11 @@ export interface Action {
   panel?: Json;
 }
 
+type QueryPage<T, K extends keyof T> = {
+  revision: number; offset: number; total: number;
+  items: ([K] extends [never] ? T : T extends unknown ? Pick<T, K> : never)[];
+};
+
 export interface Rows {
   media: MediaSource;
   resources: {
@@ -553,9 +587,28 @@ type RoutingEdit = { op: "edit_routing"; track: string } & (
 );
 type Processor = { class_id: string; fingerprint?: string };
 type DevicePlacement = { track: string; position?: number };
+interface EditorStatus {
+  editor_open: boolean; editor_focused: boolean; text_input: boolean;
+}
+interface HostGroup {
+  generation: number; track: string; latency_frames: number;
+}
+export interface PluginHosts {
+  revision: number; available: boolean; busy: boolean; error: string | null;
+  retired_misses: number;
+  hosts: (HostGroup & {
+    sample_rate: number; pipeline_frames: number; misses: number;
+    instances: (EditorStatus & {
+      instance: string; class_id: string; module_id: string; fingerprint: string;
+      latency_frames: number; instrument: boolean;
+    })[];
+  })[];
+  failed: (HostGroup & { instances: string[]; fallback: "dry" | "silence" })[];
+}
 export interface PluginDevices {
   project_id: string;
   revision: number;
+  editors: Record<string, EditorStatus & { generation: number; pending: boolean; error: string | null }>;
   devices: (PluginDevice & {
     track: string; slot: string; position: number; format: "vst3"; plugin_id: string;
     state_version: number | null; preset: string | null; bound: boolean;
@@ -563,7 +616,7 @@ export interface PluginDevices {
     load_authorized: boolean; gui_authorized: boolean;
   })[];
   unplaced: {
-    instance_id: string; plugin_id: string; state_version: number;
+    instance_id: string; plugin_id: string; state_version: number; bound: boolean;
     class_id: string | null; fingerprint: string | null;
   }[];
   presets: {
@@ -663,9 +716,17 @@ export interface VeltoClient {
   getContext<K extends keyof Context = keyof Context>(options?: {
     fields?: readonly K[]; window?: string; selection?: Selection;
   }): Promise<Pick<Context, K | "revision">>;
-  query<E extends keyof Rows, K extends keyof Rows[E] = keyof Rows[E]>(entity: E, options?: {
+  query<K extends keyof PluginParameter = never>(entity: "parameters", options: {
+    filter: Partial<PluginParameter> & ({ instance_id: string } | { address: PluginAddress });
+    fields?: readonly K[]; offset?: number; limit?: number;
+  }): Promise<QueryPage<PluginParameter, K>>;
+  query<K extends keyof BuiltinParameter = never>(entity: "parameters", options: {
+    filter: Partial<BuiltinParameter> & { track: string };
+    fields?: readonly K[]; offset?: number; limit?: number;
+  }): Promise<QueryPage<BuiltinParameter, K>>;
+  query<E extends keyof Rows, K extends keyof Rows[E] = never>(entity: E, options?: {
     filter?: Partial<Rows[E]> & (E extends "clips" | "notes" ? Region : unknown); fields?: readonly K[]; offset?: number; limit?: number;
-  }): Promise<{ revision: number; items: Pick<Rows[E], K>[]; offset: number; total: number }>;
+  }): Promise<QueryPage<Rows[E], K>>;
 
   reuseResource(revision: number, id: string, options?: {
     version?: string; track?: string; start?: number; instance?: string | CurveInstance;
@@ -698,11 +759,14 @@ export interface VeltoClient {
     domain: CurveDomain; value: number | boolean | FadeShape | null; instance: string | null;
     source: string | null; local_beat: number | null;
   }>;
-  getParameter(address: string, beat?: number): Promise<{
-    revision: number; parameter: Parameter; beat: number | null; value: ParameterValue;
+  getParameter<A extends string>(address: A, beat?: A extends PluginAddress ? never : number): Promise<{
+    revision: number; parameter: ParameterAt<A>; beat: A extends PluginAddress ? null : number | null;
+    value: ParameterAt<A>["value"];
   }>;
-  setParameter(revision: number, address: string, value: ParameterValue, recordAt?: number): Promise<Session>;
+  setParameter<A extends string>(revision: number, address: A, value: ParameterAt<A>["value"],
+    recordAt?: A extends PluginAddress ? never : number): Promise<Session>;
   listPluginDevices(): Promise<PluginDevices>;
+  listPluginHosts(): Promise<PluginHosts>;
   editPluginDevice(revision: number, edit: PluginDeviceChange): Promise<Commit & { instance_id: string }>;
   previewTransaction(revision: number, edits: readonly Edit[]): Promise<Preview>;
   transaction(revision: number, edits: readonly Edit[]): Promise<Commit>;

@@ -8,7 +8,9 @@ Velto uses [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_
 
 The optional [Windows x64 worker](../engine/src/plugins/host/mod.rs) supports one stereo output, zero or one stereo input and note input on the first event bus. Use [discovery](plugin-discovery.md) and [place a device](plugin-history.md) with an exact fingerprint. Keep the device enabled. Start the engine with the desired sample rate or select it in audio settings. Before a device opens the worker uses the selected rate, defaulting to 48000 Hz. A different actual rate requires stopping and restarting the host.
 
-Send each request separately. Replace the sample revision, instance and generation with current values. Start and stop are session operations outside project history.
+In **Inspector → Plug-in devices**, find the device on its track. Choose **Start chain…** to include adjacent enabled devices without a host, or **Start isolated…** for this instance alone. Check every listed device in the Windows prompt. The Inspector shows pending approval, startup errors and failures. **Stop group** targets the displayed generation and stops every instance in that group. For a failed group it clears the fallback. Opening the Inspector or restoring a layout never requests a launch.
+
+From the CLI, send each request separately. Replace the sample revision, instance and generation with current values. Start and stop are session operations outside project history.
 
 ```json
 {"op":"list_plugin_hosts"}

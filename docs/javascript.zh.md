@@ -79,6 +79,10 @@ if (preview.changed) {
 
 调用 `listPluginDevices()` 查看[离线设备和保留的预设](plugin-history.zh.md)。将返回的修订号和一项变更传给 `editPluginDevice(revision, change)`。要预览，请在 `previewTransaction` 中单独传入一条 `edit_plugin_device`。指定 `new_instance` 即可在预览和提交时使用相同的 ID。这些调用都不会加载插件或打开编辑器。
 
+调用 `listPluginHosts()` 读取[宿主状态](plugin-host.zh.md)。启动期间可查看 `busy` 和 `error`。`hosts` 中每个运行组都列出实例详情，`failed` 中每个故障组都列出实例 ID 和降级方式 `dry` 或 `silence`。请在桌面检查器或本机 CLI 中申请启动。JavaScript 客户端不提供宿主或原生编辑器控制操作。
+
+要查询离线参数，可使用 `query("parameters", { filter: { instance_id: "fx" } })`。编辑前请核对各行的 `type`、`writable` 和取值限制。将该行的 `plugin:<instance>:<key>` 地址传给 `getParameter` 或 `setParameter`，不要传入拍位。曲线值由按顺序排列的 `{ id, x, y }` 点组成。
+
 ## 导入共享曲线
 
 向 `previewCurveImport` 传入内联文本、允许访问的文件路径或数值对。工程时间以拍为单位。下面的示例把同一条曲线映射到 Sketch 副本中 `keys` 轨道的两个控制器，仅预览改动。

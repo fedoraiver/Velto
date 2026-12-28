@@ -117,6 +117,10 @@ class Client {
     return this.#request("list_plugin_devices");
   }
 
+  listPluginHosts() {
+    return this.#request("list_plugin_hosts");
+  }
+
   editPluginDevice(revision, edit) {
     return this.#request("edit_plugin_device", { ...edit, revision });
   }
