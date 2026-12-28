@@ -1,6 +1,75 @@
 use super::*;
 
 #[test]
+fn collect_project_requires_every_grant_and_a_separate_confirmed_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.velto");
+    std::fs::write(&path, "velto 1\ntitle \"Project\"\ntempo 120\nmeter 4/4\nbars 4\ntrack t \"Track\"\nend\nfinish\n").unwrap();
+    let mut s = Session::open(path, dir.path().join("settings.json"));
+    let all = [
+        "files.write",
+        "project.read",
+        "media.read",
+        "plugins.read",
+        "files.read",
+        "actions.invoke",
+    ];
+    assert_eq!(
+        s.automation
+            .describe("velto.collect_project", true)
+            .unwrap()["permissions"],
+        json!(all)
+    );
+    let mut run = |permissions: &[&str], preview: bool, calls: Value| {
+        let info = json!({"id":"user.copy","kind":"script","permissions":permissions,"expose_to_mcp":false});
+        let mut task = Task {
+            armed_connection: None,
+            worker: None,
+            status: json!({"base_revision":s.doc.revision,"preview":preview}),
+            cause: s.automation.action_cause("cli", &info).unwrap(),
+            info,
+            trigger: Trigger {
+                window: None,
+                sample: None,
+            },
+            catalog: 1,
+            stop_epoch: 0,
+        };
+        s.complete(&mut task, &mut json!({"edits":[],"actions":calls}))
+            .map(|_| task.status)
+    };
+    let mut action = json!([{"id":"velto.collect_project","arguments":{"path":"Copy"}}]);
+    for i in 0..all.len() {
+        let mut missing = all.to_vec();
+        missing.remove(i);
+        assert_eq!(
+            run(&missing, false, action.clone()).unwrap_err().0,
+            "denied"
+        );
+    }
+    assert_eq!(run(&all, true, action.clone()).unwrap_err().0, "invalid");
+    assert_eq!(
+        run(&all, false, json!([action[0], action[0]]))
+            .unwrap_err()
+            .0,
+        "invalid"
+    );
+    let mut stale = action.clone();
+    stale[0]["arguments"]["revision"] = json!(0);
+    assert_eq!(run(&all, false, stale).unwrap_err().0, "conflict");
+    let plan = run(&all, false, action.clone()).unwrap();
+    assert_eq!(plan["collection"]["created"], false);
+    assert!(!dir.path().join("Copy").exists());
+    action[0]["arguments"]["preview_id"] = plan["collection"]["preview_id"].clone();
+    assert_eq!(
+        run(&all, false, action).unwrap()["collection"]["created"],
+        true
+    );
+    assert!(dir.path().join("Copy/project.velto").is_file());
+    assert!(s.undo.is_empty());
+}
+
+#[test]
 fn media_page_metadata_requires_all_read_grants_before_lookup() {
     use scripts::events::{ReadQuery, Request};
     let dir = tempfile::tempdir().unwrap();
