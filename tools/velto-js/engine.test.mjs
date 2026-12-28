@@ -483,3 +483,38 @@ test("filter by occurrence and tap in an isolated client window", async t => {
   await client.undo(applied.revision);
   assert.deepEqual(await readFile(project), original);
 });
+
+test("curve import with a transform previews, commits and undoes in one step", async t => {
+  const { client, project, snapshot } = await startEngine(t);
+  const original = await readFile(project);
+  const target = "midi:keys:1:cc:11";
+  const preview = await client.previewCurveImport({
+    input: { format: "points", points: [[0, 0], [1, 1]] },
+    options: { start: 1, length: 4 },
+    targets: [{ target, from: 20, to: 120 }],
+  });
+  const { revision, paths, changes } = preview;
+  assert.equal(revision, snapshot.revision);
+  const { text } = await client.exportCurve({ source: paths[0].source, format: "preset" });
+  const brush = await client.previewCurveImport({ input: { format: "preset", text } });
+  assert.deepEqual(brush.paths[0].source.points, paths[0].source.points);
+  const transformed = await client.previewCurveTransform({
+    kind: "quantize", points: [{ id: "p", x: 1.1, y: 0.49 }],
+    y: { grid: { kind: "levels", min: 0, max: 1, count: 3 } },
+  });
+  assert.deepEqual(transformed.points, [{ id: "p", x: 1.1, y: 0.5 }]);
+  const { instance: { id } } = changes.find(c => c.action === "add_instance");
+  changes.push(
+    { action: "set_chain", id, chain: [{ id: "flip", enabled: true, effect: { op: "invert" } }] },
+    { action: "save_preset", id, preset: "mirror" },
+  );
+  const edits = [{ op: "edit_curves", changes }];
+  await client.previewTransaction(revision, edits);
+  assert.deepEqual(await readFile(project), original);
+  const saved = await client.transaction(revision, edits);
+  assert.equal((await client.sampleCurve(target, { beat: 1 })).value, 120);
+  assert.equal((await client.query("curve_presets")).items[0].id, "mirror");
+  await assert.rejects(client.transaction(revision, edits), { code: "conflict" });
+  await client.undo(saved.revision);
+  assert.deepEqual(await readFile(project), original);
+});

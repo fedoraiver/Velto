@@ -165,6 +165,70 @@ export interface AutomationPoint {
   curve: "linear" | "hold";
 }
 
+export type CurveEffect =
+  | { op: "loop"; cycles: number }
+  | { op: "invert" }
+  | { op: "offset" | "smooth"; amount: number }
+  | { op: "strength"; factor: number }
+  | { op: "quantize_time"; beats: number }
+  | { op: "quantize_value"; step: number };
+export interface CurveStage { id: string; enabled: boolean; effect: CurveEffect }
+export interface CurvePreset { id: string; chain: CurveStage[] }
+export interface AxisLink { driver: string; axis: "time" | "value" }
+export type CurveFormat = "svg" | "csv" | "json" | "txt" | "preset";
+export type CurveInput =
+  | { format: CurveFormat; text: string; path?: never }
+  | { format: CurveFormat; path: string; text?: never }
+  | { format: "points"; points: [number, number][] };
+export type CurveMerge = "last" | "average" | "minimum" | "maximum";
+export type CurveInterval =
+  | { kind: "note"; denominator: number; modifier?: "straight" | "triplet" | "dotted" }
+  | { kind: "beats" | "milliseconds"; step: number };
+export type CurveFeel =
+  | { kind: "straight" }
+  | { kind: "swing"; amount: number }
+  | { kind: "groove"; offsets: number[] };
+export interface CurveAxes {
+  x?: {
+    grid: { kind: "regular"; interval: CurveInterval; feel?: CurveFeel } | { kind: "anchors"; beats: number[] };
+    strength?: number; offset?: number; threshold?: number;
+    direction?: "nearest" | "earlier" | "later"; preserve_endpoints?: boolean;
+  };
+  y?: {
+    grid: { kind: "step"; min: number; max: number; step: number }
+      | { kind: "levels"; min: number; max: number; count: number }
+      | { kind: "allowed"; values: number[] }
+      | { kind: "pitch_bend"; range_semitones: number; step_semitones: number };
+    strength?: number;
+  };
+  merge?: CurveMerge;
+}
+export interface CurveSample { id: string; x: number; y: number }
+export interface CurveConflict { kept_id: string; candidates: CurveSample[] }
+export type CurveTransform = { points: CurveSample[]; merge?: CurveMerge } & (
+  | ({ kind: "quantize" } & CurveAxes)
+  | { kind: "resample"; interval: CurveInterval; offset?: number; interpolation?: "linear" | "hold" }
+  | { kind: "staircase" }
+);
+export interface CurveImport {
+  input: CurveInput;
+  options?: CurveAxes & {
+    fold?: "split" | "upper" | "lower" | "progress"; unit?: "beats" | "seconds" | "milliseconds";
+    sample_step?: number; start?: number; length?: number; repeat?: number; crop?: [number, number];
+    flip_x?: boolean; flip_y?: boolean; input_range?: [number, number]; range?: [number, number];
+    smooth?: number; simplify?: number; blend?: { source: string; amount: number };
+  };
+  targets?: { path?: number; target: string; from?: number; to?: number }[];
+}
+export interface CurvePreview {
+  input_count: number; max_error: number; max_shift: number; conflicts: CurveConflict[];
+}
+export interface CurveExport {
+  source: string | CurveSource;
+  format: CurveFormat;
+  interval?: number;
+  path?: string;
+}
 export interface CurvePoint {
   id: string;
   beat: number;
@@ -173,9 +237,13 @@ export interface CurvePoint {
   handles?: [[number, number], [number, number]];
   incoming?: number;
   step_value?: number;
+  midi?: { order: number; before?: [number, number][] };
 }
 export interface CurveSource { id: string; length: number; points: CurvePoint[] }
 export interface CurveInstance {
+  link?: AxisLink;
+  note_id?: string;
+  chain?: CurveStage[];
   id: string;
   source: string;
   target: string;
@@ -187,6 +255,15 @@ export interface CurveDomain {
   unit: string; min: number; max: number; step: number; stepped: boolean;
 }
 export type CurveChange =
+  | { action: "brush"; id: string; points: CurvePoint[]; amount: number;
+      mode: "replace" | "add" | "subtract" | "multiply" | "minimum" | "maximum" | "mix" | "smooth" }
+  | { action: "set_link"; id: string; link: AxisLink | null }
+  | { action: "bind_note"; id: string; note_id: string | null }
+  | { action: "set_chain"; id: string; chain: CurveStage[] }
+  | { action: "linked_copy"; id: string; instance: string; transform: string; start: number }
+  | { action: "bake"; id: string; source: string }
+  | { action: "save_preset" | "apply_preset"; id: string; preset: string }
+  | { action: "delete_preset"; preset: string }
   | { action: "add_source"; source: CurveSource }
   | { action: "add_instance"; instance: CurveInstance }
   | { action: "replace_range"; source: string; start: number; end: number; points: CurvePoint[] }
@@ -271,7 +348,7 @@ interface Arrangement {
 }
 
 export interface Project extends Arrangement {
-  curves: { sources: CurveSource[]; instances: CurveInstance[] };
+  curves: { sources: CurveSource[]; instances: CurveInstance[]; presets?: CurvePreset[] };
   media?: MediaSource[];
   tracks: (Track & {
     automation?: AutomationPoint[];
@@ -310,6 +387,7 @@ export interface Rows {
     size_bytes: number; protected: boolean; unused: boolean; users: number;
     references: Fields[]; in_source: boolean;
   };
+  curve_presets: CurvePreset;
   curve_sources: { id: string; length: number; points: number };
   curve_instances: CurveInstance & { track: string; domain: CurveDomain };
   curve_points: CurvePoint & { source: string };
@@ -602,7 +680,20 @@ export interface VeltoClient {
     clip?: string; local_seconds?: number; source_seconds?: number; source_frame?: number | null;
     source_sample_rate?: number | null;
   }>;
-  sampleCurve(address: string, position: { beat: number } | { note_id: string }): Promise<{
+  previewCurveImport(request: CurveImport): Promise<{
+    revision: number; changes: CurveChange[];
+    paths: (CurvePreview & { index: number; start: number; source: CurveSource; sampled_preset: boolean })[];
+  }>;
+  previewCurveTransform(transform: CurveTransform): Promise<CurvePreview & {
+    revision: number; points: CurveSample[]; generated_ids: string[]; interpolation: "linear" | "hold" | null;
+  }>;
+  exportCurve(request: CurveExport): Promise<{
+    revision: number; format: CurveFormat; bytes: number;
+  } & ({ text: string } | { path: string })>;
+  importMidiControls(revision: number, path: string, track: string, options?: {
+    beat?: number; from_beat?: number; channel?: number;
+  }): Promise<Commit & { controls: number }>;
+  sampleCurve(address: string, position: { beat: number; note_id?: string } | { note_id: string }): Promise<{
     revision: number; address: string; beat: number; seconds: number; note_id: string | null;
     domain: CurveDomain; value: number | boolean | FadeShape | null; instance: string | null;
     source: string | null; local_beat: number | null;

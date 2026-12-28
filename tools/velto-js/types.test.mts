@@ -147,3 +147,34 @@ async function checkClient(client: VeltoClient) {
   const changes = await client.getChanges();
   if (!changes.rate_limited && changes.truncated) await client.get();
 }
+
+async function checkCurveTransfer(client: VeltoClient, note_id: string) {
+  const { revision, paths, changes } = await client.previewCurveImport({
+    input: { format: "points", points: [[0, 1], [1, 0]] },
+    options: {
+      x: { grid: { kind: "regular", interval: { kind: "note", denominator: 8, modifier: "triplet" } } },
+      y: { grid: { kind: "allowed", values: [0, 0.5, 1] } },
+    },
+    targets: [{ target: "midi:keys:1:cc:11" }],
+  });
+  const { source } = paths[0];
+  const brush = await client.exportCurve({ format: "preset", source });
+  if ("text" in brush) await client.previewCurveImport({ input: { format: "preset", text: brush.text } });
+  const points = source.points.map(({ id, beat: x, value: y }) => ({ id, x, y }));
+  await client.previewCurveTransform({ kind: "resample", points, interval: { kind: "beats", step: 1 } });
+  const placement = changes.find(c => c.action === "add_instance");
+  if (placement?.action !== "add_instance") return;
+  const { id, target } = placement.instance;
+  changes.push(
+    { action: "set_chain", id, chain: [{ id: "flip", enabled: true, effect: { op: "invert" } }] },
+    { action: "save_preset", id, preset: "mirror" },
+    { action: "bind_note", id, note_id },
+  );
+  await client.previewTransaction(revision, [{ op: "edit_curves", changes }]);
+  await client.query("curve_presets", { fields: ["id", "chain"] });
+  await client.sampleCurve(target, { beat: 1, note_id });
+  // @ts-expect-error File and inline sources are mutually exclusive.
+  await client.previewCurveImport({ input: { format: "svg", path: "a.svg", text: "M0,0" } });
+  // @ts-expect-error Every stage needs its identity.
+  changes.push({ action: "set_chain", id, chain: [{ enabled: true, effect: { op: "invert" } }] });
+}

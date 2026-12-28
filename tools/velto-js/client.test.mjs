@@ -228,3 +228,27 @@ test("offline devices use explicit commands and the caller revision", async t =>
   assert.equal((await edit).instance_id, "copy");
   client.close();
 });
+
+test("curve transfers preserve units, options and the original revision", async t => {
+  const { client, socket } = await socketFixture(t);
+  const input = { format: "points", points: [[0, 1], [1, 0]] };
+  const transform = { kind: "staircase", points: [{ id: "p", x: 0, y: 1 }] };
+  for (const [call, request] of [
+    [() => client.previewCurveImport({ input }), { op: "preview_curve_import", input }],
+    [() => client.previewCurveTransform(transform), { op: "preview_curve_transform", transform }],
+    [() => client.exportCurve({ source: "rise", format: "txt" }),
+      { op: "export_curve", source: "rise", format: "txt" }],
+    [() => client.importMidiControls(3, "rise.mid", "keys", { channel: 4, beat: 0, revision: 5 }),
+      { op: "import_midi_controls", revision: 3, path: "rise.mid", track: "keys", channel: 4, beat: 0 }],
+  ]) {
+    const reply = call();
+    await Promise.resolve();
+    assert.deepEqual(socket.sent.at(-1), request);
+    socket.reply('{"ok":true,"result":{"revision":3}}');
+    assert.equal((await reply).revision, 3);
+  }
+  await assert.rejects(client.exportCurve({ op: "undo" }), TypeError);
+  await assert.rejects(client.previewCurveImport({ input, options: { length: Infinity } }), TypeError);
+  assert.equal(socket.sent.length, 4);
+  client.close();
+});

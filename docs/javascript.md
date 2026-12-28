@@ -79,6 +79,27 @@ if (preview.changed) {
 
 Use `listPluginDevices()` to inspect [offline devices and retained presets](plugin-history.md). Pass its revision and one change to `editPluginDevice(revision, change)`. To preview, use a single `edit_plugin_device` entry in `previewTransaction`. Supply `new_instance` for a stable ID across preview and commit. None of these calls loads a plugin or opens an editor.
 
+## Import a shared curve
+
+Pass inline text, a permitted file path or numeric pairs to `previewCurveImport`. Project time uses beats. The following example maps the same shape to two controllers on the `keys` track of a Sketch copy. It only previews the changes.
+
+```js
+const plan = await client.previewCurveImport({
+  input: { format: "points", points: [[0, 0], [1, 1]] },
+  options: { start: 0, length: 4 },
+  targets: [
+    { target: "midi:keys:1:cc:1", from: 20, to: 110 },
+    { target: "midi:keys:1:cc:11", from: 45, to: 125 },
+  ],
+});
+const edits = [{ op: "edit_curves", changes: plan.changes }];
+const preview = await client.previewTransaction(plan.revision, edits);
+```
+
+After reviewing the preview, use `client.transaction(plan.revision, edits)` to commit one undo step. If another edit intervenes, repeat the import preview with the new state. Use `exportCurve({ source: plan.paths[0].source, format: "preset" })` to get reusable text without committing. Supplying a path writes a separate file outside project history.
+
+Use `previewCurveTransform` for [quantization, resampling or staircase previews](curve-io.md). Query `curve_presets` to list saved [transform chains](curve-links.md). For one occurrence, send both `beat` and `note_id` to `sampleCurve` for expression or only `note_id` for velocity. To add just the control events from a MIDI file to an existing track, call `importMidiControls(revision, path, track, { channel: 1, beat: 0 })`. This commits immediately and leaves notes and the tempo map intact.
+
 ## Edit shared media without changing the file
 
 Undoing an import leaves its ID in the resource pool. Use `client.query("resources", { filter: { id: "media:take" } })` to inspect references and retained versions. To restore a source, pass the returned revision and ID to `client.reuseResource(revision, id, { version })`. Add `track` and `start` in project beats to place it in the same edit. Use `client.protectResource(revision, id, true)` to exclude the resource from manual cleanup. A change to protection advances the revision independently of project undo.

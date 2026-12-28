@@ -195,6 +195,22 @@ class Client {
     return this.#request("convert_time", position);
   }
 
+  previewCurveImport(request) {
+    return this.#request("preview_curve_import", request);
+  }
+
+  previewCurveTransform(transform) {
+    return this.#request("preview_curve_transform", { transform });
+  }
+
+  exportCurve(request) {
+    return this.#request("export_curve", request);
+  }
+
+  importMidiControls(revision, path, track, options = {}) {
+    return this.#request("import_midi_controls", { ...options, revision, path, track });
+  }
+
   sampleCurve(address, position) {
     return this.#request("sample_curve", { ...position, address });
   }

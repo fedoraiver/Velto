@@ -79,6 +79,27 @@ if (preview.changed) {
 
 调用 `listPluginDevices()` 查看[离线设备和保留的预设](plugin-history.zh.md)。将返回的修订号和一项变更传给 `editPluginDevice(revision, change)`。要预览，请在 `previewTransaction` 中单独传入一条 `edit_plugin_device`。指定 `new_instance` 即可在预览和提交时使用相同的 ID。这些调用都不会加载插件或打开编辑器。
 
+## 导入共享曲线
+
+向 `previewCurveImport` 传入内联文本、允许访问的文件路径或数值对。工程时间以拍为单位。下面的示例把同一条曲线映射到 Sketch 副本中 `keys` 轨道的两个控制器，仅预览改动。
+
+```js
+const plan = await client.previewCurveImport({
+  input: { format: "points", points: [[0, 0], [1, 1]] },
+  options: { start: 0, length: 4 },
+  targets: [
+    { target: "midi:keys:1:cc:1", from: 20, to: 110 },
+    { target: "midi:keys:1:cc:11", from: 45, to: 125 },
+  ],
+});
+const edits = [{ op: "edit_curves", changes: plan.changes }];
+const preview = await client.previewTransaction(plan.revision, edits);
+```
+
+审阅预览后，用 `client.transaction(plan.revision, edits)` 提交，整批操作可一次撤销。若期间出现其他编辑，请根据新状态重新预览导入。调用 `exportCurve({ source: plan.paths[0].source, format: "preset" })` 可在提交前获取能重复使用的预设文本。提供路径会另写文件，不进入工程历史。
+
+使用 `previewCurveTransform` 可[预览量化、重采样或阶梯化](curve-io.zh.md)。查询 `curve_presets` 可列出已保存的[变换链](curve-links.zh.md)。使用 `sampleCurve` 读取单个音符实例的表情时同时传入 `beat` 和 `note_id`，读取力度时只传 `note_id`。如需仅将 MIDI 控制事件添加到已有轨道，调用 `importMidiControls(revision, path, track, { channel: 1, beat: 0 })`。此操作会立即提交，保留原有音符和速度映射。
+
 ## 编辑共享素材并保留原文件
 
 撤销导入后，资源池仍保留原 ID。使用 `client.query("resources", { filter: { id: "media:take" } })` 查看引用和保留的版本。将查询返回的修订号和资源 ID 传给 `client.reuseResource(revision, id, { version })` 可恢复素材源。同时传入 `track` 和以工程拍数表示的 `start`，可在同一次编辑中放置片段。使用 `client.protectResource(revision, id, true)` 可在手动清理时保护该资源。更改保护标记会推进修订号，独立于工程撤销历史。
