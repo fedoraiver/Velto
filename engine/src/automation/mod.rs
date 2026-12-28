@@ -199,18 +199,26 @@ fn check_plugin_edits(session: &Session, info: &Value, edits: &[Value]) -> Outco
 #[cfg(test)]
 #[test]
 fn plugin_curve_edits_require_permission_even_through_a_shared_source() {
-    let p=crate::format::parse("velto 1\ntitle \"Silent\"\ntempo 120\nmeter 4/4\nbars 2\ntrack keys \"Keys\"\ninsert slot 0\nend\nplugin_device fx keys slot vst3 0123456789ABCDEF0123456789ABCDEF - on\ncurve_source shared 1\ncurve_point shared a 0 0 linear\ncurve_instance linked shared 0 2 plugin:fx:vst3_42 wet 0 1\nfinish").unwrap();
+    let source = "velto 1\ntitle \"Silent\"\ntempo 120\nmeter 4/4\nbars 2\ntrack keys \"Keys\"\ninsert slot 0\nend\nplugin_device fx keys slot vst3 0123456789ABCDEF0123456789ABCDEF - on\ncurve_source shared 1\ncurve_point shared a 0 0 linear\ncurve_instance linked shared 0 2 plugin:fx:vst3_42 wet 0 1\nfinish";
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("automation.velto");
+    std::fs::write(&path, source).unwrap();
+    let session = Session::open(
+        path.canonicalize().unwrap(),
+        dir.path().join("settings.json"),
+    );
+    assert_eq!(session.doc.error, None);
     let edits = [
         json!({"op":"edit_curves","changes":[{"action":"replace_range","source":"shared",
         "start":0,"end":1,"points":[{"id":"b","beat":0,"value":0.7}]}]}),
     ];
     let info = json!({"permissions":["project.write"]});
     assert_eq!(
-        check_plugin_edits(Some(&p), &info, &edits).unwrap_err().0,
+        check_plugin_edits(&session, &info, &edits).unwrap_err().0,
         "denied"
     );
     let info = json!({"permissions":["project.write","plugins.write"]});
-    check_plugin_edits(Some(&p), &info, &edits).unwrap();
+    check_plugin_edits(&session, &info, &edits).unwrap();
 }
 pub(super) struct Invocation {
     pub id: String,
