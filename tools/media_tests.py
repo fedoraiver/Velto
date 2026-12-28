@@ -73,10 +73,25 @@ def example(port, mode, cli, mcp):
     return plan, preview
 
 
+def verify_capabilities(call, expected):
+    # Preparation belongs to the source. Processing requirements belong to each use.
+    sources = call("query", entity="media")["items"]
+    assert [(item["id"], item["prepared"]) for item in sources] == [("voice", False)]
+    clips = call("query", entity="clips")["items"]
+    needs = {item["uid"]: item["unsupported_processing"] for item in clips}
+    assert needs == {CLIP: expected, "double:take": [], "lead:guide": None}, needs
+
+
 def verify_warp(project, port, cli, mcp, placeholder):
     before = project.read_bytes()
     plan, preview = example(port, "warp", cli, mcp)
     revision = plan["revision"]
+    verify_capabilities(mcp, [])
+    # Echoing the project path cannot grant access to the inert fixture.
+    denied = cli("prepare_media", id="voice", revision=revision, action="load",
+                 path=placeholder.name, success=False)
+    assert denied["code"] == "denied", denied
+    verify_capabilities(cli, [])
     assert mcp("describe_action", id="velto.edit_clip")["permissions"] == ["project.write"]
     assert mcp("execute_action", id="user.readonly", success=False)["code"] == "denied"
     action(cli, "readonly", denied=True)
@@ -97,6 +112,7 @@ def verify_warp(project, port, cli, mcp, placeholder):
     assert project.read_bytes() == before and cli("get")["revision"] == revision
     saved = action(cli, "align", revision=revision)
     assert saved["revision"] == revision + 1
+    verify_capabilities(mcp, ["pitch_shift", "time_stretch", "warp"])
     assert project.read_bytes() == preview["source"].encode()
     assert placeholder.read_bytes() == PLACEHOLDER
     assert mcp("transaction", **plan, success=False)["code"] == "conflict"
@@ -118,6 +134,7 @@ def verify_warp(project, port, cli, mcp, placeholder):
     undone = cli("undo", revision=reverse["revision"])
     assert project.read_bytes() == preview["source"].encode()
     assert not mcp("undo", revision=undone["revision"])["status"]["can_undo"]
+    verify_capabilities(cli, [])
     assert project.read_bytes() == before
     print("PASS: Python Action permissions, JS warp, TypeScript frame mapping, conflicts and undo")
 
@@ -125,9 +142,9 @@ def verify_warp(project, port, cli, mcp, placeholder):
 def verify(directory, gui):
     project = directory / "copy.velto"
     original = (EXAMPLES / "Media.velto").read_bytes().replace(
-        b'"voice.mock" 12', b'"voice.mock" frames 576000 48000')
+        b'"voice.mock" 12', b'"voice.wav" frames 576000 48000')
     project.write_bytes(original)
-    placeholder = directory / "voice.mock"
+    placeholder = directory / "voice.wav"
     placeholder.write_bytes(PLACEHOLDER)
     with session(project, actions=install_actions(directory)) as (port, cli, mcp):
         assert project.samefile(cli("get")["document"]["file"])
