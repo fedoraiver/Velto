@@ -399,7 +399,7 @@ impl Studio {
         host: Panel,
         doc: &Document,
     ) -> Option<Value> {
-        let t = self.desktop.theme;
+        let t = self.desktop.theme.for_panel(host);
         let zh = self.settings.zh;
         let piano = host == Panel::Piano;
         let enabled = !self.desktop.workspace.disabled.contains(&Panel::Curves);
@@ -495,7 +495,7 @@ impl Studio {
             ui.disable();
         }
         let zh = self.settings.zh;
-        let t = &self.desktop.theme;
+        let t = &self.desktop.theme.for_panel(Panel::Curves);
         let ed = &mut self.curves;
         let settings = &mut self.desktop.curves;
         let request = ed.toolbar(

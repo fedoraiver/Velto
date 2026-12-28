@@ -206,7 +206,6 @@ impl Preferences {
                         if ui.selectable_value(&mut self.page, i, t(name)).clicked() {
                             self.keyboard.cancel();
                             self.learn.cancel();
-                            self.message.clear();
                         }
                     }
                 });
