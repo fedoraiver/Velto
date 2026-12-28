@@ -81,9 +81,15 @@ impl Session {
         let file = path.to_string_lossy().into_owned();
         let previous = std::mem::replace(&mut self.doc.file, file);
         self.stop_timed();
+        self.disarm();
         self.audio = None;
         self.pending_midi = Default::default();
         self.state = Status {
+            devices: crate::model::devices::DeviceStatus {
+                input_allowed: self.state.devices.input_allowed,
+                settings: self.settings.audio().cloned().unwrap_or_default(),
+                ..Default::default()
+            },
             export: self.state.export.take(),
             exports: std::mem::take(&mut self.state.exports),
             ..Default::default()

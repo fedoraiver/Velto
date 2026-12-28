@@ -154,7 +154,8 @@ fn run() -> Result<(), String> {
     let mut file = None;
     let mut config = settings::default_path();
     let mut actions = None;
-    const USAGE: &str = "velto-engine <project.velto> [--port 47351] [--settings path/to/settings.json] [--actions trusted.json]";
+    let mut allow_audio_input = false;
+    const USAGE: &str = "velto-engine <project.velto> [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input]";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -169,6 +170,7 @@ fn run() -> Result<(), String> {
                     .ok_or(USAGE)?
             }
             "--actions" => actions = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            "--allow-audio-input" => allow_audio_input = true,
             "--settings" => config = PathBuf::from(args.next().ok_or(USAGE)?),
             _ if file.is_none() && !arg.starts_with('-') => file = Some(PathBuf::from(arg)),
             _ => return Err(USAGE.into()),
@@ -198,6 +200,7 @@ fn run() -> Result<(), String> {
         path.display()
     );
     let mut session = session::Session::open(path, config);
+    session.allow_audio_input(allow_audio_input);
     if let Some(path) = actions {
         session.trust_actions(path)?;
     }

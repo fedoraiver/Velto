@@ -3,7 +3,8 @@ param(
     [string] $Project,
     [ValidateRange(1, 65535)] [int] $Port = 47351,
     [string] $Settings,
-    [string] $Actions
+    [string] $Actions,
+    [switch] $AllowAudioInput
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,6 +25,7 @@ if ($Settings) {
     $settingsPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Settings)
     $engineArgs += @('--settings', ('"' + $settingsPath + '"'))
 }
+if ($AllowAudioInput) { $engineArgs += '--allow-audio-input' }
 if ($Actions) {
     $manifest = (Resolve-Path -LiteralPath $Actions).ProviderPath
     $engineArgs += @('--actions', ('"' + $manifest + '"'))

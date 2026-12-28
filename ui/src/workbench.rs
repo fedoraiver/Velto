@@ -645,6 +645,7 @@ impl Studio {
             .or(self.extensions.keyboard.error())
             .or(doc.error.as_ref())
             .or(self.settings.error.as_ref())
+            .or(self.state.devices.input_error.as_ref())
             .or(self.state.audio_error.as_ref());
         let mut warning = error.is_some() || self.error;
         let message = if let Some(prefix) = self.extensions.waiting() {

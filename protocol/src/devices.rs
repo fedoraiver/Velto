@@ -1,0 +1,104 @@
+//! Local device preferences and live stream reports. Channels are one-based.
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AudioSettings {
+    #[schemars(description = "Output device ID. Omit for the system default.")]
+    pub output: Option<String>,
+    #[schemars(description = "Input device ID. Omit to disable input. Selection never arms it.")]
+    pub input: Option<String>,
+    #[schemars(description = "Sample rate in Hz for both directions. Omit for device defaults.")]
+    pub sample_rate: Option<u32>,
+    #[schemars(description = "Requested frames per buffer. Omit for the driver default.")]
+    pub buffer_frames: Option<u32>,
+    #[schemars(
+        description = "One mono channel or two distinct channels in L/R order, starting at 1. Defaults to the first pair or mono."
+    )]
+    pub output_channels: Vec<u16>,
+    #[schemars(
+        description = "One mono channel or two distinct channels in L/R order, starting at 1. Defaults to channel 1."
+    )]
+    pub input_channels: Vec<u16>,
+}
+
+impl AudioSettings {
+    pub fn validate(&self) -> Result<(), String> {
+        for id in [&self.input, &self.output].into_iter().flatten() {
+            if id.trim().is_empty() || id.len() > 4096 || id.contains('\0') {
+                return Err("Expected a device ID from list_audio_devices.".into());
+            }
+        }
+        if self.sample_rate.is_some_and(|n| !(1..=768000).contains(&n)) {
+            return Err("Sample rate must be between 1 and 768000 Hz.".into());
+        }
+        if self
+            .buffer_frames
+            .is_some_and(|n| !(1..=65536).contains(&n))
+        {
+            return Err("Buffer size must be between 1 and 65536 frames.".into());
+        }
+        for route in [&self.output_channels, &self.input_channels] {
+            if route.len() > 2 || route.contains(&0) || (route.len() == 2 && route[0] == route[1]) {
+                return Err("Use one channel or two distinct channels numbered from 1.".into());
+            }
+        }
+        if self.input.is_none() && !self.input_channels.is_empty() {
+            return Err("Select an input device before routing its channels.".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Format {
+    pub channels: u16,
+    pub sample_format: String,
+    pub min_rate: u32,
+    pub max_rate: u32,
+    pub buffer_frames: Option<[u32; 2]>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Endpoint {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+    pub default_rate: Option<u32>,
+    pub formats: Vec<Format>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct DeviceList {
+    pub outputs: Vec<Endpoint>,
+    pub inputs: Vec<Endpoint>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamInfo {
+    pub id: String,
+    pub name: String,
+    pub sample_rate: u32,
+    pub sample_format: String,
+    pub channels: u16,
+    pub route: Vec<u16>,
+    pub requested_frames: Option<u32>,
+    pub callback_frames: Option<u32>,
+    pub xruns: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceStatus {
+    pub settings: AudioSettings,
+    pub input_allowed: bool,
+    pub output: Option<StreamInfo>,
+    pub input: Option<StreamInfo>,
+    pub armed_track: Option<String>,
+    pub monitoring: bool,
+    pub monitor_drops: u64,
+    pub monitor_misses: u64,
+    pub input_error: Option<String>,
+}

@@ -50,6 +50,8 @@ To try hot reload, find the open copy's path in `result.document.file` from `& $
 
 ## Local settings
 
+Use **Settings → Audio devices** to choose an output, optional input, sample rate, buffer and channels. To allow explicit input arming for this engine session, start the launcher with `-AllowAudioInput` or the engine with `--allow-audio-input`. See [Audio devices](devices.md) for permissions and monitoring.
+
 At startup, the engine creates the settings file if it is missing. On Windows the default path is `%APPDATA%\Velto\settings.json`. The demo above uses its own temporary `.json` file. Edit the active file and save it to reload settings automatically. Use `en` for English or `zh` for Simplified Chinese. A new file contains the following default.
 
 ```json
@@ -151,6 +153,9 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `unsubscribe_events` | `subscription` | Release a subscription. |
 | `get` | None | Returns `revision`, the event `cursor`, `document`, `status`, `settings`, `settings_file`, and `settings_error`. |
 | `get_settings` | None | Returns the current `settings`, the active path in `settings_file`, and any diagnostic in `settings_error`. |
+| `list_audio_devices` | None | Scan device IDs, default rates and supported formats. |
+| `configure_audio` | `settings` | Replace local `settings.audio` preferences. A change stops active streams. |
+| `set_audio_input` | `armed, input?, track?, monitor?` | Arm the selected input on a track, change monitoring or disarm. |
 | `set_settings` | `language?, desktop?` | Set the language (`"en"` or `"zh"`), replace the desktop preferences object, or both. Returns the same fields as `get_settings`. |
 | `new_project` | `revision, path` | Create and switch to a new 16-bar project. |
 | `open_project` | `revision, path` | Validate and open an existing project for all connected clients. |
@@ -412,7 +417,7 @@ The MCP bridge reads and writes one JSON-RPC message per line. Include a string 
 
 ## Current limits
 
-- **Audio** uses the built-in synthesizer. Plugin hosting, external MIDI devices and audio recording are unavailable. The first `play`, `note_on` or `chord` opens the audio device. If the device is unavailable, check `status.audio_error` and retry after restoring the device.
+- **Audio** uses the built-in synthesizer. Plugin hosting, external MIDI devices and audio recording are unavailable. Playback, live notes and monitoring open the selected output on demand. Check `status.devices` and `status.audio_error` for stream details and errors.
 - **Project size** is limited to 4 MiB per file and 16 KiB per line. A project can hold up to 1,024 tracks and 20,000 clips. The source patterns and the expanded arrangement each have a limit of 100,000 notes.
 - **Persistence** covers the project text and a separate local settings file. Session state lives in memory, and external writers can still race the final file replacement as described above.
 

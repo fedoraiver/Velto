@@ -1,5 +1,7 @@
 #[path = "automation/mod.rs"]
 mod automation;
+#[path = "session/devices.rs"]
+mod devices;
 #[path = "exports.rs"]
 mod exports;
 #[path = "files.rs"]
@@ -62,6 +64,9 @@ pub struct Session {
     read_error: Option<String>,
     state: Status,
     audio: Option<Audio>,
+    provider: Box<dyn crate::audio::devices::Provider>,
+    capture: Option<crate::audio::capture::Capture>,
+    input_owner: Option<u64>,
     pending_midi: crate::audio::live::Input,
     connection: Option<u64>,
     undo: Vec<String>,
@@ -93,11 +98,15 @@ impl Session {
             read_error: None,
             state: Status::default(),
             audio: None,
+            provider: Box::new(crate::audio::devices::System),
+            capture: None,
+            input_owner: None,
             pending_midi: Default::default(),
             connection: None,
             undo: vec![],
             redo: vec![],
         };
+        session.apply_audio_settings();
         session.external(session.read());
         session
     }
@@ -107,6 +116,8 @@ impl Session {
     pub fn poll(&mut self) {
         self.poll_exports();
         self.settings.poll();
+        self.apply_audio_settings();
+        self.poll_devices();
         self.poll_automation();
         let Some(update) = self.watcher.poll() else {
             return;
@@ -146,6 +157,11 @@ impl Session {
         }
     }
     fn install(&mut self, p: Project) {
+        if let Some(track) = &self.state.devices.armed_track
+            && !p.tracks.iter().any(|t| t.id == *track)
+        {
+            self.disarm();
+        }
         self.pending_midi.reconcile(&p);
         self.doc.error = None;
         self.clamp_region(p.beats());
@@ -175,17 +191,9 @@ impl Session {
     }
     fn refresh(&mut self) {
         self.poll_exports();
+        self.poll_devices();
         if let (Some(a), Some(p)) = (&mut self.audio, &self.doc.project) {
             a.refresh(&mut self.state, p);
-            if a.failed() {
-                self.state.peaks = [0.; 2];
-                self.state.track_peaks.clear();
-                self.state.playing = false;
-                self.state.audio_error =
-                    Some("Audio device disconnected. Press Play to retry.".into());
-                self.stop_timed();
-                self.audio = None;
-            }
         }
     }
 
@@ -441,6 +449,16 @@ impl Session {
             ImportMidi { revision, path } => self.import_midi(revision, &path)?,
             ExportMidi { path } => self.export_midi(&path)?,
             MidiInput(input) => return self.midi_input(input),
+            ListAudioDevices {} => return self.list_audio_devices(),
+            ConfigureAudio { settings } => return self.configure_audio(settings),
+            SetAudioInput {
+                armed,
+                input,
+                track,
+                monitor,
+            } => {
+                return self.set_audio_input(armed, input, track, monitor, client);
+            }
             GetSettings {} => return Ok(self.settings.describe()),
             OpenProject { revision, path } => {
                 self.project_file(revision, path, files::Action::Open)?
@@ -604,11 +622,16 @@ impl Session {
                 let audio = match &mut self.audio {
                     Some(audio) => audio,
                     None => {
-                        let audio = self.audio.insert(Audio::new().map_err(|e| {
-                            self.state.audio_error = Some(e.clone());
-                            ("audio", e)
-                        })?);
+                        let audio = self.audio.insert(
+                            self.provider
+                                .output(&self.state.devices.settings)
+                                .map_err(|e| {
+                                    self.state.audio_error = Some(e.clone());
+                                    ("audio", e)
+                                })?,
+                        );
                         audio.live.attach(&mut self.pending_midi);
+                        self.state.devices.output = audio.stream_info();
                         audio
                     }
                 };

@@ -42,6 +42,9 @@ const PERMISSIONS: &[&str] = &[
     "files.write",
     "transport.read",
     "transport.write",
+    "devices.read",
+    "devices.write",
+    "audio.input",
     "ui.read",
     "ui.write",
     "keyboard.write",
@@ -56,6 +59,7 @@ pub(super) fn capabilities() -> Value {
     json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
     "query":["tracks","clips","patterns","notes","nodes","actions"],"scopes":["instance","pattern"],
     "selection":selection::FIELDS,"script_preview":true,
+    "devices":{"list":"devices.read","configure":"devices.write","arm_and_monitor":"audio.input","requires_engine_opt_in":true},
     "keyboard":{"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind"],
         "read":"ui.read","activate":"ui.write","persist":"keyboard.write"},
     "midi":{"actions":["midi.play_note","midi.cancel"],"permission":"midi.write","clock":"time_us",
@@ -100,6 +104,7 @@ pub(super) struct Runtime {
     path: Option<PathBuf>,
     stamp: String,
     catalog: u64,
+    pub(super) input_catalog: Option<u64>,
     registry_error: Option<String>,
     reload_at: Instant,
     events: VecDeque<events::Record>,
@@ -123,6 +128,7 @@ impl Default for Runtime {
             path: None,
             stamp: String::new(),
             catalog: 1,
+            input_catalog: None,
             registry_error: None,
             reload_at: Instant::now(),
             events: VecDeque::new(),
@@ -334,6 +340,11 @@ impl Session {
                 ctx.as_object_mut().unwrap().remove(field);
             }
         }
+        if !has(&info, "devices.read")
+            && let Some(transport) = ctx.get_mut("transport").and_then(Value::as_object_mut)
+        {
+            transport.remove("devices");
+        }
         if let Some(p) = &self.doc.project
             && has(&info, "project.read")
         {
@@ -496,6 +507,33 @@ impl Session {
                     let target = self.automation.describe(action, t.cause.source == "mcp")?;
                     let op = target["handler"].as_str().ok_or_else(denied)?;
                     match op {
+                        "list_audio_devices" | "configure_audio" | "set_audio_input"
+                            if target["kind"] == "builtin" =>
+                        {
+                            if !has(&t.info, "actions.invoke")
+                                || !has(
+                                    &t.info,
+                                    target["permissions"][0].as_str().ok_or_else(denied)?,
+                                )
+                            {
+                                return Err(denied());
+                            }
+                            if t.status["preview"] == true || calls.len() != 1 || !edits.is_empty()
+                            {
+                                return Err(invalid(
+                                    "Run a device action separately from previews, other actions and edits.",
+                                ));
+                            }
+                            let request =
+                                crate::model::command(op, arguments.clone()).map_err(invalid)?;
+                            let cmd = serde_json::from_value(request)
+                                .map_err(|e| invalid(e.to_string()))?;
+                            t.status["devices"] = self.command_events(cmd, &t.cause)?;
+                            if op == "set_audio_input" && self.capture.is_some() {
+                                self.automation.input_catalog = Some(t.catalog);
+                            }
+                            return Ok(());
+                        }
                         "save_template" | "new_from_template" => {
                             if !target["permissions"]
                                 .as_array()
@@ -617,6 +655,13 @@ impl Session {
     }
     pub(super) fn poll_automation(&mut self) {
         self.automation.reload();
+        if self
+            .automation
+            .input_catalog
+            .is_some_and(|id| id != self.automation.catalog)
+        {
+            self.disarm();
+        }
         self.poll_timed(self.midi_time_us());
         for i in 0..self.automation.jobs.len() {
             let task = &mut self.automation.jobs[i];

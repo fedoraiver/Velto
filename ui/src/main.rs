@@ -3,6 +3,7 @@
 mod actions;
 mod arrangement;
 mod custom_panels;
+mod devices;
 mod editor;
 mod exports;
 mod extensions;
@@ -47,6 +48,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/exports.zh-CN.json"),
             include_str!("../../assets/locales/panels.zh-CN.json"),
             include_str!("../../assets/locales/time-map.zh-CN.json"),
+            include_str!("../../assets/locales/devices.zh-CN.json"),
         ] {
             table.extend(
                 serde_json::from_str::<HashMap<String, String>>(text)
@@ -252,6 +254,7 @@ impl Studio {
                 }
                 Event::Automation(meta) => self.automation(meta),
                 Event::Offline(msg) => {
+                    self.settings.devices = Default::default();
                     self.tap = Default::default();
                     self.extensions.clear_pending();
                     self.extensions.keyboard.reload();
@@ -287,6 +290,7 @@ impl Studio {
                     }
                 }
                 Event::Response(op, reply) => {
+                    self.settings.devices.receive(&op, &reply);
                     if op == "edit_time_map" && reply["ok"] == true {
                         self.time_map = None;
                     }
@@ -563,9 +567,13 @@ impl Studio {
             out = Some(cmd);
         }
         if self.settings.open
-            && let Some(cmd) = self
-                .settings
-                .draw(ui.ctx(), &mut self.desktop, &mut self.extensions)
+            && let Some(cmd) = self.settings.draw(
+                ui.ctx(),
+                &mut self.desktop,
+                &mut self.extensions,
+                &self.state,
+                doc.project.as_ref(),
+            )
         {
             out = Some(cmd);
         }
@@ -581,6 +589,20 @@ impl Studio {
             Id::new("status"),
             Layout::left_to_right(Align::Center),
         );
+        if let Some(track) = &self.state.devices.armed_track {
+            let label = if self.state.devices.monitoring {
+                "Monitoring"
+            } else {
+                "Input armed"
+            };
+            bar.colored_label(
+                self.desktop.theme.warning,
+                format!("{} · {track}", tr(zh, label)),
+            );
+            if bar.small_button(tr(zh, "Disarm")).clicked() {
+                out = Some(devices::disarm());
+            }
+        }
         self.status_bar(&mut bar, &doc, port);
         self.doc = Some(doc);
         out

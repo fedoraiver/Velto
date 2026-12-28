@@ -8,10 +8,9 @@ pub(super) mod registry;
 #[path = "midi_input/tests.rs"]
 mod tests;
 use super::{Outcome, Session, Value, invalid, json};
-use crate::{
-    audio::Audio,
-    model::live::{MidiAction, MidiInput},
-};
+#[cfg(test)]
+use crate::audio::Audio;
+use crate::model::live::{MidiAction, MidiInput};
 
 fn started(input: &MidiInput, repeated: bool) -> Value {
     let mut reply = json!(input);
@@ -34,10 +33,13 @@ impl Session {
     pub(super) fn ensure_input(&mut self) -> Outcome<()> {
         if self.audio.is_none() {
             let project = self.project()?;
-            let opened = Audio::new().and_then(|mut audio| {
-                audio.update(project, &self.state)?;
-                Ok(audio)
-            });
+            let opened =
+                self.provider
+                    .output(&self.state.devices.settings)
+                    .and_then(|mut audio| {
+                        audio.update(project, &self.state)?;
+                        Ok(audio)
+                    });
             self.audio = Some(opened.map_err(|message| {
                 self.state.audio_error = Some(message.clone());
                 ("audio", message)
@@ -48,10 +50,14 @@ impl Session {
                 .live
                 .attach(&mut self.pending_midi);
             self.state.audio_error = None;
+            self.state.devices.output = self.audio.as_ref().and_then(|audio| audio.stream_info());
         }
         Ok(())
     }
     pub(crate) fn disconnect(&mut self, connection: u64) {
+        if self.input_owner == Some(connection) {
+            self.disarm();
+        }
         self.automation.forget_windows(connection);
         self.live_input()
             .release(|h| h.connection == connection && !h.input.source.starts_with('\0'));
