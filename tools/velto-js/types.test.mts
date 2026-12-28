@@ -14,6 +14,40 @@ async function checkPianoKeyMaps(client: VeltoClient) {
   const invalid: PianoKeyMap = { keys: [{ midi: 72, color: [0, 0] }] };
 }
 
+async function checkKeymaps(client: VeltoClient) {
+  const preset = {
+    schema: 1, id: "custom", version: 1, name: "Custom",
+    keys: [{ id: "inspect", key: "Ctrl+K Ctrl+I", command: "user.uninstalled", when: "" }],
+  } as const;
+  const plan = await client.getKeymaps({ preset, keep_switches: false, flatten: true });
+  const matches = await client.getKeymaps({ id: "custom", key: "Ctrl+K Ctrl+I", command: "user.uninstalled" });
+  for (const { id, when, tap_hold } of matches.preview.keys) {
+    id.toUpperCase();
+    when.trim();
+    tap_hold?.threshold_ms.toFixed();
+    plan.unavailable.includes(id);
+  }
+  await client.getKeymaps({ preset: plan.preset });
+  const { settings_version } = plan;
+  if (settings_version !== null) {
+    const saved = await client.setKeymap(settings_version, { action: "save", preset });
+    const cleared = await client.setKeymap(saved.settings_version, { action: "replace", keys: [] });
+    await client.setKeymap(cleared.settings_version, { action: "reset", binding: "inspect" });
+  }
+  // @ts-expect-error A preview selects either a stored ID or an inline preset.
+  await client.getKeymaps({ id: "custom", preset });
+  // @ts-expect-error A project revision is not a settings version.
+  await client.setKeymap(1, { action: "reset" });
+  // @ts-expect-error Reads without a settings version cannot authorize a write.
+  await client.setKeymap(settings_version, { action: "reset" });
+  // @ts-expect-error Binding IDs are required for replacements.
+  await client.setKeymap("token", { action: "replace", keys: [{ key: "I", command: "user.uninstalled" }] });
+  // @ts-expect-error A replacement must explicitly supply its ordered keys.
+  await client.setKeymap("token", { action: "replace" });
+  // @ts-expect-error Keymap writes stay outside the project transaction.
+  await client.transaction(1, [{ op: "set_keymap", settings_version: "token", change: { action: "reset" } }]);
+}
+
 async function checkTakeClockAndMediaPages(client: VeltoClient) {
   const { revision, media_generation, document, status } = await client.get();
   if (!document.project) return;

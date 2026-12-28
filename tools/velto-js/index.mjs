@@ -133,6 +133,17 @@ class Client {
     return this.#request("list_capabilities");
   }
 
+  getKeymaps(options) {
+    return this.#request("get_keymaps", options);
+  }
+
+  async setKeymap(settingsVersion, change) {
+    if (typeof settingsVersion !== "string" || settingsVersion.length === 0) {
+      throw new TypeError("Expected a settings version from getKeymaps");
+    }
+    return this.#request("set_keymap", { settings_version: settingsVersion, change });
+  }
+
   listActions() {
     return this.#request("list_actions");
   }

@@ -23,6 +23,91 @@ async function socketFixture(t, options) {
   return { client, socket };
 }
 
+test("keymap reads preview presets and look up ordered bindings without writing", async t => {
+  const { client, socket } = await socketFixture(t);
+  const row = {
+    id: "inspect", key: "Ctrl+K Ctrl+I", command: "user.uninstalled", when: "panel == piano",
+    args: { item: "selection" }, trigger: "press", priority: 0, enabled: true, physical: false,
+    label: "", color: null,
+  };
+  const other = { ...row, id: "inspect-fallback", when: "", priority: -1 };
+  const preset = { schema: 1, id: "custom", name: "Custom", version: 2, platform: "", reference: "",
+    keys: [row, other] };
+  const { keys, ...catalogEntry } = preset;
+  const preview = {
+    keys, added: ["inspect", "inspect-fallback"], changed: [], removed: ["factory"],
+    conflicts: [{ binding: "inspect", other: "inspect-fallback", reason: "conditional" }],
+    sources: { inspect: "custom", "inspect-fallback": "custom" },
+  };
+  const common = {
+    settings_version: "settings-a", active: "velto", keep_switches: false, preset,
+    presets: [{ ...catalogEntry, base: null, builtin: false }],
+  };
+  for (const [options, matches] of [
+    [{ preset, keep_switches: false, flatten: true }, keys],
+    [{ id: "custom", key: "control+k CONTROL+i" }, keys],
+    [{ id: "custom", command: "user.uninstalled", binding: "inspect" }, [row]],
+    [{ id: "custom", command: "user.missing" }, []],
+  ]) {
+    const result = { ...common, preview: { ...preview, keys: matches }, unavailable: matches.map(row => row.id) };
+    const pending = client.getKeymaps(options);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(socket.sent.shift(), { op: "get_keymaps", ...options });
+    socket.reply(JSON.stringify({ ok: true, result }));
+    assert.deepEqual(await pending, result);
+  }
+  assert.deepEqual(socket.sent, []);
+  client.close();
+});
+
+test("keymap writes keep stable IDs, explicit clears and the caller's settings version", async t => {
+  const { client, socket } = await socketFixture(t);
+  const row = { id: "inspect", key: "Ctrl+K Ctrl+I", command: "user.uninstalled", when: "panel == piano" };
+  const preset = { schema: 1, id: "custom", version: 1, name: "Custom", keys: [row] };
+  await assert.rejects(client.setKeymap(null, { action: "replace", keys: [] }), TypeError);
+  await assert.rejects(client.setKeymap("", { action: "replace", keys: [] }), TypeError);
+  assert.deepEqual(socket.sent, []);
+
+  const rejected = client.setKeymap("stale", { action: "replace", keys: [] });
+  await Promise.resolve();
+  assert.deepEqual(socket.sent.shift(), {
+    op: "set_keymap", settings_version: "stale", change: { action: "replace", keys: [] },
+  });
+  socket.reply('{"ok":false,"code":"conflict","error":"Settings changed.","revision":8}');
+  await assert.rejects(rejected, { code: "conflict", message: "Settings changed.", revision: 8 });
+
+  const read = client.getKeymaps();
+  await Promise.resolve();
+  assert.deepEqual(socket.sent.shift(), { op: "get_keymaps" });
+  socket.reply(JSON.stringify({ ok: true, result: {
+    settings_version: "settings-a", active: "velto", keep_switches: true, unavailable: [],
+    presets: [{ schema: 1, id: "velto", name: "Velto", version: 1, platform: "", reference: "",
+      base: null, builtin: true }],
+    preset: { schema: 1, id: "velto", name: "Velto", version: 1, platform: "", reference: "", keys: [] },
+    preview: { keys: [], added: [], changed: [], removed: [], conflicts: [], sources: {} },
+  } }));
+  let settings = await read;
+  for (const [change, result] of [
+    [{ action: "save", preset }, { settings_version: "settings-b", active: "velto" }],
+    [{ action: "clone", id: "custom", new_id: "copy", name: "Copy", inherit: false },
+      { settings_version: "settings-c", active: "velto" }],
+    [{ action: "rename", id: "copy", name: "Alternate" }, { settings_version: "settings-d", active: "velto" }],
+    [{ action: "switch", id: "custom", keep_switches: false }, { settings_version: "settings-e", active: "custom" }],
+    [{ action: "replace", keys: [] }, { settings_version: "settings-f", active: "custom" }],
+    [{ action: "reset", binding: row.id }, { settings_version: "settings-g", active: "custom" }],
+    [{ action: "reset" }, { settings_version: "settings-h", active: "custom" }],
+  ]) {
+    const pending = client.setKeymap(settings.settings_version, change);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(socket.sent.shift(), { op: "set_keymap", settings_version: settings.settings_version, change });
+    socket.reply(JSON.stringify({ ok: true, result }));
+    settings = await pending;
+    assert.deepEqual(settings, result);
+  }
+  assert.deepEqual(socket.sent, []);
+  client.close();
+});
+
 test("capture arguments at call time and serialize replies even after an engine error", async t => {
   const { client, socket } = await socketFixture(t);
   assert.equal(socket.url, "ws://127.0.0.1:47351/v1");

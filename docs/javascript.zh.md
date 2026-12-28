@@ -253,6 +253,29 @@ console.log(await runAction(info.id));
 
 `getActionsStatus()` 列出近期任务。传入任务号即可筛选。`waitForAction(job)` 会轮询到 `completed`、`failed` 或 `cancelled` 为止。即使调用成功，也要检查返回的任务状态。`cancelAction(job)` 会丢弃脚本尚未提交的编辑。如果任务已经结束，取消操作会失败。关闭连接不会取消任务。
 
+## 读取与编辑键盘预设
+
+`client.getKeymaps()` 返回当前基础预设的 ID、预设目录，以及 `preview.keys` 中生效的基础绑定。传入 `{ id }` 可预览已保存的预设，传入 `{ preset }` 可校验并预览内联的 schema 1 预设。两种操作都保留原有本地设置。应用更改前，请按绑定 ID 检查 `preview.added`、`changed`、`removed`、`sources` 和 `conflicts`。`conditional` 冲突条目标出条件不同、需要检查的绑定。设定 `flatten: true` 可在 `preset` 中取得包含继承绑定的独立导出。
+
+用 `key` 反查由引擎规范化后的完整组合键。用 `command` 或 `binding` 精确匹配命令或稳定的绑定 ID。这些筛选条件可以组合使用，缩小 `preview.keys` 和 `unavailable` 的范围。反查按原顺序保留所有匹配项，包括 `when` 条件不同的绑定。`unavailable` 列出引擎当前无法解析或校验的绑定 ID，包括引用未知命令的绑定。这些引用会作为数据保留。预览、保存或切换预设均不会授予操作权限或调用命令。
+
+```js
+const byKey = await client.getKeymaps({ key: "Ctrl+K Ctrl+T" });
+const byCommand = await client.getKeymaps({ command: "velto.tap_tempo" });
+const preset = {
+  schema: 1, id: "my-shortcuts", version: 1, name: "My shortcuts",
+  keys: [{ id: "tap-tempo", key: "Ctrl+K Ctrl+T", command: "velto.tap_tempo", when: "" }],
+};
+const plan = await client.getKeymaps({ preset });
+console.log(byKey.preview.keys, byCommand.preview.keys, plan.preview, plan.unavailable);
+```
+
+确认设置版本为字符串后，调用 `client.setKeymap(plan.settings_version, { action: "save", preset })` 保存已检查的预设定义。下次写入时使用返回的版本。`switch` 接受目标预设的 `id`。预览和切换时使用相同的 `keep_switches` 选项。`clone` 接受源预设的 `id`、新的 `new_id` 和 `name`。`rename` 接受预设的 `id` 和新的 `name`。
+
+`replace` 接受当前基础键位表的完整有序 `keys` 列表。先读取未经筛选的列表，并保留未修改绑定的 `id`、`key`、`command` 和 `when`。传入 `{ action: "replace", keys: [] }` 可显式清空列表，并在重启后保留空列表。用 `{ action: "reset", binding: id }` 按 ID 撤销一项本地覆盖，或省略 `binding` 来重置当前预设的全部本地修改。
+
+不透明的 `settings_version` 用于保护本地设置写入，独立于工程修订号和撤销历史。若其值为 `null`，请在编辑前检查 `client.get()` 返回的 `settings_error`。遇到 `conflict` 或提示有外部修改的设置错误时，请刷新设置并重新检查更改。
+
 ## 读取事件并释放订阅
 
 可以轮询 `getChanges({ since: cursor, topics })` 并保存返回的 `cursor`，也可以使用带有独立游标的订阅。引擎保留最近 512 条事件。遇到 `truncated` 时请刷新受影响的状态。遇到 `rate_limited` 时请等待一段时间再轮询。关闭连接后订阅仍然存在，请在关闭前释放订阅。

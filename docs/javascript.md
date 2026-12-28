@@ -253,6 +253,29 @@ console.log(await runAction(info.id));
 
 `getActionsStatus()` lists recent tasks. Pass a job number to filter. `waitForAction(job)` polls until `completed`, `failed` or `cancelled`. Inspect the returned state even when the call succeeds. `cancelAction(job)` discards pending script edits and fails if the job already finished. Closing a socket does not cancel a job.
 
+## Read and edit keyboard presets
+
+`client.getKeymaps()` returns the active base preset ID, the preset catalog and the effective base bindings in `preview.keys`. Pass `{ id }` to preview a stored preset or `{ preset }` to validate and preview an inline schema 1 preset. Both forms leave local settings intact. Inspect `preview.added`, `changed`, `removed`, `sources` and `conflicts` by binding ID before applying a change. A `conditional` conflict entry flags bindings with different conditions for review. Use `flatten: true` to get a standalone export in `preset` with inherited bindings included.
+
+Use `key` to look up a complete chord after engine normalization. Use `command` or `binding` to match an exact command or stable binding ID. These filters can be combined and narrow `preview.keys` and `unavailable`. The lookup keeps all matching rows in order, including rows with different `when` conditions. `unavailable` lists IDs that the engine cannot currently resolve or validate, including those referencing unknown commands. These references are preserved as data. Previewing, saving or switching presets grants no action permissions and invokes no commands.
+
+```js
+const byKey = await client.getKeymaps({ key: "Ctrl+K Ctrl+T" });
+const byCommand = await client.getKeymaps({ command: "velto.tap_tempo" });
+const preset = {
+  schema: 1, id: "my-shortcuts", version: 1, name: "My shortcuts",
+  keys: [{ id: "tap-tempo", key: "Ctrl+K Ctrl+T", command: "velto.tap_tempo", when: "" }],
+};
+const plan = await client.getKeymaps({ preset });
+console.log(byKey.preview.keys, byCommand.preview.keys, plan.preview, plan.unavailable);
+```
+
+To save the reviewed definition, call `client.setKeymap(plan.settings_version, { action: "save", preset })` after checking that the settings version is a string. Use the returned version for the next write. A `switch` takes the destination `id`. Use the same `keep_switches` option when previewing and switching. `clone` takes the source `id`, a new `new_id` and a `name`. `rename` takes the preset `id` and its new `name`.
+
+`replace` takes the full ordered `keys` list for the active base map. Start from an unfiltered read and preserve the `id`, `key`, `command` and `when` of unchanged bindings. Pass `{ action: "replace", keys: [] }` to persist an explicitly empty list across restarts. Use `{ action: "reset", binding: id }` to revert a local override by ID, or omit `binding` to reset all local edits to the active preset.
+
+The opaque `settings_version` guards local settings writes independently of project revision and undo. If it is `null`, check `settings_error` from `client.get()` before editing. On `conflict` or a settings error reporting an external edit, refresh the settings and review the change again.
+
 ## Read and release events
 
 Poll `getChanges({ since: cursor, topics })` and keep the returned `cursor`, or use a subscription with its own cursor. The engine retains 512 events. On `truncated`, refresh the affected state. On `rate_limited`, wait before polling again. Subscriptions persist beyond the socket, so release them before closing.
