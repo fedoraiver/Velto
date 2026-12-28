@@ -109,6 +109,10 @@ class Client {
     return this.#request("get");
   }
 
+  describe() {
+    return this.#request("describe");
+  }
+
   listCapabilities() {
     return this.#request("list_capabilities");
   }
@@ -151,8 +155,24 @@ class Client {
     return this.#request("query", { ...options, entity });
   }
 
+  checkMedia(revision, id) {
+    return this.#request("check_media", { revision, id });
+  }
+
+  editMedia(revision, options) {
+    return this.#request("edit_media", { ...options, revision });
+  }
+
+  editClip(revision, options) {
+    return this.#request("edit_clip", { ...options, revision });
+  }
+
   getParameter(address, beat) {
     return this.#request("get_parameter", { address, beat });
+  }
+
+  setParameter(revision, address, value, recordAt) {
+    return this.#request("set_parameter", { revision, address, value, record_at: recordAt });
   }
 
   convertTime(position) {

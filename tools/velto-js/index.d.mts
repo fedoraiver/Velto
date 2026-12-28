@@ -58,24 +58,76 @@ export interface Note {
   velocity: number;
 }
 
-interface Clip {
+export interface MediaSource {
+  id: string;
+  path: string;
+  duration_seconds: number | null;
+  line: number;
+  /** Declared by the project, never inferred from the time conversion rate. */
+  sample_rate?: number;
+  frames?: number;
+}
+
+export type FadeShape = "linear" | "equal_power" | "s_curve";
+
+export interface EnvelopePoint {
+  id: string;
+  seconds: number;
+  gain_db: number;
+  curve?: "linear" | "hold";
+}
+
+export interface MediaProcessing {
+  gain_db?: number;
+  fade_in_seconds?: number;
+  fade_out_seconds?: number;
+  fade_in_shape?: FadeShape;
+  fade_out_shape?: FadeShape;
+  reverse?: boolean;
+  envelope?: readonly EnvelopePoint[];
+}
+
+export interface MediaRegion extends MediaProcessing {
+  source: string;
+  offset_seconds: number;
+  duration_seconds: number;
+  extensions?: Record<string, string>;
+}
+
+export interface MediaCheck {
+  revision: number;
+  items: { id: string; state: "available" | "missing" | "not_file" | "inaccessible" }[];
+}
+
+interface Placement {
   id: string;
   uid: string;
-  pattern: string;
   start: number;
   length: number;
 }
+
+export type Clip = Placement & { line: number; notes: Note[] } & (
+  | { media: MediaRegion; pattern?: never; pattern_line?: never }
+  | { media?: never; pattern: string; pattern_line: number }
+);
+
+export type ParameterValue = number | boolean | FadeShape | readonly EnvelopePoint[];
 
 export interface Parameter {
   address: string;
   track: string;
   send?: string;
-  key: "gain" | "pan" | "mute" | "solo";
-  unit: "dB" | "normalized" | "boolean";
-  type: "number" | "boolean";
+  clip?: string;
+  media_id?: string;
+  key: "gain" | "pan" | "mute" | "solo" | "gain_db" | "reverse"
+    | "fade_in_seconds" | "fade_out_seconds" | "fade_in_shape" | "fade_out_shape"
+    | "offset_seconds" | "duration_seconds" | "envelope";
+  unit: "dB" | "normalized" | "boolean" | "seconds" | "index" | "seconds,dB";
+  type: "number" | "boolean" | "enum" | "array";
+  choices?: FadeShape[];
   min: number | null;
   max: number | null;
-  value: number | boolean;
+  value: ParameterValue;
   writable: boolean;
   automatable: boolean;
 }
@@ -179,11 +231,18 @@ interface Arrangement {
 
 export interface Project extends Arrangement {
   curves: { sources: CurveSource[]; instances: CurveInstance[] };
+  media?: MediaSource[];
   tracks: (Track & {
     automation?: AutomationPoint[];
     line: number;
-    clips: (Clip & { line: number; pattern_line: number; notes: Note[] })[];
+    clips: Clip[];
   })[];
+}
+
+export interface Tool {
+  name: string;
+  description: string;
+  inputSchema: Fields & { properties?: Record<string, Json> };
 }
 
 export interface Action {
@@ -204,13 +263,27 @@ export interface Action {
 }
 
 export interface Rows {
+  media: MediaSource;
+  resources: {
+    id: string; kind: string; name: string; version: string; versions: string[];
+    size_bytes: number; protected: boolean; unused: boolean; users: number;
+    references: Fields[]; in_source: boolean;
+  };
   curve_sources: { id: string; length: number; points: number };
   curve_instances: CurveInstance & { track: string; domain: CurveDomain };
   curve_points: CurvePoint & { source: string };
   parameters: Parameter;
-  automation: AutomationPoint & { address: string; track: string };
+  automation: Omit<AutomationPoint, "beat" | "parameter"> & {
+    address: string; track: string; parameter: "gain" | "pan" | "gain_db";
+    clip?: string; seconds?: number; beat: number | null;
+  };
   tracks: Track & { clips: number };
-  clips: Clip & { track: string; notes: number };
+  clips: Placement & {
+    track: string; notes: number; pattern: string | null;
+    media_id: string | null; media: MediaRegion | null;
+    /** Half-open source frame interval. Older engines omit this column. */
+    source_frames?: { start: number; end: number } | null;
+  };
   patterns: { id: string; line: number };
   notes: Note & { track: string; clip: string; clip_uid: string; pattern: string; project_start: number };
   nodes: {
@@ -222,7 +295,7 @@ export interface Rows {
   actions: Action;
 }
 
-export type Topic = "project" | "track" | "note" | "clip" | "selection" | "transport"
+export type Topic = "project" | "track" | "note" | "media" | "clip" | "selection" | "transport"
   | "focus" | "action" | "settings" | "export" | "registry" | "ui";
 
 export interface Capabilities {
@@ -287,6 +360,7 @@ interface Job {
   base_revision: number;
   preview: boolean;
   edits?: Edit[];
+  media?: MediaCheck;
   export_jobs?: number[];
   tap_tempo?: Fields;
   change_id: number;
@@ -302,6 +376,46 @@ export type FinishedJob = CancelledJob
   | (Job & { state: "failed"; logs?: string[]; code: string; error: string });
 
 type Change = "add" | "update" | "duplicate" | "delete";
+export type MediaEdit =
+  | ({ action: "add" | "relink"; id: string; path: string } & (
+      | { duration_seconds?: number; sample_rate?: never; frames?: never }
+      | { duration_seconds?: never; sample_rate: number; frames: number }
+    ))
+  | { action: "delete"; id: string };
+
+type BeatLength = { length?: number; bars?: never } | { bars: number; length?: never };
+type SourceOffset =
+  | { offset_seconds: number; offset_frames?: never }
+  | { offset_frames: number; offset_seconds?: never };
+type MediaPlacement = MediaProcessing & Partial<SourceOffset> & (
+  | (BeatLength & { duration_seconds?: never; duration_frames?: never })
+  | { length?: never; bars?: never; duration_seconds: number; duration_frames?: never }
+  | { length?: never; bars?: never; duration_frames: number; duration_seconds?: never }
+);
+
+/** Project positions are zero-based beats. Source positions use seconds or declared frames. */
+export type ClipEdit = { track: string } & (
+  | ({ action: "add"; start?: number; clip?: never } & (
+      | ({ media_id: string } & MediaPlacement)
+      | ({ media_id?: never } & BeatLength)
+    ))
+  | ({ clip: string } & (
+      | ({ action: "update" | "duplicate"; start?: number; target_track?: string } & (
+          | (MediaPlacement & { transpose?: never })
+          | (BeatLength & { transpose: number })
+        ))
+      | { action: "delete" }
+      | { action: "trim"; start: number; end: number }
+      | ({ action: "split" } & (
+          | { at: number; length?: never; bars?: never }
+          | { length: number; at?: never; bars?: never }
+          | { bars: number; at?: never; length?: never }
+        ))
+      | ({ action: "slip" } & SourceOffset)
+      | { action: "crossfade"; other_clip: string; shape?: FadeShape }
+    ))
+);
+
 type RoutingEdit = { op: "edit_routing"; track: string } & (
   | { kind: "send" | "insert"; action: "delete"; id: string }
   | ({ kind: "send"; tap?: SendRoute["tap"]; gain_db?: number } & (
@@ -314,10 +428,12 @@ type RoutingEdit = { op: "edit_routing"; track: string } & (
   ))
 );
 export type Edit =
+  | ({ op: "edit_media" } & MediaEdit)
+  | ({ op: "edit_clip" } & ClipEdit)
   | { op: "edit_curves"; changes: CurveChange[] }
   | RoutingEdit
   | { op: "set_tempo"; tempo: number }
-  | { op: "set_parameter"; address: string; value: number | boolean; record_at?: number }
+  | { op: "set_parameter"; address: string; value: ParameterValue; record_at?: number }
   | { op: "edit_automation"; address: string; action: "add" | "update" | "delete";
       point_id?: string; beat?: number; value?: number; curve?: "linear" | "hold" }
   | { op: "edit_time_map"; changes: readonly TimeChange[] }
@@ -326,10 +442,6 @@ export type Edit =
   | {
       op: "edit_track"; action: Change; track?: string; name?: string; color?: string;
       sound?: Sound; position?: number; output?: string;
-    }
-  | {
-      op: "edit_clip"; action: Change | "split" | "trim"; track: string; clip?: string;
-      at?: number; length?: number; start?: number; bars?: number; target_track?: string; transpose?: number;
     }
   | {
       op: "edit_note"; action: Change | "quantize"; track: string; clip: string;
@@ -382,6 +494,7 @@ export type Changes = { cursor: number; oldest: number; latest: number; truncate
 export interface VeltoClient {
   close(): void;
   get(): Promise<Snapshot>;
+  describe(): Promise<{ version: number; tools: Tool[]; extensions: Tool[] }>;
   listCapabilities(): Promise<Capabilities>;
   listActions(): Promise<{ actions: Action[]; catalog: number; error: string | null }>;
   describeAction(id: string): Promise<Action>;
@@ -398,18 +511,22 @@ export interface VeltoClient {
     filter?: Partial<Rows[E]> & (E extends "clips" | "notes" ? Region : unknown); fields?: readonly K[]; offset?: number; limit?: number;
   }): Promise<{ revision: number; items: Pick<Rows[E], K>[]; offset: number; total: number }>;
 
+  checkMedia(revision: number, id?: string): Promise<MediaCheck>;
+  editMedia(revision: number, options: MediaEdit): Promise<Session>;
+  editClip(revision: number, options: ClipEdit): Promise<Session>;
   convertTime(position: TimePosition): Promise<{
     revision: number; beat: number; bar: number; beat_in_bar: number; quarter: number;
     seconds: number; frame: number; sample_rate: number; tempo: number; meter: [number, number];
   }>;
   sampleCurve(address: string, position: { beat: number } | { note_id: string }): Promise<{
     revision: number; address: string; beat: number; seconds: number; note_id: string | null;
-    domain: CurveDomain; value: number | null; instance: string | null;
+    domain: CurveDomain; value: number | boolean | FadeShape | null; instance: string | null;
     source: string | null; local_beat: number | null;
   }>;
   getParameter(address: string, beat?: number): Promise<{
-    revision: number; parameter: Parameter; beat: number | null; value: number | boolean;
+    revision: number; parameter: Parameter; beat: number | null; value: ParameterValue;
   }>;
+  setParameter(revision: number, address: string, value: ParameterValue, recordAt?: number): Promise<Session>;
   previewTransaction(revision: number, edits: readonly Edit[]): Promise<Preview>;
   transaction(revision: number, edits: readonly Edit[]): Promise<Commit>;
   undo(revision: number): Promise<Session>;
