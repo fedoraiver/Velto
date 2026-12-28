@@ -1,0 +1,148 @@
+use super::*;
+use crate::layout::{Op, Panel};
+use egui::{Event, RawInput, Rect, Sense, pos2, vec2};
+
+#[test]
+fn settings_preserve_empty_lists_and_migrate_only_missing_rows() {
+    let old = json!({"gestures":{"double_click_draw":false}});
+    let mut desktop = Desktop::load(old.clone()).unwrap();
+    assert!(!desktop.mouse_bindings.iter().any(|b| matches!(
+        mouse::local(&b.command),
+        Some(Target::EmptyLane | Target::EmptyRoll)
+    )));
+    desktop.mouse_bindings.clear();
+    let restored = Desktop::load(serde_json::to_value(desktop).unwrap()).unwrap();
+    assert!(restored.mouse_bindings.is_empty());
+    let mut explicit = old;
+    explicit["mouse_bindings"] = json!([{"key":"shift+left","command":"clip.create_at_pointer",
+        "when":"mouseTarget == empty_lane","priority":5}]);
+    let desktop = Desktop::load(explicit).unwrap();
+    assert_eq!(desktop.mouse_bindings.len(), 1);
+    assert_eq!(desktop.mouse_bindings[0].priority, 5);
+    assert_eq!(desktop.mouse_bindings[0].key, "shift+left");
+    assert_eq!(
+        Desktop::load(serde_json::to_value(&desktop).unwrap())
+            .unwrap()
+            .mouse_bindings,
+        desktop.mouse_bindings
+    );
+}
+
+// A bare input region is enough to exercise egui click counting without a
+// native window, rendering backend, live session or audio device.
+fn clicks(studio: &mut Studio, target: Target, objects: &[&str]) -> Vec<(bool, Option<Action>)> {
+    let ctx = Context::default();
+    let view = json!({"window":"detached:arrangement","panel":"arrangement","revision":3,
+        "windowFocus":true,"textInputFocus":false,"terminalFocus":false,"tool":"select"});
+    studio.views = vec![view.clone()];
+    let mut results = vec![];
+    let pos = pos2(42., 43.);
+    let mut frame = |object: &str, pressed: Option<bool>| {
+        let mut input = RawInput {
+            focused: true,
+            ..Default::default()
+        };
+        input.events.push(Event::PointerMoved(pos));
+        if let Some(pressed) = pressed {
+            input.events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        let _ = ctx.run_ui(input, |ui| {
+            prepare(&ctx, &studio.desktop, &studio.extensions, &view, false);
+            let r = ui.interact(
+                Rect::from_center_size(pos, vec2(44., 44.)),
+                Id::new("clip"),
+                Sense::click_and_drag(),
+            );
+            let local = hit(
+                &r,
+                target,
+                object,
+                json!({"clip_uid":object,"track":"keys"}),
+            );
+            let mut action = None;
+            studio.finish_mouse(&ctx, &mut action, None);
+            if pressed == Some(false) {
+                results.push((local, action));
+            }
+        });
+    };
+    frame("", None);
+    for &object in objects {
+        frame(object, Some(true));
+        frame(object, Some(false));
+    }
+    results
+}
+
+#[test]
+fn double_click_requires_the_same_object_and_honors_disabled_rows() {
+    let mut s = Studio::default();
+    assert_eq!(
+        clicks(&mut s, Target::MidiClip, &["a", "b"]),
+        [(false, None); 2]
+    );
+    assert_eq!(
+        clicks(&mut s, Target::MidiClip, &["a", "a"]),
+        [(false, None), (true, Some(Action::Piano))]
+    );
+    assert_eq!(
+        clicks(&mut s, Target::MediaClip, &["m", "m"]),
+        [(false, None), (true, Some(Action::Inspector))]
+    );
+    assert_eq!(s.clip_editor.reveal.as_deref(), Some("m"));
+    s.desktop.mouse_bindings.clear();
+    assert_eq!(
+        clicks(&mut s, Target::MidiClip, &["a", "a"]),
+        [(false, None); 2]
+    );
+}
+
+#[test]
+fn opening_a_detached_editor_focuses_it_without_docking_or_duplicating_it() {
+    let mut studio = Studio::default();
+    let (doc, _) = crate::arrangement::tests::document();
+    let ctx = Context::default();
+    studio.desktop.workspace.apply(Op::Detach(Panel::Piano));
+    let output = ctx.run_ui(RawInput::default(), |ui| {
+        assert!(studio.execute(Action::Piano, &doc, ui.ctx()).is_none());
+    });
+    assert_eq!(studio.focus, Some(Panel::Piano));
+    assert_eq!(studio.desktop.workspace.windows.len(), 1);
+    assert!(
+        output.viewport_output[&Panel::Piano.viewport()]
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::ViewportCommand::Focus))
+    );
+}
+
+#[test]
+fn trusted_action_receives_exact_pointer_and_window_and_revocation_takes_effect() {
+    let mut s = Studio::default();
+    s.desktop.mouse_bindings = vec![Binding {
+        id: "pick".into(),
+        key: "left".into(),
+        command: "user.pick".into(),
+        when: "mouseTarget == midi_clip".into(),
+        args: json!({"n":2}),
+        ..Default::default()
+    }];
+    s.extensions.registry = vec![json!({"kind":"script","id":"user.pick","trusted":true,
+        "when":"window == detached:arrangement","inputSchema":{"type":"object",
+        "properties":{"n":{"type":"integer"}},"required":["n"]}})];
+    clicks(&mut s, Target::MidiClip, &["target"]);
+    let request = s.extension_request().unwrap();
+    assert_eq!(request["window"], "detached:arrangement");
+    assert_eq!(request["ui"]["mouse"]["clip_uid"], "target");
+    assert_eq!(request["ui"]["mouseTarget"], "midi_clip");
+    assert_eq!(request["arguments"]["n"], 2);
+    assert_eq!(request["input"]["source"], "pointer");
+    s.extensions.registry[0]["trusted"] = json!(false);
+    clicks(&mut s, Target::MidiClip, &["target"]);
+    assert!(s.extension_request().is_none());
+}

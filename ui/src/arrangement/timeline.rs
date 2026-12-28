@@ -31,7 +31,6 @@ pub(super) struct Gesture {
     pub point: Pos2,
     pub drag: bool,
     pub commit: bool,
-    pub double: bool,
     pub modifiers: Modifiers,
 }
 
@@ -165,7 +164,6 @@ impl View {
                 point: point?,
                 drag,
                 commit: response.clicked() || response.drag_stopped_by(PointerButton::Primary),
-                double: response.double_clicked(),
                 modifiers,
             })
         });

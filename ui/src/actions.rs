@@ -224,7 +224,7 @@ pub fn context(
         Tool::Erase => "erase",
     };
     json!({"windowFocus":focused,"window":window,"panel":panel,"textInputFocus":text,
-        "terminalFocus":false,"pianoRollFocus":panel=="piano","arrangementFocus":panel=="arrangement",
+        "terminalFocus":false,"mouseTarget":"","pianoRollFocus":panel=="piano","arrangementFocus":panel=="arrangement",
         "notesSelected":canvas.selected_note(doc,s).is_some(),"clipSelected":s.clip.is_some(),
         "trackSelected":s.track.is_some(),"playing":s.playing,"hasProject":doc.project.is_some(),"tool":tool,"grid":grid})
 }

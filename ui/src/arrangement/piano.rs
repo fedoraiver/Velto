@@ -288,7 +288,16 @@ impl Canvas {
                     }
                 }
                 Target::Space
-                    if self.tool == Tool::Draw || (g.double && self.gestures.double_click_draw) =>
+                    if self.tool == Tool::Draw
+                        || (self.tool == Tool::Select
+                            && !g.drag
+                            && g.commit
+                            && crate::mouse::hit(
+                                &t.response,
+                                crate::mouse::Target::EmptyRoll,
+                                &clip.uid,
+                                self.mouse.clone(),
+                            )) =>
                 {
                     let note = create_note(&t, g.origin, g.point);
                     ghost(&t, &note, theme);

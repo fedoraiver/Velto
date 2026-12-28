@@ -58,12 +58,18 @@ fn decode(text: &str) -> Result<Settings, String> {
     }
     settings.backups.unwrap_or_default().validate()?;
     if let Some(desktop) = settings.other.get("desktop") {
-        check_midi_bindings(desktop)?;
+        check_bindings(desktop)?;
     }
     Ok(settings)
 }
 
-fn check_midi_bindings(desktop: &Value) -> Result<(), String> {
+fn check_bindings(desktop: &Value) -> Result<(), String> {
+    if let Some(value) = desktop.get("mouse_bindings") {
+        use crate::model::keyboard::{actions::Keymap, identify};
+        let mut bindings: Keymap = serde_json::from_value(value.clone())
+            .map_err(|e| format!("Invalid mouse bindings: {e}"))?;
+        identify(&mut bindings)?;
+    }
     if let Some(value) = desktop.get("midi_bindings") {
         use crate::model::midi_learn::{Mapping, validate};
         let bindings: Vec<Mapping> = serde_json::from_value(value.clone())
@@ -273,7 +279,7 @@ impl SettingsStore {
             if !desktop.is_object() {
                 return Err("Expected a desktop settings object".into());
             }
-            check_midi_bindings(&desktop)?;
+            check_bindings(&desktop)?;
             settings.other.insert("desktop".into(), desktop);
         }
         if let Some(paths) = paths {
@@ -355,6 +361,9 @@ mod tests {
                 "when":"!textInputFocus","trigger":"hold","args":{"layer":"stage"}}],
                 "layers":[{"id":"stage","bindings":[]}]}),
             json!({"keys":[],"layers":[]}),
+            json!({"mouse_bindings":[{"id":"open","key":"alt+double_left",
+                "command":"clip.open_piano","when":"mouseTarget == midi_clip"}]}),
+            json!({"mouse_bindings":[]}),
         ] {
             let mut store = SettingsStore::open(path.clone());
             store

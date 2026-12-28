@@ -275,6 +275,7 @@ impl Change {
 
 #[derive(Default)]
 pub(crate) struct Editor {
+    pub(crate) reveal: Option<String>,
     revision: u64,
     selection: Option<BeatRange>,
     uids: Vec<String>,

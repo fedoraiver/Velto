@@ -69,6 +69,8 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 工作区、自定义布局、工具栏、快捷键、主题、网格和鼠标操作的改动会自动保存在 `settings.desktop` 中。调用 `set_settings` 并传入 `desktop` 会替换整个对象。若想保留其中的部分字段，请先读取当前值。切换工程时，引擎还会在 `settings.recent` 中记录最近使用的工程路径，最多十条。这些设置独立于工程版本和撤销历史。
 
+有序列表 `desktop.mouse_bindings` 与键盘绑定共用 `key`、`command`、`when`、`enabled`、`priority` 和可选的 `args` 字段。例如，`{"key":"alt+double_left","command":"clip.open_piano","when":"mouseTarget == midi_clip && tool == select"}` 要求使用选择工具，按住 Alt 双击 MIDI 片段。冲突规则见[鼠标动作](studio.zh.md)，目标名称见[出厂绑定](../assets/mouse.json)。省略列表会加载默认设置。显式写入 `[]` 后，重启仍为空。
+
 引擎运行期间，如果设置文件失效或被删除，引擎会保留上一次有效的设置。请查看 `result.settings_error`，在 `result.settings_file` 指定的路径修复或恢复文件，等引擎重新加载后再修改设置。
 
 若要在不同会话中沿用同一份设置，可用 `--settings` 指定固定路径。例如，将第一个终端中的引擎启动命令换成下面这条。

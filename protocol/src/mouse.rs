@@ -1,0 +1,161 @@
+//! Contextual mouse actions use the same binding rows and expression language as keys.
+use crate::{
+    conditions,
+    keyboard::actions::{Binding, Keymap, Trigger},
+};
+use serde_json::Value;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Target {
+    MidiClip,
+    MediaClip,
+    EmptyLane,
+    EmptyRoll,
+    TrackName,
+    Parameter,
+    Divider,
+    Automation,
+    PianoKey,
+}
+
+use Target::*;
+
+/// The target owns the geometry, object identity and implementation of its local action.
+pub const CATALOG: &[(Target, &str, &str, &str)] = &[
+    (
+        MidiClip,
+        "midi_clip",
+        "clip.open_piano",
+        "Open MIDI clip in piano roll",
+    ),
+    (
+        MediaClip,
+        "media_clip",
+        "clip.open_media",
+        "Open media clip editor",
+    ),
+    (
+        EmptyLane,
+        "empty_lane",
+        "clip.create_at_pointer",
+        "Create clip at pointer",
+    ),
+    (
+        EmptyRoll,
+        "empty_roll",
+        "note.create_at_pointer",
+        "Create note at pointer",
+    ),
+    (TrackName, "track_name", "track.rename", "Rename track"),
+    (Parameter, "parameter", "parameter.reset", "Reset parameter"),
+    (Divider, "divider", "divider.reset", "Reset divider"),
+    (
+        Automation,
+        "automation",
+        "automation.add_point",
+        "Add automation point",
+    ),
+    (
+        PianoKey,
+        "piano_key",
+        "piano.select_pitch",
+        "Select notes of this pitch",
+    ),
+];
+
+impl Target {
+    pub fn id(self) -> &'static str {
+        CATALOG.iter().find(|row| row.0 == self).unwrap().1
+    }
+}
+
+pub fn local(command: &str) -> Option<Target> {
+    CATALOG.iter().find(|row| row.2 == command).map(|row| row.0)
+}
+
+pub fn defaults() -> Keymap {
+    serde_json::from_str(include_str!("../../assets/mouse.json")).expect("Invalid mouse bindings")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub struct Modifiers {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Gesture {
+    pub modifiers: Modifiers,
+    pub double: bool,
+}
+
+pub fn parse(key: &str) -> Option<Gesture> {
+    let mut modifiers = Modifiers::default();
+    let mut double = None;
+    for part in key.trim().split('+') {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "cmd" | "control" if !modifiers.ctrl => modifiers.ctrl = true,
+            "shift" if !modifiers.shift => modifiers.shift = true,
+            "alt" if !modifiers.alt => modifiers.alt = true,
+            "left" if double.is_none() => double = Some(false),
+            "double_left" if double.is_none() => double = Some(true),
+            _ => return None,
+        }
+    }
+    Some(Gesture {
+        modifiers,
+        double: double?,
+    })
+}
+
+/// Single and double clicks compete for the same first click. Resolve the winner
+/// before counting clicks, so a double cannot perform two different edits.
+pub fn resolve<'a>(
+    bindings: &'a Keymap,
+    view: &Value,
+    target: Target,
+    modifiers: Modifiers,
+    mut available: impl FnMut(&Binding, &Value) -> bool,
+) -> Option<(&'a Binding, Gesture)> {
+    if view["windowFocus"] != true
+        || view["textInputFocus"] != false
+        || view["terminalFocus"] != false
+    {
+        return None;
+    }
+    let mut context = Value::Object(
+        conditions::KEYS
+            .iter()
+            .filter_map(|&key| view.get(key).map(|v| (key.to_owned(), v.clone())))
+            .collect(),
+    );
+    context["mouseTarget"] = Value::from(target.id());
+    bindings
+        .iter()
+        .filter_map(|b| {
+            let gesture = parse(&b.key)?;
+            if !b.enabled
+                || b.trigger != Trigger::Press
+                || b.physical
+                || b.tap_hold.is_some()
+                || gesture.modifiers != modifiers
+                || conditions::evaluate(&b.when, &context) != Ok(true)
+            {
+                return None;
+            }
+            let eligible = match local(&b.command) {
+                Some(owner) => {
+                    target == owner
+                        && (b.args.is_null()
+                            || b.args.as_object().is_some_and(|obj| obj.is_empty()))
+                }
+                None => available(b, &context),
+            };
+            eligible.then_some((b, gesture))
+        })
+        .max_by_key(|(b, _)| b.priority)
+}

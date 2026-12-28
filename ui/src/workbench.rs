@@ -59,11 +59,12 @@ impl Studio {
             view["snap"] = json!(self.desktop.curves.snapping());
         }
         tap_tempo::remember_press(ctx, &view);
-        let mut result = if self.settings.open
+        let blocked = self.settings.open
             || self.file_action.is_some()
             || self.offline.is_some()
-            || self.panel_editor.open
-        {
+            || self.panel_editor.open;
+        mouse::prepare(ctx, &self.desktop, &self.extensions, &view, blocked);
+        let mut result = if blocked {
             self.extensions.clear_pending();
             if self.settings.open && ctx.input(|i| i.focused && !i.viewport().close_requested()) {
                 self.extensions.keyboard.suspend(window);

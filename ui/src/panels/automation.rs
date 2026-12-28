@@ -85,15 +85,15 @@ pub(super) fn inspector(
                 .on_hover_text(&address);
         });
         ui.data_mut(|d| d.insert_temp(lane, write));
-        chart(ui, track, key, end, beat, &mut selected);
+        let add = chart(ui, track, key, end, beat, &mut selected);
         if write {
             request = record(ui, lane, doc.revision, &address, key, beat, value);
         }
         let occupied = points.iter().any(|p| BeatRange::same_beat(p.beat, beat));
-        if ui
+        let at_playhead = ui
             .add_enabled(!occupied, Button::new(t("Add point at playhead")))
-            .clicked()
-        {
+            .clicked();
+        if let Some((beat, value)) = add.or_else(|| at_playhead.then_some((beat, value))) {
             request = Some(json!({
                 "op":"edit_automation","revision":doc.revision,"address":address,
                 "action":"add","beat":beat,"value":value
@@ -143,7 +143,14 @@ fn record(
     None
 }
 
-fn chart(ui: &mut Ui, track: &Track, key: Parameter, end: f64, beat: f64, selected: &mut String) {
+fn chart(
+    ui: &mut Ui,
+    track: &Track,
+    key: Parameter,
+    end: f64,
+    beat: f64,
+    selected: &mut String,
+) -> Option<(f64, f64)> {
     let range = key.range().unwrap();
     let points = key.points(track);
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 62.), Sense::click());
@@ -202,6 +209,29 @@ fn chart(ui: &mut Ui, track: &Track, key: Parameter, end: f64, beat: f64, select
             },
         );
     }
+    let pos = response
+        .interact_pointer_pos()
+        .filter(|_| response.clicked())?;
+    if !rect.is_positive()
+        || !rect.contains(pos)
+        || points
+            .iter()
+            .any(|p| xy(p.beat, p.value).distance(pos) <= 4.)
+    {
+        return None;
+    }
+    let at = end * f64::from((pos.x - rect.left()) / rect.width());
+    let value = range.start()
+        + (range.end() - range.start()) * f64::from((rect.bottom() - pos.y) / rect.height());
+    let address = key.address(&track.id);
+    (!points.iter().any(|p| BeatRange::same_beat(p.beat, at))
+        && crate::mouse::hit(
+            &response,
+            crate::mouse::Target::Automation,
+            &address,
+            json!({"track":track.id,"address":address,"beat":at,"value":value}),
+        ))
+    .then_some((at, value))
 }
 
 fn point_editor(
