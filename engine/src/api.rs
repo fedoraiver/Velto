@@ -163,6 +163,10 @@ pub enum Command {
         description = "Send live notes or controls without editing the project. Supply source, window, trigger_id, channel and either target or targets. Use note_on with note or chord with notes, both with velocity. Use cc with controller, value and optional release_value, program_change with program, pitch_bend or aftertouch with value, or sustain. Release with note_off using the original source, window and trigger_id. Panic takes source and an optional window."
     )]
     MidiInput(MidiInput),
+    #[schemars(
+        description = "Record internal MIDI notes. Start with project_id, revision, beat and targets on a persistent MIDI connection. Status reads this connection's take. Stop with take_id and the original project_id and revision to commit once, or cancel with take_id. Commit accepts a complete timestamped event list and duration time_us instead of a live take."
+    )]
+    MidiRecording(crate::model::live::MidiRecording),
     #[schemars(description = "Get the current app settings.")]
     GetSettings {},
     #[schemars(

@@ -19,13 +19,18 @@ pub fn serve(port: u16) -> io::Result<()> {
     Ok(())
 }
 
+fn uses_midi_connection(request: &Value) -> bool {
+    matches!(
+        request["op"].as_str(),
+        Some("midi_input" | "midi_recording")
+    ) || (request["op"] == "execute_action"
+        && request["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("midi.")))
+}
+
 fn forward(port: u16, midi: &mut Option<Client>, request: Value) -> Value {
-    if request["op"] != "midi_input"
-        && !(request["op"] == "execute_action"
-            && request["id"]
-                .as_str()
-                .is_some_and(|id| id.starts_with("midi.")))
-    {
+    if !uses_midi_connection(&request) {
         return super::forward(port, request, "mcp");
     }
     // The engine owns notes by socket. Keep one for this stdio session,
@@ -154,6 +159,26 @@ fn reply(line: &[u8], send: impl FnOnce(Value) -> Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_tools_use_the_live_input_connection() {
+        for name in [
+            "midi_recording",
+            "midi.recording",
+            "midi_input",
+            "midi.note_off",
+            "status",
+        ] {
+            let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":name,"arguments":{}}});
+            let response = reply(call.to_string().as_bytes(), |request| {
+                assert_eq!(uses_midi_connection(&request), name != "status");
+                json!({"ok":true})
+            })
+            .unwrap();
+            assert_eq!(response["result"]["isError"], false);
+        }
+    }
 
     #[test]
     fn lists_only_engine_descriptors() {

@@ -209,6 +209,12 @@ class Midi(Snapshot):
         """Cancel a pending or active note from an earlier run of this action."""
         self._actions.invoke("midi.cancel", schedule=schedule)
 
+    def record(self, project_id, targets, events, *, beat, duration_us, overlap="merge"):
+        """Commit timestamped messages at the invocation revision without auditioning."""
+        self._actions.invoke("midi.recording", action="commit", project_id=project_id,
+                             targets=targets, events=events, beat=beat,
+                             time_us=duration_us, overlap=overlap)
+
 
 class UI(Snapshot):
     __slots__ = ("_actions",)

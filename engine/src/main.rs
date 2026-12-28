@@ -104,8 +104,10 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>, id: u64) {
                     // A held key or a long rest needs no sync traffic. The
                     // loopback socket still reports close and process exit.
                     if !live
-                        && (matches!(&request, api::Command::MidiInput(_))
-                            || matches!(&request, api::Command::ExecuteAction { id, .. } if id.starts_with("midi.")))
+                        && (matches!(
+                            &request,
+                            api::Command::MidiInput(_) | api::Command::MidiRecording(_)
+                        ) || matches!(&request, api::Command::ExecuteAction { id, .. } if id.starts_with("midi.")))
                     {
                         live = ws.get_mut().set_read_timeout(None).is_ok();
                     }

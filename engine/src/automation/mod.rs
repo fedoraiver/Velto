@@ -59,6 +59,7 @@ pub(super) fn capabilities() -> Value {
     "keyboard":{"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind"],
         "read":"ui.read","activate":"ui.write","persist":"keyboard.write"},
     "midi":{"actions":["midi.play_note","midi.cancel"],"permission":"midi.write","clock":"time_us",
+        "recording":{"action":"midi.recording","script_actions":["commit"],"overlap":["merge","replace"]},
         "max_notes":timed_midi::LIMIT,"max_delay_ms":timed_midi::MAX_MS,"max_duration_ms":timed_midi::MAX_MS},
     "piano_overlay":{"action":"ui.piano_overlay","permission":"ui.write","max_marks":crate::model::MAX_PIANO_MARKS},
     "limits":{"page":500,"edits":8192,"events":events::HISTORY,"event_reads":scripts::events::MAX_READS,
@@ -250,6 +251,7 @@ impl Session {
             context::condition(&ctx, info["when"].as_str().unwrap())?;
             return self.tap_tempo(cause, &trigger, &arguments, revision);
         }
+        let supplied_revision = revision;
         let revision = self.doc.revision;
         if info["handler"] == "keyboard" {
             return self.keyboard_actions(
@@ -286,7 +288,16 @@ impl Session {
                     request["window"] = json!(trigger.window);
                 }
             }
-            if info["inputSchema"]["properties"].get("revision").is_some()
+            if op == "midi_recording" {
+                if matches!(
+                    request["action"].as_str(),
+                    Some("start" | "stop" | "commit")
+                ) && request.get("revision").is_none()
+                    && let Some(base) = supplied_revision
+                {
+                    request["revision"] = json!(base);
+                }
+            } else if info["inputSchema"]["properties"].get("revision").is_some()
                 && request.get("revision").is_none()
             {
                 request["revision"] = json!(revision);
@@ -496,6 +507,34 @@ impl Session {
                     let target = self.automation.describe(action, t.cause.source == "mcp")?;
                     let op = target["handler"].as_str().ok_or_else(denied)?;
                     match op {
+                        "midi_recording" => {
+                            if arguments["action"] != "commit"
+                                || !target["permissions"]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .all(|p| has(&t.info, p.as_str().unwrap()))
+                            {
+                                return Err(denied());
+                            }
+                            if t.status["preview"] == true || calls.len() != 1 || !edits.is_empty()
+                            {
+                                return Err(invalid(
+                                    "Commit a MIDI take separately from previews, edits and other actions.",
+                                ));
+                            }
+                            let mut request =
+                                crate::model::command(op, arguments.clone()).map_err(invalid)?;
+                            if request.get("revision").is_some_and(|r| r != revision) {
+                                return Err(super::conflict());
+                            }
+                            request["revision"] = json!(revision);
+                            let cmd = serde_json::from_value(request)
+                                .map_err(|e| invalid(e.to_string()))?;
+                            let result = self.command_events(cmd, &t.cause)?;
+                            t.status["recorded"] = result["recorded"].clone();
+                            return Ok(());
+                        }
                         "save_template" | "new_from_template" => {
                             if !target["permissions"]
                                 .as_array()

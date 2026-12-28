@@ -61,6 +61,7 @@ impl Scheduled {
         // Network sources cannot contain control characters.
         MidiInput {
             action: MidiAction::NoteOn,
+            time_us: None,
             source: "\0timed".into(),
             window: None,
             trigger_id: Some(self.id.to_string()),

@@ -8,6 +8,8 @@ mod files;
 mod midi;
 #[path = "session/midi_input.rs"]
 mod midi_input;
+#[path = "session/recording.rs"]
+mod recording;
 #[path = "templates.rs"]
 mod templates;
 #[path = "session/time_map.rs"]
@@ -63,6 +65,7 @@ pub struct Session {
     state: Status,
     audio: Option<Audio>,
     pending_midi: crate::audio::live::Input,
+    recordings: recording::Recordings,
     connection: Option<u64>,
     undo: Vec<String>,
     redo: Vec<String>,
@@ -94,6 +97,7 @@ impl Session {
             state: Status::default(),
             audio: None,
             pending_midi: Default::default(),
+            recordings: Default::default(),
             connection: None,
             undo: vec![],
             redo: vec![],
@@ -127,6 +131,7 @@ impl Session {
         }
     }
     fn external(&mut self, update: Result<String, String>) {
+        self.recordings.clear();
         self.undo.clear();
         self.redo.clear();
         self.doc.revision += 1;
@@ -146,6 +151,7 @@ impl Session {
         }
     }
     fn install(&mut self, p: Project) {
+        self.recordings.clear();
         self.pending_midi.reconcile(&p);
         self.doc.error = None;
         self.clamp_region(p.beats());
@@ -441,6 +447,7 @@ impl Session {
             ImportMidi { revision, path } => self.import_midi(revision, &path)?,
             ExportMidi { path } => self.export_midi(&path)?,
             MidiInput(input) => return self.midi_input(input),
+            MidiRecording(request) => return self.midi_recording(request),
             GetSettings {} => return Ok(self.settings.describe()),
             OpenProject { revision, path } => {
                 self.project_file(revision, path, files::Action::Open)?

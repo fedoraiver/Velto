@@ -102,14 +102,20 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "get_settings"
                 | "set_settings"
                 | "transaction"
+                | "midi_recording"
                 | "preview_transaction"
                 | "query"
                 | "get_context"
         ) {
             continue;
         }
-        let id = format!("velto.{op}");
+        let id = if op == "midi_recording" {
+            "midi.recording".to_owned()
+        } else {
+            format!("velto.{op}")
+        };
         let (category, permission, undo) = match op {
+            "midi_recording" => ("MIDI", "project.write", "single_on_commit"),
             "play" | "pause" | "stop" | "loop" | "seek" | "select" | "set_transport" => {
                 ("Transport", "transport.write", "session")
             }
@@ -131,6 +137,7 @@ pub(in crate::session) fn builtin() -> Catalog {
             _ => ("Read", "project.read", "none"),
         };
         let permissions = match op {
+            "midi_recording" => vec![permission, "midi.write", "actions.invoke"],
             "save_template" => vec![permission, "project.read"],
             "new_from_template" => vec![permission, "templates.read"],
             _ => vec![permission],

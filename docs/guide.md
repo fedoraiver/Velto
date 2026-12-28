@@ -185,7 +185,8 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `retry_export` | `job, path?, priority?` | Retry a failed or cancelled job using the same ID, snapshot and range. |
 | `import_midi` | `revision, path` | Replace the current project text with imported MIDI notes. One undo step restores the previous version. |
 | `export_midi` | `path` | Write all tracks to a new Standard MIDI File. |
-| `midi_input` | `action, source, window?, trigger_id?, target?, targets?, channel?, note?, notes?, velocity?, controller?, value?, release_value?, program?` | Send live notes and controls on this connection. Required fields depend on the action. |
+| `midi_input` | `action, source, window?, trigger_id?, target?, targets?, channel?, note?, notes?, velocity?, controller?, value?, release_value?, program?, time_us?` | Send live notes and controls on this connection. Required fields depend on the action. |
+| `midi_recording` | `action, project_id?, revision?, targets?, beat?, overlap?, take_id?, time_us?, events?` | [Record MIDI](midi-recording.md) on explicitly armed placements. Stop or commit saves the take in one undo step. |
 
 In `get`, `sync`, `get_settings`, and `set_settings`, `result.settings.language` is the current language and `result.settings_error` is `null` when the settings file loaded successfully.
 

@@ -1,0 +1,13 @@
+{
+  "Record MIDI": "录制 MIDI",
+  "Recording MIDI": "正在录制 MIDI",
+  "Stop and save": "停止并保存",
+  "Select a clip to record MIDI.": "请选择要录制 MIDI 的片段。",
+  "Beat": "拍位置",
+  "Only notes routed to armed tracks are saved.": "仅保存发送到待录轨道的音符。",
+  "Arm more tracks": "选择其他待录轨道",
+  "Start and keep existing notes": "开始录制，保留原音符",
+  "Start and replace same-pitch overlaps": "开始录制，替换重叠的同音高音符",
+  "Notes recorded": "已录制音符数",
+  "Project changed. MIDI take discarded.": "工程已更改，已丢弃本次 MIDI 录制。"
+}

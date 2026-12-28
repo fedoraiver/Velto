@@ -185,7 +185,8 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `retry_export` | `job, path?, priority?` | 重试失败或已取消的任务，沿用原 ID、快照和范围 |
 | `import_midi` | `revision, path` | 用导入的 MIDI 音符替换当前工程文本，可通过一次撤销恢复原版本 |
 | `export_midi` | `path` | 将所有轨道写入新的标准 MIDI 文件 |
-| `midi_input` | `action, source, window?, trigger_id?, target?, targets?, channel?, note?, notes?, velocity?, controller?, value?, release_value?, program?` | 在当前连接上发送实时音符和控制消息，必填字段取决于操作类型 |
+| `midi_input` | `action, source, window?, trigger_id?, target?, targets?, channel?, note?, notes?, velocity?, controller?, value?, release_value?, program?, time_us?` | 在当前连接上发送实时音符和控制消息，必填字段取决于操作类型 |
+| `midi_recording` | `action, project_id?, revision?, targets?, beat?, overlap?, take_id?, time_us?, events?` | 在明确选定的片段实例中[录制 MIDI](midi-recording.zh.md)。停止录制或提交时一次保存，撤销一步即可还原 |
 
 在 `get`、`sync`、`get_settings` 和 `set_settings` 的返回值中，`result.settings.language` 给出当前语言，设置文件加载成功时 `result.settings_error` 为 `null`。
 

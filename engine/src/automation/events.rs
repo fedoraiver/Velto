@@ -346,6 +346,7 @@ impl Session {
             SetTempo { .. } => "set_tempo",
             EditTimeMap { .. } => "edit_time_map",
             Transaction { .. } => "transaction",
+            MidiRecording(_) => "midi_recording",
             Apply { .. } => "apply",
             Replace { .. } => "replace",
             Undo { .. } => "undo",

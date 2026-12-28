@@ -1,4 +1,4 @@
-//! Live performance is scoped to the transport connection and never saved.
+//! Only successful input on an explicitly armed connection reaches its take.
 #[cfg(test)]
 #[path = "midi_input/connections.rs"]
 mod connections;
@@ -52,6 +52,7 @@ impl Session {
         Ok(())
     }
     pub(crate) fn disconnect(&mut self, connection: u64) {
+        self.recordings.disconnect(connection);
         self.automation.forget_windows(connection);
         self.live_input()
             .release(|h| h.connection == connection && !h.input.source.starts_with('\0'));
@@ -62,16 +63,19 @@ impl Session {
             .connection
             .ok_or_else(|| invalid("Live input requires a connection."))?;
         input.validate().map_err(invalid)?;
+        let now = self.midi_time_us();
         if input.action == MidiAction::Panic {
             let released = self.live_input().release(|h| {
                 h.connection == connection
                     && h.input.source == input.source
                     && (input.window.is_none() || input.window == h.input.window)
             });
+            self.recordings.input(connection, &input, now);
             return Ok(json!({"released":released}));
         }
         if input.action == MidiAction::NoteOff {
             let released = self.live_input().lift(connection, &input);
+            self.recordings.input(connection, &input, now);
             return Ok(json!({"released":released}));
         }
         if let Some(original) = self.live_input().repeated(connection, &input) {
@@ -109,6 +113,7 @@ impl Session {
         self.live_input()
             .press(connection, &input, &targets)
             .map_err(|message| ("busy", message.to_owned()))?;
+        self.recordings.input(connection, &input, now);
         Ok(started(&input, false))
     }
 }

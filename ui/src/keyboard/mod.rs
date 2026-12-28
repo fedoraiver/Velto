@@ -4,6 +4,7 @@ mod editor;
 mod gestures;
 use velto_protocol::keyboard::{self as model, mapping};
 mod output;
+mod recording;
 #[cfg(test)]
 mod tests;
 

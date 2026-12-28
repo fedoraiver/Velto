@@ -42,7 +42,7 @@ pub(in super::super) fn descriptors(tool: &Value) -> Vec<Value> {
                 required.extend(["window", "trigger_id"]);
             }
             properties.retain(|k, _| {
-                matches!(k.as_str(), "source" | "window")
+                matches!(k.as_str(), "source" | "window" | "time_us")
                     || (action != Panic && k == "trigger_id")
                     || (attack && matches!(k.as_str(), "channel" | "target" | "targets"))
                     || action.fields().contains(&k.as_str())
@@ -67,6 +67,7 @@ pub(in super::super) fn descriptors(tool: &Value) -> Vec<Value> {
                 matches!(
                     k.as_str(),
                     "action"
+                        | "time_us"
                         | "source"
                         | "window"
                         | "trigger_id"
