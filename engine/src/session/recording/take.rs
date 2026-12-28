@@ -67,7 +67,7 @@ impl Take {
         let origin = time_us.unwrap_or(now);
         Ok(Self {
             id: 0,
-            project_id: doc.file.clone(),
+            project_id: project.id.clone(),
             revision: doc.revision,
             beat,
             overlap,

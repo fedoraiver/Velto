@@ -47,7 +47,7 @@ fn ok(s: &mut Session, id: u64, request: Value) -> Value {
 }
 
 fn start(s: &Session) -> Value {
-    json!({"op":"midi_recording","action":"start","project_id":s.doc.file,
+    json!({"op":"midi_recording","action":"start","project_id":s.project().unwrap().id,
         "revision":s.doc.revision,"beat":0,"time_us":100,
         "targets":[{"track":"keys","clip_uid":"keys:first"},{"track":"pad","clip_uid":"pad:pad1"}]})
 }
@@ -217,7 +217,7 @@ fn stale_base_wrong_object_and_disk_race_never_commit() {
     let (_dir, mut s) = fixture();
     let start = start(&s);
     for (key, bad, code) in [
-        ("project_id", json!("elsewhere"), "conflict"),
+        ("project_id", json!(s.doc.file), "conflict"),
         ("revision", json!(0), "conflict"),
         (
             "targets",

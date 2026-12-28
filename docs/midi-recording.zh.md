@@ -17,7 +17,7 @@
 
 | 操作 | 字段和结果 |
 | --- | --- |
-| `start` | 传入从 `get_context.project.id` 或 `get.document.file` 读取的 `project_id`、对应的 `revision`、工程拍位 `beat` 和 `targets`。每个目标包含互不重复的轨道 ID `track` 和覆盖该拍位的片段实例标识 `clip_uid`。响应包含 `take_id` 和 `started_us`。 |
+| `start` | 传入从 `get_context.project.id` 或 `get.document.project.id` 读取的 `project_id`、对应的 `revision`、工程拍位 `beat` 和 `targets`。每个目标包含互不重复的轨道 ID `track` 和覆盖该拍位的片段实例标识 `clip_uid`。响应包含 `take_id` 和 `started_us`。 |
 | `status` | 不传其他字段。返回 `active`，录制中还会返回本次录制信息、目标、音符计数和采集错误。 |
 | `stop` | 传入 `take_id` 和开始时的 `project_id`、`revision`。返回 `recorded`、`changed` 和操作后的 `revision`。 |
 | `cancel` | 除操作名外只传 `take_id`。不会编辑工程。 |

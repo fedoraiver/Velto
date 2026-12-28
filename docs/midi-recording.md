@@ -17,7 +17,7 @@ Discover `midi_recording` through `describe` or `midi.recording` through `descri
 
 | Action | Fields and result |
 | --- | --- |
-| `start` | Supply `project_id` from `get_context.project.id` or `get.document.file`, the matching `revision`, a project `beat` and `targets`. Each target pairs a distinct `track` ID with a `clip_uid` containing that beat. The reply includes `take_id` and `started_us`. |
+| `start` | Supply `project_id` from `get_context.project.id` or `get.document.project.id`, the matching `revision`, a project `beat` and `targets`. Each target pairs a distinct `track` ID with a `clip_uid` containing that beat. The reply includes `take_id` and `started_us`. |
 | `status` | No other fields. Returns `active` and, when active, the take, destinations, note count and any capture error. |
 | `stop` | Supply `take_id`, the original `project_id` and `revision`. Returns `recorded`, `changed` and the resulting `revision`. |
 | `cancel` | Supply only `take_id` with the action. No project edit. |

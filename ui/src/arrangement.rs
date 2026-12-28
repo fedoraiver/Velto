@@ -2,7 +2,7 @@
 mod marquee;
 mod piano;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod timeline;
 
 use crate::{Action, actions::Hints, theme::Theme, tr};

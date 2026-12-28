@@ -38,7 +38,7 @@ impl Recordings {
 impl Session {
     fn recording_base(&self, project_id: &str, revision: u64) -> Outcome<()> {
         self.check(revision)?;
-        if project_id != self.doc.file {
+        if project_id != self.project()?.id {
             return Err(conflict());
         }
         if let Some(error) = &self.doc.error {

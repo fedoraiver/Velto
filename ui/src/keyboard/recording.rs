@@ -12,6 +12,7 @@ pub(super) struct Controls {
 struct Active {
     epoch: u64,
     started: Instant,
+    project_id: String,
     revision: u64,
     label: String,
     id: Option<u64>,
@@ -54,23 +55,25 @@ impl Output {
         targets: Vec<Value>,
         overlap: Overlap,
     ) {
+        let Some(project) = &doc.project else { return };
         let epoch = self.epoch();
         self.recording.saved = None;
         self.recording.active = Some(Active {
             epoch,
             started: Instant::now(),
+            project_id: project.id.clone(),
             revision: doc.revision,
             label,
             id: None,
         });
         if !self.send(epoch, json!({"op":"midi_recording","action":"start",
-            "project_id":doc.file,"revision":doc.revision,"beat":beat,"targets":targets,"overlap":overlap}))
+            "project_id":project.id,"revision":doc.revision,"beat":beat,"targets":targets,"overlap":overlap}))
         {
             self.recording.active = None;
         }
     }
 
-    fn end_take(&mut self, doc: &Document, cancel: bool) {
+    fn end_take(&mut self, cancel: bool) {
         let Some(active) = &self.recording.active else {
             return;
         };
@@ -79,7 +82,7 @@ impl Output {
             json!({"op":"midi_recording","action":"cancel","take_id":id})
         } else {
             json!({"op":"midi_recording","action":"stop","take_id":id,
-                "project_id":doc.file,"revision":active.revision})
+                "project_id":active.project_id,"revision":active.revision})
         };
         self.send(active.epoch, message);
         self.recording.active = None;
@@ -105,13 +108,13 @@ impl Keyboard {
                 .add_enabled(ready, egui::Button::new(tr(zh, "Stop and save")).small())
                 .clicked()
             {
-                out.end_take(doc, false);
+                out.end_take(false);
             }
             if ui
                 .add_enabled(ready, egui::Button::new(tr(zh, "Cancel")).small())
                 .clicked()
             {
-                out.end_take(doc, true);
+                out.end_take(true);
             }
             return;
         }
@@ -211,7 +214,7 @@ mod tests {
         let doc = Document {
             file: "take.velto".into(),
             revision: 12,
-            project: None,
+            project: crate::arrangement::tests::document().0.project,
             source: String::new(),
             error: None,
         };
@@ -221,7 +224,8 @@ mod tests {
         let origin = out.recording.active.as_ref().unwrap().started;
         assert_eq!(start["targets"], json!(targets));
         assert_eq!(start["revision"], 12);
-        assert_eq!(start["project_id"], doc.file);
+        assert_eq!(start["project_id"], doc.project.as_ref().unwrap().id);
+        assert_ne!(start["project_id"], doc.file);
         assert_eq!(start["overlap"], "merge");
         assert_eq!(start["action"], "start");
         let mut synthetic = json!({"action":"note_on"});
@@ -248,7 +252,7 @@ mod tests {
             )
             .unwrap();
         sender.panic("main");
-        sender.output.as_mut().unwrap().end_take(&doc, false);
+        sender.output.as_mut().unwrap().end_take(false);
         for action in ["note_on", "panic", "stop"] {
             let (packet_epoch, sent, message) = rx.recv().unwrap();
             assert_eq!(packet_epoch, epoch);
@@ -259,6 +263,7 @@ mod tests {
             );
             if action == "stop" {
                 assert_eq!(message["take_id"], 37);
+                assert_eq!(message["project_id"], start["project_id"]);
                 assert_eq!(message["revision"], 12);
             }
         }
@@ -272,7 +277,7 @@ mod tests {
         let doc = Document {
             file: "p".into(),
             revision: 7,
-            project: None,
+            project: crate::arrangement::tests::document().0.project,
             source: String::new(),
             error: None,
         };
@@ -287,7 +292,7 @@ mod tests {
             assert_eq!(rx.recv().unwrap().2["overlap"], "replace");
             out.recording.receive(json!({"active":true,"take_id":88}));
             if cancel {
-                out.end_take(&doc, true);
+                out.end_take(true);
                 assert_eq!(
                     rx.recv().unwrap().2,
                     json!({"op":"midi_recording","action":"cancel","take_id":88})

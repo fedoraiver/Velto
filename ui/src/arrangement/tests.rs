@@ -2,7 +2,7 @@
 use super::*;
 use velto_protocol::{Note, Sound};
 
-fn document() -> (Document, Status) {
+pub(crate) fn document() -> (Document, Status) {
     let track = Track {
         id: "keys".into(),
         name: "Keys".into(),
