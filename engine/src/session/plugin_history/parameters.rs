@@ -3,7 +3,7 @@
 use super::{Outcome, Session, Snapshot, Target, invalid};
 use crate::{
     api::Command,
-    model::parameters::{Definition, ParameterValue, Provider},
+    model::parameters::{Definition, Kind, ParameterValue, Provider},
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -100,9 +100,19 @@ impl Binding {
             field.writable &= field.readable && field.undoable;
             field.undoable &= field.writable;
             field.realtime = false;
-            field.automatable = false;
             if !field.readable {
                 continue;
+            }
+            if field.kind == Kind::Integer {
+                field.step.get_or_insert(1.);
+            }
+            if let Some(step) = field.step
+                && (!step.is_finite()
+                    || step <= 0.
+                    || !matches!(field.kind, Kind::Scalar | Kind::Integer)
+                    || field.kind == Kind::Integer && step.fract() != 0.)
+            {
+                return Err(invalid("Invalid plugin parameter step."));
             }
             let name = field.key.clone();
             match chosen.get(&name) {
@@ -135,6 +145,10 @@ impl Binding {
             Some(json!(value)),
         );
         let reg = self.registration.as_ref();
+        // A controller's advertised automation flag is not an engine grant.
+        row["declared_automatable"] = json!(field.automatable);
+        row["automatable"] = json!(false);
+        row["step"] = json!(field.step);
         row["instance_id"] = json!(instance);
         row["plugin_id"] = json!(self.plugin_id);
         row["state_version"] = json!(self.state_version);
