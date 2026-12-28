@@ -83,6 +83,16 @@ Call `listPluginHosts()` to read [host status](plugin-host.md). Check `busy` and
 
 For offline parameters, use `query("parameters", { filter: { instance_id: "fx" } })`. Check each row's `type`, `writable` and constraints before editing. Use its `plugin:<instance>:<key>` address with `getParameter` or `setParameter` without a beat. A curve value contains ordered `{ id, x, y }` points.
 
+## Record takes and read media pages
+
+Use one connected client for the life of a take. Read `client.get()` for the current project ID, revision and selected input. Start with `client.midiRecording({ action: "start", project_id, revision, targets, count_in_beats: 2, follow_transport: true })` to follow the shared playhead. Each target names a track and its placement UID. Omit `beat` and timestamps in this mode. For an independent clock, supply `beat` and omit `follow_transport`. Send live messages through `midiInput`. Live input can sound or control an approved output.
+
+Check `midiRecording({ action: "status" })` for `active`. While active, `waiting` means playback has not started or is paused. Check `count_in_remaining` before playing. When `ready` is true, save with `{ action: "stop", project_id, revision, take_id }` using the original revision, or discard with `{ action: "cancel", take_id }`. For a batch without live input, use [MIDI commit](midi-recording.md) with an optional half-open `loop_range` in beats. Both total and event microseconds include the count-in.
+
+For [audio takes](devices.md), first check `audioRecording({ action: "status" })` and the local input grants. Explicitly arm the selected input with `setAudioInput({ armed: true, input, track })`. Supply `{ action: "start", project_id, revision, input, track, beat, count_in_beats }` to `audioRecording`. The count-in is 0 to 32 beats for both kinds of take. Use the returned string `take_id` with `stop` and the original revision, or use `cancel` with just the ID. Disarm with `setAudioInput({ armed: false })` when finished.
+
+Use `readMediaPeaks(revision, { clip_uid, start, end, columns, media_generation })` to read a visible interval in project beats. Take both guards from the same `get()`. Keep them and the interval fixed while passing each non-null `next_offset` as `offset`. A page contains up to 1,024 signed minimum/maximum pairs. On conflict, discard earlier pages and refresh both guards. Unprepared media returns an empty page with `prepared: false`. Reading never loads a file.
+
 ## Import a shared curve
 
 Pass inline text, a permitted file path or numeric pairs to `previewCurveImport`. For [PNG outlines](curve-io.md), supply `input: { format: "png", path: "profile.png" }` and optionally set `options.png` to select an alpha threshold, RGB color, tolerance or the largest contour. PNG is file input only. Project time uses beats. The following example maps the same shape to two controllers on the `keys` track of a Sketch copy. It only previews the changes.

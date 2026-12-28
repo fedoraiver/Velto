@@ -83,6 +83,16 @@ if (preview.changed) {
 
 要查询离线参数，可使用 `query("parameters", { filter: { instance_id: "fx" } })`。编辑前请核对各行的 `type`、`writable` 和取值限制。将该行的 `plugin:<instance>:<key>` 地址传给 `getParameter` 或 `setParameter`，不要传入拍位。曲线值由按顺序排列的 `{ id, x, y }` 点组成。
 
+## 录制与分页读取素材
+
+一遍录制从头到尾使用同一条连接。通过 `client.get()` 读取工程 ID、修订号和已选输入。要跟随共享播放头，可调用 `client.midiRecording({ action: "start", project_id, revision, targets, count_in_beats: 2, follow_transport: true })`。每个目标指定轨道和片段实例 UID。此模式下省略 `beat` 和时间戳。要使用独立时钟，传入 `beat` 并省略 `follow_transport`。通过 `midiInput` 发送实时消息。实时输入可能发声或控制已授权的输出。
+
+通过 `midiRecording({ action: "status" })` 检查 `active`。录制期间，`waiting` 表示播放尚未开始或已暂停。演奏前查看 `count_in_remaining`。当 `ready` 为真时，用原修订号和 `{ action: "stop", project_id, revision, take_id }` 保存，或用 `{ action: "cancel", take_id }` 丢弃。不需要实时输入时，可[批量提交 MIDI](midi-recording.zh.md)，可选的 `loop_range` 是以拍为单位的左闭右开区间。总时长和各事件时间均以微秒计，包含预备拍。
+
+要[录制音频](devices.zh.md)，先检查 `audioRecording({ action: "status" })` 和本机输入授权。用 `setAudioInput({ armed: true, input, track })` 明确准备已选输入。向 `audioRecording` 传入 `{ action: "start", project_id, revision, input, track, beat, count_in_beats }`。两种录制均可设置 0 到 32 拍的预备拍。保存时向 `stop` 传入返回的字符串 `take_id` 和原修订号，取消时向 `cancel` 只传该 ID。结束后用 `setAudioInput({ armed: false })` 解除准备。
+
+用 `readMediaPeaks(revision, { clip_uid, start, end, columns, media_generation })` 按工程拍读取可见区间。修订号和素材加载版本取自同一次 `get()`。分页时保持两者及区间不变，将每个非空的 `next_offset` 作为下一页的 `offset`。每页最多包含 1,024 对有符号的最小值和最大值。出现冲突时丢弃已有页面，重新读取两个版本。未准备的素材返回空页和 `prepared: false`。读取操作不会加载文件。
+
 ## 导入共享曲线
 
 向 `previewCurveImport` 传入内联文本、允许访问的文件路径或数值对。要提取 [PNG 轮廓](curve-io.zh.md)，传入 `input: { format: "png", path: "profile.png" }`。可通过 `options.png` 设置透明度阈值、RGB 颜色、容差或只保留最大轮廓。PNG 仅支持文件输入。工程时间以拍为单位。下面的示例把同一条曲线映射到 Sketch 副本中 `keys` 轨道的两个控制器，仅预览改动。

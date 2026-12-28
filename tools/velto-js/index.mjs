@@ -183,6 +183,26 @@ class Client {
     return this.#request("check_media", { revision, id });
   }
 
+  readMediaPeaks(revision, options) {
+    return this.#request("read_media_peaks", { ...options, revision });
+  }
+
+  setAudioInput(options) {
+    return this.#request("set_audio_input", options);
+  }
+
+  audioRecording(request) {
+    return this.#request("audio_recording", request);
+  }
+
+  midiRecording(request) {
+    return this.#request("midi_recording", request);
+  }
+
+  midiInput(message) {
+    return this.#request("midi_input", message);
+  }
+
   prepareMedia(revision, options) {
     return this.#request("prepare_media", { ...options, revision });
   }

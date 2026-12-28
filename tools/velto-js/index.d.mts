@@ -48,7 +48,111 @@ export interface ExportJob {
   };
 }
 
+export interface AudioTake {
+  take_id: string;
+  revision: number;
+  track: string;
+  start: number;
+  end: number;
+  beat: number;
+  sample_rate: number;
+  frames: number;
+  count_in_beats: number;
+  count_in_remaining: number;
+  waiting: boolean;
+  ready: boolean;
+}
+
+export type AudioRecording =
+  | { action: "start"; project_id: string; revision: number; input: string; track: string;
+      beat: number; count_in_beats?: number; punch?: { start: number; end: number } }
+  | { action: "status" }
+  | { action: "stop"; take_id: string; revision: number }
+  | { action: "cancel"; take_id: string };
+
+interface AudioRecordingReply {
+  start: AudioTake;
+  status: { take: AudioTake | null; error: string | null; allowed: boolean; owns_input: boolean };
+  stop: Commit & { media_id: string; resource_id: string; resource_version: string;
+    sample_rate: number; path: string; frames: number };
+  cancel: { cancelled: true; take_id: string };
+}
+
+type MidiPress = { channel: number } &
+  ({ target: string; targets?: never } | { targets: readonly string[]; target?: never }) & (
+    | { action: "note_on"; note: number; velocity: number }
+    | { action: "chord"; notes: readonly number[]; velocity: number }
+    | { action: "cc"; controller: number; value: number; release_value?: number }
+    | { action: "program_change"; program: number }
+    | { action: "pitch_bend" | "aftertouch"; value: number }
+    | { action: "sustain" }
+  );
+export type MidiMessage = { source: string; time_us?: number } & (
+  | { action: "panic"; window?: string; trigger_id?: never }
+  | ({ window: string; trigger_id: string } & (
+      | { action: "note_off"; channel?: never; target?: never; targets?: never }
+      | MidiPress
+    ))
+);
+
+export interface MidiTake {
+  active: true;
+  take_id: number;
+  project_id: string;
+  revision: number;
+  beat: number;
+  targets: { track: string; clip_uid: string }[];
+  overlap: "merge" | "replace";
+  count_in_beats: number;
+  count_in_remaining: number;
+  current_beat: number;
+  waiting: boolean;
+  ready: boolean;
+  follow_transport: boolean;
+  input_port: string | null;
+  stream: number | null;
+  started_us: number;
+  notes: number;
+  controls: number;
+  messages: number;
+  error: string | null;
+}
+
+interface MidiDestinations {
+  project_id: string;
+  revision: number;
+  targets: readonly { track: string; clip_uid: string }[];
+  overlap?: MidiTake["overlap"];
+  count_in_beats?: number;
+}
+export type MidiRecording =
+  | (MidiDestinations & { action: "start"; input_port?: string } & (
+      | { follow_transport: true; beat?: never; time_us?: never }
+      | { follow_transport?: false; beat: number; time_us?: number }
+    ))
+  | { action: "status" }
+  | { action: "cancel"; take_id: number }
+  | { action: "stop"; project_id: string; revision: number; take_id: number; time_us?: number }
+  | (MidiDestinations & { action: "commit"; beat: number; time_us: number;
+      loop_range?: { start: number; end: number };
+      events: readonly (MidiMessage & { time_us: number })[] });
+
+type MidiCommit = { active: false; recorded: number; controls: number } &
+  (Commit | { revision: number; changed: false; count: 0 });
+interface MidiRecordingReply {
+  start: MidiTake;
+  status: MidiTake | { active: false };
+  stop: MidiCommit;
+  commit: MidiCommit;
+  cancel: { active: false; cancelled: true; take_id: number };
+}
+
 export interface Status {
+  devices: {
+    settings: { input: string | null; output: string | null };
+    armed_track: string | null; monitoring: boolean; input_allowed: boolean; owns_input: boolean;
+    recording_allowed: boolean; recording: AudioTake | null; recording_error: string | null;
+  };
   exports: ExportJob[];
   beat: number;
   playing: boolean;
@@ -84,6 +188,27 @@ export interface MediaSource {
   /** Declared by the project, never inferred from the time conversion rate. */
   sample_rate?: number;
   frames?: number;
+}
+
+/** One page of equal-width columns over [start, end) in project beats. */
+export interface MediaPeaksRequest {
+  clip_uid: string;
+  start: number;
+  end: number;
+  columns: number;
+  offset?: number;
+  limit?: number;
+  media_generation?: number;
+}
+
+export interface MediaPeaksPage extends Omit<MediaPeaksRequest, "limit"> {
+  revision: number;
+  media_generation: number;
+  id: string;
+  prepared: boolean;
+  offset: number;
+  next_offset: number | null;
+  peaks: [number, number][];
 }
 
 export type MediaPreparation =
@@ -595,7 +720,7 @@ interface Job {
   base_revision: number;
   preview: boolean;
   edits?: Edit[];
-  media?: MediaCheck;
+  media?: MediaCheck | MediaPeaksPage;
   export_jobs?: number[];
   tap_tempo?: Fields;
   change_id: number;
@@ -766,6 +891,7 @@ export interface Session {
 }
 
 export interface Snapshot extends Session {
+  media_generation: number;
   midi_ports: {
     enabled: boolean; os_virtual_ports: boolean; create_virtual_port: boolean; error: string | null;
     ports: { id: string; name: string; direction: "input" | "output";
@@ -834,6 +960,17 @@ export interface VeltoClient {
   }): Promise<Session>;
   protectResource(revision: number, id: string, value: boolean): Promise<Session>;
   checkMedia(revision: number, id?: string): Promise<MediaCheck>;
+  readMediaPeaks(revision: number, options: MediaPeaksRequest): Promise<MediaPeaksPage>;
+  setAudioInput(options: { armed: false } | {
+    armed: true; input: string; track: string; monitor?: boolean;
+  }): Promise<{ armed_track: string | null; monitoring: boolean }>;
+  audioRecording<A extends AudioRecording["action"]>(
+    request: AudioRecording & { action: A }): Promise<AudioRecordingReply[A]>;
+  midiRecording<A extends MidiRecording["action"]>(
+    request: MidiRecording & { action: A }): Promise<MidiRecordingReply[A]>;
+  midiInput(message: MidiMessage): Promise<{ released: number } | {
+    repeated: boolean; trigger_id: string; channel: number; target?: string; targets?: string[];
+  }>;
   /** Load with the exact project path and optional lowercase SHA-256, or unload by ID. */
   prepareMedia(revision: number, options: MediaPreparation): Promise<MediaPreparationResult>;
   editMedia(revision: number, options: MediaEdit): Promise<Session>;

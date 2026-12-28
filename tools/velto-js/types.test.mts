@@ -1,6 +1,42 @@
 // Compile with tsc --strict --noEmit --module nodenext. No engine is required.
 import type { Edit, ProcessingCapability, VeltoClient } from "./index.mjs";
 
+async function checkTakeClockAndMediaPages(client: VeltoClient) {
+  const { revision, media_generation, document, status } = await client.get();
+  if (!document.project) return;
+  const options = { clip_uid: "lead:take", start: 0, end: 4, columns: 2000, media_generation };
+  const page = await client.readMediaPeaks(revision, options);
+  if (page.next_offset !== null) {
+    await client.readMediaPeaks(revision, { ...options, offset: page.next_offset });
+  }
+  const project_id = document.project.id;
+  const targets = [{ track: "lead", clip_uid: "lead:guide" }];
+  const base = { project_id, revision, targets };
+  const take = await client.midiRecording({ ...base, action: "start", count_in_beats: 2, follow_transport: true });
+  if (take.waiting) take.count_in_remaining.toFixed();
+  await client.midiRecording({ action: "cancel", take_id: take.take_id });
+  const cc = { action: "cc", channel: 1, controller: 11, value: 100, target: "lead",
+    source: "trace", window: "main", trigger_id: "cc" } as const;
+  const saved = await client.midiRecording({ ...base, action: "commit", beat: 0, loop_range: { start: 0, end: 2 },
+    time_us: 800000, events: [{ ...cc, time_us: 0 }] });
+  const input = status.devices.settings.input;
+  if (input && (await client.audioRecording({ action: "status" })).allowed) {
+    await client.setAudioInput({ armed: true, input, track: "lead" });
+    const recording = await client.audioRecording({ action: "start", revision: saved.revision, project_id,
+      track: "lead", input, beat: 0, count_in_beats: 2 });
+    await client.audioRecording({ action: "cancel", take_id: recording.take_id });
+    await client.setAudioInput({ armed: false });
+  }
+  // @ts-expect-error The shared playhead supplies the start position.
+  await client.midiRecording({ ...base, action: "start", follow_transport: true, beat: 0 });
+  // @ts-expect-error Batch messages require an offset in microseconds.
+  await client.midiRecording({ ...base, action: "commit", beat: 0, time_us: 800000, events: [cc] });
+  // @ts-expect-error Audio and MIDI take identifiers cannot be interchanged.
+  await client.audioRecording({ action: "cancel", take_id: take.take_id });
+  // @ts-expect-error A release follows its press, never a replacement target.
+  await client.midiInput({ action: "note_off", source: "a", window: "b", trigger_id: "c", target: "lead" });
+}
+
 async function checkMediaPreparation(client: VeltoClient) {
   if (!(await client.describe()).tools.some(tool => tool.name === "prepare_media")) return;
   const { revision, items: [source] } = await client.query("media", { fields: ["id", "path", "prepared"] });

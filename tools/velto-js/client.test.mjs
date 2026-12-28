@@ -71,6 +71,48 @@ test("invalid local inputs cannot change the endpoint, operation or revision gua
   client.close();
 });
 
+test("recording requests preserve the chosen clock, connection and take ID", async t => {
+  const { client, socket } = await socketFixture(t);
+  const base = { project_id: "copy", revision: 8, track: "lead", input: "device" };
+  const start = { ...base, action: "start", count_in_beats: 4, beat: 1, punch: { start: 2, end: 6 } };
+  const follow = { project_id: "copy", revision: 8, targets: [{ track: "lead", clip_uid: "lead:guide" }],
+    action: "start", count_in_beats: 2, follow_transport: true };
+  const input = { armed: true, track: "lead", input: "device", monitor: false };
+  const release = { action: "note_off", source: "keyboard", window: "panel", trigger_id: "press" };
+  const cancel = { action: "cancel", take_id: "mic001" };
+  for (const [call, expected, result] of [
+    [() => client.setAudioInput(input), { op: "set_audio_input", ...input }, { armed_track: "lead", monitoring: false }],
+    [() => client.audioRecording(start), { op: "audio_recording", ...start }, { take_id: "mic001", count_in_remaining: 4 }],
+    [() => client.audioRecording(cancel), { op: "audio_recording", ...cancel }, { cancelled: true, take_id: "mic001" }],
+    [() => client.midiRecording(follow), { op: "midi_recording", ...follow }, { active: true, waiting: true, take_id: 1 }],
+    [() => client.midiInput(release), { op: "midi_input", ...release }, { released: 1 }],
+  ]) {
+    const reply = call();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(socket.sent.shift(), expected);
+    socket.reply(JSON.stringify({ ok: true, result }));
+    assert.deepEqual(await reply, result);
+  }
+  await assert.rejects(client.audioRecording({ ...start, op: "undo" }), TypeError);
+  await assert.rejects(client.midiRecording({ ...follow, count_in_beats: NaN }), TypeError);
+  assert.deepEqual(socket.sent, []);
+  client.close();
+});
+
+test("media page requests pin both revision and preparation generation", async t => {
+  const { client, socket } = await socketFixture(t);
+  const range = { clip_uid: "lead:take", start: 1, end: 4, columns: 1600, offset: 1024,
+    limit: 576, media_generation: 3 };
+  const page = client.readMediaPeaks(8, { ...range, revision: 99 });
+  await Promise.resolve();
+  assert.deepEqual(socket.sent.shift(), { op: "read_media_peaks", revision: 8, ...range });
+  socket.reply('{"ok":false,"code":"conflict","error":"Stale media generation","revision":8}');
+  await assert.rejects(page, { code: "conflict", revision: 8 });
+  await assert.rejects(client.readMediaPeaks(8, { ...range, op: "undo" }), TypeError);
+  assert.deepEqual(socket.sent, []);
+  client.close();
+});
+
 test("media preparation uses the declared path and keeps session and clip state separate", async t => {
   const { client, socket } = await socketFixture(t);
   const source = { id: "voice", path: "takes/./Lead Part.mock", prepared: false };

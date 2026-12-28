@@ -89,6 +89,46 @@ async function startEngine(t, { withWorker = false, example = "Sketch.velto" } =
 const mediaExample = { example: "javascript/Media.velto" };
 const placeholder = Buffer.from([0, 7, 255, 13, 10]);
 
+test("a MIDI event batch skips the count-in, wraps at the loop and undoes once", async t => {
+  const { client, snapshot, project } = await startEngine(t, mediaExample);
+  const before = await readFile(project);
+  const base = { project_id: snapshot.document.project.id, revision: snapshot.revision,
+    targets: [{ track: "lead", clip_uid: "lead:guide" }] };
+  const cc = { source: "trace", window: "main", target: "lead", channel: 1, action: "cc", controller: 11 };
+  // At 120 BPM, the count-in ends at 500 ms and the first wrap is at 1000 ms.
+  const request = { ...base, action: "commit", beat: 0, count_in_beats: 1,
+    loop_range: { start: 0, end: 1 }, time_us: 1250000, events: [
+      { ...cc, trigger_id: "early", time_us: 200000, value: 9 },
+      { ...cc, trigger_id: "first", time_us: 600000, value: 50 },
+      { ...cc, trigger_id: "second", time_us: 1100000, value: 80 },
+    ] };
+  await assert.rejects(client.midiRecording({ ...request, count_in_beats: 33 }), { code: "invalid" });
+  assert.deepEqual(await readFile(project), before);
+  const saved = await client.midiRecording(request);
+  assert.equal(saved.active, false);
+  assert.equal(saved.controls, 2);
+  assert.equal(saved.revision, base.revision + 1);
+  assert.equal((await client.sampleCurve("midi:lead:1:cc:11", { beat: 0.25 })).value, 80);
+  await assert.rejects(client.midiRecording(request), { code: "conflict" });
+  await client.undo(saved.revision);
+  assert.deepEqual(await readFile(project), before);
+});
+
+test("unprepared media returns only metadata and rejects a stale generation", async t => {
+  const { client, snapshot } = await startEngine(t, mediaExample);
+  const { revision, media_generation } = snapshot;
+  const request = { clip_uid: "lead:take", start: 0, end: 1, columns: 40, media_generation };
+  const page = await client.readMediaPeaks(revision, request);
+  assert.equal(page.prepared, false);
+  assert.equal(page.id, "voice");
+  assert.equal(page.media_generation, media_generation);
+  assert.equal(page.next_offset, null);
+  assert.deepEqual(page.peaks, []);
+  await assert.rejects(client.readMediaPeaks(revision, { ...request, media_generation: media_generation + 1 }),
+    { code: "conflict" });
+  assert.equal((await client.get()).revision, revision);
+});
+
 test("media references, explicit checks and parameter edits share the live revision", async t => {
   const { client, snapshot, dir, project, reopen } = await startEngine(t);
   const before = await readFile(project);
