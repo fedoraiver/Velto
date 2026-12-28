@@ -14,6 +14,8 @@ use std::{
     rc::Rc,
 };
 
+#[path = "runtime/editor.rs"]
+mod editor;
 #[path = "runtime/plan.rs"]
 mod plan;
 #[cfg(test)]
@@ -70,6 +72,7 @@ struct Control {
 enum Storage {
     Slot(usize),
     Preset(u8),
+    Window,
 }
 
 struct Grant {
@@ -78,6 +81,7 @@ struct Grant {
     header: Vec<u8>,
     slots: usize,
     controls: BTreeMap<String, Control>,
+    editor: Option<editor::Editor>,
 }
 
 fn header(state: &Snapshot) -> Result<&[u8], String> {
@@ -88,17 +92,30 @@ fn header(state: &Snapshot) -> Result<&[u8], String> {
 }
 
 impl Grant {
-    fn new(root: PathBuf, plan: plan::Plan, state: &Snapshot) -> Result<Self, String> {
+    fn new(
+        root: PathBuf,
+        mut plan: plan::Plan,
+        state: &Snapshot,
+        approved: Option<&str>,
+    ) -> Result<Self, String> {
         let raw = header(state)?;
         let device: Header = serde_json::from_slice(raw).map_err(|_| BAD_STATE)?;
         if device.format != "velto.offline/1"
             || device.class_id != plan.binding.class_id
-            || device.plugin_version != plan.binding.plugin_version
+            || (device.plugin_version != plan.binding.plugin_version && plan.windows.is_empty())
             || device.slots.len() > 64
         {
             return Err(BAD_STATE.into());
         }
         let fields = plan.fields()?;
+        if approved.is_some_and(|id| id != plan.binding.instance_id || plan.windows.is_empty()) {
+            return Err(BAD_PLAN.into());
+        }
+        let editor = approved
+            .and_then(|_| editor::Editor::open(&plan.binding, &device, &fields, &plan.windows));
+        // An unknown editor version leaves only the actual device's
+        // standard read-only fields. Never expose the requested version.
+        plan.binding.plugin_version = device.plugin_version.clone();
         let mut controls = BTreeMap::new();
         let mut occupied = BTreeSet::new();
         for route in plan.routes {
@@ -110,7 +127,20 @@ impl Grant {
                 .write
                 .map(|id| fields.get(&id).cloned().ok_or(BAD_PLAN))
                 .transpose()?;
-            let storage = if field.provider == Provider::PresetFile {
+            let storage = if field.provider == Provider::Window {
+                let mode = plan.windows.remove(&route.key).ok_or(BAD_PLAN)?;
+                if (mode == plan::WindowMode::ReadWrite) != write.is_some()
+                    || write
+                        .as_ref()
+                        .is_some_and(|w| w != &field || !w.writable || !w.undoable)
+                {
+                    return Err(BAD_PLAN.into());
+                }
+                if let Some(editor) = &editor {
+                    field.key = editor.key(&route.key);
+                }
+                Storage::Window
+            } else if field.provider == Provider::PresetFile {
                 if write.is_some() {
                     return Err(BAD_PLAN.into());
                 }
@@ -170,9 +200,13 @@ impl Grant {
                 storage,
                 cc: route.cc,
             };
-            if controls.insert(route.key, control).is_some() {
+            let key = control.field.key.clone();
+            if controls.insert(key, control).is_some() {
                 return Err(BAD_PLAN.into());
             }
+        }
+        if !plan.windows.is_empty() {
+            return Err(BAD_PLAN.into());
         }
         Ok(Self {
             root,
@@ -180,11 +214,35 @@ impl Grant {
             header: raw.to_vec(),
             slots: device.slots.len(),
             controls,
+            editor,
         })
     }
 
     fn current(&self) -> bool {
         registry(&self.root, &self.identity.registry_sha256).is_ok()
+    }
+
+    fn check(&self) -> Result<Option<u64>, &'static str> {
+        if !self.current() {
+            if let Some(editor) = &self.editor {
+                editor.close();
+            }
+            return Err("registry_changed_or_unavailable");
+        }
+        if let Some(editor) = &self.editor {
+            return editor
+                .generation(&self.identity)
+                .map(Some)
+                .ok_or("editor_unavailable");
+        }
+        if self
+            .controls
+            .values()
+            .any(|c| matches!(c.storage, Storage::Window))
+        {
+            return Err("editor_unavailable");
+        }
+        Ok(None)
     }
 
     fn ranges(&self, state: &Snapshot) -> Result<Vec<Range<usize>>, String> {
@@ -218,6 +276,7 @@ impl Session {
         root: PathBuf,
         path: &Path,
         pin: &str,
+        approved_editor: Option<&str>,
     ) -> Result<(), String> {
         let plan = plan::Plan::load(&root, path, pin)?;
         let id = plan.binding.instance_id.clone();
@@ -231,7 +290,7 @@ impl Session {
         };
         let revision = self.doc.revision;
         let state = self.plugin_snapshot(revision, target).map_err(|(_, e)| e)?;
-        let grant = Rc::new(Grant::new(root, plan, &state)?);
+        let grant = Rc::new(Grant::new(root, plan, &state, approved_editor)?);
         if !grant.current() {
             return Err(REVOKED.into());
         }
@@ -248,6 +307,12 @@ impl Adapter for Offline {
     fn stage(&self, state: &Snapshot) -> Result<Box<dyn Adapter>, String> {
         self.grant.ranges(state)?;
         for control in self.grant.controls.values() {
+            // Staging a standard field or recalling opaque history is not
+            // a request to access a window. Edited fields are verified by
+            // Proposal::verify on the detached instance.
+            if matches!(control.storage, Storage::Window) {
+                continue;
+            }
             if !control.field.accepts(&self.read(state, &control.field)?) {
                 return Err(BAD_STATE.into());
             }
@@ -266,7 +331,8 @@ impl Adapter for Offline {
 impl Access for Offline {
     fn binding(&self) -> Result<Binding, String> {
         let m = &self.grant.identity;
-        let current = self.grant.current();
+        let checked = self.grant.check();
+        let current = checked.is_ok();
         let mut fields = Vec::new();
         for control in self.grant.controls.values() {
             let mut field = control.field.clone();
@@ -281,6 +347,7 @@ impl Access for Offline {
         }
         Ok(Binding {
             module: None,
+            editor_generation: checked.ok().flatten(),
             class_id: m.class_id.clone(),
             plugin_version: m.plugin_version.clone(),
             plugin_id: PLUGIN.into(),
@@ -290,7 +357,7 @@ impl Access for Offline {
                 version: m.adapter_version.clone(),
                 sha256: m.sha256.clone(),
             }),
-            fallback: (!current).then_some("registry_changed_or_unavailable"),
+            fallback: checked.err(),
             fields,
         })
     }
@@ -303,6 +370,14 @@ impl Access for Offline {
     fn read(&self, state: &Snapshot, field: &Definition) -> Result<ParameterValue, String> {
         let control = self.grant.controls.get(&field.key).ok_or(BAD_PLAN)?;
         let value: ParameterValue = match control.storage {
+            Storage::Window => {
+                self.grant.check()?;
+                self.grant
+                    .editor
+                    .as_ref()
+                    .ok_or(REVOKED)?
+                    .read(&self.grant, field, state)?
+            }
             Storage::Preset(n) => ParameterValue::Integer(n.into()),
             Storage::Slot(slot) => {
                 let range = self.grant.ranges(state)?[slot].clone();
@@ -329,13 +404,22 @@ impl Access for Offline {
         value: &ParameterValue,
     ) -> Result<(), String> {
         let control = self.grant.controls.get(&field.key).ok_or(BAD_PLAN)?;
-        let Storage::Slot(slot) = control.storage else {
-            return Err(BAD_PLAN.into());
-        };
         let write = control.write.as_ref().ok_or(BAD_PLAN)?;
-        if !field.writable || !write.accepts(value) || !self.grant.current() {
+        if !field.writable || !write.accepts(value) || self.grant.check().is_err() {
             return Err(REVOKED.into());
         }
+        let slot = match control.storage {
+            Storage::Window => {
+                return self.grant.editor.as_ref().ok_or(REVOKED)?.write(
+                    &self.grant,
+                    field,
+                    state,
+                    value,
+                );
+            }
+            Storage::Preset(_) => return Err(BAD_PLAN.into()),
+            Storage::Slot(slot) => slot,
+        };
         let range = self.grant.ranges(state)?[slot].clone();
         let encoded = match (&control.cc, value) {
             (Some(table), ParameterValue::Integer(i)) => serde_json::to_vec(&table[*i as usize]),

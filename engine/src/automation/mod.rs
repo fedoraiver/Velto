@@ -44,6 +44,7 @@ const PERMISSIONS: &[&str] = &[
     "templates.read",
     "plugins.read",
     "plugins.write",
+    "windows.control",
     "templates.write",
     "backups.read",
     "files.read",
@@ -90,6 +91,7 @@ pub(super) fn capabilities() -> Value {
     "plugin_parameters":{"version":crate::model::parameters::Definition::VERSION,
         "binding":"explicit_offline_fixture","address":"plugin:<instance_id>:<key>",
         "offline_mapping":{"version":1,"binding":"local_startup","write_route":"write_source"},
+        "window":{"permission":"windows.control","scope":"offline_editor","per_field":true,"realtime":false},
         "read":["project.read","plugins.read"],"write":["project.write","plugins.write"],
         "types":["number","integer","boolean","enum","string","curve","array"],
         "edit":{"operation":"edit_plugin_parameter","version":crate::model::parameters::ParameterChange::VERSION},
@@ -107,7 +109,7 @@ fn has(info: &Value, permission: &str) -> bool {
         .is_some_and(|v| v.iter().any(|p| p == permission))
 }
 
-fn check_plugin_edits(info: &Value, edits: &[Value]) -> Outcome<()> {
+fn check_plugin_edits(session: &Session, info: &Value, edits: &[Value]) -> Outcome<()> {
     if !has(info, "plugins.write")
         && edits.iter().any(|edit| {
             edit["op"] == "edit_plugin_device"
@@ -119,6 +121,18 @@ fn check_plugin_edits(info: &Value, edits: &[Value]) -> Outcome<()> {
         })
     {
         return Err(denied());
+    }
+    if !has(info, "windows.control") {
+        for edit in edits {
+            if matches!(
+                edit["op"].as_str(),
+                Some("set_parameter" | "edit_plugin_parameter")
+            ) && let Some(address) = edit["address"].as_str()
+                && address.starts_with("plugin:")
+            {
+                session.check_script_parameter(address)?;
+            }
+        }
     }
     Ok(())
 }
@@ -368,7 +382,7 @@ impl Session {
                 return Err(denied());
             }
             let edits = entry.edits.clone();
-            check_plugin_edits(&info, &edits)?;
+            check_plugin_edits(self, &info, &edits)?;
             return self.command_events(Command::Transaction { revision, edits }, cause);
         };
         if self
@@ -411,7 +425,7 @@ impl Session {
             ctx["project"]["media"] = json!(p.media);
             let mut parameters: Vec<_> = context::parameters(p).collect();
             if has(&info, "plugins.read") {
-                parameters.extend(self.plugin_parameters(None)?);
+                parameters.extend(self.plugin_parameters(None, has(&info, "windows.control"))?);
                 ctx["project"]["plugin_devices"] = Value::Array(self.device_rows(p));
             } else if let Some(tracks) = ctx["project"]["tracks"].as_array_mut() {
                 for track in tracks {
@@ -829,7 +843,7 @@ impl Session {
                         {
                             registry::check_args(&target["inputSchema"], arguments)?;
                             let nested = &self.automation.registry[action].edits;
-                            check_plugin_edits(&target, nested)?;
+                            check_plugin_edits(self, &target, nested)?;
                             edits.extend(nested.iter().cloned());
                         }
                         _ => return Err(denied()),
@@ -837,7 +851,7 @@ impl Session {
                 }
             }
         }
-        check_plugin_edits(&t.info, &edits)?;
+        check_plugin_edits(self, &t.info, &edits)?;
         if overlay.is_some() && !edits.is_empty() {
             return Err(invalid("Send piano marks separately from project edits."));
         }

@@ -1,0 +1,62 @@
+{
+  "id": "demo.editor",
+  "version": "1.0.0",
+  "target": {
+    "format": "vst3",
+    "class_id": "731EDCC112AB46CB9C983EAE210807F2",
+    "versions": [
+      "1.0.0"
+    ]
+  },
+  "path": "handler.py",
+  "sha256": "1b6d087e91860152eb5eb4503351674c076ecc2bab93fb6f7620565ecc34099b",
+  "permissions": [
+    "code.run",
+    "plugins.load",
+    "windows.control"
+  ],
+  "parameters": [
+    {
+      "id": "mix",
+      "provider": "vst3",
+      "source": 42,
+      "type": "scalar",
+      "min": 0,
+      "max": 1,
+      "unit": "normalized",
+      "readable": true,
+      "writable": true,
+      "undoable": true,
+      "realtime": false,
+      "automatable": false
+    },
+    {
+      "id": "depth",
+      "provider": "window",
+      "source": "depthSlider",
+      "type": "scalar",
+      "min": 0,
+      "max": 1,
+      "unit": "normalized",
+      "readable": true,
+      "writable": true,
+      "undoable": true,
+      "realtime": false,
+      "automatable": false
+    },
+    {
+      "id": "width",
+      "provider": "window",
+      "source": "widthSlider",
+      "type": "scalar",
+      "min": 0,
+      "max": 1,
+      "unit": "normalized",
+      "readable": true,
+      "writable": true,
+      "undoable": true,
+      "realtime": false,
+      "automatable": false
+    }
+  ]
+}

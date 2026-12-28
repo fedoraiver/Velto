@@ -43,6 +43,7 @@ pub(crate) struct Binding {
     pub plugin_id: String,
     pub state_version: u32,
     pub registration: Option<Registration>,
+    pub editor_generation: Option<u64>,
     pub fallback: Option<&'static str>,
     pub fields: Vec<Definition>,
 }
@@ -100,6 +101,7 @@ impl Binding {
                 Provider::PluginState => 3,
                 // A pinned, imported value only. No path or file operation.
                 Provider::PresetFile if !field.writable => 4,
+                Provider::Window if self.editor_generation.is_some() => 5,
                 _ => continue,
             };
             if rank != 0 && (self.registration.is_none() || self.fallback.is_some()) {
@@ -178,6 +180,9 @@ impl Binding {
         row["adapter_version"] = json!(reg.map(|r| &r.version));
         row["sha256"] = json!(reg.map(|r| &r.sha256));
         row["fallback"] = json!(self.fallback);
+        if field.provider == Provider::Window {
+            row["editor_generation"] = json!(self.editor_generation);
+        }
         row["edit"] = self.edit_descriptor(instance, field);
         if field.writable {
             row["write_source"] = access.write_source(field);
@@ -293,12 +298,16 @@ impl Session {
     pub(in crate::session) fn plugin_parameters(
         &self,
         instance: Option<&str>,
+        allow_window: bool,
     ) -> Outcome<Vec<Value>> {
         let mut rows = Vec::new();
         let mut append = |id: &str| -> Outcome<()> {
             let (access, binding) = self.parameter_binding(id)?;
             let state = self.plugin_snapshot(self.doc.revision, binding.target(id))?;
             for field in &binding.fields {
+                if field.provider == Provider::Window && !allow_window {
+                    continue;
+                }
                 rows.push(binding.describe(access, id, field, read(access, &state, field)?));
             }
             Ok(())
@@ -313,6 +322,15 @@ impl Session {
             }
         }
         Ok(rows)
+    }
+
+    pub(in crate::session) fn check_script_parameter(&self, address: &str) -> Outcome<()> {
+        let (id, key) = split(address)?;
+        let (_, binding) = self.parameter_binding(id)?;
+        if binding.field(key)?.provider == Provider::Window {
+            return Err(denied());
+        }
+        Ok(())
     }
 
     pub(in crate::session) fn get_plugin_parameter(&self, address: &str) -> Outcome<Value> {

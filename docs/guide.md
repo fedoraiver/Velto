@@ -380,6 +380,8 @@ Follow the [adapter example](adapters.md) to launch the engine with `--adapter-f
 
 For a [user-written offline mapping](adapter-runtime.md), run the approved handler locally with `tools/adapters.py run`. Pass `--adapter-runtime store plan.json sha256` at engine startup. Only the named simulated instance can use the pinned routes. A writable parameter reports its write provider and source in `write_source`.
 
+For the [simulated editor](adapter-runtime.md), request individual fields with `--window FIELD read` or `--window FIELD read-write` and approve `--allow windows.control` at mapping time. Append `--adapter-editor INSTANCE` to that mapping at launch. Query the current address before use. Its window key includes the editor generation.
+
 Both track and plugin rows report descriptor `version`, `provider`, `source`, `type`, `unit`, `min`, `max`, `choices`, `readable`, `writable`, `automatable`, `realtime` and `undoable`. Use the current row to choose a value. A plugin transaction or preview accepts up to 128 `set_parameter` and `edit_plugin_parameter` edits for one instance. Submit other edits separately. For a drag, send the proposed changes to `preview_transaction` against the original revision and call `transaction` once on release. Each changed batch adds one [project history](plugin-history.md) entry.
 
 ### Editing the arrangement and routing audio

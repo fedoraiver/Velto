@@ -28,11 +28,12 @@ fn matches(device: &PluginDevice, binding: &Binding) -> bool {
 
 impl Session {
     pub(super) fn check_device_binding(&self, id: &str, binding: &Binding) -> Outcome<()> {
-        if let Some((_, _, _, device)) = self
+        let placed = self
             .project()?
             .plugin_devices()
-            .find(|(_, _, _, d)| d.instance_id == id)
-            && !matches(device, binding)
+            .find(|(_, _, _, d)| d.instance_id == id);
+        if placed.is_some_and(|(_, _, _, device)| !matches(device, binding))
+            || (binding.editor_generation.is_some() && placed.is_none())
         {
             return Err((
                 "denied",
