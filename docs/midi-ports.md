@@ -53,6 +53,44 @@ Send each object separately over the [session API](guide.md). Replace the placeh
 
 Each event includes `sequence`, `port`, `stream`, `timestamp_us`, `channel`, `action` and the original MIDI 1.0 `bytes`. Compare microseconds only within one stream. Reconnecting changes the stream number. The engine accepts note on/off, CC 0–119, program change, pitch bend and channel pressure. Note On at zero velocity means Note Off. Incoming CC 120 and 123 clear only the source channel. Other channel-mode, system and polyphonic pressure messages are ignored. The event feed does not create bindings or record notes.
 
+`head` is the latest sequence at read time. For new events only, read once with `since: 0, limit: 1`, discard that page and use `head` as the next `since`. `streams` maps connected input IDs to current stream numbers. For live controls, process only events where `streams[event.port]` matches `event.stream`.
+
+## Learn a controller
+
+1. Connect an approved input in **Settings → MIDI ports**. Leave its targets empty for control only. Opening Settings pauses mappings. Normal input routes keep forwarding notes and controllers, including during learning.
+2. Click **Learn control**. Wait for the prompt and press a key or move a knob. Velto captures the first new Note On or CC on a connected input. Check the device, channel (1–16) and note (0–127) or CC (0–119).
+3. Choose an action and its arguments, or choose a **Track parameter** for a CC. Optionally select an active [keyboard layer](keyboard.md) and enter a [condition](studio.md). Click **Apply mapping** and close Settings.
+4. Return here to uncheck **Enabled**, **Edit** a target, **Relearn** the source while editing, or **Remove** the row. Canceling a draft leaves the saved mapping alone. Mappings survive restarts in local settings. Approve and connect the device again each session.
+
+**Action edges.** A note goes down at any positive velocity. A Note Off or zero-velocity Note On releases it. A CC goes down at or above its threshold (1–127, default 64) and releases below that value. Choose **Press** or **Release**. Repeated values on the same side do not retrigger. A release requires a matching eligible press. Each eligible mapping runs in list order. Use different layers or conditions to separate actions on one control. If one page would trigger more than 16 actions, Velto discards the batch and reports the overload.
+
+**Editing with a knob.** CC values 0 and 127 select the two endpoints. Values between them interpolate linearly. Reverse the endpoints to invert the control. Choose gain (−90 to +12 dB) or pan (−1 to +1). Save the [project ID](guide.md) for a persistent target. The mapping follows the project ID and track address, independent of track order or selection. After 350 ms of inactivity the desktop submits the final base value through `set_parameter`. Overlapping controls commit together through `transaction` as one undo step. A revision change cancels pending edits. This does not write automation points or modulate a live voice.
+
+**Focus and safety.** Dispatch requires a focused studio window outside text entry and dialogs. The binding and installed action conditions, current layer, action arguments and engine permissions apply. Unavailable actions stay inactive. Leaving the context cancels a pending release or edit. Focus loss, a missing or replaced input stream, channel panic, a history gap or a backlog beyond one 256-event page discards affected holds and pending edits without firing release actions. Learning never installs a script, approves a device or opens a port.
+
+### Use the same mappings from a client
+
+Read `get_settings` and preserve the other desktop fields when calling `set_settings`. Set `desktop.midi_bindings` to an array of up to 256 rows with unique IDs. Omit `enabled` for true, `layer` for any layer or `when` for no extra condition. Use `[]` to clear the list. Replace the input and project IDs in this example.
+
+```json
+[
+  {
+    "id": "pad",
+    "source": {"port": "<input-id>", "channel": 2, "kind": "note", "number": 64},
+    "layer": "piano",
+    "when": "panel == mixer && !playing",
+    "target": {"kind": "action", "command": "velto.fit", "args": {}, "edge": "release"}
+  },
+  {
+    "id": "fader",
+    "source": {"port": "<input-id>", "channel": 2, "kind": "cc", "number": 7},
+    "target": {"kind": "parameter", "project": "<project-id>", "address": "track:keys:gain", "low": -48, "high": 0}
+  }
+]
+```
+
+For a CC action, set `target.threshold` and `target.edge` (`press` by default or `release`). Desktop commands take empty arguments. Use the installed action catalog for other arguments. Live MIDI and settings management are separate from learned actions. `list_capabilities.midi_learn` reports the supported kinds and limits. A headless client can read the event feed and call public operations itself. Saving a mapping alone starts no listener. MCP may preserve existing private action mappings unchanged. New or modified user action mappings require an action exposed to MCP.
+
 ## Release and recovery
 
 A socket owns its presses by source, window and trigger. A device has a separate owner per input and channel. A release follows the original destinations. Shared output keys on the same channel are released after the last owner lifts. The last active control value is restored when possible. MIDI receivers share channel state, including sustain. Use different channels for independent controllers. Channel-mode CCs cannot be sent to outputs. Programs and arbitrary controllers have no universal reset value.

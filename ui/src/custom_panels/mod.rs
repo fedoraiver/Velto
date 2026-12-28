@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use velto_protocol::parameters::Parameter;
 
+pub(crate) use buttons::valid_arguments;
 pub use editor::Editor;
+pub(crate) use editor::{argument_fields, track_choice};
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Library {

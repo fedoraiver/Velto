@@ -57,7 +57,20 @@ fn decode(text: &str) -> Result<Settings, String> {
         audio.validate()?;
     }
     settings.backups.unwrap_or_default().validate()?;
+    if let Some(desktop) = settings.other.get("desktop") {
+        check_midi_bindings(desktop)?;
+    }
     Ok(settings)
+}
+
+fn check_midi_bindings(desktop: &Value) -> Result<(), String> {
+    if let Some(value) = desktop.get("midi_bindings") {
+        use crate::model::midi_learn::{Mapping, validate};
+        let bindings: Vec<Mapping> = serde_json::from_value(value.clone())
+            .map_err(|e| format!("Invalid MIDI bindings: {e}"))?;
+        validate(&bindings)?;
+    }
+    Ok(())
 }
 
 fn encode(settings: &Settings) -> Result<String, String> {
@@ -250,6 +263,7 @@ impl SettingsStore {
             if !desktop.is_object() {
                 return Err("Expected a desktop settings object".into());
             }
+            check_midi_bindings(&desktop)?;
             settings.other.insert("desktop".into(), desktop);
         }
         if let Some(paths) = paths {

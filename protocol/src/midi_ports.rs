@@ -1,6 +1,18 @@
 //! Session-only MIDI devices and the bounded, pre-routing input stream.
 use crate::live::MidiAction;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// A consistent cut of the input history and the open input connections.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct MidiPage {
+    pub events: Vec<MidiPortEvent>,
+    pub cursor: u64,
+    pub head: u64,
+    pub streams: BTreeMap<String, u64>,
+    pub truncated: bool,
+    pub more: bool,
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

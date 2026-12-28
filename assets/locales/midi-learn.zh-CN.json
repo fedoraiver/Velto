@@ -1,0 +1,19 @@
+{
+    "MIDI Learn": "MIDI 学习",
+    "Too many MIDI actions in one page. Release controls and try again.": "一页内的 MIDI 动作过多。请松开控制器后重试。",
+    "Learn control": "学习控制器",
+    "Relearn": "重新学习",
+    "Cancel learning": "取消学习",
+    "Waiting for a fresh cursor…": "正在准备接收新事件…",
+    "Press a note or move a CC control.": "按下琴键或操作 CC 控制器。",
+    "Connect an approved input below to learn a control.": "请先在下方连接已批准的输入端口，再学习控制器。",
+    "Mappings pause in Settings. Input routes stay live. Leave targets empty for control only.": "打开设置时映射暂停，输入路由仍然生效。只用于控制时，请留空路由目标。",
+    "Disconnected": "已断开",
+    "Any layer": "任意层",
+    "Apply mapping": "应用映射",
+    "Parameter unavailable in this project": "当前工程中没有此参数",
+    "CC threshold": "CC 阈值",
+    "Check the action and its arguments.": "请检查动作及其参数。",
+    "One edit after 350 ms of inactivity.": "停止操作 350 毫秒后提交一次编辑。",
+    "Use Save project ID to keep this target across restarts.": "请使用“保存工程 ID”，以便重启后继续使用此目标。"
+}

@@ -261,7 +261,7 @@ pub enum Command {
     )]
     DisconnectMidiPort { port: String },
     #[schemars(
-        description = "Read recent approved MIDI input events before routing. Pass the last cursor as since. Timestamps are microseconds within each stream."
+        description = "Read approved MIDI input before routing. Resume at cursor. To learn only new events, start at head and match each port to its current stream in streams. Timestamps are microseconds within each stream."
     )]
     ReadMidiEvents {
         since: u64,
@@ -307,7 +307,7 @@ pub enum Command {
         monitor: Option<bool>,
     },
     #[schemars(
-        description = "Update the interface language (en or zh), replace desktop preferences or replace local backups settings (enabled, interval_seconds, keep)."
+        description = "Update the interface language (en or zh), replace desktop preferences including desktop.midi_bindings, or replace local backup settings (enabled, interval_seconds, keep). Read first to preserve other fields. Bindings never approve or connect MIDI ports."
     )]
     SetSettings {
         language: Option<crate::i18n::Lang>,

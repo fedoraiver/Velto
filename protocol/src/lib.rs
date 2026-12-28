@@ -5,6 +5,7 @@ pub mod devices;
 pub mod keyboard;
 pub mod live;
 pub mod media;
+pub mod midi_learn;
 pub mod midi_ports;
 pub mod parameters;
 pub mod plugins;

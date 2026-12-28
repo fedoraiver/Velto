@@ -66,7 +66,7 @@ fn accepts(rule: &Value, v: &Value) -> bool {
         })
 }
 
-pub(super) fn valid_arguments(a: &Value, args: &Value) -> bool {
+pub(crate) fn valid_arguments(a: &Value, args: &Value) -> bool {
     let Some(obj) = args.as_object() else {
         return false;
     };
