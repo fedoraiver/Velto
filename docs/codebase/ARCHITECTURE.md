@@ -4,26 +4,29 @@ English | [中文](ARCHITECTURE.zh.md)
 
 [Documentation](../README.md) · [Module map](STRUCTURE.md) · [Client connections](INTEGRATIONS.md)
 
-One engine process owns one open project. Connection threads can receive requests concurrently. The engine's control loop executes them against a single `Session`, so all clients observe the same edit order. Separate threads watch the project and settings files. The audio callback runs independently when a stream is open.
+One `velto-engine` process owns one open project. [Connection threads](../../engine/src/main.rs) decode WebSocket requests and send them through a bounded queue. One control thread polls file watchers, devices and jobs and dispatches requests to a single `Session`. Every client sees the same edit order. The audio callback consumes prepared plans independently.
 
-The [desktop app](../../ui/src/main.rs) runs egui in an eframe window. A background worker keeps the WebSocket connection open and polls `sync`. Each window draws its own controls from the latest snapshot. Multiple windows, the CLI, and MCP can all work with the same session.
+The [desktop](../../ui/src/main.rs) runs in a separate process. A network worker polls `sync` while egui draws built-in and [custom panels](../../ui/src/custom_panels/editor.rs) from the latest snapshot. Detached panels share the same studio and connection. Users can dock, hide or pin panels and save layouts. Restoring a layout grants no script or device permissions.
+
+The [command catalog](../../engine/src/api.rs) comes from the typed `Command` enum. The desktop Actions panel and MCP use `describe` to discover operations. Mixer and custom panel controls send the same project commands as other clients. See [client connections](INTEGRATIONS.md) for the CLI, MCP, Node.js and trusted Python actions.
 
 ## Which state belongs where?
 
 | State | Owner and contents | When it changes |
 | --- | --- | --- |
 | Project text | The `.velto` file on disk. `Document.source` holds the latest text the engine could read. | An API save or a stable external save updates the document. |
+| [Resource pool](../../engine/src/resource_pool.rs) | `.velto-resources` holds retained versions and protection flags. Media entries describe external originals by path and bounds. | Removing a placement or expiring undo history leaves retained resources available. Changing protection advances `revision` without changing the text or undo stacks. |
 | Parsed arrangement | `Document.project` holds the last valid `Project`. `Document.error` reports a problem with the current file. | Successful parsing replaces the arrangement. A first load that fails leaves `project` null. |
 | Shared session | `Status` includes playback, loop bounds, metronome, master gain, meters, export progress, selection, and history availability. `Session` owns the undo and redo stacks. | Transport and selection can change without advancing the revision. Restarting the engine resets this state. |
-| Local preferences | [SettingsStore](../../engine/src/settings.rs) manages the UI language, desktop preferences, and recent paths in `settings.json`. | Windows using the same settings file receive changes independently of project history. |
+| Local preferences | [SettingsStore](../../engine/src/settings.rs) manages the UI language, workspace, device choices, backup policy and recent paths in `settings.json`. | Windows using the same settings file receive changes independently of project history. |
 | Window state | `Studio` holds the active tab, command arguments, and a `Draft` with its base revision. | Editing the draft affects only that window until a save succeeds. |
 
 ## Follow a mute click from the UI to disk
 
-1. In [the arrangement](../../ui/src/arrangement.rs), clicking **M** on an unmuted `keys` track produces `set_parameter` with the address `track:keys:mute`, `value: true`, and the displayed `revision`. The visible track still reflects the latest engine snapshot.
+1. In [the arrangement](../../ui/src/arrangement/headers.rs), clicking **M** on an unmuted `keys` track produces `set_parameter` with the address `track:keys:mute`, `value: true`, and the displayed `revision`. The visible track still reflects the latest engine snapshot.
 2. [Remote](../../ui/src/remote.rs) sends JSON through the [protocol client](../../protocol/src/lib.rs). The [connection handler](../../engine/src/main.rs) decodes `Command` and queues a `Call`. The control loop polls file changes between requests.
-3. [Session::execute](../../engine/src/session.rs) checks the revision and document error. The [parameter editor](../../engine/src/edit/parameters.rs) resolves the address and checks the value against the [shared definition](../../protocol/src/parameters.rs). [edit::property](../../engine/src/edit.rs) replaces the value in a copy of the text or inserts the missing property just below the track header. Other lines and comments stay in place.
-4. `Session::save` strips a leading UTF-8 BOM and parses the entire candidate. For changed text it writes and syncs a temporary file in the same directory. In either case the engine rereads the original. A read failure or a mismatch with `Document.source` returns `conflict`. An unchanged candidate leaves the file and revision untouched.
+3. [Session::execute_from](../../engine/src/session.rs) checks the revision and document error. The [parameter editor](../../engine/src/edit/parameters.rs) resolves the address and checks the value against the [shared definition](../../protocol/src/parameters.rs). [edit::property](../../engine/src/edit.rs) replaces the value in a copy of the text or inserts the missing property just below the track header. Other lines and comments stay in place.
+4. `Session::save` removes a leading UTF-8 BOM and parses the candidate. If unchanged, it verifies the original and returns without advancing the revision. Otherwise it writes and syncs a temporary file beside the project, checks the original, [preserves resource versions](../../engine/src/session/resources.rs) and rechecks the original just before replacement. A read failure or text mismatch returns `conflict`.
 5. For changed text, the session replaces the file, informs the watcher, clears redo, records the previous valid source for undo, and advances the revision. With an open stream, `refresh` converts the current playback position to beats using the old project. Then `install` applies the new project, clamps the beat to its length, reconciles the selection, and refreshes the audio plan if the stream is open.
 6. The immediate reply contains `revision` and `status`. The next `sync` with an older revision returns the updated document, so the GUI shows the new mute state. Other clients can read the same change with `get`.
 
@@ -33,9 +36,17 @@ Undo and redo take a saved source string through the same validation and write p
 
 The [project ID](../../engine/src/identity.rs) in the version line scopes all object IDs. For a file without one, the session supplies the same temporary ID to the parser during reload, staging, save and undo. `persist_project_id` saves it through the normal edit path. Blank projects, template instances and copies receive new IDs before validation and publication.
 
-The same save path handles track, clip, and [note edits](../../engine/src/edit/notes.rs). Note indices address the expanded notes in one clip. Editing a clip that shares a pattern can create a separate pattern to preserve other placements. Editing the shared definition in Source changes every placement that still references it.
+A source can have many instances. A clip UID identifies one placement across track moves. A [note edit](../../engine/src/edit/notes.rs) can give a placement its own pattern. Editing a shared definition affects all placements that still use it.
 
-[Opening or creating a project](../../engine/src/files.rs) changes the active document for every client on this engine. The engine switches watchers, advances the revision, stops playback, and clears history. `save_copy` leaves the active project in place. Relative paths resolve from the active project's directory. A running WAV or AIFF export keeps the snapshot it started with.
+[Switching projects](../../engine/src/files.rs) affects every client. The engine changes watchers, advances the revision, stops playback, closes MIDI ports, disarms input and clears history. Queued exports retain their snapshots. `save_copy` and `recover_backup` leave the current project open. See [storage and recovery](INTEGRATIONS.md).
+
+An ordinary [transaction](../../engine/src/transaction.rs) stages edits in order against one revision. `preview_transaction` returns a proposal. `transaction` validates the batch again and saves a changed result as one undo step. [Resource cleanup](../../engine/src/session/resources/purge.rs) has a separate preview. Purging is permanent and requires explicit confirmation to discard affected history states.
+
+## Media edits and processing limits
+
+Today each [media placement](../../engine/src/edit/regions.rs) keeps its source range, gain, fades, pitch, stretch and [Warp time map](../../protocol/src/media/warp.rs). The project and undo history preserve these edits. The engine can save recorded takes as WAV files. It does not yet decode media clips for playback or export.
+
+The native scope covers basic recording and playback, non-destructive editing, gain, pan, fades, routing, automation and export. Professional effects, pitch correction, complex pitch shifting and pitch-preserving stretch belong in specialized plug-ins. A future host must check the requested capability, including explicit Warp support, and report any gap. It must preserve the existing parameters, anchors and history without silently substituting a speed change that alters pitch.
 
 ## What an external save changes
 
@@ -45,7 +56,7 @@ A syntax error updates the source and diagnostic while leaving the previous arra
 
 ## From patterns to audio frames
 
-The [parser](../../engine/src/format.rs) reads pattern definitions and track placements separately, then resolves references. Each `Track` holds `Clip` values whose `notes` already include repeats and transposition. `Clip.start` counts beats from the beginning of the project. `Note.start` counts from the beginning of that clip. `line` identifies the placement and `pattern_line` the reusable pattern definition.
+The [parser](../../engine/src/format.rs) reads pattern definitions and track placements separately, then resolves references. For a pattern placement, `Clip.notes` already includes repeats and transposition. `Clip.start` counts beats from the beginning of the project. `Note.start` counts from the beginning of that clip. `line` identifies the placement and `pattern_line` the reusable pattern definition.
 
 ```text
 project_beat = clip.start + note.start
@@ -56,19 +67,25 @@ The [time map](../../protocol/src/time_map.rs) resolves meter changes before pla
 
 In [Glass Tide](../../examples/Sketch.velto), `Coda` starts at bar 15 in 4/4, so `clip.start` is 56. Its first note starts at offset 0. At 108 BPM, that onset is about 31.11 seconds into the song. The piano roll subtracts the clip start to draw its local playhead. Seeking inside the clip adds it back.
 
-## How routing determines the audio graph
+## Curves and MIDI
 
-The `output` property connects a track to another track or to `@master`, the default. If two tracks feed a group, the group sums both inputs with its own instrument before applying its gain and pan. Moving that group above its inputs in the arrangement leaves the sound unchanged.
+A curve source holds points. Each instance maps the shape onto a target and beat range. A note binding follows the note's ID, start and length. [Lane preparation](../../protocol/src/curves/links.rs) resolves a shared time or value axis before applying the instance's [transform chain](../curve-links.md). The [audio plan](../../engine/src/audio/controls/mod.rs) and [MIDI file exporter](../../engine/src/midi/export.rs) use this same preparation. Both sample velocity at note onset. MIDI 1.0 export keeps note-specific expression out of channel-wide control messages.
+
+[Recording MIDI](../midi-recording.md) converts timed messages into notes and control curves in one transaction. [Live ports](../midi-ports.md) have their own routes. Playing an arrangement sends no messages to physical MIDI outputs.
+
+## How the Audio Graph runs
+
+The `output` property routes a track to another track or to `@master` by default. A group sums its inputs with its own instrument before gain and pan. The graph runs built-in synthesis. Insert slots reserve latency and routing. [Offline plug-in devices](../plugin-history.md) store state without running third-party processors.
 
 1. [Project::routing](../../protocol/src/routing.rs) resolves outputs, sends and sidechain inlets, rejects missing targets and cycles, and sorts channels by dependency. Stable track IDs break ties. Soloing a group includes its inputs. Soloing one input keeps the downstream buses open while excluding unrelated sources. A sidechain producer can run with its direct output closed.
-2. On the control thread, [Graph::compile](../../engine/src/audio/graph.rs) prepares instrument voices, gain and pan coefficients, independent stereo buffers, delay lines and a serial schedule. Each sum waits for the latest arriving branch. Each insert aligns its main and sidechain inputs before adding its reserved latency once. The plan primes the graph ahead of the output cursor. Up to 64 simultaneous notes share the project voice pool, with onset frame and track ID resolving contention.
-3. [Playback::render](../../engine/src/audio.rs) processes up to 128 frames at a time and splits a block at the exact loop or project boundary. The scheduler runs instruments, then channels in dependency order, then the master. It measures each channel after its fader and the master after master gain. The meters in `status.track_peaks` follow display order.
+2. For device playback the control thread calls [Graph::compile](../../engine/src/audio/graph.rs) to prepare instrument voices, fader and MIDI controls, stereo buffers, delay lines and a serial schedule. Delay compensation aligns branches and sidechains. The arrangement shares a pool of 64 voices.
+3. In the CPAL callback, [Device::write](../../engine/src/audio.rs) calls `Playback::mix` with at most 128 frames at a time. It splits at loop and project boundaries. The graph runs instruments, channels in dependency order and then the master. Meter readings in `status.track_peaks` follow display order.
 4. At each block boundary the device callback reads the latest plan from a triple buffer. The control thread reclaims retired plans. A 4 ms transition smooths changes from a nonzero output. Each plan has a separate preallocated triple buffer for position, playback state and meters, so an old report cannot overwrite a newer seek.
-5. [Live input](../../engine/src/audio/live.rs) uses a separate pool of 64 voices and a bounded single-producer, single-consumer queue. Each accepted press reserves a release slot. The callback resolves the original track ID against the current graph and mixes live voices before channel processing. While stopped it skips arrangement notes and the metronome and keeps the playhead fixed. Only the device receives live events.
+5. [Live input](../../engine/src/audio/live.rs) uses a separate pool of 64 voices and a bounded queue with reserved releases. [Audio capture](../../engine/src/audio/capture.rs) queues input frames for monitoring or a take. [Writing the take](../../engine/src/session/audio_recording/writer.rs), running scripts and handling network requests all happen outside the callbacks.
 
-The [export queue](../../engine/src/exports.rs) keeps one frozen source per revision. The [worker](../../engine/src/audio/wav.rs) rebuilds the mix or isolates the selected branch using the original mute and solo mask. Each job runs the same graph and scheduler over its absolute frame interval without the preview click or loop. The [file writer](../../engine/src/audio/export_format.rs) packs these frames using the job's format and bit depth. After syncing the temporary file, the worker checks an atomic flag to prevent publication after cancellation. It never replaces an existing destination. The session polls the worker even with no clients connected, updates `status.exports` and emits an `export` event when each job ends.
+The [export queue](../../engine/src/exports.rs) freezes the project source at submission. A [worker](../../engine/src/audio/wav.rs) builds a separate plan for the mix or stem using the same graph and scheduler. It excludes live input, the preview click and looping. The [writer](../../engine/src/audio/export_format.rs) creates a new WAV or AIFF file. The session reports progress in `status.exports`.
 
 ## Where to verify these behaviors
 
 - [Session logic](../../engine/src/session.rs) shows the write order and the handling of external changes. [Draft handling](../../ui/src/editor.rs) explains how unsaved text survives a new snapshot.
-- [Audio tests](../../engine/src/audio.rs) exercise seeking into a sustained note, looping, and the voice limit. [Graph tests](../../engine/src/audio/graph_tests.rs) cover branch summation, cycle rejection, track reordering, plan swaps, and sample agreement between the device callback and WAV output.
+- [Graph tests](../../engine/src/audio/graph_tests.rs) and [control tests](../../engine/src/audio/controls/tests.rs) describe expected behavior in memory. Real device, driver and latency checks require separate verification.

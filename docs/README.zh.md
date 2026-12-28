@@ -4,7 +4,7 @@
 
 [项目首页](../README.zh.md)
 
-Velto 把一份编曲保存在一个 `.velto` 文本文件里。引擎打开文件后，工作站窗口、命令行和通过 MCP 接入的 AI 助手可以操作同一个会话。引擎接受窗口发来的片段选择请求后，其他客户端就能用 `status` 读到这个选区。
+一个 Velto 引擎管理一份打开的工程。在工作站里选中片段后，命令行或通过 MCP 接入的 AI 助手可以用 `status` 读取选区。引擎把编排写入 `.velto`，在同目录下的 `.velto-resources` 里保留资源版本，按路径引用媒体文件。
 
 ## 从你想做的事开始
 
@@ -13,10 +13,13 @@ Velto 把一份编曲保存在一个 `.velto` 文本文件里。引擎打开文�
 | 第一次打开工程 | [快速上手](../README.zh.md) | 启动引擎和界面，修改速度，查看播放位置。 |
 | 找到控件，了解操作影响 | [界面导览](studio.zh.md) | 跟着一个片段依次看编排区、钢琴卷帘、工程源码和操作面板。 |
 | 用电脑键盘演奏 | [键盘与分层](keyboard.zh.md) | 切换层、映射物理按键和调整 MIDI 默认值。 |
-| 选择音频设备 | [音频设备](devices.zh.md) | 设置缓冲大小和通道路由，准备输入并监听音轨。 |
+| 监听或录制输入 | [音频设备](devices.zh.md) | 选择通道，授予输入或录音权限，把录音保存为 WAV。 |
 | 连接控制器 | [MIDI 端口](midi-ports.zh.md) | 在本机批准端口、检查输入事件并选择输出路由。 |
+| 录制音符和控制消息 | [MIDI 录制](midi-recording.zh.md) | 选定要录入的片段，保存来自键盘或已批准端口的一次录制。 |
 | 导出混音或分轨 | [导出格式](export-formats.zh.md) | 选择 WAV 或 AIFF，确认各输出的位深与对齐方式。 |
+| 在多个参数间复用曲线 | [曲线链接](curve-links.zh.md) · [曲线导入导出](curve-io.zh.md) | 共享曲线源，分别变换各个实例，导入和导出曲线形状。 |
 | 预览曲线点的调整 | [量化](quantize.zh.md) | 使用协议分别吸附时间和数值，查看同拍冲突。 |
+| 迁移或恢复工程 | [存储与恢复](codebase/INTEGRATIONS.zh.md) · [用户手册](guide.zh.md) | 保留资源和媒体原件，制作模板或从备份恢复。 |
 | 查找已安装的 VST3 模块 | [插件发现](plugin-discovery.zh.md) | 区分读取元数据和经用户确认后扫描插件工厂两种操作。 |
 | 保留离线插件快照 | [插件历史](plugin-history.zh.md) | 以模拟适配器为例，了解撤销、重做和复制时如何保留不透明状态。 |
 | 编写工程或调用接口 | [用户手册](guide.zh.md) | 查工程语法、工程模板、操作参数和 MCP 配置。 |
@@ -26,19 +29,20 @@ Velto 把一份编曲保存在一个 `.velto` 文本文件里。引擎打开文�
 | 评估插件隔离方案 | [VST3 宿主设计](plugin-host.zh.md) | 不加载插件即可检查超时处理和进程重启。 |
 | 管理受信脚本和宏 | [本地扩展包](packages.zh.md) | 检查权限和文件摘要，安装、升级或停用扩展包。 |
 | 编写 Node.js 客户端 | [JavaScript SDK](javascript.zh.md) | 在本机会话中查询选区、预览事务并订阅事件。 |
-| 测量非音频代码 | [插桩覆盖率](coverage.zh.md) · [性能测试](performance.zh.md) | 核对测试范围、读取行覆盖率、建立和比较性能基线。 |
+| 测量非音频代码 | [插桩覆盖率](coverage.zh.md) · [性能测试](performance.zh.md) · [界面基准测试](gui-benchmark.zh.md) | 核对覆盖率、比较性能、解读模拟界面操作的测量结果。 |
 | 查某项功能的实现 | [模块地图](codebase/STRUCTURE.zh.md) | 找到负责这项功能的 Rust 文件、关键符号和配套工具。 |
 | 理解一次编辑怎样影响声音 | [运行架构](codebase/ARCHITECTURE.zh.md) | 追踪一次静音点击、外部保存、撤销和音频播放。 |
 
 ## 各部分如何协作
 
 ```text
-velto-ui ─────────────────────────┐                                   ┌── project.velto
-velto (CLI) ──────────────────────┼── WebSocket /v1 ── velto-engine ──┼── settings.json
-AI client ── stdio ── velto mcp ──┘                                   └── CPAL → audio device
+velto-ui ─────────────────────────┐                                   ┌── .velto + .velto-resources/
+velto (CLI) ──────────────────────┤                                   ├── settings, templates, backups
+Node.js SDK ──────────────────────┼── WebSocket /v1 ── velto-engine ──┼── CPAL / midir
+AI client ── stdio ── velto mcp ──┘                                   └── trusted Python worker
 ```
 
-Cargo 工作区有四个包。`velto-protocol` 提供各程序共用的数据类型和 WebSocket 客户端。`velto-engine` 管理打开的工程、播放、选区和历史。`velto-ui` 显示当前状态并保留本地草稿。`velto` 同时提供命令行和 MCP 桥接。关闭界面后，只要引擎还在运行，其他客户端就能继续工作。
+[Cargo 工作区](codebase/STACK.zh.md)构建三个程序和一个共享库 `velto-protocol`。桌面端在本地保留未保存的草稿。关闭界面后，其他客户端仍可连接引擎。Node.js SDK 直接连接引擎。引擎为本机批准的脚本启动独立的 Python 进程，并检查脚本提出的改动。
 
 区分三类状态，就能理解大部分操作。保存速度会改写**工程文件**，移动播放头只改变**运行中的会话**，切换语言会更新**本机设置文件**。这三种操作里，只有通过引擎保存速度会进入工程撤销历史。
 

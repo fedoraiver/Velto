@@ -1,15 +1,15 @@
 /module-map:
-  en: e0de0a34f9e8af3c
-  zh: c8a3b047e559a3df
+  en: 20cdcadacfda5311
+  zh: 57fb823e13d48620
 /module-map/entry-points-and-shared-data:
-  en: 59e2d1a84db36503
-  zh: efbb020fc3d7a9af
+  en: 8bfc2e783c0ab23a
+  zh: 17603d2c6c8079c6
 /module-map/inside-the-engine:
-  en: 09667ea8517368de
-  zh: da5d22df1e202618
+  en: 3fdbfead7a45f0d1
+  zh: 0ee6f1b297cd9c6f
 /module-map/inside-the-studio-window:
-  en: 511303aeb4f07502
-  zh: 7b4882cd143e73c1
+  en: a71de7c348c714ff
+  zh: e0baabaff1b705a4
 /module-map/supporting-files-and-entry-points:
-  en: 3e52202532d557a1
-  zh: 308a3f20632de318
+  en: 9e524034bee6bc53
+  zh: 563e143090e456b6

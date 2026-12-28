@@ -10,10 +10,18 @@ The [workspace](../../Cargo.toml) uses Rust 2024 and Cargo resolver 3. All four 
 
 | Package | Output | Direct dependencies and their jobs |
 | --- | --- | --- |
-| [velto-protocol](../../protocol/Cargo.toml) | Shared library crate | `serde` and `serde_json` encode data and commands. `schemars` describes live MIDI input for the engine catalog. `tungstenite` carries text messages over WebSocket. |
-| [velto-engine](../../engine/Cargo.toml) | Project server | Uses the protocol crate, Serde, JSON, and `tungstenite`. `schemars` generates command schemas, `tempfile` stages writes, and `cpal` 0.18.2 drives audio output. `ringbuf` queues live events and `triple_buffer` exchanges playback plans and reports. `midly` processes MIDI files. `sha2` verifies trusted script digests. Python 3.10+ runs scripts in separate processes. |
-| [velto-ui](../../ui/Cargo.toml) | Desktop window | egui and eframe 0.36.2 render native windows through wgpu. Serde and the protocol library carry settings and snapshots. Windows file dialogs use `rfd`. |
+| [velto-protocol](../../protocol/Cargo.toml) | Shared Rust library | `serde` and `serde_json` encode requests and snapshots. `schemars` describes inputs such as curves, devices and MIDI. `tungstenite` provides the synchronous WebSocket client. |
+| [velto-engine](../../engine/Cargo.toml) | Project server | `tungstenite` accepts local connections. Serde decodes `Command` and `schemars` generates the catalog. `tempfile` stages writes, `sha2` checks scripts and resources, and `rand` supplies IDs. |
+| [velto-ui](../../ui/Cargo.toml) | Desktop client | egui and eframe 0.36.2 draw the workspace through wgpu. The client uses Serde and the protocol library. Windows builds use `rfd` for dialogs and `raw-window-handle` with `windows-sys` for window icons. |
 | [velto](../../cli/Cargo.toml) | CLI and MCP stdio bridge | Uses the protocol crate and `serde_json` for both modes. One executable handles both. |
+
+The [UI build script](../../ui/build.rs) uses `image` to resize icons and `winresource` to embed Windows resources.
+
+## Audio, MIDI and file formats
+
+- [Audio graph](ARCHITECTURE.md) and [devices](../devices.md) use `cpal` 0.18.2 for input and output, `ringbuf` for bounded queues and `triple_buffer` for playback plans and reports. The engine has its own [WAV and AIFF writer](../../engine/src/audio/export_format.rs).
+- `midly` handles [MIDI files](../../engine/src/midi.rs). `midir` connects [approved ports](../midi-ports.md) with the WinRT backend on Windows. [SVG curve import](../../engine/src/session/curve_io/svg.rs) uses `roxmltree` and `svgtypes`.
+- On Windows x64 the engine uses `windows-sys` for [VST3 discovery and factory scans](../plugin-discovery.md). The [processor host](../plugin-host.md) is a proposal.
 
 ## From the launcher to the first frame
 
@@ -26,13 +34,15 @@ cargo build --workspace --locked
 
 1. [Start-Velto.ps1](../../tools/Start-Velto.ps1) looks for three programs in `target/debug`. If any is missing, it builds the workspace. Build explicitly after source changes because the script checks for file existence.
 2. The [engine](../../engine/src/main.rs) requires an existing `.velto` file and a settings path ending in `.json`. It binds a loopback port and opens a session. The launcher starts the GUI only after a successful CLI `status` probe while the engine is still running. The probe can succeed with invalid project text or settings. Check `result.document.error` and `result.settings_error` in `get`.
-3. The [GUI](../../ui/src/main.rs) starts its network worker, creates the main window and renders egui panels. Detached panels have separate native windows. The first `play`, `note_on` or `chord` with a valid arrangement attempts to open the default output device. You can inspect and edit without one.
+3. The [GUI](../../ui/src/main.rs) starts its network worker and draws the main window. Detached panels use native viewports in the same process. Editing works without an audio device. Playback, live notes routed to internal tracks and monitoring request the configured output on demand.
 
 ## Configuration and development tools
 
-The launcher accepts `-Project`, `-Port`, and `-Settings`. Relative arguments resolve from the caller's directory. The launcher locates the bundled example and binaries from its own path. Closing the GUI leaves the engine running. Ctrl+C in the launch terminal ends the launcher and stops its engine. See [client connections](INTEGRATIONS.md) for settings paths and timeouts.
+The launcher accepts `-Project`, `-Port`, and `-Settings`. Use `-Actions` for a trusted manifest, `-MidiPorts` to approve ports, `-AllowAudioInput` for input monitoring or `-AllowAudioRecording` for input and recording. Relative arguments resolve from the caller's directory. The launcher locates the bundled example and binaries from its own path. Closing the GUI leaves the engine running. Ctrl+C in the launch terminal ends the launcher and stops its engine. See [client connections](INTEGRATIONS.md) for settings paths and timeouts.
 
-Cargo runs rustfmt and Rust tests. Python 3.10+ runs the end-to-end harness using the standard library. Only documentation checks require [markdown-it-py](../../tools/requirements-docs.txt). Follow the [test instructions](TESTING.md) for the exact commands.
+[Python actions](../automation.md) run in separate Python 3.10+ processes. The [JavaScript SDK](../javascript.md) uses the built-in WebSocket in Node.js 22.13+ and includes TypeScript declarations. Both runtimes are optional for the desktop.
+
+Cargo runs rustfmt and Rust tests. The end-to-end harness uses the Python 3.10+ standard library. Documentation checks require [markdown-it-py](../../tools/requirements-docs.txt). See [Testing](TESTING.md) for commands.
 
 The optional [documentation review tool](../../.agents/skills/review-docs/references/tooling.md) uses Git, PowerShell 7, Node.js 22.13 or later, and npm. It keeps dependencies and review sessions under `tmp/review-docs/` in each worktree.
 

@@ -4,7 +4,9 @@
 
 [文档首页](docs/README.zh.md) · [界面导览](docs/studio.zh.md) · [用户手册](docs/guide.zh.md) · [脚本与自动化](docs/automation.zh.md) · [模块地图](docs/codebase/STRUCTURE.zh.md)
 
-Velto 是一个用 Rust 编写的数字音频工作站原型。整份工程保存在一个 UTF-8 文本文件里。你可以在编辑器里改音符和编排，也可以让 AI 通过 MCP 操作工程。图形界面、命令行和 MCP 连接同一个引擎，共享选区、播放位置和撤销记录。
+Velto 是一个用 Rust 编写的数字音频工作站原型。你可以用文本编辑器修改编排，也可以在可定制的 egui 工作区里编辑，按需停靠或分离面板。桌面端、命令行和通过 MCP 接入的 AI 助手共享同一个[引擎会话](docs/codebase/ARCHITECTURE.zh.md)，共用选区、播放位置和撤销记录。
+
+UTF-8 编码的 `.velto` 文件保存编排和资源引用。**迁移工程时，请一并保留同目录下的 `.velto-resources` 目录**，其中保存资源版本和离线插件状态。工程按路径引用媒体文件，包括录制的 WAV。请另行备份这些原件。详见[工程存储与恢复](docs/codebase/INTEGRATIONS.zh.md)。
 
 ## 在 Windows 上试用
 
@@ -12,8 +14,9 @@ Velto 是一个用 Rust 编写的数字音频工作站原型。整份工程保�
 
 ```powershell
 $demo = Join-Path $env:TEMP "Velto-$([guid]::NewGuid())"
-Copy-Item -LiteralPath .\examples\Sketch.velto -Destination "$demo.velto"
-.\tools\Start-Velto.ps1 -Project "$demo.velto" -Settings "$demo.json"
+New-Item -ItemType Directory -Path $demo | Out-Null
+Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
+.\tools\Start-Velto.ps1 -Project "$demo\Sketch.velto" -Settings "$demo\settings.json"
 ```
 
 脚本会构建缺少的程序，启动引擎和界面，并显示已打开的工程路径。用文本编辑器打开这个副本，把 `tempo 108` 改为 `tempo 120`，保存后就能看到界面顶部的 BPM 更新。省略 `-Project` 会打开示例原件。
@@ -27,7 +30,13 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination "$demo.velto"
 .\target\debug\velto.exe status
 ```
 
-默认界面语言为英文。在 **Settings → Language** 切换简体中文。未指定 `-Settings` 时，语言偏好默认保存在本机的 `%APPDATA%\Velto\settings.json`。
+默认界面语言为英文。在 **Settings → General → Language** 切换简体中文。未指定 `-Settings` 时，语言偏好默认保存在本机的 `%APPDATA%\Velto\settings.json`。
+
+## 可以编辑哪些内容
+
+你可以在钢琴卷帘或步进编辑器里编排音符，链接[自动化曲线](docs/curve-links.zh.md)、[录制 MIDI](docs/midi-recording.zh.md)，以及[分轨导出 WAV 或 AIFF](docs/export-formats.zh.md)。使用 [MIDI 端口](docs/midi-ports.zh.md)和[录音](docs/devices.zh.md)功能需要在本机授权。
+
+你可以裁剪、拆分媒体片段，编辑淡入淡出、音高、拉伸和 Warp 锚点。工程会保存这些设置，原件保持不变。目前编排播放使用内置合成器，媒体片段仍然静音。Velto 支持在 Windows x64 上[发现 VST3 模块](docs/plugin-discovery.zh.md)，也能保存[离线插件状态](docs/plugin-history.zh.md)，尚不支持第三方插件音频处理。
 
 ## 开发与验证
 
@@ -37,17 +46,17 @@ cargo test --workspace --locked
 python .\tools\e2e.py --gui
 ```
 
-端到端测试使用 Python 3.10 或更新版本，在临时工程中验证 GUI、CLI 和 MCP 的操作与状态同步。测试在内存中点击界面控件，无需声卡。
+端到端测试使用 Python 3.10 或更新版本，在临时工程中模拟 egui 输入，核对 GUI、CLI 和 MCP 的行为。上面的命令包含离线 WAV 导出。`--no-audio` 的检查范围见[测试与验证](docs/codebase/TESTING.zh.md)。
 
 | 目录 | 内容 |
 | --- | --- |
-| [engine](engine/) | 工程解析、热重载、命令处理和合成器试听 |
-| [protocol](protocol/) | 共享数据类型和 WebSocket 客户端 |
-| [ui](ui/) | 可停靠的 egui 面板和 eframe 原生窗口 |
-| [cli](cli/) | 命令行和 MCP stdio 服务 |
+| [engine](engine/) | 工程文件、资源、命令、历史、音频图、设备和导出 |
+| [protocol](protocol/) | 共享数据类型、时间换算、路由、曲线和 WebSocket 客户端 |
+| [ui](ui/) | eframe 原生窗口、egui 编辑器和自定义面板 |
+| [cli](cli/) | 命令行客户端、持久会话和 MCP 标准输入输出桥接 |
 | [docs](docs/README.zh.md) | 界面操作、工程语法、架构与模块说明 |
-| [assets](assets/) | 图标、字标和设计素材 |
-| [tools](tools/) | 启动和验证脚本 |
+| [assets](assets/) | 图标、字标、翻译和出厂键位绑定 |
+| [tools](tools/) | 启动脚本、Python 和 JavaScript SDK、验证脚本 |
 | [examples](examples/) | 示例工程 |
 
-可以在钢琴卷帘或步进编辑器编辑音符，在混音台设置轨道输出，也可以[分轨导出 WAV 或 AIFF](docs/export-formats.zh.md)。Velto 支持导入和导出 MIDI 文件，以及连接[已批准的 MIDI 端口](docs/midi-ports.zh.md)。可以将[已准备的输入录制](docs/devices.zh.md)为新的 WAV 文件，也可以[发现 VST3 插件](docs/plugin-discovery.zh.md)。目前暂不支持播放媒体片段或通过第三方插件播放。[开发约定](AGENTS.zh.md)介绍了双语文档的维护流程。安装文档检查依赖后，运行 `python .\tools\doc_sync.py` 即可检查全部文档。
+[技术栈与启动](docs/codebase/STACK.zh.md)列出了各项依赖，[开发约定](AGENTS.zh.md)介绍了双语文档的维护流程。安装文档检查依赖后，运行 `python .\tools\doc_sync.py` 即可检查全部文档。

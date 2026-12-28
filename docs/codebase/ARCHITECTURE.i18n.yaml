@@ -1,24 +1,30 @@
 /how-the-engine-runs-a-project:
-  en: 590c3d731c40ef93
-  zh: d0f7aebc715fd403
+  en: 98c49da8ba512420
+  zh: c004f6be2b2bae7a
 /how-the-engine-runs-a-project/which-state-belongs-where:
-  en: 3d1a1592c11ccfbf
-  zh: d6ec888052b20cf1
+  en: 0bf424e672d752a8
+  zh: 1addf7eb370bfafe
 /how-the-engine-runs-a-project/follow-a-mute-click-from-the-ui-to-disk:
-  en: 4c3d6714ba017e1e
-  zh: 34cdaf27cd34ef34
+  en: af523bfee64db6b7
+  zh: a13ad2f84866c7c7
 /how-the-engine-runs-a-project/editing-and-switching-projects:
-  en: e29b0448319f25b3
-  zh: 4586f4b7deada63d
+  en: cdd4ede2928636cd
+  zh: 1dbb1c39a1eca247
+/how-the-engine-runs-a-project/media-edits-and-processing-limits:
+  en: f30944c3314b5f1f
+  zh: 8d2d02968a975f87
 /how-the-engine-runs-a-project/what-an-external-save-changes:
   en: e5d25c02402979c6
   zh: 51aa0485337328de
 /how-the-engine-runs-a-project/from-patterns-to-audio-frames:
-  en: 320e47b5d156e680
-  zh: 75d73aaa7569054c
-/how-the-engine-runs-a-project/how-routing-determines-the-audio-graph:
-  en: 8bf146fc09c6d53f
-  zh: f8d7aa6a1c97e9b5
+  en: 3d94cb6ab4e91e67
+  zh: bb43169ec92cf6f6
+/how-the-engine-runs-a-project/curves-and-midi:
+  en: 54cb24745d5731a9
+  zh: 7b29db7a02dc67f1
+/how-the-engine-runs-a-project/how-the-audio-graph-runs:
+  en: c902366545824976
+  zh: f1490dae9d7ad719
 /how-the-engine-runs-a-project/where-to-verify-these-behaviors:
-  en: b51e70f69d6aac08
-  zh: 75af6f6d4cf8e1fb
+  en: 018db851247684c1
+  zh: ba78dcb8daf9eafa
