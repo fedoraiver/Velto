@@ -806,21 +806,27 @@ fn detached_windows_restore_geometry_and_independent_pin_after_restart() {
     let windows = builds.clone();
     let pin = Rc::new(RefCell::new(Pos2::ZERO));
     let location = pin.clone();
-    let pos = pos2(40., 60.);
-    let size = vec2(554., 322.);
+    let pos = pos2(-720., 60.);
+    let size = vec2(556., 324.);
     Context::set_immediate_viewport_renderer(move |ctx, viewport| {
         let id = viewport.ids.this;
+        if windows.borrow().contains_key(&id) {
+            assert_eq!(viewport.builder.position, None);
+            assert_eq!(viewport.builder.inner_size, None);
+        }
         windows.borrow_mut().insert(id, viewport.builder);
         let mut raw = RawInput {
             viewport_id: id,
+            time: Some(ctx.input(|i| i.time)),
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
             focused: id == panel.viewport(),
             ..Default::default()
         };
         let info = raw.viewports.entry(id).or_default();
         info.parent = Some(ViewportId::ROOT);
-        info.inner_rect = Some(Rect::from_min_size(pos, size));
-        info.outer_rect = info.inner_rect;
+        info.native_pixels_per_point = Some(1.25);
+        info.inner_rect = Some(Rect::from_min_size(pos + vec2(8., 30.), size));
+        info.outer_rect = Some(Rect::from_min_size(pos, size + vec2(16., 38.)));
         if id == panel.viewport() {
             raw.events = std::mem::take(&mut *queue.borrow_mut());
         }
@@ -830,8 +836,8 @@ fn detached_windows_restore_geometry_and_independent_pin_after_restart() {
             *location.borrow_mut() = find(&output, "Always on top");
         }
     });
-    for _ in 0..3 {
-        assert!(frame(&ctx, &mut s, vec![]).1.is_none());
+    for time in [0., 0.1, 0.4] {
+        assert!(frame_at(&ctx, &mut s, vec![], Some(time)).1.is_none());
     }
     for pressed in [true, false] {
         *input.borrow_mut() = pointer(*pin.borrow(), pressed);

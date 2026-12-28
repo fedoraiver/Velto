@@ -12,6 +12,7 @@ Use **View** to show a panel or focus its detached window. The default layout pu
 
 - **Dock and split.** Drag a tab to the middle of a panel to group the tabs. Drop at an edge to split the space. Drag the divider to resize. Use the vertical dots to move Transport. Press Esc to cancel a tab drag. Right-click an editor tab to maximize or restore its group.
 - **Detach and pin.** Double-click a tab or choose **Detach** from its context menu. Turn on **Always on top** to keep the window visible over other windows. Use **Dock** or close the detached window to return the panel to the main window. You can also drag **Dock** to a target in the main window or choose a position from the adjacent menu.
+- **Move and resize.** Drag the window’s title bar to move it between displays. Drag a border to resize it. Once the window settles, Velto remembers its normal size and, where supported, its position. If a display is disconnected, open **View → Manage panels** in the main window, select the panel and choose **Dock**.
 - **Save a layout.** Open **Layout**, enter a name and click **Save layout**. Choose a saved name or try **Compose**, **Mix** or **Code**. Use **Settings → General → Reset workspace** to recover the default arrangement of panels.
 
 In a narrow window, open **Menu** for the main menus. Transport keeps playback and **TAP** near the left edge. Open **More controls** (the three horizontal dots) for any controls that no longer fit, including toolbar actions. Widening the panel brings them back in your saved order.
