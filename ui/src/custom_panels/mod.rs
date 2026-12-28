@@ -54,6 +54,7 @@ enum Kind {
     Number(Number),
     Fader(Number),
     Switch(Switch),
+    Plugin(Option<crate::plugins::parameters::Binding>),
     Status(String),
 }
 
@@ -150,7 +151,7 @@ impl Definition {
         self.controls.push(Control {
             id: self.last_control,
             label: String::new(),
-            width: if matches!(kind, Kind::Fader(_)) {
+            width: if matches!(kind, Kind::Fader(_) | Kind::Plugin(_)) {
                 220
             } else {
                 144
@@ -164,7 +165,7 @@ impl Definition {
 }
 
 impl Kind {
-    fn choices() -> [Self; 5] {
+    fn choices() -> [Self; 6] {
         [
             Self::Button {
                 binding: Box::default(),
@@ -174,6 +175,7 @@ impl Kind {
             Self::Fader(Number::MasterGain),
             Self::Switch(Switch::Metronome),
             Self::Status("track".into()),
+            Self::Plugin(None),
         ]
     }
     fn name(&self) -> &'static str {
@@ -183,6 +185,7 @@ impl Kind {
             Self::Fader(_) => "Fader",
             Self::Switch(_) => "Switch",
             Self::Status(_) => "Read-only status",
+            Self::Plugin(_) => "Plug-in parameter",
         }
     }
 }
@@ -236,6 +239,10 @@ impl Control {
             Kind::Number(p) | Kind::Fader(p) => tr(zh, p.name()),
             Kind::Switch(p) => tr(zh, p.name()),
             Kind::Status(key) => tr(zh, key),
+            Kind::Plugin(b) => b
+                .as_ref()
+                .map(|b| b.label().to_owned())
+                .unwrap_or_else(|| tr(zh, "Choose parameter")),
         }
     }
 }

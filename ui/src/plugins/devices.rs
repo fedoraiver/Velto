@@ -124,6 +124,18 @@ impl Manager {
                 }
             });
         });
+        for state in page["unplaced"].as_array().into_iter().flatten() {
+            if let Some(id) = state["instance_id"].as_str()
+                && state["bound"] == true
+            {
+                ui.push_id(id, |ui| {
+                    ui.strong(format!("{} · {id}", t("Unplaced state")));
+                    if let Some(cmd) = self.parameters.inspector(ui, doc, id, zh) {
+                        request = Some(cmd);
+                    }
+                });
+            }
+        }
         for row in page["devices"]
             .as_array()
             .into_iter()
@@ -157,6 +169,13 @@ impl Manager {
                     _ => "Offline placeholder",
                 };
                 ui.weak(t(label));
+                if row["bound"] == true {
+                    if let Some(cmd) = self.parameters.inspector(ui, doc, id, zh) {
+                        request = Some(cmd);
+                    }
+                } else {
+                    ui.weak(t("Parameters unavailable"));
+                }
                 ui.horizontal_wrapped(|ui| {
                     let mut bypass = row["bypassed"] == true;
                     if ui.toggle_value(&mut bypass, t("Bypass")).changed() {

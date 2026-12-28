@@ -162,6 +162,12 @@ impl eframe::App for Application {
                 s.fail(e);
             }
             s.midi_frame(ui.ctx(), &self.remote);
+            let parameters = &mut s.settings.plugins.parameters;
+            if let Some((ticket, cmd)) = parameters.take_request()
+                && let Err(error) = self.remote.plugin_parameters(ticket, cmd)
+            {
+                parameters.fail(error);
+            }
             if let Some((ticket, cmd)) = s.curves.take_transfer_request()
                 && let Err(e) = self.remote.curve_request(cmd, ticket)
             {
@@ -329,6 +335,9 @@ impl Studio {
                     }
                 }
                 Event::Resources(ticket, reply) => self.resources.receive(ticket, reply),
+                Event::PluginParameters(ticket, reply) => {
+                    self.settings.plugins.parameters.receive(ticket, reply)
+                }
                 Event::CurveTransfer(ticket, reply) => self.curves.transfer_response(ticket, reply),
                 Event::Response(op, reply) => {
                     if op == "edit_curves" && reply["ok"] != true {
@@ -406,6 +415,7 @@ impl Studio {
             return None;
         };
         self.views.clear();
+        self.settings.plugins.parameters.sync(&doc);
         self.curves.refresh(&doc, &self.state);
         self.canvas.context_actions = self.extensions.context_actions(&self.desktop);
         self.canvas.gestures = self.desktop.gestures;

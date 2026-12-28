@@ -108,7 +108,7 @@ impl Session {
         let unplaced: Vec<_> = self.plugins.index.iter().filter(|(id,_)| !placed.contains(id))
             .map(|(id,state)| {
                 let binding = self.plugins.active.get(id).and_then(|a| a.parameters()).and_then(|a|a.binding().ok());
-                json!({"instance_id":id,"plugin_id":state.plugin,"state_version":state.version,
+                json!({"instance_id":id,"plugin_id":state.plugin,"state_version":state.version,"bound":binding.is_some(),
                     "class_id":binding.as_ref().map(|b|b.class_id.as_str()).or_else(||state.plugin.strip_prefix("vst3_")),
                     "fingerprint":binding.as_ref().and_then(|b|b.module.as_ref()).map(|m| &m.fingerprint)})
             }).collect();

@@ -354,6 +354,10 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 用一个排好序的数组提交整条笔画。第一点位于 `start`，其余点须早于 `end`，仅当终点为源末尾时允许写入该终点。引擎会切分跨界的曲线段以保留区间外的形状。点的默认插值为 `linear`。JSON 中的边界值使用 `incoming` 和 `step_value`。修改共享源会影响所有关联实例。脚本有 `project.read` 权限时可读取 `ctx.project.curves` 并调用 `ctx.sample_curve(address, beat=5)`，与时间换算和事件分页合计最多读取 64 次。有 `project.write` 权限时，可在事务中调用 `tx.edit_curves(changes)`。
 ### 离线插件参数
 
+在已绑定的实例上打开**检查器 → 插件设备 → 参数**。也可以展开已绑定但未放置的状态。拖动或输入数值，选择枚举项，切换开关，或编辑文本和曲线点后选择**应用**。每次改变值的手势只提交一项编辑，并检查修订号。[自建面板](studio.zh.md)可为已放置的设备使用同一组控件。
+
+`query` 和 `get_parameter` 的插件参数行都包含以原生单位表示的步长 `step`，从 `min` 或零开始计算。步长为 null 时不限制网格。整数步长默认为 1。`declared_automatable` 表示提供方声明的自动化能力。请用 `automatable` 判断引擎当前是否支持自动化，离线时为 false。
+
 按[适配器示例](adapters.zh.md)在工程副本上启动引擎，传入 `--adapter-fixture store match.json` 显式绑定一个模拟实例。用 `{"entity":"parameters","filter":{"instance_id":"fx"}}` 查询，将返回的地址（如 `plugin:fx:mix`）传给 `get_parameter` 或 `set_parameter`。未绑定的占位实例不授予任何访问权限。引擎不会运行插件代码。
 
 轨道和插件的参数行都返回描述版本 `version`、`provider`、`source`、`type`、`unit`、`min`、`max`、`choices`、`readable`、`writable`、`automatable`、`realtime` 和 `undoable`。请根据当前参数行选择值。插件事务或预览只接受同一实例的最多 128 条 `set_parameter`，其他编辑请另行提交。整批修改生效后只增加一条[工程历史](plugin-history.zh.md)记录。

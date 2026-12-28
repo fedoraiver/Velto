@@ -130,6 +130,14 @@ impl Studio {
                                         ui.disable();
                                     }
                                     match &c.kind {
+                                        Kind::Plugin(Some(binding)) => {
+                                            if let Some(edit) = self.settings.plugins.parameters.panel(ui,doc,binding,&label,zh) {
+                                                cmd = Some(edit);
+                                            }
+                                        }
+                                        Kind::Plugin(None) => {
+                                            ui.weak(tr(zh,"Choose parameter"));
+                                        }
                                         Kind::Button { binding, .. } => {
                                             let target = c.invoke(registry, view);
                                             let reason = target.as_ref().err().copied();

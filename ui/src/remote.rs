@@ -29,6 +29,7 @@ pub enum Event {
     Response(String, Value),
     CurveTransfer(Instant, Value),
     Resources(u64, Value),
+    PluginParameters(Instant, Value),
     DeskSaved(Value),
     Offline(String),
 }
@@ -39,6 +40,7 @@ enum Destination {
     Command,
     Desktop,
     Resources(u64),
+    PluginParameters(Instant),
     MidiRead(Instant),
     CurveTransfer(Instant),
 }
@@ -88,6 +90,11 @@ impl Remote {
     pub fn resources(&self, ticket: u64, request: Value) -> Result<(), String> {
         self.tx
             .try_send((request, Destination::Resources(ticket)))
+            .map_err(|_| "Request queue unavailable".to_string())
+    }
+    pub fn plugin_parameters(&self, ticket: Instant, request: Value) -> Result<(), String> {
+        self.tx
+            .try_send((request, Destination::PluginParameters(ticket)))
             .map_err(|_| "Request queue unavailable".to_string())
     }
     pub fn curve_request(&self, request: Value, ticket: Instant) -> Result<(), String> {
@@ -226,6 +233,9 @@ fn connected(
                     Destination::CurveTransfer(ticket) => Event::CurveTransfer(ticket, response),
                     Destination::Command => Event::Response(op, response),
                     Destination::Resources(ticket) => Event::Resources(ticket, response),
+                    Destination::PluginParameters(ticket) => {
+                        Event::PluginParameters(ticket, response)
+                    }
                     Destination::MidiRead(at) => Event::MidiRead(at, response),
                 };
                 if events.send(event).is_err() {

@@ -36,6 +36,7 @@ impl Studio {
                     &self.extensions.registry,
                     zh,
                     project,
+                    &mut self.settings.plugins.parameters,
                 );
             });
         self.panel_editor.open = open;
@@ -66,6 +67,7 @@ impl Editor {
         registry: &[Value],
         zh: bool,
         project: Option<&Project>,
+        parameters: &mut crate::plugins::parameters::Editor,
     ) {
         let t = |key: &str| tr(zh, key);
         let p = self
@@ -136,7 +138,7 @@ impl Editor {
                 ScrollArea::vertical()
                     .id_salt(("definition", panel))
                     .show(ui, |ui| {
-                        self.definition(ui, d, registry, panel, zh, project);
+                        self.definition(ui, d, registry, panel, zh, project, parameters);
                     });
             });
         });
@@ -150,6 +152,7 @@ impl Editor {
         panel: Panel,
         zh: bool,
         project: Option<&Project>,
+        parameters: &mut crate::plugins::parameters::Editor,
     ) {
         let t = |key: &str| tr(zh, key);
         ui.set_min_width(ui.available_width());
@@ -270,7 +273,7 @@ impl Editor {
         });
         if !deleted && let Some(c) = list.iter_mut().find(|c| Some(c.id) == self.control) {
             ui.push_id(c.id, |ui| {
-                self.properties(ui, c, registry, d.theme.text, zh, project)
+                self.properties(ui, c, registry, d.theme.text, zh, project, parameters)
             });
         }
     }
@@ -283,6 +286,7 @@ impl Editor {
         text: Color32,
         zh: bool,
         project: Option<&Project>,
+        parameters: &mut crate::plugins::parameters::Editor,
     ) {
         let t = |key: &str| tr(zh, key);
         ui.horizontal_wrapped(|ui| {
@@ -310,11 +314,20 @@ impl Editor {
                 "Read only"
             } else if matches!(c.kind, Kind::Button { .. }) {
                 "Action"
+            } else if matches!(c.kind, Kind::Plugin(_)) {
+                "Plug-in parameter"
             } else {
                 "Writable"
             }));
         });
         match &mut c.kind {
+            Kind::Plugin(binding) => {
+                if let Some(p) = project {
+                    parameters.choose(ui, p, binding, zh);
+                } else {
+                    ui.weak(t("Unavailable"));
+                }
+            }
             Kind::Number(value) | Kind::Fader(value) => {
                 ui.horizontal_wrapped(|ui| {
                     if let Some(address) = track_choice(ui, project, value.name(), true, zh) {
