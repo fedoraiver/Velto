@@ -2,6 +2,8 @@
 
 [English](performance.md) | 中文
 
+桌面端的测量方法见[无窗口界面验收与帧耗时](gui-benchmark.zh.md)。该脚本独立运行，只需 UI 测试程序。
+
 ## 记录和对比两次运行
 
 请使用 Python 3.10 或更高版本、Git 和工作区的 Rust 工具链。[运行脚本](../tools/benchmark.py)仅使用 Python 标准库，通过 `cargo run --release --locked` 运行一个 [Rust 示例程序](../engine/examples/benchmark.rs)。在仓库根目录运行以下命令。要评估代码变更，请在同一台机器上先运行第一条命令，改完代码后再运行第二条。
