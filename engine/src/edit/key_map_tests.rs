@@ -24,12 +24,17 @@ fn key_map_history_preserves_midi_text_and_selection() {
         (&selection.0, &selection.1)
     );
     let saved = s.doc.source.clone();
-    let response = send(
-        &mut s,
-        json!({"op":"query","entity":"tracks","fields":["id","key_maps"]}),
-    );
+    let response = s
+        .execute(Command::Query {
+            entity: "tracks".into(),
+            fields: Some(vec!["id".into(), "key_maps".into()]),
+            filter: None,
+            offset: None,
+            limit: None,
+        })
+        .unwrap();
     assert_eq!(
-        response["result"]["items"][0]["key_maps"]["track"]["keys"][0],
+        response["items"][0]["key_maps"]["track"]["keys"][0],
         map["keys"][0]
     );
     save(&mut s, json!({"op":"undo"}));

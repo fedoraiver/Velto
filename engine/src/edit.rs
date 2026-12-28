@@ -124,15 +124,12 @@ fn project_position(project: &Project, start: f64) -> String {
 }
 
 pub(crate) fn replace_body(line: &str, body: &str) -> String {
-    if body.is_empty() && !line.contains("//") {
+    let start = line.len() - line.trim_start().len();
+    let tail = &line[start + code(line).len()..];
+    if body.is_empty() && !tail.contains("//") {
         return String::new();
     }
-    let start = line.len() - line.trim_start().len();
-    format!(
-        "{}{body}{}",
-        &line[..start],
-        &line[start + code(line).len()..]
-    )
+    format!("{}{body}{tail}", &line[..start])
 }
 
 fn new_id<'a>(prefix: &str, ids: impl Iterator<Item = &'a str>) -> String {
