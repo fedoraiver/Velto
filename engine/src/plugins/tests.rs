@@ -399,6 +399,7 @@ fn offline_device_status_never_grants_load_or_editor_permission() {
         fingerprint: Some(hash.clone()),
         source: PluginSource::ModuleInfo,
         classes: vec![PluginClass {
+            plugin_id: String::new(),
             cid: CID.into(),
             name: "Test".into(),
             vendor: String::new(),
@@ -482,6 +483,18 @@ fn isolated_clap_factory_preserves_ids_roots_and_native_grants() {
     assert_eq!(modules[1]["classes"][0]["cid"], "org.example.Test");
     assert_eq!(modules[1]["classes"][1]["cid"], "org.example.test");
     assert_eq!(modules[1]["classes"][2]["cid"], CID);
+    assert_eq!(
+        modules[0]["classes"][0]["plugin_id"],
+        PluginFormat::Vst3.plugin_id(CID)
+    );
+    assert_eq!(
+        modules[1]["classes"][2]["plugin_id"],
+        PluginFormat::Clap.plugin_id(CID)
+    );
+    assert_ne!(
+        modules[1]["classes"][0]["plugin_id"],
+        modules[1]["classes"][1]["plugin_id"]
+    );
     assert_eq!(
         m.processor_status(PluginFormat::Clap, "org.example.TEST", Some(&hash)),
         "missing"

@@ -263,7 +263,7 @@ impl Session {
                 let instances = offline::required(p, &route).map_err(invalid)?;
                 if !instances.is_empty() {
                     if !batch.request_plugin_hosts {
-                        return Err(("denied","Export requires VST3 processing. Use queue_exports with request_plugin_hosts or explicitly bypass the devices.".into()));
+                        return Err(("denied","Export requires plugin processing. Use queue_exports with request_plugin_hosts or explicitly bypass the devices.".into()));
                     }
                     hosted.push(job.id);
                     required.extend(instances);

@@ -1,8 +1,6 @@
 //! A queued snapshot contains identities and verified resources, never a grant
 //! or a live mapping. Approval is local to one chain of one output attempt.
-use super::{
-    Chain, Group, Hosts, Index, Lang, Manager, Plan, Project, Store, available, confirm, ipc,
-};
+use super::{Chain, Group, Hosts, Index, Lang, Manager, Plan, Project, Store, confirm, ipc};
 use crate::{
     model::{ExportJob, Routing},
     plugin_state,
@@ -39,7 +37,7 @@ pub(crate) fn required<'a>(p: &'a Project, route: &Routing) -> Result<Vec<&'a st
     let mut instances = vec![];
     for (i, t) in p.tracks.iter().enumerate() {
         // The media snapshot checks actual clip intersections for this output.
-        // Only processor slots participate in the VST3 approval request.
+        // Only processor slots participate in the plugin approval request.
         if route.required[i] {
             instances.extend(
                 t.inserts
@@ -63,10 +61,11 @@ impl Frozen {
         path: &Path,
         language: Lang,
     ) -> Result<Self, String> {
-        if !available() {
-            return Err(super::UNAVAILABLE.into());
+        let frozen = Self::pin(p, ids, index, manager, path, language)?;
+        for chain in &frozen.chains {
+            chain.check_available()?;
         }
-        Self::pin(p, ids, index, manager, path, language)
+        Ok(frozen)
     }
 
     fn pin(
@@ -84,7 +83,7 @@ impl Frozen {
                 continue;
             }
             if chains.len() >= 32 {
-                return Err("Use at most 32 VST3 chains per export batch".into());
+                return Err("Use at most 32 plugin chains per export batch".into());
             }
             chains.push(resolver.resolve(p, index, manager, id, false)?);
         }
@@ -99,7 +98,7 @@ impl Frozen {
             path,
             &resources.path().join("snapshot.velto"),
         )
-        .map_err(|e| format!("Cannot pin VST3 export resources: {e}"))?;
+        .map_err(|e| format!("Cannot pin plugin export resources: {e}"))?;
         Ok(Self {
             chains,
             resources,
@@ -155,7 +154,7 @@ impl Frozen {
         check()?;
         let plan = hosts
             .prepare(p, job.sample_rate)?
-            .ok_or("Missing VST3 export plan")?;
+            .ok_or("Missing plugin export plan")?;
         Ok((hosts, plan))
     }
 
@@ -184,14 +183,14 @@ impl Frozen {
                 .flat_map(|c| &c.devices)
                 .any(|d| !ids.contains(&d.instance.as_str()))
         {
-            return Err("VST3 export snapshot does not cover the requested route".into());
+            return Err("Plugin export snapshot does not cover the requested route".into());
         }
         for chain in &chains {
             if cancelled.load(Ordering::Relaxed) {
                 return Err("Export cancelled.".into());
             }
             if !prompt(self.language, &chain.devices, Some(job)) {
-                return Err("Local VST3 export permission was not granted".into());
+                return Err("Local plugin export permission was not granted".into());
             }
         }
         if cancelled.load(Ordering::Relaxed) {
@@ -206,7 +205,7 @@ impl Hosts {
         for g in &mut self.groups {
             if !g.ready() {
                 return Err(format!(
-                    "VST3 export worker for '{}' failed or timed out",
+                    "Plugin export worker for '{}' failed or timed out",
                     g.chain.track
                 ));
             }
@@ -228,7 +227,13 @@ mod tests {
 
     #[test]
     fn frozen_resources_survive_removal_but_permission_never_survives_a_retry() {
-        let (p, manager) = super::super::tests::fixture();
+        let (mut p, mut manager) = super::super::tests::fixture();
+        // One mixed chain, one independent approval per attempt.
+        let mut module = manager.catalog.modules[0].clone();
+        module.id = "clap".into();
+        module.format = super::super::PluginFormat::Clap;
+        p.tracks[0].inserts[1].device.as_mut().unwrap().format = module.format;
+        manager.catalog.modules.push(module);
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("original.velto");
         let state = Snapshot {
@@ -287,6 +292,7 @@ mod tests {
             job.attempt = attempt;
             let permit = frozen.authorize(&p, &index, &job, &cancelled, |_, devices, job| {
                 assert_eq!(devices.len(), 3);
+                assert_eq!(devices[1].format, super::super::PluginFormat::Clap);
                 prompted.push(job.unwrap().attempt);
                 attempt == 1
             });

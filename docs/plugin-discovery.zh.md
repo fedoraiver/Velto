@@ -32,8 +32,8 @@ GUI、[CLI 和 MCP](guide.zh.md) 共用 `describe` 列出的操作。通过 `lis
 | `scan_plugin` | 同一条目的 `id` 和 `fingerprint` | 请求在本机确认一次新的[工厂枚举](https://github.com/steinbergmedia/vst3_pluginterfaces/blob/master/base/ipluginbase.h)。引擎和子进程都会在加载前复核二进制文件。 |
 | `list_plugins` | 无 | 轮询直至 `busy` 为 false。检查 `discovered`、任务级别的 `error` 以及 `modules` 中的每个条目。 |
 
-任务运行期间，响应包含 `busy: true` 和空的 `modules` 数组。此时启动第二个任务会返回 `busy`。不支持的平台返回 `unsupported`，未知或过期的扫描参数返回 `invalid`。本机 GUI 和 CLI 可以请求引擎弹出确认框。MCP 可读取列表并刷新已授权目录。通过 MCP 发起需要授权的请求会返回 `denied`。明确获得 `plugins.read` 权限的脚本会收到只读快照 `ctx.plugins`。工程、布局、动作和缓存文件均无法授予执行权限。
+任务运行期间，响应包含 `busy: true` 和空的 `modules` 数组。此时启动第二个任务会返回 `busy`。不支持的平台返回 `unsupported`，未知或过期的扫描参数返回 `invalid`。本机 GUI 和 CLI 可以请求引擎弹出确认框。MCP 可读取列表并刷新已授权目录。通过 MCP 发起需要授权的请求会返回 `denied`。Node 客户端可用 `listPlugins()` 读取当前列表。明确获得 `plugins.read` 权限的脚本会收到只读快照 `ctx.plugins`。工程、布局、动作和缓存文件均无法授予执行权限。
 
-每个条目包含 `format`（`vst3` 或 `clap`）、`path`、`id`、`fingerprint`、`source`（`file`、`module_info`、`factory` 或 `cache`）、`classes`（`cid`、`name`、`vendor`）、`duplicates` 和 `error`。二进制文件不可用时，指纹为 null。崩溃或超过 10 秒的时限只影响当前扫描条目。静态查找最多检查 100,000 个路径、8,192 个模块和 16,384 条类记录。每个模块最多允许 4,096 个类和 4 MiB 的元数据。
+每个条目包含 `format`（`vst3` 或 `clap`）、`path`、`id`、`fingerprint`、`source`（`file`、`module_info`、`factory` 或 `cache`）、`classes`（`cid`、`plugin_id`、`name`、`vendor`）、`duplicates` 和 `error`。二进制文件不可用时，指纹为 null。崩溃或超过 10 秒的时限只影响当前扫描条目。静态查找最多检查 100,000 个路径、8,192 个模块和 16,384 条类记录。每个模块最多允许 4,096 个类和 4 MiB 的元数据。
 
 引擎在当前设置文件旁缓存两种格式的工厂结果和失败记录。例如，`settings.json` 对应的缓存目录为 `settings.vst3-cache-v1`。刷新时，引擎会核对路径和二进制文件指纹后再复用结果。如果工厂声明其类可丢弃，引擎只在请求时枚举这些类，且不会缓存结果。要清空缓存，请关闭引擎并删除对应的缓存目录。

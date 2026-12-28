@@ -1,6 +1,8 @@
 //! Native instances never exist in the engine. Tests replace the entire
 //! loader with metadata, including in the spawned test executable.
-use super::{Bindings, Checkpoint, Device, Gesture, Info};
+#[cfg(test)]
+use super::{Bindings, Info};
+use super::{Checkpoint, Device, Gesture};
 use crate::plugin_state::{Snapshot, StateRef};
 
 /// Control-thread state only. No plugin bytes or resource paths enter a Block.
@@ -19,7 +21,7 @@ impl Binding {
             .iter()
             .enumerate()
             .map(|(index, device)| {
-                let plugin = format!("vst3_{}", device.class_id);
+                let plugin = device.plugin_id();
                 let initial = rack.capture(index, 0).ok().flatten();
                 if let Some(saved) = &device.state {
                     if saved.plugin != plugin
@@ -28,7 +30,7 @@ impl Binding {
                             .as_ref()
                             .is_some_and(|s| StateRef::capture(&plugin, 1, s).as_ref() == Ok(saved))
                     {
-                        return Err("VST3 startup state readback mismatch".into());
+                        return Err("Plugin startup state readback mismatch".into());
                     }
                 }
                 let enabled = initial.is_some();
@@ -36,7 +38,7 @@ impl Binding {
                 if let Some(s) = &initial {
                     bytes += s.component.len() + s.controller.as_ref().map_or(0, Vec::len);
                     if bytes > 256 * 1024 * 1024 {
-                        return Err("VST3 initial snapshots exceed 256 MiB".into());
+                        return Err("Plugin initial snapshots exceed 256 MiB".into());
                     }
                 }
                 Ok(Self {
@@ -67,14 +69,19 @@ impl Binding {
         &mut self,
         rack: &mut Rack,
         index: usize,
+        explicit: bool,
     ) -> Result<Option<Gesture>, String> {
         if !self.enabled {
             return Ok(None);
         }
-        let Some(state) = rack.capture(index, 1)? else {
+        let Some(state) = rack.capture(index, if explicit { 2 } else { 1 })? else {
             return Ok(None);
         };
-        if self.matches(&state) {
+        if explicit {
+            if state.controller.is_some() || rack.capture(index, 2)?.as_ref() != Some(&state) {
+                return Err("CLAP snapshot readback mismatch".into());
+            }
+        } else if self.matches(&state) {
             return Ok(None);
         }
         let after = StateRef::capture(&self.plugin, 1, &state)?;
@@ -119,15 +126,15 @@ impl Binding {
                 .as_ref()
                 .is_some_and(|s| self.matches(s))
         {
-            return Err("Stale or unverified VST3 state".into());
+            return Err("Stale or unverified plugin state".into());
         }
         let target = state
             .as_ref()
             .or_else(|| self.initial.as_ref().and_then(|c| c.bytes.as_deref()))
-            .ok_or("Missing initial VST3 state")?;
+            .ok_or("Missing initial plugin state")?;
         rack.restore(index, target)?;
         if rack.capture(index, 2)?.as_ref() != Some(target) {
-            return Err("VST3 restore readback mismatch".into());
+            return Err("Plugin restore readback mismatch".into());
         }
         self.current = after;
         Ok(())
@@ -135,81 +142,9 @@ impl Binding {
 }
 
 #[cfg(not(test))]
-pub(super) struct Rack {
-    instances: Vec<super::native::Instance>,
-    bridge: super::native::Bridge,
-    _locks: Vec<std::fs::File>,
-}
-
+mod rack;
 #[cfg(not(test))]
-impl Rack {
-    pub(super) fn new(
-        devices: &[Device],
-        states: Vec<Option<Snapshot>>,
-        rate: u32,
-        offline: bool,
-    ) -> Result<Self, String> {
-        let mut locks = vec![];
-        let mut paths = vec![];
-        for device in devices {
-            let path = std::path::Path::new(&device.path);
-            if !path.is_absolute()
-                || !path
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("vst3"))
-            {
-                return Err("Invalid VST3 module path".into());
-            }
-            let (binary, lock, hash) =
-                super::super::discovery::open_binary(path).map_err(|e| e.to_string())?;
-            if hash != device.fingerprint {
-                return Err("VST3 binary changed after approval".into());
-            }
-            locks.push(lock);
-            paths.push(binary);
-        }
-        let bridge = super::native::Bridge::load()?;
-        let mut instances = vec![];
-        for ((device, file), state) in devices.iter().zip(paths).zip(states) {
-            instances.push(bridge.create(
-                &file,
-                device,
-                rate,
-                instances.len(),
-                offline,
-                state.as_ref(),
-            )?);
-        }
-        Ok(Self {
-            instances,
-            bridge,
-            _locks: locks,
-        })
-    }
-    pub(super) fn inspect(&mut self) -> Result<Vec<Info>, String> {
-        self.instances.iter_mut().map(|i| i.inspect()).collect()
-    }
-    pub(super) fn processors(&self) -> Vec<super::native::Processor> {
-        self.instances.iter().map(|i| i.processor()).collect()
-    }
-    pub(super) fn editor(&self, index: usize, action: &str) -> bool {
-        self.instances.get(index).is_some_and(|i| i.editor(action))
-    }
-    pub(super) fn pump(&self) {
-        self.bridge.pump()
-    }
-    fn capture(&mut self, index: usize, mode: u32) -> Result<Option<Snapshot>, String> {
-        self.instances[index].capture(mode)
-    }
-    fn restore(&mut self, index: usize, state: &Snapshot) -> Result<(), String> {
-        self.instances[index].restore(state)
-    }
-    pub(super) fn bindings(&self, map: Option<&Bindings>) {
-        for (index, instance) in self.instances.iter().enumerate() {
-            instance.bindings(map.filter(|m| m.index == index));
-        }
-    }
-}
+pub(super) use rack::Rack;
 
 #[cfg(test)]
 pub(super) struct Rack(Vec<Fixture>);
@@ -236,28 +171,39 @@ impl Rack {
         Ok(Self(
             states
                 .into_iter()
-                .map(|state| Fixture {
+                .zip(devices)
+                .map(|(state, device)| Fixture {
                     info: Info {
-                        audio_inputs: 3,
-                        audio_outputs: 2,
+                        audio_inputs: if device.format == super::PluginFormat::Clap {
+                            1
+                        } else {
+                            3
+                        },
+                        audio_outputs: if device.format == super::PluginFormat::Clap {
+                            1
+                        } else {
+                            2
+                        },
                         latency_frames: 17,
-                        parameters: state
-                            .as_ref()
-                            .filter(|s| s.component.starts_with(b"LFO"))
-                            .map(|_| super::Param {
-                                id: 42,
-                                value: 0.125,
-                                steps: 0,
-                                automatable: true,
-                                title: "Depth".into(),
-                            })
-                            .into_iter()
-                            .collect(),
+                        parameters: (device.format == super::PluginFormat::Clap
+                            || state
+                                .as_ref()
+                                .is_some_and(|s| s.component.starts_with(b"LFO")))
+                        .then(|| super::Param {
+                            id: 42,
+                            value: 0.125,
+                            steps: 0,
+                            automatable: true,
+                            declared_automatable: true,
+                            title: "Depth".into(),
+                        })
+                        .into_iter()
+                        .collect(),
                         ..Default::default()
                     },
                     live: state.unwrap_or(Snapshot {
                         component: vec![0, 255, 17],
-                        controller: Some(vec![]),
+                        controller: (device.format == super::PluginFormat::Vst3).then(Vec::new),
                     }),
                     pending: false,
                     bad_restore: false,

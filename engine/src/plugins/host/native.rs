@@ -10,6 +10,9 @@ use std::{
 };
 use windows_sys::Win32::System::LibraryLoader::*;
 
+// Independent of the private engine-worker protocol. Matches native/bridge.h.
+const BRIDGE_VERSION: u32 = 5;
+
 pub(super) fn path() -> Result<PathBuf, String> {
     Ok(std::env::current_exe()
         .map_err(|e| e.to_string())?
@@ -136,7 +139,7 @@ impl Bridge {
             let get: unsafe extern "C" fn() -> *const Api = std::mem::transmute(symbol);
             let ptr = get();
             if ptr.is_null()
-                || (*ptr).version != super::ipc::VERSION
+                || (*ptr).version != BRIDGE_VERSION
                 || (*ptr).size as usize != size_of::<Api>()
                 || (*ptr).block_size as usize != size_of::<Block>()
                 || (*ptr).status_size as usize != size_of::<Status>()
@@ -223,6 +226,7 @@ impl Bridge {
                 value: p.value,
                 steps: p.steps,
                 automatable: p.automatable != 0,
+                declared_automatable: p.automatable != 0,
                 title: String::from_utf16_lossy(&p.title[..len]),
             });
         }

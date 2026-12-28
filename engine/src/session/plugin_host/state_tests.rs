@@ -199,3 +199,77 @@ fn mismatched_instance_version_preimage_or_stream_rejects_the_whole_edit() {
         assert!(s.undo.is_empty() && s.redo.is_empty());
     }
 }
+
+#[test]
+fn clap_capture_uses_one_shared_history_without_editor_or_script_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("silent.velto");
+    let hash = "b".repeat(64);
+    fs::write(&path,format!("velto 1\ntitle \"Silent\"\ntempo 120\nmeter 4/4\nbars 2\ntrack keys \"Keys\"\ninsert a 0\ninsert b 0\nend\nplugin_device fx keys a clap org.example.Fx {hash} on\nplugin_device second keys b vst3 {CID} {hash} on\nfinish")).unwrap();
+    let mut s = Session::open(path, dir.path().join("prefs.json"));
+    s.hosts
+        .silent_chain(s.doc.project.as_ref().unwrap(), &s.plugins.index, &s.path);
+    let call = |s: &mut Session, source: &'static str, req: Value| -> Value {
+        serde_json::from_str(&s.dispatch_from(4, serde_json::from_value(req).unwrap(), source))
+            .unwrap()
+    };
+    let status = call(&mut s, "mcp", json!({"op":"list_plugin_hosts"}));
+    let caps = call(&mut s, "mcp", json!({"op":"list_capabilities"}));
+    let formats = &caps["result"]["plugin_hosts"]["formats"];
+    assert_eq!(formats["clap"]["editor"], false);
+    assert_eq!(formats["clap"]["auxiliary_buses"], 0);
+    assert_eq!(formats["vst3"]["requires_bridge"], true);
+    let rows = &status["result"]["hosts"][0]["instances"];
+    assert_eq!(rows[0]["format"], "clap");
+    assert_eq!(rows[0]["state_history"], "explicit_capture");
+    assert_eq!(rows[0]["editor_supported"], false);
+    assert_eq!(rows[1]["format"], "vst3");
+    assert_eq!(rows[1]["state_history"], "notified_gestures");
+    let rev = s.doc.revision;
+    let editor = json!({"op":"control_plugin_editor","revision":rev,"instance":"fx","generation":7,"action":"open"});
+    assert_eq!(call(&mut s, "gui", editor)["code"], "unsupported");
+    let param = call(
+        &mut s,
+        "mcp",
+        json!({"op":"get_parameter","address":"plugin:fx:clap_42"}),
+    );
+    assert_eq!(param["result"]["parameter"]["provider"], "clap", "{param}");
+    assert_eq!(param["result"]["value"], 0.125);
+    assert_ne!(
+        call(
+            &mut s,
+            "mcp",
+            json!({"op":"get_parameter","address":"plugin:fx:vst3_42"})
+        )["ok"],
+        true
+    );
+    let save = |revision: u64, instance: &str, generation: u64| json!({"op":"control_plugin_host","revision":revision,"action":"save_state","instance":instance,"generation":generation});
+    for source in ["mcp", "script", "client"] {
+        assert_eq!(call(&mut s, source, save(rev, "fx", 7))["code"], "denied");
+    }
+    assert_eq!(call(&mut s, "cli", save(rev, "fx", 8))["code"], "invalid");
+    assert_eq!(
+        call(&mut s, "gui", save(rev, "second", 7))["code"],
+        "invalid"
+    );
+    assert_eq!(s.doc.revision, rev);
+    assert!(s.undo.is_empty());
+    let saved = call(&mut s, "cli", save(rev, "fx", 7));
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert_eq!(s.doc.revision, rev + 1);
+    assert_eq!(s.undo.len(), 1);
+    assert_eq!(s.plugins.index["fx"].plugin, rows[0]["plugin_id"]);
+    assert_eq!(state(&s, "fx").controller, None);
+    assert_eq!(call(&mut s, "gui", save(rev + 1, "fx", 7))["ok"], true);
+    assert_eq!(s.doc.revision, rev + 1);
+    assert_eq!(request(&mut s, 1, "set_tempo")["ok"], true);
+    assert_eq!(request(&mut s, 2, "undo")["ok"], true);
+    assert!(s.plugins.index.contains_key("fx"));
+    assert_eq!(request(&mut s, 1, "undo")["ok"], true);
+    assert!(s.plugins.index.is_empty());
+    assert_eq!(request(&mut s, 2, "redo")["ok"], true);
+    assert_eq!(state(&s, "fx").component, [0, 255, 17]);
+    assert!(s.hosts.contains("fx", 7));
+    assert!(s.hosts.contains("second", 7));
+    assert_eq!(call(&mut s, "gui", save(rev, "fx", 7))["code"], "conflict");
+}

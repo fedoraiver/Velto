@@ -320,7 +320,8 @@ impl Editor {
                 .and_then(|s| s.split_once(':'))
             && p.plugin_devices().any(|(_, _, _, d)| {
                 d.instance_id == id
-                    && d.format == velto_protocol::plugins::PluginFormat::Vst3
+                    && (d.format == velto_protocol::plugins::PluginFormat::Clap)
+                        == (binding.provider == Provider::Clap)
                     && d.class_id == binding.class_id
             })
             && let Some(field) = self

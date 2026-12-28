@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 const MAX_LANES: usize = 32;
 pub(super) const BUDGET: usize = 500_000;
-const DENSE: &str = "VST3 automation exceeds 500000 prepared points. Simplify the curves.";
+const DENSE: &str = "Plugin automation exceeds 500000 prepared points. Simplify the curves.";
 
 #[derive(Default)]
 pub(crate) struct Schedule {
@@ -17,6 +17,7 @@ pub(crate) struct Schedule {
 }
 
 struct Stage {
+    discrete: bool,
     latency: usize,
     lanes: Vec<Lane>,
 }
@@ -88,7 +89,7 @@ impl Lane {
     fn push(&mut self, frame: u64, value: f64, budget: &mut usize) -> Result<(), String> {
         *budget = budget.checked_sub(1).ok_or(DENSE)?;
         if !(0.0..=1.0).contains(&value) {
-            return Err("Invalid normalized VST3 automation value".into());
+            return Err("Invalid normalized plugin automation value".into());
         }
         self.points.push((frame, value));
         Ok(())
@@ -127,7 +128,14 @@ impl Lane {
         })
     }
 
-    fn send(&self, block: &mut Block, stage: usize, first: u64, frames: usize) -> bool {
+    fn send(
+        &self,
+        block: &mut Block,
+        stage: usize,
+        first: u64,
+        frames: usize,
+        discrete: bool,
+    ) -> bool {
         let mut emit = |offset: usize, value: f64| {
             let Some(point) = block.changes.get_mut(block.points as usize) else {
                 return false;
@@ -141,6 +149,11 @@ impl Lane {
             block.points += 1;
             true
         };
+        // CLAP value events have no interpolation contract. Submit the
+        // prepared lane at each offset within the existing packet budget.
+        if discrete {
+            return (0..frames).all(|offset| emit(offset, self.value(first + offset as u64)));
+        }
         if !emit(0, self.value(first)) {
             return false;
         }
@@ -168,6 +181,7 @@ impl Schedule {
             stages: delays
                 .iter()
                 .map(|&latency| Stage {
+                    discrete: false,
                     latency,
                     lanes: vec![],
                 })
@@ -186,8 +200,11 @@ impl Schedule {
         for (device, info) in group.chain.devices.iter().zip(&group.worker.infos) {
             let mut automation = vec![];
             for (&address, lane) in lanes {
-                let Some(Target::Vst3 {
-                    instance, param_id, ..
+                let Some(Target::Plugin {
+                    format,
+                    instance,
+                    param_id,
+                    ..
                 }) = Target::parse(address)
                 else {
                     continue;
@@ -195,20 +212,24 @@ impl Schedule {
                 if instance != device.instance {
                     continue;
                 }
+                if format != device.format {
+                    return Err("Plugin parameter format mismatch".into());
+                }
                 count += 1;
                 if count > MAX_LANES {
-                    return Err("Use at most 32 automated parameters per VST3 worker".into());
+                    return Err("Use at most 32 automated parameters per plugin worker".into());
                 }
                 let param = info
                     .parameters
                     .iter()
                     .find(|p| p.id == param_id && p.automatable)
                     .ok_or_else(|| {
-                        format!("Missing or non-automatable VST3 parameter '{address}'")
+                        format!("Missing or non-automatable plugin parameter '{address}'")
                     })?;
                 automation.push(Lane::compile(p, group.rate.into(), lane, param, budget)?);
             }
             stages.push(Stage {
+                discrete: device.format == super::PluginFormat::Clap,
                 latency,
                 lanes: automation,
             });
@@ -233,6 +254,7 @@ impl Schedule {
                     i,
                     context.project as u64,
                     if context.playing != 0 { frames } else { 1 },
+                    stage.discrete,
                 ) {
                     return false;
                 }
@@ -257,7 +279,11 @@ mod tests {
             })
             .collect();
         let schedule = Schedule {
-            stages: vec![Stage { latency: 0, lanes }],
+            stages: vec![Stage {
+                discrete: false,
+                latency: 0,
+                lanes,
+            }],
         };
         let mut b = Block::default();
         b.contexts[0].playing = 1;

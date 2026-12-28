@@ -12,8 +12,8 @@ impl Session {
         let mut status = self.hosts.list(self.doc.revision);
         let inactive:Vec<_>=self.doc.project.iter().flat_map(|p|p.plugin_devices())
             .filter(|(_,_,_,d)|!d.bypassed && !self.hosts.running(&d.instance_id))
-            .map(|(track,_,_,d)|serde_json::json!({"instance":d.instance_id,"track":track.id,
-                "diagnostic":"No active VST3 worker. This device and its automation are not processing."}))
+            .map(|(track,_,_,d)|serde_json::json!({"instance":d.instance_id,"track":track.id,"format":d.format,
+                "diagnostic":"No active plugin worker. This device and its automation are not processing."}))
             .collect();
         status["inactive"] = Value::Array(inactive);
         status
@@ -31,11 +31,44 @@ impl Session {
         if !matches!(client, "gui" | "cli") {
             return Err((
                 "denied",
-                "Use a local GUI or CLI to request VST3 execution".into(),
+                "Use a local GUI or CLI to request plugin execution".into(),
             ));
         }
         self.check(revision)?;
         match action {
+            PluginHostAction::SaveState => {
+                let generation = generation.filter(|_| !isolated).ok_or_else(|| {
+                    invalid("Save state requires the current generation without isolation")
+                })?;
+                self.verify_source()?;
+                let project = self
+                    .doc
+                    .project
+                    .as_ref()
+                    .filter(|_| self.doc.error.is_none())
+                    .ok_or_else(|| invalid("Fix the project before saving plugin state"))?;
+                let active = self.hosts.contains(instance, generation);
+                let c = match self.hosts.capture_state(
+                    project,
+                    &self.plugins.index,
+                    instance,
+                    generation,
+                ) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        if active && !self.hosts.contains(instance, generation) {
+                            self.update_audio();
+                        }
+                        return Err(invalid(e));
+                    }
+                };
+                if let Err(error) = self.commit_host_gesture(&c.instance, &c.reference, c.state) {
+                    self.hosts
+                        .retire_states(&[generation], &self.plugins.index, error.1.clone());
+                    self.update_audio();
+                    return Err(error);
+                }
+            }
             PluginHostAction::Stop => {
                 self.hosts.stop(instance, generation).map_err(invalid)?;
                 self.update_audio();
@@ -48,15 +81,15 @@ impl Session {
                         ));
                     }
                     PluginHostAction::Start if generation.is_some() => {
-                        return Err(invalid("Use restart for a failed VST3 generation"));
+                        return Err(invalid("Use restart for a failed plugin generation"));
                     }
                     _ => {}
                 }
                 if self.doc.error.is_some() {
-                    return Err(invalid("Fix the project before starting a VST3 host"));
+                    return Err(invalid("Fix the project before starting a plugin host"));
                 }
                 if self.hosts.busy() {
-                    return Err(("busy", "A VST3 start is already pending".into()));
+                    return Err(("busy", "A plugin start is already pending".into()));
                 }
                 self.verify_source()?;
                 let project = self

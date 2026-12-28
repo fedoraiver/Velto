@@ -41,6 +41,9 @@ impl Target {
 }
 
 fn view(row: &Value, revision: u64, generation: u64) -> Option<(Target, bool)> {
+    if row["editor_supported"] == false {
+        return None;
+    }
     Some((
         Target {
             revision,
@@ -172,6 +175,14 @@ impl Session {
         self.check(revision)?;
         if !self.hosts.contains(instance, generation) {
             return Err(denied());
+        }
+        if self.project()?.plugin_devices().any(|(_, _, _, d)| {
+            d.instance_id == instance && d.format == crate::model::plugins::PluginFormat::Clap
+        }) {
+            return Err((
+                "unsupported",
+                "CLAP native editors are unavailable. Use the parameter inspector.".into(),
+            ));
         }
         let (identity, open) =
             target(&self.hosts.list(revision), instance, generation).ok_or_else(denied)?;

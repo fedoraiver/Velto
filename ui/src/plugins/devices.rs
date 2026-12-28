@@ -155,6 +155,9 @@ impl Manager {
                     let Some(id) = row["instance"].as_str() else {
                         continue;
                     };
+                    if row["editor_supported"] == false {
+                        continue;
+                    }
                     let old = &page["editors"][id];
                     let same = old["generation"] == generation;
                     let error = same.then_some(&old["error"]);
@@ -273,7 +276,7 @@ impl Manager {
                 if let Some(cmd) = state.hosts.buttons(ui, row, id, rev, zh) {
                     request = Some(cmd);
                 }
-                if let Some(cmd) = super::native::buttons(ui, &page["editors"][id], id, rev, zh) {
+                if row["format"] == "clap" { ui.weak(t("CLAP native editor unavailable")); } else if let Some(cmd) = super::native::buttons(ui, &page["editors"][id], id, rev, zh) {
                     request = Some(cmd);
                 }
                 if row["bound"] == true || page["editors"][id]["generation"].is_u64() {

@@ -55,6 +55,21 @@ pub struct PluginDevice {
 }
 
 impl PluginDevice {
+    pub fn vst3(
+        instance_id: String,
+        class_id: &str,
+        fingerprint: Option<&str>,
+        bypassed: bool,
+    ) -> Result<Self, String> {
+        Self::new(
+            PluginFormat::Vst3,
+            instance_id,
+            class_id,
+            fingerprint,
+            bypassed,
+        )
+    }
+
     pub fn new(
         format: PluginFormat,
         instance_id: String,
@@ -137,6 +152,9 @@ pub enum PluginSource {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PluginClass {
+    /// Derived by the engine for public catalog entries, never trusted from the cache.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plugin_id: String,
     pub cid: String,
     pub name: String,
     pub vendor: String,

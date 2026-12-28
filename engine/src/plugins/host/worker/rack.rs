@@ -1,0 +1,180 @@
+//! One ordered rack per process. A mixed chain shares the same mapping,
+// generation, approval, control thread and failure boundary.
+use crate::{
+    plugin_state::Snapshot,
+    plugins::{
+        clap::Module,
+        discovery,
+        host::{Bindings, Device, Info, PluginFormat, clap, native, shared::Block},
+    },
+};
+use std::{
+    collections::HashMap,
+    fs::File,
+    path::{Path, PathBuf},
+};
+
+enum Instance {
+    Vst3(native::Instance),
+    Clap(clap::Instance),
+}
+
+pub(in super::super) enum Processor {
+    Vst3(native::Processor),
+    Clap(clap::Processor),
+}
+impl Processor {
+    pub(in super::super) fn process(&mut self, block: &mut Block) -> bool {
+        match self {
+            Self::Vst3(p) => p.process(block),
+            Self::Clap(p) => p.process(block),
+        }
+    }
+
+    pub(in super::super) fn stop(&mut self) {
+        match self {
+            Self::Vst3(p) => p.stop(),
+            Self::Clap(p) => p.stop(),
+        }
+    }
+}
+
+pub(in super::super) struct Rack {
+    // Drop instances before unloading their DLLs and releasing file locks.
+    instances: Vec<Instance>,
+    modules: HashMap<PathBuf, Module>,
+    bridge: Option<native::Bridge>,
+    _locks: Vec<File>,
+}
+
+impl Rack {
+    pub(in super::super) fn new(
+        devices: &[Device],
+        states: Vec<Option<Snapshot>>,
+        rate: u32,
+        offline: bool,
+    ) -> Result<Self, String> {
+        let mut locks = vec![];
+        let mut paths = vec![];
+        for device in devices {
+            let path = Path::new(&device.path);
+            if !path.is_absolute()
+                || !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(device.format.key()))
+            {
+                return Err("Invalid module path or format".into());
+            }
+            let (binary, lock, hash) = discovery::open_binary(path).map_err(|e| e.to_string())?;
+            if hash != device.fingerprint {
+                return Err("Plugin binary changed after approval".into());
+            }
+            locks.push(lock);
+            paths.push(binary);
+        }
+        let bridge = devices
+            .iter()
+            .any(|d| d.format == PluginFormat::Vst3)
+            .then(native::Bridge::load)
+            .transpose()?;
+        let mut rack = Self {
+            instances: vec![],
+            modules: HashMap::new(),
+            bridge,
+            _locks: locks,
+        };
+        for ((device, file), state) in devices.iter().zip(paths).zip(states) {
+            let stage = rack.instances.len();
+            let instance = match device.format {
+                PluginFormat::Vst3 => Instance::Vst3(rack.bridge.as_ref().unwrap().create(
+                    &file,
+                    device,
+                    rate,
+                    stage,
+                    offline,
+                    state.as_ref(),
+                )?),
+                PluginFormat::Clap => {
+                    use std::collections::hash_map::Entry;
+                    let module = match rack.modules.entry(file) {
+                        Entry::Occupied(entry) => entry.into_mut(),
+                        Entry::Vacant(entry) => {
+                            let module = Module::open(entry.key())?;
+                            entry.insert(module)
+                        }
+                    };
+                    Instance::Clap(
+                        clap::Instance::create(
+                            module,
+                            &device.class_id,
+                            rate,
+                            stage,
+                            offline,
+                            state.as_ref(),
+                        )
+                        .map_err(|e| format!("{}: {e}", device.instance))?,
+                    )
+                }
+            };
+            rack.instances.push(instance);
+        }
+        Ok(rack)
+    }
+
+    pub(in super::super) fn inspect(&mut self) -> Result<Vec<Info>, String> {
+        self.instances
+            .iter_mut()
+            .map(|i| match i {
+                Instance::Vst3(v) => v.inspect(),
+                Instance::Clap(v) => v.inspect(),
+            })
+            .collect()
+    }
+
+    pub(in super::super) fn processors(&self) -> Vec<Processor> {
+        self.instances
+            .iter()
+            .map(|i| match i {
+                Instance::Vst3(v) => Processor::Vst3(v.processor()),
+                Instance::Clap(v) => Processor::Clap(v.processor()),
+            })
+            .collect()
+    }
+
+    pub(in super::super) fn editor(&self, index: usize, action: &str) -> bool {
+        matches!(self.instances.get(index), Some(Instance::Vst3(i)) if i.editor(action))
+    }
+
+    pub(in super::super) fn pump(&self) {
+        if let Some(bridge) = &self.bridge {
+            bridge.pump();
+        }
+        for instance in &self.instances {
+            if let Instance::Clap(i) = instance {
+                i.pump();
+            }
+        }
+    }
+
+    pub(super) fn capture(&self, index: usize, mode: u32) -> Result<Option<Snapshot>, String> {
+        match &self.instances[index] {
+            Instance::Vst3(v) => v.capture(mode),
+            Instance::Clap(v) => v.capture(mode),
+        }
+    }
+
+    pub(super) fn restore(&self, index: usize, state: &Snapshot) -> Result<(), String> {
+        match &self.instances[index] {
+            Instance::Vst3(v) => v.restore(state),
+            Instance::Clap(v) => v.restore(state),
+        }
+    }
+
+    pub(in super::super) fn bindings(&self, map: Option<&Bindings>) {
+        for (index, instance) in self.instances.iter().enumerate() {
+            if let Instance::Vst3(v) = instance {
+                v.bindings(map.filter(|m| m.index == index));
+            }
+        }
+    }
+}

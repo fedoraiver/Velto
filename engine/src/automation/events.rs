@@ -443,7 +443,7 @@ impl Session {
         {
             return Err((
                 "denied",
-                "Request VST3 export approval directly from the local GUI or CLI.".into(),
+                "Request plugin export approval directly from the local GUI or CLI.".into(),
             ));
         }
         let before = self.before_change();

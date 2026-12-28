@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 const LIMIT: usize = 1024 * 1024;
 const START: Duration = Duration::from_secs(12);
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -36,6 +36,7 @@ enum Call {
         devices: Vec<Device>,
     },
     Idle(Option<Bindings>),
+    Capture(usize),
     Editor {
         index: usize,
         action: String,
@@ -65,7 +66,7 @@ type Wire = (Token, Reply);
 fn write_frame(w: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
     let data = serde_json::to_vec(value)?;
     if data.len() > LIMIT {
-        return Err(io::Error::other("VST3 control message too large"));
+        return Err(io::Error::other("Plugin control message too large"));
     }
     w.write_all(&(data.len() as u32).to_le_bytes())?;
     w.write_all(&data)?;
@@ -77,7 +78,7 @@ fn read_frame<T: DeserializeOwned>(r: &mut impl Read) -> io::Result<T> {
     r.read_exact(&mut size)?;
     let size = u32::from_le_bytes(size) as usize;
     if !(1..=LIMIT).contains(&size) {
-        return Err(io::Error::other("Invalid VST3 frame length"));
+        return Err(io::Error::other("Invalid plugin frame length"));
     }
     let mut bytes = vec![0; size];
     r.read_exact(&mut bytes)?;
@@ -96,7 +97,7 @@ fn read_snapshot(r: &mut impl Read, reference: &StateRef) -> io::Result<Snapshot
         controller,
     };
     if StateRef::capture(&reference.plugin, reference.version, &state).as_ref() != Ok(reference) {
-        return Err(io::Error::other("VST3 snapshot changed"));
+        return Err(io::Error::other("Plugin snapshot changed"));
     }
     Ok(state)
 }
@@ -118,7 +119,7 @@ fn read_initial<'a>(
         total +=
             c.reference.component.len() + c.reference.controller.as_ref().map_or(0, |r| r.len());
         if total > 256 * 1024 * 1024 {
-            return Err(io::Error::other("VST3 initial snapshots exceed 256 MiB"));
+            return Err(io::Error::other("Plugin initial snapshots exceed 256 MiB"));
         }
         c.bytes = Some(Arc::new(read_snapshot(r, &c.reference)?));
     }
@@ -134,7 +135,7 @@ fn write_initial<'a>(
             w,
             c.bytes
                 .as_deref()
-                .ok_or_else(|| io::Error::other("Missing VST3 initial snapshot"))?,
+                .ok_or_else(|| io::Error::other("Missing plugin initial snapshot"))?,
         )?;
     }
     Ok(())
@@ -186,7 +187,7 @@ fn transfer(
         }
         let mut response: Wire = read_frame(&mut r)?;
         if response.0 != token {
-            return Err(io::Error::other("Unexpected VST3 response token"));
+            return Err(io::Error::other("Unexpected plugin response token"));
         }
         if matches!(call, Call::Start { offline: false, .. })
             && let Ok(reply) = &mut response.1
@@ -219,7 +220,8 @@ pub(super) struct Worker {
     pub(super) gesture: Option<Gesture>,
     approved_views: Vec<bool>,
     pub(super) bindings: Option<Bindings>,
-    count: usize,
+    devices: Vec<Device>,
+    offline: bool,
     deadline: Option<Instant>,
     next: Instant,
 }
@@ -253,7 +255,7 @@ impl Worker {
         };
         let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
         #[cfg(not(test))]
-        cmd.arg("--vst3-host");
+        cmd.arg("--plugin-host");
         #[cfg(test)]
         cmd.args([
             "--exact",
@@ -282,12 +284,13 @@ impl Worker {
             gesture: None,
             approved_views: vec![false; devices.len()],
             bindings: None,
-            count: devices.len(),
+            devices: devices.to_vec(),
+            offline,
             deadline: None,
             next: Instant::now(),
         };
         thread::Builder::new()
-            .name("vst3-control".into())
+            .name("plugin-control".into())
             .spawn(move || {
                 let _ = transfer(input, output, store, incoming, outgoing);
             })
@@ -306,27 +309,44 @@ impl Worker {
 
     fn send(&mut self, call: Call, timeout: Duration) -> Result<(), String> {
         if self.deadline.is_some() {
-            return Err("VST3 control channel busy".into());
+            return Err("Plugin control channel busy".into());
         }
         self.tx
             .try_send((self.token.clone(), call))
-            .map_err(|_| "VST3 control pipe closed")?;
+            .map_err(|_| "Plugin control pipe closed")?;
         self.deadline = Some(Instant::now() + timeout);
         Ok(())
     }
 
     fn accept(&mut self, (token, result): Wire) -> Result<bool, String> {
         if token != self.token || self.deadline.is_none_or(|d| Instant::now() >= d) {
-            return Err("Expired or stale VST3 reply".into());
+            return Err("Expired or stale plugin reply".into());
         }
         let Response {
             mut infos,
             accepted,
             gesture,
         } = result?;
-        if infos.len() != self.count
+        if infos.len() != self.devices.len()
             || infos.iter().enumerate().any(|(i, s)| {
+                let device = &self.devices[i];
                 !s.valid_layout()
+                    || (device.format == super::PluginFormat::Clap
+                        && (s.audio_inputs > 1
+                            || s.audio_outputs != 1
+                            || s.editor_open
+                            || s.editor_focused
+                            || s.text_input
+                            || !s.keys.is_empty()))
+                    || s.initial.as_ref().is_some_and(|c| {
+                        self.offline || !s.history || !device.state_matches(&c.reference)
+                    })
+                    || (self.infos.is_empty()
+                        && !self.offline
+                        && s.history
+                        && device.state.is_none()
+                        && s.initial.is_none())
+                    || (device.state.is_some() && !s.history)
                     || s.latency_frames > 16_384
                     || (s.instrument && i != 0)
                     || s.keys.len() > 1
@@ -342,19 +362,20 @@ impl Worker {
                     })
             })
         {
-            return Err("Invalid or changed VST3 chain configuration".into());
+            return Err("Invalid or changed plugin chain configuration".into());
         }
         if self.infos.is_empty() {
             for info in &mut infos {
                 info.parameters.sort_unstable_by_key(|p| p.id);
                 if info.parameters.len() > 4096
                     || info.parameters.windows(2).any(|p| p[0].id == p[1].id)
-                    || info
-                        .parameters
-                        .iter()
-                        .any(|p| p.id == u32::MAX || !(0.0..=1.0).contains(&p.value))
+                    || info.parameters.iter().any(|p| {
+                        p.id == u32::MAX
+                            || (p.automatable && !p.declared_automatable)
+                            || !(0.0..=1.0).contains(&p.value)
+                    })
                 {
-                    return Err("Invalid VST3 parameter metadata".into());
+                    return Err("Invalid plugin parameter metadata".into());
                 }
             }
         }
@@ -367,7 +388,7 @@ impl Worker {
                     .get(g.index)
                     .is_some_and(|i| i.history && i.editor_open)
             {
-                return Err("Unapproved or overlapping VST3 state change".into());
+                return Err("Unapproved or overlapping plugin state change".into());
             }
             self.gesture = Some(g);
         }
@@ -390,21 +411,45 @@ impl Worker {
         Ok(accepted)
     }
 
-    fn wait(&mut self) -> Result<bool, String> {
+    fn receive(&self) -> Result<Wire, String> {
         let duration = self
             .deadline
             .unwrap()
             .saturating_duration_since(Instant::now());
-        let reply = self
-            .rx
+        self.rx
             .recv_timeout(duration)
-            .map_err(|_| "VST3 timeout or broken pipe")?;
+            .map_err(|_| "Plugin timeout or broken pipe".into())
+    }
+
+    fn wait(&mut self) -> Result<bool, String> {
+        let reply = self.receive()?;
         self.accept(reply)
+    }
+
+    pub(super) fn capture(&mut self, index: usize) -> Result<Gesture, String> {
+        // Consume only the response to this exact request. Never relax the
+        // editor approval checks for unsolicited changes on ordinary polls.
+        self.send(Call::Capture(index), DEADLINE)?;
+        let mut reply = self.receive()?;
+        let snapshot = reply.1.as_mut().ok().and_then(|r| r.gesture.take());
+        if !self.accept(reply)? || !self.map.healthy() {
+            return Err("CLAP capture refused".into());
+        }
+        snapshot
+            .filter(|s| s.index == index)
+            .ok_or_else(|| "Missing or mismatched CLAP capture".into())
+    }
+
+    pub(super) fn ready_to_capture(&mut self) -> Result<bool, String> {
+        if self.deadline.is_some() {
+            self.wait()?;
+        }
+        Ok(self.gesture.is_none())
     }
 
     pub(super) fn poll(&mut self) -> Result<(), String> {
         if !self.map.healthy() {
-            return Err("VST3 worker stopped or lost synchronization".into());
+            return Err("Plugin worker stopped or lost synchronization".into());
         }
         if let Some(end) = self.deadline {
             match self.rx.try_recv() {
@@ -412,10 +457,10 @@ impl Worker {
                     self.accept(reply)?;
                 }
                 Err(mpsc::TryRecvError::Empty) if Instant::now() < end => {}
-                Err(_) => return Err("VST3 control timeout or invalid response".into()),
+                Err(_) => return Err("Plugin control timeout or invalid response".into()),
             }
         } else if self.child.try_wait().map_err(|e| e.to_string())?.is_some() {
-            return Err("VST3 worker exited unexpectedly".into());
+            return Err("Plugin worker exited unexpectedly".into());
         } else if self.gesture.is_none() && Instant::now() >= self.next {
             self.send(Call::Idle(self.bindings.clone()), DEADLINE)?
         }
@@ -424,7 +469,7 @@ impl Worker {
 
     pub(super) fn verify(&mut self) -> Result<(), String> {
         if !self.map.healthy() {
-            return Err("VST3 export processing failed or timed out".into());
+            return Err("Plugin export processing failed or timed out".into());
         }
         if self.deadline.is_some() {
             self.wait()?;
@@ -462,7 +507,7 @@ impl Worker {
             self.wait()?;
         }
         if self.gesture.is_some() {
-            return Err("Uncommitted VST3 gesture during restore".into());
+            return Err("Uncommitted plugin gesture during restore".into());
         }
         self.send(
             Call::Restore {
@@ -474,7 +519,7 @@ impl Worker {
             DEADLINE,
         )?;
         if !self.wait()? || self.gesture.is_some() || !self.map.healthy() {
-            return Err("VST3 state restore was rejected".into());
+            return Err("Plugin state restore was rejected".into());
         }
         Ok(())
     }
@@ -509,7 +554,7 @@ pub(crate) fn child() -> Result<(), String> {
     unsafe {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
         if CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) < 0 {
-            return Err("Cannot initialize VST3 apartment".into());
+            return Err("Cannot initialize plugin apartment".into());
         }
     }
     let result = serve().map_err(|e| e.to_string());
@@ -534,18 +579,23 @@ fn serve() -> io::Result<()> {
         offline,
     } = start
     else {
-        return Err(io::Error::other("Missing VST3 start"));
+        return Err(io::Error::other("Missing plugin start"));
     };
     if token.version != VERSION
         || token.seq != 0
         || token.scope.len() != 32
         || !token.scope.bytes().all(|c| c.is_ascii_hexdigit())
         || !(1..=16).contains(&devices.len())
-        || devices.iter().any(|d| !d.buses.valid(devices.len()))
+        || devices.iter().any(|d| {
+            !d.buses.valid(devices.len())
+                || !d.format.valid_id(&d.class_id)
+                || d.state.as_ref().is_some_and(|s| !d.state_matches(s))
+                || (d.format == super::PluginFormat::Clap && d.buses != Default::default())
+        })
         || (!initial.is_empty() && (offline || initial.len() != devices.len()))
         || !(1..=768000).contains(&rate)
     {
-        return Err(io::Error::other("Invalid VST3 handshake"));
+        return Err(io::Error::other("Invalid plugin handshake"));
     }
     let map = Mapping::open(&token.scope, false).map_err(io::Error::other)?;
     let mut states = vec![];
@@ -562,9 +612,8 @@ fn serve() -> io::Result<()> {
     // the verified startup bytes if the project has no saved state yet.
     for ((device, state), old) in devices.iter().zip(&mut states).zip(&mut initial) {
         if let Some(c) = old {
-            if c.reference.plugin != format!("vst3_{}", device.class_id) || c.reference.version != 1
-            {
-                return Err(io::Error::other("Invalid VST3 undo checkpoint"));
+            if !device.state_matches(&c.reference) {
+                return Err(io::Error::other("Invalid plugin undo checkpoint"));
             }
             if state.is_none() {
                 *state = c.bytes.take().map(Arc::unwrap_or_clone);
@@ -588,7 +637,7 @@ fn serve() -> io::Result<()> {
                     &mut output,
                     &(
                         token,
-                        Reply::Err("VST3 initial checkpoint readback mismatch".into()),
+                        Reply::Err("Plugin initial checkpoint readback mismatch".into()),
                     ),
                 );
             }
@@ -653,6 +702,7 @@ fn serve() -> io::Result<()> {
         let result = (|| {
             let mut accepted = true;
             let mut observe = false;
+            let mut capture: Option<usize> = None;
             loop {
                 let reply = rack.inspect().and_then(|mut infos| {
                     for (info, binding) in infos.iter_mut().zip(&bindings) {
@@ -662,10 +712,13 @@ fn serve() -> io::Result<()> {
                         }
                     }
                     let mut gesture = None;
-                    if observe {
-                        let _guard = exclusive.lock().map_err(|_| "VST3 processor failed")?;
+                    if let Some(index) = capture.take() {
+                        let _guard = exclusive.lock().map_err(|_| "Plugin processor failed")?;
+                        gesture = bindings[index].gesture(&mut rack, index, true)?;
+                    } else if observe {
+                        let _guard = exclusive.lock().map_err(|_| "Plugin processor failed")?;
                         for (index, binding) in bindings.iter_mut().enumerate() {
-                            gesture = binding.gesture(&mut rack, index)?;
+                            gesture = binding.gesture(&mut rack, index, false)?;
                             if gesture.is_some() {
                                 break;
                             }
@@ -710,10 +763,21 @@ fn serve() -> io::Result<()> {
                     }
                 };
                 if request != token {
-                    return Err(io::Error::other("Invalid VST3 control sequence"));
+                    return Err(io::Error::other("Invalid plugin control sequence"));
                 }
                 observe = !matches!(call, Call::Restore { .. });
                 accepted = match call {
+                    Call::Capture(index) => {
+                        if offline
+                            || !devices.get(index).is_some_and(|d| {
+                                d.format == super::PluginFormat::Clap && bindings[index].enabled
+                            })
+                        {
+                            return Err(io::Error::other("Invalid CLAP capture request"));
+                        }
+                        capture = Some(index);
+                        true
+                    }
                     Call::Idle(map) => {
                         rack.bindings(map.as_ref());
                         true
@@ -727,10 +791,10 @@ fn serve() -> io::Result<()> {
                     } => {
                         let _guard = exclusive
                             .lock()
-                            .map_err(|_| io::Error::other("VST3 processor failed"))?;
+                            .map_err(|_| io::Error::other("Plugin processor failed"))?;
                         let outcome = bindings
                             .get_mut(index)
-                            .ok_or_else(|| "Unknown VST3 instance".to_string())
+                            .ok_or_else(|| "Unknown plugin instance".to_string())
                             .and_then(|b| {
                                 b.restore(&mut rack, index, &instance, before, after, state)
                             });
@@ -740,7 +804,7 @@ fn serve() -> io::Result<()> {
                         true
                     }
                     Call::Stop => return Ok(()),
-                    Call::Start { .. } => return Err(io::Error::other("Duplicate VST3 start")),
+                    Call::Start { .. } => return Err(io::Error::other("Duplicate plugin start")),
                     #[cfg(test)]
                     Call::Stall => {
                         thread::sleep(Duration::from_secs(30));

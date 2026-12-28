@@ -22,7 +22,7 @@ impl Hosts {
             false
         });
         if self.groups.len() != old {
-            self.error = Some("VST3 sample rate changed. Request another launch.".into());
+            self.error = Some("Plugin sample rate changed. Request another launch.".into());
         }
     }
 
@@ -83,7 +83,9 @@ impl Hosts {
                             || t.sends.iter().any(|s| s.target == track.id)
                     }))
             {
-                return Err("A VST3 instrument must be the first insert on a source track".into());
+                return Err(
+                    "A plugin instrument must be the first insert on a source track".into(),
+                );
             }
             for (device, info) in group.chain.devices.iter().zip(&group.worker.infos) {
                 tails[i][device.position] = info.tail_frames as usize;
@@ -91,12 +93,13 @@ impl Hosts {
                     .inserts
                     .get_mut(device.position)
                     .ok_or("Missing hosted slot")?;
-                if slot
-                    .device
-                    .as_ref()
-                    .is_none_or(|d| d.instance_id != device.instance || d.bypassed)
-                {
-                    return Err("Stale VST3 placement".into());
+                if slot.device.as_ref().is_none_or(|d| {
+                    d.instance_id != device.instance
+                        || d.format != device.format
+                        || d.class_id != device.class_id
+                        || d.bypassed
+                }) {
+                    return Err("Stale plugin placement".into());
                 }
                 let requested = buses
                     .get(device.instance.as_str())
@@ -104,7 +107,9 @@ impl Hosts {
                     .unwrap_or_default();
                 requested.check(&device.instance, info.audio_inputs, info.audio_outputs)?;
                 if requested != device.buses || !requested.valid(group.chain.devices.len()) {
-                    return Err("VST3 bus activation changed. Restart the affected device.".into());
+                    return Err(
+                        "Plugin bus activation changed. Restart the affected device.".into(),
+                    );
                 }
                 slot.latency_frames = if device.position == first { latency } else { 0 };
             }
@@ -150,7 +155,7 @@ impl Hosts {
 
     pub(crate) fn prepare(&self, p: &Project, rate: u32) -> Result<Option<Plan>, String> {
         if self.groups.iter().any(|g| g.ready() && g.rate != rate) {
-            return Err("Restart VST3 hosts at the selected device sample rate".into());
+            return Err("Restart plugin hosts at the selected device sample rate".into());
         }
         self.plan(p)
     }
@@ -160,7 +165,7 @@ impl Hosts {
 // media at the head of the same chain, including after worker failure.
 fn check_instrument_track(track: &crate::model::Track) -> Result<(), String> {
     if track.clips.iter().any(|clip| clip.media.is_some()) {
-        return Err("Place media clips and VST3 instruments on separate tracks.".into());
+        return Err("Place media clips and plugin instruments on separate tracks.".into());
     }
     Ok(())
 }

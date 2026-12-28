@@ -1,12 +1,12 @@
-# 为 Velto 选择 VST3 宿主
+# 在 Velto 中托管 VST3 和 CLAP
 
 [English](plugin-host.md) | 中文
 
-Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。桥接库和控制协议均要求版本 5。请随引擎重新构建 DLL。真实插件、音频与实际导出尚未验证。
+Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 5。私有工作进程协议使用版本 6，在启动时区分格式。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。真实插件、音频与实际导出尚未验证。
 
 ## 启动和停止原生插件链
 
-可选的 [Windows x64 工作进程](../engine/src/plugins/host/mod.rs)在输入和输出方向各支持最多四条立体声音频总线，并接收第一条事件总线上的音符。第 0 路为主通路。没有音频输入的乐器必须有事件输入。先[查找插件](plugin-discovery.zh.md)，再用确切指纹[放置设备](plugin-history.zh.md)，保持设备启用。在音频设置中选择所需采样率，或用该采样率启动引擎。在设备打开之前，工作进程使用选定的采样率，默认为 48000 Hz。若实际采样率不同，需停止并重新启动宿主。
+对于 VST3，[Windows x64 工作进程](../engine/src/plugins/host/mod.rs)在输入和输出方向各支持最多四条立体声音频总线，并接收第一条事件总线上的音符。第 0 路为主通路。没有音频输入的乐器必须有事件输入。先[查找插件](plugin-discovery.zh.md)，再用确切指纹[放置设备](plugin-history.zh.md)，保持设备启用。在音频设置中选择所需采样率，或用该采样率启动引擎。在设备打开之前，工作进程使用选定的采样率，默认为 48000 Hz。若实际采样率不同，需停止并重新启动宿主。
 
 在轨道的**检查器 → 插件设备**中找到目标设备。选择**启动插件链…**可同时启动相邻、已启用且尚未托管的设备，选择**单独启动…**则只启动该实例。在 Windows 确认窗口中逐一核对列出的设备。检查器会显示等待确认、启动错误和故障状态。**停止整组**只针对显示的代次，停止该组的所有实例。对于已故障的组，此操作会清除降级状态。打开检查器或恢复布局都不会申请启动。
 
@@ -20,10 +20,23 @@ Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinbe
 ```
 
 - 本机 GUI 或 CLI 可以请求启动。在 Windows 对话框中逐一核对路径、类、实例和 SHA-256。批准后，可信原生代码将以你的账户权限运行。独立进程可限制崩溃影响，不提供沙箱。每次启动均须重新确认。查找结果、工程文本、历史、脚本和布局都不能授权执行。MCP 可以读取状态。脚本、事务和预览无法控制宿主。
-- 轮询 `list_plugin_hosts`，直到 `busy` 为 false。用 `available` 检查桥接文件是否存在，用 `error` 查看握手失败原因。`hosts` 列出各轨道、代次、采样率、以帧计的延迟、错过期限的次数和实例。各实例包含 `instance`、`class_id`、`module_id`、`fingerprint`、原生延迟 `latency_frames`、`instrument`、`editor_open`、`editor_focused` 和 `text_input`。打开原生界面需在本机另行批准。公开响应不含按键事件或原生句柄。 在 `inactive` 中查看已启用但没有处理进程的实例。在检查器中展开**参数**，可按名称或 ParamID 搜索。归一化启动值为只读，自动化通过曲线编辑器设置。
+- 轮询 `list_plugin_hosts`，直到 `busy` 为 false。用 `formats.vst3` 检查桥接文件是否存在，用 `formats.clap` 检查内置宿主是否可用，用 `error` 查看握手失败原因。`available` 表示至少一种格式可用。`hosts` 列出各轨道、代次、采样率、以帧计的延迟、错过期限的次数和实例。各实例包含 `instance`、`format`、`plugin_id`、`class_id`、`editor_supported`、`module_id`、`fingerprint`、原生延迟 `latency_frames`、`instrument`、`editor_open`、`editor_focused` 和 `text_input`。打开原生界面需在本机另行批准。公开响应不含按键事件或原生句柄。 在 `inactive` 中查看已启用但没有处理进程的实例。在检查器中展开**参数**，可按名称或 ParamID 搜索。归一化启动值为只读，自动化通过曲线编辑器设置。
 - 默认分组包含选中设备和相邻的已启用、尚未托管的设备。若要拆分插件链，先用 `isolated: true` 启动中间插槽。乐器必须位于源轨道的第一个插槽。连接了侧链或辅助输出的插入位会独立运行。请分别启动相邻设备。停止任一成员即撤销整组权限。可指定代次以防误停新进程。旁通、移动、外部重载和切换工程会使受影响的绑定失效。
 - 在实时图中，每个工作进程在原生延迟之外增加 1024 帧。计划替换所占插槽的预留延迟，并遵守现有路由上限。缺失输出时使用对齐的干声，乐器则输出静音。输入溢出、持续超时、工作进程故障或插件报告配置变化时，引擎会撤下工作进程。在 `failed` 中查看保留的延迟与降级方式 `fallback`（`dry` 或 `silence`）。可重新授权并重试同一组，或停止该组以清除降级状态。离线导出需单独授权。托管处理器不代表具备 Warp 或保音高能力。
-- 本版引擎使用桥接 ABI 5，私有协议拒绝旧版本。工作进程恢复版本 1 的组件数据流和可选控制器数据流，逐字节核对回读结果。每个实例报告 `state_version`（首次保存前为 null）和 `state_history`。值为 `notified_gestures` 时，已获授权的编辑器可以提交[通过校验的编辑](plugin-history.zh.md)。值为 `unavailable` 时，编辑只在本次运行中有效。两种模式都无法保证自动保存或撤销插件未通知宿主的编辑。
+- VST3 使用桥接 ABI 5，私有协议拒绝旧版本。工作进程恢复版本 1 的组件数据流和可选控制器数据流，逐字节核对回读结果。每个实例报告 `state_version`（首次保存前为 null）和 `state_history`。值为 `notified_gestures` 时，已获授权的编辑器可以提交[通过校验的编辑](plugin-history.zh.md)。值为 `unavailable` 时，编辑只在本次运行中有效。两种模式都无法保证自动保存或撤销插件未通知宿主的编辑。
+
+## 使用 CLAP 设备
+
+两种格式共用[插件管理器](plugin-discovery.zh.md)、检查器和宿主控制。混合插件链需要 VST3 桥接库。在 Windows x64 上，纯 CLAP 插件链无需桥接库。审批时，引擎固定格式、原始描述符 ID、路径和二进制指纹。工作进程会复核二进制文件和所创建实例的 ID。若不匹配，整组启动失败。
+
+- **端口。** 效果器需各有一路立体声主输入和主输出，且无音符端口。乐器需有一路使用 CLAP 音符协议的输入和一路立体声主输出。工作进程使用 32 位采样。不支持额外端口、辅助总线接线、事件输出、原生窗口和逐音符调制。插件请求改变配置时会撤下整组，重新启动需再次确认。
+- **参数。** 在曲线编辑器中选择**插件参数**。例如，`plugin:fx:clap_42` 使用十进制 ID 42。[参数扩展](https://github.com/free-audio/clap/blob/main/include/clap/ext/params.h)提供启动值和范围。检查器和 API 使用 0 到 1 的归一化值。工作进程将调度值转换为原生单位，对步进值截去小数部分。隐藏和只读参数无法接收自动化。格式不匹配、ID 未知或参数无法自动化时，引擎会拒绝请求。
+- **状态。** 若 `state_history` 为 `"explicit_capture"`，可在运行中的实例上选择**保存插件状态**，或从本机 CLI 发送以下请求。请使用当前显示的修订号和代次。工作进程暂停处理并连续两次读取[单路状态流](https://github.com/free-audio/clap/blob/main/include/clap/ext/state.h)。两次字节一致且不超过 64 MiB 时，变更作为一步进入[共享历史](plugin-history.zh.md)。重复保存相同状态不会增加撤销步骤。恢复时先检查原状态，再复核加载后的字节。检查失败会保留原工程。没有可用状态流时，无法保存状态或执行经验证的重启。
+- **离线。** 每次尝试都需单独授权。Velto 要求插件提供 [clap.render](https://github.com/free-audio/clap/blob/main/include/clap/ext/render.h) 并接受离线模式。缺少扩展、强制要求实时运行或拒绝离线模式时，本次尝试失败。暂不支持 VST2 和 x86。加载兼容性、隔离、分发要求和跨架构通信需另行评估。
+
+```json
+{"op":"control_plugin_host","revision":42,"action":"save_state","instance":"fx","generation":7}
+```
 
 ## 连接辅助总线和恢复故障组
 
@@ -104,7 +117,7 @@ Rust 工作进程调用带版本号的 C 函数表。传递结构体大小、固
 
 [导出队列](../engine/src/exports.rs)按原始静音、独奏和路由掩码分别检查混音与分轨。所需的已启用设备须固定指纹并完成查找。仅由辅助返回供给的分轨包含到该插入位为止的路径和相关侧链，不包括后续处理器及其独有的侧链。本机 GUI 或 CLI 直接传入 `request_plugin_hosts: true`，为每次导出尝试的每条插件链请求确认。每批最多固定 32 条插件链和 256 MiB 状态资源。每次重试需重新授权。实时授权、共享映射和编辑器手势均不参与导出。拒绝授权、资源缺失、媒体源未准备或处理器不受支持时会明确报错。
 
-[离线工作进程](../engine/src/plugins/host/offline.rs)使用 `kOffline`，重新检查指纹并恢复冻结状态。每个片段最多等待两秒以接收匹配的回复，支持取消。该路径不增加实时流水线延迟。写入器通过预滚和裁剪消除原生和路由延迟，再开始计算输出帧数。批次的 `tail_frames` 给全部输出统一追加零到 30 秒的尾音区间，包括没有报告尾音的分轨。零帧保留原请求时长。故障或过期回复会阻止发布。已有文件不会被覆盖。
+[离线工作进程](../engine/src/plugins/host/offline.rs)对 VST3 使用 `kOffline`，对 CLAP 使用 `CLAP_RENDER_OFFLINE`，重新检查指纹并恢复冻结状态。每个片段最多等待两秒以接收匹配的回复，支持取消。该路径不增加实时流水线延迟。写入器通过预滚和裁剪消除原生和路由延迟，再开始计算输出帧数。批次的 `tail_frames` 给全部输出统一追加零到 30 秒的尾音区间，包括没有报告尾音的分轨。零帧保留原请求时长。故障或过期回复会阻止发布。已有文件不会被覆盖。
 
 ## 构建与分发
 

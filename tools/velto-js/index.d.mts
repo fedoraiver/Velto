@@ -182,11 +182,11 @@ export type PluginParameter = {
   write_source?: { provider: string; source: Json; id?: string };
   address: PluginAddress;
   version: number; instance_id: string; plugin_id: string; state_version: number;
-  format: "vst3"; class_id: string; plugin_version: string;
+  format: PluginFormat; class_id: string; plugin_version: string;
   module_id: string | null; fingerprint: string | null; param_id: number | null;
   adapter_id: string | null; adapter_version: string | null; sha256: string | null;
   fallback: string | null;
-  provider: "vst3" | "vendor_api" | "midi_cc" | "macro" | "plugin_state" | "preset_file" | "window";
+  provider: "vst3" | "clap" | "vendor_api" | "midi_cc" | "macro" | "plugin_state" | "preset_file" | "window";
   editor_generation?: number | null;
   source: Json; key: string; unit: string | null; choices: string[];
   min: number | null; max: number | null; step: number | null;
@@ -514,8 +514,21 @@ export interface Rows {
 export type Topic = "project" | "track" | "note" | "media" | "clip" | "selection" | "transport"
   | "focus" | "action" | "settings" | "export" | "registry" | "ui";
 
+interface PluginAutomation {
+  address: string; operation: "edit_curves"; unit: "normalized"; base: "host_start";
+}
 export interface Capabilities {
+  plugin_discovery: {
+    formats: PluginFormat[]; supported: boolean; operations: string[]; native_scan: "local_confirmation";
+  };
+  plugin_hosts: {
+    formats: Record<PluginFormat, { editor: boolean; auxiliary_buses: number; requires_bridge: boolean }> & {
+      clap: { api: string; main: string; notes: string; offline: string; state: string; event_output: boolean };
+    };
+    operations: string[]; actions: string[]; native_load: "local_confirmation"; script_control: false;
+  };
   plugin_parameters: {
+    clap_automation: PluginAutomation; vst3_automation: PluginAutomation;
     version: number; binding: string; address: string; types: string[]; max_edits: number;
     read: string[]; write: string[];
     edit: { operation: "edit_plugin_parameter"; version: 1 };
@@ -661,22 +674,34 @@ interface EditorStatus {
 interface HostGroup {
   generation: number; track: string; latency_frames: number;
 }
+export interface PluginCatalog {
+  busy: boolean; discovered: boolean; error: string | null;
+  modules: {
+    format: PluginFormat; id: string; path: string; fingerprint: string | null;
+    source: "file" | "module_info" | "factory" | "cache";
+    classes: { cid: string; plugin_id: string; name: string; vendor: string }[];
+    duplicates: string[]; error: string | null;
+  }[];
+}
 export interface PluginHosts {
   revision: number; available: boolean; busy: boolean; error: string | null;
+  formats: Record<PluginFormat, boolean>;
   retired_misses: number;
-  inactive: { instance: string; track: string; diagnostic: string }[];
+  inactive: { instance: string; format: PluginFormat; track: string; diagnostic: string }[];
   hosts: (HostGroup & {
     sample_rate: number; pipeline_frames: number; misses: number;
     instances: (EditorStatus & {
+      format: PluginFormat; plugin_id: string; editor_supported: boolean;
+      audio_inputs: number; audio_outputs: number;
       instance: string; class_id: string; module_id: string; fingerprint: string;
       latency_frames: number; instrument: boolean;
-      /** The VST3 infinite tail marker is 4294967295. */
+      /** The infinite tail marker is 4294967295. */
       tail_frames: number;
-      parameters: { id: number; title: string; steps: number; value: number; automatable: boolean }[];
-      state_history: "notified_gestures" | "unavailable"; state_version: number | null;
+      parameters: { id: number; title: string; steps: number; value: number; automatable: boolean; declared_automatable: boolean }[];
+      state_history: "notified_gestures" | "explicit_capture" | "unavailable"; state_version: number | null;
     })[];
   })[];
-  failed: (HostGroup & { instances: string[]; fallback: "dry" | "silence" })[];
+  failed: (HostGroup & { restartable: boolean; instances: string[]; fallback: "dry" | "silence" })[];
 }
 export interface PluginDevices {
   project_id: string;
@@ -848,6 +873,7 @@ export interface VeltoClient {
   setParameter<A extends string>(revision: number, address: A, value: ParameterAt<A>["value"],
     recordAt?: A extends PluginAddress ? never : number): Promise<Session>;
   editPluginParameter(revision: number, edit: PluginParameterEdit): Promise<Commit>;
+  listPlugins(): Promise<PluginCatalog>;
   listPluginDevices(): Promise<PluginDevices>;
   listPluginHosts(): Promise<PluginHosts>;
   editPluginDevice(revision: number, edit: PluginDeviceChange): Promise<Commit & { instance_id: string }>;

@@ -2,7 +2,7 @@
 //! one process launch and is never reconstructed from project identifiers.
 use super::{Lang, Manager};
 use crate::{
-    model::Project,
+    model::{Project, plugins::PluginFormat},
     plugin_state::{Index, Snapshot, StateRef, resources::Store},
 };
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,8 @@ pub(crate) use plan::Plan;
 mod ipc;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) use ipc::child;
+#[cfg(all(windows, target_arch = "x86_64", not(test)))]
+mod clap;
 #[cfg(all(windows, target_arch = "x86_64", not(test)))]
 mod native;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -56,6 +58,12 @@ mod ipc {
         pub(super) fn editor(&mut self, _: usize, _: &str) -> Result<bool, String> {
             Err(UNAVAILABLE.into())
         }
+        pub(super) fn ready_to_capture(&mut self) -> Result<bool, String> {
+            Err(UNAVAILABLE.into())
+        }
+        pub(super) fn capture(&mut self, _: usize) -> Result<Gesture, String> {
+            Err(UNAVAILABLE.into())
+        }
         pub(super) fn restore(
             &mut self,
             _: usize,
@@ -68,19 +76,21 @@ mod ipc {
 }
 
 const UNAVAILABLE: &str = "Install the matching Windows x64 Velto VST3 bridge beside the engine";
-fn available() -> bool {
+fn available(format: PluginFormat) -> bool {
     #[cfg(all(windows, target_arch = "x86_64", not(test)))]
     {
-        native::path().is_ok_and(|p| p.is_file())
+        format == PluginFormat::Clap || native::path().is_ok_and(|p| p.is_file())
     }
     #[cfg(not(all(windows, target_arch = "x86_64", not(test))))]
     {
+        let _ = format;
         false
     }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct Device {
+    format: PluginFormat,
     buses: Buses,
     instance: String,
     class_id: String,
@@ -90,6 +100,18 @@ struct Device {
     slot: String,
     position: usize,
     state: Option<StateRef>,
+}
+
+impl Device {
+    fn plugin_id(&self) -> String {
+        self.format.plugin_id(&self.class_id)
+    }
+
+    fn state_matches(&self, state: &StateRef) -> bool {
+        state.plugin == self.plugin_id()
+            && state.version == 1
+            && (self.format != PluginFormat::Clap || state.controller.is_none())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +134,7 @@ struct Param {
     value: f64,
     steps: u32,
     automatable: bool,
+    declared_automatable: bool,
     title: String,
 }
 
@@ -158,6 +181,18 @@ struct Chain {
 }
 
 impl Chain {
+    fn check_available(&self) -> Result<(), String> {
+        for d in &self.devices {
+            if !available(d.format) {
+                return Err(match d.format {
+                    PluginFormat::Vst3 => UNAVAILABLE,
+                    PluginFormat::Clap => "CLAP hosting requires Windows x64",
+                }
+                .into());
+            }
+        }
+        Ok(())
+    }
     fn contains(&self, id: &str) -> bool {
         self.devices.iter().any(|d| d.instance == id)
     }
@@ -171,7 +206,7 @@ impl Chain {
                     && slot.device.as_ref().is_some_and(|v| {
                         !v.bypassed
                             && v.instance_id == d.instance
-                            && v.format == crate::model::plugins::PluginFormat::Vst3
+                            && v.format == d.format
                             && v.class_id == d.class_id
                             && v.fingerprint.as_ref() == Some(&d.fingerprint)
                     })
@@ -269,11 +304,14 @@ impl Hosts {
                     continue;
                 }
                 for param in &info.parameters {
-                    let key = format!("vst3_{}", param.id);
+                    let key = format!("{}_{}", device.format.key(), param.id);
                     let address = format!("plugin:{}:{key}", device.instance);
                     let field = Definition {
                         key,
-                        provider: Provider::Vst3,
+                        provider: match device.format {
+                            PluginFormat::Vst3 => Provider::Vst3,
+                            PluginFormat::Clap => Provider::Clap,
+                        },
                         source: json!(param.id),
                         kind: Kind::Scalar,
                         unit: Some("normalized".into()),
@@ -290,11 +328,13 @@ impl Hosts {
                     let mut row = field.describe(address, Some(json!(param.value)));
                     row["instance_id"] = json!(device.instance);
                     row["param_id"] = json!(param.id);
-                    row["declared_automatable"] = json!(param.automatable);
+                    row["declared_automatable"] = json!(param.declared_automatable);
                     row["title"] = json!(param.title);
                     row["step_count"] = json!(param.steps);
                     row["generation"] = json!(g.generation);
                     row["class_id"] = json!(device.class_id);
+                    row["format"] = json!(device.format);
+                    row["plugin_id"] = json!(device.plugin_id());
                     row["module_id"] = json!(device.module_id);
                     row["fingerprint"] = json!(device.fingerprint);
                     row["value_source"] = json!("host_start");
@@ -308,11 +348,11 @@ impl Hosts {
     pub(crate) fn list(&self, revision: u64) -> Value {
         let hosts:Vec<_>=self.groups.iter().filter(|g|g.ready()).map(|g|{
             let instances:Vec<_>=g.chain.devices.iter().zip(&g.worker.infos).map(|(d,i)|json!({
-                "instance":d.instance,"module_id":d.module_id,"class_id":d.class_id,"fingerprint":d.fingerprint,
+                "instance":d.instance,"format":d.format,"plugin_id":d.plugin_id(),"editor_supported":d.format == PluginFormat::Vst3,"module_id":d.module_id,"class_id":d.class_id,"fingerprint":d.fingerprint,
                 "audio_inputs":i.audio_inputs,"audio_outputs":i.audio_outputs,
                 "latency_frames":i.latency_frames,"tail_frames":i.tail_frames,"parameters":i.parameters,"instrument":i.instrument,"editor_open":i.editor_open,
                 "editor_focused":i.editor_focused,"text_input":i.text_input,
-                "state_history":if i.history {"notified_gestures"} else {"unavailable"},
+                "state_history":if !i.history {"unavailable"} else if d.format == PluginFormat::Clap {"explicit_capture"} else {"notified_gestures"},
                 "state_version":d.state.as_ref().map(|s|s.version)
             })).collect();
             json!({"generation":g.generation,"track":g.chain.track,"instances":instances,"sample_rate":g.rate,
@@ -330,7 +370,8 @@ impl Hosts {
                 })
             })
             .collect();
-        json!({"revision":revision,"available":available(),"hosts":hosts,"error":self.error,"failed":failed,
+        json!({"revision":revision,"available":available(PluginFormat::Vst3) || available(PluginFormat::Clap),
+            "formats":{"vst3":available(PluginFormat::Vst3), "clap":available(PluginFormat::Clap)},"hosts":hosts,"error":self.error,"failed":failed,
             "retired_misses":self.missed,"busy":self.busy()})
     }
     pub(crate) fn busy(&self) -> bool {
@@ -369,7 +410,7 @@ impl Hosts {
             for failed in &mut self.failed {
                 failed.latency = 0;
             }
-            self.error = Some("Routing changed. Retired VST3 latency was reset.".into());
+            self.error = Some("Routing changed. Retired plugin latency was reset.".into());
         }
         for group in groups {
             self.groups.push(group);
@@ -457,13 +498,16 @@ impl Hosts {
             .groups
             .iter_mut()
             .find(|g| g.generation == generation && g.ready())
-            .ok_or("Stale VST3 host")?;
+            .ok_or("Stale plugin host")?;
         let index = group
             .chain
             .devices
             .iter()
             .position(|d| d.instance == instance)
-            .ok_or("Unknown VST3 instance")?;
+            .ok_or("Unknown plugin instance")?;
+        if group.chain.devices[index].format != PluginFormat::Vst3 {
+            return Err("CLAP native editors are unavailable".into());
+        }
         match group.worker.editor(index, action) {
             Ok(true) => Ok(()),
             Ok(false) => Err("VST3 editor unavailable".into()),
@@ -485,9 +529,9 @@ impl Hosts {
         let (track, pos, _, device) = p
             .plugin_devices()
             .find(|(_, _, _, d)| d.instance_id == id)
-            .ok_or("Unknown VST3 device")?;
+            .ok_or("Unknown plugin device")?;
         if device.bypassed {
-            return Err("Enable the VST3 device before starting".into());
+            return Err("Enable the plugin device before starting".into());
         }
         let buses = Buses::resolve(p)?;
         let free = |i: usize| {
@@ -500,7 +544,7 @@ impl Hosts {
             })
         };
         if !free(pos) {
-            return Err("VST3 instance already hosted".into());
+            return Err("Plugin instance already hosted".into());
         }
         let (mut start, mut end) = (pos, pos + 1);
         if !isolated && !buses.contains_key(id) {
@@ -515,13 +559,13 @@ impl Hosts {
         for position in start..end {
             let slot = &track.inserts[position];
             let d = slot.device.as_ref().unwrap();
-            if d.format != crate::model::plugins::PluginFormat::Vst3 {
-                return Err("CLAP execution is unavailable.".into());
+            if d.format == PluginFormat::Clap && buses.contains_key(d.instance_id.as_str()) {
+                return Err("CLAP auxiliary buses are unsupported".into());
             }
             let hash = d
                 .fingerprint
                 .as_ref()
-                .ok_or("Pin the exact VST3 binary fingerprint first")?;
+                .ok_or("Pin the exact plugin binary fingerprint first")?;
             let module = manager
                 .catalog
                 .modules
@@ -537,14 +581,18 @@ impl Hosts {
                         && manager.catalog.error.is_none()
                         && manager.job.is_none()
                 })
-                .ok_or("Discover the pinned VST3 processor first")?;
+                .ok_or("Discover the pinned plugin processor first")?;
             let state = states.get(&d.instance_id).cloned();
             if let Some(s) = &state {
-                if s.plugin != d.plugin_id() || s.version != 1 {
-                    return Err("Unsupported VST3 state identity or version".into());
+                if s.plugin != d.plugin_id()
+                    || s.version != 1
+                    || (d.format == PluginFormat::Clap && s.controller.is_some())
+                {
+                    return Err("Unsupported plugin state identity or version".into());
                 }
             }
             devices.push(Device {
+                format: d.format,
                 buses: buses
                     .get(d.instance_id.as_str())
                     .copied()
@@ -579,20 +627,18 @@ impl Hosts {
         store: &Store,
         lang: Lang,
     ) -> Result<(), String> {
-        if !available() {
-            return Err(UNAVAILABLE.into());
-        }
         let chain = self.requested_chain(p, states, manager, id, isolated, restart)?;
+        chain.check_available()?;
         if restart.is_some() {
             for state in chain.devices.iter().filter_map(|d| d.state.as_ref()) {
                 state
                     .load(store)
-                    .map_err(|e| format!("Cannot verify the saved VST3 checkpoint: {e}"))?;
+                    .map_err(|e| format!("Cannot verify the saved plugin checkpoint: {e}"))?;
             }
         }
         let devices = chain.devices.clone();
         let decision = std::thread::Builder::new()
-            .name("vst3-permission".into())
+            .name("plugin-permission".into())
             .spawn(move || confirm(lang, &devices, None))
             .map_err(|e| e.to_string())?;
         self.approval = Some(Approval {
@@ -626,13 +672,13 @@ impl Hosts {
         };
         let start = || -> Result<Group, String> {
             if !a.decision.join().unwrap_or(false) {
-                return Err("Local VST3 permission was not granted".into());
+                return Err("Local plugin permission was not granted".into());
             }
             if !valid
                 || self.requested_chain(p, states, manager, &a.instance, a.isolated, a.restart)?
                     != a.chain
             {
-                return Err("VST3 request changed while awaiting approval".into());
+                return Err("Plugin request changed while awaiting approval".into());
             }
             let generation = loop {
                 let value = rand::random_range(1..1u64 << 53);
@@ -721,7 +767,7 @@ impl Hosts {
             .groups
             .iter()
             .position(|g| g.chain.contains(id) && generation.is_none_or(|n| n == g.generation))
-            .ok_or("Unknown or stale VST3 worker")?;
+            .ok_or("Unknown or stale plugin worker")?;
         self.groups.remove(index);
         Ok(())
     }
@@ -731,9 +777,9 @@ impl Hosts {
 fn confirm(lang: Lang, devices: &[Device], job: Option<&crate::model::ExportJob>) -> bool {
     use windows_sys::{Win32::UI::WindowsAndMessaging::*, w};
     let request = if job.is_some() {
-        "Run this VST3 chain once for this export attempt? Native code runs with your Windows account privileges. Only approve trusted code. This is not a sandbox."
+        "Run this plug-in chain once for this export attempt? Native code runs with your Windows account privileges. Only approve trusted code. This is not a sandbox."
     } else {
-        "Run this VST3 chain once with your Windows account privileges? Only approve trusted code. This is not a sandbox. Editor access requires separate approval."
+        "Run this plug-in chain once with your Windows account privileges? Only approve trusted code. This is not a sandbox. Editor access requires separate approval."
     };
     let translations: Value = serde_json::from_str(include_str!(
         "../../../../assets/locales/plugins.zh-CN.json"
@@ -759,8 +805,12 @@ fn confirm(lang: Lang, devices: &[Device], job: Option<&crate::model::ExportJob>
             .collect::<String>()
             .replace("\\\\", "\\");
         message.push_str(&format!(
-            "\n\n{}  {}\n{}\nSHA-256  {}",
-            d.instance, d.class_id, path, d.fingerprint
+            "\n\n{}  {}  {}\n{}\nSHA-256  {}",
+            d.instance,
+            d.format.key().to_ascii_uppercase(),
+            d.class_id.escape_debug(),
+            path,
+            d.fingerprint
         ));
     }
     let text: Vec<_> = message.encode_utf16().chain([0]).collect();
@@ -769,7 +819,7 @@ fn confirm(lang: Lang, devices: &[Device], job: Option<&crate::model::ExportJob>
         MessageBoxW(
             std::ptr::null_mut(),
             text.as_ptr(),
-            w!("Velto · VST3"),
+            w!("Velto · Plug-ins"),
             MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND,
         ) == IDYES
     }
