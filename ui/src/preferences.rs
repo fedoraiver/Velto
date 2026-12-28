@@ -20,6 +20,7 @@ use velto_protocol::time_snap::SnapMode;
 pub struct Desktop {
     pub theme: Appearance,
     pub curves: crate::curves::Settings,
+    pub piano_scale: crate::arrangement::PianoScale,
     pub workspace: Workspace,
     pub panels: Library,
     pub mixer: crate::music_controls::Options,
@@ -44,6 +45,7 @@ impl Default for Desktop {
         Self {
             theme: Default::default(),
             curves: Default::default(),
+            piano_scale: Default::default(),
             workspace: Default::default(),
             panels: Default::default(),
             mixer: Default::default(),
@@ -104,6 +106,7 @@ impl Desktop {
         } else {
             result.grid = result.grid.min(32.);
         }
+        result.piano_scale.normalize();
         result.sensitivity = result.sensitivity.clamp(0.1, 4.);
         Ok(result)
     }
@@ -298,7 +301,10 @@ impl Preferences {
                         ui.label(t("Changes save automatically. Project edits go directly to disk."));
                         if ui.button(t("Reset workspace")).clicked(){d.workspace=Workspace::default();}
                     }
-                    1=>self.appearance.draw(ui,&mut d.theme,&d.panels,zh),
+                    1=>{
+                        ui.collapsing(t("Piano roll scale"), |ui| d.piano_scale.editor(ui,zh));
+                        self.appearance.draw(ui,&mut d.theme,&d.panels,zh);
+                    }
                     2=>{
                         if ui.button(t("MIDI Learn")).clicked() {self.keyboard.cancel();self.page=6;}
                         self.keyboard.destinations = self.ports.choices(project, zh);

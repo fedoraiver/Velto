@@ -539,6 +539,11 @@ impl Studio {
         self.curves.refresh(&doc, &self.state);
         self.canvas.context_actions = self.extensions.context_actions(&self.desktop);
         self.canvas.gestures = self.desktop.gestures;
+        if self.canvas.piano_scale != self.desktop.piano_scale {
+            self.canvas
+                .piano_scale
+                .clone_from(&self.desktop.piano_scale);
+        }
         // Share one visual position across docked and detached canvases.
         self.canvas.display_beat = doc
             .project

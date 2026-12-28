@@ -36,7 +36,7 @@
 
 - **钢琴键序**沿用默认钢琴层的物理键顺序。**主键行**使用 A 到 L，**三行排列**接着向上使用 Q 到 P 和 1 到 0。**自定义键序**接受 1 至 64 个互不重复、用空格分隔的物理键名，不含修饰键和 Esc。映射最高到 MIDI 音高 127。
 - **单独改一个键。** 点击 S，修改音符或另选命令，点击**应用**。更换音阶时该绑定会保留，移除它即可恢复音阶映射。只要条件匹配，现有绑定就会优先于音阶映射，包括旧配置中的音符绑定。较长的按键序列仍然优先。关闭映射会保留手工设置的绑定。
-- **设置字段。** 层用 `mapping` 对象保存映射。`root` 是从 0（C）到 11（B）的音级编号，`octave` 采用 C4 = 60 的约定。每个键依次升高一个音阶级数。`scale` 可选 `chromatic`、`major`、`natural_minor`、`harmonic_minor`、`dorian`、`mixolydian`、`major_pentatonic`、`minor_pentatonic` 和 `blues`。`layout` 可选 `piano`、`home_row`、`rows` 和 `custom`。选择 `custom` 时在 `keys` 中填写键序，例如 `"a s d f g h j k"`。
+- **设置字段。** 层用 `mapping` 对象保存映射。`root` 是从 0（C）到 11（B）的音级编号，`octave` 采用 C4 = 60 的约定。每个键依次升高一个音阶级数。`scale` 可选 `chromatic`、`major`、`natural_minor`、`harmonic_minor`、`dorian`、`phrygian`、`lydian`、`mixolydian`、`locrian`、`major_pentatonic`、`minor_pentatonic` 和 `blues`。`layout` 可选 `piano`、`home_row`、`rows` 和 `custom`。选择 `custom` 时在 `keys` 中填写键序，例如 `"a s d f g h j k"`。
 
 ## 为一次快捷键或长按临时切层
 

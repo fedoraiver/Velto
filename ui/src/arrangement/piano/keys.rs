@@ -1,6 +1,6 @@
-//! Naturals meet under the center of each accidental. The note grid keeps
-//! one equal-height row per semitone, even at the exposed ends of the keys.
-use super::{Theme, Timeline};
+//! Adjacent visible naturals meet halfway between their row centers.
+//! The exposed tips remain part of the natural, even after folding rows.
+use super::{Rows, Theme, Timeline, key_map};
 use crate::theme::KeyStyle;
 use egui::*;
 
@@ -13,17 +13,36 @@ fn bounds(t: &Timeline) -> Rect {
 }
 
 pub(super) fn rect(t: &Timeline, midi: u8) -> Rect {
-    let y = t.y(127 - usize::from(midi));
-    let mut r = Rect::from_min_size(pos2(t.view.left(), y), vec2(bounds(t).width(), t.row));
+    key_rect(
+        &t.pitches.rows,
+        midi,
+        pos2(t.view.left(), t.y(0)),
+        bounds(t).width(),
+        t.row,
+        t.style.piano_keys.black_percent,
+    )
+}
+
+fn key_rect(
+    rows: &Rows,
+    midi: u8,
+    origin: Pos2,
+    width: f32,
+    height: f32,
+    black_percent: u8,
+) -> Rect {
+    if !rows.visible(midi) {
+        return Rect::NOTHING;
+    }
+    let row = rows.row(midi);
+    let mut r = Rect::from_min_size(origin + vec2(0., row as f32 * height), vec2(width, height));
     if black(midi) {
-        r.max.x = r.left() + r.width() * f32::from(t.style.piano_keys.black_percent) / 100.;
+        r.max.x = r.left() + r.width() * f32::from(black_percent) / 100.;
     } else {
-        if midi < 127 && black(midi + 1) {
-            r.min.y -= t.row * 0.5;
-        }
-        if midi > 0 && black(midi - 1) {
-            r.max.y += t.row * 0.5;
-        }
+        let [above, below] = rows.neighboring_naturals(midi);
+        let boundary = |other| origin.y + (row + rows.row(other) + 1) as f32 * height * 0.5;
+        r.min.y = above.map_or(origin.y, boundary);
+        r.max.y = below.map_or(origin.y + rows.len() as f32 * height, boundary);
     }
     r
 }
@@ -45,19 +64,23 @@ pub(super) fn hit(t: &Timeline, pos: Pos2) -> Option<u8> {
         return None;
     }
     let row = t.row_at(pos.y);
-    if row > 127 {
+    let rows = &t.pitches.rows;
+    if row >= rows.len() {
         return None;
     }
-    // Test in reverse paint order, including white keys peeking out past
-    // the short end and rounded corners of a black key.
-    let midi = 127 - row as u8;
-    let nearby = midi.saturating_sub(1)..=(midi + 1).min(127);
-    [true, false].into_iter().find_map(|accidental| {
-        nearby.clone().rev().find(|&key| {
-            let r = rect(t, key);
-            black(key) == accidental && contains(r, radius(t, r), pos)
-        })
-    })
+    let midi = rows.midi(row);
+    let covers = |&key: &u8| {
+        let r = rect(t, key);
+        contains(r, radius(t, r), pos)
+    };
+    if covers(&midi) {
+        return Some(midi);
+    }
+    // Folded rows can place multiple accidentals between two naturals.
+    rows.neighboring_naturals(midi)
+        .into_iter()
+        .flatten()
+        .find(covers)
 }
 
 pub(super) fn select_pitch(response: &Response, midi: u8) -> bool {
@@ -67,13 +90,23 @@ pub(super) fn select_pitch(response: &Response, midi: u8) -> bool {
 pub(super) fn draw(t: &Timeline, theme: &Theme) {
     let p = t.p.with_clip_rect(bounds(t));
     let hover = t.hover.and_then(|pos| hit(t, pos));
+    if let Some(midi) = hover {
+        let mapped = key_map::lookup(t.pitches.track, midi);
+        let name = t.pitches.scale.name(midi, mapped.name);
+        let mut tip = format!("{name} · MIDI {midi}");
+        if let Some(comment) = mapped.comment.filter(|s| !s.is_empty()) {
+            tip.push('\n');
+            tip.push_str(comment);
+        }
+        t.response.clone().on_hover_text(tip);
+    }
     let pressed = t.press.and_then(|origin| hit(t, origin)).and_then(|_| {
         t.response
             .interact_pointer_pos()
             .and_then(|pos| hit(t, pos))
     });
     for accidental in [false, true] {
-        for midi in 0..=127 {
+        for midi in (0..=127).filter(|&midi| t.pitches.rows.visible(midi)) {
             if black(midi) == accidental && rect(t, midi).intersects(p.clip_rect()) {
                 paint(
                     &p,
@@ -92,7 +125,16 @@ fn paint(p: &Painter, t: &Timeline, theme: &Theme, midi: u8, hover: bool, presse
     let keys = t.style.piano_keys;
     let r = rect(t, midi);
     let radius = radius(t, r);
-    let base = if black(midi) { keys.black } else { keys.white };
+    let mapped = key_map::lookup(t.pitches.track, midi);
+    let base = mapped
+        .color
+        .unwrap_or(if black(midi) { keys.black } else { keys.white });
+    let dim = t.pitches.dim(midi);
+    let base = if dim {
+        base.lerp_to_gamma(theme.bg, 0.55)
+    } else {
+        base
+    };
     let active = keys.pressed.unwrap_or_else(|| theme.feedback());
     let fill = if pressed {
         active
@@ -133,16 +175,23 @@ fn paint(p: &Painter, t: &Timeline, theme: &Theme, midi: u8, hover: bool, presse
             (2., Color32::from_black_alpha(36)),
         );
     }
-    let root = midi.is_multiple_of(12);
-    if root || (!black(midi) && t.row >= 12.) {
-        let name = velto_protocol::keyboard::mapping::note_name(midi);
-        let y = t.y(127 - usize::from(midi)) + t.row * 0.5;
-        p.with_clip_rect(r).text(
-            pos2(r.right() - 5., y),
+    let root = t.pitches.scale.root(midi);
+    if t.pitches.scale.show_label(midi) {
+        let name = t.pitches.scale.name(midi, mapped.name);
+        let y = t.y(t.pitches.rows.row(midi));
+        let row = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), t.row));
+        p.with_clip_rect(row).text(
+            pos2(r.right() - 3., y + t.row * 0.5),
             Align2::RIGHT_CENTER,
             name,
             FontId::proportional(t.row.clamp(9., 11.)),
-            ink.gamma_multiply(if root { 0.94 } else { 0.67 }),
+            ink.gamma_multiply(if dim {
+                0.46
+            } else if root {
+                0.94
+            } else {
+                0.67
+            }),
         );
     }
 }
@@ -153,6 +202,20 @@ mod tests {
     use crate::arrangement::{Geometry, View};
 
     #[test]
+    fn folded_key_geometry_keeps_raised_accidentals_over_the_visible_naturals() {
+        let rows = Rows::new((1 << 60) | (1 << 61) | (1 << 63) | (1 << 64));
+        let key = |midi| key_rect(&rows, midi, Pos2::ZERO, 100., 20., 60);
+        assert_eq!(key(62), Rect::NOTHING);
+        assert_eq!(key(64).bottom(), key(60).top());
+        assert_eq!(key(64).bottom(), 40.);
+        assert_eq!(key(63).center().y, 30.);
+        assert_eq!(key(61).center().y, 50.);
+        assert!(!contains(key(63), 2, pos2(85., 30.)));
+        assert!(contains(key(64), 2, pos2(85., 30.)));
+        assert!(contains(key(60), 2, pos2(85., 50.)));
+    }
+
+    #[test]
     fn piano_keys_share_semitone_centers_and_expose_white_tips() {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 2700.))),
@@ -161,7 +224,7 @@ mod tests {
         let _ = Context::default().run_ui(input, |ui| {
             let mut theme = Theme::default();
             theme.canvas.piano_keys.width = 100.;
-            let t = View::default()
+            let timeline = View::default()
                 .open(
                     ui,
                     Geometry {
@@ -179,6 +242,13 @@ mod tests {
                     &theme,
                 )
                 .unwrap();
+            let (doc, status) = crate::arrangement::tests::document();
+            let (track, _) = crate::arrangement::selected(&doc, &status).unwrap();
+            let scale = super::super::PianoScale::default();
+            let t = Timeline {
+                timeline,
+                pitches: super::super::Pitches::new(&scale, track),
+            };
             for midi in 0..=127 {
                 let key = rect(&t, midi);
                 let center = pos2(key.left() + 10., t.y(127 - midi as usize) + 10.);

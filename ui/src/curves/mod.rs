@@ -464,7 +464,7 @@ impl Studio {
         self.canvas.snap_mode = self.desktop.snap_mode;
         let hints = &self.extensions.hints;
         let cmd = if piano {
-            let cmd = self.canvas.piano(
+            let command = self.canvas.piano(
                 &mut main,
                 doc,
                 &self.state,
@@ -474,7 +474,12 @@ impl Studio {
                 hints,
             );
             self.desktop.theme.base.canvas = t.canvas;
-            cmd
+            if self.desktop.piano_scale != self.canvas.piano_scale {
+                self.desktop
+                    .piano_scale
+                    .clone_from(&self.canvas.piano_scale);
+            }
+            command
         } else {
             self.canvas.arrangement(
                 &mut main,
