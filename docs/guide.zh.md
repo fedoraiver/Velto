@@ -192,7 +192,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `set_parameter` | `revision, address, value, record_at?` | 设置轨道或已绑定插件的可写参数。只有轨道增益和声像接受 `record_at`，可录制一个点并保留基础值。 |
 | `edit_automation` | `revision, address, action, point_id?, beat?, value?, curve?` | 对增益或声像的自动化点执行 `add`、`update` 或 `delete`。 |
 | `edit_curves` | `revision, changes` | 同时修改曲线源和实例，整批可一次撤销。 |
-| `sample_curve` | `address, beat?, note_id?` | 读取原生单位下的值、取值范围、位置和生效的实例。读取力度时用音符实例 ID。 |
+| `sample_curve` | `address, beat?, note_id?` | 读取原生单位下的值、取值范围、位置和生效的实例。读取力度时用音符实例 ID，读取单音符的 MIDI 或模拟参数表情时同时提供拍和实例 ID。 |
 | `preview_curve_import` | `input, options?, targets?` | 预览[曲线文件、剪贴板文本或采样点对](curve-io.zh.md)，生成一批可交给 `edit_curves` 的修改。 |
 | `preview_curve_transform` | `transform` | 对原生单位的点做量化、重采样或阶梯化，检查同拍冲突和误差，不保存。 |
 | `export_curve` | `source, format, path?, interval?` | 用曲线源 ID 或直接传入的形状导出文本、新文件或可复用的笔刷。 |
@@ -334,6 +334,9 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 用一个排好序的数组提交整条笔画。第一点位于 `start`，其余点须早于 `end`，仅当终点为源末尾时允许写入该终点。引擎会切分跨界的曲线段以保留区间外的形状。点的默认插值为 `linear`。JSON 中的边界值使用 `incoming` 和 `step_value`。修改共享源会影响所有关联实例。脚本有 `project.read` 权限时可读取 `ctx.project.curves` 并调用 `ctx.sample_curve(address, beat=5)`，与时间换算和事件分页合计最多读取 64 次。有 `project.write` 权限时，可在事务中调用 `tx.edit_curves(changes)`。
 
 通过[实例变换链](curve-links.zh.md)可依次应用非破坏性变换、关联复制、保存工程预设和烘焙。可在 `curve_instance` 行末追加变换，也可在独立的 `curve_preset` 行中保存具名变换链。用 `query` 查询 `curve_instances` 和 `curve_presets` 即可读取。
+
+用 `brush` 将笔画与输入合并。用 `set_link` 让两栏共享时间位置或归一化数值。用 `bind_note` 按音符实例 ID 跟随其起点和时长。在工程文本中，用 `note OCCURRENCE_ID` 代替起始拍和时长，在各变换前写入 `link time DRIVER` 或 `link value DRIVER`。
+
 ### 离线插件参数
 
 按[适配器示例](adapters.zh.md)在工程副本上启动引擎，传入 `--adapter-fixture store match.json` 显式绑定一个模拟实例。用 `{"entity":"parameters","filter":{"instance_id":"fx"}}` 查询，将返回的地址（如 `plugin:fx:mix`）传给 `get_parameter` 或 `set_parameter`。未绑定的占位实例不授予任何访问权限。引擎不会运行插件代码。

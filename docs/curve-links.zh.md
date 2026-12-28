@@ -51,3 +51,24 @@ curve_preset pulse stage twice on loop 2 stage flip off invert stage depth on st
 使用铅笔、直线、贝塞尔或阶梯笔时，在工具旁选择运算。在**样式**中调整间距、半径、张力和平滑强度。这些偏好会保存在本机。**一起编辑**会在同一批次中对每个不同的输入源各绘制一次。
 
 对应的 `brush` 修改需要实例 `id`、`mode`、`amount`（0–1）和按局部拍排序、使用归一化数值的 `points` 数组。使用不带边界覆盖值的普通点。笔画包含最后一点，并连接到下一个原有点。`replace` 使用绘制的曲线段。`add`、`subtract`、`multiply`、`minimum`、`maximum` 和 `mix` 在两条曲线所有点的位置分别采样，用线性段或保持段连接结果。相减时从输入值中减去笔画值。混合按 `amount` 从输入值向笔画值插值。`smooth` 按 `amount` 在笔画范围内平滑已有内部点。其他模式忽略 `amount`。数值保持在 0–1 内。
+
+## 共享一个坐标轴
+
+在**变换链 → 共享坐标轴**中选择另一个实例和要跟随的坐标轴。要让表情曲线栏拥有独立数值并跟随调制的时间位置，可对指南中的示例应用下列修改。
+
+```json
+{"op":"edit_curves","changes":[
+  {"action":"detach","id":"expr","source":"response"},
+  {"action":"set_link","id":"expr","link":{"driver":"mod","axis":"time"}}
+]}
+```
+
+在工程文本的原生映射范围后、各变换前写入 `link time mod` 或 `link value mod`。驱动实例提供变换前的原始输入。跟随实例保留自身的点 ID 和插值方式。`time` 使用驱动源中各点占源长度的相对位置。`value` 使用归一化数值、左极限和开关状态。跟随实例再应用自身的变换链，可编辑的输入保持不变。
+
+两侧曲线源的点数必须相同，按顺序匹配。要改变点数，在同一批次中同时修改两侧。驱动实例自身不能跟随另一个坐标轴。发送 `set_link` 并指定 `link: null` 可恢复原始输入，发送 `detach` 可将联动后的形状保留在新源中。移除驱动实例前先解除联动。控制线程要反复读取时，每栏用 `Curves::effective_source` 准备一次，再把得到的形状传给 `CurveInstance::at_effective`。
+
+## 跟随音符
+
+对力度、MIDI 或模拟参数表情使用**变换链 → 跟随音符**。在目标轨道上选择音符实例，也可以选择音型某次重复中的音符。API 使用 `bind_note`，提供曲线实例 `id` 和音符实例 `note_id`，其值取自 `query` 的 `notes` 结果中的 `id` 字段。工程文本中用 `note OCCURRENCE_ID` 替代数字起始拍和时长。每次重新载入时，实例都会跟随该音符的起点和时长。删除音符或将其移到其他轨道之前，可把 `note_id` 设为 `null`，保留当前绝对范围。关联副本初始不绑定音符。
+
+采样压力或弯音时，向 `sample_curve` 提供 `address`、工程拍 `beat` 和 `note_id`。采样力度时仅提供 `address` 和 `note_id`。仅对指定音符，绑定实例优先于全局曲线。同一和弦中的其他音符保留各自数值。查询 MIDI 或模拟参数时省略 ID 则只读取全局曲线。这些读取不会发送设备事件。

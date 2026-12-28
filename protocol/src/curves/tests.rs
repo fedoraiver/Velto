@@ -14,6 +14,8 @@ fn near(a: f64, b: f64) {
 
 fn instance(chain: Vec<CurveEffect>) -> CurveInstance {
     CurveInstance {
+        note_id: None,
+        link: None,
         id: "i".into(),
         source: "rise".into(),
         target: "mock:t:wet".into(),
@@ -178,6 +180,8 @@ fn target_domains_and_native_projection_are_explicit() {
         assert!(d.contains(127.) && !d.contains(128.) && !d.contains(1.5));
     }
     let mut instance = CurveInstance {
+        note_id: None,
+        link: None,
         chain: Vec::new(),
         id: "i".into(),
         source: "rise".into(),

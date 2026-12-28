@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 pub(super) struct Lane<'a> {
+    pub curves: &'a Curves,
     pub i: &'a CurveInstance,
     pub s: &'a CurveSource,
     pub domain: Domain,
@@ -13,6 +14,7 @@ impl<'a> Lane<'a> {
     pub fn get(curves: &'a Curves, id: &str) -> Option<Self> {
         let i = curves.instances.iter().find(|i| i.id == id)?;
         Some(Self {
+            curves,
             i,
             s: curves.source(&i.source)?,
             domain: Target::parse(&i.target)?.domain(),

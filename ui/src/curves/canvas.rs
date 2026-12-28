@@ -174,8 +174,8 @@ impl Editor {
         if settings.tool == Tool::Pick {
             if lane.i.contains(sample.beat) {
                 self.picked = lane
-                    .i
-                    .effective_source(lane.s)
+                    .curves
+                    .effective_source(lane.i)
                     .ok()?
                     .at(lane.local(sample.beat), lane.domain.stepped)
                     .map(|value| Sample { value, ..sample });
@@ -378,7 +378,8 @@ impl Editor {
             source = next;
         }
         // Handles and editable knots stay on the input. Show the result in color.
-        if let Ok(std::borrow::Cow::Owned(output)) = lane.i.effective_source(source) {
+        let curves = self.preview.as_ref().map_or(lane.curves, |p| &p.curves);
+        if let Ok(std::borrow::Cow::Owned(output)) = curves.effective_source(lane.i) {
             render(source, Stroke::new(1., t.muted));
             render(&output, Stroke::new(settings.width, color));
         } else {

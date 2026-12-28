@@ -140,7 +140,10 @@ impl Draft {
                 self.stages = i.chain.clone();
             }
             if ui
-                .add_enabled(!self.stages.is_empty(), Button::new(t("Bake")))
+                .add_enabled(
+                    !self.stages.is_empty() || i.link.is_some(),
+                    Button::new(t("Bake")),
+                )
                 .clicked()
             {
                 changes.push(CurveChange::Bake {
@@ -227,6 +230,117 @@ impl Draft {
     }
 }
 
+fn links(ui: &mut Ui, project: &Project, i: &CurveInstance, zh: bool) -> Option<CurveChange> {
+    let t = |s: &str| tr(zh, s);
+    let mut change = None;
+    ui.horizontal(|ui| {
+        ui.menu_button(t("Share axis"), |ui| {
+            if let Some(link) = &i.link {
+                ui.label(format!(
+                    "{} · {}",
+                    link.driver,
+                    t(if link.axis == SharedAxis::Time {
+                        "Time positions"
+                    } else {
+                        "Values"
+                    })
+                ));
+                if ui.button(t("Unlink axis")).clicked() {
+                    change = Some(CurveChange::SetLink {
+                        id: i.id.clone(),
+                        link: None,
+                    });
+                }
+            }
+            ui.label(t("Match knots in order"));
+            let drivers: Vec<_> = project
+                .curves
+                .instances
+                .iter()
+                .filter(|d| d.id != i.id && d.link.is_none())
+                .collect();
+            let height = ui.spacing().interact_size.y;
+            ScrollArea::vertical().max_height(240.).show_rows(
+                ui,
+                height,
+                drivers.len(),
+                |ui, rows| {
+                    for row in rows {
+                        let d = drivers[row];
+                        ui.horizontal(|ui| {
+                            ui.label(&d.id).on_hover_text(&d.target);
+                            for (axis, name) in [
+                                (SharedAxis::Time, "Time positions"),
+                                (SharedAxis::Value, "Values"),
+                            ] {
+                                if ui.button(t(name)).clicked() {
+                                    change = Some(CurveChange::SetLink {
+                                        id: i.id.clone(),
+                                        link: Some(AxisLink {
+                                            driver: d.id.clone(),
+                                            axis,
+                                        }),
+                                    });
+                                }
+                            }
+                        });
+                    }
+                },
+            );
+        });
+        if let Some(target) = Target::parse(&i.target)
+            && !matches!(target, Target::Parameter { .. })
+            && let Some(track) = project.tracks.iter().find(|t| t.id == target.track())
+        {
+            ui.menu_button(t("Follow note"), |ui| {
+                if let Some(id) = &i.note_id {
+                    ui.label(id);
+                    if ui.button(t("Unbind note")).clicked() {
+                        change = Some(CurveChange::BindNote {
+                            id: i.id.clone(),
+                            note_id: None,
+                        });
+                    }
+                }
+                let notes: Vec<_> = track
+                    .clips
+                    .iter()
+                    .flat_map(|c| c.notes.iter().map(move |n| (c, n)))
+                    .collect();
+                if notes.is_empty() {
+                    ui.label(t("No notes on this track."));
+                }
+                let height = ui.spacing().interact_size.y;
+                ScrollArea::vertical().max_height(240.).show_rows(
+                    ui,
+                    height,
+                    notes.len(),
+                    |ui, rows| {
+                        for row in rows {
+                            let (clip, n) = notes[row];
+                            if ui
+                                .button(format!(
+                                    "{} · {:.4} · MIDI {}",
+                                    n.id,
+                                    clip.start + n.start,
+                                    n.midi
+                                ))
+                                .clicked()
+                            {
+                                change = Some(CurveChange::BindNote {
+                                    id: i.id.clone(),
+                                    note_id: Some(n.id.clone()),
+                                });
+                            }
+                        }
+                    },
+                );
+            });
+        }
+    });
+    change
+}
+
 impl Editor {
     pub(super) fn chain_menu(&mut self, ui: &mut Ui, doc: &Document, zh: bool) -> Option<Value> {
         let c = &doc.project.as_ref()?.curves;
@@ -243,7 +357,16 @@ impl Editor {
                 };
             }
             ui.set_min_width(245.);
-            let changes = self.chain.menu(ui, i, c, zh);
+            let mut changes = self.chain.menu(ui, i, c, zh);
+            if let Some(change) = links(ui, doc.project.as_ref().unwrap(), i, zh) {
+                if self.chain.stages != i.chain {
+                    changes.push(CurveChange::SetChain {
+                        id: i.id.clone(),
+                        chain: self.chain.stages.clone(),
+                    });
+                }
+                changes.push(change);
+            }
             if !changes.is_empty() {
                 let next = changes.iter().find_map(|change| match change {
                     CurveChange::LinkedCopy { instance, .. } => Some(instance.clone()),

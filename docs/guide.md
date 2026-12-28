@@ -192,7 +192,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `set_parameter` | `revision, address, value, record_at?` | Set a writable track or bound plugin value. Only track gain and pan accept `record_at` to record a point and preserve the base value. |
 | `edit_automation` | `revision, address, action, point_id?, beat?, value?, curve?` | Use `add`, `update` or `delete` on a gain or pan point. |
 | `edit_curves` | `revision, changes` | Apply source and instance edits together in one undo step. |
-| `sample_curve` | `address, beat?, note_id?` | Read the native value, domain, position and active instance. Use a note occurrence ID for velocity. |
+| `sample_curve` | `address, beat?, note_id?` | Read the native value, domain, position and active instance. Use a note occurrence ID for velocity, or both beat and ID for note-specific MIDI or mock expression. |
 | `preview_curve_import` | `input, options?, targets?` | Preview [curve files, clipboard text or sample pairs](curve-io.md) and prepare one `edit_curves` batch. |
 | `preview_curve_transform` | `transform` | Quantize, resample or step native points. Inspect same-beat conflicts and errors without saving. |
 | `export_curve` | `source, format, path?, interval?` | Export a source ID or inline shape as text, a new file or a reusable brush. |
@@ -334,6 +334,9 @@ The example below changes one mapping, copies its source and draws on the copy. 
 Send a whole stroke as one sorted array. Begin at `start` and stay below `end`, except that the source end itself is writable. The engine splits crossing segments to preserve the shape outside the interval. A point defaults to `linear`. JSON uses `incoming` and `step_value` for boundary values. A shared edit affects every linked instance. With `project.read`, scripts can inspect `ctx.project.curves` and call `ctx.sample_curve(address, beat=5)` within the same 64-read budget as time conversions and event pages. With `project.write`, use `tx.edit_curves(changes)` in a transaction.
 
 Use [instance chains](curve-links.md) for ordered, non-destructive stages, linked copies, project presets and baking. Append stages to a `curve_instance` line or save a named chain on its own `curve_preset` line. Read these with `query` on `curve_instances` and `curve_presets`.
+
+Use `brush` to combine a stroke with the input. With `set_link`, two lanes can share time positions or normalized values. Use `bind_note` to follow the onset and length of a note occurrence by ID. In project text, `note OCCURRENCE_ID` replaces the start and length, and `link time DRIVER` or `link value DRIVER` goes before the stages.
+
 ### Offline plugin parameters
 
 Follow the [adapter example](adapters.md) to launch the engine with `--adapter-fixture store match.json` on a project copy. This explicitly binds one simulated instance. Query `{"entity":"parameters","filter":{"instance_id":"fx"}}` and pass the returned address, such as `plugin:fx:mix`, to `get_parameter` or `set_parameter`. Unbound placeholders grant no access. No plugin code runs.

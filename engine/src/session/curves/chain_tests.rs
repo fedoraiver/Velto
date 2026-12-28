@@ -1,6 +1,136 @@
 use super::*;
 
 #[test]
+fn linked_axes_use_normalized_inputs_and_detach_preserves_the_result() {
+    let (dir, mut s) = session();
+    edit(&mut s, shared()).unwrap();
+    edit(
+        &mut s,
+        json!([
+            {"action":"detach","id":"wet","source":"follower"},
+            {"action":"replace_range","source":"follower","start":0,"end":2,"points":[
+                {"id":"a","beat":0,"value":0.2},{"id":"b","beat":1,"value":1}
+            ]},
+            {"action":"set_link","id":"wet","link":{"driver":"modulation","axis":"time"}}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(sample(&mut s, REVERB, 5.)["value"], 18.);
+    edit(
+        &mut s,
+        json!([{"action":"replace_range","source":"rise","start":0,"end":2,"points":[
+            {"id":"a","beat":0,"value":0.75},{"id":"b","beat":1.5,"value":0.25}
+        ]}]),
+    )
+    .unwrap();
+    assert_eq!(sample(&mut s, REVERB, 6.5)["value"], 10.);
+    let saved = s.doc.source.clone();
+    assert!(
+        edit(
+            &mut s,
+            json!([{"action":"delete_instance","id":"modulation"}])
+        )
+        .is_err()
+    );
+    assert!(
+        edit(
+            &mut s,
+            json!([{"action":"set_link","id":"modulation","link":{"driver":"wet","axis":"time"}}])
+        )
+        .is_err()
+    );
+    assert_eq!(s.doc.source, saved);
+    edit(
+        &mut s,
+        json!([{"action":"set_link","id":"wet","link":{"driver":"modulation","axis":"value"}}]),
+    )
+    .unwrap();
+    let path = s.path.clone();
+    drop(s);
+    let mut s = Session::open(path, dir.path().join("settings.json"));
+    assert_eq!(sample(&mut s, REVERB, 5.)["value"], 25.);
+    edit(
+        &mut s,
+        json!([
+            {"action":"detach","id":"wet","source":"free"},
+            {"action":"delete_instance","id":"modulation"}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(sample(&mut s, REVERB, 5.)["value"], 25.);
+    assert_eq!(
+        s.project()
+            .unwrap()
+            .curves
+            .source("follower")
+            .unwrap()
+            .points[1]
+            .value,
+        1.
+    );
+}
+
+#[test]
+fn expression_follows_one_occurrence_without_affecting_its_chord() {
+    let (dir, mut s) = session();
+    edit(&mut s, shared()).unwrap();
+    let clip = s.project().unwrap().tracks[0].clips[0].clone();
+    let first = &clip.notes[0].id;
+    let other = &clip.notes[1].id;
+    let address = "midi:keys:1:channel_pressure";
+    edit(
+        &mut s,
+        json!([
+            place("pressure",address,0,100),
+            {"action":"bind_note","id":"pressure","note_id":first},
+            place("accent","track:keys:velocity",120,50),
+            {"action":"bind_note","id":"accent","note_id":first}
+        ]),
+    )
+    .unwrap();
+    let read = |s: &mut Session, note: &str, beat: f64| {
+        run(
+            s,
+            json!({"op":"sample_curve","address":address,"note_id":note,"beat":beat}),
+        )
+        .unwrap()
+    };
+    let velocity = |s: &mut Session, note: &str| {
+        run(
+            s,
+            json!({"op":"sample_curve","address":"track:keys:velocity","note_id":note}),
+        )
+        .unwrap()
+    };
+    assert_eq!(read(&mut s, first, 5.5)["value"], 50.);
+    assert!(read(&mut s, other, 5.5)["value"].is_null());
+    assert!(sample(&mut s, address, 5.5)["value"].is_null());
+    assert_eq!(velocity(&mut s, first)["value"], 120);
+    assert_eq!(velocity(&mut s, other)["value"], clip.notes[1].velocity);
+    let revision = s.doc.revision;
+    run(&mut s,json!({"op":"edit_note","revision":revision,"track":"keys","clip":clip.uid,"action":"update","note_id":first,"start":2,"length":0.5})).unwrap();
+    let path = s.path.clone();
+    drop(s);
+    let mut s = Session::open(path, dir.path().join("settings.json"));
+    assert!(read(&mut s, first, 5.5)["value"].is_null());
+    assert_eq!(read(&mut s, first, 6.25)["value"], 50.);
+    assert_eq!(velocity(&mut s, first)["beat"], 6.);
+    assert!(
+        edit(
+            &mut s,
+            json!([{"action":"bind_note","id":"pressure","note_id":"unknown"}])
+        )
+        .is_err()
+    );
+    edit(
+        &mut s,
+        json!([{"action":"bind_note","id":"pressure","note_id":null}]),
+    )
+    .unwrap();
+    assert_eq!(sample(&mut s, address, 6.25)["value"], 50.);
+}
+
+#[test]
 fn brush_arithmetic_uses_original_knots_and_is_atomic() {
     let (_dir, mut s) = session();
     edit(&mut s, shared()).unwrap();

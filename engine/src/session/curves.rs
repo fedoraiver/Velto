@@ -34,6 +34,19 @@ pub(super) fn sample(project: &Project, revision: u64, query: CurveQuery) -> Res
             )
         }
         (Target::Velocity { .. }, ..) => return Err("Supply only note_id for velocity.".into()),
+        (_, Some(b), Some(id)) if (0.0..=project.beats()).contains(&b) => {
+            if !track
+                .clips
+                .iter()
+                .any(|c| c.notes.iter().any(|n| n.id == id))
+            {
+                return Err("Unknown note occurrence on the specified track.".into());
+            }
+            if matches!(target, Target::Parameter { .. }) {
+                return Err("Omit note_id for track parameters.".into());
+            }
+            (b, json!(project.curves.at_for_note(&address, b, Some(id))))
+        }
         (_, Some(b), None) if (0.0..=project.beats()).contains(&b) => {
             let value = match target {
                 Target::Parameter { parameter, .. } => parameter.at_project(project, track, b),
@@ -43,7 +56,9 @@ pub(super) fn sample(project: &Project, revision: u64, query: CurveQuery) -> Res
         }
         _ => return Err("Supply a beat inside the project and omit note_id.".into()),
     };
-    let active = project.curves.active(&address, beat);
+    let active = project
+        .curves
+        .active_for_note(&address, beat, note_id.as_deref());
     Ok(
         json!({"revision":revision,"address":address,"beat":beat,"seconds":project.seconds_at(beat),
         "note_id":note_id,"domain":target.domain(),"value":value,

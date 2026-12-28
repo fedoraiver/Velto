@@ -44,20 +44,24 @@ impl<'a> Row<'a> {
         match self {
             Self::Source(id, length) => format!("curve_source {id} {length}"),
             Self::Preset(p) => with_chain(format!("curve_preset {}", p.id), &p.chain),
-            Self::Instance(i) => with_chain(
-                format!(
-                    "curve_instance {} {} {} {} {} {} {} {}",
-                    i.id,
-                    i.source,
-                    i.start,
-                    i.length,
-                    i.target,
-                    i.transform.id,
-                    i.transform.from,
-                    i.transform.to
-                ),
-                &i.chain,
-            ),
+            Self::Instance(i) => {
+                let placement = i.note_id.as_ref().map_or_else(
+                    || format!("{} {}", i.start, i.length),
+                    |note| format!("note {note}"),
+                );
+                let mut line = format!(
+                    "curve_instance {} {} {placement} {} {} {} {}",
+                    i.id, i.source, i.target, i.transform.id, i.transform.from, i.transform.to
+                );
+                if let Some(link) = &i.link {
+                    let axis = match link.axis {
+                        SharedAxis::Time => "time",
+                        SharedAxis::Value => "value",
+                    };
+                    write!(line, " link {axis} {}", link.driver).unwrap();
+                }
+                with_chain(line, &i.chain)
+            }
             Self::Point(source, p) => {
                 let curve = match p.curve {
                     Interpolation::Linear => "linear",

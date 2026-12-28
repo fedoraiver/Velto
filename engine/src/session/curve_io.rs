@@ -142,6 +142,8 @@ fn propose(
         changes.push(CurveChange::AddInstance {
             instance: CurveInstance {
                 chain: Vec::new(),
+                note_id: None,
+                link: None,
                 id: unique("instance"),
                 source: path.source.id.clone(),
                 start: path.start,

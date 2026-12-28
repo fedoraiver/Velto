@@ -51,3 +51,24 @@ Open **Chain** for the focused instance. Add stages, toggle checkboxes or move s
 For the pencil, line, Bézier and step tools, choose an operation next to the tool. Adjust spacing, radius, tension and smoothing under **Style**. These preferences persist locally. **Edit together** draws once per distinct input source in the same batch.
 
 For the equivalent `brush` change supply instance `id`, `mode`, `amount` (0–1) and a sorted `points` array in local beats and normalized values. Use plain points without boundary overrides. The stroke includes its last point and reconnects to the next original knot. `replace` uses the drawn segments. `add`, `subtract`, `multiply`, `minimum`, `maximum` and `mix` sample both shapes at the combined knot positions and connect the results with linear or held segments. Subtraction takes the stroke away from the input. Mix interpolates from input to stroke by `amount`. `smooth` uses `amount` to smooth existing interior knots over the stroke span. Other modes ignore `amount`. Values stay in 0–1.
+
+## Share one axis
+
+In **Chain → Share axis**, choose another instance and the axis to follow. To give the expression lane independent values while following modulation timing, use the following edit on the guide example.
+
+```json
+{"op":"edit_curves","changes":[
+  {"action":"detach","id":"expr","source":"response"},
+  {"action":"set_link","id":"expr","link":{"driver":"mod","axis":"time"}}
+]}
+```
+
+The project line adds `link time mod` or `link value mod` after the native range and before the stages. The driver supplies its original input before any stages. The follower keeps its point IDs and interpolation. `time` takes the driver's knot positions as fractions of source length. `value` takes normalized values, incoming limits and switch states. The follower then applies its own stages. Its editable input remains unchanged.
+
+Both sources must have equal point counts, matched in order. Change counts together in one batch. A driver cannot itself follow another axis. Send `set_link` with `link: null` to restore the input, or `detach` to keep the linked shape in a new source. Unlink before removing a driver. For repeated control-thread reads, prepare each lane once with `Curves::effective_source` and pass that shape to `CurveInstance::at_effective`.
+
+## Follow a note
+
+Use **Chain → Follow note** for velocity, MIDI or mock expression. Choose an occurrence on the target track, including a specific repeat of a pattern. In the API use `bind_note` with the instance `id` and the `note_id` taken from the `id` field of a `query` row for `notes`. In project text, `note OCCURRENCE_ID` replaces the numeric start and length. The instance follows that note's onset and duration on every reload. Set `note_id` to `null` to keep its current absolute span before deleting the note or moving it to another track. A linked copy starts unbound.
+
+For pressure or bend, use `sample_curve` with `address`, project `beat` and `note_id`. For velocity use only `address` and `note_id`. A bound instance takes priority over a global curve for that occurrence only. Other notes in the same chord retain their own values. Omit the ID on a MIDI or mock lane to read just the global curve. These reads do not send device events.

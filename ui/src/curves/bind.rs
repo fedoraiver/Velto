@@ -140,6 +140,8 @@ impl Binding {
         changes.push(CurveChange::AddInstance {
             instance: CurveInstance {
                 chain: prior.map(|i| i.chain.clone()).unwrap_or_default(),
+                note_id: prior.and_then(|i| i.note_id.clone()),
+                link: prior.and_then(|i| i.link.clone()),
                 id: id.clone(),
                 source,
                 start: self.start,

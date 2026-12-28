@@ -77,15 +77,39 @@ impl Pending {
             "curve_instance" => {
                 let id = r.id()?;
                 let source = r.id()?;
-                let start = r.number("Instance start", 0., 131072.)?;
-                let length = r.number("Instance length", 0., 131072.)?;
+                let (start, length, note_id) = if r.rest.split_whitespace().next() == Some("note") {
+                    r.word("note")?;
+                    (0., 0., Some(r.word("note occurrence ID")?.to_owned()))
+                } else {
+                    (
+                        r.number("Instance start", 0., 131072.)?,
+                        r.number("Instance length", 0., 131072.)?,
+                        None,
+                    )
+                };
                 let target = r.word("curve target")?.to_owned();
                 let transform = CurveTransform {
                     id: r.id()?,
                     from: r.number("Native range start", -8192., 8191.)?,
                     to: r.number("Native range end", -8192., 8191.)?,
                 };
+                let link = if r.rest.split_whitespace().next() == Some("link") {
+                    r.word("link")?;
+                    let axis = match r.word("linked axis")? {
+                        "time" => SharedAxis::Time,
+                        "value" => SharedAxis::Value,
+                        _ => return Err("Choose time or value for a linked axis.".into()),
+                    };
+                    Some(AxisLink {
+                        axis,
+                        driver: r.id()?,
+                    })
+                } else {
+                    None
+                };
                 curves.instances.push(CurveInstance {
+                    link,
+                    note_id,
                     id,
                     source,
                     start,
@@ -160,6 +184,7 @@ impl Pending {
         if let Some(id) = self.points.keys().next() {
             return Err(format!("Unknown curve source '{id}'."));
         }
+        project.curves.follow_notes(&project.tracks)?;
         project.curves.validate(project)
     }
 }

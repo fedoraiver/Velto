@@ -137,14 +137,14 @@ pub enum Command {
     )]
     EditAutomation(AutomationEdit),
     #[schemars(
-        description = "Edit shared curves in one undo step. Supply 1 to 128 ordered changes. Place normalized sources in project beats with native endpoints. Replace a local [start,end) interval including the final beat at source end. Use set_chain to order and bypass instance stages, linked_copy to share, detach to copy the input, bake to copy the result, or save_preset and apply_preset for project reuse."
+        description = "Edit shared curves in one undo step. Supply 1 to 128 ordered changes. Place normalized sources in project beats with native endpoints. Replace a local [start,end) interval including the final beat at source end. Use brush to combine input knots, set_chain to order or bypass stages, linked_copy to share, set_link to follow one input axis, bind_note for occurrence expression, detach to copy the input, bake to copy the result, or save_preset and apply_preset for project reuse."
     )]
     EditCurves {
         revision: u64,
         changes: Vec<crate::model::curves::CurveChange>,
     },
     #[schemars(
-        description = "Read a native curve value and its domain at a project beat. Use track:ID:gain or pan, midi:ID:CHANNEL:cc:NUMBER, midi:ID:CHANNEL:pitch_bend or channel_pressure, or mock:ID:PARAMETER (%). For track:ID:velocity supply an occurrence note_id instead of beat. No playback."
+        description = "Read a native curve value and its domain at a project beat. Use track:ID:gain or pan, midi:ID:CHANNEL:cc:NUMBER, midi:ID:CHANNEL:pitch_bend or channel_pressure, or mock:ID:PARAMETER (%). For track:ID:velocity supply an occurrence note_id instead of beat. For note-specific MIDI or mock expression supply both note_id and beat. No playback."
     )]
     SampleCurve(CurveQuery),
     #[schemars(

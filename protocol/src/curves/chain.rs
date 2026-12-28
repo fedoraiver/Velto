@@ -99,18 +99,27 @@ impl CurveInstance {
         &self,
         source: &'s CurveSource,
     ) -> Result<Cow<'s, CurveSource>, String> {
-        if self.source != source.id {
+        if self.link.is_some() {
+            return Err("Resolve a linked instance through Curves::effective_source.".into());
+        }
+        self.compile(Cow::Borrowed(source))
+    }
+
+    pub(super) fn compile<'s>(
+        &self,
+        mut result: Cow<'s, CurveSource>,
+    ) -> Result<Cow<'s, CurveSource>, String> {
+        if self.source != result.id {
             return Err("Instance and curve source do not match.".into());
         }
-        if self.chain.is_empty() {
-            return Ok(Cow::Borrowed(source));
-        }
-        validate_chain(&self.chain)?;
-        let mut result = Cow::Borrowed(source);
-        if !self.chain.iter().any(|s| s.enabled) {
+        if self.chain.is_empty() && matches!(result, Cow::Borrowed(_)) {
             return Ok(result);
         }
-        source.validate()?;
+        validate_chain(&self.chain)?;
+        if !self.chain.iter().any(|s| s.enabled) && matches!(result, Cow::Borrowed(_)) {
+            return Ok(result);
+        }
+        result.validate()?;
         let shape = result.to_mut();
         for stage in self.chain.iter().filter(|s| s.enabled) {
             use CurveEffect::*;

@@ -7,7 +7,9 @@ use std::collections::HashSet;
 mod brush;
 pub use brush::BrushMode;
 mod chain;
+mod links;
 pub use chain::*;
+pub use links::*;
 mod shape;
 #[cfg(test)]
 mod tests;
@@ -72,6 +74,11 @@ pub struct CurveInstance {
     /// Stable parameter address, independent of display order.
     pub target: String,
     pub transform: CurveTransform,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<AxisLink>,
+    /// Stable occurrence ID. The expanded occurrence supplies start and length.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chain: Vec<CurveStage>,
 }
@@ -121,6 +128,16 @@ pub enum CurveChange {
     Detach {
         id: String,
         source: String,
+    },
+    /// Borrow one normalized axis from another instance's input. Null unlinks.
+    SetLink {
+        id: String,
+        link: Option<AxisLink>,
+    },
+    /// Follow one expanded note occurrence. Null returns to absolute placement.
+    BindNote {
+        id: String,
+        note_id: Option<String>,
     },
     /// Replace the ordered instance stages. Preserve stage IDs on reorder or bypass.
     SetChain {
@@ -315,12 +332,16 @@ impl CurveInstance {
 
     /// Samples outside the instance return None. Both endpoints are readable.
     pub fn at(&self, source: &CurveSource, beat: f64) -> Option<f64> {
+        self.at_effective(self.effective_source(source).ok()?.as_ref(), beat)
+    }
+
+    /// Sample an already compiled source, including any shared axis.
+    pub fn at_effective(&self, source: &CurveSource, beat: f64) -> Option<f64> {
         if self.source != source.id || !self.contains(beat) {
             return None;
         }
         let domain = Target::parse(&self.target)?.domain();
         let local = self.local_beat(source, beat).clamp(0., source.length);
-        let source = self.effective_source(source).ok()?;
         Some(
             self.transform
                 .native(source.at(local, domain.stepped)?, domain),
@@ -422,6 +443,12 @@ impl Curves {
                     {
                         return Err("Specify an instance property to update.".into());
                     }
+                    if i.note_id.is_some()
+                        && (start.is_some_and(|v| v != i.start)
+                            || length.is_some_and(|v| v != i.length))
+                    {
+                        return Err("Unbind the note before changing the instance span.".into());
+                    }
                     i.start = start.unwrap_or(i.start);
                     i.length = length.unwrap_or(i.length);
                     if let Some(target) = target {
@@ -429,6 +456,11 @@ impl Curves {
                     }
                     i.transform.from = from.unwrap_or(i.transform.from);
                     i.transform.to = to.unwrap_or(i.transform.to);
+                }
+                SetLink { id, link } => next.instance_mut(&id)?.link = link,
+                BindNote { id, note_id } => {
+                    next.instance_mut(&id)?.note_id = note_id;
+                    next.follow_notes(&project.tracks)?;
                 }
                 SetChain { id, chain } => {
                     validate_chain(&chain)?;
@@ -451,6 +483,7 @@ impl Curves {
                     copy.id = instance;
                     copy.transform.id = transform;
                     copy.start = start;
+                    copy.note_id = None;
                     next.instances.push(copy);
                 }
                 SavePreset { id, preset } => {
@@ -482,23 +515,24 @@ impl Curves {
                     if next.source(source).is_some() {
                         return Err("Choose a new source ID.".into());
                     }
+                    next.follow_notes(&project.tracks)?;
                     let instance = next
                         .instances
-                        .iter_mut()
+                        .iter()
                         .find(|i| i.id == *id)
                         .ok_or("Unknown curve instance.")?;
-                    let original = next
-                        .sources
-                        .iter()
-                        .find(|s| s.id == instance.source)
-                        .ok_or("Unknown curve source.")?;
-                    let mut copy = if matches!(change, Bake { .. }) {
-                        let result = instance.effective_source(original)?.into_owned();
-                        instance.chain.clear();
-                        result
+                    let bake = matches!(change, Bake { .. });
+                    let mut copy = if bake {
+                        next.effective_source(instance)?
                     } else {
-                        original.clone()
-                    };
+                        next.input(instance)?
+                    }
+                    .into_owned();
+                    let instance = next.instance_mut(id)?;
+                    instance.link = None;
+                    if bake {
+                        instance.chain.clear();
+                    }
                     copy.id = source.clone();
                     instance.source = source.clone();
                     next.sources.push(copy);
@@ -527,6 +561,7 @@ impl Curves {
                 return Err("Too many curve points.".into());
             }
         }
+        next.follow_notes(&project.tracks)?;
         next.validate(project)?;
         Ok(next)
     }
@@ -549,17 +584,11 @@ impl Curves {
 
     /// Touching instances share a boundary. The one starting at the boundary wins.
     pub fn active(&self, address: &str, beat: f64) -> Option<(&CurveInstance, &CurveSource)> {
-        let instance = self
-            .instances
-            .iter()
-            .filter(|i| i.target == address && i.contains(beat))
-            .max_by(|a, b| a.start.total_cmp(&b.start))?;
-        Some((instance, self.source(&instance.source)?))
+        self.active_for_note(address, beat, None)
     }
 
     pub fn at(&self, address: &str, beat: f64) -> Option<f64> {
-        let (instance, source) = self.active(address, beat)?;
-        instance.at(source, beat)
+        self.at_for_note(address, beat, None)
     }
 
     pub fn validate(&self, project: &Project) -> Result<(), String> {
@@ -612,8 +641,8 @@ impl Curves {
             if !span.within(project.beats()) {
                 return Err(format!("Curve instance '{}' is outside the project.", i.id));
             }
-            if !i.chain.is_empty() {
-                let effective = i.effective_source(self.source(&i.source).unwrap())?;
+            if !i.chain.is_empty() || i.link.is_some() {
+                let effective = self.effective_source(i)?;
                 if matches!(effective, std::borrow::Cow::Owned(_)) {
                     expanded += effective.points.len();
                     if expanded > MAX_EXPANDED_POINTS {
@@ -621,15 +650,15 @@ impl Curves {
                     }
                 }
             }
-            spans.push((&i.target, span));
+            spans.push(((&i.target, &i.note_id), span));
         }
-        spans.sort_unstable_by(|a, b| a.0.cmp(b.0).then(a.1.start.total_cmp(&b.1.start)));
+        spans.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.start.total_cmp(&b.1.start)));
         for pair in spans.windows(2) {
             let [(a, left), (b, right)] = pair else {
                 unreachable!()
             };
             if a == b && left.end > right.start && !BeatRange::same_beat(left.end, right.start) {
-                return Err(format!("Overlapping curve instances for '{a}'."));
+                return Err(format!("Overlapping curve instances for '{}'.", a.0));
             }
         }
         Ok(())
@@ -651,9 +680,10 @@ impl Project {
         note: &crate::Note,
     ) -> u8 {
         self.curves
-            .at(
+            .at_for_note(
                 &format!("track:{}:velocity", track.id),
                 clip.start + note.start,
+                Some(&note.id),
             )
             .map_or(note.velocity, |v| v as u8)
     }
