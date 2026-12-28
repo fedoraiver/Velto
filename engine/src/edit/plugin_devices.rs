@@ -121,6 +121,11 @@ pub(crate) fn candidate(
         }
     };
     let id = &device.instance_id;
+    match action {
+        Copy => text.instrument_keys(instance, Some(id)),
+        Delete | Replace => text.instrument_keys(instance, None),
+        _ => (),
+    }
     if let Some(next) = preset {
         let compatible = if *action == Preset
             && let Some(old) = states.get(instance)

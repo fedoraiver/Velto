@@ -449,7 +449,7 @@ impl Studio {
         self.canvas.curve_ruler = None;
         let hints = &self.extensions.hints;
         let cmd = if piano {
-            self.canvas.piano(
+            let cmd = self.canvas.piano(
                 &mut main,
                 doc,
                 &self.state,
@@ -457,7 +457,11 @@ impl Studio {
                 &t,
                 self.desktop.grid,
                 hints,
-            )
+            );
+            self.canvas
+                .key_map
+                .show(ui, doc, zh, &mut self.desktop.piano_key_presets)
+                .or(cmd)
         } else {
             self.canvas.arrangement(
                 &mut main,

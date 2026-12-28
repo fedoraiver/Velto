@@ -1,0 +1,10 @@
+{
+  "keys": [
+    {"midi": 36, "name": "Kick", "color": [228, 128, 112]},
+    {"midi": 38, "name": "Snare", "color": [233, 194, 122]},
+    {"midi": 42, "name": "Closed hat", "color": [121, 196, 186]},
+    {"midi": 46, "name": "Open hat", "color": [121, 196, 186]},
+    {"midi": 49, "name": "Crash", "color": [142, 163, 218]},
+    {"midi": 51, "name": "Ride", "color": [142, 163, 218]}
+  ]
+}

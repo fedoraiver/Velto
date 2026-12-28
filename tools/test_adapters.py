@@ -69,6 +69,30 @@ class AdapterTests(unittest.TestCase):
             "reason": reason,
         })
 
+    def test_key_map_discovery_is_data_only_and_preserves_instance(self):
+        mapping = {"keys": [{"midi": 0, "name": "Short", "keyswitch": True},
+                            {"midi": 127, "color": [10, 20, 30], "comment": "Accent"}]}
+        self.write(parameters=[], permissions=[], key_map=mapping)
+        self.cli("register", self.path, *approval(self.path))
+        for instance in ("synth_1", "synth_2"):
+            match = self.match(instance_id=instance)
+            self.assertEqual(match["key_map"], mapping)
+            self.assertEqual(match["instance_id"], instance)
+            self.assertEqual(match["permissions"], [])
+        self.fallback("unknown_version", version="9.9.9")
+        self.cli("disable", self.manifest["id"])
+        self.fallback("disabled")
+
+    def test_key_map_review_rejects_malformed_entries_and_commands(self):
+        for item in ({"midi": True, "name": "Pad"}, {"midi": 128, "name": "Pad"},
+                     {"midi": 1, "keyswitch": False}, {"midi": 1, "keyswitch": 1},
+                     {"midi": 1, "color": [1, 2, 300]}, {"midi": 1, "command": "run"},
+                     {"midi": 1, "comment": "a\nb"}, {"midi": 1, "name": " "},
+                     {"midi": 2, "name": "Duplicate"}):
+            with self.subTest(item=item), self.assertRaises(ValueError):
+                adapters.review(json.dumps(dict(self.manifest, key_map={
+                    "keys": [{"midi": 2, "name": "Bell"}, item]})))
+
     def test_isolated_cli_uses_caller_paths_and_returns_json(self):
         def isolated(*args):
             result = subprocess.run(

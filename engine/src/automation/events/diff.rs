@@ -97,6 +97,7 @@ fn same_track((i, a): (usize, &Track), (j, b): (usize, &Track)) -> bool {
         && a.output == b.output
         && a.sends == b.sends
         && a.inserts == b.inserts
+        && a.key_maps == b.key_maps
 }
 
 fn same_clip((t, a): (&str, &Clip), (u, b): (&str, &Clip)) -> bool {

@@ -298,6 +298,11 @@ class Transaction:
     def set_track(self, track, **fields):
         self.edit("set_track", track=track, **fields)
 
+    def set_key_map(self, track, key_map, *, instance=None):
+        """Replace annotations in one scope. Use {"keys": []} to clear it."""
+        fields = {} if instance is None else {"instance": instance}
+        self.edit("set_key_map", track=track, map=key_map, **fields)
+
     def route(self, track, output):
         self.edit("edit_track", action="update", track=track, output=output)
 

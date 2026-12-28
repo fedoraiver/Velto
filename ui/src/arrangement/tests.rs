@@ -4,6 +4,7 @@ use velto_protocol::{Note, Sound};
 
 pub(crate) fn document() -> (Document, Status) {
     let track = Track {
+        key_maps: Default::default(),
         frozen_clips: vec![],
         id: "keys".into(),
         midi_channel: None,

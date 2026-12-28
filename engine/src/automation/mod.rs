@@ -70,6 +70,8 @@ pub(super) fn capabilities() -> Value {
     json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
     "query":["tracks","media","clips","patterns","resources","notes","nodes","actions","parameters","automation","curve_sources","curve_instances","curve_points","curve_presets"],"scopes":["instance","pattern"],
     "selection":selection::FIELDS,"script_preview":true,
+    "key_maps":{"operation":"set_key_map","scopes":["track","instance"],"read":"project.read","write":"project.write",
+        "instance_read":"plugins.read","instance_write":"plugins.write"},
     "devices":{"list":"devices.read","configure":"devices.write","arm_and_monitor":"audio.input","requires_engine_opt_in":true,
         "recording":{"action":"velto.audio_recording","permission":"audio.record","requires_armed_connection":true}},
     "keyboard":{"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind"],
@@ -134,6 +136,7 @@ fn check_plugin_edits(session: &Session, info: &Value, edits: &[Value]) -> Outco
     }
     if edits.iter().any(|edit| {
         edit["op"] == "edit_plugin_device"
+            || edit["op"] == "set_key_map" && !edit["instance"].is_null()
             || edit["op"] == "edit_plugin_parameter"
             || edit["op"] == "set_parameter"
                 && edit["address"]
@@ -599,6 +602,9 @@ impl Session {
                 ctx["project"]["plugin_devices"] = Value::Array(self.device_rows(p));
             } else if let Some(tracks) = ctx["project"]["tracks"].as_array_mut() {
                 for track in tracks {
+                    if let Some(maps) = track.get_mut("key_maps") {
+                        maps["instances"] = json!({});
+                    }
                     for slot in track
                         .get_mut("inserts")
                         .and_then(Value::as_array_mut)
@@ -1033,6 +1039,7 @@ impl Session {
                         | "edit_time_map"
                         | "set_tempo"
                         | "set_track"
+                        | "set_key_map"
                         | "set_parameter"
                         | "edit_automation"
                         | "edit_curves"

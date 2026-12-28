@@ -19,6 +19,7 @@ use velto_protocol::BackupSettings;
 pub struct Desktop {
     pub theme: Appearance,
     pub curves: crate::curves::Settings,
+    pub piano_key_presets: velto_protocol::key_map::Presets,
     pub workspace: Workspace,
     pub panels: Library,
     pub mixer: crate::music_controls::Options,
@@ -40,6 +41,7 @@ impl Default for Desktop {
         Self {
             theme: Default::default(),
             curves: Default::default(),
+            piano_key_presets: Default::default(),
             workspace: Default::default(),
             panels: Default::default(),
             mixer: Default::default(),
@@ -76,6 +78,7 @@ impl Desktop {
         }
         result.theme.normalize();
         result.curves.normalize();
+        velto_protocol::key_map::validate_presets(&result.piano_key_presets)?;
         result.grid = result.grid.clamp(0., 32.);
         result.sensitivity = result.sensitivity.clamp(0.1, 4.);
         Ok(result)

@@ -1,0 +1,8 @@
+{
+  "keys": [
+    {"midi": 24, "name": "Sustain", "color": [147, 177, 241], "keyswitch": true},
+    {"midi": 25, "name": "Staccato", "color": [250, 175, 106], "keyswitch": true},
+    {"midi": 26, "name": "Pizzicato", "color": [114, 203, 173], "keyswitch": true},
+    {"midi": 27, "name": "Tremolo", "color": [195, 157, 239], "keyswitch": true}
+  ]
+}

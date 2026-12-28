@@ -3,6 +3,7 @@ pub mod conditions;
 pub mod curve_io;
 pub mod curves;
 pub mod devices;
+pub mod key_map;
 pub mod keyboard;
 pub mod live;
 pub mod media;
@@ -307,6 +308,8 @@ pub struct Project {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Track {
     pub id: String,
+    #[serde(default, skip_serializing_if = "key_map::Maps::is_empty")]
+    pub key_maps: key_map::Maps,
     /// One-based note channel for arrangement controls and Standard MIDI File exchange.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi_channel: Option<u8>,

@@ -59,6 +59,7 @@ pub struct Canvas {
     previews: previews::Previews,
     pub(crate) waveforms: waveforms::Waveforms,
     roll: View,
+    pub(crate) key_map: piano::KeyEditor,
     piano_focus: bool,
     opened: Option<(String, String)>,
     selection: piano::Selection,

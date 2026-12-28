@@ -955,6 +955,14 @@ impl Session {
                 );
             }
             ExportCurve(request) => return self.export_curve(request),
+            SetKeyMap {
+                revision,
+                track,
+                instance,
+                map,
+            } => self.arrange(revision, |p, s| {
+                edit::key_map(p, s, &track, instance.as_deref(), &map)
+            })?,
             SetTrack {
                 revision,
                 track,

@@ -55,6 +55,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/theme.zh-CN.json"),
             include_str!("../../assets/locales/editor.zh-CN.json"),
             include_str!("../../assets/locales/canvas.zh-CN.json"),
+            include_str!("../../assets/locales/key-map.zh-CN.json"),
             include_str!("../../assets/locales/curves.zh-CN.json"),
             include_str!("../../assets/locales/steps.zh-CN.json"),
             include_str!("../../assets/locales/extensions.zh-CN.json"),
