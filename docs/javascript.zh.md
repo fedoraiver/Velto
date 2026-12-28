@@ -47,7 +47,7 @@ try {
 
 ## 查询、预览与撤销
 
-`query` 支持 `tracks`、`clips`、`patterns`、`notes`、`nodes`、`parameters`、`automation`，以及向 MCP 公开的 `actions`。用 `filter` 精确匹配，用 `fields` 选择列，用 `offset` 和 `limit`（1–500）分页。如果翻页时修订号发生变化，请重新查询工程。`getContext` 始终返回修订号。没有窗口时请显式传入 `selection`。
+用 `(await client.listCapabilities()).query` 查看可查询的实体，包括 `media`、`clips`、`parameters`、`automation` 和共享曲线。`actions` 查询只列出向 MCP 公开的操作。用 `filter` 精确匹配，用 `fields` 选择列，用 `offset` 和 `limit`（1–500）分页。如果翻页时修订号发生变化，请重新查询工程。`getContext` 始终返回修订号。没有窗口时请显式传入 `selection`。
 
 用 `client.getParameter(address, beat)` 读取指定工程拍位置的曲线值。省略 `beat` 可获取基础值。将 `set_parameter` 和 `edit_automation` 放入同一批次即可一起预览和提交。
 
@@ -76,6 +76,62 @@ if (preview.changed) {
 ```
 
 `redo` 接受 `undo` 返回的修订号。遇到 `conflict` 时，请获取当前文档和 ID，协调变更后重新预览。
+
+## 编辑共享素材并保留原文件
+
+按上文步骤启动新的引擎，这次复制 [Media.velto](../examples/javascript/Media.velto)，将它用作示例工程。两条轨道上各有一个名为 `take` 的片段，都引用 `voice`。`voice.mock` 文件可以不存在。在第二个终端运行[素材示例](../examples/javascript/media.mjs)。每条命令都打印一次事务预览，不修改工程。
+
+```powershell
+node .\examples\javascript\media.mjs 47352 trim
+node .\examples\javascript\media.mjs 47352 split
+node .\examples\javascript\media.mjs 47352 trim-fade
+node .\examples\javascript\media.mjs 47352 split-gain
+```
+
+- `trim` 让每个选中的素材片段只保留与工程拍位 [1, 7) 重叠的部分，跳过 MIDI 片段。`trim-fade` 还会为裁剪后的每个片段设置 0.05 秒的淡入和淡出。
+- `split` 在第 4 拍处分割 `lead:take`，再将左段复制到第 12 拍。左段保留原 UID，右段和副本各有独立的 UID，三者共享同一素材源。`split-gain` 只把副本的增益设为 −6 dB。
+- 带处理参数的示例会先检查引擎的 `describe()` 目录。缺少字段时会在预览前停止。可从 `tools` 查看操作名称，从 `inputSchema.properties` 查看支持的字段。
+
+请把工程 ID 与素材源 `id`、片段实例 `uid` 一起保存。需要跨会话保存引用时，先持久化临时工程 ID。查询 `media` 可读取声明的 `duration_seconds`，其值可能为 null。仅在工程已声明且引擎已返回时使用 `sample_rate` 和 `frames`。传给 `convertTime` 的采样率只用于帧换算。`checkMedia` 检查文件是否可用，不解码文件。省略 ID 可检查所有引用。请在事务之外调用它。
+
+```js
+const { revision, items: [source] } = await client.query("media", { filter: { id: "voice" } });
+if (!source) throw new Error("Missing voice reference");
+const uses = await client.query("clips", { filter: { media_id: source.id } });
+if (uses.revision !== revision) throw new Error("Refresh the references");
+console.log(source, uses.items, await client.checkMedia(revision, source.id));
+```
+
+在片段查询结果中，MIDI 片段的 `media` 和 `media_id` 为 null，素材片段的 `pattern` 为 null。`get()` 和预览返回的工程会省略相应字段。通过 `clip.media` 的 `source`、`offset_seconds` 和 `duration_seconds` 读取源区间。编辑片段实例时传入 `track` 和 `clip: uid`。例如，`slip` 接受绝对源偏移量，时间线上的位置和长度保持不变。引擎支持声明源帧边界时，可用 `offset_frames` 或 `duration_frames` 替换对应的秒数字段。包络点使用片段内的相对秒数和 dB。
+
+引擎支持帧边界时，`query("clips")` 的 `source_frames` 返回半开区间 [start, end)，对于 MIDI 或未声明帧边界的素材则返回 null。检查 `(await client.listCapabilities()).topics` 是否包含 `media` 事件。它报告素材源变化，不包含路径，工作进程需要 `project.read` 权限才能读取。订阅 `clip` 跟踪实例变化。事件可能只列出部分 ID，发生变化后请重新查询。
+
+下面的示例会**写入副本并撤销整批编辑**。要读取窗口选区，可调用 `getContext({ window, fields: ["selection"] })`，将解析出的片段 UID 和范围与该次修订号一起保留。
+
+```js
+const { previewTrim } = await import("./examples/javascript/media.mjs");
+const selection = { tracks: ["lead", "double"], range: { start: 1, end: 7 } };
+const { topics } = await client.listCapabilities();
+const { subscription } = await client.subscribeEvents({
+  topics: [topics.includes("media") ? "media" : "project", "clip"],
+});
+try {
+  const { edits, preview } = await previewTrim(client, selection, 0.05);
+  if (preview.changed) {
+    const saved = await client.transaction(preview.revision, edits);
+    if (saved.changed) await client.undo(saved.revision);
+  }
+  console.log(await client.getChanges({ subscription }));
+} finally {
+  await client.unsubscribeEvents(subscription);
+}
+```
+
+`editMedia(revision, options)`、`editClip(revision, options)` 和 `setParameter(revision, address, value, recordAt?)` 会立即写入。要一步撤销，请把 `edit_media`、`edit_clip` 和 `set_parameter` 放在同一个 `edits` 数组中。可以在同一批次里添加素材源并用 `media_id` 放置它。用 `query("parameters")` 查找地址，用 `getParameter` 读取参数。片段增益的地址为 `clip:<uid>:gain_db`。写入前检查 `writable` 和 `automatable`。使用 `record_at` 或 `edit_automation` 按工程拍位写入增益自动化点。
+
+可用 `{ clip: uid }` 筛选 `parameters` 或 `automation`。设置淡化形状时，从参数的 `choices` 中选一个值传给 `setParameter`。设置 `envelope` 时传入按时间排列的点数组，传入 `[]` 可清空包络。落在裁剪范围之外的点会保留相对时间 `seconds`，工程拍位 `beat` 为 null。交叉淡化和共享曲线目标见[操作指南](guide.zh.md)。
+
+直接调用使用本机会话的权限。已注册的 Python 工作进程需要 `project.read` 读取素材源、`selection.read` 读取选区、`project.write` 提交编辑。调用 `velto.check_media` 需要 `media.read`、`project.read` 和 `actions.invoke` 三项权限。检查结果见已完成任务的 `media.items`。SDK 和 MCP 都不接受提交到引擎执行的 JavaScript 代码。
 
 ## 查看可用操作并跟踪任务
 

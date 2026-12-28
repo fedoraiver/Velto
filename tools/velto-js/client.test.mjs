@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { connect } from "./index.mjs";
+import { previewSplit, previewTrim } from "../../examples/javascript/media.mjs";
 
 // Control reply timing without opening a port or contacting an existing session.
 async function socketFixture(t, options) {
@@ -60,10 +61,77 @@ test("invalid local inputs cannot change the endpoint, operation or revision gua
   await assert.rejects(connect({ port: "47351/other" }), RangeError);
   await assert.rejects(connect({ timeoutMs: 0 }), RangeError);
   await assert.rejects(client.getContext({ op: "undo", revision: 1 }), TypeError);
+  await assert.rejects(client.editMedia(1, { op: "undo" }), TypeError);
+  await assert.rejects(client.editClip(1, { toJSON() { return { op: "undo" }; } }), TypeError);
+  await assert.rejects(client.setParameter(1, "clip:lead:take:gain_db", Infinity), TypeError);
   await assert.rejects(client.executeAction("velto.undo", { revision: NaN }), TypeError);
   await assert.rejects(client.waitForAction(undefined), RangeError);
   assert.deepEqual(socket.sent, []);
   client.close();
+});
+
+test("media commands keep the outer revision, frame units and parameter timestamp", async t => {
+  const { client, socket } = await socketFixture(t);
+  const source = { action: "add", id: "voice", path: "voice.mock", sample_rate: 48000, frames: 96000 };
+  const placement = { action: "add", track: "lead", media_id: "voice", offset_frames: 0, duration_frames: 48000 };
+  const address = "clip:lead:take:gain_db";
+  const calls = [
+    client.editMedia(1, { ...source, revision: 99 }),
+    client.editClip(2, { ...placement, revision: 99 }),
+    client.setParameter(3, address, -3, 0),
+    client.checkMedia(4, "voice"),
+  ];
+  for (const call of calls) {
+    await new Promise(resolve => setImmediate(resolve));
+    socket.reply('{"ok":true,"result":{}}');
+    await call;
+  }
+  assert.deepEqual(socket.sent, [
+    { op: "edit_media", ...source, revision: 1 },
+    { op: "edit_clip", ...placement, revision: 2 },
+    { op: "set_parameter", revision: 3, address, value: -3, record_at: 0 },
+    { op: "check_media", revision: 4, id: "voice" },
+  ]);
+  client.close();
+});
+
+test("media scripts preview the selected trims and fades or a split and gain on the copy", async () => {
+  const selection = { range: { start: 1, end: 7 }, clip_uids: ["lead:take", "double:take", "lead:guide"] };
+  const clips = [
+    { track: "lead", uid: "lead:take", start: 0, length: 8, media: { source: "voice" } },
+    { track: "double", uid: "double:take", start: 2, length: 8, media: { source: "voice" } },
+    { track: "lead", uid: "lead:guide", start: 0, length: 4, media: null },
+  ];
+  const properties = { gain_db: {}, fade_in_seconds: {}, fade_out_seconds: {} };
+  const previews = [];
+  const client = {
+    async describe() { return { tools: [{ name: "edit_clip", inputSchema: { properties } }] }; },
+    async getContext() { return { revision: 8, selection }; },
+    async query(entity, { filter }) {
+      assert.equal(entity, "clips");
+      return { revision: 8, items: clips.filter(c => filter.uid === c.uid || filter.clip_uids?.includes(c.uid)) };
+    },
+    async previewTransaction(revision, edits) {
+      assert.equal(revision, 8);
+      previews.push(edits);
+      return { revision, changed: true };
+    },
+  };
+  await previewTrim(client, selection, 0.05);
+  await previewSplit(client, "lead:take", 4, 12, -6);
+  const lead = { op: "edit_clip", track: "lead", clip: "lead:take" };
+  const double = { op: "edit_clip", track: "double", clip: "double:take" };
+  const fades = { action: "update", fade_in_seconds: 0.05, fade_out_seconds: 0.05 };
+  assert.deepEqual(previews, [
+    [{ ...lead, action: "trim", start: 1, end: 7 }, { ...lead, ...fades },
+      { ...double, action: "trim", start: 2, end: 7 }, { ...double, ...fades }],
+    [{ ...lead, action: "split", at: 4 }, { ...lead, action: "duplicate", start: 12, gain_db: -6 }],
+  ]);
+  delete properties.gain_db;
+  await assert.rejects(previewSplit(client, "lead:take", 4, 12, -6), /edit_clip.gain_db/);
+  client.query = async () => ({ revision: 9, items: clips });
+  await assert.rejects(previewTrim(client, selection), { code: "conflict", revision: 9 });
+  assert.equal(previews.length, 2);
 });
 
 test("parameter reads distinguish base values and beat zero", async t => {

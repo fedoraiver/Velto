@@ -47,7 +47,7 @@ Calls return the engine's `result`. A rejected operation throws `VeltoError` wit
 
 ## Query, preview and undo
 
-`query` supports `tracks`, `clips`, `patterns`, `notes`, `nodes`, `parameters`, `automation` and MCP-exposed `actions`. Use `filter` for exact matches, `fields` for columns and `offset` with `limit` (1–500) for paging. Restart a project query if its revision changes between pages. `getContext` always returns the revision. Supply `selection` explicitly without a window.
+Read `(await client.listCapabilities()).query` for available entities, including `media`, `clips`, `parameters`, `automation` and shared curves. The `actions` query lists only actions exposed to MCP. Use `filter` for exact matches, `fields` for columns and `offset` with `limit` (1–500) for paging. Restart a project query if its revision changes between pages. `getContext` always returns the revision. Supply `selection` explicitly without a window.
 
 Use `client.getParameter(address, beat)` to read the curve value at a project beat. Omit `beat` for the base value. Include `set_parameter` and `edit_automation` in the same batch to preview and commit them together.
 
@@ -76,6 +76,62 @@ if (preview.changed) {
 ```
 
 `redo` takes the revision returned by `undo`. On `conflict`, fetch the current document and IDs, reconcile the change and preview again.
+
+## Edit shared media without changing the file
+
+Start a fresh engine as above, copying [Media.velto](../examples/javascript/Media.velto) instead of Sketch.velto. Its two tracks each have a clip called `take` that references `voice`. The file `voice.mock` can stay missing. Run the [media example](../examples/javascript/media.mjs) in the second terminal. Each command prints one transaction preview and leaves the project untouched.
+
+```powershell
+node .\examples\javascript\media.mjs 47352 trim
+node .\examples\javascript\media.mjs 47352 split
+node .\examples\javascript\media.mjs 47352 trim-fade
+node .\examples\javascript\media.mjs 47352 split-gain
+```
+
+- `trim` intersects each selected media clip with project beats [1, 7), ignoring MIDI. `trim-fade` also sets a 0.05-second fade at both ends of each trimmed clip.
+- `split` cuts `lead:take` at beat 4 and copies its left side to beat 12. The left side keeps its UID. The right side and copy get separate UIDs and share the source. `split-gain` sets only the copy to −6 dB.
+- The processing variants check the engine’s `describe()` catalog first. If a field is missing they stop before preview. Inspect `tools` for operation names and `inputSchema.properties` for supported fields.
+
+Keep the project ID with each source `id` and placement `uid`. Persist a temporary project ID before saving references across sessions. Query `media` for the declared `duration_seconds` (possibly null). Use `sample_rate` and `frames` when declared and returned. The rate passed to `convertTime` only controls frame conversion. `checkMedia` checks file availability without decoding the file. Omit the ID to check every reference. Call it outside transactions.
+
+```js
+const { revision, items: [source] } = await client.query("media", { filter: { id: "voice" } });
+if (!source) throw new Error("Missing voice reference");
+const uses = await client.query("clips", { filter: { media_id: source.id } });
+if (uses.revision !== revision) throw new Error("Refresh the references");
+console.log(source, uses.items, await client.checkMedia(revision, source.id));
+```
+
+In clip rows `media` and `media_id` are null for MIDI and `pattern` is null for media. In `get()` and preview projects the corresponding fields are omitted. Read `clip.media.source`, `offset_seconds` and `duration_seconds` for the source interval. Pass `track` and `clip: uid` to edit a placement. For example, `slip` takes an absolute source offset and preserves the timeline span. Use `offset_frames` or `duration_frames` in place of the corresponding seconds when the engine supports declared frame bounds. Envelope points use clip-local seconds and dB.
+
+On engines with frame support, `query("clips")` returns `source_frames` as a half-open interval [start, end), or null for MIDI and sources without declared frame bounds. Check `(await client.listCapabilities()).topics` for the `media` event. It reports source changes without paths and requires `project.read` in a worker. Subscribe to `clip` for placement changes. Requery after changes, since events can list only a sample of IDs.
+
+The following snippet **writes to the copy and undoes the batch**. To use a window selection, read `getContext({ window, fields: ["selection"] })` and keep the resolved clip UIDs and range with their revision.
+
+```js
+const { previewTrim } = await import("./examples/javascript/media.mjs");
+const selection = { tracks: ["lead", "double"], range: { start: 1, end: 7 } };
+const { topics } = await client.listCapabilities();
+const { subscription } = await client.subscribeEvents({
+  topics: [topics.includes("media") ? "media" : "project", "clip"],
+});
+try {
+  const { edits, preview } = await previewTrim(client, selection, 0.05);
+  if (preview.changed) {
+    const saved = await client.transaction(preview.revision, edits);
+    if (saved.changed) await client.undo(saved.revision);
+  }
+  console.log(await client.getChanges({ subscription }));
+} finally {
+  await client.unsubscribeEvents(subscription);
+}
+```
+
+`editMedia(revision, options)`, `editClip(revision, options)` and `setParameter(revision, address, value, recordAt?)` write immediately. For a single undo step, put `edit_media`, `edit_clip` and `set_parameter` in the same `edits` array. A batch can add a source and place it by `media_id`. Discover addresses with `query("parameters")` and read them with `getParameter`. For clip gain, use `clip:<uid>:gain_db`. Check `writable` and `automatable` before writing. Use `record_at` or `edit_automation` for gain points in project beats.
+
+Filter `parameters` or `automation` by `{ clip: uid }`. For a fade shape, pass one of the parameter’s `choices` to `setParameter`. For `envelope`, pass the ordered array of points or `[]` to clear it. A point outside the trimmed span keeps its local `seconds` and has a null project `beat`. See the [operation guide](guide.md) for crossfades and shared curve targets.
+
+Direct calls use the local session’s authority. A registered Python worker needs `project.read` for sources, `selection.read` for selection and `project.write` for edits. Invoking `velto.check_media` requires `media.read`, `project.read` and `actions.invoke`. Read the completed job’s `media.items`. Neither the SDK nor MCP accepts JavaScript to run in the engine.
 
 ## Discover actions and follow jobs
 

@@ -1,6 +1,68 @@
 // Compile with tsc --strict --noEmit --module nodenext. No engine is required.
 import type { Edit, VeltoClient } from "./index.mjs";
 
+async function checkMedia(client: VeltoClient) {
+  const catalog = await client.describe();
+  const fields = catalog.tools.find(tool => tool.name === "edit_clip")?.inputSchema.properties;
+  if (!fields?.gain_db) return;
+  const { revision, items: [source] } = await client.query("media", { filter: { id: "take" } });
+  await client.checkMedia(revision, source.id);
+  const selection = { tracks: ["keys"], range: { start: 1, end: 4 } };
+  const { selection: { clip_uids } } = await client.getContext({ selection, fields: ["selection"] });
+  const { items } = await client.query("clips", {
+    filter: { media_id: source.id, clip_uids }, fields: ["uid", "track", "media", "pattern", "source_frames"],
+  });
+  const [clip] = items;
+  // @ts-expect-error Clip rows only include requested fields.
+  clip.media_id;
+  // @ts-expect-error Media rows have no MIDI pattern.
+  await client.query("media", { fields: ["pattern"] });
+  if (!clip.media) return;
+  const { source_frames } = clip;
+  if (source_frames && source_frames.end <= source_frames.start) throw new Error("Invalid source interval");
+  const { subscription } = await client.subscribeEvents({ topics: ["media", "clip"] });
+  await client.unsubscribeEvents(subscription);
+  const target = { track: clip.track, clip: clip.uid };
+  const edits: Edit[] = [
+    { op: "edit_media", action: "relink", id: source.id, path: source.path },
+    { op: "edit_clip", action: "trim", ...target, ...selection.range },
+    { op: "edit_clip", action: "update", ...target, fade_in_seconds: 0.02, fade_out_shape: "s_curve",
+      reverse: false, envelope: [{ id: "intro", seconds: 0, gain_db: -3, curve: "hold" }] },
+    { op: "edit_clip", action: "slip", ...target, offset_seconds: clip.media.offset_seconds },
+    { op: "edit_clip", action: "duplicate", ...target, start: 5, gain_db: -4 },
+  ];
+  if (source.sample_rate && source.frames) {
+    edits.push({ op: "edit_clip", action: "add", track: clip.track, media_id: source.id,
+      offset_frames: 0, duration_frames: Math.min(source.frames, source.sample_rate) });
+  }
+  const preview = await client.previewTransaction(revision, edits);
+  for (const item of preview.project.tracks[0].clips) {
+    if (item.media) item.media.source.toUpperCase();
+    else item.pattern.toUpperCase();
+  }
+  const address = `clip:${clip.uid}:gain_db`;
+  const { value } = await client.getParameter(address);
+  await client.setParameter(revision, address, value);
+  await client.setParameter(revision, `clip:${clip.uid}:fade_in_shape`, "equal_power");
+  await client.setParameter(revision, `clip:${clip.uid}:envelope`, [{ id: "start", seconds: 0, gain_db: -3 }]);
+  const points = await client.query("automation", { filter: { clip: clip.uid, parameter: "gain_db" } });
+  points.items.filter(p => p.beat === null && p.seconds !== undefined);
+  await client.editMedia(revision, { action: "add", id: "new", path: "take.mock", sample_rate: 48000, frames: 96000 });
+  await client.editClip(revision, { action: "crossfade", ...target, other_clip: "keys:next", shape: "equal_power" });
+  // @ts-expect-error File checks are separate from project edits.
+  edits.push({ op: "check_media", id: source.id });
+  // @ts-expect-error Relinking requires a path.
+  await client.editMedia(revision, { action: "relink", id: source.id });
+  // @ts-expect-error A source frame count needs its declared sample rate.
+  await client.editMedia(revision, { action: "add", id: "take", path: "a.mock", frames: 96000 });
+  // @ts-expect-error Use one unit per duration.
+  await client.editClip(revision, { action: "update", ...target, length: 2, duration_seconds: 1 });
+  // @ts-expect-error A slip needs a source position.
+  await client.editClip(revision, { action: "slip", ...target });
+  // @ts-expect-error Trim requires the exclusive end beat.
+  edits.push({ op: "edit_clip", action: "trim", ...target, start: 1 });
+}
+
 async function checkClient(client: VeltoClient) {
   const page = await client.query("notes", { fields: ["track", "id", "clip"], limit: 1 });
   const [note] = page.items;
