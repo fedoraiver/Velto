@@ -98,9 +98,31 @@ Open **View → Resource Manager**. You can dock, split, detach or pin it like o
 - After a crash, choose **File → Recover backup** to [save a recovered copy](guide.md) under a new name. The current project stays open. Change the interval and number of copies in **Settings → General → Automatic backups**, then click **Apply backup settings**.
 - **Import MIDI** replaces the current arrangement and can be undone. **Export MIDI** writes note data.
 - **Export audio** opens the [export queue](guide.md). Choose the full mix or select tracks and buses. Set the [format and bit depth](export-formats.md), sample rate, folder, names, beat range and signal path, then click **Add to queue**. Reopen this window to check paths and progress, cancel a job or retry a failure under a new name.
-- In **Settings → Appearance**, use **Interface zoom** to scale the entire desktop from 75% to 200%. This setting leaves the timeline zoom unchanged. You can also adjust colors, font size, spacing, corners, track and key heights, the velocity lane and mixer dimensions. Copy the theme as JSON or paste it and use **Apply JSON**.
+- Open **Settings → Appearance** to customize the theme.
 - **Settings → Toolbar** lets you add, remove and reorder actions. **Mouse** controls zoom direction, right-click erase, double-click drawing, Shift snap bypass and drag sensitivity.
 - Desktop preferences save outside the project and its undo history. **Settings → General** switches the interface language. Engine diagnostics, command names and operation descriptions stay in English.
+
+## Customize the theme
+
+Changes preview immediately and save with the desktop. **Graphite**, **Paper** and **High contrast** change the base palette and keep your sizes and overrides. **Reset theme** restores all appearance defaults, including 100% interface zoom. It leaves layouts, shortcuts, script permissions and project history alone.
+
+1. In **Palette**, select a color swatch to edit it. **Interface zoom** scales the desktop from 75% to 200% without changing timeline zoom. **Reduce motion** removes control transitions, animated scrolling and cursor blinking.
+2. In **Type**, change the base font size or set individual sizes for titles, parameters, values, units, timecodes and icons. Values default to monospace. The desktop uses an installed Chinese font for characters missing from its bundled fonts.
+3. In **Sizing**, adjust spacing, corners, stroke width, shadow blur, track and key heights, the velocity lane and mixer dimensions. Sizes are in logical points before interface zoom.
+4. In **States**, edit hover, pressed, selected, focus and error colors or disabled opacity. In **Components**, customize controls, tabs or the timecode. Check a property to override it or edit its swatch or slider directly. Uncheck it to follow the theme again.
+5. In **Panels**, select a built-in or custom panel. Its text and corner overrides take precedence over component values inside that panel. The same settings follow the panel when detached. **Reset panel style** clears only the selected panel's overrides.
+
+Use **JSON → Copy theme JSON** to export the theme. To replace it, paste a theme object and choose **Apply JSON**. Missing fields use defaults. Invalid JSON leaves the active theme intact. Older flat themes still work. For example, this theme changes the base font, highlights focused controls and rounds corners only in the mixer.
+
+```json
+{
+  "font": 14,
+  "semantic": {"focus": [92, 190, 223, 255]},
+  "panel_overrides": {"mixer": {"radius": 8}}
+}
+```
+
+The [local settings API](guide.md) stores this object under `desktop.theme`. Read the complete desktop before replacing it. The optional `typography`, `semantic`, `components` and `panel_overrides` fields store overrides. Panel keys are stable IDs such as `mixer` or `custom.8`, independent of the display language.
 
 ## Customize shortcuts
 
