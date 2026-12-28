@@ -480,6 +480,41 @@ mod tests {
         project.meter.0 = beats;
         project
     }
+
+    #[test]
+    fn grouped_meter_step_pages_use_project_bars_and_clip_relative_edits() {
+        let mut project = project(4);
+        project
+            .push_grouped_meter(
+                "odd".into(),
+                2,
+                (7, 8),
+                Grouping {
+                    groups: vec![2, 2, 3],
+                    accents: vec![],
+                },
+            )
+            .unwrap();
+        let mut clip = clip();
+        clip.start = 3.875;
+        clip.length = 7.25;
+        let mut page = Page::new(&clip);
+        let first = page.grid(&clip, &project);
+        assert_eq!(first.columns, 1);
+        assert_eq!(first.edit(0, 0, false)["action"], "delete");
+        assert_eq!(first.edit(1, 0, false)["start"], 0.);
+        assert_eq!(first.edit(1, 0, false)["length"], 0.125);
+        page.bar += 1;
+        let bridge = page.grid(&clip, &project);
+        assert_eq!(bridge.columns, 28);
+        assert_eq!(bridge.edit(1, 0, false)["start"], 0.125);
+        assert_eq!(bridge.grouping.accent_lengths(), [2, 2, 3]);
+        page.bar += 1;
+        let end = page.grid(&clip, &project);
+        assert_eq!(end.columns, 1);
+        assert_eq!(end.edit(1, 0, false)["start"], 7.125);
+        assert_eq!(end.edit(1, 0, false)["length"], 0.125);
+    }
     #[test]
     fn toggles_are_relative_to_clip_and_respect_odd_meters_and_triplets() {
         let clip = clip();

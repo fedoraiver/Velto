@@ -53,6 +53,17 @@ Use `client.getParameter(address, beat)` to read the curve value at a project be
 
 Use `client.convertTime({ bar: 2, beat_in_bar: 3 })` for a one-based bar and beat. You can instead pass a zero-based `beat`, `seconds` or `frame`. Supply `sample_rate` for frame conversion. The result includes quarter notes, tempo and meter at that position. A single `edit_time_map` transaction can change both tempo and meter. Read `project.time_map` from the preview before committing. The `midi_ports` field of `client.get()` lists locally approved ports and their connections.
 
+Use `client.editTimeMap(revision, options)` to set the initial signature and a change in one undo step. On a project with at least three bars and no change at bar 3, try the following. The groups in the first two bars start on beats 1, 3 and 5. The independent accents fall on 1, 4 and 6. From bar 3, accents follow the two groups of three.
+
+```js
+const { revision } = await client.get();
+await client.editTimeMap(revision, {
+  initial_meter: { meter: [7, 8], groups: [2, 2, 3], accents: [3, 2, 2] },
+  changes: [{ action: "add", id: "compound", bar: 3, meter: [6, 8], groups: [3, 3] }],
+});
+const { groups, accents } = await client.convertTime({ bar: 3 });
+```
+
 ```js
 const page = await client.query("notes", { limit: 1 });
 const [note] = page.items;

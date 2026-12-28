@@ -202,7 +202,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `apply` | `revision, source` | 校验并写入完整源码，也可用于修复首次加载时解析失败的文件 |
 | `replace` | `revision, from, to` | 按字面替换一处文本。`from` 必须非空且恰好出现一次 |
 | `set_tempo` | `revision, tempo` | 将工程初始速度设为 20–400 BPM 范围内的值 |
-| `edit_time_map` | `revision, changes` | 添加、修改或删除速度点和拍号变化，整批可一次撤销 |
+| `edit_time_map` | `revision, initial_meter?, changes?` | 替换初始拍号或编辑速度点与拍号变化，整批可一次撤销 |
 | `convert_time` | `beat?, seconds?, frame?, bar?, beat_in_bar?, sample_rate?, clip?, local_seconds?, source_seconds?, source_frame?` | 换算一个位置，不改变播放头或工程 |
 | `set_track` | `revision, track, mute?, solo?, gain?, pan?` | 按轨道 ID 提供至少一个混音参数。`mute` 和 `solo` 用布尔值，`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1 |
 | `get_parameter` | `address, beat?` | 返回 `revision`、参数描述 `parameter`、`beat` 和 `value`。只有轨道参数接受拍位置。 |
@@ -291,13 +291,21 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 
 ### 速度渐变与变拍号
 
+在播放控制中点击 **BPM** 旁的拍号。选择**初始拍号**可修改第 1 小节的拍号，选择**从此小节起**则从打开对话框时所在的小节开始变拍。该小节已有的拍号变化会保留原 ID。在工程终点打开时，目标为最后一小节。窗口较窄时，可在**更多控件**中找到拍号。
+
+以 7/8 拍为例，把分子设为 7，分母设为 8。在**节拍分组**中输入 `2+2+3`，标出第 1、3、5 拍。将**重音分组**留空可沿用这些重音，也可输入 `3+2+2`，将重音放在第 1、4、6 拍。每项须为正整数，每个列表的拍数之和都须等于分子。两栏均留空时，只有小节首拍带重音。点击**应用速度与拍号**。分组只影响标尺标记和节拍器重音，不移动音符，也不改变力度。
+
+MIDI 文件使用标准拍号消息保存各处的拍号。重音间隔固定且能用 MIDI 时钟字段表示时，Velto 会写入该间隔，否则每个分母单位对应一次节拍器点击。Velto 的音序器专用消息可在重新导入时还原两个列表。其他编辑器可能丢弃该消息。缺少它时，若每次点击跨越多个整拍且能均分小节，Velto 会据此推断等长分组。
+
+文件头可写作 `meter 7/8 groups 2+2+3 accents 3+2+2`。拍号变化同样支持这两个选项，例如 `meter_point bridge 5 7/8 groups 2+2+3`。编排、钢琴卷帘、内嵌曲线和步进分页都跟随工程小节。片段可以在小节中途开始或结束，编辑音符时仍使用相对片段起点的偏移量。
+
 打开**播放控制 → 速度与拍号**。图中横轴以四分音符计，曲线显示已保存的速度，竖线标出拍号变化和播放头的位置。点击**+ 速度点**，设置目标 BPM、小节和拍位。勾选**线性渐变**可逐渐到达目标速度，留空则在该位置立即切换。点击**+ 拍号变化**选择小节和拍号。点击**应用速度与拍号**提交草稿，整批修改可一次撤销。可编辑的 BPM 和点拍测速仍设置初始速度。第二个 BPM 读数显示播放头处的速度。
 
 在至少有四小节、初始速度为 120 BPM、文件头拍号为 4/4 的工程中，试着加入以下顶层命令。
 
 ```text
 tempo_point rise 2:1 180 linear
-meter_point compound 3 6/8
+meter_point compound 3 6/8 groups 3+3
 tempo_point return 4:1 120 step
 ```
 
@@ -306,7 +314,8 @@ tempo_point return 4:1 120 step
 - **位置。** 拍号变化从第 2 至第 `bars` 小节的首拍生效。速度点必须晚于 `1:1`，最晚可到末小节之后的第 1 拍。两种点共用唯一 ID，合计最多 16,384 个，每个位置每种点最多一个。段落、速度点和片段起点都保留文本中的小节位置。如果修改拍号导致拍位失效或片段超出工程末尾，整次修改会失败。
 - **音型。** 可复用音型始终按文件头的拍号分子划分局部小节，音符和重复段的拍数保持不变。每个放置位置的实际拍长由当时生效的拍号分母决定。`edit_clip` 的 `bars` 从片段起点所在小节开始，累加连续几个工程小节的拍数。可用 `length` 精确指定拍数。
 - **换算。** 换算工程位置时，调用 `convert_time` 并从 `beat`、`seconds`、`frame`、`bar` 中选一项。仅 `bar` 可搭配 `beat_in_bar`（默认为 1）。拍数、秒数、采样帧和四分音符的偏移量均从 0 开始。响应包含所有位置以及 `revision`、`sample_rate`、`quarter`、`tempo` 和 `meter`。采样率默认为 48000 Hz，可选 1–768000 Hz，且工程必须至少有一帧。绝对位置四舍五入到最近的采样帧。整拍和速度点对应的帧反向换算时落在该边界上，包括精确的工程终点。其余帧的秒数等于帧序号除以采样率。负数、非有限值和越界位置均无效。
-- **编辑。** 每次提交 1–16,384 项修改，ID 不得重复。`add` 需要 `bar` 以及 `meter` 或 `tempo`，速度点还接受 `beat_in_bar` 和 `curve`（默认为 `step`）。使用 `update` 时传入 ID 和要修改的字段，使用 `delete` 时只需指定 ID。引擎检查整批修改后的结果，允许同时移动速度点和修改所在小节的拍号。请求失败或文本未改变时不增加撤销记录。
+- **编辑。** 将 `initial_meter` 设为 `{"meter":[7,8],"groups":[2,2,3],"accents":[3,2,2]}` 即可替换文件头的拍号和分组。可单独提交这个字段，也可在 `changes` 中提交 1–16,384 项 ID 各异的修改，或同时提交两者。`add` 需要 `bar` 以及 `meter` 或 `tempo`，速度点还接受 `beat_in_bar` 和 `curve`（默认为 `step`）。使用 `update` 时传入 ID 和要修改的字段，使用 `delete` 时只需指定 ID。引擎检查整批修改后的结果，允许同时移动速度点和修改所在小节的拍号。请求失败或文本未改变时不增加撤销记录。
+- **分组。** 拍号变化和文件头都接受可选的 `groups` 和 `accents` 数组。更新变化点时，省略的字段保留原值，传入 `[]` 可清空对应列表。可在 `project.time_map.initial_grouping` 和 `project.time_map.meters` 各项中读取保存的列表。`convert_time` 响应包含指定位置的 `groups` 和实际生效的 `accents`。
 - **脚本。** 有 `project.read` 权限时，可读取 `ctx.project.time_map`，并用 `ctx.convert_time(bar=3)` 按调用时的工程版本换算。时间换算和事件分页读取每个任务合计最多 64 次。有 `project.write` 权限时，可在事务中调用 `tx.edit("edit_time_map", changes=changes)`。
 
 CLI 和 MCP 使用相同的参数。例如，可以在尚未加入上述命令的四小节工程副本上运行以下命令。
@@ -315,7 +324,7 @@ CLI 和 MCP 使用相同的参数。例如，可以在尚未加入上述命令�
 $revision = (& $velto get | ConvertFrom-Json).result.revision
 @{ revision = $revision; changes = @(
     @{ action = 'add'; id = 'rise'; bar = 2; tempo = 180; curve = 'linear' }
-    @{ action = 'add'; id = 'compound'; bar = 3; meter = @(6,8) }
+    @{ action = 'add'; id = 'compound'; bar = 3; meter = @(6,8); groups = @(3,3) }
     @{ action = 'add'; id = 'return'; bar = 4; tempo = 120 }
 ) } | ConvertTo-Json -Depth 5 -Compress | & $velto edit_time_map -
 '{"bar":4,"sample_rate":44100}' | & $velto convert_time -

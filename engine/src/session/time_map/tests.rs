@@ -113,6 +113,109 @@ fn edit(s: &mut Session, changes: Value) -> Outcome<Value> {
 }
 
 #[test]
+fn grouped_meter_preview_commit_and_undo_preserve_header_comments_and_points() {
+    let (_dir, mut s) = session();
+    let original = s
+        .doc
+        .source
+        .replace("meter 4/4", "  meter\t4/4  // first")
+        .replace("six 2 6/8", "six 2 6/8  // bridge");
+    fs::write(&s.path, &original).unwrap();
+    s.external(Ok(original.clone()));
+    let rev = s.doc.revision;
+    let initial = json!({"meter":[7,8],"groups":[2,2,3],"accents":[3,2,2]});
+    let operation = json!({"op":"edit_time_map","initial_meter":initial,
+        "changes":[{"action":"update","id":"six","groups":[3,3]}]});
+    let mut batch = json!({"op":"preview_transaction","revision":rev,"edits":[operation]});
+    let preview = run(&mut s, batch.clone()).unwrap();
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), original);
+    let expected = original
+        .replace("4/4", "7/8 groups 2+2+3 accents 3+2+2")
+        .replace("6/8", "6/8 groups 3+3");
+    assert_eq!(preview["source"], expected);
+    batch["op"] = "transaction".into();
+    run(&mut s, batch).unwrap();
+    assert_eq!(s.doc.source, expected);
+    assert_eq!(s.undo.len(), 1);
+    assert_eq!(s.doc.revision, rev + 1);
+    let one = run(
+        &mut s,
+        json!({"op":"convert_time","bar":1,"beat_in_bar":7.5}),
+    )
+    .unwrap();
+    assert_eq!(one["groups"], json!([2, 2, 3]));
+    assert_eq!(one["accents"], json!([3, 2, 2]));
+    let two = run(&mut s, json!({"op":"convert_time","bar":2})).unwrap();
+    assert_eq!(two["beat"], 7.);
+    assert_eq!(two["quarter"], 3.5);
+    assert_eq!(two["accents"], json!([3, 3]));
+    assert_eq!(s.project().unwrap().tracks[0].clips[0].start, 13.5);
+    run(
+        &mut s,
+        json!({"op":"edit_time_map","revision":rev+1,"initial_meter":initial}),
+    )
+    .unwrap();
+    assert_eq!(s.doc.revision, rev + 1);
+    assert_eq!(
+        run(
+            &mut s,
+            json!({"op":"edit_time_map","revision":rev,"initial_meter":initial})
+        )
+        .unwrap_err()
+        .0,
+        "conflict"
+    );
+    s.execute(Command::Undo { revision: rev + 1 }).unwrap();
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), original);
+    assert!(s.undo.is_empty());
+}
+
+#[test]
+fn grouped_meter_rejects_invalid_beats_grouping_and_external_conflicts() {
+    let (_dir, mut s) = session();
+    let rev = s.doc.revision;
+    let original = s.doc.source.clone();
+    for initial in [
+        json!({"meter":[3,4]}), // The existing pattern uses beat 4.
+        json!({"meter":[7,3]}),
+        json!({"meter":[7,8],"groups":[2,2,2]}),
+        json!({"meter":[7,8],"accents":[0,7]}),
+        json!({"meter":[7,8],"groups":[2,2,3],"accents":[4,4]}),
+    ] {
+        let result = run(
+            &mut s,
+            json!({"op":"edit_time_map","revision":rev,"initial_meter":initial}),
+        );
+        assert!(result.is_err(), "{initial}");
+    }
+    for change in [
+        json!({"id":"rise","action":"update","groups":[2,2]}),
+        json!({"id":"six","action":"delete","accents":[]}),
+        json!({"id":"six","action":"update","groups":[3,2]}),
+        json!({"id":"six","action":"update","accents":[1,0,5]}),
+    ] {
+        assert!(edit(&mut s, json!([change])).is_err());
+    }
+    for option in [
+        "groups 4 groups 4",
+        "groups 1++3",
+        "accents 4+0",
+        "groups 3+2",
+        "groups",
+    ] {
+        assert!(format::parse(&original.replace("4/4", &format!("4/4 {option}"))).is_err());
+    }
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), original);
+    let external = format!("{original}\r\n// edited");
+    fs::write(&s.path, &external).unwrap();
+    let change = json!({"op":"edit_time_map","revision":rev,"initial_meter":{"meter":[7,8]}});
+    assert_eq!(run(&mut s, change).unwrap_err().0, "conflict");
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), external);
+    assert_eq!(s.doc.revision, rev);
+    assert!(s.undo.is_empty());
+}
+
+#[test]
 fn linear_quarter_tempo_crosses_a_denominator_change() {
     let p = format::parse(SOURCE).unwrap();
     assert_eq!(p.beats(), 25.);
