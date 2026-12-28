@@ -2,6 +2,7 @@
 mod headers;
 mod marquee;
 mod piano;
+mod previews;
 #[cfg(test)]
 pub(crate) mod tests;
 mod timeline;
@@ -44,6 +45,7 @@ impl Default for Gestures {
 
 #[derive(Default)]
 pub struct Canvas {
+    pub display_beat: Option<f64>,
     pub tool: Tool,
     pub curve_ruler: Option<crate::curves::Ruler>,
     pub gestures: Gestures,
@@ -53,6 +55,7 @@ pub struct Canvas {
     hovered_panel: &'static str,
     zoom_factor: f32,
     tracks: View,
+    previews: previews::Previews,
     roll: View,
     piano_focus: bool,
     opened: Option<(String, String)>,
@@ -114,6 +117,10 @@ fn track_color(track: &Track) -> Color32 {
 }
 
 impl Canvas {
+    pub fn clear_previews(&mut self) {
+        self.previews = Default::default();
+    }
+
     pub(crate) fn media_targets<'a>(
         &'a self,
         doc: &'a Document,
@@ -302,7 +309,7 @@ impl Canvas {
             })
             .inner?;
         self.curve_ruler = Some(t.curve_ruler(None));
-        draw_tracks(&t, project, status, theme, zh);
+        draw_tracks(&t, project, status, theme, zh, &mut self.previews);
         if self
             .marquee
             .as_ref()
@@ -556,7 +563,7 @@ impl Canvas {
                 });
             }
         }
-        t.playhead(status.beat, theme);
+        t.playhead(self.display_beat.unwrap_or(status.beat), theme);
         result
     }
 }
@@ -638,7 +645,14 @@ fn hit<'a>(t: &Timeline, project: &'a Project, pos: Pos2) -> Hit<'a> {
     Hit::Space(track)
 }
 
-fn draw_tracks(t: &Timeline, project: &Project, status: &Status, theme: &Theme, zh: bool) {
+fn draw_tracks(
+    t: &Timeline,
+    project: &Project,
+    status: &Status,
+    theme: &Theme,
+    zh: bool,
+    previews: &mut previews::Previews,
+) {
     let left = t.view.left();
     let top = t.view.top();
     let header = Rect::from_min_max(t.view.min, t.body.min);
@@ -676,7 +690,9 @@ fn draw_tracks(t: &Timeline, project: &Project, status: &Status, theme: &Theme, 
         t.p.with_clip_rect(Rect::from_min_max(pos2(left, t.body.top()), t.view.max));
     let grid = t.p.with_clip_rect(t.body);
     let audibility = project.audibility();
-    for (index, track) in project.tracks.iter().enumerate() {
+    let first = t.row_at(t.body.top());
+    let last = t.row_at(t.body.bottom()).saturating_add(1);
+    for (index, track) in project.tracks.iter().enumerate().take(last).skip(first) {
         let y = t.y(index);
         if y + t.row <= t.body.top() || y >= t.body.bottom() {
             continue;
@@ -702,7 +718,7 @@ fn draw_tracks(t: &Timeline, project: &Project, status: &Status, theme: &Theme, 
         };
         for clip in &track.clips {
             let r = clip_rect(t, index, clip.start, clip.length);
-            if !r.intersects(t.body) {
+            if !r.intersects(grid.clip_rect()) {
                 continue;
             }
             let focused = selected && status.clip.as_ref() == Some(&clip.id);
@@ -791,24 +807,12 @@ fn draw_tracks(t: &Timeline, project: &Project, status: &Status, theme: &Theme, 
             if r.width() < 8. || clip.notes.is_empty() {
                 continue;
             }
-            let inner = clip_content(r);
-            let preview = grid.with_clip_rect(inner);
-            let lo = clip.notes.iter().map(|n| n.midi).min().unwrap();
-            let hi = clip.notes.iter().map(|n| n.midi).max().unwrap();
-            let step = ((inner.height() - 2.) / (hi - lo).max(1) as f32).min(4.);
-            for note in &clip.notes {
-                let x = t.x(clip.start + note.start);
-                let y =
-                    inner.center().y + ((hi as f32 + lo as f32) * 0.5 - note.midi as f32) * step;
-                let w = (note.length as f32 * t.scale - 1.).max(2.);
-                if x + w >= t.body.left() && x <= t.body.right() {
-                    preview.rect_filled(
-                        Rect::from_min_size(pos2(x.max(inner.left()), y - 1.), vec2(w, 2.)),
-                        1,
-                        ink.gamma_multiply(if audible { 0.88 } else { 0.4 }),
-                    );
-                }
-            }
+            previews.draw(
+                t,
+                clip,
+                clip_content(r),
+                ink.gamma_multiply(if audible { 0.88 } else { 0.4 }),
+            );
         }
     }
 }

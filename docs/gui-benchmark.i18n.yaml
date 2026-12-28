@@ -5,8 +5,8 @@
   en: cf30563b54523cb2
   zh: 367bb66db483f712
 /headless-studio-checks-and-frame-timings/inspect-the-synthetic-frames:
-  en: 372d9522297d00cd
-  zh: 0769379b02d60aba
+  en: 6428776b8e772992
+  zh: 91c16af86b43b9b0
 /headless-studio-checks-and-frame-timings/measure-the-three-gestures:
   en: 8e851cc316709ef0
   zh: 1d0edde97af0d163
@@ -16,3 +16,6 @@
 /headless-studio-checks-and-frame-timings/initial-baseline:
   en: 2af9f36ca2d76401
   zh: 542bd15381e3d629
+/headless-studio-checks-and-frame-timings/dense-arrangement-thumbnails:
+  en: a31714d934c53f56
+  zh: 0fdbefb69acedcb3

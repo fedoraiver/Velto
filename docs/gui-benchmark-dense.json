@@ -1,0 +1,1226 @@
+{
+  "method": {
+    "version": 1,
+    "unit": "ns/frame",
+    "input_hz": 60,
+    "gpu_measured": false,
+    "driver_sha256": [
+      "1396bed33f4ec619ba762947d290c74957b1441e52815203ec85690ce23b196b",
+      "12587a816e3070dbec38e300b897c3c088a647c1639ef147fa1b81a588ef55d2"
+    ],
+    "warmups": 10,
+    "samples": 51,
+    "profile": {
+      "opt_level": "0",
+      "debuginfo": 0,
+      "debug_assertions": true,
+      "overflow_checks": true,
+      "test": true
+    }
+  },
+  "run": {
+    "utc": "2026-12-28T03:39:08+00:00",
+    "commit": "77fd5f5e6fc9f3953b23de2f9eef5dc174a24f1c",
+    "dirty": true,
+    "conditions": "Concurrent builds, single Cargo job, isolated Windows worktree"
+  },
+  "environment": {
+    "os": "Windows-10-10.0.26300-SP0",
+    "arch": "AMD64",
+    "cpu": "Intel64 Family 6 Model 191 Stepping 2, GenuineIntel",
+    "logical_cpus": 16,
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "profile": "test"
+  },
+  "snapshots": {
+    "en/1360x850@1": {
+      "accesskit_nodes": 200,
+      "buttons": 44,
+      "glyphs_available": true,
+      "labels": {
+        "Arrangement": {
+          "max": {
+            "x": 333.703125,
+            "y": 103.0
+          },
+          "min": {
+            "x": 256.296875,
+            "y": 88.0
+          }
+        },
+        "File": {
+          "max": {
+            "x": 111.796875,
+            "y": 24.5
+          },
+          "min": {
+            "x": 91.515625,
+            "y": 9.5
+          }
+        },
+        "Piano roll": {
+          "max": {
+            "x": 310.6875,
+            "y": 523.0
+          },
+          "min": {
+            "x": 256.3125,
+            "y": 508.0
+          }
+        }
+      },
+      "mesh_hash": "8553a7a25c8db224",
+      "pixels_per_point": 1.0,
+      "primitives": 522,
+      "size_pt": {
+        "x": 1360.0,
+        "y": 850.0
+      },
+      "unnamed_button_bounds": [],
+      "unnamed_buttons": 0
+    },
+    "en/1360x850@1.25": {
+      "accesskit_nodes": 200,
+      "buttons": 44,
+      "glyphs_available": true,
+      "labels": {
+        "Arrangement": {
+          "max": {
+            "x": 333.515625,
+            "y": 103.3125
+          },
+          "min": {
+            "x": 256.109375,
+            "y": 88.125
+          }
+        },
+        "File": {
+          "max": {
+            "x": 111.796875,
+            "y": 24.59375
+          },
+          "min": {
+            "x": 91.515625,
+            "y": 9.40625
+          }
+        },
+        "Piano roll": {
+          "max": {
+            "x": 310.5,
+            "y": 522.90625
+          },
+          "min": {
+            "x": 256.125,
+            "y": 507.71875
+          }
+        }
+      },
+      "mesh_hash": "4ea2bc8c46cfd881",
+      "pixels_per_point": 1.25,
+      "primitives": 522,
+      "size_pt": {
+        "x": 1360.0,
+        "y": 850.0
+      },
+      "unnamed_button_bounds": [],
+      "unnamed_buttons": 0
+    },
+    "en/1360x850@2": {
+      "accesskit_nodes": 200,
+      "buttons": 44,
+      "glyphs_available": true,
+      "labels": {
+        "Arrangement": {
+          "max": {
+            "x": 333.703125,
+            "y": 103.0
+          },
+          "min": {
+            "x": 256.296875,
+            "y": 88.0
+          }
+        },
+        "File": {
+          "max": {
+            "x": 111.796875,
+            "y": 24.5
+          },
+          "min": {
+            "x": 91.515625,
+            "y": 9.5
+          }
+        },
+        "Piano roll": {
+          "max": {
+            "x": 310.6875,
+            "y": 523.0
+          },
+          "min": {
+            "x": 256.3125,
+            "y": 508.0
+          }
+        }
+      },
+      "mesh_hash": "c7ab0f72dc441a68",
+      "pixels_per_point": 2.0,
+      "primitives": 522,
+      "size_pt": {
+        "x": 1360.0,
+        "y": 850.0
+      },
+      "unnamed_button_bounds": [],
+      "unnamed_buttons": 0
+    },
+    "en/1920x1080@2": {
+      "accesskit_nodes": 210,
+      "buttons": 44,
+      "glyphs_available": true,
+      "labels": {
+        "Arrangement": {
+          "max": {
+            "x": 431.703125,
+            "y": 103.0
+          },
+          "min": {
+            "x": 354.296875,
+            "y": 88.0
+          }
+        },
+        "File": {
+          "max": {
+            "x": 111.796875,
+            "y": 24.5
+          },
+          "min": {
+            "x": 91.515625,
+            "y": 9.5
+          }
+        },
+        "Piano roll": {
+          "max": {
+            "x": 408.6875,
+            "y": 651.5
+          },
+          "min": {
+            "x": 354.3125,
+            "y": 636.5
+          }
+        }
+      },
+      "mesh_hash": "a284f643e074bdf2",
+      "pixels_per_point": 2.0,
+      "primitives": 638,
+      "size_pt": {
+        "x": 1920.0,
+        "y": 1080.0
+      },
+      "unnamed_button_bounds": [],
+      "unnamed_buttons": 0
+    },
+    "en/780x540@1": {
+      "accesskit_nodes": 177,
+      "buttons": 42,
+      "glyphs_available": true,
+      "labels": {
+        "Arrangement": {
+          "max": {
+            "x": 245.703125,
+            "y": 103.0
+          },
+          "min": {
+            "x": 168.296875,
+            "y": 88.0
+          }
+        },
+        "File": {
+          "max": {
+            "x": 111.796875,
+            "y": 24.5
+          },
+          "min": {
+            "x": 91.515625,
+            "y": 9.5
+          }
+        },
+        "Piano roll": {
+          "max": {
+            "x": 222.6875,
+            "y": 349.0
+          },
+          "min": {
+            "x": 168.3125,
+            "y": 334.0
+          }
+        }
+      },
+      "mesh_hash": "f2c14d0492c2e239",
+      "pixels_per_point": 1.0,
+      "primitives": 327,
+      "size_pt": {
+        "x": 780.0,
+        "y": 540.0
+      },
+      "unnamed_button_bounds": [],
+      "unnamed_buttons": 0
+    },
+    "en/detached": {
+      "accesskit_nodes": 15,
+      "buttons": 4,
+      "glyphs_available": true,
+      "labels": {
+        "Always on top": {
+          "max": {
+            "x": 232.0625,
+            "y": 19.5
+          },
+          "min": {
+            "x": 150.9375,
+            "y": 4.5
+          }
+        },
+        "C4": {
+          "max": {
+            "x": 55.0,
+            "y": 209.97998046875
+          },
+          "min": {
+            "x": 42.09375,
+            "y": 197.47998046875
+          }
+        },
+        "Dock": {
+          "max": {
+            "x": 100.046875,
+            "y": 19.5
+          },
+          "min": {
+            "x": 70.953125,
+            "y": 4.5
+          }
+        }
+      },
+      "mesh_hash": "22eff9f371e20e54",
+      "pixels_per_point": 2.0,
+      "primitives": 213,
+      "restored_pinned": true,
+      "restored_position_pt": {
+        "x": -720.0,
+        "y": 60.0
+      },
+      "size_pt": {
+        "x": 640.0,
+        "y": 420.0
+      },
+      "unnamed_button_bounds": [],
+      "unnamed_buttons": 0
+    },
+    "zh-CN/1360x850@1": {
+      "accesskit_nodes": 200,
+      "buttons": 44,
+      "glyphs_available": true,
+      "labels": {
+        "\u6587\u4ef6": {
+          "max": {
+            "x": 117.15625,
+            "y": 24.5
+          },
+          "min": {
+            "x": 91.15625,
+            "y": 9.5
+          }
+        },
+        "\u7f16\u6392": {
+          "max": {
+            "x": 282.0,
+            "y": 103.0
+          },
+          "min": {
+            "x": 256.0,
+            "y": 88.0
+          }
+        },
+        "\u94a2\u7434\u5377\u5e18": {
+          "max": {
+            "x": 308.0,
+            "y": 523.0
+          },
+          "min": {
+            "x": 256.0,
+            "y": 508.0
+          }
+        }
+      },
+      "mesh_hash": "c966b094621d6e48",
+      "pixels_per_point": 1.0,
+      "primitives": 522,
+      "size_pt": {
+        "x": 1360.0,
+        "y": 850.0
+      },
+      "unnamed_button_bounds": [],
+      "unnamed_buttons": 0
+    },
+    "zh-CN/1360x850@1.25": {
+      "accesskit_nodes": 200,
+      "buttons": 44,
+      "glyphs_available": true,
+      "labels": {
+        "\u6587\u4ef6": {
+          "max": {
+            "x": 117.15625,
+            "y": 24.59375
+          },
+          "min": {
+            "x": 91.15625,
+            "y": 9.40625
+          }
+        },
+        "\u7f16\u6392": {
+          "max": {
+            "x": 281.8125,
+            "y": 103.3125
+          },
+          "min": {
+            "x": 255.8125,
+            "y": 88.125
+          }
+        },
+        "\u94a2\u7434\u5377\u5e18": {
+          "max": {
+            "x": 307.8125,
+            "y": 522.90625
+          },
+          "min": {
+            "x": 255.8125,
+            "y": 507.71875
+          }
+        }
+      },
+      "mesh_hash": "c8c4a8153c89f1be",
+      "pixels_per_point": 1.25,
+      "primitives": 522,
+      "size_pt": {
+        "x": 1360.0,
+        "y": 850.0
+      },
+      "unnamed_button_bounds": [],
+      "unnamed_buttons": 0
+    },
+    "zh-CN/1360x850@2": {
+      "accesskit_nodes": 200,
+      "buttons": 44,
+      "glyphs_available": true,
+      "labels": {
+        "\u6587\u4ef6": {
+          "max": {
+            "x": 117.15625,
+            "y": 24.5
+          },
+          "min": {
+            "x": 91.15625,
+            "y": 9.5
+          }
+        },
+        "\u7f16\u6392": {
+          "max": {
+            "x": 282.0,
+            "y": 103.0
+          },
+          "min": {
+            "x": 256.0,
+            "y": 88.0
+          }
+        },
+        "\u94a2\u7434\u5377\u5e18": {
+          "max": {
+            "x": 308.0,
+            "y": 523.0
+          },
+          "min": {
+            "x": 256.0,
+            "y": 508.0
+          }
+        }
+      },
+      "mesh_hash": "87b43c8579f2376a",
+      "pixels_per_point": 2.0,
+      "primitives": 522,
+      "size_pt": {
+        "x": 1360.0,
+        "y": 850.0
+      },
+      "unnamed_button_bounds": [],
+      "unnamed_buttons": 0
+    },
+    "zh-CN/1920x1080@2": {
+      "accesskit_nodes": 210,
+      "buttons": 44,
+      "glyphs_available": true,
+      "labels": {
+        "\u6587\u4ef6": {
+          "max": {
+            "x": 117.15625,
+            "y": 24.5
+          },
+          "min": {
+            "x": 91.15625,
+            "y": 9.5
+          }
+        },
+        "\u7f16\u6392": {
+          "max": {
+            "x": 380.0,
+            "y": 103.0
+          },
+          "min": {
+            "x": 354.0,
+            "y": 88.0
+          }
+        },
+        "\u94a2\u7434\u5377\u5e18": {
+          "max": {
+            "x": 406.0,
+            "y": 651.5
+          },
+          "min": {
+            "x": 354.0,
+            "y": 636.5
+          }
+        }
+      },
+      "mesh_hash": "9938db9d4ce3e796",
+      "pixels_per_point": 2.0,
+      "primitives": 638,
+      "size_pt": {
+        "x": 1920.0,
+        "y": 1080.0
+      },
+      "unnamed_button_bounds": [],
+      "unnamed_buttons": 0
+    },
+    "zh-CN/780x540@1": {
+      "accesskit_nodes": 177,
+      "buttons": 42,
+      "glyphs_available": true,
+      "labels": {
+        "\u6587\u4ef6": {
+          "max": {
+            "x": 117.15625,
+            "y": 24.5
+          },
+          "min": {
+            "x": 91.15625,
+            "y": 9.5
+          }
+        },
+        "\u7f16\u6392": {
+          "max": {
+            "x": 194.0,
+            "y": 103.0
+          },
+          "min": {
+            "x": 168.0,
+            "y": 88.0
+          }
+        },
+        "\u94a2\u7434\u5377\u5e18": {
+          "max": {
+            "x": 220.0,
+            "y": 349.0
+          },
+          "min": {
+            "x": 168.0,
+            "y": 334.0
+          }
+        }
+      },
+      "mesh_hash": "ecd31a49a1d9fe03",
+      "pixels_per_point": 1.0,
+      "primitives": 327,
+      "size_pt": {
+        "x": 780.0,
+        "y": 540.0
+      },
+      "unnamed_button_bounds": [],
+      "unnamed_buttons": 0
+    },
+    "zh-CN/detached": {
+      "accesskit_nodes": 15,
+      "buttons": 4,
+      "glyphs_available": true,
+      "labels": {
+        "C4": {
+          "max": {
+            "x": 55.0,
+            "y": 209.97998046875
+          },
+          "min": {
+            "x": 42.09375,
+            "y": 197.47998046875
+          }
+        },
+        "\u505c\u9760": {
+          "max": {
+            "x": 79.0,
+            "y": 19.5
+          },
+          "min": {
+            "x": 53.0,
+            "y": 4.5
+          }
+        },
+        "\u7a97\u53e3\u7f6e\u9876": {
+          "max": {
+            "x": 181.0,
+            "y": 19.5
+          },
+          "min": {
+            "x": 129.0,
+            "y": 4.5
+          }
+        }
+      },
+      "mesh_hash": "3d954268eae44d6e",
+      "pixels_per_point": 2.0,
+      "primitives": 213,
+      "restored_pinned": true,
+      "restored_position_pt": {
+        "x": -720.0,
+        "y": 60.0
+      },
+      "size_pt": {
+        "x": 640.0,
+        "y": 420.0
+      },
+      "unnamed_button_bounds": [],
+      "unnamed_buttons": 0
+    }
+  },
+  "cases": {
+    "arrangement/drag/ui": {
+      "scale": {
+        "clips_per_track": 12,
+        "dpi_scale": 1,
+        "height_pt": 850.0,
+        "locale": "en",
+        "notes_per_clip": 64,
+        "tracks": 24,
+        "width_pt": 1360.0
+      },
+      "batch": 1,
+      "batch_ns": [
+        8480500,
+        11039500,
+        12793900,
+        38632900,
+        49662600,
+        23487000,
+        35951500,
+        34235600,
+        42209400,
+        33830000,
+        36094100,
+        29856100,
+        20545400,
+        9131800,
+        8811300,
+        9343300,
+        24222300,
+        10603400,
+        12755500,
+        10852000,
+        10534300,
+        13760900,
+        14182600,
+        16144400,
+        24743000,
+        13835000,
+        20125300,
+        20347700,
+        17343700,
+        14444900,
+        11260300,
+        9698900,
+        9118600,
+        8131600,
+        11988400,
+        10857600,
+        8944500,
+        7838800,
+        9284400,
+        9054600,
+        8960600,
+        8068500,
+        9562500,
+        9674200,
+        9246900,
+        9449700,
+        9259400,
+        8732800,
+        7752000,
+        9065000,
+        9034400
+      ],
+      "median_ns": 10857600.0,
+      "p95_ns": 38632900.0
+    },
+    "arrangement/drag/tessellation": {
+      "scale": {
+        "clips_per_track": 12,
+        "dpi_scale": 1,
+        "height_pt": 850.0,
+        "locale": "en",
+        "notes_per_clip": 64,
+        "tracks": 24,
+        "width_pt": 1360.0
+      },
+      "batch": 1,
+      "batch_ns": [
+        4808100,
+        7736500,
+        14599800,
+        14459200,
+        21822000,
+        23517300,
+        43277500,
+        37987100,
+        27230400,
+        38532300,
+        5235600,
+        11804400,
+        6453100,
+        6749900,
+        5926800,
+        6232900,
+        12895400,
+        7545300,
+        6325100,
+        9540100,
+        5861600,
+        7379900,
+        9749600,
+        8269900,
+        12763300,
+        8283700,
+        9749000,
+        7467600,
+        7103000,
+        6253000,
+        7393200,
+        6811500,
+        5061500,
+        5053300,
+        5479800,
+        5569100,
+        4579800,
+        5375000,
+        4423500,
+        5514000,
+        5418100,
+        5545500,
+        5650800,
+        5454700,
+        6421300,
+        5742700,
+        4990800,
+        5421800,
+        5200000,
+        5822300,
+        5714000
+      ],
+      "median_ns": 6421300.0,
+      "p95_ns": 37987100.0
+    },
+    "arrangement/scroll/ui": {
+      "scale": {
+        "clips_per_track": 12,
+        "dpi_scale": 1,
+        "height_pt": 850.0,
+        "locale": "en",
+        "notes_per_clip": 64,
+        "tracks": 24,
+        "width_pt": 1360.0
+      },
+      "batch": 1,
+      "batch_ns": [
+        10323100,
+        7730800,
+        12497000,
+        7892400,
+        7778900,
+        12714700,
+        10088300,
+        11019100,
+        8608500,
+        12600800,
+        8004400,
+        12319600,
+        9456300,
+        9875400,
+        10397400,
+        13097700,
+        10921200,
+        13049800,
+        7547100,
+        13330300,
+        8729400,
+        8656200,
+        12191400,
+        8864100,
+        10177100,
+        12636200,
+        9756900,
+        21658800,
+        10005900,
+        12666600,
+        9350000,
+        12296200,
+        9293600,
+        10315800,
+        10704400,
+        11058500,
+        9373800,
+        13809600,
+        10619200,
+        12152800,
+        9298400,
+        7797600,
+        11783600,
+        8698300,
+        9814300,
+        12355300,
+        9898200,
+        11363100,
+        9699500,
+        10778200,
+        9603800
+      ],
+      "median_ns": 10315800.0,
+      "p95_ns": 13330300.0
+    },
+    "arrangement/scroll/tessellation": {
+      "scale": {
+        "clips_per_track": 12,
+        "dpi_scale": 1,
+        "height_pt": 850.0,
+        "locale": "en",
+        "notes_per_clip": 64,
+        "tracks": 24,
+        "width_pt": 1360.0
+      },
+      "batch": 1,
+      "batch_ns": [
+        4901200,
+        5633300,
+        5786300,
+        4689200,
+        6063200,
+        5207300,
+        4810100,
+        5303500,
+        5121600,
+        5678900,
+        5790100,
+        6497800,
+        5785800,
+        5712900,
+        5538600,
+        5730500,
+        5823800,
+        6397300,
+        5148200,
+        5965600,
+        5885100,
+        5724400,
+        5866100,
+        5830600,
+        6114900,
+        5833600,
+        5885400,
+        5730900,
+        5277100,
+        5589700,
+        5878900,
+        5725100,
+        5854000,
+        6230800,
+        5483700,
+        5867800,
+        5670500,
+        6174600,
+        6379800,
+        5549800,
+        5082700,
+        4950800,
+        5368900,
+        6667000,
+        5439500,
+        6115300,
+        5346600,
+        6445800,
+        6545800,
+        6799900,
+        5838500
+      ],
+      "median_ns": 5785800.0,
+      "p95_ns": 6545800.0
+    },
+    "piano/zoom/ui": {
+      "scale": {
+        "clips_per_track": 12,
+        "dpi_scale": 1,
+        "height_pt": 850.0,
+        "locale": "en",
+        "notes_per_clip": 64,
+        "tracks": 24,
+        "width_pt": 1360.0
+      },
+      "batch": 1,
+      "batch_ns": [
+        7509100,
+        7421700,
+        8259500,
+        8007900,
+        7862000,
+        7945300,
+        10121700,
+        7496700,
+        9697600,
+        7496200,
+        8189100,
+        8074600,
+        8536700,
+        9051900,
+        8693100,
+        9386600,
+        8514900,
+        9034500,
+        7898000,
+        8247200,
+        8725900,
+        8701600,
+        10079900,
+        8625200,
+        8885200,
+        9369200,
+        9352400,
+        8721300,
+        10065400,
+        7611000,
+        9343500,
+        10144500,
+        8775700,
+        9201100,
+        8208100,
+        8930300,
+        8364900,
+        8907400,
+        10904000,
+        8975400,
+        9204100,
+        9365100,
+        9035700,
+        9077600,
+        8257700,
+        9158000,
+        9130800,
+        8868800,
+        11585100,
+        8627500,
+        9182700
+      ],
+      "median_ns": 8868800.0,
+      "p95_ns": 10144500.0
+    },
+    "piano/zoom/tessellation": {
+      "scale": {
+        "clips_per_track": 12,
+        "dpi_scale": 1,
+        "height_pt": 850.0,
+        "locale": "en",
+        "notes_per_clip": 64,
+        "tracks": 24,
+        "width_pt": 1360.0
+      },
+      "batch": 1,
+      "batch_ns": [
+        4536100,
+        4818400,
+        4519500,
+        4921800,
+        6826900,
+        5162900,
+        5432600,
+        4670800,
+        5334500,
+        4679400,
+        6086300,
+        6573600,
+        6233500,
+        4571200,
+        4986300,
+        5016000,
+        5031400,
+        5286000,
+        5027700,
+        5500000,
+        5366400,
+        4924400,
+        5315200,
+        5268700,
+        5517000,
+        5170200,
+        5275100,
+        6205700,
+        4906800,
+        5341600,
+        5549700,
+        5495500,
+        5513500,
+        4685100,
+        4938900,
+        4305500,
+        5185400,
+        5220900,
+        5458500,
+        4672800,
+        5064200,
+        5661500,
+        5293100,
+        5027200,
+        5188100,
+        5282900,
+        5205100,
+        5156100,
+        5529200,
+        5604700,
+        4705600
+      ],
+      "median_ns": 5205100.0,
+      "p95_ns": 6233500.0
+    }
+  },
+  "resources": {
+    "arrangement/drag": {
+      "shapes": {
+        "min": 1075,
+        "max": 1075
+      },
+      "primitives": {
+        "min": 523,
+        "max": 523
+      },
+      "vertices": {
+        "min": 41990,
+        "max": 41990
+      },
+      "indices": {
+        "min": 123117,
+        "max": 123117
+      },
+      "mesh_bytes": {
+        "min": 1365740,
+        "max": 1365740
+      },
+      "textures": {
+        "min": 2,
+        "max": 2
+      },
+      "texture_updates": {
+        "min": 0,
+        "max": 0
+      },
+      "texture_bytes": {
+        "min": 524288,
+        "max": 524288
+      }
+    },
+    "arrangement/scroll": {
+      "shapes": {
+        "min": 1067,
+        "max": 1089
+      },
+      "primitives": {
+        "min": 513,
+        "max": 535
+      },
+      "vertices": {
+        "min": 41714,
+        "max": 44966
+      },
+      "indices": {
+        "min": 121947,
+        "max": 128691
+      },
+      "mesh_bytes": {
+        "min": 1355412,
+        "max": 1443140
+      },
+      "textures": {
+        "min": 2,
+        "max": 2
+      },
+      "texture_updates": {
+        "min": 0,
+        "max": 0
+      },
+      "texture_bytes": {
+        "min": 524288,
+        "max": 524288
+      }
+    },
+    "piano/zoom": {
+      "shapes": {
+        "min": 929,
+        "max": 1070
+      },
+      "primitives": {
+        "min": 443,
+        "max": 522
+      },
+      "vertices": {
+        "min": 39600,
+        "max": 41762
+      },
+      "indices": {
+        "min": 113520,
+        "max": 122151
+      },
+      "mesh_bytes": {
+        "min": 1274432,
+        "max": 1357252
+      },
+      "textures": {
+        "min": 2,
+        "max": 2
+      },
+      "texture_updates": {
+        "min": 0,
+        "max": 0
+      },
+      "texture_bytes": {
+        "min": 524288,
+        "max": 524288
+      }
+    }
+  },
+  "comparison": {
+    "run": {
+      "utc": "2026-12-28T03:38:08+00:00",
+      "commit": "77fd5f5e6fc9f3953b23de2f9eef5dc174a24f1c",
+      "dirty": true,
+      "conditions": "Concurrent builds, single Cargo job, isolated Windows worktree"
+    },
+    "environment": {
+      "os": "Windows-10-10.0.26300-SP0",
+      "arch": "AMD64",
+      "cpu": "Intel64 Family 6 Model 191 Stepping 2, GenuineIntel",
+      "logical_cpus": 16,
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+      "profile": "test"
+    },
+    "environment_changed": false,
+    "cases": {
+      "arrangement/drag/ui": {
+        "baseline": {
+          "median_ns": 14018000.0,
+          "p95_ns": 26945900.0
+        },
+        "median_pct": -22.54529890141247,
+        "p95_pct": 43.37209000256068
+      },
+      "arrangement/drag/tessellation": {
+        "baseline": {
+          "median_ns": 14102400.0,
+          "p95_ns": 21525100.0
+        },
+        "median_pct": -54.46661561152711,
+        "p95_pct": 76.47815805733771
+      },
+      "arrangement/scroll/ui": {
+        "baseline": {
+          "median_ns": 14927000.0,
+          "p95_ns": 30714300.0
+        },
+        "median_pct": -30.891672807663962,
+        "p95_pct": -56.59904344230537
+      },
+      "arrangement/scroll/tessellation": {
+        "baseline": {
+          "median_ns": 13551800.0,
+          "p95_ns": 25263100.0
+        },
+        "median_pct": -57.306040525981786,
+        "p95_pct": -74.08948228839691
+      },
+      "piano/zoom/ui": {
+        "baseline": {
+          "median_ns": 10756900.0,
+          "p95_ns": 11981300.0
+        },
+        "median_pct": -17.552454703492636,
+        "p95_pct": -15.330556784322235
+      },
+      "piano/zoom/tessellation": {
+        "baseline": {
+          "median_ns": 10000000.0,
+          "p95_ns": 11152500.0
+        },
+        "median_pct": -47.949,
+        "p95_pct": -44.106702533064336
+      }
+    },
+    "changed_snapshots": {
+      "en/1360x850@1": [
+        "mesh_hash"
+      ],
+      "en/1360x850@1.25": [
+        "mesh_hash"
+      ],
+      "en/780x540@1": [
+        "mesh_hash"
+      ],
+      "zh-CN/1360x850@1": [
+        "mesh_hash"
+      ],
+      "zh-CN/1360x850@1.25": [
+        "mesh_hash"
+      ],
+      "zh-CN/780x540@1": [
+        "mesh_hash"
+      ]
+    },
+    "peak_delta": {
+      "arrangement/drag": {
+        "shapes": -5304,
+        "primitives": 0,
+        "vertices": -16704,
+        "indices": -104112,
+        "mesh_bytes": -750528,
+        "textures": 0,
+        "texture_updates": 0,
+        "texture_bytes": 0
+      },
+      "arrangement/scroll": {
+        "shapes": -6072,
+        "primitives": 0,
+        "vertices": -15620,
+        "indices": -105726,
+        "mesh_bytes": -740424,
+        "textures": 0,
+        "texture_updates": 0,
+        "texture_bytes": 0
+      },
+      "piano/zoom": {
+        "shapes": -5304,
+        "primitives": 0,
+        "vertices": -16704,
+        "indices": -104112,
+        "mesh_bytes": -750528,
+        "textures": 0,
+        "texture_updates": 0,
+        "texture_bytes": 0
+      }
+    }
+  }
+}

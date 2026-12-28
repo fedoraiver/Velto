@@ -434,7 +434,7 @@ impl Canvas {
                 });
             }
         }
-        t.playhead(status.beat - clip.start, theme);
+        t.playhead(self.display_beat.unwrap_or(status.beat) - clip.start, theme);
         result
     }
 }

@@ -25,7 +25,7 @@ pub enum Event {
     Automation(Value),
     MidiPorts(MidiPorts),
     MidiRead(Instant, Value),
-    Snapshot(Option<Box<Document>>, Box<Status>),
+    Snapshot(Instant, Option<Box<Document>>, Box<Status>),
     Response(String, Value),
     CurveTransfer(Instant, Value),
     MediaPreview(u64, Value),
@@ -158,6 +158,7 @@ fn connected(
         let mut reply = client.request(
             json!({"op":"sync","since":revision,"view":view,"cursor":cursor,"catalog":generation}),
         )?;
+        let received = Instant::now();
         if reply["ok"] != true {
             return Err(reply["error"]
                 .as_str()
@@ -230,7 +231,10 @@ fn connected(
             serde_json::from_value(result["document"].take()).map_err(|e| e.to_string())?;
         revision = result["revision"].as_u64();
         let delay = if status.playing { 33 } else { 100 };
-        if events.send(Event::Snapshot(document, status)).is_err() {
+        if events
+            .send(Event::Snapshot(received, document, status))
+            .is_err()
+        {
             return Ok(());
         }
         // A single action can save a new layer and activate it. Install

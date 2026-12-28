@@ -20,6 +20,7 @@ mod midi_learn;
 mod midi_ports;
 mod music_controls;
 mod panels;
+mod playhead;
 mod plugins;
 mod preferences;
 mod remote;
@@ -228,6 +229,7 @@ struct Studio {
     applied: Option<theme::Theme>,
     doc: Option<Box<Document>>,
     state: Status,
+    playhead: playhead::Playhead,
     draft: Draft,
     palette: Palette,
     canvas: Canvas,
@@ -304,6 +306,7 @@ impl Studio {
                 Event::MidiPorts(ports) => self.settings.ports.update(ports),
                 Event::MidiRead(at, reply) => self.controller.receive(at, reply),
                 Event::Offline(msg) => {
+                    self.playhead = Default::default();
                     self.settings.plugins = Default::default();
                     self.settings.devices = Default::default();
                     self.media = Default::default();
@@ -320,10 +323,12 @@ impl Studio {
                     self.offline = Some(msg);
                     self.in_flight = None;
                 }
-                Event::Snapshot(doc, status) => {
+                Event::Snapshot(received, doc, status) => {
                     self.offline = None;
                     self.state = *status;
                     if let Some(doc) = doc {
+                        self.playhead = Default::default();
+                        self.canvas.clear_previews();
                         if self.doc.as_ref().is_some_and(|d| d.file != doc.file) {
                             self.media = Default::default();
                             self.extensions.keyboard.reload();
@@ -336,6 +341,9 @@ impl Studio {
                         self.doc = Some(doc);
                         self.error = false;
                         self.notice.clear();
+                    }
+                    if let Some(project) = self.doc.as_ref().and_then(|d| d.project.as_ref()) {
+                        self.playhead.observe(received, project, &self.state);
                     }
                 }
                 Event::DeskSaved(reply) => {
@@ -360,6 +368,9 @@ impl Studio {
                 Event::CurveTransfer(ticket, reply) => self.curves.transfer_response(ticket, reply),
                 Event::MediaPreview(ticket, reply) => self.clip_editor.receive(ticket, reply),
                 Event::Response(op, reply) => {
+                    if op == "seek" && reply["ok"] == true {
+                        self.playhead = Default::default();
+                    }
                     if op == "edit_curves" && reply["ok"] != true {
                         self.curves.rejected(&reply);
                     }
@@ -439,6 +450,12 @@ impl Studio {
         self.curves.refresh(&doc, &self.state);
         self.canvas.context_actions = self.extensions.context_actions(&self.desktop);
         self.canvas.gestures = self.desktop.gestures;
+        // Share one visual position across docked and detached canvases.
+        self.canvas.display_beat = doc
+            .project
+            .as_ref()
+            .filter(|_| !self.desktop.theme.reduced_motion)
+            .and_then(|p| self.playhead.beat(Instant::now(), p));
         let zh = self.settings.zh;
         let t = self.desktop.theme.base;
         let bounds = ui.available_rect_before_wrap();
