@@ -356,10 +356,18 @@ fn trusted_worker_separates_metadata_reads_from_batch_writes_and_denies_raw_read
     if mode == "raw":
         from velto_sdk import _read
         return _read("parameter/get", {"address":address})
+    if mode == "observe":
+        return [e.data for e in ctx.events.read(since=0, topics=["clip", "media"]).events]
     if mode == "read":
         return [ctx.project.tracks[0].clips[0].media.gain_db, ctx.get_parameter(address, beat=4).value]
     if "project.read" not in ctx.capabilities:
         assert "project" not in ctx
+        try:
+            ctx.get_parameter(address)
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("Read without project.read")
     with ctx.transaction() as tx:
         tx.edit_clip("a", "slip", clip="a:take", offset_frames=24000)
         tx.set_parameter("clip:a:b:gain_db", -7)
@@ -373,7 +381,13 @@ fn trusted_worker_separates_metadata_reads_from_batch_writes_and_denies_raw_read
         "permissions":permissions,"timeout_ms":30000,"path":"worker_test.py","sha256":format!("{:x}",Sha256::digest(script))})
     };
     let manifest = dir.path().join("actions.json");
-    fs::write(&manifest,json!({"actions":[action("user.read",&["project.read"]),action("user.write",&["project.write"])]}).to_string()).unwrap();
+    fs::write(
+        &manifest,
+        json!({"actions":[action("user.read",&["project.read"]),
+        action("user.events",&["events.read"]),action("user.write",&["project.write"])]})
+        .to_string(),
+    )
+    .unwrap();
     s.trust_actions(manifest).unwrap();
     let invoke = |s: &mut Session, id: &str, mode: &str, preview: bool| {
         let job = read(
@@ -395,11 +409,15 @@ fn trusted_worker_separates_metadata_reads_from_batch_writes_and_denies_raw_read
     let before = s.doc.source.clone();
     let result = invoke(&mut s, "user.read", "read", false);
     assert_eq!(result["result"], json!([-3., -6.]), "{result}");
+    // Only event or project readers have a request pipe. Exercise the engine's
+    // method-level guard with an open pipe but without a project read grant.
+    let denied = invoke(&mut s, "user.events", "raw", false);
     assert!(
-        invoke(&mut s, "user.write", "raw", false)["error"]
+        denied["error"]
             .as_str()
             .unwrap()
-            .contains("permission denied")
+            .contains("permission denied"),
+        "{denied}"
     );
     assert_eq!(invoke(&mut s, "user.read", "edit", true)["code"], "denied");
     let preview = invoke(&mut s, "user.write", "edit", true);
@@ -412,6 +430,14 @@ fn trusted_worker_separates_metadata_reads_from_batch_writes_and_denies_raw_read
     assert!(s.undo.is_empty());
     let commit = invoke(&mut s, "user.write", "edit", false);
     assert_eq!(commit["state"], "completed", "{commit}");
+    let observed = invoke(&mut s, "user.events", "observe", false);
+    let events = observed["result"].as_array().unwrap();
+    assert!(events.len() >= 2, "{observed}");
+    assert!(
+        events
+            .iter()
+            .all(|data| *data == json!({"revision":data["revision"]}) && data["revision"].is_u64())
+    );
     assert_eq!(first(&s).media.as_ref().unwrap().offset_seconds, 0.5);
     assert_eq!(
         s.project().unwrap().tracks[1].clips[1]
