@@ -13,6 +13,7 @@ pub(super) struct View {
     center_row: Option<f32>,
     row_metrics: Option<(f32, f32)>,
     zoom: Option<f32>,
+    selection: Option<(u64, velto_protocol::BeatRange)>,
     press: Option<(Pos2, u64)>,
     menu: Option<(Pos2, u64)>,
 }
@@ -89,7 +90,13 @@ fn scrollbar(ui: &mut Ui, axis: usize, rect: Rect, value: &mut f32, max: f32, th
 
 impl View {
     pub fn zoom(&mut self, multiplier: f32) {
+        self.selection = None;
         self.zoom = Some(multiplier);
+    }
+
+    pub fn zoom_selection(&mut self, revision: u64, range: velto_protocol::BeatRange) {
+        self.zoom = None;
+        self.selection = Some((revision, range));
     }
 
     pub fn center(&mut self, row: f32) {
@@ -97,6 +104,7 @@ impl View {
     }
 
     pub fn fit(&mut self) {
+        self.selection = None;
         self.scale = None;
         self.offset.x = 0.;
         self.zoom = None;
@@ -201,8 +209,15 @@ impl View {
             self.offset -= response.drag_delta();
             ui.set_cursor_icon(CursorIcon::Grabbing);
         }
-        let new_scale = (scale * multiplier).clamp(fit, 512_f32.max(fit * 4.));
-        if new_scale != scale {
+        let limit = 512_f32.max(fit * 4.);
+        let mut new_scale = (scale * multiplier).clamp(fit, limit);
+        if let Some((rev, range)) = self.selection.take()
+            && rev == revision
+            && range.within(length)
+        {
+            new_scale = (body.width() * 0.9 / (range.end - range.start) as f32).clamp(fit, limit);
+            self.offset.x = (range.start + range.end) as f32 * 0.5 * new_scale - body.width() * 0.5;
+        } else if new_scale != scale {
             self.offset.x = (self.offset.x + pivot) * new_scale / scale - pivot;
         }
         self.scale = (new_scale > fit).then_some(new_scale);

@@ -3,6 +3,7 @@ use actions::Action::*;
 use arrangement::Tool;
 use widgets::{Control, Icon};
 
+mod common_edits;
 mod transport;
 
 impl Studio {
@@ -122,6 +123,9 @@ impl Studio {
         }
         for event in meta["events"].as_array().into_iter().flatten() {
             let data = &event["data"];
+            if event["topic"] == "ui" && self.workspace_event(data) {
+                continue;
+            }
             match data["id"].as_str() {
                 Some("keyboard.activate_layer") if event["topic"] == "ui" => {
                     if let (Some(window), Some(layer)) =
@@ -171,6 +175,9 @@ impl Studio {
         doc: &Document,
         ctx: &Context,
     ) -> Option<Value> {
+        if common_edits::handles(action) {
+            return self.common_edit(action, doc);
+        }
         let s = &self.state;
         let rev = doc.revision;
         if action.id().starts_with("curve.") {
@@ -348,14 +355,26 @@ impl Studio {
             (
                 "Edit",
                 &[
-                    Undo, Redo, AddTrack, AddClip, Duplicate, Delete, SplitClip, SplitNotes,
-                    SelectAll, Quantize, Up, Down,
+                    Undo, Redo, AddTrack, AddClip, Duplicate, Delete, SplitClip, SplitNotes, SelectAll, Deselect,
+                    Quantize, Up, Down, OctaveUp, OctaveDown, ToggleMute, ToggleSolo,
                 ][..],
             ),
             (
                 "Tools",
                 &[
-                    Select, Draw, Erase, Fit, ZoomIn, ZoomOut, Play, Stop, Loop, Click,
+                    Select,
+                    Draw,
+                    Erase,
+                    ToggleDraw,
+                    ToggleSnap,
+                    Fit,
+                    ZoomSelection,
+                    ZoomIn,
+                    ZoomOut,
+                    Play,
+                    Stop,
+                    Loop,
+                    Click,
                 ][..],
             ),
         ] {

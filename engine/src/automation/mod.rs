@@ -1,4 +1,5 @@
 //! Control-thread automation. Workers have no reference to the live session.
+mod common_edits;
 mod context;
 mod events;
 mod input;
@@ -314,6 +315,7 @@ pub(super) struct Invocation {
     pub origin: String,
 }
 struct Task {
+    targets: Option<common_edits::Targets>,
     armed_connection: Option<u64>,
     worker: Option<scripts::Job>,
     status: Value,
@@ -397,6 +399,7 @@ impl Runtime {
             .take()
             .ok_or_else(|| invalid("This job has already finished"))?;
         worker.cancel();
+        t.targets = None;
         t.status["state"] = json!("cancelled");
         let cause = t.cause.clone();
         let status = t.status.clone();
@@ -483,6 +486,30 @@ impl Session {
             context::condition(&ctx, info["when"].as_str().unwrap())?;
             return self.tap_tempo(cause, &trigger, &arguments, revision);
         }
+        if matches!(
+            info["handler"].as_str(),
+            Some("workspace" | "selection_edit")
+        ) {
+            registry::check_args(&info["inputSchema"], &arguments)?;
+            let action = crate::model::keyboard::actions::resolve(&id).ok_or_else(denied)?;
+            if info["handler"] == "workspace" {
+                let (event, select) = self.workspace_request(action, trigger.window.as_deref())?;
+                if let Some(cmd) = select {
+                    self.command_events(cmd, cause)?;
+                }
+                self.automation.record(cause, "ui", event.clone());
+                return Ok(event);
+            }
+            let targets = self.edit_targets(trigger.window.as_deref(), ui, selection, revision)?;
+            let edits = targets.edits(self.project()?, action)?;
+            return self.command_events(
+                Command::Transaction {
+                    revision: self.doc.revision,
+                    edits,
+                },
+                cause,
+            );
+        }
         let supplied_revision = revision;
         let revision = self.doc.revision;
         if info["handler"] == "keyboard" {
@@ -540,6 +567,7 @@ impl Session {
             );
         }
         registry::check_args(&info["inputSchema"], &arguments)?;
+        let scope = common_edits::Scope::new(selection.as_ref());
         let mut ctx = self.snapshot(trigger.window.as_deref(), ui, selection, &origin, None)?;
         context::condition(&ctx, info["when"].as_str().unwrap_or_default())?;
         let entry = &self.automation.registry[&id];
@@ -566,6 +594,8 @@ impl Session {
         if trigger.window.is_none() {
             trigger.window = ctx["ui"]["window"].as_str().map(str::to_owned);
         }
+        let targets =
+            common_edits::can_edit(&info).then(|| scope.targets(&ctx["selection"], &ctx["ui"]));
         for (field, permission) in [
             ("project", "project.read"),
             ("transport", "transport.read"),
@@ -663,6 +693,7 @@ impl Session {
             self.automation.jobs.remove(i);
         }
         self.automation.jobs.push_back(Task {
+            targets,
             armed_connection: self.connection.filter(|id| Some(*id) == self.input_owner),
             worker: Some(worker),
             status: status.clone(),
@@ -800,6 +831,35 @@ impl Session {
                     let target = self.automation.describe(action, t.cause.source == "mcp")?;
                     let op = target["handler"].as_str().ok_or_else(denied)?;
                     match op {
+                        "selection_edit" | "workspace" if target["kind"] == "builtin" => {
+                            if !target["permissions"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .all(|p| has(&t.info, p.as_str().unwrap()))
+                            {
+                                return Err(denied());
+                            }
+                            registry::check_args(&target["inputSchema"], arguments)?;
+                            let action = crate::model::keyboard::actions::resolve(action)
+                                .ok_or_else(denied)?;
+                            if op == "selection_edit" {
+                                let targets = t.targets.as_ref().ok_or_else(denied)?;
+                                edits.extend(targets.edits(self.project()?, action)?);
+                            } else {
+                                let (event, select) =
+                                    self.workspace_request(action, t.trigger.window.as_deref())?;
+                                if select.is_some() {
+                                    if effect.is_some() {
+                                        return Err(invalid(
+                                            "Only one session operation per action.",
+                                        ));
+                                    }
+                                    effect = select;
+                                }
+                                ui.push(event);
+                            }
+                        }
                         "audio_recording" if target["kind"] == "builtin" => {
                             if t.armed_connection.is_none()
                                 || t.armed_connection != self.input_owner
@@ -1152,6 +1212,7 @@ impl Session {
                 t.status["result"] = reply["result"].take();
                 Ok(())
             });
+            t.targets = None;
             if let Err((code, msg)) = result {
                 t.status["code"] = json!(code);
                 t.status["error"] = json!(msg);
@@ -1181,6 +1242,7 @@ fn device_script_edits_require_both_grants() {
     let mut run = |permissions: &[&str], preview: bool, invoke: bool| {
         let info = json!({"id":"user.device","kind":"script","permissions":permissions,"expose_to_mcp":false});
         let mut task = Task {
+            targets: None,
             armed_connection: None,
             worker: None,
             status: json!({"base_revision":s.doc.revision,"preview":preview}),

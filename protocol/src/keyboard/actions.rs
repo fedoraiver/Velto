@@ -69,8 +69,37 @@ pub enum Action {
     CurveDetach,
     Resources,
     Settings,
+    ToggleArrangement,
+    TogglePiano,
+    ToggleMixer,
+    ToggleSteps,
+    ToggleBrowser,
+    ToggleInspector,
+    Deselect,
+    ToggleDraw,
+    ToggleSnap,
+    ZoomSelection,
+    ToggleMute,
+    ToggleSolo,
+    OctaveUp,
+    OctaveDown,
 }
 use Action::*;
+/// Only these commands may be delivered to a desktop via a UI event.
+pub const WORKSPACE_ACTIONS: &[Action] = &[
+    ToggleArrangement,
+    TogglePiano,
+    ToggleMixer,
+    ToggleSteps,
+    ToggleBrowser,
+    ToggleInspector,
+    Deselect,
+    ToggleDraw,
+    ToggleSnap,
+    ZoomSelection,
+];
+pub const SELECTION_EDITS: &[Action] = &[ToggleMute, ToggleSolo, OctaveUp, OctaveDown];
+
 pub const CATALOG: &[(Action, &str, &str)] = &[
     (New, "New project", "velto.new"),
     (
@@ -145,6 +174,28 @@ pub const CATALOG: &[(Action, &str, &str)] = &[
     (CurveDetach, "Make independent", "curve.detach"),
     (Resources, "Resource Manager", "velto.resources"),
     (Settings, "Settings", "velto.settings"),
+    (
+        ToggleArrangement,
+        "Toggle arrangement",
+        "velto.toggle_arrangement",
+    ),
+    (TogglePiano, "Toggle piano roll", "velto.toggle_piano"),
+    (ToggleMixer, "Toggle mixer", "velto.toggle_mixer"),
+    (ToggleSteps, "Toggle steps", "velto.toggle_steps"),
+    (ToggleBrowser, "Toggle browser", "velto.toggle_browser"),
+    (
+        ToggleInspector,
+        "Toggle inspector",
+        "velto.toggle_inspector",
+    ),
+    (Deselect, "Deselect", "velto.deselect"),
+    (ToggleDraw, "Toggle draw tool", "velto.toggle_draw"),
+    (ToggleSnap, "Toggle snapping", "velto.toggle_snap"),
+    (ZoomSelection, "Zoom to selection", "velto.zoom_selection"),
+    (ToggleMute, "Toggle track mute", "velto.toggle_mute"),
+    (ToggleSolo, "Toggle track solo", "velto.toggle_solo"),
+    (OctaveUp, "Transpose up one octave", "velto.octave_up"),
+    (OctaveDown, "Transpose down one octave", "velto.octave_down"),
 ];
 
 impl Action {

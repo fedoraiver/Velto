@@ -274,6 +274,7 @@ pub(in crate::session) fn builtin() -> Catalog {
     for info in keyboard::descriptors()
         .into_iter()
         .chain(timed_midi::descriptors())
+        .chain(common_edits::descriptors())
     {
         entries.insert(
             info["id"].as_str().unwrap().to_owned(),
@@ -460,7 +461,7 @@ impl Runtime {
     pub(in crate::session) fn mcp_tools(&self) -> Value {
         let tools:Vec<_>=self.registry.values().map(|v|&v.info)
             .filter(|v|v["expose_to_mcp"]==true)
-            .filter(|v|v["kind"]!="builtin" || matches!(v["handler"].as_str(),Some("keyboard"|"timed_midi")))
+            .filter(|v|v["kind"]!="builtin" || matches!(v["handler"].as_str(),Some("keyboard"|"timed_midi"|"workspace"|"selection_edit")))
             .map(|v|json!({"name":v["id"],"description":v["description"],"inputSchema":v["inputSchema"]}))
             .collect();
         json!(tools)

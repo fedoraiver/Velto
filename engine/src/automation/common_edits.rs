@@ -1,0 +1,207 @@
+//! Resolve action targets once, before a trusted worker can outlive its selection.
+use super::*;
+use crate::model::{
+    Project,
+    keyboard::actions::{Action, SELECTION_EDITS, WORKSPACE_ACTIONS},
+};
+use std::collections::HashSet;
+
+const EDIT_GRANTS: &[&str] = &["actions.invoke", "selection.read", "project.write"];
+
+pub(super) fn can_edit(info: &Value) -> bool {
+    EDIT_GRANTS.iter().all(|p| has(info, p))
+}
+
+pub(super) fn descriptors() -> impl Iterator<Item = Value> {
+    WORKSPACE_ACTIONS.iter().chain(SELECTION_EDITS).map(|&a| {
+        let edit = SELECTION_EDITS.contains(&a);
+        let grants: &[&str] = if edit {
+            EDIT_GRANTS
+        } else if a == Action::Deselect {
+            &["actions.invoke", "ui.write", "transport.write"]
+        } else {
+            &["actions.invoke", "ui.write"]
+        };
+        let detail = match a {
+            Action::OctaveUp | Action::OctaveDown => "Shift selected notes or MIDI clips by 12 semitones in one undo step.",
+            Action::ToggleMute | Action::ToggleSolo => "Invert each selected track's switch in one undo step.",
+            Action::Deselect => "Clear the note or time selection and release the focused clip in Arrangement.",
+            Action::ZoomSelection => "Fit the selected notes, time range or clip in the focused editor.",
+            Action::ToggleDraw => "Switch between Draw and Select.",
+            Action::ToggleSnap => "Turn grid snapping off or restore the previous grid.",
+            _ => "Show a hidden or background panel, or hide it if visible. Disabled panels stay disabled.",
+        };
+        let target = if edit {
+            "Use the current desktop selection or supply execute_action.revision and selection."
+        } else {
+            "Requires a current desktop view. Use execute_action.window to target a specific window."
+        };
+        json!({"id":a.id(),"name":a.name(),"kind":"builtin","expose_to_mcp":true,
+            "handler":if edit {"selection_edit"} else {"workspace"},
+            "category":if edit {"Edit"} else {"Workspace"},
+            "description":format!("{}. {detail} {target}",a.name()),"when":if edit {"hasProject"} else {""},
+            "permissions":grants,"undo":if edit {"single"} else {"session"},
+            "inputSchema":{"type":"object","additionalProperties":false,"properties":{}}})
+    })
+}
+
+pub(super) struct Scope {
+    explicit_notes: Option<bool>,
+}
+
+impl Scope {
+    pub(super) fn new(selection: Option<&Value>) -> Self {
+        Self {
+            explicit_notes: selection.map(|s| s["note_ids"].is_array() || !s["range"].is_null()),
+        }
+    }
+
+    pub(super) fn targets(self, resolved: &Value, view: &Value) -> Targets {
+        // A piano roll with no selected notes must never transpose the whole clip.
+        // Conversely, Arrangement can have a focused clip and inactive piano notes.
+        let notes = self.explicit_notes.unwrap_or_else(|| {
+            view["panel"] == "piano"
+                || !view["range"].is_null()
+                || (view["panel"] != "arrangement"
+                    && view["note_ids"]
+                        .as_array()
+                        .is_some_and(|ids| !ids.is_empty()))
+        });
+        let ids = |field: &str| {
+            resolved[field]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        };
+        Targets {
+            tracks: ids("tracks"),
+            clips: ids("clip_uids"),
+            notes: notes.then(|| ids("note_ids")),
+        }
+    }
+}
+
+pub(super) struct Targets {
+    tracks: HashSet<String>,
+    clips: HashSet<String>,
+    notes: Option<HashSet<String>>,
+}
+
+impl Targets {
+    pub(super) fn edits(&self, project: &Project, action: Action) -> Outcome<Vec<Value>> {
+        let mut edits = Vec::new();
+        for t in project
+            .tracks
+            .iter()
+            .filter(|t| self.tracks.contains(&t.id))
+        {
+            let shift: i16 = match action {
+                Action::ToggleMute | Action::ToggleSolo => {
+                    let (key, value) = if action == Action::ToggleMute {
+                        ("mute", !t.mute)
+                    } else {
+                        ("solo", !t.solo)
+                    };
+                    edits.push(json!({"op":"set_track","track":t.id,(key):value}));
+                    continue;
+                }
+                Action::OctaveUp => 12,
+                Action::OctaveDown => -12,
+                _ => return Err(denied()),
+            };
+            for clip in t
+                .clips
+                .iter()
+                .filter(|c| c.media.is_none() && self.clips.contains(&c.uid))
+            {
+                if let Some(ids) = &self.notes {
+                    let mut selected = clip.notes.iter().filter(|n| ids.contains(&n.id)).peekable();
+                    let Some(first) = selected.peek() else {
+                        continue;
+                    };
+                    let pitch = i16::from(first.midi) + shift;
+                    if !(0..=127).contains(&pitch) {
+                        return Err(invalid("Octave shift exceeds MIDI pitch range."));
+                    }
+                    let note_ids: Vec<_> = selected.map(|n| &n.id).collect();
+                    edits.push(json!({"op":"edit_note","action":"update","track":t.id,
+                        "clip":clip.uid,"note_ids":note_ids,"midi":pitch}));
+                } else {
+                    edits.push(json!({"op":"edit_clip","action":"update","track":t.id,
+                        "clip":clip.uid,"transpose":shift}));
+                }
+            }
+        }
+        if edits.is_empty() {
+            return Err((
+                "unavailable",
+                "No applicable selection for this action.".into(),
+            ));
+        }
+        Ok(edits)
+    }
+}
+
+fn check_input(view: &Value) -> Outcome<()> {
+    if view["textInputFocus"] == true || view["terminalFocus"] == true {
+        return Err(("unavailable", "The desktop is editing text.".into()));
+    }
+    Ok(())
+}
+
+impl Session {
+    pub(super) fn edit_targets(
+        &self,
+        window: Option<&str>,
+        ui: Option<Value>,
+        selection: Option<Value>,
+        revision: Option<u64>,
+    ) -> Outcome<Targets> {
+        let scope = Scope::new(selection.as_ref());
+        if selection.is_some() {
+            if revision.is_none() {
+                return Err(invalid("Supply revision with an explicit selection."));
+            }
+        } else if ui.is_none() {
+            self.require_window(window)?;
+        }
+        let fields = ["selection".into(), "ui".into()];
+        let ctx = self.snapshot(window, ui, selection, "action", Some(&fields))?;
+        if scope.explicit_notes.is_none() {
+            check_input(&ctx["ui"])?;
+        }
+        Ok(scope.targets(&ctx["selection"], &ctx["ui"]))
+    }
+
+    pub(super) fn workspace_request(
+        &self,
+        action: Action,
+        window: Option<&str>,
+    ) -> Outcome<(Value, Option<Command>)> {
+        let view = self.require_window(window)?;
+        check_input(view)?;
+        let select = if action == Action::Deselect
+            && view["panel"] == "arrangement"
+            && self.state.clip.is_some()
+            && view["clip"] == json!(self.state.clip)
+            && view["track"] == json!(self.state.track)
+        {
+            self.state
+                .track
+                .clone()
+                .map(|track| Command::Select { track, clip: None })
+        } else {
+            None
+        };
+        Ok((
+            json!({"id":action.id(),"revision":self.doc.revision,
+            "window":view["window"],"panel":view["panel"],"arguments":{}}),
+            select,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests;

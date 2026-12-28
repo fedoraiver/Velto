@@ -1,4 +1,5 @@
 //! The two editors draw optimistic drag previews, then send one revisioned command on release.
+mod common_edits;
 mod headers;
 mod marquee;
 mod piano;

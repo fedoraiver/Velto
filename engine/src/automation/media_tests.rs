@@ -108,6 +108,7 @@ fn media_page_metadata_requires_all_read_grants_before_lookup() {
     let mut invoke = |permissions: &[&str], preview: bool| {
         let info = json!({"id":"user.read","kind":"script","permissions":permissions});
         let mut task = Task {
+            targets: None,
             worker: None,
             armed_connection: None,
             status: json!({"base_revision":revision,"preview":preview}),
@@ -161,6 +162,7 @@ fn take_actions_require_explicit_grants_an_armed_connection_and_no_preview() {
     let mut run = |permissions: &[&str], preview: bool, armed_connection| {
         let info = json!({"id":"user.take","kind":"script","permissions":permissions,"expose_to_mcp":false});
         let mut task = Task {
+            targets: None,
             worker: None,
             armed_connection,
             status: json!({"base_revision":s.doc.revision,"preview":preview}),
@@ -206,6 +208,7 @@ fn media_permissions_separate_project_edits_from_explicit_file_checks() {
     let mut run = |permissions: &[&str], preview: bool, calls: Value| {
         let info = json!({"id":"user.media","kind":"script","permissions":permissions,"expose_to_mcp":false});
         let mut task = Task {
+            targets: None,
             armed_connection: None,
             worker: None,
             status: json!({"base_revision":session.doc.revision,"preview":preview}),
@@ -359,6 +362,7 @@ impl Session {
         let info = json!({"id":"user.join","kind":"script","permissions":descriptor["permissions"],
             "expose_to_mcp":false});
         let mut task = Task {
+            targets: None,
             armed_connection: None,
             worker: None,
             status: json!({"base_revision":self.doc.revision,"preview":false}),
