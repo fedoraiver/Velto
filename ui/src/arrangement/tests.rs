@@ -222,6 +222,76 @@ fn hidden_grid_keeps_clip_snapping_and_themed_preview_cancels_on_blur() {
 }
 
 #[test]
+fn velocity_divider_previews_then_restores_the_saved_height_without_editing_notes() {
+    let mut h = Harness::new(true);
+    h.theme.canvas.velocity_height = Some(80.);
+    h.canvas.select_all(&h.doc, &h.status);
+    h.frame(vec![]);
+    let bottom = h.viewport.bottom() - 8.;
+    let grip = pos2(h.viewport.center().x, bottom - 80.);
+    let moved = grip - vec2(0., 35.);
+    let has_footer = |h: &Harness, height: f32| {
+        h.rectangles.iter().any(|(r, color)| {
+            *color == h.theme.bg
+                && (r.bottom() - (bottom - height)).abs() < 0.1
+                && r.width() > h.viewport.width() * 0.8
+        })
+    };
+    assert!(h.button(grip, true).is_none());
+    assert!(h.frame(vec![Event::PointerMoved(moved)]).is_none());
+    assert!(has_footer(&h, 115.));
+    assert_eq!(h.theme.canvas.velocity_height, Some(80.));
+    assert!(h.button(moved, false).is_none());
+    assert_eq!(h.theme.canvas.velocity_height, Some(115.));
+
+    let toggle = pos2(h.viewport.left() + 12., bottom - 8.);
+    for collapsed in [true, false] {
+        assert!(h.button(toggle, true).is_none());
+        assert!(h.button(toggle, false).is_none());
+        let mut desktop = crate::Desktop::default();
+        desktop.theme.base = h.theme;
+        desktop.keys.clear();
+        let restored = crate::Desktop::load(serde_json::to_value(desktop).unwrap()).unwrap();
+        assert!(restored.keys.is_empty());
+        h.theme = restored.theme.base;
+        assert_eq!(h.theme.canvas.velocity_collapsed, collapsed);
+        assert_eq!(h.theme.canvas.velocity_height, Some(115.));
+        h.frame(vec![]);
+        assert!(has_footer(
+            &h,
+            if collapsed {
+                crate::lane_divider::COLLAPSED
+            } else {
+                115.
+            }
+        ));
+        assert_eq!(
+            h.canvas.context(&h.doc, &h.status)["note_ids"],
+            json!(["note-0", "note-1"])
+        );
+    }
+}
+
+#[test]
+fn velocity_divider_cancels_on_blur_and_resets_to_automatic_sizing() {
+    let mut h = Harness::new(true);
+    h.theme.canvas.velocity_height = Some(80.);
+    h.frame(vec![]);
+    let grip = pos2(h.viewport.center().x, h.viewport.bottom() - 88.);
+    let moved = grip - vec2(0., 50.);
+    assert!(h.button(grip, true).is_none());
+    assert!(h.frame(vec![Event::PointerMoved(moved)]).is_none());
+    assert!(h.frame(vec![Event::WindowFocused(false)]).is_none());
+    assert!(h.button(moved, false).is_none());
+    assert_eq!(h.theme.canvas.velocity_height, Some(80.));
+    for _ in 0..2 {
+        assert!(h.button(grip, true).is_none());
+        assert!(h.button(grip, false).is_none());
+    }
+    assert_eq!(h.theme.canvas.velocity_height, None);
+}
+
+#[test]
 fn velocity_marquee_selects_tips_and_edits_the_group_once() {
     let mut h = Harness::new(true);
     h.theme.canvas.velocity_height = Some(110.);
