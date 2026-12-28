@@ -195,7 +195,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `list_midi_ports` | — | 列出[本机已批准的 MIDI 端口](midi-ports.zh.md)及路由。查询不能批准设备。 |
 | `connect_midi_port` | `port, targets?` | 连接已批准的端口。可指定输入目标，传空数组时仅监视输入。 |
 | `disconnect_midi_port` | `port` | 释放保持中的消息，关闭端口并移除指向该输出的路由。 |
-| `read_midi_events` | `since, limit?` | 读取路由前的输入事件，最多 256 条。将上次返回的游标作为 `since`。每个输入流独立计时，单位为微秒。 |
+| `read_midi_events` | `since, limit?` | 读取路由前的输入事件，最多 256 条。从 `cursor` 继续，或从 `head` 开始只接收新输入。用 `streams` 核对当前连接。每个流独立计时，单位为微秒。 |
 
 在 `get`、`sync`、`get_settings` 和 `set_settings` 的返回值中，`result.settings.language` 给出当前语言，设置文件加载成功时 `result.settings_error` 为 `null`。
 
@@ -439,6 +439,7 @@ MCP 桥接程序通过标准输入输出逐行收发 JSON-RPC 消息。工具请
 
 - **音频**使用内置合成器。当前版本尚未提供第三方插件宿主和音频录制。首次调用 `play` 或向内部轨道发送 `note_on` 或 `chord` 时打开音频设备。如果设备不可用，可以查看 `status.audio_error`，恢复设备后重试。
 - **[MIDI 端口](midi-ports.zh.md)**为可选功能。用 `-MidiPorts` 在本机授权后，可以使用 `list_midi_ports`、`connect_midi_port`、`read_midi_events` 和 `disconnect_midi_port`。
+- **[MIDI 学习](midi-ports.zh.md)**位于**设置 → MIDI 端口**，可将音符和 CC 映射到动作，也可将 CC 映射到轨道增益和声像。使用 `get_settings` 和 `set_settings` 读取和替换 `desktop.midi_bindings`。映射不会授予设备访问权限。
 - **工程大小**上限为单文件 4 MiB，单行 16 KiB。工程最多包含 1,024 条轨道、20,000 个片段。音型中的源音符和编排展开后的音符各自最多 100,000 个。
 - **持久化**仅涵盖工程原文和独立的本机设置文件。会话状态保存在内存中。如上文所述，外部写入仍可能与最终的文件替换发生冲突。
 

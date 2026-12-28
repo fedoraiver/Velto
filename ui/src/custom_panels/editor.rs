@@ -439,7 +439,7 @@ impl Editor {
     }
 }
 
-fn track_choice(
+pub(crate) fn track_choice(
     ui: &mut Ui,
     project: Option<&Project>,
     current: &str,
@@ -475,7 +475,7 @@ fn track_choice(
     selected
 }
 
-fn argument_fields(ui: &mut Ui, a: &Value, args: &mut Value, zh: bool) {
+pub(crate) fn argument_fields(ui: &mut Ui, a: &Value, args: &mut Value, zh: bool) {
     let schema = &a["inputSchema"];
     let Some(properties) = schema["properties"].as_object() else {
         return;

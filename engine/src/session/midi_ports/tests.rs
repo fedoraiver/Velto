@@ -215,6 +215,182 @@ fn multi_target_preflight_chord_repeat_release_and_isolated_disconnect() {
 }
 
 #[test]
+fn learn_reads_only_current_streams_and_persists_without_device_authority() {
+    use crate::model::{midi_learn::Source, midi_ports::MidiPage};
+    let (dir, mut s, fake) = fixture();
+    allow(&mut s);
+    connect(&mut s, IN, &[]);
+    let revision = s.doc.revision;
+    let read = |s: &mut Session, since| -> MidiPage {
+        serde_json::from_value(ok(
+            s,
+            1,
+            json!({"op":"read_midi_events","since":since,"limit":1}),
+        ))
+        .unwrap()
+    };
+    fake.emit(IN, &[0x90, 65, 80]);
+    fake.emit(IN, &[0x90, 65, 0]);
+    s.poll_midi_ports();
+    let before = read(&mut s, 0);
+    assert!(before.more);
+    assert_eq!((before.cursor, before.head), (1, 2));
+    assert_eq!(before.streams[IN], before.events[0].stream);
+    fake.emit(IN, &[0xbf, 119, 0]);
+    s.poll_midi_ports();
+    let after = read(&mut s, before.head);
+    let source = Source::learn(&after.events[0]).unwrap();
+    assert_eq!(source.channel, 16);
+    assert_eq!(source.number, 119);
+    ok(&mut s, 1, json!({"op":"disconnect_midi_port","port":IN}));
+    assert!(read(&mut s, after.cursor).streams.is_empty());
+    connect(&mut s, IN, &[]);
+    let reopened = read(&mut s, before.head);
+    assert_ne!(reopened.streams[IN], reopened.events[0].stream);
+    let mapping = json!({"id":"pad","source":source,"target":{"kind":"action","command":"velto.fit","edge":"release"}});
+    let desktop = json!({"midi_bindings":[mapping],"keys":[]});
+    ok(&mut s, 1, json!({"op":"set_settings","desktop":desktop}));
+    assert_eq!(s.doc.revision, revision);
+    assert!(s.undo.is_empty() && s.audio.is_none());
+    drop(s);
+    let open = || {
+        Session::open(
+            dir.path().join("copy.velto"),
+            dir.path().join("settings.json"),
+        )
+    };
+    let mut restored = open();
+    assert_eq!(restored.settings.desktop(), Some(&desktop));
+    assert!(!restored.ports.status().enabled && restored.ports.inputs.is_empty());
+    assert_eq!(
+        send(
+            &mut restored,
+            1,
+            json!({"op":"connect_midi_port","port":IN})
+        )["code"],
+        "denied"
+    );
+    assert_eq!(
+        send(
+            &mut restored,
+            1,
+            json!({"op":"execute_action","id":"connect_midi_port","arguments":{"port":IN}})
+        )["ok"],
+        false
+    );
+    for invalid in [
+        json!({"approved":true,"id":"learn","source":source,"target":mapping["target"]}),
+        json!({"id":"bypass","source":source,"target":{"kind":"action","command":"velto.set_settings","args":{"allow_midi":[IN]}}}),
+        json!({"id":"bypass","source":source,"target":{"kind":"action","command":"midi.note","args":{"target":OUT}}}),
+    ] {
+        assert_eq!(
+            send(
+                &mut restored,
+                1,
+                json!({"op":"set_settings","desktop":{"midi_bindings":[mapping,invalid]}})
+            )["code"],
+            "settings"
+        );
+        assert_eq!(restored.settings.desktop(), Some(&desktop));
+    }
+    ok(
+        &mut restored,
+        1,
+        json!({"op":"set_settings","desktop":{"midi_bindings":[],"keys":[]}}),
+    );
+    drop(restored);
+    assert_eq!(
+        open().settings.desktop().unwrap()["midi_bindings"],
+        json!([])
+    );
+}
+
+#[test]
+fn mcp_cannot_install_a_hidden_action_via_controller_settings_or_an_alias() {
+    let (_dir, mut s, _) = fixture();
+    let binding = json!({"id":"pad","source":{"port":IN,"channel":1,"number":64,"kind":"note"},
+        "target":{"kind":"action","command":"user.private"}});
+    let prefs = json!({"desktop":{"midi_bindings":[binding]}});
+    let request = json!({"op":"set_settings","desktop":prefs["desktop"]});
+    for cmd in [
+        request.clone(),
+        json!({"op":"execute_action","origin":"gui","id":"velto.set_settings","arguments":prefs}),
+    ] {
+        assert_eq!(send(&mut s, 1, cmd)["code"], "denied");
+    }
+    assert!(s.settings.desktop().is_none());
+    let reply: Value = serde_json::from_str(&s.dispatch_from(
+        2,
+        serde_json::from_value(request.clone()).unwrap(),
+        "gui",
+    ))
+    .unwrap();
+    assert_eq!(reply["ok"], true);
+    let mut keep = request;
+    keep["desktop"]["keys"] = json!([]);
+    ok(&mut s, 1, keep.clone());
+    keep["desktop"]["midi_bindings"][0]["source"]["channel"] = json!(2);
+    assert_eq!(send(&mut s, 1, keep)["code"], "denied");
+    assert!(!s.ports.status().enabled);
+}
+
+#[test]
+fn controller_parameter_edit_uses_normal_revision_and_one_undo_step() {
+    use crate::model::midi_learn::{Effect, Gestures, IDLE_MS, Mapping};
+    let (_dir, mut s, fake) = fixture();
+    allow(&mut s);
+    connect(&mut s, IN, &[]);
+    let original = s.doc.source.clone();
+    let revision = s.doc.revision;
+    let bindings: Vec<Mapping> = serde_json::from_value(json!([{
+        "id":"pan","source":{"port":IN,"kind":"cc","number":7,"channel":2},
+        "target":{"kind":"parameter","project":s.doc.project.as_ref().unwrap().id,
+            "address":"track:keys:pan","low":1.0,"high":-1.0}
+    }]))
+    .unwrap();
+    let view = json!({"windowFocus":true,"textInputFocus":false,"terminalFocus":false});
+    let mut gestures = Gestures::default();
+    let mut cursor = 0;
+    let start = Instant::now();
+    let mut step = |s: &mut Session, ms| {
+        s.poll_midi_ports();
+        let page: crate::model::midi_ports::MidiPage =
+            serde_json::from_value(ok(s, 1, json!({"op":"read_midi_events","since":cursor})))
+                .unwrap();
+        cursor = page.cursor;
+        gestures.advance(
+            &bindings,
+            &view,
+            &s.doc,
+            Some(page),
+            start + Duration::from_millis(ms),
+            |_, _| false,
+        )
+    };
+    for (ms, value) in [(0, 0), (200, 64), (400, 127)] {
+        fake.emit(IN, &[0xb1, 7, value]);
+        assert!(step(&mut s, ms).is_empty());
+        assert_eq!(s.doc.source, original);
+    }
+    let mut result = step(&mut s, 400 + IDLE_MS);
+    assert_eq!(result.len(), 1);
+    let Effect::Edit(edit) = result.remove(0) else {
+        panic!("Expected a parameter edit")
+    };
+    assert_eq!(
+        edit,
+        json!({"op":"set_parameter","address":"track:keys:pan","revision":revision,"value":-1.0})
+    );
+    ok(&mut s, 1, edit.clone());
+    assert_eq!(s.undo.len(), 1);
+    assert_eq!(s.doc.revision, revision + 1);
+    assert_eq!(send(&mut s, 1, edit)["code"], "conflict");
+    ok(&mut s, 1, json!({"op":"undo","revision":revision+1}));
+    assert_eq!(s.doc.source, original);
+    assert!(s.undo.is_empty() && s.audio.is_none());
+}
+
+#[test]
 fn monitor_is_bounded_typed_and_independent_of_audio_or_routing() {
     let (_dir, mut s, fake) = fixture();
     allow(&mut s);

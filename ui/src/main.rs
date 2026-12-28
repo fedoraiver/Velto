@@ -9,6 +9,7 @@ mod extensions;
 mod icon;
 mod keyboard;
 mod layout;
+mod midi_learn;
 mod midi_ports;
 mod panels;
 mod preferences;
@@ -49,6 +50,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/panels.zh-CN.json"),
             include_str!("../../assets/locales/time-map.zh-CN.json"),
             include_str!("../../assets/locales/midi-ports.zh-CN.json"),
+            include_str!("../../assets/locales/midi-learn.zh-CN.json"),
         ] {
             table.extend(
                 serde_json::from_str::<HashMap<String, String>>(text)
@@ -159,6 +161,7 @@ impl eframe::App for Application {
             {
                 s.fail(e);
             }
+            s.midi_frame(ui.ctx(), &self.remote);
             if s.can_save()
                 && !ui.input(|i| i.pointer.any_down())
                 && self.last_save.elapsed() > Duration::from_millis(350)
@@ -177,6 +180,7 @@ impl eframe::App for Application {
 }
 #[derive(Default)]
 struct Studio {
+    controller: midi_learn::Controller,
     panel_editor: custom_panels::Editor,
     extensions: extensions::Extensions,
     tap: tap_tempo::Preview,
@@ -235,6 +239,10 @@ impl Studio {
                     match Desktop::load(desktop) {
                         Ok(d) => {
                             if self.saved.as_ref() != Some(&d) && self.in_flight.is_none() {
+                                if d.midi_bindings != self.desktop.midi_bindings {
+                                    self.controller = Default::default();
+                                    self.settings.learn = Default::default();
+                                }
                                 if d.keys != self.desktop.keys || d.layers != self.desktop.layers {
                                     self.extensions.keyboard.reload();
                                     self.extensions.clear_pending();
@@ -254,7 +262,10 @@ impl Studio {
                 }
                 Event::Automation(meta) => self.automation(meta),
                 Event::MidiPorts(ports) => self.settings.ports.update(ports),
+                Event::MidiRead(at, reply) => self.controller.receive(at, reply),
                 Event::Offline(msg) => {
+                    self.controller = Default::default();
+                    self.settings.learn.cancel();
                     self.tap = Default::default();
                     self.settings.ports = Default::default();
                     self.extensions.clear_pending();

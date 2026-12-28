@@ -119,8 +119,14 @@ impl Ports {
             .take(limit)
             .collect();
         let cursor = page.last().map_or(self.cursor, |e| e.sequence);
+        let streams: BTreeMap<_, _> = self
+            .inputs
+            .iter()
+            .map(|(id, input)| (id, input.number))
+            .collect();
         Ok(
-            json!({"events":page, "cursor":cursor, "truncated":truncated, "more":cursor < self.cursor}),
+            json!({"events":page, "cursor":cursor, "head":self.cursor, "streams":streams,
+            "truncated":truncated, "more":cursor < self.cursor}),
         )
     }
 
@@ -190,6 +196,24 @@ impl Ports {
 }
 
 impl Session {
+    /// Replacing another preference may preserve a private action verbatim.
+    /// Creating or retargeting a mapping must respect the caller's catalog.
+    pub(super) fn check_controller_actions(&self, desktop: &Value) -> Outcome<()> {
+        let current = self
+            .settings
+            .desktop()
+            .and_then(|d| d["midi_bindings"].as_array());
+        for binding in desktop["midi_bindings"].as_array().into_iter().flatten() {
+            if let Some(command) = binding["target"]["command"].as_str()
+                && command.starts_with("user.")
+                && !current.is_some_and(|rows| rows.contains(binding))
+            {
+                self.automation.describe(command, true)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn allow_midi_ports(&mut self, ids: Vec<String>) -> Result<(), String> {
         if ids.len() > MAX_PORTS
             || ids.iter().any(|id| {

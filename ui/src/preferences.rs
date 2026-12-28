@@ -22,6 +22,7 @@ pub struct Desktop {
     pub layouts: BTreeMap<String, Workspace>,
     pub keys: Keymap,
     pub layers: Vec<keyboard::Layer>,
+    pub midi_bindings: Vec<velto_protocol::midi_learn::Mapping>,
     pub placements: BTreeMap<String, Placement>,
     pub toolbar: Vec<Action>,
     pub grid: f64,
@@ -37,6 +38,7 @@ impl Default for Desktop {
             layouts: Default::default(),
             keys: keyboard::keys(),
             layers: keyboard::layers(),
+            midi_bindings: Vec::new(),
             placements: Default::default(),
             toolbar: actions::toolbar(),
             grid: 0.25,
@@ -52,6 +54,7 @@ impl Desktop {
         }
         let mut result: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
         keyboard::validate(&result.keys, &result.layers)?;
+        velto_protocol::midi_learn::validate(&result.midi_bindings)?;
         keyboard::identify(&mut result.keys)?;
         for layer in &mut result.layers {
             keyboard::identify(&mut layer.bindings)?;
@@ -77,6 +80,7 @@ pub struct Preferences {
     pub recent: Vec<String>,
     pub keyboard: keyboard::Editor,
     pub ports: crate::midi_ports::Ports,
+    pub learn: crate::midi_learn::Editor,
     page: usize,
     pub layout_name: String,
     buffer: String,
@@ -148,7 +152,7 @@ impl Preferences {
         egui::Window::new(t("Settings")).id(Id::new("preferences")).open(&mut open).collapsible(false).default_size(vec2(544.,430.)).min_width(420.).anchor(Align2::CENTER_CENTER,Vec2::ZERO).show(ctx,|ui|{
             ui.horizontal_wrapped(|ui|{
                 for (i,name) in ["General","Appearance","Keyboard & Layers","Toolbar","Mouse","Extensions","MIDI ports"].iter().enumerate(){
-                    if ui.selectable_value(&mut self.page,i,t(name)).clicked() {self.keyboard.cancel();self.message.clear();}
+                    if ui.selectable_value(&mut self.page,i,t(name)).clicked() {self.keyboard.cancel();self.learn.cancel();self.message.clear();}
                 }
             });
             ui.separator();
@@ -207,11 +211,16 @@ impl Preferences {
                         ui.add(TextEdit::multiline(&mut self.buffer).code_editor().desired_rows(3).desired_width(f32::INFINITY).hint_text(t("Paste theme JSON")));
                     }
                     2=>{
+                        if ui.button(t("MIDI Learn")).clicked() {self.keyboard.cancel();self.page=6;}
                         self.keyboard.destinations = self.ports.choices(project, zh);
                         self.keyboard.draw(ui,d,zh,extensions);
                     }
                     5=>request=extensions.settings(ui,d,zh),
-                    6=>request=self.ports.draw(ui,project,zh),
+                    6=>{
+                        self.learn.draw(ui,d,extensions,project,&self.ports,zh);
+                        ui.separator();
+                        request=self.ports.draw(ui,project,zh);
+                    }
                     3=>{
                         if ui.button(t("Reset toolbar")).clicked(){d.toolbar=actions::toolbar();}
                         for (i,a) in d.toolbar.clone().into_iter().enumerate(){
@@ -241,6 +250,7 @@ impl Preferences {
         self.open = open;
         if !open {
             self.keyboard.cancel();
+            self.learn.cancel();
         }
         request
     }

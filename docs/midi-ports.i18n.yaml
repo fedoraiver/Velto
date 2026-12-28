@@ -11,8 +11,14 @@
   en: 84d11644f4c9fd1b
   zh: 7e2f1b3e4c1d24b4
 /midi-ports/read-incoming-events:
-  en: d77290cf3aeda6ea
-  zh: 0b2b1c3bfef3c49d
+  en: 194442c0f8d7f05a
+  zh: e93efd61392a866f
+/midi-ports/learn-a-controller:
+  en: 38f923c2d5b7d5e2
+  zh: 71859e60c4349394
+/midi-ports/learn-a-controller/use-the-same-mappings-from-a-client:
+  en: 0123368d75963f24
+  zh: a1fa0ca872e92911
 /midi-ports/release-and-recovery:
   en: 8d15dd6727ec4597
   zh: 1523e62ab7de7ce7

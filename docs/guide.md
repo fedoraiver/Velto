@@ -195,7 +195,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `list_midi_ports` | — | List [locally approved MIDI ports](midi-ports.md) and routes. A query cannot approve devices. |
 | `connect_midi_port` | `port, targets?` | Connect an approved port. Set input targets or use an empty array to monitor only. |
 | `disconnect_midi_port` | `port` | Release held messages, close the port and remove its output routes. |
-| `read_midi_events` | `since, limit?` | Read up to 256 input events before routing. Pass the previous cursor as `since`. Each input stream measures time in microseconds. |
+| `read_midi_events` | `since, limit?` | Read up to 256 input events before routing. Resume at `cursor` or start at `head` for new input only. Check `streams` for current connections. Each stream measures time in microseconds. |
 
 In `get`, `sync`, `get_settings`, and `set_settings`, `result.settings.language` is the current language and `result.settings_error` is `null` when the settings file loaded successfully.
 
@@ -439,6 +439,7 @@ The MCP bridge reads and writes one JSON-RPC message per line. Include a string 
 
 - **Audio** uses the built-in synthesizer. Plugin hosting and audio recording are unavailable. The first `play`, `note_on` or `chord` targeting internal tracks opens the audio device. If the device is unavailable, check `status.audio_error` and retry after restoring the device.
 - **[MIDI ports](midi-ports.md)** are optional. Use `-MidiPorts` for local approval, then `list_midi_ports`, `connect_midi_port`, `read_midi_events` and `disconnect_midi_port`.
+- **[MIDI Learn](midi-ports.md)** in **Settings → MIDI ports** maps notes and CCs to actions or CCs to track gain and pan. Read and replace `desktop.midi_bindings` with `get_settings` and `set_settings`. A mapping never grants device access.
 - **Project size** is limited to 4 MiB per file and 16 KiB per line. A project can hold up to 1,024 tracks and 20,000 clips. The source patterns and the expanded arrangement each have a limit of 100,000 notes.
 - **Persistence** covers the project text and a separate local settings file. Session state lives in memory, and external writers can still race the final file replacement as described above.
 

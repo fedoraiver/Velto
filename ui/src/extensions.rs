@@ -136,7 +136,11 @@ impl Extensions {
         if Keyboard::local(&b.command) {
             return true;
         }
-        if let Some(a) = self.registry.iter().find(|a| text(a, "id") == b.command) {
+        self.available(&b.command, context)
+    }
+
+    pub(crate) fn available(&self, command: &str, context: &Value) -> bool {
+        if let Some(a) = self.registry.iter().find(|a| text(a, "id") == command) {
             // A binding may narrow an installed command's condition, never replace it.
             registered(a)
                 && a.get("when").is_none_or(|rule| {
@@ -144,7 +148,7 @@ impl Extensions {
                         .is_some_and(|s| conditions::evaluate(s, context) == Ok(true))
                 })
         } else {
-            actions::resolve(&b.command).is_some()
+            actions::resolve(command).is_some()
         }
     }
 

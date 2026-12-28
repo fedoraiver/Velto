@@ -490,6 +490,11 @@ impl Session {
                 if language.is_none() && desktop.is_none() {
                     return Err(invalid("Specify language or desktop"));
                 }
+                if client == "mcp"
+                    && let Some(desktop) = &desktop
+                {
+                    self.check_controller_actions(desktop)?;
+                }
                 self.settings
                     .update(language, desktop, None)
                     .map_err(|e| ("settings", e))?;

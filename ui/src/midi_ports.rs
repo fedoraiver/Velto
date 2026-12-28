@@ -15,7 +15,7 @@ pub struct Ports {
     drafts: BTreeMap<String, Vec<String>>,
 }
 
-fn name(port: &MidiPort) -> String {
+pub(super) fn name(port: &MidiPort) -> String {
     let suffix = port
         .id
         .get(port.id.len().saturating_sub(6)..)
@@ -51,6 +51,13 @@ pub fn destinations(ui: &mut Ui, options: &[(String, String)], selected: &mut Ve
 }
 
 impl Ports {
+    pub fn inputs(&self) -> impl Iterator<Item = &MidiPort> {
+        self.catalog
+            .ports
+            .iter()
+            .filter(|p| p.direction == Direction::Input && p.connected)
+    }
+
     pub fn update(&mut self, ports: MidiPorts) {
         self.drafts.retain(|id, _| {
             let old = self.catalog.ports.iter().find(|p| &p.id == id);
@@ -158,7 +165,7 @@ mod tests {
     fn click(ctx: &Context, ports: &mut Ports, label: &str) -> Option<Value> {
         let mut command = None;
         let mut frame = |events| {
-            ctx.run_ui(
+            let mut output = ctx.run_ui(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 480.))),
                     events,
@@ -169,7 +176,9 @@ mod tests {
                         command = Some(value);
                     }
                 },
-            )
+            );
+            output.textures_delta.clear();
+            output
         };
         let _ = frame(vec![]);
         let output = frame(vec![]);
