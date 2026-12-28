@@ -1,6 +1,7 @@
 //! Shared desktop editor for normalized sources and their project-time instances.
 mod bind;
 mod canvas;
+mod chain;
 mod edit;
 mod grid;
 #[cfg(test)]
@@ -65,6 +66,8 @@ pub(crate) struct Settings {
     lane_height: f32,
     spacing: f32,
     brush: f32,
+    mode: BrushMode,
+    mix: f64,
     tension: f64,
     smoothing: f64,
 }
@@ -83,6 +86,8 @@ impl Default for Settings {
             lane_height: 140.,
             spacing: 0.,
             brush: 7.,
+            mode: BrushMode::Replace,
+            mix: 0.5,
             tension: 0.4,
             smoothing: 0.65,
         }
@@ -105,6 +110,7 @@ impl Settings {
         self.lane_height = self.lane_height.clamp(72., 380.);
         self.spacing = self.spacing.clamp(0., 32.);
         self.brush = self.brush.clamp(1., 60.);
+        self.mix = self.mix.clamp(0., 1.);
         self.tension = self.tension.clamp(0., 0.5);
         self.smoothing = self.smoothing.clamp(0., 1.);
     }
@@ -126,6 +132,7 @@ pub(crate) struct Editor {
     multi: bool,
     selected: Selection,
     binding: bind::Binding,
+    chain: chain::Draft,
     transform: Transform,
     picked: Option<Sample>,
     drag: Option<canvas::Drag>,

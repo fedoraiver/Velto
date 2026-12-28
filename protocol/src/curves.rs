@@ -4,6 +4,8 @@ use crate::{BeatRange, Project, identifier, parameters::Parameter};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+mod brush;
+pub use brush::BrushMode;
 mod chain;
 pub use chain::*;
 mod shape;
@@ -97,6 +99,14 @@ pub enum CurveChange {
         source: String,
         start: f64,
         end: f64,
+        points: Vec<CurvePoint>,
+    },
+    /// Combine sorted local stroke points with the input source used by this instance.
+    Brush {
+        id: String,
+        mode: BrushMode,
+        /// Mix or smoothing amount in [0,1].
+        amount: f64,
         points: Vec<CurvePoint>,
     },
     UpdateInstance {
@@ -371,6 +381,25 @@ impl Curves {
                         .find(|s| s.id == source)
                         .ok_or("Unknown curve source.")?;
                     *shape = shape.replace_range(BeatRange { start, end }, points)?;
+                }
+                Brush {
+                    id,
+                    mode,
+                    amount,
+                    points,
+                } => {
+                    let i = next
+                        .instances
+                        .iter()
+                        .find(|i| i.id == id)
+                        .ok_or("Unknown curve instance.")?;
+                    let stepped = project.curve_target(&i.target)?.domain().stepped;
+                    let s = next
+                        .sources
+                        .iter_mut()
+                        .find(|s| s.id == i.source)
+                        .ok_or("Unknown curve source.")?;
+                    *s = s.brush(points, mode, amount, stepped)?;
                 }
                 UpdateInstance {
                     id,

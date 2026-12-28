@@ -451,7 +451,20 @@ impl Batch {
             let (mut points, conflicts) = modify(project, lane, &op, ids, settings)?;
             result.conflicts += conflicts;
             if matches!(op, Edit::Draw(..)) {
-                result.changes.push(stroke_change(lane.s, points));
+                result.changes.push(if settings.mode == BrushMode::Replace {
+                    stroke_change(lane.s, points)
+                } else {
+                    CurveChange::Brush {
+                        id: lane.i.id.clone(),
+                        mode: settings.mode,
+                        amount: if settings.mode == BrushMode::Smooth {
+                            settings.smoothing
+                        } else {
+                            settings.mix
+                        },
+                        points,
+                    }
+                });
                 continue;
             }
             points.sort_by(|a, b| a.beat.total_cmp(&b.beat));

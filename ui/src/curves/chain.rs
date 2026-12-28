@@ -1,0 +1,263 @@
+//! Keep an editable draft until the complete ordered change can be submitted.
+use super::*;
+use CurveEffect::*;
+
+#[derive(Default)]
+pub(super) struct Draft {
+    key: Option<(u64, String)>,
+    stages: Vec<CurveStage>,
+    name: String,
+    start: f64,
+}
+
+fn label(effect: CurveEffect) -> &'static str {
+    match effect {
+        Loop { .. } => "Cycles",
+        Offset { .. } => "Offset",
+        Invert => "Invert",
+        Strength { .. } => "Strength",
+        Smooth { .. } => "Smoothing",
+        QuantizeTime { .. } => "Grid (beats)",
+        QuantizeValue { .. } => "Grid (value)",
+    }
+}
+
+impl Draft {
+    fn controls(&mut self, ui: &mut Ui, zh: bool) {
+        let t = |s: &str| tr(zh, s);
+        let mut change = None;
+        let length = self.stages.len();
+        ScrollArea::vertical().max_height(230.).show(ui, |ui| {
+            for (n, stage) in self.stages.iter_mut().enumerate() {
+                ui.push_id(&stage.id, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut stage.enabled, t(label(stage.effect)))
+                            .on_hover_text(&stage.id);
+                        match &mut stage.effect {
+                            Loop { cycles } => {
+                                ui.add(DragValue::new(cycles).range(2..=256));
+                            }
+                            Offset { amount } => {
+                                ui.add(DragValue::new(amount).speed(0.01).range(-1.0..=1.));
+                            }
+                            Strength { factor } => {
+                                ui.add(DragValue::new(factor).speed(0.01).range(0.0..=8.));
+                            }
+                            Smooth { amount } => {
+                                ui.add(DragValue::new(amount).speed(0.01).range(0.0..=1.));
+                            }
+                            QuantizeTime { beats } => {
+                                ui.add(
+                                    DragValue::new(beats)
+                                        .speed(0.01)
+                                        .range(1e-9..=131072.)
+                                        .max_decimals(9),
+                                );
+                            }
+                            QuantizeValue { step } => {
+                                ui.add(
+                                    DragValue::new(step)
+                                        .speed(0.01)
+                                        .range(1e-9..=1.)
+                                        .max_decimals(9),
+                                );
+                            }
+                            Invert => {}
+                        }
+                        if ui
+                            .add_enabled(n > 0, Button::new("↑"))
+                            .on_hover_text(t("Move up"))
+                            .clicked()
+                        {
+                            change = Some((n, n - 1));
+                        }
+                        if ui
+                            .add_enabled(n + 1 < length, Button::new("↓"))
+                            .on_hover_text(t("Move down"))
+                            .clicked()
+                        {
+                            change = Some((n, n + 1));
+                        }
+                        if ui.button("×").on_hover_text(t("Remove stage")).clicked() {
+                            change = Some((n, n));
+                        }
+                    });
+                });
+            }
+        });
+        if let Some((a, b)) = change {
+            if a == b {
+                self.stages.remove(a);
+            } else {
+                self.stages.swap(a, b);
+            }
+        }
+        if length < MAX_STAGES {
+            ui.menu_button(t("Add stage"), |ui| {
+                for effect in [
+                    Loop { cycles: 2 },
+                    Offset { amount: 0.1 },
+                    Invert,
+                    Strength { factor: 0.5 },
+                    Smooth { amount: 0.5 },
+                    QuantizeTime { beats: 0.25 },
+                    QuantizeValue { step: 0.1 },
+                ] {
+                    if ui.button(t(label(effect))).clicked() {
+                        let id = (1..)
+                            .map(|n| format!("stage{n}"))
+                            .find(|id| !self.stages.iter().any(|s| &s.id == id))
+                            .unwrap();
+                        self.stages.push(CurveStage {
+                            id,
+                            enabled: true,
+                            effect,
+                        });
+                        ui.close();
+                    }
+                }
+            });
+        }
+    }
+
+    fn menu(&mut self, ui: &mut Ui, i: &CurveInstance, c: &Curves, zh: bool) -> Vec<CurveChange> {
+        let t = |s: &str| tr(zh, s);
+        let mut changes = Vec::new();
+        let id = i.id.clone();
+        ui.label(format!("{} · {}", t("Instance"), i.id));
+        self.controls(ui, zh);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(self.stages != i.chain, Button::new(t("Apply chain")))
+                .clicked()
+            {
+                changes.push(CurveChange::SetChain {
+                    id: id.clone(),
+                    chain: self.stages.clone(),
+                });
+            }
+            if ui.button(t("Reset draft")).clicked() {
+                self.stages = i.chain.clone();
+            }
+            if ui
+                .add_enabled(!self.stages.is_empty(), Button::new(t("Bake")))
+                .clicked()
+            {
+                changes.push(CurveChange::Bake {
+                    id: id.clone(),
+                    source: bind::unused(c, "baked"),
+                });
+            }
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.add(
+                TextEdit::singleline(&mut self.name)
+                    .hint_text(t("Preset ID"))
+                    .desired_width(110.),
+            );
+            if ui
+                .add_enabled(
+                    !self.stages.is_empty() && !self.name.is_empty(),
+                    Button::new(t("Save preset")),
+                )
+                .clicked()
+            {
+                changes.push(CurveChange::SavePreset {
+                    id: id.clone(),
+                    preset: self.name.clone(),
+                });
+            }
+        });
+        if !c.presets.is_empty() {
+            ui.menu_button(t("Presets"), |ui| {
+                ScrollArea::vertical().max_height(220.).show(ui, |ui| {
+                    for preset in &c.presets {
+                        ui.horizontal(|ui| {
+                            if ui.button(&preset.id).clicked() {
+                                self.stages = preset.chain.clone();
+                                ui.close();
+                            }
+                            if ui.button("×").on_hover_text(t("Delete preset")).clicked() {
+                                changes.push(CurveChange::DeletePreset {
+                                    preset: preset.id.clone(),
+                                });
+                            }
+                        });
+                    }
+                });
+            });
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(t("Start"));
+            ui.add(
+                DragValue::new(&mut self.start)
+                    .speed(0.05)
+                    .range(0.0..=131072.),
+            );
+            if ui.button(t("Linked copy")).clicked() {
+                changes.push(CurveChange::LinkedCopy {
+                    id: id.clone(),
+                    instance: bind::unused(c, "lane"),
+                    transform: bind::unused(c, "map"),
+                    start: self.start,
+                });
+            }
+        });
+        if self.stages != i.chain
+            && matches!(
+                changes.first(),
+                Some(
+                    CurveChange::Bake { .. }
+                        | CurveChange::SavePreset { .. }
+                        | CurveChange::LinkedCopy { .. }
+                )
+            )
+        {
+            changes.insert(
+                0,
+                CurveChange::SetChain {
+                    id,
+                    chain: self.stages.clone(),
+                },
+            );
+        }
+        changes
+    }
+}
+
+impl Editor {
+    pub(super) fn chain_menu(&mut self, ui: &mut Ui, doc: &Document, zh: bool) -> Option<Value> {
+        let c = &doc.project.as_ref()?.curves;
+        let i = Lane::get(c, &self.focus)?.i;
+        let mut cmd = None;
+        ui.menu_button(tr(zh, "Chain"), |ui| {
+            let key = (doc.revision, i.id.clone());
+            if self.chain.key.as_ref() != Some(&key) {
+                self.chain = Draft {
+                    key: Some(key),
+                    stages: i.chain.clone(),
+                    start: i.start + i.length,
+                    name: String::new(),
+                };
+            }
+            ui.set_min_width(245.);
+            let changes = self.chain.menu(ui, i, c, zh);
+            if !changes.is_empty() {
+                let next = changes.iter().find_map(|change| match change {
+                    CurveChange::LinkedCopy { instance, .. } => Some(instance.clone()),
+                    _ => None,
+                });
+                cmd = self.request(doc, doc.revision, changes);
+                if cmd.is_some() {
+                    if let Some(id) = next {
+                        self.pending_lane = Some((doc.revision, id));
+                    }
+                    ui.close();
+                }
+            }
+        });
+        cmd
+    }
+}

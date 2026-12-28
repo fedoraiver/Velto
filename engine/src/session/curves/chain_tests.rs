@@ -1,5 +1,42 @@
 use super::*;
 
+#[test]
+fn brush_arithmetic_uses_original_knots_and_is_atomic() {
+    let (_dir, mut s) = session();
+    edit(&mut s, shared()).unwrap();
+    let before = s.doc.source.clone();
+    for (mode, expected) in [
+        ("replace", 0.25),
+        ("add", 0.75),
+        ("subtract", 0.25),
+        ("multiply", 0.125),
+        ("minimum", 0.25),
+        ("maximum", 0.5),
+        ("mix", 0.4375),
+        ("smooth", 0.5),
+    ] {
+        let rev = s.doc.revision;
+        let changes = json!([
+            {"action":"detach","id":"wet","source":"local"},
+            {"action":"brush","id":"wet","mode":mode,"amount":0.25,"points":[
+              {"id":"a","beat":0,"value":0.25},{"id":"middle","beat":1,"value":0.25},{"id":"b","beat":2,"value":0.25}
+            ]}
+        ]);
+        edit(&mut s, changes).unwrap();
+        assert_eq!(
+            sample(&mut s, REVERB, 5.)["value"],
+            30. - 20. * expected,
+            "{mode}"
+        );
+        assert_eq!(sample(&mut s, CC1, 5.)["value"], 65.);
+        run(&mut s, json!({"op":"undo","revision":rev+1})).unwrap();
+        assert_eq!(s.doc.source, before);
+    }
+    let bad = json!([{"action":"brush","id":"wet","mode":"mix","amount":1.1,"points":[{"id":"new","beat":0,"value":1}]}]);
+    assert!(edit(&mut s, bad).is_err());
+    assert_eq!(s.doc.source, before);
+}
+
 fn stages() -> Value {
     json!([
         {"id":"repeat","enabled":true,"effect":{"op":"loop","cycles":2}},

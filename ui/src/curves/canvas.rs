@@ -174,7 +174,9 @@ impl Editor {
         if settings.tool == Tool::Pick {
             if lane.i.contains(sample.beat) {
                 self.picked = lane
-                    .s
+                    .i
+                    .effective_source(lane.s)
+                    .ok()?
                     .at(lane.local(sample.beat), lane.domain.stepped)
                     .map(|value| Sample { value, ..sample });
             }
@@ -375,7 +377,13 @@ impl Editor {
             render(source, Stroke::new(1., t.muted.gamma_multiply(0.6)));
             source = next;
         }
-        render(source, Stroke::new(settings.width, color));
+        // Handles and editable knots stay on the input. Show the result in color.
+        if let Ok(std::borrow::Cow::Owned(output)) = lane.i.effective_source(source) {
+            render(source, Stroke::new(1., t.muted));
+            render(&output, Stroke::new(settings.width, color));
+        } else {
+            render(source, Stroke::new(settings.width, color));
+        }
         let ids = self.selected.get(&source.id);
         let mut last = None;
         for (j, knot) in source.points.iter().enumerate() {

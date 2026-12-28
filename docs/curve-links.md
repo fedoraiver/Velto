@@ -43,3 +43,11 @@ Each stage has an ID unique within its chain. Reorder the array and change `enab
 | `quantize_value` | `step` | 1e-9–1 | Snap normalized values to multiples of the step. |
 
 Stages act in order on the source knots before native mapping. Value operations include handles, incoming limits and switch states, clamping each result to 0–1. Time collisions and indistinguishable project beats reject the batch. Each chain holds up to 16 stages including bypassed ones. A project can store 128 presets. Each transformed shape fits 20,000 points, with up to 80,000 transformed points across active chains. Baking and detaching also count toward the existing 20,000 stored point limit including track automation.
+
+## In the curve editor
+
+Open **Chain** for the focused instance. Add stages, toggle checkboxes or move stages up and down. **Apply chain** commits the draft. **Bake**, **Save preset** and **Linked copy** also apply pending changes in the same undo step. Selecting a preset loads a draft. The thin line and editable points show the original input. The colored path and picker use the result. Use **Edit → Make independent** before drawing if other instances must stay unchanged.
+
+For the pencil, line, Bézier and step tools, choose an operation next to the tool. Adjust spacing, radius, tension and smoothing under **Style**. These preferences persist locally. **Edit together** draws once per distinct input source in the same batch.
+
+For the equivalent `brush` change supply instance `id`, `mode`, `amount` (0–1) and a sorted `points` array in local beats and normalized values. Use plain points without boundary overrides. The stroke includes its last point and reconnects to the next original knot. `replace` uses the drawn segments. `add`, `subtract`, `multiply`, `minimum`, `maximum` and `mix` sample both shapes at the combined knot positions and connect the results with linear or held segments. Subtraction takes the stroke away from the input. Mix interpolates from input to stroke by `amount`. `smooth` uses `amount` to smooth existing interior knots over the stroke span. Other modes ignore `amount`. Values stay in 0–1.

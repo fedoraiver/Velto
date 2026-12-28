@@ -119,7 +119,7 @@ impl CurveInstance {
                 Offset { amount } => map_values(shape, |v| v + amount),
                 Invert => map_values(shape, |v| 1. - v),
                 Strength { factor } => map_values(shape, |v| v * factor),
-                Smooth { amount } => smooth(shape, amount),
+                Smooth { amount } => smooth(shape, amount, 0.0..=shape.length),
                 QuantizeValue { step } => map_values(shape, |v| (v / step).round() * step),
                 QuantizeTime { beats } => {
                     let length = shape.length;
@@ -162,9 +162,12 @@ fn map_values(shape: &mut CurveSource, f: impl Fn(f64) -> f64) {
     }
 }
 
-fn smooth(shape: &mut CurveSource, amount: f64) {
+pub(super) fn smooth(shape: &mut CurveSource, amount: f64, range: std::ops::RangeInclusive<f64>) {
     let input = shape.points.clone();
     for (idx, w) in input.windows(3).enumerate() {
+        if !range.contains(&w[1].beat) {
+            continue;
+        }
         let p = &mut shape.points[idx + 1];
         let delta = ((w[0].value + w[2].value) * 0.5 - p.value) * amount;
         let shift = |v: f64| (v + delta).clamp(0., 1.);
