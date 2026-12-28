@@ -174,8 +174,8 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `edit_time_map` | `revision, changes` | Adds, updates or deletes tempo and meter points in one undo step. |
 | `convert_time` | `beat?, seconds?, frame?, bar?, beat_in_bar?, sample_rate?` | Converts one position without changing the playhead or project. |
 | `set_track` | `revision, track, mute?, solo?, gain?, pan?` | Supply at least one mix setting for the track ID. Use Booleans for `mute` and `solo`, −90 to +12 dB for `gain`, and −1 to 1 for `pan`. |
-| `get_parameter` | `address, beat?` | Returns `revision`, `parameter` including its base value, `beat` and `value`. At a specified beat, `value` follows the curve. |
-| `set_parameter` | `revision, address, value, record_at?` | Set the base value. Supply `record_at` to record a point at that project beat and leave the base value unchanged. |
+| `get_parameter` | `address, beat?` | Return `revision`, the `parameter` descriptor, `beat` and `value`. Only tracks accept a beat. |
+| `set_parameter` | `revision, address, value, record_at?` | Set a writable track or bound plugin value. Only track gain and pan accept `record_at` to record a point and preserve the base value. |
 | `edit_automation` | `revision, address, action, point_id?, beat?, value?, curve?` | Use `add`, `update` or `delete` on a gain or pan point. |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | Add, update, duplicate, or delete a track. The final track position is zero-based. Use `@master` to restore direct master output. |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?` | Add, update, duplicate, delete, trim or split a clip. Move or copy across tracks with `target_track`. Apply relative transposition in semitones. |
@@ -262,6 +262,12 @@ Call `query` with `{"entity":"parameters","filter":{"track":"keys"}}`. Each row 
 Call `query` with `{"entity":"automation","filter":{"address":"track:keys:gain"}}` to list points in beat order. Add a point with `beat` and `value`. Omit `point_id` to allocate one. Both IDs and beats must be unique within the address. Beats run from zero through the project end, inclusive. To update a point, supply `point_id` and the fields to change. To delete one, supply only the point ID alongside the address and operation. `linear` (default) interpolates to the next point and `hold` keeps the current value. Before the first point the base value applies. After the last point its value holds.
 
 For a read, call `get_parameter` with `{"address":"track:keys:gain","beat":2}`. To record, pass `record_at` explicitly to `set_parameter`. Writing at an existing beat updates the value and keeps the point ID and curve. **Automation currently supports editing and beat-based reads only.** Playback and export continue to use track base values.
+
+### Offline plugin parameters
+
+Follow the [adapter example](adapters.md) to launch the engine with `--adapter-fixture store match.json` on a project copy. This explicitly binds one simulated instance. Query `{"entity":"parameters","filter":{"instance_id":"fx"}}` and pass the returned address, such as `plugin:fx:mix`, to `get_parameter` or `set_parameter`. Unbound placeholders grant no access. No plugin code runs.
+
+Both track and plugin rows report descriptor `version`, `provider`, `source`, `type`, `unit`, `min`, `max`, `choices`, `readable`, `writable`, `automatable`, `realtime` and `undoable`. Use the current row to choose a value. A plugin transaction or preview accepts up to 128 `set_parameter` edits for one instance only. Submit other edits separately. Each changed batch adds one [project history](plugin-history.md) entry.
 
 ### Editing the arrangement and routing audio
 

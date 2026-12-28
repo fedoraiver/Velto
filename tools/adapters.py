@@ -235,7 +235,7 @@ def match(root, *, format, class_id, version, instance_id, parameter_id=None,
     try:
         root = Path(root)
         packages.directory(root)
-        _, installed, _ = load(root)
+        _, installed, files = load(root)
     except BlockingIOError:
         return standard("store_busy")
     except FileNotFoundError:
@@ -274,6 +274,8 @@ def match(root, *, format, class_id, version, instance_id, parameter_id=None,
             return standard("unsupported_operation")
     return {
         "interface": "adapter", "instance_id": instance_id, "adapter_id": manifest["id"],
+        "format": "vst3", "class_id": class_id.upper(), "plugin_version": version,
+        "registry_sha256": packages.digest(files[INDEX]),
         "adapter_version": manifest["version"], "sha256": entry["sha256"],
         "permissions": entry["permissions"], "parameters": params,
     }

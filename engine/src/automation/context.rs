@@ -151,8 +151,26 @@ impl Session {
                 }
             }
             "parameters" => {
-                for row in parameters(self.project()?) {
-                    emit(row)?;
+                let prop = |name: &str| filter.as_ref()?.get(name);
+                let address = prop("address").and_then(Value::as_str);
+                let instance = match prop("instance_id") {
+                    Some(id) => Some(
+                        id.as_str()
+                            .ok_or_else(|| invalid("Expected an instance ID."))?,
+                    ),
+                    None => {
+                        address.and_then(|s| Some(s.strip_prefix("plugin:")?.split_once(':')?.0))
+                    }
+                };
+                if instance.is_none() {
+                    for row in parameters(self.project()?) {
+                        emit(row)?;
+                    }
+                }
+                if prop("track").is_none() && address.is_none_or(|a| a.starts_with("plugin:")) {
+                    for row in self.plugin_parameters(instance)? {
+                        emit(row)?;
+                    }
                 }
             }
             "automation" => {

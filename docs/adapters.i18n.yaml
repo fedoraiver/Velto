@@ -1,12 +1,15 @@
 /register-and-match-plugin-adapters:
-  en: faefcb050becde7d
-  zh: 2eba0abbd771cadf
+  en: 2be60784ade84123
+  zh: 23b6c4bdd2570150
 /register-and-match-plugin-adapters/review-and-register:
   en: b7ac9a70b3644c18
   zh: e926f8a7ab9dfe3a
 /register-and-match-plugin-adapters/match-an-instance:
   en: 61b54ebcb8c51779
   zh: 2a77f15d7b8aefef
+/register-and-match-plugin-adapters/edit-a-simulated-instance:
+  en: 3113d2acffbbdfdc
+  zh: 517c80894a4a02f1
 /register-and-match-plugin-adapters/disable-update-enable-and-revoke:
   en: 15b5f21cdae8f2d0
   zh: 720ab2737db9b439

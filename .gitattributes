@@ -1,1 +1,2 @@
 examples/actions/*.py text eol=lf
+examples/adapters/offline/.velto-resources/*.blob text eol=lf

@@ -4,7 +4,7 @@ English | [中文](adapters.zh.md)
 
 Use [adapters.py](../tools/adapters.py) with Python 3.10 or later to review a shared manifest and find parameter declarations for a plugin instance. The [Macro and MIDI CC](../examples/adapters/mock-macros.json) and [curve and module order](../examples/adapters/mock-state.json) examples use fictional VST3 classes. They provide no evidence of compatibility with a real plugin.
 
-**Discovery only.** The tool never loads a plugin, imports a handler, sends MIDI, opens a preset, controls a window or edits plugin state. It runs independently of the engine. The engine, GUI and MCP do not consume the registry yet.
+The tool only reviews and matches declarations. For a working parameter example, explicitly bind a simulated instance using the match result below. Neither step loads plugin or handler code.
 
 ## Review and register
 
@@ -61,6 +61,41 @@ def resolve(store, instance_id):
 - `interface: adapter` returns `instance_id`, `adapter_id`, `adapter_version`, the reviewed manifest `sha256`, `permissions` and the matching `parameters`. Supply one parameter ID to check `read`, `write`, `automate`, `realtime` or `undo`. A check performs no operation.
 - `interface: standard` returns `instance_id` and `reason`. Use the standard interface and keep the original state. Never retry a failed write against a similarly named parameter. Missing registration, disabled adapters, unknown versions, ambiguous matches, invalid input, unavailable capabilities and a busy or damaged store all fall back. A caller reporting `failed=True` gets `adapter_failed`. These are normal JSON results.
 - Resolve conflicts by disabling or revoking competing adapters. The resolver requires exactly one enabled match before selecting a parameter. It rereads the store on every lookup. Keep it off the audio thread and recheck permissions before any future execution.
+
+## Edit a simulated instance
+
+After registration, try the [offline project](../examples/adapters/offline/Offline.velto) with the [built executables](guide.md). Use an unused port in both terminals. Copy the whole example directory, including its two state resources. Pass the full `match` output and private store explicitly at launch. The engine only accepts the bundled `demo.state` declaration, plugin version `3.1.0`, project plugin ID `mock_state` and state version `1`.
+
+```powershell
+$work = Join-Path $demo 'offline'
+Copy-Item -Recurse -Force -LiteralPath '.\examples\adapters\offline' -Destination $work
+$match = Join-Path $demo 'match.json'
+python -I -S $tool --root $store match --format vst3 --class-id $b.manifest.target.class_id --version 3.1.0 --instance-id fx |
+    Set-Content -LiteralPath $match -Encoding utf8
+$port = 47832
+.\target\debug\velto-engine.exe (Join-Path $work 'Offline.velto') --port $port --settings (Join-Path $demo 'settings.json') --adapter-fixture $store $match
+```
+
+In a second terminal, inspect the available fields, replace a curve and undo it. The GUI command palette, CLI and MCP use the same `query`, `get_parameter`, `set_parameter`, `preview_transaction` and `transaction` operations. Stop the example engine after the check.
+
+```powershell
+$velto = '.\target\debug\velto.exe'
+$port = 47832
+'{"entity":"parameters","filter":{"instance_id":"fx"}}' | & $velto --port $port query -
+$read = '{"address":"plugin:fx:lfo.points"}' | & $velto --port $port get_parameter - | ConvertFrom-Json
+$points = @(@{id='start'; x=0; y=0.5}, @{id='peak'; x=0.4; y=1}, @{id='end'; x=1; y=0})
+$edit = @{revision=$read.result.revision; address='plugin:fx:lfo.points'; value=$points}
+$reply = $edit | ConvertTo-Json -Depth 6 | & $velto --port $port set_parameter - | ConvertFrom-Json
+@{revision=$reply.result.revision} | ConvertTo-Json | & $velto --port $port undo -
+```
+
+- **Identity.** `instance_id` selects a project instance. The example leaves `fx2` unbound even though it shares both starting streams. Repeat the launch option with a separate match for `fx2` to bind both. The simulated class has no binary, so `module_id` and `fingerprint` are null. A [discovered module](plugin-discovery.md) can supply multiple Class IDs. Neither a Class ID nor a module ID grants instance access. `param_id` is a numeric VST3 ParamID only for a standard parameter. The local `key`, `provider` and `source` identify how a field is accessed. The descriptor, plugin, state and adapter have separate versions.
+- **Values.** `mix` is a normalized number from 0 to 1 (ParamID 42). `voices` is a simulated vendor integer from 1 to 16. `mode` is a macro with choices `free` and `sync`. `enabled` is Boolean. `label` accepts up to 1,024 UTF-8 bytes. `model` is read-only. `lfo.points` accepts 2–256 objects with unique IDs of 1–96 ASCII letters, digits, dots, underscores or hyphens. Start at x = 0, end at x = 1, increase x strictly and keep y in [0, 1]. The mock preserves `modules.order` without exposing it.
+- **Capabilities.** For each field the engine prefers an available standard parameter, then a vendor API, MIDI CC or macro, then versioned state. Only readable, reversible fields can be written offline. The mock supports no realtime control, automation, MIDI transmission, file provider or window control. Never infer editability from a manifest or retry a failed write through another provider.
+- **Trust.** A successful match includes `format`, `class_id`, `plugin_version` and a `registry_sha256` pin for the verified index. The operator supplies the match file and store locally. All connected native API clients share that session access. [Scripts](automation.md) require additional permissions. Every call rechecks the store. A changed, busy or damaged registry leaves only read-only standard `mix` with a `fallback` reason until the original index is available again. Rematch and restart for a new index. An invalid startup match fails before serving requests. Opening or reloading a valid project clears bindings.
+- **History and errors.** Each changed write or single-instance batch passes through [snapshot verification and shared undo](plugin-history.md). Previews write no blobs. Unchanged values preserve redo. Invalid values or unsupported fields return `invalid`, absent grants or bindings return `denied`, stale revisions return `conflict` and unavailable state resources return `io`. Malformed requests can fail decoding with `bad_request`.
+
+The [adapter boundary](../engine/src/session/plugin_history/parameters.rs) accepts field access from an explicitly bound history adapter. A future bridge must independently authorize the runtime, verify the discovered module and class, and provide reversible reads and edits of a detached snapshot. The fixture format applies only to this example. No real VST state, vendor format, handler or GUI automation is implemented.
 
 ## Disable, update, enable and revoke
 

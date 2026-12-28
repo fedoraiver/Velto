@@ -164,8 +164,9 @@ fn run() -> Result<(), String> {
     let mut config = settings::default_path();
     let mut actions = None;
     let mut vst3_dirs = Vec::new();
+    let mut adapter_fixtures = Vec::new();
     let mut midi_ports = vec![];
-    const USAGE: &str = "velto-engine <project.velto> [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-midi ID]... [--vst3-dir directory]...\nvelto-engine --list-midi-ports";
+    const USAGE: &str = "velto-engine <project.velto> [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-midi ID]... [--vst3-dir directory]... [--adapter-fixture store match.json]...\nvelto-engine --list-midi-ports";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -180,6 +181,10 @@ fn run() -> Result<(), String> {
                     .ok_or(USAGE)?
             }
             "--actions" => actions = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            "--adapter-fixture" => adapter_fixtures.push((
+                PathBuf::from(args.next().ok_or(USAGE)?),
+                PathBuf::from(args.next().ok_or(USAGE)?),
+            )),
             "--list-midi-ports" if env::args().len() == 2 => {
                 println!("{}", json!(session::midi_ports::discover()?));
                 return Ok(());
@@ -218,6 +223,9 @@ fn run() -> Result<(), String> {
     let mut session = session::Session::open(path, config);
     session.allow_midi_ports(midi_ports)?;
     session.discovery.set_roots(vst3_dirs);
+    for (store, result) in adapter_fixtures {
+        session.bind_adapter_fixture(store, &result)?;
+    }
     if let Some(path) = actions {
         session.trust_actions(path)?;
     }

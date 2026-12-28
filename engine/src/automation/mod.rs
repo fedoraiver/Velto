@@ -39,6 +39,7 @@ const PERMISSIONS: &[&str] = &[
     "project.write",
     "templates.read",
     "plugins.read",
+    "plugins.write",
     "templates.write",
     "files.write",
     "transport.read",
@@ -63,6 +64,11 @@ pub(super) fn capabilities() -> Value {
         "max_notes":timed_midi::LIMIT,"max_delay_ms":timed_midi::MAX_MS,"max_duration_ms":timed_midi::MAX_MS},
     "plugin_discovery":{"format":"vst3","supported":cfg!(all(windows,target_arch="x86_64")),
         "operations":["list_plugins","discover_plugins","scan_plugin"],"native_scan":"local_confirmation"},
+    "plugin_parameters":{"version":crate::model::parameters::Definition::VERSION,
+        "binding":"explicit_offline_fixture","address":"plugin:<instance_id>:<key>",
+        "read":["project.read","plugins.read"],"write":["project.write","plugins.write"],
+        "types":["number","integer","boolean","enum","string","curve"],
+        "max_edits":super::plugin_history::parameters::MAX_EDITS},
     "piano_overlay":{"action":"ui.piano_overlay","permission":"ui.write","max_marks":crate::model::MAX_PIANO_MARKS},
     "limits":{"page":500,"edits":8192,"events":events::HISTORY,"event_reads":scripts::events::MAX_READS,
         "script_event_page":scripts::events::MAX_PAGE,"concurrent_jobs":4,"export_jobs":crate::model::MAX_EXPORT_JOBS,"concurrent_exports":1,"live_voices":crate::audio::live::POLYPHONY},"workers":["python"]})
@@ -74,6 +80,20 @@ fn has(info: &Value, permission: &str) -> bool {
     info["permissions"]
         .as_array()
         .is_some_and(|v| v.iter().any(|p| p == permission))
+}
+
+fn check_plugin_edits(info: &Value, edits: &[Value]) -> Outcome<()> {
+    if !has(info, "plugins.write")
+        && edits.iter().any(|edit| {
+            edit["op"] == "set_parameter"
+                && edit["address"]
+                    .as_str()
+                    .is_some_and(|a| a.starts_with("plugin:"))
+        })
+    {
+        return Err(denied());
+    }
+    Ok(())
 }
 pub(super) struct Invocation {
     pub id: String,
@@ -308,6 +328,7 @@ impl Session {
                 return Err(denied());
             }
             let edits = entry.edits.clone();
+            check_plugin_edits(&info, &edits)?;
             return self.command_events(Command::Transaction { revision, edits }, cause);
         };
         if self
@@ -341,7 +362,11 @@ impl Session {
             && has(&info, "project.read")
         {
             ctx["project"]["tracks"] = json!(p.tracks);
-            ctx["project"]["parameters"] = Value::Array(context::parameters(p).collect());
+            let mut parameters: Vec<_> = context::parameters(p).collect();
+            if has(&info, "plugins.read") {
+                parameters.extend(self.plugin_parameters(None)?);
+            }
+            ctx["project"]["parameters"] = Value::Array(parameters);
         }
         if !has(&info, "ui.read") {
             ctx["trigger"] = json!({"origin":origin});
@@ -569,13 +594,16 @@ impl Session {
                                 && target["when"] == "" =>
                         {
                             registry::check_args(&target["inputSchema"], arguments)?;
-                            edits.extend(self.automation.registry[action].edits.clone());
+                            let nested = &self.automation.registry[action].edits;
+                            check_plugin_edits(&target, nested)?;
+                            edits.extend(nested.iter().cloned());
                         }
                         _ => return Err(denied()),
                     }
                 }
             }
         }
+        check_plugin_edits(&t.info, &edits)?;
         if overlay.is_some() && !edits.is_empty() {
             return Err(invalid("Send piano marks separately from project edits."));
         }

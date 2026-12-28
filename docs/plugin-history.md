@@ -31,6 +31,8 @@ The engine reports `conflict` for a stale revision, an external project write or
 
 Source text, templates and recovery data grant no trust. Clients can inspect references with `source`. On a valid project, `apply` and `replace` cannot introduce or retarget state. Explicit deletion removes the declaration and leaves the bytes alone. No client command or script transaction supplies a resource path, reads raw state or binds an adapter. Real plugin loading, editor callbacks and audio processing remain outside this interface.
 
+The [offline parameter example](adapters.md) uses an explicit local startup binding and the same two streams. A successful single-instance parameter transaction stages all edits on one private snapshot, verifies readback and publishes one project change. A preview validates the proposal without saving or replacing the active instance.
+
 ## Silent acceptance test
 
 The [session tests](../engine/src/session/plugin_history/tests.rs) move a MIDI clip, draw a simulated LFO curve, edit a simulated EQ value, change track gain, reorder modules and their controller selection in one transaction, then switch presets. Two client connections alternate undo from step 6 to 1 and redo from 1 to 6. Each step checks identities, positions, gain, both instances, the file, revision and history availability.

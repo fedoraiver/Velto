@@ -581,6 +581,14 @@ impl Session {
                 self.save(source, Change::Edit)?;
             }
             GetParameter { address, beat } => {
+                if address.starts_with("plugin:") {
+                    if beat.is_some() {
+                        return Err(invalid(
+                            "Offline plugin parameters do not support beat reads.",
+                        ));
+                    }
+                    return self.get_plugin_parameter(&address);
+                }
                 let project = self.project()?;
                 let (track, parameter) =
                     crate::model::parameters::Parameter::resolve(project, &address)
@@ -598,9 +606,20 @@ impl Session {
                 address,
                 value,
                 record_at,
-            } => self.arrange(revision, |p, s| {
-                edit::parameters::set(p, s, revision, address, value, record_at)
-            })?,
+            } => {
+                if address.starts_with("plugin:") {
+                    let edit = SetParameter {
+                        revision,
+                        address,
+                        value,
+                        record_at,
+                    };
+                    return self.plugin_transaction(revision, [edit], false);
+                }
+                self.arrange(revision, |p, s| {
+                    edit::parameters::set(p, s, revision, address, value, record_at)
+                })?
+            }
             EditAutomation(e) => {
                 self.arrange(e.revision, |p, s| edit::parameters::automation(p, s, e))?
             }

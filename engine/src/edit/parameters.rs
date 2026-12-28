@@ -19,15 +19,18 @@ fn base(
     parameter: Parameter,
     value: ParameterValue,
 ) -> Result<(), String> {
-    let text = match (parameter.range(), value) {
-        (Some(range), ParameterValue::Number(n)) if range.contains(&n) => {
-            let n = n as f32;
+    if !parameter.definition().accepts(&value) {
+        return Err(format!("Invalid type or range for {}.", parameter.key()));
+    }
+    let text = match value {
+        ParameterValue::Number(_) | ParameterValue::Integer(_) => {
+            let n = value.number().unwrap() as f32;
             if parameter.value(track).as_f64() == Some(f64::from(n)) {
                 return Ok(());
             }
             n.to_string()
         }
-        (None, ParameterValue::Switch(b)) => {
+        ParameterValue::Switch(b) => {
             if parameter.value(track) == b {
                 return Ok(());
             }
@@ -85,7 +88,7 @@ pub fn set(
 ) -> Result<Edit, String> {
     let (track, parameter) = resolve(project, &address)?;
     if let Some(beat) = record_at {
-        let ParameterValue::Number(value) = value else {
+        let Some(value) = value.number() else {
             return Err("Record a numeric gain or pan value.".into());
         };
         if !(0.0..=project.beats()).contains(&beat) {

@@ -63,6 +63,9 @@ impl Session {
             return Err(invalid(error));
         }
         let mut queue = decode(revision, edits)?;
+        if queue.iter().any(|cmd| matches!(cmd, Command::SetParameter {address, ..} if address.starts_with("plugin:"))) {
+            return self.plugin_transaction(revision, queue, preview);
+        }
         let count = queue.len();
         let mut source = self.doc.source.clone();
         let mut staged = None;

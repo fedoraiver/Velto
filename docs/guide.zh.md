@@ -174,8 +174,8 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `edit_time_map` | `revision, changes` | 添加、修改或删除速度点和拍号变化，整批可一次撤销 |
 | `convert_time` | `beat?, seconds?, frame?, bar?, beat_in_bar?, sample_rate?` | 换算一个位置，不改变播放头或工程 |
 | `set_track` | `revision, track, mute?, solo?, gain?, pan?` | 按轨道 ID 提供至少一个混音参数。`mute` 和 `solo` 用布尔值，`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1 |
-| `get_parameter` | `address, beat?` | 返回 `revision`、含基础值的 `parameter`、`beat` 和 `value`。指定拍位置时，`value` 为该处的曲线值。 |
-| `set_parameter` | `revision, address, value, record_at?` | 设置基础值。传入 `record_at` 则在指定工程拍位置录制一个点，并保留基础值。 |
+| `get_parameter` | `address, beat?` | 返回 `revision`、参数描述 `parameter`、`beat` 和 `value`。只有轨道参数接受拍位置。 |
+| `set_parameter` | `revision, address, value, record_at?` | 设置轨道或已绑定插件的可写参数。只有轨道增益和声像接受 `record_at`，可录制一个点并保留基础值。 |
 | `edit_automation` | `revision, address, action, point_id?, beat?, value?, curve?` | 对增益或声像的自动化点执行 `add`、`update` 或 `delete`。 |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | 新增、修改、复制或删除轨道。调整后的轨道位置从 0 起算。将输出设为 `@master` 可恢复直连主总线 |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?` | 新增、修改、复制、删除、裁剪或切分片段。通过 `target_track` 跨轨移动或复制。移调值为相对当前音高的半音数 |
@@ -262,6 +262,12 @@ CLI 和 MCP 都通过 `execute_action` 调用同一 ID。每次点拍都要指�
 用 `query` 查询 `{"entity":"automation","filter":{"address":"track:keys:gain"}}` 获取按拍排序的点。新增点时指定 `beat` 和 `value`，可省略 `point_id` 让引擎分配。每个地址下的 ID 和拍位置分别唯一。拍位置范围为 0 到工程末尾，含两端。更新时传入 `point_id` 和要改的字段，删除时只需在地址和操作之外提供点 ID。`linear`（默认）从当前点线性过渡到下一点，`hold` 保持当前值。第一个点之前使用基础值，最后一个点之后保持末值。
 
 读取时可调用 `get_parameter` 并传入 `{"address":"track:keys:gain","beat":2}`。录制时在 `set_parameter` 中显式传入 `record_at`，同一拍已有点时更新数值，保留 ID 和曲线类型。**自动化当前仅用于编辑与按拍查询。** 播放和导出继续使用轨道基础值。
+
+### 离线插件参数
+
+按[适配器示例](adapters.zh.md)在工程副本上启动引擎，传入 `--adapter-fixture store match.json` 显式绑定一个模拟实例。用 `{"entity":"parameters","filter":{"instance_id":"fx"}}` 查询，将返回的地址（如 `plugin:fx:mix`）传给 `get_parameter` 或 `set_parameter`。未绑定的占位实例不授予任何访问权限。引擎不会运行插件代码。
+
+轨道和插件的参数行都返回描述版本 `version`、`provider`、`source`、`type`、`unit`、`min`、`max`、`choices`、`readable`、`writable`、`automatable`、`realtime` 和 `undoable`。请根据当前参数行选择值。插件事务或预览只接受同一实例的最多 128 条 `set_parameter`，其他编辑请另行提交。整批修改生效后只增加一条[工程历史](plugin-history.zh.md)记录。
 
 ### 编排编辑与音频路由
 

@@ -1,5 +1,6 @@
 //! One operation type defines dispatch, CLI arguments, the GUI palette and MCP tools.
 use crate::model::live::MidiInput;
+pub use crate::model::parameters::ParameterValue;
 use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -91,11 +92,11 @@ pub enum Command {
         pan: Option<f32>,
     },
     #[schemars(
-        description = "Read one address from query entity parameters. Return the base value or evaluate its automation at a zero-based project beat. No audio or project changes."
+        description = "Read a track or bound plugin address from query entity parameters. Only tracks accept a zero-based project beat. No audio or project changes."
     )]
     GetParameter { address: String, beat: Option<f64> },
     #[schemars(
-        description = "Set a track parameter by address. Supply a number for gain (dB) or pan (-1 to 1), a Boolean for mute or solo. With record_at, write a gain or pan point at that project beat and preserve the base value. Batch with transaction."
+        description = "Set a writable address from query entity parameters. Use a number, integer, Boolean, enum choice, string or ordered curve [{id,x,y}] per descriptor. Only track gain (dB) and pan (-1 to 1) accept record_at in project beats. Batch plugin writes for one bound instance separately."
     )]
     SetParameter {
         revision: u64,
@@ -273,7 +274,7 @@ pub enum Command {
         selection: Option<Value>,
     },
     #[schemars(
-        description = "Page through tracks, clips, patterns, notes, nodes, actions, parameters or automation points (entity automation). Filter parameters and automation by address, e.g. track:keys:gain. Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
+        description = "Page through tracks, clips, patterns, notes, nodes, actions, parameters or automation points (entity automation). Filter parameters by instance_id or address (track:keys:gain or plugin:fx:mix). Filter matches exact fields. For clips and notes use filter.tracks, filter.clip_uids and filter.range {start,end} for overlap in project beats. Choose columns with fields. Limit is 1 to 500."
     )]
     Query {
         entity: String,
@@ -317,7 +318,7 @@ pub enum Command {
     )]
     PreviewTransaction { revision: u64, edits: Vec<Value> },
     #[schemars(
-        description = "Commit ordered edit_track, edit_clip, edit_note, edit_time_map, set_track, set_tempo, set_parameter, edit_automation and persist_project_id commands in one undo step. Supply op in each edit and revision once at the top level."
+        description = "Commit ordered edit_track, edit_clip, edit_note, edit_time_map, set_track, set_tempo, set_parameter, edit_automation and persist_project_id commands in one undo step. Plugin batches accept only set_parameter for one bound instance. Supply op in each edit and revision once at the top level."
     )]
     Transaction { revision: u64, edits: Vec<Value> },
     #[schemars(
@@ -453,13 +454,6 @@ pub struct NoteEdit {
     pub length: Option<f64>,
     pub velocity: Option<u8>,
     pub grid: Option<f64>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(untagged)]
-pub enum ParameterValue {
-    Number(f64),
-    Switch(bool),
 }
 
 #[derive(Debug, Deserialize, JsonSchema, PartialEq)]

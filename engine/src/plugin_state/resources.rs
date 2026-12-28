@@ -73,7 +73,7 @@ pub(crate) struct Prepared<'a> {
     file: Option<NamedTempFile>,
 }
 
-fn linked(meta: &fs::Metadata) -> bool {
+pub(crate) fn linked(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
