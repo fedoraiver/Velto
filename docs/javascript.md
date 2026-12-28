@@ -79,7 +79,7 @@ if (preview.changed) {
 
 Use `listPluginDevices()` to inspect [offline devices and retained presets](plugin-history.md). Pass its revision and one change to `editPluginDevice(revision, change)`. To preview, use a single `edit_plugin_device` entry in `previewTransaction`. Supply `new_instance` for a stable ID across preview and commit. None of these calls loads a plugin or opens an editor.
 
-Call `listPluginHosts()` to read [host status](plugin-host.md). Check `busy` and `error` during startup. Each running group in `hosts` lists instance details, while each group in `failed` lists instance IDs and a `dry` or `silence` fallback. Request a launch in the desktop Inspector or local CLI. The JavaScript client has no host or native editor controls.
+Call `listPluginHosts()` to read [host status](plugin-host.md). Check `busy` and `error` during startup. Each running group in `hosts` lists instance details, while each group in `failed` lists instance IDs and a `dry` or `silence` fallback. Inspect `inactive` for enabled devices without a worker. Running instances report `tail_frames`, `parameters` with normalized startup values and `state_history`. Only `notified_gestures` supports saving verified native gestures. Missing notifications can prevent undo. Request a launch in the desktop Inspector or local CLI. The JavaScript client has no host or native editor controls.
 
 For offline parameters, use `query("parameters", { filter: { instance_id: "fx" } })`. Check each row's `type`, `writable` and constraints before editing. Use its `plugin:<instance>:<key>` address with `getParameter` or `setParameter` without a beat. A curve value contains ordered `{ id, x, y }` points.
 

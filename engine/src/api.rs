@@ -161,7 +161,7 @@ pub enum Command {
         pan: Option<f32>,
     },
     #[schemars(
-        description = "Read a track, send, media clip or bound plugin address from query entity parameters. Track and clip automation accept a zero-based project beat. No audio or project changes."
+        description = "Read a track, send, media clip or bound plugin address from query entity parameters. Track, clip and hosted VST3 automation accept a zero-based project beat. A hosted parameter without a beat reports the normalized value at host startup. No audio or project changes."
     )]
     GetParameter { address: String, beat: Option<f64> },
     #[schemars(
@@ -195,7 +195,7 @@ pub enum Command {
         changes: Vec<crate::model::curves::CurveChange>,
     },
     #[schemars(
-        description = "Read a native curve value and its domain at a project beat. Use track:ID:gain or pan, midi:ID:CHANNEL:cc:NUMBER, midi:ID:CHANNEL:pitch_bend or channel_pressure, or mock:ID:PARAMETER (%). For track:ID:velocity supply an occurrence note_id instead of beat. For note-specific MIDI or mock expression supply both note_id and beat. No playback."
+        description = "Read a native curve value and its domain at a project beat. Use track:ID:gain or pan, midi:ID:CHANNEL:cc:NUMBER, midi:ID:CHANNEL:pitch_bend or channel_pressure, plugin:INSTANCE:vst3_PARAMID (normalized), or mock:ID:PARAMETER (%). For track:ID:velocity supply an occurrence note_id instead of beat. For note-specific MIDI or mock expression supply both note_id and beat. No playback."
     )]
     SampleCurve(CurveQuery),
     #[schemars(
@@ -278,7 +278,7 @@ pub enum Command {
         master_gain: Option<f32>,
     },
     #[schemars(
-        description = "Queue the whole mix as a new stereo 48 kHz 16-bit WAV. Follow the returned job ID in status.exports."
+        description = "Queue the whole mix as a new stereo 48 kHz 16-bit WAV. Follow the returned job ID in status.exports. Required VST3 devices need queue_exports with a separate local prompt."
     )]
     ExportWav { path: String },
     #[schemars(
@@ -294,7 +294,7 @@ pub enum Command {
     )]
     CancelExport { job: u64 },
     #[schemars(
-        description = "Requeue a failed or cancelled export with its original ID, snapshot, format and bit depth. Optionally change its path (relative to the original project, same format) or priority. No undo."
+        description = "Requeue a failed or cancelled export with its original ID, snapshot, format and bit depth. Optionally change its path (relative to the original project, same format) or priority. VST3 attempts require a local GUI or CLI and fresh approval. No undo."
     )]
     RetryExport {
         job: u64,
@@ -372,7 +372,7 @@ pub enum Command {
     )]
     ListPluginDevices {},
     #[schemars(
-        description = "Read VST3 worker metadata, per-instance state_history and state_version, native and pipeline latency in frames, missed deadlines and faults. No loading, file scan or editor access."
+        description = "Read session-only VST3 worker metadata, per-instance state_history and state_version, native and pipeline latency, tail_frames (4294967295 means infinite), parameter IDs and startup values, missed deadlines and faults. No loading, file scan or editor access."
     )]
     ListPluginHosts {},
     #[schemars(
@@ -840,6 +840,16 @@ pub struct AutomationEdit {
 #[serde(deny_unknown_fields)]
 pub struct ExportBatch {
     pub revision: u64,
+    #[serde(default)]
+    #[schemars(
+        description = "Request fresh local VST3 approval for each required offline chain and output. GUI or CLI only. Defaults to false. Never reuses live workers or grants permission."
+    )]
+    pub request_plugin_hosts: bool,
+    #[serde(default)]
+    #[schemars(
+        description = "Additional frames to drain after the exclusive end for every output, up to 30 seconds at the batch sample rate. Defaults to zero, including for infinite tails."
+    )]
+    pub tail_frames: u32,
     #[schemars(description = "One job per output, up to 128. Every path must be distinct.")]
     pub outputs: Vec<ExportOutput>,
     #[schemars(description = "Inclusive start in zero-based project beats, default 0.")]

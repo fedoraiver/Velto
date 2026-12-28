@@ -37,6 +37,7 @@ impl Binding {
 #[derive(Clone, Deserialize)]
 struct Field {
     address: String,
+    title: Option<String>,
     instance_id: String,
     class_id: String,
     #[serde(flatten)]
@@ -229,13 +230,20 @@ impl Editor {
                     ui.data_mut(|d| d.insert_temp(id, search.clone()));
                 }
                 let term = search.trim().to_lowercase();
-                for f in page
-                    .rows
-                    .iter()
-                    .filter(|f| f.address.to_lowercase().contains(&term))
-                {
+                for f in page.rows.iter().filter(|f| {
+                    f.address.to_lowercase().contains(&term)
+                        || f.title
+                            .as_ref()
+                            .is_some_and(|name| name.to_lowercase().contains(&term))
+                }) {
                     ui.horizontal(|ui| {
-                        if let Some(edit) = f.control(ui, doc, &f.definition.key, zh) {
+                        let label = f
+                            .title
+                            .as_ref()
+                            .map(|name| format!("{name} · ParamID {}", f.definition.source));
+                        if let Some(edit) =
+                            f.control(ui, doc, label.as_deref().unwrap_or(&f.definition.key), zh)
+                        {
                             cmd = Some(edit);
                         }
                     });

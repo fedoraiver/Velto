@@ -660,13 +660,29 @@ impl Session {
                 self.set_transport(metronome, loop_start, loop_end, master_gain)?;
             }
             ExportWav { path } => return self.export_wav(path),
-            QueueExports(batch) => return self.queue_exports(batch),
+            QueueExports(batch) => {
+                if batch.request_plugin_hosts && !matches!(client, "cli" | "gui") {
+                    return Err((
+                        "denied",
+                        "Only a local GUI or CLI can request VST3 export prompts.".into(),
+                    ));
+                }
+                return self.queue_exports(batch);
+            }
             CancelExport { job } => return self.cancel_export(job),
             RetryExport {
                 job,
                 path,
                 priority,
-            } => return self.retry_export(job, path, priority),
+            } => {
+                if self.export.needs_hosts(job) && !matches!(client, "cli" | "gui") {
+                    return Err((
+                        "denied",
+                        "Retry VST3 exports from a local GUI or CLI.".into(),
+                    ));
+                }
+                return self.retry_export(job, path, priority);
+            }
             ImportMidi { revision, path } => self.import_midi(revision, &path)?,
             ImportMidiControls {
                 revision,
@@ -699,7 +715,7 @@ impl Session {
             }
             ListPlugins {} => return Ok(self.discovery.list()),
             ListPluginDevices {} => return self.list_plugin_devices(),
-            ListPluginHosts {} => return Ok(self.hosts.list(current)),
+            ListPluginHosts {} => return Ok(self.host_status()),
             ControlPluginHost {
                 revision,
                 action,

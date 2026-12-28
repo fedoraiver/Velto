@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, ops::Range};
 
 mod notes;
 pub(super) use notes::Bindings;
-pub(in crate::audio) use notes::NoteExpression;
+pub(in super::super) use notes::NoteExpression;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(in super::super) enum Control {

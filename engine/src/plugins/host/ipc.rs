@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const LIMIT: usize = 1024 * 1024;
 const START: Duration = Duration::from_secs(12);
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -31,6 +31,7 @@ struct Token {
 enum Call {
     Start {
         rate: u32,
+        offline: bool,
         devices: Vec<Device>,
     },
     Idle,
@@ -185,6 +186,16 @@ impl Worker {
         devices: &[Device],
         store: Store,
     ) -> Result<Self, String> {
+        Self::launch(generation, rate, devices, store, false)
+    }
+
+    pub(super) fn launch(
+        generation: u64,
+        rate: u32,
+        devices: &[Device],
+        store: Store,
+        offline: bool,
+    ) -> Result<Self, String> {
         let scope = format!("{:032x}", rand::random::<u128>());
         let map = Mapping::open(&scope, true)?;
         let token = Token {
@@ -236,6 +247,7 @@ impl Worker {
         worker.send(
             Call::Start {
                 rate,
+                offline,
                 devices: devices.to_vec(),
             },
             START,
@@ -269,11 +281,28 @@ impl Worker {
                     || (s.instrument && i != 0)
                     || s.keys.len() > 32
                     || self.infos.get(i).is_some_and(|old| {
-                        old.latency_frames != s.latency_frames || old.instrument != s.instrument
+                        old.latency_frames != s.latency_frames
+                            || old.instrument != s.instrument
+                            || old.tail_frames != s.tail_frames
+                            || !s.parameters.is_empty()
                     })
             })
         {
             return Err("Invalid or changed VST3 chain configuration".into());
+        }
+        if self.infos.is_empty() {
+            for info in &mut infos {
+                info.parameters.sort_unstable_by_key(|p| p.id);
+                if info.parameters.len() > 4096
+                    || info.parameters.windows(2).any(|p| p[0].id == p[1].id)
+                    || info
+                        .parameters
+                        .iter()
+                        .any(|p| p.id == u32::MAX || !(0.0..=1.0).contains(&p.value))
+                {
+                    return Err("Invalid VST3 parameter metadata".into());
+                }
+            }
         }
         if let Some(g) = gesture {
             if self.gesture.is_some()
@@ -292,6 +321,7 @@ impl Worker {
             *approved &= info.editor_open;
         }
         for (old, new) in self.infos.iter_mut().zip(&mut infos) {
+            new.parameters = std::mem::take(&mut old.parameters);
             if !new.editor_open {
                 new.keys.clear()
             } else if new.keys.is_empty() {
@@ -334,6 +364,18 @@ impl Worker {
         } else if self.gesture.is_none() && Instant::now() >= self.next {
             self.send(Call::Idle, DEADLINE)?
         }
+        Ok(())
+    }
+
+    pub(super) fn verify(&mut self) -> Result<(), String> {
+        if !self.map.healthy() {
+            return Err("VST3 export processing failed or timed out".into());
+        }
+        if self.deadline.is_some() {
+            self.wait()?;
+        }
+        self.send(Call::Idle, DEADLINE)?;
+        self.wait()?;
         Ok(())
     }
 
@@ -430,7 +472,12 @@ fn serve() -> io::Result<()> {
         output.flush()?;
     }
     let (mut token, start): (Token, Call) = read_frame(&mut input)?;
-    let Call::Start { rate, devices } = start else {
+    let Call::Start {
+        rate,
+        devices,
+        offline,
+    } = start
+    else {
         return Err(io::Error::other("Missing VST3 start"));
     };
     if token.version != VERSION
@@ -452,7 +499,7 @@ fn serve() -> io::Result<()> {
                 .transpose()?,
         );
     }
-    let mut rack = match super::worker::Rack::new(&devices, states, rate) {
+    let mut rack = match super::worker::Rack::new(&devices, states, rate, offline) {
         Ok(r) => r,
         Err(e) => return write_frame(&mut output, &(token, Reply::Err(e))),
     };
@@ -497,7 +544,12 @@ fn serve() -> io::Result<()> {
             scope.spawn(move || {
                 while running.healthy() {
                     if !gate.try_lock().is_ok_and(|_guard| {
-                        running.consume(generation, |b| processors.iter_mut().all(|p| p.process(b)))
+                        running.consume(generation, |b| {
+                            b.changes[..b.points as usize]
+                                .iter()
+                                .all(|p| usize::from(p.stage) < processors.len())
+                                && processors.iter_mut().all(|p| p.process(b))
+                        })
                     }) {
                         thread::sleep(Duration::from_micros(150));
                     }
@@ -564,7 +616,7 @@ fn serve() -> io::Result<()> {
                 observe = !matches!(call, Call::Restore { .. });
                 accepted = match call {
                     Call::Idle => true,
-                    Call::Editor { index, action } => rack.editor(index, &action),
+                    Call::Editor { index, action } => !offline && rack.editor(index, &action),
                     Call::Restore {
                         index,
                         instance,

@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{sync::atomic::Ordering, thread::JoinHandle};
 
+pub(crate) mod offline;
 mod plan;
+mod schedule;
+pub(crate) use schedule::Schedule;
 pub(crate) mod shared;
 mod state;
 pub(crate) use plan::Plan;
@@ -30,6 +33,18 @@ mod ipc {
         pub(super) gesture: Option<Gesture>,
     }
     impl Worker {
+        pub(super) fn launch(
+            _: u64,
+            _: u32,
+            _: &[Device],
+            _: Store,
+            _: bool,
+        ) -> Result<Self, String> {
+            Err(UNAVAILABLE.into())
+        }
+        pub(super) fn verify(&mut self) -> Result<(), String> {
+            Err(UNAVAILABLE.into())
+        }
         pub(super) fn start(_: u64, _: u32, _: &[Device], _: Store) -> Result<Self, String> {
             Err(UNAVAILABLE.into())
         }
@@ -87,9 +102,20 @@ struct Key {
     text_input: bool,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct Param {
+    id: u32,
+    value: f64,
+    steps: u32,
+    automatable: bool,
+    title: String,
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Info {
     latency_frames: usize,
+    tail_frames: u32,
+    parameters: Vec<Param>,
     instrument: bool,
     editor_open: bool,
     editor_focused: bool,
@@ -164,13 +190,10 @@ impl Group {
         })
     }
     fn latency(&self) -> usize {
-        shared::LEAD
-            + self
-                .worker
-                .infos
-                .iter()
-                .map(|i| i.latency_frames)
-                .sum::<usize>()
+        self.native_latency() + shared::LEAD
+    }
+    fn native_latency(&self) -> usize {
+        self.worker.infos.iter().map(|i| i.latency_frames).sum()
     }
     fn ready(&self) -> bool {
         !self.worker.infos.is_empty() && self.worker.map.healthy()
@@ -192,14 +215,62 @@ pub(crate) struct Hosts {
     approval: Option<Approval>,
     error: Option<String>,
     missed: u64,
+    offline: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Hosts {
+    /// Automation metadata is a snapshot of the approved controller after
+    /// state restore. It never turns transient edits into saved base values.
+    pub(crate) fn parameters(&self, instance: Option<&str>) -> Vec<Value> {
+        use crate::model::parameters::{Definition, Kind, Provider};
+        let mut rows = vec![];
+        for g in self.groups.iter().filter(|g| g.ready()) {
+            for (device, info) in g.chain.devices.iter().zip(&g.worker.infos) {
+                if instance.is_some_and(|id| id != device.instance) {
+                    continue;
+                }
+                for param in &info.parameters {
+                    let key = format!("vst3_{}", param.id);
+                    let address = format!("plugin:{}:{key}", device.instance);
+                    let field = Definition {
+                        key,
+                        provider: Provider::Vst3,
+                        source: json!(param.id),
+                        kind: Kind::Scalar,
+                        unit: Some("normalized".into()),
+                        min: Some(0.),
+                        max: Some(1.),
+                        step: (param.steps > 0).then(|| 1. / f64::from(param.steps)),
+                        choices: vec![],
+                        readable: true,
+                        writable: false,
+                        automatable: param.automatable,
+                        realtime: param.automatable,
+                        undoable: false,
+                    };
+                    let mut row = field.describe(address, Some(json!(param.value)));
+                    row["instance_id"] = json!(device.instance);
+                    row["param_id"] = json!(param.id);
+                    row["declared_automatable"] = json!(param.automatable);
+                    row["title"] = json!(param.title);
+                    row["step_count"] = json!(param.steps);
+                    row["generation"] = json!(g.generation);
+                    row["class_id"] = json!(device.class_id);
+                    row["module_id"] = json!(device.module_id);
+                    row["fingerprint"] = json!(device.fingerprint);
+                    row["value_source"] = json!("host_start");
+                    rows.push(row);
+                }
+            }
+        }
+        rows
+    }
+
     pub(crate) fn list(&self, revision: u64) -> Value {
         let hosts:Vec<_>=self.groups.iter().filter(|g|g.ready()).map(|g|{
             let instances:Vec<_>=g.chain.devices.iter().zip(&g.worker.infos).map(|(d,i)|json!({
                 "instance":d.instance,"module_id":d.module_id,"class_id":d.class_id,"fingerprint":d.fingerprint,
-                "latency_frames":i.latency_frames,"instrument":i.instrument,"editor_open":i.editor_open,
+                "latency_frames":i.latency_frames,"tail_frames":i.tail_frames,"parameters":i.parameters,"instrument":i.instrument,"editor_open":i.editor_open,
                 "editor_focused":i.editor_focused,"text_input":i.text_input,
                 "state_history":if i.history {"notified_gestures"} else {"unavailable"},
                 "state_version":d.state.as_ref().map(|s|s.version)
@@ -424,7 +495,7 @@ impl Hosts {
         let devices = chain.devices.clone();
         let decision = std::thread::Builder::new()
             .name("vst3-permission".into())
-            .spawn(move || confirm(lang, &devices))
+            .spawn(move || confirm(lang, &devices, None))
             .map_err(|e| e.to_string())?;
         self.approval = Some(Approval {
             revision,
@@ -532,9 +603,13 @@ impl Hosts {
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn confirm(lang: Lang, devices: &[Device]) -> bool {
+fn confirm(lang: Lang, devices: &[Device], job: Option<&crate::model::ExportJob>) -> bool {
     use windows_sys::{Win32::UI::WindowsAndMessaging::*, w};
-    let request = "Run this VST3 chain once with your Windows account privileges? Only approve trusted code. This is not a sandbox. Editor access requires separate approval.";
+    let request = if job.is_some() {
+        "Run this VST3 chain once for this export attempt? Native code runs with your Windows account privileges. Only approve trusted code. This is not a sandbox."
+    } else {
+        "Run this VST3 chain once with your Windows account privileges? Only approve trusted code. This is not a sandbox. Editor access requires separate approval."
+    };
     let translations: Value = serde_json::from_str(include_str!(
         "../../../../assets/locales/plugins.zh-CN.json"
     ))
@@ -545,6 +620,12 @@ fn confirm(lang: Lang, devices: &[Device]) -> bool {
         request
     }
     .to_owned();
+    if let Some(job) = job {
+        message.push_str(&format!(
+            "\n\n#{}.{} / r{} / {} Hz\n{:?}\n→ {:?}",
+            job.id, job.attempt, job.revision, job.sample_rate, job.project, job.path
+        ));
+    }
     for d in devices {
         let path = d
             .path
@@ -569,7 +650,7 @@ fn confirm(lang: Lang, devices: &[Device]) -> bool {
     }
 }
 #[cfg(not(all(windows, target_arch = "x86_64")))]
-fn confirm(_: Lang, _: &[Device]) -> bool {
+fn confirm(_: Lang, _: &[Device], _: Option<&crate::model::ExportJob>) -> bool {
     false
 }
 

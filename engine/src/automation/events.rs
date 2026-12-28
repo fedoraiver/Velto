@@ -430,6 +430,16 @@ impl Session {
 
     pub(super) fn command_events(&mut self, cmd: Command, cause: &Cause) -> Outcome<Value> {
         use Command::*;
+        // A script launched from the desktop still carries its caller's origin.
+        if cause.operation == "execute_action"
+            && (matches!(&cmd,QueueExports(b) if b.request_plugin_hosts)
+                || matches!(&cmd,RetryExport{job,..} if self.export.needs_hosts(*job)))
+        {
+            return Err((
+                "denied",
+                "Request VST3 export approval directly from the local GUI or CLI.".into(),
+            ));
+        }
         let before = self.before_change();
         let midi_export = matches!(cmd, ExportMidi { .. });
         let export = match &cmd {

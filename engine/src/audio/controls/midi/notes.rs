@@ -3,13 +3,13 @@
 use super::{BTreeMap, Change, Compiler, Control, Expression, Lane, Midi, Range, Timeline};
 use std::collections::HashMap;
 
-pub(in crate::audio::controls) type Bindings<'a> = HashMap<&'a str, Box<NoteExpression>>;
+pub(in super::super) type Bindings<'a> = HashMap<&'a str, Box<NoteExpression>>;
 
 #[derive(Default)]
-pub(in crate::audio) struct NoteExpression {
+pub(in super::super::super) struct NoteExpression {
     lanes: Vec<Timeline>,
-    pub(in crate::audio::controls) pitch_origin: Option<f64>,
-    pub(in crate::audio::controls) release: Option<u64>,
+    pub(in super::super) pitch_origin: Option<f64>,
+    pub(in super::super) release: Option<u64>,
 }
 
 impl NoteExpression {
@@ -59,7 +59,7 @@ impl NoteExpression {
         Ok(notes)
     }
 
-    pub(in crate::audio) fn dispatch(
+    pub(in super::super::super) fn dispatch(
         &self,
         start: u64,
         frames: usize,
@@ -75,7 +75,7 @@ impl NoteExpression {
     }
 
     /// Overlay just the active part of this note on a private channel copy.
-    pub(in crate::audio) fn prepare(
+    pub(in super::super::super) fn prepare(
         &self,
         start: u64,
         channel: Option<&[Expression]>,

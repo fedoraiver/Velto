@@ -128,7 +128,11 @@ async function checkMedia(client: VeltoClient) {
 async function checkPlugins(client: VeltoClient) {
   const status = await client.listPluginHosts();
   const group = status.hosts[0];
-  const { instance, editor_open } = group.instances[0];
+  const { instance, editor_open, state_history, parameters, tail_frames } = group.instances[0];
+  const ids: number[] = parameters.filter(p => p.automatable).map(p => p.id);
+  const notifications: boolean = state_history === "notified_gestures";
+  const inactive: string[] = status.inactive.map(p => p.instance);
+  void [ids, notifications, inactive, tail_frames];
   const fallback: "dry" | "silence" = status.failed[0].fallback;
   // @ts-expect-error Native host control is unavailable to this client.
   await client.controlPluginHost({ instance, action: "start" });

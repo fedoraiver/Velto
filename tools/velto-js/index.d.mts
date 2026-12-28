@@ -641,11 +641,15 @@ interface HostGroup {
 export interface PluginHosts {
   revision: number; available: boolean; busy: boolean; error: string | null;
   retired_misses: number;
+  inactive: { instance: string; track: string; diagnostic: string }[];
   hosts: (HostGroup & {
     sample_rate: number; pipeline_frames: number; misses: number;
     instances: (EditorStatus & {
       instance: string; class_id: string; module_id: string; fingerprint: string;
       latency_frames: number; instrument: boolean;
+      /** The VST3 infinite tail marker is 4294967295. */
+      tail_frames: number;
+      parameters: { id: number; title: string; steps: number; value: number; automatable: boolean }[];
       state_history: "notified_gestures" | "unavailable"; state_version: number | null;
     })[];
   })[];

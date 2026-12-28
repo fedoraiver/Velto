@@ -294,7 +294,8 @@ impl Session {
         &self,
         instance: Option<&str>,
     ) -> Outcome<Vec<Value>> {
-        let mut rows = Vec::new();
+        let mut rows = self.hosts.parameters(instance);
+        let hosted = !rows.is_empty();
         let mut append = |id: &str| -> Outcome<()> {
             let (access, binding) = self.parameter_binding(id)?;
             let state = self.plugin_snapshot(self.doc.revision, binding.target(id))?;
@@ -304,7 +305,15 @@ impl Session {
             Ok(())
         };
         if let Some(id) = instance {
-            append(id)?;
+            if !hosted
+                || self
+                    .plugins
+                    .active
+                    .get(id)
+                    .is_some_and(|adapter| adapter.parameters().is_some())
+            {
+                append(id)?;
+            }
         } else {
             for (id, adapter) in &self.plugins.active {
                 if adapter.parameters().is_some() {

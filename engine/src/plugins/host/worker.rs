@@ -141,6 +141,7 @@ impl Rack {
         devices: &[Device],
         states: Vec<Option<Snapshot>>,
         rate: u32,
+        offline: bool,
     ) -> Result<Self, String> {
         let mut locks = vec![];
         let mut paths = vec![];
@@ -164,7 +165,14 @@ impl Rack {
         let bridge = super::native::Bridge::load()?;
         let mut instances = vec![];
         for ((device, file), state) in devices.iter().zip(paths).zip(states) {
-            instances.push(bridge.create(&file, device, rate, state.as_ref())?);
+            instances.push(bridge.create(
+                &file,
+                device,
+                rate,
+                instances.len(),
+                offline,
+                state.as_ref(),
+            )?);
         }
         Ok(Self {
             instances,
@@ -209,6 +217,7 @@ impl Rack {
         devices: &[Device],
         states: Vec<Option<Snapshot>>,
         _: u32,
+        _: bool,
     ) -> Result<Self, String> {
         if devices.iter().any(|d| d.path != "fixture") {
             return Err("Only silent fixtures are supported".into());

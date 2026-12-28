@@ -8,6 +8,17 @@ use crate::{api::PluginHostAction, plugin_state::resources::Store};
 mod state_tests;
 
 impl Session {
+    pub(super) fn host_status(&self) -> Value {
+        let mut status = self.hosts.list(self.doc.revision);
+        let inactive:Vec<_>=self.doc.project.iter().flat_map(|p|p.plugin_devices())
+            .filter(|(_,_,_,d)|!d.bypassed && !self.hosts.running(&d.instance_id))
+            .map(|(track,_,_,d)|serde_json::json!({"instance":d.instance_id,"track":track.id,
+                "diagnostic":"No active VST3 worker. This device and its automation are not processing."}))
+            .collect();
+        status["inactive"] = Value::Array(inactive);
+        status
+    }
+
     pub(super) fn control_plugin_host(
         &mut self,
         client: &str,
@@ -58,7 +69,7 @@ impl Session {
                     .map_err(|e| ("denied", e))?;
             }
         }
-        Ok(self.hosts.list(self.doc.revision))
+        Ok(self.host_status())
     }
 
     pub(super) fn poll_hosts(&mut self) {

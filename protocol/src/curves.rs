@@ -224,6 +224,12 @@ pub enum Target<'a> {
     Velocity {
         track: &'a str,
     },
+    /// The project resolves the current track from the stable instance ID.
+    Vst3 {
+        track: &'a str,
+        instance: &'a str,
+        param_id: u32,
+    },
     /// Project data only. Never resolves or loads a plugin.
     Mock {
         track: &'a str,
@@ -250,6 +256,21 @@ impl<'a> Target<'a> {
         let track = fields.next().filter(|id| identifier(id))?;
         let key = fields.next()?;
         let target = match (kind, key) {
+            ("plugin", _) => {
+                let id = key.strip_prefix("vst3_")?;
+                let param_id = id.parse::<u32>().ok()?;
+                if param_id == u32::MAX
+                    || id.starts_with('+')
+                    || id.len() > 1 && id.starts_with('0')
+                {
+                    return None;
+                }
+                Self::Vst3 {
+                    track: "",
+                    instance: track,
+                    param_id,
+                }
+            }
             ("track", "velocity") => Self::Velocity { track },
             ("track", _) => Self::Parameter {
                 track,
@@ -280,6 +301,7 @@ impl<'a> Target<'a> {
     pub fn track(self) -> &'a str {
         match self {
             Self::Clip { track, .. }
+            | Self::Vst3 { track, .. }
             | Self::Parameter { track, .. }
             | Self::Cc { track, .. }
             | Self::PitchBend { track, .. }
@@ -314,6 +336,7 @@ impl<'a> Target<'a> {
             Self::PitchBend { .. } => ("bend", -8192., 8191., 1.),
             Self::Velocity { .. } => ("velocity", 1., 127., 1.),
             Self::Mock { .. } => ("%", 0., 100., 0.),
+            Self::Vst3 { .. } => ("normalized", 0., 1., 0.),
         };
         Domain {
             unit,
@@ -729,6 +752,20 @@ impl Curves {
 
 impl Project {
     pub fn curve_target<'a>(&'a self, address: &'a str) -> Result<Target<'a>, String> {
+        if let Some(Target::Vst3 {
+            instance, param_id, ..
+        }) = Target::parse(address)
+        {
+            let (track, ..) = self
+                .plugin_devices()
+                .find(|(_, _, _, device)| device.instance_id == instance)
+                .ok_or_else(|| format!("Unknown VST3 curve instance '{instance}'."))?;
+            return Ok(Target::Vst3 {
+                track: &track.id,
+                instance,
+                param_id,
+            });
+        }
         if address.starts_with("clip:") {
             return ClipParameter::resolve(self, address)
                 .filter(|(_, _, p)| p.domain().is_some())

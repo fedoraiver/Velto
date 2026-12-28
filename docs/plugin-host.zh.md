@@ -2,7 +2,7 @@
 
 [English](plugin-host.md) | 中文
 
-Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。前两节介绍当前实现。后面的设计说明也包含计划中的恢复、编辑器集成和导出工作。此处尚未测试真实插件。
+Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。桥接库和控制协议均要求版本 3。请随引擎重新构建 DLL。真实插件、音频与实际导出尚未验证。
 
 ## 启动和停止原生插件链
 
@@ -19,10 +19,10 @@ Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinbe
 ```
 
 - 本机 GUI 或 CLI 可以请求启动。在 Windows 对话框中逐一核对路径、类、实例和 SHA-256。批准后，可信原生代码将以你的账户权限运行。独立进程可限制崩溃影响，不提供沙箱。每次启动均须重新确认。查找结果、工程文本、历史、脚本和布局都不能授权执行。MCP 可以读取状态。脚本、事务和预览无法控制宿主。
-- 轮询 `list_plugin_hosts`，直到 `busy` 为 false。用 `available` 检查桥接文件是否存在，用 `error` 查看握手失败原因。`hosts` 列出各轨道、代次、采样率、以帧计的延迟、错过期限的次数和实例。各实例包含 `instance`、`class_id`、`module_id`、`fingerprint`、原生延迟 `latency_frames`、`instrument`、`editor_open`、`editor_focused` 和 `text_input`。打开原生界面需在本机另行批准。公开响应不含按键事件或原生句柄。
+- 轮询 `list_plugin_hosts`，直到 `busy` 为 false。用 `available` 检查桥接文件是否存在，用 `error` 查看握手失败原因。`hosts` 列出各轨道、代次、采样率、以帧计的延迟、错过期限的次数和实例。各实例包含 `instance`、`class_id`、`module_id`、`fingerprint`、原生延迟 `latency_frames`、`instrument`、`editor_open`、`editor_focused` 和 `text_input`。打开原生界面需在本机另行批准。公开响应不含按键事件或原生句柄。 在 `inactive` 中查看已启用但没有处理进程的实例。在检查器中展开**参数**，可按名称或 ParamID 搜索。归一化启动值为只读，自动化通过曲线编辑器设置。
 - 默认分组包含选中设备和相邻的已启用、尚未托管的设备。若要拆分插件链，先用 `isolated: true` 启动中间插槽。乐器必须位于源轨道的第一个插槽。暂不支持原生侧链。停止任一成员即撤销整组权限。可指定代次以防误停新进程。旁通、移动、外部重载和切换工程会使受影响的绑定失效。发生故障后需停止并重新请求启动。
-- 在实时图中，每个工作进程在原生延迟之外增加 1024 帧。计划替换所占插槽的预留延迟，并遵守现有路由上限。缺失输出时使用对齐的干声，乐器则输出静音。输入溢出、持续超时、工作进程故障或插件报告配置变化时，引擎会撤下工作进程。在 `failed` 中查看保留的延迟与降级方式 `fallback`（`dry` 或 `silence`）。可重新授权并重试同一组，或停止该组以清除降级状态。离线导出沿用原工程路由，不启动这些进程。托管处理器不代表具备 Warp 或保音高能力。
-- 本版引擎使用桥接 ABI 2，私有协议拒绝旧版本。工作进程恢复版本 1 的组件数据流和可选控制器数据流，逐字节核对回读结果。每个实例报告 `state_version`（首次保存前为 null）和 `state_history`。值为 `notified_gestures` 时，已获授权的编辑器可以提交[通过校验的编辑](plugin-history.zh.md)。值为 `unavailable` 时，编辑只在本次运行中有效。两种模式都无法保证自动保存或撤销插件未通知宿主的编辑。
+- 在实时图中，每个工作进程在原生延迟之外增加 1024 帧。计划替换所占插槽的预留延迟，并遵守现有路由上限。缺失输出时使用对齐的干声，乐器则输出静音。输入溢出、持续超时、工作进程故障或插件报告配置变化时，引擎会撤下工作进程。在 `failed` 中查看保留的延迟与降级方式 `fallback`（`dry` 或 `silence`）。可重新授权并重试同一组，或停止该组以清除降级状态。离线导出需单独授权。托管处理器不代表具备 Warp 或保音高能力。
+- 本版引擎使用桥接 ABI 3，私有协议拒绝旧版本。工作进程恢复版本 1 的组件数据流和可选控制器数据流，逐字节核对回读结果。每个实例报告 `state_version`（首次保存前为 null）和 `state_history`。值为 `notified_gestures` 时，已获授权的编辑器可以提交[通过校验的编辑](plugin-history.zh.md)。值为 `unavailable` 时，编辑只在本次运行中有效。两种模式都无法保证自动保存或撤销插件未通知宿主的编辑。
 
 ## 构建可选桥接库
 
@@ -84,11 +84,17 @@ Rust 工作进程调用带版本号的 C 函数表。传递结构体大小、固
 
 ## 对齐时间、路由和导出
 
-复用 [Project::seconds_per_beat 和 Project::routing](../protocol/src/lib.rs)。拍号分母为 `d` 时，按 `beat × 4 / d` 将工程拍数换算为四分音符数。6/8 拍的一小节有六个工程拍，相当于三个四分音符。以四分音符为单位的速度保持不变。按每个片段的首个输入帧填写 [ProcessContext](https://steinbergmedia.github.io/vst3_doc/vstinterfaces/structSteinberg_1_1Vst_1_1ProcessContext.html)，包括采样率、工程采样位置、走带状态、速度、拍号、音乐位置、小节起点和循环边界。只为已知字段设置有效位。把事件和自动化偏移量换算到片段内的 `[0, numSamples)` 区间。
+[时间映射](../protocol/src/time_map.rs)跨拍号累计四分音符数。6/8 拍的一小节增加三个四分音符。[调度器](../engine/src/audio/graph/hosted.rs)在速度或拍号变化对应的取整帧、循环回绕处和输入边界切分片段。每个处理器收到的 [ProcessContext](https://steinbergmedia.github.io/vst3_doc/vstinterfaces/structSteinberg_1_1Vst_1_1ProcessContext.html) 对应其首个输入帧，已计入路由延迟和前序处理器的延迟。渐变速度取该帧的瞬时 BPM。音符位置按事件所在帧的积分时间映射计算。循环边界和小节起点均以四分音符为单位。
 
-为每个工作进程设置以帧为单位的固定流水线延迟，覆盖允许单次回调集中提交的最大帧数，并留出调度余量。一次 256 帧的回调可能在辅助进程开始运行前就提交两块 128 帧的数据。只提前一块无法覆盖这种情况。按图的顺序，在每个求和点把输入路径对齐到最晚到达时间，再分别加上节点[报告的延迟](https://steinbergmedia.github.io/vst3_doc/vstinterfaces/classSteinberg_1_1Vst_1_1IAudioProcessor.html)和每个工作进程的延迟，各计一次。旁通和侧链路径也要参与。收到 `restartComponent(kLatencyChanged)` 后，在控制侧重新查询、准备新补偿方案并在块边界切换计划。总线布局变化时也要在激活前重新校验。
+对运行中的实例，可按 `instance_id` 查询 `parameters`。例如原生参数行 `plugin:fx:vst3_42` 对应标准 ParamID，与离线适配器的字段键分开。用 `get_parameter` 读取启动时的归一化值，指定拍位置则读取曲线值。用 `edit_curves` 编辑曲线，沿用工程修订号和撤销顺序。脚本读取元数据需要 `plugins.read` 和 `project.read`，编辑则需要 `plugins.write` 和 `project.write`。曲线不能授予运行权限。找不到参数 ID 或参数不支持自动化时，计划会被拒绝。
 
-扩展[导出队列](../engine/src/exports.rs)的快照，固定所需的状态资源。为每个任务 ID 和每次尝试分配独立的离线工作进程。沿用 [WAV 工作线程](../engine/src/audio/wav.rs)的原始可听掩码、分轨路由和绝对帧区间。离线处理可以等待，但必须支持取消并设置截止时间。单独计算离线路径的实际延迟，通过预滚和裁剪对齐分轨。默认保持请求的长度。明确要求包含尾音时，对有限和无限尾音统一应用批次时长上限。工作进程失联或出现无法处理的延迟变化时，在发布文件前将任务标记为失败。保留取消和禁止覆盖已有文件的检查。
+[曲线预备](../engine/src/plugins/host/schedule.rs)在回调前解析共享轴和变换。边界、保持段和恢复启动值的时刻均按绝对帧取整。曲线段用分段线性插值近似。每份计划最多预备 500,000 个点，每个工作进程最多承载 32 个自动化参数。每个数据包可容纳 256 个变化点，超出时拆为更短的片段。同一偏移处优先使用预定值，覆盖编辑器手势。原生输入队列预先分配。控制器枚举每台设备最多 4,096 个参数，同时受握手消息 1 MiB 上限约束。
+
+在各插件原生延迟之和的基础上，每个实时工作进程只增加一次 1,024 帧。现有路由上限仍然适用。实例的 `tail_frames` 表示原生尾音帧数，4294967295 表示无限。实时尾音在串联时累加，并联时取最长路径，最多保留 30 秒。插件报告布局或延迟变化时，工作进程失效，需重新启动。
+
+[导出队列](../engine/src/exports.rs)按原始静音、独奏和路由掩码分别检查混音与分轨。所需的已启用设备须固定指纹并完成查找。本机 GUI 或 CLI 直接传入 `request_plugin_hosts: true`，为每次导出尝试的每条插件链请求确认。每批最多固定 32 条插件链和 256 MiB 状态资源。每次重试需重新授权。实时授权、共享映射和编辑器手势均不参与导出。拒绝授权、资源缺失、媒体源未准备或处理器不受支持时会明确报错。
+
+[离线工作进程](../engine/src/plugins/host/offline.rs)使用 `kOffline`，重新检查指纹并恢复冻结状态。每个片段最多等待两秒以接收匹配的回复，支持取消。该路径不增加实时流水线延迟。写入器通过预滚和裁剪消除原生和路由延迟，再开始计算输出帧数。批次的 `tail_frames` 给全部输出统一追加零到 30 秒的尾音区间，包括没有报告尾音的分轨。零帧保留原请求时长。故障或过期回复会阻止发布。已有文件不会被覆盖。
 
 ## 构建与分发
 

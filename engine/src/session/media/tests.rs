@@ -124,6 +124,11 @@ fn offline_intersections_follow_warped_output_bounds_and_isolated_routes() {
     let check = |index: usize, range| {
         let mut route = p.routing().unwrap();
         route.isolate(&p.tracks, index, true);
+        assert!(
+            crate::plugins::host::offline::required(p, &route)
+                .unwrap()
+                .is_empty()
+        );
         s.media.freeze(p, &route, 48000., range)
     };
     // The source lasts two seconds, but its first placement spans [2,6).
