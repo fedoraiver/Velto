@@ -14,6 +14,7 @@ mod extensions;
 mod gui_benchmark;
 mod icon;
 mod keyboard;
+mod lane_divider;
 mod layout;
 mod media;
 mod midi_learn;

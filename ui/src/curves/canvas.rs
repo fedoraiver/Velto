@@ -520,11 +520,12 @@ impl Editor {
         ui: &mut Ui,
         doc: &Document,
         project: &Project,
-        settings: &Settings,
+        settings: &mut Settings,
         t: &Theme,
         ruler: Option<Ruler>,
         cursor: f64,
         division: f64,
+        zh: bool,
     ) -> Option<Value> {
         let c = &project.curves;
         let available = ui.available_rect_before_wrap();
@@ -570,30 +571,29 @@ impl Editor {
         } else {
             self.lanes.len()
         };
-        let height = (available.height() / count as f32)
-            .max(settings.lane_height.min(available.height()))
-            - ui.spacing().item_spacing.y;
+        let height =
+            (available.height() / count as f32).max(settings.lane_height.min(available.height()));
         let mut cmd = None;
         ScrollArea::vertical()
             .id_salt("curve-lanes")
             .auto_shrink([false, false])
-            .show_rows(ui, height.max(30.), count, |ui, rows| {
-                for row in rows {
-                    let (bounds, _) = ui.allocate_exact_size(
-                        vec2(available.width(), height.max(30.)),
-                        Sense::hover(),
-                    );
+            .show_viewport(ui, |ui, viewport| {
+                let mut rows = lane_sizes::Rows::new(ui, doc, project, viewport, height);
+                for row in 0..count {
+                    let id = if settings.overlay {
+                        &self.focus
+                    } else {
+                        &self.lanes[row]
+                    };
+                    let Some(bounds) = rows.row(ui, id, settings, t, zh) else {
+                        continue;
+                    };
                     let plot = Plot {
                         rect: Rect::from_min_max(
                             pos2(ruler.left, bounds.top() + 13.),
                             pos2(ruler.right, bounds.bottom() - 6.),
                         ),
                         visible: ruler.visible,
-                    };
-                    let id = if settings.overlay {
-                        &self.focus
-                    } else {
-                        &self.lanes[row]
                     };
                     let Some(lane) = Lane::get(c, id) else {
                         continue;
@@ -763,6 +763,7 @@ impl Editor {
                         response.on_hover_cursor(CursorIcon::Crosshair);
                     }
                 }
+                rows.finish(ui);
             });
         cmd
     }
