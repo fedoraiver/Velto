@@ -298,15 +298,17 @@ impl Session {
             .map_err(|e| io_error(e.error))?;
         // Never delete a published file. A racing edit or failed project
         // replacement leaves a recoverable source, with no partial edit.
-        let mut result =
-            self.transaction(s.revision, edits, false)
-                .map_err(|(code, message)| {
-                    (
-                        code,
-                        format!("{message} Recover {path} from the project directory."),
-                    )
-                })?;
+        let mut result = self
+            .transaction_with_take(s.revision, edits, false, Some(&s.take_id))
+            .map_err(|(code, message)| {
+                (
+                    code,
+                    format!("{message} Recover {path} from the project directory."),
+                )
+            })?;
         result["media_id"] = json!(s.take_id);
+        result["resource_id"] = json!(format!("media:{}", s.take_id));
+        result["sample_rate"] = json!(s.sample_rate);
         result["path"] = json!(path);
         result["frames"] = json!(s.frames);
         Ok(result)

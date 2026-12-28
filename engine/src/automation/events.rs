@@ -318,7 +318,12 @@ pub(super) fn serve(
                         return session.get_parameter(&q.address, q.beat);
                     }
                     ReadQuery::Resources(q) => {
-                        return session.list_resources(q.filter, q.offset, q.limit);
+                        return session.resource_page(
+                            q.filter,
+                            q.offset,
+                            q.limit,
+                            has(info, "plugins.read"),
+                        );
                     }
                     ReadQuery::Transform(q) => curve_io::transform(p, doc.revision, q),
                     ReadQuery::Import(q) => {

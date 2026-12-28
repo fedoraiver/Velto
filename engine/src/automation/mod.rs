@@ -738,7 +738,14 @@ impl Session {
                             request["revision"] = json!(revision);
                             let cmd = serde_json::from_value(request)
                                 .map_err(|e| invalid(e.to_string()))?;
-                            t.status["purge"] = self.command_events(cmd, &t.cause)?;
+                            let mut result = self.command_events(cmd, &t.cause)?;
+                            if !has(&t.info, "plugins.read")
+                                && let Some(rows) =
+                                    result.get_mut("resources").and_then(Value::as_array_mut)
+                            {
+                                rows.iter_mut().for_each(context::hide_plugin_details);
+                            }
+                            t.status["purge"] = result;
                             return Ok(());
                         }
                         "save_template" | "new_from_template" | "recover_backup"

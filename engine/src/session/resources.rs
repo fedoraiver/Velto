@@ -77,12 +77,23 @@ impl Session {
         offset: Option<usize>,
         limit: Option<usize>,
     ) -> Outcome<Value> {
+        self.resource_page(filter, offset, limit, true)
+    }
+
+    pub(super) fn resource_page(
+        &self,
+        filter: Option<Value>,
+        offset: Option<usize>,
+        limit: Option<usize>,
+        plugin_details: bool,
+    ) -> Outcome<Value> {
         let mut page = self.query(
             "resources",
             filter,
             None,
             offset.unwrap_or(0),
             limit.unwrap_or(100),
+            plugin_details,
         )?;
         let items = page.as_object_mut().unwrap().remove("items").unwrap();
         page["resources"] = items;
@@ -127,18 +138,19 @@ impl Session {
     pub(super) fn preserve_resources(
         &self,
         next: Option<(&Project, &str, &Index)>,
+        recording: Option<&str>,
         verify: impl Fn() -> io::Result<()>,
-    ) -> Outcome<()> {
+    ) -> Outcome<Option<String>> {
         let Some(previous) = &self.doc.project else {
-            return Ok(());
+            return Ok(None);
         };
         // A failed read retains valid text. A failed parse has already
         // archived the last valid text and must never become a resource.
         if self.doc.error.is_some() && format::parse(&self.doc.source).is_err() {
-            return Ok(());
+            return Ok(None);
         }
         Pool::open(&self.path, previous, &self.doc.source, &self.plugins.index)
-            .and_then(|pool| pool.preserve(&self.path, previous, next, verify))
+            .and_then(|pool| pool.preserve(&self.path, previous, next, recording, verify))
             .map_err(pool_error)
     }
 
@@ -153,6 +165,9 @@ impl Session {
         let pool = self.resource_pool()?;
         if pool.resolve(id, None).is_none() {
             return Err(invalid("Unknown resource ID."));
+        }
+        if !protected {
+            self.check_pool_owner(self.project()?)?;
         }
         let changed = pool
             .protect(id, protected, || self.verify_resource_source())

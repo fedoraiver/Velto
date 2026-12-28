@@ -119,6 +119,167 @@ fn unchanged(s: &Session) {
 }
 
 #[test]
+fn recorded_version_follows_history_relink_copies_templates_and_backup_reuse() {
+    let (dir, mut s, counts) = fixture();
+    let stop = begin(&mut s, &counts);
+    counts.borrow_mut().pending = 333;
+    s.poll_take();
+    let result = command(&mut s, &counts, stop).unwrap();
+    let id = result["resource_id"].as_str().unwrap();
+    let version = &result["resource_version"];
+    assert_eq!(
+        id,
+        format!("media:{}", result["media_id"].as_str().unwrap())
+    );
+    assert_eq!(result["sample_rate"], 1000);
+    let file = dir.path().join(result["path"].as_str().unwrap());
+    let row = |s: &Session| {
+        s.list_resources(Some(json!({"id":id})), None, None)
+            .unwrap()["resources"][0]
+            .clone()
+    };
+    let write = |s: &mut Session, mut request: Value| {
+        request["revision"] = json!(s.doc.revision);
+        let reply = s.execute(serde_json::from_value(request).unwrap()).unwrap();
+        assert!(s.audio.is_none() && s.capture.is_none());
+        reply
+    };
+    let initial = row(&s);
+    assert_eq!(initial["version"], *version);
+    assert_eq!(initial["recording_version"], *version);
+    assert_eq!(initial["recording"], true);
+    assert_eq!(initial["users"], 1);
+    assert_eq!(initial["size_bytes"], 0);
+    assert_eq!(initial["media_versions"][0]["frames"], 333);
+    assert_eq!(initial["media_versions"][0]["sample_rate"], 1000);
+    assert_eq!(
+        initial["references"][0]["source_frames"],
+        json!({"start":0,"end":333})
+    );
+    assert!(!initial.to_string().contains(".wav"));
+    write(&mut s, json!({"op":"undo"}));
+    assert_eq!(row(&s)["users"], 0);
+    write(
+        &mut s,
+        json!({"op":"protect_resource","id":id,"protected":true}),
+    );
+    assert_eq!(s.redo.len(), 1);
+    let preview = write(
+        &mut s,
+        json!({"op":"preview_purge_unused_data","include_history":true}),
+    );
+    let entry = preview["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id)
+        .unwrap();
+    assert_eq!(entry["history"], json!(["redo:1"]));
+    assert_eq!(entry["candidate"], false);
+    write(&mut s, json!({"op":"redo"}));
+    assert_eq!(row(&s)["references"], initial["references"]);
+    write(
+        &mut s,
+        json!({"op":"edit_media","action":"relink","id":result["media_id"],
+        "path":"another.mock","frames":1000,"sample_rate":2000}),
+    );
+    let changed = row(&s);
+    assert_ne!(changed["version"], *version);
+    assert_eq!(changed["recording"], false);
+    assert_eq!(changed["recording_version"], *version);
+    assert_eq!(changed["media_versions"][1]["sample_rate"], 2000);
+    write(
+        &mut s,
+        json!({"op":"transaction","edits":[
+            {"op":"edit_clip","action":"delete","track":"keys","clip":initial["references"][0]["instance"]},
+            {"op":"edit_media","action":"delete","id":result["media_id"]}
+        ]}),
+    );
+    write(&mut s, json!({"op":"persist_project_id"}));
+    let retained = row(&s);
+    assert_eq!(retained["in_source"], false);
+    assert_eq!(retained["protected"], true);
+    assert_eq!(retained["versions"].as_array().unwrap().len(), 2);
+    fs::create_dir(dir.path().join("other")).unwrap();
+    write(&mut s, json!({"op":"save_copy","path":"other/saved.velto"}));
+    write(&mut s, json!({"op":"save_template","id":"Takes"}));
+    let now = Instant::now();
+    let backup = loop {
+        s.poll_backups(now);
+        assert!(s.backups.error.is_none(), "{:?}", s.backups.error);
+        if let Some(entry) = s.list_backups().unwrap()["backups"]
+            .as_array()
+            .unwrap()
+            .first()
+            && s.visit_recovery_sources(|_, _| Ok(())).is_ok()
+        {
+            break entry["id"].clone();
+        }
+        assert!(now.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    write(
+        &mut s,
+        json!({"op":"recover_backup","id":backup,"path":"other/recovered.velto"}),
+    );
+    write(
+        &mut s,
+        json!({"op":"new_from_template","id":"Takes","path":"other/instance.velto"}),
+    );
+    drop(s);
+    for name in [
+        "other/saved.velto",
+        "other/instance.velto",
+        "other/recovered.velto",
+    ] {
+        let mut copy = Session::open(dir.path().join(name), dir.path().join("private.json"));
+        assert_eq!(row(&copy), retained);
+        write(
+            &mut copy,
+            json!({"op":"reuse_resource","id":id,"version":version,"track":"keys"}),
+        );
+        let source = &copy.project().unwrap().media[0];
+        assert_eq!(source.frames, Some(333));
+        assert_eq!(source.sample_rate, Some(1000));
+        assert_eq!(
+            crate::media::resolve(&copy.path, &source.path)
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            file.canonicalize().unwrap()
+        );
+        assert_eq!(row(&copy)["recording"], true);
+        assert_eq!(row(&copy)["version"], *version);
+        assert_eq!(copy.undo.len(), 1);
+        write(&mut copy, json!({"op":"undo"}));
+        assert_eq!(row(&copy)["users"], 0);
+        assert_eq!(fs::read(&file).unwrap(), b"");
+    }
+    // Purge only the independent copy's unused pool entry.
+    let mut copy = Session::open(
+        dir.path().join("other/saved.velto"),
+        dir.path().join("private.json"),
+    );
+    write(
+        &mut copy,
+        json!({"op":"protect_resource","id":id,"protected":false}),
+    );
+    let preview = write(&mut copy, json!({"op":"preview_purge_unused_data"}));
+    assert_eq!(preview["candidates"], json!([id]));
+    let done = write(
+        &mut copy,
+        json!({"op":"purge_unused_data","preview_id":preview["preview_id"]}),
+    );
+    assert_eq!(done["purged"], json!([id]));
+    assert_eq!(fs::read(&file).unwrap(), b"");
+    let original = Session::open(
+        dir.path().join("take.velto"),
+        dir.path().join("settings.json"),
+    );
+    assert_eq!(row(&original), retained);
+}
+
+#[test]
 fn owner_and_startup_grants_precede_any_file_creation() {
     let (_dir, mut s, c) = fixture();
     let request = start(&s);

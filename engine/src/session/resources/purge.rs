@@ -82,7 +82,7 @@ fn discard(stack: &mut Vec<String>, name: &str, affected: &BTreeSet<String>, cur
 impl Session {
     // Two manually copied files with the same persisted ID in a directory
     // share a manifest. Do not change it on behalf of just one of them.
-    fn check_pool_owner(&self, project: &Project) -> Outcome<PathBuf> {
+    pub(super) fn check_pool_owner(&self, project: &Project) -> Outcome<PathBuf> {
         files::project_extension(&self.path)?;
         let path = self.path.canonicalize().map_err(io_error)?;
         files::project_extension(&path)?;

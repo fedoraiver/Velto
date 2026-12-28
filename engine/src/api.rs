@@ -62,7 +62,7 @@ pub enum Command {
     )]
     Source {},
     #[schemars(
-        description = "List project resources with stable IDs, selected versions, users, reference locations, size_bytes, unused and protected. Optional exact filter, offset and limit (1 to 500, default 100). No raw data or paths."
+        description = "List project resources with stable IDs, versions, users, references, size_bytes, unused and protected. Media includes recording, recording_version, media_versions with declared bounds, and source frame ranges. Plugin presets include stream sizes and each instance's track, slot, position and bypass when placed. Optional exact filter, offset and limit (1 to 500, default 100). No raw data or paths."
     )]
     ListResources {
         filter: Option<Value>,
@@ -368,7 +368,7 @@ pub enum Command {
     )]
     ListPlugins {},
     #[schemars(
-        description = "List ordered offline VST3 devices, unplaced snapshots and retained presets with revision, identity, bypass and discovery status. Never scans, grants access or runs plugin code."
+        description = "List ordered offline VST3 devices and unplaced states with preset and preset_version, plus retained preset resource rows with current users, slot references and protection. Never scans, grants access or runs plugin code."
     )]
     ListPluginDevices {},
     #[schemars(
@@ -422,7 +422,7 @@ pub enum Command {
     )]
     ListAudioDevices {},
     #[schemars(
-        description = "Record an explicitly armed input to a new stereo float WAV. Requires --allow-audio-recording. Start on the arming connection with project_id, revision, input, track, beat and optional punch. Status reads progress. Stop with take_id and the original revision to add one media source and clip in one undo step. Cancel with take_id or disconnect to discard."
+        description = "Record an explicitly armed input to a new stereo float WAV. Requires --allow-audio-recording. Start on the arming connection with project_id, revision, input, track, beat and optional punch. Status reads progress. Stop with take_id and the original revision to add one media source and clip in one undo step and return resource_id, resource_version, frames and sample_rate. Cancel with take_id or disconnect to discard."
     )]
     AudioRecording(crate::model::devices::AudioRecording),
     #[schemars(

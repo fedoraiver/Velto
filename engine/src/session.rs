@@ -214,7 +214,7 @@ impl Session {
                     .as_ref()
                     .ok()
                     .map(|(p, states)| (p, source.as_str(), states));
-                if let Err((_, message)) = self.preserve_resources(next, || Ok(())) {
+                if let Err((_, message)) = self.preserve_resources(next, None, || Ok(())) {
                     // Retry the same external save once its resources are writable.
                     self.read_error = Some(message.clone());
                     self.doc.error = Some(message);
@@ -301,14 +301,23 @@ impl Session {
         }
         Ok(())
     }
-    fn save(&mut self, mut text: String, change: Change) -> Outcome<()> {
+    fn save(&mut self, text: String, change: Change) -> Outcome<()> {
+        self.save_with_take(text, change, None).map(|_| ())
+    }
+
+    fn save_with_take(
+        &mut self,
+        mut text: String,
+        change: Change,
+        recording: Option<&str>,
+    ) -> Outcome<Option<String>> {
         if text.starts_with('\u{feff}') {
             text.remove(0);
         }
         let (project, states) =
             format::parse_document(&text, &self.temporary_id).map_err(invalid)?;
         if text == self.doc.source {
-            return self.verify_source();
+            return self.verify_source().map(|()| None);
         }
         let mut temp = NamedTempFile::new_in(self.path.parent().unwrap()).map_err(io_error)?;
         temp.write_all(text.as_bytes()).map_err(io_error)?;
@@ -316,9 +325,10 @@ impl Session {
         self.check_device_change(&project, &states, &change)?;
         let prepared = self.prepare_plugin_change(&states, &change)?;
         self.verify_source()?;
-        self.preserve_resources(Some((&project, &text, &states)), || {
-            self.verify_resource_source()
-        })?;
+        let recording_version =
+            self.preserve_resources(Some((&project, &text, &states)), recording, || {
+                self.verify_resource_source()
+            })?;
         reload::replace(
             temp,
             &self.path,
@@ -359,7 +369,7 @@ impl Session {
         self.doc.revision += 1;
         self.refresh();
         self.install(project);
-        Ok(())
+        Ok(recording_version)
     }
     fn arrange(
         &mut self,
@@ -500,6 +510,7 @@ impl Session {
                     fields,
                     offset.unwrap_or(0),
                     limit.unwrap_or(100),
+                    true,
                 );
             }
             ListActions { origin } => {

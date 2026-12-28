@@ -1,6 +1,7 @@
 //! Velto 1. Read one complete revision, then resolve references before publishing it.
 mod curves;
 mod media;
+pub(crate) use media::MediaBounds;
 mod time_map;
 use crate::model::media::Region;
 use crate::model::parameters::{Curve, Parameter, Point};

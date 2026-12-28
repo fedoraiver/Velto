@@ -101,7 +101,7 @@ impl Session {
         };
         let (project, states) = format::parse_document(&text, &temporary_id).map_err(invalid)?;
         if same_file {
-            self.preserve_resources(Some((&project, &text, &states)), || Ok(()))?;
+            self.preserve_resources(Some((&project, &text, &states)), None, || Ok(()))?;
         }
         self.temporary_id = temporary_id;
         let file = path.to_string_lossy().into_owned();

@@ -278,12 +278,48 @@ fn find_shared_clip_users_filter_and_protect_without_optimistic_edits() {
 }
 
 #[test]
+fn recorded_take_and_offline_slots_show_version_specific_users() {
+    let mut t = StudioTest::new();
+    let mut take = item("media");
+    take["recording"] = json!(true);
+    take["recording_version"] = json!("current");
+    take["media_versions"] = json!([{"version":"current","frames":321,"sample_rate":1000}]);
+    take["references"] = json!([{"instance":"keys:a","track":"keys","clip":"a",
+        "source_frames":{"start":10,"end":310}}]);
+    take["users"] = json!(1);
+    take["in_source"] = json!(true);
+    t.load(take);
+    assert!(t.click("Find Users").is_none());
+    assert!(t.frame(vec![]).is_none());
+    assert!(t.has("Recorded take") && t.has("321 frames") && t.has("1000 Hz"));
+    assert!(t.has("Source frames [10, 310)"));
+    let mut t = StudioTest::new();
+    let mut preset = item("plugin_state");
+    preset["state_version"] = json!(7);
+    preset["component_bytes"] = json!(40);
+    preset["controller_bytes"] = json!(0);
+    preset["references"] = json!([
+        {"instance":"fx","placed":true,"track":"keys","slot":"send","position":0,"bypassed":true,"line":15},
+        {"instance":"spare","placed":false,"line":16}
+    ]);
+    preset["users"] = json!(2);
+    t.load(preset);
+    assert!(t.click("Find Users").is_none());
+    assert_eq!(
+        t.click("keys / send"),
+        Some(json!({"op":"select","track":"keys"}))
+    );
+    assert!(t.has("Insert position 1") && t.has("Bypassed") && t.has("Unplaced"));
+    assert!(t.has("State format 7") && t.has("Controller 0 B"));
+}
+
+#[test]
 fn reuse_targets_are_explicit_and_do_not_send_paths_or_state_bytes() {
     for kind in ["pattern", "media", "plugin_state", "curve_source"] {
         let mut t = StudioTest::new();
         t.load(item(kind));
         assert!(t.click("Reuse…").is_none());
-        let mut expected = json!({"op":"reuse_resource","revision":42,"id":format!("{kind}:riff")});
+        let mut expected = json!({"op":"reuse_resource","revision":42,"id":format!("{kind}:riff"),"version":"current"});
         let button = match kind {
             "pattern" => {
                 expected["track"] = json!("keys");

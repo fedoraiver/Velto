@@ -57,8 +57,13 @@ impl Content {
         format!("{:x}", Sha256::digest(canonical.as_bytes()))
     }
 
-    pub(crate) fn plugin_id(&self) -> String {
-        format!("plugin_state:{}", self.version())
+    pub(crate) fn preset(&self) -> (String, String) {
+        let version = self.version();
+        (format!("plugin_state:{version}"), version)
+    }
+
+    fn frame_based(&self) -> bool {
+        matches!(self, Self::Media { attributes, .. } if attributes.starts_with("frames "))
     }
 
     fn valid_for(&self, id: &str) -> bool {
@@ -69,14 +74,14 @@ impl Content {
                     && block.len() <= 4 * 1024 * 1024
             }
             Self::PluginState { state } => {
-                format::identifier(&state.plugin) && state.version != 0 && id == self.plugin_id()
+                format::identifier(&state.plugin) && state.version != 0 && id == self.preset().0
             }
             Self::Media { path, attributes } => {
                 id.strip_prefix("media:").is_some_and(format::identifier)
                     && media::validate_path(path).is_ok()
                     && media::is_anchored(path)
                     && !attributes.chars().any(char::is_control)
-                    && !attributes.contains("//")
+                    && format::MediaBounds::retained(attributes).is_ok()
             }
             Self::CurveSource { block } => {
                 id.strip_prefix("curve_source:")
@@ -111,11 +116,25 @@ impl Content {
 #[serde(deny_unknown_fields)]
 struct Entry {
     protected: bool,
+    // Only a committed take supplies this marker. It does not confer file
+    // ownership, and a relink must never transfer it to another version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recording_version: Option<String>,
     // Most recently selected version last. Never prune on history eviction.
     versions: Vec<Content>,
 }
 
 impl Entry {
+    fn valid_for(&self, id: &str) -> bool {
+        !self.versions.is_empty()
+            && self.versions.iter().all(|v| v.valid_for(id))
+            && self.recording_version.as_ref().is_none_or(|version| {
+                self.versions
+                    .iter()
+                    .any(|v| v.frame_based() && v.version() == *version)
+            })
+    }
+
     fn select(&mut self, content: &Content) {
         if self.versions.last() == Some(content) {
             return;
@@ -186,6 +205,16 @@ fn definitions<'a>(
         rows.insert(format!("curve_source:{}", source.id), def);
     }
     let mut media_sources = project.media.iter();
+    let media_by_id: BTreeMap<_, _> = project.media.iter().map(|m| (m.id.as_str(), m)).collect();
+    let devices: BTreeMap<_, _> = project
+        .plugin_devices()
+        .map(|(track, position, slot, device)| {
+            (
+                device.instance_id.as_str(),
+                (&track.id, position, &slot.id, device.bypassed),
+            )
+        })
+        .collect();
     let mut instances = project.curves.instances.iter();
     let mut offset = 0;
     let mut lines = text.split_inclusive('\n').enumerate();
@@ -264,10 +293,19 @@ fn definitions<'a>(
                 let content = Content::PluginState {
                     state: state.clone(),
                 };
-                rows.entry(content.plugin_id())
+                // A slot locates a state user. It is not a second user, and
+                // neither moves nor bypass changes create new snapshots.
+                let reference = match devices.get(instance) {
+                    Some((track, position, slot, bypassed)) => json!({
+                        "instance":instance,"line":line + 1,"placed":true,
+                        "track":track,"slot":slot,"position":position,"bypassed":bypassed
+                    }),
+                    None => json!({"instance":instance,"line":line + 1,"placed":false}),
+                };
+                rows.entry(content.preset().0)
                     .or_insert_with(|| Definition::new(content))
                     .references
-                    .push(json!({"instance":instance,"line":line + 1}));
+                    .push(reference);
             }
             _ => {}
         }
@@ -281,10 +319,15 @@ fn definitions<'a>(
             let definition = rows
                 .get_mut(&id)
                 .ok_or_else(|| invalid("Missing clip source."))?;
-            definition
-                .references
-                .push(json!({"track":track.id,"clip":clip.id,
-                "instance":clip.uid,"line":clip.line,"start":clip.start}));
+            let mut reference = json!({"track":track.id,"clip":clip.id,
+                "instance":clip.uid,"line":clip.line,"start":clip.start});
+            if let Some(region) = &clip.media {
+                let source = media_by_id[region.source.as_str()];
+                reference["source_frames"] = json!(region.frame_range(source));
+                reference["offset_seconds"] = json!(region.offset_seconds);
+                reference["duration_seconds"] = json!(region.duration_seconds);
+            }
+            definition.references.push(reference);
         }
     }
     Ok(rows)
@@ -333,8 +376,9 @@ impl<'a> Pool<'a> {
         path: &Path,
         previous: &Project,
         next: Option<(&Project, &str, &Index)>,
+        recording: Option<&str>,
         verify: impl Fn() -> io::Result<()>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<String>> {
         let mut migration = None;
         let after = if let Some((p, text, states)) = next.filter(|(p, _, _)| previous.id == p.id) {
             if previous.id_persisted != p.id_persisted {
@@ -343,6 +387,21 @@ impl<'a> Pool<'a> {
             definitions(path, p, text, states)?
         } else {
             Definitions::new()
+        };
+        let take = if let Some(name) = recording {
+            let id = format!("media:{name}");
+            let Some(definition) = after.get(&id) else {
+                return Err(invalid("Missing recorded media definition."));
+            };
+            if self.resolve(&id, None).is_some()
+                || !definition.content.frame_based()
+                || definition.references.len() != 1
+            {
+                return Err(invalid("Expected one new frame-based take and placement."));
+            }
+            Some((id, definition.content.version()))
+        } else {
+            None
         };
         for (id, old) in &self.current {
             if after.get(id).is_none_or(|new| {
@@ -362,15 +421,18 @@ impl<'a> Pool<'a> {
                 Self::retain(&mut self.archive, id, new)?;
             }
         }
+        if let Some((id, version)) = &take {
+            self.archive.entries.get_mut(id).unwrap().recording_version = Some(version.clone());
+        }
         self.archive.save(&verify)?;
         if let Some(mut target) = migration {
-            target.merge(&self.archive);
+            target.merge(&self.archive)?;
             target.save(|| {
                 self.archive.verify()?;
                 verify()
             })?;
         }
-        Ok(())
+        Ok(take.map(|(_, version)| version))
     }
 
     pub(crate) fn protect(
@@ -405,25 +467,12 @@ impl<'a> Pool<'a> {
 
     /// Each plugin snapshot has a content-derived ID. Select the current or
     /// retained version once and keep the pool as the authority for protection.
-    pub(crate) fn plugin_presets(&self) -> impl Iterator<Item = Value> + '_ {
-        self.current
-            .keys()
-            .chain(self.archive.entries.keys())
-            .filter(|id| id.starts_with("plugin_state:"))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .filter_map(|id| {
-                let content = self.resolve(id, None)?;
-                let Content::PluginState { state } = content else {
-                    return None;
-                };
-                Some(
-                    json!({"id":id, "version":content.version(),"plugin_id":state.plugin,
-                    "state_version":state.version,
-                    "size_bytes":content.dependencies().map(Resource::len).sum::<usize>(),
-                    "protected":self.archive.entries.get(id).is_some_and(|e|e.protected)}),
-                )
-            })
+    pub(crate) fn plugin_presets(mut self) -> impl Iterator<Item = Value> {
+        self.current.retain(|id, _| id.starts_with("plugin_state:"));
+        self.archive
+            .entries
+            .retain(|id, _| id.starts_with("plugin_state:"));
+        self.rows()
     }
 
     fn select_current(entries: &mut BTreeMap<String, Entry>, current: &Definitions<'_>) {
@@ -447,11 +496,45 @@ impl<'a> Pool<'a> {
             Content::PluginState { state } => state.plugin.as_str(),
             _ => id.split_once(':').unwrap().1,
         };
-        json!({"id":id,"kind":content.kind(),"name":name,"version":content.version(),
-                "versions":entry.versions.iter().map(Content::version).collect::<Vec<_>>(),
+        let versions: Vec<_> = entry.versions.iter().map(Content::version).collect();
+        let version = versions.last().unwrap();
+        let mut row = json!({"id":id,"kind":content.kind(),"name":name,"version":version,
+                "versions":versions,
                 "size_bytes":content.dependencies().map(Resource::len).sum::<usize>(),
                 "protected":entry.protected,"unused":references.is_empty(),"users":references.len(),
-                "references":references,"in_source":live.is_some()})
+                "references":references,"in_source":live.is_some()});
+        match content {
+            Content::PluginState { state } => {
+                row["plugin_id"] = json!(state.plugin);
+                row["state_version"] = json!(state.version);
+                row["component_bytes"] = json!(state.component.len());
+                row["controller_bytes"] = json!(state.controller.as_ref().map(Resource::len));
+            }
+            Content::Media { .. } => {
+                row["recording"] = json!(entry.recording_version.as_ref() == Some(version));
+                row["recording_version"] = json!(entry.recording_version);
+                row["media_versions"] = Value::Array(
+                    entry
+                        .versions
+                        .iter()
+                        .zip(&versions)
+                        .map(|(content, key)| {
+                            let Content::Media { attributes, .. } = content else {
+                                unreachable!()
+                            };
+                            let mut bounds = json!(
+                                format::MediaBounds::retained(attributes)
+                                    .expect("validated bounds")
+                            );
+                            bounds["version"] = json!(key);
+                            bounds
+                        })
+                        .collect(),
+                );
+            }
+            _ => {}
+        }
+        row
     }
 
     pub(crate) fn resolve(&self, id: &str, version: Option<&str>) -> Option<&Content> {
@@ -576,8 +659,11 @@ pub(crate) fn copy_resources(
 ) -> io::Result<()> {
     let (project, states) = format::parse_with_states(source).map_err(invalid)?;
     let (target, target_states) = format::parse_with_states(destination_source).map_err(invalid)?;
-    let archive = Manifest::open(origin, &project)?;
+    let mut archive = Manifest::open(origin, &project)?;
     let mut output = Manifest::open(destination, &target)?;
+    if output.original.is_some() {
+        return Err(invalid("The destination already has a resource manifest."));
+    }
     let mut keys = BTreeSet::new();
     for entry in archive.entries.values() {
         for version in &entry.versions {
@@ -590,7 +676,7 @@ pub(crate) fn copy_resources(
     }
     plugin_state::copy_blobs(keys, origin, destination)?;
     archive.verify()?;
-    output.merge(&archive);
+    output.entries = std::mem::take(&mut archive.entries);
     output.save(|| archive.verify())
 }
 

@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 use std::{fs, path::Path};
 use tempfile::TempDir;
 
+#[path = "tests/bindings.rs"]
+mod bindings;
 #[path = "sources.rs"]
 mod sources;
 
@@ -394,6 +396,8 @@ fn script_and_mcp_access_stays_within_the_project_permissions() {
         return _read("resources/list", {})
     if mode == "list":
         return ctx.list_resources(filter={"name":"riff"}).resources[0].users
+    if mode == "slots":
+        return ctx.list_resources(filter={"state_version":7}).total
     if mode == "place":
         ctx.actions.invoke("velto.reuse_resource", id="pattern:riff", track="b", start=8)
     if mode == "protect":
@@ -422,6 +426,7 @@ fn script_and_mcp_access_stays_within_the_project_permissions() {
             action("user.write",&["project.write","actions.invoke"]),
             action("user.both",&["project.read","project.write","actions.invoke"]),
             action("user.preview",&["project.read","project.write","actions.invoke","backups.read"]),
+            action("user.slots",&["project.read","plugins.read","actions.invoke","backups.read"]),
             action("user.purge",&["project.read","project.write","actions.invoke","backups.read","resources.purge"])
         ]})
         .to_string(),
@@ -520,4 +525,32 @@ fn script_and_mcp_access_stays_within_the_project_permissions() {
     let done = invoke(&mut s, "user.purge", &purge, false);
     assert_eq!(done["purge"]["purged"], json!([RIFF]), "{done}");
     assert_eq!(s.list_resources(None, None, None).unwrap()["total"], 0);
+
+    s.insert_plugin_state(
+        s.doc.revision,
+        Target {
+            instance: "fx",
+            plugin: "mock",
+            version: 7,
+        },
+        Snapshot {
+            component: vec![8],
+            controller: Some(vec![]),
+        },
+    )
+    .unwrap();
+    edit(
+        &mut s,
+        json!({"op":"edit_plugin_device","action":"place","track":"a","instance":"fx",
+        "class_id":"0123456789ABCDEF0123456789ABCDEF"}),
+    );
+    for (id, visible) in [("user.preview", false), ("user.slots", true)] {
+        let query = invoke(&mut s, id, "slots", false);
+        assert_eq!(query["result"], usize::from(visible), "{query}");
+        let preview = invoke(&mut s, id, "preview", false);
+        let row = &preview["purge"]["resources"][0];
+        assert_eq!(row["users"], 1, "{preview}");
+        assert_eq!(row.get("state_version").is_some(), visible);
+        assert_eq!(row["references"][0].get("slot").is_some(), visible);
+    }
 }

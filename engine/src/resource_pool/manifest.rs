@@ -91,10 +91,7 @@ impl Manifest {
                 .map_err(|e| invalid(format!("Invalid resource pool: {e}")))?;
             if index.format != FORMAT
                 || index.owner != file.owner
-                || index.entries.iter().any(|(id, entry)| {
-                    entry.versions.is_empty()
-                        || entry.versions.iter().any(|version| !version.valid_for(id))
-                })
+                || index.entries.iter().any(|(id, entry)| !entry.valid_for(id))
             {
                 return Err(invalid("Unsupported or inconsistent resource pool."));
             }
@@ -133,14 +130,25 @@ impl Manifest {
         Ok(Some(bytes))
     }
 
-    pub(super) fn merge(&mut self, from: &Self) {
+    pub(super) fn merge(&mut self, from: &Self) -> io::Result<()> {
         for (id, incoming) in &from.entries {
             let item = self.entries.entry(id.clone()).or_default();
+            if let Some(version) = &incoming.recording_version {
+                if item
+                    .recording_version
+                    .as_ref()
+                    .is_some_and(|old| old != version)
+                {
+                    return Err(invalid("Conflicting recording versions for one media ID."));
+                }
+                item.recording_version = Some(version.clone());
+            }
             for version in &incoming.versions {
                 item.select(version);
             }
             item.protected = incoming.protected;
         }
+        Ok(())
     }
 
     pub(super) fn verify(&self) -> io::Result<()> {

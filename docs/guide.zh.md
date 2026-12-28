@@ -264,7 +264,9 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 - 复用素材或共享曲线时，调用 `reuse_resource`，传入当前 `revision` 和 `media:voice` 或 `curve_source:rise` 这样的 ID，还可指定保留的 `version`。引擎会按原 ID 恢复声明。若正文中已有同一版本，声明保持不变。若要恢复不同的旧版本，请先移除当前版本的全部引用及其声明。即使删除或撤销后，新增素材、曲线源或分离出的副本也要使用新 ID。
 - 要在同一步放置素材，请传入 `track`，还可用 `start` 指定工程起始拍。默认值与 `edit_clip` 新增片段时一致。要放置曲线，请传入与 `edit_curves` 的 `add_instance` 相同的 `instance` 对象，其中的源 ID 必须匹配。每个片段 UID 或曲线实例 ID 计一次。调整实例位置或变换不会改变源版本。
 - 素材版本记录路径和声明的时间范围。保留的相对路径以原工程目录为基准，恢复引用时会转换为绝对路径，通过副本、模板或备份恢复时也一样。素材占用的二进制存储字节数为零。资源池不会检查、复制、改写或删除外部文件。曲线版本保存源长度和控制点，包括手柄和边界值。
-- 调用 `protect_resource`，传入当前版本号、资源 ID 和 `protected: true`，即可在资源闲置时继续保护它。用 `false` 取消保护。更改保护标记会推进版本号，保留正文和撤销、重做栈。重复设置相同的值没有影响。
+- 用 `audio_recording` 停止并保存录音后，可通过返回的 `resource_id` 和 `resource_version` 查找原始录音。`media_versions` 的每一项都列出版本、`duration_seconds`、`frames` 和以 Hz 为单位的 `sample_rate`，未声明的边界信息为 null。片段引用给出以秒为单位的源偏移量和时长，还会在有帧信息时给出左闭右开的 `source_frames` 范围。用 `{"filter":{"recording":true}}` 可查找当前选中录音版本的素材。重新链接后，仍可通过 `recording_version` 找到并复用原始版本。导入的素材及缺少此标记的旧工程中，`recording_version` 为 null。标记和文件名均不授予更改文件的权限。
+- 插件预设按状态声明计数，每条声明算一次引用。已放置的实例会列出轨道、插槽、从零开始的插入位置和旁通状态。未放置的状态也计一次。`list_plugin_devices` 的 `presets` 返回同样的资源条目。用设备或未放置状态的 `preset` 和 `preset_version` 可找到对应快照。脚本在查询或预览清理时查看放置位置、状态格式和数据流详情，除 `project.read` 外还需 `plugins.read`。
+- 调用 `protect_resource`，传入当前版本号、资源 ID 和 `protected: true`，即可在资源闲置时继续保护它。用 `false` 取消保护。更改保护标记会推进版本号，保留正文和撤销、重做栈。重复设置相同的值没有影响。如果同一目录下的其他文件共用该工程 ID，Velto 会拒绝解除保护。
 - 获得 `project.read` 权限的受信任 Python 动作可以调用 `ctx.list_resources(filter={"unused": True})`。要通过 `ctx.actions.invoke` 调用 `velto.reuse_resource` 或 `velto.protect_resource`，请在单独的非预览动作中执行，并授予 `project.read`、`project.write` 和 `actions.invoke`。引擎会核对调用开始时的版本号。这些操作都不接受资源路径或插件原始字节。
 
 移除最后一个实例、替换内容、撤销导入或创建、清空或截断历史后，资源仍可复用。撤销和重做会精确还原对应步骤的正文。引擎将保留的版本和保护标记存放在工程旁的 `.velto-resources` 中。引擎不会自动删除持久资源或外部原件。同一目录中的资源池按已保存的工程 ID 区分。未保存 ID 的工程暂按文件名区分。重命名前请先保存 ID。使用 `save_copy` 可以创建包含闲置资源的独立副本。手动移动工程时，请同时保留资源目录。

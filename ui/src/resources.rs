@@ -23,6 +23,22 @@ struct Resource {
     protected: bool,
     in_source: bool,
     size_bytes: u64,
+    #[serde(default)]
+    recording: bool,
+    recording_version: Option<String>,
+    #[serde(default)]
+    media_versions: Vec<MediaVersion>,
+    state_version: Option<u32>,
+    component_bytes: Option<u64>,
+    controller_bytes: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct MediaVersion {
+    version: String,
+    frames: Option<u64>,
+    sample_rate: Option<u32>,
+    duration_seconds: Option<f64>,
 }
 
 #[derive(Deserialize)]
