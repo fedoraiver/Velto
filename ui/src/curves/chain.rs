@@ -121,7 +121,14 @@ impl Draft {
         }
     }
 
-    fn menu(&mut self, ui: &mut Ui, i: &CurveInstance, c: &Curves, zh: bool) -> Vec<CurveChange> {
+    fn menu(
+        &mut self,
+        ui: &mut Ui,
+        i: &CurveInstance,
+        c: &Curves,
+        revision: u64,
+        zh: bool,
+    ) -> Vec<CurveChange> {
         let t = |s: &str| tr(zh, s);
         let mut changes = Vec::new();
         let id = i.id.clone();
@@ -149,7 +156,7 @@ impl Draft {
             {
                 changes.push(CurveChange::Bake {
                     id: id.clone(),
-                    source: bind::unused(c, "baked"),
+                    source: bind::unused(c, &format!("baked_{revision}_")),
                 });
             }
         });
@@ -360,7 +367,7 @@ impl Editor {
                     };
                 }
                 ui.set_min_width(245.);
-                let mut changes = self.chain.menu(ui, i, c, zh);
+                let mut changes = self.chain.menu(ui, i, c, doc.revision, zh);
                 if let Some(change) = links(ui, doc.project.as_ref().unwrap(), i, zh) {
                     if self.chain.stages != i.chain {
                         changes.push(CurveChange::SetChain {

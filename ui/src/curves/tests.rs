@@ -307,6 +307,16 @@ fn chain_menu_bakes_draft_and_preserves_shared_input() {
     assert_ne!(c.instances[0].source, "shared");
     assert_eq!(c.instances[1].source, "shared");
     assert_eq!(c.at("track:keys:gain", 0.), Some(-90.));
+
+    // Simulate undo. The old source is no longer visible in the document.
+    r.studio.doc.as_mut().unwrap().revision += 2;
+    r.settle();
+    r.click("Chain");
+    r.settle();
+    let again = r.click("Bake").unwrap();
+    let next = r.edited(&again);
+    assert_ne!(next.instances[0].source, c.instances[0].source);
+    assert_eq!(next.instances[1].source, "shared");
 }
 
 #[test]

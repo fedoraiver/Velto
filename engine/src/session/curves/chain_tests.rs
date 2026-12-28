@@ -147,7 +147,7 @@ fn brush_arithmetic_uses_original_knots_and_is_atomic() {
     ] {
         let rev = s.doc.revision;
         let changes = json!([
-            {"action":"detach","id":"wet","source":"local"},
+            {"action":"detach","id":"wet","source":format!("local_{mode}")},
             {"action":"brush","id":"wet","mode":mode,"amount":0.25,"points":[
               {"id":"a","beat":0,"value":0.25},{"id":"middle","beat":1,"value":0.25},{"id":"b","beat":2,"value":0.25}
             ]}
@@ -229,6 +229,11 @@ fn chain_order_bypass_preset_copy_detach_and_bake_round_trip() {
     assert!(!baked.replace("\r\n", "").contains('\n'));
     run(&mut s, json!({"op":"undo","revision":revision+1})).unwrap();
     assert_eq!(s.doc.source, before);
+    // Undo restores the chain. The previous bake still belongs to the pool.
+    let duplicate = json!([{"action":"bake","id":"wet","source":"printed"}]);
+    let err = edit(&mut s, duplicate).unwrap_err();
+    assert!(err.1.contains("reuse_resource"));
+    assert_eq!(s.read().unwrap(), before);
     run(&mut s, json!({"op":"redo","revision":revision+2})).unwrap();
     assert_eq!(s.doc.source, baked);
     drop(s);

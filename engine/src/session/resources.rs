@@ -48,7 +48,8 @@ impl Session {
                             CurveChange::AddSource { source } => {
                                 reserve(format!("curve_source:{}", source.id))?
                             }
-                            CurveChange::Detach { source, .. } => {
+                            CurveChange::Detach { source, .. }
+                            | CurveChange::Bake { source, .. } => {
                                 reserve(format!("curve_source:{source}"))?
                             }
                             _ => {}
