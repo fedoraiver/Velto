@@ -38,7 +38,7 @@ The [project ID](../../engine/src/identity.rs) in the version line scopes all ob
 
 A source can have many instances. A clip UID identifies one placement across track moves. A [note edit](../../engine/src/edit/notes.rs) can give a placement its own pattern. Editing a shared definition affects all placements that still use it.
 
-[Switching projects](../../engine/src/files.rs) affects every client. The engine changes watchers, advances the revision, stops playback, closes MIDI ports, disarms input and clears history. Queued exports retain their snapshots. `save_copy` and `recover_backup` leave the current project open. See [storage and recovery](INTEGRATIONS.md).
+[Switching projects](../../engine/src/files.rs) affects every client. The engine changes watchers, advances the revision, stops playback, closes MIDI ports, disarms input and clears history. Queued exports retain their snapshots. `save_copy`, `collect_project` and `recover_backup` leave the current project open. See [storage and recovery](INTEGRATIONS.md).
 
 An ordinary [transaction](../../engine/src/transaction.rs) stages edits in order against one revision. `preview_transaction` returns a proposal. `transaction` validates the batch again and saves a changed result as one undo step. [Resource cleanup](../../engine/src/session/resources/purge.rs) has a separate preview. Purging is permanent and requires explicit confirmation to discard affected history states.
 
@@ -69,7 +69,7 @@ In [Glass Tide](../../examples/Sketch.velto), `Coda` starts at bar 15 in 4/4, so
 
 ## From media references to channel inputs
 
-Only [prepare_media](../../engine/src/session/media.rs) can load file contents. The [access checks](../../engine/src/media/access.rs) confine the read to a directory approved at startup, check the opened file and verify its fingerprint. All placements of a source share immutable decoded frames. The session discards its reference when the source changes. Each export retains only the sources its route and range require, keyed by job ID because the loaded contents can change without a project edit.
+[prepare_media](../../engine/src/session/media.rs) loads files for playback. [collect_project](../../engine/src/session/collect.rs) copies original bytes without decoding them. The [access checks](../../engine/src/media/access.rs) confine reads to directories approved at startup, check the opened file and verify its fingerprint. All placements of a prepared source share immutable decoded frames. The session discards its reference when the source changes. Each export retains only the sources its route and range require, keyed by job ID because the loaded contents can change without a project edit.
 
 The [media plan](../../engine/src/audio/media.rs) intersects half-open clip intervals with the scheduled range. Clip queries, preview and export share the same check for unavailable pitch, stretch and Warp processing. A track insert grants no clip processing capability. The [processor](../../engine/src/audio/media/process.rs) uses the region’s absolute source map for cuts and reverse, converts frame centers between sample rates, and applies local envelopes and shared curves before publication. The control thread or export worker sums overlaps into disjoint spans. The device reads these by absolute frame alongside the instrument, before live input, source delay and inserts.
 

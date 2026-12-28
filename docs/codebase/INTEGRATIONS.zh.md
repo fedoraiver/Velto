@@ -39,7 +39,7 @@
 | [模板](../../engine/src/templates.rs) | `save_template` 在设置文件旁写入 `templates/project-<id>.velto-template` 并复制资源。`new_from_template` 生成新的工程 ID，将所有客户端切换到新文件。 |
 | [自动备份](../../engine/src/session/backups.rs) | 若设置文件为 `settings.json`，请保留同目录下完整的 `settings.backups` 目录。后台线程保存有效原文和资源，包括未使用的版本，最后写入元数据。备份不含草稿、会话历史和信任决定。 |
 
-用 `save_copy` 创建独立副本，或用 `recover_backup` 从校验过的快照恢复。两者都会将带有全新工程 ID 的副本写入新文件，当前会话仍打开原工程。外部原件需要另行保存。保留策略、冲突和恢复方法见[用户手册](../guide.zh.md)。
+用 `save_copy` 创建独立副本，或用 `recover_backup` 从校验过的快照恢复。两者都保留对外部原件的引用。用 `collect_project` 将已授权的原件和素材保留版本收集到可移动的文件夹中。[便携索引](../../engine/src/resource_pool/collect.rs)保留相对路径供复用，在创建普通副本和备份时将其转换为绝对路径。这三项操作都会分配新的工程 ID，当前会话仍打开原工程。保留策略、冲突和恢复方法见[用户手册](../guide.zh.md)。
 
 ## 权限与进程边界
 

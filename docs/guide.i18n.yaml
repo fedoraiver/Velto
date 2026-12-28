@@ -14,14 +14,14 @@
   en: 0d1342f6683cbc22
   zh: dcf9ecbebd08fa7f
 /velto/one-operation-across-three-clients/operation-reference:
-  en: 9dd97bda0c8932ba
-  zh: 0ad143b91d212fae
+  en: 9ebd6b8f0315fe44
+  zh: dce7bde361602156
 /velto/one-operation-across-three-clients/project-identity:
-  en: 451efd976c8e1663
-  zh: 07d8343d4d7940c7
+  en: adc384b6d6767974
+  zh: d01de3666d83f569
 /velto/one-operation-across-three-clients/project-resources:
-  en: a029e2cc3f430cfd
-  zh: adad548f6fa7b50f
+  en: af0f9ff28d37e610
+  zh: 9872ab776c20fced
 /velto/one-operation-across-three-clients/purge-unused-data:
   en: 4de7577411374865
   zh: 63766bd594c2ccb1
@@ -67,6 +67,9 @@
 /velto/one-operation-across-three-clients/playing-live-notes:
   en: 617bd11026e0f92e
   zh: 1c067c31bd2656b6
+/velto/one-operation-across-three-clients/collect-a-portable-project:
+  en: 982cfdaa1302f720
+  zh: 79a18587e5deabcb
 /velto/one-operation-across-three-clients/project-templates:
   en: 5767b34136965302
   zh: af4d4ecb8e0a5802

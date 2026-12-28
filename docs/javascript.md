@@ -194,6 +194,20 @@ const { jobs: [jobId] } = await client.consolidate(revision, {
 
 Use `client.freezeTrack(revision, { track: "keys", path: "takes/keys.wav" })` for a [built-in instrument](guide.md). Follow the same job fields as consolidation. After the edit commits, prepare the new media separately. To restore the instrument, pass the latest revision to `client.thawTrack(revision, "keys")`. This keeps the media resource and file.
 
+## Collect a portable copy
+
+Use `client.collectProject` outside transactions. Choose an unused folder and start the engine with the [media directories](guide.md) that cover all current and retained versions. Inspect the file paths and total bytes before calling `save`. A successful save returns the new project's ID and keeps the original open.
+
+```js
+const { revision } = await client.get();
+const path = "Road copy";
+const plan = await client.collectProject(revision, { path });
+console.log(plan.project, plan.media_bytes, plan.files);
+const save = () => client.collectProject(revision, { path, preview_id: plan.preview_id });
+```
+
+If the source, resource pool or files change, preview again. Large collections can take longer than the default eight seconds. Allow more time with `connect({ timeoutMs: 300000 })`. After a timeout, check the destination before retrying. A completed script job reports the same result in `collection`.
+
 ## Discover actions and follow jobs
 
 `listActions()` returns the local catalog, including actions kept private from MCP. Inspect `error` for manifest failures and `describeAction(id)` for `inputSchema`, `when` and permissions. Built-ins and macros return their result directly. For a script, pass `{ arguments, selection, revision }` as the second argument using the revision from the selection query. The default invocation origin is `node`.
