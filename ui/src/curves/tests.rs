@@ -526,6 +526,62 @@ fn brush_modes_commit_one_batch_per_distinct_input() {
 }
 
 #[test]
+fn cc_dividers_follow_instances_across_reload_reordering_and_overlay() {
+    let mut r = Rig::new();
+    let p = r.studio.doc.as_mut().unwrap().project.as_mut().unwrap();
+    p.id_persisted = true;
+    p.curves.instances = vec![
+        instance("main", "shared", "midi:keys:1:cc:1"),
+        instance("linked", "shared", "midi:keys:1:cc:11"),
+    ];
+    p.curves.validate(p).unwrap();
+    r.studio.curves.lanes.push("linked".into());
+    r.settle();
+
+    // Both CCs share their shape, but each separator owns one instance.
+    let resize = |r: &mut Rig, amount: f32| {
+        let rect = r.bounds();
+        let grip = rect.center_bottom() + vec2(0., 10.);
+        let moved = grip - vec2(0., amount);
+        assert!(
+            r.frame(vec![Event::PointerMoved(grip), press(grip, true)])
+                .is_none()
+        );
+        assert!(r.frame(vec![Event::PointerMoved(moved)]).is_none());
+        assert!(r.studio.curves.drag.is_none());
+        assert!((r.bounds().height() - rect.height() + amount).abs() < 0.1);
+        assert!(r.frame(vec![press(moved, false)]).is_none());
+        r.settle();
+        r.bounds().height()
+    };
+    let first = resize(&mut r, 45.);
+    r.studio.curves.focus_lane("linked");
+    r.settle();
+    let second = resize(&mut r, 90.);
+    assert!((first - second - 45.).abs() < 0.1);
+    let desktop = Desktop::load(serde_json::to_value(&r.studio.desktop).unwrap()).unwrap();
+    assert_eq!(desktop.curves.lane_heights["example"].len(), 2);
+    r.studio.desktop = desktop;
+    r.studio.curves.lanes.reverse();
+    r.settle();
+    assert_eq!(r.bounds().height(), second);
+    r.studio.desktop.curves.overlay = true;
+    r.studio.curves.focus_lane("main");
+    r.settle();
+    assert_eq!(r.bounds().height(), first);
+    let grip = r.bounds().center_bottom() + vec2(0., 10.);
+    for _ in 0..2 {
+        assert!(
+            r.frame(vec![Event::PointerMoved(grip), press(grip, true)])
+                .is_none()
+        );
+        assert!(r.frame(vec![press(grip, false)]).is_none());
+    }
+    let saved = &r.studio.desktop.curves.lane_heights["example"];
+    assert!(saved.contains_key("linked") && !saved.contains_key("main"));
+}
+
+#[test]
 fn restart_retains_detached_pinned_curves_style_and_embedded_choices() {
     let mut r = Rig::new();
     r.studio.desktop.workspace.apply(Op::Detach(Panel::Curves));
