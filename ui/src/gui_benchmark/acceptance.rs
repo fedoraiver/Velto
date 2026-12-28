@@ -1,7 +1,7 @@
 //! Inspect only the synthetic frame, including the immediate child viewport.
 use super::*;
 use crate::layout::{Op, Panel};
-use accesskit::{Action, ActionRequest, NodeId, Role, TreeId, TreeUpdate};
+use accesskit::{Action, ActionRequest, NodeId, Role, Toggled, TreeId, TreeUpdate};
 use std::{
     cell::{Cell, RefCell},
     hash::{DefaultHasher, Hash, Hasher},
@@ -16,12 +16,12 @@ fn tree(output: &FullOutput) -> &TreeUpdate {
         .expect("Missing AccessKit tree")
 }
 
-fn control(output: &FullOutput, caption: &str) -> NodeId {
+fn control(output: &FullOutput, caption: &str, role: Role) -> NodeId {
     let (id, node) = tree(output)
         .nodes
         .iter()
-        .find(|(_, node)| node.role() == Role::Button && node.label() == Some(caption))
-        .unwrap_or_else(|| panic!("Missing accessible button {caption:?}"));
+        .find(|(_, node)| node.role() == role && node.label() == Some(caption))
+        .unwrap_or_else(|| panic!("Missing accessible {role:?} {caption:?}"));
     assert!(node.supports_action(Action::Focus) && node.supports_action(Action::Click));
     let bounds = node.bounds().unwrap();
     let center = label(output, caption).center();
@@ -60,7 +60,11 @@ fn snapshot(ctx: &Context, output: FullOutput, size: Vec2, captions: &[String]) 
         "size_pt": size, "pixels_per_point": output.pixels_per_point, "labels": labels,
         "glyphs_available": glyphs, "accesskit_nodes": nodes.len(),
         "buttons": buttons.clone().count(),
-        "unnamed_buttons": buttons.filter(|(_, node)| node.label().is_none_or(str::is_empty)).count(),
+        "unnamed_buttons": buttons.clone().filter(|(_, node)| node.label().is_none_or(str::is_empty)).count(),
+        "unnamed_button_bounds": buttons
+            .filter(|(_, node)| node.label().is_none_or(str::is_empty))
+            .filter_map(|(_, node)| node.bounds().map(|r| [r.x0, r.y0, r.x1, r.y1]))
+            .collect::<Vec<_>>(),
     });
     // A local change detector for the clipped meshes, never a pixel or GPU checksum.
     let meshes = ctx.tessellate(output.shapes, output.pixels_per_point);
@@ -101,7 +105,7 @@ fn docked(size: Vec2, dpi: f32, zh: bool) -> Value {
         assert!(sample.command.is_none());
         output = sample.output;
     }
-    let id = control(&output, &caption);
+    let id = control(&output, &caption, Role::Button);
     let frame = h.frame(vec![request(id, Action::Focus)], true);
     assert!(frame.command.is_none());
     assert_eq!(tree(&frame.output).focus, id);
@@ -122,23 +126,33 @@ fn detached(zh: bool) -> Value {
     let mut h = Harness::new(SIZE, 1., zh);
     h.ctx.enable_accesskit();
     h.ctx.set_embed_viewports(false);
+    h.studio.desktop.keys.clear();
     h.studio.desktop.workspace.apply(Op::Detach(Panel::Piano));
     let size = vec2(640., 420.);
+    let pos = pos2(-720., 60.);
     h.studio.desktop.workspace.windows[0].size = size;
     let focus = Rc::new(Cell::new(false));
     let events = Rc::new(RefCell::new(Vec::new()));
     let child = Rc::new(RefCell::new(FullOutput::default()));
+    let scale = Rc::new(Cell::new(2.));
+    let dpi = scale.clone();
+    let builder = Rc::new(RefCell::new(ViewportBuilder::default()));
+    let captured = builder.clone();
     let (focused, queue, output) = (focus.clone(), events.clone(), child.clone());
     Context::set_immediate_viewport_renderer(move |ctx, viewport| {
         let id = viewport.ids.this;
         assert_eq!(id, Panel::Piano.viewport());
         assert_eq!(viewport.builder.inner_size, Some(size));
-        let mut raw = input(id, size, 2., ctx.input(|i| i.time), focused.get());
-        raw.viewports.get_mut(&id).unwrap().parent = Some(ViewportId::ROOT);
+        captured.replace(viewport.builder);
+        let mut raw = input(id, size, dpi.get(), ctx.input(|i| i.time), focused.get());
+        let info = raw.viewports.get_mut(&id).unwrap();
+        info.parent = Some(ViewportId::ROOT);
+        info.inner_rect = Some(Rect::from_min_size(pos + vec2(8., 30.), size));
+        info.outer_rect = Some(Rect::from_min_size(pos, size + vec2(16., 38.)));
         raw.events = queue.take();
         let mut frame = ctx.run_ui(raw, viewport.viewport_ui_cb);
         frame.textures_delta.clear();
-        assert_eq!(frame.pixels_per_point, 2.);
+        assert_eq!(frame.pixels_per_point, dpi.get());
         output.replace(frame);
     });
     for active in [false, false, true, true] {
@@ -152,17 +166,77 @@ fn detached(zh: bool) -> Value {
         assert_eq!(views[1]["windowFocus"], active);
         assert_eq!(views[1]["pianoRollFocus"], true);
     }
-    let dock = tr(zh, "Dock");
-    let id = control(&child.borrow(), &dock);
+    assert_eq!(builder.borrow().window_level, Some(WindowLevel::Normal));
+    let pin = tr(zh, "Always on top");
+    assert_eq!(pin != "Always on top", zh);
+    let id = control(&child.borrow(), &pin, Role::CheckBox);
     events.replace(vec![request(id, Action::Focus)]);
     assert!(h.frame(vec![], false).command.is_none());
     assert_eq!(tree(&child.borrow()).focus, id);
-    let result = snapshot(
-        &h.ctx,
-        child.take(),
-        size,
-        &[dock, tr(zh, "Always on top"), "C4".into()],
+    h.studio.saved = Some(h.studio.desktop.clone());
+    assert!(!h.studio.can_save());
+    events.replace(vec![request(id, Action::Click)]);
+    let pinned = h.frame(vec![], false);
+    assert!(pinned.command.is_none());
+    assert!(h.studio.can_save());
+    assert!(h.studio.desktop.workspace.windows[0].pinned);
+    assert!(
+        pinned.output.viewport_output[&Panel::Piano.viewport()]
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop)))
     );
+
+    // Recreate both the studio and egui memory. Only desktop JSON survives.
+    let saved = serde_json::to_value(&h.studio.desktop).unwrap();
+    let mut h = Harness::new(SIZE, 1., zh);
+    h.ctx.enable_accesskit();
+    h.ctx.set_embed_viewports(false);
+    h.studio.desktop = crate::Desktop::load(saved).unwrap();
+    assert!(h.studio.desktop.keys.is_empty());
+    assert!(h.frame(vec![], false).command.is_none());
+    assert_eq!(
+        builder.borrow().window_level,
+        Some(WindowLevel::AlwaysOnTop)
+    );
+    assert_eq!(builder.borrow().position, Some(pos));
+    let restored = h.studio.desktop.workspace.windows[0].clone();
+    assert!(h.frame(vec![], false).command.is_none());
+    let id = control(&child.borrow(), &pin, Role::CheckBox);
+    assert!(
+        tree(&child.borrow())
+            .nodes
+            .iter()
+            .any(|(key, node)| *key == id && node.toggled() == Some(Toggled::True))
+    );
+    scale.set(1.25);
+    assert!(h.frame(vec![], false).command.is_none());
+    let id = control(&child.borrow(), &pin, Role::CheckBox);
+    events.replace(vec![request(id, Action::Click)]);
+    let unpinned = h.frame(vec![], false);
+    assert!(unpinned.command.is_none());
+    let window = &h.studio.desktop.workspace.windows[0];
+    assert_eq!(
+        (window.size, window.pos, window.pinned),
+        (size, Some(pos), false)
+    );
+    assert!(
+        unpinned.output.viewport_output[&Panel::Piano.viewport()]
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, ViewportCommand::WindowLevel(WindowLevel::Normal)))
+    );
+    scale.set(2.);
+    assert!(h.frame(vec![], false).command.is_none());
+    let dock = tr(zh, "Dock");
+    assert_eq!(dock != "Dock", zh);
+    let id = control(&child.borrow(), &dock, Role::Button);
+    events.replace(vec![request(id, Action::Focus)]);
+    assert!(h.frame(vec![], false).command.is_none());
+    assert_eq!(tree(&child.borrow()).focus, id);
+    let mut result = snapshot(&h.ctx, child.take(), size, &[dock, pin, "C4".into()]);
+    result["restored_position_pt"] = json!(restored.pos);
+    result["restored_pinned"] = json!(restored.pinned);
     events.replace(vec![request(id, Action::Click)]);
     assert!(h.frame(vec![], false).command.is_none());
     assert!(h.studio.desktop.workspace.windows.is_empty());

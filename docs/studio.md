@@ -20,6 +20,8 @@ Tap **TAP** at least twice to estimate the tempo. If the estimate is in **More c
 
 In Arrangement, select a track by its header or drag the header to change the track order. **M** toggles mute and **S** toggles solo for that track. Hover over the header to read the full name and gain when space is tight.
 
+At low zoom, dense clips combine overlapping note marks of the same pitch in their thumbnails. Zoom in or open the piano roll to see individual notes. During playback, Arrangement and the piano roll draw the playhead between consecutive engine positions. This can put the line one update behind the position used for edits. Turn on **Reduce motion** to show the latest reported position directly.
+
 ## Build a panel
 
 Open **View → Manage panels**. Select **New panel** to start empty, or select a panel and choose **Copy panel**. A copy of a built-in panel keeps its original content below your controls. You can remove that content. Give the panel a name, then choose how many controls fit on a row with **Columns**.
