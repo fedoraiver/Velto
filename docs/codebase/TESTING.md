@@ -41,6 +41,8 @@ The clients alternate six undos and six redos. Each step checks identities, posi
 
 These tests use synthetic data and a test worker without native loading or processing. They open no system window or audio device and do not run the standalone CLI, MCP bridge or a real plug-in.
 
+After building the desktop workspace, run `python tools/plugin_tests.py` on Windows x64 to check the separate CLI and MCP programs. This [catalog check](../../tools/plugin_tests.py) places inert VST3 and CLAP headers in two temporary directories. It verifies the directory grant for each format and alternates clients to add a CLAP device, undo, redo and reopen the project. Neither discovery nor restart grants permission to load a module.
+
 ## Run the application checks
 
 For [shared curves](../curve-links.md), run the following checks from the workspace root. The [cross-client test](../../tools/curve_tests.py) uses temporary projects, settings, trusted scripts and loopback ports. It checks CLI and MCP edits, script permissions, undo, reopening and MIDI file exchange. The two Rust tests check message order in a MIDI file and the timing of CC events in a mock receiver. None of these checks opens a device, plays the project or renders audio.

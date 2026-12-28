@@ -47,7 +47,7 @@ def run_case(package, name, *args, env=None, programs=None):
 
 
 @contextmanager
-def session(path, *, actions=None):
+def session(path, *, actions=None, vst3_dirs=(), clap_dirs=()):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = str(probe.getsockname()[1])
@@ -74,6 +74,9 @@ def session(path, *, actions=None):
         return msg["result"] if success else msg
 
     grants = ["--actions", str(actions)] if actions is not None else []
+    for option, folders in (("--vst3-dir", vst3_dirs), ("--clap-dir", clap_dirs)):
+        for folder in folders:
+            grants.extend((option, str(folder)))
     with subprocess.Popen([BIN / ("velto-engine" + EXE), path, *args, "--settings",
                            "prefs/settings.json", *grants], cwd=path.parent) as server:
         try:
