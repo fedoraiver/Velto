@@ -7,7 +7,9 @@ param(
     [string[]] $MediaDir = @(),
     [switch] $MidiPorts,
     [switch] $AllowAudioInput,
-    [switch] $AllowAudioRecording
+    [switch] $AllowAudioRecording,
+    [string[]] $Vst3Dir = @(),
+    [string[]] $ClapDir = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -63,6 +65,22 @@ foreach ($directory in $MediaDir) {
         throw 'Expected a local media directory.'
     }
     $engineArgs += @('--media-dir', ('"' + $mediaPath.TrimEnd('\') + '"'))
+}
+foreach ($scope in @(
+    @{ Flag = '--vst3-dir'; Directories = $Vst3Dir }
+    @{ Flag = '--clap-dir'; Directories = $ClapDir }
+)) {
+    foreach ($directory in $scope.Directories) {
+        $location = Resolve-Path -LiteralPath $directory
+        $pluginPath = $location.ProviderPath
+        if ($location.Provider.Name -ne 'FileSystem' -or ![IO.Directory]::Exists($pluginPath) -or
+            $pluginPath.Contains('"')) {
+            throw "Expected a plug-in directory for $($scope.Flag)."
+        }
+        # Keep a trailing separator from escaping the closing quote in the native command line.
+        if ($pluginPath.EndsWith('\')) { $pluginPath += '.' }
+        $engineArgs += @($scope.Flag, ('"' + $pluginPath + '"'))
+    }
 }
 if ($Actions) {
     $manifest = (Resolve-Path -LiteralPath $Actions).ProviderPath

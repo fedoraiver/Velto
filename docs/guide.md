@@ -12,7 +12,7 @@ Velto is a digital audio workstation prototype written in Rust. A single UTF-8 `
 
 Install a recent stable Rust toolchain with Cargo and support for the 2024 edition. On Windows, follow the [quick start](../README.md) to launch a copy of the [example project](../examples/Sketch.velto). Edits write directly to the open file.
 
-`.\tools\Start-Velto.ps1` builds missing executables with Cargo. Use `-Project` for an existing `.velto` file, `-Port` for a free port, and `-Settings` for a `.json` settings path. Relative paths resolve from the directory where you run the command. Without `-Project`, the launcher opens the original example. The engine keeps running when you close the GUI. Press Ctrl+C in the launch terminal to stop it.
+`.\tools\Start-Velto.ps1` builds missing executables with Cargo. Use `-Project` for an existing `.velto` file, `-Port` for a free port, and `-Settings` for a `.json` settings path. Relative paths resolve from the directory where you run the command. Use `-Vst3Dir` and `-ClapDir` to limit [plug-in discovery](plugin-discovery.md) to the listed folders for each format. Both accept arrays. Supplying either option replaces all default search folders. A factory scan or host launch still needs separate approval. Without `-Project`, the launcher opens the original example. The engine keeps running when you close the GUI. Press Ctrl+C in the launch terminal to stop it.
 
 The launcher passes `--desktop` to the engine. This starts the matching GUI beside the engine executable and gives it a private pipe for [native editor shortcuts](plugin-history.md). To use these shortcuts when starting manually, append `--desktop` to the engine command below and skip the separate GUI command. A separately started GUI retains its own shortcuts.
 

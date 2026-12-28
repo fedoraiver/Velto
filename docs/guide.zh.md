@@ -12,7 +12,7 @@ Velto 是一个用 Rust 编写的 DAW 原型。一个 UTF-8 文本文件保存�
 
 安装包含 Cargo 且支持 Rust 2024 Edition 的近期稳定版 Rust 工具链。在 Windows 上，可按[快速上手](../README.zh.md)打开[示例工程](../examples/Sketch.velto)的副本。编辑会直接写回打开的文件。
 
-缺少可执行文件时，`.\tools\Start-Velto.ps1` 会调用 Cargo 构建。用 `-Project` 指定已有的 `.velto` 文件，`-Port` 指定空闲端口，`-Settings` 指定 `.json` 设置文件路径。相对路径从运行命令时所在的目录解析。省略 `-Project` 会打开示例原件。关闭 GUI 后引擎仍可接受命令，在启动脚本的终端按 Ctrl+C 停止引擎。
+缺少可执行文件时，`.\tools\Start-Velto.ps1` 会调用 Cargo 构建。用 `-Project` 指定已有的 `.velto` 文件，`-Port` 指定空闲端口，`-Settings` 指定 `.json` 设置文件路径。相对路径从运行命令时所在的目录解析。用 `-Vst3Dir` 和 `-ClapDir` 可将[插件查找](plugin-discovery.zh.md)限制在各格式指定的目录内。两者均可传入数组。只要指定其中一项，就会替换全部默认搜索目录。扫描插件工厂或启动宿主仍需单独授权。省略 `-Project` 会打开示例原件。关闭 GUI 后引擎仍可接受命令，在启动脚本的终端按 Ctrl+C 停止引擎。
 
 启动脚本向引擎传入 `--desktop`。引擎会启动同目录的配套 GUI，并为[原生编辑器快捷键](plugin-history.zh.md)建立专用管道。手动启动时，如需使用这些快捷键，请在下方引擎命令末尾加上 `--desktop`，跳过单独启动 GUI 的命令。单独启动的 GUI 仍可使用自身的快捷键。
 
