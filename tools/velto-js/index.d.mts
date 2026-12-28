@@ -511,6 +511,10 @@ export interface VeltoClient {
     filter?: Partial<Rows[E]> & (E extends "clips" | "notes" ? Region : unknown); fields?: readonly K[]; offset?: number; limit?: number;
   }): Promise<{ revision: number; items: Pick<Rows[E], K>[]; offset: number; total: number }>;
 
+  reuseResource(revision: number, id: string, options?: {
+    version?: string; track?: string; start?: number; instance?: string | CurveInstance;
+  }): Promise<Session>;
+  protectResource(revision: number, id: string, value: boolean): Promise<Session>;
   checkMedia(revision: number, id?: string): Promise<MediaCheck>;
   editMedia(revision: number, options: MediaEdit): Promise<Session>;
   editClip(revision: number, options: ClipEdit): Promise<Session>;

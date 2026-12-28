@@ -155,6 +155,14 @@ class Client {
     return this.#request("query", { ...options, entity });
   }
 
+  reuseResource(revision, id, options) {
+    return this.#request("reuse_resource", { ...options, id, revision });
+  }
+
+  protectResource(revision, id, value) {
+    return this.#request("protect_resource", { id, revision, protected: value });
+  }
+
   checkMedia(revision, id) {
     return this.#request("check_media", { revision, id });
   }

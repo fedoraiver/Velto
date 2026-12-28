@@ -79,6 +79,8 @@ if (preview.changed) {
 
 ## 编辑共享素材并保留原文件
 
+撤销导入后，资源池仍保留原 ID。使用 `client.query("resources", { filter: { id: "media:take" } })` 查看引用和保留的版本。将查询返回的修订号和资源 ID 传给 `client.reuseResource(revision, id, { version })` 可恢复素材源。同时传入 `track` 和以工程拍数表示的 `start`，可在同一次编辑中放置片段。使用 `client.protectResource(revision, id, true)` 可在手动清理时保护该资源。更改保护标记会推进修订号，独立于工程撤销历史。
+
 按上文步骤启动新的引擎，这次复制 [Media.velto](../examples/javascript/Media.velto)，将它用作示例工程。两条轨道上各有一个名为 `take` 的片段，都引用 `voice`。`voice.mock` 文件可以不存在。在第二个终端运行[素材示例](../examples/javascript/media.mjs)。每条命令都打印一次事务预览，不修改工程。
 
 ```powershell

@@ -7,6 +7,9 @@ async function checkMedia(client: VeltoClient) {
   if (!fields?.gain_db) return;
   const { revision, items: [source] } = await client.query("media", { filter: { id: "take" } });
   await client.checkMedia(revision, source.id);
+  const { items: [row] } = await client.query("resources", { filter: { id: "media:take" } });
+  const pinned = await client.protectResource(revision, row.id, true);
+  await client.reuseResource(pinned.revision, row.id, { version: row.version });
   const selection = { tracks: ["keys"], range: { start: 1, end: 4 } };
   const { selection: { clip_uids } } = await client.getContext({ selection, fields: ["selection"] });
   const { items } = await client.query("clips", {
