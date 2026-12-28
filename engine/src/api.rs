@@ -363,7 +363,7 @@ pub enum Command {
     )]
     MidiInput(MidiInput),
     #[schemars(
-        description = "Record MIDI notes, CC, pitch bend and channel pressure. Start with project_id, revision, beat and targets on a persistent connection, optionally choosing one approved input_port. Stop with take_id and the original project_id and revision to commit once, or cancel with take_id. Status reads this connection's take. Commit accepts up to 16384 timestamped messages and duration time_us."
+        description = "Record MIDI notes, CC, pitch bend and channel pressure. Start with project_id, revision, targets and either beat or follow_transport on a persistent connection. Optional input_port and count_in_beats. Status includes count_in_remaining, waiting, ready and current_beat. Stop with take_id, project_id and revision to commit once, or cancel with take_id. Commit accepts up to 16384 timestamped messages, duration time_us, count_in_beats and loop_range."
     )]
     MidiRecording(crate::model::live::MidiRecording),
     #[schemars(
@@ -454,7 +454,7 @@ pub enum Command {
     )]
     ListAudioDevices {},
     #[schemars(
-        description = "Record an explicitly armed input to a new stereo float WAV. Requires --allow-audio-recording. Start on the arming connection with project_id, revision, input, track, beat and optional punch. Status reads progress. Stop with take_id and the original revision to add one media source and clip in one undo step and return resource_id, resource_version, frames and sample_rate. Cancel with take_id or disconnect to discard."
+        description = "Record an explicitly armed input to a new stereo float WAV. Requires --allow-audio-recording. Start on the arming connection with project_id, revision, input, track, beat and optional count_in_beats and punch. Status reads progress including count_in_remaining. Stop with take_id and the original revision to add one media source and clip in one undo step and return resource_id, resource_version, frames and sample_rate. Cancel with take_id or disconnect to discard."
     )]
     AudioRecording(crate::model::devices::AudioRecording),
     #[schemars(

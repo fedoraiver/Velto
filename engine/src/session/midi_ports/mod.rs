@@ -386,6 +386,9 @@ impl Session {
                 self.update_ports(result);
             }
         }
+        if self.recordings.following_port() {
+            self.refresh();
+        }
         let ids: Vec<_> = self.ports.inputs.keys().cloned().collect();
         for id in ids {
             self.drain_midi_input(&id, Some(32));

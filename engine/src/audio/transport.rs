@@ -68,11 +68,16 @@ impl Session {
                 "The loop must start before its end and fit within the project.",
             ));
         }
+        let region_changed =
+            self.state.looping && (self.state.loop_start != start || self.state.loop_end != end);
         self.state.loop_start = start;
         self.state.loop_end = end;
         self.state.master_gain = gain;
         self.state.metronome = metronome.unwrap_or(self.state.metronome);
         self.update_audio();
+        if region_changed {
+            self.recording_transition(false);
+        }
         Ok(())
     }
 }

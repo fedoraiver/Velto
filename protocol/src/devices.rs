@@ -135,8 +135,13 @@ pub struct AudioRecording {
     pub input: Option<String>,
     #[schemars(description = "Start only. The armed track ID.")]
     pub track: Option<String>,
-    #[schemars(description = "Start only. Zero-based project beat of the first incoming frame.")]
+    #[schemars(description = "Start only. Zero-based project beat after the optional count-in.")]
     pub beat: Option<f64>,
+    #[schemars(
+        description = "Start only. Discard this many preceding project beats before beat, default 0.",
+        range(min = 0, max = 32)
+    )]
+    pub count_in_beats: Option<u8>,
     #[schemars(
         description = "Optional on start. Keep only [start, end) in project beats, at or after beat."
     )]
@@ -155,6 +160,10 @@ pub struct TakeStatus {
     pub beat: f64,
     pub sample_rate: u32,
     pub frames: u64,
+    #[serde(default)]
+    pub count_in_beats: u8,
+    #[serde(default)]
+    pub count_in_remaining: u8,
     pub waiting: bool,
     pub ready: bool,
 }

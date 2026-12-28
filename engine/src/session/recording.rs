@@ -5,20 +5,53 @@ mod take;
 #[cfg(test)]
 #[path = "recording/tests.rs"]
 mod tests;
+#[path = "recording/timeline.rs"]
+mod timeline;
 
 use super::{Outcome, Session, Value, conflict, invalid, json};
+use crate::model::Status;
 use crate::model::live::{MidiInput, MidiRecording, RecordingAction};
 use crate::model::midi_ports::MidiPortEvent;
 use std::{collections::HashMap, time::Instant};
 use take::Take;
+use timeline::{Follow, Position};
 
 #[derive(Default)]
 pub(super) struct Recordings {
     next: u64,
+    pass: u64,
     active: HashMap<u64, Take>,
 }
 
 impl Recordings {
+    pub(super) fn following_port(&self) -> bool {
+        self.active
+            .values()
+            .any(|t| t.port.is_some() && t.follow.is_some())
+    }
+
+    pub(super) fn observe(&mut self, state: &Status, length: f64, pass: u64) {
+        self.pass = pass;
+        let position = Position::transport(state, length, pass);
+        for take in self.active.values_mut() {
+            if let Some(f) = &mut take.follow
+                && f.playing
+            {
+                f.advance(position);
+                if !state.playing {
+                    take.transition(position, false, true);
+                }
+            }
+        }
+    }
+
+    pub(super) fn lost_transport(&mut self) {
+        for take in self.active.values_mut() {
+            take.lost_transport();
+        }
+        self.pass = 0;
+    }
+
     pub(super) fn clear(&mut self) {
         self.active.clear();
     }
@@ -53,6 +86,16 @@ impl Recordings {
 }
 
 impl Session {
+    pub(super) fn recording_transition(&mut self, stop: bool) {
+        let Some(project) = &self.doc.project else {
+            return;
+        };
+        let position = Position::transport(&self.state, project.beats(), self.recordings.pass);
+        for take in self.recordings.active.values_mut() {
+            take.transition(position, self.state.playing, stop);
+        }
+    }
+
     fn recording_base(&self, project_id: &str, revision: u64) -> Outcome<()> {
         self.check(revision)?;
         if let Some(error) = &self.doc.error {
@@ -72,6 +115,9 @@ impl Session {
             revision,
             take_id,
             beat,
+            count_in_beats,
+            follow_transport,
+            loop_range,
             targets,
             input_port,
             overlap,
@@ -84,7 +130,12 @@ impl Session {
             .ok_or_else(|| invalid("Live recording requires a persistent connection."));
         let arming = matches!(action, Start | Commit);
         let writing = matches!(action, Start | Stop | Commit);
-        if arming != beat.is_some()
+        let follow = follow_transport.unwrap_or(false);
+        if (arming && !follow) != beat.is_some()
+            || (!arming && count_in_beats.is_some())
+            || (follow_transport.is_some() && action != Start)
+            || (follow && time_us.is_some())
+            || (loop_range.is_some() && action != Commit)
             || (input_port.is_some() && action != Start)
             || arming != targets.is_some()
             || (!arming && overlap.is_some())
@@ -102,11 +153,10 @@ impl Session {
             self.recording_base(project, revision)?;
         }
         match action {
-            Status => Ok(self
-                .recordings
-                .active
-                .get(&connection?)
-                .map_or_else(|| json!({"active":false}), Take::status)),
+            Status => match self.recordings.active.get(&connection?) {
+                Some(take) => Ok(take.status(self.project()?, now)),
+                None => Ok(json!({"active":false})),
+            },
             Stop | Cancel => {
                 let connection = connection?;
                 let take = self
@@ -133,14 +183,23 @@ impl Session {
             Start | Commit => {
                 self.verify_source()?;
                 let batch = action == Commit;
+                let project = self.project()?;
+                let beats = count_in_beats.unwrap_or_default();
+                let follower = follow.then(|| Follow {
+                    cursor: Position::transport(&self.state, project.beats(), self.recordings.pass),
+                    playing: self.state.playing,
+                    ready: false,
+                    remaining: f64::from(beats),
+                });
                 let mut take = Take::arm(
                     &self.doc,
                     targets.unwrap(),
-                    beat.unwrap(),
+                    beat.unwrap_or(self.state.beat),
                     overlap.unwrap_or_default(),
                     if batch { Some(0) } else { time_us },
                     now,
                 )?;
+                take.timing(project, beats, loop_range, follower)?;
                 if let Some(events) = events {
                     if events.len() > 16_384 || time_us.is_none() {
                         return Err(invalid(
@@ -191,7 +250,7 @@ impl Session {
                 }
                 self.recordings.next += 1;
                 take.id = self.recordings.next;
-                let status = take.status();
+                let status = take.status(self.project()?, now);
                 self.recordings.active.insert(connection, take);
                 Ok(status)
             }

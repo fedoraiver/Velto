@@ -65,6 +65,7 @@ impl Session {
     }
 
     pub(super) fn close_devices(&mut self) {
+        self.recordings.lost_transport();
         self.disarm();
         self.stop_timed();
         self.audio = None;
