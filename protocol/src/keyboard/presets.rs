@@ -198,7 +198,7 @@ impl Default for Presets {
             custom: vec![],
             edits: BTreeMap::new(),
             retained: vec![],
-            keep_switches: true,
+            keep_switches: false,
         }
     }
 }
@@ -316,6 +316,10 @@ impl Preview {
                 self.keys.push(b.clone());
             }
         }
+        self.reorder(order);
+    }
+
+    fn reorder(&mut self, order: &[String]) {
         if !order.is_empty() {
             let ranks: HashMap<_, _> = order.iter().enumerate().map(|(i, id)| (id, i)).collect();
             self.keys
@@ -440,6 +444,10 @@ impl Presets {
     }
 
     fn effective(&self, id: &str, edited: bool) -> Result<Preview, String> {
+        self.resolve(id, edited, self.keep_switches)
+    }
+
+    fn resolve(&self, id: &str, edited: bool, keep_switches: bool) -> Result<Preview, String> {
         let mut out = self.original(id)?;
         let edits = self.edits.get(id);
         if id == self.active && !out.keys.is_empty() && !self.retained.is_empty() {
@@ -450,11 +458,13 @@ impl Presets {
                 {
                     continue;
                 }
-                if !self.keep_switches
+                if !keep_switches
                     && (b.command.starts_with("layer.") || b.tap_hold.is_some())
-                    && out
-                        .keys
+                    // A linked preset may remap or remove the competing
+                    // shortcut. Sharing those edits must not revive a hold.
+                    && chain
                         .iter()
+                        .flat_map(|p| &p.keys)
                         .any(|row| same_event(row, b) && normalize(&row.key) == normalize(&b.key))
                 {
                     continue;
@@ -462,6 +472,9 @@ impl Presets {
                 out.keys.push(b.clone());
                 out.sources.insert(b.id.clone(), "retained".into());
             }
+            // A shared delta can put new shortcuts after a carried switch.
+            // Its ID becomes sortable only after the switch is present.
+            out.reorder(&self.definition(id)?.order);
         }
         if edited && let Some(d) = edits {
             out.apply("user", &d.keys, &d.removed, d.clear, &d.order);
@@ -525,7 +538,21 @@ impl Presets {
     pub fn switch(&mut self, id: &str, keep_switches: bool) -> Result<Keymap, String> {
         self.chain(id)?;
         if self.active != id {
-            self.retained = self.current()?.into_iter().filter(portable).collect();
+            // A competing shortcut only hides a layer switch in the current
+            // layout. Carry it forward unless the user actually removed it.
+            let view = self.resolve(&self.active, true, true)?;
+            self.retained = view
+                .keys
+                .into_iter()
+                .filter(|b| {
+                    // Commands such as MIDI panic can also be native rows of
+                    // a bundled layout. Those keys belong to that layout.
+                    portable(b)
+                        && !builtins()
+                            .iter()
+                            .any(|p| p.id != FACTORY_ID && view.sources.get(&b.id) == Some(&p.id))
+                })
+                .collect();
             self.active = id.into();
         }
         self.keep_switches = keep_switches;
@@ -599,11 +626,29 @@ impl Presets {
             let clear = self.edits.get(id).is_some_and(|d| d.clear);
             let diff = Changes::between(&self.original(id)?.keys, &self.own_keys(id)?, clear);
             diff.write(&mut p);
+            self.preserve_precedence(id, &mut p)?;
         }
         p.id = new_id.into();
         p.name = name.into();
         p.version = 1;
         self.save(p)
+    }
+
+    fn preserve_precedence(&self, id: &str, p: &mut Preset) -> Result<(), String> {
+        if id == self.active && !self.retained.is_empty() {
+            let view = self.effective(id, true)?;
+            let mut carried = false;
+            for row in &view.keys {
+                if view.sources[&row.id] == "retained" {
+                    carried = true;
+                } else if carried {
+                    // Preserve the order without embedding the carried bindings.
+                    p.order = view.keys.iter().map(|b| b.id.clone()).collect();
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn export(&self, id: &str, flatten: bool) -> Result<Preset, String> {
@@ -627,6 +672,7 @@ impl Presets {
                 }
             }
             diff.write(&mut p);
+            self.preserve_precedence(id, &mut p)?;
         } else {
             p.base = None;
             p.keys = keys;

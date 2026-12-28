@@ -7,6 +7,7 @@ use std::sync::mpsc::Receiver;
 mod customization;
 mod layers;
 mod piano;
+mod presets;
 
 fn key(logical: Key, physical: Key, pressed: bool) -> Event {
     Event::Key {

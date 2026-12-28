@@ -53,7 +53,7 @@ Supply the returned `settings_version` and one `change` object to `set_keymap`. 
 | `save` | `preset` | Create or update a user definition. Keep existing local edits. |
 | `clone` | `id`, `new_id`, `name`, optional `inherit` | Save a new copy including edits. Set `inherit` to false for an independent copy. |
 | `rename` | `id`, `name` | Rename a user preset without changing its ID. |
-| `switch` | `id`, optional `keep_switches` | Select a preset. The default keeps layer switches, including the factory drum hold. False favors a competing external shortcut. |
+| `switch` | `id`, optional `keep_switches` | Select a preset. Omit the flag to reuse the last choice. Initially the preset takes precedence over conflicting layer keys. Set it to true to keep those keys in contention. A hidden layer key remains available in layouts without that conflict. |
 | `replace` | `keys` | Replace the current base list, including personal overrides. An empty array clears it across restarts and upgrades. |
 | `reset` | optional `binding` | Revert one binding ID or all personal changes to the active definition. |
 

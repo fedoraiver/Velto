@@ -53,7 +53,7 @@ $saved = ($save | & $velto set_keymap - | ConvertFrom-Json).result
 | `save` | `preset` | 创建或更新用户预设定义，保留已有本地修改。 |
 | `clone` | `id`、`new_id`、`name`、可选的 `inherit` | 另存一份含修改的副本。将 `inherit` 设为 false 可生成独立副本。 |
 | `rename` | `id`、`name` | 重命名用户预设，ID 不变。 |
-| `switch` | `id`、可选的 `keep_switches` | 切换预设。默认保留切层键，包括出厂配置中按住进入鼓层的键。设为 false 时，冲突的外部快捷键优先。 |
+| `switch` | `id`、可选的 `keep_switches` | 切换预设。省略该选项会沿用上次选择。首次遇到冲突时预设优先。设为 true 可让切层键也参与匹配。因冲突暂时隐藏的切层键在没有该冲突的布局中仍可使用。 |
 | `replace` | `keys` | 替换当前基础层列表，包含个人覆盖项。传入空数组可清空，重启或升级后仍保持清空状态。 |
 | `reset` | 可选的 `binding` | 按 ID 撤销一条个人修改，或撤销当前预设的全部个人修改。 |
 

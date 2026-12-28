@@ -121,6 +121,25 @@ fn preview_retains_switches_and_script_chords_without_changing_settings() {
 }
 
 #[test]
+fn switching_layouts_keeps_masked_layers_but_leaves_preset_commands_behind() {
+    let mut s = Presets::default();
+    let original = s.current().unwrap();
+    s.switch("fl_studio", false).unwrap();
+    let mut s = reload(&s);
+    for id in ["reaper", "pro_tools"] {
+        let keys = s.switch(id, true).unwrap();
+        assert!(keys.iter().any(|row| row.id == "switch-drums"));
+        assert!(keys.iter().any(|row| row.command == "midi.panic"));
+        assert_eq!(s.switch(FACTORY_ID, true).unwrap(), original);
+    }
+    let mut keys = s.switch("fl_studio", true).unwrap();
+    keys.retain(|row| row.id != "switch-drums");
+    s.capture(&keys).unwrap();
+    s.switch("reaper", true).unwrap();
+    assert_eq!(s.switch("fl_studio", true).unwrap(), keys);
+}
+
+#[test]
 fn diagnostics_identify_invalid_rows_and_cycles_roll_back() {
     let mut s = Presets::default();
     let mut p = example();

@@ -183,7 +183,7 @@ impl Panel {
             }
         }
         let current = maps.active == id;
-        let keep = self.keep.get_or_insert(current && maps.keep_switches);
+        let keep = self.keep.get_or_insert(maps.keep_switches);
         let selected = maps
             .custom
             .iter()
