@@ -7,7 +7,7 @@ mod input_tests;
 mod style;
 
 use crate::layout::Panel;
-pub use canvas::{CanvasStyle, GridDetail};
+pub use canvas::{CanvasStyle, GridDetail, KeyStyle};
 pub use editor::Editor;
 use egui::*;
 use serde::{Deserialize, Serialize};

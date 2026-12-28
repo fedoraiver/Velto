@@ -12,10 +12,45 @@ pub enum GridDetail {
     Off,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyStyle {
+    Realistic,
+    Flat,
+    Minimal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PianoKeys {
+    pub style: KeyStyle,
+    pub width: f32,
+    pub black_percent: u8,
+    pub radius: u8,
+    pub white: Color32,
+    pub black: Color32,
+    pub pressed: Option<Color32>,
+}
+
+impl Default for PianoKeys {
+    fn default() -> Self {
+        Self {
+            style: KeyStyle::Realistic,
+            width: 64.,
+            black_percent: 60,
+            radius: 2,
+            white: Color32::from_rgb(232, 234, 237),
+            black: Color32::from_rgb(35, 38, 43),
+            pressed: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CanvasStyle {
     pub grid: GridDetail,
+    pub piano_keys: PianoKeys,
     pub grid_color: Option<Color32>,
     pub waveform_color: Option<Color32>,
     pub min_spacing: f32,
@@ -34,6 +69,7 @@ impl Default for CanvasStyle {
     fn default() -> Self {
         Self {
             grid: GridDetail::Full,
+            piano_keys: PianoKeys::default(),
             grid_color: None,
             waveform_color: None,
             min_spacing: 7.,
@@ -52,6 +88,9 @@ impl Default for CanvasStyle {
 
 impl CanvasStyle {
     pub(super) fn normalize(&mut self) {
+        self.piano_keys.width = self.piano_keys.width.clamp(48., 160.);
+        self.piano_keys.black_percent = self.piano_keys.black_percent.clamp(35, 85);
+        self.piano_keys.radius = self.piano_keys.radius.min(8);
         self.min_spacing = self.min_spacing.clamp(4., 40.);
         self.clip_gap = self.clip_gap.clamp(0., 12.);
         self.note_gap = self.note_gap.clamp(0., 5.);

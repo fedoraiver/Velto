@@ -1,3 +1,5 @@
+mod keys;
+
 use super::timeline::Gesture;
 use super::*;
 use std::collections::HashSet;
@@ -190,7 +192,14 @@ impl Canvas {
             self.opened = Some((track.id.clone(), clip.id.clone()));
         }
         let geometry = Geometry {
-            header: vec2(64., 22.),
+            header: vec2(
+                theme
+                    .canvas
+                    .piano_keys
+                    .width
+                    .min((ui.available_width() - 24.).max(32.)),
+                22.,
+            ),
             footer,
             rows: 128,
             row: theme.piano_row.clamp(10., 30.),
@@ -215,7 +224,7 @@ impl Canvas {
                 None
             };
             self.mouse = json!({"beat":clip.start+t.beat(pos.x),"clip_beat":t.beat(pos.x),"track":track.id,"clip":clip.id,
-                "clip_uid":clip.uid,"note_id":note_id,"midi":t.body.contains(pos).then(||midi_at(&t,pos.y)),
+                "clip_uid":clip.uid,"note_id":note_id,"midi":keys::hit(&t, pos).or_else(||t.body.contains(pos).then(||midi_at(&t,pos.y))),
                 "x":pos.x,"y":pos.y});
         }
         let ids = self.selection.indices(doc, status);
@@ -347,17 +356,22 @@ impl Canvas {
                     self.selection = Selection::default();
                     result = Some(json!({"op":"seek","beat":clip.start+t.beat(g.point.x)}));
                 }
-                Target::Key(midi) if g.commit => {
-                    let indices = clip
-                        .notes
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, n)| (n.midi == midi).then_some(i))
-                        .collect();
-                    self.selection.set(doc.revision, track, clip, indices);
-                }
                 _ => (),
             }
+        }
+        if let Some(pos) = t.hover
+            && let Target::Key(midi) = hit(&t, clip, pos)
+            && keys::select_pitch(&t.response, midi)
+        {
+            self.piano_focus = true;
+            self.marquee = None;
+            let indices = clip
+                .notes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, n)| (n.midi == midi).then_some(i))
+                .collect();
+            self.selection.set(doc.revision, track, clip, indices);
         }
         if let Some(pos) = t.menu {
             let target = hit(&t, clip, pos);
@@ -527,7 +541,7 @@ fn hit(t: &Timeline, clip: &Clip, pos: Pos2) -> Target {
         );
     }
     if pos.x < t.body.left() {
-        return Target::Key(midi_at(t, pos.y));
+        return keys::hit(t, pos).map_or(Target::None, Target::Key);
     }
     for (index, note) in clip.notes.iter().enumerate().rev() {
         let r = note_rect(t, note);
@@ -674,8 +688,7 @@ fn draw(
 ) {
     let selected: HashSet<_> = ids.iter().copied().collect();
     let hover = t.hover.map(|p| hit(t, clip, p));
-    let key_range = Rect::from_min_max(pos2(t.view.left(), t.body.top()), t.body.left_bottom());
-    let keys = t.p.with_clip_rect(key_range);
+    keys::draw(t, theme);
     let grid = t.p.with_clip_rect(t.body);
     let ink = track_color(track).lerp_to_gamma(theme.text, 0.18);
     label(
@@ -687,36 +700,14 @@ fn draw(
     );
     for i in t.row_at(t.body.top())..=t.row_at(t.body.bottom()).min(127) {
         let key = 127 - i;
-        let black = matches!(key % 12, 1 | 3 | 6 | 8 | 10);
+        let black = keys::black(key as u8);
         let root = key % 12 == 0;
         let y = t.y(i);
-        let r = Rect::from_min_size(pos2(t.view.left(), y), vec2(key_range.width(), t.row - 0.5));
-        keys.rect_filled(
-            r,
-            0,
-            if matches!(hover,Some(Target::Key(m)) if m as usize == key) {
-                theme.accent
-            } else if black {
-                theme.bg
-            } else {
-                theme.raised
-            },
-        );
         if !black && theme.canvas.grid != crate::theme::GridDetail::Off {
             grid.rect_filled(
                 Rect::from_min_size(pos2(t.body.left(), y), vec2(t.body.width(), t.row)),
                 0,
                 theme.muted.gamma_multiply(if root { 0.13 } else { 0.055 }),
-            );
-        }
-        if root || (!black && t.row >= 12.) {
-            let name = ["C", "", "D", "", "E", "F", "", "G", "", "A", "", "B"][key % 12];
-            keys.text(
-                r.right_center() - vec2(9., 0.),
-                Align2::RIGHT_CENTER,
-                format!("{}{}", name, key as i32 / 12 - 1),
-                FontId::proportional(t.row.clamp(9., 11.)),
-                if root { theme.text } else { theme.muted },
             );
         }
         grid.hline(
