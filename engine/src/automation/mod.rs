@@ -235,9 +235,23 @@ fn changes_plugin_send(p: &crate::model::Project, e: &Value) -> bool {
 }
 
 #[cfg(test)]
+fn plugin_permission_session(source: &str) -> (tempfile::TempDir, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("automation.velto");
+    std::fs::write(&path, source).unwrap();
+    let session = Session::open(
+        path.canonicalize().unwrap(),
+        dir.path().join("settings.json"),
+    );
+    assert_eq!(session.doc.error, None);
+    (dir, session)
+}
+
+#[cfg(test)]
 #[test]
 fn native_bus_edits_and_gain_require_plugin_write() {
-    let p=crate::format::parse("velto 1\ntitle \"Silent\"\ntempo 120\nmeter 4/4\nbars 1\ntrack a \"A\"\nsend key post b:slot 0\nend\ntrack b \"B\"\ninsert slot 0\nend\nplugin_device fx b slot vst3 0123456789ABCDEF0123456789ABCDEF - on\nfinish").unwrap();
+    let source = "velto 1\ntitle \"Silent\"\ntempo 120\nmeter 4/4\nbars 1\ntrack a \"A\"\nsend key post b:slot 0\nend\ntrack b \"B\"\ninsert slot 0\nend\nplugin_device fx b slot vst3 0123456789ABCDEF0123456789ABCDEF - on\nfinish";
+    let (_dir, session) = plugin_permission_session(source);
     let plain = json!({"permissions":["project.write"]});
     let granted = json!({"permissions":["project.write","plugins.write"]});
     for edit in [
@@ -247,15 +261,15 @@ fn native_bus_edits_and_gain_require_plugin_write() {
         json!({"op":"set_parameter","address":"send:a:key:gain","value":-4}),
     ] {
         assert_eq!(
-            check_plugin_edits(Some(&p), &plain, std::slice::from_ref(&edit))
+            check_plugin_edits(&session, &plain, std::slice::from_ref(&edit))
                 .unwrap_err()
                 .0,
             "denied"
         );
-        check_plugin_edits(Some(&p), &granted, &[edit]).unwrap();
+        check_plugin_edits(&session, &granted, &[edit]).unwrap();
     }
     check_plugin_edits(
-        Some(&p),
+        &session,
         &plain,
         &[json!({"op":"edit_routing","track":"a","action":"add","kind":"send","target":"b"})],
     )
@@ -266,14 +280,7 @@ fn native_bus_edits_and_gain_require_plugin_write() {
 #[test]
 fn plugin_curve_edits_require_permission_even_through_a_shared_source() {
     let source = "velto 1\ntitle \"Silent\"\ntempo 120\nmeter 4/4\nbars 2\ntrack keys \"Keys\"\ninsert slot 0\nend\nplugin_device fx keys slot vst3 0123456789ABCDEF0123456789ABCDEF - on\ncurve_source shared 1\ncurve_point shared a 0 0 linear\ncurve_instance linked shared 0 2 plugin:fx:vst3_42 wet 0 1\nfinish";
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("automation.velto");
-    std::fs::write(&path, source).unwrap();
-    let session = Session::open(
-        path.canonicalize().unwrap(),
-        dir.path().join("settings.json"),
-    );
-    assert_eq!(session.doc.error, None);
+    let (_dir, session) = plugin_permission_session(source);
     let edits = [
         json!({"op":"edit_curves","changes":[{"action":"replace_range","source":"shared",
         "start":0,"end":1,"points":[{"id":"b","beat":0,"value":0.7}]}]}),
