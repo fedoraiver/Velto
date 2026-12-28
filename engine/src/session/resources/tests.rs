@@ -6,6 +6,8 @@ use tempfile::TempDir;
 
 #[path = "tests/bindings.rs"]
 mod bindings;
+#[path = "tests/collect_project.rs"]
+mod collect_project;
 #[path = "sources.rs"]
 mod sources;
 

@@ -259,9 +259,15 @@ impl Session {
         if token != preview_id {
             return Err(stale());
         }
+        // The directory may have been redirected during a long fingerprint pass.
+        if destination(&self.path, path)? != folder {
+            return Err(stale());
+        }
         let stage = tempfile::tempdir_in(folder.parent().unwrap()).map_err(io_error)?;
         let copy = stage.path().join(PROJECT);
-        fs::create_dir(stage.path().join("Media")).map_err(io_error)?;
+        let media = stage.path().join("Media");
+        fs::create_dir(&media).map_err(io_error)?;
+        Directories::new(vec![stage.path().to_owned(), media.clone()]).map_err(failure)?;
         pool.collect_resources(&self.path, &copy, &target, |name| plan.mapped(name))
             .map_err(failure)?;
         for item in &plan.files {
@@ -283,6 +289,7 @@ impl Session {
         if reload::read_text(&copy, String::new()).as_deref() != Ok(&text) {
             return Err(invalid("Could not verify the collected project."));
         }
+        Directories::new(vec![stage.path().to_owned(), media]).map_err(failure)?;
         verify()?;
         publish(stage.path(), &folder).map_err(io_error)?;
         let _ = stage.keep();
@@ -290,4 +297,17 @@ impl Session {
         result["project_id"] = json!(target.id);
         Ok(result)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn collect_project_cannot_replace_a_competing_empty_directory() {
+    let parent = tempfile::tempdir().unwrap();
+    let stage = tempfile::tempdir_in(parent.path()).unwrap();
+    let target = parent.path().join("reserved");
+    fs::create_dir(&target).unwrap();
+    fs::write(stage.path().join(PROJECT), b"unpublished").unwrap();
+    assert!(publish(stage.path(), &target).is_err());
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    assert!(stage.path().join(PROJECT).is_file());
 }
