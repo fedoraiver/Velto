@@ -46,7 +46,16 @@ impl Controls {
         }
     }
 
-    pub(super) fn receive(&mut self, result: Value) {
+    pub(super) fn receive(&mut self, queued: Instant, result: Value) {
+        // An outstanding status request may belong to the previous take on
+        // this same connection, before the new start has returned its ID.
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| queued < active.started)
+        {
+            return;
+        }
         if result["active"] == true
             && let Some(active) = &mut self.active
             && active.id.is_none_or(|id| result["take_id"] == id)
@@ -56,7 +65,7 @@ impl Controls {
             active.waiting = result["waiting"] == true;
             active.ready = result["ready"] == true;
             active.error = result["error"].as_str().map(str::to_owned);
-        } else if result == json!({"active":false}) {
+        } else if result["active"] == false {
             self.active = None;
         }
         if let Some(n) = result["recorded"].as_u64() {
@@ -306,6 +315,46 @@ mod tests {
     use crate::keyboard::{Midi, MidiAction, Sender};
 
     #[test]
+    fn clock_metadata_follow_requests_omit_client_timestamps_and_show_status() {
+        let (mut out, rx) = Output::recorder(4);
+        out.recording.count_in = 3;
+        out.recording.follow = true;
+        out.start_take(
+            "p",
+            7,
+            "Keys".into(),
+            1.,
+            vec![json!({"track":"keys","clip_uid":"keys:first"})],
+            Overlap::Merge,
+        );
+        let (_, queued, request) = rx.recv().unwrap();
+        out.recording.receive(
+            queued - Duration::from_secs(1),
+            json!({"active":true,"take_id":10}),
+        );
+        assert!(out.recording.active.as_ref().unwrap().id.is_none());
+        assert_eq!(request["count_in_beats"], 3);
+        assert_eq!(request["follow_transport"], true);
+        assert!(request.get("beat").is_none() && request.get("time_us").is_none());
+        out.recording.receive(
+            Instant::now(),
+            json!({"active":true,"take_id":17,"waiting":true,"count_in_remaining":3}),
+        );
+        assert!(out.recording.active.as_ref().unwrap().waiting);
+        out.recording.receive(
+            Instant::now(),
+            json!({"active":true,"take_id":17,"waiting":false,"count_in_remaining":1}),
+        );
+        assert_eq!(out.recording.active.as_ref().unwrap().remaining, 1);
+        out.end_take(true);
+        assert_eq!(
+            rx.recv().unwrap().2,
+            json!({"op":"midi_recording","action":"cancel","take_id":17})
+        );
+        assert!(out.recording.active.is_none());
+    }
+
+    #[test]
     fn record_controls_keys_and_focus_loss_share_one_timestamped_queue() {
         let (mut out, rx) = Output::recorder(12);
         let targets = vec![json!({"track":"keys","clip_uid":"keys:first"})];
@@ -334,7 +383,8 @@ mod tests {
             synthetic["time_us"],
             start["time_us"].as_u64().unwrap() + 125_000
         );
-        out.recording.receive(json!({"active":true,"take_id":37}));
+        out.recording
+            .receive(Instant::now(), json!({"active":true,"take_id":37}));
         let mut sender = Sender {
             output: Some(out),
             serial: 0,
@@ -376,7 +426,8 @@ mod tests {
         let start = rx.recv().unwrap().2;
         assert_eq!(start["input_port"], "midi:in:approved");
         assert!(start.get("time_us").is_none());
-        out.recording.receive(json!({"active":true,"take_id":23}));
+        out.recording
+            .receive(Instant::now(), json!({"active":true,"take_id":23}));
         out.end_take(false);
         let stop = rx.recv().unwrap().2;
         assert_eq!(stop["take_id"], 23);
@@ -400,7 +451,8 @@ mod tests {
                 Overlap::Replace,
             );
             assert_eq!(rx.recv().unwrap().2["overlap"], "replace");
-            out.recording.receive(json!({"active":true,"take_id":88}));
+            out.recording
+                .receive(Instant::now(), json!({"active":true,"take_id":88}));
             if cancel {
                 out.end_take(true);
                 assert_eq!(
