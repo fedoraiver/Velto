@@ -1,0 +1,202 @@
+{
+  "schema": 1,
+  "id": "studio_one",
+  "name": "Studio One",
+  "version": 1,
+  "platform": "Windows",
+  "reference": "Studio One Pro 7",
+  "keys": [
+    {
+      "id": "studio_one.new",
+      "key": "ctrl+n",
+      "command": "velto.new",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "studio_one.open",
+      "key": "ctrl+o",
+      "command": "velto.open",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "studio_one.export",
+      "key": "ctrl+e",
+      "command": "velto.export",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "studio_one.undo",
+      "key": "ctrl+z",
+      "command": "velto.undo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "studio_one.redo",
+      "key": "ctrl+y",
+      "command": "velto.redo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "studio_one.start",
+      "key": "space",
+      "command": "velto.play",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && !playing"
+    },
+    {
+      "id": "studio_one.stop",
+      "key": "space",
+      "command": "velto.stop",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && playing"
+    },
+    {
+      "id": "studio_one.start_alternate",
+      "key": "enter",
+      "command": "velto.play",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && !playing"
+    },
+    {
+      "id": "studio_one.metronome",
+      "key": "c",
+      "command": "velto.click",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "studio_one.piano",
+      "key": "f2",
+      "command": "velto.toggle_piano",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "studio_one.mixer",
+      "key": "f3",
+      "command": "velto.toggle_mixer",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "studio_one.inspector",
+      "key": "f4",
+      "command": "velto.toggle_inspector",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "studio_one.browser",
+      "key": "f5",
+      "command": "velto.toggle_browser",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "studio_one.add_track",
+      "key": "t",
+      "command": "velto.add_track",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "studio_one.mute",
+      "key": "m",
+      "command": "velto.toggle_mute",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && trackSelected && (arrangementFocus || panel == mixer)"
+    },
+    {
+      "id": "studio_one.solo",
+      "key": "s",
+      "command": "velto.toggle_solo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && trackSelected && (arrangementFocus || panel == mixer)"
+    },
+    {
+      "id": "studio_one.snap",
+      "key": "n",
+      "command": "velto.toggle_snap",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "studio_one.select",
+      "key": "1",
+      "command": "velto.tool_select",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus"
+    },
+    {
+      "id": "studio_one.erase",
+      "key": "4",
+      "command": "velto.erase",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus"
+    },
+    {
+      "id": "studio_one.draw",
+      "key": "5",
+      "command": "velto.draw",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus"
+    },
+    {
+      "id": "studio_one.select_notes",
+      "key": "ctrl+a",
+      "command": "velto.select_all",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && clipSelected"
+    },
+    {
+      "id": "studio_one.deselect",
+      "key": "ctrl+d",
+      "command": "velto.deselect",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && ((arrangementFocus && clipSelected) || (pianoRollFocus && notesSelected))"
+    },
+    {
+      "id": "studio_one.duplicate",
+      "key": "d",
+      "command": "velto.duplicate",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && ((arrangementFocus && clipSelected) || (pianoRollFocus && notesSelected))"
+    },
+    {
+      "id": "studio_one.delete_clip",
+      "key": "delete",
+      "command": "clip.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "studio_one.delete_notes",
+      "key": "delete",
+      "command": "note.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "studio_one.split_clip",
+      "key": "alt+x",
+      "command": "velto.split_clip",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "studio_one.quantize",
+      "key": "q",
+      "command": "velto.quantize",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "studio_one.zoom_in",
+      "key": "e",
+      "command": "velto.zoom_in",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "studio_one.zoom_out",
+      "key": "w",
+      "command": "velto.zoom_out",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "studio_one.fit",
+      "key": "alt+z",
+      "command": "velto.fit",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "studio_one.zoom_selection",
+      "key": "shift+s",
+      "command": "velto.zoom_selection",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && ((arrangementFocus && clipSelected) || (pianoRollFocus && notesSelected))"
+    },
+    {
+      "id": "studio_one.zoom_selection_horizontal",
+      "key": "alt+s",
+      "command": "velto.zoom_selection",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && ((arrangementFocus && clipSelected) || (pianoRollFocus && notesSelected))"
+    }
+  ]
+}

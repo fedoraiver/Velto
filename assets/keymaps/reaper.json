@@ -1,0 +1,190 @@
+{
+  "schema": 1,
+  "id": "reaper",
+  "name": "REAPER",
+  "version": 1,
+  "platform": "Windows",
+  "reference": "REAPER 7.86",
+  "keys": [
+    {
+      "id": "reaper.new",
+      "key": "ctrl+n",
+      "command": "velto.new",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "reaper.open",
+      "key": "ctrl+o",
+      "command": "velto.open",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "reaper.export",
+      "key": "ctrl+alt+r",
+      "command": "velto.export",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "reaper.settings",
+      "key": "ctrl+p",
+      "command": "velto.settings",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "reaper.undo",
+      "key": "ctrl+z",
+      "command": "velto.undo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "reaper.redo",
+      "key": "ctrl+shift+z",
+      "command": "velto.redo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "reaper.start",
+      "key": "space",
+      "command": "velto.play",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && !playing"
+    },
+    {
+      "id": "reaper.stop",
+      "key": "space",
+      "command": "velto.stop",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && playing"
+    },
+    {
+      "id": "reaper.pause",
+      "key": "enter",
+      "command": "velto.play",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && playing"
+    },
+    {
+      "id": "reaper.rewind",
+      "key": "home",
+      "command": "velto.stop",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && !playing"
+    },
+    {
+      "id": "reaper.rewind_alternate",
+      "key": "w",
+      "command": "velto.stop",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && !playing"
+    },
+    {
+      "id": "reaper.loop",
+      "key": "r",
+      "command": "velto.loop",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "reaper.panic",
+      "key": "f3",
+      "command": "midi.panic",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "reaper.mixer",
+      "key": "ctrl+m",
+      "command": "velto.toggle_mixer",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "reaper.browser",
+      "key": "ctrl+alt+x",
+      "command": "velto.toggle_browser",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "reaper.piano",
+      "key": "ctrl+alt+e",
+      "command": "velto.piano",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "reaper.add_track",
+      "key": "ctrl+t",
+      "command": "velto.add_track",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "reaper.snap",
+      "key": "alt+s",
+      "command": "velto.toggle_snap",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus"
+    },
+    {
+      "id": "reaper.split_clip",
+      "key": "s",
+      "command": "velto.split_clip",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "reaper.split_notes",
+      "key": "s",
+      "command": "velto.split_notes",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "reaper.delete_clip",
+      "key": "delete",
+      "command": "clip.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "reaper.delete_notes",
+      "key": "delete",
+      "command": "note.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "reaper.select_notes",
+      "key": "ctrl+a",
+      "command": "velto.select_all",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && clipSelected"
+    },
+    {
+      "id": "reaper.select_points",
+      "key": "ctrl+a",
+      "command": "curve.select_all",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && panel == curves"
+    },
+    {
+      "id": "reaper.transpose_up",
+      "key": "ctrl+up",
+      "command": "velto.up",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "reaper.transpose_down",
+      "key": "ctrl+down",
+      "command": "velto.down",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "reaper.zoom_in",
+      "key": "up",
+      "command": "velto.zoom_in",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus"
+    },
+    {
+      "id": "reaper.zoom_out",
+      "key": "down",
+      "command": "velto.zoom_out",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus"
+    },
+    {
+      "id": "reaper.zoom_selection",
+      "key": "ctrl+pageup",
+      "command": "velto.zoom_selection",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "reaper.fit",
+      "key": "ctrl+pagedown",
+      "command": "velto.fit",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus"
+    }
+  ]
+}
