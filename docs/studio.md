@@ -189,6 +189,12 @@ Changes preview immediately and save with the desktop. **Graphite**, **Paper** a
 5. In **States**, edit hover, pressed, selected, focus and error colors or disabled opacity. In **Components**, customize controls, tabs or the timecode. Check a property to override it or edit its swatch or slider directly. Uncheck it to follow the theme again.
 6. In **Panels**, select a built-in or custom panel. Its text and corner overrides take precedence over component values inside that panel. The same settings follow the panel when detached. **Reset panel style** clears only the selected panel's overrides.
 
+In **Cursors**, set the size (16–48 logical points), opacity (20–100%) and optional color. Clear **Cursor color** to follow the text color. Hover over a sample to try it and click to edit it. In **Edit cursor shape**, click the grid to set the hotspot, the point that lands on the target. Drag to add a line. Check **Replace shape on next drag** to start a new design. **Reset this cursor** restores its shape and hotspot. **Reset cursors** restores the whole set.
+
+Velto changes the pointer to match the current edit. For example, hovering over a note edge shows stretch, dragging a velocity stem shows vertical arrows, and **Split here** shows scissors. Text fields and IME input keep the system cursor. Leave the editing area or turn off **Velto cursors** to use system pointers.
+
+Custom artwork travels with the theme under `desktop.theme.cursor.assets`. Each entry uses a tool name such as `pencil`, a `hotspot` pair and 1–64 `lines` of the form `[x1,y1,x2,y2]`. Coordinates are integers from 0 to 24 measured from the top left. Invalid shapes fall back to the built-in design. No external files are needed.
+
 Use **JSON → Copy theme JSON** to export the theme. To replace it, paste a theme object and choose **Apply JSON**. Missing fields use defaults. Invalid JSON leaves the active theme intact. Older flat themes still work. For example, this theme changes the base font, highlights focused controls and rounds corners only in the mixer.
 
 ```json

@@ -100,6 +100,36 @@ impl Window {
 }
 
 #[test]
+fn cursor_controls_save_and_reset_only_the_pointer_preferences() {
+    for zh in [false, true] {
+        let original = Desktop::load(json!({
+            "keys": [], "layers": [], "toolbar": [], "grid": 0.5,
+            "theme": {"radius": 8, "cursor": {
+                "size": 36, "opacity": 65, "assets": {
+                    "select": {"hotspot": [7, 8], "lines": [[2, 3, 20, 21]]}
+                }
+            }}
+        }))
+        .unwrap();
+        let mut window = Window::open(zh, vec2(1250., 890.), original.clone());
+        window.click("Cursors");
+        window.click("Velto cursors");
+        window.click("Reset this cursor");
+        let saved = serde_json::to_value(&window.studio.desktop).unwrap();
+        let cursor = &saved["theme"]["cursor"];
+        assert_eq!(cursor["enabled"], false);
+        assert_eq!(cursor["size"], 36);
+        assert!(cursor.get("assets").is_none());
+        let mut window = Window::open(zh, vec2(1250., 890.), Desktop::load(saved).unwrap());
+        window.click("Cursors");
+        window.click("Reset cursors");
+        let mut expected = original;
+        expected.theme.cursor = Default::default();
+        assert!(window.studio.desktop == expected);
+    }
+}
+
+#[test]
 fn presets_and_reduced_motion_preview_in_both_languages_and_reopen() {
     for (zh, size, zoom, preset) in [
         (false, vec2(1180., 780.), 75, "Paper"),

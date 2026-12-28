@@ -22,6 +22,7 @@ pub const ZOOM_PERCENT: std::ops::RangeInclusive<u16> = 75..=200;
 pub struct Appearance {
     #[serde(flatten)]
     pub base: Theme,
+    pub cursor: crate::cursor::Settings,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub panel_overrides: BTreeMap<String, PanelOverride>,
 }
@@ -47,6 +48,7 @@ pub struct PanelOverride {
 impl Appearance {
     pub fn normalize(&mut self) {
         self.base.normalize();
+        self.cursor.normalize();
         self.panel_overrides.retain(|_, layer| {
             layer.radius = layer.radius.map(|r| r.min(12));
             layer.padding = layer.padding.map(|p| p.clamp(2., 12.));

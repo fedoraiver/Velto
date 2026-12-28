@@ -245,17 +245,24 @@ impl Canvas {
             overlay,
         );
         let mut result = t.transport(clip.start, status, theme);
-        if let Some(pos) = t.hover {
-            ui.set_cursor_icon(match hit(&t, clip, pos) {
-                Target::Note(_, Part::Velocity) => CursorIcon::ResizeVertical,
-                Target::Note(_, Part::Length) if self.tool != Tool::Erase => {
-                    CursorIcon::ResizeHorizontal
+        let drag = t.gesture.filter(|g| g.drag && !g.commit);
+        if let Some(pos) = drag.map(|g| g.origin).or(t.hover) {
+            let kind = match hit(&t, clip, pos) {
+                Target::Note(_, Part::Velocity) => Some(Kind::Velocity),
+                Target::Note(..) if self.tool == Tool::Erase => Some(Kind::Eraser),
+                Target::Note(_, Part::Length) => Some(Kind::Stretch),
+                Target::Note(..) => Some(Kind::Move),
+                Target::Space => Some(self.tool.cursor()),
+                Target::Key(midi) => {
+                    cursor::mark(ui, keys::rect(&t, midi), Kind::Audition);
+                    None
                 }
-                Target::Note(..) if self.tool == Tool::Erase => CursorIcon::PointingHand,
-                Target::Note(..) => CursorIcon::Grab,
-                Target::Space | Target::VelocityLane => CursorIcon::Crosshair,
-                _ => CursorIcon::Default,
-            });
+                Target::VelocityLane => Some(Kind::Select),
+                Target::None => None,
+            };
+            if let Some(kind) = kind {
+                cursor::mark(ui, t.view, kind);
+            }
         }
         if let Some(g) = t.gesture {
             self.piano_focus = true;
@@ -287,6 +294,9 @@ impl Canvas {
                         if g.drag || part == Part::Velocity {
                             let copy =
                                 part == Part::Move && (g.modifiers.ctrl || g.modifiers.command);
+                            if copy {
+                                cursor::mark(ui, t.view, Kind::Copy);
+                            }
                             let mut request = note_request(
                                 doc.revision,
                                 if copy { "duplicate" } else { "update" },

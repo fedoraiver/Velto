@@ -12,6 +12,7 @@ enum Section {
     Type,
     Geometry,
     Canvas,
+    Cursors,
     States,
     Components,
     Panels,
@@ -23,6 +24,7 @@ pub struct Editor {
     section: Section,
     panel: Option<Panel>,
     component: Option<Component>,
+    cursors: crate::cursor::Editor,
     buffer: String,
     error: Option<String>,
 }
@@ -108,7 +110,7 @@ impl Editor {
         };
         if self.section == Section::Canvas {
             preview_canvas(ui, &preview);
-        } else {
+        } else if self.section != Section::Cursors {
             preview_strip(ui, &preview, zh, title);
         }
         ui.horizontal_wrapped(|ui| {
@@ -117,6 +119,7 @@ impl Editor {
                 (Section::Type, "Type"),
                 (Section::Geometry, "Sizing"),
                 (Section::Canvas, "Canvas"),
+                (Section::Cursors, "Cursors"),
                 (Section::States, "States"),
                 (Section::Components, "Components"),
                 (Section::Panels, "Panels"),
@@ -179,6 +182,7 @@ impl Editor {
                 ui.add(Slider::new(&mut v.fader, 12.0..=40.).text(t("Fader width")));
             }
             Section::Canvas => canvas(ui, v, zh),
+            Section::Cursors => self.cursors.draw(ui, &mut appearance.cursor, v.text, zh),
             Section::States => {
                 inherit_hint(ui, zh);
                 let parent = *v;
@@ -265,6 +269,7 @@ impl Editor {
         ui.separator();
         if ui.button(t("Reset theme")).clicked() {
             *appearance = Appearance::default();
+            self.cursors = Default::default();
             self.error = None;
         }
     }
