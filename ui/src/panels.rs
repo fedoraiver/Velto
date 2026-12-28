@@ -363,7 +363,12 @@ pub fn inspector(
                 ]{
                     ui.horizontal(|ui|{
                         if let Some(v)=number(ui,value,min..=max,speed*sp,decimals,""){
-                            out=Some(json!({"op":"edit_note","action":"update","track":track.id,"clip":c.id,"note_id":n.id,"revision":doc.revision,(key):if decimals==0{json!(v as u8)}else{json!(v)}}));
+                            let value = match key {
+                                "midi" => json!(canvas.piano_input(track, v as u8)),
+                                "velocity" => json!(v as u8),
+                                _ => json!(v),
+                            };
+                            out=Some(json!({"op":"edit_note","action":"update","track":track.id,"clip":c.id,"note_id":n.id,"revision":doc.revision,(key):value}));
                         }
                         ui.label(text(name));
                     });

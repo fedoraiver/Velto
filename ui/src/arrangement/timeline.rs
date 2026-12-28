@@ -96,6 +96,16 @@ impl View {
         self.center_row = Some(row);
     }
 
+    pub fn remap_center(&mut self, map: impl FnOnce(usize) -> usize) {
+        if let Some((row, height)) = self.row_metrics {
+            let previous = ((self.offset.y + height * 0.5) / row).floor() as usize;
+            self.center(map(previous) as f32);
+        }
+        // Stored pointer positions refer to the old rows.
+        self.press = None;
+        self.menu = None;
+    }
+
     pub fn fit(&mut self) {
         self.scale = None;
         self.offset.x = 0.;

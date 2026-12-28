@@ -69,6 +69,8 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 工作区、自定义布局、工具栏、快捷键、主题、网格和鼠标操作的改动会自动保存在 `settings.desktop` 中。调用 `set_settings` 并传入 `desktop` 会替换整个对象。若想保留其中的部分字段，请先读取当前值。切换工程时，引擎还会在 `settings.recent` 中记录最近使用的工程路径，最多十条。这些设置独立于工程版本和撤销历史。
 
+要配置[钢琴卷帘](studio.zh.md)，请在读出的桌面对象上修改 `desktop.piano_scale`。例如，`{"root":2,"mode":"natural_minor","outside":"dim","labels":"roots","spelling":"flats","snap":false}` 会突出显示 D 自然小调，并保留自由音高输入。根音编号从 0（C）到 11（B）。调式可选[键盘音阶名称](keyboard.zh.md)或 `custom`。自定义调式的 `intervals` 包含 12 个布尔值，从根音开始逐个半音排列，根音始终启用。`outside` 可选 `normal`、`dim` 或 `fold`，`labels` 可选 `all`、`roots`、`white` 或 `hidden`。`spelling` 可选 `sharps`、`flats`、`numbered` 或 `custom`。自定义音名 `names` 包含从 C 到 B 的 12 个字符串，空值沿用升号写法。桌面音高吸附不会改变 API 命令中明确指定的 MIDI 音高。
+
 引擎运行期间，如果设置文件失效或被删除，引擎会保留上一次有效的设置。请查看 `result.settings_error`，在 `result.settings_file` 指定的路径修复或恢复文件，等引擎重新加载后再修改设置。
 
 若要在不同会话中沿用同一份设置，可用 `--settings` 指定固定路径。例如，将第一个终端中的引擎启动命令换成下面这条。

@@ -69,6 +69,8 @@ You can also inspect the active settings and file path in PowerShell, then switc
 
 Changes to the workspace, saved layouts, toolbar, shortcuts, theme, grid, and mouse behavior save automatically under `settings.desktop`. A call to `set_settings` with `desktop` replaces this entire object. Read it first to preserve any fields you want to keep. The engine also keeps up to ten recent project paths in `settings.recent` when switching projects. These preferences are independent of the project revision and undo history.
 
+For the [piano roll](studio.md), set `desktop.piano_scale` on the desktop object you read. For example, `{"root":2,"mode":"natural_minor","outside":"dim","labels":"roots","spelling":"flats","snap":false}` emphasizes D minor while keeping pitch input free. The root runs from 0 (C) to 11 (B). The mode accepts the [keyboard scale names](keyboard.md) and `custom`. For a custom mode, `intervals` is an array of 12 booleans in semitones from the root, which stays enabled. Choose `normal`, `dim` or `fold` for `outside`, and `all`, `roots`, `white` or `hidden` for `labels`. For `spelling`, choose `sharps`, `flats`, `numbered` or `custom`. Custom `names` holds 12 strings from C through B. Empty names use the sharp spelling. Desktop pitch snapping leaves explicit MIDI values in API commands unchanged.
+
 If the settings file becomes invalid or is deleted while the engine is running, the engine keeps the last valid preferences. Check `result.settings_error`, repair or restore the file at `result.settings_file`, and wait for it to reload before editing preferences again.
 
 To reuse a settings file across sessions, you can specify a fixed path with `--settings`. For example, replace the engine command in the first terminal with this one.

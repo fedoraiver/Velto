@@ -11,6 +11,7 @@ mod waveforms;
 use crate::{Action, actions::Hints, theme::Theme, tr};
 use egui::*;
 use marquee::NoteChange;
+pub(crate) use piano::PianoScale;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use timeline::{Geometry, Timeline, View};
@@ -50,6 +51,7 @@ pub struct Canvas {
     pub tool: Tool,
     pub curve_ruler: Option<crate::curves::Ruler>,
     pub gestures: Gestures,
+    pub piano_scale: PianoScale,
     pub context_actions: Vec<(String, String)>,
     pub pending_action: Option<String>,
     mouse: Value,
@@ -59,6 +61,7 @@ pub struct Canvas {
     previews: previews::Previews,
     pub(crate) waveforms: waveforms::Waveforms,
     roll: View,
+    roll_rows: Option<piano::Rows>,
     piano_focus: bool,
     opened: Option<(String, String)>,
     selection: piano::Selection,

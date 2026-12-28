@@ -17,20 +17,26 @@ pub enum Scale {
     NaturalMinor,
     HarmonicMinor,
     Dorian,
+    Phrygian,
+    Lydian,
     Mixolydian,
+    Locrian,
     MajorPentatonic,
     MinorPentatonic,
     Blues,
 }
 
 impl Scale {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::Chromatic,
         Self::Major,
         Self::NaturalMinor,
         Self::HarmonicMinor,
         Self::Dorian,
+        Self::Phrygian,
+        Self::Lydian,
         Self::Mixolydian,
+        Self::Locrian,
         Self::MajorPentatonic,
         Self::MinorPentatonic,
         Self::Blues,
@@ -43,21 +49,27 @@ impl Scale {
             Self::NaturalMinor => "Natural minor",
             Self::HarmonicMinor => "Harmonic minor",
             Self::Dorian => "Dorian",
+            Self::Phrygian => "Phrygian",
+            Self::Lydian => "Lydian",
             Self::Mixolydian => "Mixolydian",
+            Self::Locrian => "Locrian",
             Self::MajorPentatonic => "Major pentatonic",
             Self::MinorPentatonic => "Minor pentatonic",
             Self::Blues => "Blues",
         }
     }
 
-    fn intervals(self) -> &'static [u8] {
+    pub fn intervals(self) -> &'static [u8] {
         match self {
             Self::Chromatic => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
             Self::Major => &[0, 2, 4, 5, 7, 9, 11],
             Self::NaturalMinor => &[0, 2, 3, 5, 7, 8, 10],
             Self::HarmonicMinor => &[0, 2, 3, 5, 7, 8, 11],
             Self::Dorian => &[0, 2, 3, 5, 7, 9, 10],
+            Self::Phrygian => &[0, 1, 3, 5, 7, 8, 10],
+            Self::Lydian => &[0, 2, 4, 6, 7, 9, 11],
             Self::Mixolydian => &[0, 2, 4, 5, 7, 9, 10],
+            Self::Locrian => &[0, 1, 3, 5, 6, 8, 10],
             Self::MajorPentatonic => &[0, 2, 4, 7, 9],
             Self::MinorPentatonic => &[0, 3, 5, 7, 10],
             Self::Blues => &[0, 3, 5, 6, 7, 10],

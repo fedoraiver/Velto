@@ -449,7 +449,7 @@ impl Studio {
         self.canvas.curve_ruler = None;
         let hints = &self.extensions.hints;
         let cmd = if piano {
-            self.canvas.piano(
+            let command = self.canvas.piano(
                 &mut main,
                 doc,
                 &self.state,
@@ -457,7 +457,13 @@ impl Studio {
                 &t,
                 self.desktop.grid,
                 hints,
-            )
+            );
+            if self.desktop.piano_scale != self.canvas.piano_scale {
+                self.desktop
+                    .piano_scale
+                    .clone_from(&self.canvas.piano_scale);
+            }
+            command
         } else {
             self.canvas.arrangement(
                 &mut main,

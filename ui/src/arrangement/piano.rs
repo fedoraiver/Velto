@@ -1,7 +1,12 @@
+mod key_map;
 mod keys;
+mod scale;
 
 use super::timeline::Gesture;
 use super::*;
+pub(crate) use scale::PianoScale;
+pub(super) use scale::Rows;
+use scale::{Pitches, Roll as Timeline};
 use std::collections::HashSet;
 use velto_protocol::{BeatRange, Note};
 
@@ -95,6 +100,10 @@ pub(super) fn note_request(
 }
 
 impl Canvas {
+    pub fn piano_input(&self, track: &Track, midi: u8) -> u8 {
+        Pitches::new(&self.piano_scale, track).input(midi)
+    }
+
     pub fn set_piano_overlay(&mut self, data: &Value) {
         if let Some(revision) = data["revision"].as_u64()
             && let Ok(marks) = serde_json::from_value::<Vec<velto_protocol::PianoMark>>(
@@ -114,8 +123,9 @@ impl Canvas {
         if let Some((track, clip)) = selected(doc, status).filter(|(_, c)| c.media.is_none()) {
             self.marquee = None;
             self.piano_focus = true;
-            self.selection
-                .set(doc.revision, track, clip, (0..clip.notes.len()).collect());
+            let rows = Pitches::new(&self.piano_scale, track).rows;
+            let ids = visible_indices(clip, &rows);
+            self.selection.set(doc.revision, track, clip, ids);
         }
     }
 
@@ -133,13 +143,19 @@ impl Canvas {
         {
             return None;
         }
-        let mut request = note_request(
-            doc.revision,
-            "quantize",
-            track,
-            clip,
-            self.selection.indices(doc, status),
-        );
+        let mut ids = self.selection.indices(doc, status);
+        let visible;
+        if ids.is_empty() && self.piano_focus {
+            let rows = Pitches::new(&self.piano_scale, track).rows;
+            if rows.len() < 128 {
+                visible = visible_indices(clip, &rows);
+                if visible.is_empty() {
+                    return None;
+                }
+                ids = &visible;
+            }
+        }
+        let mut request = note_request(doc.revision, "quantize", track, clip, ids);
         request["grid"] = json!(grid);
         Some(request)
     }
@@ -179,6 +195,10 @@ impl Canvas {
         } else {
             0.
         };
+        let scale = self.piano_scale.clone();
+        let pitches = Pitches::new(&scale, track);
+        let rows = &pitches.rows;
+        let previous = self.roll_rows.replace(*rows);
         if !self
             .opened
             .as_ref()
@@ -188,8 +208,12 @@ impl Canvas {
             let hi = clip.notes.iter().map(|n| n.midi).max().unwrap_or(60);
             self.roll = View::default();
             self.roll
-                .center(127. - (f32::from(hi) + f32::from(lo)) * 0.5);
+                .center((rows.center(hi) + rows.center(lo)) as f32 * 0.5);
             self.opened = Some((track.id.clone(), clip.id.clone()));
+        } else if let Some(old) = previous
+            && old != *rows
+        {
+            self.roll.remap_center(|row| rows.center(old.midi(row)));
         }
         let geometry = Geometry {
             header: vec2(
@@ -201,19 +225,29 @@ impl Canvas {
                 22.,
             ),
             footer,
-            rows: 128,
+            rows: rows.len(),
             row: theme.piano_row.clamp(10., 30.),
             keep_center: true,
             length: clip.length,
             bar: doc.project.as_ref()?.meter.0,
         };
-        let t = ui
+        let timeline = ui
             .push_id("piano", |ui| {
                 self.roll
                     .open(ui, geometry, doc.revision, grid, self.gestures, theme)
             })
             .inner?;
         self.selection.refresh(doc, status);
+        let ids = self.selection.indices(doc, status);
+        if rows.len() < 128 && ids.iter().any(|&i| !rows.visible(clip.notes[i].midi)) {
+            let visible = ids
+                .iter()
+                .copied()
+                .filter(|&i| rows.visible(clip.notes[i].midi))
+                .collect();
+            self.selection.set(doc.revision, track, clip, visible);
+        }
+        let t = Timeline { timeline, pitches };
         if let Some(pos) = t.hover {
             self.hovered_panel = "piano";
             self.zoom_factor = t.scale * t.length as f32 / t.body.width();
@@ -224,7 +258,7 @@ impl Canvas {
                 None
             };
             self.mouse = json!({"beat":clip.start+t.beat(pos.x),"clip_beat":t.beat(pos.x),"track":track.id,"clip":clip.id,
-                "clip_uid":clip.uid,"note_id":note_id,"midi":keys::hit(&t, pos).or_else(||t.body.contains(pos).then(||midi_at(&t,pos.y))),
+                "clip_uid":clip.uid,"note_id":note_id,"midi":keys::hit(&t, pos).or_else(||(t.body.contains(pos) && t.row_at(pos.y) < t.pitches.rows.len()).then(||midi_at(&t,pos.y))),
                 "x":pos.x,"y":pos.y});
         }
         let ids = self.selection.indices(doc, status);
@@ -323,6 +357,9 @@ impl Canvas {
                         HashSet::new()
                     };
                     for (i, note) in clip.notes.iter().enumerate() {
+                        if !t.pitches.rows.visible(note.midi) {
+                            continue;
+                        }
                         let rect = note_rect(&t, note);
                         let selected = if stems {
                             marquee.contains(velocity_tip(&t, note))
@@ -444,6 +481,9 @@ impl Canvas {
                     if menu_item(ui, zh, "Fit piano roll", hints.action(Action::Fit)) {
                         self.opened = None;
                     }
+                    ui.menu_button(tr(zh, "Piano roll scale"), |ui| {
+                        self.piano_scale.editor(ui, zh);
+                    });
                     self.extension_menu(ui, hints);
                 });
             }
@@ -453,10 +493,21 @@ impl Canvas {
     }
 }
 
+fn visible_indices(clip: &Clip, rows: &Rows) -> Vec<usize> {
+    clip.notes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| rows.visible(n.midi).then_some(i))
+        .collect()
+}
+
 fn note_rect(t: &Timeline, note: &Note) -> Rect {
     let gap = t.style.note_gap;
     Rect::from_min_size(
-        pos2(t.x(note.start), t.y(127 - note.midi as usize) + gap * 0.5),
+        pos2(
+            t.x(note.start),
+            t.y(t.pitches.rows.row(note.midi)) + gap * 0.5,
+        ),
         vec2((note.length as f32 * t.scale - 0.8).max(2.5), t.row - gap),
     )
 }
@@ -490,7 +541,7 @@ fn stem(t: &Timeline, note: &Note, color: Color32, active: bool) {
 }
 
 fn midi_at(t: &Timeline, y: f32) -> u8 {
-    (127 - t.row_at(y).min(127)) as u8
+    t.pitches.rows.midi(t.row_at(y))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -521,6 +572,9 @@ fn hit(t: &Timeline, clip: &Clip, pos: Pos2) -> Target {
             .iter()
             .enumerate()
             .filter(|(_, n)| {
+                if !t.pitches.rows.visible(n.midi) {
+                    return false;
+                }
                 let tip = velocity_tip(t, n);
                 velocity_bounds(t).x_range().contains(tip.x) && (pos.x - tip.x).abs() <= 6.
             })
@@ -543,7 +597,13 @@ fn hit(t: &Timeline, clip: &Clip, pos: Pos2) -> Target {
     if pos.x < t.body.left() {
         return keys::hit(t, pos).map_or(Target::None, Target::Key);
     }
+    if t.row_at(pos.y) >= t.pitches.rows.len() {
+        return Target::None;
+    }
     for (index, note) in clip.notes.iter().enumerate().rev() {
+        if !t.pitches.rows.visible(note.midi) {
+            continue;
+        }
         let r = note_rect(t, note);
         if r.contains(pos) {
             let end = (r.width() * 0.33).min(7.);
@@ -570,7 +630,7 @@ fn create_note(t: &Timeline, start: Pos2, end: Pos2) -> Note {
         id: String::new(),
         source_id: String::new(),
         start: beat,
-        midi: midi_at(t, start.y),
+        midi: t.pitches.input(midi_at(t, start.y)),
         length,
         velocity: 96,
     }
@@ -586,6 +646,9 @@ fn add_note(revision: u64, track: &Track, clip: &Clip, note: Note) -> Value {
 }
 
 fn ghost(t: &Timeline, note: &Note, theme: &Theme) {
+    if !t.pitches.rows.visible(note.midi) {
+        return;
+    }
     let r = note_rect(t, note);
     let p = t.p.with_clip_rect(t.body);
     theme.outline(&p, r, theme.radius.min(3));
@@ -620,7 +683,10 @@ fn preview_change(
         }
         Part::Move => {
             dt = t.snapped(anchor.start + dx) - anchor.start;
-            dp = i16::from(midi_at(t, g.point.y)) - i16::from(midi_at(t, g.origin.y));
+            let pitch = midi_at(t, g.point.y);
+            if pitch != midi_at(t, g.origin.y) {
+                dp = i16::from(t.pitches.input(pitch)) - i16::from(anchor.midi);
+            }
         }
     }
     for &i in indices {
@@ -698,14 +764,17 @@ fn draw(
         11.,
         theme.muted,
     );
-    for i in t.row_at(t.body.top())..=t.row_at(t.body.bottom()).min(127) {
-        let key = 127 - i;
-        let black = keys::black(key as u8);
-        let root = key % 12 == 0;
+    for i in t.row_at(t.body.top())..=t.row_at(t.body.bottom()).min(t.pitches.rows.len() - 1) {
+        let key = t.pitches.rows.midi(i);
+        let black = keys::black(key);
+        let root = t.pitches.scale.root(key);
         let y = t.y(i);
-        if !black && theme.canvas.grid != crate::theme::GridDetail::Off {
+        let row = Rect::from_min_size(pos2(t.body.left(), y), vec2(t.body.width(), t.row));
+        if t.pitches.dim(key) {
+            grid.rect_filled(row, 0, Color32::from_black_alpha(55));
+        } else if (root || !black) && theme.canvas.grid != crate::theme::GridDetail::Off {
             grid.rect_filled(
-                Rect::from_min_size(pos2(t.body.left(), y), vec2(t.body.width(), t.row)),
+                row,
                 0,
                 theme.muted.gamma_multiply(if root { 0.13 } else { 0.055 }),
             );
@@ -741,7 +810,7 @@ fn draw(
         end: clip.start + clip.length,
     };
     for mark in overlay {
-        if mark.midi <= 127 && visible.overlaps(mark.start, mark.length) {
+        if t.pitches.rows.visible(mark.midi) && visible.overlaps(mark.start, mark.length) {
             let start = (mark.start - clip.start).max(0.);
             let end = (mark.start + mark.length - clip.start).min(clip.length);
             let r = note_rect(
@@ -754,14 +823,22 @@ fn draw(
                 },
             );
             let [r8, g, b, a] = mark.rgba;
+            let color = Color32::from_rgba_unmultiplied(r8, g, b, a);
             grid.rect_filled(
                 r,
                 theme.radius.min(3),
-                Color32::from_rgba_unmultiplied(r8, g, b, a),
+                if t.pitches.dim(mark.midi) {
+                    color.gamma_multiply(0.4)
+                } else {
+                    color
+                },
             );
         }
     }
     for (i, n) in clip.notes.iter().enumerate() {
+        if !t.pitches.rows.visible(n.midi) {
+            continue;
+        }
         let r = note_rect(t, n);
         if r.right() < t.body.left() || r.left() > t.body.right() {
             continue;
@@ -776,6 +853,11 @@ fn draw(
             theme
                 .bg
                 .lerp_to_gamma(ink, 0.50 + 0.47 * f32::from(n.velocity) / 127.)
+        };
+        let fill = if !focused && !over && t.pitches.dim(n.midi) {
+            theme.bg.lerp_to_gamma(fill, 0.4)
+        } else {
+            fill
         };
         if t.body.intersects(r) {
             grid.rect_filled(r, theme.radius.min(3), fill);
