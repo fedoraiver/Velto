@@ -93,6 +93,26 @@ def compare(report, baseline):
     return comparison
 
 
+def pixel_issues(snapshots):
+    """Check the selected labels, including the two intentionally shortened names."""
+    issues = []
+    for name, frame in snapshots.items():
+        probes = frame["pixels"]["probes"]
+        expected = set(frame.get("expected_elisions", []))
+        optional = set(frame.get("optional_elisions", []))
+        if (not probes or probes.keys() != frame["labels"].keys()
+                or not (expected | optional) <= probes.keys()):
+            issues.append(f"{name}: incomplete pixel probes")
+        if not frame["glyphs_available"]:
+            issues.append(f"{name}: missing glyphs")
+        for label, probe in probes.items():
+            if probe["clipped"] or (label not in optional and probe["elided"] != (label in expected)):
+                issues.append(f"{name}: unexpected clipping or truncation of {label!r}")
+            if not probe["ink_pixels"] or (probe["contrast_p95"] or 0) < 4.5:
+                issues.append(f"{name}: missing or low-contrast text {label!r}")
+    return issues
+
+
 def display(report):
     missing = [name for name, frame in report["snapshots"].items() if not frame["glyphs_available"]]
     if missing:
@@ -118,6 +138,8 @@ def display(report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-only", action="store_true", help="Skip frame timing")
+    parser.add_argument("--pixels", action="store_true",
+                        help="Check offscreen wgpu pixels and save PNGs beside the report")
     parser.add_argument("--warmups", type=int, default=10)
     parser.add_argument("--samples", type=int, default=51)
     parser.add_argument("--conditions", default="unspecified", help="Machine load and run notes")
@@ -133,6 +155,9 @@ def main():
     baseline = json.loads(args.baseline.read_text("utf-8")) if args.baseline else None
     binary, profile = build()
     driver = [DRIVER, DRIVER.with_suffix("") / "acceptance.rs"]
+    pixel_dir = output.resolve().with_name(output.stem + "-pixels")
+    if args.pixels:
+        driver.append(DRIVER.with_suffix("") / "pixels.rs")
     method = {
         "version": 1, "unit": "ns/frame", "input_hz": 60, "gpu_measured": False,
         "driver_sha256": [hashlib.sha256(p.read_text("utf-8").encode()).hexdigest() for p in driver],
@@ -149,9 +174,16 @@ def main():
             "conditions": args.conditions,
         },
         "environment": {**benchmark.environment(), "profile": "test"},
-        "snapshots": experiment(binary, ACCEPTANCE),
+        "snapshots": experiment(binary, ACCEPTANCE,
+                                VELTO_GUI_PIXELS=str(pixel_dir) if args.pixels else ""),
         "cases": {}, "resources": {},
     }
+    if args.pixels:
+        method["pixel_renderer"] = "egui-wgpu/predictable"
+        for name, frame in report["snapshots"].items():
+            image = (pixel_dir / (name + ".png")).read_bytes()
+            frame["png_sha256"] = hashlib.sha256(image).hexdigest()
+        print(f"Saved offscreen PNGs in {pixel_dir}")
     if not args.check_only:
         data = experiment(binary, TIMING, VELTO_GUI_WARMUPS=str(args.warmups),
                           VELTO_GUI_SAMPLES=str(args.samples))
@@ -162,6 +194,8 @@ def main():
     output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     display(report)
     print(f"Saved {output}")
+    if args.pixels and (issues := pixel_issues(report["snapshots"])):
+        raise ValueError("\n".join(issues))
 
 
 if __name__ == "__main__":

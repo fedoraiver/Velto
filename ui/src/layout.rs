@@ -256,10 +256,30 @@ impl Node {
                 if !slim {
                     bar.add_space(9.);
                 }
-                let mut tab_strip = |ui: &mut Ui| {
-                    for &p in tabs.iter() {
-                        let text = p.title(zh, state.library);
-                        let control = Control::new(t, &text).tab(p == *active).id(id.with(p));
+                let mut tab_strip = |ui: &mut Ui, width: f32| {
+                    let gap = ui.spacing().item_spacing.x;
+                    let items: Vec<_> = tabs
+                        .iter()
+                        .map(|&p| {
+                            let text = p.title(zh, state.library);
+                            let size = if slim {
+                                header.size()
+                            } else {
+                                Control::new(t, &text).size(ui)
+                            };
+                            (p, text, size)
+                        })
+                        .collect();
+                    // Keep natural widths when they fit. Very crowded groups still scroll.
+                    let needed = items.iter().map(|(_, _, size)| size.x + gap).sum::<f32>() - gap;
+                    let max_width = if needed > width {
+                        ((width + gap) / items.len() as f32 - gap)
+                            .max(3. * t.font_id(TextRole::Parameter).size)
+                    } else {
+                        f32::INFINITY
+                    };
+                    for (p, text, mut size) in items {
+                        let control = Control::new(t, &text).tab(p == *active);
                         let r = if slim {
                             widgets::hint(
                                 control
@@ -268,7 +288,9 @@ impl Node {
                                 text,
                             )
                         } else {
-                            ui.add(control)
+                            size.x = size.x.min(max_width);
+                            let (_, rect) = ui.allocate_space(size);
+                            control.at(ui, id.with(p), rect)
                         };
                         if r.clicked() {
                             *active = p;
@@ -310,7 +332,7 @@ impl Node {
                     }
                 };
                 if slim {
-                    tab_strip(&mut bar);
+                    tab_strip(&mut bar, header.width());
                 } else {
                     let hide_label = tr(zh, "Hide");
                     let detach_label = tr(zh, "Detach");
@@ -323,7 +345,7 @@ impl Node {
                         widgets::scroll(id, true)
                             .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| tab_strip(ui));
+                                ui.horizontal(|ui| tab_strip(ui, width));
                             });
                     });
                     bar.with_layout(Layout::right_to_left(Align::Center), |ui| {

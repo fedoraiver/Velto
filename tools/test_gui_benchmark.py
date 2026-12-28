@@ -75,6 +75,23 @@ class GuiBenchmarkTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gui.compare(current, dict(old, **{key: value}))
 
+    def test_pixel_checks_distinguish_elision_from_clipping_and_faint_text(self):
+        probe = {"clipped": False, "elided": False, "ink_pixels": 58, "contrast_p95": 4.5}
+        probes = {"Settings": probe, "Long title": dict(probe, elided=True)}
+        frame = {"glyphs_available": True, "labels": dict.fromkeys(probes),
+                 "expected_elisions": ["Long title"], "pixels": {"probes": probes}}
+        self.assertEqual(gui.pixel_issues({"en": frame}), [])
+        optional = frame | {"expected_elisions": [], "optional_elisions": list(probes)}
+        self.assertEqual(gui.pixel_issues({"en": optional}), [])
+        for field, value in [("clipped", True), ("elided", True), ("ink_pixels", 0),
+                             ("contrast_p95", None), ("contrast_p95", 4.49)]:
+            bad = deepcopy(frame)
+            bad["pixels"]["probes"]["Settings"][field] = value
+            self.assertIn("Settings", gui.pixel_issues({"en": bad})[0])
+        for change in [{"expected_elisions": []}, {"glyphs_available": False},
+                       {"pixels": {"probes": {}}}]:
+            self.assertTrue(gui.pixel_issues({"en": frame | change}))
+
 
 if __name__ == "__main__":
     unittest.main()

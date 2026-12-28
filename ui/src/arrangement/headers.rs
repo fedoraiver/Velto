@@ -79,11 +79,12 @@ pub(super) fn show(
         }
         let mut font = theme.font_id(TextRole::Parameter);
         font.size = font.size.min((title.height() - 2.).max(9.));
-        painter.with_clip_rect(title).text(
-            start,
-            Align2::LEFT_CENTER,
-            &track.name,
-            font,
+        let mut job = text::LayoutJob::simple_singleline(track.name.clone(), font, theme.text);
+        job.wrap = text::TextWrapping::truncate_at_width((title.right() - start.x).max(1.));
+        let name = painter.layout_job(job);
+        painter.with_clip_rect(title).galley(
+            start - vec2(0., name.size().y * 0.5),
+            name,
             theme.text,
         );
         let gain = painter.layout_no_wrap(format!("{:.1} dB", track.gain_db), unit, theme.muted);
