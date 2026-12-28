@@ -1,15 +1,18 @@
 /client-connections-and-storage:
   en: aeaba692566c7909
   zh: 7ec61aad05880086
-/client-connections-and-storage/one-session-three-ways-in:
-  en: 22fcd4675bd1daa6
-  zh: b07c20080c24cebf
+/client-connections-and-storage/connecting-to-a-shared-session:
+  en: 21605ae3a925a23d
+  zh: f5296ffd4fc5fbfb
 /client-connections-and-storage/choosing-a-read-operation:
-  en: 50c8367a07d9728e
-  zh: d8f4c989293c0c12
-/client-connections-and-storage/files-hardware-and-trust:
-  en: bc4d7102b762c111
-  zh: 7f3ff4d70eb58ec3
+  en: 1ed30df09f71865b
+  zh: 409b10126ca001e1
+/client-connections-and-storage/project-storage-and-recovery:
+  en: 502ee94e586b3b65
+  zh: e8c14af904185652
+/client-connections-and-storage/permissions-and-process-boundaries:
+  en: 5d5c181eb3081924
+  zh: b030ebabd533995b
 /client-connections-and-storage/failure-and-recovery:
-  en: 5f2b2ba2e5ad0772
-  zh: cccb5343667019a9
+  en: de4261b6b248872f
+  zh: 3a74f02d627d7d12

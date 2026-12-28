@@ -4,7 +4,9 @@ English | [中文](README.zh.md)
 
 [Documentation](docs/README.md) · [Studio tour](docs/studio.md) · [User guide](docs/guide.md) · [Automation](docs/automation.md) · [Module map](docs/codebase/STRUCTURE.md)
 
-Velto is a digital audio workstation prototype written in Rust. One UTF-8 text file holds your entire project. Edit notes and arrangements in a text editor, or let an AI assistant work on the project through MCP. The GUI, CLI, and MCP connect to one engine and share the selection, playhead, and undo history.
+Velto is a digital audio workstation prototype written in Rust. Edit the arrangement in a text editor or in a customizable egui workspace with dockable and detachable panels. The desktop, CLI, and AI assistants using MCP share one [engine session](docs/codebase/ARCHITECTURE.md), including its selection, playhead, and undo history.
+
+The UTF-8 `.velto` file holds the arrangement and references to resources. **When moving a project, keep the adjacent `.velto-resources` directory with it** for retained versions and offline plug-in state. Media references point to separate files, including recorded WAVs. Back up those originals separately. See [project storage and recovery](docs/codebase/INTEGRATIONS.md).
 
 ## Try Velto on Windows
 
@@ -12,8 +14,9 @@ Install a recent stable version of Rust and Cargo. Edits write directly to the o
 
 ```powershell
 $demo = Join-Path $env:TEMP "Velto-$([guid]::NewGuid())"
-Copy-Item -LiteralPath .\examples\Sketch.velto -Destination "$demo.velto"
-.\tools\Start-Velto.ps1 -Project "$demo.velto" -Settings "$demo.json"
+New-Item -ItemType Directory -Path $demo | Out-Null
+Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
+.\tools\Start-Velto.ps1 -Project "$demo\Sketch.velto" -Settings "$demo\settings.json"
 ```
 
 The launcher builds missing executables, starts the engine and GUI, and prints the open project's path. Open that copy in a text editor, change `tempo 108` to `tempo 120`, and save. The BPM at the top of the GUI updates automatically. Omitting `-Project` opens the original example.
@@ -27,7 +30,13 @@ In a second terminal, switch to the repository root and move the playhead to bar
 .\target\debug\velto.exe status
 ```
 
-The interface defaults to English. Choose **Settings → Language** to switch to Simplified Chinese. Without `-Settings`, Velto stores the preference in `%APPDATA%\Velto\settings.json` by default.
+The interface defaults to English. Choose **Settings → General → Language** to switch to Simplified Chinese. Without `-Settings`, Velto stores the preference in `%APPDATA%\Velto\settings.json` by default.
+
+## What you can edit
+
+Arrange notes in the piano roll or step sequencer, link [automation curves](docs/curve-links.md), [record MIDI](docs/midi-recording.md), and export [WAV or AIFF stems](docs/export-formats.md). The engine requires local approval for [MIDI ports](docs/midi-ports.md) and [audio recording](docs/devices.md).
+
+You can trim and split media clips and edit fades, pitch, stretch and Warp anchors without changing the originals. These settings persist in the project. Arrangement playback currently uses the built-in synthesizer. Media clips remain silent. Velto supports [VST3 discovery](docs/plugin-discovery.md) on Windows x64 and [offline plug-in state](docs/plugin-history.md). Third-party audio processing is unavailable.
 
 ## Development and testing
 
@@ -37,17 +46,17 @@ cargo test --workspace --locked
 python .\tools\e2e.py --gui
 ```
 
-The end-to-end test requires Python 3.10 or later. It checks that GUI, CLI, and MCP operations and state stay in sync on a temporary project. It clicks controls in memory and runs without an audio device.
+The Python 3.10+ end-to-end harness uses a temporary project and simulated egui input to check GUI, CLI and MCP behavior. The command above includes offline WAV export. See [Testing](docs/codebase/TESTING.md) for the scope of `--no-audio`.
 
 | Directory | Contents |
 | --- | --- |
-| [engine](engine/) | Project parsing, hot reload, command handling, and synthesizer preview |
-| [protocol](protocol/) | Shared data types and WebSocket client |
-| [ui](ui/) | Dockable egui panels and native eframe windows |
-| [cli](cli/) | Command-line client and MCP stdio server |
+| [engine](engine/) | Project files, resources, commands, history, audio graph, devices and exports |
+| [protocol](protocol/) | Shared data types, timing, routing, curves and WebSocket client |
+| [ui](ui/) | Native eframe windows, egui editors and custom panels |
+| [cli](cli/) | Command-line client, persistent sessions and MCP stdio bridge |
 | [docs](docs/README.md) | Studio controls, project syntax, architecture, and module reference |
-| [assets](assets/) | Icons, wordmarks, and design assets |
-| [tools](tools/) | Launcher and verification scripts |
+| [assets](assets/) | Icons, wordmarks, translations and factory key bindings |
+| [tools](tools/) | Launcher, Python and JavaScript SDKs, and verification scripts |
 | [examples](examples/) | Example projects |
 
-Edit notes in the piano roll or step sequencer, route tracks through the mixer, and export [WAV or AIFF stems](docs/export-formats.md). Velto imports and exports MIDI files and connects to [approved MIDI ports](docs/midi-ports.md). You can [record an armed input](docs/devices.md) to a new WAV and [discover VST3 plug-ins](docs/plugin-discovery.md). Playback of media clips and third-party plug-ins is unavailable. See the [development guidelines](AGENTS.md) for the bilingual documentation workflow. After installing the documentation dependencies, run `python .\tools\doc_sync.py` to check all pairs.
+See [Stack and startup](docs/codebase/STACK.md) for dependencies and the [development guidelines](AGENTS.md) for the bilingual documentation workflow. After installing the documentation dependencies, run `python .\tools\doc_sync.py` to check all pairs.

@@ -4,17 +4,18 @@ English | [中文](INTEGRATIONS.zh.md)
 
 [Documentation](../README.md) · [Operation reference](../guide.md) · [Architecture](ARCHITECTURE.md)
 
-## One session, three ways in
+## Connecting to a shared session
 
-All three clients send JSON to the engine at `ws://127.0.0.1:47351/v1` by default. Each engine serves one project. With multiple engines, choose the port of the project you want and check `get` → `result.document.file` before editing.
+Local clients send JSON to the engine at `ws://127.0.0.1:47351/v1` by default. Each engine serves one project. With multiple engines, choose the port of the project you want and check `get` → `result.document.file` before editing.
 
 | Client | Connection lifetime | Where results go |
 | --- | --- | --- |
 | [GUI](../../ui/src/remote.rs) | A background worker keeps one WebSocket open. It obtains the English `describe` catalog and calls `sync` before publishing the first snapshot. | `Event::Snapshot` updates the display. `Event::Response` supplies command output. `Event::Preferences` updates language and catalog. |
-| [CLI](../../cli/src/main.rs) | One connection per forwarded command. Pass a JSON object or `-` to read it from stdin. | Prints one JSON reply to stdout. A failed command returns a nonzero exit code. |
-| [MCP](../../cli/src/mcp.rs) | The client starts `velto mcp` and exchanges one JSON-RPC message per line over stdio. Live MIDI requests share a dedicated WebSocket for the session. Other forwarded requests each open their own connection. | `tools/list` obtains the engine catalog. `tools/call` puts the serialized reply in `result.content[0].text` and reports failure with `isError`. |
+| [CLI](../../cli/src/main.rs) | `velto <op>` opens one connection per call. `velto session` keeps one socket and reads a complete JSON command including `op` per line until EOF. | Both print one reply per request. A failed one-shot command exits with a nonzero code. In session mode check each reply's `ok`. |
+| [MCP](../../cli/src/mcp.rs) | `velto mcp` reads line-delimited JSON-RPC over stdio. It opens individual sockets until the first live MIDI, arming or recording request, then reuses that socket for subsequent calls. | `tools/list` combines the engine's `describe` catalog and exposed extensions. `tools/call` returns the serialized reply in `result.content[0].text` and flags failures with `isError`. |
+| [Node.js SDK](../javascript.md) | A separate Node.js process connects directly over WebSocket. | Read snapshots, preview and submit transactions, or poll [event subscriptions](../events.md). |
 
-The GUI Actions panel, CLI, and MCP bridge use [command](../../protocol/src/lib.rs) to insert the operation name as `op`. Supplying a second `op` inside the arguments is rejected. A direct WebSocket client includes `op` itself. The guide shows [the same seek request in each client](../guide.md).
+The GUI Actions panel, one-shot CLI, and MCP bridge use [command](../../protocol/src/lib.rs) to insert the operation name as `op`. Supplying a second `op` inside the arguments is rejected. A direct WebSocket client includes `op` itself. The guide shows [the same seek request in each client](../guide.md).
 
 Send a single JSON object per WebSocket text message. The [connection handler](../../engine/src/main.rs) decodes a command and waits for its reply before processing the next message. The tool catalog and diagnostics always use English.
 
@@ -25,19 +26,33 @@ Send a single JSON object per WebSocket text message. The [connection handler](.
 | Full view | `get` | Read the parsed project, source, diagnostics, runtime state, and settings together. |
 | Base for an edit | `source` | Keep the returned `source` and `revision` together. Check `error` before editing. |
 | Transport or selection | `status` | Inspect playback, selection, undo availability, and audio errors without fetching the arrangement. |
-| Repeated refresh | `sync` with `since` | A matching revision gives `document: null`. Keep the cached document and still apply `status`, `settings`, `settings_file`, and `settings_error`. Omit `since` for a full snapshot. |
+| Repeated refresh | `sync` with `since` | A matching revision gives `document: null`. Keep the cached document and still apply `status`, `settings`, `settings_file`, `settings_error`, `backup_error` and `midi_ports`. Omit `since` for a full snapshot. |
 
 With no pending commands the GUI worker waits up to 33 ms during playback or 100 ms while idle before polling again. Changes to preferences update UI translations, desktop settings and the recent project list.
 
-## Files, hardware, and trust
+## Project storage and recovery
 
-- The [engine](../../engine/src/main.rs) binds to IPv4 loopback, checks the `/v1` path, and rejects connections carrying an `Origin` header. There is no per-client login or read-only role. Connect trusted local clients only. Velto itself needs no model API key or database.
+| What to keep | What the engine stores |
+| --- | --- |
+| `.velto` and the adjacent `.velto-resources` directory | The text selects the current definitions and placements. The [resource pool](../../engine/src/resource_pool.rs) retains pattern and curve versions, media references, opaque plug-in state and protection flags. Within a directory the manifest follows the saved project ID, or the filename until the ID is saved. |
+| Original media, including recorded WAVs | The project stores paths and source bounds. Copies, templates and backups preserve references. When relocating a project, check relative paths with `check_media` and use `edit_media` to relink missing originals. |
+| [Templates](../../engine/src/templates.rs) | `save_template` writes `templates/project-<id>.velto-template` beside the settings file and copies resources. `new_from_template` creates a new project ID and switches all clients to that file. |
+| [Automatic backups](../../engine/src/session/backups.rs) | For `settings.json` keep the entire sibling `settings.backups` directory. A worker saves valid text and resources, including unused versions, then publishes metadata. Drafts, session history and trust decisions stay out of backups. |
+
+Use `save_copy` for an independent project or `recover_backup` to restore a verified snapshot. Both write a new file with a fresh project ID and leave the session open on the current file. Keep external originals separately. The [guide](../guide.md) covers retention, conflicts and recovery.
+
+## Permissions and process boundaries
+
+- The [engine](../../engine/src/main.rs) binds to IPv4 loopback, checks the `/v1` path, and rejects connections carrying an `Origin` header. Client labels describe the source of an event. There is no per-client login or read-only role. Connect trusted local clients only. Velto itself needs no model API key or database.
 - The [settings store](../../engine/src/settings.rs) uses `%APPDATA%\Velto\settings.json` on Windows with a user-profile fallback. On other platforms it uses an absolute `XDG_CONFIG_HOME` or `$HOME/.config`, followed by `velto/settings.json`. `--settings` overrides the path. `get_settings` returns the actual `settings_file`. Invalid edits leave the last valid language active and populate `settings_error`.
-- The [audio backend](../../engine/src/audio.rs) uses the system's default output device and sample format. If opening the device fails, editing remains available. Restore the device and call `play` again.
+- [User actions](../automation.md) come from a local `--actions` manifest. The engine checks script digests, grants and conditions. A [Python worker](../../engine/src/scripts.rs) receives a filtered snapshot and returns proposed edits or deferred requests. These checks govern the SDK. Python still runs with the user's operating-system privileges. MCP access to a user action requires `expose_to_mcp`.
+- [MIDI ports](../midi-ports.md) require an explicit `--allow-midi` per port at startup. [Audio input](../devices.md) requires `--allow-audio-input` for monitoring or `--allow-audio-recording` for both input and recording. These grants apply to all clients of this engine. Projects, templates, layouts and saved device preferences grant no access.
+- For [MIDI recording](../midi-recording.md) keep the take on one socket. For an audio take, use the connection that directly armed the input. Saving creates a separate WAV and adds its media reference and clip in one undo step. Undo leaves the WAV in place.
+- On Windows x64, [VST3 discovery](../plugin-discovery.md) can read metadata. Each factory scan needs local confirmation and runs native code in a child process with the user's privileges. [Offline adapters](../adapters.md) model state and parameter changes. Neither path runs a plug-in processor in the audio graph.
 
 ## Failure and recovery
 
-The shared WebSocket client uses a one-second TCP connection timeout and eight-second read and write timeouts. The engine accepts up to 32 simultaneous connections and sets 30-second socket read and write timeouts. Live MIDI connections disable the idle read timeout so a held key needs no polling. Closing the connection releases its notes. After losing a connection the GUI waits 750 ms, drops queued requests, and reconnects with a full `sync`. A lost reply leaves the outcome uncertain. Read back the current state before repeating a write.
+The shared WebSocket client uses a one-second TCP connection timeout and eight-second read and write timeouts. The engine accepts up to 32 simultaneous connections and sets 30-second socket read and write timeouts. Live input and recording requests disable the socket's idle read timeout. Disconnecting releases held notes and discards open takes on that connection. After losing a connection the GUI waits 750 ms, drops queued requests, and reconnects with a full `sync`. A lost reply leaves the outcome uncertain. Read back the current state before repeating a write.
 
 - [Engine responses](../../engine/src/session.rs) carry `ok`. On failure inspect `code` and `error`. A session-level error includes `revision`. Request decoding may fail earlier with `bad_request`.
 - [CLI forwarding](../../cli/src/main.rs) distinguishes local argument errors (`cli`) from failures to connect, send a request, or read a reply (`transport`). The [bridge](../../cli/src/mcp.rs) handles initialization locally. Use `tools/list` to check engine access. A failed catalog lookup returns JSON-RPC error `-32603`.

@@ -10,10 +10,18 @@
 
 | 包 | 产物 | 直接依赖及用途 |
 | --- | --- | --- |
-| [velto-protocol](../../protocol/Cargo.toml) | 共用的 Rust 库 | `serde` 和 `serde_json` 处理数据及命令的序列化，`schemars` 为引擎的操作清单描述实时 MIDI 输入，`tungstenite` 通过 WebSocket 收发文本消息。 |
-| [velto-engine](../../engine/Cargo.toml) | 工程服务进程 | 使用协议库、Serde、JSON 和 `tungstenite`。`schemars` 生成命令参数定义，`tempfile` 暂存待写文件，`cpal` 0.18.2 负责音频输出。`ringbuf` 为实时事件提供队列，`triple_buffer` 用于交换播放计划和报告。`midly` 处理 MIDI 文件。`sha2` 校验受信脚本的文件摘要，脚本由独立的 Python 3.10 及以上版本进程执行。 |
-| [velto-ui](../../ui/Cargo.toml) | 桌面窗口 | egui 和 eframe 0.36.2 通过 wgpu 渲染原生窗口。Serde 和协议库传递偏好与快照。Windows 文件对话框使用 `rfd`。 |
+| [velto-protocol](../../protocol/Cargo.toml) | 共享 Rust 库 | `serde` 和 `serde_json` 处理请求与快照的序列化，`schemars` 描述曲线、设备和 MIDI 等输入，`tungstenite` 提供同步 WebSocket 客户端。 |
+| [velto-engine](../../engine/Cargo.toml) | 工程服务进程 | `tungstenite` 接受本机连接，Serde 解析 `Command`，`schemars` 生成操作清单。`tempfile` 暂存待写文件，`sha2` 校验脚本和资源，`rand` 用于生成 ID。 |
+| [velto-ui](../../ui/Cargo.toml) | 桌面客户端 | egui 和 eframe 0.36.2 通过 wgpu 绘制工作区。客户端使用 Serde 和协议库。Windows 版用 `rfd` 打开文件对话框，用 `raw-window-handle` 和 `windows-sys` 设置窗口图标。 |
 | [velto](../../cli/Cargo.toml) | 命令行与 MCP 标准输入输出桥接 | 两种模式共用协议库和 `serde_json`，由同一可执行文件提供。 |
+
+[界面构建脚本](../../ui/build.rs)用 `image` 缩放图标，用 `winresource` 嵌入 Windows 资源。
+
+## 音频、MIDI 与文件格式
+
+- [音频图](ARCHITECTURE.zh.md)与[设备模块](../devices.zh.md)用 `cpal` 0.18.2 处理输入输出，用 `ringbuf` 构建有界队列，用 `triple_buffer` 交换播放计划和报告。引擎自带 [WAV 和 AIFF 写入器](../../engine/src/audio/export_format.rs)。
+- `midly` 处理 [MIDI 文件](../../engine/src/midi.rs)。`midir` 连接[已批准的端口](../midi-ports.zh.md)，在 Windows 上使用 WinRT 后端。[SVG 曲线导入](../../engine/src/session/curve_io/svg.rs)使用 `roxmltree` 和 `svgtypes`。
+- 在 Windows x64 上，引擎使用 `windows-sys` [发现 VST3 模块并扫描插件工厂](../plugin-discovery.zh.md)。[插件处理器宿主](../plugin-host.zh.md)仍处于设计提案阶段。
 
 ## 从启动脚本到首帧
 
@@ -26,13 +34,15 @@ cargo build --workspace --locked
 
 1. [Start-Velto.ps1](../../tools/Start-Velto.ps1) 在 `target/debug` 查找三个程序。缺少任何一个就构建工作区。脚本只检查文件是否存在，改过源码后要主动构建。
 2. [引擎](../../engine/src/main.rs)要求 `.velto` 文件已存在，设置路径以 `.json` 结尾。随后绑定本机回环端口并打开会话。启动脚本用命令行探测 `status`，确认探测成功且引擎仍在运行后才启动界面。即使工程原文或设置无效，探测仍可能成功。请查看 `get` 返回的 `result.document.error` 和 `result.settings_error`。
-3. [界面](../../ui/src/main.rs)启动网络线程，创建主窗口并渲染 egui 面板。分离面板使用独立的原生窗口。载入有效编排后，首次调用 `play`、`note_on` 或 `chord` 会尝试打开默认输出设备。没有音频设备也能查看和编辑。
+3. [界面](../../ui/src/main.rs)启动网络线程并绘制主窗口。分离面板在同一进程中使用独立的原生视口。没有音频设备也能编辑。播放、发往内部轨道的实时音符和监听会按需请求打开配置的输出设备。
 
 ## 配置与开发工具
 
-启动脚本接受 `-Project`、`-Port` 和 `-Settings`。传入的相对路径从调用目录解析，脚本根据自身位置查找随附示例与程序。关闭窗口后引擎仍在运行。在启动终端按 Ctrl+C 可以退出脚本并停止它启动的引擎。配置路径和超时请看[客户端连接](INTEGRATIONS.zh.md)。
+启动脚本接受 `-Project`、`-Port` 和 `-Settings`。`-Actions` 指定受信清单，`-MidiPorts` 供用户批准端口，`-AllowAudioInput` 允许监听输入，`-AllowAudioRecording` 则同时允许输入和录音。传入的相对路径从调用目录解析，脚本根据自身位置查找随附示例与程序。关闭窗口后引擎仍在运行。在启动终端按 Ctrl+C 可以退出脚本并停止它启动的引擎。配置路径和超时请看[客户端连接](INTEGRATIONS.zh.md)。
 
-通过 Cargo 运行 rustfmt 与 Rust 测试。端到端程序使用 Python 3.10 及以上版本的标准库。只有文档检查需要 [markdown-it-py](../../tools/requirements-docs.txt)。具体命令见[测试与验证](TESTING.zh.md)。
+[Python 动作](../automation.zh.md)在独立的 Python 3.10 或更高版本进程中运行。[JavaScript SDK](../javascript.zh.md)使用 Node.js 22.13 及以上版本内置的 WebSocket，并附带 TypeScript 类型声明。桌面端本身无需这两种运行时。
+
+通过 Cargo 运行 rustfmt 和 Rust 测试。端到端测试使用 Python 3.10 及以上版本的标准库。文档检查需要 [markdown-it-py](../../tools/requirements-docs.txt)。具体命令见[测试与验证](TESTING.zh.md)。
 
 可选的[文档审查工具](../../.agents/skills/review-docs/references/tooling.zh.md)使用 Git、PowerShell 7、Node.js 22.13 或更新版本以及 npm。依赖和审查会话保存在各自工作树的 `tmp/review-docs/` 下。
 

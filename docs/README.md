@@ -4,7 +4,7 @@ English | [中文](README.zh.md)
 
 [Project home](../README.md)
 
-Velto stores an arrangement in a single `.velto` text file. One running engine opens that file. The studio window, command line, and an AI assistant connected through MCP can all work on the same session. Once the engine accepts a clip selection from the window, other clients can read it with `status`.
+One Velto engine manages one open project. Select a clip in the studio and the CLI or an AI assistant using MCP can read the selection with `status`. The engine keeps the arrangement in `.velto`, retains resource versions in the adjacent `.velto-resources` directory and references media files by path.
 
 ## Start with a task
 
@@ -13,10 +13,13 @@ Velto stores an arrangement in a single `.velto` text file. One running engine o
 | Open a project for the first time | [Quick start](../README.md) | Start the engine and GUI, change the tempo, and check the playhead. |
 | Find a control or understand what it changes | [Studio tour](studio.md) | Follow a clip through the arrangement, piano roll, source editor, and Actions panel. |
 | Play notes with the computer keyboard | [Keyboard and layers](keyboard.md) | Switch layers, map physical keys and adjust MIDI defaults. |
-| Choose audio devices | [Audio devices](devices.md) | Set the buffer and channel routes, arm an input and monitor a track. |
+| Monitor or record an input | [Audio devices](devices.md) | Select channels, grant input or recording access, and save a WAV take. |
 | Connect a controller | [MIDI ports](midi-ports.md) | Approve local ports, check input events and choose output routes. |
+| Record notes and controls | [MIDI recording](midi-recording.md) | Arm placements and save a take from the keyboard or an approved port. |
 | Export a mix or stems | [Export formats](export-formats.md) | Choose WAV or AIFF and review the bit depth and alignment of each output. |
+| Reuse a curve across parameters | [Curve links](curve-links.md) · [Curve import and export](curve-io.md) | Share a source, transform individual instances and exchange shapes. |
 | Preview changes to curve points | [Quantization](quantize.md) | Use the protocol to snap time and values independently and inspect collisions. |
+| Move or recover a project | [Storage and recovery](codebase/INTEGRATIONS.md) · [User guide](guide.md) | Keep resources and media originals, create a template or recover a backup. |
 | Find installed VST3 modules | [Plugin discovery](plugin-discovery.md) | Distinguish metadata discovery from a confirmed factory scan. |
 | Preserve offline plugin snapshots | [Plugin history](plugin-history.md) | Follow opaque state through undo, redo and copies using simulated adapters. |
 | Write a project or call an operation | [User guide](guide.md) | Look up syntax, project templates, operation arguments, and MCP setup. |
@@ -26,19 +29,20 @@ Velto stores an arrangement in a single `.velto` text file. One running engine o
 | Evaluate plugin isolation | [VST3 host design](plugin-host.md) | Exercise timeout and restart handling without loading a plugin. |
 | Manage trusted scripts and macros | [Local packages](packages.md) | Inspect permissions and file digests, install, upgrade or disable packages. |
 | Write a Node.js client | [JavaScript SDK](javascript.md) | Query selections, preview transactions and subscribe to events in a local session. |
-| Measure non-audio code | [Instrumented coverage](coverage.md) · [Performance tests](performance.md) | Check test scope, read line coverage and compare performance with a baseline. |
+| Measure non-audio code | [Instrumented coverage](coverage.md) · [Performance tests](performance.md) · [GUI benchmark](gui-benchmark.md) | Check coverage, compare performance and interpret simulated UI measurements. |
 | Find the source for a feature | [Module map](codebase/STRUCTURE.md) | Locate the owning Rust file, key symbols, and related tools. |
 | Understand how an edit reaches the speakers | [Architecture](codebase/ARCHITECTURE.md) | Trace a mute click, external saves, undo, and audio playback. |
 
 ## How the parts fit together
 
 ```text
-velto-ui ─────────────────────────┐                                   ┌── project.velto
-velto (CLI) ──────────────────────┼── WebSocket /v1 ── velto-engine ──┼── settings.json
-AI client ── stdio ── velto mcp ──┘                                   └── CPAL → audio device
+velto-ui ─────────────────────────┐                                   ┌── .velto + .velto-resources/
+velto (CLI) ──────────────────────┤                                   ├── settings, templates, backups
+Node.js SDK ──────────────────────┼── WebSocket /v1 ── velto-engine ──┼── CPAL / midir
+AI client ── stdio ── velto mcp ──┘                                   └── trusted Python worker
 ```
 
-The Cargo workspace contains four packages. `velto-protocol` supplies the data types and WebSocket client linked into the programs. `velto-engine` owns the open project, playback, selection, and history. `velto-ui` displays the current state and holds the local draft. `velto` provides both the CLI and the MCP bridge. Only the engine has to stay open for other clients to keep working.
+The [Cargo workspace](codebase/STACK.md) builds three programs and a shared library, `velto-protocol`. The desktop keeps unsaved drafts locally. Closing it leaves the engine available to other clients. The Node.js SDK connects directly. The engine starts a separate Python process for a locally approved script and checks its proposed changes.
 
 Three kinds of state explain most behavior. Saving the tempo changes the **project file**. Moving the playhead changes the **running session**. Switching languages changes the **local settings file**. Only the first action participates in project undo when made through the engine.
 
