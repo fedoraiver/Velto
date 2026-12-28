@@ -326,6 +326,10 @@ export type PluginParameter = {
   format: PluginFormat; class_id: string; plugin_version: string;
   module_id: string | null; fingerprint: string | null; param_id: number | null;
   adapter_id: string | null; adapter_version: string | null; sha256: string | null;
+  /** Mapped controller values belong to one approved worker generation. */
+  generation?: number;
+  value_source?: "host_controller";
+  normalized_value?: number;
   fallback: string | null;
   provider: "vst3" | "clap" | "vendor_api" | "midi_cc" | "macro" | "plugin_state" | "preset_file" | "window";
   editor_generation?: number | null;
@@ -834,6 +838,7 @@ export interface PluginHosts {
     sample_rate: number; pipeline_frames: number; misses: number;
     instances: (EditorStatus & {
       format: PluginFormat; plugin_id: string; editor_supported: boolean;
+      plugin_version: string | null;
       audio_inputs: number; audio_outputs: number;
       instance: string; class_id: string; module_id: string; fingerprint: string;
       latency_frames: number; instrument: boolean;

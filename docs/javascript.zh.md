@@ -83,6 +83,8 @@ if (preview.changed) {
 
 要查询离线参数，可使用 `query("parameters", { filter: { instance_id: "fx" } })`。编辑前请核对各行的 `type`、`writable` 和取值限制。将该行的 `plugin:<instance>:<key>` 地址传给 `getParameter` 或 `setParameter`，不要传入拍位。曲线值由按顺序排列的 `{ id, x, y }` 点组成。
 
+使用已明确绑定的[宿主适配器](adapters.zh.md)时，按 `value_source: "host_controller"` 筛选映射控件。核对 `plugin_version`、`generation` 和 `normalized_value`，宿主重启后重新查询。只有状态历史经过验证时才能写入映射控件。
+
 ## 录制与分页读取素材
 
 一遍录制从头到尾使用同一条连接。通过 `client.get()` 读取工程 ID、修订号和已选输入。要跟随共享播放头，可调用 `client.midiRecording({ action: "start", project_id, revision, targets, count_in_beats: 2, follow_transport: true })`。每个目标指定轨道和片段实例 UID。此模式下省略 `beat` 和时间戳。要使用独立时钟，传入 `beat` 并省略 `follow_transport`。通过 `midiInput` 发送实时消息。实时输入可能发声或控制已授权的输出。

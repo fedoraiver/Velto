@@ -189,6 +189,13 @@ async function checkPlugins(client: VeltoClient) {
   const ids: number[] = parameters.filter(p => p.automatable).map(p => p.id);
   const notifications: boolean = state_history === "notified_gestures";
   const manualCapture: boolean = group.instances[0].can_save_state;
+  const version: string | null = group.instances[0].plugin_version;
+  const mapped = await client.query("parameters", { filter: { instance_id: instance },
+    fields: ["generation", "value_source", "normalized_value", "plugin_version", "address", "writable"] });
+  for (const row of mapped.items) {
+    if (row.value_source !== "host_controller" || row.generation !== group.generation) continue;
+    if (row.plugin_version === version) row.normalized_value?.toFixed(4);
+  }
   const inactive: string[] = status.inactive.map(p => p.instance);
   void [ids, notifications, manualCapture, inactive, tail_frames];
   const fallback: "dry" | "silence" = status.failed[0].fallback;

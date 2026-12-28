@@ -83,6 +83,8 @@ Call `listPluginHosts()` to read [host status](plugin-host.md). Check `busy` and
 
 For offline parameters, use `query("parameters", { filter: { instance_id: "fx" } })`. Check each row's `type`, `writable` and constraints before editing. Use its `plugin:<instance>:<key>` address with `getParameter` or `setParameter` without a beat. A curve value contains ordered `{ id, x, y }` points.
 
+For an explicitly bound [host adapter](adapters.md), filter on `value_source: "host_controller"` to read mapped controls. Check `plugin_version`, `generation` and `normalized_value` and query again after a host restart. Mapped controls need verified state history for writes.
+
 ## Record takes and read media pages
 
 Use one connected client for the life of a take. Read `client.get()` for the current project ID, revision and selected input. Start with `client.midiRecording({ action: "start", project_id, revision, targets, count_in_beats: 2, follow_transport: true })` to follow the shared playhead. Each target names a track and its placement UID. Omit `beat` and timestamps in this mode. For an independent clock, supply `beat` and omit `follow_transport`. Send live messages through `midiInput`. Live input can sound or control an approved output.
