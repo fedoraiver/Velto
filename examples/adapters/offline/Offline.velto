@@ -1,0 +1,17 @@
+velto 1
+title "Offline adapter"
+tempo 120
+meter 4/4
+bars 4
+
+plugin_state fx mock_state 1 sha256:220:9c5c7f9c123031d186c8d0fcf6f259bab66be0ec7bc9954b5ce6350370e68635 sha256:24:1917abd6d2174cd4a2c6bfdbdb3f12addb622c57cdb6d8a7e775f6dd62096e80
+plugin_state fx2 mock_state 1 sha256:220:9c5c7f9c123031d186c8d0fcf6f259bab66be0ec7bc9954b5ce6350370e68635 sha256:24:1917abd6d2174cd4a2c6bfdbdb3f12addb622c57cdb6d8a7e775f6dd62096e80
+
+track keys "Keys"
+  gain -6
+  clip example 1:1 one
+end
+pattern one 1
+  note 1:1 C4 1
+end
+finish

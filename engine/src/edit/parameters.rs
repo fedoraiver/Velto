@@ -19,15 +19,18 @@ fn base(
     parameter: Parameter,
     value: ParameterValue,
 ) -> Result<(), String> {
-    let text = match (parameter.range(), value) {
-        (Some(range), ParameterValue::Number(n)) if range.contains(&n) => {
-            let n = n as f32;
+    if !parameter.definition().accepts(&value) {
+        return Err(format!("Invalid type or range for {}.", parameter.key()));
+    }
+    let text = match value {
+        ParameterValue::Number(_) | ParameterValue::Integer(_) => {
+            let n = value.number().unwrap() as f32;
             if parameter.value(track).as_f64() == Some(f64::from(n)) {
                 return Ok(());
             }
             n.to_string()
         }
-        (None, ParameterValue::Switch(b)) => {
+        ParameterValue::Switch(b) => {
             if parameter.value(track) == b {
                 return Ok(());
             }
@@ -84,7 +87,7 @@ pub fn set(
     record_at: Option<f64>,
 ) -> Result<Edit, String> {
     if let Some((track, send)) = crate::model::routing::SendRoute::resolve(project, &address) {
-        let (ParameterValue::Number(value), None) = (value, record_at) else {
+        let (Some(value), None) = (value.number(), record_at) else {
             return Err("Send gain accepts a numeric base value without record_at.".into());
         };
         return super::routing(
@@ -106,7 +109,7 @@ pub fn set(
     }
     let (track, parameter) = resolve(project, &address)?;
     if let Some(beat) = record_at {
-        let ParameterValue::Number(value) = value else {
+        let Some(value) = value.number() else {
             return Err("Record a numeric gain or pan value.".into());
         };
         if !(0.0..=project.beats()).contains(&beat) {

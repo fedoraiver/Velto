@@ -124,6 +124,20 @@ pub(crate) struct Manager {
 }
 
 impl Manager {
+    /// A catalog match verifies identity only. It never grants permission to bind.
+    pub(crate) fn matches_processor(&self, id: &str, fingerprint: &str, cid: &str) -> bool {
+        self.job.is_none()
+            && self.catalog.error.is_none()
+            && self.catalog.modules.iter().any(|m| {
+                m.id == id
+                    && m.error.is_none()
+                    && m.fingerprint.as_deref() == Some(fingerprint)
+                    && m.classes
+                        .iter()
+                        .any(|class| class.cid.eq_ignore_ascii_case(cid))
+            })
+    }
+
     pub fn set_roots(&mut self, roots: Vec<PathBuf>) {
         self.roots = roots;
     }

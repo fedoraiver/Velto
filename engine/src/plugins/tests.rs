@@ -79,6 +79,12 @@ fn static_files_packages_legacy_metadata_and_per_module_failures() {
         ..Default::default()
     };
     let view: PluginCatalog = serde_json::from_value(manager.list()).unwrap();
+    let selected = view.modules.iter().find(|m| !m.classes.is_empty()).unwrap();
+    let hash = selected.fingerprint.as_deref().unwrap();
+    assert!(manager.matches_processor(&selected.id, hash, CID));
+    assert!(!manager.matches_processor(&selected.id, "replaced", CID));
+    assert!(!manager.matches_processor("other", hash, CID));
+    assert!(!manager.matches_processor(&selected.id, hash, "other"));
     assert_eq!(
         view.modules.iter().map(|m| m.classes.len()).sum::<usize>(),
         1

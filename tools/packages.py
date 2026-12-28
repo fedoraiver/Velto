@@ -19,7 +19,7 @@ INDEX_LIMIT = 4 * 1024 * 1024
 TRUSTED = "trusted.json"
 PERMISSIONS = {
     "project.read", "selection.read", "project.write", "transport.read", "transport.write",
-    "ui.read", "ui.write", "keyboard.write", "midi.write", "graph.read", "plugins.read", "events.read", "actions.invoke", "exports.write",
+    "ui.read", "ui.write", "keyboard.write", "midi.write", "graph.read", "plugins.read", "plugins.write", "events.read", "actions.invoke", "exports.write",
     "devices.read", "devices.write", "audio.input",
     "templates.read", "templates.write", "backups.read", "media.read", "files.write",
 }

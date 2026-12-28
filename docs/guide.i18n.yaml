@@ -14,8 +14,8 @@
   en: a400f891756e2fe8
   zh: a344c6747461a790
 /velto/one-operation-across-three-clients/operation-reference:
-  en: b869505e7eb2d667
-  zh: bb6af13688ee6321
+  en: 8b48b57bc9876a08
+  zh: b55bbe75d7202669
 /velto/one-operation-across-three-clients/project-identity:
   en: 451efd976c8e1663
   zh: 07d8343d4d7940c7
@@ -37,6 +37,9 @@
 /velto/one-operation-across-three-clients/shared-curves:
   en: 843e90e4c8781818
   zh: 7344db8e765b4dc0
+/velto/one-operation-across-three-clients/offline-plugin-parameters:
+  en: 50200def5d5f3107
+  zh: 993b1db1dfb85de0
 /velto/one-operation-across-three-clients/editing-the-arrangement-and-routing-audio:
   en: 49dffe03844c2599
   zh: 0a70c0130f2c665f

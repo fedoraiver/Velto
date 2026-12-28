@@ -699,6 +699,14 @@ impl Session {
                 self.save(source, Change::Edit)?;
             }
             GetParameter { address, beat } => {
+                if address.starts_with("plugin:") {
+                    if beat.is_some() {
+                        return Err(invalid(
+                            "Offline plugin parameters do not support beat reads.",
+                        ));
+                    }
+                    return self.get_plugin_parameter(&address);
+                }
                 let project = self.project()?;
                 if beat.is_some_and(|b| !(0.0..=project.beats()).contains(&b)) {
                     return Err(invalid("Beat out of project range."));
@@ -726,9 +734,20 @@ impl Session {
                 address,
                 value,
                 record_at,
-            } => self.arrange(revision, |p, s| {
-                edit::parameters::set(p, s, revision, address, value, record_at)
-            })?,
+            } => {
+                if address.starts_with("plugin:") {
+                    let edit = SetParameter {
+                        revision,
+                        address,
+                        value,
+                        record_at,
+                    };
+                    return self.plugin_transaction(revision, [edit], false);
+                }
+                self.arrange(revision, |p, s| {
+                    edit::parameters::set(p, s, revision, address, value, record_at)
+                })?
+            }
             EditAutomation(e) => {
                 self.arrange(e.revision, |p, s| edit::parameters::automation(p, s, e))?
             }

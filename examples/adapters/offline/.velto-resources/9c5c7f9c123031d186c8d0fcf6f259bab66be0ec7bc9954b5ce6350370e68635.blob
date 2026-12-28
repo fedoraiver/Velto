@@ -1,0 +1,10 @@
+Velto.MockState/1
+42	0.5
+voiceCount	4
+macro.1	"free"
+enabled	true
+label	"Demo"
+modelName	"Offline"
+lfoPoints	[{"id":"start","x":0,"y":0.5},{"id":"end","x":1,"y":0.5}]
+moduleOrder	["b","a"]
+future	{"unrecognized":1.0000}

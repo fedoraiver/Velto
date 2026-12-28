@@ -4,6 +4,9 @@ use super::{Change, Outcome, Session, edit, format, invalid, io_error};
 use crate::plugin_state::{Index, Snapshot, StateRef, resources::Store};
 use std::collections::BTreeMap;
 
+#[path = "plugin_history/parameters.rs"]
+pub(crate) mod parameters;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Target<'a> {
     pub instance: &'a str,
@@ -16,6 +19,9 @@ pub(crate) struct Target<'a> {
 pub(crate) trait Adapter {
     fn stage(&self, state: &Snapshot) -> Result<Box<dyn Adapter>, String>;
     fn capture(&self) -> Result<Snapshot, String>;
+    fn parameters(&self) -> Option<&dyn parameters::Access> {
+        None
+    }
 }
 
 type Instances = BTreeMap<String, Box<dyn Adapter>>;
@@ -202,12 +208,26 @@ impl Session {
     }
 
     fn write_plugin_state(&mut self, target: Target<'_>, state: Snapshot) -> Outcome<()> {
+        let Some((source, change)) = self.plugin_edit(target, state)? else {
+            return self.verify_source();
+        };
+        self.save_plugin_change(source, change)?;
+        self.state.can_undo = !self.undo.is_empty();
+        self.state.can_redo = !self.redo.is_empty();
+        Ok(())
+    }
+
+    fn plugin_edit(
+        &self,
+        target: Target<'_>,
+        state: Snapshot,
+    ) -> Outcome<Option<(String, Change)>> {
         let id = target.instance;
         let reference =
             StateRef::capture(target.plugin, target.version, &state).map_err(invalid)?;
         let old = self.plugins.index.get(id);
         if old == Some(&reference) {
-            return self.verify_source();
+            return Ok(None);
         }
         let row = reference.declaration(id);
         let mut source = String::with_capacity(self.doc.source.len() + row.len() + 2);
@@ -229,16 +249,13 @@ impl Session {
                 _ => source.push_str(line),
             }
         }
-        self.save_plugin_change(
+        Ok(Some((
             source,
             Change::Plugin {
                 instance: id.into(),
                 state,
             },
-        )?;
-        self.state.can_undo = !self.undo.is_empty();
-        self.state.can_redo = !self.redo.is_empty();
-        Ok(())
+        )))
     }
 }
 

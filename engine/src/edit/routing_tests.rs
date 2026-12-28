@@ -66,6 +66,15 @@ fn routing_transactions_expose_stable_parameters_and_restore_exact_source() {
     );
     assert_eq!(list["items"][0]["automatable"], false);
     assert_eq!(list["items"][0]["value"], -12.);
+    let base = s.doc.revision;
+    let integer = query(
+        &mut s,
+        json!({"op":"preview_transaction","revision":base,"edits":[
+            {"op":"set_parameter","address":address,"value":-4}
+        ]}),
+    );
+    assert_eq!(integer["changed"], true);
+    assert_eq!(s.doc.revision, base);
     save(
         &mut s,
         json!({"op":"edit_track","track":"keys","action":"update","position":1}),
