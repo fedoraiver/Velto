@@ -2,7 +2,7 @@
 
 English | [中文](plugin-host.zh.md)
 
-Velto uses [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html) behind a small C ABI inside a Windows x64 Rust worker. The optional VST3 bridge uses C ABI 5. The private worker protocol uses version 6 for format-aware launches. The built-in [CLAP host](../engine/src/plugins/host/clap/mod.rs) uses the [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h) directly. Real plugins, audio and exports remain unverified.
+Velto uses [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html) behind a small C ABI inside a Windows x64 Rust worker. The optional VST3 bridge uses C ABI 5. Private worker protocol 7 adds [mapped parameter reads and staged edits](adapters.md) to format-aware launches. The built-in [CLAP host](../engine/src/plugins/host/clap/mod.rs) uses the [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h) directly. Real plugins, audio and exports remain unverified.
 
 ## Start and stop a native chain
 

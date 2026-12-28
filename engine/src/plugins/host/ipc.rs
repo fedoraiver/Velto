@@ -468,11 +468,13 @@ impl Worker {
             .1
             .as_mut()
             .ok()
-            .and_then(|r| r.mapped.take().map(|v| (v, r.gesture.take())));
+            .map(|r| (r.mapped.take(), r.gesture.take()));
         if !self.accept(reply)? || !self.map.healthy() {
             return Err("VST3 mapping refused".into());
         }
-        let (values, staged) = result.ok_or("Missing VST3 mapping response")?;
+        let Some((Some(values), staged)) = result else {
+            return Err("Missing VST3 mapping response".into());
+        };
         Ok((values?, staged))
     }
 
@@ -732,7 +734,7 @@ fn serve() -> io::Result<()> {
             let mut accepted = true;
             let mut observe = false;
             let mut capture: Option<usize> = None;
-            let mut mapping = None;
+            let mut mapping: Option<super::mapped::Request> = None;
             loop {
                 let reply = rack.inspect().and_then(|mut infos| {
                     for (info, binding) in infos.iter_mut().zip(&bindings) {
@@ -744,14 +746,14 @@ fn serve() -> io::Result<()> {
                     let mut gesture = None;
                     let mut mapped = None;
                     if let Some(request) = mapping.take() {
-                        let _guard = exclusive.lock().map_err(|_| "Plugin processor failed")?;
-                        let request: super::mapped::Request = request;
-                        mapped = Some(bindings[request.index].mapped(&mut rack, request).map(
-                            |(values, staged)| {
-                                gesture = staged;
-                                values
-                            },
-                        ));
+                        mapped = Some(
+                            bindings[request.index]
+                                .mapped(&mut rack, request, &exclusive)
+                                .map(|(values, staged)| {
+                                    gesture = staged;
+                                    values
+                                }),
+                        );
                     } else if let Some(index) = capture.take() {
                         let _guard = exclusive.lock().map_err(|_| "Plugin processor failed")?;
                         gesture = bindings[index].gesture(&mut rack, index, true)?;

@@ -219,7 +219,8 @@ struct Device {
     // Serialize only on the worker's owning thread. The detached provider
     // uses the already approved factory and never acquires a view or handler.
     int32_t capture(uint32_t mode, void* context, StateSink sink,
-                    const Handler::Point* points = nullptr, uint32_t count = 0) {
+                    const Handler::Point* points = nullptr, uint32_t count = 0,
+                    const Device* live = nullptr) {
         if (handler->invalid) return -1;
         if (mode == 1 && !handler->pending) return 1;
         if (mode == 0 && (handler->editing || handler->pending)) return 1;
@@ -243,6 +244,8 @@ struct Device {
             probe.controller = probe.provider->getControllerPtr();
             if (!probe.component || probe.component == component ||
                 (controller && probe.controller == controller)) return -1;
+            if (live && (probe.component == live->component || probe.controller == live->controller))
+                return -1;
             if (mode == 1) {
                 points = &handler->latest;
                 count = 1;
@@ -555,13 +558,27 @@ extern "C" __declspec(dllexport) int32_t velto_vst3_stage_v1(
         auto queue = changes.addParameterData(edit.id, index);
         if (!queue || queue->addPoint(0, edit.value, index) != kResultOk) return -1;
     }
+    // Keep bus indices intact. The SDK permits zero channels during a flush.
+    AudioBusBuffers inputs[4]{}, outputs[4]{};
     ProcessData data{};
     data.processMode = kRealtime;
     data.symbolicSampleSize = kSample32;
+    data.numInputs = staged.inputs;
+    data.numOutputs = staged.outputs;
+    data.inputs = inputs;
+    data.outputs = outputs;
     data.inputParameterChanges = &changes;
-    if (staged.processor->setProcessing(true) != kResultOk) return -1;
-    const auto result = staged.processor->process(data);
-    if (staged.processor->setProcessing(false) != kResultOk || result != kResultOk ||
-        live.handler->invalid) return -1;
-    return staged.capture(0, context, sink, points, count);
+    // Only this private thread may process the detached device. Join before
+    // reading its state on the controller owner. Never use the live DSP queue.
+    bool flushed = false;
+    std::thread flush([&] {
+        try {
+            if (staged.processor->setProcessing(true) != kResultOk) return;
+            const auto result = staged.processor->process(data);
+            flushed = staged.processor->setProcessing(false) == kResultOk && result == kResultOk;
+        } catch (...) { flushed = false; }
+    });
+    flush.join();
+    if (!flushed || live.handler->invalid) return -1;
+    return staged.capture(0, context, sink, points, count, &live);
 } catch (...) { return -1; }

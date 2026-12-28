@@ -291,7 +291,11 @@ impl Session {
             .hosts
             .mapped_parameters(target, points)
             .map_err(invalid)?;
-        if actual != expected {
+        if !actual
+            .iter()
+            .zip(expected)
+            .all(|(&a, e)| crate::plugins::host::same_normalized(a, e))
+        {
             return Err(invalid("Live VST3 controller readback mismatch."));
         }
         if self.host_binding(&target.instance, next)?.0 != *target {

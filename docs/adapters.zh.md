@@ -172,7 +172,7 @@ python -I -S $tool --root $store list
 
 ## 状态和信任边界
 
-调用方保留原始的不透明状态，包括未知字段。`undoable` 只描述能力。后续宿主应校验和恢复快照，沿用引擎公共 `undo`/`redo` 的单一工程历史，每次产生变更的手势或事务只记一步。注册、匹配、扫描、回读、恢复、数值未变的操作、实时演奏和调制均不产生工程历史。撤销和恢复不会授权执行代码或授予权限。
+调用方保留原始的不透明状态，包括未知字段。`undoable` 只描述能力。宿主必须校验和恢复快照，沿用引擎公共 `undo`/`redo` 的单一工程历史，每次产生变更的手势或事务只记一步。注册、匹配、扫描、回读、恢复、数值未变的操作、实时演奏和调制均不产生工程历史。撤销和恢复不会授权执行代码或授予权限。
 
 本地管理工具会锁定存储目录，暂存并复核内容，然后原子替换 `adapters.json`。处理器以纯文本数据保存并校验摘要。每份清单上限为 512 KiB，每个处理器上限为 256 KiB，最多注册 128 个适配器，编码后的索引上限为 4 MiB。摘要无法证明作者身份，也无法防止整个存储目录被替换。若怀疑内容被篡改或更新中断，请用检查过的源文件在新目录中重建注册表。
 
@@ -181,3 +181,79 @@ python -I -S $tool --root $store list
 ```powershell
 python -m unittest discover -s tools -p test_adapters.py -v
 ```
+
+## 映射运行中的 VST3 实例
+
+可自行修改[范围映射示例](../examples/adapters/host-range.json)清单。ParamID 42 的归一化值线性映射到 −24 至 +24 dB 的 `trim`，ParamID 43 映射到 0 至 100% 的 `mix`。控制器值 0.25 读作 −12 dB，写入 +6 dB 对应 0.625。仅当参数采用相应的线性刻度时，才使用这些单位和名称。
+
+### 在没有插件时试用映射
+
+在 Windows x64 上，从仓库根目录运行以下专项测试。测试使用 Python 3.10 或更高版本在临时目录中注册并匹配示例，通过无声测试工作进程验证私有管道、状态检查、撤权和共享历史。测试进程不包含原生加载器或处理线程。
+
+```powershell
+cargo test --locked -j 1 -p velto-engine 'session::plugin_history::parameters::tests::hosted::' -- --test-threads=1
+```
+
+以下 PowerShell 代码也可直接用所给的虚构身份执行到生成匹配文件为止。请使用全新存储目录。虚构的匹配结果无法绑定原生设备。
+
+```powershell
+$demo = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP "Velto-$([guid]::NewGuid())")).FullName
+$store = Join-Path $demo 'private'
+$tool = '.\tools\adapters.py'
+$manifest = Join-Path $demo 'adapter.json'
+Copy-Item -LiteralPath '.\examples\adapters\host-range.json' -Destination $manifest
+$module = 'fixture'
+$binary = 'a' * 64
+$instance = 'fx'
+$version = '1.2.3'
+```
+
+### 编写并批准映射
+
+实际使用时，先在工程副本中检查另行获批的[宿主](plugin-host.zh.md)。将 `list_plugin_hosts` 中同一实例的 `module_id`、`fingerprint`、`instance` 和 `plugin_version` 分别填入上面的四个变量。检查前先编辑复制出的清单，设置唯一的适配器 ID 和版本、确切的 Class ID、支持的工厂版本以及所需的 ParamID、范围和单位。修改已安装的清单时，须递增适配器版本并批准更新。
+
+使用 1 至 64 个各不相同、可读且带数值上下限的 `vst3` 标量控件。宿主要求对应的标准参数连续、可见并支持自动化。要允许写入，将 `writable` 和 `undoable` 都设为 true，只读时都设为 false。只接受 `plugins.load` 权限。此接口不运行 Python 处理器，也不访问私有状态字段、窗口、MIDI、文件或厂商端点。
+
+```powershell
+$review = python -I -S $tool inspect $manifest | ConvertFrom-Json
+$review | ConvertTo-Json -Depth 12
+```
+
+授权前请核对完整声明。提供两个模块标识值，并使用自己在本机生成的完整匹配文件的摘要。
+
+```powershell
+python -I -S $tool --root $store register $manifest --approve $review.sha256 --allow plugins.load
+if ($LASTEXITCODE -ne 0) { throw 'Registration failed' }
+$file = Join-Path $demo 'host.json'
+$target = @('--format', 'vst3', '--class-id', $review.manifest.target.class_id, '--version', $version, '--instance-id', $instance)
+python -I -S $tool --root $store match @target --module-id $module --fingerprint $binary | Set-Content -LiteralPath $file -Encoding utf8
+if ($LASTEXITCODE -ne 0) { throw 'Match failed' }
+Get-Content -LiteralPath $file
+$pin = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+```
+
+### 读取并提交修改
+
+[重新构建 Windows x64 桥接库](plugin-host.zh.md)后，将 `$project` 设为工程副本的路径。副本中应已启用该设备并固定其指纹。选用空闲的回环端口。启动时传入私有存储目录和匹配文件，再[发现](plugin-discovery.zh.md)模块并另行批准宿主。工程和客户端都不能授予这两项权限。
+
+```powershell
+$port = 47835
+.\target\debug\velto-engine.exe $project --settings (Join-Path $demo 'settings.json') --port $port --adapter-host $store $file $pin
+```
+
+在另一终端中换成自己的实例 ID、参数键和范围内的值。示例使用 `fx` 和 `trim`。检查器、CLI、MCP 和已授权的操作共用返回的地址。脚本发现或读取参数需要 `project.read` 和 `plugins.read`，编辑和预览需要 `project.write` 和 `plugins.write`。
+
+```powershell
+$velto = '.\target\debug\velto.exe'
+$port = 47835
+$filter = @{entity='parameters'; filter=@{instance_id='fx'; value_source='host_controller'}}
+$page = $filter | ConvertTo-Json | & $velto --port $port query - | ConvertFrom-Json
+$row = $page.result.items | Where-Object address -like '*.trim'
+if (!$row.writable) { throw 'Check the approved mapping and state support' }
+$read = @{address=$row.address} | ConvertTo-Json | & $velto --port $port get_parameter - | ConvertFrom-Json
+@{address=$row.address; value=6; revision=$read.result.revision} | ConvertTo-Json | & $velto --port $port set_parameter -
+```
+
+- **身份。** 原样使用返回的地址，例如 `plugin:fx:host.7.trim`。重启后代次会变化。引擎会核对注册记录、模块、指纹、类、工厂版本、实例、状态版本和运行代次。版本缺失、旧桥接库缺少可选导出、注册记录不可用或映射不兼容时，只保留带有 `fallback: adapter_unavailable` 的标准参数行。过期写入不会改用其他地址。禁用或撤销注册即可收回权限。加载有效的外部修改或切换工程时会清除绑定。
+- **数值。** `value_source: host_controller` 表示读取当前控制器，`normalized_value` 表示底层归一化值。映射地址不接受按拍读取、自动化或录制。标准地址 `vst3_42` 保留原有的启动值和曲线语义。无法验证状态历史时，映射控件只读。
+- **历史。** 用 `preview_transaction` 和 `transaction` 在同一修订号下对单个实例最多提交 128 次标量编辑。工作进程核对当前状态后，用获批工厂创建独立实例，在零采样帧的处理调用中应用参数，再验证两条状态流和所有请求值。预览不改变运行实例或工程。提交时将候选状态恢复到运行设备，在替换工程文件前核对控制器读回值。一批生效的修改只增加一步撤销。恢复或最终读回失败时，引擎会停用该组工作进程，保留原工程和历史。若插件拒绝零采样帧调用、对参数取整或无法稳定还原状态，写入可能被拒绝。真实插件兼容性尚未验证。
