@@ -106,15 +106,12 @@ impl Session {
             return Err(invalid(error));
         }
         let path = self.template_path(id, true)?;
-        files::write_new(
-            &path,
-            &self.doc.source,
-            Some((&self.path, &self.doc.source)),
-            || {
-                self.template_dir(false)?;
-                self.verify_source()
-            },
-        )
+        let source = edit::copy_source(self.project()?, &self.doc.source, &self.path, &path)
+            .map_err(invalid)?;
+        files::write_new(&path, &source, Some((&self.path, &self.doc.source)), || {
+            self.template_dir(false)?;
+            self.verify_source()
+        })
     }
 
     fn read_template(&self, id: &str) -> Outcome<String> {
@@ -130,10 +127,12 @@ impl Session {
         self.check(revision)?;
         let source = self.read_template(id)?;
         // Reject a malformed template before replacing its ID in the new file.
-        format::parse(&source).map_err(invalid)?;
+        let project = format::parse(&source).map_err(invalid)?;
+        let copy = edit::copy_source(&project, &source, &self.template_path(id, false)?, path)
+            .map_err(invalid)?;
         files::write_new(
             path,
-            &identity::independent(&source),
+            &identity::independent(&copy),
             Some((&self.template_path(id, false)?, &source)),
             || {
                 self.verify_source()?;

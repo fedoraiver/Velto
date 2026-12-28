@@ -267,7 +267,7 @@ pub fn draw(ui: &mut Ui, doc: &Document, s: &Status, zh: bool, t: &Theme) -> Opt
             track
                 .clips
                 .iter()
-                .find(|clip| Some(&clip.id) == s.clip.as_ref())
+                .find(|clip| clip.media.is_none() && Some(&clip.id) == s.clip.as_ref())
                 .map(|c| (track, c))
         });
     let Some((track, clip)) = selected else {
@@ -304,6 +304,7 @@ mod tests {
 
     fn clip() -> Clip {
         Clip {
+            media: None,
             uid: "test-clip".into(),
             id: "beat".into(),
             pattern: "eights".into(),

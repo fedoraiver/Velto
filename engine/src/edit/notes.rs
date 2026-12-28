@@ -368,6 +368,9 @@ pub fn note_batch(
     let first = edits.first().ok_or("No note edits.")?;
     let track = find_track(project, &first.track)?;
     let clip = find_clip(track, &first.clip)?;
+    if clip.media.is_some() {
+        return Err("Choose a MIDI clip to edit notes.".into());
+    }
     let mut text = Text::new(source, project);
     text.reserved = Some(reserved);
     let mut pattern;

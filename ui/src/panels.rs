@@ -252,7 +252,25 @@ pub fn inspector(
         if let Some(v)=route(ui,doc,project,track,zh){out=Some(v);}
         if let Some(v)=routing::inspector(ui,doc,project,track,zh){out=Some(v);}
         ui.separator();
-        if let Some(c)=clip {
+        if let Some(c)=clip && let Some(region)=&c.media {
+            ui.strong(format!("{}   {}",text("Media clip"), c.id));
+            ui.label(&region.source);
+            let latest=project.beat_at_seconds((project.seconds_at(project.beats())-region.duration_seconds).max(0.));
+            let bound=project.media.iter().find(|m|m.id==region.source).and_then(|m|m.duration_seconds).unwrap_or(f64::MAX);
+            let remaining=project.seconds_at(project.beats())-project.seconds_at(c.start);
+            for (key,name,value,min,max) in [
+                ("start","Start (beats)",c.start,0.,latest),
+                ("offset_seconds","Source in (s)",region.offset_seconds,0.,bound-region.duration_seconds),
+                ("duration_seconds","Duration (s)",region.duration_seconds,0.000001,remaining.min(bound-region.offset_seconds))
+            ] {
+                ui.horizontal(|ui|{
+                    if let Some(v)=number(ui,value,min..=max.max(min),0.01*sp,6,""){
+                        out=Some(json!({"op":"edit_clip","action":"update","track":track.id,"clip":c.uid,"revision":doc.revision,(key):v}));
+                    }
+                    ui.label(text(name));
+                });
+            }
+        } else if let Some(c)=clip {
             ui.add(Label::new(RichText::new(format!("{}   {}",text("Clip"),c.id)).strong()).truncate());
             let bar=project.meter.0 as f64;
             let size=if project.time_map.meters.is_empty() {
@@ -309,10 +327,20 @@ pub fn inspector(
     });
     out
 }
-pub fn browser(ui: &mut Ui, doc: &Document, s: &Status, zh: bool, t: &Theme) -> Option<Value> {
+pub fn browser(
+    ui: &mut Ui,
+    doc: &Document,
+    s: &Status,
+    zh: bool,
+    t: &Theme,
+    media: &mut crate::media::Browser,
+) -> Option<Value> {
     let project = doc.project.as_ref()?;
     let mut out = None;
     ScrollArea::vertical().show(ui, |ui| {
+        if let Some(request) = media.draw(ui, doc, s, zh) {
+            out = Some(request);
+        }
         if ui.button(format!("+ {}", tr(zh, "Add track"))).clicked() {
             out = Some(json!({"op":"edit_track","action":"add","revision":doc.revision}));
         }
@@ -331,7 +359,11 @@ pub fn browser(ui: &mut Ui, doc: &Document, s: &Status, zh: bool, t: &Theme) -> 
                 if ui
                     .selectable_label(
                         s.track.as_ref() == Some(&track.id) && s.clip.as_ref() == Some(&c.id),
-                        format!("    {}   ·   {}", c.id, c.pattern),
+                        format!(
+                            "    {}   ·   {}",
+                            c.id,
+                            c.media.as_ref().map_or(&c.pattern, |m| &m.source)
+                        ),
                     )
                     .clicked()
                 {

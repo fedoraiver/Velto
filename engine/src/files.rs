@@ -68,9 +68,12 @@ impl Session {
                 if let Some(error) = &self.doc.error {
                     return Err(invalid(error));
                 }
+                let source =
+                    edit::copy_source(self.project()?, &self.doc.source, &self.path, &path)
+                        .map_err(invalid)?;
                 return write_new(
                     &path,
-                    &identity::independent(&self.doc.source),
+                    &identity::independent(&source),
                     Some((&self.path, &self.doc.source)),
                     || self.verify_source(),
                 );

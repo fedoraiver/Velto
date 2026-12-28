@@ -65,6 +65,36 @@ fn history(s: &Session) -> (u64, PathBuf, String, Vec<String>, Vec<String>) {
 }
 
 #[test]
+fn recovery_rebases_media_against_the_original_project_directory() {
+    let (dir, mut s) = fixture();
+    let original = dir.path().join("take.dat");
+    fs::write(&original, b"external data").unwrap();
+    let source = s
+        .doc
+        .source
+        .replace("finish", "media take \"take.dat\" 4\r\nfinish");
+    s.execute(Command::Apply {
+        revision: s.doc.revision,
+        source,
+    })
+    .unwrap();
+    configure(&mut s, true, 5).unwrap();
+    let entry = tick(&mut s, Instant::now()).pop().unwrap();
+    let folder = dir.path().join("restored");
+    fs::create_dir(&folder).unwrap();
+    s.recover_backup(s.doc.revision, &entry.info.id, "restored/copy.velto")
+        .unwrap();
+    let path = folder.join("copy.velto");
+    let project = format::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    let target = crate::media::resolve(&path, &project.media[0].path).unwrap();
+    assert_eq!(
+        target.canonicalize().unwrap(),
+        original.canonicalize().unwrap()
+    );
+    assert_eq!(fs::read(&original).unwrap(), b"external data");
+}
+
+#[test]
 fn backups_distinguish_protection_changes_without_text_edits() {
     let (dir, mut s) = fixture();
     configure(&mut s, true, 5).unwrap();

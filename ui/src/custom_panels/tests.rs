@@ -23,6 +23,7 @@ fn studio() -> Studio {
             source: String::new(),
             error: None,
             project: Some(Project {
+                media: vec![],
                 time_map: Default::default(),
                 curves: Default::default(),
                 id: "example".into(),

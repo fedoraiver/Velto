@@ -91,7 +91,12 @@ fn same_track((i, a): (usize, &Track), (j, b): (usize, &Track)) -> bool {
 }
 
 fn same_clip((t, a): (&str, &Clip), (u, b): (&str, &Clip)) -> bool {
-    t == u && a.id == b.id && a.pattern == b.pattern && a.start == b.start && a.length == b.length
+    t == u
+        && a.id == b.id
+        && a.pattern == b.pattern
+        && a.media == b.media
+        && a.start == b.start
+        && a.length == b.length
 }
 
 fn notes(p: Option<&Project>) -> impl Iterator<Item = (&str, &crate::model::Note)> + Clone {

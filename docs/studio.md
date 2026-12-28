@@ -56,6 +56,12 @@ With **Select**, drag from empty space in Arrangement across lanes or Alt-drag f
 
 In the arrangement or piano roll, **Ctrl+D** duplicates the selection, **Delete** removes it and the up and down arrows transpose by semitones. The piano roll follows selected notes by ID when edits change their order. Deleted notes drop out of the selection.
 
+## Arrange media and reconnect files
+
+1. Select a track and set the playhead. In **Browser → Media**, choose **New reference**, enter the file path and click **Add at playhead**. Select an existing reference and click **Place at playhead** to use it again. Media clips are silent in this version.
+2. Drag the clip or its right edge in Arrangement. Use the context menu to trim or split. In Inspector, edit the project start in beats and the source offset and duration in seconds. A rectangle selects whole overlapping media clips for deletion or duplication. Note tools skip media.
+3. Click **Check files** to see unavailable references in the list. Choose one, change its path and click **Relink all uses**. Check again to confirm the new file is available. Removing the last placement leaves the reference available for reuse or removal. These edits leave the original files untouched.
+
 ## Manage files and preferences
 
 - **File** lets you create or open a project, revisit recent files and save a copy without switching projects. Relative paths start in the current project folder. Switching projects clears the session history for all connected clients. Save or discard any draft first.

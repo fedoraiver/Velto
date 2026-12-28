@@ -76,6 +76,8 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "edit_track"
                 | "edit_routing"
                 | "edit_clip"
+                | "edit_media"
+                | "check_media"
                 | "edit_time_map"
                 | "convert_time"
                 | "set_tempo"
@@ -134,17 +136,17 @@ pub(in crate::session) fn builtin() -> Catalog {
             "play" | "pause" | "stop" | "loop" | "seek" | "select" | "set_transport" => {
                 ("Transport", "transport.write", "session")
             }
-            "edit_note" | "edit_track" | "edit_routing" | "edit_clip" | "edit_time_map"
-            | "set_tempo" | "set_track" | "set_parameter" | "edit_automation" | "edit_curves"
-            | "persist_project_id" | "apply" | "replace" | "transaction" | "import_midi" => {
-                ("Edit", "project.write", "single")
-            }
+            "edit_note" | "edit_track" | "edit_media" | "edit_routing" | "edit_clip"
+            | "edit_time_map" | "set_tempo" | "set_track" | "set_parameter" | "edit_automation"
+            | "edit_curves" | "persist_project_id" | "apply" | "replace" | "transaction"
+            | "import_midi" => ("Edit", "project.write", "single"),
             "reuse_resource" => ("Edit", "project.write", "single"),
             "protect_resource" => ("Edit", "project.write", "none"),
             "undo" | "redo" => ("History", "project.write", "history"),
             "list_templates" => ("File", "templates.read", "none"),
             "list_backups" => ("File", "backups.read", "none"),
             "recover_backup" => ("File", "files.write", "external"),
+            "check_media" => ("File", "media.read", "none"),
             "save_template" => ("File", "templates.write", "external"),
             "new_from_template" => ("File", "files.write", "external"),
             "export_wav" | "queue_exports" | "cancel_export" | "retry_export" => {
@@ -164,6 +166,7 @@ pub(in crate::session) fn builtin() -> Catalog {
             "save_template" | "reuse_resource" | "protect_resource" => {
                 vec![permission, "project.read"]
             }
+            "check_media" => vec![permission, "project.read", "actions.invoke"],
             "new_from_template" => vec![permission, "templates.read"],
             "recover_backup" => vec![permission, "backups.read", "actions.invoke"],
             _ => vec![permission],

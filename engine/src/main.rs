@@ -4,6 +4,7 @@ mod edit;
 mod format;
 mod i18n;
 mod identity;
+mod media;
 mod plugin_state;
 mod plugins;
 mod reload;

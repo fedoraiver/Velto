@@ -194,6 +194,11 @@ impl Session {
                     emit(row)?;
                 }
             }
+            "media" => {
+                for source in &self.project()?.media {
+                    emit(json!(source))?;
+                }
+            }
             "actions" => {
                 for a in self
                     .automation
@@ -279,10 +284,10 @@ impl Session {
                         }
                         match entity {
                             "clips" => emit(
-                                json!({"track":t.id,"id":c.id,"uid":c.uid,"pattern":c.pattern,"start":c.start,"length":c.length,"notes":c.notes.len()}),
+                                json!({"track":t.id,"id":c.id,"uid":c.uid,"pattern":c.media.is_none().then_some(&c.pattern),"media":c.media,"media_id":c.media.as_ref().map(|m| &m.source),"start":c.start,"length":c.length,"notes":c.notes.len()}),
                             )?,
                             "patterns" => {
-                                if seen.insert(&c.pattern) {
+                                if c.media.is_none() && seen.insert(&c.pattern) {
                                     emit(json!({"id":c.pattern,"line":c.pattern_line}))?;
                                 }
                             }

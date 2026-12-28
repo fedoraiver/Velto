@@ -10,6 +10,7 @@ mod extensions;
 mod icon;
 mod keyboard;
 mod layout;
+mod media;
 mod midi_ports;
 mod panels;
 mod plugins;
@@ -50,6 +51,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/exports.zh-CN.json"),
             include_str!("../../assets/locales/panels.zh-CN.json"),
             include_str!("../../assets/locales/time-map.zh-CN.json"),
+            include_str!("../../assets/locales/media.zh-CN.json"),
             include_str!("../../assets/locales/midi-ports.zh-CN.json"),
             include_str!("../../assets/locales/plugins.zh-CN.json"),
             include_str!("../../assets/locales/devices.zh-CN.json"),
@@ -186,6 +188,7 @@ struct Studio {
     extensions: extensions::Extensions,
     tap: tap_tempo::Preview,
     time_map: Option<time_map::Editor>,
+    media: media::Browser,
     focus: Option<Panel>,
     views: Vec<Value>,
     settings: Preferences,
@@ -267,6 +270,7 @@ impl Studio {
                 Event::Offline(msg) => {
                     self.settings.plugins = Default::default();
                     self.settings.devices = Default::default();
+                    self.media = Default::default();
                     self.tap = Default::default();
                     self.settings.ports = Default::default();
                     self.extensions.clear_pending();
@@ -304,6 +308,9 @@ impl Studio {
                 }
                 Event::Response(op, reply) => {
                     self.settings.devices.receive(&op, &reply);
+                    if op == "check_media" && reply["ok"] == true {
+                        self.media.receive(&reply["result"]);
+                    }
                     if op == "edit_time_map" && reply["ok"] == true {
                         self.time_map = None;
                     }
@@ -700,7 +707,7 @@ impl Studio {
                             self.canvas.selected_note(doc, s),
                             sp,
                         ),
-                        Panel::Browser => panels::browser(ui, doc, s, zh, &t),
+                        Panel::Browser => panels::browser(ui, doc, s, zh, &t, &mut self.media),
                         Panel::Mixer => panels::mixer(ui, doc, s, zh, &t, sp),
                         Panel::Steps => steps::draw(ui, doc, s, zh, &t),
                         _ => None,

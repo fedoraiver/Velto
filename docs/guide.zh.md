@@ -120,6 +120,7 @@ finish
 | 插入位 | `insert input 64` 在推子前名为 `input` 的位置预留 64 帧延迟。插入位按文本顺序执行，先于两种发送取信号的位置。空插入位不加载效果器。 |
 | 片段 | 在轨道内写 `clip ID 小节:拍 音型ID [repeat 次数] [transpose 半音数] [uid 原轨道ID:原片段ID]`。次数为 1–256，包含首次播放。移调为 −127 至 127 半音。片段不能超过工程末尾，移调后音高必须仍在 MIDI 范围内。 |
 | 离线插件状态 | 顶层命令 `plugin_state instance plugin version component [controller]` 保存[不透明状态引用](plugin-history.zh.md)。移动工程时请保留同级的 `.velto-resources` 目录。引擎不会运行插件。 |
+| 媒体素材 | 在工程顶层声明 `media id "path" [duration_seconds]`，在轨道内写 `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip]`。可先引用后声明。 |
 | 文件尾 | 至少有一条轨道。最后一条命令为 `finish`。 |
 
 方括号表示可选参数。片段的 `repeat` 和 `transpose` 顺序任选，各自最多写一次。轨道 ID 和音型 ID 各自在工程内唯一，片段 ID 在所属轨道内唯一。可以先写轨道，后定义它引用的音型。
@@ -146,7 +147,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | --- | --- | --- |
 | `describe` | 无 | `version` 和 `tools` |
 | `get_context` | `fields?, window?, selection?` | 读取指定窗口或显式选区的不可变快照。 |
-| `query` | `entity, filter?, fields?, offset?, limit?` | 按页查询轨道、片段、已放置的音型、资源、音符、节点、参数、自动化点或已公开的动作。 |
+| `query` | `entity, filter?, fields?, offset?, limit?` | 按页查询轨道、素材引用、片段、已放置的音型、资源、音符、节点、参数、自动化点或已公开的动作。 |
 | `list_resources` | `filter?, offset?, limit?` | 列出工程资源、当前使用数、引用位置、内容版本和保护状态。 |
 | `reuse_resource` | `revision, id, version?, track?, start?, instance?` | 按从零起算的拍数放置音型，或恢复离线插件占位实例。操作可一步撤销。 |
 | `protect_resource` | `revision, id, protected` | 设置或取消持久保护，保留撤销和重做位置。 |
@@ -194,7 +195,9 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `sample_curve` | `address, beat?, note_id?` | 读取原生单位下的值、取值范围、位置和生效的实例。读取力度时用音符实例 ID。 |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | 新增、修改、复制或删除轨道。调整后的轨道位置从 0 起算。将输出设为 `@master` 可恢复直连主总线 |
 | `edit_routing` | `revision, track, kind, action, id?, target?, tap?, gain_db?, position?, latency_frames?` | 新增、修改或删除发送或插入位。每项修改都可以在事务中预览，也可以撤销。 |
-| `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?` | 新增、修改、复制、删除、裁剪或切分片段。通过 `target_track` 跨轨移动或复制。移调值为相对当前音高的半音数 |
+| `edit_media` | `revision, action, id, path?, duration_seconds?` | 新增或重新链接文件引用，也可删除未使用的引用。 |
+| `check_media` | `revision, id?` | 检查单个或全部引用的文件元数据。返回 `revision` 以及包含 `id` 和 `state` 的 `items`。 |
+| `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?, media_id?, offset_seconds?, duration_seconds?` | 新增、修改、复制、删除、裁剪或切分片段。通过 `target_track` 跨轨移动或复制。MIDI 片段以半音为单位移调。 |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | 在一个片段实例或共享音型中新增、修改、复制、删除或量化音符 |
 | `preview_transaction` | `revision, edits` | 校验整批修改，返回拟写入的 `source` 和 `project`，不保存 |
 | `transaction` | `revision, edits` | 整批保存，支持一次撤销 |
@@ -229,7 +232,8 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 
 如果文件头只有 `velto 1`，引擎会为本次打开的工程分配临时 ID。读取、预览和常规编辑都不会把 ID 写入文件。编辑和热重载期间临时 ID 保持不变，切换到其他工程或重启后再打开则会重新分配。要保留它，请选择**文件 → 保存工程 ID**，或用当前版本号调用 `persist_project_id`。撤销会移除新增的 ID，重做会恢复它。重复执行仍会检查冲突，且不会增加撤销记录。
 
-`new_project`、`new_from_template` 和 `save_copy` 都会写入新的工程 ID。副本会保留原有的轨道 ID、片段 UID 和音符 ID。跨工程保存这些对象的引用时，请同时记录工程 ID。在 Velto 外部复制文件会保留文本中已有的 ID。ID 不会授予权限。
+`new_project`、`new_from_template` 和 `save_copy` 都会写入新的工程 ID。副本会保留原有的轨道 ID、素材 ID、片段 UID 和音符 ID。保存素材引用时记录 `(project.id, media.id)`，保存片段实例引用时记录 `(project.id, clip.uid)`。重新链接会改变素材路径，两种身份均保持不变。删除引用、撤销编辑、清空历史或淘汰旧版本都会保留原文件。在 Velto 外部复制文件会保留文本中已有的 ID。ID 不会授予权限。
+
 
 ### 工程资源
 
@@ -378,9 +382,27 @@ if (-not $bus.ok) { throw $bus.error }
 - **对齐。** 插入位的 `position` 从 0 起算，默认追加到末尾。每个插入位可预留 0 至 16,384 帧，默认为 0。总线、侧链汇合点和主总线上的较短分支都会等待最晚到达的输入。调用 `get_context` 并指定 `fields:["graph"]`，可查看顺序、启用的连接、补偿帧数和总延迟帧数。脚本读取该计划需要 `graph.read`。
 - **限制。** 每条轨道最多容纳 16 条发送和 16 个插入位，全工程两类合计不超过 2,048 个。每条路径的延迟上限为 65,536 帧，整张图最多为延迟预留 2,097,152 个立体声帧。目标缺失、环路（含侧链）和越界编辑都会在保存前被拒绝。
 
+### 素材引用与媒体片段
+
+在四个文件头字段之后添加顶层声明 `media voice "takes/voice.mock" 12`。在轨道内写入 `media_clip intro 2:1 voice 1.5 3`，即可从第 2 小节开始放置素材的 [1.5, 4.5) 秒区间。可选的素材总时长（此处为 12 秒）约束所有实例。每条引用都有工程内唯一的 ID。各实例沿用 MIDI 片段的 ID 和可选 `uid` 规则。一个工程最多可有 4,096 条引用，各类片段合计最多 20,000 个。**媒体片段目前仅保存元数据，不发声。** 引擎不会解码、渲染、复制或修改所引用的文件。
+
+在**浏览器 → 媒体素材**中输入路径，或使用 Windows 文件选择器。**在播放头位置添加**会创建引用并将片段放到所选轨道上，这两项修改可一次撤销。如需在添加时指定素材区间，可在含有 `keys` 轨道且留有三秒空间的工程中，用当前版本号和以下 `edits` 提交 `transaction`。
+
+```json
+[
+  {"op":"edit_media","action":"add","id":"voice","path":"takes/voice.mock","duration_seconds":12},
+  {"op":"edit_clip","action":"add","track":"keys","media_id":"voice","start":4,"offset_seconds":1.5,"duration_seconds":3}
+]
+```
+
+- **时间。** 起点、切分点和裁剪范围按工程拍位指定。素材起点默认为零。新增、更新和复制时可指定正数 `duration_seconds`、拍数或小节数，三者选一。新增默认使用素材声明的剩余时长，未知时取一小节，最长到工程末尾。移动片段或编辑时间映射会保持素材秒数，重新计算片段占用的拍数。裁剪和切分按跨越速度渐变和拍号变化时实际经过的时间计算。片段必须位于工程内，且不能超出已声明的素材总时长。
+- **路径。** 使用本地绝对路径或相对于工程目录的路径。工程文本中可用正斜杠，反斜杠和引号需要转义。将副本或模板保存到其他目录时，相对引用会转换为绝对路径，失联文件也会保留引用。打开、预览和编辑工程时不会检查文件是否可用。
+- **恢复。** 点击**检查文件**或调用 `check_media` 刷新 `available`、`missing`、`not_file` 或 `inaccessible` 状态，不改变历史。可用表示常规文件存在。选中引用并修改路径，再点击**重新链接全部实例**，或调用 `edit_media` 并指定 `action: "relink"`。所有实例都会保留，未重新指定总时长时也会保留原值。请主动检查新路径。撤销可恢复原路径。只有未使用的引用才允许 `delete`。
+- **自动化。** 查询 `media` 获取素材引用，查询 `clips` 时按 `filter.media_id` 筛选实例。每个媒体片段都有 `media.source`、`media.offset_seconds` 和 `media.duration_seconds`。脚本需要 `project.read` 才能读取 `ctx.project.media`，编辑需要 `project.write`。单独调用 `velto.check_media` 需要 `media.read`、`project.read` 和 `actions.invoke`。已完成的任务包含 `media.items`。预览和事务中不能检查文件。
+
 ### 预览与提交一批修改
 
-在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。支持 `edit_note`、`edit_clip`、`edit_track`、`edit_routing`、`edit_time_map`、`persist_project_id`、`set_track`、`set_parameter`、`edit_automation`、`edit_curves` 和 `set_tempo`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
+在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。支持 `edit_note`、`edit_clip`、`edit_track`、`edit_routing`、`edit_media`、`edit_time_map`、`persist_project_id`、`set_track`、`set_parameter`、`edit_automation`、`edit_curves` 和 `set_tempo`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
 
 在示例副本中同时预览一次力度调整和一次声像调整。
 

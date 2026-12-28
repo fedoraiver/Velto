@@ -436,7 +436,9 @@ impl Session {
         if project.id != entry.info.project_id || project.id_persisted != entry.info.id_persisted {
             return Err(invalid("Backup project identity mismatch."));
         }
-        let copy = identity::independent(&text);
+        let relocated =
+            edit::copy_source(&project, &text, &entry.info.file, &path).map_err(invalid)?;
+        let copy = identity::independent(&relocated);
         files::write_new(&path, &copy, Some((&source_path(&root, id), &text)), || {
             entry.check_pool(&source_path(&root, id), &project, false)?;
             if self.recovery_path(name, &entry.info.file)? != path || entry.source(&root)? != text {

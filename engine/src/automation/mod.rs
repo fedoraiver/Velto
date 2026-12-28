@@ -4,6 +4,8 @@ mod events;
 mod input;
 mod keyboard;
 #[cfg(test)]
+mod media_tests;
+#[cfg(test)]
 mod performance_tests;
 mod registry;
 mod selection;
@@ -42,6 +44,7 @@ const PERMISSIONS: &[&str] = &[
     "templates.write",
     "backups.read",
     "files.write",
+    "media.read",
     "transport.read",
     "transport.write",
     "devices.read",
@@ -59,7 +62,7 @@ const PERMISSIONS: &[&str] = &[
 
 pub(super) fn capabilities() -> Value {
     json!({"version":1,"permissions":PERMISSIONS,"topics":TOPICS,"conditions":crate::model::conditions::KEYS,
-    "query":["tracks","clips","patterns","resources","notes","nodes","actions","parameters","automation","curve_sources","curve_instances","curve_points"],"scopes":["instance","pattern"],
+    "query":["tracks","media","clips","patterns","resources","notes","nodes","actions","parameters","automation","curve_sources","curve_instances","curve_points"],"scopes":["instance","pattern"],
     "selection":selection::FIELDS,"script_preview":true,
     "devices":{"list":"devices.read","configure":"devices.write","arm_and_monitor":"audio.input","requires_engine_opt_in":true},
     "keyboard":{"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind"],
@@ -365,6 +368,7 @@ impl Session {
         {
             ctx["project"]["tracks"] = json!(p.tracks);
             ctx["project"]["curves"] = json!(p.curves);
+            ctx["project"]["media"] = json!(p.media);
             ctx["project"]["parameters"] = Value::Array(context::parameters(p).collect());
         }
         if !has(&info, "ui.read") {
@@ -436,6 +440,7 @@ impl Session {
                             | "velto.save_template"
                             | "velto.new_from_template"
                             | "velto.recover_backup"
+                            | "velto.check_media"
                     )
                 )
             })
@@ -591,7 +596,7 @@ impl Session {
                             return Ok(());
                         }
                         "save_template" | "new_from_template" | "recover_backup"
-                        | "reuse_resource" | "protect_resource" => {
+                        | "check_media" | "reuse_resource" | "protect_resource" => {
                             if matches!(op, "reuse_resource" | "protect_resource")
                                 && (!has(&t.info, "actions.invoke") || t.status["preview"] == true)
                             {
@@ -615,7 +620,10 @@ impl Session {
                             request["revision"] = json!(revision);
                             let cmd = serde_json::from_value(request)
                                 .map_err(|e| invalid(e.to_string()))?;
-                            self.command_events(cmd, &t.cause)?;
+                            let reply = self.command_events(cmd, &t.cause)?;
+                            if op == "check_media" {
+                                t.status["media"] = reply;
+                            }
                             return Ok(());
                         }
                         "play" | "stop" | "pause" | "seek" | "loop" | "select"
@@ -646,9 +654,10 @@ impl Session {
                                     .map_err(|e| invalid(e.to_string()))?,
                             );
                         }
-                        "edit_note" | "edit_track" | "edit_routing" | "edit_clip"
-                        | "edit_time_map" | "set_tempo" | "set_track" | "set_parameter"
-                        | "edit_automation" | "edit_curves" | "persist_project_id"
+                        "edit_note" | "edit_track" | "edit_media" | "edit_routing"
+                        | "edit_clip" | "edit_time_map" | "set_tempo" | "set_track"
+                        | "set_parameter" | "edit_automation" | "edit_curves"
+                        | "persist_project_id"
                             if has(&t.info, "project.write") =>
                         {
                             edits.push(

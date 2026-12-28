@@ -1,0 +1,95 @@
+use super::{Edit, Text, quoted};
+use crate::{
+    api::{MediaAction, MediaEdit},
+    media,
+    model::{Project, media::Source},
+};
+use std::path::Path;
+
+// The path can contain // inside quotes. Only touch the quoted token, or
+// the whole declaration when a duration changes or a reference is removed.
+fn replace(text: &mut Text, source: &Source, path: Option<&str>, duration: Option<f64>) {
+    let line = source.line;
+    let row = text.lines[line];
+    let start = row.find('"').unwrap();
+    let end = start + quoted(&source.path).len();
+    let body_end = end + row[end..].split("//").next().unwrap().trim_end().len();
+    let mut updated = row.to_owned();
+    if let Some(path) = path {
+        if let Some(seconds) = duration
+            && Some(seconds) != source.duration_seconds
+        {
+            updated.replace_range(end..body_end, &format!(" {seconds}"));
+        }
+        if path != source.path {
+            updated.replace_range(start..end, &quoted(path));
+        }
+    } else if row[body_end..].contains("//") {
+        updated.replace_range(row.len() - row.trim_start().len()..body_end, "");
+    } else {
+        updated.clear();
+    }
+    text.patches.push((line..line + 1, updated));
+}
+
+pub fn media(project: &Project, source: &str, e: MediaEdit) -> Result<Edit, String> {
+    use MediaAction::*;
+    let mut text = Text::new(source, project);
+    let previous = project.media.iter().find(|m| m.id == e.id);
+    if !crate::format::identifier(&e.id) {
+        return Err("Expected a valid media identifier.".into());
+    }
+    if e.action == Delete {
+        if e.path.is_some() || e.duration_seconds.is_some() {
+            return Err("Delete accepts only a media ID.".into());
+        }
+        let old = previous.ok_or("Unknown media ID.")?;
+        if project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .any(|c| c.media.as_ref().is_some_and(|m| m.source == e.id))
+        {
+            return Err("Remove all placements before deleting a media reference.".into());
+        }
+        replace(&mut text, old, None, None);
+    } else {
+        let path = e.path.ok_or("Specify a media path.")?;
+        media::validate_path(&path)?;
+        if e.action == Add {
+            if previous.is_some() {
+                return Err("Media ID already exists.".into());
+            }
+            let seconds = e
+                .duration_seconds
+                .map_or(String::new(), |s| format!(" {s}"));
+            text.insert(
+                project.tracks[0].line,
+                format!("media {} {}{seconds}{}", e.id, quoted(&path), text.newline),
+            );
+        } else {
+            replace(
+                &mut text,
+                previous.ok_or("Unknown media ID.")?,
+                Some(&path),
+                e.duration_seconds,
+            );
+        }
+    }
+    Ok(text.finish(None))
+}
+
+pub fn copy_source(
+    project: &Project,
+    source: &str,
+    from: &Path,
+    to: &Path,
+) -> Result<String, String> {
+    let mut text = Text::new(source, project);
+    for m in &project.media {
+        if let Some(path) = media::for_copy(from, to, &m.path)? {
+            replace(&mut text, m, Some(&path), None);
+        }
+    }
+    Ok(text.finish(None).source)
+}
