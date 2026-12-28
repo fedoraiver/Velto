@@ -289,6 +289,7 @@ pub(super) fn serve(
     revision: &Value,
     request: scripts::events::Request,
 ) {
+    use super::super::curve_io;
     use scripts::events::ReadQuery;
     let doc = &session.doc;
     let events = &session.automation.events;
@@ -312,6 +313,21 @@ pub(super) fn serve(
                     ReadQuery::Curve(q) => super::super::curves::sample(p, doc.revision, q),
                     ReadQuery::Resources(q) => {
                         return session.list_resources(q.filter, q.offset, q.limit);
+                    }
+                    ReadQuery::Transform(q) => curve_io::transform(p, doc.revision, q),
+                    ReadQuery::Import(q) => {
+                        if matches!(q.input, crate::model::curve_io::Input::File { .. })
+                            && !has(info, "files.read")
+                        {
+                            return Err(denied());
+                        }
+                        return curve_io::import(p, doc.revision, doc.file.as_ref(), *q);
+                    }
+                    ReadQuery::Export(q) => {
+                        if q.path.is_some() {
+                            return Err(denied());
+                        }
+                        curve_io::export_text(p, doc.revision, &q)
                     }
                     ReadQuery::Events(_) => unreachable!(),
                 }

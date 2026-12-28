@@ -2,6 +2,8 @@
 mod automation;
 #[path = "session/backups.rs"]
 mod backups;
+#[path = "session/curve_io.rs"]
+mod curve_io;
 #[path = "session/curves.rs"]
 mod curves;
 #[path = "session/devices.rs"]
@@ -757,6 +759,13 @@ impl Session {
             SampleCurve(query) => {
                 return curves::sample(self.project()?, current, query).map_err(invalid);
             }
+            PreviewCurveTransform { transform } => {
+                return curve_io::transform(self.project()?, current, transform).map_err(invalid);
+            }
+            PreviewCurveImport(request) => {
+                return curve_io::import(self.project()?, current, &self.path, *request);
+            }
+            ExportCurve(request) => return self.export_curve(request),
             SetTrack {
                 revision,
                 track,

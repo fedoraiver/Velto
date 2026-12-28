@@ -1,6 +1,7 @@
 //! Scripts can request bounded reads on their private pipes. The control
 //! thread checks the permission for each method before returning data.
 use super::*;
+use crate::model::curve_io;
 use serde::Deserialize;
 use std::io::{BufRead, BufReader};
 use std::sync::mpsc::SyncSender;
@@ -30,6 +31,9 @@ pub enum ReadQuery {
     Events(Query),
     Time(crate::api::TimeQuery),
     Curve(crate::api::CurveQuery),
+    Transform(curve_io::Transform),
+    Import(Box<curve_io::Import>),
+    Export(curve_io::Export),
 }
 
 pub struct Request {
@@ -53,10 +57,18 @@ pub(super) fn exchange(
         if line.last() == Some(&b'\n') {
             line.pop();
         }
-        if line.len() > 4096 {
+        if line.len() > MAX_OUTPUT {
             return Ok(line);
         }
         let mut rpc: Value = serde_json::from_slice(&line)?;
+        if line.len() > 4096
+            && !matches!(
+                rpc["method"].as_str(),
+                Some("curve/transform" | "curve/import" | "curve/export")
+            )
+        {
+            return Ok(line);
+        }
         let query = match rpc["method"].as_str() {
             Some("resources/list") => {
                 ReadQuery::Resources(serde_json::from_value(rpc["params"].take())?)
@@ -64,6 +76,15 @@ pub(super) fn exchange(
             Some("events/read") => ReadQuery::Events(serde_json::from_value(rpc["params"].take())?),
             Some("time/convert") => ReadQuery::Time(serde_json::from_value(rpc["params"].take())?),
             Some("curve/sample") => ReadQuery::Curve(serde_json::from_value(rpc["params"].take())?),
+            Some("curve/transform") => {
+                ReadQuery::Transform(serde_json::from_value(rpc["params"].take())?)
+            }
+            Some("curve/import") => {
+                ReadQuery::Import(serde_json::from_value(rpc["params"].take())?)
+            }
+            Some("curve/export") => {
+                ReadQuery::Export(serde_json::from_value(rpc["params"].take())?)
+            }
             _ => return Ok(line),
         };
         if n == MAX_READS || rpc["jsonrpc"] != "2.0" || rpc["id"] != 2 {

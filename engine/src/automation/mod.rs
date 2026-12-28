@@ -44,6 +44,7 @@ const PERMISSIONS: &[&str] = &[
     "plugins.write",
     "templates.write",
     "backups.read",
+    "files.read",
     "files.write",
     "media.read",
     "transport.read",
@@ -622,6 +623,27 @@ impl Session {
                             if op == "set_audio_input" && self.capture.is_some() {
                                 self.automation.input_catalog = Some(t.catalog);
                             }
+                            return Ok(());
+                        }
+                        "export_curve" if target["kind"] == "builtin" => {
+                            if !["actions.invoke", "files.write", "project.read"]
+                                .iter()
+                                .all(|p| has(&t.info, p))
+                            {
+                                return Err(denied());
+                            }
+                            if t.status["preview"] == true
+                                || calls.len() != 1
+                                || !edits.is_empty()
+                                || !arguments["path"].is_string()
+                            {
+                                return Err(invalid(
+                                    "Run one curve file export separately from previews and edits.",
+                                ));
+                            }
+                            let request = serde_json::from_value(arguments.clone())
+                                .map_err(|e| invalid(e.to_string()))?;
+                            t.status["export_curve"] = self.export_curve(request)?;
                             return Ok(());
                         }
                         "save_template" | "new_from_template" | "recover_backup"

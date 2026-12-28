@@ -58,9 +58,10 @@ class Snapshot(Mapping):
 
 def _read(method, params):
     request = dict(jsonrpc="2.0", id=2, method=method, params=params)
-    wire = json.dumps(request, allow_nan=False).encode()
-    if len(wire) > 4096:
-        raise ValueError("Script query exceeds 4096 bytes")
+    wire = json.dumps(request, allow_nan=False, default=_snapshot_fields).encode()
+    limit = 1024 * 1024 if method in ("curve/import", "curve/export", "curve/transform") else 4096
+    if len(wire) > limit:
+        raise ValueError(f"Script query exceeds {limit} bytes")
     # Regular stdout is captured for logs during run().
     output = sys.__stdout__.buffer
     output.write(wire + b"\n")
@@ -69,6 +70,12 @@ def _read(method, params):
     if "error" in response:
         raise ValueError(response["error"]["message"])
     return Snapshot(response["result"])
+
+
+def _snapshot_fields(value):
+    if isinstance(value, Snapshot):
+        return dict(value)
+    raise TypeError("Expected a JSON value or snapshot")
 
 
 class Events(Snapshot):
@@ -328,6 +335,21 @@ class Context(Snapshot):
         if "project" not in self:
             raise PermissionError("Listing resources requires project.read and a valid project.")
         return _read("resources/list", {"filter": filter, "offset": offset, "limit": limit})
+
+    def preview_curve_transform(self, kind, points, **options):
+        """Quantize, resample or staircase native points without editing."""
+        return _read("curve/transform", dict(kind=kind, points=points, **options))
+
+    def preview_curve_import(self, input, *, options=None, targets=()):
+        """Prepare one batch of changes for tx.edit_curves on this revision."""
+        return _read("curve/import", dict(input=input, options=options or {}, targets=targets))
+
+    def export_curve(self, source, format="preset", *, path=None, interval=None):
+        """Return a text snapshot or queue one new file for successful job completion."""
+        fields = dict(source=source, format=format, interval=interval)
+        if path is None:
+            return _read("curve/export", fields)
+        self.actions.invoke("velto.export_curve", path=path, **fields)
 
     @contextmanager
     def transaction(self, label="Script edits"):

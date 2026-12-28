@@ -91,6 +91,9 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "edit_automation"
                 | "edit_curves"
                 | "sample_curve"
+                | "preview_curve_import"
+                | "preview_curve_transform"
+                | "export_curve"
                 | "undo"
                 | "redo"
                 | "validate"
@@ -152,7 +155,7 @@ pub(in crate::session) fn builtin() -> Catalog {
             "export_wav" | "queue_exports" | "cancel_export" | "retry_export" => {
                 ("File", "exports.write", "external")
             }
-            "new_project" | "open_project" | "save_copy" | "export_midi" => {
+            "new_project" | "open_project" | "save_copy" | "export_midi" | "export_curve" => {
                 ("File", "files.write", "external")
             }
             "set_settings" => ("Settings", "settings.write", "external"),
@@ -163,10 +166,11 @@ pub(in crate::session) fn builtin() -> Catalog {
         };
         let permissions = match op {
             "midi_recording" => vec![permission, "midi.write", "actions.invoke"],
-            "save_template" | "reuse_resource" | "protect_resource" => {
+            "save_template" | "export_curve" | "reuse_resource" | "protect_resource" => {
                 vec![permission, "project.read"]
             }
             "check_media" => vec![permission, "project.read", "actions.invoke"],
+            "preview_curve_import" => vec![permission, "files.read"],
             "new_from_template" => vec![permission, "templates.read"],
             "recover_backup" => vec![permission, "backups.read", "actions.invoke"],
             _ => vec![permission],

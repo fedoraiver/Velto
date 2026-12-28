@@ -1,5 +1,6 @@
 //! Wire data and a synchronous JSON client. No filesystem, audio or GUI dependency.
 pub mod conditions;
+pub mod curve_io;
 pub mod curves;
 pub mod devices;
 pub mod keyboard;
