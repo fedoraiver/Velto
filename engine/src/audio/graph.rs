@@ -252,6 +252,9 @@ impl Channel {
         self.input(frames);
         let main = &mut self.buffer[..frames];
         if let Some(midi) = &mut self.host_midi {
+            if midi.silent {
+                main.fill([0.; 2]);
+            }
             midi.finish()
         }
         for slot in &mut self.inserts {

@@ -87,7 +87,7 @@ struct Info {
     keys: Vec<Key>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Chain {
     track: String,
     devices: Vec<Device>,
@@ -122,7 +122,25 @@ struct Group {
     rate: u32,
     worker: ipc::Worker,
 }
+
+// Keep the compensation and source kind after killing a failed process.
+// This record owns no handle, mapping, editor binding or permission.
+struct Fallback {
+    generation: u64,
+    chain: Chain,
+    latency: usize,
+    instrument: bool,
+}
+
 impl Group {
+    fn fallback(&self) -> Option<Fallback> {
+        Some(Fallback {
+            generation: self.generation,
+            chain: self.chain.clone(),
+            latency: self.latency(),
+            instrument: self.worker.infos.first()?.instrument,
+        })
+    }
     fn latency(&self) -> usize {
         shared::LEAD
             + self
@@ -148,6 +166,7 @@ struct Approval {
 #[derive(Default)]
 pub(crate) struct Hosts {
     groups: Vec<Group>,
+    failed: Vec<Fallback>,
     approval: Option<Approval>,
     error: Option<String>,
     missed: u64,
@@ -164,7 +183,18 @@ impl Hosts {
             json!({"generation":g.generation,"track":g.chain.track,"instances":instances,"sample_rate":g.rate,
                 "latency_frames":g.latency(),"pipeline_frames":shared::LEAD,"misses":g.worker.map.misses.load(Ordering::Relaxed)})
         }).collect();
-        json!({"revision":revision,"available":available(),"hosts":hosts,"error":self.error,
+        let failed: Vec<_> = self
+            .failed
+            .iter()
+            .map(|f| {
+                json!({
+                    "generation":f.generation,"track":f.chain.track,"latency_frames":f.latency,
+                    "instances":f.chain.devices.iter().map(|d|&d.instance).collect::<Vec<_>>(),
+                    "fallback":if f.instrument {"silence"} else {"dry"}
+                })
+            })
+            .collect();
+        json!({"revision":revision,"available":available(),"hosts":hosts,"error":self.error,"failed":failed,
             "retired_misses":self.missed,"busy":self.busy()})
     }
     pub(crate) fn busy(&self) -> bool {
@@ -182,6 +212,7 @@ impl Hosts {
             self.approval = None
         }
         self.groups.retain(|g| g.chain.current(p, index));
+        self.failed.retain(|g| g.chain.current(p, index));
         self.validate_groups(p);
     }
 
@@ -191,7 +222,16 @@ impl Hosts {
         }
         // Recheck in admission order. A new sidechain or changed routing
         // budget must not revoke unrelated chains on other tracks.
-        for group in std::mem::take(&mut self.groups) {
+        let groups = std::mem::take(&mut self.groups);
+        if self.plan(p).is_err() {
+            // A later routing edit can exhaust the delay budget even after
+            // all live workers detach. Preserve instrument silence in place.
+            for failed in &mut self.failed {
+                failed.latency = 0;
+            }
+            self.error = Some("Routing changed. Retired VST3 latency was reset.".into());
+        }
+        for group in groups {
             self.groups.push(group);
             if let Err(e) = self.plan(p) {
                 self.groups.pop();
@@ -332,6 +372,11 @@ impl Hosts {
                 state,
             });
         }
+        if self.failed.iter().any(|f| {
+            f.chain.devices != devices && devices.iter().any(|d| f.chain.contains(&d.instance))
+        }) {
+            return Err("Stop the failed VST3 group before changing its isolation".into());
+        }
         Ok(Chain {
             track: track.id.clone(),
             devices,
@@ -413,10 +458,16 @@ impl Hosts {
             let starting = g.worker.infos.is_empty();
             match g.worker.poll() {
                 Ok(()) => {
+                    if starting && g.ready() {
+                        self.failed.retain(|f| f.chain != g.chain);
+                    }
                     changed |= starting && g.ready();
                     true
                 }
                 Err(e) => {
+                    if let Some(fallback) = g.fallback() {
+                        self.failed.push(fallback);
+                    }
                     self.error = Some(e);
                     self.missed = self
                         .missed
@@ -435,6 +486,15 @@ impl Hosts {
     pub(crate) fn stop(&mut self, id: &str, generation: Option<u64>) -> Result<(), String> {
         if generation.is_none() && self.approval.as_ref().is_some_and(|a| a.chain.contains(id)) {
             self.approval = None;
+            return Ok(());
+        }
+        if let Some(index) = self
+            .failed
+            .iter()
+            .position(|g| g.chain.contains(id) && generation.is_none_or(|n| n == g.generation))
+            && !self.groups.iter().any(|g| g.chain.contains(id))
+        {
+            self.failed.remove(index);
             return Ok(());
         }
         let index = self

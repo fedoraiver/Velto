@@ -39,6 +39,12 @@ impl Clock {
 impl Graph {
     pub(in super::super) fn attach(&mut self, mut plan: Plan, state: &Status) {
         for channel in &mut self.nodes.channels {
+            if plan.silent.contains(&channel.track) {
+                let mut midi = Midi::new();
+                midi.instrument = true;
+                midi.silent = true;
+                channel.host_midi = Some(Box::new(midi));
+            }
             for (i, slot) in channel.inserts.iter_mut().enumerate() {
                 if let Some(endpoint) = plan.endpoints.remove(&(channel.track, i)) {
                     let midi = channel
@@ -76,6 +82,7 @@ const VOICES: usize = MAX_VOICES + live::POLYPHONY;
 const _: () = assert!(VOICES <= NOTES / 2);
 pub(super) struct Midi {
     pub(super) instrument: bool,
+    pub(super) silent: bool,
     pub(super) overflow: bool,
     pub(super) count: usize,
     pub(super) events: [Event; NOTES],
@@ -88,6 +95,7 @@ impl Midi {
     fn new() -> Self {
         Self {
             instrument: false,
+            silent: false,
             overflow: false,
             count: 0,
             events: [Event::default(); NOTES],

@@ -6,24 +6,50 @@ use std::collections::BTreeMap;
 pub(crate) struct Plan {
     pub(crate) project: Project,
     pub(crate) endpoints: BTreeMap<(usize, usize), Endpoint>,
+    pub(crate) silent: Vec<usize>,
 }
 
 impl Hosts {
     pub(crate) fn reconcile_rate(&mut self, rate: u32) {
         let old = self.groups.len();
-        self.groups.retain(|group| group.rate == rate);
+        self.groups.retain(|group| {
+            if group.rate == rate {
+                return true;
+            }
+            if let Some(fallback) = group.fallback() {
+                self.failed.push(fallback)
+            }
+            false
+        });
         if self.groups.len() != old {
             self.error = Some("VST3 sample rate changed. Request another launch.".into());
         }
     }
 
     pub(super) fn plan(&self, p: &Project) -> Result<Option<Plan>, String> {
-        if !self.groups.iter().any(|g| g.ready()) {
+        if self.failed.is_empty() && !self.groups.iter().any(|g| !g.worker.infos.is_empty()) {
             return Ok(None);
         }
         let mut project = p.clone();
         let mut endpoints = BTreeMap::new();
-        for group in self.groups.iter().filter(|g| g.ready()) {
+        let mut silent = Vec::new();
+        for failed in &self.failed {
+            let Some(i) = project
+                .tracks
+                .iter()
+                .position(|t| t.id == failed.chain.track)
+            else {
+                continue;
+            };
+            for (n, d) in failed.chain.devices.iter().enumerate() {
+                project.tracks[i].inserts[d.position].latency_frames =
+                    if n == 0 { failed.latency } else { 0 };
+            }
+            if failed.instrument {
+                silent.push(i)
+            }
+        }
+        for group in self.groups.iter().filter(|g| !g.worker.infos.is_empty()) {
             let i = project
                 .tracks
                 .iter()
@@ -72,7 +98,11 @@ impl Hosts {
             );
         }
         project.routing().map_err(|(_, e)| e)?;
-        Ok(Some(Plan { project, endpoints }))
+        Ok(Some(Plan {
+            project,
+            endpoints,
+            silent,
+        }))
     }
 
     pub(crate) fn prepare(&self, p: &Project, rate: u32) -> Result<Option<Plan>, String> {
