@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 
-// Version 1. Every pointer is borrowed for one call in the worker process.
+// Version 2. Every pointer is borrowed for one call in the worker process.
 // The main thread owns instances and UI. Only process runs on the DSP thread.
 struct Note {
     uint32_t offset;
@@ -27,6 +27,7 @@ struct State {
     const uint8_t* data;
     uint32_t size;
 };
+using StateSink = int32_t (*)(void*, State, State);
 struct Api {
     uint32_t version, size, block_size, status_size;
     int32_t (*create)(const char*, const char*, uint32_t, State, State, void**);
@@ -36,5 +37,9 @@ struct Api {
     int32_t (*process)(void*, Block*);
     void (*release)(void*);
     void (*pump)();
+    // Capture mode 0 probes the initial state, 1 takes a completed edit and
+    // 2 checks the live preimage. The sink copies both borrowed streams.
+    int32_t (*capture)(void*, uint32_t, void*, StateSink);
+    int32_t (*restore)(void*, State, State);
 };
-static_assert(sizeof(Note)==12 && sizeof(Block)==4176 && sizeof(Status)==408 && sizeof(Api)==64);
+static_assert(sizeof(Note)==12 && sizeof(Block)==4176 && sizeof(Status)==408 && sizeof(Api)==80);

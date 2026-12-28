@@ -10,12 +10,17 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <thread>
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
 using Module = VST3::Hosting::Module;
 
 namespace {
+// Yield the message pump at the end of a gesture. A second queued gesture
+// must never overwrite the first before the control thread can inspect it.
+thread_local uint32_t pendingGestures{};
+
 // The UI producer can only publish bounded normalized values. State streams
 // never enter the parameter queue or the shared processing buffers.
 struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
@@ -24,6 +29,19 @@ struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
     std::atomic<uint32_t> head{}, tail{};
     std::atomic<bool> invalid{};
     ParameterChanges changes{128};
+    const std::thread::id owner = std::this_thread::get_id();
+    bool muted{true}, tracking{}, editing{}, changed{}, pending{};
+    Point latest{};
+
+    bool onOwner() {
+        if (std::this_thread::get_id() == owner) return true;
+        invalid = true;
+        return false;
+    }
+    tresult reject() {
+        invalid = true;
+        return kResultFalse;
+    }
 
     Handler() {
         // Allocate each input queue and its single offset-zero point here.
@@ -32,11 +50,32 @@ struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
             changes.addParameterData(i, index)->addPoint(0, 0., index);
         changes.clearQueue();
     }
-    tresult PLUGIN_API beginEdit(ParamID) override { return kResultOk; }
-    tresult PLUGIN_API endEdit(ParamID) override { return kResultOk; }
+    tresult PLUGIN_API beginEdit(ParamID id) override {
+        if (!onOwner()) return kResultFalse;
+        if (muted || !tracking) return kResultOk;
+        if (editing || pending) return reject();
+        latest.id = id;
+        editing = true;
+        changed = false;
+        return kResultOk;
+    }
+    tresult PLUGIN_API endEdit(ParamID id) override {
+        if (!onOwner()) return kResultFalse;
+        if (muted || !tracking) return kResultOk;
+        if (!editing || latest.id != id) return reject();
+        editing = false;
+        pending = changed;
+        if (pending) ++pendingGestures;
+        return kResultOk;
+    }
     tresult PLUGIN_API performEdit(ParamID id, ParamValue value) override {
+        if (!onOwner()) return kResultFalse;
+        if (muted) return kResultOk;
         auto pos = head.load();
-        if (!(value >= 0 && value <= 1) || pos - tail.load() >= 128) return kResultFalse;
+        if ((tracking && (!editing || latest.id != id)) || !(value >= 0 && value <= 1) || pos - tail.load() >= 128)
+            return reject();
+        latest.value = value;
+        changed = true;
         queue[pos % 128] = {id, value};
         head.store(pos + 1);
         return kResultOk;
@@ -61,8 +100,31 @@ struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
     }
 };
 
-bool equal(const MemoryStream& stream, State expected) {
-    return stream.getSize() == expected.size &&
+struct StateStream final : MemoryStream {
+    static constexpr int64 limit = 64 * 1024 * 1024;
+    bool failed{};
+    tresult PLUGIN_API write(void* data, int32 bytes, int32* written) override {
+        if (bytes < 0 || cursor < 0 || cursor > limit - bytes) {
+            failed = true;
+            return kInvalidArgument;
+        }
+        auto code = MemoryStream::write(data, bytes, written);
+        failed |= code != kResultOk || allocationError;
+        return code;
+    }
+    tresult PLUGIN_API seek(int64 offset, int32 mode, int64* result) override {
+        const auto base = mode == kIBSeekSet ? 0 : mode == kIBSeekCur ? cursor : size;
+        if ((mode != kIBSeekSet && mode != kIBSeekCur && mode != kIBSeekEnd)
+            || offset < -base || offset > limit - base) {
+            failed = true;
+            return kInvalidArgument;
+        }
+        return MemoryStream::seek(offset, mode, result);
+    }
+};
+
+bool equal(const StateStream& stream, State expected) {
+    return !stream.failed && stream.getSize() == expected.size &&
         (!expected.size || !std::memcmp(stream.getData(), expected.data, expected.size));
 }
 
@@ -86,7 +148,7 @@ struct Device {
         if (controller) controller->setComponentHandler(nullptr);
     }
 
-    bool restore(State main, State ui) {
+    bool restore(State main, State ui, const Handler::Point* point = nullptr) {
         if (!main.data) return !ui.data;
         // Feed private copies to the plugin. Readback compares against the
         // original input bytes even if the callee wrote into its stream.
@@ -98,6 +160,7 @@ struct Device {
         if (controller) {
             input.seek(0, IBStream::kIBSeekSet, nullptr);
             if (controller->setComponentState(&input) != kResultOk) return false;
+            if (point && controller->getParamNormalized(point->id) != point->value) return false;
         }
         if (ui.data) {
             MemoryStream state;
@@ -105,11 +168,49 @@ struct Device {
                 return false;
             state.seek(0, IBStream::kIBSeekSet, nullptr);
             if (controller->setState(&state) != kResultOk) return false;
-            MemoryStream readback;
+            StateStream readback;
             if (controller->getState(&readback) != kResultOk || !equal(readback, ui)) return false;
         }
-        MemoryStream readback;
-        return component->getState(&readback) == kResultOk && equal(readback, main);
+        StateStream readback;
+        return (!point || (controller && controller->getParamNormalized(point->id) == point->value))
+            && component->getState(&readback) == kResultOk && equal(readback, main);
+    }
+
+    // Serialize only on the worker's owning thread. The detached provider
+    // uses the already approved factory and never acquires a view or handler.
+    int32_t capture(uint32_t mode, void* context, StateSink sink) {
+        if (handler->invalid) return -1;
+        if (mode == 1 && !handler->pending) return 1;
+        if (handler->editing || (mode != 1 && handler->pending)) return -1;
+        StateStream main, ui;
+        if (component->getState(&main) != kResultOk) return -1;
+        const auto code = controller ? controller->getState(&ui) : kNotImplemented;
+        if (code != kResultOk && code != kNotImplemented) return -1;
+        if (main.failed || ui.failed || (code != kResultOk && ui.getSize())) return -1;
+        auto bytes = [](const MemoryStream& stream) {
+            static const uint8_t empty{};
+            auto data = reinterpret_cast<const uint8_t*>(stream.getData());
+            return State{stream.getSize() ? data : &empty, uint32_t(stream.getSize())};
+        };
+        const auto a = bytes(main), b = code == kResultOk ? bytes(ui) : State{};
+        if (mode != 2) {
+            Device probe;
+            probe.provider = std::make_unique<PlugProvider>(module->getFactory(), provider->getClassInfo());
+            if (!probe.provider->initialize()) return -1;
+            probe.component = probe.provider->getComponentPtr();
+            probe.controller = probe.provider->getControllerPtr();
+            if (!probe.component || probe.component == component ||
+                (controller && probe.controller == controller)) return -1;
+            const auto point = mode == 1 ? &handler->latest : nullptr;
+            if (point && (!controller || controller->getParamNormalized(point->id) != point->value))
+                return -1;
+            if (!probe.restore(a, b, point)) return -1;
+        }
+        if (handler->invalid || sink(context, a, b) != 0) return -1;
+        handler->tracking = true;
+        if (handler->pending) --pendingGestures;
+        handler->pending = false;
+        return 0;
     }
 
     int32_t init(const char* path, const char* cid, uint32_t hz, State main, State ui) {
@@ -250,12 +351,25 @@ int32_t inspect(void* ptr, Status* status) try {
     status->latency = d.latency;
     status->instrument = d.instrument;
     d.editor->inspect(*status);
+    if (!status->open) {
+        d.handler->muted = true;
+        if (d.handler->editing) return 9;
+    }
     return 0;
 } catch (...) { return -1; }
 int32_t editor(void* ptr, uint32_t op) try {
     auto& d = *static_cast<Device*>(ptr);
-    if (op == 1) return d.editor->open(d.controller) ? 0 : 10;
-    if (op == 2) { d.editor->close(); return 0; }
+    if (op == 1) {
+        if (!d.editor->open(d.controller)) return 10;
+        d.handler->muted = false;
+        return 0;
+    }
+    if (op == 2) {
+        d.editor->close();
+        d.handler->muted = true;
+        if (d.handler->editing) d.handler->invalid = true;
+        return 0;
+    }
     return op == 3 && d.editor->focus() ? 0 : 10;
 } catch (...) { return -1; }
 int32_t process(void* ptr, Block* block) try {
@@ -268,12 +382,27 @@ int32_t process(void* ptr, Block* block) try {
     return 0;
 } catch (...) { return -1; }
 void release(void* ptr) { delete static_cast<Device*>(ptr); }
-void pump() noexcept { Editor::pump(); }
+void pump() noexcept { Editor::pump(pendingGestures); }
+int32_t capture(void* ptr, uint32_t mode, void* context, StateSink sink) try {
+    return static_cast<Device*>(ptr)->capture(mode, context, sink);
+} catch (...) { return -1; }
+int32_t restore(void* ptr, State main, State ui) try {
+    auto& d = *static_cast<Device*>(ptr);
+    auto& h = *d.handler;
+    if (h.invalid || h.editing || h.pending) return -1;
+    const bool muted = h.muted;
+    h.muted = true;
+    // The worker has exclusive access. Discard points from the old revision.
+    h.tail.store(h.head.load());
+    if (!d.restore(main, ui) || h.invalid) return -1;
+    h.muted = muted;
+    return 0;
+} catch (...) { return -1; }
 }
 
 extern "C" __declspec(dllexport) const Api* velto_vst3_api() {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    static const Api api{1, sizeof(Api), sizeof(Block), sizeof(Status), create, inspect, editor,
-                         process, release, pump};
+    static const Api api{2, sizeof(Api), sizeof(Block), sizeof(Status), create, inspect, editor,
+                         process, release, pump, capture, restore};
     return &api;
 }

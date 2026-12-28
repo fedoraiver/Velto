@@ -23,6 +23,6 @@ public:
     void close();
     bool focus();
     void inspect(Status&);
-    static void pump();
+    static void pump(const uint32_t& pendingGestures);
     Steinberg::tresult PLUGIN_API resizeView(View*, Rect*) override;
 };

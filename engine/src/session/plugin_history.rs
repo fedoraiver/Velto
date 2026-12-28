@@ -194,6 +194,36 @@ impl Session {
         self.verify_source()
     }
 
+    pub(super) fn commit_host_gesture(
+        &mut self,
+        instance: &str,
+        reference: &StateRef,
+        state: Snapshot,
+    ) -> Outcome<()> {
+        self.check_plugin_revision(self.doc.revision)?;
+        if let Some(old) = self.plugins.index.get(instance) {
+            if old.version != reference.version || old.plugin != reference.plugin {
+                return Err(invalid("Incompatible VST3 state version."));
+            }
+            if self
+                .plugins
+                .active
+                .get(instance)
+                .is_some_and(|a| a.parameters().is_some())
+            {
+                self.restore_binding(instance, old, true)?;
+            }
+        }
+        self.write_plugin_state(
+            Target {
+                instance,
+                plugin: &reference.plugin,
+                version: reference.version,
+            },
+            state,
+        )
+    }
+
     pub(crate) fn plugin_snapshot(&self, revision: u64, target: Target<'_>) -> Outcome<Snapshot> {
         self.check_plugin_revision(revision)?;
         let reference = self

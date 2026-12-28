@@ -372,7 +372,7 @@ pub enum Command {
     )]
     ListPluginDevices {},
     #[schemars(
-        description = "Read session-only VST3 worker metadata, native and pipeline latency in frames, missed deadlines and faults. No loading, file scan or editor access."
+        description = "Read VST3 worker metadata, per-instance state_history and state_version, native and pipeline latency in frames, missed deadlines and faults. No loading, file scan or editor access."
     )]
     ListPluginHosts {},
     #[schemars(

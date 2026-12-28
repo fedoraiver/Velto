@@ -2,7 +2,7 @@
 
 English | [中文](plugin-history.zh.md)
 
-Moving a clip, editing an offline plugin and changing track gain share one undo order across clients. The [session](../engine/src/session.rs) retains up to 20 previous valid source texts. A plugin edit replaces a short reference in that text. Restarting preserves the current state on disk and starts a fresh history. This implementation uses simulated adapters only.
+Moving a clip, editing a plugin and changing track gain share one undo order across clients. The [session](../engine/src/session.rs) retains up to 20 previous valid source texts. A plugin edit replaces a short reference in that text. Restarting preserves the current state on disk and starts a fresh history.
 
 ## Devices in the Inspector
 
@@ -35,6 +35,14 @@ With a host connected, refresh **Plug-in devices**. The `editors` map in `list_p
 - `open` requests one local confirmation for the running module, class, fingerprint, instance and generation. A pending reply means the dialog was requested. Refresh to check the outcome. The engine rechecks the project and host before forwarding approval. A restart, changed revision, cancellation or lost host invalidates the request.
 - `focus` targets an open view. `close` cancels an outstanding approval or closes the view. The host owns the window, per-monitor scaling, size negotiation and teardown. No native handle crosses the API. None of these operations changes project history.
 - Native key forwarding remains disconnected pending an authenticated private desktop channel. Public results never carry keystrokes. The simulated route checks focus, text input, generation and sequence before resolving the current undo and redo bindings. The desktop's own text editors keep their local editing keys.
+
+## Saving native gestures
+
+Check the instance in `list_plugin_hosts`. With `state_history: "notified_gestures"`, a completed `beginEdit` / `performEdit` / `endEdit` sequence for one parameter can add one undo step. Intermediate values, an unchanged snapshot, playback and restoration add none. Check the new revision and the instance's preset in `list_plugin_devices` before stopping. An incomplete or unreported edit may be lost. A later whole-state capture may include unreported changes, but they have no separate undo step.
+
+The worker checks the final normalized value and both opaque streams on a detached instance. Serialization runs on the worker control thread. The engine checks the approved generation, placement, instance, state format, previous references and stream digests before saving through the same [resource pool](guide.md) as `edit_plugin_parameter`. Native state capture grants no new parameter access. Overlapping gestures, a processor that has yet to reflect the final value, or a failed readback can prevent a safe commit.
+
+For a running instance, undo and redo verify the live state before restoring the requested bytes with notifications suppressed. Undo of a first capture can restore the initial state kept by that worker. A failed live restore retires the affected group and keeps the saved project and history position. Check `list_plugin_hosts.error`, then retry the history step offline. Restarting requires new approval. No real plugin has been tested. The [silent worker tests](../engine/src/session/plugin_host/state_tests.rs) use a private fixture with the native loader and processing thread excluded.
 
 ## References and recovery
 

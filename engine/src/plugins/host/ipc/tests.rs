@@ -85,6 +85,7 @@ fn worker_exit_and_stale_generation_cannot_complete_an_idle_call() {
     let reply = Ok(Response {
         infos: vec![Info::default()],
         accepted: true,
+        gesture: None,
     });
     assert!(worker.accept((stale, reply)).is_err());
     assert!(worker.wait().is_err());
@@ -112,4 +113,55 @@ fn reject_invalid_frame_lengths_and_snapshot_bytes_before_loading() {
         state
     );
     assert!(read_snapshot(&mut &[1, 2, 4][..], &reference).is_err());
+}
+
+#[test]
+fn worker_metadata_cannot_approve_a_state_edit() {
+    let (_dir, mut worker) = start();
+    worker.infos[0].editor_open = true;
+    let state = Snapshot {
+        component: vec![1],
+        controller: None,
+    };
+    let reply = Ok(Response {
+        infos: worker.infos.clone(),
+        accepted: true,
+        gesture: Some(Gesture {
+            index: 0,
+            instance: "fx".into(),
+            before: None,
+            after: StateRef::capture("fixture", 1, &state).unwrap(),
+            state: Some(state),
+        }),
+    });
+    worker.send(Call::Idle, DEADLINE).unwrap();
+    assert!(worker.accept((worker.token.clone(), reply)).is_err());
+    assert!(worker.gesture.is_none());
+}
+
+#[test]
+fn binary_gesture_round_trips_beyond_the_control_frame_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::beside(&dir.path().join("silent.velto"));
+    let mut d = device("fx");
+    let mut original = Snapshot {
+        component: vec![0x7e; LIMIT + 1],
+        controller: Some(vec![0, 0xff, 0x80]),
+    };
+    let key = StateRef::capture(&format!("vst3_{}", d.class_id), 1, &original).unwrap();
+    key.save(&store, &original).unwrap();
+    d.state = Some(key.clone());
+    let mut worker = Worker::start(7, 48000, &[d], store).unwrap();
+    assert!(worker.wait().unwrap());
+    for action in ["open", "move", "end"] {
+        assert!(worker.editor(0, action).unwrap());
+    }
+    let edit = worker.gesture.take().unwrap();
+    original.component[0] += 1;
+    assert_eq!(edit.before, Some(key));
+    assert!(edit.state.as_ref() == Some(&original));
+    assert_eq!(
+        edit.after,
+        StateRef::capture(&edit.after.plugin, 1, &original).unwrap()
+    );
 }

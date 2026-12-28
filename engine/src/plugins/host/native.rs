@@ -51,6 +51,7 @@ impl State {
 }
 
 type Handle = *mut c_void;
+type Sink = unsafe extern "C" fn(Handle, State, State) -> i32;
 #[repr(C)]
 struct Api {
     version: u32,
@@ -64,8 +65,30 @@ struct Api {
     process: unsafe extern "C" fn(Handle, *mut Block) -> i32,
     release: unsafe extern "C" fn(Handle),
     pump: unsafe extern "C" fn(),
+    capture: unsafe extern "C" fn(Handle, u32, Handle, Sink) -> i32,
+    restore: unsafe extern "C" fn(Handle, State, State) -> i32,
 }
-const _: () = assert!(size_of::<Status>() == 408 && size_of::<Api>() == 64);
+const _: () = assert!(size_of::<Status>() == 408 && size_of::<Api>() == 80);
+
+unsafe extern "C" fn copy_state(context: Handle, component: State, controller: State) -> i32 {
+    if component.data.is_null()
+        || component.size > 64 * 1024 * 1024
+        || controller.size > 64 * 1024 * 1024
+        || (controller.data.is_null() && controller.size != 0)
+    {
+        return -1;
+    }
+    // SAFETY: the bridge lends both spans to this synchronous sink. capture
+    // owns the destination for the duration of the call, including empty spans.
+    unsafe {
+        let copy = |s: State| std::slice::from_raw_parts(s.data, s.size as usize).to_vec();
+        *context.cast::<Option<Snapshot>>() = Some(Snapshot {
+            component: copy(component),
+            controller: (!controller.data.is_null()).then(|| copy(controller)),
+        });
+    }
+    0
+}
 
 pub(super) struct Bridge(&'static Api);
 
@@ -88,7 +111,7 @@ impl Bridge {
             let get: unsafe extern "C" fn() -> *const Api = std::mem::transmute(symbol);
             let ptr = get();
             if ptr.is_null()
-                || (*ptr).version != 1
+                || (*ptr).version != 2
                 || (*ptr).size as usize != size_of::<Api>()
                 || (*ptr).block_size as usize != size_of::<Block>()
                 || (*ptr).status_size as usize != size_of::<Status>()
@@ -151,6 +174,31 @@ pub(super) struct Instance {
     seq: u64,
 }
 impl Instance {
+    pub(super) fn capture(&self, mode: u32) -> Result<Option<Snapshot>, String> {
+        let mut state: Option<Snapshot> = None;
+        // SAFETY: the owning worker thread keeps the handle and output live.
+        let result =
+            unsafe { (self.api.capture)(self.ptr, mode, (&raw mut state).cast(), copy_state) };
+        match result {
+            0 if state.is_some() => Ok(state),
+            1 if mode == 1 => Ok(None),
+            _ => Err("VST3 state capture or detached readback failed".into()),
+        }
+    }
+    pub(super) fn restore(&self, state: &Snapshot) -> Result<(), String> {
+        // SAFETY: the control owner excludes processing and lends both spans.
+        if unsafe {
+            (self.api.restore)(
+                self.ptr,
+                State::of(Some(&state.component)),
+                State::of(state.controller.as_ref()),
+            )
+        } != 0
+        {
+            return Err("VST3 state restoration failed".into());
+        }
+        Ok(())
+    }
     pub(super) fn inspect(&mut self) -> Result<Info, String> {
         let mut s = Status::default();
         // SAFETY: this UI-thread handle remains owned by self.
@@ -179,6 +227,7 @@ impl Instance {
             editor_focused: s.focused != 0,
             text_input: s.text != 0,
             keys,
+            history: false,
         })
     }
     pub(super) fn editor(&self, action: &str) -> bool {

@@ -1,6 +1,6 @@
 //! Private, length-delimited control pipe. One outstanding call per endpoint.
 //! The bounded reply deadline covers writes as well as reads.
-use super::{Device, Info, shared::Mapping};
+use super::{Device, Gesture, Info, shared::Mapping, worker::Binding};
 use crate::plugin_state::{Snapshot, StateRef, resources::Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const LIMIT: usize = 1024 * 1024;
 const START: Duration = Duration::from_secs(12);
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -38,6 +38,12 @@ enum Call {
         index: usize,
         action: String,
     },
+    Restore {
+        index: usize,
+        instance: String,
+        before: Option<StateRef>,
+        after: Option<StateRef>,
+    },
     Stop,
     #[cfg(test)]
     Stall,
@@ -49,6 +55,7 @@ enum Call {
 struct Response {
     infos: Vec<Info>,
     accepted: bool,
+    gesture: Option<Gesture>,
 }
 type Reply = Result<Response, String>;
 type Wire = (Token, Reply);
@@ -92,6 +99,14 @@ fn read_snapshot(r: &mut impl Read, reference: &StateRef) -> io::Result<Snapshot
     Ok(state)
 }
 
+fn write_snapshot(w: &mut impl Write, state: &Snapshot) -> io::Result<()> {
+    w.write_all(&state.component)?;
+    if let Some(controller) = &state.controller {
+        w.write_all(controller)?;
+    }
+    w.flush()
+}
+
 fn transfer(
     mut w: impl Write,
     mut r: impl Read,
@@ -119,19 +134,29 @@ fn transfer(
         if let Call::Start { devices, .. } = &call {
             for device in devices {
                 if let Some(reference) = &device.state {
-                    let state = reference.load(&store)?;
-                    w.write_all(&state.component)?;
-                    if let Some(bytes) = state.controller {
-                        w.write_all(&bytes)?
-                    }
+                    write_snapshot(&mut w, &reference.load(&store)?)?;
                 }
             }
-            w.flush()?;
+        } else if let Call::Restore {
+            after: Some(reference),
+            ..
+        } = &call
+        {
+            write_snapshot(&mut w, &reference.load(&store)?)?;
         }
         if matches!(call, Call::Stop) {
             break;
         }
-        let response = read_frame(&mut r)?;
+        let mut response: Wire = read_frame(&mut r)?;
+        if response.0 != token {
+            return Err(io::Error::other("Unexpected VST3 response token"));
+        }
+        if let Ok(Response {
+            gesture: Some(g), ..
+        }) = &mut response.1
+        {
+            g.state = Some(read_snapshot(&mut r, &g.after)?);
+        }
         if outgoing.send(response).is_err() {
             break;
         }
@@ -146,6 +171,8 @@ pub(super) struct Worker {
     token: Token,
     pub(super) map: Arc<Mapping>,
     pub(super) infos: Vec<Info>,
+    pub(super) gesture: Option<Gesture>,
+    approved_views: Vec<bool>,
     count: usize,
     deadline: Option<Instant>,
     next: Instant,
@@ -194,6 +221,8 @@ impl Worker {
             token,
             map,
             infos: vec![],
+            gesture: None,
+            approved_views: vec![false; devices.len()],
             count: devices.len(),
             deadline: None,
             next: Instant::now(),
@@ -232,6 +261,7 @@ impl Worker {
         let Response {
             mut infos,
             accepted,
+            gesture,
         } = result?;
         if infos.len() != self.count
             || infos.iter().enumerate().any(|(i, s)| {
@@ -244,6 +274,22 @@ impl Worker {
             })
         {
             return Err("Invalid or changed VST3 chain configuration".into());
+        }
+        if let Some(g) = gesture {
+            if self.gesture.is_some()
+                || g.state.is_none()
+                || self.approved_views.get(g.index) != Some(&true)
+                || !self
+                    .infos
+                    .get(g.index)
+                    .is_some_and(|i| i.history && i.editor_open)
+            {
+                return Err("Unapproved or overlapping VST3 state change".into());
+            }
+            self.gesture = Some(g);
+        }
+        for (approved, info) in self.approved_views.iter_mut().zip(&infos) {
+            *approved &= info.editor_open;
         }
         for (old, new) in self.infos.iter_mut().zip(&mut infos) {
             if !new.editor_open {
@@ -285,7 +331,7 @@ impl Worker {
             }
         } else if self.child.try_wait().map_err(|e| e.to_string())?.is_some() {
             return Err("VST3 worker exited unexpectedly".into());
-        } else if Instant::now() >= self.next {
+        } else if self.gesture.is_none() && Instant::now() >= self.next {
             self.send(Call::Idle, DEADLINE)?
         }
         Ok(())
@@ -302,7 +348,38 @@ impl Worker {
             },
             DEADLINE,
         )?;
-        self.wait()
+        let accepted = self.wait()?;
+        if accepted && action == "open" && self.infos.get(index).is_some_and(|s| s.editor_open) {
+            self.approved_views[index] = true;
+        }
+        Ok(accepted)
+    }
+
+    pub(super) fn restore(
+        &mut self,
+        index: usize,
+        device: &Device,
+        after: Option<&StateRef>,
+    ) -> Result<(), String> {
+        if self.deadline.is_some() {
+            self.wait()?;
+        }
+        if self.gesture.is_some() {
+            return Err("Uncommitted VST3 gesture during restore".into());
+        }
+        self.send(
+            Call::Restore {
+                index,
+                instance: device.instance.clone(),
+                before: device.state.clone(),
+                after: after.cloned(),
+            },
+            DEADLINE,
+        )?;
+        if !self.wait()? || self.gesture.is_some() || !self.map.healthy() {
+            return Err("VST3 state restore was rejected".into());
+        }
+        Ok(())
     }
 }
 
@@ -379,10 +456,26 @@ fn serve() -> io::Result<()> {
         Ok(r) => r,
         Err(e) => return write_frame(&mut output, &(token, Reply::Err(e))),
     };
+    let mut bindings = match Binding::probe(&mut rack, &devices) {
+        Ok(b) => b,
+        Err(e) => return write_frame(&mut output, &(token, Reply::Err(e))),
+    };
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
         while let Ok(message) = read_frame::<(Token, Call)>(&mut input) {
-            if tx.send(message).is_err() {
+            let state = if let Call::Restore {
+                after: Some(reference),
+                ..
+            } = &message.1
+            {
+                let Ok(state) = read_snapshot(&mut input, reference) else {
+                    break;
+                };
+                Some(state)
+            } else {
+                None
+            };
+            if tx.send((message, state)).is_err() {
                 break;
             }
         }
@@ -391,34 +484,69 @@ fn serve() -> io::Result<()> {
     let generation = token.generation;
     #[cfg(not(test))]
     let mut processors = rack.processors();
+    // Only the worker may defer consuming blocks during state I/O. The
+    // engine callback sees the same bounded, nonblocking queues as before.
+    let exclusive = std::sync::Mutex::new(());
     thread::scope(|scope| {
         #[cfg(test)]
         let _ = scope;
         #[cfg(not(test))]
         {
             let running = map.clone();
+            let gate = &exclusive;
             scope.spawn(move || {
                 while running.healthy() {
-                    if !running.consume(generation, |b| processors.iter_mut().all(|p| p.process(b)))
-                    {
+                    if !gate.try_lock().is_ok_and(|_guard| {
+                        running.consume(generation, |b| processors.iter_mut().all(|p| p.process(b)))
+                    }) {
                         thread::sleep(Duration::from_micros(150));
                     }
                 }
-                for processor in &mut processors {
-                    processor.stop()
+                // A revoked mapping may end the loop while the owner is
+                // still inside getState or setState. Serialize teardown too.
+                if let Ok(_guard) = gate.lock() {
+                    for processor in &mut processors {
+                        processor.stop()
+                    }
                 }
             });
         }
         let result = (|| {
             let mut accepted = true;
+            let mut observe = false;
             loop {
-                let reply = rack.inspect().map(|infos| Response { infos, accepted });
+                let reply = rack.inspect().and_then(|mut infos| {
+                    for (info, binding) in infos.iter_mut().zip(&bindings) {
+                        info.history = binding.enabled;
+                    }
+                    let mut gesture = None;
+                    if observe {
+                        let _guard = exclusive.lock().map_err(|_| "VST3 processor failed")?;
+                        for (index, binding) in bindings.iter_mut().enumerate() {
+                            gesture = binding.gesture(&mut rack, index)?;
+                            if gesture.is_some() {
+                                break;
+                            }
+                        }
+                    }
+                    Ok(Response {
+                        infos,
+                        accepted,
+                        gesture,
+                    })
+                });
                 write_frame(&mut output, &(&token, &reply))?;
+                if let Ok(Response {
+                    gesture: Some(g), ..
+                }) = &reply
+                {
+                    write_snapshot(&mut output, g.state.as_ref().unwrap())?;
+                }
                 if reply.is_err() {
                     return Ok(());
                 }
                 token.seq += 1;
-                let (request, call) = loop {
+                let ((request, call), state) = loop {
                     rack.pump();
                     match rx.recv_timeout(Duration::from_millis(5)) {
                         Ok(pair) => break pair,
@@ -433,9 +561,30 @@ fn serve() -> io::Result<()> {
                 if request != token {
                     return Err(io::Error::other("Invalid VST3 control sequence"));
                 }
+                observe = !matches!(call, Call::Restore { .. });
                 accepted = match call {
                     Call::Idle => true,
                     Call::Editor { index, action } => rack.editor(index, &action),
+                    Call::Restore {
+                        index,
+                        instance,
+                        before,
+                        after,
+                    } => {
+                        let _guard = exclusive
+                            .lock()
+                            .map_err(|_| io::Error::other("VST3 processor failed"))?;
+                        let outcome = bindings
+                            .get_mut(index)
+                            .ok_or_else(|| "Unknown VST3 instance".to_string())
+                            .and_then(|b| {
+                                b.restore(&mut rack, index, &instance, before, after, state)
+                            });
+                        if let Err(e) = outcome {
+                            return write_frame(&mut output, &(token, Reply::Err(e)));
+                        }
+                        true
+                    }
                     Call::Stop => return Ok(()),
                     Call::Start { .. } => return Err(io::Error::other("Duplicate VST3 start")),
                     #[cfg(test)]
