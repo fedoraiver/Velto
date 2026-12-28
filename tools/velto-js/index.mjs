@@ -175,6 +175,10 @@ class Client {
     return this.#request("check_media", { revision, id });
   }
 
+  prepareMedia(revision, options) {
+    return this.#request("prepare_media", { ...options, revision });
+  }
+
   editMedia(revision, options) {
     return this.#request("edit_media", { ...options, revision });
   }

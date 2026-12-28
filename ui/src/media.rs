@@ -1,15 +1,46 @@
 //! Reference management and non-destructive placement edits. Only the engine checks files.
 mod edit;
 mod inspector;
+mod preparation;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) use edit::{Editor, Target, output_seconds};
+pub(crate) use preparation::Preparation;
 
 use crate::tr;
 use egui::*;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use velto_protocol::{Document, Project, Status};
+use velto_protocol::{Document, Project, Status, media::Source};
+
+#[cfg(windows)]
+fn browse(ui: &mut Ui, doc: &Document, path: &mut String, zh: bool) {
+    if ui.small_button(tr(zh, "Browse…")).clicked()
+        && let Some(file) = rfd::FileDialog::new().pick_file()
+    {
+        let project = std::path::Path::new(doc.file.strip_prefix(r"\\?\").unwrap_or(&doc.file));
+        let relative = project
+            .parent()
+            .and_then(|base| file.strip_prefix(base).ok());
+        *path = relative
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+    }
+}
+
+fn relink(ui: &mut Ui, doc: &Document, source: &Source, path: &str, zh: bool) -> Option<Value> {
+    let changed = path != source.path && !path.trim().is_empty();
+    ui.add_enabled(
+        doc.error.is_none() && changed,
+        Button::new(tr(zh, "Relink all uses")),
+    )
+    .clicked()
+    .then(|| {
+        json!({"op":"edit_media","action":"relink","id":source.id,
+            "path":path,"revision":doc.revision})
+    })
+}
 
 #[derive(Default)]
 pub(super) struct Browser {
@@ -102,6 +133,7 @@ impl Browser {
         doc: &Document,
         status: &Status,
         zh: bool,
+        preparation: &mut Preparation,
     ) -> Option<Value> {
         let p = doc.project.as_ref()?;
         let text = |key| tr(zh, key);
@@ -167,13 +199,7 @@ impl Browser {
             }
             ui.horizontal_wrapped(|ui| {
                 #[cfg(windows)]
-                if ui.small_button(text("Browse…")).clicked()
-                    && let Some(path) = rfd::FileDialog::new().pick_file()
-                {
-                    let file = std::path::Path::new(doc.file.strip_prefix(r"\\?\").unwrap_or(&doc.file));
-                    let relative = file.parent().and_then(|base| path.strip_prefix(base).ok());
-                    self.path = relative.unwrap_or(&path).to_string_lossy().replace('\\', "/");
-                }
+                browse(ui, doc, &mut self.path, zh);
                 if !p.media.is_empty() && ui.small_button(text("Check files")).clicked() {
                     request = Some(json!({"op":"check_media","revision":doc.revision}));
                 }
@@ -182,12 +208,15 @@ impl Browser {
             if unavailable != 0 {
                 ui.colored_label(ui.visuals().warn_fg_color, format!("{} · {unavailable}",text("Unavailable")));
             }
+            if let Some(source) = selected && self.path == source.path
+                && let Some(cmd) = preparation.source(ui,doc,source,zh) {
+                request = Some(cmd);
+            }
             ui.horizontal_wrapped(|ui| {
                 if let Some(source) = selected {
                     if self.path != source.path {
-                        if ui.add_enabled(doc.error.is_none() && !self.path.trim().is_empty(), Button::new(text("Relink all uses"))).clicked() {
-                            request = Some(json!({"op":"edit_media","action":"relink","id":source.id,
-                                "path":self.path,"revision":doc.revision}));
+                        if let Some(cmd) = relink(ui,doc,source,&self.path,zh) {
+                            request = Some(cmd);
                         }
                         if ui.small_button(text("Cancel")).clicked() {
                             self.path.clone_from(&source.path);
@@ -201,7 +230,7 @@ impl Browser {
                 }
                 let label = if selected.is_some() { "Place at playhead" } else { "Add at playhead" };
                 if ui.add_enabled(doc.error.is_none() && !self.path.trim().is_empty() && status.track.is_some() && status.beat < p.beats(),
-                    Button::new(text(label))).on_hover_text(text("Place a silent media clip on the selected track")).clicked() {
+                    Button::new(text(label))).on_hover_text(text("Place a media clip on the selected track")).clicked() {
                     request = self.request(p,status);
                 }
                 if selected.is_none() && !self.path.is_empty() && ui.small_button(text("Cancel")).clicked() {

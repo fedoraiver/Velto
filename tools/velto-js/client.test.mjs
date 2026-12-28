@@ -70,6 +70,53 @@ test("invalid local inputs cannot change the endpoint, operation or revision gua
   client.close();
 });
 
+test("media preparation uses the declared path and keeps session and clip state separate", async t => {
+  const { client, socket } = await socketFixture(t);
+  const source = { id: "voice", path: "takes/./Lead Part.mock", prepared: false };
+  const fingerprint = "a9".repeat(32);
+  const exchange = async (promise, request, result) => {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(socket.sent.shift(), request);
+    socket.reply(JSON.stringify({ ok: true, result }));
+    assert.deepEqual(await promise, result);
+    return promise;
+  };
+  const catalog = await exchange(client.describe(), { op: "describe" }, { tools: [{ name: "prepare_media" }] });
+  assert.ok(catalog.tools.some(tool => tool.name === "prepare_media"));
+  const fields = ["id", "path", "prepared"];
+  const { revision, items: [row] } = await exchange(client.query("media", { fields }),
+    { op: "query", entity: "media", fields }, { revision: 7, items: [source] });
+  const load = { action: "load", id: row.id, path: row.path, fingerprint };
+  const result = { revision, id: source.id, prepared: true, frames: 120, sample_rate: 48000, fingerprint };
+  await exchange(client.prepareMedia(revision, { ...load, revision: 99 }),
+    { op: "prepare_media", ...load, revision }, result);
+  assert.equal(row.prepared, false);
+  const columns = ["uid", "unsupported_processing"];
+  await exchange(client.query("clips", { fields: columns }), { op: "query", entity: "clips", fields: columns },
+    { revision, items: [
+      { uid: "lead:take", unsupported_processing: ["pitch_shift", "time_stretch", "warp"] },
+      { uid: "double:take", unsupported_processing: [] },
+      { uid: "keys:notes", unsupported_processing: null },
+    ] });
+  const unload = { action: "unload", id: source.id };
+  await exchange(client.prepareMedia(revision, unload),
+    { op: "prepare_media", ...unload, revision }, { revision, id: source.id, prepared: false });
+  assert.deepEqual(socket.sent, []);
+  client.close();
+});
+
+test("media preparation propagates denials without retrying or changing authority", async t => {
+  const { client, socket } = await socketFixture(t);
+  const load = { action: "load", id: "take", path: "outside.mock" };
+  await assert.rejects(client.prepareMedia(3, { ...load, op: "edit_media" }), TypeError);
+  const denied = client.prepareMedia(3, load);
+  await Promise.resolve();
+  socket.reply(JSON.stringify({ ok: false, code: "denied", error: "Directory not authorized", revision: 3 }));
+  await assert.rejects(denied, { code: "denied", message: "Directory not authorized", revision: 3 });
+  assert.deepEqual(socket.sent, [{ op: "prepare_media", revision: 3, ...load }]);
+  client.close();
+});
+
 test("media commands keep the outer revision, frame units and parameter timestamp", async t => {
   const { client, socket } = await socketFixture(t);
   const source = { action: "add", id: "voice", path: "voice.mock", sample_rate: 48000, frames: 96000 };

@@ -158,11 +158,19 @@ impl eframe::App for Application {
         self.remote
             .publish(&s.views[..s.views.len().min(MAX_SYNC_VIEWS)]);
         if s.offline.is_none() {
-            if let Some(cmd) = request
-                && let Err(e) = self.remote.send(cmd)
+            if let Some(cmd) = request {
+                let preparing = cmd["op"] == "prepare_media";
+                if let Err(e) = self.remote.send(cmd) {
+                    s.resources.cancel_review();
+                    s.fail(e);
+                } else if preparing {
+                    s.preparation.busy = true;
+                }
+            }
+            if let Some(cmd) = s.preparation.take_request()
+                && let Err(e) = self.remote.media_query(cmd)
             {
-                s.resources.cancel_review();
-                s.fail(e);
+                s.preparation.receive(&json!({"ok":false,"error":e}));
             }
             s.midi_frame(ui.ctx(), &self.remote);
             if let Some((ticket, cmd)) = s.curves.take_transfer_request()
@@ -205,6 +213,7 @@ struct Studio {
     tap: tap_tempo::Preview,
     time_map: Option<time_map::Editor>,
     media: media::Browser,
+    preparation: media::Preparation,
     clip_editor: media::Editor,
     resources: resources::Manager,
     focus: Option<Panel>,
@@ -256,6 +265,7 @@ impl Studio {
                     recent,
                 } => {
                     if let Some(tools) = tools {
+                        self.preparation = media::Preparation::from_catalog(&tools);
                         self.palette.tools = tools;
                     }
                     self.settings.zh = zh;
@@ -295,6 +305,7 @@ impl Studio {
                     self.settings.plugins = Default::default();
                     self.settings.devices = Default::default();
                     self.media = Default::default();
+                    self.preparation = Default::default();
                     self.clip_editor.cancel();
                     self.controller = Default::default();
                     self.settings.learn.cancel();
@@ -343,7 +354,11 @@ impl Studio {
                 Event::Resources(ticket, reply) => self.resources.receive(ticket, reply),
                 Event::CurveTransfer(ticket, reply) => self.curves.transfer_response(ticket, reply),
                 Event::MediaPreview(ticket, reply) => self.clip_editor.receive(ticket, reply),
+                Event::MediaQuery(reply) => self.preparation.receive(&reply),
                 Event::Response(op, reply) => {
+                    if op == "prepare_media" {
+                        self.preparation.completed(&reply);
+                    }
                     if op == "edit_curves" && reply["ok"] != true {
                         self.curves.rejected(&reply);
                     }
@@ -765,10 +780,19 @@ impl Studio {
                             &t,
                             &self.canvas,
                             &mut self.clip_editor,
+                            &mut self.preparation,
                             sp,
                             &mut self.settings.plugins,
                         ),
-                        Panel::Browser => panels::browser(ui, doc, s, zh, &t, &mut self.media),
+                        Panel::Browser => panels::browser(
+                            ui,
+                            doc,
+                            s,
+                            zh,
+                            &t,
+                            &mut self.media,
+                            &mut self.preparation,
+                        ),
                         Panel::Resources => {
                             if self.offline.is_none() {
                                 self.resources.show(ui, doc, s, zh, &self.palette.tools);

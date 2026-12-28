@@ -145,7 +145,10 @@ test("media references, explicit checks and parameter edits share the live revis
 test("media queries distinguish sources, shared placements, MIDI and the selection", async t => {
   const { client, snapshot } = await startEngine(t, mediaExample);
   const page = await client.query("media", { filter: { id: "voice" } });
-  assert.deepEqual(page.items, snapshot.document.project.media);
+  assert.deepEqual(page.items.map(({ prepared, ...source }) => source), snapshot.document.project.media);
+  if ((await client.describe()).tools.some(tool => tool.name === "prepare_media")) {
+    assert.equal(page.items[0].prepared, false);
+  }
   assert.equal(page.items[0].duration_seconds, 12);
   const { items } = await client.query("clips", { filter: { media_id: "voice" } });
   assert.deepEqual(items.map(c => c.uid), ["lead:take", "double:take"]);

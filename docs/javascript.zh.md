@@ -116,7 +116,7 @@ node .\examples\javascript\media.mjs 47352 warp
 
 - `trim` 让每个选中的素材片段只保留与工程拍位 [1, 7) 重叠的部分，跳过 MIDI 片段。`trim-fade` 还会为裁剪后的每个片段设置 0.05 秒的淡入和淡出。
 - `split` 在第 4 拍处分割 `lead:take`，再将左段复制到第 12 拍。左段保留原 UID，右段和副本各有独立的 UID，三者共享同一素材源。`split-gain` 只把副本的增益设为 −6 dB。
-- `warp` 把四秒的片段拉伸到六秒，将音高降低三个半音，并把源区间的中点固定在工程第 5 拍。在已提交的结果上再次调用 `previewWarp` 会更新 ID 为 `midpoint` 的锚点。
+- `warp` 将四秒片段的输出时长设为六秒，指定变调 −3 个半音，并把源区间的中点固定在工程第 5 拍。在已提交的结果上再次调用 `previewWarp` 会更新 ID 为 `midpoint` 的锚点。
 - 带处理参数的示例会先检查引擎的 `describe()` 目录。缺少字段时会在预览前停止。可从 `tools` 查看操作名称，从 `inputSchema.properties` 查看支持的字段。
 
 在已保存的工程中调用 `client.convertTime({ clip: "lead:take", beat: 5 })`，可读取 `local_seconds`、绝对源秒数 `source_seconds` 和 `source_frame`（本例未声明帧数，返回 null）。在 `WarpPoint` 和 `WarpEdit` 中，`source_seconds` 表示从播放起点起经过的源秒数。要指定绝对坐标，可在 `warp_edit` 中使用 `beat` 和 `source_frame`。范围和冲突规则参见[音高、时间拉伸与 Warp 锚点](guide.zh.md)。
@@ -130,6 +130,22 @@ const uses = await client.query("clips", { filter: { media_id: source.id } });
 if (uses.revision !== revision) throw new Error("Refresh the references");
 console.log(source, uses.items, await client.checkMedia(revision, source.id));
 ```
+
+使用 `client.prepareMedia(revision, options)` 前，先在 `describe()` 中查找 `prepare_media`。启动引擎时使用 `--media-dir`，或在启动脚本中使用 `-MediaDir`，后接要授权的目录。核对素材后再请求加载。原样传入查询返回的 `path`，也可用 `fingerprint` 指定小写的 SHA-256 指纹。示例中的文件缺失时只能用于编辑。
+
+```js
+async function prepareReviewedSource(client, revision, { id, path }, fingerprint) {
+  const { tools } = await client.describe();
+  if (!tools.some(tool => tool.name === "prepare_media")) {
+    throw new Error("Media preparation unavailable");
+  }
+  return client.prepareMedia(revision, { action: "load", id, path, fingerprint });
+}
+```
+
+返回值包含 `revision`、`id`、`prepared`，还可能包含 `frames`、`sample_rate` 和 `fingerprint`。调用 `client.prepareMedia(revision, { action: "unload", id: source.id })` 可释放素材。这些会话操作不进入事务和撤销历史。通过 `media` 查询行的 `prepared` 字段读取准备状态。其他客户端可在不改变工程修订号的情况下更改此状态。使用 `editMedia(revision, { action: "relink", id: source.id, path })` 更改所有实例共用的已保存路径，然后重新查询。
+
+每一行 `clips` 查询结果的顶层都有 `unsupported_processing`。空数组表示基础处理方式支持当前编辑。数组中的 `pitch_shift`、`time_stretch` 或 `warp` 表示缺少相应处理能力。预听会跳过该片段，导出会被阻止。仅凭素材已准备或已安装插件无法确认是否支持 Warp。MIDI 片段返回 `null`。旧版引擎省略字段时，请按状态未知处理。
 
 在片段查询结果中，MIDI 片段的 `media` 和 `media_id` 为 null，素材片段的 `pattern` 为 null。`get()` 和预览返回的工程会省略相应字段。通过 `clip.media` 的 `source`、`offset_seconds` 和 `duration_seconds` 读取源区间。编辑片段实例时传入 `track` 和 `clip: uid`。例如，`slip` 接受绝对源偏移量，时间线上的位置和长度保持不变。引擎支持声明源帧边界时，可用 `offset_frames` 或 `duration_frames` 替换对应的秒数字段。包络点使用片段内的相对秒数和 dB。
 

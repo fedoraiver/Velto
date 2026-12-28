@@ -1,5 +1,33 @@
 // Compile with tsc --strict --noEmit --module nodenext. No engine is required.
-import type { Edit, VeltoClient } from "./index.mjs";
+import type { Edit, ProcessingCapability, VeltoClient } from "./index.mjs";
+
+async function checkMediaPreparation(client: VeltoClient) {
+  if (!(await client.describe()).tools.some(tool => tool.name === "prepare_media")) return;
+  const { revision, items: [source] } = await client.query("media", { fields: ["id", "path", "prepared"] });
+  const { id, path } = source;
+  if (source.prepared === false) {
+    const result = await client.prepareMedia(revision, { action: "load", id, path });
+    if (result.prepared) {
+      result.frames?.toFixed();
+      result.sample_rate?.toFixed();
+      await client.prepareMedia(result.revision, { action: "unload", id });
+      await client.prepareMedia(revision, { action: "load", id, path, fingerprint: result.fingerprint });
+    }
+  }
+  const page = await client.query("clips", { fields: ["uid", "unsupported_processing"] });
+  for (const clip of page.items) {
+    const missing: ProcessingCapability[] | null | undefined = clip.unsupported_processing;
+    if (missing?.includes("warp")) return;
+  }
+  // @ts-expect-error Loading requires the declared path.
+  await client.prepareMedia(revision, { action: "load", id });
+  // @ts-expect-error Unloading only identifies the source.
+  await client.prepareMedia(revision, { action: "unload", id, path });
+  // @ts-expect-error Preparation is session state, outside project transactions.
+  await client.transaction(revision, [{ op: "prepare_media", action: "unload", id }]);
+  // @ts-expect-error Preparation is absent from project declarations.
+  (await client.get()).document.project?.media?.[0].prepared;
+}
 
 async function checkMedia(client: VeltoClient) {
   const catalog = await client.describe();
