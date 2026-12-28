@@ -377,6 +377,11 @@ impl Editor {
             render(source, Stroke::new(1., t.muted.gamma_multiply(0.6)));
             source = next;
         }
+        let color = if focused && source != lane.s {
+            t.canvas.feedback.unwrap_or(color)
+        } else {
+            color
+        };
         // Handles and editable knots stay on the input. Show the result in color.
         let curves = self.preview.as_ref().map_or(lane.curves, |p| &p.curves);
         if let Ok(std::borrow::Cow::Owned(output)) = curves.effective_source(lane.i) {
@@ -414,7 +419,7 @@ impl Editor {
             }
             last = Some(pos);
             if selected {
-                p.circle_filled(pos, settings.radius + 2., t.text);
+                p.circle_filled(pos, settings.radius + 2., t.feedback());
             }
             p.circle_filled(pos, settings.radius, if selected { t.bg } else { color });
         }
@@ -430,6 +435,7 @@ impl Editor {
         t: &Theme,
         ruler: Option<Ruler>,
         cursor: f64,
+        division: f64,
     ) -> Option<Value> {
         let c = &project.curves;
         let available = ui.available_rect_before_wrap();
@@ -441,6 +447,7 @@ impl Editor {
             let span = project.beats() / self.zoom;
             self.scroll = self.scroll.clamp(0., project.beats() - span);
             Ruler {
+                pattern: None,
                 left: available.left() + (available.width() * 0.15).clamp(70., 142.),
                 right: available.right() - 12.,
                 visible: BeatRange {
@@ -452,6 +459,23 @@ impl Editor {
         if ruler.right <= ruler.left || ruler.visible.start >= ruler.visible.end {
             return None;
         }
+        use crate::beat_grid::{Meter, Tick};
+        let meter = ruler
+            .pattern
+            .map_or(Meter::Project(project), |origin| Meter::Pattern {
+                origin,
+                beats: f64::from(project.meter.0),
+            });
+        let mut ticks = Vec::new();
+        meter.ticks(
+            ruler.visible,
+            ruler.right - ruler.left,
+            division,
+            &t.canvas,
+            |x, mark| {
+                ticks.push((x, mark));
+            },
+        );
         let count = if settings.overlay {
             1
         } else {
@@ -511,54 +535,87 @@ impl Editor {
                     let focused = self.focus == lane.i.id;
                     let accent = settings.tint.unwrap_or(t.accent);
                     p.rect_filled(bounds, t.radius, t.bg);
-                    p.rect_filled(label, t.radius, if focused { t.raised } else { t.panel });
+                    p.rect_filled(
+                        label,
+                        t.radius,
+                        if focused {
+                            t.color(crate::theme::State::Selected)
+                        } else {
+                            t.panel
+                        },
+                    );
                     let label_p = p.with_clip_rect(label);
+                    let mut font = t.font_id(crate::theme::TextRole::Unit);
+                    font.size = font.size.min(label.height() * 0.36);
+                    let gap = (font.size * 0.65).max(7.);
                     label_p.text(
-                        label.left_center() + vec2(5., -7.),
+                        label.left_center() + vec2(t.padding, -gap),
                         Align2::LEFT_CENTER,
                         &lane.i.target,
-                        FontId::proportional(11.),
+                        font.clone(),
                         if focused { accent } else { t.text },
                     );
                     label_p.text(
-                        label.left_center() + vec2(5., 7.),
+                        label.left_center() + vec2(t.padding, gap),
                         Align2::LEFT_CENTER,
                         format!("{} · {}", lane.i.id, lane.domain.unit),
-                        FontId::proportional(10.),
+                        font,
                         t.muted,
                     );
                     let grid = p.with_clip_rect(Rect::from_min_max(
                         pos2(ruler.left, bounds.top()),
                         pos2(ruler.right, bounds.bottom()),
                     ));
-                    for y in [0., 0.5, 1.] {
+                    let levels = if plot.rect.height() >= 4. * t.canvas.min_spacing
+                        && t.canvas.grid == crate::theme::GridDetail::Full
+                    {
+                        4
+                    } else {
+                        2
+                    };
+                    for index in 0..=levels {
+                        let y = f64::from(index) / f64::from(levels);
                         grid.hline(
                             plot.rect.x_range(),
                             plot.pos(0., y).y,
-                            (1., t.line.gamma_multiply(0.5)),
+                            t.grid_line(if index % 2 == 0 { 0.18 } else { 0.09 }),
                         );
                     }
-                    let step = (plot.width() * 54. / f64::from(plot.rect.width()))
-                        .log2()
-                        .ceil()
-                        .exp2();
-                    let mut x = (plot.visible.start / step).ceil() * step;
-                    for _ in 0..256 {
-                        if x > plot.visible.end {
-                            break;
-                        }
+                    let mut next_label = plot.rect.left();
+                    for &(x, tick) in &ticks {
                         let px = plot.x(x);
-                        grid.vline(px, plot.rect.y_range(), (1., t.line));
-                        grid.text(
-                            pos2(px + 3., bounds.top()),
-                            Align2::LEFT_TOP,
-                            format!("{x}"),
-                            FontId::proportional(10.),
-                            t.muted,
-                        );
-                        x += step;
+                        grid.vline(px, plot.rect.y_range(), t.grid_line(tick.alpha()));
+                        if px >= next_label && matches!(tick, Tick::Bar(_)) {
+                            let text = grid.text(
+                                pos2(px + 3., bounds.top()),
+                                Align2::LEFT_TOP,
+                                format!("{}", (x * 1000.).round() / 1000.),
+                                FontId::proportional(10.),
+                                t.muted,
+                            );
+                            next_label = text.right() + 8.;
+                        }
                     }
                     grid.vline(plot.x(cursor), plot.rect.y_range(), (1., t.warning));
+                    let drag = self.drag.as_ref().filter(|d| d.owner == response.id);
+                    if let Some(d) = drag
+                        && matches!(d.mode, Mode::Brush(_))
+                    {
+                        let pad = if matches!(d.mode, Mode::Brush(Tool::Erase | Tool::Smooth)) {
+                            settings.brush
+                        } else {
+                            0.
+                        };
+                        let left = (plot.x(d.extent[0]) - pad).max(plot.x(lane.i.start));
+                        let right = (plot.x(d.extent[1]) + pad).min(plot.x(lane.end()));
+                        if right > left {
+                            grid.rect_filled(
+                                Rect::from_x_y_ranges(left..=right, plot.rect.y_range()),
+                                0,
+                                t.feedback().gamma_multiply(0.10),
+                            );
+                        }
+                    }
                     if settings.overlay {
                         for (n, other) in
                             self.lanes.iter().filter(|s| **s != self.focus).enumerate()
@@ -579,30 +636,41 @@ impl Editor {
                         t,
                         focused,
                     );
-                    if let Some(d) = &self.drag
-                        && d.owner == response.id
+                    if let Some(d) = drag
                         && matches!(d.mode, Mode::Marquee)
                     {
-                        let r = Rect::from_two_pos(d.origin, d.last);
-                        grid.rect_filled(r, 0, accent.gamma_multiply(0.15));
-                        grid.rect_stroke(r, 0, (1., accent), StrokeKind::Inside);
-                    }
-                    if let Some(pos) = response.hover_pos() {
+                        let r = Rect::from_two_pos(d.origin, d.last).intersect(plot.rect);
+                        t.outline(&grid, r, 0);
+                        if t.canvas.guides {
+                            let count = self.selected.get(&lane.s.id).map_or(0, HashSet::len);
+                            t.readout(&grid, plot.rect.clamp(d.last), format!("{count} ×"));
+                        }
+                    } else if let Some(pos) = drag
+                        .map(|d| plot.rect.clamp(d.last))
+                        .or_else(|| response.hover_pos())
+                    {
                         let sample = plot.sample(pos);
                         let value = lane.native(sample.value);
-                        grid.vline(pos.x, plot.rect.y_range(), (1., t.muted));
                         if matches!(settings.tool, Tool::Erase | Tool::Smooth) {
                             grid.circle_stroke(pos, settings.brush, (1., t.text));
                         }
-                        let text =
-                            format!("{:.4}  ·  {:.4} {}", sample.beat, value, lane.domain.unit);
-                        grid.text(
-                            pos2(ruler.right - 5., bounds.top()),
-                            Align2::RIGHT_TOP,
-                            text,
-                            FontId::monospace(11.),
-                            t.text,
-                        );
+                        if t.canvas.guides {
+                            let stroke = Stroke::new(1., t.feedback().gamma_multiply(0.6));
+                            grid.vline(pos.x, plot.rect.y_range(), stroke);
+                            if drag.is_some() {
+                                grid.hline(plot.rect.x_range(), pos.y, stroke);
+                            }
+                            let text =
+                                format!("{:.4}  ·  {:.4} {}", sample.beat, value, lane.domain.unit);
+                            let galley = grid.layout_no_wrap(text, FontId::monospace(11.), t.text);
+                            let origin = pos2(ruler.right - galley.size().x - 5., bounds.top());
+                            grid.rect_filled(
+                                Rect::from_min_size(origin, galley.size()).expand(2.),
+                                0,
+                                t.bg,
+                            );
+                            grid.galley(origin, galley, t.text);
+                        }
                         response.on_hover_cursor(CursorIcon::Crosshair);
                     }
                 }

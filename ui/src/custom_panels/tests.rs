@@ -61,6 +61,40 @@ fn track_studio() -> Studio {
     s
 }
 
+#[test]
+fn browser_rows_keep_stable_clip_targets_and_mixer_gap_is_local() {
+    let ctx = Context::default();
+    let mut s = studio();
+    let (mut doc, status) = crate::arrangement::tests::document();
+    doc.project.as_mut().unwrap().tracks[1].name = "Strings".into();
+    s.doc = Some(Box::new(doc));
+    s.state = status;
+    s.desktop.workspace.apply(Op::Show(Panel::Browser));
+    assert_eq!(
+        click(&ctx, &mut s, "a   ·   pattern"),
+        Some(json!({"op":"select","track":"keys","clip":"a"}))
+    );
+    s.desktop.workspace.apply(Op::Hide(Panel::Browser));
+    s.desktop.workspace.apply(Op::Show(Panel::Mixer));
+    let distance = |s: &mut Studio| {
+        let track = locate(&ctx, s, "Keys");
+        let other = locate(&ctx, s, "Strings");
+        let master = locate(&ctx, s, "Stereo out");
+        [other.x - track.x, master.x - other.x]
+    };
+    s.desktop.theme.base.canvas.strip_gap = Some(2.);
+    let compact = distance(&mut s);
+    s.desktop.theme.base.canvas.strip_gap = Some(17.);
+    let wide = distance(&mut s);
+    for (a, b) in compact.into_iter().zip(wide) {
+        assert!(
+            (b - a - 15.).abs() < 1.,
+            "Channel spacing changed from {a} to {b}"
+        );
+    }
+    assert_eq!(s.desktop.theme.padding, 6.);
+}
+
 fn button(command: &str, key: &str, args: Value) -> Kind {
     Kind::Button {
         binding: Box::new(Binding {

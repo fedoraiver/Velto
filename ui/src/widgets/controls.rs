@@ -71,6 +71,8 @@ pub struct Control<'a> {
     selected: Option<bool>,
     tab: bool,
     quiet: bool,
+    row: bool,
+    draggable: bool,
     id: Option<Id>,
 }
 
@@ -84,6 +86,8 @@ impl<'a> Control<'a> {
             selected: None,
             tab: false,
             quiet: false,
+            row: false,
+            draggable: false,
             id: None,
         }
     }
@@ -115,6 +119,17 @@ impl<'a> Control<'a> {
 
     pub fn tab(mut self, selected: bool) -> Self {
         self.tab = true;
+        self.selected(selected).quiet().draggable()
+    }
+
+    pub fn draggable(mut self) -> Self {
+        self.draggable = true;
+        self
+    }
+
+    /// A full-width, left-aligned choice in a browser or navigation list.
+    pub fn row(mut self, selected: bool) -> Self {
+        self.row = true;
         self.selected(selected).quiet()
     }
 
@@ -122,6 +137,9 @@ impl<'a> Control<'a> {
         let t = self.theme;
         let pad = t.padding + 1.;
         let height = ui.spacing().interact_size.y.max(24.);
+        if self.row {
+            return vec2(ui.available_width().max(1.), height);
+        }
         if self.icon.is_some() {
             return Vec2::splat(height.max(t.font_id(TextRole::Icon).size + 8.));
         }
@@ -138,7 +156,7 @@ impl<'a> Control<'a> {
 
     /// Also used inside pinned headers, with the exact same rect for input and paint.
     pub fn at(self, ui: &Ui, id: Id, rect: Rect) -> Response {
-        let sense = if self.tab {
+        let sense = if self.draggable {
             Sense::click_and_drag()
         } else {
             Sense::click()
@@ -146,7 +164,7 @@ impl<'a> Control<'a> {
         let r = ui.interact(rect, id, sense);
         r.widget_info(|| match self.selected {
             Some(on) => WidgetInfo::selected(
-                if self.tab {
+                if self.tab || self.row {
                     WidgetType::SelectableLabel
                 } else {
                     WidgetType::Checkbox
@@ -188,7 +206,7 @@ impl<'a> Control<'a> {
             };
             let painter = ui.painter_at(rect);
             painter.rect(rect, style.radius, fill, stroke, StrokeKind::Inside);
-            if selected {
+            if selected && !self.row {
                 let y = rect.bottom() - stroke.width - 1.5;
                 painter.hline(rect.shrink(4.).x_range(), y, (2., t.accent));
             }
@@ -202,10 +220,20 @@ impl<'a> Control<'a> {
             } else {
                 let mut font = t.font_id(TextRole::Parameter);
                 font.size = font.size.min((rect.height() - 4.).max(9.));
-                painter.text(rect.center(), Align2::CENTER_CENTER, self.label, font, ink);
+                if self.row {
+                    let pad = t.padding;
+                    let mut job = text::LayoutJob::simple_singleline(self.label.into(), font, ink);
+                    job.wrap =
+                        text::TextWrapping::truncate_at_width((rect.width() - pad * 2.).max(1.));
+                    let galley = painter.layout_job(job);
+                    let pos = rect.left_center() + vec2(pad, -galley.size().y * 0.5);
+                    painter.galley(pos, galley, ink);
+                } else {
+                    painter.text(rect.center(), Align2::CENTER_CENTER, self.label, font, ink);
+                }
             }
         }
-        r.on_hover_cursor(if self.tab {
+        r.on_hover_cursor(if self.draggable {
             CursorIcon::Grab
         } else {
             CursorIcon::PointingHand

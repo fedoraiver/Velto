@@ -169,7 +169,11 @@ impl Canvas {
             return None;
         };
         let footer = if theme.velocity_lane && ui.available_height() >= 138. {
-            (ui.available_height() * 0.18).clamp(36., 70.)
+            theme
+                .canvas
+                .velocity_height
+                .unwrap_or_else(|| (ui.available_height() * 0.18).clamp(36., 70.))
+                .min(ui.available_height() * 0.5)
         } else {
             0.
         };
@@ -220,7 +224,7 @@ impl Canvas {
             .as_ref()
             .filter(|(r, _)| *r == doc.revision)
             .map_or(&[][..], |(_, marks)| marks.as_slice());
-        self.curve_ruler = Some(t.curve_ruler(clip.start));
+        self.curve_ruler = Some(t.curve_ruler(Some(clip.start)));
         draw(&t, track, clip, ids, theme, zh, overlay);
         let mut result = t.transport(clip.start, status, theme);
         if let Some(pos) = t.hover {
@@ -231,7 +235,7 @@ impl Canvas {
                 }
                 Target::Note(..) if self.tool == Tool::Erase => CursorIcon::PointingHand,
                 Target::Note(..) => CursorIcon::Grab,
-                Target::Space => CursorIcon::Crosshair,
+                Target::Space | Target::VelocityLane => CursorIcon::Crosshair,
                 _ => CursorIcon::Default,
             });
         }
@@ -288,20 +292,22 @@ impl Canvas {
                 {
                     let note = create_note(&t, g.origin, g.point);
                     ghost(&t, &note, theme);
+                    t.range_guides(theme, note.start, note.start + note.length);
                     if g.commit {
                         self.selection = Selection::default();
                         result = Some(add_note(doc.revision, track, clip, note));
                     }
                 }
-                Target::Space if g.drag => {
-                    let marquee = Rect::from_two_pos(g.origin, t.body.clamp(g.point));
+                Target::Space | Target::VelocityLane if g.drag => {
+                    let stems = matches!(target, Target::VelocityLane);
+                    let bounds = if stems { velocity_bounds(&t) } else { t.body };
+                    let marquee = Rect::from_two_pos(bounds.clamp(g.origin), bounds.clamp(g.point));
                     let range = BeatRange {
                         start: clip.start + t.beat(marquee.left()),
                         end: clip.start + t.beat(marquee.right()),
                     };
-                    let p = t.p.with_clip_rect(t.body);
-                    p.rect_filled(marquee, 0, theme.accent.gamma_multiply(0.10));
-                    p.rect_stroke(marquee, 0, (1., theme.accent), StrokeKind::Inside);
+                    let p = t.p.with_clip_rect(bounds);
+                    theme.outline(&p, marquee, 0);
                     let mut indices = if g.modifiers.shift {
                         ids.iter().copied().collect()
                     } else {
@@ -309,23 +315,34 @@ impl Canvas {
                     };
                     for (i, note) in clip.notes.iter().enumerate() {
                         let rect = note_rect(&t, note);
-                        if range.overlaps(clip.start + note.start, note.length)
-                            && marquee.top() < rect.bottom()
-                            && rect.top() < marquee.bottom()
-                        {
+                        let selected = if stems {
+                            marquee.contains(velocity_tip(&t, note))
+                        } else {
+                            range.overlaps(clip.start + note.start, note.length)
+                                && marquee.top() < rect.bottom()
+                                && rect.top() < marquee.bottom()
+                        };
+                        if selected {
                             indices.insert(i);
                             ghost(&t, note, theme);
+                            if stems {
+                                stem(&t, note, theme.feedback(), true);
+                            }
                         }
+                    }
+                    if theme.canvas.guides && !g.commit {
+                        theme.readout(&p, bounds.clamp(g.point), format!("{} ×", indices.len()));
                     }
                     if g.commit {
                         let mut indices = Vec::from_iter(indices);
                         indices.sort_unstable();
                         self.selection.set(doc.revision, track, clip, indices);
-                        if !g.modifiers.shift && range.start < range.end {
+                        if !stems && !g.modifiers.shift && range.start < range.end {
                             self.selection.range = Some(range);
                         }
                     }
                 }
+                Target::VelocityLane if g.commit => self.selection = Selection::default(),
                 Target::Space if g.commit => {
                     self.selection = Selection::default();
                     result = Some(json!({"op":"seek","beat":clip.start+t.beat(g.point.x)}));
@@ -423,9 +440,10 @@ impl Canvas {
 }
 
 fn note_rect(t: &Timeline, note: &Note) -> Rect {
+    let gap = t.style.note_gap;
     Rect::from_min_size(
-        pos2(t.x(note.start), t.y(127 - note.midi as usize) + 0.5),
-        vec2((note.length as f32 * t.scale - 0.8).max(2.5), t.row - 1.),
+        pos2(t.x(note.start), t.y(127 - note.midi as usize) + gap * 0.5),
+        vec2((note.length as f32 * t.scale - 0.8).max(2.5), t.row - gap),
     )
 }
 
@@ -441,6 +459,22 @@ fn velocity_y(t: &Timeline, velocity: u8) -> f32 {
     lane.bottom() - f32::from(velocity) / 127. * lane.height()
 }
 
+fn velocity_tip(t: &Timeline, note: &Note) -> Pos2 {
+    pos2(t.x(note.start) + 2., velocity_y(t, note.velocity))
+}
+
+fn stem(t: &Timeline, note: &Note, color: Color32, active: bool) {
+    let bounds = velocity_bounds(t);
+    let tip = velocity_tip(t, note);
+    if !bounds.is_positive() || !bounds.x_range().contains(tip.x) {
+        return;
+    }
+    let width = t.style.velocity_width + f32::from(active);
+    let p = t.p.with_clip_rect(bounds.expand2(vec2(0., 5.)));
+    p.vline(tip.x, tip.y..=bounds.bottom(), (width, color));
+    p.circle_filled(tip, (width * 0.5 + 1.5).min(5.), color);
+}
+
 fn midi_at(t: &Timeline, y: f32) -> u8 {
     (127 - t.row_at(y).min(127)) as u8
 }
@@ -454,6 +488,7 @@ enum Part {
 
 enum Target {
     Note(usize, Part),
+    VelocityLane,
     Key(u8),
     Space,
     None,
@@ -471,13 +506,25 @@ fn hit(t: &Timeline, clip: &Clip, pos: Pos2) -> Target {
             .notes
             .iter()
             .enumerate()
-            .filter(|(_, n)| (pos.x - t.x(n.start) - 2.).abs() <= 6.)
+            .filter(|(_, n)| {
+                let tip = velocity_tip(t, n);
+                velocity_bounds(t).x_range().contains(tip.x) && (pos.x - tip.x).abs() <= 6.
+            })
             .min_by(|(_, a), (_, b)| {
                 (velocity_y(t, a.velocity) - pos.y)
                     .abs()
                     .total_cmp(&(velocity_y(t, b.velocity) - pos.y).abs())
             });
-        return nearest.map_or(Target::None, |(i, _)| Target::Note(i, Part::Velocity));
+        return nearest.map_or_else(
+            || {
+                if velocity_bounds(t).contains(pos) {
+                    Target::VelocityLane
+                } else {
+                    Target::None
+                }
+            },
+            |(i, _)| Target::Note(i, Part::Velocity),
+        );
     }
     if pos.x < t.body.left() {
         return Target::Key(midi_at(t, pos.y));
@@ -527,8 +574,7 @@ fn add_note(revision: u64, track: &Track, clip: &Clip, note: Note) -> Value {
 fn ghost(t: &Timeline, note: &Note, theme: &Theme) {
     let r = note_rect(t, note);
     let p = t.p.with_clip_rect(t.body);
-    p.rect_filled(r, 1, theme.accent.gamma_multiply(0.48));
-    p.rect_stroke(r, 1, (1., theme.text), StrokeKind::Inside);
+    theme.outline(&p, r, theme.radius.min(3));
 }
 
 // Constrain the entire selection as a unit. The command addresses the first
@@ -578,21 +624,28 @@ fn preview_change(
         n.midi = (i16::from(n.midi) + dp) as u8;
         n.velocity = (i16::from(n.velocity) + dv) as u8;
         if part == Part::Velocity {
-            let x = t.x(n.start) + 2.;
-            let y = velocity_y(t, n.velocity);
-            let p = t.p.with_clip_rect(velocity_bounds(t).expand(3.));
-            p.vline(x, y..=velocity_bounds(t).bottom(), (3., theme.accent));
-            p.circle_filled(pos2(x, y), 3., theme.text);
-            p.text(
-                pos2(x + 6., y),
-                Align2::LEFT_CENTER,
-                n.velocity,
-                FontId::monospace(11.),
-                theme.text,
-            );
+            stem(t, &n, theme.feedback(), true);
         } else {
             ghost(t, &n, theme);
         }
+    }
+    if part != Part::Velocity {
+        t.range_guides(
+            theme,
+            anchor.start + dt,
+            anchor.start + dt + anchor.length + dl,
+        );
+    } else if theme.canvas.guides && !g.commit {
+        let bounds = velocity_bounds(t);
+        let p = t.p.with_clip_rect(bounds);
+        let value = (i16::from(anchor.velocity) + dv) as u8;
+        let y = velocity_y(t, value);
+        p.hline(
+            bounds.x_range(),
+            y,
+            (1., theme.feedback().gamma_multiply(0.6)),
+        );
+        theme.readout(&p, bounds.clamp(g.point), value.to_string());
     }
     // Without an explicit start, duplicate defaults to placing notes after the selection.
     if dt.abs() > 1e-8 || request["action"] == "duplicate" {
@@ -649,7 +702,7 @@ fn draw(
                 theme.raised
             },
         );
-        if !black {
+        if !black && theme.canvas.grid != crate::theme::GridDetail::Off {
             grid.rect_filled(
                 Rect::from_min_size(pos2(t.body.left(), y), vec2(t.body.width(), t.row)),
                 0,
@@ -669,14 +722,14 @@ fn draw(
         grid.hline(
             t.body.x_range(),
             y + t.row,
-            (
-                1.,
-                theme.muted.gamma_multiply(if root { 0.26 } else { 0.06 }),
-            ),
+            theme.grid_line(if root { 0.26 } else { 0.06 }),
         );
     }
     let velocity = velocity_bounds(t);
     if velocity.is_positive() {
+        if velocity.height() >= 2. * theme.canvas.min_spacing {
+            t.p.hline(velocity.x_range(), velocity_y(t, 64), theme.grid_line(0.2));
+        }
         t.p.hline(t.view.x_range(), t.body.bottom(), (1., theme.line));
         label(
             &t.p,
@@ -725,7 +778,7 @@ fn draw(
         let focused = selected.contains(&i);
         let over = matches!(hover,Some(Target::Note(index,_)) if index==i);
         let fill = if focused {
-            theme.accent
+            theme.feedback()
         } else if over {
             theme.text
         } else {
@@ -746,13 +799,6 @@ fn draw(
                 );
             }
         }
-        if velocity.is_positive() {
-            let x = t.x(n.start) + 2.;
-            if x >= t.body.left() {
-                let y = velocity_y(t, n.velocity);
-                t.p.vline(x, y..=velocity.bottom(), (2., fill));
-                t.p.circle_filled(pos2(x, y), 2.5, fill);
-            }
-        }
+        stem(t, n, fill, focused || over);
     }
 }

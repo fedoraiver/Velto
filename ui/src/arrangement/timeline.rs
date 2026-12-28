@@ -1,5 +1,5 @@
 //! Shared beat coordinates, pinned headers and revision-bound gestures.
-use super::{Gestures, Theme, label};
+use super::{Gestures, Theme};
 use egui::*;
 use serde_json::{Value, json};
 use velto_protocol::Status;
@@ -48,6 +48,8 @@ pub(super) struct Timeline {
     pub response: Response,
     pub menu: Option<Pos2>,
     pub grid: f64,
+    pub style: crate::theme::CanvasStyle,
+    division: f64,
     origin: Pos2,
 }
 
@@ -140,13 +142,13 @@ impl View {
                 i.modifiers,
                 i.pointer.interact_pos(),
                 i.pointer.primary_pressed(),
-                i.key_pressed(Key::Escape),
+                i.key_pressed(Key::Escape) || crate::widgets::pointer_cancelled(i),
             )
         });
         if pressed && response.is_pointer_button_down_on() {
             self.press = point.map(|p| (p, revision));
         }
-        if cancel {
+        if cancel || !response.enabled() || self.press.is_some_and(|(_, rev)| rev != revision) {
             self.press = None;
         }
         if response.secondary_clicked() {
@@ -240,6 +242,8 @@ impl View {
             hover,
             gesture,
             response,
+            division: grid,
+            style: theme.canvas,
             menu: self
                 .menu
                 .filter(|(_, rev)| *rev == revision)
@@ -254,8 +258,30 @@ impl View {
 }
 
 impl Timeline {
-    pub fn curve_ruler(&self, start: f64) -> crate::curves::Ruler {
+    pub fn range_guides(&self, theme: &Theme, start: f64, end: f64) {
+        if self.style.guides
+            && let Some(g) = self.gesture.filter(|g| !g.commit)
+        {
+            let p = self.p.with_clip_rect(self.body);
+            for x in [self.x(start), self.x(end)] {
+                p.vline(
+                    x,
+                    self.body.y_range(),
+                    (1., theme.feedback().gamma_multiply(0.6)),
+                );
+            }
+            theme.readout(
+                &p,
+                self.body.clamp(g.point),
+                format!("{start:.3} … {end:.3}"),
+            );
+        }
+    }
+
+    pub fn curve_ruler(&self, pattern: Option<f64>) -> crate::curves::Ruler {
+        let start = pattern.unwrap_or_default();
         crate::curves::Ruler {
+            pattern,
             left: self.body.left(),
             right: self.body.right(),
             visible: velto_protocol::BeatRange {
@@ -382,57 +408,49 @@ impl Timeline {
             pos2(self.body.left(), top),
             self.view.max,
         ));
-        // Patterns keep a fixed local ruler even when their placements span meter changes.
-        let left = self.beat(self.body.left());
-        let right = self.beat(self.body.right());
-        let mut bar =
-            project.map_or_else(|| (left / self.bar) as u32 + 1, |p| p.bar_position(left).0);
-        let start =
-            |bar: u32| project.map_or_else(|| self.bar * f64::from(bar - 1), |p| p.bar_start(bar));
-        let step = if self.grid > 0. && self.grid < 1. && self.scale * self.grid as f32 >= 7. {
-            self.grid
-        } else {
-            1.
+        use crate::beat_grid::{Meter, Tick};
+        let meter = project.map_or(
+            Meter::Pattern {
+                origin: 0.,
+                beats: self.bar,
+            },
+            Meter::Project,
+        );
+        let visible = velto_protocol::BeatRange {
+            start: self.beat(self.body.left()),
+            end: self.beat(self.body.right()),
         };
-        while start(bar) < right {
-            let beat = start(bar);
-            let beats = start(bar + 1) - beat;
-            let width = self.scale * beats as f32;
-            let stride = ((28. / width).ceil() as u32).max(1).next_power_of_two();
-            let x = self.x(beat);
-            let available = width * stride as f32;
-            p.vline(x, top..=self.view.bottom(), (1., theme.line));
-            label(
-                &p,
-                Rect::from_min_size(pos2(x + 5., top), vec2(available - 6., 20.)),
-                bar,
-                11.,
-                theme.muted,
-            );
-            if self.scale >= 7. && stride == 1 {
-                for i in 1..(beats / step).ceil() as usize {
-                    let beat = i as f64 * step;
-                    let x = x + self.scale * beat as f32;
-                    let strong = (beat - beat.round()).abs() < 0.0001;
-                    let alpha = if strong { 0.23 } else { 0.10 };
-                    p.vline(
-                        x,
-                        self.body.top()..=self.view.bottom(),
-                        (1., theme.muted.gamma_multiply(alpha)),
-                    );
-                    if strong {
-                        p.vline(x, self.body.top() - 4. ..=self.body.top(), (1., theme.line));
+        let mut next_label = self.body.left();
+        meter.ticks(
+            visible,
+            self.body.width(),
+            self.division,
+            &theme.canvas,
+            |beat, tick| {
+                let x = self.x(beat);
+                if let Tick::Bar(bar) = tick {
+                    p.vline(x, top..=self.body.top(), (1., theme.line));
+                    if x >= next_label {
+                        let font = theme.font_id(crate::theme::TextRole::Unit);
+                        let bounds = p.text(
+                            pos2(x + 5., top + 11.),
+                            Align2::LEFT_CENTER,
+                            bar,
+                            font,
+                            theme.muted,
+                        );
+                        next_label = bounds.right() + 8.;
                     }
+                } else if tick == Tick::Beat {
+                    p.vline(x, self.body.top() - 4. ..=self.body.top(), (1., theme.line));
                 }
-            }
-            let next = bar + stride - (bar - 1) % stride;
-            bar = project.map_or(next, |p| {
-                let meters = &p.time_map.meters;
-                meters
-                    .get(meters.partition_point(|m| m.bar <= bar))
-                    .map_or(next, |m| next.min(m.bar))
-            });
-        }
+                p.vline(
+                    x,
+                    self.body.top()..=self.view.bottom(),
+                    theme.grid_line(tick.alpha()),
+                );
+            },
+        );
         self.p
             .vline(self.body.left(), self.view.y_range(), (1., theme.line));
         self.p

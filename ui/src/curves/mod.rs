@@ -409,6 +409,7 @@ impl Editor {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Ruler {
+    pub pattern: Option<f64>,
     pub left: f32,
     pub right: f32,
     pub visible: BeatRange,
@@ -541,7 +542,16 @@ impl Studio {
             ui.centered_and_justified(|ui| ui.label(tr(zh, "Add a target to start a curve.")));
             return request;
         }
-        ed.canvas(ui, doc, project, settings, t, ruler, self.state.beat)
-            .or(request)
+        ed.canvas(
+            ui,
+            doc,
+            project,
+            settings,
+            t,
+            ruler,
+            self.state.beat,
+            self.desktop.grid,
+        )
+        .or(request)
     }
 }

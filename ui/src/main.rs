@@ -3,6 +3,7 @@
 mod actions;
 mod arrangement;
 mod audio_recording;
+mod beat_grid;
 mod curves;
 mod custom_panels;
 mod devices;
@@ -527,6 +528,7 @@ impl Studio {
         let main_hints = std::mem::take(&mut self.extensions.hints);
         for window in self.desktop.workspace.windows.clone() {
             let p = window.panel;
+            let window_theme = self.desktop.theme.for_panel(p);
             let level = if window.pinned {
                 WindowLevel::AlwaysOnTop
             } else {
@@ -576,9 +578,10 @@ impl Studio {
                         }
                     }
                     CentralPanel::default()
-                        .frame(Frame::new().fill(t.bg))
+                        .frame(Frame::new().fill(window_theme.bg))
                         .show(child, |ui| {
-                            ui.horizontal(|ui| {
+                            window_theme.apply_style(ui.style_mut());
+                            ui.horizontal_wrapped(|ui| {
                                 if class != ViewportClass::EmbeddedWindow
                                     && let Some(view) = self.views.last()
                                 {
@@ -595,10 +598,10 @@ impl Studio {
                                 {
                                     ui.label(label);
                                 }
-                                ui.add_space(3.);
-                                let handle = ui
-                                    .add(Button::new(tr(zh, "Dock")).sense(Sense::click_and_drag()))
-                                    .on_hover_cursor(CursorIcon::Grab);
+                                let handle = ui.add(
+                                    widgets::Control::new(&window_theme, &tr(zh, "Dock"))
+                                        .draggable(),
+                                );
                                 if handle.clicked() {
                                     self.dock.op = Some(Op::Return(p));
                                 }
@@ -618,32 +621,38 @@ impl Studio {
                                     });
                                     dock_drop = Some((point, handle.drag_stopped()));
                                 }
-                                ui.menu_button("...", |ui| {
-                                    for (side, label) in [
-                                        (Side::Left, "Left"),
-                                        (Side::Right, "Right"),
-                                        (Side::Above, "Top"),
-                                        (Side::Below, "Bottom"),
-                                        (Side::Center, "As tab"),
-                                    ] {
-                                        if ui.button(tr(zh, label)).clicked() {
-                                            self.dock.op = Some(Op::Move(
-                                                p,
-                                                if side == Side::Center {
-                                                    Some(if p == Panel::Piano {
-                                                        Panel::Arrangement
+                                widgets::menu(
+                                    ui,
+                                    widgets::Control::new(&window_theme, &tr(zh, "Layout"))
+                                        .quiet()
+                                        .icon(widgets::Icon::More),
+                                    |ui| {
+                                        for (side, label) in [
+                                            (Side::Left, "Left"),
+                                            (Side::Right, "Right"),
+                                            (Side::Above, "Top"),
+                                            (Side::Below, "Bottom"),
+                                            (Side::Center, "As tab"),
+                                        ] {
+                                            if ui.button(tr(zh, label)).clicked() {
+                                                self.dock.op = Some(Op::Move(
+                                                    p,
+                                                    if side == Side::Center {
+                                                        Some(if p == Panel::Piano {
+                                                            Panel::Arrangement
+                                                        } else {
+                                                            Panel::Piano
+                                                        })
                                                     } else {
-                                                        Panel::Piano
-                                                    })
-                                                } else {
-                                                    None
-                                                },
-                                                side,
-                                            ));
-                                            ui.close();
+                                                        None
+                                                    },
+                                                    side,
+                                                ));
+                                                ui.close();
+                                            }
                                         }
-                                    }
-                                });
+                                    },
+                                );
                                 if let Some(w) = self
                                     .desktop
                                     .workspace
@@ -651,9 +660,17 @@ impl Studio {
                                     .iter_mut()
                                     .find(|w| w.panel == p)
                                     && ui
-                                        .toggle_value(&mut w.pinned, tr(zh, "Always on top"))
-                                        .changed()
+                                        .add(
+                                            widgets::Control::new(
+                                                &window_theme,
+                                                &tr(zh, "Always on top"),
+                                            )
+                                            .selected(w.pinned)
+                                            .quiet(),
+                                        )
+                                        .clicked()
                                 {
+                                    w.pinned = !w.pinned;
                                     ui.ctx().send_viewport_cmd(ViewportCommand::WindowLevel(
                                         if w.pinned {
                                             WindowLevel::AlwaysOnTop
@@ -766,7 +783,7 @@ impl Studio {
             Panel::Custom(id) => self.custom_panel(ui, id, doc, action),
             _ => {
                 Frame::new()
-                    .inner_margin(8)
+                    .inner_margin(t.padding + 2.)
                     .show(ui, |ui| match p {
                         Panel::Source => self.draft.draw(ui, doc, zh, &t),
                         Panel::Api => {
@@ -808,7 +825,12 @@ impl Studio {
                             }
                             panels::mixer(ui, doc, s, zh, &t, sp, self.desktop.mixer)
                         }
-                        Panel::Steps => steps::draw(ui, doc, s, zh, &t),
+                        Panel::Steps => {
+                            if self.offline.is_some() {
+                                ui.disable();
+                            }
+                            steps::draw(ui, doc, s, zh, &t)
+                        }
                         _ => None,
                     })
                     .inner

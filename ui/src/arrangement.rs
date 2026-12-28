@@ -301,7 +301,7 @@ impl Canvas {
                     .open(ui, geometry, doc.revision, grid, self.gestures, theme)
             })
             .inner?;
-        self.curve_ruler = Some(t.curve_ruler(0.));
+        self.curve_ruler = Some(t.curve_ruler(None));
         draw_tracks(&t, project, status, theme, zh);
         if self
             .marquee
@@ -343,6 +343,7 @@ impl Canvas {
             };
             ui.set_cursor_icon(icon);
         }
+        let mut previewing_selection = false;
         if let Some(g) = t.gesture {
             let target = hit(&t, project, g.origin);
             let selecting = self.tool == Tool::Select
@@ -354,12 +355,13 @@ impl Canvas {
             }
             match target {
                 _ if selecting => {
+                    previewing_selection = true;
                     let area = marquee::Marquee::drag(&t, project, doc.revision, g);
                     if g.commit {
                         self.clear_note_selection();
                         self.marquee = area;
                     } else if let Some(m) = area {
-                        m.draw(&t, theme);
+                        m.draw(&t, theme, true);
                     }
                 }
                 Hit::Header(track) if g.drag => {
@@ -486,7 +488,9 @@ impl Canvas {
             }
         }
         if let Some(m) = &self.marquee {
-            m.draw(&t, theme);
+            if !previewing_selection || t.gesture.is_some_and(|g| g.commit) {
+                m.draw(&t, theme, false);
+            }
         } else if t.response.secondary_clicked() {
             self.clear_note_selection();
         }
@@ -573,17 +577,18 @@ fn new_clip(t: &Timeline, p: &Project, x: f32, end: f32) -> (f64, f64) {
 }
 
 fn clip_rect(t: &Timeline, lane: usize, start: f64, length: f64) -> Rect {
+    let gap = t.style.clip_gap;
     Rect::from_min_size(
-        pos2(t.x(start) + 1., t.y(lane) + 3.),
-        vec2((length as f32 * t.scale - 2.).max(2.), t.row - 6.),
+        pos2(t.x(start) + 1., t.y(lane) + gap * 0.5),
+        vec2((length as f32 * t.scale - 2.).max(2.), t.row - gap),
     )
 }
 
 fn ghost(t: &Timeline, lane: usize, start: f64, length: f64, theme: &Theme) {
     let p = t.p.with_clip_rect(t.body);
     let r = clip_rect(t, lane, start, length);
-    p.rect_filled(r, 2, theme.accent.gamma_multiply(0.25));
-    p.rect_stroke(r, 2, (1.5, theme.accent), StrokeKind::Inside);
+    theme.outline(&p, r, theme.radius);
+    t.range_guides(theme, start, start + length);
 }
 
 #[derive(Clone, Copy)]
@@ -683,10 +688,12 @@ fn draw_tracks(t: &Timeline, project: &Project, status: &Status, theme: &Theme, 
             grid.rect_filled(
                 Rect::from_min_max(header.right_top(), pos2(t.body.right(), y + t.row)),
                 0,
-                theme.text.gamma_multiply(0.025),
+                theme
+                    .color(crate::theme::State::Selected)
+                    .gamma_multiply(0.22),
             );
         }
-        rows.hline(t.view.x_range(), y + t.row, (1., theme.line));
+        rows.hline(t.view.x_range(), y + t.row, theme.grid_line(0.28));
         let audible = audibility[index];
         let ink = if audible {
             color.lerp_to_gamma(theme.text, 0.10)
@@ -714,9 +721,9 @@ fn draw_tracks(t: &Timeline, project: &Project, status: &Status, theme: &Theme, 
                 r,
                 theme.radius,
                 if focused {
-                    (1.4, ink)
+                    (theme.stroke.max(1.4), theme.feedback())
                 } else {
-                    (1., ink.gamma_multiply(0.52))
+                    (theme.stroke, ink.gamma_multiply(0.52))
                 },
                 StrokeKind::Inside,
             );
@@ -736,13 +743,13 @@ fn draw_tracks(t: &Timeline, project: &Project, status: &Status, theme: &Theme, 
                         )
                     },
                 ),
-                11.5,
+                theme.font_id(crate::theme::TextRole::Unit).size.min(14.),
                 if focused { theme.text } else { ink },
             );
             if let Some(region) = &clip.media
                 && r.width() >= 12.
             {
-                let inner = Rect::from_min_max(r.min + vec2(3., 19.), r.max - vec2(3., 4.));
+                let inner = clip_content(r);
                 let p = grid.with_clip_rect(inner);
                 let start = project.seconds_at(clip.start);
                 let end = start + crate::media::output_seconds(region);
@@ -784,7 +791,7 @@ fn draw_tracks(t: &Timeline, project: &Project, status: &Status, theme: &Theme, 
             if r.width() < 8. || clip.notes.is_empty() {
                 continue;
             }
-            let inner = Rect::from_min_max(r.min + vec2(3., 19.), r.max - vec2(3., 4.));
+            let inner = clip_content(r);
             let preview = grid.with_clip_rect(inner);
             let lo = clip.notes.iter().map(|n| n.midi).min().unwrap();
             let hi = clip.notes.iter().map(|n| n.midi).max().unwrap();
@@ -804,4 +811,9 @@ fn draw_tracks(t: &Timeline, project: &Project, status: &Status, theme: &Theme, 
             }
         }
     }
+}
+
+fn clip_content(rect: Rect) -> Rect {
+    let title = 19_f32.min(rect.height() - 10.);
+    Rect::from_min_max(rect.min + vec2(3., title), rect.max - vec2(3., 4.))
 }

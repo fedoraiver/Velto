@@ -77,6 +77,7 @@ struct Rig {
     studio: Studio,
     knots: Vec<Pos2>,
     labels: Vec<(String, Pos2)>,
+    preview_bounds: Option<Rect>,
 }
 
 impl Rig {
@@ -110,8 +111,14 @@ impl Rig {
         );
         self.knots.clear();
         self.labels.clear();
+        self.preview_bounds = None;
         for clipped in &output.shapes {
             match &clipped.shape {
+                Shape::Rect(r)
+                    if r.fill == self.studio.desktop.theme.feedback().gamma_multiply(0.10) =>
+                {
+                    self.preview_bounds = Some(r.rect);
+                }
                 Shape::Circle(c) if c.fill == self.studio.desktop.theme.accent => {
                     self.knots.push(c.center)
                 }
@@ -167,6 +174,27 @@ impl Rig {
             .edited(p, serde_json::from_value(cmd["changes"].clone()).unwrap())
             .unwrap()
     }
+}
+
+#[test]
+fn stroke_tint_tracks_the_brush_span_and_disappears_when_cancelled() {
+    let mut r = Rig::new();
+    r.studio.desktop.theme.base.canvas.feedback = Some(Color32::from_rgb(123, 84, 191));
+    let rect = r.bounds();
+    let a = rect.lerp_inside(vec2(0.3, 0.45));
+    let b = rect.lerp_inside(vec2(0.7, 0.55));
+    r.start(a);
+    assert!(r.frame(vec![Event::PointerMoved(b)]).is_none());
+    let band = r.preview_bounds.expect("Missing stroke range");
+    assert!((band.left() - a.x).abs() < 0.1 && (band.right() - b.x).abs() < 0.1);
+    assert!(
+        r.labels
+            .iter()
+            .any(|(l, _)| l.contains("11.200") && l.contains("dB"))
+    );
+    assert!(r.command(Action::CurveCancel).is_none());
+    assert!(r.frame(vec![press(b, false)]).is_none());
+    assert!(r.preview_bounds.is_none());
 }
 
 #[test]

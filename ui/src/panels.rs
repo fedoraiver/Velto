@@ -3,9 +3,9 @@ mod routing;
 
 use crate::{
     music_controls::{Controls, Number, Options as MusicOptions, ShapeKind},
-    theme::Theme,
+    theme::{State, Theme},
     tr,
-    widgets::number,
+    widgets::{Control, dropdown, number, text_field},
 };
 use egui::*;
 use serde_json::{Value, json};
@@ -35,10 +35,13 @@ fn route(ui: &mut Ui, doc: &Document, p: &Project, track: &Track, zh: bool) -> O
         .find(|t| t.id == current)
         .map(|t| t.name.clone())
         .unwrap_or_else(|| tr(zh, "Master"));
-    ComboBox::from_id_salt("output")
-        .width(ui.available_width().max(62.))
-        .selected_text(title)
-        .show_ui(ui, |ui| {
+    dropdown(
+        ui,
+        ComboBox::from_id_salt("output")
+            .width(ui.available_width().max(62.))
+            .selected_text(title)
+            .truncate(),
+        |ui| {
             let targets = routing::destinations(p, track);
             for (id, name) in std::iter::once(("@master", tr(zh, "Master"))).chain(
                 targets
@@ -49,17 +52,18 @@ fn route(ui: &mut Ui, doc: &Document, p: &Project, track: &Track, zh: bool) -> O
                     send = Some(update(doc, track, "output", json!(id)));
                 }
             }
-        });
+        },
+    );
     send
 }
-fn switches(ui: &mut Ui, doc: &Document, track: &Track, zh: bool) -> Option<Value> {
+fn switches(ui: &mut Ui, doc: &Document, track: &Track, zh: bool, t: &Theme) -> Option<Value> {
     let mut out = None;
     for (state, name, key, desc) in [
         (track.mute, "M", "mute", "Mute"),
         (track.solo, "S", "solo", "Solo"),
     ] {
         if ui
-            .add(Button::selectable(state, name).min_size(vec2(26., 22.)))
+            .add(Control::new(t, name).name(&tr(zh, desc)).selected(state))
             .on_hover_text(tr(zh, desc))
             .clicked()
         {
@@ -90,6 +94,7 @@ pub fn mixer(
     let height = ui.available_height();
     ScrollArea::both().auto_shrink([false; 2]).show(ui, |ui| {
         ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = t.canvas.strip_gap.unwrap_or(t.padding);
             for (i, track) in p
                 .tracks
                 .iter()
@@ -102,18 +107,30 @@ pub fn mixer(
                         ui.disable();
                     }
                     ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.x = t.padding;
                         let selected = track.is_some_and(|a| Some(&a.id) == s.track.as_ref());
+                        let margin = (t.padding + 1.).min(9.).round();
+                        let stroke = if selected { t.stroke.max(1.) } else { t.stroke };
+                        let width = t.strip - 2. * (margin + stroke);
                         Frame::new()
                             .fill(t.panel)
-                            .inner_margin(7)
-                            .stroke(Stroke::new(1., if selected { t.accent } else { t.line }))
+                            .corner_radius(t.radius)
+                            .inner_margin(margin)
+                            .stroke(Stroke::new(
+                                stroke,
+                                if selected {
+                                    t.color(State::Focus)
+                                } else {
+                                    t.line
+                                },
+                            ))
                             .show(ui, |ui| {
-                                ui.set_width(t.strip - 16.);
+                                ui.set_width(width);
                                 let peak = track.map_or(s.peaks, |_| {
                                     s.track_peaks.get(i).copied().unwrap_or_default()
                                 });
                                 let (r, _) =
-                                    ui.allocate_exact_size(vec2(t.strip - 16., 3.), Sense::hover());
+                                    ui.allocate_exact_size(vec2(width, 3.), Sense::hover());
                                 ui.painter()
                                     .rect_filled(r, 0, track.map_or(t.accent, color));
                                 ui.vertical_centered(|ui| {
@@ -138,9 +155,14 @@ pub fn mixer(
                                         }
                                         ui.horizontal(|ui| {
                                             ui.add_space(
-                                                ((t.strip - 16. - 58.) * 0.5 - t.padding).max(0.),
+                                                ((width
+                                                    - 2. * Control::new(t, "M").size(ui).x
+                                                    - t.padding)
+                                                    * 0.5
+                                                    - t.padding)
+                                                    .max(0.),
                                             );
-                                            if let Some(v) = switches(ui, doc, track, zh) {
+                                            if let Some(v) = switches(ui, doc, track, zh, t) {
                                                 out = Some(v);
                                             }
                                         });
@@ -261,7 +283,7 @@ pub fn inspector(
             }
             let id=ui.id().with("name");
             let mut name=ui.data(|d|d.get_temp::<String>(id)).unwrap_or_else(||track.name.clone());
-            let r=ui.add(TextEdit::singleline(&mut name).desired_width(ui.available_width()));
+            let r=text_field(ui, TextEdit::singleline(&mut name).id(id).desired_width(ui.available_width()));
             if r.changed(){ui.data_mut(|d|d.insert_temp(id,name.clone()));}
             if r.lost_focus(){
                 if !ui.input(|i|i.key_pressed(Key::Escape))&&name!=track.name&&!name.trim().is_empty(){out=Some(update(doc,track,"name",json!(name)));}
@@ -269,16 +291,16 @@ pub fn inspector(
             }
         });
         ui.horizontal_wrapped(|ui|{
-            if let Some(cmd)=switches(ui,doc,track,zh){out=Some(cmd);}
+            if let Some(cmd)=switches(ui,doc,track,zh,t){out=Some(cmd);}
             for (label,action) in [("Duplicate","duplicate"),("Delete","delete")]{
-                if ui.add_enabled(action!="delete"||project.tracks.len()>1,Button::new(text(label)).small()).clicked(){
+                if ui.add_enabled(action!="delete"||project.tracks.len()>1,Control::new(t, &text(label)).quiet()).clicked(){
                     out=Some(json!({"op":"edit_track","action":action,"revision":doc.revision,"track":track.id}));
                 }
             }
         });
         ui.separator();
         let current=serde_json::to_value(track.sound).unwrap();
-        ComboBox::from_label(text("Sound")).width(78.).selected_text(current.as_str().unwrap()).show_ui(ui,|ui|{
+        dropdown(ui, ComboBox::from_label(text("Sound")).width(78.).selected_text(current.as_str().unwrap()),|ui|{
             for name in ["sine","triangle","saw","square","noise"]{
                 if ui.selectable_label(current==name,name).clicked(){out=Some(update(doc,track,"sound",json!(name)));}
             }
@@ -372,7 +394,13 @@ pub fn browser(
         if let Some(request) = media.draw(ui, doc, s, zh) {
             out = Some(request);
         }
-        if ui.button(format!("+ {}", tr(zh, "Add track"))).clicked() {
+        if ui
+            .add_enabled(
+                doc.error.is_none(),
+                Control::new(t, &format!("+ {}", tr(zh, "Add track"))),
+            )
+            .clicked()
+        {
             out = Some(json!({"op":"edit_track","action":"add","revision":doc.revision}));
         }
         for track in &project.tracks {
@@ -380,23 +408,32 @@ pub fn browser(
             ui.horizontal(|ui| {
                 ui.colored_label(color(track), "●");
                 if ui
-                    .selectable_label(s.track.as_ref() == Some(&track.id), &track.name)
+                    .add(
+                        Control::new(t, &track.name)
+                            .id(ui.id().with(("track", &track.id)))
+                            .row(s.track.as_ref() == Some(&track.id)),
+                    )
+                    .on_hover_text(&track.name)
                     .clicked()
                 {
                     out = Some(json!({"op":"select","track":track.id}));
                 }
             });
             for c in &track.clips {
+                let title = format!(
+                    "{}   ·   {}",
+                    c.id,
+                    c.media.as_ref().map_or(&c.pattern, |m| &m.source)
+                );
+                let selected =
+                    s.track.as_ref() == Some(&track.id) && s.clip.as_ref() == Some(&c.id);
                 if ui
-                    .selectable_label(
-                        s.track.as_ref() == Some(&track.id) && s.clip.as_ref() == Some(&c.id),
-                        format!(
-                            "    {}   ·   {}",
-                            c.id,
-                            c.media.as_ref().map_or(&c.pattern, |m| &m.source)
-                        ),
-                    )
-                    .clicked()
+                    .indent(&c.uid, |ui| {
+                        ui.add(Control::new(t, &title).row(selected))
+                            .on_hover_text(&title)
+                            .clicked()
+                    })
+                    .inner
                 {
                     out = Some(json!({"op":"select","track":track.id,"clip":c.id}));
                 }
@@ -405,7 +442,11 @@ pub fn browser(
         ui.separator();
         ui.colored_label(t.muted, tr(zh, "Sections"));
         for (bar, title) in &project.sections {
-            if ui.button(title).clicked() {
+            if ui
+                .add(Control::new(t, title).row(false))
+                .on_hover_text(title)
+                .clicked()
+            {
                 out = Some(json!({"op":"seek","beat":project.bar_start(*bar)}));
             }
         }

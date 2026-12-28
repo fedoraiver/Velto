@@ -87,14 +87,16 @@ impl Marquee {
         })
     }
 
-    pub fn draw(&self, t: &Timeline, theme: &Theme) {
+    pub fn draw(&self, t: &Timeline, theme: &Theme, preview: bool) {
         let rect = Rect::from_min_max(
             pos2(t.x(self.range.start), t.y(*self.lanes.start())),
             pos2(t.x(self.range.end), t.y(*self.lanes.end() + 1)),
         );
         let p = t.p.with_clip_rect(t.body);
-        p.rect_filled(rect, 0, theme.accent.gamma_multiply(0.14));
-        p.rect_stroke(rect, 0, (1., theme.accent), StrokeKind::Inside);
+        theme.outline(&p, rect, 0);
+        if preview {
+            t.range_guides(theme, self.range.start, self.range.end);
+        }
     }
 
     pub(super) fn targets<'a>(
