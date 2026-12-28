@@ -143,8 +143,9 @@ impl View {
                 i.key_pressed(Key::Escape) || crate::widgets::pointer_cancelled(i),
             )
         });
-        if pressed && response.is_pointer_button_down_on() {
-            self.press = point.map(|p| (p, revision));
+        if pressed && (response.is_pointer_button_down_on() || response.clicked()) {
+            let origin = ui.input(|i| i.pointer.press_origin()).or(point);
+            self.press = origin.map(|p| (p, revision));
         }
         if cancel || !response.enabled() || self.press.is_some_and(|(_, rev)| rev != revision) {
             self.press = None;
@@ -167,7 +168,7 @@ impl View {
                 modifiers,
             })
         });
-        if gesture.is_some_and(|g| g.commit) {
+        if gesture.is_some_and(|g| g.commit) || !ui.input(|i| i.pointer.primary_down()) {
             self.press = None;
         }
 

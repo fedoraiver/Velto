@@ -571,6 +571,8 @@ A request accepts 1–8,192 edits. Group consecutive ID-based updates by clip an
 
 ### Playing live notes
 
+Use `source: "velto.audition"` for live previews that must stay out of MIDI takes on the same connection. The piano roll uses this source for key presses and optional note edit previews. Release each preview with the original source, window and trigger ID.
+
 Keep one WebSocket open at `/v1`. Send each line as a separate text message. You can play while stopped. Live notes follow the track instrument, mute, solo, routing, pan, gain and master gain. Outside a [saved take](midi-recording.md), they leave the playhead, selection, project revision and undo history unchanged and stay out of MIDI and audio exports.
 
 ```jsonl

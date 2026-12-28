@@ -279,6 +279,7 @@ impl Preferences {
                     }
                     _=>{
                         ui.checkbox(&mut d.gestures.reverse_zoom,t("Reverse wheel zoom"));
+                        ui.checkbox(&mut d.gestures.audition_edits,t("Audition note edits"));
                         ui.checkbox(&mut d.gestures.right_erase,t("Right-click erases"));
                         ui.checkbox(&mut d.gestures.double_click_draw,t("Double-click to draw"));
                         ui.checkbox(&mut d.gestures.shift_bypass_snap,t("Shift bypasses snap"));

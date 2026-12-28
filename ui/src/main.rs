@@ -808,6 +808,15 @@ impl Studio {
         if let Some(run) = self.extension_request() {
             out = Some(run);
         }
+        let piano = self.canvas.piano_input.take().filter(|_| {
+            self.offline.is_none()
+                && !self.settings.open
+                && self.file_action.is_none()
+                && !self.panel_editor.open
+        });
+        self.extensions
+            .keyboard
+            .piano_frame(&doc, &self.state, piano);
         self.extensions.keyboard.retain_windows(&self.desktop);
         self.manage_panels(ui.ctx(), doc.project.as_ref());
         let mut bar = layout::child(
@@ -880,18 +889,32 @@ impl Studio {
                             }
                             self.palette.draw(ui, doc, s, zh, &t)
                         }
-                        Panel::Inspector => panels::inspector(
-                            ui,
-                            doc,
-                            s,
-                            zh,
-                            &t,
-                            &self.canvas,
-                            &mut self.clip_editor,
-                            &mut self.preparation,
-                            sp,
-                            &mut self.settings.plugins,
-                        ),
+                        Panel::Inspector => {
+                            let command = panels::inspector(
+                                ui,
+                                doc,
+                                s,
+                                zh,
+                                &t,
+                                &self.canvas,
+                                &mut self.clip_editor,
+                                &mut self.preparation,
+                                sp,
+                                &mut self.settings.plugins,
+                            );
+                            if self.desktop.gestures.audition_edits
+                                && let Some(request) =
+                                    command.as_ref().filter(|cmd| cmd["op"] == "edit_note")
+                                && let Some((_, clip)) = arrangement::selected(doc, s)
+                                && let Some(note) =
+                                    clip.notes.iter().find(|n| request["note_id"] == n.id)
+                            {
+                                let mut input = keyboard::PianoInput::new(ui, p);
+                                input.edit(note, request);
+                                self.canvas.piano_input = Some(input);
+                            }
+                            command
+                        }
                         Panel::Browser => panels::browser(
                             ui,
                             doc,
