@@ -71,13 +71,19 @@ fn toggling_a_detached_window_preserves_its_placement_across_reload() {
     desktop.grid = 0.125;
     desktop.snap_mode = velto_protocol::time_snap::SnapMode::Magnetic;
     desktop.toggle_snap();
-    assert_eq!(desktop.snap_mode, velto_protocol::time_snap::SnapMode::Continuous);
+    assert_eq!(
+        desktop.snap_mode,
+        velto_protocol::time_snap::SnapMode::Continuous
+    );
     assert_eq!(desktop.grid, 0.125);
     let mut desktop = Desktop::load(json!(desktop)).unwrap();
     assert!(desktop.workspace.toggle(Panel::Mixer));
     assert!(desktop.workspace.windows == vec![saved]);
     desktop.toggle_snap();
-    assert_eq!(desktop.snap_mode, velto_protocol::time_snap::SnapMode::Magnetic);
+    assert_eq!(
+        desktop.snap_mode,
+        velto_protocol::time_snap::SnapMode::Magnetic
+    );
     assert_eq!(desktop.grid, 0.125);
     assert!(desktop.keys.is_empty());
 }

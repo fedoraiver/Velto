@@ -47,7 +47,9 @@ pub fn validate(rule: &str) -> Result<(), String> {
     let mut context = serde_json::json!({});
     for &key in KEYS {
         context[key] = match key {
-            "panel" | "window" | "tool" | "snap_mode" | "mouseTarget" => Value::String(String::new()),
+            "panel" | "window" | "tool" | "snap_mode" | "mouseTarget" => {
+                Value::String(String::new())
+            }
             "grid" => Value::from(0.),
             _ => Value::Bool(false),
         };

@@ -365,8 +365,9 @@ impl Studio {
             (
                 "Edit",
                 &[
-                    Undo, Redo, AddTrack, AddClip, Duplicate, Delete, SplitClip, SplitNotes, SelectAll, Deselect,
-                    Quantize, Up, Down, OctaveUp, OctaveDown, ToggleMute, ToggleSolo,
+                    Undo, Redo, AddTrack, AddClip, Duplicate, Delete, SplitClip, SplitNotes,
+                    SelectAll, Deselect, Quantize, Up, Down, OctaveUp, OctaveDown, ToggleMute,
+                    ToggleSolo,
                 ][..],
             ),
             (
