@@ -17,6 +17,14 @@ English | [中文](TESTING.zh.md)
 
 ## Run the application checks
 
+For [shared curves](../curve-links.md), run the following checks from the workspace root. The [cross-client test](../../tools/curve_tests.py) uses temporary projects, settings, trusted scripts and loopback ports. It checks CLI and MCP edits, script permissions, undo, reopening and MIDI file exchange. The two Rust tests check message order in a MIDI file and the timing of CC events in a mock receiver. None of these checks opens a device, plays the project or renders audio.
+
+```powershell
+cargo build --locked -j 1 -p velto-engine -p velto
+python .\tools\curve_tests.py
+cargo test --locked -j 1 -p velto-engine -- --exact session::midi::control_tests::controls_rounding_to_one_tick_keep_chronology_and_same_beat_wire_order audio::controls::tests::mock_cc_sink_follows_linked_chain_seams_without_broadcasting_note_overrides
+```
+
 For a non-audio integration run, build the workspace and run `python .\tools\e2e.py --no-audio --gui`. This runs settings, project editing, script permissions, transactions and keyboard input against a temporary engine. It skips transport, playback, DSP and file rendering. Omit `--gui` to skip the simulated desktop input.
 
 Run from the workspace root. For a focused test, for example, use `cargo test -p velto-engine --locked audio::tests`. The complete sequence builds the executables before the Python harness uses them.

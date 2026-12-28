@@ -152,6 +152,46 @@ fn typed_sink_chases_channels_and_clears_on_stop_without_channel_modes() {
 }
 
 #[test]
+fn mock_cc_sink_follows_linked_chain_seams_without_broadcasting_note_overrides() {
+    let base = project("");
+    let id = &base.tracks[0].clips[0].notes[3].id;
+    let p = project(&format!(
+        "meter_point six 2 6/8\ntempo_point slow 2:3 60 step\n\
+         curve_source local 2\ncurve_point local a 0 0.25 linear\ncurve_point local b 1 0.75 hold\n\
+         curve_instance linked local 4 4 midi:keys:1:cc:11 map 20 100 link value wheel stage cycles on loop 2 stage flip on invert\n\
+         curve_instance touch rise note {id} midi:keys:1:cc:11 touch_map 10 90"
+    ));
+    let address = "midi:keys:1:cc:11";
+    assert_eq!(p.curves.at_for_note(address, 4., Some(id)), Some(10.));
+
+    // Only build the CC11 event list. No mixer, receiver, voices or graph.
+    let mut compiler = Compiler::new(&p, RATE).unwrap();
+    let mut lanes = compiler.tracks.remove("keys").unwrap().midi;
+    assert!(!lanes.contains_key(&(1, Control::Cc(123))));
+    lanes.retain(|key, _| *key == (1, Control::Cc(11)));
+    let events = Midi::compile(&mut compiler, lanes).unwrap();
+    let mut received = Vec::new();
+    for (beat, offset) in [(4., 0), (5., 0), (6., 0), (7., 0), (8., 0), (8., 1)] {
+        let at = frame(&p, beat) + offset;
+        events.dispatch(Some(at), 1, |channel, control, span, change| {
+            assert_eq!((channel, control, span), (1, Control::Cc(11), 0..1));
+            received.push((at, change.value));
+        });
+    }
+    assert_eq!(
+        received,
+        [
+            (96_000, Some(100)),
+            (108_000, Some(20)),
+            (120_000, Some(100)),
+            (144_000, Some(20)),
+            (168_000, Some(20)),
+            (168_001, None),
+        ]
+    );
+}
+
+#[test]
 fn touching_instances_win_and_controller_resets_one_frame_after_end() {
     let p = project("curve_instance next rise 2 2 midi:keys:1:cc:11 x 20 30");
     let plan = keys(&p);

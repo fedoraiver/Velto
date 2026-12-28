@@ -17,6 +17,14 @@
 
 ## 运行程序检查
 
+检查[共享曲线](../curve-links.zh.md)时，在工作区根目录运行以下命令。[跨客户端测试](../../tools/curve_tests.py)使用临时工程、独立设置、临时受信任脚本和本机回环端口，验证 CLI 和 MCP 编辑、脚本权限、撤销、重新打开工程和 MIDI 文件往返。两个 Rust 测试分别检查 MIDI 文件中的消息顺序和模拟接收端收到 CC 事件的时刻。这些检查均不会打开设备、播放工程或渲染音频。
+
+```powershell
+cargo build --locked -j 1 -p velto-engine -p velto
+python .\tools\curve_tests.py
+cargo test --locked -j 1 -p velto-engine -- --exact session::midi::control_tests::controls_rounding_to_one_tick_keep_chronology_and_same_beat_wire_order audio::controls::tests::mock_cc_sink_follows_linked_chain_seams_without_broadcasting_note_overrides
+```
+
 只做非音频联调时，先构建工作区，再运行 `python .\tools\e2e.py --no-audio --gui`。这条命令在临时引擎上验证设置、工程编辑、脚本权限、事务和键盘输入，跳过走带控制、播放、DSP 和文件渲染。省略 `--gui` 可跳过模拟桌面输入。
 
 从工作区根目录执行。例如，只检查音频时可以运行 `cargo test -p velto-engine --locked audio::tests`。完整流程会在 Python 端到端程序使用可执行文件前先构建它们。
