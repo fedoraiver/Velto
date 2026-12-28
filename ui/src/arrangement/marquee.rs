@@ -97,7 +97,7 @@ impl Marquee {
         p.rect_stroke(rect, 0, (1., theme.accent), StrokeKind::Inside);
     }
 
-    fn targets<'a>(
+    pub(super) fn targets<'a>(
         &'a self,
         project: &'a Project,
     ) -> impl Iterator<Item = (&'a Track, &'a Clip, &'a [usize])> {

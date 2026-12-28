@@ -76,7 +76,12 @@ pub(crate) fn selected<'a>(doc: &'a Document, status: &Status) -> Option<(&'a Tr
 }
 
 fn clip_request(revision: u64, action: &str, track: &Track, clip: &Clip) -> Value {
-    json!({"op":"edit_clip","revision":revision,"action":action,"track":track.id,"clip":clip.id})
+    let id = if clip.media.is_some() {
+        &clip.uid
+    } else {
+        &clip.id
+    };
+    json!({"op":"edit_clip","revision":revision,"action":action,"track":track.id,"clip":id})
 }
 
 fn label(p: &Painter, r: Rect, text: impl ToString, size: f32, color: Color32) {
@@ -109,6 +114,26 @@ fn track_color(track: &Track) -> Color32 {
 }
 
 impl Canvas {
+    pub(crate) fn media_targets<'a>(
+        &'a self,
+        doc: &'a Document,
+        status: &Status,
+    ) -> Vec<crate::media::Target<'a>> {
+        if let Some(m) = &self.marquee
+            && m.revision == doc.revision
+            && let Some(p) = &doc.project
+        {
+            return m
+                .targets(p)
+                .filter_map(|(track, clip, _)| crate::media::Target::new(track, clip))
+                .collect();
+        }
+        selected(doc, status)
+            .and_then(|(t, c)| crate::media::Target::new(t, c))
+            .into_iter()
+            .collect()
+    }
+
     pub fn context(&self, doc: &Document, status: &Status) -> Value {
         let tool = match self.tool {
             Tool::Select => "select",
@@ -307,7 +332,9 @@ impl Canvas {
         }
         if let Some(pos) = t.hover {
             let icon = match hit(&t, project, pos) {
-                Hit::Clip(_, _, true) if self.tool != Tool::Erase => CursorIcon::ResizeHorizontal,
+                Hit::Clip(_, _, Some(_)) if self.tool != Tool::Erase => {
+                    CursorIcon::ResizeHorizontal
+                }
                 Hit::Clip(..) if self.tool != Tool::Erase => CursorIcon::Grab,
                 Hit::Space(_) if self.tool == Tool::Draw => CursorIcon::Crosshair,
                 Hit::Header(_) => CursorIcon::Grab,
@@ -364,12 +391,40 @@ impl Canvas {
                 Hit::Header(track) | Hit::Space(track) if !g.drag && g.commit => {
                     result = Some(json!({"op":"select","track":track.id}));
                 }
-                Hit::Clip(track, clip, resize) => {
+                Hit::Clip(track, clip, edge) => {
                     if self.tool == Tool::Erase {
                         if g.commit {
                             result = Some(clip_request(doc.revision, "delete", track, clip));
                         }
+                    } else if g.drag
+                        && let Some(edge) = edge
+                        && let Some(target) = crate::media::Target::new(track, clip)
+                    {
+                        ui.set_cursor_icon(CursorIcon::ResizeHorizontal);
+                        let delta = f64::from((g.point.x - g.origin.x) / t.scale);
+                        let mut start = clip.start;
+                        let mut end = start + clip.length;
+                        let boundary = match edge {
+                            Edge::Left => &mut start,
+                            Edge::Right => &mut end,
+                        };
+                        let original = *boundary;
+                        *boundary = t.snapped(original + delta).clamp(0., project.beats());
+                        let span = velto_protocol::BeatRange { start, end };
+                        if target.trimmed(project, span).is_some() {
+                            ghost(&t, t.row_at(g.origin.y), start, end - start, theme);
+                            if g.commit && (start != clip.start || end != clip.start + clip.length)
+                            {
+                                let mut request = clip_request(doc.revision, "trim", track, clip);
+                                request["start"] = json!(start);
+                                request["end"] = json!(end);
+                                result = Some(request);
+                            }
+                        } else {
+                            ui.set_cursor_icon(CursorIcon::NotAllowed);
+                        }
                     } else if g.drag {
+                        let resize = edge.is_some();
                         let copy = g.modifiers.command || g.modifiers.ctrl;
                         let mut request = clip_request(
                             doc.revision,
@@ -395,16 +450,15 @@ impl Canvas {
                         } else {
                             ui.set_cursor_icon(CursorIcon::Grabbing);
                             let lane = t.row_at(g.point.y).min(project.tracks.len() - 1);
-                            let latest =
-                                clip.media
-                                    .as_ref()
-                                    .map_or(project.beats() - clip.length, |m| {
-                                        project.beat_at_seconds(
-                                            (project.seconds_at(project.beats())
-                                                - m.duration_seconds)
-                                                .max(0.),
-                                        )
-                                    });
+                            let latest = clip.media.as_ref().map_or(
+                                project.beats() - clip.length,
+                                |region| {
+                                    let elapsed = crate::media::output_seconds(region);
+                                    project.beat_at_seconds(
+                                        (project.seconds_at(project.beats()) - elapsed).max(0.),
+                                    )
+                                },
+                            );
                             let start = t.snapped(clip.start + delta).clamp(0., latest.max(0.));
                             request["start"] = json!(start);
                             if track.id != project.tracks[lane].id {
@@ -533,12 +587,18 @@ fn ghost(t: &Timeline, lane: usize, start: f64, length: f64, theme: &Theme) {
 }
 
 #[derive(Clone, Copy)]
+enum Edge {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy)]
 enum Hit<'a> {
     None,
     Header(&'a Track),
     Toggle(&'a Track),
     Space(&'a Track),
-    Clip(&'a Track, &'a Clip, bool),
+    Clip(&'a Track, &'a Clip, Option<Edge>),
 }
 
 fn hit<'a>(t: &Timeline, project: &'a Project, pos: Pos2) -> Hit<'a> {
@@ -559,7 +619,15 @@ fn hit<'a>(t: &Timeline, project: &'a Project, pos: Pos2) -> Hit<'a> {
     for clip in track.clips.iter().rev() {
         let r = clip_rect(t, index, clip.start, clip.length);
         if r.contains(pos) {
-            return Hit::Clip(track, clip, r.right() - pos.x <= (r.width() * 0.25).min(7.));
+            let width = (r.width() * 0.25).min(7.);
+            let edge = if r.right() - pos.x <= width {
+                Some(Edge::Right)
+            } else if clip.media.is_some() && pos.x - r.left() <= width {
+                Some(Edge::Left)
+            } else {
+                None
+            };
+            return Hit::Clip(track, clip, edge);
         }
     }
     Hit::Space(track)
@@ -658,16 +726,61 @@ fn draw_tracks(t: &Timeline, project: &Project, status: &Status, theme: &Theme, 
                 clip.media.as_ref().map_or_else(
                     || clip.id.clone(),
                     |m| {
+                        let direction = if m.edits.reverse { "← " } else { "" };
+                        let duration = crate::media::output_seconds(m);
                         format!(
-                            "{} · {} s",
+                            "{direction}{} · {} s · {:.1} dB",
                             m.source,
-                            (m.duration_seconds * 1000.).round() / 1000.
+                            (duration * 1000.).round() / 1000.,
+                            m.edits.gain_db
                         )
                     },
                 ),
                 11.5,
                 if focused { theme.text } else { ink },
             );
+            if let Some(region) = &clip.media
+                && r.width() >= 12.
+            {
+                let inner = Rect::from_min_max(r.min + vec2(3., 19.), r.max - vec2(3., 4.));
+                let p = grid.with_clip_rect(inner);
+                let start = project.seconds_at(clip.start);
+                let end = start + crate::media::output_seconds(region);
+                let x = |time: f64| t.x(project.beat_at_seconds(time.clamp(start, end)));
+                let e = &region.edits;
+                for (edge, seconds, at) in [
+                    (
+                        inner.left_bottom(),
+                        e.fade_in_seconds,
+                        start + e.fade_in_seconds,
+                    ),
+                    (
+                        inner.right_bottom(),
+                        e.fade_out_seconds,
+                        end - e.fade_out_seconds,
+                    ),
+                ] {
+                    if seconds > 0. {
+                        p.line_segment([edge, pos2(x(at), inner.top())], (1.5, ink));
+                    }
+                }
+                for point in &e.envelope {
+                    if (0.0..=end - start).contains(&point.seconds) {
+                        let y =
+                            inner.bottom() - inner.height() * ((point.gain_db + 90.) / 102.) as f32;
+                        p.circle_filled(
+                            inner.shrink(2.).clamp(pos2(x(start + point.seconds), y)),
+                            2.,
+                            ink,
+                        );
+                    }
+                }
+                if focused || over {
+                    for edge in [inner.left(), inner.right()] {
+                        p.vline(edge, inner.y_range(), (2., theme.text));
+                    }
+                }
+            }
             if r.width() < 8. || clip.notes.is_empty() {
                 continue;
             }

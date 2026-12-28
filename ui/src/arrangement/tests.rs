@@ -357,7 +357,7 @@ fn media_move_uses_native_duration_and_disables_midi_tools() {
     assert_eq!(
         request,
         json!({"op":"edit_clip","action":"update","revision":3,
-        "track":"keys","clip":"a","target_track":"other","start":14.0})
+        "track":"keys","clip":"test-clip","target_track":"other","start":14.0})
     );
     assert!(h.canvas.transpose(&h.doc, &h.status, 1).is_none());
     assert!(h.canvas.quantize(&h.doc, &h.status, 0.25).is_none());
@@ -366,6 +366,75 @@ fn media_move_uses_native_duration_and_disables_midi_tools() {
     let point = h.point(2., h.middle_c());
     h.button(point, true);
     assert!(h.button(point, false).is_none());
+}
+
+#[test]
+fn media_edges_extend_and_trim_once_and_reject_invalid_or_stale_drags() {
+    let mut h = Harness::new(false);
+    let (doc, status) = crate::media::tests::document();
+    h.doc = doc;
+    h.status = status;
+    h.doc.project.as_mut().unwrap().tracks[0].clips.truncate(1);
+    h.frame(vec![]);
+    for (from, to, delta, start, end) in [
+        (4., 2., 4., 2., 8.),
+        (4., 5., 4., 5., 8.),
+        (8., 7., -4., 4., 7.),
+        (8., 10., -4., 4., 10.),
+    ] {
+        let request = h.drag(
+            h.point(from, 53.) + vec2(delta, 0.),
+            h.point(to, 53.) + vec2(delta, 0.),
+        );
+        assert_eq!(
+            request,
+            json!({"op":"edit_clip","action":"trim","track":"keys",
+            "clip":"original:take","revision":3,"start":start,"end":end})
+        );
+        assert!(h.frame(vec![]).is_none());
+    }
+    let from = h.point(4., 53.) + vec2(4., 0.);
+    let invalid = h.point(0., 53.) + vec2(4., 0.);
+    assert!(h.button(from, true).is_none());
+    assert!(h.frame(vec![Event::PointerMoved(invalid)]).is_none());
+    assert!(h.button(invalid, false).is_none());
+    let to = h.point(5., 53.);
+    assert!(h.button(from, true).is_none());
+    assert!(h.frame(vec![Event::PointerMoved(to)]).is_none());
+    h.doc.revision += 1;
+    assert!(h.button(to, false).is_none());
+}
+
+#[test]
+fn media_marquee_follows_uids_and_skips_note_clips_in_the_inspector() {
+    let mut h = Harness::new(false);
+    let (mut doc, status) = crate::media::tests::document();
+    doc.project.as_mut().unwrap().tracks[1]
+        .clips
+        .push(h.doc.project.as_ref().unwrap().tracks[0].clips[0].clone());
+    h.doc = doc;
+    h.status = status;
+    h.frame(vec![]);
+    let from = h.point(3.5, 53.);
+    let to = h.point(9., 113.);
+    assert!(h.button(from, true).is_none());
+    assert!(h.frame(vec![Event::PointerMoved(to)]).is_none());
+    assert!(h.button(to, false).is_none());
+    let selected = h.canvas.media_targets(&h.doc, &h.status);
+    assert_eq!(
+        selected
+            .iter()
+            .map(|t| t.clip.uid.as_str())
+            .collect::<Vec<_>>(),
+        ["original:take", "keys:right"]
+    );
+    assert_eq!(
+        h.canvas.context(&h.doc, &h.status)["clip_uids"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
 }
 
 #[test]

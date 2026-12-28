@@ -28,6 +28,7 @@ pub enum Event {
     Snapshot(Option<Box<Document>>, Box<Status>),
     Response(String, Value),
     CurveTransfer(Instant, Value),
+    MediaPreview(u64, Value),
     Resources(u64, Value),
     DeskSaved(Value),
     Offline(String),
@@ -38,6 +39,7 @@ pub enum Event {
 enum Destination {
     Command,
     Desktop,
+    MediaPreview(u64),
     Resources(u64),
     MidiRead(Instant),
     CurveTransfer(Instant),
@@ -93,6 +95,11 @@ impl Remote {
     pub fn curve_request(&self, request: Value, ticket: Instant) -> Result<(), String> {
         self.tx
             .try_send((request, Destination::CurveTransfer(ticket)))
+            .map_err(|_| "Request queue unavailable".to_string())
+    }
+    pub fn media_preview(&self, ticket: u64, request: Value) -> Result<(), String> {
+        self.tx
+            .try_send((request, Destination::MediaPreview(ticket)))
             .map_err(|_| "Request queue unavailable".to_string())
     }
     pub fn read_midi(&self, since: Option<u64>, at: Instant) -> bool {
@@ -225,6 +232,7 @@ fn connected(
                     Destination::Desktop => Event::DeskSaved(response),
                     Destination::CurveTransfer(ticket) => Event::CurveTransfer(ticket, response),
                     Destination::Command => Event::Response(op, response),
+                    Destination::MediaPreview(ticket) => Event::MediaPreview(ticket, response),
                     Destination::Resources(ticket) => Event::Resources(ticket, response),
                     Destination::MidiRead(at) => Event::MidiRead(at, response),
                 };

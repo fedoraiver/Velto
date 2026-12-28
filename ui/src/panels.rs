@@ -181,24 +181,36 @@ pub fn mixer(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn inspector(
     ui: &mut Ui,
     doc: &Document,
     s: &Status,
     zh: bool,
     t: &Theme,
-    note: Option<usize>,
+    canvas: &crate::arrangement::Canvas,
+    media: &mut crate::media::Editor,
     sensitivity: f32,
     plugins: &mut crate::plugins::Manager,
 ) -> Option<Value> {
     let text = |k: &str| tr(zh, k);
     let project = doc.project.as_ref()?;
+    let note = canvas.selected_note(doc, s);
+    let targets = canvas.media_targets(doc, s);
+    if targets.is_empty() {
+        media.cancel();
+    }
     let mut out = None;
     let Some(track) = project
         .tracks
         .iter()
         .find(|a| Some(&a.id) == s.track.as_ref())
     else {
+        if !targets.is_empty() {
+            return ScrollArea::vertical()
+                .show(ui, |ui| media.draw(ui, doc, &targets, zh, t, sensitivity))
+                .inner;
+        }
         ui.label(text("Select a track"));
         return None;
     };
@@ -254,25 +266,11 @@ pub fn inspector(
         if let Some(v)=routing::inspector(ui,doc,project,track,zh){out=Some(v);}
         if let Some(v)=plugins.inspector(ui,doc,project,track,zh){out=Some(v);}
         ui.separator();
-        if let Some(c)=clip && let Some(region)=&c.media {
-            ui.strong(format!("{}   {}",text("Media clip"), c.id));
-            ui.label(&region.source);
-            let latest=project.beat_at_seconds((project.seconds_at(project.beats())-region.duration_seconds).max(0.));
-            let bound=project.media.iter().find(|m|m.id==region.source).and_then(|m|m.duration_seconds).unwrap_or(f64::MAX);
-            let remaining=project.seconds_at(project.beats())-project.seconds_at(c.start);
-            for (key,name,value,min,max) in [
-                ("start","Start (beats)",c.start,0.,latest),
-                ("offset_seconds","Source in (s)",region.offset_seconds,0.,bound-region.duration_seconds),
-                ("duration_seconds","Duration (s)",region.duration_seconds,0.000001,remaining.min(bound-region.offset_seconds))
-            ] {
-                ui.horizontal(|ui|{
-                    if let Some(v)=number(ui,value,min..=max.max(min),0.01*sp,6,""){
-                        out=Some(json!({"op":"edit_clip","action":"update","track":track.id,"clip":c.uid,"revision":doc.revision,(key):v}));
-                    }
-                    ui.label(text(name));
-                });
+        if !targets.is_empty() {
+            if let Some(cmd) = media.draw(ui,doc,&targets,zh,t,sensitivity) {
+                out=Some(cmd);
             }
-        } else if let Some(c)=clip {
+        } else if let Some(c)=clip && c.media.is_none() {
             ui.add(Label::new(RichText::new(format!("{}   {}",text("Clip"),c.id)).strong()).truncate());
             let bar=project.meter.0 as f64;
             let size=if project.time_map.meters.is_empty() {
