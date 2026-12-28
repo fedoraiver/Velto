@@ -1,0 +1,270 @@
+{
+  "schema": 1,
+  "id": "fl_studio",
+  "name": "FL Studio",
+  "version": 1,
+  "platform": "Windows",
+  "reference": "FL Studio 26.2.3",
+  "keys": [
+    {
+      "id": "fl_studio.toggle_arrangement",
+      "key": "f5",
+      "command": "velto.toggle_arrangement",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "fl_studio.toggle_steps",
+      "key": "f6",
+      "command": "velto.toggle_steps",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "fl_studio.toggle_piano",
+      "key": "f7",
+      "command": "velto.toggle_piano",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "fl_studio.toggle_mixer",
+      "key": "f9",
+      "command": "velto.toggle_mixer",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "fl_studio.toggle_browser",
+      "key": "alt+f8",
+      "command": "velto.toggle_browser",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "fl_studio.settings",
+      "key": "f10",
+      "command": "velto.settings",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "fl_studio.copy",
+      "key": "ctrl+shift+s",
+      "command": "velto.copy",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && panel != mixer"
+    },
+    {
+      "id": "fl_studio.export",
+      "key": "ctrl+r",
+      "command": "velto.export",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "fl_studio.export_alternate",
+      "key": "ctrl+shift+r",
+      "command": "velto.export",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "fl_studio.export_midi",
+      "key": "ctrl+shift+m",
+      "command": "velto.export_midi",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "fl_studio.import_midi",
+      "key": "ctrl+m",
+      "command": "velto.import_midi",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus"
+    },
+    {
+      "id": "fl_studio.click",
+      "key": "ctrl+m",
+      "command": "velto.click",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && !pianoRollFocus"
+    },
+    {
+      "id": "fl_studio.play_pause",
+      "key": "ctrl+space",
+      "command": "velto.play",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "fl_studio.stop",
+      "key": "home",
+      "command": "velto.stop",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && arrangementFocus && !playing"
+    },
+    {
+      "id": "fl_studio.undo_history",
+      "key": "ctrl+alt+z",
+      "command": "velto.undo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "fl_studio.redo",
+      "key": "ctrl+shift+z",
+      "command": "velto.redo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "fl_studio.tool_select",
+      "key": "e",
+      "command": "velto.tool_select",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "fl_studio.draw",
+      "key": "p",
+      "command": "velto.draw",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "fl_studio.erase",
+      "key": "d",
+      "command": "velto.erase",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "fl_studio.toggle_snap",
+      "key": "backspace",
+      "command": "velto.toggle_snap",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "fl_studio.duplicate",
+      "key": "ctrl+b",
+      "command": "velto.duplicate",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && ((arrangementFocus && clipSelected) || (pianoRollFocus && notesSelected))"
+    },
+    {
+      "id": "fl_studio.deselect",
+      "key": "ctrl+d",
+      "command": "velto.deselect",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "fl_studio.split_clip",
+      "key": "insert",
+      "command": "velto.split_clip",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "fl_studio.split_notes",
+      "key": "ctrl+u",
+      "command": "velto.split_notes",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "fl_studio.quantize",
+      "key": "shift+q",
+      "command": "velto.quantize",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && clipSelected"
+    },
+    {
+      "id": "fl_studio.quick_quantize",
+      "key": "ctrl+q",
+      "command": "velto.quantize",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && clipSelected"
+    },
+    {
+      "id": "fl_studio.up",
+      "key": "shift+up",
+      "command": "velto.up",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "fl_studio.down",
+      "key": "shift+down",
+      "command": "velto.down",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "fl_studio.octave_up",
+      "key": "ctrl+up",
+      "command": "velto.octave_up",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "fl_studio.octave_down",
+      "key": "ctrl+down",
+      "command": "velto.octave_down",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "fl_studio.zoom_in",
+      "key": "pageup",
+      "command": "velto.zoom_in",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "fl_studio.zoom_out",
+      "key": "pagedown",
+      "command": "velto.zoom_out",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "fl_studio.fit",
+      "key": "shift+4",
+      "command": "velto.fit",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)",
+      "physical": true
+    },
+    {
+      "id": "fl_studio.zoom_selection",
+      "key": "shift+5",
+      "command": "velto.zoom_selection",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)",
+      "physical": true
+    },
+    {
+      "id": "fl_studio.zoom_playlist_selection",
+      "key": "shift+z",
+      "command": "velto.zoom_selection",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && arrangementFocus"
+    },
+    {
+      "id": "fl_studio.open",
+      "key": "ctrl+o",
+      "command": "velto.open",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "fl_studio.undo",
+      "key": "ctrl+z",
+      "command": "velto.undo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "fl_studio.play",
+      "key": "space",
+      "command": "velto.play",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "fl_studio.select_all",
+      "key": "ctrl+a",
+      "command": "velto.select_all",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && clipSelected"
+    },
+    {
+      "id": "fl_studio.note_delete",
+      "key": "delete",
+      "command": "note.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "fl_studio.clip_delete",
+      "key": "delete",
+      "command": "clip.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "fl_studio.curve_select_all",
+      "key": "ctrl+a",
+      "command": "curve.select_all",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && panel == curves && hasProject"
+    },
+    {
+      "id": "fl_studio.curve_delete",
+      "key": "delete",
+      "command": "curve.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && panel == curves && hasProject"
+    }
+  ]
+}

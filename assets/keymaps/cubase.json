@@ -1,0 +1,274 @@
+{
+  "schema": 1,
+  "id": "cubase",
+  "name": "Cubase",
+  "version": 1,
+  "platform": "Windows",
+  "reference": "Cubase Pro 15.0",
+  "keys": [
+    {
+      "id": "cubase.toggle_snap",
+      "key": "j",
+      "command": "velto.toggle_snap",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "cubase.split_clip",
+      "key": "alt+x",
+      "command": "velto.split_clip",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "cubase.piano",
+      "key": "ctrl+e",
+      "command": "velto.piano",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "cubase.toggle_mixer",
+      "key": "f3",
+      "command": "velto.toggle_mixer",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "cubase.toggle_project_mixer",
+      "key": "alt+f3",
+      "command": "velto.toggle_mixer",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "cubase.toggle_inspector",
+      "key": "alt+i",
+      "command": "velto.toggle_inspector",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "cubase.toggle_left_zone",
+      "key": "ctrl+alt+l",
+      "command": "velto.toggle_inspector",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "cubase.toggle_browser",
+      "key": "ctrl+alt+r",
+      "command": "velto.toggle_browser",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "cubase.toggle_piano",
+      "key": "ctrl+alt+e",
+      "command": "velto.toggle_piano",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "cubase.toggle_lower_zone",
+      "key": "ctrl+alt+b",
+      "command": "velto.toggle_piano",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "cubase.new",
+      "key": "ctrl+n",
+      "command": "velto.new",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "cubase.copy",
+      "key": "ctrl+shift+s",
+      "command": "velto.copy",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "cubase.redo",
+      "key": "ctrl+shift+z",
+      "command": "velto.redo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "cubase.click",
+      "key": "c",
+      "command": "velto.click",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "cubase.toggle_mute",
+      "key": "m",
+      "command": "velto.toggle_mute",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || panel == mixer) && trackSelected"
+    },
+    {
+      "id": "cubase.toggle_solo",
+      "key": "s",
+      "command": "velto.toggle_solo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || panel == mixer) && trackSelected"
+    },
+    {
+      "id": "cubase.tool_select",
+      "key": "1",
+      "command": "velto.tool_select",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "cubase.draw",
+      "key": "8",
+      "command": "velto.draw",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "cubase.erase",
+      "key": "5",
+      "command": "velto.erase",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "cubase.curve_select",
+      "key": "1",
+      "command": "curve.select",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && panel == curves && hasProject"
+    },
+    {
+      "id": "cubase.curve_pencil",
+      "key": "8",
+      "command": "curve.pencil",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && panel == curves && hasProject"
+    },
+    {
+      "id": "cubase.curve_erase",
+      "key": "5",
+      "command": "curve.erase",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && panel == curves && hasProject"
+    },
+    {
+      "id": "cubase.duplicate",
+      "key": "ctrl+d",
+      "command": "velto.duplicate",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && ((arrangementFocus && clipSelected) || (pianoRollFocus && notesSelected))"
+    },
+    {
+      "id": "cubase.deselect",
+      "key": "ctrl+shift+a",
+      "command": "velto.deselect",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "cubase.delete_notes_backspace",
+      "key": "backspace",
+      "command": "note.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "cubase.delete_clip_backspace",
+      "key": "backspace",
+      "command": "clip.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "cubase.quantize",
+      "key": "q",
+      "command": "velto.quantize",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && clipSelected"
+    },
+    {
+      "id": "cubase.up",
+      "key": "up",
+      "command": "velto.up",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "cubase.down",
+      "key": "down",
+      "command": "velto.down",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "cubase.octave_up",
+      "key": "shift+up",
+      "command": "velto.octave_up",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "cubase.octave_down",
+      "key": "shift+down",
+      "command": "velto.octave_down",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "cubase.zoom_in",
+      "key": "h",
+      "command": "velto.zoom_in",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "cubase.zoom_out",
+      "key": "g",
+      "command": "velto.zoom_out",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "cubase.fit",
+      "key": "shift+f",
+      "command": "velto.fit",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "cubase.zoom_selection",
+      "key": "alt+s",
+      "command": "velto.zoom_selection",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "cubase.zoom_event",
+      "key": "shift+e",
+      "command": "velto.zoom_selection",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "cubase.open",
+      "key": "ctrl+o",
+      "command": "velto.open",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "cubase.undo",
+      "key": "ctrl+z",
+      "command": "velto.undo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "cubase.play",
+      "key": "space",
+      "command": "velto.play",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "cubase.select_all",
+      "key": "ctrl+a",
+      "command": "velto.select_all",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && clipSelected"
+    },
+    {
+      "id": "cubase.note_delete",
+      "key": "delete",
+      "command": "note.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "cubase.clip_delete",
+      "key": "delete",
+      "command": "clip.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "cubase.curve_select_all",
+      "key": "ctrl+a",
+      "command": "curve.select_all",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && panel == curves && hasProject"
+    },
+    {
+      "id": "cubase.curve_delete",
+      "key": "delete",
+      "command": "curve.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && panel == curves && hasProject"
+    }
+  ]
+}

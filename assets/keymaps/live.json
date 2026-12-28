@@ -1,0 +1,281 @@
+{
+  "schema": 1,
+  "id": "live",
+  "name": "Ableton Live",
+  "version": 1,
+  "platform": "Windows",
+  "reference": "Ableton Live 12",
+  "keys": [
+    {
+      "id": "live.split_clip",
+      "key": "ctrl+e",
+      "command": "velto.split_clip",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "live.split_notes",
+      "key": "ctrl+e",
+      "command": "velto.split_notes",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "live.toggle_draw",
+      "key": "b",
+      "command": "velto.toggle_draw",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "live.toggle_snap",
+      "key": "ctrl+4",
+      "command": "velto.toggle_snap",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "live.toggle_browser",
+      "key": "ctrl+alt+b",
+      "command": "velto.toggle_browser",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "live.toggle_browser_number",
+      "key": "ctrl+alt+5",
+      "command": "velto.toggle_browser",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "live.browser",
+      "key": "alt+5",
+      "command": "velto.browser",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "live.toggle_mixer",
+      "key": "ctrl+alt+m",
+      "command": "velto.toggle_mixer",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "live.mixer",
+      "key": "alt+shift+m",
+      "command": "velto.mixer",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && arrangementFocus"
+    },
+    {
+      "id": "live.toggle_piano",
+      "key": "ctrl+alt+3",
+      "command": "velto.toggle_piano",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "live.piano",
+      "key": "alt+3",
+      "command": "velto.piano",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "live.settings",
+      "key": "ctrl+comma",
+      "command": "velto.settings",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "live.new",
+      "key": "ctrl+n",
+      "command": "velto.new",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "live.copy",
+      "key": "ctrl+shift+s",
+      "command": "velto.copy",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "live.export",
+      "key": "ctrl+shift+r",
+      "command": "velto.export",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "live.export_midi",
+      "key": "ctrl+shift+e",
+      "command": "velto.export_midi",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && arrangementFocus"
+    },
+    {
+      "id": "live.redo",
+      "key": "ctrl+y",
+      "command": "velto.redo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "live.click",
+      "key": "o",
+      "command": "velto.click",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "live.stop",
+      "key": "home",
+      "command": "velto.stop",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && arrangementFocus && !playing"
+    },
+    {
+      "id": "live.loop",
+      "key": "ctrl+l",
+      "command": "velto.loop",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && arrangementFocus"
+    },
+    {
+      "id": "live.add_track",
+      "key": "ctrl+t",
+      "command": "velto.add_track",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "live.add_midi_track",
+      "key": "ctrl+shift+t",
+      "command": "velto.add_track",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "live.add_clip",
+      "key": "ctrl+shift+m",
+      "command": "velto.add_clip",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && arrangementFocus && trackSelected"
+    },
+    {
+      "id": "live.toggle_mute",
+      "key": "0",
+      "command": "velto.toggle_mute",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && panel == mixer && trackSelected"
+    },
+    {
+      "id": "live.toggle_solo",
+      "key": "s",
+      "command": "velto.toggle_solo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || panel == mixer) && trackSelected"
+    },
+    {
+      "id": "live.duplicate",
+      "key": "ctrl+d",
+      "command": "velto.duplicate",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && ((arrangementFocus && clipSelected) || (pianoRollFocus && notesSelected))"
+    },
+    {
+      "id": "live.quantize",
+      "key": "ctrl+u",
+      "command": "velto.quantize",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && clipSelected"
+    },
+    {
+      "id": "live.up",
+      "key": "up",
+      "command": "velto.up",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "live.down",
+      "key": "down",
+      "command": "velto.down",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "live.octave_up",
+      "key": "shift+up",
+      "command": "velto.octave_up",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "live.octave_down",
+      "key": "shift+down",
+      "command": "velto.octave_down",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "live.zoom_in",
+      "key": "shift+equals",
+      "command": "velto.zoom_in",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)",
+      "physical": true
+    },
+    {
+      "id": "live.zoom_in_plus",
+      "key": "plus",
+      "command": "velto.zoom_in",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "live.zoom_out",
+      "key": "minus",
+      "command": "velto.zoom_out",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "live.fit",
+      "key": "w",
+      "command": "velto.fit",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "live.zoom_selection",
+      "key": "z",
+      "command": "velto.zoom_selection",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "live.fit_clip",
+      "key": "x",
+      "command": "velto.fit",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus"
+    },
+    {
+      "id": "live.open",
+      "key": "ctrl+o",
+      "command": "velto.open",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "live.undo",
+      "key": "ctrl+z",
+      "command": "velto.undo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "live.play",
+      "key": "space",
+      "command": "velto.play",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "live.select_all",
+      "key": "ctrl+a",
+      "command": "velto.select_all",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && clipSelected"
+    },
+    {
+      "id": "live.note_delete",
+      "key": "delete",
+      "command": "note.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "live.clip_delete",
+      "key": "delete",
+      "command": "clip.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "live.curve_select_all",
+      "key": "ctrl+a",
+      "command": "curve.select_all",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && panel == curves && hasProject"
+    },
+    {
+      "id": "live.curve_delete",
+      "key": "delete",
+      "command": "curve.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && panel == curves && hasProject"
+    }
+  ]
+}
