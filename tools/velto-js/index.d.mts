@@ -21,6 +21,8 @@ export interface ExportJob {
   start: number;
   end: number;
   sample_rate: number;
+  format: "wav" | "aiff";
+  bit_depth: 16 | 24 | 32;
   first_frame: number;
   frames: number;
   written: number;

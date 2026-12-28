@@ -19,6 +19,7 @@ use tungstenite::{Message, WebSocket};
 pub const DEFAULT_PORT: u16 = 47351;
 pub const ENDPOINT: &str = "/v1";
 pub const MAX_EXPORT_JOBS: usize = 128;
+pub const EXPORT_SAMPLE_RATES: [u32; 3] = [44100, 48000, 96000];
 pub const TAP_TEMPO: &str = "velto.tap_tempo";
 
 /// Shared by the command palette, CLI and MCP. The selected operation owns the tag.
@@ -114,6 +115,45 @@ pub struct ExportStatus {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportFormat {
+    #[default]
+    Wav,
+    Aiff,
+}
+
+impl ExportFormat {
+    pub const ALL: [Self; 2] = [Self::Wav, Self::Aiff];
+
+    /// 16 and 24 mean signed PCM. 32 always means IEEE float.
+    pub fn bit_depths(self) -> &'static [u8] {
+        match self {
+            Self::Wav => &[16, 24, 32],
+            Self::Aiff => &[16, 24],
+        }
+    }
+
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Wav => &["wav"],
+            Self::Aiff => &["aiff", "aif"],
+        }
+    }
+
+    pub fn matches_path(self, path: &std::path::Path) -> bool {
+        path.extension().is_some_and(|ext| {
+            self.extensions()
+                .iter()
+                .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+        })
+    }
+}
+
+pub fn default_export_bit_depth() -> u8 {
+    16
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportState {
@@ -146,6 +186,10 @@ pub struct ExportJob {
     pub start: f64,
     pub end: f64,
     pub sample_rate: u32,
+    #[serde(default)]
+    pub format: ExportFormat,
+    #[serde(default = "default_export_bit_depth")]
+    pub bit_depth: u8,
     pub first_frame: u64,
     pub frames: u64,
     pub written: u64,

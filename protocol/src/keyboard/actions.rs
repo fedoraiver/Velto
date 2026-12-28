@@ -61,7 +61,7 @@ pub const CATALOG: &[(Action, &str, &str)] = &[
     ),
     (Open, "Open project", "velto.open"),
     (Copy, "Save copy", "velto.copy"),
-    (Export, "Export WAV", "velto.export"),
+    (Export, "Export audio", "velto.export"),
     (ImportMidi, "Import MIDI", "velto.import_midi"),
     (ExportMidi, "Export MIDI", "velto.export_midi"),
     (Play, "Play / pause", "velto.play"),

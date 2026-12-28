@@ -189,7 +189,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `loop` | `enabled` | Enable or disable the current loop region. The default region covers the project. |
 | `set_transport` | `metronome?, loop_start?, loop_end?, master_gain?` | Supply at least one value. Set the metronome on or off, the loop boundaries in beats, or the master gain from −90 to +12 dB. Set `loop_end` to 0 to follow the project end. |
 | `export_wav` | `path` | Queue the whole mix at 48 kHz. |
-| `queue_exports` | `revision, outputs, start?, end?, sample_rate?, priority?` | Queue one aligned WAV per output. Read the returned `jobs` IDs in request order. |
+| `queue_exports` | `revision, outputs, start?, end?, sample_rate?, format?, bit_depth?, priority?` | Queue aligned [WAV or AIFF files](export-formats.md). Read the returned `jobs` IDs in request order. |
 | `cancel_export` | `job` | Cancel one pending job before the worker begins publishing its file. |
 | `retry_export` | `job, path?, priority?` | Retry a failed or cancelled job using the same ID, snapshot and range. |
 | `import_midi` | `revision, path` | Replace the current project text with imported MIDI notes. One undo step restores the previous version. |
@@ -324,7 +324,7 @@ A request accepts 1–8,192 edits. Group consecutive ID-based updates by clip an
 
 ### Playing live notes
 
-Keep one WebSocket open at `/v1`. Send each line as a separate text message. You can play while stopped. Live notes follow the track instrument, mute, solo, routing, pan, gain and master gain. They leave the playhead, selection, project revision and undo history unchanged and stay out of MIDI and WAV exports.
+Keep one WebSocket open at `/v1`. Send each line as a separate text message. You can play while stopped. Live notes follow the track instrument, mute, solo, routing, pan, gain and master gain. They leave the playhead, selection, project revision and undo history unchanged and stay out of MIDI and audio exports.
 
 ```jsonl
 {"op":"midi_input","action":"note_on","source":"keyboard","window":"main","trigger_id":"press-1","target":"selected_track","note":60,"velocity":100,"channel":1}
@@ -366,17 +366,17 @@ Use `keyboard.create_layer` and `keyboard.bind` to save local shortcuts. Use `ke
 
 The engine stores `project-<id>.velto-template` files in the `templates` directory beside the active settings file. Choose another settings directory for a separate collection. The engine never overwrites a template. If a name or destination is taken, choose another. A stale revision, a missing or invalid template, or a failed write leaves the current project open. Template files contain project text. The engine copies referenced [state resources](plugin-history.md) separately. Templates cannot grant permissions or launch scripts. Run any [trusted initialization action](automation.md) separately after creation.
 
-### Project files, MIDI, and WAV
+### Project files, MIDI, and audio
 
-Relative paths in engine commands start in the current project's directory. Use `.velto` for projects, `.mid` or `.midi` for MIDI, and `.wav` for audio. New files, copies, and exports require unused paths. Opening or creating a project switches the shared session, stops playback, and resets selection and undo history. Check the new path with `get`.
+Relative paths in engine commands start in the current project's directory. Use `.velto` for projects, `.mid` or `.midi` for MIDI, and `.wav`, `.aiff` or `.aif` for audio. New files, copies, and exports require unused paths. Opening or creating a project switches the shared session, stops playback, and resets selection and undo history. Check the new path with `get`.
 
 - **MIDI import overwrites the current arrangement.** Make a copy first with `save_copy` if needed. Import requires a valid open project. It accepts format 0 or 1 with ticks per quarter note, one supported time signature, and one fixed tempo. Limits are 4 MiB, 500,000 events, and 100,000 notes. Each track/channel pair with notes becomes a full-length clip on a separate track. The engine uses the triangle sound, stops playback, and returns to beat 0. Controller data, sustain, program changes, and device messages are omitted.
 - **MIDI export** writes format 1 at 480 ticks per quarter note. It includes names, tempo and meter changes, and notes from all tracks, including muted tracks. Ramps become a sequence of tempo steps. The fixed-tempo importer cannot restore a changing time map. The mix and synthesizer settings stay in the Velto project.
-- **WAV export** writes stereo 16-bit PCM without a playback device, preview click or loop. Each file must fit the 4 GiB RIFF limit. Keep the engine running until the queue finishes.
+- **Audio export** defaults to stereo 16-bit WAV. Choose [format and bit depth](export-formats.md) per batch. Export runs without a playback device, preview click or loop. Keep the engine running until the queue finishes.
 
 ### Export aligned stems and manage the queue
 
-In **File → Export WAV**, choose **Full mix** or **Tracks and buses**. Pick a folder, edit the individual names, select a range and sample rate, then click **Add to queue**. To export two tracks and their bus, select all three. Each file starts at the same project time, even if the first note occurs later. The bus already contains its inputs, so playing all three together can double those signals.
+In **File → Export audio**, choose **Full mix** or **Tracks and buses**. Pick a folder, edit the individual names, select a range and sample rate, then click **Add to queue**. To export two tracks and their bus, select all three. Each file starts at the same project time, even if the first note occurs later. The bus already contains its inputs, so playing all three together can double those signals.
 
 For the same operation from a client, supply the current revision and the actual track IDs. This example assumes that `keys` and `pad` feed `group`.
 

@@ -1,15 +1,12 @@
-//! Offline WAV rendering uses absolute project time and never opens a device.
-use super::{BLOCK, Playback, Project, Status};
-use crate::model::ExportJob;
-use cpal::FromSample;
+//! Offline rendering uses absolute project time and never opens a device.
+use super::{BLOCK, Playback, Project, Status, export_format::FileSpec};
+use crate::model::{EXPORT_SAMPLE_RATES, ExportFormat, ExportJob};
 use std::{
     io::{self, BufWriter, Write},
     path::Path,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use tempfile::NamedTempFile;
-
-const FRAME_BYTES: u32 = 4;
 
 #[derive(Default)]
 pub(crate) struct Progress {
@@ -42,7 +39,7 @@ pub(crate) fn frame_range(
     end: f64,
     rate: u32,
 ) -> Result<(u64, u64), String> {
-    if !matches!(rate, 44100 | 48000 | 96000) {
+    if !EXPORT_SAMPLE_RATES.contains(&rate) {
         return Err("Choose 44100, 48000 or 96000 Hz.".into());
     }
     if !(0.0..=p.beats()).contains(&end) || !(0.0..end).contains(&start) {
@@ -51,8 +48,8 @@ pub(crate) fn frame_range(
     let at = |beat| p.frame_at(beat, f64::from(rate));
     let first = at(start);
     let frames = at(end) - first;
-    if frames == 0 || frames > u64::from((u32::MAX - 36) / FRAME_BYTES) {
-        return Err("The range must contain at least one frame and fit a 4 GiB RIFF file.".into());
+    if frames == 0 {
+        return Err("The range must contain at least one frame.".into());
     }
     Ok((first, frames))
 }
@@ -108,7 +105,15 @@ pub(crate) fn write_file(source: &str, job: &ExportJob, progress: &Progress) -> 
         return Err("Export bounds disagree with the frozen project.".into());
     }
     plan.loop_end = plan.frame + job.frames;
-    render(&mut plan, &mut temp, job.sample_rate, progress).map_err(|e| e.to_string())?;
+    render(
+        &mut plan,
+        &mut temp,
+        job.sample_rate,
+        job.format,
+        job.bit_depth,
+        progress,
+    )
+    .map_err(|e| e.to_string())?;
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
     progress.begin_publication()?;
     temp.persist_noclobber(path)
@@ -120,23 +125,15 @@ pub(super) fn render(
     plan: &mut Playback,
     output: impl Write,
     rate: u32,
+    format: ExportFormat,
+    bits: u8,
     progress: &Progress,
 ) -> io::Result<()> {
     let mut out = BufWriter::with_capacity(64 * 1024, output);
     let first = plan.frame;
-    let size = (plan.loop_end - first) as u32 * FRAME_BYTES;
-    out.write_all(b"RIFF")?;
-    out.write_all(&(36 + size).to_le_bytes())?;
-    out.write_all(b"WAVEfmt ")?;
-    out.write_all(&16u32.to_le_bytes())?;
-    out.write_all(&1u16.to_le_bytes())?; // Linear PCM
-    out.write_all(&2u16.to_le_bytes())?; // Stereo
-    out.write_all(&rate.to_le_bytes())?;
-    out.write_all(&(rate * FRAME_BYTES).to_le_bytes())?;
-    out.write_all(&(FRAME_BYTES as u16).to_le_bytes())?;
-    out.write_all(&16u16.to_le_bytes())?;
-    out.write_all(b"data")?;
-    out.write_all(&size.to_le_bytes())?;
+    let spec = FileSpec::new(format, bits, plan.loop_end - first)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    spec.header(&mut out, rate)?;
     let mut block = [[0.; 2]; BLOCK];
     while plan.playing {
         if progress.cancelled() {
@@ -147,11 +144,7 @@ pub(super) fn render(
         }
         let frames = (plan.loop_end - plan.frame).min(BLOCK as u64) as usize;
         plan.render(f64::from(rate), &mut block[..frames]);
-        for samples in &block[..frames] {
-            for &sample in samples {
-                out.write_all(&i16::from_sample_(sample).to_le_bytes())?;
-            }
-        }
+        spec.write_block(&mut out, &block[..frames])?;
         progress
             .written
             .store(plan.frame - first, Ordering::Relaxed);

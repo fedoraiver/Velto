@@ -26,7 +26,7 @@ Start with the feature you care about. Each row links to the file that implement
 | Project grammar | [format.rs](../../engine/src/format.rs) · `Reader`, `parse`, `read` | Converts UTF-8 text to a `Project` or a line-specific diagnostic. Resolves pattern references and expands repeats and transpositions. |
 | Editing | [edit.rs](../../engine/src/edit.rs) · `track`, `clip`, `note` | Constructs candidate text and selection for a single undoable change. |
 | File monitoring | [reload.rs](../../engine/src/reload.rs) · `Watcher`, `read_text` | Reads bounded UTF-8 files, filters transient changes, and supplies the latest stable text or read error to `Session` and `SettingsStore` through separate watchers. |
-| Playback and export | [audio.rs](../../engine/src/audio.rs), [graph.rs](../../engine/src/audio/graph.rs), [wav.rs](../../engine/src/audio/wav.rs) | Compiles the routing graph and mixes audio blocks for the device and WAV writer. |
+| Playback and export | [audio.rs](../../engine/src/audio.rs), [graph.rs](../../engine/src/audio/graph.rs), [wav.rs](../../engine/src/audio/wav.rs), [export_format.rs](../../engine/src/audio/export_format.rs) | Compiles the routing graph and mixes audio blocks for the device and the WAV and AIFF writers. |
 | Local preferences | [settings.rs](../../engine/src/settings.rs) · `SettingsStore` | Loads, watches, and saves the UI language and desktop preferences separately from the project. Reports the active path and configuration errors. |
 | Files | [files.rs](../../engine/src/files.rs), [midi.rs](../../engine/src/midi.rs) | Handles project switching, copies and MIDI file exchange. |
 

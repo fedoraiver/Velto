@@ -26,7 +26,7 @@
 | 工程语法 | [format.rs](../../engine/src/format.rs) · `Reader`、`parse`、`read` | 把 UTF-8 原文转成 `Project` 或带行号的诊断。解析音型引用，展开重复并应用移调。 |
 | 工程编辑 | [edit.rs](../../engine/src/edit.rs) · `track`、`clip`、`note` | 构造候选文本和选区，每次修改可单独撤销。 |
 | 文件监听 | [reload.rs](../../engine/src/reload.rs) · `Watcher`、`read_text` | 在大小限制内读取 UTF-8 文件，过滤短暂变化。两个监听器分别将最近稳定的文本或读取错误交给 `Session` 和 `SettingsStore`。 |
-| 播放与导出 | [audio.rs](../../engine/src/audio.rs)、[graph.rs](../../engine/src/audio/graph.rs)、[wav.rs](../../engine/src/audio/wav.rs) | 编译路由图，为音频设备与 WAV 写入器混合音频块。 |
+| 播放与导出 | [audio.rs](../../engine/src/audio.rs)、[graph.rs](../../engine/src/audio/graph.rs)、[wav.rs](../../engine/src/audio/wav.rs)、[export_format.rs](../../engine/src/audio/export_format.rs) | 编译路由图，为音频设备以及 WAV 和 AIFF 写入器混合音频块。 |
 | 本机偏好 | [settings.rs](../../engine/src/settings.rs) · `SettingsStore` | 独立于工程加载、监听和保存语言和桌面偏好，提供当前配置路径和错误信息。 |
 | 文件 | [files.rs](../../engine/src/files.rs)、[midi.rs](../../engine/src/midi.rs) | 切换工程、保存副本并处理 MIDI 文件导入导出。 |
 

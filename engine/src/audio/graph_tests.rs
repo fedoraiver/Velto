@@ -105,6 +105,8 @@ fn live_unisons_release_independently_and_never_enter_a_wav_plan() {
         &mut wav_plan,
         &mut bytes,
         RATE as u32,
+        crate::model::ExportFormat::Wav,
+        16,
         &wav::Progress::default(),
     )
     .unwrap();
@@ -272,6 +274,8 @@ fn device_matches_wav_sample_for_sample_with_irregular_buffers() {
         &mut offline,
         &mut bytes,
         RATE as u32,
+        crate::model::ExportFormat::Wav,
+        16,
         &wav::Progress::default(),
     )
     .unwrap();

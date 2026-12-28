@@ -34,6 +34,8 @@ fn completion_uses_export_snapshot_and_emits_once() {
             start: 0.,
             end: 1.,
             sample_rate: 48000,
+            format: crate::model::ExportFormat::Wav,
+            bit_depth: 16,
             first_frame: 0,
             frames: 1,
             written: 0,
@@ -57,7 +59,7 @@ fn completion_uses_export_snapshot_and_emits_once() {
         assert_eq!(events[0]["origin"], "cli");
         assert_eq!(
             events[0]["data"],
-            json!({"revision":revision,"format":"wav","state":state,"id":1,"attempt":1})
+            json!({"revision":revision,"format":"wav","bit_depth":16,"state":state,"id":1,"attempt":1})
         );
     }
 }

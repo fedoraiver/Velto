@@ -178,7 +178,7 @@ fn create_configure_copy_and_delete_with_pointer_input() {
         "Earlier",
         "+ Button",
         "Choose action",
-        "Export WAV",
+        "Export audio",
         "+ Button",
         "Choose action",
         "Shape notes",
@@ -384,7 +384,7 @@ fn live_catalog_controls_clicks_shortcuts_and_restored_permissions() {
     assert!(key(&mut s, Key::K).is_none());
     assert!(key(&mut s, Key::J).is_none());
     assert!(s.extensions.pending.is_none());
-    assert!(click(&ctx, &mut s, "Export WAV").is_none());
+    assert!(click(&ctx, &mut s, "Export audio").is_none());
     assert_eq!(s.file_action, Some(Action::Export));
 }
 

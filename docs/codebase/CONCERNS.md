@@ -25,7 +25,7 @@ The final disk check and file replacement are separate operations. An external s
 ## Diagnose routing and file operations
 
 - **Invalid route.** Set `output` to an existing track ID or `@master`. A track cannot feed itself, even indirectly. Before deleting a destination, reroute its inputs. If an external edit creates a cycle, the previous valid arrangement remains playable until you fix the indicated line.
-- **Missing WAV file.** Open **File → Export WAV** or check the job's `state`, `path` and `error` in `status.exports`. The [queue](../../engine/src/exports.rs) processes one file at a time. Keep the engine running until completion. Retry with an unused `.wav` name in a writable directory. The selected range must fit the 4 GiB RIFF limit. The metronome and loop are for preview only.
+- **Missing audio file.** Open **File → Export audio** or check the job's `state`, `path` and `error` in `status.exports`. The [queue](../../engine/src/exports.rs) processes one file at a time. Keep the engine running until completion. Retry with an unused name in a writable directory. Check the [format's extension and size limit](../export-formats.md). The metronome and loop are for preview only.
 - **MIDI differs from playback.** [MIDI export](../../engine/src/midi.rs) writes notes from all tracks, including muted tracks. Use WAV to capture the mix. Import replaces the active arrangement and supports metrical format 0 or 1 files up to 4 MiB with fixed tempo and meter. Save a copy before importing or use undo to restore the earlier text.
 
 ## Connections and local settings
