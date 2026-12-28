@@ -89,6 +89,7 @@ pub(super) fn capabilities() -> Value {
         "operations":["list_plugins","discover_plugins","scan_plugin"],"native_scan":"local_confirmation"},
     "plugin_parameters":{"version":crate::model::parameters::Definition::VERSION,
         "binding":"explicit_offline_fixture","address":"plugin:<instance_id>:<key>",
+        "vst3_automation":{"address":"plugin:<instance_id>:vst3_<ParamID>","operation":"edit_curves","unit":"normalized","base":"host_start"},
         "read":["project.read","plugins.read"],"write":["project.write","plugins.write"],
         "types":["number","integer","boolean","enum","string","curve"],
         "max_edits":super::plugin_history::parameters::MAX_EDITS},
@@ -105,19 +106,98 @@ fn has(info: &Value, permission: &str) -> bool {
         .is_some_and(|v| v.iter().any(|p| p == permission))
 }
 
-fn check_plugin_edits(info: &Value, edits: &[Value]) -> Outcome<()> {
-    if !has(info, "plugins.write")
-        && edits.iter().any(|edit| {
-            edit["op"] == "edit_plugin_device"
-                || edit["op"] == "set_parameter"
-                    && edit["address"]
-                        .as_str()
-                        .is_some_and(|a| a.starts_with("plugin:"))
-        })
-    {
+fn check_plugin_edits(
+    project: Option<&crate::model::Project>,
+    info: &Value,
+    edits: &[Value],
+) -> Outcome<()> {
+    if has(info, "plugins.write") {
+        return Ok(());
+    }
+    if edits.iter().any(|edit| {
+        edit["op"] == "edit_plugin_device"
+            || edit["op"] == "set_parameter"
+                && edit["address"]
+                    .as_str()
+                    .is_some_and(|a| a.starts_with("plugin:"))
+    }) {
         return Err(denied());
     }
+    // A shared source or linked driver can alter a VST3 queue without naming
+    // the plug-in in the edit. Compare the resolved lanes before publication.
+    if let Some(p) = project {
+        if edits.len() > 8192 {
+            return Err(invalid("Use at most 8192 edits per transaction."));
+        }
+        let protected = p
+            .curves
+            .instances
+            .iter()
+            .any(|i| i.target.starts_with("plugin:"));
+        let mut staged = None;
+        for (index, edit) in edits
+            .iter()
+            .filter(|e| e["op"] == "edit_curves")
+            .enumerate()
+        {
+            if index >= 128 {
+                return Err(invalid("Too many curve edits for one transaction."));
+            }
+            if !protected
+                && !edit["changes"].as_array().is_some_and(|changes| {
+                    changes.iter().any(|c| {
+                        [&c["target"], &c["instance"]["target"]]
+                            .iter()
+                            .any(|a| a.as_str().is_some_and(|s| s.starts_with("plugin:")))
+                    })
+                })
+            {
+                continue;
+            }
+            let current = staged.as_ref().unwrap_or(&p.curves);
+            let changes = serde_json::from_value(edit["changes"].clone())
+                .map_err(|e| invalid(e.to_string()))?;
+            let next = current.edited(p, changes).map_err(invalid)?;
+            let mut old = current
+                .instances
+                .iter()
+                .filter(|i| i.target.starts_with("plugin:"));
+            for i in next
+                .instances
+                .iter()
+                .filter(|i| i.target.starts_with("plugin:"))
+            {
+                if old.next() != Some(i)
+                    || current.effective_source(i).map_err(invalid)?
+                        != next.effective_source(i).map_err(invalid)?
+                {
+                    return Err(denied());
+                }
+            }
+            if old.next().is_some() {
+                return Err(denied());
+            }
+            staged = Some(next);
+        }
+    }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn plugin_curve_edits_require_permission_even_through_a_shared_source() {
+    let p=crate::format::parse("velto 1\ntitle \"Silent\"\ntempo 120\nmeter 4/4\nbars 2\ntrack keys \"Keys\"\ninsert slot 0\nend\nplugin_device fx keys slot vst3 0123456789ABCDEF0123456789ABCDEF - on\ncurve_source shared 1\ncurve_point shared a 0 0 linear\ncurve_instance linked shared 0 2 plugin:fx:vst3_42 wet 0 1\nfinish").unwrap();
+    let edits = [
+        json!({"op":"edit_curves","changes":[{"action":"replace_range","source":"shared",
+        "start":0,"end":1,"points":[{"id":"b","beat":0,"value":0.7}]}]}),
+    ];
+    let info = json!({"permissions":["project.write"]});
+    assert_eq!(
+        check_plugin_edits(Some(&p), &info, &edits).unwrap_err().0,
+        "denied"
+    );
+    let info = json!({"permissions":["project.write","plugins.write"]});
+    check_plugin_edits(Some(&p), &info, &edits).unwrap();
 }
 pub(super) struct Invocation {
     pub id: String,
@@ -365,7 +445,7 @@ impl Session {
                 return Err(denied());
             }
             let edits = entry.edits.clone();
-            check_plugin_edits(&info, &edits)?;
+            check_plugin_edits(self.doc.project.as_ref(), &info, &edits)?;
             return self.command_events(Command::Transaction { revision, edits }, cause);
         };
         if self
@@ -420,6 +500,13 @@ impl Session {
                     {
                         slot.as_object_mut().unwrap().remove("device");
                     }
+                }
+                if let Some(instances) = ctx["project"]["curves"]["instances"].as_array_mut() {
+                    instances.retain(|i| {
+                        !i["target"]
+                            .as_str()
+                            .is_some_and(|s| s.starts_with("plugin:"))
+                    });
                 }
             }
             ctx["project"]["parameters"] = Value::Array(parameters);
@@ -814,7 +901,7 @@ impl Session {
                         {
                             registry::check_args(&target["inputSchema"], arguments)?;
                             let nested = &self.automation.registry[action].edits;
-                            check_plugin_edits(&target, nested)?;
+                            check_plugin_edits(self.doc.project.as_ref(), &target, nested)?;
                             edits.extend(nested.iter().cloned());
                         }
                         _ => return Err(denied()),
@@ -822,7 +909,7 @@ impl Session {
                 }
             }
         }
-        check_plugin_edits(&t.info, &edits)?;
+        check_plugin_edits(self.doc.project.as_ref(), &t.info, &edits)?;
         if overlay.is_some() && !edits.is_empty() {
             return Err(invalid("Send piano marks separately from project edits."));
         }

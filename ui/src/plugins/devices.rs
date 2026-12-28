@@ -233,7 +233,7 @@ impl Manager {
                 if let Some(cmd) = super::native::buttons(ui, &page["editors"][id], id, rev, zh) {
                     request = Some(cmd);
                 }
-                if row["bound"] == true {
+                if row["bound"] == true || page["editors"][id]["generation"].is_u64() {
                     if let Some(cmd) = self.parameters.inspector(ui, doc, id, zh) {
                         request = Some(cmd);
                     }

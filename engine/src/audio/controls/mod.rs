@@ -43,6 +43,10 @@ impl<'a> Compiler<'a> {
             let Some(target) = Target::parse(address) else {
                 continue;
             };
+            // Instance addressing and execution grants belong to the host plan.
+            if matches!(target, Target::Vst3 { .. }) {
+                continue;
+            }
             let t = tracks.entry(target.track()).or_default();
             let lane = match target {
                 Target::Parameter {

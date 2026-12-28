@@ -223,7 +223,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `loop` | `enabled` | Enable or disable the current loop region. The default region covers the project. |
 | `set_transport` | `metronome?, loop_start?, loop_end?, master_gain?` | Supply at least one value. Set the metronome on or off, the loop boundaries in beats, or the master gain from −90 to +12 dB. Set `loop_end` to 0 to follow the project end. |
 | `export_wav` | `path` | Queue the whole mix at 48 kHz. |
-| `queue_exports` | `revision, outputs, start?, end?, sample_rate?, format?, bit_depth?, priority?` | Queue aligned [WAV or AIFF files](export-formats.md). Read the returned `jobs` IDs in request order. |
+| `queue_exports` | `revision, outputs, start?, end?, sample_rate?, format?, bit_depth?, priority?, request_plugin_hosts?, tail_frames?` | Queue aligned [WAV or AIFF files](export-formats.md). Read the returned `jobs` IDs in request order. |
 | `cancel_export` | `job` | Cancel one pending job before the worker begins publishing its file. |
 | `retry_export` | `job, path?, priority?` | Retry a failed or cancelled job using the same ID, snapshot and range. |
 | `import_midi` | `revision, path` | Replace the arrangement with MIDI notes, controls and the time map. Undo once to restore it. |
@@ -338,6 +338,8 @@ curve_instance mod rise 2 6 midi:keys:1:cc:1 m1 20 110
 curve_instance expr rise 2 6 midi:keys:1:cc:11 m2 45 125
 curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 ```
+
+For a placed [VST3 device](plugin-host.md), choose **VST3 parameter** in the curve editor, select its instance and enter the decimal ParamID. For example, `plugin:fx:vst3_42` addresses parameter 42 of instance `fx` in normalized units from 0 to 1. Use `edit_curves` and `sample_curve` even when the host is stopped. Check `query` for `parameters` on an approved host to find automatable IDs. A curve cannot launch a plugin.
 
 - **Source and point.** Give the source an ID and a positive length up to 131072 beats. Each point specifies source ID, point ID, local beat, value from 0 to 1 and outgoing shape. Start at beat zero and use distinct beats and IDs within the source. The last value holds. Use `linear`, `hold` or `bezier x1 y1 x2 y2`. Both handles use absolute source coordinates, with ordered beats inside the segment and values from 0 to 1. Optional `incoming y` sets the left limit and `step y` preserves a switch value at a cut.
 - **Instance.** Supply instance ID, source ID, project start, positive duration, target address, transform ID and distinct native values for shape values 0 and 1. Each instance and each transform has its own project-wide ID. Up to 4096 instances fit in a project. Instances on the same target may touch. The later one owns the shared beat. The time map converts project beats to seconds.
@@ -573,6 +575,7 @@ Relative paths in engine commands start in the current project's directory. Use 
 - **Replace arrangement** runs `import_midi` and requires at least one complete note. It creates a track and full-length clip per track/channel pair with notes or controls and returns to beat 0. Both imports accept format 0 or 1 with ticks per quarter note, tempo changes and bar-aligned meter changes. Limits include 4 MiB, 500,000 messages, 100,000 notes, 20,000 control events and 16,384 time map changes. Program changes and device messages are omitted.
 - **MIDI export** writes format 1 at 480 ticks per quarter, including muted tracks. It uses `midi_channel` for imported notes and otherwise assigns channels in track order, skipping 10. Each control uses its own address. At one tick, releases precede controls and then note attacks. CC11 leaves onset velocity alone. Only a velocity curve changes the exported velocity. Tempo ramps become steps. Continuous control segments are sampled 32 times per quarter, with up to 500,000 samples and 20,000 output control events. MIDI stores messages, so reimport creates held points without the original curve links or handles.
 - **Audio export** defaults to stereo 16-bit WAV. Choose [format and bit depth](export-formats.md) per batch. Export runs without a playback device, preview click or loop. Keep the engine running until the queue finishes.
+- **Plugin exports.** If an audible route needs VST3, check **Request separate VST3 approval for each export** or send `queue_exports` from the local CLI with `request_plugin_hosts: true`. Approve each chain for each file and retry. Without a request the batch is rejected, including via `export_wav`. Live workers and editor gestures are excluded. Use **Tail (frames)** or `tail_frames` to append the same number of frames to every output, from zero by default to 30 seconds at the selected rate. Unprepared media on a required source blocks export.
 
 ### Export aligned stems and manage the queue
 

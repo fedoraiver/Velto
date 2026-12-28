@@ -67,6 +67,74 @@ fn submit(s: &mut Session, outputs: Value) -> Outcome<Value> {
     s.run_command(cmd, "client")
 }
 
+#[test]
+fn export_attempts_deny_implicit_and_delegated_native_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("frozen.velto");
+    let text = SOURCE
+        .replacen("    gain -3", "    insert slot 0\n    gain -3", 1)
+        .replace(
+            "finish",
+            "plugin_device fx left slot vst3 0123456789ABCDEF0123456789ABCDEF - on\nfinish",
+        );
+    fs::write(&path, text).unwrap();
+    let mut session = Session::open(path, dir.path().join("settings.json"));
+    session.export.render = fake;
+    assert!(session.doc.error.is_none(), "{:?}", session.doc.error);
+    let revision = session.doc.revision;
+    let batch = |prompt: bool| {
+        serde_json::from_value::<Command>(json!({
+            "op":"queue_exports","revision":revision,"request_plugin_hosts":prompt,
+            "outputs":[{"path":"right.wav","source":"right"},{"path":"mix.wav"}]
+        }))
+        .unwrap()
+    };
+    for origin in ["mcp", "script", "client", "node"] {
+        assert_eq!(
+            session.run_command(batch(true), origin).unwrap_err().0,
+            "denied"
+        );
+    }
+    for origin in ["gui", "cli"] {
+        assert_eq!(
+            session.run_command(batch(false), origin).unwrap_err().0,
+            "denied"
+        );
+        // The test executable cannot offer native approval or load a bridge.
+        assert!(session.run_command(batch(true), origin).is_err());
+    }
+    assert_eq!(
+        session.export_wav("whole.wav".into()).unwrap_err().0,
+        "denied"
+    );
+    assert!(session.state.exports.is_empty() && session.export.hosted.is_empty());
+    assert!(session.export.active.is_none() && session.export.snapshots.is_empty());
+    assert_eq!(session.export.next, 0);
+    assert_eq!(session.doc.revision, revision);
+}
+
+#[test]
+fn tail_frames_are_bounded_and_uniform_for_mix_and_stem_metadata() {
+    let (_dir, mut s) = fixture();
+    let revision = s.doc.revision;
+    let batch = |tail| {
+        serde_json::from_value::<Command>(json!({"op":"queue_exports","revision":revision,
+        "outputs":[{"path":"mix.wav"},{"path":"stem.wav","source":"bus"}],
+        "start":1,"end":2,"sample_rate":48000,"tail_frames":tail}))
+        .unwrap()
+    };
+    assert!(s.run_command(batch(1_440_001), "cli").is_err());
+    assert!(s.state.exports.is_empty());
+    s.run_command(batch(480), "cli").unwrap();
+    for job in &s.state.exports {
+        assert_eq!(
+            (job.first_frame, job.frames, job.tail_frames),
+            (24000, 24480, 480)
+        );
+    }
+    wait_for(&mut s, |jobs| jobs.iter().all(|j| j.state == Completed));
+}
+
 fn wait_for(s: &mut Session, ready: impl Fn(&[ExportJob]) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !ready(&s.state.exports) {

@@ -23,13 +23,16 @@ struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
     Point queue[128]{};
     std::atomic<uint32_t> head{}, tail{};
     std::atomic<bool> invalid{};
-    ParameterChanges changes{128};
+    ParameterChanges changes{160};
 
     Handler() {
-        // Allocate each input queue and its single offset-zero point here.
+        // 128 editor gestures plus at most 32 project lanes. Reserve every
+        // possible sample offset before the processing thread starts.
         int32 index{};
-        for (uint32_t i = 0; i < 128; ++i)
-            changes.addParameterData(i, index)->addPoint(0, 0., index);
+        for (uint32_t i = 0; i < 160; ++i) {
+            auto q = changes.addParameterData(i, index);
+            for (int32 frame = 0; frame < 128; ++frame) q->addPoint(frame, 0., index);
+        }
         changes.clearQueue();
     }
     tresult PLUGIN_API beginEdit(ParamID) override { return kResultOk; }
@@ -42,11 +45,12 @@ struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
         return kResultOk;
     }
     tresult PLUGIN_API restartComponent(int32 flags) override {
-        if (flags & (kLatencyChanged | kIoChanged | kReloadComponent | kIoTitlesChanged))
+        if (flags & (kLatencyChanged | kIoChanged | kReloadComponent | kIoTitlesChanged |
+                     kParamTitlesChanged | kParamIDMappingChanged))
             invalid.store(true);
         return kResultOk;
     }
-    IParameterChanges* drain() {
+    IParameterChanges* drain(const Block& b, uint32_t stage) {
         changes.clearQueue();
         auto pos = tail.load();
         auto end = head.load();
@@ -54,9 +58,19 @@ struct Handler final : U::Implements<U::Directly<IComponentHandler>> {
             const auto point = queue[pos % 128];
             int32 index{};
             auto q = changes.addParameterData(point.id, index);
-            q->addPoint(0, point.value, index);
+            if (!q || q->addPoint(0, point.value, index) != kResultOk) return nullptr;
         }
         tail.store(pos);
+        // The SDK replaces a duplicate offset. Scheduled values win over
+        // transient editor gestures for the same ID at the fragment start.
+        for (uint32_t i = 0; i < b.points; ++i) {
+            const auto& point = b.changes[i];
+            if (point.stage != stage) continue;
+            int32 index{};
+            if (point.offset >= b.frames || !(point.value >= 0 && point.value <= 1)) return nullptr;
+            auto q = changes.addParameterData(point.id, index);
+            if (!q || q->addPoint(point.offset, point.value, index) != kResultOk) return nullptr;
+        }
         return &changes;
     }
 };
@@ -77,7 +91,8 @@ struct Device {
     EventList events{256};
     Note held[128]{};
     bool instrument{}, midi{}, active{}, processing{};
-    uint32_t rate{}, latency{};
+    uint32_t rate{}, latency{}, tail{}, stage{};
+    int32 mode{kRealtime};
     float in[2][128]{}, out[2][128]{};
 
     ~Device() {
@@ -143,36 +158,42 @@ struct Device {
             (inputs && component->activateBus(kAudio, kInput, 0, true) != kResultOk) ||
             (midi && component->activateBus(kEvent, kInput, 0, true) != kResultOk)) return 6;
         rate = hz;
-        ProcessSetup setup{kRealtime, kSample32, 128, double(rate)};
+        ProcessSetup setup{mode, kSample32, 128, double(rate)};
         if (processor->setupProcessing(setup) != kResultOk || component->setActive(true) != kResultOk)
             return 7;
         active = true;
         latency = processor->getLatencySamples();
+        tail = processor->getTailSamples();
         handler->invalid = false;
         return 0;
     }
 
     int32_t process(Block& b) {
-        if (!b.frames || b.frames > 128 || b.count > 256 || handler->invalid) return 8;
+        if (!b.frames || b.frames > 128 || b.count > 256 || b.points > 256 || handler->invalid) return 8;
         if (!processing) {
             if (processor->setProcessing(true) != kResultOk) return 8;
             processing = true;
         }
         ProcessContext ctx{};
+        const auto& time = b.contexts[stage];
+        if (time.project < 0 || !std::isfinite(time.quarter) || !std::isfinite(time.bar) ||
+            !(time.tempo > 0 && std::isfinite(time.tempo)) ||
+            !time.numerator || !time.denominator || time.playing > 1 || b.cycling > 1 ||
+            (b.cycling && !(b.cycle_start >= 0 && b.cycle_end > b.cycle_start))) return 8;
         ctx.sampleRate = rate;
-        ctx.projectTimeSamples = b.project;
+        ctx.projectTimeSamples = time.project;
         ctx.continousTimeSamples = b.continuous;
-        ctx.tempo = b.tempo;
-        ctx.timeSigNumerator = b.numerator;
-        ctx.timeSigDenominator = b.denominator;
-        ctx.projectTimeMusic = b.quarter;
-        ctx.barPositionMusic = b.bar;
+        ctx.tempo = time.tempo;
+        ctx.timeSigNumerator = time.numerator;
+        ctx.timeSigDenominator = time.denominator;
+        ctx.projectTimeMusic = time.quarter;
+        ctx.barPositionMusic = time.bar;
         ctx.cycleStartMusic = b.cycle_start;
         ctx.cycleEndMusic = b.cycle_end;
         ctx.state = ProcessContext::kContTimeValid | ProcessContext::kTempoValid |
             ProcessContext::kTimeSigValid | ProcessContext::kProjectTimeMusicValid |
             ProcessContext::kBarPositionValid;
-        if (b.playing) ctx.state |= ProcessContext::kPlaying;
+        if (time.playing) ctx.state |= ProcessContext::kPlaying;
         if (b.cycling) ctx.state |= ProcessContext::kCycleActive | ProcessContext::kCycleValid;
         events.clear();
         if (midi && b.continuous == 0) {
@@ -180,6 +201,7 @@ struct Device {
                 if (!n.on) continue;
                 Event e{};
                 e.type = Event::kNoteOffEvent;
+                e.ppqPosition = time.quarter;
                 e.noteOff.channel = n.channel;
                 e.noteOff.pitch = n.key;
                 e.noteOff.noteId = n.id;
@@ -194,7 +216,7 @@ struct Device {
             if (n.offset >= b.frames || n.key > 127 || n.channel >= 16 || n.velocity > 127) return 8;
             Event e{};
             e.sampleOffset = n.offset;
-            e.ppqPosition = ctx.projectTimeMusic + n.offset * ctx.tempo / (60 * ctx.sampleRate);
+            e.ppqPosition = n.quarter;
             if (n.on) {
                 e.type = Event::kNoteOnEvent;
                 e.noteOn.channel = n.channel;
@@ -220,7 +242,7 @@ struct Device {
         input.channelBuffers32 = leftRightIn;
         output.channelBuffers32 = leftRightOut;
         ProcessData data{};
-        data.processMode = kRealtime;
+        data.processMode = mode;
         data.symbolicSampleSize = kSample32;
         data.numSamples = b.frames;
         data.numInputs = instrument ? 0 : 1;
@@ -228,9 +250,10 @@ struct Device {
         data.numOutputs = 1;
         data.outputs = &output;
         data.inputEvents = midi ? &events : nullptr;
-        data.inputParameterChanges = handler->drain();
+        data.inputParameterChanges = handler->drain(b, stage);
+        if (!data.inputParameterChanges) return 8;
         data.processContext = &ctx;
-        if (processor->process(data) != kResultOk) return 8;
+        if (processor->process(data) != kResultOk || handler->invalid) return 8;
         for (uint32_t i = 0; i < b.frames; ++i)
             for (int ch = 0; ch < 2; ++ch)
                 b.samples[i][ch] = (output.silenceFlags & (1ull << ch)) ? 0.f : out[ch][i];
@@ -238,16 +261,35 @@ struct Device {
     }
 };
 
-int32_t create(const char* path, const char* cid, uint32_t rate, State main, State ui, void** result) try {
+int32_t create(const char* path, const char* cid, uint32_t rate, uint32_t stage, uint32_t offline,
+               State main, State ui, void** result) try {
+    if (stage >= 16) return 8;
     auto device = std::make_unique<Device>();
+    device->stage = stage;
+    device->mode = offline ? kOffline : kRealtime;
     if (auto err = device->init(path, cid, rate, main, ui)) return err;
     *result = device.release();
+    return 0;
+} catch (...) { return -1; }
+int32_t parameter(void* ptr, int32_t index, Parameter* out) try {
+    auto& d = *static_cast<Device*>(ptr);
+    if (index == -1) return d.controller ? d.controller->getParameterCount() : 0;
+    ParameterInfo info{};
+    if (!d.controller || d.controller->getParameterInfo(index, info) != kResultOk ||
+        info.stepCount < 0 || info.id == kNoParamId) return -1;
+    out->id = info.id;
+    out->steps = info.stepCount;
+    out->automatable = (info.flags & ParameterInfo::kCanAutomate) &&
+        !(info.flags & (ParameterInfo::kIsReadOnly | ParameterInfo::kIsHidden));
+    out->value = d.controller->getParamNormalized(info.id);
+    std::memcpy(out->title, info.title, sizeof(out->title));
     return 0;
 } catch (...) { return -1; }
 int32_t inspect(void* ptr, Status* status) try {
     auto& d = *static_cast<Device*>(ptr);
     if (d.handler->invalid) return 9;
     status->latency = d.latency;
+    status->tail = d.tail;
     status->instrument = d.instrument;
     d.editor->inspect(*status);
     return 0;
@@ -273,7 +315,7 @@ void pump() noexcept { Editor::pump(); }
 
 extern "C" __declspec(dllexport) const Api* velto_vst3_api() {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    static const Api api{1, sizeof(Api), sizeof(Block), sizeof(Status), create, inspect, editor,
+    static const Api api{2, sizeof(Api), sizeof(Block), sizeof(Status), create, parameter, inspect, editor,
                          process, release, pump};
     return &api;
 }

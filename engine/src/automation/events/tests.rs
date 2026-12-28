@@ -10,6 +10,22 @@ fn session() -> (tempfile::TempDir, Session) {
 }
 
 #[test]
+fn a_local_action_origin_cannot_request_an_export_prompt() {
+    let (_dir, mut s) = session();
+    for origin in ["gui", "cli"] {
+        let cmd = serde_json::from_value(json!({"op":"queue_exports","revision":s.doc.revision,
+            "request_plugin_hosts":true,"outputs":[{"path":"denied.wav"}]}))
+        .unwrap();
+        let action = s
+            .automation
+            .action_cause(origin, &json!({"id":"script"}))
+            .unwrap();
+        assert_eq!(s.command_events(cmd, &action).unwrap_err().0, "denied");
+    }
+    assert!(s.state.exports.is_empty());
+}
+
+#[test]
 fn completion_uses_export_snapshot_and_emits_once() {
     // Supply terminal status directly. No renderer or audio device is started.
     let (_directory, mut s) = session();
@@ -37,6 +53,7 @@ fn completion_uses_export_snapshot_and_emits_once() {
             format: crate::model::ExportFormat::Wav,
             bit_depth: 16,
             first_frame: 0,
+            tail_frames: 0,
             frames: 1,
             written: 0,
             path: "private path".into(),

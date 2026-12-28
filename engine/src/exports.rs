@@ -9,6 +9,7 @@ use crate::{
         ExportFormat, ExportJob, ExportState::*, ExportStatus, MAX_EXPORT_JOBS as LIMIT,
         default_export_bit_depth,
     },
+    plugins::host::offline::{self, Frozen},
 };
 use std::{
     cmp::Reverse,
@@ -31,6 +32,7 @@ struct Worker {
 pub(super) struct Queue {
     next: u64,
     snapshots: HashMap<u64, Arc<str>>,
+    hosted: HashMap<u64, Arc<Frozen>>,
     active: Option<Worker>,
     render: fn(&str, &ExportJob, &Progress) -> Result<(), String>,
 }
@@ -40,8 +42,23 @@ impl Default for Queue {
         Self {
             next: 0,
             snapshots: HashMap::new(),
+            hosted: HashMap::new(),
             active: None,
             render: wav::write_file,
+        }
+    }
+}
+
+impl Queue {
+    pub(super) fn needs_hosts(&self, id: u64) -> bool {
+        self.hosted.contains_key(&id)
+    }
+}
+
+impl Drop for Queue {
+    fn drop(&mut self) {
+        if let Some(worker) = &self.active {
+            worker.progress.cancel();
         }
     }
 }
@@ -94,6 +111,8 @@ impl Session {
         }
         self.queue_exports(ExportBatch {
             revision: self.doc.revision,
+            request_plugin_hosts: false,
+            tail_frames: 0,
             outputs: vec![ExportOutput {
                 path,
                 source: None,
@@ -118,6 +137,12 @@ impl Session {
         let end = batch.end.unwrap_or_else(|| p.beats());
         let rate = batch.sample_rate.unwrap_or(48000);
         let (first_frame, frames) = wav::frame_range(p, start, end, rate).map_err(invalid)?;
+        if batch.tail_frames > 30 * rate {
+            return Err(invalid("Export tails cannot exceed 30 seconds."));
+        }
+        let frames = frames
+            .checked_add(u64::from(batch.tail_frames))
+            .ok_or_else(|| invalid("Export frame count overflow."))?;
         FileSpec::new(batch.format, batch.bit_depth, frames).map_err(invalid)?;
         let mut paths: HashSet<_> = self
             .state
@@ -165,6 +190,7 @@ impl Session {
                 format: batch.format,
                 bit_depth: batch.bit_depth,
                 first_frame,
+                tail_frames: batch.tail_frames,
                 frames,
                 written: 0,
                 path,
@@ -172,6 +198,36 @@ impl Session {
             });
         }
 
+        let mut required = std::collections::BTreeSet::new();
+        let mut hosted = vec![];
+        for job in &jobs {
+            let route = offline::routing(p, job).map_err(invalid)?;
+            let instances = offline::required(p, &route).map_err(invalid)?;
+            if !instances.is_empty() {
+                if !batch.request_plugin_hosts {
+                    return Err(("denied","Export requires VST3 processing. Use queue_exports with request_plugin_hosts or explicitly bypass the devices.".into()));
+                }
+                hosted.push(job.id);
+                required.extend(instances);
+            }
+        }
+        if !required.is_empty() {
+            self.verify_source()?;
+            let frozen = Arc::new(
+                Frozen::capture(
+                    p,
+                    required,
+                    &self.plugins.index,
+                    &self.discovery,
+                    &self.path,
+                    self.settings.language(),
+                )
+                .map_err(invalid)?,
+            );
+            for id in hosted {
+                self.export.hosted.insert(id, frozen.clone());
+            }
+        }
         let ids: Vec<_> = jobs.iter().map(|j| j.id).collect();
         self.export.next += ids.len() as u64;
         let mut evict = (self.state.exports.len() + jobs.len()).saturating_sub(LIMIT);
@@ -197,6 +253,12 @@ impl Session {
     }
 
     fn release_snapshots(&mut self) {
+        self.export.hosted.retain(|id, _| {
+            self.state
+                .exports
+                .iter()
+                .any(|j| j.id == *id && j.state != Completed)
+        });
         self.export.snapshots.retain(|revision, _| {
             self.state
                 .exports
@@ -290,12 +352,15 @@ impl Session {
         let progress = Arc::new(Progress::default());
         let control = progress.clone();
         let render = self.export.render;
+        let frozen = self.export.hosted.get(&job.id).cloned();
         job.state = Running;
         let plan = job.clone();
         match Builder::new()
             .name("velto-export".into())
-            .spawn(move || render(&source, &plan, &control))
-        {
+            .spawn(move || match frozen {
+                Some(frozen) => wav::write_hosted(&source, &plan, &control, Some(&frozen)),
+                None => render(&source, &plan, &control),
+            }) {
             Ok(handle) => {
                 self.export.active = Some(Worker {
                     id: job.id,

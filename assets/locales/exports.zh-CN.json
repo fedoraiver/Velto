@@ -1,4 +1,6 @@
 {
+  "Request separate VST3 approval for each export": "为每个导出文件单独请求 VST3 授权",
+  "Tail (frames)": "尾音（帧）",
   "Folder": "文件夹",
   "Stereo": "立体声",
   "Format": "格式",

@@ -1,43 +1,123 @@
 //! Compile project identity and event admission on the owner thread. Each
 //! fragment reuses the same note storage, including live releases at offset 0.
 use super::{Block, Channel, Graph, Instrument, MAX_VOICES, Note, Plan, Project, Status, live};
-use crate::plugins::host::shared::{NOTES, Note as Event};
+use super::{Delay, Endpoint, Stereo, StripClock};
+use crate::plugins::host::{
+    Schedule,
+    shared::{Context, NOTES, Note as Event},
+};
 
 pub(super) struct Clock {
     project: Project,
-    position: u64,
-    beat: f64,
-    playing: bool,
+    rate: f64,
+    stopped: u64,
+    cuts: Vec<u64>,
     cycle: Option<(f64, f64)>,
 }
 impl Clock {
-    pub(super) fn set(&mut self, start: Option<u64>, rate: f64) {
-        self.playing = start.is_some();
-        if let Some(frame) = start {
-            self.position = frame;
-            self.beat = self.project.beat_at_frame(frame, rate);
-        } else {
-            self.position = self.project.frame_at(self.beat, rate)
+    fn context(&self, frame: u64, playing: bool) -> Context {
+        let p = &self.project;
+        let beat = p.beat_at_frame(frame, self.rate);
+        let (numerator, denominator) = p.meter_at(beat);
+        Context {
+            project: frame as i64,
+            playing: playing.into(),
+            tempo: p.tempo_at(beat),
+            quarter: p.quarter_at(beat),
+            bar: p.quarter_at(p.bar_start(p.bar_position(beat).0)),
+            numerator,
+            denominator,
         }
     }
-    pub(super) fn fill(&self, b: &mut Block) {
-        let p = &self.project;
-        b.project = self.position as i64;
-        b.playing = u32::from(self.playing);
-        b.tempo = p.tempo_at(self.beat);
-        b.quarter = p.quarter_at(self.beat);
-        b.bar = p.quarter_at(p.bar_start(p.bar_position(self.beat).0));
-        (b.numerator, b.denominator) = p.meter_at(self.beat);
+
+    fn fragment(
+        &self,
+        b: &mut Block,
+        schedule: &Schedule,
+        clock: Option<StripClock>,
+        arrival: usize,
+        offset: usize,
+        mut frames: usize,
+    ) -> usize {
         if let Some((begin, end)) = self.cycle {
             b.cycling = 1;
             b.cycle_start = begin;
             b.cycle_end = end;
         }
+        for (stage, delay) in schedule.delays().enumerate() {
+            let (frame, playing, n) = clock.map_or((self.stopped, false, frames), |c| {
+                c.span(offset, arrival + delay, frames)
+            });
+            frames = n;
+            if playing && let Some(&cut) = self.cuts.get(self.cuts.partition_point(|&f| f <= frame))
+            {
+                frames = frames.min((cut - frame) as usize);
+            }
+            b.contexts[stage] = self.context(frame, playing);
+        }
+        if !schedule.fill(b, frames) {
+            frames = frames.min(Schedule::SAFE_FRAMES);
+            if !schedule.fill(b, frames) {
+                return 0;
+            }
+        }
+        frames
+    }
+
+    pub(super) fn submit(
+        &self,
+        worker: &mut Endpoint,
+        clock: Option<StripClock>,
+        arrival: usize,
+        midi: &Midi,
+        main: &mut [Stereo],
+        latency: &mut Delay,
+    ) {
+        let mut offset = 0;
+        let mut events = midi.events[..midi.count].iter().peekable();
+        while offset < main.len() {
+            let mut block = Block::default();
+            let frames = self.fragment(
+                &mut block,
+                &worker.schedule,
+                clock,
+                arrival,
+                offset,
+                main.len() - offset,
+            );
+            if frames == 0 {
+                worker.fail();
+                return;
+            }
+            let end = offset + frames;
+            while let Some(event) = events.next_if(|e| (e.offset as usize) < end) {
+                let frame = clock
+                    .and_then(|c| c.at(event.offset as usize, 0))
+                    .unwrap_or_else(|| clock.map_or(self.stopped, |c| c.span(offset, 0, 1).0));
+                block.notes[block.count as usize] = Event {
+                    offset: event.offset - offset as u32,
+                    quarter: self
+                        .project
+                        .quarter_at(self.project.beat_at_frame(frame, self.rate)),
+                    ..*event
+                };
+                block.count += 1;
+            }
+            let part = &mut main[offset..end];
+            block.samples[..frames].copy_from_slice(part);
+            if worker.instrument {
+                part.fill([0.; 2])
+            } else {
+                latency.apply(part)
+            }
+            worker.exchange(block, part);
+            offset = end;
+        }
     }
 }
 
 impl Graph {
-    pub(in super::super) fn attach(&mut self, mut plan: Plan, state: &Status) {
+    pub(in super::super) fn attach(&mut self, mut plan: Plan, state: &Status, rate: f64) {
         for channel in &mut self.nodes.channels {
             if plan.silent.contains(&channel.track) {
                 let mut midi = Midi::new();
@@ -56,7 +136,12 @@ impl Graph {
                 }
             }
         }
-        let project = plan.project;
+        self.nodes.host_clock = Some(Box::new(Clock::new(plan.project, state, rate)));
+    }
+}
+
+impl Clock {
+    fn new(project: Project, state: &Status, rate: f64) -> Self {
         let cycle = state.looping.then(|| {
             let end = if state.loop_end == 0. {
                 project.beats()
@@ -68,17 +153,72 @@ impl Graph {
                 project.quarter_at(end),
             )
         });
-        self.nodes.host_clock = Some(Box::new(Clock {
+        let mut cuts: Vec<_> = project
+            .time_map
+            .tempos
+            .iter()
+            .map(|t| t.beat)
+            .chain(project.time_map.meters.iter().map(|m| m.beat))
+            .map(|beat| project.frame_at(beat, rate))
+            .collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        Self {
+            stopped: project.frame_at(state.beat, rate),
             project,
-            position: 0,
-            beat: state.beat,
-            playing: false,
+            cuts,
+            rate,
             cycle,
-        }));
+        }
     }
 }
 
 const VOICES: usize = MAX_VOICES + live::POLYPHONY;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_splits_at_time_map_edges_and_tracks_each_input_latency() {
+        let p=crate::format::parse("velto 1\ntitle \"Clock\"\ntempo 120\nmeter 6/8\nbars 3\nmeter_point m 2 3/4\ntempo_point t 2:1 180 linear\ntempo_point u 2:2 96 step\ntrack a \"A\"\nend\nfinish").unwrap();
+        let edge = p.frame_at(6., 48000.);
+        let step = p.frame_at(7., 48000.);
+        let state = Status {
+            looping: true,
+            loop_start: 2.,
+            loop_end: 8.,
+            ..Default::default()
+        };
+        let host = Clock::new(p, &state, 48000.);
+        let stages = Schedule::metadata(&[0, 17]);
+        let mut strip = StripClock::new(edge - 64, step + 1, Some(edge - 64));
+        strip.advance(61);
+        let mut b = Block::default();
+        assert_eq!(host.fragment(&mut b, &stages, Some(strip), 5, 0, 128), 8);
+        assert_eq!(b.contexts[0].denominator, 8);
+        assert!(b.contexts[0].tempo < 180.);
+        assert_eq!((b.cycle_start, b.cycle_end), (1., 5.));
+        assert_eq!(host.fragment(&mut b, &stages, Some(strip), 5, 8, 120), 17);
+        let t = b.contexts[0];
+        assert_eq!(
+            (t.project, t.quarter, t.bar, t.tempo),
+            (edge as i64, 3., 3., 180.)
+        );
+        assert_eq!((t.numerator, t.denominator), (3, 4));
+        assert_eq!(b.contexts[1].denominator, 8);
+        assert_eq!(b.contexts[1].project, edge as i64 - 17);
+        let strip = StripClock::new(step - 2, step + 1, Some(edge));
+        assert_eq!(host.fragment(&mut b, &stages, Some(strip), 0, 0, 128), 2);
+        assert_eq!(host.fragment(&mut b, &stages, Some(strip), 0, 2, 126), 1);
+        assert_eq!(b.contexts[0].tempo, 96.);
+        assert_eq!(b.contexts[1].playing, 0);
+        host.fragment(&mut b, &stages, Some(strip), 0, 3, 125);
+        assert_eq!(b.contexts[0].project, edge as i64);
+        host.fragment(&mut b, &stages, None, 0, 0, 32);
+        assert_eq!(b.contexts[0].playing, 0);
+    }
+}
 const _: () = assert!(VOICES <= NOTES / 2);
 pub(super) struct Midi {
     pub(super) instrument: bool,
@@ -125,6 +265,7 @@ impl Midi {
     }
     fn hold(&mut self, id: usize, channel: u8, n: &Note, offset: u32) {
         let event = Event {
+            quarter: 0.,
             key: n.midi,
             velocity: n.velocity,
             channel,

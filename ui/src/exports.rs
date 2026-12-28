@@ -44,6 +44,8 @@ pub(super) struct Dialog {
     rate: u32,
     format: ExportFormat,
     bit_depth: u8,
+    request_plugin_hosts: bool,
+    tail_frames: u32,
     retry: Option<(u64, String)>,
 }
 
@@ -133,7 +135,9 @@ impl Dialog {
         Ok(
             json!({"op":"queue_exports","revision":revision,"start":self.start,
             "end":self.end,"sample_rate":self.rate,"format":self.format,
-            "bit_depth":self.bit_depth,"outputs":outputs}),
+            "bit_depth":self.bit_depth,"outputs":outputs,
+            "request_plugin_hosts":self.request_plugin_hosts && p.plugin_devices().any(|(_,_,_,d)|!d.bypassed),
+            "tail_frames":self.tail_frames}),
         )
     }
 
@@ -207,6 +211,16 @@ impl Dialog {
         ui.small(t(
             "Includes saved mixer and instrument automation. Live input is excluded.",
         ));
+        if p.plugin_devices().any(|(_, _, _, d)| !d.bypassed) {
+            ui.checkbox(
+                &mut self.request_plugin_hosts,
+                t("Request separate VST3 approval for each export"),
+            );
+        }
+        ui.horizontal(|ui| {
+            ui.label(t("Tail (frames)"));
+            ui.add(DragValue::new(&mut self.tail_frames).range(0..=30 * self.rate));
+        });
         if !self.stems {
             ui.horizontal(|ui| {
                 ui.label(t("File name"));

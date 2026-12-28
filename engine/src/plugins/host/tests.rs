@@ -3,7 +3,109 @@ use velto_protocol::plugins::{PluginClass, PluginModule, PluginSource};
 
 const CID: &str = "0123456789ABCDEF0123456789ABCDEF";
 
-fn fixture() -> (Project, Manager) {
+fn automated() -> Project {
+    crate::format::parse(&format!(
+        "velto 1
+title \"Parameters\"
+tempo 120
+meter 4/4
+bars 2
+track keys \"Keys\"
+insert a 0
+insert b 0
+insert c 0
+end
+plugin_device one keys a vst3 {CID} {} on
+plugin_device two keys b vst3 {CID} {} on
+plugin_device three keys c vst3 {CID} {} on
+curve_source shape 2
+curve_point shape a 0 0 hold
+curve_point shape b 1 1 linear
+curve_point shape c 2 0 linear
+curve_instance lane shape 0 2 plugin:two:vst3_42 range 0.25 0.75
+finish",
+        "f".repeat(64),
+        "f".repeat(64),
+        "f".repeat(64)
+    ))
+    .unwrap()
+}
+
+#[test]
+fn standard_curve_addresses_resolve_only_placed_instances_and_canonical_ids() {
+    let p = automated();
+    let t = p.curve_target("plugin:two:vst3_42").unwrap();
+    assert_eq!(t.track(), "keys");
+    assert_eq!(t.domain().max, 1.);
+    assert!(!t.supports_note_binding());
+    for bad in [
+        "two:vst3_042",
+        "two:vst3_4294967295",
+        "two:vst3_+1",
+        "one:mix",
+        "lost:vst3_42",
+    ] {
+        assert!(p.curve_target(&format!("plugin:{bad}")).is_err());
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn silent_metadata_drives_only_the_addressed_stage_and_rejects_unknown_ids() {
+    let (mut hosts, _, _, _dir) = silent_host();
+    let p = automated();
+    assert!(hosts.prepare(&p, 48000).err().unwrap().contains("vst3_42"));
+    let param = Param {
+        id: 42,
+        value: 0.125,
+        steps: 0,
+        automatable: false,
+        title: "Wet".into(),
+    };
+    hosts.groups[0].worker.infos[1].parameters.push(param);
+    assert!(hosts.prepare(&p, 48000).is_err());
+    let infos = &mut hosts.groups[0].worker.infos;
+    infos[1].parameters[0].automatable = true;
+    infos[0].tail_frames = 13;
+    infos[1].tail_frames = 17;
+    let rows = hosts.parameters(Some("two"));
+    assert_eq!(rows[0]["address"], "plugin:two:vst3_42");
+    assert_eq!(rows[0]["automatable"], true);
+    assert_eq!(rows[0]["writable"], false);
+    assert_eq!(rows[0]["value"], 0.125);
+    assert!(hosts.parameters(Some("one")).is_empty());
+    let plan = hosts.prepare(&p, 48000).unwrap().unwrap();
+    assert_eq!(plan.tail_frames, 30);
+    let schedule = &plan.endpoints[&(0, 0)].schedule;
+    assert_eq!(schedule.delays().collect::<Vec<_>>(), vec![0, 17, 34]);
+    let mut block = shared::Block::default();
+    block.contexts[1].playing = 1;
+    block.contexts[1].project = 23998;
+    assert!(schedule.fill(&mut block, 6));
+    let points = &block.changes[..block.points as usize];
+    assert!(
+        points
+            .iter()
+            .all(|p| p.stage == 1 && p.id == 42 && p.offset < 6)
+    );
+    assert_eq!(points[1].offset, 1);
+    assert_eq!(points[1].value, 0.25);
+    assert_eq!(points[2].offset, 2);
+    assert_eq!(points[2].value, 0.75);
+    block.contexts[1].project = 36000;
+    assert!(schedule.fill(&mut block, 1));
+    assert_eq!(block.points, 1);
+    assert!((block.changes[0].value - 0.5).abs() < 1e-6);
+    block.contexts[1].project = 48001;
+    assert!(schedule.fill(&mut block, 1));
+    assert_eq!(block.changes[0].value, 0.125);
+    hosts.offline = Some(Default::default());
+    let plan = hosts.prepare(&p, 48000).unwrap().unwrap();
+    assert_eq!(plan.project.routing().unwrap().latency_frames, 51);
+    assert_eq!(p.routing().unwrap().latency_frames, 0);
+}
+
+pub(super) fn fixture() -> (Project, Manager) {
     let hash = "f".repeat(64);
     let p = crate::format::parse(&format!(
         "velto 1

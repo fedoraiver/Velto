@@ -223,7 +223,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `loop` | `enabled` | 开关当前区间的循环播放。默认区间覆盖整份工程 |
 | `set_transport` | `metronome?, loop_start?, loop_end?, master_gain?` | 至少提供一项。开关节拍器，以拍为单位设置循环边界，或调整主总线增益（−90 至 +12 dB）。`loop_end` 设为 0 时，循环终点跟随工程末尾 |
 | `export_wav` | `path` | 将 48 kHz 整曲混音加入队列 |
-| `queue_exports` | `revision, outputs, start?, end?, sample_rate?, format?, bit_depth?, priority?` | 将对齐的 [WAV 或 AIFF 文件](export-formats.zh.md)加入队列。返回的 `jobs` 按请求顺序列出任务 ID |
+| `queue_exports` | `revision, outputs, start?, end?, sample_rate?, format?, bit_depth?, priority?, request_plugin_hosts?, tail_frames?` | 将对齐的 [WAV 或 AIFF 文件](export-formats.zh.md)加入队列。返回的 `jobs` 按请求顺序列出任务 ID |
 | `cancel_export` | `job` | 在后台线程开始写入最终文件前取消一个排队中或正在运行的任务 |
 | `retry_export` | `job, path?, priority?` | 重试失败或已取消的任务，沿用原 ID、快照和范围 |
 | `import_midi` | `revision, path` | 用 MIDI 音符、控制事件和时间图替换编排，可通过一次撤销恢复 |
@@ -338,6 +338,8 @@ curve_instance mod rise 2 6 midi:keys:1:cc:1 m1 20 110
 curve_instance expr rise 2 6 midi:keys:1:cc:11 m2 45 125
 curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 ```
+
+对已放置的 [VST3 设备](plugin-host.zh.md)，在曲线编辑器中选择 **VST3 参数**，选定实例后输入十进制 ParamID。例如，`plugin:fx:vst3_42` 指向实例 `fx` 的 42 号参数，归一化取值为 0 到 1。宿主停止时仍可使用 `edit_curves` 和 `sample_curve`。宿主获批后，用 `query` 查询 `parameters`，查找可自动化的参数 ID。曲线无法启动插件。
 
 - **曲线源与点。** 指定源 ID 和正数长度，长度上限为 131072 拍。每个点依次写源 ID、点 ID、局部拍、0 到 1 的值和出段形状。第一个点位于第 0 拍，源内的拍位置和点 ID 分别唯一。最后一个点之后保持末值。可用 `linear`、`hold` 或 `bezier x1 y1 x2 y2`。两个控制柄都用源内的绝对坐标，拍位置在该段内依次排列，值在 0 到 1 之间。可用 `incoming y` 设置左极限，用 `step y` 保留切分处的开关值。
 - **实例。** 依次指定实例 ID、源 ID、工程起始拍、正数时长、目标地址、变换 ID，以及源取值为 0 和 1 时对应的两个不同的原生值。实例 ID 和变换 ID 在工程内分别唯一。每个工程最多有 4096 个实例。同一目标的实例可以首尾相接，交界拍归后一个实例。时间映射负责将工程拍换算成秒。
@@ -573,6 +575,7 @@ $preview.result.source
 - **替换编排**调用 `import_midi`，要求至少一个完整音符。每个含音符或控制事件的轨道与通道组合生成独立轨道及覆盖全曲的片段，播放头回到第 0 拍。两种导入都支持按四分音符划分时钟的格式 0 或 1 文件，支持变速和小节边界上的变拍。上限包括 4 MiB、500,000 条消息、100,000 个音符、20,000 个控制事件和 16,384 个时间图变化点。忽略音色切换和设备消息。
 - **导出 MIDI** 使用格式 1，每个四分音符 480 个时钟，包含静音轨道。导入的音符沿用 `midi_channel`，未指定时按轨道顺序分配通道，跳过通道 10。每个控制事件使用自身地址中的通道。同一时钟位置先松开音符，再发送控制消息，最后按下音符。CC11 不影响起音力度，只有力度曲线会改变导出的音符力度。速度渐变转成阶跃。连续控制段每个四分音符采样 32 次，最多采样 500,000 次、写出 20,000 个控制事件。MIDI 保存离散消息，再次导入时生成保持型曲线点，原有曲线链接和手柄不保留。
 - **导出音频**默认写入立体声 16 位 WAV，可按批次选择[格式和位深](export-formats.zh.md)。导出无需播放设备，忽略试听用的节拍器和循环。队列完成前请保持引擎运行。
+- **带插件导出。** 若可听路径需要 VST3，请勾选**为每个导出文件单独请求 VST3 授权**，或在本机 CLI 发送带 `request_plugin_hosts: true` 的 `queue_exports`。每个文件的每条插件链都要单独批准，重试时也一样。未请求授权时会拒绝整批导出，`export_wav` 也会被拒绝。导出不复用实时进程或编辑器手势。在**尾音（帧）**中填写帧数或传入 `tail_frames`，即可为每个文件统一追加尾音。默认追加零帧，最多为所选采样率下的 30 秒。所需源轨道含未准备的媒体时无法导出。
 
 ### 导出对齐的分轨并管理队列
 

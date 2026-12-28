@@ -132,6 +132,7 @@ impl Delay {
 
 struct Insert {
     worker: Option<Box<Endpoint>>,
+    arrival: usize,
     key: Box<[Stereo; BLOCK]>,
     align: Delay,
     latency: Delay,
@@ -174,6 +175,7 @@ impl Channel {
             .zip(&timing.inserts)
             .map(|(slot, time)| Insert {
                 worker: None,
+                arrival: time.arrival,
                 key: Box::new([[0.; 2]; BLOCK]),
                 align: Delay::new(time.main_delay),
                 latency: Delay::new(slot.latency_frames),
@@ -264,17 +266,14 @@ impl Channel {
                 if midi.overflow {
                     worker.fail()
                 }
-                let mut block = Block::default();
-                host_clock.unwrap().fill(&mut block);
-                block.samples[..frames].copy_from_slice(main);
-                block.count = midi.count as u32;
-                block.notes[..midi.count].copy_from_slice(&midi.events[..midi.count]);
-                if worker.instrument {
-                    main.fill([0.; 2])
-                } else {
-                    slot.latency.apply(main)
-                }
-                worker.exchange(block, main);
+                host_clock.unwrap().submit(
+                    worker,
+                    clock,
+                    slot.arrival,
+                    midi,
+                    main,
+                    &mut slot.latency,
+                );
                 continue;
             }
             // An empty slot has a separate aligned key inlet and no effect.
@@ -377,9 +376,6 @@ impl SerialSchedule {
         mut live: Option<&mut live::Voices>,
     ) {
         out.fill([0.; 2]);
-        if let Some(clock) = &mut nodes.host_clock {
-            clock.set(start, rate)
-        }
         for job in &self.jobs {
             match *job {
                 Job::Instrument(i) => {

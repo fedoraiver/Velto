@@ -1,6 +1,6 @@
 //! Worker-only bindings. No SDK object crosses the pipe. The processing
 //! thread borrows handles until it joins, then the owner detaches the views.
-use super::{Device, Info, Key, shared::Block};
+use super::{Device, Info, Key, Param, shared::Block};
 use crate::plugin_state::Snapshot;
 use std::{
     ffi::{CString, c_char, c_void},
@@ -28,12 +28,22 @@ struct KeyData {
 #[derive(Default)]
 struct Status {
     latency: u32,
+    tail: u32,
     instrument: u32,
     open: u32,
     focused: u32,
     text: u32,
     count: u32,
     keys: [KeyData; 32],
+}
+
+#[repr(C)]
+struct Parameter {
+    value: f64,
+    id: u32,
+    steps: u32,
+    automatable: u32,
+    title: [u16; 128],
 }
 
 #[repr(C)]
@@ -57,15 +67,25 @@ struct Api {
     size: u32,
     block_size: u32,
     status_size: u32,
-    create:
-        unsafe extern "C" fn(*const c_char, *const c_char, u32, State, State, *mut Handle) -> i32,
+    create: unsafe extern "C" fn(
+        *const c_char,
+        *const c_char,
+        u32,
+        u32,
+        u32,
+        State,
+        State,
+        *mut Handle,
+    ) -> i32,
+    parameter: unsafe extern "C" fn(Handle, i32, *mut Parameter) -> i32,
     inspect: unsafe extern "C" fn(Handle, *mut Status) -> i32,
     editor: unsafe extern "C" fn(Handle, u32) -> i32,
     process: unsafe extern "C" fn(Handle, *mut Block) -> i32,
     release: unsafe extern "C" fn(Handle),
     pump: unsafe extern "C" fn(),
 }
-const _: () = assert!(size_of::<Status>() == 408 && size_of::<Api>() == 64);
+const _: () =
+    assert!(size_of::<Status>() == 412 && size_of::<Api>() == 72 && size_of::<Parameter>() == 280);
 
 pub(super) struct Bridge(&'static Api);
 
@@ -88,7 +108,7 @@ impl Bridge {
             let get: unsafe extern "C" fn() -> *const Api = std::mem::transmute(symbol);
             let ptr = get();
             if ptr.is_null()
-                || (*ptr).version != 1
+                || (*ptr).version != 2
                 || (*ptr).size as usize != size_of::<Api>()
                 || (*ptr).block_size as usize != size_of::<Block>()
                 || (*ptr).status_size as usize != size_of::<Status>()
@@ -107,6 +127,8 @@ impl Bridge {
         binary: &Path,
         device: &Device,
         rate: u32,
+        stage: usize,
+        offline: bool,
         state: Option<&Snapshot>,
     ) -> Result<Instance, String> {
         let file = CString::new(binary.to_str().ok_or("Non-Unicode VST3 path")?)
@@ -119,6 +141,8 @@ impl Bridge {
                 file.as_ptr(),
                 class.as_ptr(),
                 rate,
+                stage as u32,
+                offline.into(),
                 State::of(state.map(|s| &s.component)),
                 State::of(state.and_then(|s| s.controller.as_ref())),
                 &mut ptr,
@@ -137,11 +161,43 @@ impl Bridge {
             };
             return Err(format!("VST3 {step} failed for {}", device.instance));
         }
-        Ok(Instance {
+        let mut instance = Instance {
             ptr,
             api: self.0,
             seq: 0,
-        })
+            parameters: vec![],
+        };
+        // SAFETY: query on the owning UI thread before publishing processors.
+        let count = unsafe { (self.0.parameter)(ptr, -1, null_mut()) };
+        if !(0..=4096).contains(&count) {
+            return Err("Invalid VST3 parameter count (maximum 4096)".into());
+        }
+        for index in 0..count {
+            let mut p = Parameter {
+                value: 0.,
+                id: 0,
+                steps: 0,
+                automatable: 0,
+                title: [0; 128],
+            };
+            // SAFETY: the output location lives for the duration of this call.
+            if unsafe { (self.0.parameter)(ptr, index, &mut p) } != 0 {
+                return Err(format!("VST3 parameter {index} unavailable"));
+            }
+            let len = p
+                .title
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(p.title.len());
+            instance.parameters.push(Param {
+                id: p.id,
+                value: p.value,
+                steps: p.steps,
+                automatable: p.automatable != 0,
+                title: String::from_utf16_lossy(&p.title[..len]),
+            });
+        }
+        Ok(instance)
     }
 }
 
@@ -149,6 +205,7 @@ pub(super) struct Instance {
     ptr: Handle,
     api: &'static Api,
     seq: u64,
+    parameters: Vec<Param>,
 }
 impl Instance {
     pub(super) fn inspect(&mut self) -> Result<Info, String> {
@@ -174,6 +231,8 @@ impl Instance {
         }
         Ok(Info {
             latency_frames: s.latency as usize,
+            tail_frames: s.tail,
+            parameters: std::mem::take(&mut self.parameters),
             instrument: s.instrument != 0,
             editor_open: s.open != 0,
             editor_focused: s.focused != 0,

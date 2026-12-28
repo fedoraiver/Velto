@@ -32,6 +32,27 @@ impl StripClock {
         let start = self.restart?;
         Some(start + (frame - self.end) % (self.end - start))
     }
+
+    /// First input frame, playing flag and distance to the next transport
+    /// discontinuity. Pin stopped contexts at the selection edges.
+    pub(in super::super) fn span(
+        self,
+        offset: usize,
+        latency: usize,
+        max: usize,
+    ) -> (u64, bool, usize) {
+        if let Some(frame) = self.at(offset, latency) {
+            (frame, true, max.min((self.end - frame) as usize))
+        } else if self.elapsed + (offset as u64) < latency as u64 {
+            (
+                self.first,
+                false,
+                max.min(latency - (self.elapsed as usize + offset)),
+            )
+        } else {
+            (self.end, false, max)
+        }
+    }
 }
 
 type Pair = [f32; 2];

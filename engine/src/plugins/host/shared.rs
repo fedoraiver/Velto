@@ -12,12 +12,18 @@ use std::{
 };
 pub(crate) const FRAMES: usize = 128;
 pub(crate) const NOTES: usize = 256;
+pub(crate) const POINTS: usize = 256;
+pub(crate) const STAGES: usize = 16;
 pub(super) const LEAD: usize = 1024;
-const SLOTS: usize = 64;
+// Leave room for a full lead of densely automated fragments, plus
+// transport boundaries and an in-flight submission before the next read.
+const SLOTS: usize = 256;
+const _: () = assert!(SLOTS * super::Schedule::SAFE_FRAMES >= LEAD * 2);
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Note {
+    pub quarter: f64,
     pub offset: u32,
     pub id: i32,
     pub key: u8,
@@ -27,25 +33,42 @@ pub(crate) struct Note {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct Block {
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Context {
     pub project: i64,
-    pub continuous: i64,
     pub tempo: f64,
     pub quarter: f64,
     pub bar: f64,
-    pub cycle_start: f64,
-    pub cycle_end: f64,
     pub numerator: u32,
     pub denominator: u32,
     pub playing: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Point {
+    pub id: u32,
+    pub offset: u16,
+    pub stage: u16,
+    pub value: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Block {
+    pub continuous: i64,
+    pub cycle_start: f64,
+    pub cycle_end: f64,
     pub cycling: u32,
     pub frames: u32,
     pub count: u32,
+    pub points: u32,
+    pub contexts: [Context; STAGES],
+    pub changes: [Point; POINTS],
     pub notes: [Note; NOTES],
     pub samples: [[f32; 2]; FRAMES],
 }
-const _: () = assert!(size_of::<Block>() == 4176);
+const _: () = assert!(size_of::<Block>() == 12072);
 
 impl Default for Block {
     fn default() -> Self {
@@ -70,8 +93,16 @@ impl Packet {
             && b.continuous <= i64::MAX - FRAMES as i64
             && (1..=FRAMES as u32).contains(&b.frames)
             && b.count <= NOTES as u32
+            && b.points <= POINTS as u32
+            && b.changes[..b.points as usize].iter().all(|e| {
+                u32::from(e.offset) < b.frames
+                    && usize::from(e.stage) < STAGES
+                    && e.id != u32::MAX
+                    && (0.0..=1.0).contains(&e.value)
+            })
             && b.notes[..b.count as usize].iter().all(|e| {
                 e.offset < b.frames
+                    && e.quarter.is_finite()
                     && e.on <= 1
                     && e.key < 128
                     && e.channel < 16
@@ -208,6 +239,8 @@ impl Mapping {
 
     pub(super) fn endpoint(self: &Arc<Self>, generation: u64, instrument: bool) -> Endpoint {
         Endpoint {
+            schedule: Default::default(),
+            offline: None,
             map: self.clone(),
             generation,
             instrument,
@@ -250,6 +283,8 @@ impl Drop for Mapping {
 }
 
 pub(crate) struct Endpoint {
+    pub(crate) schedule: super::Schedule,
+    pub(super) offline: Option<Arc<AtomicBool>>,
     map: Arc<Mapping>,
     generation: u64,
     plan: u64,
@@ -277,7 +312,12 @@ impl Endpoint {
         if self.position == 0 {
             self.map.data().plan.store(self.plan, Release);
         }
-        let start = self.position - LEAD as i64;
+        let start = self.position
+            - if self.offline.is_some() {
+                0
+            } else {
+                LEAD as i64
+            };
         self.position += out.len() as i64;
         let stop = start + out.len() as i64;
         if !self.map.data().inputs.push(&Packet {
@@ -287,6 +327,32 @@ impl Endpoint {
         }) {
             // Losing a request may lose a release. Retire this generation.
             self.map.misses.fetch_add(1, Relaxed);
+            self.fail();
+            return;
+        }
+        if let Some(cancelled) = &self.offline {
+            // Only a private export worker can construct this endpoint.
+            // Exactly one request is outstanding. No dry fallback is publishable.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while self.map.healthy()
+                && !cancelled.load(Relaxed)
+                && std::time::Instant::now() < deadline
+            {
+                if let Some(p) = self.map.data().outputs.pop() {
+                    let src = &p.block.samples[..out.len()];
+                    if p.valid(self.generation)
+                        && p.plan == self.plan
+                        && p.block.continuous == start
+                        && p.block.frames as usize == out.len()
+                        && src.iter().flatten().all(|x| x.is_finite())
+                    {
+                        out.copy_from_slice(src);
+                        return;
+                    }
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_micros(150));
+            }
             self.fail();
             return;
         }

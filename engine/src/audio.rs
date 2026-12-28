@@ -115,6 +115,7 @@ struct Playback {
     input_frame: u64,
     latency: usize,
     live_tail: usize,
+    host_tail: usize,
     frame: u64,
     length: u64,
     playing: bool,
@@ -170,6 +171,7 @@ impl Playback {
             input_frame: frame,
             latency,
             live_tail: 0,
+            host_tail: 0,
             frame,
             length,
             playing: state.playing && frame < loop_end,
@@ -235,7 +237,7 @@ impl Playback {
             let frames = (self.loop_end - self.frame).min(BLOCK as u64) as usize;
             let (part, rest) = out.split_at_mut(frames.min(out.len()));
             if live.as_ref().is_some_and(|v| v.active()) {
-                self.live_tail = self.latency;
+                self.live_tail = self.latency + self.host_tail;
             } else {
                 self.live_tail = self.live_tail.saturating_sub(part.len());
             }
@@ -246,18 +248,27 @@ impl Playback {
                     self.frame = self.loop_start;
                 } else {
                     self.playing = false;
+                    self.live_tail = self.live_tail.max(self.host_tail);
                 }
             }
             out = rest;
         }
         if let Some(voices) = live.filter(|v| v.active() || self.live_tail > 0) {
             for part in out.chunks_mut(BLOCK) {
-                self.live_tail = if voices.active() {
-                    self.latency
+                let active = voices.active();
+                let frames = if active {
+                    self.live_tail = self.latency + self.host_tail;
+                    part.len()
                 } else {
-                    self.live_tail.saturating_sub(part.len())
+                    let remaining = self.live_tail.min(part.len());
+                    self.live_tail -= remaining;
+                    remaining
                 };
-                self.graph.render(None, rate, part, Some(voices));
+                if frames != 0 {
+                    self.graph
+                        .render(None, rate, &mut part[..frames], Some(voices));
+                }
+                part[frames..].fill([0.; 2]);
             }
         } else {
             out.fill([0.; 2]);
@@ -342,7 +353,7 @@ impl Device {
             let report = reports.input_buffer_mut();
             report.frame = playback.frame;
             report.playing = playback.playing;
-            report.active = playback.playing || self.live.active();
+            report.active = playback.playing || playback.live_tail > 0 || self.live.active();
             report.peaks = if report.active { self.peaks } else { [0.; 2] };
             report.tracks.copy_from_slice(playback.graph.peaks());
             reports.publish();
@@ -461,7 +472,8 @@ impl Audio {
         let routing = plan.project.routing().map_err(|(_, e)| e)?;
         let mut playback =
             Playback::compiled(&plan.project, state, self.rate, routing, None, true)?;
-        playback.graph.attach(plan, state);
+        playback.host_tail = plan.tail_frames.min(30 * self.sample_rate() as usize);
+        playback.graph.attach(plan, state, self.rate);
         self.publish(p, playback)
     }
 

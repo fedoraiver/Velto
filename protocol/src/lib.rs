@@ -250,6 +250,8 @@ pub struct ExportJob {
     #[serde(default = "default_export_bit_depth")]
     pub bit_depth: u8,
     pub first_frame: u64,
+    #[serde(default)]
+    pub tail_frames: u32,
     pub frames: u64,
     pub written: u64,
     pub path: String,

@@ -1,5 +1,4 @@
-//! Resolve only on the control thread. The source project and export
-//! routing keep their original insert reservations.
+//! Resolve only on the plan owner. Each graph gets a private routing copy.
 use super::{Hosts, Project, shared::Endpoint};
 use std::collections::BTreeMap;
 
@@ -7,6 +6,7 @@ pub(crate) struct Plan {
     pub(crate) project: Project,
     pub(crate) endpoints: BTreeMap<(usize, usize), Endpoint>,
     pub(crate) silent: Vec<usize>,
+    pub(crate) tail_frames: usize,
 }
 
 impl Hosts {
@@ -33,6 +33,9 @@ impl Hosts {
         let mut project = p.clone();
         let mut endpoints = BTreeMap::new();
         let mut silent = Vec::new();
+        let mut tails = vec![0usize; p.tracks.len()];
+        let mut budget = super::schedule::BUDGET;
+        let lanes = p.curves.prepare_lanes()?;
         for failed in &self.failed {
             let Some(i) = project
                 .tracks
@@ -58,6 +61,14 @@ impl Hosts {
             let track = &mut project.tracks[i];
             let first = group.chain.devices[0].position;
             let instrument = group.worker.infos[0].instrument;
+            let latency = if self.offline.is_some() {
+                group.native_latency()
+            } else {
+                group.latency()
+            };
+            for info in &group.worker.infos {
+                tails[i] = tails[i].saturating_add(info.tail_frames as usize);
+            }
             if instrument
                 && (first != 0
                     || p.tracks.iter().any(|t| {
@@ -86,22 +97,31 @@ impl Hosts {
                 {
                     return Err("This VST3 host supports stereo main buses only".into());
                 }
-                slot.latency_frames = if device.position == first {
-                    group.latency()
-                } else {
-                    0
-                };
+                slot.latency_frames = if device.position == first { latency } else { 0 };
             }
-            endpoints.insert(
-                (i, first),
-                group.worker.map.endpoint(group.generation, instrument),
-            );
+            let mut endpoint = group.worker.map.endpoint(group.generation, instrument);
+            endpoint.offline = self.offline.clone();
+            endpoint.schedule = super::Schedule::prepare(p, group, &lanes, &mut budget)?;
+            endpoints.insert((i, first), endpoint);
         }
-        project.routing().map_err(|(_, e)| e)?;
+        let route = project.routing().map_err(|(_, e)| e)?;
+        let mut incoming = vec![0usize; tails.len()];
+        let mut tail_frames = 0;
+        for &i in &route.order {
+            let end = incoming[i].saturating_add(tails[i]);
+            for edge in route.edges[i].iter().filter(|e| e.enabled) {
+                if let Some(j) = edge.target {
+                    incoming[j] = incoming[j].max(end)
+                } else {
+                    tail_frames = tail_frames.max(end)
+                }
+            }
+        }
         Ok(Some(Plan {
             project,
             endpoints,
             silent,
+            tail_frames,
         }))
     }
 

@@ -23,6 +23,8 @@ pub(super) struct Binding {
     controller: u8,
     mock: String,
     clip_address: String,
+    plugin_instance: String,
+    param_id: u32,
     target: String,
     source: String,
     start: f64,
@@ -93,6 +95,13 @@ impl Binding {
                     self.mock = parameter.into();
                     6
                 }
+                Target::Vst3 {
+                    instance, param_id, ..
+                } => {
+                    self.plugin_instance = instance.into();
+                    self.param_id = param_id;
+                    8
+                }
             };
         }
     }
@@ -108,6 +117,7 @@ impl Binding {
             4 => format!("midi:{t}:{ch}:pitch_bend"),
             5 => format!("midi:{t}:{ch}:channel_pressure"),
             7 => self.clip_address.clone(),
+            8 => format!("plugin:{}:vst3_{}", self.plugin_instance, self.param_id),
             _ => format!("mock:{t}:{}", self.mock),
         }
     }
@@ -192,6 +202,7 @@ impl Binding {
             "Channel pressure",
             "Mock parameter",
             "Media clip",
+            "VST3 parameter",
         ];
         ui.horizontal(|ui| {
             ComboBox::from_id_salt("track")
@@ -226,6 +237,27 @@ impl Binding {
             });
         } else if self.kind == 6 {
             ui.text_edit_singleline(&mut self.mock);
+        } else if self.kind == 8 {
+            let choices = || {
+                project
+                    .plugin_devices()
+                    .filter(|(track, ..)| track.id == self.track)
+                    .map(|(_, _, _, device)| &device.instance_id)
+            };
+            if !choices().any(|id| *id == self.plugin_instance) {
+                self.plugin_instance = choices().next().cloned().unwrap_or_default();
+            }
+            ui.horizontal(|ui| {
+                ComboBox::from_id_salt("vst3-instance")
+                    .selected_text(&self.plugin_instance)
+                    .show_ui(ui, |ui| {
+                        for id in choices() {
+                            ui.selectable_value(&mut self.plugin_instance, id.clone(), id);
+                        }
+                    });
+                ui.label("ParamID");
+                ui.add(DragValue::new(&mut self.param_id).range(0..=u32::MAX - 1));
+            });
         } else if self.kind == 7 {
             let track = project.tracks.iter().find(|track| track.id == self.track);
             let choices = || {

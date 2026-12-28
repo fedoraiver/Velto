@@ -117,6 +117,28 @@ impl Session {
         beat: Option<f64>,
     ) -> Outcome<Value> {
         if address.starts_with("plugin:") {
+            if let Some(crate::model::curves::Target::Vst3 { instance, .. }) =
+                crate::model::curves::Target::parse(address)
+                && let Some(row) = self
+                    .hosts
+                    .parameters(Some(instance))
+                    .into_iter()
+                    .find(|p| p["address"] == address)
+            {
+                let mut value = row["value"].clone();
+                if let Some(b) = beat {
+                    let project = self.project()?;
+                    if !(0.0..=project.beats()).contains(&b) {
+                        return Err(invalid("Beat out of project range."));
+                    }
+                    if let Some(v) = project.curves.at(address, b) {
+                        value = json!(v)
+                    }
+                }
+                return Ok(
+                    json!({"revision":self.doc.revision,"parameter":row,"beat":beat,"value":value}),
+                );
+            }
             if beat.is_some() {
                 return Err(invalid(
                     "Offline plugin parameters do not support beat reads.",
