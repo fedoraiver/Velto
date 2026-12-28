@@ -52,7 +52,7 @@ fn clicks(studio: &mut Studio, target: Target, objects: &[&str]) -> Vec<(bool, O
                 modifiers: egui::Modifiers::NONE,
             });
         }
-        let _ = ctx.run_ui(input, |ui| {
+        let mut output = ctx.run_ui(input, |ui| {
             prepare(&ctx, &studio.desktop, &studio.extensions, &view, false);
             let r = ui.interact(
                 Rect::from_center_size(pos, vec2(44., 44.)),
@@ -71,6 +71,7 @@ fn clicks(studio: &mut Studio, target: Target, objects: &[&str]) -> Vec<(bool, O
                 results.push((local, action));
             }
         });
+        output.textures_delta.clear();
     };
     frame("", None);
     for &object in objects {
@@ -136,7 +137,7 @@ fn opening_a_detached_editor_focuses_it_without_docking_or_duplicating_it() {
     let ctx = Context::default();
     ctx.set_embed_viewports(false);
     studio.desktop.workspace.apply(Op::Detach(Panel::Piano));
-    let output = ctx.run_ui(RawInput::default(), |ui| {
+    let mut output = ctx.run_ui(RawInput::default(), |ui| {
         ui.ctx().show_viewport_deferred(
             Panel::Piano.viewport(),
             egui::ViewportBuilder::default(),
@@ -144,6 +145,7 @@ fn opening_a_detached_editor_focuses_it_without_docking_or_duplicating_it() {
         );
         assert!(studio.execute(Action::Piano, &doc, ui.ctx()).is_none());
     });
+    output.textures_delta.clear();
     assert_eq!(studio.focus, Some(Panel::Piano));
     assert_eq!(studio.desktop.workspace.windows.len(), 1);
     assert!(
