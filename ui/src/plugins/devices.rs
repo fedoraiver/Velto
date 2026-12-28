@@ -3,18 +3,29 @@
 use super::{Manager, tr};
 use egui::{Button, Ui};
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
 use velto_protocol::{Document, Project, Track, plugins::PluginCatalog, routing::MAX_INSERTS};
 
 #[derive(Default)]
 pub(super) struct Devices {
     requested: Option<u64>,
     page: Value,
+    refresh: Option<Instant>,
+    poll: bool,
     class_id: String,
 }
 
 impl Devices {
     pub(super) fn receive(&mut self, reply: &Value) {
         self.page = reply["result"].clone();
+        self.refresh = Some(Instant::now() + Duration::from_secs(1));
+    }
+
+    pub(super) fn changed(&mut self) {
+        self.requested = None;
+        self.page = Value::Null;
+        self.refresh = None;
+        self.poll = false;
     }
 }
 
@@ -69,6 +80,55 @@ fn choose(ui: &mut Ui, catalog: &PluginCatalog, class_id: &mut String, zh: bool)
 }
 
 impl Manager {
+    // Keep background reads out of the command palette. Only a pending local
+    // decision needs the full device page. Host polls carry no input events.
+    pub(crate) fn take_status_request(&mut self, tools: &[Value]) -> Option<Value> {
+        if !std::mem::take(&mut self.devices.poll) {
+            return None;
+        }
+        let views = &self.devices.page["editors"];
+        if views
+            .as_object()
+            .is_some_and(|v| v.values().any(|r| r["pending"] == true))
+        {
+            return Some(json!({"op":"list_plugin_devices"}));
+        }
+        tools
+            .iter()
+            .any(|t| t["name"] == "list_plugin_hosts")
+            .then(|| json!({"op":"list_plugin_hosts"}))
+    }
+
+    pub(super) fn host_status(&mut self, result: &Value) {
+        let page = &mut self.devices.page;
+        if page.is_null() || result["revision"] != page["revision"] {
+            self.keys.observe(&Value::Null);
+            if let Some(views) = page.get_mut("editors") {
+                *views = json!({});
+            }
+            return;
+        }
+        let mut views = serde_json::Map::new();
+        if result["available"] == true {
+            for host in result["hosts"].as_array().into_iter().flatten() {
+                let Some(generation) = host["generation"].as_u64() else {
+                    continue;
+                };
+                for row in host["instances"].as_array().into_iter().flatten() {
+                    let Some(id) = row["instance"].as_str() else {
+                        continue;
+                    };
+                    let old = &page["editors"][id];
+                    let error = (old["generation"] == generation).then_some(&old["error"]);
+                    views.insert(id.to_owned(),json!({"generation":generation,"editor_open":row["editor_open"],
+                        "editor_focused":row["editor_focused"],"text_input":row["text_input"],"error":error}));
+                }
+            }
+        }
+        page["editors"] = Value::Object(views);
+        self.keys.observe(page);
+    }
+
     pub(crate) fn inspector(
         &mut self,
         ui: &mut Ui,
@@ -95,7 +155,7 @@ impl Manager {
         if !open {
             return None;
         }
-        ui.weak(t("Offline only. No plug-in or editor will run."));
+        ui.weak(t("Parameter controls never start a plug-in."));
         if doc.error.is_some() {
             return None;
         }
@@ -162,6 +222,7 @@ impl Manager {
                 ui.strong(format!("{}. {name}", i + 1))
                     .on_hover_text(format!("{id}\n{cid}\n{fingerprint}"));
                 let label = match row["status"].as_str() {
+                    _ if page["editors"][id]["generation"].is_u64() => "Host running",
                     _ if row["bound"] == true => "Bound offline",
                     Some("missing") => "Missing processor",
                     Some("unauthorized") => "Not authorized",
@@ -169,6 +230,9 @@ impl Manager {
                     _ => "Offline placeholder",
                 };
                 ui.weak(t(label));
+                if let Some(cmd) = super::native::buttons(ui, &page["editors"][id], id, rev, zh) {
+                    request = Some(cmd);
+                }
                 if row["bound"] == true {
                     if let Some(cmd) = self.parameters.inspector(ui, doc, id, zh) {
                         request = Some(cmd);
@@ -242,6 +306,10 @@ impl Manager {
                 });
             });
         }
+        if request.is_none() && state.refresh.is_some_and(|at| at <= Instant::now()) {
+            state.refresh = Some(Instant::now() + Duration::from_secs(1));
+            state.poll = true;
+        }
         request
     }
 }
@@ -283,6 +351,43 @@ fn presets(ui: &mut Ui, page: &Value, row: &Value, id: &str, rev: u64, zh: bool)
 mod tests {
     use super::*;
     use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2};
+
+    #[test]
+    fn host_refresh_follows_restarts_closure_and_revocation_without_replaying_input() {
+        let mut manager = Manager::default();
+        manager.receive(
+            "list_plugin_devices",
+            &json!({"ok":true,"result":{
+                "project_id":"mock","revision":42,"editors":{},"devices":[{"instance_id":"fx"}]
+            }}),
+        );
+        let refresh =
+            |manager: &mut Manager, generation: u64, open: bool| {
+                manager.devices.poll = true;
+                assert_eq!(
+                    manager.take_status_request(&[json!({"name":"list_plugin_hosts"})]),
+                    Some(json!({"op":"list_plugin_hosts"}))
+                );
+                manager.receive("list_plugin_hosts",&json!({"ok":true,"result":{
+                "revision":42,"available":true,"hosts":[{"generation":generation,"instances":[{
+                    "instance":"fx","editor_open":open,"editor_focused":open,"text_input":false
+                }]}]
+            }}));
+            };
+        refresh(&mut manager, 7, true);
+        assert_eq!(manager.devices.page["editors"]["fx"]["editor_open"], true);
+        refresh(&mut manager, 7, false);
+        assert_eq!(manager.devices.page["editors"]["fx"]["editor_open"], false);
+        refresh(&mut manager, 8, false);
+        assert_eq!(manager.devices.page["editors"]["fx"]["generation"], 8);
+        manager.receive(
+            "list_plugin_hosts",
+            &json!({"ok":true,"result":{
+                "revision":42,"available":true,"hosts":[]
+            }}),
+        );
+        assert_eq!(manager.devices.page["editors"], json!({}));
+    }
 
     #[test]
     fn inspector_requests_only_metadata_and_explicit_device_edits() {
@@ -358,5 +463,24 @@ mod tests {
             json!({"op":"edit_plugin_device","revision":42,"action":"delete","instance":"fx"})
         );
         assert!(!manager.catalog.discovered);
+        for (open, label, action) in [
+            (false, "Open native editor…", "open"),
+            (true, "Focus editor", "focus"),
+            (true, "Close editor", "close"),
+        ] {
+            manager.receive(
+                "list_plugin_devices",
+                &json!({"ok":true,"result":{
+                    "project_id":"test","revision":42,
+                    "devices":[{"instance_id":"fx","track":"keys","slot":"slot","position":0}],
+                    "editors":{"fx":{"generation":7,"editor_open":open,"editor_focused":false}}
+                }}),
+            );
+            assert_eq!(
+                click(&mut manager, label),
+                json!({"op":"control_plugin_editor","revision":42,
+                "instance":"fx","generation":7,"action":action})
+            );
+        }
     }
 }

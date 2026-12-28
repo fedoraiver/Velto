@@ -190,7 +190,12 @@ impl Extensions {
         bindings
     }
 
-    fn shortcuts(&self, d: &Desktop, context: &Value, buttons: &Keymap) -> (Shortcuts, bool) {
+    pub(crate) fn shortcuts(
+        &self,
+        d: &Desktop,
+        context: &Value,
+        buttons: &Keymap,
+    ) -> (Shortcuts, bool) {
         let (groups, block) = self.keyboard.groups(d, context, |group| {
             let mut keys = self.bindings(d, context, group);
             if std::ptr::eq(group, &d.keys) {

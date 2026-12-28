@@ -26,6 +26,16 @@ plugin_device fx keys input vst3 0123456789ABCDEF0123456789ABCDEF - on
 - `bypass` 接收布尔值 `bypassed`。**状态预设**列出快照哈希。保护快照后，即使无人使用也可保留。使用操作 `preset`，在 `preset` 字段传入资源 ID，即可调用两路状态。已有状态的设备要求插件 ID 和状态格式版本均匹配。`add` 和 `replace` 使用初始快照时，插件 ID 须与类匹配。
 - 每次写入使用最新 `revision`，每次变更进入共享撤销历史。单个 `edit_plugin_device` 也可在事务中预览或提交。脚本读取 `ctx.project.plugin_devices` 需要 `project.read` 和 `plugins.read`。调用 `tx.edit_plugin_device(action, **fields)` 需要 `project.write` 和 `plugins.write`。参数写入请单独提交事务。
 
+## 原生编辑器请求
+
+当前版本的[编辑器命令](../engine/src/session/plugin_editor.rs)尚未接通宿主。检查器中的**打开原生编辑器…**保持禁用。没有运行中的实例时，操作返回 `denied`。显式绑定[离线适配器](adapters.zh.md)后可用**参数**编辑模拟状态。离线撤销成功不能证明原生插件可以恢复。
+
+接入宿主后，刷新**插件设备**。`list_plugin_devices` 的 `editors` 映射按运行中的实例列出 `generation`、`editor_open`、`editor_focused`、`text_input`、`pending` 和 `error`。桌面端或 CLI 可将当前 `revision`、`instance`、`generation` 和 `action` 传给 `control_plugin_editor`。客户端标签和保存的权限都不能批准打开窗口。MCP 和脚本不能请求弹窗或授予权限。
+
+- `open` 针对运行中的模块、类、指纹、实例和代次请求一次本机确认。返回待处理表示已请求弹窗，请刷新查看结果。转发批准前引擎会重新核对工程和宿主。宿主重启、修订号改变、取消操作或宿主断开都会使请求失效。
+- `focus` 聚焦已打开的窗口。`close` 取消待确认的授权或关闭窗口。宿主负责窗口、各显示器的缩放、尺寸协商和资源释放。API 不传递原生句柄。这些操作均不改变工程历史。
+- 原生按键转发尚未接通，需等待经过身份验证的桌面专用通道。公开结果不包含按键。模拟路由先检查焦点、文本输入、代次和序号，再解析当前的撤销和重做绑定。桌面端自己的文本编辑框保留本地编辑键。
+
 ## 引用与恢复
 
 [工程格式](guide.zh.md)允许在文件头之后、`finish` 之前加入以下顶层声明。

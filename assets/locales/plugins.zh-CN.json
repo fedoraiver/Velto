@@ -54,5 +54,13 @@
   "Edit text": "编辑文本",
   "points": "个点",
   "Point ID · X · Y": "点 ID · X · Y",
-  "Check parameter limits": "请检查参数限制"
+  "Check parameter limits": "请检查参数限制",
+  "Open this running plug-in's native editor once? The separate host runs with your Windows account privileges. Closing the view ends this approval.": "是否允许打开此运行中插件的原生编辑器一次？独立宿主以你的 Windows 账户权限运行。关闭窗口后本次授权失效。",
+  "Parameter controls never start a plug-in.": "参数控件不会启动插件。",
+  "Host running": "宿主正在运行",
+  "Open native editor…": "打开原生编辑器…",
+  "Requires a running, approved plug-in host.": "需要已授权且正在运行的插件宿主。",
+  "Waiting for local approval": "正在等待本机确认",
+  "Focus editor": "聚焦编辑器",
+  "Close editor": "关闭编辑器"
 }

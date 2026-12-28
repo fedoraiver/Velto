@@ -1,0 +1,100 @@
+use super::*;
+use crate::api::{Command, PluginEditorAction::*};
+use std::fs;
+
+fn fixture() -> Value {
+    json!({"revision":8,"available":true,"hosts":[{"generation":3,"instances":[{
+        "instance":"fx","class_id":"demo","module_id":"module","fingerprint":"hash","editor_open":false
+    }]}]})
+}
+
+fn wait(editors: &mut Editors) -> Option<Target> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while editors
+        .pending
+        .as_ref()
+        .is_some_and(|p| !p.result.is_finished())
+    {
+        assert!(std::time::Instant::now() < deadline);
+        thread::yield_now();
+    }
+    editors.finish()
+}
+
+#[test]
+fn local_grants_are_one_shot_and_scoped_to_the_running_identity() {
+    let mut editors = Editors::default();
+    let mut list = fixture();
+    let (t, open) = target(&list, "fx", 3).unwrap();
+    assert!(!open);
+    assert!(target(&list, "fx", 4).is_none());
+    assert!(target(&list, "another", 3).is_none());
+    let yes = |_: Lang, _: &Target| true;
+    assert!(editors.request(&t, open, Focus, Lang::En, yes).is_err());
+    assert_eq!(
+        editors.request(&t, open, Open, Lang::En, yes).unwrap(),
+        None
+    );
+    assert_eq!(
+        editors
+            .request(&t, open, Open, Lang::En, yes)
+            .unwrap_err()
+            .0,
+        "busy"
+    );
+    assert_eq!(wait(&mut editors), Some(t.clone()));
+    assert_eq!(wait(&mut editors), None);
+    assert_eq!(
+        editors.request(&t, true, Focus, Lang::En, yes).unwrap(),
+        Some("focus")
+    );
+    assert_eq!(
+        editors.request(&t, true, Close, Lang::En, yes).unwrap(),
+        Some("close")
+    );
+    editors
+        .request(&t, false, Open, Lang::En, |_, _| false)
+        .unwrap();
+    assert_eq!(wait(&mut editors), None);
+    assert!(editors.failure.is_some());
+    editors.request(&t, false, Open, Lang::En, yes).unwrap();
+    editors.request(&t, false, Close, Lang::En, yes).unwrap();
+    assert_eq!(wait(&mut editors), None);
+    assert!(!editors.pending(&t));
+    list["hosts"][0]["instances"][0]["fingerprint"] = json!("changed");
+    assert_ne!(target(&list, "fx", 3).unwrap().0, t);
+    list["available"] = false.into();
+    assert!(target(&list, "fx", 3).is_none());
+}
+
+#[test]
+fn public_editor_command_is_not_a_grant_or_an_input_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("silent.velto");
+    let source = include_str!("../../../../examples/adapters/offline/Offline.velto");
+    fs::write(&path, source).unwrap();
+    let mut session = Session::open(path.clone(), dir.path().join("settings.json"));
+    let revision = session.doc.revision;
+    let request = json!({"op":"control_plugin_editor","instance":"fx","generation":1,"action":"open","revision":revision});
+    for client in ["mcp", "client", "gui", "cli"] {
+        let cmd = serde_json::from_value(request.clone()).unwrap();
+        let reply: Value = serde_json::from_str(&session.dispatch_from(1, cmd, client)).unwrap();
+        assert_eq!(reply["code"], "denied");
+    }
+    for key in ["hwnd", "approved", "keys", "parent", "path"] {
+        let mut bad = request.clone();
+        bad[key] = json!(1);
+        assert!(serde_json::from_value::<Command>(bad).is_err());
+    }
+    assert_eq!(
+        session
+            .control_plugin_editor(revision - 1, "fx", 1, Open, "gui")
+            .unwrap_err()
+            .0,
+        "conflict"
+    );
+    assert_eq!(session.doc.revision, revision);
+    assert!(session.editors.pending.is_none());
+    assert!(session.undo.is_empty() && session.redo.is_empty());
+    assert_eq!(fs::read_to_string(path).unwrap(), source);
+}

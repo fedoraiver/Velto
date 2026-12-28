@@ -100,7 +100,16 @@ impl Session {
 
     pub(in crate::session) fn list_plugin_devices(&self) -> Outcome<Value> {
         let project = self.project()?;
-        let devices = self.device_rows(project);
+        let mut devices = self.device_rows(project);
+        let editors = self.editor_status();
+        for row in &mut devices {
+            if let Some(id) = row["instance_id"].as_str()
+                && let Some(view) = editors.get(id)
+            {
+                row["load_authorized"] = true.into();
+                row["gui_authorized"] = view["editor_open"].clone();
+            }
+        }
         let placed: HashSet<_> = project
             .plugin_devices()
             .map(|(_, _, _, d)| &d.instance_id)
@@ -115,7 +124,7 @@ impl Session {
         let presets: Vec<_> = self.resource_pool()?.plugin_presets().collect();
         Ok(
             json!({"revision":self.doc.revision,"project_id":project.id,"devices":devices,
-            "unplaced":unplaced,"presets":presets}),
+            "unplaced":unplaced,"presets":presets,"editors":editors}),
         )
     }
 

@@ -170,6 +170,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `discover_plugins` | None | Refresh Windows x64 VST3 file metadata and cached results. Default folders require local approval. |
 | `scan_plugin` | `id, fingerprint` | Request a fresh factory scan of one module. Each scan requires local confirmation. |
 | `list_plugin_devices` | None | List placed offline devices, unplaced snapshots and retained presets. |
+| `control_plugin_editor` | `revision, instance, generation, action` | Request `open`, `focus` or `close` for a [native view](plugin-history.md) on an already running host. Opening requires separate local confirmation. Unavailable without a host. |
 | `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, class_id?, fingerprint?, bypassed?, preset?` | [Add, place, move, copy, replace, delete, bypass or recall a preset](plugin-history.md). Use one device edit per transaction. |
 | `list_audio_devices` | None | Scan device IDs, default rates and supported formats. |
 | `configure_audio` | `settings` | Replace local `settings.audio` preferences. A change stops active streams. |

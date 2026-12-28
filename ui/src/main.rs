@@ -162,6 +162,11 @@ impl eframe::App for Application {
                 s.fail(e);
             }
             s.midi_frame(ui.ctx(), &self.remote);
+            if let Some(cmd) = s.settings.plugins.take_status_request(&s.palette.tools)
+                && let Err(error) = self.remote.plugin_status(cmd)
+            {
+                s.fail(error);
+            }
             let parameters = &mut s.settings.plugins.parameters;
             if let Some((ticket, cmd)) = parameters.take_request()
                 && let Err(error) = self.remote.plugin_parameters(ticket, cmd)
@@ -338,6 +343,7 @@ impl Studio {
                 Event::PluginParameters(ticket, reply) => {
                     self.settings.plugins.parameters.receive(ticket, reply)
                 }
+                Event::PluginStatus(op, reply) => self.settings.plugins.receive(&op, &reply),
                 Event::CurveTransfer(ticket, reply) => self.curves.transfer_response(ticket, reply),
                 Event::Response(op, reply) => {
                     if op == "edit_curves" && reply["ok"] != true {
@@ -463,7 +469,16 @@ impl Studio {
             })
             .or_else(|| jobs.first().map(|j| j.0))
             .unwrap_or(Panel::Arrangement);
-        let shortcut = self.shortcut(ui.ctx(), &doc, focus, "main");
+        let shortcut = self.shortcut(ui.ctx(), &doc, focus, "main").or_else(|| {
+            self.settings.plugins.keys.next(
+                ui.ctx(),
+                &doc,
+                &self.state,
+                &self.canvas,
+                &self.desktop,
+                &self.extensions,
+            )
+        });
         if let Some((p, r)) = self.dock.tab.take() {
             let keys = self.extensions.hints.panel(p);
             if !keys.is_empty() {
