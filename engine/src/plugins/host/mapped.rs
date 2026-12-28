@@ -15,6 +15,12 @@ pub(super) struct Request {
 
 pub(super) type Reply = (Vec<(u32, f64)>, Option<Gesture>);
 
+// Conversion through display units and the JSON control pipe can perturb the
+// last bits of a normalized value. Keep a round trip out of project history.
+pub(crate) fn same_normalized(left: f64, right: f64) -> bool {
+    (left - right).abs() <= 8. * f64::EPSILON
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) struct MappingTarget {
     pub generation: u64,
@@ -128,18 +134,22 @@ impl Hosts {
             version: target.version.clone(),
             points: points.clone(),
         })?;
-        let mut changed = false;
         if values.len() != points.len()
             || values
                 .iter()
                 .zip(&points)
-                .any(|(&(id, value), &(key, desired))| {
-                    changed |= desired.is_some_and(|n| n != value);
-                    key != id || !(0.0..=1.0).contains(&value)
-                })
-            || changed != candidate.is_some()
+                .any(|(&(id, value), &(key, _))| key != id || !(0.0..=1.0).contains(&value))
         {
             return Err("VST3 mapping readback mismatch".into());
+        }
+        let changed = values
+            .iter()
+            .zip(&points)
+            .any(|(&(_, value), &(_, desired))| {
+                desired.is_some_and(|n| !same_normalized(n, value))
+            });
+        if changed != candidate.is_some() {
+            return Err("Unexpected VST3 staging result".into());
         }
         let state = if let Some(c) = candidate {
             let state = c.state.ok_or("Missing staged VST3 state")?;

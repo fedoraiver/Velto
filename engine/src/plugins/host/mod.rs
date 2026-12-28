@@ -11,7 +11,7 @@ use std::{sync::atomic::Ordering, thread::JoinHandle};
 
 mod buses;
 mod mapped;
-pub(crate) use mapped::MappingTarget;
+pub(crate) use mapped::{MappingTarget, same_normalized};
 pub(crate) mod offline;
 mod plan;
 mod recovery;

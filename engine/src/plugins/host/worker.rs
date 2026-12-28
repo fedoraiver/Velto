@@ -69,6 +69,7 @@ impl Binding {
         &self,
         rack: &mut Rack,
         request: super::mapped::Request,
+        exclusive: &std::sync::Mutex<()>,
     ) -> Result<super::mapped::Reply, String> {
         let index = request.index;
         if self.instance != request.instance
@@ -79,6 +80,7 @@ impl Binding {
         }
         let mut values = Vec::new();
         let mut edits = Vec::new();
+        let guard = exclusive.lock().map_err(|_| "Plugin processor failed")?;
         for (id, desired) in request.points {
             if values.iter().any(|&(old, _)| old == id)
                 || desired.is_some_and(|n| !self.enabled || !(0.0..=1.0).contains(&n))
@@ -88,23 +90,36 @@ impl Binding {
             let value = rack.mapped_value(index, &request.version, id)?;
             values.push((id, value));
             if let Some(n) = desired {
-                edits.push((id, n));
+                edits.push((
+                    id,
+                    if super::same_normalized(n, value) {
+                        value
+                    } else {
+                        n
+                    },
+                ));
             }
         }
         if edits.is_empty() {
             return Ok((values, None));
         }
-        let before = rack
-            .capture(index, 2)?
-            .filter(|s| self.matches(s))
-            .ok_or("The live VST3 state differs from the saved revision")?;
+        let before = rack.capture(index, 2)?.ok_or("Missing VST3 state")?;
+        // Do not pause the live processor for hashing or detached factory work.
+        drop(guard);
+        if !self.matches(&before) {
+            return Err("The live VST3 state differs from the saved revision".into());
+        }
         if values == edits {
             return Ok((values, None));
         }
         let state = rack.stage(index, &before, &edits)?;
+        let current = {
+            let _guard = exclusive.lock().map_err(|_| "Plugin processor failed")?;
+            rack.capture(index, 2)?
+        };
         if state == before
             || (before.controller.is_some() && state.controller.is_none())
-            || rack.capture(index, 2)?.as_ref() != Some(&before)
+            || current.as_ref() != Some(&before)
         {
             return Err("VST3 parameter staging changed or lost the original state".into());
         }
@@ -210,6 +225,7 @@ struct Fixture {
     live: Snapshot,
     pending: bool,
     bad_restore: bool,
+    stale_controller: bool,
 }
 
 #[cfg(test)]
@@ -280,6 +296,7 @@ impl Rack {
                     }),
                     pending: false,
                     bad_restore: false,
+                    stale_controller: false,
                 })
                 .collect(),
         ))
@@ -324,6 +341,7 @@ impl Rack {
             }
             "end" if status.editor_open => f.pending = true,
             "bad_restore" => f.bad_restore = true,
+            "stale_controller" => f.stale_controller = true,
             _ => return false,
         }
         true
@@ -333,6 +351,9 @@ impl Rack {
         let fixture = &self.0[index];
         if fixture.info.plugin_version.as_deref() != Some(version) || !(42..=43).contains(&id) {
             return Err("Unknown fixture parameter".into());
+        }
+        if fixture.stale_controller {
+            return Ok(0.25);
         }
         let offset = 4 + 8 * (id - 42) as usize;
         let bytes = fixture

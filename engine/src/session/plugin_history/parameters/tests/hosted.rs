@@ -240,15 +240,56 @@ fn live_changes_are_visible_and_block_stale_state_overwrites() {
 
 #[test]
 fn failed_state_restore_retires_the_worker_without_publishing() {
+    for fault in ["bad_restore", "stale_controller"] {
+        let (mut demo, plan) = example();
+        bind(&mut demo, &plan).unwrap();
+        let s = start(&mut demo);
+        let original = s.doc.source.clone();
+        s.hosts.silent_input(0, fault);
+        assert_eq!(request(s, set(TRIM, json!(0)))["ok"], false);
+        assert_eq!(fs::read_to_string(&s.path).unwrap(), original);
+        assert!(!s.hosts.running("fx"));
+        assert!(s.undo.is_empty());
+    }
+}
+
+#[test]
+fn action_writes_require_both_grants_and_round_trips_keep_history() {
     let (mut demo, plan) = example();
     bind(&mut demo, &plan).unwrap();
+    let path = demo.dir.path().join("actions.json");
+    let entry = |id: &str, permissions: &[&str]| {
+        json!({
+            "id":id, "name":id, "description":"Change a mapped parameter",
+            "permissions":permissions, "edits":[set(TRIM,json!(-19.2))]
+        })
+    };
+    fs::write(
+        &path,
+        json!({"actions":[
+            entry("user.project",&["project.write"]),
+            entry("user.plugin",&["plugins.write"]),
+            entry("user.allowed",&["project.write","plugins.write"])
+        ]})
+        .to_string(),
+    )
+    .unwrap();
     let s = start(&mut demo);
-    let original = s.doc.source.clone();
-    s.hosts.silent_input(0, "bad_restore");
-    assert_eq!(request(s, set(TRIM, json!(0)))["ok"], false);
-    assert_eq!(fs::read_to_string(&s.path).unwrap(), original);
-    assert!(!s.hosts.running("fx"));
+    s.trust_actions(path).unwrap();
+    let run = |s: &mut Session, id: &str| -> Value {
+        let cmd = serde_json::from_value(json!({"op":"execute_action","id":id})).unwrap();
+        serde_json::from_str(&s.dispatch_from(2, cmd, "cli")).unwrap()
+    };
+    for id in ["user.project", "user.plugin"] {
+        assert_eq!(run(s, id)["code"], "denied");
+    }
     assert!(s.undo.is_empty());
+    let result = run(s, "user.allowed");
+    assert_eq!(result["ok"], true, "{result}");
+    let value = get(s, TRIM);
+    assert!((value.as_f64().unwrap() + 19.2).abs() < 1e-12);
+    ok(s, set(TRIM, value));
+    assert_eq!(s.undo.len(), 1);
 }
 
 #[test]
