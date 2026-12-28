@@ -21,7 +21,7 @@
   "Hold value": "保持",
   "Beat": "拍位置",
   "Value": "数值",
-  "Editing only. Playback and exports use base values.": "仅供编辑。播放和导出使用基础值。",
+  "Playback and audio export follow automation. Shared curves take priority over the points shown here.": "播放和音频导出会应用自动化。共享曲线优先于此处显示的轨道点。",
   "Manage panels": "管理面板",
   "New panel": "新建面板",
   "Copy panel": "复制面板",

@@ -100,11 +100,20 @@ pub(crate) fn write_file(source: &str, job: &ExportJob, progress: &Progress) -> 
         },
         ..Default::default()
     };
-    let mut plan = Playback::routed(&project, &state, f64::from(job.sample_rate), routing);
-    if plan.frame != job.first_frame || plan.frame + job.frames > plan.length {
+    let end = job
+        .first_frame
+        .checked_add(job.frames)
+        .ok_or("Export bounds disagree with the frozen project.")?;
+    let mut plan = Playback::routed(
+        &project,
+        &state,
+        f64::from(job.sample_rate),
+        routing,
+        Some(end),
+    )?;
+    if plan.frame != job.first_frame || end > plan.length || job.frames == 0 {
         return Err("Export bounds disagree with the frozen project.".into());
     }
-    plan.loop_end = plan.frame + job.frames;
     render(
         &mut plan,
         &mut temp,

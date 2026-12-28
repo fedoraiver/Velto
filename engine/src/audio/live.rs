@@ -1,5 +1,6 @@
 //! Live input has its own voice budget. The control thread owns every string
 //! and reserves space for a matching release before admitting a press.
+use super::controls::{Expression, Overrides};
 use super::{Graph, Note, Sound, graph::Channel};
 use crate::{format::MAX_ID_BYTES, model::Project};
 use ringbuf::{
@@ -31,15 +32,16 @@ struct Voice {
     route: Option<usize>,
     note: Note,
     age: u64,
-    base_pitch: f64,
-    base_gain: f32,
+    pitch_age: f64,
+    channel: u8,
+    controls: Overrides,
 }
 
 #[derive(Clone, Copy)]
 enum Event {
     Start(usize, Voice),
     Stop(u64),
-    Adjust { slots: u64, pitch: f64, gain: f32 },
+    Adjust { slots: u64, controls: Overrides },
 }
 
 #[derive(Default)]
@@ -105,9 +107,8 @@ impl Voices {
                 Event::Stop(slots) => self.for_slots(slots, |voice| {
                     voice.note.end = voice.age + (0.012 * rate).round().max(1.) as u64;
                 }),
-                Event::Adjust { slots, pitch, gain } => self.for_slots(slots, |voice| {
-                    voice.note.cycles_per_frame = voice.base_pitch * pitch;
-                    voice.note.gain = voice.base_gain * gain;
+                Event::Adjust { slots, controls } => self.for_slots(slots, |voice| {
+                    voice.controls = controls;
                 }),
             }
         }
@@ -131,14 +132,22 @@ impl Voices {
             let Some(voice) = slot else { continue };
             let count = (voice.note.end - voice.age).min(frames as u64) as usize;
             if let Some(route) = voice.route {
-                for (i, frame) in channels[route].input(frames)[..count]
-                    .iter_mut()
-                    .enumerate()
-                {
-                    let value = voice.note.sample(voice.age + i as u64, rate) * voice.note.gain;
+                let (input, controls) = channels[route].live_input(frames, voice.channel);
+                for (i, frame) in input[..count].iter_mut().enumerate() {
+                    let age = voice.age + i as u64;
+                    let expression = controls
+                        .map_or(Expression::default(), |block| block[i])
+                        .overlay(voice.controls);
+                    let value = voice.note.sample(age, voice.pitch_age, rate)
+                        * voice.note.gain
+                        * expression.gain(age, rate);
+                    voice.pitch_age += expression.pitch_ratio();
                     frame[0] += value;
                     frame[1] += value;
                 }
+            } else {
+                voice.pitch_age +=
+                    count as f64 * Expression::default().overlay(voice.controls).pitch_ratio();
             }
             voice.age += count as u64;
             if voice.age == voice.note.end {

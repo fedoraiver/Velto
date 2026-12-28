@@ -73,8 +73,9 @@ pub(super) fn inspector(
         let address = key.address(&track.id);
         let lane = id.with(key);
         let points = key.points(track);
-        let end = doc.project.as_ref().unwrap().beats();
-        let value = key.at(track, beat).as_f64().unwrap();
+        let project = doc.project.as_ref().unwrap();
+        let end = project.beats();
+        let value = key.at_project(project, track, beat).as_f64().unwrap();
         let mut selected = ui.data(|d| d.get_temp::<String>(lane)).unwrap_or_default();
         let mut write = ui.data(|d| d.get_temp::<bool>(lane)).unwrap_or(false);
         ui.horizontal_wrapped(|ui| {
@@ -101,7 +102,7 @@ pub(super) fn inspector(
         if let Some(edit) = point_editor(ui, doc, lane, &address, points, selected, zh) {
             request = Some(edit);
         }
-        ui.weak(t("Editing only. Playback and exports use base values."));
+        ui.weak(t("Playback and audio export follow automation. Shared curves take priority over the points shown here."));
     });
     request
 }

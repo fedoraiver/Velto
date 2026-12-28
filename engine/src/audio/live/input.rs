@@ -1,6 +1,6 @@
 //! Control-thread ownership and admission. One entry represents one resolved
 //! track. The device receives only prepared voices and bounded slot masks.
-use super::{Event, Input, Note, POLYPHONY, Project, Sound, TrackId, Voice};
+use super::{Event, Input, Note, Overrides, POLYPHONY, Project, Sound, TrackId, Voice};
 use crate::model::live::{MidiAction, MidiInput};
 use ringbuf::traits::{Observer, Producer};
 
@@ -66,10 +66,7 @@ struct ChannelState {
     slots: u64,
     sustain: bool,
     program: Option<u8>,
-    bend: i16,
-    pressure: i16,
-    volume: Option<i16>,
-    expression: Option<i16>,
+    controls: Overrides,
 }
 
 impl ChannelState {
@@ -82,16 +79,6 @@ impl ChannelState {
             Some(4) => Sound::Noise,
             _ => track,
         }
-    }
-
-    fn pitch(&self) -> f64 {
-        2f64.powf(f64::from(self.bend) / (8192. * 6.))
-    }
-
-    fn gain(&self) -> f32 {
-        (self.volume.unwrap_or(127) as f32 / 127.)
-            * (self.expression.unwrap_or(127) as f32 / 127.)
-            * (1. + self.pressure as f32 / 127.)
     }
 }
 
@@ -140,15 +127,16 @@ impl Input {
             state.slots |= h.slots;
             match m.action {
                 MidiAction::Cc => match m.controller {
-                    Some(7) => state.volume = m.value,
-                    Some(11) => state.expression = m.value,
+                    Some(1) => state.controls.modulation = m.value.map(|v| v as u8),
+                    Some(7) => state.controls.volume = m.value.map(|v| v as u8),
+                    Some(11) => state.controls.expression = m.value.map(|v| v as u8),
                     Some(64) => state.sustain = m.value >= Some(64),
                     _ => {}
                 },
                 MidiAction::Sustain => state.sustain = true,
                 MidiAction::ProgramChange => state.program = m.program,
-                MidiAction::PitchBend => state.bend = m.value.unwrap(),
-                MidiAction::Aftertouch => state.pressure = m.value.unwrap(),
+                MidiAction::PitchBend => state.controls.set_bend(m.value.unwrap()),
+                MidiAction::Aftertouch => state.controls.pressure = m.value.map(|v| v as u8),
                 _ => {}
             }
         }
@@ -238,7 +226,7 @@ impl Input {
                 let slot = used.trailing_ones() as usize;
                 used |= 1 << slot;
                 entry.slots |= 1 << slot;
-                let mut note = Note::new(
+                let note = Note::new(
                     0,
                     u64::MAX,
                     pitch,
@@ -246,10 +234,6 @@ impl Input {
                     state.sound(*sound),
                     self.rate,
                 );
-                let base_pitch = note.cycles_per_frame;
-                let base_gain = note.gain;
-                note.cycles_per_frame *= state.pitch();
-                note.gain *= state.gain();
                 batch.push(Event::Start(
                     slot,
                     Voice {
@@ -257,8 +241,9 @@ impl Input {
                         route: None,
                         note,
                         age: 0,
-                        base_pitch,
-                        base_gain,
+                        pitch_age: 0.,
+                        channel: input.channel.unwrap(),
+                        controls: state.controls,
                     },
                 ));
             }
@@ -273,8 +258,7 @@ impl Input {
         let state = self.state(route);
         batch.push(Event::Adjust {
             slots: state.slots,
-            pitch: state.pitch(),
-            gain: state.gain(),
+            controls: state.controls,
         });
     }
 
@@ -350,5 +334,43 @@ impl Input {
                     .any(|t| Some(&t.id) == h.input.target.as_ref())
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_controllers_restore_the_matching_owner_without_a_device() {
+        let mut input = Input::default();
+        let targets = [("keys".to_owned(), Sound::Sine)];
+        for (owner, channel, trigger, pressure) in [
+            (1, 1, "first", 20),
+            (1, 1, "second", 0),
+            (2, 1, "peer", 60),
+            (1, 2, "other-channel", 80),
+        ] {
+            let message: MidiInput = serde_json::from_value(serde_json::json!({
+                "source":"keys", "window":"main", "trigger_id":trigger,
+                "action":"aftertouch", "channel":channel, "target":"keys", "value":pressure,
+            }))
+            .unwrap();
+            message.validate().unwrap();
+            input.press(owner, &message, &targets).unwrap();
+        }
+        let pressure = |input: &Input| input.state(&input.held[0]).controls.pressure;
+        assert_eq!(pressure(&input), Some(0));
+        let release: MidiInput = serde_json::from_value(serde_json::json!({
+            "action":"note_off", "source":"keys", "window":"main", "trigger_id":"second"
+        }))
+        .unwrap();
+        assert_eq!(input.lift(2, &release), 0);
+        assert_eq!(input.lift(1, &release), 1);
+        assert_eq!(pressure(&input), Some(20));
+        assert_eq!(input.release(|h| h.connection == 1), 2);
+        assert_eq!(pressure(&input), Some(60));
+        assert_eq!(input.release(|_| true), 1);
+        assert_eq!(input.controls().count(), 0);
     }
 }
