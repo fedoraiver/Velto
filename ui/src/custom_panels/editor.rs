@@ -352,6 +352,7 @@ impl Editor {
             Kind::Button { binding, arguments } => {
                 let id = &mut binding.command;
                 ComboBox::from_id_salt("action")
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .width(280.)
                     .selected_text(if id.is_empty() {
                         t("Choose action")

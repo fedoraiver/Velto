@@ -293,7 +293,7 @@ fn target(
     let t = |k| tr(zh, k);
     ui.horizontal_wrapped(|ui| {
         let current = match &draft.target {Target::Action {command,..} if !command.is_empty() => command.clone(), _ => t("Choose action")};
-        ComboBox::from_id_salt("controller-action").selected_text(current).show_ui(ui, |ui| {
+        ComboBox::from_id_salt("controller-action").close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).selected_text(current).show_ui(ui, |ui| {
             ui.add(TextEdit::singleline(search).hint_text(t("Find an action")));
             let term = search.to_lowercase();
             for (id,name) in ext.commands(zh) {
