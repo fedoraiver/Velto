@@ -49,5 +49,21 @@ fn media_permissions_separate_project_edits_from_explicit_file_checks() {
         report["media"]["items"],
         json!([{"id":"vox","state":"missing"}])
     );
-    assert_eq!(session.undo.len(), 1);
+    let reuse = json!([{"id":"velto.reuse_resource","arguments":{"id":"media:vox","track":"t"}}]);
+    let permissions = ["project.read", "project.write", "actions.invoke"];
+    for missing in [
+        ["project.read", "actions.invoke"],
+        ["project.write", "actions.invoke"],
+        ["project.read", "project.write"],
+    ] {
+        assert_eq!(run(&missing, false, reuse.clone()).unwrap_err().0, "denied");
+    }
+    assert_eq!(
+        run(&permissions, true, reuse.clone()).unwrap_err().0,
+        "denied"
+    );
+    let result = run(&permissions, false, reuse).unwrap();
+    assert!(result.get("media").is_none());
+    assert_eq!(session.undo.len(), 2);
+    assert_eq!(session.project().unwrap().tracks[0].clips.len(), 1);
 }

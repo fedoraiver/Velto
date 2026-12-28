@@ -43,7 +43,9 @@ impl Browser {
             return None;
         }
         let ids: HashSet<_> = project.media.iter().map(|m| &m.id).collect();
-        let id = (1..)
+        // A removed or undone reference is still reserved in the engine pool.
+        // Start at this document revision, even if no references remain live.
+        let id = (revision..)
             .map(|i| format!("media{i}"))
             .find(|id| !ids.contains(id))?;
         Some(json!({"op":"transaction","revision":revision,"edits":[
@@ -181,8 +183,8 @@ mod tests {
         assert_eq!(
             browser.request(p, &status).unwrap(),
             json!({"op":"transaction","revision":8,"edits":[
-                {"op":"edit_media","action":"add","id":"media2","path":"new.mock"},
-                {"op":"edit_clip","action":"add","track":"keys","start":3.,"media_id":"media2"}
+                {"op":"edit_media","action":"add","id":"media8","path":"new.mock"},
+                {"op":"edit_clip","action":"add","track":"keys","start":3.,"media_id":"media8"}
             ]})
         );
         browser.receive(&json!({"revision":8,"items":[{"id":"media1","state":"missing"}]}));
@@ -190,5 +192,11 @@ mod tests {
         assert_eq!(browser.label(false, "media1"), "media1 · Missing");
         browser.source = Some("media1".into());
         assert_eq!(browser.request(p, &status).unwrap()["media_id"], "media1");
+        browser.source = None;
+        browser.revision = Some(10);
+        assert_eq!(
+            browser.request(p, &status).unwrap()["edits"][0]["id"],
+            "media10"
+        );
     }
 }

@@ -69,6 +69,18 @@ fn rows(curves: &Curves) -> impl Iterator<Item = Row<'_>> {
         .chain(curves.instances.iter().map(Row::Instance))
 }
 
+/// Use the same lossless decimal spelling as curve edits. Comments, line
+/// order, placements and their transforms are independent of the shape.
+pub(crate) fn curve_block(source: &CurveSource) -> String {
+    let mut block = Row::Source(&source.id, source.length).body();
+    block.push('\n');
+    for point in &source.points {
+        block.push_str(&Row::Point(&source.id, point).body());
+        block.push('\n');
+    }
+    block
+}
+
 pub fn curves(project: &Project, source: &str, changes: Vec<CurveChange>) -> Result<Edit, String> {
     let next = project.curves.edited(project, changes)?;
     let mut text = Text::new(source, project);

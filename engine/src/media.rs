@@ -46,8 +46,21 @@ pub fn resolve(project: &Path, path: &str) -> Option<PathBuf> {
 /// Rebase without canonicalizing the target, which may be offline. Project
 /// paths on Windows often have a verbatim prefix after opening a project.
 pub fn for_copy(project: &Path, destination: &Path, path: &str) -> Result<Option<String>, String> {
-    if project.parent() == destination.parent() || Path::new(path).is_absolute() || foreign(path) {
+    if project.parent() == destination.parent() || is_anchored(path) {
         return Ok(None);
+    }
+    anchored(project, path).map(Some)
+}
+
+pub fn is_anchored(path: &str) -> bool {
+    Path::new(path).is_absolute() || foreign(path)
+}
+
+/// Freeze the location of an offline reference before it can outlive the
+/// original document. A backup, template or copy may live in another folder.
+pub fn anchored(project: &Path, path: &str) -> Result<String, String> {
+    if is_anchored(path) {
+        return Ok(path.to_owned());
     }
     let target = resolve(project, path).ok_or("Cannot resolve media path.")?;
     let absolute = std::path::absolute(target).map_err(|e| e.to_string())?;
@@ -57,7 +70,7 @@ pub fn for_copy(project: &Path, destination: &Path, path: &str) -> Result<Option
         .unwrap_or(name)
         .replace('\\', "/");
     validate_path(&name)?;
-    Ok(Some(name))
+    Ok(name)
 }
 
 pub fn check(project: &Path, p: &Project, id: Option<&str>) -> Result<Vec<Value>, String> {

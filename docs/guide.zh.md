@@ -149,7 +149,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `get_context` | `fields?, window?, selection?` | 读取指定窗口或显式选区的不可变快照。 |
 | `query` | `entity, filter?, fields?, offset?, limit?` | 按页查询轨道、素材引用、片段、已放置的音型、资源、音符、节点、参数、自动化点或已公开的动作。 |
 | `list_resources` | `filter?, offset?, limit?` | 列出工程资源、当前使用数、引用位置、内容版本和保护状态。 |
-| `reuse_resource` | `revision, id, version?, track?, start?, instance?` | 按从零起算的拍数放置音型，或恢复离线插件占位实例。操作可一步撤销。 |
+| `reuse_resource` | `revision, id, version?, track?, start?, instance?` | 恢复素材引用或曲线源，放置片段或曲线实例，或恢复离线插件占位实例。操作可一步撤销。 |
 | `protect_resource` | `revision, id, protected` | 设置或取消持久保护，保留撤销和重做位置。 |
 | `list_capabilities` | 无 | 查看权限、条件键、事件主题和数量限制。 |
 | `list_actions` | `origin?` | 列出注册的动作和参数结构。 |
@@ -241,6 +241,9 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 
 - 每条记录包含 `id`、`name`、`kind`、选用的 `version`、保留的 `versions`、逻辑大小 `size_bytes`、`users`、`references`、`in_source`、`unused` 和 `protected`。每个片段实例计一次，带重复播放的片段也只计一次。引用位置包含实例 ID 和从 1 起算的源码行号。片段引用还包含轨道、轨道内的片段 ID 和起始拍。历史、备份和保护标记都不计入使用数。不同资源可以共用相同的存储数据。
 - 要放置音型，请使用 `{"revision":42,"id":"pattern:riff","track":"keys","start":4}` 调用 `reuse_resource`，将版本号和 ID 换成当前值。引擎会恢复缺失的定义并插入新片段。如果已有定义，其内容必须与指定版本一致。若工程拍号的分子已经改变，Velto 会换算所恢复音型的小节位置，保留原来的起始拍和时长。原版本仍可复用。要复用[插件快照](plugin-history.zh.md)，请传入查询返回的 ID 和新的 `instance`，省略 `track` 和 `start`。插件标识、状态格式版本和数据流都相同的实例共用一份不可变资源。编辑已绑定的实例会选用另一份快照。复用操作不会绑定或加载插件。
+- 复用素材或共享曲线时，调用 `reuse_resource`，传入当前 `revision` 和 `media:voice` 或 `curve_source:rise` 这样的 ID，还可指定保留的 `version`。引擎会按原 ID 恢复声明。若正文中已有同一版本，声明保持不变。若要恢复不同的旧版本，请先移除当前版本的全部引用及其声明。即使删除或撤销后，新增素材、曲线源或分离出的副本也要使用新 ID。
+- 要在同一步放置素材，请传入 `track`，还可用 `start` 指定工程起始拍。默认值与 `edit_clip` 新增片段时一致。要放置曲线，请传入与 `edit_curves` 的 `add_instance` 相同的 `instance` 对象，其中的源 ID 必须匹配。每个片段 UID 或曲线实例 ID 计一次。调整实例位置或变换不会改变源版本。
+- 素材版本记录路径和声明的时间范围。保留的相对路径以原工程目录为基准，恢复引用时会转换为绝对路径，通过副本、模板或备份恢复时也一样。素材占用的二进制存储字节数为零。资源池不会检查、复制、改写或删除外部文件。曲线版本保存源长度和控制点，包括手柄和边界值。
 - 调用 `protect_resource`，传入当前版本号、资源 ID 和 `protected: true`，即可在资源闲置时继续保护它。用 `false` 取消保护。更改保护标记会推进版本号，保留正文和撤销、重做栈。重复设置相同的值没有影响。
 - 获得 `project.read` 权限的受信任 Python 动作可以调用 `ctx.list_resources(filter={"unused": True})`。要通过 `ctx.actions.invoke` 调用 `velto.reuse_resource` 或 `velto.protect_resource`，请在单独的非预览动作中执行，并授予 `project.read`、`project.write` 和 `actions.invoke`。引擎会核对调用开始时的版本号。这些操作都不接受资源路径或插件原始字节。
 

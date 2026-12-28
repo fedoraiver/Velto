@@ -4,6 +4,9 @@ use serde_json::{Value, json};
 use std::{fs, path::Path};
 use tempfile::TempDir;
 
+#[path = "sources.rs"]
+mod sources;
+
 const SOURCE: &str = "velto 1 // keep\n\
 title \"Pool\"\ntempo 120\nmeter 4/4\nbars 12\n\
 track a \"A\"\n  clip x 1:1 riff repeat 2 uid original:x\nend\n\

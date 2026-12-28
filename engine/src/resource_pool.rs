@@ -4,7 +4,7 @@
 mod manifest;
 
 use crate::{
-    format,
+    edit, format, media,
     model::Project,
     plugin_state::{
         self, Index, StateRef,
@@ -30,13 +30,28 @@ fn invalid(message: impl Into<String>) -> io::Error {
 pub(crate) enum Content {
     Pattern { block: Resource, beats: u32 },
     PluginState { state: StateRef },
+    Media { path: String, attributes: String },
+    CurveSource { block: Resource },
 }
 
 impl Content {
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Pattern { .. } => "pattern",
+            Self::PluginState { .. } => "plugin_state",
+            Self::Media { .. } => "media",
+            Self::CurveSource { .. } => "curve_source",
+        }
+    }
+
     fn version(&self) -> String {
         let canonical = match self {
             Self::Pattern { block, beats } => format!("pattern {beats} {block}"),
             Self::PluginState { state } => state.declaration("_"),
+            Self::Media { path, attributes } => {
+                format!("media {} {attributes}", edit::quoted(path))
+            }
+            Self::CurveSource { block } => format!("curve_source {block}"),
         };
         format!("{:x}", Sha256::digest(canonical.as_bytes()))
     }
@@ -55,15 +70,28 @@ impl Content {
             Self::PluginState { state } => {
                 format::identifier(&state.plugin) && state.version != 0 && id == self.plugin_id()
             }
+            Self::Media { path, attributes } => {
+                id.strip_prefix("media:").is_some_and(format::identifier)
+                    && media::validate_path(path).is_ok()
+                    && media::is_anchored(path)
+                    && !attributes.chars().any(char::is_control)
+                    && !attributes.contains("//")
+            }
+            Self::CurveSource { block } => {
+                id.strip_prefix("curve_source:")
+                    .is_some_and(format::identifier)
+                    && block.len() <= 4 * 1024 * 1024
+            }
         }
     }
 
     pub(crate) fn dependencies(&self) -> impl Iterator<Item = &Resource> {
         let (first, second) = match self {
-            Self::Pattern { block, .. } => (block, None),
-            Self::PluginState { state } => (&state.component, state.controller.as_ref()),
+            Self::Pattern { block, .. } | Self::CurveSource { block } => (Some(block), None),
+            Self::PluginState { state } => (Some(&state.component), state.controller.as_ref()),
+            Self::Media { .. } => (None, None),
         };
-        std::iter::once(first).chain(second)
+        first.into_iter().chain(second)
     }
 }
 
@@ -94,8 +122,29 @@ impl Entry {
 
 struct Definition<'a> {
     content: Content,
-    block: Option<&'a str>,
+    block: Option<(usize, &'a str)>,
+    curve_rows: Vec<(usize, &'a str)>,
+    curve_text: Option<String>,
     references: Vec<Value>,
+}
+
+impl<'a> Definition<'a> {
+    fn new(content: Content) -> Self {
+        Self {
+            content,
+            block: None,
+            curve_rows: vec![],
+            curve_text: None,
+            references: vec![],
+        }
+    }
+
+    // A source's points can be interleaved with unrelated declarations.
+    fn source_rows(&self) -> impl Iterator<Item = (usize, &'a str)> + '_ {
+        self.block
+            .into_iter()
+            .chain(self.curve_rows.iter().copied())
+    }
 }
 
 type Definitions<'a> = BTreeMap<String, Definition<'a>>;
@@ -107,11 +156,25 @@ fn words(line: &str) -> impl Iterator<Item = &str> {
 /// Only called with a successfully parsed document. Retain the exact pattern
 /// text, including comments, note IDs, whitespace and local line endings.
 fn definitions<'a>(
+    path: &Path,
     project: &Project,
     text: &'a str,
     states: &Index,
 ) -> io::Result<Definitions<'a>> {
     let mut rows = Definitions::new();
+    for source in &project.curves.sources {
+        let text = edit::curve_block(source);
+        if text.len() > 4 * 1024 * 1024 {
+            return Err(invalid("Stored curve source exceeds 4 MiB."));
+        }
+        let mut def = Definition::new(Content::CurveSource {
+            block: Resource::of(text.as_bytes()).map_err(invalid)?,
+        });
+        def.curve_text = Some(text);
+        rows.insert(format!("curve_source:{}", source.id), def);
+    }
+    let mut media_sources = project.media.iter();
+    let mut instances = project.curves.instances.iter();
     let mut offset = 0;
     let mut lines = text.split_inclusive('\n').enumerate();
     while let Some((line, row)) = lines.next() {
@@ -130,17 +193,54 @@ fn definitions<'a>(
                     }
                 }
                 let block = &text[start..offset];
-                rows.insert(
-                    format!("pattern:{name}"),
-                    Definition {
-                        content: Content::Pattern {
-                            block: Resource::of(block.as_bytes()).map_err(invalid)?,
-                            beats: project.meter.0,
-                        },
-                        block: Some(block),
-                        references: vec![],
-                    },
-                );
+                let mut def = Definition::new(Content::Pattern {
+                    block: Resource::of(block.as_bytes()).map_err(invalid)?,
+                    beats: project.meter.0,
+                });
+                def.block = Some((start, block));
+                rows.insert(format!("pattern:{name}"), def);
+            }
+            Some("media") => {
+                let source = media_sources
+                    .next()
+                    .filter(|s| s.line == line + 1)
+                    .ok_or_else(|| invalid("Missing media definition."))?;
+                // Keep all declared bounds, including any native frame metadata.
+                // A quoted path can itself contain a comment delimiter.
+                let end = row.find('"').unwrap() + edit::quoted(&source.path).len();
+                let mut attributes = words(&row[end..]).collect::<Vec<_>>().join(" ");
+                if let Some(seconds) = source.duration_seconds
+                    && attributes.parse::<f64>() == Ok(seconds)
+                {
+                    attributes = seconds.to_string();
+                }
+                let mut def = Definition::new(Content::Media {
+                    path: media::anchored(path, &source.path).map_err(invalid)?,
+                    attributes,
+                });
+                def.block = Some((start, row));
+                rows.insert(format!("media:{}", source.id), def);
+            }
+            Some("curve_source" | "curve_point") => {
+                let name = tokens
+                    .next()
+                    .ok_or_else(|| invalid("Missing curve source ID."))?;
+                rows.get_mut(&format!("curve_source:{name}"))
+                    .ok_or_else(|| invalid("Missing curve source."))?
+                    .curve_rows
+                    .push((start, row));
+            }
+            Some("curve_instance") => {
+                let instance = instances
+                    .next()
+                    .filter(|i| Some(i.id.as_str()) == tokens.next())
+                    .ok_or_else(|| invalid("Missing curve instance."))?;
+                rows.get_mut(&format!("curve_source:{}", instance.source))
+                    .ok_or_else(|| invalid("Missing curve source."))?
+                    .references
+                    .push(json!({"instance":instance.id, "line":line+1,
+                        "target":instance.target, "start":instance.start, "length":instance.length,
+                        "transform":instance.transform.id}));
             }
             Some("plugin_state") => {
                 let instance = tokens
@@ -153,11 +253,7 @@ fn definitions<'a>(
                     state: state.clone(),
                 };
                 rows.entry(content.plugin_id())
-                    .or_insert_with(|| Definition {
-                        content,
-                        block: None,
-                        references: vec![],
-                    })
+                    .or_insert_with(|| Definition::new(content))
                     .references
                     .push(json!({"instance":instance,"line":line + 1}));
             }
@@ -166,9 +262,13 @@ fn definitions<'a>(
     }
     for track in &project.tracks {
         for clip in &track.clips {
+            let id = match &clip.media {
+                Some(region) => format!("media:{}", region.source),
+                None => format!("pattern:{}", clip.pattern),
+            };
             let definition = rows
-                .get_mut(&format!("pattern:{}", clip.pattern))
-                .ok_or_else(|| invalid("Missing pattern definition."))?;
+                .get_mut(&id)
+                .ok_or_else(|| invalid("Missing clip source."))?;
             definition
                 .references
                 .push(json!({"track":track.id,"clip":clip.id,
@@ -192,12 +292,17 @@ impl<'a> Pool<'a> {
     ) -> io::Result<Self> {
         Ok(Self {
             archive: Manifest::open(path, p)?,
-            current: definitions(p, text, states)?,
+            current: definitions(path, p, text, states)?,
         })
     }
 
     fn retain(archive: &mut Manifest, id: &str, live: &Definition<'_>) -> io::Result<()> {
-        if let (Content::Pattern { block, .. }, Some(text)) = (&live.content, live.block) {
+        let data = match &live.content {
+            Content::Pattern { block, .. } => Some((block, live.source_rows().next().unwrap().1)),
+            Content::CurveSource { block } => Some((block, live.curve_text.as_deref().unwrap())),
+            Content::Media { .. } | Content::PluginState { .. } => None,
+        };
+        if let Some((block, text)) = data {
             archive.store.prepare(block, text.as_bytes())?.publish()?;
         }
         archive
@@ -223,7 +328,7 @@ impl<'a> Pool<'a> {
             if previous.id_persisted != p.id_persisted {
                 migration = Some(Manifest::open(path, p)?);
             }
-            definitions(p, text, states)?
+            definitions(path, p, text, states)?
         } else {
             Definitions::new()
         };
@@ -298,11 +403,11 @@ impl<'a> Pool<'a> {
             let live = self.current.remove(&id);
             let references = live.as_ref().map_or(&[][..], |d| d.references.as_slice());
             let content = entry.head();
-            let (kind, name) = match content {
-                Content::Pattern { .. } => ("pattern", id.strip_prefix("pattern:").unwrap()),
-                Content::PluginState { state } => ("plugin_state", state.plugin.as_str()),
+            let name = match content {
+                Content::PluginState { state } => state.plugin.as_str(),
+                _ => id.split_once(':').unwrap().1,
             };
-            json!({"id":id,"kind":kind,"name":name,"version":content.version(),
+            json!({"id":id,"kind":content.kind(),"name":name,"version":content.version(),
                 "versions":entry.versions.iter().map(Content::version).collect::<Vec<_>>(),
                 "size_bytes":content.dependencies().map(Resource::len).sum::<usize>(),
                 "protected":entry.protected,"unused":references.is_empty(),"users":references.len(),
@@ -334,15 +439,50 @@ impl<'a> Pool<'a> {
             }
             return Ok(None);
         }
-        let Content::Pattern { block, beats } = content else {
-            return Err(invalid("Expected a pattern."));
+        let (_, name) = id
+            .split_once(':')
+            .ok_or_else(|| invalid("Invalid resource ID."))?;
+        let read = |block| {
+            String::from_utf8(self.archive.store.read(block)?)
+                .map_err(|_| invalid("Invalid resource encoding."))
         };
-        let text = String::from_utf8(self.archive.store.read(block)?)
-            .map_err(|_| invalid("Invalid pattern encoding."))?;
-        let name = id
-            .strip_prefix("pattern:")
-            .ok_or_else(|| invalid("Expected a pattern ID."))?;
-        format::validate_pattern_block(&text, name, *beats).map_err(invalid)?;
+        let text = match content {
+            Content::Pattern { block, beats } => {
+                let text = read(block)?;
+                format::validate_pattern_block(&text, name, *beats).map_err(invalid)?;
+                text
+            }
+            Content::Media { path, attributes } => {
+                let mut row = format!("media {name} {}", edit::quoted(path));
+                if !attributes.is_empty() {
+                    row.push(' ');
+                    row.push_str(attributes);
+                }
+                row.push('\n');
+                row
+            }
+            Content::CurveSource { block } => {
+                let text = read(block)?;
+                // Even a correctly hashed blob must not inject another source,
+                // a placement, or any other command. The parser checks values.
+                if !text.ends_with('\n')
+                    || text.lines().enumerate().any(|(i, row)| {
+                        let mut tokens = words(row);
+                        tokens.next()
+                            != Some(if i == 0 {
+                                "curve_source"
+                            } else {
+                                "curve_point"
+                            })
+                            || tokens.next() != Some(name)
+                    })
+                {
+                    return Err(invalid("Expected one stored curve source and its points."));
+                }
+                text
+            }
+            Content::PluginState { .. } => return Err(invalid("Expected a source declaration.")),
+        };
         Ok(Some(text))
     }
 
@@ -405,4 +545,49 @@ pub(crate) fn copy_resources(
     archive.verify()?;
     output.merge(&archive);
     output.save(|| archive.verify())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interleaved_source_rows_have_exact_offsets_and_only_owned_dependencies() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pool.velto");
+        let text = concat!(
+            "velto 1\r\ntitle \"Sources\"\r\ntempo 120\r\nmeter 4/4\r\nbars 8\r\n",
+            "curve_point rise b 2 1 linear // last\r\n",
+            "media rise \"offline//take.mock\" 3.0 // keep\r\n",
+            "curve_source rise 2.0 // source\r\n",
+            "track t \"T\"\r\nend\r\n",
+            "curve_point rise a 0 0 linear\r\nfinish"
+        );
+        let (project, states) = format::parse_with_states(text).unwrap();
+        let rows = definitions(&path, &project, text, &states).unwrap();
+        let curve = &rows["curve_source:rise"];
+        let media = &rows["media:rise"];
+        assert_eq!(curve.content.dependencies().count(), 1);
+        assert_eq!(media.content.dependencies().count(), 0);
+        let lines = |def: &Definition<'_>| {
+            def.source_rows()
+                .map(|(offset, row)| {
+                    assert_eq!(&text[offset..offset + row.len()], row);
+                    assert!(row.ends_with("\r\n"));
+                    text[..offset].lines().count() + 1
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lines(curve), [6, 8, 11]);
+        assert_eq!(lines(media), [7]);
+        let reformatted = text
+            .replace("3.0", "3")
+            .replace("2.0 // source", "2")
+            .replace("\r\n", "\n");
+        let (project, states) = format::parse_with_states(&reformatted).unwrap();
+        let changed = definitions(&path, &project, &reformatted, &states).unwrap();
+        for (id, row) in &rows {
+            assert_eq!(row.content.version(), changed[id].content.version());
+        }
+    }
 }

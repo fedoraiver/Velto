@@ -95,6 +95,66 @@ fn recovery_rebases_media_against_the_original_project_directory() {
 }
 
 #[test]
+fn backups_distinguish_undone_media_and_curves_and_verify_retained_shapes() {
+    let (dir, mut s) = fixture();
+    configure(&mut s, true, 5).unwrap();
+    let now = Instant::now();
+    let original = dir.path().join("original.mock");
+    fs::write(&original, b"untouched").unwrap();
+    let before = s.doc.source.clone();
+    let empty = tick(&mut s, now).pop().unwrap();
+    let run = |s: &mut Session, mut request: Value| {
+        request["revision"] = json!(s.doc.revision);
+        s.execute(serde_json::from_value(request).unwrap()).unwrap()
+    };
+    run(
+        &mut s,
+        json!({"op":"transaction","edits":[
+            {"op":"edit_media","action":"add","id":"external","path":"original.mock"},
+            {"op":"edit_curves","changes":[{"action":"add_source","source":{
+                "id":"shape","length":1,"points":[{"id":"p","beat":0,"value":0.3}]}}]}
+        ]}),
+    );
+    run(&mut s, json!({"op":"undo"}));
+    assert_eq!(s.doc.source, before);
+    let copies = tick(&mut s, now + Duration::from_secs(6));
+    assert_eq!(copies.len(), 2, "{:?}", s.backups.error);
+    let retained = copies.iter().find(|b| b.info.id != empty.info.id).unwrap();
+    assert_eq!(retained.sha256, empty.sha256);
+    assert_ne!(retained.pool_sha256, empty.pool_sha256);
+    assert_eq!(tick(&mut s, now + Duration::from_secs(12)).len(), 2);
+    let folder = dir.path().join("other");
+    fs::create_dir(&folder).unwrap();
+    s.recover_backup(s.doc.revision, &retained.info.id, "other/restored.velto")
+        .unwrap();
+    let path = folder.join("restored.velto");
+    let mut copy = Session::open(path.clone(), folder.join("prefs.json"));
+    for id in ["media:external", "curve_source:shape"] {
+        run(&mut copy, json!({"op":"reuse_resource","id":id}));
+    }
+    let project = copy.project().unwrap();
+    assert_eq!(project.curves.source("shape").unwrap().points[0].value, 0.3);
+    let resolved = crate::media::resolve(&path, &project.media[0].path).unwrap();
+    assert_eq!(
+        resolved.canonicalize().unwrap(),
+        original.canonicalize().unwrap()
+    );
+    let blob = fs::read_dir(s.backup_root().join(".velto-resources"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "blob"))
+        .unwrap();
+    fs::write(blob, b"damaged shape").unwrap();
+    assert!(
+        s.recover_backup(s.doc.revision, &retained.info.id, "other/rejected.velto")
+            .is_err()
+    );
+    assert!(!folder.join("rejected.velto").exists());
+    assert_eq!(fs::read(&original).unwrap(), b"untouched");
+    assert_eq!(s.doc.source, before);
+}
+
+#[test]
 fn backups_distinguish_protection_changes_without_text_edits() {
     let (dir, mut s) = fixture();
     configure(&mut s, true, 5).unwrap();

@@ -368,6 +368,13 @@ impl Session {
         {
             return Err(("denied", "Only the desktop can publish a view.".into()));
         }
+        match &command {
+            EditMedia(api::MediaEdit { revision, .. }) | EditCurves { revision, .. } => {
+                self.check(*revision)?;
+                self.check_source_ids([&command])?;
+            }
+            _ => {}
+        }
         match command {
             Describe {} => {
                 let mut catalog = api::describe();

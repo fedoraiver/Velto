@@ -66,6 +66,7 @@ impl Session {
             return Err(invalid(error));
         }
         let mut queue = decode(revision, edits)?;
+        self.check_source_ids(&queue)?;
         let reserved = self.pattern_ids()?;
         let count = queue.len();
         let mut source = self.doc.source.clone();
