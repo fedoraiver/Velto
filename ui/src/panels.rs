@@ -332,10 +332,10 @@ pub fn inspector(
         } else if let Some(c)=clip && c.media.is_none() {
             ui.add(Label::new(RichText::new(format!("{}   {}",text("Clip"),c.id)).strong()).truncate());
             let bar=project.meter.0 as f64;
-            let size=if project.time_map.meters.is_empty() {
+            let size=if project.time_map.meters.is_empty() && c.length % bar == 0. {
                 ("bars","Bars",(c.length/bar).round(),1.,((project.beats()-c.start)/bar).floor().max(1.),0.08,0)
             } else {
-                ("length","Length (beats)",c.length,0.001,project.beats()-c.start,0.125,3)
+                ("length","Length (beats)",c.length,f64::EPSILON,(project.beats()-c.start).max(c.length),0.125,6)
             };
             for (key,name,value,min,max,speed,decimals) in [
                 ("start","Start (beats)",c.start,0.,(project.beats()-c.length).max(0.),0.125,3),
@@ -359,7 +359,7 @@ pub fn inspector(
                     ("midi","Pitch",n.midi as f64,0.,127.,0.1,0),
                     ("velocity","Velocity",n.velocity as f64,1.,127.,0.25,0),
                     ("start","Start (beats)",n.start,0.,(c.length-n.length).max(0.),0.025,4),
-                    ("length","Length (beats)",n.length,0.001,(c.length-n.start).max(0.001),0.025,4)
+                    ("length","Length (beats)",n.length,f64::EPSILON.min(n.length),(c.length-n.start).max(n.length),0.025,6)
                 ]{
                     ui.horizontal(|ui|{
                         if let Some(v)=number(ui,value,min..=max,speed*sp,decimals,""){

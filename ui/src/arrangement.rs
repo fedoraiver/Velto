@@ -127,6 +127,23 @@ fn track_color(track: &Track) -> Color32 {
 }
 
 impl Canvas {
+    pub(crate) fn clip_at_cursor(
+        &self,
+        project: &Project,
+        beat: f64,
+        mode: SnapMode,
+        step: f64,
+    ) -> (f64, f64) {
+        let snap = TimeSnap {
+            mode,
+            step,
+            origin: 0.,
+            // Until a ruler has been shown there is no nearby screen target.
+            points_per_beat: self.tracks.points_per_beat.unwrap_or(f64::INFINITY),
+        };
+        clip_span(snap, project, beat, beat)
+    }
+
     pub fn clear_previews(&mut self) {
         self.previews = Default::default();
     }
@@ -611,9 +628,16 @@ impl Canvas {
 }
 
 fn new_clip(t: &Timeline, p: &Project, x: f32, end: f32) -> (f64, f64) {
-    let a = t.beat(x);
-    t.snap
-        .draw(a, t.beat(end), t.length, f64::from(p.meter_at(a).0))
+    clip_span(t.snap, p, t.beat(x), t.beat(end))
+}
+
+fn clip_span(snap: TimeSnap, p: &Project, a: f64, b: f64) -> (f64, f64) {
+    let limit = p.beats();
+    if a == b && a >= limit {
+        let start = p.bar_start(p.bars);
+        return (start, limit - start);
+    }
+    snap.draw(a, b, limit, f64::from(p.meter_at(a).0))
 }
 
 fn clip_rect(t: &Timeline, lane: usize, start: f64, length: f64) -> Rect {

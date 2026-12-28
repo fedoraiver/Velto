@@ -92,6 +92,52 @@ struct Harness {
     theme: Theme,
 }
 
+#[test]
+fn time_snap_clip_creation_preserves_short_drags_and_the_last_bar_offset() {
+    let (doc, _) = document();
+    let project = doc.project.as_ref().unwrap();
+    let canvas = Canvas::default();
+    let free = TimeSnap {
+        mode: SnapMode::Continuous,
+        step: 0.25,
+        origin: 0.,
+        points_per_beat: 100.,
+    };
+    assert_eq!(clip_span(free, project, 3.86, 3.79), (3.79, 3.86 - 3.79));
+    assert_eq!(
+        canvas.clip_at_cursor(project, 15.875, SnapMode::Continuous, 0.25),
+        (15.875, 0.125)
+    );
+    assert_eq!(
+        canvas.clip_at_cursor(project, 15.875, SnapMode::Grid, 0.25),
+        (15.75, 0.25)
+    );
+    assert_eq!(
+        canvas.clip_at_cursor(project, 16., SnapMode::Continuous, 0.25),
+        (12., 4.)
+    );
+}
+
+#[test]
+fn time_snap_context_reflects_bypass_without_changing_local_settings() {
+    let (doc, status) = document();
+    let canvas = Canvas::default();
+    let mut desktop = crate::preferences::Desktop::default();
+    desktop.snap_mode = SnapMode::Relative;
+    let ctx = Context::default();
+    let view =
+        |panel| crate::actions::context(&ctx, &doc, &status, panel, "main", &canvas, &desktop);
+    assert_eq!(view("piano")["snap"], true);
+    assert_eq!(view("curves")["snap"], false);
+    ctx.input_mut(|i| i.modifiers = Modifiers::SHIFT);
+    let bypass = view("arrangement");
+    assert_eq!(bypass["snap_mode"], "relative");
+    assert_eq!(bypass["snap_bypassed"], true);
+    assert_eq!(bypass["snap"], false);
+    assert_eq!(bypass["grid"], desktop.grid);
+    assert_eq!(desktop.snap_mode, SnapMode::Relative);
+}
+
 impl Harness {
     fn new(piano: bool) -> Self {
         let (doc, status) = document();

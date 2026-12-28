@@ -206,9 +206,18 @@ impl Studio {
             AddTrack => return Some(json!({"op":"edit_track","action":"add","revision":rev})),
             AddClip => {
                 let project = doc.project.as_ref()?;
-                let start = s.beat.min(project.bar_start(project.bars));
+                let bypass = self
+                    .desktop
+                    .gestures
+                    .bypass_snap(ctx.input(|i| i.modifiers));
+                let (start, length) = self.canvas.clip_at_cursor(
+                    project,
+                    s.beat,
+                    self.desktop.snap_mode.effective(bypass),
+                    self.desktop.grid,
+                );
                 return Some(
-                    json!({"op":"edit_clip","action":"add","revision":rev,"track":s.track.as_ref()?,"start":start}),
+                    json!({"op":"edit_clip","action":"add","revision":rev,"track":s.track.as_ref()?,"start":start,"length":length}),
                 );
             }
             New | Open | Copy | Collect | Export | ImportMidi | ExportMidi | SaveTemplate
