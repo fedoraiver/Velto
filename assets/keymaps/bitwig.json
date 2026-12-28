@@ -1,0 +1,280 @@
+{
+  "schema": 1,
+  "id": "bitwig",
+  "name": "Bitwig Studio",
+  "version": 1,
+  "platform": "Windows",
+  "reference": "Bitwig Studio 6.0, Windows defaults",
+  "keys": [
+    {
+      "id": "bitwig.new",
+      "key": "ctrl+n",
+      "command": "velto.new",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "bitwig.open",
+      "key": "ctrl+o",
+      "command": "velto.open",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "bitwig.settings",
+      "key": "ctrl+comma",
+      "command": "velto.settings",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "bitwig.undo",
+      "key": "ctrl+z",
+      "command": "velto.undo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "bitwig.redo",
+      "key": "ctrl+y",
+      "command": "velto.redo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "bitwig.redo_alternate",
+      "key": "ctrl+shift+z",
+      "command": "velto.redo",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "bitwig.play",
+      "key": "space",
+      "command": "velto.play",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "bitwig.play_alternate",
+      "key": "p",
+      "command": "velto.play",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "bitwig.loop",
+      "key": "shift+l",
+      "command": "velto.loop",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject"
+    },
+    {
+      "id": "bitwig.toggle_inspector",
+      "key": "i",
+      "command": "velto.toggle_inspector",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "bitwig.toggle_inspector_alternate",
+      "key": "alt+i",
+      "command": "velto.toggle_inspector",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "bitwig.toggle_mixer",
+      "key": "m",
+      "command": "velto.toggle_mixer",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "bitwig.toggle_mixer_alternate",
+      "key": "alt+m",
+      "command": "velto.toggle_mixer",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "bitwig.toggle_piano",
+      "key": "e",
+      "command": "velto.toggle_piano",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "bitwig.toggle_piano_alternate",
+      "key": "alt+e",
+      "command": "velto.toggle_piano",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "bitwig.toggle_browser",
+      "key": "alt+b",
+      "command": "velto.toggle_browser",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "bitwig.toggle_snap",
+      "key": "s",
+      "command": "velto.toggle_snap",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "bitwig.zoom_in",
+      "key": "plus",
+      "command": "velto.zoom_in",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "bitwig.zoom_in_shifted",
+      "key": "shift+plus",
+      "command": "velto.zoom_in",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "bitwig.zoom_in_modified",
+      "key": "ctrl+plus",
+      "command": "velto.zoom_in",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "bitwig.zoom_in_modified_shifted",
+      "key": "ctrl+shift+plus",
+      "command": "velto.zoom_in",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "bitwig.zoom_out",
+      "key": "minus",
+      "command": "velto.zoom_out",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "bitwig.zoom_out_modified",
+      "key": "ctrl+minus",
+      "command": "velto.zoom_out",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "bitwig.select_all",
+      "key": "ctrl+a",
+      "command": "velto.select_all",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && clipSelected"
+    },
+    {
+      "id": "bitwig.duplicate",
+      "key": "ctrl+d",
+      "command": "velto.duplicate",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && ((arrangementFocus && clipSelected) || (pianoRollFocus && notesSelected))"
+    },
+    {
+      "id": "bitwig.clip_delete",
+      "key": "delete",
+      "command": "clip.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "bitwig.clip_delete_alternate",
+      "key": "backspace",
+      "command": "clip.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "bitwig.note_delete",
+      "key": "delete",
+      "command": "note.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "bitwig.note_delete_alternate",
+      "key": "backspace",
+      "command": "note.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "bitwig.split_clip",
+      "key": "ctrl+e",
+      "command": "velto.split_clip",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus && clipSelected"
+    },
+    {
+      "id": "bitwig.split_notes",
+      "key": "ctrl+e",
+      "command": "velto.split_notes",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "bitwig.quantize",
+      "key": "q",
+      "command": "velto.quantize",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected && grid != 0"
+    },
+    {
+      "id": "bitwig.up",
+      "key": "up",
+      "command": "velto.up",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "bitwig.down",
+      "key": "down",
+      "command": "velto.down",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "bitwig.octave_up",
+      "key": "shift+up",
+      "command": "velto.octave_up",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "bitwig.octave_down",
+      "key": "shift+down",
+      "command": "velto.octave_down",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "bitwig.tool_select",
+      "key": "1",
+      "command": "velto.tool_select",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "bitwig.draw",
+      "key": "3",
+      "command": "velto.draw",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "bitwig.erase",
+      "key": "6",
+      "command": "velto.erase",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
+    },
+    {
+      "id": "bitwig.curve_select",
+      "key": "1",
+      "command": "curve.select",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && panel == curves"
+    },
+    {
+      "id": "bitwig.curve_pencil",
+      "key": "3",
+      "command": "curve.pencil",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && panel == curves"
+    },
+    {
+      "id": "bitwig.curve_erase",
+      "key": "6",
+      "command": "curve.erase",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && panel == curves"
+    },
+    {
+      "id": "bitwig.curve_select_all",
+      "key": "ctrl+a",
+      "command": "curve.select_all",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && panel == curves"
+    },
+    {
+      "id": "bitwig.curve_delete",
+      "key": "delete",
+      "command": "curve.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && panel == curves"
+    },
+    {
+      "id": "bitwig.curve_delete_alternate",
+      "key": "backspace",
+      "command": "curve.delete",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && panel == curves"
+    }
+  ]
+}
