@@ -90,7 +90,8 @@ pub(super) fn capabilities() -> Value {
     "plugin_parameters":{"version":crate::model::parameters::Definition::VERSION,
         "binding":"explicit_offline_fixture","address":"plugin:<instance_id>:<key>",
         "read":["project.read","plugins.read"],"write":["project.write","plugins.write"],
-        "types":["number","integer","boolean","enum","string","curve"],
+        "types":["number","integer","boolean","enum","string","curve","array"],
+        "edit":{"operation":"edit_plugin_parameter","version":crate::model::parameters::ParameterChange::VERSION},
         "max_edits":super::plugin_history::parameters::MAX_EDITS},
     "piano_overlay":{"action":"ui.piano_overlay","permission":"ui.write","max_marks":crate::model::MAX_PIANO_MARKS},
     "limits":{"page":500,"edits":8192,"events":events::HISTORY,"event_reads":scripts::events::MAX_READS,
@@ -109,6 +110,7 @@ fn check_plugin_edits(info: &Value, edits: &[Value]) -> Outcome<()> {
     if !has(info, "plugins.write")
         && edits.iter().any(|edit| {
             edit["op"] == "edit_plugin_device"
+                || edit["op"] == "edit_plugin_parameter"
                 || edit["op"] == "set_parameter"
                     && edit["address"]
                         .as_str()
@@ -796,9 +798,19 @@ impl Session {
                                     .map_err(|e| invalid(e.to_string()))?,
                             );
                         }
-                        "edit_note" | "edit_track" | "edit_media" | "edit_routing"
-                        | "edit_plugin_device" | "edit_clip" | "edit_time_map" | "set_tempo"
-                        | "set_track" | "set_parameter" | "edit_automation" | "edit_curves"
+                        "edit_note"
+                        | "edit_track"
+                        | "edit_media"
+                        | "edit_routing"
+                        | "edit_plugin_device"
+                        | "edit_plugin_parameter"
+                        | "edit_clip"
+                        | "edit_time_map"
+                        | "set_tempo"
+                        | "set_track"
+                        | "set_parameter"
+                        | "edit_automation"
+                        | "edit_curves"
                         | "persist_project_id"
                             if has(&t.info, "project.write") =>
                         {

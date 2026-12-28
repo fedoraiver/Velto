@@ -94,7 +94,16 @@ impl Grant {
         for p in manifest["parameters"].as_array().unwrap() {
             if matches!(
                 p["id"].as_str(),
-                Some("mix" | "voices" | "mode" | "enabled" | "label" | "model" | "lfo.points")
+                Some(
+                    "mix"
+                        | "voices"
+                        | "mode"
+                        | "enabled"
+                        | "label"
+                        | "model"
+                        | "lfo.points"
+                        | "modules.order"
+                )
             ) {
                 fields.push(serde_json::from_value(p.clone()).map_err(|e| e.to_string())?);
             }
@@ -149,7 +158,7 @@ impl Adapter for Fixture {
         {
             return Err(BAD_STATE.into());
         }
-        for field in &self.grant.fields {
+        for field in &self.binding()?.fields {
             if !field.accepts(&self.read(state, field)?) {
                 return Err(BAD_STATE.into());
             }

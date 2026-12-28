@@ -40,6 +40,7 @@ fn decode(revision: u64, edits: Vec<Value>) -> Outcome<VecDeque<Command>> {
                         | "set_tempo"
                         | "set_track"
                         | "set_parameter"
+                        | "edit_plugin_parameter"
                         | "edit_automation"
                         | "edit_curves"
                         | "persist_project_id"
@@ -68,7 +69,10 @@ impl Session {
         }
         let mut queue = decode(revision, edits)?;
         self.check_source_ids(&queue)?;
-        if queue.iter().any(|cmd| matches!(cmd, Command::SetParameter {address, ..} if address.starts_with("plugin:"))) {
+        if queue.iter().any(|cmd| {
+            matches!(cmd, Command::EditPluginParameter { .. })
+                || matches!(cmd, Command::SetParameter {address, ..} if address.starts_with("plugin:"))
+        }) {
             return self.plugin_transaction(revision, queue, preview);
         }
         if queue

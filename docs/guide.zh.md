@@ -202,6 +202,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `set_track` | `revision, track, mute?, solo?, gain?, pan?` | 按轨道 ID 提供至少一个混音参数。`mute` 和 `solo` 用布尔值，`gain` 为 −90 至 +12 dB，`pan` 为 −1 至 1 |
 | `get_parameter` | `address, beat?` | 返回 `revision`、参数描述 `parameter`、`beat` 和 `value`。只有轨道参数接受拍位置。 |
 | `set_parameter` | `revision, address, value, record_at?` | 设置轨道或已绑定插件的可写参数。只有轨道增益和声像接受 `record_at`，可录制一个点并保留基础值。 |
+| `edit_plugin_parameter` | `revision, address, version, binding_id, change` | 按稳定 ID [编辑模拟曲线点或模块顺序](adapters.zh.md)。从字段的 `edit` 描述中复制 `version` 和 `binding_id`。 |
 | `edit_automation` | `revision, address, action, point_id?, beat?, value?, curve?` | 对增益或声像的自动化点执行 `add`、`update` 或 `delete`。 |
 | `edit_curves` | `revision, changes` | 同时修改曲线源和实例，整批可一次撤销。 |
 | `sample_curve` | `address, beat?, note_id?` | 读取原生单位下的值、取值范围、位置和生效的实例。读取力度时用音符实例 ID，读取单音符的 MIDI 或模拟参数表情时同时提供拍和实例 ID。 |
@@ -376,7 +377,7 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 
 按[适配器示例](adapters.zh.md)在工程副本上启动引擎，传入 `--adapter-fixture store match.json` 显式绑定一个模拟实例。用 `{"entity":"parameters","filter":{"instance_id":"fx"}}` 查询，将返回的地址（如 `plugin:fx:mix`）传给 `get_parameter` 或 `set_parameter`。未绑定的占位实例不授予任何访问权限。引擎不会运行插件代码。
 
-轨道和插件的参数行都返回描述版本 `version`、`provider`、`source`、`type`、`unit`、`min`、`max`、`choices`、`readable`、`writable`、`automatable`、`realtime` 和 `undoable`。请根据当前参数行选择值。插件事务或预览只接受同一实例的最多 128 条 `set_parameter`，其他编辑请另行提交。整批修改生效后只增加一条[工程历史](plugin-history.zh.md)记录。
+轨道和插件的参数行都返回描述版本 `version`、`provider`、`source`、`type`、`unit`、`min`、`max`、`choices`、`readable`、`writable`、`automatable`、`realtime` 和 `undoable`。请根据当前参数行选择值。插件事务或预览可混用同一实例的 `set_parameter` 和 `edit_plugin_parameter`，合计最多 128 条，其他编辑请另行提交。拖动时以初始修订号调用 `preview_transaction` 预览拟议的修改，松手时只调用一次 `transaction`。整批修改生效后只增加一条[工程历史](plugin-history.zh.md)记录。
 
 ### 编排编辑与音频路由
 
@@ -487,7 +488,7 @@ if (-not $bus.ok) { throw $bus.error }
 
 ### 预览与提交一批修改
 
-在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。支持 `edit_note`、`edit_clip`、`edit_track`、`edit_routing`、`edit_media`、`edit_time_map`、`persist_project_id`、`set_track`、`set_parameter`、`edit_automation`、`edit_curves` 和 `set_tempo`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
+在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。编排批次支持 `edit_note`、`edit_clip`、`edit_track`、`edit_routing`、`edit_media`、`edit_time_map`、`persist_project_id`、`set_track`、`set_parameter`、`edit_automation`、`edit_curves` 和 `set_tempo`。请单独提交[同一插件实例的参数修改](adapters.zh.md)或单条 `edit_plugin_device`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
 
 在示例副本中同时预览一次力度调整和一次声像调整。
 

@@ -298,6 +298,10 @@ class Transaction:
     def edit_plugin_device(self, action, **fields):
         self.edit("edit_plugin_device", action=action, **fields)
 
+    def edit_plugin_parameter(self, address, *, version, binding_id, change):
+        self.edit("edit_plugin_parameter", address=address, version=version,
+                  binding_id=binding_id, change=change)
+
     def edit_routing(self, track, kind, action, **fields):
         self.edit("edit_routing", track=track, kind=kind, action=action, **fields)
 

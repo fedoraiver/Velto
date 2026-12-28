@@ -384,6 +384,7 @@ impl Session {
             EditMedia(_) => "edit_media",
             SetTrack { .. } => "set_track",
             SetParameter { .. } => "set_parameter",
+            EditPluginParameter { .. } => "edit_plugin_parameter",
             EditAutomation(_) => "edit_automation",
             EditCurves { .. } => "edit_curves",
             SetTempo { .. } => "set_tempo",

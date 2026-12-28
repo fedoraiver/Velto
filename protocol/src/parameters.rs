@@ -12,6 +12,21 @@ pub struct CurvePoint {
     pub y: f64,
 }
 
+/// One operation on a structured, offline parameter. Positions are zero-based
+/// in the resulting order. Point coordinates are normalized to [0, 1].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ParameterChange {
+    InsertPoint { point: CurvePoint },
+    MovePoint { point: CurvePoint },
+    RemovePoint { id: String },
+    MoveItem { id: String, position: usize },
+}
+
+impl ParameterChange {
+    pub const VERSION: u32 = 1;
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum ParameterValue {
@@ -20,6 +35,7 @@ pub enum ParameterValue {
     Switch(bool),
     Text(String),
     Points(Vec<CurvePoint>),
+    Order(Vec<String>),
     Envelope(Vec<crate::media::EnvelopePoint>),
     Warp(Vec<crate::media::WarpPoint>),
 }
@@ -67,6 +83,7 @@ pub enum Kind {
     Enum,
     String,
     Curve,
+    Array,
 }
 
 /// The effective capabilities of one field on a particular instance.
@@ -96,6 +113,7 @@ pub struct Definition {
 impl Definition {
     pub const VERSION: u32 = 1;
     pub const MAX_POINTS: usize = 256;
+    pub const MAX_ITEMS: usize = 256;
     pub const MAX_BYTES: usize = 1024;
 
     /// Snap a gesture in native units. Clients still have to check the range.
@@ -106,6 +124,13 @@ impl Definition {
     }
 
     pub fn accepts(&self, value: &ParameterValue) -> bool {
+        let valid_id = |id: &str| {
+            !id.is_empty()
+                && id.len() <= 96
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        };
         let in_range = |n: f64| {
             n.is_finite()
                 && self.min.is_none_or(|min| min <= n)
@@ -129,15 +154,14 @@ impl Definition {
                     && points[0].x == 0.0
                     && points.last().unwrap().x == 1.0
                     && points.windows(2).all(|pair| pair[0].x < pair[1].x)
-                    && points.iter().all(|p| {
-                        (0.0..=1.0).contains(&p.y)
-                            && !p.id.is_empty()
-                            && p.id.len() <= 96
-                            && p.id
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                            && ids.insert(&p.id)
-                    })
+                    && points
+                        .iter()
+                        .all(|p| (0.0..=1.0).contains(&p.y) && valid_id(&p.id) && ids.insert(&p.id))
+            }
+            (Kind::Array, ParameterValue::Order(order)) => {
+                let mut ids = std::collections::HashSet::new();
+                (1..=Self::MAX_ITEMS).contains(&order.len())
+                    && order.iter().all(|id| valid_id(id) && ids.insert(id))
             }
             _ => false,
         }
@@ -157,6 +181,10 @@ impl Definition {
             Kind::Curve => {
                 row["constraints"] = json!({"min_points":2,"max_points":Self::MAX_POINTS,
                 "x":[0,1],"y":[0,1],"strictly_increasing":true,"endpoints_required":true,"unique_ids":true})
+            }
+            Kind::Array => {
+                row["constraints"] = json!({"min_items":1,"max_items":Self::MAX_ITEMS,
+                    "unique_ids":true,"permutation_only":true})
             }
             _ => {}
         }

@@ -76,7 +76,7 @@ $port = 47832
 .\target\debug\velto-engine.exe (Join-Path $work 'Offline.velto') --port $port --settings (Join-Path $demo 'settings.json') --adapter-fixture $store $match
 ```
 
-In a second terminal, inspect the available fields, replace a curve and undo it. The GUI command palette, CLI and MCP use the same `query`, `get_parameter`, `set_parameter`, `preview_transaction` and `transaction` operations. Stop the example engine after the check.
+In a second terminal, inspect the available fields, replace a curve and undo it. The GUI command palette, CLI and MCP share `query`, `get_parameter`, `set_parameter`, `edit_plugin_parameter`, `preview_transaction` and `transaction`. Keep the example engine running for the next section.
 
 ```powershell
 $velto = '.\target\debug\velto.exe'
@@ -90,12 +90,38 @@ $reply = $edit | ConvertTo-Json -Depth 6 | & $velto --port $port set_parameter -
 ```
 
 - **Identity.** `instance_id` selects a project instance. The example leaves `fx2` unbound even though it shares both starting streams. Repeat the launch option with a separate match for `fx2` to bind both. The simulated class has no binary, so `module_id` and `fingerprint` are null. A [discovered module](plugin-discovery.md) can supply multiple Class IDs. Neither a Class ID nor a module ID grants instance access. `param_id` is a numeric VST3 ParamID only for a standard parameter. The local `key`, `provider` and `source` identify how a field is accessed. The descriptor, plugin, state and adapter have separate versions.
-- **Values.** `mix` is a normalized number from 0 to 1 (ParamID 42). `voices` is a simulated vendor integer from 1 to 16. `mode` is a macro with choices `free` and `sync`. `enabled` is Boolean. `label` accepts up to 1,024 UTF-8 bytes. `model` is read-only. `lfo.points` accepts 2–256 objects with unique IDs of 1–96 ASCII letters, digits, dots, underscores or hyphens. Start at x = 0, end at x = 1, increase x strictly and keep y in [0, 1]. The mock preserves `modules.order` without exposing it.
+- **Values.** `mix` is a normalized number from 0 to 1 (ParamID 42). `voices` is a simulated vendor integer from 1 to 16. `mode` is a macro with choices `free` and `sync`. `enabled` is Boolean. `label` accepts up to 1,024 UTF-8 bytes. `model` is read-only. `lfo.points` accepts 2–256 objects with unique IDs of 1–96 ASCII letters, digits, dots, underscores or hyphens. Start at x = 0, end at x = 1, increase x strictly and keep y in [0, 1]. `modules.order` is an array of 1–256 unique IDs under the same naming rules. A replacement must contain each existing module exactly once.
 - **Capabilities.** For each field the engine prefers an available standard parameter, then a vendor API, MIDI CC or macro, then versioned state. Only readable, reversible fields can be written offline. The mock supports no realtime control, automation, MIDI transmission, file provider or window control. Never infer editability from a manifest or retry a failed write through another provider.
 - **Trust.** A successful match includes `format`, `class_id`, `plugin_version` and a `registry_sha256` pin for the verified index. The operator supplies the match file and store locally. All connected native API clients share that session access. [Scripts](automation.md) require additional permissions. Every call rechecks the store. A changed, busy or damaged registry leaves only read-only standard `mix` with a `fallback` reason until the original index is available again. Rematch and restart for a new index. An invalid startup match fails before serving requests. Opening or reloading a valid project clears bindings.
 - **History and errors.** Each changed write or single-instance batch passes through [snapshot verification and shared undo](plugin-history.md). Previews write no blobs. Unchanged values preserve redo. Invalid values or unsupported fields return `invalid`, absent grants or bindings return `denied`, stale revisions return `conflict` and unavailable state resources return `io`. Malformed requests can fail decoding with `bad_request`.
 
 The [adapter boundary](../engine/src/session/plugin_history/parameters.rs) accepts field access from an explicitly bound history adapter. A future bridge must independently authorize the runtime, verify the discovered module and class, and provide reversible reads and edits of a detached snapshot. The fixture format applies only to this example. No real VST state, vendor format, handler or GUI automation is implemented.
+
+## Edit points and reorder modules
+
+Use the bundled `demo.state` version `1.2.0`. An older registration requires review and an explicit update. In the second terminal after the undo above, insert a point and move module `a` to the front in one batch.
+
+```powershell
+$curve = '{"address":"plugin:fx:lfo.points"}' | & $velto --port $port get_parameter - | ConvertFrom-Json
+$order = '{"address":"plugin:fx:modules.order"}' | & $velto --port $port get_parameter - | ConvertFrom-Json
+$c = $curve.result.parameter
+$o = $order.result.parameter
+$batch = @{revision=$curve.result.revision; edits=@(
+    @{op='edit_plugin_parameter'; address=$c.address; version=$c.edit.version; binding_id=$c.edit.binding_id
+      change=@{action='insert_point'; point=@{id='peak'; x=0.4; y=1}}}
+    @{op='edit_plugin_parameter'; address=$o.address; version=$o.edit.version; binding_id=$o.edit.binding_id
+      change=@{action='move_item'; id='a'; position=0}}
+)}
+$body = $batch | ConvertTo-Json -Depth 8
+$body | & $velto --port $port preview_transaction -
+$commit = $body | & $velto --port $port transaction - | ConvertFrom-Json
+@{revision=$commit.result.revision} | ConvertTo-Json | & $velto --port $port undo -
+```
+
+- **Operations.** Read `edit.actions` on each parameter. Version 1 supports `insert_point` and `move_point` with a complete `point` object, `remove_point` with an existing `id`, and `move_item` with an existing `id` and zero-based final `position`. Insertions follow x. Moving a point cannot cross its neighbors. Each intermediate value must be valid. Use `set_parameter` to replace the entire curve or order, or to change a standard value in the same batch.
+- **Binding.** Copy `edit.version` and `edit.binding_id` for that address. The ID covers the instance, class, plugin and state versions, module fingerprint when present, adapter identity and effective field capabilities. A missing or null `edit` offers no structured operation. A stale ID returns `denied`. Read the descriptor again after a binding change. A matching ID grants no permission. Scripts need `project.read` and `plugins.read` to discover fields and both `project.write` and `plugins.write` to submit or preview edits. Use Python's `tx.edit_plugin_parameter` or JavaScript's `client.editPluginParameter` with the same fields.
+- **Gestures.** Preview each candidate against the same initial revision. Each preview starts from the saved values. Cancel by discarding the candidate. Submit the final changes once on release. A conflicting edit requires a fresh read. A batch that returns to its starting values keeps the original bytes and redo history.
+- **Verification.** The fixture replaces only the selected records in `Velto.MockState/1`. Unknown records and the controller stream remain byte-identical. Preview and commit restore a detached instance, compare both streams, and check the requested values and binding again. A failure leaves the current instance, project and history in place. To test disabling, run `python -I -S $tool --root $store disable demo.state` in another terminal with the same variables. An already running binding falls back to read-only ParamID 42. Undo can restore saved bytes without granting write access.
 
 ## Disable, update, enable and revoke
 

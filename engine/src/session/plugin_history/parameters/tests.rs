@@ -9,6 +9,9 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[path = "tests/structured.rs"]
+mod structured;
+
 const CID: &str = "FEDCBA9876543210FEDCBA9876543210";
 const MIX: &str = "plugin:fx:mix";
 const LFO: &str = "plugin:fx:lfo.points";
@@ -106,7 +109,15 @@ impl Demo {
 fn request(s: &mut Session, mut request: Value) -> Value {
     if matches!(
         request["op"].as_str(),
-        Some("transaction" | "preview_transaction" | "set_parameter" | "undo" | "redo" | "apply")
+        Some(
+            "transaction"
+                | "preview_transaction"
+                | "set_parameter"
+                | "edit_plugin_parameter"
+                | "undo"
+                | "redo"
+                | "apply"
+        )
     ) && request.get("revision").is_none()
     {
         request["revision"] = s.doc.revision.into();
@@ -134,7 +145,7 @@ fn descriptors_distinguish_sources_instances_and_effective_permissions() {
     let mut demo = Demo::bound();
     let s = &mut demo.session;
     let all = ok(s, json!({"op":"query","entity":"parameters"}));
-    assert_eq!(all["total"], 11);
+    assert_eq!(all["total"], 12);
     for i in 0..4 {
         let row = &all["items"][i];
         assert_eq!(row["provider"], "track");
@@ -147,7 +158,7 @@ fn descriptors_distinguish_sources_instances_and_effective_permissions() {
         s,
         json!({"op":"query","entity":"parameters","filter":{"instance_id":"fx"}}),
     );
-    assert_eq!(page["total"], 7);
+    assert_eq!(page["total"], 8);
     let mix = ok(s, json!({"op":"get_parameter","address":MIX}))["parameter"].clone();
     assert_eq!(mix["param_id"], 42);
     assert_eq!(mix["class_id"], CID);
@@ -155,7 +166,7 @@ fn descriptors_distinguish_sources_instances_and_effective_permissions() {
     assert_eq!(mix["plugin_version"], "3.1.0");
     assert_eq!(mix["state_version"], 1);
     assert_eq!(mix["adapter_id"], "demo.state");
-    assert_eq!(mix["adapter_version"], "1.1.0");
+    assert_eq!(mix["adapter_version"], "1.2.0");
     assert_eq!(mix["module_id"], Value::Null);
     assert_eq!(mix["provider"], "vst3");
     assert_eq!(mix["realtime"], false);
@@ -426,9 +437,18 @@ fn script_snapshots_previews_and_nested_macros_check_both_permissions() {
             assert rows[0].param_id == 42 and rows[0].value == 0.5
     if ctx.trigger.id == 'user.nested':
         ctx.actions.invoke('user.macro')
+    elif ctx.trigger.id == 'user.order':
+        row = next(p for p in ctx.project.parameters if p.address == 'plugin:fx:modules.order')
+        with ctx.transaction() as tx:
+            tx.edit_plugin_parameter(row.address, version=row.edit.version, binding_id=row.edit.binding_id,
+                                     change=dict(action='move_item', id='a', position=0))
     else:
         with ctx.transaction() as tx:
             tx.set_parameter('plugin:fx:mix', 0.75)
+            if 'project.read' in ctx.capabilities and rows:
+                row = next(p for p in ctx.project.parameters if p.address == 'plugin:fx:modules.order')
+                tx.edit_plugin_parameter(row.address, version=row.edit.version, binding_id=row.edit.binding_id,
+                                         change=dict(action='move_item', id='a', position=0))
 "#;
     fs::write(demo.dir.path().join("check.py"), source).unwrap();
     let script = |id: &str, permissions: &[&str]| {
@@ -445,6 +465,7 @@ fn script_snapshots_previews_and_nested_macros_check_both_permissions() {
         json!({"actions":[
             script("user.missing",&["project.read","project.write"]),
             script("user.plugin",&["plugins.read","plugins.write"]),
+            script("user.order",&["project.read","plugins.read","project.write"]),
             script("user.nested",&["project.write","actions.invoke"]),
             script("user.valid",&["project.read","plugins.read","project.write","plugins.write"]),
             macro_entry("user.macro",&["project.write","plugins.write"]),
@@ -480,16 +501,24 @@ fn script_snapshots_previews_and_nested_macros_check_both_permissions() {
             std::thread::sleep(Duration::from_millis(10));
         }
     };
-    for id in ["user.denied", "user.missing", "user.plugin", "user.nested"] {
+    for id in [
+        "user.denied",
+        "user.missing",
+        "user.plugin",
+        "user.nested",
+        "user.order",
+    ] {
         let task = run(s, id, false);
         assert_eq!(task["code"], "denied", "{task}");
     }
     assert_eq!(run(s, "user.missing", true)["code"], "denied");
+    assert_eq!(run(s, "user.order", true)["code"], "denied");
     let preview = run(s, "user.valid", true);
     assert_eq!(preview["state"], "completed", "{preview}");
     assert!(s.undo.is_empty());
     assert_eq!(run(s, "user.valid", false)["state"], "completed");
     assert_eq!(get(s, MIX), 0.75);
+    assert_eq!(get(s, "plugin:fx:modules.order"), json!(["a", "b"]));
     assert_eq!(s.undo.len(), 1);
 }
 

@@ -1,13 +1,15 @@
 //! Control-thread access to fields exposed by a bound adapter. Only the
 //! adapter interprets the streams. History still owns staging and publication.
-use super::{Outcome, Session, Snapshot, Target, invalid};
+use super::{Adapter, Change, Outcome, Session, Snapshot, Target, invalid};
 use crate::{
     api::Command,
     model::parameters::{Definition, Kind, ParameterValue, Provider},
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 
+#[path = "parameters/changes.rs"]
+mod changes;
 #[path = "parameters/fixture.rs"]
 mod fixture;
 #[cfg(test)]
@@ -16,13 +18,13 @@ mod tests;
 
 pub(in crate::session) const MAX_EDITS: usize = 128;
 
-#[derive(PartialEq)]
+#[derive(PartialEq, serde::Serialize)]
 pub(crate) struct Module {
     pub id: String,
     pub fingerprint: String,
 }
 
-#[derive(PartialEq)]
+#[derive(PartialEq, serde::Serialize)]
 pub(crate) struct Registration {
     pub id: String,
     pub version: String,
@@ -92,12 +94,12 @@ impl Binding {
                 // No file, window or other execution provider is authorized.
                 _ => continue,
             };
-            if rank != 0 && self.registration.is_none() {
+            if rank != 0 && (self.registration.is_none() || self.fallback.is_some()) {
                 continue;
             }
             // Offline edits must be readable and reversible. No callback,
             // MIDI transmission or plugin automation is installed here.
-            field.writable &= field.readable && field.undoable;
+            field.writable &= field.readable && field.undoable && self.fallback.is_none();
             field.undoable &= field.writable;
             field.realtime = false;
             if !field.readable {
@@ -162,6 +164,7 @@ impl Binding {
         row["adapter_version"] = json!(reg.map(|r| &r.version));
         row["sha256"] = json!(reg.map(|r| &r.sha256));
         row["fallback"] = json!(self.fallback);
+        row["edit"] = self.edit_descriptor(instance, field);
         row
     }
 }
@@ -177,6 +180,22 @@ fn read(access: &dyn Access, state: &Snapshot, field: &Definition) -> Outcome<Pa
     Ok(value)
 }
 
+pub(in crate::session) struct Proposal {
+    binding: Binding,
+    values: BTreeMap<String, ParameterValue>,
+}
+
+impl Proposal {
+    fn verify(&self, access: &dyn Access, state: &Snapshot) -> Outcome<()> {
+        for (key, value) in &self.values {
+            if !read(access, state, self.binding.field(key)?)?.equivalent(value) {
+                return Err(invalid("Plugin parameter readback mismatch."));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Session {
     pub(super) fn parameter_binding(&self, instance: &str) -> Outcome<(&dyn Access, Binding)> {
         if !self.plugins.index.contains_key(instance) {
@@ -188,6 +207,10 @@ impl Session {
             .get(instance)
             .and_then(|a| a.parameters())
             .ok_or_else(denied)?;
+        Ok((access, self.resolve_binding(instance, access)?))
+    }
+
+    fn resolve_binding(&self, instance: &str, access: &dyn Access) -> Outcome<Binding> {
         let mut binding = access.binding().map_err(|e| ("denied", e))?;
         self.check_device_binding(instance, &binding)?;
         if let Some(module) = &binding.module
@@ -198,7 +221,56 @@ impl Session {
             return Err(denied());
         }
         binding.resolve()?;
-        Ok((access, binding))
+        Ok(binding)
+    }
+
+    pub(super) fn recheck_binding(
+        &self,
+        id: &str,
+        staged: &dyn Adapter,
+        binding: &Binding,
+    ) -> Outcome<()> {
+        let access = staged.parameters().ok_or_else(denied)?;
+        if self.resolve_binding(id, access)? != *binding
+            || self.parameter_binding(id)?.1 != *binding
+        {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify_parameter_restore(
+        &self,
+        id: &str,
+        staged: &dyn Adapter,
+        state: &Snapshot,
+        proposal: &Proposal,
+    ) -> Outcome<()> {
+        self.recheck_binding(id, staged, &proposal.binding)?;
+        proposal.verify(staged.parameters().ok_or_else(denied)?, state)?;
+        if staged.capture().map_err(invalid)? != *state {
+            return Err(invalid("Plugin state changed during parameter readback."));
+        }
+        self.recheck_binding(id, staged, &proposal.binding)
+    }
+
+    // Resource publication can take time. Recheck on every project rename
+    // attempt, including retries while a Windows file handle is busy.
+    pub(in crate::session) fn recheck_plugin_write(
+        &self,
+        change: &Change,
+        prepared: &super::Instances,
+    ) -> Outcome<()> {
+        if let Change::Plugin {
+            instance,
+            proposal: Some(proposal),
+            ..
+        } = change
+        {
+            let staged = prepared.get(instance).ok_or_else(denied)?;
+            self.recheck_binding(instance, staged.as_ref(), &proposal.binding)?;
+        }
+        Ok(())
     }
 
     pub(in crate::session) fn plugin_parameters(
@@ -246,17 +318,7 @@ impl Session {
         let mut updates = Vec::new();
         let mut instance = String::new();
         for edit in edits {
-            let Command::SetParameter {
-                address,
-                value,
-                record_at: None,
-                ..
-            } = edit
-            else {
-                return Err(invalid(
-                    "Use only plugin base values for a single instance.",
-                ));
-            };
+            let (address, update) = changes::Update::decode(edit)?;
             let (id, key) = split(&address)?;
             if instance.is_empty() {
                 instance = id.into();
@@ -266,42 +328,68 @@ impl Session {
                     "Use up to 128 parameter edits for one plugin instance.",
                 ));
             }
-            updates.push((key.to_owned(), value));
+            updates.push((key.to_owned(), update));
         }
         let (access, binding) = self.parameter_binding(&instance)?;
         let target = binding.target(&instance);
         let mut state = self.plugin_snapshot(revision, target)?;
-        for (key, value) in &updates {
-            let field = binding.field(key)?;
+        let count = updates.len();
+        let mut values = BTreeMap::new();
+        let mut originals = Vec::new();
+        for (key, update) in updates {
+            let field = binding.field(&key)?;
             if !field.writable || !field.undoable {
                 return Err(denied());
             }
-            if !field.accepts(value) {
-                return Err(invalid(format!("Invalid type or constraint for {key}.")));
-            }
-            if !read(access, &state, field)?.equivalent(value) {
-                access.write(&mut state, field, value).map_err(invalid)?;
-                if !read(access, &state, field)?.equivalent(value) {
-                    return Err(invalid("Plugin parameter readback mismatch."));
+            let current = match values.entry(key) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let original = read(access, &state, field)?;
+                    originals.push((field, original.clone()));
+                    entry.insert(original)
                 }
+            };
+            *current = update.apply(&instance, &binding, field, current)?;
+        }
+        // Collapse repeated moves before encoding. A gesture that returns to
+        // its origin preserves even the original numeric spelling and redo.
+        for (field, original) in originals {
+            let value = &values[&field.key];
+            if !original.equivalent(value) {
+                access.write(&mut state, field, value).map_err(invalid)?;
             }
         }
-        let edit = self.plugin_edit(target, state)?;
+        let edit = self.plugin_edit(target, &state)?;
         if self.parameter_binding(&instance)?.1 != binding {
             return Err(denied());
         }
+        let proposal = Box::new(Proposal { binding, values });
+        proposal.verify(access, &state)?;
         let changed = edit.is_some();
         if preview {
-            let source = edit.as_ref().map_or(&self.doc.source, |(s, _)| s);
+            let source = edit.as_ref().unwrap_or(&self.doc.source);
             let project =
                 crate::format::parse_with_id(source, &self.temporary_id).map_err(invalid)?;
+            if changed {
+                let active = &self.plugins.active[&instance];
+                let staged = super::restore(active.as_ref(), &state)?;
+                self.verify_parameter_restore(&instance, staged.as_ref(), &state, &proposal)?;
+                self.checked_snapshot(&instance, &self.plugins.index[&instance])?;
+            }
             self.verify_source()?;
             return Ok(json!({"revision":revision,"preview":true,"changed":changed,
-                "count":updates.len(),"source":source,"project":project,"status":self.state}));
+                "count":count,"source":source,"project":project,"status":self.state}));
         }
-        if let Some((source, change)) = edit {
+        if let Some(source) = edit {
             // command_events publishes the edit under its original cause.
-            self.save(source, change)?;
+            self.save(
+                source,
+                Change::Plugin {
+                    instance,
+                    state,
+                    proposal: Some(proposal),
+                },
+            )?;
         } else {
             self.verify_source()?;
         }
@@ -309,7 +397,7 @@ impl Session {
         self.state.can_redo = !self.redo.is_empty();
         Ok(
             json!({"revision":self.doc.revision,"preview":false,"changed":changed,
-            "count":updates.len(),"status":self.state}),
+            "count":count,"status":self.state}),
         )
     }
 }

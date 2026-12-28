@@ -1,6 +1,19 @@
 // Compile with tsc --strict --noEmit --module nodenext. No engine is required.
 import type { Edit, VeltoClient } from "./index.mjs";
 
+async function reorder(client: VeltoClient) {
+  const { plugin_parameters } = await client.listCapabilities();
+  if (plugin_parameters.edit.version !== 1) return;
+  const { revision, parameter: { edit, address } } = await client.getParameter("plugin:fx:modules.order");
+  if (!edit?.actions.includes("move_item")) return;
+  const { version, binding_id } = edit;
+  const change = { action: "move_item", id: "a", position: 0 } as const;
+  await client.previewTransaction(revision, [{ op: plugin_parameters.edit.operation, address, version, binding_id, change }]);
+  await client.editPluginParameter(revision, { address, version, binding_id, change });
+  // @ts-expect-error A version alone cannot identify a binding.
+  await client.editPluginParameter(revision, { address, version, change });
+}
+
 async function checkMedia(client: VeltoClient) {
   const catalog = await client.describe();
   const fields = catalog.tools.find(tool => tool.name === "edit_clip")?.inputSchema.properties;

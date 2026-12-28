@@ -165,13 +165,23 @@ pub enum Command {
     )]
     GetParameter { address: String, beat: Option<f64> },
     #[schemars(
-        description = "Set a writable track, send, media clip or plugin address from query entity parameters. Use a scalar, ordered curve [{id,x,y}], clip envelope [{id,seconds,gain_db,curve}] or warp [{id,seconds,source_seconds}] per descriptor. Only track gain (dB), pan (-1 to 1) and clip gain (dB) accept record_at in project beats. Batch plugin writes for one bound instance separately."
+        description = "Set a writable track, send, media clip or plugin address from query entity parameters. Use a number, integer, Boolean, enum choice, string, ordered curve [{id,x,y}], permutation of existing item IDs clip envelope [{id,seconds,gain_db,curve}] or warp [{id,seconds,source_seconds}] per descriptor. Only track gain (dB), pan (-1 to 1) and clip gain (dB) accept record_at in project beats. Batch plugin writes for one bound instance separately."
     )]
     SetParameter {
         revision: u64,
         address: String,
         value: ParameterValue,
         record_at: Option<f64>,
+    },
+    #[schemars(
+        description = "Edit a bound offline parameter by stable ID. Copy version and binding_id from the parameter's edit descriptor. Insert or move a point with normalized x and y, remove a point, or move an item to a zero-based position. Preview during a gesture and commit once on release. Batch with set_parameter on the same instance for one undo step."
+    )]
+    EditPluginParameter {
+        revision: u64,
+        address: String,
+        version: u32,
+        binding_id: String,
+        change: crate::model::parameters::ParameterChange,
     },
     #[schemars(
         description = "Add, update or delete a track gain, pan or media clip gain point. Add requires project beat and value. Update and delete require point_id. For clips, use a beat inside the placement including its end. The outgoing curve is linear (default) or hold."
@@ -524,7 +534,7 @@ pub enum Command {
     )]
     PreviewTransaction { revision: u64, edits: Vec<Value> },
     #[schemars(
-        description = "Commit ordered edit_track, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. A separate batch accepts one edit_plugin_device or set_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
+        description = "Commit ordered edit_track, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. A separate batch accepts one edit_plugin_device or set_parameter and edit_plugin_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
     )]
     Transaction { revision: u64, edits: Vec<Value> },
     #[schemars(
@@ -1046,6 +1056,10 @@ mod tests {
                 assert!(property.is_object(), "Missing {name}.{k} schema");
                 // Structured inputs need a valid variant even in a minimal request.
                 match (name, k) {
+                    ("edit_plugin_parameter", "change") => {
+                        request[k] = json!({"action":"move_item","id":"a","position":0});
+                        continue;
+                    }
                     ("preview_curve_import", "input") => {
                         request[k] = json!({"format":"points","points":[]});
                         continue;
