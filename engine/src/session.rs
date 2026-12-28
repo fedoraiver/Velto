@@ -1,5 +1,7 @@
 #[path = "automation/mod.rs"]
 mod automation;
+#[path = "session/backups.rs"]
+mod backups;
 #[path = "exports.rs"]
 mod exports;
 #[path = "files.rs"]
@@ -60,6 +62,7 @@ enum Change {
 
 pub struct Session {
     settings: SettingsStore,
+    backups: backups::Scheduler,
     automation: automation::Runtime,
     export: exports::Queue,
     path: PathBuf,
@@ -87,6 +90,7 @@ impl Session {
             .as_micros() as u64;
         let mut session = Self {
             settings,
+            backups: Default::default(),
             automation: Default::default(),
             export: Default::default(),
             path,
@@ -118,6 +122,7 @@ impl Session {
         self.poll_exports();
         self.settings.poll();
         self.poll_automation();
+        self.poll_backups(std::time::Instant::now());
         let Some(update) = self.watcher.poll() else {
             return;
         };
@@ -464,6 +469,10 @@ impl Session {
             SaveCopy { revision, path } => {
                 self.project_file(revision, path, files::Action::Copy)?
             }
+            ListBackups {} => return self.list_backups(),
+            RecoverBackup { revision, id, path } => {
+                return self.recover_backup(revision, &id, &path);
+            }
             PersistProjectId { revision } => {
                 self.arrange(revision, |p, s| Ok(identity::persist(p, s.to_owned())))?;
             }
@@ -472,12 +481,16 @@ impl Session {
             NewFromTemplate { revision, id, path } => {
                 self.project_file(revision, path, files::Action::Template(id))?
             }
-            SetSettings { language, desktop } => {
-                if language.is_none() && desktop.is_none() {
-                    return Err(invalid("Specify language or desktop"));
+            SetSettings {
+                language,
+                desktop,
+                backups,
+            } => {
+                if language.is_none() && desktop.is_none() && backups.is_none() {
+                    return Err(invalid("Specify language, desktop or backups"));
                 }
                 self.settings
-                    .update(language, desktop, None)
+                    .update(language, desktop, backups, None)
                     .map_err(|e| ("settings", e))?;
                 return Ok(self.settings.describe());
             }
@@ -511,6 +524,7 @@ impl Session {
                 result["cursor"] = json!(self.automation.cursor);
                 result["revision"] = json!(current);
                 result["status"] = json!(self.state);
+                result["backup_error"] = json!(self.backups.error);
                 result["document"] = json!(changed.then_some(&self.doc));
                 return Ok(result);
             }

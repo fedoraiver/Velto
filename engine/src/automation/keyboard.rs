@@ -246,6 +246,7 @@ impl Session {
                 Command::SetSettings {
                     language: None,
                     desktop: Some(desktop),
+                    backups: None,
                 },
                 cause,
             )?;

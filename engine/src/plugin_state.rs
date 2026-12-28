@@ -78,6 +78,13 @@ impl StateRef {
     }
 }
 
+pub(crate) fn referenced_resources(index: &Index) -> BTreeSet<&Resource> {
+    index
+        .values()
+        .flat_map(|state| std::iter::once(&state.component).chain(state.controller.iter()))
+        .collect()
+}
+
 /// Copy only resources reachable from this source, one at a time. Neither
 /// directory enumeration nor an unbounded allocation is needed.
 pub(crate) fn copy_resources(index: &Index, from: &Path, to: &Path) -> io::Result<()> {
@@ -86,10 +93,7 @@ pub(crate) fn copy_resources(index: &Index, from: &Path, to: &Path) -> io::Resul
     if source == target {
         return Ok(());
     }
-    let keys: BTreeSet<_> = index
-        .values()
-        .flat_map(|state| std::iter::once(&state.component).chain(state.controller.iter()))
-        .collect();
+    let keys = referenced_resources(index);
     let mut remaining = 256 * 1024 * 1024_usize;
     for key in &keys {
         remaining = remaining.checked_sub(key.len()).ok_or_else(|| {

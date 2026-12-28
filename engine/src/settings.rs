@@ -1,6 +1,7 @@
 //! Preferences are local to the installation and never enter project history.
 use crate::{
     i18n::Lang,
+    model::BackupSettings,
     reload::{self, Watcher},
 };
 use serde::{Deserialize, Serialize};
@@ -38,15 +39,19 @@ pub fn default_path() -> PathBuf {
 #[derive(Default, Serialize, Deserialize)]
 struct Settings {
     language: Lang,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backups: Option<BackupSettings>,
     #[serde(flatten)]
     other: BTreeMap<String, Value>,
 }
 
 fn decode(text: &str) -> Result<Settings, String> {
-    serde_json::from_str(text).map_err(|e| {
+    let settings: Settings = serde_json::from_str(text).map_err(|e| {
         let reason = "Settings must be a JSON object with language set to 'en' or 'zh'";
         format!("{reason} ({e})")
-    })
+    })?;
+    settings.backups.unwrap_or_default().validate()?;
+    Ok(settings)
 }
 
 fn encode(settings: &Settings) -> Result<String, String> {
@@ -164,8 +169,17 @@ impl SettingsStore {
         self.current.other.get("desktop")
     }
 
+    pub fn backups(&self) -> Option<BackupSettings> {
+        self.source
+            .as_ref()
+            .map(|_| self.current.backups.unwrap_or_default())
+    }
+
     pub fn describe(&self) -> Value {
         let mut public = json!({"language":self.current.language});
+        if let Some(backups) = self.current.backups {
+            public["backups"] = json!(backups);
+        }
         for key in ["desktop", "recent"] {
             if let Some(v) = self.current.other.get(key) {
                 public[key] = v.clone();
@@ -180,12 +194,13 @@ impl SettingsStore {
 
     #[cfg(test)]
     fn set_language(&mut self, language: Lang) -> Result<(), String> {
-        self.update(Some(language), None, None)
+        self.update(Some(language), None, None, None)
     }
     pub fn update(
         &mut self,
         language: Option<Lang>,
         desktop: Option<Value>,
+        backups: Option<BackupSettings>,
         paths: Option<[String; 2]>,
     ) -> Result<(), String> {
         let conflict = || "Settings changed on disk. Reload them and try again.".to_owned();
@@ -196,6 +211,10 @@ impl SettingsStore {
         }
         if let Some(language) = language {
             settings.language = language;
+        }
+        if let Some(backups) = backups {
+            backups.validate()?;
+            settings.backups = Some(backups);
         }
         if let Some(desktop) = desktop {
             if !desktop.is_object() {
@@ -283,7 +302,9 @@ mod tests {
             json!({"keys":[],"layers":[]}),
         ] {
             let mut store = SettingsStore::open(path.clone());
-            store.update(None, Some(desktop.clone()), None).unwrap();
+            store
+                .update(None, Some(desktop.clone()), None, None)
+                .unwrap();
             drop(store);
             let mut restored = SettingsStore::open(path.clone());
             assert_eq!(restored.desktop(), Some(&desktop));

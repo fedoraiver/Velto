@@ -199,8 +199,9 @@ struct Studio {
     file_path: String,
     exports: exports::Dialog,
     template_ids: Option<Vec<String>>,
-    template_id: String,
-    template_revision: u64,
+    backups: Option<Vec<velto_protocol::BackupInfo>>,
+    file_id: String,
+    file_revision: u64,
 }
 impl Studio {
     fn fail(&mut self, s: String) {
@@ -221,6 +222,8 @@ impl Studio {
                     file,
                     error,
                     desktop,
+                    backups,
+                    backup_error,
                     recent,
                 } => {
                     if let Some(tools) = tools {
@@ -230,6 +233,8 @@ impl Studio {
                     self.settings.file = file;
                     self.settings.recent = recent;
                     self.settings.error = error;
+                    self.settings.backup_error = backup_error;
+                    self.settings.load_backups(backups);
                     match Desktop::load(desktop) {
                         Ok(d) => {
                             if self.saved.as_ref() != Some(&d) && self.in_flight.is_none() {
@@ -297,6 +302,13 @@ impl Studio {
                             self.file_action = None;
                         }
                     }
+                    if op == "list_backups" && self.file_action == Some(Action::RecoverBackup) {
+                        self.backups =
+                            serde_json::from_value(reply["result"]["backups"].clone()).ok();
+                        if self.backups.is_none() {
+                            self.file_action = None;
+                        }
+                    }
                     self.tap.receive(&reply["result"]);
                     if let Some(tasks) = reply["result"]["tasks"].as_array() {
                         self.extensions.tasks = tasks.clone();
@@ -311,6 +323,12 @@ impl Studio {
                         tr(self.settings.zh, "Valid project")
                     } else if op == "save_template" {
                         tr(self.settings.zh, "Template saved")
+                    } else if op == "recover_backup" {
+                        format!(
+                            "{}  {}",
+                            tr(self.settings.zh, "Recovered copy saved"),
+                            reply["result"]["path"].as_str().unwrap_or_default()
+                        )
                     } else {
                         String::new()
                     };

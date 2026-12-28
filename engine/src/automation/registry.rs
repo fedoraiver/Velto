@@ -100,6 +100,8 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "open_project"
                 | "new_project"
                 | "save_copy"
+                | "list_backups"
+                | "recover_backup"
                 | "list_templates"
                 | "save_template"
                 | "new_from_template"
@@ -124,6 +126,8 @@ pub(in crate::session) fn builtin() -> Catalog {
             }
             "undo" | "redo" => ("History", "project.write", "history"),
             "list_templates" => ("File", "templates.read", "none"),
+            "list_backups" => ("File", "backups.read", "none"),
+            "recover_backup" => ("File", "files.write", "external"),
             "save_template" => ("File", "templates.write", "external"),
             "new_from_template" => ("File", "files.write", "external"),
             "export_wav" | "queue_exports" | "cancel_export" | "retry_export" => {
@@ -138,6 +142,7 @@ pub(in crate::session) fn builtin() -> Catalog {
         let permissions = match op {
             "save_template" => vec![permission, "project.read"],
             "new_from_template" => vec![permission, "templates.read"],
+            "recover_backup" => vec![permission, "backups.read", "actions.invoke"],
             _ => vec![permission],
         };
         let info = json!({"id":id,"name":op,"kind":"builtin","handler":op,"category":category,"description":tool["description"],"inputSchema":tool["inputSchema"],"when":"","permissions":permissions,"undo":undo,"expose_to_mcp":true});

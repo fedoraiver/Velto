@@ -7,6 +7,7 @@ pub enum Action {
     New,
     NewFromTemplate,
     SaveTemplate,
+    RecoverBackup,
     PersistProjectId,
     Open,
     Copy,
@@ -54,6 +55,7 @@ pub const CATALOG: &[(Action, &str, &str)] = &[
         "velto.new_from_template",
     ),
     (SaveTemplate, "Save as template", "velto.save_template"),
+    (RecoverBackup, "Recover backup", "velto.recover_backup"),
     (
         PersistProjectId,
         "Save project ID",

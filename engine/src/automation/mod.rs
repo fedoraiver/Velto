@@ -39,6 +39,7 @@ const PERMISSIONS: &[&str] = &[
     "project.write",
     "templates.read",
     "templates.write",
+    "backups.read",
     "files.write",
     "transport.read",
     "transport.write",
@@ -361,6 +362,9 @@ impl Session {
         if has(&info, "templates.read") {
             ctx["templates"] = json!(self.template_ids()?);
         }
+        if has(&info, "backups.read") {
+            ctx["backups"] = self.list_backups()?["backups"].take();
+        }
         ctx["trigger"]["id"] = json!(id);
         let worker =
             scripts::launch(source.clone(), ctx, arguments, entry.timeout).map_err(invalid)?;
@@ -398,7 +402,12 @@ impl Session {
             && calls.iter().any(|c| {
                 matches!(
                     c["id"].as_str(),
-                    Some(TAP_TEMPO | "velto.save_template" | "velto.new_from_template")
+                    Some(
+                        TAP_TEMPO
+                            | "velto.save_template"
+                            | "velto.new_from_template"
+                            | "velto.recover_backup"
+                    )
                 )
             })
         {
@@ -497,7 +506,7 @@ impl Session {
                     let target = self.automation.describe(action, t.cause.source == "mcp")?;
                     let op = target["handler"].as_str().ok_or_else(denied)?;
                     match op {
-                        "save_template" | "new_from_template" => {
+                        "save_template" | "new_from_template" | "recover_backup" => {
                             if !target["permissions"]
                                 .as_array()
                                 .unwrap()
@@ -508,7 +517,7 @@ impl Session {
                             }
                             if calls.len() != 1 || !edits.is_empty() {
                                 return Err(invalid(
-                                    "Run a template operation separately from other actions and edits.",
+                                    "Run a file operation separately from other actions and edits.",
                                 ));
                             }
                             let mut request =

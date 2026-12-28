@@ -12,6 +12,7 @@ use egui::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use velto_protocol::BackupSettings;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -75,6 +76,9 @@ pub struct Preferences {
     pub file: String,
     pub error: Option<String>,
     pub recent: Vec<String>,
+    pub backup_error: Option<String>,
+    backups: BackupSettings,
+    pending_backups: BackupSettings,
     pub keyboard: keyboard::Editor,
     page: usize,
     pub layout_name: String,
@@ -82,6 +86,33 @@ pub struct Preferences {
     message: String,
 }
 impl Preferences {
+    pub fn load_backups(&mut self, policy: BackupSettings) {
+        if self.backups != policy {
+            self.backups = policy;
+            self.pending_backups = policy;
+        }
+    }
+
+    fn backup_controls(&mut self, ui: &mut Ui) -> Option<Value> {
+        let zh = self.zh;
+        let t = |s: &str| tr(zh, s);
+        let policy = &mut self.pending_backups;
+        ui.checkbox(&mut policy.enabled, t("Automatic backups"));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(t("Interval (seconds)"));
+            ui.add(DragValue::new(&mut policy.interval_seconds).range(1..=86400));
+            ui.label(t("Copies per project"));
+            ui.add(DragValue::new(&mut policy.keep).range(1..=100));
+        });
+        if let Some(error) = &self.backup_error {
+            ui.colored_label(ui.visuals().warn_fg_color, error);
+        }
+        let changed = *policy != self.backups && self.error.is_none();
+        ui.add_enabled(changed, Button::new(t("Apply backup settings")))
+            .clicked()
+            .then(|| json!({"op":"set_settings","backups":policy}))
+    }
+
     pub fn layouts(&mut self, ui: &mut Ui, d: &mut Desktop) {
         let t = |s: &str| tr(self.zh, s);
         for (p, label) in [
@@ -167,6 +198,8 @@ impl Preferences {
                         ui.monospace(&self.file);
                         if ui.button(t("Copy path")).clicked(){ui.ctx().copy_text(self.file.clone());}
                         if let Some(e)=&self.error{ui.colored_label(d.theme.warning,e);}
+                        ui.separator();
+                        if let Some(cmd) = self.backup_controls(ui) {request = Some(cmd);}
                         ui.separator();
                         ui.label(t("Drag a tab to dock it. Double-click to detach. Close its window to dock again."));
                         ui.label(t("Changes save automatically. Project edits go directly to disk."));

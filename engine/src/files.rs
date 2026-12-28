@@ -13,7 +13,7 @@ const EMPTY: &str = "velto 1\ntitle \"Untitled\"\ntempo 120\nmeter 4/4\nbars 16\
 pub(super) fn write_new(
     path: &Path,
     source: &str,
-    origin: Option<&Path>,
+    origin: Option<(&Path, &str)>,
     verify: impl Fn() -> Outcome<()>,
 ) -> Outcome<()> {
     let (_, states) = format::parse_with_states(source).map_err(invalid)?;
@@ -23,11 +23,11 @@ pub(super) fn write_new(
     let mut tmp = NamedTempFile::new_in(parent).map_err(io_error)?;
     tmp.write_all(source.as_bytes()).map_err(io_error)?;
     tmp.as_file().sync_all().map_err(io_error)?;
-    if let Some(origin) = origin
-        && !states.is_empty()
-    {
+    // A resource pool may use both project identities, even when the text
+    // contains no plugin_state declarations. Preserve the source of each side.
+    if let Some((origin, _origin_source)) = origin {
         verify()?;
-        if path.try_exists().map_err(io_error)? {
+        if !states.is_empty() && path.try_exists().map_err(io_error)? {
             return Err(invalid("The destination already exists."));
         }
         crate::plugin_state::copy_resources(&states, origin, path).map_err(io_error)?;
@@ -37,7 +37,7 @@ pub(super) fn write_new(
     Ok(())
 }
 
-fn project_extension(path: &Path) -> Outcome<()> {
+pub(super) fn project_extension(path: &Path) -> Outcome<()> {
     if !path
         .extension()
         .is_some_and(|v| v.eq_ignore_ascii_case("velto"))
@@ -73,7 +73,7 @@ impl Session {
                 return write_new(
                     &path,
                     &identity::independent(&self.doc.source),
-                    Some(&self.path),
+                    Some((&self.path, &self.doc.source)),
                     || self.verify_source(),
                 );
             }
@@ -122,7 +122,7 @@ impl Session {
         // A preference conflict must never cancel a successful project switch.
         let _ = self
             .settings
-            .update(None, None, Some([previous, self.doc.file.clone()]));
+            .update(None, None, None, Some([previous, self.doc.file.clone()]));
         Ok(())
     }
 }

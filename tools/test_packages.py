@@ -130,6 +130,15 @@ class PackageTests(unittest.TestCase):
         self.cli("upgrade", "notes", "2.0.0", self.manifest, *self.approval(), error="--allow")
         self.assertEqual(self.snapshot(), before)
 
+    def test_recovery_requires_an_explicit_backup_read_grant(self):
+        grants = ["actions.invoke", "files.write", "backups.read"]
+        self.write(dict(self.example, permissions=grants, expose_to_mcp=False))
+        approval = self.approval()[:2]
+        self.cli(*self.install, *approval, "--allow", "files.write", "--allow", "actions.invoke",
+                 error="--allow")
+        self.cli(*self.install, *approval, *(v for p in grants for v in ("--allow", p)))
+        self.assertEqual(self.installed()[0]["permissions"], grants)
+
     def test_keyboard_and_internal_midi_are_independent_grants(self):
         grants = ["ui.write", "keyboard.write", "midi.write"]
         self.write(dict(self.example, permissions=grants, expose_to_mcp=False))
