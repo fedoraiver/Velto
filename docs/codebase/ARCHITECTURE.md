@@ -91,6 +91,14 @@ The `output` property routes a track to another track or to `@master` by default
 
 The [export queue](../../engine/src/exports.rs) freezes the project source at submission. A [worker](../../engine/src/audio/wav.rs) builds a separate plan for the mix or stem using the same graph and scheduler. It excludes live input, the preview click and looping. The [writer](../../engine/src/audio/export_format.rs) creates a new WAV or AIFF file. The session reports progress in `status.exports`.
 
+## Plug-in processes, project history and rendered copies
+
+A placed device has a stable instance ID. Its class identifies the plug-in type. A [running group](../../engine/src/plugins/host/mod.rs) also has a generation so that delayed requests cannot control a replacement process. For VST3, bus 0 carries the main signal. A sidechain or auxiliary output makes that insert a separate group. Each live group adds 1,024 frames of pipeline latency. After a fault the graph preserves that delay, passes dry audio through effects and silences instruments and auxiliary outputs. Restart requires fresh local approval and a matching checkpoint.
+
+A verified native parameter gesture can update both the component and controller state. The engine commits the state references to the same [history](../../engine/src/session/plugin_history.rs) as clip and mixer edits. The desktop supplies effective undo and redo bindings to approved editor frames. Loading the project grants no authority to start a worker or control its windows. Check [native gesture support](../plugin-history.md) before relying on undo for edits that a plug-in makes internally.
+
+[Offline processing](../../engine/src/plugins/host/offline.rs) follows the buses required by each output. It verifies module identity and frozen state before processing. Only the offline worker may wait for a matching reply. [Consolidating media or freezing a built-in instrument](../../engine/src/exports/consolidate.rs) produces a new file and checks the project again before committing the replacement. A frozen track retains its original placements as `frozen_clip` entries with the same IDs. Thaw restores those placements even when the rendered file is missing. Neither operation deletes the source material.
+
 ## Where to verify these behaviors
 
 - [Session logic](../../engine/src/session.rs) shows the write order and the handling of external changes. [Draft handling](../../ui/src/editor.rs) explains how unsaved text survives a new snapshot.
