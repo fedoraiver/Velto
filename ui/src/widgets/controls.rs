@@ -220,13 +220,24 @@ impl<'a> Control<'a> {
             } else {
                 let mut font = t.font_id(TextRole::Parameter);
                 font.size = font.size.min((rect.height() - 4.).max(9.));
-                if self.row {
-                    let pad = t.padding;
+                if self.row || self.tab {
+                    let pad = if self.row {
+                        t.padding
+                    } else {
+                        t.padding.min(2.)
+                    };
                     let mut job = text::LayoutJob::simple_singleline(self.label.into(), font, ink);
                     job.wrap =
                         text::TextWrapping::truncate_at_width((rect.width() - pad * 2.).max(1.));
                     let galley = painter.layout_job(job);
-                    let pos = rect.left_center() + vec2(pad, -galley.size().y * 0.5);
+                    let pos = if self.row {
+                        rect.left_center() + vec2(pad, -galley.size().y * 0.5)
+                    } else {
+                        if galley.elided {
+                            hint(r.clone(), self.label);
+                        }
+                        rect.center() - galley.size() * 0.5
+                    };
                     painter.galley(pos, galley, ink);
                 } else {
                     painter.text(rect.center(), Align2::CENTER_CENTER, self.label, font, ink);

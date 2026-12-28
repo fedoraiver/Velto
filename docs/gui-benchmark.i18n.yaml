@@ -1,12 +1,15 @@
 /headless-studio-checks-and-frame-timings:
-  en: 34af71e6ce1bb1cf
-  zh: fc34815635a6cc83
+  en: de989cb8e219b626
+  zh: 02397b1f62e9c890
 /headless-studio-checks-and-frame-timings/run-the-experiments:
   en: cf30563b54523cb2
   zh: 367bb66db483f712
 /headless-studio-checks-and-frame-timings/inspect-the-synthetic-frames:
-  en: 6428776b8e772992
-  zh: 91c16af86b43b9b0
+  en: e03ab9b23751b4f0
+  zh: c43d93dd83f7192f
+/headless-studio-checks-and-frame-timings/inspect-offscreen-pixels:
+  en: 7f2e37b43f8f840d
+  zh: e38cc22d0e8dfa3f
 /headless-studio-checks-and-frame-timings/measure-the-three-gestures:
   en: 8e851cc316709ef0
   zh: 1d0edde97af0d163

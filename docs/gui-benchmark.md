@@ -2,7 +2,7 @@
 
 English | [中文](gui-benchmark.zh.md)
 
-The [runner](../tools/gui_benchmark.py) drives the actual studio in memory. It uses a generated document and fresh settings. It opens no native window, captures no screen and starts no engine, network worker, device or playback. Commands stay in the test process. Nothing is saved to a project, undo history or desktop preferences.
+The [runner](../tools/gui_benchmark.py) drives the actual studio in memory. It uses a generated document and fresh settings. It opens no native window, captures no screen and starts no engine, network worker, audio device or playback. Commands stay in the test process. Nothing is saved to a project, undo history or desktop preferences.
 
 ## Run the experiments
 
@@ -23,7 +23,21 @@ The [checks](../ui/src/gui_benchmark/acceptance.rs) enable AccessKit. In both En
 
 The detached case moves the piano roll to a simulated 640 × 420 viewport at 2× beside a main viewport at 1×. The checks transfer focus, activate **Always on top** through AccessKit and inspect the window level command. A fresh studio loads only the serialized desktop. The test checks the pin, size, negative horizontal position and empty key bindings after the restart. It then switches the detached viewport to 1.25×, unpins it, returns to 2× and activates **Dock**. Only the main view should remain, with the piano roll focused.
 
-Use `snapshots` to review output without taking screenshots. Each entry includes text bounds in points, glyph availability for the sampled labels, AccessKit node and button counts, counts and bounds of unnamed buttons, primitive count and a mesh hash. The hash covers clip rectangles, texture IDs, indices, vertex positions, colors and texture coordinates. Compare on the same Rust toolchain with the same fonts. The hash excludes texture pixels. A missing glyph warning means the localized text needs another check with a suitable system font. These probes cover selected controls. Native window placement, screen readers, pixel appearance and the accessibility of every control need separate verification.
+Use `snapshots` to review output without taking screenshots. Each entry includes text bounds in points, glyph availability for the sampled labels, AccessKit node and button counts, counts and bounds of unnamed buttons, primitive count and a mesh hash. The hash covers clip rectangles, texture IDs, indices, vertex positions, colors and texture coordinates. Compare on the same Rust toolchain with the same fonts. The hash excludes texture pixels. A missing glyph warning means the localized text needs another check with a suitable system font.
+
+## Inspect offscreen pixels
+
+Use a working wgpu adapter and a system font with Simplified Chinese glyphs. The [offscreen check](../ui/src/gui_benchmark/pixels.rs) uses the studio's real egui meshes, font atlas and official icon texture. It enables predictable texture filtering in egui-wgpu, disables dithering and draws into a private texture. The default checks above still run without a graphics adapter.
+
+```powershell
+python .\tools\gui_benchmark.py --check-only --pixels --output .\target\studio.json
+```
+
+Open `target/studio-pixels/en/` and `target/studio-pixels/zh-CN/` beside the report. In each language inspect the five main views, the restored pinned piano roll at 1.25×, the unpinned window at 2× and a narrow window with a long project title and track name. Check that both names end in an ellipsis, Settings remains legible and the track name stays clear of the timeline. Narrow Inspector and Browser tabs can also show ellipses. The test activates Browser by its full accessible name. Give each run a distinct output stem to keep its PNGs.
+
+Each snapshot records a PNG digest and `pixels.probes`. A second pass hides only the sampled labels. The check compares the same pixels in both passes and reports the 95th percentile of the relative luminance contrast ratios among changed pixels. This samples the stronger strokes of antialiased text. Missing glyphs, unexpected clipping or shortening, no visible ink or a ratio below 4.5 fail the check. Review the saved report and PNGs for details.
+
+This is a regression check on selected text. Font, driver and adapter differences can change the pixels. Native window placement, system compositing, screen readers and accessibility across all controls still need separate checks.
 
 ## Measure the three gestures
 

@@ -1,5 +1,6 @@
 //! Opt-in, in-memory studio experiments. No Application, Remote or keyboard worker.
 mod acceptance;
+mod pixels;
 
 use super::{Document, Status, Studio, style, tr};
 use egui::*;
@@ -92,6 +93,7 @@ fn input(id: ViewportId, size: Vec2, dpi: f32, time: f64, focused: bool) -> RawI
 struct Harness {
     ctx: Context,
     studio: Studio,
+    pixels: Option<pixels::Pixels>,
     size: Vec2,
     dpi: f32,
     tick: u32,
@@ -121,6 +123,7 @@ impl Harness {
         Self {
             ctx,
             studio,
+            pixels: None,
             size,
             dpi,
             tick: 0,
@@ -150,6 +153,9 @@ impl Harness {
         });
         let ui_ns = start.elapsed().as_nanos();
         let texture_updates = output.textures_delta.set.len();
+        if let Some(pixels) = &self.pixels {
+            pixels.upload(&output.textures_delta);
+        }
         output.textures_delta.clear();
         assert_eq!(output.pixels_per_point, self.dpi);
         assert!(!self.studio.state.playing);
@@ -163,15 +169,23 @@ impl Harness {
 }
 
 fn label(output: &FullOutput, name: &str) -> Rect {
+    label_shape(output, name).1
+}
+
+fn label_shape(output: &FullOutput, name: &str) -> (usize, Rect) {
     output
         .shapes
         .iter()
-        .find_map(|shape| {
+        .enumerate()
+        .find_map(|(index, shape)| {
             if let Shape::Text(text) = &shape.shape
                 && text.galley.text() == name
             {
                 let rect = text.galley.rect.translate(text.pos.to_vec2());
-                return shape.clip_rect.contains(rect.center()).then_some(rect);
+                return shape
+                    .clip_rect
+                    .contains(rect.center())
+                    .then_some((index, rect));
             }
             None
         })

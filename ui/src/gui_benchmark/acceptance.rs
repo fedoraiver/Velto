@@ -1,4 +1,5 @@
 //! Inspect only the synthetic frame, including the immediate child viewport.
+use super::pixels::Pixels;
 use super::*;
 use crate::layout::{Op, Panel};
 use accesskit::{Action, ActionRequest, NodeId, Role, Toggled, TreeId, TreeUpdate};
@@ -39,7 +40,8 @@ fn request(target_node: NodeId, action: Action) -> Event {
     })
 }
 
-fn snapshot(ctx: &Context, output: FullOutput, size: Vec2, captions: &[String]) -> Value {
+fn snapshot(h: &Harness, name: &str, output: FullOutput, size: Vec2, captions: &[String]) -> Value {
+    let ctx = &h.ctx;
     let mut labels = json!({});
     for caption in captions {
         let rect = label(&output, caption);
@@ -66,8 +68,24 @@ fn snapshot(ctx: &Context, output: FullOutput, size: Vec2, captions: &[String]) 
             .filter_map(|(_, node)| node.bounds().map(|r| [r.x0, r.y0, r.x1, r.y1]))
             .collect::<Vec<_>>(),
     });
+    let meshes = if let Some(pixels) = &h.pixels {
+        let meshes = ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
+        if h.studio.desktop.workspace.windows.is_empty() {
+            let textures = ctx.tex_manager();
+            let textures = textures.read();
+            assert!(
+                meshes.iter().any(|job| matches!(&job.primitive,
+                epaint::Primitive::Mesh(mesh) if textures.meta(mesh.texture_id)
+                    .is_some_and(|meta| meta.name == "velto-f-icon"))),
+                "Missing studio icon in {name}"
+            );
+        }
+        result["pixels"] = pixels.capture(ctx, name, output, size, captions, &meshes);
+        meshes
+    } else {
+        ctx.tessellate(output.shapes, output.pixels_per_point)
+    };
     // A local change detector for the clipped meshes, never a pixel or GPU checksum.
-    let meshes = ctx.tessellate(output.shapes, output.pixels_per_point);
     assert!(!meshes.is_empty());
     let mut hash = DefaultHasher::new();
     let bits = |p: Pos2| [p.x.to_bits(), p.y.to_bits()];
@@ -94,8 +112,9 @@ fn snapshot(ctx: &Context, output: FullOutput, size: Vec2, captions: &[String]) 
     result
 }
 
-fn docked(size: Vec2, dpi: f32, zh: bool) -> Value {
+fn docked(size: Vec2, dpi: f32, zh: bool, name: &str, pixels: &Option<Pixels>) -> Value {
     let mut h = Harness::new(size, dpi, zh);
+    h.pixels = pixels.clone();
     h.ctx.enable_accesskit();
     let caption = tr(zh, "Piano roll");
     assert_eq!(caption != "Piano roll", zh);
@@ -109,12 +128,14 @@ fn docked(size: Vec2, dpi: f32, zh: bool) -> Value {
     let frame = h.frame(vec![request(id, Action::Focus)], true);
     assert!(frame.command.is_none());
     assert_eq!(tree(&frame.output).focus, id);
-    let result = snapshot(
-        &h.ctx,
-        frame.output,
-        size,
-        &[tr(zh, "File"), tr(zh, "Arrangement"), caption],
-    );
+    let mut labels = vec![tr(zh, "File"), tr(zh, "Arrangement"), caption];
+    if pixels.is_some() {
+        labels.extend(["Settings", "Inspector", "Browser"].map(|key| tr(zh, key)));
+    }
+    let mut result = snapshot(&h, name, frame.output, size, &labels);
+    if pixels.is_some() && size.x == 780. {
+        result["optional_elisions"] = json!([tr(zh, "Inspector"), tr(zh, "Browser")]);
+    }
     let click = h.frame(vec![request(id, Action::Click)], true);
     assert!(click.command.is_none());
     assert_eq!(h.studio.focus, Some(Panel::Piano));
@@ -122,8 +143,48 @@ fn docked(size: Vec2, dpi: f32, zh: bool) -> Value {
     result
 }
 
-fn detached(zh: bool) -> Value {
+fn long_labels(zh: bool, name: &str, pixels: &Pixels) -> Value {
+    let size = vec2(780., 540.);
+    let mut h = Harness::new(size, 1., zh);
+    h.pixels = Some(pixels.clone());
+    h.ctx.enable_accesskit();
+    let track = format!(
+        "{} 01 / {} / {}",
+        tr(zh, "Piano roll"),
+        tr(zh, "Arrangement"),
+        tr(zh, "Mixer")
+    );
+    let title = format!("{track} - ").repeat(4);
+    let project = h.studio.doc.as_mut().unwrap().project.as_mut().unwrap();
+    project.title = title.clone();
+    project.tracks[1].name = track.clone();
+    let mut output = FullOutput::default();
+    for _ in 0..4 {
+        let sample = h.frame(vec![], true);
+        assert!(sample.command.is_none());
+        output = sample.output;
+    }
+    let settings = tr(zh, "Settings");
+    let browser = control(&output, &tr(zh, "Browser"), Role::Button);
+    assert!(label(&output, &title).right() < label(&output, &settings).left());
+    let mut result = snapshot(
+        &h,
+        name,
+        output,
+        size,
+        &[title.clone(), track.clone(), settings],
+    );
+    result["expected_elisions"] = json!([title, track]);
+    let click = h.frame(vec![request(browser, Action::Click)], true);
+    assert!(click.command.is_none());
+    assert_eq!(h.studio.focus, Some(Panel::Browser));
+    assert!(h.studio.desktop.workspace.active(Panel::Browser));
+    result
+}
+
+fn detached(zh: bool, locale: &str, pixels: &Option<Pixels>, snapshots: &mut Value) {
     let mut h = Harness::new(SIZE, 1., zh);
+    h.pixels = pixels.clone();
     h.ctx.enable_accesskit();
     h.ctx.set_embed_viewports(false);
     h.studio.desktop.keys.clear();
@@ -138,6 +199,7 @@ fn detached(zh: bool) -> Value {
     let dpi = scale.clone();
     let builder = Rc::new(RefCell::new(ViewportBuilder::default()));
     let captured = builder.clone();
+    let child_pixels = pixels.clone();
     let (focused, queue, output) = (focus.clone(), events.clone(), child.clone());
     Context::set_immediate_viewport_renderer(move |ctx, viewport| {
         let id = viewport.ids.this;
@@ -151,6 +213,9 @@ fn detached(zh: bool) -> Value {
         info.outer_rect = Some(Rect::from_min_size(pos, size + vec2(16., 38.)));
         raw.events = queue.take();
         let mut frame = ctx.run_ui(raw, viewport.viewport_ui_cb);
+        if let Some(pixels) = &child_pixels {
+            pixels.upload(&frame.textures_delta);
+        }
         frame.textures_delta.clear();
         assert_eq!(frame.pixels_per_point, dpi.get());
         output.replace(frame);
@@ -190,6 +255,7 @@ fn detached(zh: bool) -> Value {
     // Recreate both the studio and egui memory. Only desktop JSON survives.
     let saved = serde_json::to_value(&h.studio.desktop).unwrap();
     let mut h = Harness::new(SIZE, 1., zh);
+    h.pixels = pixels.clone();
     h.ctx.enable_accesskit();
     h.ctx.set_embed_viewports(false);
     h.studio.desktop = crate::Desktop::load(saved).unwrap();
@@ -211,6 +277,13 @@ fn detached(zh: bool) -> Value {
     );
     scale.set(1.25);
     assert!(h.frame(vec![], false).command.is_none());
+    let dock = tr(zh, "Dock");
+    assert_eq!(dock != "Dock", zh);
+    let labels = [dock.clone(), pin.clone(), "C4".into()];
+    if pixels.is_some() {
+        let name = format!("{locale}/restored-pinned@1.25");
+        snapshots[&name] = snapshot(&h, &name, child.borrow().clone(), size, &labels);
+    }
     let id = control(&child.borrow(), &pin, Role::CheckBox);
     events.replace(vec![request(id, Action::Click)]);
     let unpinned = h.frame(vec![], false);
@@ -228,13 +301,12 @@ fn detached(zh: bool) -> Value {
     );
     scale.set(2.);
     assert!(h.frame(vec![], false).command.is_none());
-    let dock = tr(zh, "Dock");
-    assert_eq!(dock != "Dock", zh);
     let id = control(&child.borrow(), &dock, Role::Button);
     events.replace(vec![request(id, Action::Focus)]);
     assert!(h.frame(vec![], false).command.is_none());
     assert_eq!(tree(&child.borrow()).focus, id);
-    let mut result = snapshot(&h.ctx, child.take(), size, &[dock, pin, "C4".into()]);
+    let name = format!("{locale}/detached");
+    let mut result = snapshot(&h, &name, child.take(), size, &labels);
     result["restored_position_pt"] = json!(restored.pos);
     result["restored_pinned"] = json!(restored.pinned);
     events.replace(vec![request(id, Action::Click)]);
@@ -244,13 +316,14 @@ fn detached(zh: bool) -> Value {
     assert_eq!(h.studio.views.len(), 1);
     assert_eq!(h.studio.views[0]["pianoRollFocus"], true);
     assert_eq!(h.studio.views[0]["windowFocus"], true);
-    result
+    snapshots[name] = result;
 }
 
 #[test]
 #[ignore = "Run with python tools/gui_benchmark.py --check-only"]
 fn visual_acceptance() {
     let mut snapshots = json!({});
+    let pixels = Pixels::from_env();
     for (locale, zh) in [("en", false), ("zh-CN", true)] {
         for (size, dpi) in [
             (vec2(780., 540.), 1.),
@@ -260,9 +333,13 @@ fn visual_acceptance() {
             (vec2(1920., 1080.), 2.),
         ] {
             let name = format!("{locale}/{}x{}@{dpi}", size.x, size.y);
-            snapshots[name] = docked(size, dpi, zh);
+            snapshots[&name] = docked(size, dpi, zh, &name, &pixels);
         }
-        snapshots[format!("{locale}/detached")] = detached(zh);
+        detached(zh, locale, &pixels, &mut snapshots);
+        if let Some(pixels) = &pixels {
+            let name = format!("{locale}/long-labels");
+            snapshots[&name] = long_labels(zh, &name, pixels);
+        }
     }
     println!("VELTO_GUI {snapshots}");
 }
