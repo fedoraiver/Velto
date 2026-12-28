@@ -266,6 +266,25 @@ impl Changes {
 }
 
 impl Preview {
+    /// Recompute the comparison when a preview also edits the active definition.
+    pub fn compare(&mut self, current: &Keymap) {
+        self.added.clear();
+        self.changed.clear();
+        let before = index(current);
+        for b in &self.keys {
+            match before.get(b.id.as_str()) {
+                None => self.added.push(b.id.clone()),
+                Some(old) if **old != *b => self.changed.push(b.id.clone()),
+                _ => {}
+            }
+        }
+        self.removed = current
+            .iter()
+            .filter(|b| !self.sources.contains_key(&b.id))
+            .map(|b| b.id.clone())
+            .collect();
+    }
+
     fn apply(
         &mut self,
         source: &str,
@@ -455,6 +474,12 @@ impl Presets {
     pub fn capture(&mut self, keys: &Keymap) -> Result<(), String> {
         let mut current = keys.clone();
         identify(&mut current)?;
+        check_rows(&current, &[], &[])?;
+        // A capture after loading or switching must not turn carried script
+        // rows into local changes, or drop an override that now matches upstream.
+        if current == self.current()? {
+            return Ok(());
+        }
         let before = self.effective(&self.active, false)?.keys;
         let prior = self.edits.get(&self.active);
         let clear = current.is_empty() || prior.is_some_and(|d| d.clear);
@@ -480,8 +505,10 @@ impl Presets {
     }
 
     fn own_keys(&self, id: &str) -> Result<Keymap, String> {
-        let mut view = self.effective(id, true)?;
-        view.keys.retain(|b| view.sources[&b.id] != "retained");
+        let mut view = self.original(id)?;
+        if let Some(d) = self.edits.get(id) {
+            view.apply("user", &d.keys, &d.removed, d.clear, &d.order);
+        }
         Ok(view.keys)
     }
 
@@ -490,19 +517,7 @@ impl Presets {
         let mut next = self.clone();
         next.switch(id, keep_switches)?;
         let mut out = next.effective(id, true)?;
-        let before = index(&current);
-        for b in &out.keys {
-            match before.get(b.id.as_str()) {
-                None => out.added.push(b.id.clone()),
-                Some(old) if **old != *b => out.changed.push(b.id.clone()),
-                _ => {}
-            }
-        }
-        out.removed = current
-            .iter()
-            .filter(|b| !out.sources.contains_key(&b.id))
-            .map(|b| b.id.clone())
-            .collect();
+        out.compare(&current);
         out.conflicts = conflicts(&out.keys);
         Ok(out)
     }

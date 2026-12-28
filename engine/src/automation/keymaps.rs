@@ -74,6 +74,7 @@ impl Session {
         let desktop = self.settings.desktop().unwrap_or(&Value::Null);
         let mut maps = load(desktop)?;
         let layers = layers(desktop)?;
+        let before = maps.current().map_err(invalid)?;
         let id = match (query.id, query.preset) {
             (Some(_), Some(_)) => return Err(invalid("Specify id or preset, not both.")),
             (None, Some(value)) => {
@@ -86,6 +87,7 @@ impl Session {
         };
         let keep = query.keep_switches.unwrap_or(maps.keep_switches);
         let mut preview = maps.preview(&id, keep).map_err(invalid)?;
+        preview.compare(&before);
         let key = query
             .key
             .as_deref()

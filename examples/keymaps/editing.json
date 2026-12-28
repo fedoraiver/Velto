@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "editing",
+  "name": "Editing",
+  "version": 1,
+  "platform": "Windows",
+  "reference": "Velto 1",
+  "base": { "id": "velto", "version": 1 },
+  "keys": [
+    {
+      "id": "velto.new",
+      "key": "ctrl+k ctrl+n",
+      "command": "velto.new",
+      "when": "windowFocus && !textInputFocus && !terminalFocus"
+    },
+    {
+      "id": "editing.pick",
+      "key": "ctrl+k ctrl+p",
+      "command": "user.pick",
+      "args": { "mode": "lead" },
+      "when": "windowFocus && !textInputFocus && !terminalFocus && panel == piano"
+    }
+  ],
+  "removed": ["velto.copy"]
+}
