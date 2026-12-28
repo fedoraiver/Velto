@@ -24,6 +24,7 @@ pub struct Desktop {
     pub mixer: crate::music_controls::Options,
     pub layouts: BTreeMap<String, Workspace>,
     pub keys: Keymap,
+    pub keymaps: velto_protocol::keyboard::presets::Presets,
     pub layers: Vec<keyboard::Layer>,
     pub midi_bindings: Vec<velto_protocol::midi_learn::Mapping>,
     pub placements: BTreeMap<String, Placement>,
@@ -45,6 +46,7 @@ impl Default for Desktop {
             mixer: Default::default(),
             layouts: Default::default(),
             keys: keyboard::keys(),
+            keymaps: Default::default(),
             layers: keyboard::layers(),
             midi_bindings: Vec::new(),
             placements: Default::default(),
@@ -65,6 +67,8 @@ impl Desktop {
         keyboard::validate(&result.keys, &result.layers)?;
         velto_protocol::midi_learn::validate(&result.midi_bindings)?;
         keyboard::identify(&mut result.keys)?;
+        result.keymaps.validate()?;
+        result.keymaps.capture(&result.keys)?;
         for layer in &mut result.layers {
             keyboard::identify(&mut layer.bindings)?;
         }

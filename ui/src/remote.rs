@@ -16,6 +16,7 @@ pub enum Event {
         tools: Option<Vec<Value>>,
         zh: bool,
         desktop: Value,
+        settings_version: String,
         backups: velto_protocol::BackupSettings,
         backup_error: Option<String>,
         recent: Vec<String>,
@@ -137,10 +138,14 @@ impl Remote {
             .try_send((request, Destination::MidiRead(at)))
             .is_ok()
     }
-    pub fn save_desktop(&self, desktop: &crate::preferences::Desktop) -> Result<(), String> {
+    pub fn save_desktop(
+        &self,
+        desktop: &crate::preferences::Desktop,
+        version: &str,
+    ) -> Result<(), String> {
         self.tx
             .try_send((
-                json!({"op":"set_settings","desktop":desktop}),
+                json!({"op":"set_settings","desktop":desktop,"settings_version":version}),
                 Destination::Desktop,
             ))
             .map_err(|_| "Request queue unavailable".to_string())
@@ -204,12 +209,17 @@ fn connected(
         let zh = result["settings"]["language"] == "zh";
         let error = result["settings_error"].as_str().map(str::to_string);
         let desktop = result["settings"]["desktop"].take();
+        let settings_version = result["settings_version"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let backups =
             serde_json::from_value(result["settings"]["backups"].take()).unwrap_or_default();
         let backup_error = result["backup_error"].as_str().map(str::to_string);
         let recent: Vec<String> =
             serde_json::from_value(result["settings"]["recent"].take()).unwrap_or_default();
         let prefs = (
+            settings_version.clone(),
             zh,
             error.clone(),
             desktop.clone(),
@@ -226,6 +236,7 @@ fn connected(
             if events
                 .send(Event::Preferences {
                     tools: catalog.take(),
+                    settings_version,
                     zh,
                     desktop,
                     backups,
@@ -266,7 +277,14 @@ fn connected(
                 let op = request["op"].as_str().unwrap_or_default().to_owned();
                 let mut response = client.request(request)?;
                 let event = match destination {
-                    Destination::Desktop => Event::DeskSaved(response),
+                    Destination::Desktop => {
+                        // The newer snapshot may already have arrived while the
+                        // local write was pending. Request it again on conflict.
+                        if response["ok"] != true {
+                            last_preferences = None;
+                        }
+                        Event::DeskSaved(response)
+                    }
                     Destination::CurveTransfer(ticket) => Event::CurveTransfer(ticket, response),
                     Destination::Command => Event::Response(op, response),
                     Destination::MediaPreview(ticket) => Event::MediaPreview(ticket, response),

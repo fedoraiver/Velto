@@ -61,6 +61,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/steps.zh-CN.json"),
             include_str!("../../assets/locales/extensions.zh-CN.json"),
             include_str!("../../assets/locales/keyboard.zh-CN.json"),
+            include_str!("../../assets/locales/presets.zh-CN.json"),
             include_str!("../../assets/locales/exports.zh-CN.json"),
             include_str!("../../assets/locales/panels.zh-CN.json"),
             include_str!("../../assets/locales/music-controls.zh-CN.json"),
@@ -219,7 +220,7 @@ impl eframe::App for Application {
                 && self.last_save.elapsed() > Duration::from_millis(350)
             {
                 let desired = s.desktop.clone();
-                match self.remote.save_desktop(&desired) {
+                match self.remote.save_desktop(&desired, &s.settings_version) {
                     Ok(()) => s.in_flight = Some(desired),
                     Err(e) => s.fail(e),
                 }
@@ -247,6 +248,7 @@ struct Studio {
     desktop: Desktop,
     saved: Option<Desktop>,
     desktop_id: Option<u64>,
+    settings_version: String,
     in_flight: Option<Desktop>,
     applied: Option<theme::Theme>,
     doc: Option<Box<Document>>,
@@ -286,6 +288,7 @@ impl Studio {
             match event {
                 Event::Preferences {
                     tools,
+                    settings_version,
                     zh,
                     file,
                     error,
@@ -299,6 +302,7 @@ impl Studio {
                         self.palette.tools = tools;
                     }
                     self.settings.zh = zh;
+                    self.settings_version = settings_version;
                     self.settings.file = file;
                     self.settings.recent = recent;
                     self.settings.error = error;
@@ -308,11 +312,19 @@ impl Studio {
                     match Desktop::load(desktop) {
                         Ok(d) => {
                             if self.saved.as_ref() != Some(&d) && self.in_flight.is_none() {
+                                if self.saved.as_ref().is_some_and(|old| *old != self.desktop)
+                                    && self.desktop != d
+                                {
+                                    self.fail(tr(zh, "Settings changed elsewhere. The latest settings were reloaded."));
+                                }
                                 if d.midi_bindings != self.desktop.midi_bindings {
                                     self.controller = Default::default();
                                     self.settings.learn = Default::default();
                                 }
-                                if d.keys != self.desktop.keys || d.layers != self.desktop.layers {
+                                if d.keys != self.desktop.keys
+                                    || d.layers != self.desktop.layers
+                                    || d.keymaps != self.desktop.keymaps
+                                {
                                     self.extensions.keyboard.reload();
                                     self.extensions.clear_pending();
                                     self.settings.keyboard = Default::default();
@@ -381,9 +393,19 @@ impl Studio {
                 Event::DeskSaved(reply) => {
                     let sent = self.in_flight.take();
                     if reply["ok"] == true {
+                        if let Some(version) = reply["result"]["settings_version"].as_str() {
+                            self.settings_version = version.to_owned();
+                        }
                         self.saved = sent;
                     } else {
                         self.resources.cancel_review();
+                        self.saved = None;
+                        self.fail(
+                            reply["error"]
+                                .as_str()
+                                .unwrap_or("Preferences were not saved")
+                                .to_owned(),
+                        );
                         self.settings.error = Some(
                             reply["error"]
                                 .as_str()

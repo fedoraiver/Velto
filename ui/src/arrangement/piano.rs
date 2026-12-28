@@ -226,7 +226,14 @@ impl Canvas {
             .filter(|(r, _)| *r == doc.revision)
             .map_or(&[][..], |(_, marks)| marks.as_slice());
         self.curve_ruler = Some(t.curve_ruler(clip.start));
-        draw(&t, doc.project.as_ref()?, (track, clip), ids, theme, overlay);
+        draw(
+            &t,
+            doc.project.as_ref()?,
+            (track, clip),
+            ids,
+            theme,
+            overlay,
+        );
         let mut result = t.transport(clip.start, status, theme);
         if let Some(pos) = t.hover {
             ui.set_cursor_icon(match hit(&t, clip, pos) {

@@ -14,8 +14,16 @@ use std::{
 pub const SCHEMA: u32 = 1;
 pub const FACTORY_ID: &str = "velto";
 
-// Add one include_str!("../../../assets/keymaps/<id>.json") per bundled preset.
-const BUNDLED: &[&str] = &[];
+const BUNDLED: &[&str] = &[
+    include_str!("../../../assets/keymaps/fl_studio.json"),
+    include_str!("../../../assets/keymaps/cubase.json"),
+    include_str!("../../../assets/keymaps/live.json"),
+    include_str!("../../../assets/keymaps/reaper.json"),
+    include_str!("../../../assets/keymaps/studio_one.json"),
+    include_str!("../../../assets/keymaps/pro_tools.json"),
+    include_str!("../../../assets/keymaps/logic_pro.json"),
+    include_str!("../../../assets/keymaps/bitwig.json"),
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

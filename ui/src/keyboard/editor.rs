@@ -7,6 +7,8 @@ use crate::{
 use egui::*;
 use serde::{Deserialize, Serialize};
 
+mod presets;
+
 #[derive(Serialize, Deserialize)]
 struct Config {
     keys: Keymap,
@@ -87,6 +89,7 @@ impl Config {
 
 #[derive(Default)]
 pub struct Editor {
+    presets: presets::Panel,
     pub destinations: Vec<(String, String)>,
     config: Option<Config>,
     selected: Option<usize>,
@@ -122,6 +125,16 @@ impl Editor {
     pub fn draw(&mut self, ui: &mut Ui, d: &mut Desktop, zh: bool, extensions: &mut Extensions) {
         let mut config = self.config.take().unwrap_or_else(|| Config::read(d));
         let t = |s: &str| tr(zh, s);
+        let mut commands = extensions.commands(zh);
+        commands.extend(COMMANDS.iter().map(|c| (c.to_string(), c.to_string())));
+        if self.presets.draw(ui, d, &commands, zh) {
+            self.select(None);
+            self.json = None;
+            self.pressed.clear();
+            config = Config::read(d);
+            extensions.keyboard.reload();
+            extensions.clear_pending();
+        }
         ui.horizontal_wrapped(|ui| {
             ComboBox::from_id_salt("layer")
                 .width(130.)
@@ -159,6 +172,8 @@ impl Editor {
                 }
             }
             if ui.button(t("Restore defaults")).clicked() {
+                d.keymaps = presets::factory(&d.keymaps);
+                self.presets = Default::default();
                 config = Config {
                     keys: keys(),
                     layers: layers(),
@@ -194,8 +209,6 @@ impl Editor {
         {
             extensions.keyboard.audition(&midi, &note);
         }
-        let mut commands = extensions.commands(zh);
-        commands.extend(COMMANDS.iter().map(|c| (c.to_string(), c.to_string())));
         ui.horizontal_wrapped(|ui| {
             if ui.button(t("Add binding")).clicked() {
                 self.edit = Some(Edit::new(bindings, "", None));
@@ -296,6 +309,11 @@ impl Editor {
         if let Err(error) = validate(&config.keys, &config.layers) {
             ui.colored_label(d.theme.warning, error);
         } else if config.layers != d.layers || config.keys != d.keys {
+            if let Err(error) = d.keymaps.capture(&config.keys) {
+                ui.colored_label(d.theme.warning, error);
+                self.config = Some(config);
+                return;
+            }
             d.layers.clone_from(&config.layers);
             d.keys.clone_from(&config.keys);
             extensions.keyboard.reload();
