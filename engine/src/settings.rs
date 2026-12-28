@@ -41,6 +41,9 @@ pub fn default_path() -> PathBuf {
 #[derive(Default, Serialize, Deserialize)]
 struct Settings {
     language: Lang,
+    // Distinguish the last materialized list from a manual edit to desktop.keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    keymap_snapshot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     audio: Option<AudioSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -49,8 +52,12 @@ struct Settings {
     other: BTreeMap<String, Value>,
 }
 
+fn keymap_snapshot(keys: &Value) -> String {
+    format!("{:x}", Sha256::digest(keys.to_string().as_bytes()))
+}
+
 fn decode(text: &str) -> Result<Settings, String> {
-    let settings: Settings = serde_json::from_str(text).map_err(|e| {
+    let mut settings: Settings = serde_json::from_str(text).map_err(|e| {
         let reason = "Settings must be a JSON object with language set to 'en' or 'zh'";
         format!("{reason} ({e})")
     })?;
@@ -58,13 +65,26 @@ fn decode(text: &str) -> Result<Settings, String> {
         audio.validate()?;
     }
     settings.backups.unwrap_or_default().validate()?;
-    if let Some(desktop) = settings.other.get("desktop") {
+    if let Some(desktop) = settings.other.get_mut("desktop") {
         check_midi_bindings(desktop)?;
         if let Some(value) = desktop.get("keymaps") {
-            let maps: crate::model::keyboard::presets::Presets =
+            let mut maps: crate::model::keyboard::presets::Presets =
                 serde_json::from_value(value.clone())
                     .map_err(|e| format!("Invalid keymaps: {e}"))?;
             maps.validate()?;
+            // Re-evaluate unmodified defaults on upgrade. Explicitly empty
+            // lists and external edits always take precedence over defaults.
+            if let Some(keys) = desktop.get("keys")
+                && (keys.as_array().is_some_and(Vec::is_empty)
+                    || settings.keymap_snapshot.as_ref() != Some(&keymap_snapshot(keys)))
+            {
+                let rows = serde_json::from_value(keys.clone())
+                    .map_err(|e| format!("Invalid desktop.keys: {e}"))?;
+                maps.capture(&rows)?;
+                desktop["keymaps"] = json!(maps);
+            }
+            desktop["keys"] = json!(maps.current()?);
+            settings.keymap_snapshot = Some(keymap_snapshot(&desktop["keys"]));
         }
     }
     Ok(settings)
@@ -297,6 +317,9 @@ impl SettingsStore {
                 return Err("Expected a desktop settings object".into());
             }
             check_midi_bindings(&desktop)?;
+            settings.keymap_snapshot = desktop
+                .get("keymaps")
+                .map(|_| keymap_snapshot(&desktop["keys"]));
             settings.other.insert("desktop".into(), desktop);
         }
         if let Some(paths) = paths {

@@ -74,6 +74,42 @@ fn preview_switch_query_and_restart_preserve_the_desktop() {
 }
 
 #[test]
+fn upgrades_only_refresh_unmodified_defaults_and_preserve_manual_clears() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    change(&mut s, json!({"action":"save","preset":preset()})).unwrap();
+    change(&mut s, json!({"action":"switch","id":"mine"})).unwrap();
+    let mut rows = s.settings.desktop().unwrap()["keys"].clone();
+    rows[0]["key"] = json!("ctrl+w");
+    change(&mut s, json!({"action":"replace","keys":rows})).unwrap();
+    let path = s.settings.path().to_owned();
+    drop(s);
+    let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    // Simulate upgrading a definition while the derived list is still at v1.
+    let upstream = &mut doc["desktop"]["keymaps"]["custom"][0];
+    upstream["version"] = json!(2);
+    upstream["keys"][0]["key"] = json!("ctrl+l");
+    upstream["keys"][1]["key"] = json!("ctrl+r");
+    let mut update = upstream.clone();
+    fs::write(&path, doc.to_string()).unwrap();
+    let mut next = session(&dir);
+    let keys = &next.settings.desktop().unwrap()["keys"];
+    assert_eq!(keys[0]["key"], "ctrl+w");
+    assert_eq!(keys[1]["key"], "ctrl+r");
+    update["version"] = json!(3);
+    update["keys"][1]["key"] = json!("ctrl+t");
+    let check = call(&mut next, json!({"op":"get_keymaps","preset":update})).unwrap();
+    assert_eq!(check["preview"]["changed"], json!(["other"]));
+    drop(next);
+    doc["desktop"]["keys"] = json!([]);
+    fs::write(&path, doc.to_string()).unwrap();
+    let mut cleared = session(&dir);
+    assert_eq!(cleared.settings.desktop().unwrap()["keys"], json!([]));
+    change(&mut cleared, json!({"action":"save","preset":update})).unwrap();
+    assert_eq!(cleared.settings.desktop().unwrap()["keys"], json!([]));
+}
+
+#[test]
 fn stale_invalid_and_external_writes_leave_memory_and_disk_alone() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
