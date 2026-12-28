@@ -215,6 +215,8 @@ The [local settings API](guide.md) stores this object under `desktop.theme`. Rea
 
 ## Customize shortcuts
 
+See [shortcut presets](keymaps.md) to compare DAW layouts, save a personal copy or share selected overrides.
+
 1. Open **Settings → Keyboard & Layers** and search by name, command ID, key or condition. Choose **Add binding** or select an existing row and click **Duplicate binding**. See [Keyboard and layers](keyboard.md) for live playing and layer switches.
 2. Type a key sequence, or choose **Record**, press the keys and click **Use keys**. Esc cancels recording. Separate up to eight combinations with spaces. For `ctrl+k ctrl+s`, press Ctrl+K, then Ctrl+S. You can keep Ctrl down or release it between steps.
 3. Edit `when` to limit where the shortcut works. Expand **Context keys** for the available names. Use `!`, `&&`, `||`, parentheses, `==` and `!=`. For example, `panel == piano && notesSelected && !playing` requires selected piano-roll notes and stopped or paused playback. An empty condition adds no restriction. An invalid expression or unknown key such as `!terminalFoucs` shows an error and disables that binding.

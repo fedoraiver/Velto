@@ -4,6 +4,18 @@ English | [中文](keymaps.zh.md)
 
 A preset supplies the ordered base bindings. The desktop keeps its [named layers](keyboard.md), mouse gestures and extension preferences. The engine saves the active list in `desktop.keys` for dispatch and shortcut hints. It keeps the library and each preset’s local edits in `desktop.keymaps`. These changes leave the project revision and undo history alone.
 
+## Choose and edit a desktop preset
+
+Open **Settings → Keyboard & Layers → Shortcut presets**. The heading names the active preset. Choosing a different entry shows a preview. Search by key, command or source. Check the additions, removals and possible overlaps before choosing **Apply preset**. Different `when` expressions can intentionally share a key. Named performance layers and mouse gestures stay separate.
+
+- [FL Studio, Cubase and Ableton Live](keymaps/k02.md) include contextual switches and split commands.
+- [REAPER, Studio One and Pro Tools](keymaps/k03.md) use Windows layouts.
+- [Logic Pro and Bitwig Studio](keymaps/k04.md) include a Windows adaptation of Logic Pro for Mac.
+
+To use the FL Studio layout with a personal mixer key, choose **FL Studio**. If the drum layer shares its mixer key, leave **Keep conflicting layer shortcuts** off to use the mixer. Turn it on to keep the layer binding in contention. Apply, enter **My Studio** and choose **Save as**. Keep **Full copy instead of differences** off for a linked preset. In the default layer, find `velto.toggle_mixer`, record a new key and remove any unwanted binding. To recover a removed row, open **Restore bindings** and choose the row. **Reset this preset** discards all local overrides for the current preset.
+
+Choose **New empty preset** to start from scratch. **Copy preset JSON** copies the definition and your changes. A linked copy needs its base. A full copy can travel on its own. Paste it into **Import preset**, choose **Preview import** and apply after review. An ID already in use gets a new ID for the imported copy. Unknown actions stay unavailable until registered and authorized. If another client changes settings before a save, reload the current values and reapply the edit.
+
 ## Preview and import
 
 Use the CLI from the [guide](guide.md) to try the [Editing preset](../examples/keymaps/editing.json). Its stable binding IDs change New Project to a chord, remove Save Copy and bind a piano-roll chord to an optional action. Review the first five lines’ output before saving. Choose a new preset ID if you already have a preset with ID `editing`.
