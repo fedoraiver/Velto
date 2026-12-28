@@ -24,6 +24,7 @@ pub(super) struct Binding {
     mock: String,
     clip_address: String,
     plugin_instance: String,
+    plugin_format: velto_protocol::plugins::PluginFormat,
     param_id: u32,
     target: String,
     source: String,
@@ -95,10 +96,14 @@ impl Binding {
                     self.mock = parameter.into();
                     6
                 }
-                Target::Vst3 {
-                    instance, param_id, ..
+                Target::Plugin {
+                    format,
+                    instance,
+                    param_id,
+                    ..
                 } => {
                     self.plugin_instance = instance.into();
+                    self.plugin_format = format;
                     self.param_id = param_id;
                     8
                 }
@@ -117,7 +122,12 @@ impl Binding {
             4 => format!("midi:{t}:{ch}:pitch_bend"),
             5 => format!("midi:{t}:{ch}:channel_pressure"),
             7 => self.clip_address.clone(),
-            8 => format!("plugin:{}:vst3_{}", self.plugin_instance, self.param_id),
+            8 => format!(
+                "plugin:{}:{}_{}",
+                self.plugin_instance,
+                self.plugin_format.key(),
+                self.param_id
+            ),
             _ => format!("mock:{t}:{}", self.mock),
         }
     }
@@ -202,7 +212,7 @@ impl Binding {
             "Channel pressure",
             "Mock parameter",
             "Media clip",
-            "VST3 parameter",
+            "Plug-in parameter",
         ];
         ui.horizontal(|ui| {
             ComboBox::from_id_salt("track")
@@ -248,14 +258,23 @@ impl Binding {
                 self.plugin_instance = choices().next().cloned().unwrap_or_default();
             }
             ui.horizontal(|ui| {
-                ComboBox::from_id_salt("vst3-instance")
+                ComboBox::from_id_salt("plugin-instance")
                     .selected_text(&self.plugin_instance)
                     .show_ui(ui, |ui| {
                         for id in choices() {
                             ui.selectable_value(&mut self.plugin_instance, id.clone(), id);
                         }
                     });
-                ui.label("ParamID");
+                if let Some((_, _, _, device)) = project
+                    .plugin_devices()
+                    .find(|(_, _, _, d)| d.instance_id == self.plugin_instance)
+                {
+                    self.plugin_format = device.format;
+                }
+                ui.label(format!(
+                    "{} ID",
+                    self.plugin_format.key().to_ascii_uppercase()
+                ));
                 ui.add(DragValue::new(&mut self.param_id).range(0..=u32::MAX - 1));
             });
         } else if self.kind == 7 {

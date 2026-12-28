@@ -113,6 +113,10 @@ class Client {
     return this.#request("describe");
   }
 
+  listPlugins() {
+    return this.#request("list_plugins");
+  }
+
   listPluginDevices() {
     return this.#request("list_plugin_devices");
   }

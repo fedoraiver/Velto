@@ -225,7 +225,8 @@ pub enum Target<'a> {
         track: &'a str,
     },
     /// The project resolves the current track from the stable instance ID.
-    Vst3 {
+    Plugin {
+        format: crate::plugins::PluginFormat,
         track: &'a str,
         instance: &'a str,
         param_id: u32,
@@ -257,7 +258,12 @@ impl<'a> Target<'a> {
         let key = fields.next()?;
         let target = match (kind, key) {
             ("plugin", _) => {
-                let id = key.strip_prefix("vst3_")?;
+                let (prefix, id) = key.split_once('_')?;
+                let format = match prefix {
+                    "vst3" => crate::plugins::PluginFormat::Vst3,
+                    "clap" => crate::plugins::PluginFormat::Clap,
+                    _ => return None,
+                };
                 let param_id = id.parse::<u32>().ok()?;
                 if param_id == u32::MAX
                     || id.starts_with('+')
@@ -265,7 +271,8 @@ impl<'a> Target<'a> {
                 {
                     return None;
                 }
-                Self::Vst3 {
+                Self::Plugin {
+                    format,
                     track: "",
                     instance: track,
                     param_id,
@@ -301,7 +308,7 @@ impl<'a> Target<'a> {
     pub fn track(self) -> &'a str {
         match self {
             Self::Clip { track, .. }
-            | Self::Vst3 { track, .. }
+            | Self::Plugin { track, .. }
             | Self::Parameter { track, .. }
             | Self::Cc { track, .. }
             | Self::PitchBend { track, .. }
@@ -336,7 +343,7 @@ impl<'a> Target<'a> {
             Self::PitchBend { .. } => ("bend", -8192., 8191., 1.),
             Self::Velocity { .. } => ("velocity", 1., 127., 1.),
             Self::Mock { .. } => ("%", 0., 100., 0.),
-            Self::Vst3 { .. } => ("normalized", 0., 1., 0.),
+            Self::Plugin { .. } => ("normalized", 0., 1., 0.),
         };
         Domain {
             unit,
@@ -752,18 +759,22 @@ impl Curves {
 
 impl Project {
     pub fn curve_target<'a>(&'a self, address: &'a str) -> Result<Target<'a>, String> {
-        if let Some(Target::Vst3 {
-            instance, param_id, ..
+        if let Some(Target::Plugin {
+            format,
+            instance,
+            param_id,
+            ..
         }) = Target::parse(address)
         {
             let (track, _, _, device) = self
                 .plugin_devices()
                 .find(|(_, _, _, device)| device.instance_id == instance)
-                .ok_or_else(|| format!("Unknown VST3 curve instance '{instance}'."))?;
-            if device.format != crate::plugins::PluginFormat::Vst3 {
-                return Err("Expected a VST3 curve target.".into());
+                .ok_or_else(|| format!("Unknown plugin curve instance '{instance}'."))?;
+            if device.format != format {
+                return Err("Plugin curve format does not match its device.".into());
             }
-            return Ok(Target::Vst3 {
+            return Ok(Target::Plugin {
+                format,
                 track: &track.id,
                 instance,
                 param_id,

@@ -214,7 +214,7 @@ impl Dialog {
         if p.plugin_devices().any(|(_, _, _, d)| !d.bypassed) {
             ui.checkbox(
                 &mut self.request_plugin_hosts,
-                t("Request separate VST3 approval for each export"),
+                t("Request separate plug-in approval for each export"),
             );
         }
         ui.horizontal(|ui| {

@@ -1,33 +1,36 @@
-/choosing-a-vst3-host-for-velto:
-  en: d3808db07066f33f
-  zh: 91ac60617e629a30
-/choosing-a-vst3-host-for-velto/start-and-stop-a-native-chain:
-  en: c200575a6d536a28
-  zh: cb7ddbdd6c68d977
-/choosing-a-vst3-host-for-velto/route-auxiliary-buses-and-recover-a-failed-group:
-  en: ebb67e24373f9633
+/hosting-vst3-and-clap-in-velto:
+  en: d1a91c5dbd81246b
+  zh: b6924b90d323e66f
+/hosting-vst3-and-clap-in-velto/start-and-stop-a-native-chain:
+  en: 1950e14d6e02388a
+  zh: 44dbab3fa7bab98a
+/hosting-vst3-and-clap-in-velto/use-a-clap-device:
+  en: 16ab1e04f42d84b4
+  zh: 489baef31de3278c
+/hosting-vst3-and-clap-in-velto/route-auxiliary-buses-and-recover-a-failed-group:
+  en: 6f769b1d64a7607d
   zh: 8f93b27f51bd0807
-/choosing-a-vst3-host-for-velto/build-the-optional-bridge:
+/hosting-vst3-and-clap-in-velto/build-the-optional-bridge:
   en: bb84a4d4a5310333
   zh: 32e5a8d89a43f3e8
-/choosing-a-vst3-host-for-velto/why-block-boundaries-decide-the-choice:
+/hosting-vst3-and-clap-in-velto/why-block-boundaries-decide-the-choice:
   en: 1658f920b0ac4b0d
   zh: 07f72e52c480d745
-/choosing-a-vst3-host-for-velto/keep-the-native-interface-inside-the-worker:
+/hosting-vst3-and-clap-in-velto/keep-the-native-interface-inside-the-worker:
   en: fb5303f51f913e06
   zh: abdb7d842e2ca036
-/choosing-a-vst3-host-for-velto/separate-control-from-the-realtime-path:
+/hosting-vst3-and-clap-in-velto/separate-control-from-the-realtime-path:
   en: 79643d40976df865
   zh: e83dc728e3df2e14
-/choosing-a-vst3-host-for-velto/connect-identity-parameters-and-the-editor:
+/hosting-vst3-and-clap-in-velto/connect-identity-parameters-and-the-editor:
   en: b96ff7cb8a4701e2
   zh: 0a567fd95436f729
-/choosing-a-vst3-host-for-velto/align-time-routing-and-exports:
-  en: 83e84dee52a2eec6
-  zh: 807ae805c15ff679
-/choosing-a-vst3-host-for-velto/build-and-distribution:
+/hosting-vst3-and-clap-in-velto/align-time-routing-and-exports:
+  en: a44b5b9b6e7f5945
+  zh: aa881405bd558fb1
+/hosting-vst3-and-clap-in-velto/build-and-distribution:
   en: d9246ae9b31862ba
   zh: 588f3a097663b396
-/choosing-a-vst3-host-for-velto/reproduce-the-control-check:
+/hosting-vst3-and-clap-in-velto/reproduce-the-control-check:
   en: 8e515fb105d97829
   zh: db7f65519999da3f

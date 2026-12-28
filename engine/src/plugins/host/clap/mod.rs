@@ -1,0 +1,327 @@
+//! CLAP main-thread lifecycle in the same isolated worker as VST3.
+//! The rack owns the DLL until every instance and processing handle is gone.
+mod abi;
+mod process;
+mod state;
+
+use super::{Info, Param, shared::FRAMES};
+use crate::{plugin_state::Snapshot, plugins::clap::Module};
+use abi::*;
+pub(super) use process::Processor;
+use std::{
+    ffi::{CStr, c_char, c_void},
+    ptr::null,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+#[derive(Default)]
+struct Requests {
+    restart: AtomicBool,
+    callback: AtomicBool,
+}
+unsafe extern "C" fn extension(_: *const Host, _: *const c_char) -> *const c_void {
+    null()
+}
+unsafe extern "C" fn restart(host: *const Host) {
+    // SAFETY: the boxed host and request flags live through plugin.destroy.
+    unsafe {
+        (*(*host).data.cast::<Requests>())
+            .restart
+            .store(true, Ordering::Release);
+    }
+}
+unsafe extern "C" fn callback(host: *const Host) {
+    // SAFETY: host_data is the stable allocation owned by the instance.
+    unsafe {
+        (*(*host).data.cast::<Requests>())
+            .callback
+            .store(true, Ordering::Release);
+    }
+}
+unsafe extern "C" fn request_process(_: *const Host) {
+    // Every submitted fragment runs, including after CLAP_PROCESS_SLEEP.
+    // A plugin cannot start the transport or open a device.
+}
+
+#[derive(Clone)]
+struct Range {
+    id: u32,
+    min: f64,
+    max: f64,
+    stepped: bool,
+    automatable: bool,
+}
+
+pub(super) struct Instance {
+    handle: Handle,
+    _host: Box<Host>,
+    requests: Box<Requests>,
+    active: bool,
+    stage: usize,
+    instrument: bool,
+    params: Vec<Param>,
+    ranges: Vec<Range>,
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        // SAFETY: main thread, after joining the only processor thread.
+        unsafe {
+            let plugin = &*self.handle;
+            if self.active {
+                (plugin.deactivate.unwrap())(self.handle);
+            }
+            if let Some(destroy) = plugin.destroy {
+                destroy(self.handle);
+            }
+        }
+    }
+}
+
+impl Instance {
+    // SAFETY: T must be the interface corresponding to the static extension ID.
+    unsafe fn extension<T>(&self, id: &CStr) -> Option<&T> {
+        unsafe {
+            ((*self.handle).extension.unwrap())(self.handle, id.as_ptr())
+                .cast::<T>()
+                .as_ref()
+        }
+    }
+
+    pub(super) fn create(
+        module: &Module,
+        id: &str,
+        rate: u32,
+        stage: usize,
+        offline: bool,
+        state: Option<&Snapshot>,
+    ) -> Result<Self, String> {
+        let requests = Box::<Requests>::default();
+        let host = Box::new(Host {
+            version: [1, 2, 11],
+            data: (&raw const *requests).cast(),
+            name: c"Velto".as_ptr(),
+            vendor: c"Velto".as_ptr(),
+            url: c"https://github.com/fedoraiver/Velto".as_ptr(),
+            release: concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast(),
+            extension,
+            restart,
+            process: request_process,
+            callback,
+        });
+        // SAFETY: the owning rack retains the module and this instance retains
+        // both allocations past destroy. Creation and activation are main-thread.
+        unsafe {
+            let handle: Handle = module.create(id, (&raw const *host).cast())?.cast();
+            let plugin = &*handle;
+            let mut instance = Self {
+                handle,
+                _host: host,
+                requests,
+                active: false,
+                stage,
+                instrument: false,
+                params: vec![],
+                ranges: vec![],
+            };
+            if plugin.destroy.is_none()
+                || plugin.activate.is_none()
+                || plugin.deactivate.is_none()
+                || plugin.start.is_none()
+                || plugin.stop.is_none()
+                || plugin.process.is_none()
+                || plugin.extension.is_none()
+                || plugin.callback.is_none()
+                || plugin.reset.is_none()
+                || !module.matches(plugin.descriptor, id)
+            {
+                return Err("Invalid CLAP instance or mismatched descriptor".into());
+            }
+            if !(plugin.init.ok_or("Missing CLAP init")?)(handle) {
+                return Err("CLAP plugin initialization failed".into());
+            }
+            if let Some(render) = instance.extension::<Render>(c"clap.render") {
+                if (offline && (render.realtime_only)(handle))
+                    || !(render.set)(handle, i32::from(offline))
+                {
+                    return Err("CLAP plugin rejected the requested rendering mode".into());
+                }
+            } else if offline {
+                return Err("Offline CLAP processing requires explicit clap.render support".into());
+            }
+            if let Some(snapshot) = state {
+                instance.restore(snapshot)?;
+            }
+            instance.instrument = instance.check_ports()?;
+            if instance.instrument && stage != 0 {
+                return Err("A CLAP instrument must be the first processor".into());
+            }
+            instance.parameters()?;
+            if !(plugin.activate.unwrap())(handle, f64::from(rate), 1, FRAMES as u32) {
+                return Err("CLAP activation failed".into());
+            }
+            instance.active = true;
+            Ok(instance)
+        }
+    }
+
+    fn check_ports(&self) -> Result<bool, String> {
+        // SAFETY: only on the main thread while inactive. The plugin writes
+        // fixed-size port records, all borrowed strings stay inside this call.
+        unsafe {
+            let audio = self
+                .extension::<Ports<AudioPort>>(c"clap.audio-ports")
+                .ok_or("Missing CLAP audio ports")?;
+            let inputs = (audio.count)(self.handle, true);
+            if inputs > 1 || (audio.count)(self.handle, false) != 1 {
+                return Err(
+                    "CLAP requires one main stereo output and at most one stereo input".into(),
+                );
+            }
+            for input in [false, true] {
+                if input && inputs == 0 {
+                    continue;
+                }
+                let mut port: AudioPort = std::mem::zeroed();
+                if !(audio.get)(self.handle, 0, input, &mut port)
+                    || port.id == u32::MAX
+                    || port.flags & 1 == 0
+                    || port.channels != 2
+                    || (!port.kind.is_null() && CStr::from_ptr(port.kind) != c"stereo")
+                {
+                    return Err("Unsupported CLAP port. A main stereo pair is required".into());
+                }
+            }
+            let notes = self.extension::<Ports<NotePort>>(c"clap.note-ports");
+            let instrument = inputs == 0;
+            if notes.is_some_and(|n| (n.count)(self.handle, false) != 0)
+                || notes.map_or(0, |n| (n.count)(self.handle, true)) != u32::from(instrument)
+            {
+                return Err("CLAP effects require no note ports. Instruments require one note input and no note outputs".into());
+            }
+            if let Some(notes) = notes.filter(|_| instrument) {
+                let mut port: NotePort = std::mem::zeroed();
+                if !(notes.get)(self.handle, 0, true, &mut port)
+                    || port.id == u32::MAX
+                    || port.supported & 1 == 0
+                {
+                    return Err("CLAP instrument needs the CLAP note dialect".into());
+                }
+            }
+            Ok(instrument)
+        }
+    }
+
+    fn parameters(&mut self) -> Result<(), String> {
+        let mut params = vec![];
+        let mut ranges = vec![];
+        // SAFETY: main-thread extension calls copy each descriptor and startup
+        // value before activation. The processor never retains a plugin cookie.
+        unsafe {
+            let Some(api) = self.extension::<Params>(c"clap.params") else {
+                return Ok(());
+            };
+            let count = (api.count)(self.handle);
+            if count > 4096 {
+                return Err("CLAP parameter count exceeds 4096".into());
+            }
+            for i in 0..count {
+                let mut p: ParamInfo = std::mem::zeroed();
+                let mut value = 0.;
+                if !(api.info)(self.handle, i, &mut p)
+                    || p.id == u32::MAX
+                    || !(api.value)(self.handle, p.id, &mut value)
+                    || !(p.max - p.min).is_finite()
+                    || p.min >= p.max
+                    || !(p.min..=p.max).contains(&p.default)
+                    || !(p.min..=p.max).contains(&value)
+                {
+                    return Err(format!("Invalid CLAP parameter at index {i}"));
+                }
+                let stepped = p.flags & 1 != 0;
+                if stepped
+                    && (p.min.fract() != 0.
+                        || p.max.fract() != 0.
+                        || p.max - p.min > u32::MAX as f64)
+                {
+                    return Err("Unsupported stepped CLAP range".into());
+                }
+                let name = p.name.split(|&b| b == 0).next().unwrap();
+                let title = std::str::from_utf8(name)
+                    .map_err(|_| "Invalid CLAP parameter name")?
+                    .to_owned();
+                let declared_automatable = p.flags & (1 << 5) != 0;
+                let automatable = declared_automatable && p.flags & ((1 << 2) | (1 << 3)) == 0;
+                params.push(Param {
+                    id: p.id,
+                    title,
+                    declared_automatable,
+                    value: (value - p.min) / (p.max - p.min),
+                    steps: if stepped { (p.max - p.min) as u32 } else { 0 },
+                    automatable,
+                });
+                ranges.push(Range {
+                    id: p.id,
+                    min: p.min,
+                    max: p.max,
+                    stepped,
+                    automatable,
+                });
+            }
+        }
+        ranges.sort_unstable_by_key(|r| r.id);
+        if ranges.windows(2).any(|r| r[0].id == r[1].id) {
+            return Err("Duplicate CLAP parameter IDs".into());
+        }
+        self.params = params;
+        self.ranges = ranges;
+        Ok(())
+    }
+
+    pub(super) fn pump(&self) {
+        if self.requests.callback.swap(false, Ordering::AcqRel) {
+            // SAFETY: deferred to the worker's owning main thread.
+            unsafe {
+                ((*self.handle).callback.unwrap())(self.handle);
+            }
+        }
+    }
+
+    pub(super) fn inspect(&mut self) -> Result<Info, String> {
+        if self.requests.restart.load(Ordering::Acquire) {
+            return Err("CLAP configuration changed. Request a new launch.".into());
+        }
+        // SAFETY: active, on the main thread. The worker rejects changes
+        // to latency or tail after the initial handshake.
+        unsafe {
+            let frames = |name: &CStr| {
+                self.extension::<Frames>(name)
+                    .map_or(0, |api| (api.get)(self.handle))
+            };
+            let latency_frames = frames(c"clap.latency") as usize;
+            let tail = frames(c"clap.tail");
+            Ok(Info {
+                audio_inputs: u32::from(!self.instrument),
+                audio_outputs: 1,
+                instrument: self.instrument,
+                latency_frames,
+                tail_frames: if tail >= i32::MAX as u32 {
+                    u32::MAX
+                } else {
+                    tail
+                },
+                parameters: std::mem::take(&mut self.params),
+                ..Default::default()
+            })
+        }
+    }
+
+    pub(super) fn processor(&self) -> Processor {
+        Processor::new(
+            self.handle,
+            self.stage,
+            self.instrument,
+            self.ranges.clone(),
+        )
+    }
+}

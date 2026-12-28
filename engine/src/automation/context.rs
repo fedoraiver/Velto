@@ -143,7 +143,7 @@ impl Session {
         beat: Option<f64>,
     ) -> Outcome<Value> {
         if address.starts_with("plugin:") {
-            if let Some(crate::model::curves::Target::Vst3 { instance, .. }) =
+            if let Some(crate::model::curves::Target::Plugin { instance, .. }) =
                 crate::model::curves::Target::parse(address)
                 && let Some(row) = self
                     .hosts

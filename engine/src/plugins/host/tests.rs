@@ -60,6 +60,7 @@ fn silent_metadata_drives_only_the_addressed_stage_and_rejects_unknown_ids() {
         value: 0.125,
         steps: 0,
         automatable: false,
+        declared_automatable: false,
         title: "Wet".into(),
     };
     hosts.groups[0].worker.infos[1].parameters.push(param);
@@ -135,6 +136,7 @@ finish"
         error: None,
         duplicates: vec![],
         classes: vec![PluginClass {
+            plugin_id: String::new(),
             cid: CID.into(),
             name: "Fixture".into(),
             vendor: "Fixture".into(),
@@ -404,6 +406,65 @@ mod recovery {
     }
 
     #[test]
+    fn mixed_clap_group_preserves_checkpoint_across_failure_and_requires_new_consent() {
+        let (mut p, mut manager) = fixture();
+        let mut module = manager.catalog.modules[0].clone();
+        module.format = PluginFormat::Clap;
+        module.id = "clap".into();
+        p.tracks[0].inserts[1].device.as_mut().unwrap().format = module.format;
+        manager.catalog.modules.push(module);
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::new();
+        let mut hosts = Hosts::default();
+        let chain = hosts.resolve(&p, &index, &manager, "two", false).unwrap();
+        attempt(
+            &mut hosts,
+            &p,
+            &index,
+            &manager,
+            chain.clone(),
+            None,
+            true,
+            &dir,
+        );
+        let generation = hosts.groups[0].generation;
+        assert_eq!(
+            hosts.parameters(Some("two"))[0]["address"],
+            "plugin:two:clap_42"
+        );
+        assert!(hosts.editor("two", generation, "open").is_err());
+        hosts.groups[0].worker.map.fail();
+        assert!(hosts.poll(&p));
+        assert_eq!(hosts.list(5)["failed"][0]["restartable"], true);
+        assert_eq!(hosts.list(5)["failed"][0]["fallback"], "dry");
+        attempt(
+            &mut hosts,
+            &p,
+            &index,
+            &manager,
+            chain.clone(),
+            Some(generation),
+            false,
+            &dir,
+        );
+        assert!(!hosts.running("two"));
+        assert_eq!(hosts.failed.len(), 1);
+        attempt(
+            &mut hosts,
+            &p,
+            &index,
+            &manager,
+            chain,
+            Some(generation),
+            true,
+            &dir,
+        );
+        assert!(hosts.failed.is_empty());
+        assert_ne!(hosts.groups[0].generation, generation);
+        assert!(hosts.running("two"));
+    }
+
+    #[test]
     fn auxiliary_metadata_and_failed_delay_survive_denied_then_approved_restart() {
         let p = routed_project();
         let (_, mut manager) = fixture();
@@ -594,4 +655,53 @@ mod recovery {
         let initial = hosts.groups[0].worker.infos[0].initial.as_ref().unwrap();
         assert_eq!(initial.bytes.as_deref(), Some(&changed));
     }
+}
+
+#[test]
+fn clap_and_vst3_never_share_identity_curves_or_grants() {
+    let (mut p, mut manager) = fixture();
+    let index = Index::new();
+    let hosts = Hosts::default();
+    let old = hosts.resolve(&p, &index, &manager, "one", false).unwrap();
+    p.tracks[0].inserts[1].device.as_mut().unwrap().format = PluginFormat::Clap;
+    assert!(!old.current(&p, &index));
+    assert!(hosts.resolve(&p, &index, &manager, "two", false).is_err());
+    let mut clap = manager.catalog.modules[0].clone();
+    clap.format = PluginFormat::Clap;
+    clap.id = "other".into();
+    manager.catalog.modules.push(clap);
+    let chain = hosts.resolve(&p, &index, &manager, "two", false).unwrap();
+    assert_eq!(chain.devices[1].module_id, "other");
+    assert_ne!(chain.devices[0].plugin_id(), chain.devices[1].plugin_id());
+    assert_eq!(chain.devices.len(), 3);
+    assert_eq!(
+        p.curve_target("plugin:two:clap_42").unwrap().track(),
+        "keys"
+    );
+    for address in [
+        "plugin:one:clap_42",
+        "plugin:two:vst3_42",
+        "plugin:two:clap_042",
+        "plugin:two:clap_4294967295",
+        "plugin:two:clap_+3",
+    ] {
+        assert!(p.curve_target(address).is_err());
+    }
+    let state = Snapshot {
+        component: vec![0],
+        controller: None,
+    };
+    let wrong = Index::from([(
+        "two".into(),
+        StateRef::capture(&chain.devices[0].plugin_id(), 1, &state).unwrap(),
+    )]);
+    assert!(hosts.resolve(&p, &wrong, &manager, "two", false).is_err());
+    p.tracks[0].inserts[1]
+        .device
+        .as_mut()
+        .unwrap()
+        .class_id
+        .make_ascii_lowercase();
+    assert!(hosts.resolve(&p, &index, &manager, "two", true).is_err());
+    assert!(!hosts.busy() && hosts.groups.is_empty());
 }

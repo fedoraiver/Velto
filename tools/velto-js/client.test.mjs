@@ -276,6 +276,20 @@ test("structured plugin edits forward version, binding and stable IDs", async t 
   client.close();
 });
 
+test("plugin catalog reads preserve CLAP identity without scanning", async t => {
+  const { client, socket } = await socketFixture(t);
+  const page = client.listPlugins();
+  await Promise.resolve();
+  assert.deepEqual(socket.sent, [{ op: "list_plugins" }]);
+  const result = { busy: false, discovered: true, error: null, modules: [
+    { format: "clap", classes: [{ cid: "org.example.Fx", plugin_id: "clap_" + "0".repeat(64) }] }
+  ] };
+  socket.reply(JSON.stringify({ ok: true, result }));
+  assert.deepEqual(await page, result);
+  assert.equal(client.scanPlugin, undefined);
+  client.close();
+});
+
 test("host status is read-only and needs no desktop identity", async t => {
   const { client, socket } = await socketFixture(t);
   const page = client.listPluginHosts();

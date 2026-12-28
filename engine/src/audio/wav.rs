@@ -123,7 +123,7 @@ pub(crate) fn write_hosted(
         project = plan.project.clone();
         hosted = Some(plan);
     } else if !offline::required(&project, &offline::routing(&project, job)?)?.is_empty() {
-        return Err("Missing separate VST3 export approval".into());
+        return Err("Missing separate plugin export approval".into());
     }
     let routing = if let Some(id) = &job.source {
         isolate(&mut project, id, job.through_master)?

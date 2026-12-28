@@ -19,12 +19,14 @@ impl Clock {
         let p = &self.project;
         let beat = p.beat_at_frame(frame, self.rate);
         let (numerator, denominator) = p.meter_at(beat);
+        let (bar, _) = p.bar_position(beat);
         Context {
             project: frame as i64,
             playing: playing.into(),
             tempo: p.tempo_at(beat),
             quarter: p.quarter_at(beat),
-            bar: p.quarter_at(p.bar_start(p.bar_position(beat).0)),
+            bar: p.quarter_at(p.bar_start(bar)),
+            bar_number: bar.saturating_sub(1) as i32,
             numerator,
             denominator,
         }

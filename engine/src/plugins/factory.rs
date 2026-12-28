@@ -71,6 +71,7 @@ unsafe fn classes(ptr: *mut Factory, vt: &VTable) -> Result<Scan, String> {
             }
             if string(&item.category) == PROCESSOR {
                 let class = PluginClass {
+                    plugin_id: String::new(),
                     cid: cid(item.cid),
                     name: string(&item.name),
                     vendor: string(&info.vendor),

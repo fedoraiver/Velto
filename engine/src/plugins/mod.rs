@@ -207,6 +207,7 @@ impl Manager {
             for module in view.modules.iter_mut().filter(|m| m.source == source) {
                 module.classes.retain_mut(|class| {
                     if seen.insert((module.format, class.cid.clone())) {
+                        class.plugin_id = module.format.plugin_id(&class.cid);
                         true
                     } else {
                         module.duplicates.push(class.cid.clone());

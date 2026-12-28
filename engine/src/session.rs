@@ -670,7 +670,7 @@ impl Session {
                 if batch.request_plugin_hosts && !matches!(client, "cli" | "gui") {
                     return Err((
                         "denied",
-                        "Only a local GUI or CLI can request VST3 export prompts.".into(),
+                        "Only a local GUI or CLI can request plugin export prompts.".into(),
                     ));
                 }
                 return self.queue_exports(batch);
@@ -694,7 +694,7 @@ impl Session {
                 if self.export.needs_hosts(job) && !matches!(client, "cli" | "gui") {
                     return Err((
                         "denied",
-                        "Retry VST3 exports from a local GUI or CLI.".into(),
+                        "Retry plugin exports from a local GUI or CLI.".into(),
                     ));
                 }
                 return self.retry_export(job, path, priority);

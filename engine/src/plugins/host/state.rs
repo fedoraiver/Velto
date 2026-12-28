@@ -18,7 +18,7 @@ impl Chain {
             .map(|s| s.component.len() + s.controller.as_ref().map_or(0, |k| k.len()))
             .sum();
         if bytes > 256 * 1024 * 1024 {
-            return Err("VST3 chain snapshots exceed 256 MiB".into());
+            return Err("Plugin chain snapshots exceed 256 MiB".into());
         }
         Ok(())
     }
@@ -43,35 +43,76 @@ impl Hosts {
             .iter_mut()
             .find(|g| g.worker.gesture.is_some())?;
         let gesture = g.worker.gesture.take()?;
-        let capture = (|| {
-            if !g.ready() || !g.chain.current(project, current) {
-                return Err("Stale VST3 gesture".into());
-            }
-            let d = g
-                .chain
-                .devices
-                .get_mut(gesture.index)
-                .ok_or("Unknown VST3 slot")?;
-            let state = gesture.state.ok_or("Missing VST3 snapshot")?;
-            if d.instance != gesture.instance
-                || d.state != gesture.before
-                || gesture.after.plugin != format!("vst3_{}", d.class_id)
-                || gesture.after.version != 1
-                || StateRef::capture(&gesture.after.plugin, 1, &state)? != gesture.after
-                || (d.state.as_ref().is_some_and(|s| s.controller.is_some())
-                    && state.controller.is_none())
-            {
-                return Err("VST3 gesture identity, version or readback mismatch".into());
-            }
-            d.state = Some(gesture.after.clone());
-            g.chain.check_size()?;
-            Ok(Capture {
-                instance: gesture.instance,
-                reference: gesture.after,
-                state,
-            })
-        })();
+        let capture = Self::reserve(g, gesture, project, current, super::PluginFormat::Vst3);
         Some((g.generation, capture))
+    }
+
+    fn reserve(
+        g: &mut super::Group,
+        gesture: super::Gesture,
+        project: &Project,
+        current: &Index,
+        format: super::PluginFormat,
+    ) -> Result<Capture, String> {
+        if !g.ready() || !g.chain.current(project, current) {
+            return Err("Stale plugin gesture".into());
+        }
+        let d = g
+            .chain
+            .devices
+            .get_mut(gesture.index)
+            .ok_or("Unknown plugin slot")?;
+        let state = gesture.state.ok_or("Missing plugin snapshot")?;
+        if d.instance != gesture.instance
+            || d.state != gesture.before
+            || d.format != format
+            || !d.state_matches(&gesture.after)
+            || StateRef::capture(&gesture.after.plugin, 1, &state)? != gesture.after
+            || (d.state.as_ref().is_some_and(|s| s.controller.is_some())
+                && state.controller.is_none())
+        {
+            return Err("Plugin gesture identity, version or readback mismatch".into());
+        }
+        d.state = Some(gesture.after.clone());
+        g.chain.check_size()?;
+        Ok(Capture {
+            instance: gesture.instance,
+            reference: gesture.after,
+            state,
+        })
+    }
+
+    pub(crate) fn capture_state(
+        &mut self,
+        project: &Project,
+        current: &Index,
+        instance: &str,
+        generation: u64,
+    ) -> Result<Capture, String> {
+        let g = self
+            .groups
+            .iter_mut()
+            .find(|g| g.generation == generation && g.ready() && g.chain.current(project, current))
+            .ok_or("Unknown or stale host generation")?;
+        let index = g
+            .chain
+            .devices
+            .iter()
+            .position(|d| d.instance == instance && d.format == super::PluginFormat::Clap)
+            .ok_or("Explicit capture requires a running CLAP instance")?;
+        if !g.worker.infos[index].history {
+            return Err("CLAP state is unavailable".into());
+        }
+        if !g.worker.ready_to_capture()? {
+            return Err("Wait for the pending editor change".into());
+        }
+        let capture = g.worker.capture(index).and_then(|gesture| {
+            Self::reserve(g, gesture, project, current, super::PluginFormat::Clap)
+        });
+        if let Err(e) = &capture {
+            self.retire_states(&[generation], current, e.clone());
+        }
+        capture
     }
 
     /// Called after staging resources and before replacing the project.
@@ -138,6 +179,7 @@ impl Hosts {
             .filter_map(|(position, slot)| {
                 let device = slot.device.as_ref()?;
                 Some(super::Device {
+                    format: device.format,
                     buses: Default::default(),
                     instance: device.instance_id.clone(),
                     class_id: device.class_id.clone(),

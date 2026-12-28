@@ -203,7 +203,7 @@ impl Session {
         self.check_plugin_revision(self.doc.revision)?;
         if let Some(old) = self.plugins.index.get(instance) {
             if old.version != reference.version || old.plugin != reference.plugin {
-                return Err(invalid("Incompatible VST3 state version."));
+                return Err(invalid("Incompatible plugin state version."));
             }
             if self
                 .plugins

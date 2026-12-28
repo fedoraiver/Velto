@@ -44,7 +44,7 @@ impl<'a> Compiler<'a> {
                 continue;
             };
             // Instance addressing and execution grants belong to the host plan.
-            if matches!(target, Target::Vst3 { .. }) {
+            if matches!(target, Target::Plugin { .. }) {
                 continue;
             }
             let t = tracks.entry(target.track()).or_default();

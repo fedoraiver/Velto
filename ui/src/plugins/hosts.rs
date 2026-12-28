@@ -9,12 +9,14 @@ struct Group {
     generation: u64,
     failure: Option<&'static str>,
     restartable: bool,
+    capture: bool,
     buses: Option<(usize, usize)>,
 }
 
 #[derive(Default)]
 pub(super) struct Hosts {
     available: Option<bool>,
+    formats: Value,
     busy: bool,
     error: Option<String>,
     groups: HashMap<String, Group>,
@@ -35,6 +37,7 @@ impl Hosts {
                             generation,
                             failure: None,
                             restartable: false,
+                            capture: false,
                             buses: None,
                         },
                     );
@@ -55,6 +58,7 @@ impl Hosts {
             self.request_error = None;
         }
         self.available = result["available"].as_bool();
+        self.formats = result["formats"].clone();
         self.busy = result["busy"] != false;
         self.error = result["error"].as_str().map(str::to_owned);
         self.groups.clear();
@@ -81,6 +85,7 @@ impl Hosts {
                                 generation,
                                 failure,
                                 restartable: host["restartable"] == true,
+                                capture: row["state_history"] == "explicit_capture",
                                 buses: row["audio_inputs"]
                                     .as_u64()
                                     .zip(row["audio_outputs"].as_u64())
@@ -123,6 +128,7 @@ impl Hosts {
             generation,
             failure,
             restartable,
+            capture,
             buses,
         }) = self.groups.get(instance)
         {
@@ -142,6 +148,10 @@ impl Hosts {
                         }
                     } else {
                         ui.weak(t("Host running"));
+                        if capture && ui.add_enabled(!self.busy,Button::new(t("Save plug-in state")).small()).clicked() {
+                            return Some(json!({"op":"control_plugin_host","action":"save_state",
+                                "revision":revision,"instance":instance,"generation":generation}));
+                        }
                         if let Some((inputs, outputs)) = buses {
                             ui.weak(format!("{}  {inputs} / {outputs}", t("Stereo inputs / outputs")));
                         }
@@ -163,7 +173,12 @@ impl Hosts {
             return None;
         }
         let mut request = None;
-        let enabled = self.available == Some(true) && !self.busy && row["bypassed"] == false;
+        let format = row["format"].as_str().unwrap_or("vst3");
+        let available = self.formats[format].as_bool().or(self.available);
+        if self.available == Some(true) && available == Some(false) && format == "vst3" {
+            ui.weak(t("VST3 host unavailable. Check the Windows x64 bridge."));
+        }
+        let enabled = available == Some(true) && !self.busy && row["bypassed"] == false;
         ui.push_id(("start", revision), |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (label, isolated, hint) in [

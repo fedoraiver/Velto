@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 #[serde(rename_all = "snake_case")]
 pub enum PluginHostAction {
     Start,
+    SaveState,
     Restart,
     Stop,
 }
@@ -162,7 +163,7 @@ pub enum Command {
         pan: Option<f32>,
     },
     #[schemars(
-        description = "Read a track, send, media clip or bound plugin address from query entity parameters. Track, clip and hosted VST3 automation accept a zero-based project beat. A hosted parameter without a beat reports the normalized value at host startup. No audio or project changes."
+        description = "Read a track, send, media clip or bound plugin address from query entity parameters. Track, clip and hosted plugin automation accept a zero-based project beat. A hosted parameter without a beat reports the normalized value at host startup. No audio or project changes."
     )]
     GetParameter { address: String, beat: Option<f64> },
     #[schemars(
@@ -196,7 +197,7 @@ pub enum Command {
         changes: Vec<crate::model::curves::CurveChange>,
     },
     #[schemars(
-        description = "Read a native curve value and its domain at a project beat. Use track:ID:gain or pan, midi:ID:CHANNEL:cc:NUMBER, midi:ID:CHANNEL:pitch_bend or channel_pressure, plugin:INSTANCE:vst3_PARAMID (normalized), or mock:ID:PARAMETER (%). For track:ID:velocity supply an occurrence note_id instead of beat. For note-specific MIDI or mock expression supply both note_id and beat. No playback."
+        description = "Read a native curve value and its domain at a project beat. Use track:ID:gain or pan, midi:ID:CHANNEL:cc:NUMBER, midi:ID:CHANNEL:pitch_bend or channel_pressure, plugin:INSTANCE:vst3_PARAMID or plugin:INSTANCE:clap_PARAMID (normalized), or mock:ID:PARAMETER (%). For track:ID:velocity supply an occurrence note_id instead of beat. For note-specific MIDI or mock expression supply both note_id and beat. No playback."
     )]
     SampleCurve(CurveQuery),
     #[schemars(
@@ -279,7 +280,7 @@ pub enum Command {
         master_gain: Option<f32>,
     },
     #[schemars(
-        description = "Queue the whole mix as a new stereo 48 kHz 16-bit WAV. Follow the returned job ID in status.exports. Required VST3 devices need queue_exports with a separate local prompt."
+        description = "Queue the whole mix as a new stereo 48 kHz 16-bit WAV. Follow the returned job ID in status.exports. Required plugin devices need queue_exports with a separate local prompt."
     )]
     ExportWav { path: String },
     #[schemars(
@@ -306,7 +307,7 @@ pub enum Command {
     )]
     CancelExport { job: u64 },
     #[schemars(
-        description = "Requeue a failed or cancelled export with its original ID, snapshot, format and bit depth. Optionally change its path (relative to the original project, same format) or priority. VST3 attempts require a local GUI or CLI and fresh approval. Consolidation requires a fresh request. No undo."
+        description = "Requeue a failed or cancelled export with its original ID, snapshot, format and bit depth. Optionally change its path (relative to the original project, same format) or priority. Plugin attempts require a local GUI or CLI and fresh approval. Consolidation requires a fresh request. No undo."
     )]
     RetryExport {
         job: u64,
@@ -384,11 +385,11 @@ pub enum Command {
     )]
     ListPluginDevices {},
     #[schemars(
-        description = "Read VST3 audio_inputs and audio_outputs (including main), state_history and state_version, native and pipeline latency, tail_frames (4294967295 means infinite), parameter IDs and startup values, misses and failed generations. No loading, file scan or editor access."
+        description = "Read VST3 and CLAP formats, audio_inputs and audio_outputs (including main), state_history and state_version, native and pipeline latency, tail_frames (4294967295 means infinite), parameter IDs and startup values, misses and failed generations. No loading, file scan or editor access."
     )]
     ListPluginHosts {},
     #[schemars(
-        description = "Start a Windows x64 VST3 chain, restart a failed generation with its original devices and verified state, or stop a group. Each launch needs fresh local confirmation. Poll list_plugin_hosts until busy is false. No project or history changes. Local GUI and CLI requests only."
+        description = "Start a Windows x64 VST3 or CLAP chain, restart a failed generation with its original devices and verified state, or stop a group. Each launch needs fresh local confirmation. Poll list_plugin_hosts until busy is false. Only save_state edits the project. It captures a running CLAP instance with state_history explicit_capture in one undo step when changed. Local GUI and CLI requests only."
     )]
     ControlPluginHost {
         revision: u64,
@@ -399,7 +400,7 @@ pub enum Command {
         #[schemars(description = "Start only this instance instead of its contiguous chain.")]
         isolated: bool,
         #[schemars(
-            description = "Required failed generation for restart. Optional guard for stop."
+            description = "Required failed generation for restart or current generation for save_state. Optional guard for stop."
         )]
         generation: Option<u64>,
     },
@@ -860,7 +861,7 @@ pub struct ExportBatch {
     pub revision: u64,
     #[serde(default)]
     #[schemars(
-        description = "Request fresh local VST3 approval for each required offline chain and output. GUI or CLI only. Defaults to false. Never reuses live workers or grants permission."
+        description = "Request fresh local plugin approval for each required offline chain and output. GUI or CLI only. Defaults to false. Never reuses live workers or grants permission."
     )]
     pub request_plugin_hosts: bool,
     #[serde(default)]

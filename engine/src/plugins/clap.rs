@@ -142,6 +142,7 @@ impl Module {
                     .as_ref()
                     .ok_or("Missing CLAP descriptor")?;
                 let class = PluginClass {
+                    plugin_id: String::new(),
                     cid: string(d.id)?,
                     name: string(d.name)?,
                     vendor: string(d.vendor)?,
@@ -160,6 +161,35 @@ impl Module {
                 classes,
                 discardable: false,
             })
+        }
+    }
+}
+
+#[cfg(not(test))]
+impl Module {
+    // SAFETY: the host must outlive destroy and the module must be held by
+    // the worker until every instance from this factory has been destroyed.
+    pub(super) unsafe fn create(
+        &self,
+        id: &str,
+        host: *const c_void,
+    ) -> Result<*const c_void, String> {
+        let id = CString::new(id).map_err(|e| e.to_string())?;
+        let instance =
+            unsafe { ((*self.factory).create.unwrap())(self.factory, host, id.as_ptr()) };
+        if instance.is_null() {
+            return Err("CLAP factory refused the selected descriptor".into());
+        }
+        Ok(instance)
+    }
+
+    pub(super) unsafe fn matches(&self, descriptor: *const c_void, id: &str) -> bool {
+        // SAFETY: the newly created instance owns this descriptor.
+        unsafe {
+            descriptor
+                .cast::<Descriptor>()
+                .as_ref()
+                .is_some_and(|d| d.version[0] == 1 && string(d.id).is_ok_and(|value| value == id))
         }
     }
 }

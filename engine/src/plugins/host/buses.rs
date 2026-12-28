@@ -46,7 +46,7 @@ impl Buses {
             || (self.outputs >> outputs) != 0
         {
             return Err(format!(
-                "VST3 '{instance}' has {inputs} stereo inputs and {outputs} stereo outputs including main. The requested bus is unavailable."
+                "Plugin '{instance}' has {inputs} stereo inputs and {outputs} stereo outputs including main. The requested bus is unavailable."
             ));
         }
         Ok(())
@@ -102,7 +102,7 @@ impl Hosts {
         self.failed.retain(|f| f.chain.wired(&buses));
         if before != self.groups.len() + self.failed.len() {
             self.error =
-                Some("VST3 bus connections changed. Start the affected devices again.".into());
+                Some("Plugin bus connections changed. Start the affected devices again.".into());
         }
     }
 }

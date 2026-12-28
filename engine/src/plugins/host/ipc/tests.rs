@@ -4,6 +4,7 @@ use crate::plugins::host::{Chain, Group, Hosts};
 
 fn device(id: &str) -> Device {
     Device {
+        format: crate::model::plugins::PluginFormat::Vst3,
         buses: Default::default(),
         instance: id.into(),
         class_id: "0123456789ABCDEF0123456789ABCDEF".into(),
@@ -203,6 +204,34 @@ fn reject_invalid_frame_lengths_and_snapshot_bytes_before_loading() {
         state
     );
     assert!(read_snapshot(&mut &[1, 2, 4][..], &reference).is_err());
+}
+
+#[test]
+fn clap_rejects_foreign_checkpoints_editors_and_extra_ports() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = device("fx");
+    d.format = crate::model::plugins::PluginFormat::Clap;
+    d.class_id = "org.example.fx".into();
+    let store = Store::beside(&dir.path().join("silent.velto"));
+    let mut worker = Worker::start(7, 48000, &[d], store).unwrap();
+    assert!(worker.wait().unwrap());
+    let mut info = worker.infos.remove(0);
+    let mut wrong = info.clone();
+    wrong.initial.as_mut().unwrap().reference.plugin = device("fx").plugin_id();
+    let mut editor = info.clone();
+    editor.editor_open = true;
+    info.audio_outputs = 2;
+    worker.send(Call::Idle(None), DEADLINE).unwrap();
+    for invalid in [wrong, editor, info] {
+        let reply = Ok(Response {
+            infos: vec![invalid],
+            accepted: true,
+            gesture: None,
+        });
+        assert!(worker.accept((worker.token.clone(), reply)).is_err());
+    }
+    assert!(worker.infos.is_empty());
+    assert_eq!(worker.approved_views, [false]);
 }
 
 #[test]

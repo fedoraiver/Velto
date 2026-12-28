@@ -17,9 +17,7 @@ impl Fallback {
                             .as_ref()
                             .filter(|c| c.bytes.is_some())
                             .map(|c| &c.reference))
-                        .is_some_and(|s| {
-                            s.plugin == format!("vst3_{}", d.class_id) && s.version == 1
-                        })
+                        .is_some_and(|s| d.state_matches(s))
                 })
     }
 
@@ -44,7 +42,7 @@ impl Fallback {
                             != initial.as_ref().map(|c| &c.reference)
                 })
         {
-            return Err("VST3 restart layout or checkpoint readback mismatch".into());
+            return Err("Plugin restart layout or checkpoint readback mismatch".into());
         }
         Ok(())
     }
@@ -69,9 +67,9 @@ impl Hosts {
         };
         let f = failed
             .filter(|f| f.generation == generation && !isolated)
-            .ok_or("Unknown or stale failed VST3 generation")?;
+            .ok_or("Unknown or stale failed plugin generation")?;
         if !f.chain.current(p, states) || !f.has_checkpoint() {
-            return Err("No current verified VST3 checkpoint for this group".into());
+            return Err("No current verified plugin checkpoint for this group".into());
         }
         // Re-resolve exactly the original membership even if a neighbouring
         // worker was stopped or another slot was appended after the fault.
@@ -80,7 +78,7 @@ impl Hosts {
             if resolved.track != f.chain.track
                 || resolved.devices.as_slice() != std::slice::from_ref(device)
             {
-                return Err("VST3 module, fingerprint, placement or checkpoint changed".into());
+                return Err("Plugin module, fingerprint, placement or checkpoint changed".into());
             }
         }
         f.chain.check_size()?;

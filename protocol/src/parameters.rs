@@ -65,6 +65,7 @@ impl ParameterValue {
 pub enum Provider {
     Track,
     Vst3,
+    Clap,
     VendorApi,
     MidiCc,
     Macro,

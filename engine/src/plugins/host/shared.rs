@@ -43,7 +43,11 @@ pub(crate) struct Context {
     pub numerator: u32,
     pub denominator: u32,
     pub playing: u32,
+    // IPC 6 uses the four trailing alignment bytes ignored by VST3 ABI 5.
+    pub bar_number: i32,
 }
+const _: () =
+    assert!(size_of::<Context>() == 48 && std::mem::offset_of!(Context, bar_number) == 44);
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
@@ -195,7 +199,7 @@ impl Mapping {
                 );
                 if !h.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
                     CloseHandle(h);
-                    return Err("Duplicate VST3 mapping".into());
+                    return Err("Duplicate plugin mapping".into());
                 }
                 h
             } else {
@@ -208,7 +212,7 @@ impl Mapping {
             let section = OwnedHandle::from_raw_handle(handle);
             let view = MapViewOfFile(handle, FILE_MAP_WRITE, 0, 0, size);
             let ptr = std::ptr::NonNull::new(view.Value.cast::<Shared>())
-                .ok_or("Cannot map VST3 buffers")?;
+                .ok_or("Cannot map plugin buffers")?;
             if create {
                 std::ptr::write_bytes(ptr.as_ptr(), 0, 1)
             }
@@ -230,7 +234,7 @@ impl Mapping {
             self.ptr.as_ref()
         }
         #[cfg(not(all(windows, target_arch = "x86_64")))]
-        unreachable!("VST3 mappings require Windows x64")
+        unreachable!("Plugin mappings require Windows x64")
     }
 
     pub(super) fn healthy(&self) -> bool {

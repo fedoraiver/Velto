@@ -144,6 +144,7 @@ fn parse(mut bytes: Vec<u8>) -> Result<Vec<PluginClass>, String> {
             continue;
         }
         let class = PluginClass {
+            plugin_id: String::new(),
             cid: item["CID"]
                 .as_str()
                 .ok_or_else(invalid)?
