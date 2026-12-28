@@ -162,6 +162,12 @@ fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
     #[cfg(all(windows, target_arch = "x86_64"))]
     if args.len() == 1
+        && env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--vst3-host"))
+    {
+        return plugins::host::child();
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if args.len() == 1
         && env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--vst3-probe"))
     {
         return plugins::probe_child();

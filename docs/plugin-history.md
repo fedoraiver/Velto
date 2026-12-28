@@ -6,7 +6,7 @@ Moving a clip, editing an offline plugin and changing track gain share one undo 
 
 ## Devices in the Inspector
 
-Select a track, then open **Inspector → Plug-in devices → Add plug-in**. Choose a processor from **Settings → Plug-ins** discovery results, enter a 32-digit hexadecimal class ID for an offline placeholder, or place an existing state with a known class. Opening the list never starts discovery, scans a module, loads code or opens an editor. Native execution and editor approval are separate and both remain unavailable in this phase.
+Select a track, then open **Inspector → Plug-in devices → Add plug-in**. Choose a processor from **Settings → Plug-ins** discovery results, enter a 32-digit hexadecimal class ID for an offline placeholder, or place an existing state with a known class. Opening the list never starts discovery, scans a module, loads code or opens an editor. [Native execution](plugin-host.md) and editor access require separate approval. Only a running host sets `load_authorized` for its instances.
 
 The following top-level line places instance `fx` in insert `input` on track `keys`. Declare `insert input 0` inside that track. The last two fields are the module SHA-256 fingerprint (or `-` for unpinned) and `on` or `bypass`. A separate optional `plugin_state` with the same instance ID stores the two streams. A new device without a snapshot has no state version yet.
 

@@ -32,12 +32,17 @@ impl Session {
 
     pub(super) fn ensure_input(&mut self) -> Outcome<()> {
         if self.audio.is_none() {
-            let project = self.project()?;
+            let project = self
+                .doc
+                .project
+                .as_ref()
+                .ok_or_else(|| invalid("Fix the source before using this project."))?;
             let opened =
                 self.provider
                     .output(&self.state.devices.settings)
                     .and_then(|mut audio| {
-                        audio.update(project, &self.state)?;
+                        self.hosts.reconcile_rate(audio.sample_rate());
+                        audio.update_hosted(project, &self.state, &self.hosts)?;
                         Ok(audio)
                     });
             self.audio = Some(opened.map_err(|message| {

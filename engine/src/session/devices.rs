@@ -57,6 +57,9 @@ impl Session {
         }
         self.close_devices();
         self.state.devices.settings = self.settings.audio().cloned().unwrap_or_default();
+        if let Some(rate) = self.state.devices.settings.sample_rate {
+            self.hosts.reconcile_rate(rate);
+        }
         self.state.devices.input_error = None;
         self.state.audio_error = None;
     }

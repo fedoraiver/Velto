@@ -22,6 +22,8 @@ mod midi_input;
 pub(crate) mod midi_ports;
 #[path = "session/plugin_history.rs"]
 pub(crate) mod plugin_history;
+#[path = "session/plugin_host.rs"]
+mod plugin_host;
 #[path = "session/recording.rs"]
 mod recording;
 #[path = "session/resources.rs"]
@@ -81,6 +83,7 @@ enum Change {
 
 pub struct Session {
     pub(crate) discovery: crate::plugins::Manager,
+    hosts: crate::plugins::host::Hosts,
     settings: SettingsStore,
     backups: backups::Scheduler,
     purge_preview: Option<resources::Preview>,
@@ -117,6 +120,7 @@ impl Session {
             .as_micros() as u64;
         let mut session = Self {
             discovery: Default::default(),
+            hosts: Default::default(),
             settings,
             backups: Default::default(),
             purge_preview: None,
@@ -156,6 +160,7 @@ impl Session {
     }
     pub fn poll(&mut self) {
         self.discovery.poll();
+        self.poll_hosts();
         self.poll_exports();
         self.poll_midi_ports();
         self.settings.poll();
@@ -183,6 +188,7 @@ impl Session {
     }
     fn external(&mut self, update: Result<String, String>) {
         self.abort_take("The project changed during recording.");
+        self.hosts.clear();
         self.recordings.clear();
         self.undo.clear();
         self.redo.clear();
@@ -217,6 +223,8 @@ impl Session {
     }
     fn install(&mut self, p: Project) {
         self.abort_take("The project changed during recording.");
+        self.hosts
+            .reconcile(&p, &self.plugins.index, self.doc.revision);
         self.recordings.clear();
         if let Some(track) = &self.state.devices.armed_track
             && !p.tracks.iter().any(|t| t.id == *track)
@@ -626,6 +634,18 @@ impl Session {
             }
             ListPlugins {} => return Ok(self.discovery.list()),
             ListPluginDevices {} => return self.list_plugin_devices(),
+            ListPluginHosts {} => return Ok(self.hosts.list(current)),
+            ControlPluginHost {
+                revision,
+                action,
+                instance,
+                isolated,
+                generation,
+            } => {
+                return self.control_plugin_host(
+                    client, revision, action, &instance, isolated, generation,
+                );
+            }
             EditPluginDevice(edit) => return self.edit_plugin_device(edit, false),
             DiscoverPlugins {} => return self.discovery.start(None, client, &self.settings),
             ScanPlugin { id, fingerprint } => {

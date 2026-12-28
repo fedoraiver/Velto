@@ -94,7 +94,7 @@ impl Session {
                 "bypassed":device.bypassed,"plugin_id":state.map(|s|s.plugin.clone()).unwrap_or_else(||device.plugin_id()),
                 "state_version":state.map(|s|s.version),"preset":resource,
                 "status":self.discovery.processor_status(&device.class_id,device.fingerprint.as_deref()),
-                "bound":self.plugins.active.contains_key(id), "load_authorized":false, "gui_authorized":false})
+                "bound":self.plugins.active.contains_key(id), "load_authorized":self.hosts.running(id), "gui_authorized":false})
         }).collect()
     }
 

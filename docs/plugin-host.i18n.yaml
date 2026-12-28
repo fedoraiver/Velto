@@ -1,6 +1,12 @@
 /choosing-a-vst3-host-for-velto:
-  en: a5193e367133373f
-  zh: c5896d4a61218014
+  en: 2b76e223e11585da
+  zh: c3185e4b4a838b66
+/choosing-a-vst3-host-for-velto/start-and-stop-a-native-chain:
+  en: 9cd131475e66e885
+  zh: 27a97e769c296123
+/choosing-a-vst3-host-for-velto/build-the-optional-bridge:
+  en: bb84a4d4a5310333
+  zh: 32e5a8d89a43f3e8
 /choosing-a-vst3-host-for-velto/why-block-boundaries-decide-the-choice:
   en: 1658f920b0ac4b0d
   zh: 07f72e52c480d745
@@ -20,5 +26,5 @@
   en: d9246ae9b31862ba
   zh: 588f3a097663b396
 /choosing-a-vst3-host-for-velto/reproduce-the-control-check:
-  en: 79a1b1604878da5d
-  zh: 2641c35b57bcb837
+  en: 8e515fb105d97829
+  zh: db7f65519999da3f

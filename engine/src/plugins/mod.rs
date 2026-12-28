@@ -1,5 +1,6 @@
 //! Windows VST3 discovery is opt-in and independent of project, script and layout state.
 mod discovery;
+pub(crate) mod host;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows;
 #[cfg(all(windows, target_arch = "x86_64"))]

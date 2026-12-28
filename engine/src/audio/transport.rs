@@ -14,6 +14,7 @@ impl Session {
 
     pub(super) fn update_audio(&mut self) {
         if let (Some(audio), Some(project)) = (&mut self.audio, &self.doc.project) {
+            self.hosts.reconcile_rate(audio.sample_rate());
             if !self.state.playing {
                 self.state.peaks = [0.; 2];
                 self.state.track_peaks.clear();
@@ -29,7 +30,7 @@ impl Session {
             {
                 self.state.beat = self.state.loop_start;
             }
-            if let Err(message) = audio.update(project, &self.state) {
+            if let Err(message) = audio.update_hosted(project, &self.state, &self.hosts) {
                 self.state.playing = false;
                 self.state.audio_error = Some(message);
                 self.close_devices();

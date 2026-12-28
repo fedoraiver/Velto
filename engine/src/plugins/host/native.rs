@@ -1,0 +1,223 @@
+//! Worker-only bindings. No SDK object crosses the pipe. The processing
+//! thread borrows handles until it joins, then the owner detaches the views.
+use super::{Device, Info, Key, shared::Block};
+use crate::plugin_state::Snapshot;
+use std::{
+    ffi::{CString, c_char, c_void},
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    ptr::null_mut,
+};
+use windows_sys::Win32::System::LibraryLoader::*;
+
+pub(super) fn path() -> Result<PathBuf, String> {
+    Ok(std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name("velto_vst3.dll"))
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct KeyData {
+    vk: u32,
+    scan: u32,
+    flags: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Status {
+    latency: u32,
+    instrument: u32,
+    open: u32,
+    focused: u32,
+    text: u32,
+    count: u32,
+    keys: [KeyData; 32],
+}
+
+#[repr(C)]
+struct State {
+    data: *const u8,
+    size: u32,
+}
+impl State {
+    fn of(data: Option<&Vec<u8>>) -> Self {
+        Self {
+            data: data.map_or(std::ptr::null(), |d| d.as_ptr()),
+            size: data.map_or(0, |d| d.len() as u32),
+        }
+    }
+}
+
+type Handle = *mut c_void;
+#[repr(C)]
+struct Api {
+    version: u32,
+    size: u32,
+    block_size: u32,
+    status_size: u32,
+    create:
+        unsafe extern "C" fn(*const c_char, *const c_char, u32, State, State, *mut Handle) -> i32,
+    inspect: unsafe extern "C" fn(Handle, *mut Status) -> i32,
+    editor: unsafe extern "C" fn(Handle, u32) -> i32,
+    process: unsafe extern "C" fn(Handle, *mut Block) -> i32,
+    release: unsafe extern "C" fn(Handle),
+    pump: unsafe extern "C" fn(),
+}
+const _: () = assert!(size_of::<Status>() == 408 && size_of::<Api>() == 64);
+
+pub(super) struct Bridge(&'static Api);
+
+impl Bridge {
+    pub(super) fn load() -> Result<Self, String> {
+        let path: Vec<_> = path()?.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: resolve only the packaged, trusted bridge in this worker.
+        // Its module stays mapped until this single-purpose process exits.
+        unsafe {
+            let dll = LoadLibraryExW(
+                path.as_ptr(),
+                null_mut(),
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            );
+            if dll.is_null() {
+                return Err("Cannot load the Velto VST3 bridge".into());
+            }
+            let symbol =
+                GetProcAddress(dll, c"velto_vst3_api".as_ptr().cast()).ok_or("Missing VST3 ABI")?;
+            let get: unsafe extern "C" fn() -> *const Api = std::mem::transmute(symbol);
+            let ptr = get();
+            if ptr.is_null()
+                || (*ptr).version != 1
+                || (*ptr).size as usize != size_of::<Api>()
+                || (*ptr).block_size as usize != size_of::<Block>()
+                || (*ptr).status_size as usize != size_of::<Status>()
+            {
+                return Err("Incompatible VST3 ABI layout".into());
+            }
+            Ok(Self(&*ptr))
+        }
+    }
+    pub(super) fn pump(&self) {
+        // SAFETY: called only from the worker's main thread.
+        unsafe { (self.0.pump)() }
+    }
+    pub(super) fn create(
+        &self,
+        binary: &Path,
+        device: &Device,
+        rate: u32,
+        state: Option<&Snapshot>,
+    ) -> Result<Instance, String> {
+        let file = CString::new(binary.to_str().ok_or("Non-Unicode VST3 path")?)
+            .map_err(|e| e.to_string())?;
+        let class = CString::new(device.class_id.as_str()).map_err(|e| e.to_string())?;
+        let mut ptr = null_mut();
+        // SAFETY: spans, strings and output location remain live through create.
+        let code = unsafe {
+            (self.0.create)(
+                file.as_ptr(),
+                class.as_ptr(),
+                rate,
+                State::of(state.map(|s| &s.component)),
+                State::of(state.and_then(|s| s.controller.as_ref())),
+                &mut ptr,
+            )
+        };
+        if code != 0 || ptr.is_null() {
+            let step = match code {
+                1 => "module load",
+                2 => "processor creation",
+                3 => "sample format",
+                4 => "state restore or readback",
+                5 => "component handler",
+                6 => "stereo bus negotiation",
+                7 => "activation",
+                _ => "bridge call",
+            };
+            return Err(format!("VST3 {step} failed for {}", device.instance));
+        }
+        Ok(Instance {
+            ptr,
+            api: self.0,
+            seq: 0,
+        })
+    }
+}
+
+pub(super) struct Instance {
+    ptr: Handle,
+    api: &'static Api,
+    seq: u64,
+}
+impl Instance {
+    pub(super) fn inspect(&mut self) -> Result<Info, String> {
+        let mut s = Status::default();
+        // SAFETY: this UI-thread handle remains owned by self.
+        if unsafe { (self.api.inspect)(self.ptr, &mut s) } != 0 || s.count > 32 {
+            return Err("VST3 configuration changed or status failed. Restart the chain.".into());
+        }
+        let mut keys = vec![];
+        for k in &s.keys[..s.count as usize] {
+            self.seq += 1;
+            keys.push(Key {
+                seq: self.seq,
+                vk: k.vk,
+                scan: k.scan,
+                ctrl: k.flags & 1 != 0,
+                alt: k.flags & 2 != 0,
+                shift: k.flags & 4 != 0,
+                meta: k.flags & 8 != 0,
+                repeat: k.flags & 16 != 0,
+                text_input: false,
+            });
+        }
+        Ok(Info {
+            latency_frames: s.latency as usize,
+            instrument: s.instrument != 0,
+            editor_open: s.open != 0,
+            editor_focused: s.focused != 0,
+            text_input: s.text != 0,
+            keys,
+        })
+    }
+    pub(super) fn editor(&self, action: &str) -> bool {
+        let op = match action {
+            "open" => 1,
+            "close" => 2,
+            "focus" => 3,
+            _ => return false,
+        };
+        // SAFETY: editor changes are serialized on the worker main thread.
+        unsafe { (self.api.editor)(self.ptr, op) == 0 }
+    }
+    pub(super) fn processor(&self) -> Processor {
+        Processor(self.ptr, self.api)
+    }
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        // SAFETY: all processing has joined before any instance is destroyed.
+        unsafe { (self.api.release)(self.ptr) }
+    }
+}
+
+pub(super) struct Processor(Handle, &'static Api);
+// SAFETY: constructed once per instance, used only on a single scoped thread.
+// The owner does not release the component until the thread has joined.
+unsafe impl Send for Processor {}
+impl Processor {
+    pub(super) fn stop(&mut self) {
+        // SAFETY: the null-block sentinel ends processing on its owning
+        // thread. Main-thread release follows the join.
+        unsafe {
+            (self.1.process)(self.0, null_mut());
+        }
+    }
+
+    pub(super) fn process(&mut self, block: &mut Block) -> bool {
+        // SAFETY: the DSP call borrows only the local block for its duration.
+        unsafe { (self.1.process)(self.0, block) == 0 }
+    }
+}

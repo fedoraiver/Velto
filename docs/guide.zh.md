@@ -172,6 +172,8 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `discover_plugins` | 无 | 刷新 Windows x64 VST3 文件元数据和缓存结果。访问默认目录需要在本机授权 |
 | `scan_plugin` | `id, fingerprint` | 请求重新枚举单个模块的工厂。每次扫描都需要在本机确认 |
 | `list_plugin_devices` | 无 | 列出已放置的离线设备、未放置的快照和保留的预设。 |
+| `list_plugin_hosts` | 无 | 查看 [VST3 工作进程](plugin-host.zh.md)、启动状态、以帧计的延迟和故障。 |
+| `control_plugin_host` | `revision`、`instance`、`action` | 仅限本机 GUI 或 CLI。请求 `start` 时需在 Windows 上重新确认，或用 `stop` 停止整组。用 `isolated: true` 单独启动一个实例，或用 `generation` 核对要停止的代次。 |
 | `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, class_id?, fingerprint?, bypassed?, preset?` | [添加、放置、移动、复制、替换、删除、旁通设备或调用预设](plugin-history.zh.md)。每个事务仅包含一项设备编辑。 |
 | `list_audio_devices` | 无 | 扫描设备 ID、默认采样率和支持的格式 |
 | `configure_audio` | `settings` | 替换本地偏好 `settings.audio`。更改会停止活动的流 |

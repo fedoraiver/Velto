@@ -1,0 +1,115 @@
+//! No native DLL, audio device, processing request or rendering.
+use super::*;
+use crate::plugins::host::{Chain, Group, Hosts};
+
+fn device(id: &str) -> Device {
+    Device {
+        instance: id.into(),
+        class_id: "0123456789ABCDEF0123456789ABCDEF".into(),
+        module_id: "module".into(),
+        path: "fixture".into(),
+        slot: "s".into(),
+        position: 0,
+        fingerprint: "a".repeat(64),
+        state: None,
+    }
+}
+
+fn start() -> (tempfile::TempDir, Worker) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::beside(&dir.path().join("silent.velto"));
+    let mut worker = Worker::start(7, 48000, &[device("fx")], store).unwrap();
+    assert!(worker.wait().unwrap());
+    (dir, worker)
+}
+
+#[test]
+fn silent_child_negotiates_scope_status_and_editor_lifetimes() {
+    let (_dir, mut worker) = start();
+    assert_eq!(worker.token.seq, 1);
+    worker.send(Call::Idle, DEADLINE).unwrap();
+    assert!(worker.wait().unwrap());
+    assert_eq!(worker.infos[0].latency_frames, 17);
+    let mapping = worker.map.clone();
+    let mut hosts = Hosts::default();
+    hosts.groups.push(Group {
+        generation: 7,
+        rate: 48000,
+        chain: Chain {
+            track: "keys".into(),
+            devices: vec![device("fx")],
+        },
+        worker,
+    });
+    assert!(hosts.contains("fx", 7));
+    assert!(hosts.editor("fx", 6, "open").is_err());
+    assert!(hosts.editor("wrong", 7, "open").is_err());
+    assert!(hosts.editor("fx", 7, "focus").is_err());
+    hosts.editor("fx", 7, "open").unwrap();
+    hosts.editor("fx", 7, "focus").unwrap();
+    let status = hosts.list(53);
+    let group = &status["hosts"][0];
+    assert_eq!(group["latency_frames"], super::super::shared::LEAD + 17);
+    assert_eq!(group["instances"][0]["editor_open"], true);
+    assert_eq!(group["instances"][0]["editor_focused"], true);
+    assert!(group["instances"][0].get("keys").is_none());
+    assert_eq!(hosts.editor_keys("fx", 6), serde_json::json!([]));
+    hosts.editor("fx", 7, "close").unwrap();
+    assert!(hosts.stop("fx", Some(6)).is_err());
+    hosts.stop("fx", Some(7)).unwrap();
+    assert!(!mapping.healthy());
+    assert!(!hosts.contains("fx", 7));
+}
+
+#[test]
+fn stalled_pipe_retires_mapping_and_fresh_worker_uses_another_scope() {
+    let (_dir, mut worker) = start();
+    let scope = worker.token.scope.clone();
+    let map = worker.map.clone();
+    worker.send(Call::Stall, Duration::from_millis(60)).unwrap();
+    assert!(worker.wait().is_err());
+    drop(worker);
+    assert!(!map.healthy());
+    let (_other, new) = start();
+    assert_ne!(scope, new.token.scope);
+}
+
+#[test]
+fn worker_exit_and_stale_generation_cannot_complete_an_idle_call() {
+    let (_dir, mut worker) = start();
+    let stale = Token {
+        generation: 6,
+        ..worker.token.clone()
+    };
+    worker.send(Call::Exit, DEADLINE).unwrap();
+    let reply = Ok(Response {
+        infos: vec![Info::default()],
+        accepted: true,
+    });
+    assert!(worker.accept((stale, reply)).is_err());
+    assert!(worker.wait().is_err());
+    let mapping = worker.map.clone();
+    drop(worker);
+    assert!(!mapping.healthy());
+}
+
+#[test]
+fn reject_invalid_frame_lengths_and_snapshot_bytes_before_loading() {
+    for bytes in [
+        0u32.to_le_bytes(),
+        (LIMIT as u32 + 1).to_le_bytes(),
+        42u32.to_le_bytes(),
+    ] {
+        assert!(read_frame::<Wire>(&mut bytes.as_slice()).is_err())
+    }
+    let state = Snapshot {
+        component: vec![1, 2, 3],
+        controller: Some(vec![]),
+    };
+    let reference = StateRef::capture("fixture", 1, &state).unwrap();
+    assert_eq!(
+        read_snapshot(&mut &[1, 2, 3][..], &reference).unwrap(),
+        state
+    );
+    assert!(read_snapshot(&mut &[1, 2, 4][..], &reference).is_err());
+}

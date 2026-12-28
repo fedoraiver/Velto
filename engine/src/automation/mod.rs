@@ -83,6 +83,8 @@ pub(super) fn capabilities() -> Value {
     "plugin_devices":{"operations":["list_plugin_devices","edit_plugin_device"],
         "read":["project.read","plugins.read"],"write":["project.write","plugins.write"],
         "native_load":false,"native_gui":false},
+    "plugin_hosts":{"operations":["list_plugin_hosts","control_plugin_host"],"native_load":"local_confirmation",
+        "isolation":["chain","instance"],"editor_grant":false,"script_control":false},
     "plugin_discovery":{"format":"vst3","supported":cfg!(all(windows,target_arch="x86_64")),
         "operations":["list_plugins","discover_plugins","scan_plugin"],"native_scan":"local_confirmation"},
     "plugin_parameters":{"version":crate::model::parameters::Definition::VERSION,

@@ -2,7 +2,39 @@
 
 English | [中文](plugin-host.zh.md)
 
-For Windows x64, **use [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html) behind a small C ABI inside a Rust worker**. Keep scheduling, permissions, recovery and project state in Velto. This is a design proposal. The [control probe](../tools/vst_contract.py) exercises message lifetimes only. Neither backend has been built or tested with plugins here.
+Velto uses [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html) behind a small C ABI inside a Windows x64 Rust worker. The first two sections cover the current implementation. The design notes that follow include planned recovery, editor integration and export work. No real plugins have been tested here.
+
+## Start and stop a native chain
+
+The optional [Windows x64 worker](../engine/src/plugins/host/mod.rs) supports one stereo output, zero or one stereo input and note input on the first event bus. Use [discovery](plugin-discovery.md) and [place a device](plugin-history.md) with an exact fingerprint. Keep the device enabled. Start the engine with the desired sample rate or select it in audio settings. Before a device opens the worker uses the selected rate, defaulting to 48000 Hz. A different actual rate requires stopping and restarting the host.
+
+Send each request separately. Replace the sample revision, instance and generation with current values. Start and stop are session operations outside project history.
+
+```json
+{"op":"list_plugin_hosts"}
+{"op":"control_plugin_host","revision":42,"action":"start","instance":"fx","isolated":false}
+{"op":"control_plugin_host","revision":42,"action":"stop","instance":"fx","generation":7}
+```
+
+- A local GUI or CLI may request a launch. Check every path, class, instance and SHA-256 in the Windows prompt. Approval runs trusted native code with your account privileges. Process isolation limits crash propagation and provides no sandbox. Each launch requires fresh confirmation. Discovery, source text, history, scripts and layouts cannot authorize execution. MCP can read status. Host control is excluded from scripts, transactions and previews.
+- Poll `list_plugin_hosts` until `busy` is false. Check `available` for the bridge file and `error` for a failed handshake. `hosts` reports each track, generation, sample rate, latency in frames, misses and instances. Each instance has `instance`, `class_id`, `module_id`, `fingerprint`, native `latency_frames`, `instrument`, `editor_open`, `editor_focused` and `text_input`. Opening a native view needs separate local permission. The public response contains no keyboard events or native handles.
+- The default group covers the selected device and adjacent enabled, unhosted devices. Start a middle slot with `isolated: true` first to split a chain. An instrument must occupy the first slot of a source track. Native sidechains are unsupported. Stop any member to revoke the entire group. An optional generation prevents a stale stop. Bypass, relocation, snapshot changes, external reload and project switches invalidate affected bindings. Stop and request another launch after a failure.
+- Each worker adds 1024 frames to native latency in the live graph. The plan replaces the occupied insert reservations and passes through the existing routing limits. Missing output uses aligned dry signal or instrument silence. Input overflow, persistent misses, worker failure or a reported configuration change retire the worker. Offline exports use the original project routing and do not launch these workers.
+- Version 1 state uses the existing component and optional controller references. On launch, restore both and require exact readback before activation. A failed check rejects the chain. Native editor gestures use a bounded processor queue and remain transient. They are lost on stop. Native gesture persistence, global undo of real plugin edits and export processing remain pending.
+
+## Build the optional bridge
+
+Use MSVC x64 and CMake 3.25 or newer. Run from the repository root with an unused build directory. The [CMake project](../engine/src/plugins/host/native/CMakeLists.txt) checks the SDK and four required submodule commits. Only the worker loads the DLL. Install it and the SDK license beside the matching engine. Ordinary Cargo builds require no SDK.
+
+```powershell
+git clone --depth 1 --branch v3.8.1_build_84 https://github.com/steinbergmedia/vst3sdk.git target/vst3sdk
+git -C target/vst3sdk submodule update --init --depth 1 base cmake pluginterfaces public.sdk
+cmake -S engine/src/plugins/host/native -B target/vst3build -A x64 "-DVST3_SDK=$((Resolve-Path target/vst3sdk).Path -replace '\\','/')"
+cmake --build target/vst3build --config Release --target velto_vst3 -j 1
+cmake --install target/vst3build --config Release --prefix target/debug
+```
+
+The Rust [control tests](../engine/src/plugins/host/ipc/tests.rs) use a dedicated test child with the native loader and processing thread compiled out. A successful build or handshake does not establish plugin compatibility, measured deadlines, output quality or editor behavior on real displays.
 
 ## Why block boundaries decide the choice
 
@@ -73,4 +105,4 @@ python -B -m unittest discover -s tools -p vst_contract_tests.py -v
 
 The probe uses two successive Python processes with private pipes. A 28-byte echo token contains `VCT1` and three little-endian unsigned 64-bit fields for scope, generation and sequence. Sequence zero acknowledges startup. The first worker withholds its next reply. At the 50 ms deadline the gate invalidates that generation. After one approved restart, replaying the old token must fail even though sequence numbers repeat. Only the current echo completes the request. A failed check exits unsuccessfully.
 
-The tests inject time and approval decisions. They check the exact deadline, broken pipes, stale exits, duplicates, malformed frames, revocation and the one-restart limit. These are probe settings. The check establishes no plugin compatibility or realtime guarantees. Native builds, state round trips, shared-memory ordering and timing, editor behavior across monitors, actual latency, audio and exports remain unverified.
+The tests inject time and approval decisions. They check the exact deadline, broken pipes, stale exits, duplicates, malformed frames, revocation and the one-restart limit. These are probe settings. The check establishes no plugin compatibility or realtime guarantees. Real state round trips, shared-memory ordering and timing during processing, editor behavior across monitors, actual latency, audio and exports remain unverified.

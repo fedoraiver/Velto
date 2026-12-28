@@ -128,22 +128,25 @@ impl Voices {
         if let Some(monitor) = self.monitor.output_buffer_mut() {
             monitor.render(frames, channels);
         }
-        for slot in &mut self.slots {
+        for (id, slot) in self.slots.iter_mut().enumerate() {
             let Some(voice) = slot else { continue };
             let count = (voice.note.end - voice.age).min(frames as u64) as usize;
             if let Some(route) = voice.route {
-                let (input, controls) = channels[route].live_input(frames, voice.channel);
-                for (i, frame) in input[..count].iter_mut().enumerate() {
-                    let age = voice.age + i as u64;
-                    let expression = controls
-                        .map_or(Expression::default(), |block| block[i])
-                        .overlay(voice.controls);
-                    let value = voice.note.sample(age, voice.pitch_age, rate)
-                        * voice.note.gain
-                        * expression.gain(age, rate);
-                    voice.pitch_age += expression.pitch_ratio();
-                    frame[0] += value;
-                    frame[1] += value;
+                let channel = &mut channels[route];
+                if !channel.live_note(id, voice.channel - 1, voice.note, voice.age == 0) {
+                    let (input, controls) = channel.live_input(frames, voice.channel);
+                    for (i, frame) in input[..count].iter_mut().enumerate() {
+                        let age = voice.age + i as u64;
+                        let expression = controls
+                            .map_or(Expression::default(), |block| block[i])
+                            .overlay(voice.controls);
+                        let value = voice.note.sample(age, voice.pitch_age, rate)
+                            * voice.note.gain
+                            * expression.gain(age, rate);
+                        voice.pitch_age += expression.pitch_ratio();
+                        frame[0] += value;
+                        frame[1] += value;
+                    }
                 }
             } else {
                 voice.pitch_age +=

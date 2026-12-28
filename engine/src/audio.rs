@@ -25,6 +25,8 @@ pub fn validate_routing(project: &Project) -> Result<(), (usize, String)> {
 
 #[derive(Clone, Copy)]
 struct Note {
+    midi: u8,
+    velocity: u8,
     start: u64,
     end: u64,
     pitch_origin: f64,
@@ -36,6 +38,8 @@ struct Note {
 impl Note {
     fn new(start: u64, end: u64, midi: u8, velocity: u8, sound: Sound, rate: f64) -> Self {
         Self {
+            midi,
+            velocity,
             start,
             end,
             pitch_origin: start as f64,
@@ -107,6 +111,7 @@ impl Click {
 #[derive(Default)]
 struct Playback {
     graph: Graph,
+    priming: usize,
     input_frame: u64,
     latency: usize,
     live_tail: usize,
@@ -131,6 +136,17 @@ impl Playback {
         routing: Routing,
         range_end: Option<u64>,
     ) -> Result<Self, String> {
+        Self::compiled(p, state, rate, routing, range_end, false)
+    }
+
+    fn compiled(
+        p: &Project,
+        state: &Status,
+        rate: f64,
+        routing: Routing,
+        range_end: Option<u64>,
+        hosted: bool,
+    ) -> Result<Self, String> {
         let length = p.frame_at(p.beats(), rate).max(1);
         let mut frame = p.frame_at(state.beat, rate).min(length);
         let mut loop_start = 0;
@@ -150,6 +166,7 @@ impl Playback {
         let graph = Graph::compile(p, state, rate, frame, loop_start, loop_end, routing)?;
         let mut plan = Self {
             graph,
+            priming: 0,
             input_frame: frame,
             latency,
             live_tail: 0,
@@ -162,7 +179,11 @@ impl Playback {
         };
         // Prime scheduled sources on the control thread. Transport and exported
         // ranges stay in output time. Live input starts only in the callback.
-        if plan.playing && latency != 0 {
+        if hosted && plan.playing {
+            // The callback is the only SPSC producer, even during a seek.
+            // Prime in device time and hold the reported playhead at entry.
+            plan.priming = latency;
+        } else if plan.playing && latency != 0 {
             let mut discard = [[0.; 2]; BLOCK];
             let mut remaining = latency;
             while remaining > 0 {
@@ -202,6 +223,14 @@ impl Playback {
 
     fn mix(&mut self, rate: f64, mut out: &mut [Stereo], mut live: Option<&mut live::Voices>) {
         self.graph.begin_block(out.len(), rate);
+        while self.priming != 0 && !out.is_empty() {
+            let n = self.priming.min(out.len()).min(BLOCK);
+            let (part, rest) = out.split_at_mut(n);
+            self.feed(rate, part, live.as_deref_mut());
+            part.fill([0.; 2]);
+            self.priming -= n;
+            out = rest;
+        }
         while self.playing && !out.is_empty() {
             let frames = (self.loop_end - self.frame).min(BLOCK as u64) as usize;
             let (part, rest) = out.split_at_mut(frames.min(out.len()));
@@ -417,6 +446,26 @@ impl Audio {
 
     pub fn update(&mut self, p: &Project, state: &Status) -> Result<(), String> {
         let playback = Playback::project(p, state, self.rate)?;
+        self.publish(p, playback)
+    }
+
+    pub(crate) fn update_hosted(
+        &mut self,
+        p: &Project,
+        state: &Status,
+        hosts: &crate::plugins::host::Hosts,
+    ) -> Result<(), String> {
+        let Some(plan) = hosts.prepare(p, self.sample_rate())? else {
+            return self.update(p, state);
+        };
+        let routing = plan.project.routing().map_err(|(_, e)| e)?;
+        let mut playback =
+            Playback::compiled(&plan.project, state, self.rate, routing, None, true)?;
+        playback.graph.attach(plan, state);
+        self.publish(p, playback)
+    }
+
+    fn publish(&mut self, p: &Project, playback: Playback) -> Result<(), String> {
         self.live.reconcile(p);
         let (reports, reader) = triple_buffer(&Report {
             frame: playback.frame,
