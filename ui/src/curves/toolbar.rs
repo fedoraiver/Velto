@@ -300,6 +300,10 @@ impl Editor {
                                 .text(t("Pencil spacing (px)")),
                         );
                         ui.add(
+                            Slider::new(&mut settings.pressure, 0.0..=1.)
+                                .text(t("Pressure mix")),
+                        ).on_hover_text(t("Blend pencil and step values with pen pressure. Without pressure, use pointer height."));
+                        ui.add(
                             Slider::new(&mut settings.brush, 1.0..=60.)
                                 .text(t("Brush radius (px)")),
                         );

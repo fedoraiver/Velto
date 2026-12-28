@@ -26,6 +26,41 @@ pub enum Format {
     Preset,
 }
 
+/// PNG is file-only. Text and export formats remain unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FileFormat {
+    Png,
+    #[serde(untagged)]
+    Text(Format),
+}
+
+/// Select pixels in a static PNG before tracing the outlines.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct PngMask {
+    /// Inclusive alpha threshold (1 to 255). Defaults to 128.
+    #[schemars(range(min = 1, max = 255))]
+    pub min_alpha: u8,
+    /// Optional RGB color. Omit to select by alpha alone.
+    pub color: Option<[u8; 3]>,
+    /// Maximum difference in each RGB channel, inclusive. Defaults to 32.
+    pub tolerance: u8,
+    /// Keep only the contour enclosing the largest area before folding.
+    pub largest_only: bool,
+}
+
+impl Default for PngMask {
+    fn default() -> Self {
+        Self {
+            min_alpha: 128,
+            color: None,
+            tolerance: 32,
+            largest_only: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PointFormat {
@@ -40,7 +75,7 @@ pub enum Input {
         text: String,
     },
     File {
-        format: Format,
+        format: FileFormat,
         path: String,
     },
     Points {
@@ -81,9 +116,13 @@ pub struct Blend {
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Options {
+    /// PNG only. Defaults to all contours with alpha at least 128.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub png: Option<PngMask>,
+    /// How to unfold each SVG subpath or PNG contour onto the time axis.
     #[serde(default)]
     pub fold: Fold,
-    /// Time unit of numeric input. SVG spans one beat. Presets use local beats.
+    /// Time unit of numeric input. SVG and PNG span one beat. Presets use local beats.
     #[serde(default)]
     pub unit: Unit,
     /// Interval for one-column samples, in source units. Defaults to one.

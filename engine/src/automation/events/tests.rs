@@ -10,6 +10,39 @@ fn session() -> (tempfile::TempDir, Session) {
 }
 
 #[test]
+fn png_import_checks_both_grants_before_reading_the_file() {
+    use scripts::events::{ReadQuery, Request};
+    let (dir, s) = session();
+    let read = |permissions: &[&str]| {
+        let (reply, rx) = std::sync::mpsc::sync_channel(1);
+        let params = json!({"input":{"format":"png","path":"line.png"},"options":{"fold":"upper"}});
+        serve(
+            &s,
+            &json!({"permissions":permissions}),
+            &json!(s.doc.revision),
+            Request {
+                query: ReadQuery::Import(serde_json::from_value(params).unwrap()),
+                reply,
+            },
+        );
+        rx.try_recv().unwrap()
+    };
+    assert_eq!(read(&["project.read"])["error"]["message"], denied().1);
+    let file = std::fs::File::create(dir.path().join("line.png")).unwrap();
+    png::Encoder::new(file, 2, 1)
+        .write_header()
+        .unwrap()
+        .write_image_data(&[0, 0])
+        .unwrap();
+    assert_eq!(read(&["project.read"])["error"]["message"], denied().1);
+    assert_eq!(read(&["files.read"])["error"]["message"], denied().1);
+    let result = read(&["project.read", "files.read"]);
+    assert_eq!(result["result"]["revision"], s.doc.revision, "{result}");
+    assert_eq!(result["result"]["paths"][0]["source"]["length"], 1.);
+    assert!(s.undo.is_empty());
+}
+
+#[test]
 fn completion_uses_export_snapshot_and_emits_once() {
     // Supply terminal status directly. No renderer or audio device is started.
     let (_directory, mut s) = session();

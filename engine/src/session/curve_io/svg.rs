@@ -290,11 +290,20 @@ pub(super) fn parse(text: &str, fold: Fold) -> Checked<Vec<Vec<Pair>>> {
                 [lo.min(p[1]), hi.max(p[1])]
             })
     });
+    fold_paths(drawing.paths, [top, bottom], fold)
+}
+
+/// SVG geometry and pixel outlines share the same folding and output budgets.
+pub(super) fn fold_paths(
+    input: Vec<Vec<Pair>>,
+    [top, bottom]: Pair,
+    fold: Fold,
+) -> Checked<Vec<Vec<Pair>>> {
     let mut paths = Vec::new();
     let mut count = 0;
-    for mut path in drawing.paths {
+    for mut path in input {
         if path.len() < 2 {
-            return Err("Each SVG path needs at least two distinct points.".into());
+            return Err("Each path needs at least two distinct points.".into());
         }
         let output = match fold {
             Fold::Progress => {
@@ -322,7 +331,7 @@ pub(super) fn parse(text: &str, fold: Fold) -> Checked<Vec<Vec<Pair>>> {
             let start = run[0][0];
             let width = run.last().unwrap()[0] - start;
             if width <= 0. {
-                return Err("SVG path has zero width.".into());
+                return Err("Path has zero width.".into());
             }
             for p in &mut run {
                 p[0] = (p[0] - start) / width;

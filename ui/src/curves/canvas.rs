@@ -111,24 +111,56 @@ pub(super) struct Drag {
     last: Pos2,
     samples: Vec<Sample>,
     extent: [f64; 2],
+    contact: Option<(TouchDeviceId, TouchId)>,
+    pressure: Pressure,
+}
+
+#[derive(Default)]
+struct Pressure {
+    value: f64,
+    weight: f64,
+}
+
+impl Pressure {
+    fn blend(&mut self, sample: &mut Sample, force: Option<f32>, mix: f32) {
+        if let Some(force) = force.filter(|v| v.is_finite()) {
+            self.value = f64::from(force.clamp(0., 1.));
+            self.weight = f64::from(mix);
+        } else {
+            // Fade toward pointer height during gaps. A mouse starts and stays at zero weight.
+            self.weight *= 0.5;
+        }
+        sample.value += (self.value - sample.value) * self.weight;
+    }
 }
 
 impl Drag {
-    fn append(&mut self, pos: Pos2, spacing: f32, final_point: bool) -> Result<(), String> {
+    fn append(
+        &mut self,
+        pos: Pos2,
+        force: Option<f32>,
+        settings: &Settings,
+        final_point: bool,
+    ) -> Result<(), String> {
+        let freehand = matches!(self.mode, Mode::Brush(Tool::Pencil | Tool::Step));
         if self.last == pos {
+            if freehand && force.is_some() && settings.pressure > 0. {
+                let mut sample = self.plot.sample(pos);
+                self.pressure.blend(&mut sample, force, settings.pressure);
+                *self.samples.last_mut().unwrap() = sample;
+            }
             return Ok(());
         }
-        if matches!(self.mode, Mode::Brush(Tool::Pencil | Tool::Step))
-            && !final_point
-            && self.last.distance(pos) < spacing
-        {
+        if freehand && !final_point && self.last.distance(pos) < settings.spacing {
             return Ok(());
         }
         self.last = pos;
-        let sample = self.plot.sample(pos);
+        let mut sample = self.plot.sample(pos);
         self.extent[0] = self.extent[0].min(sample.beat);
         self.extent[1] = self.extent[1].max(sample.beat);
-        if !matches!(self.mode, Mode::Brush(Tool::Pencil | Tool::Step)) {
+        if freehand {
+            self.pressure.blend(&mut sample, force, settings.pressure);
+        } else {
             self.samples.truncate(1);
         }
         if self.samples.len() >= MAX_POINTS {
@@ -240,17 +272,9 @@ impl Editor {
             || ctx.input(|i| {
                 !i.focused
                     || i.viewport().close_requested()
-                    || i.events.iter().any(|e| {
-                        matches!(
-                            e,
-                            Event::WindowFocused(false)
-                                | Event::PointerGone
-                                | Event::Touch {
-                                    phase: TouchPhase::Cancel,
-                                    ..
-                                }
-                        )
-                    })
+                    || i.events
+                        .iter()
+                        .any(|e| matches!(e, Event::WindowFocused(false)))
             })
         {
             if self.drag.as_ref().is_some_and(|d| d.owner == response.id) {
@@ -269,9 +293,38 @@ impl Editor {
         }
         let mut drag = self.drag.take();
         let mut release = false;
+        let mut contact_start = None;
         // Consume every delivered sample, including multiple moves in the same frame.
         for event in ctx.input(|i| i.events.clone()) {
             match event {
+                // egui-winit emits touch before the corresponding primary pointer
+                // event. Only the contact that owns the press may supply force.
+                Event::Touch {
+                    device_id,
+                    id,
+                    phase: TouchPhase::Start,
+                    pos,
+                    force,
+                } => {
+                    contact_start = Some(((device_id, id), pos, force));
+                }
+                Event::PointerGone => {
+                    // A normal touch release ends the loop before PointerGone.
+                    self.cancel();
+                    return None;
+                }
+                Event::Touch {
+                    device_id,
+                    id,
+                    phase: TouchPhase::Cancel,
+                    ..
+                } if drag
+                    .as_ref()
+                    .is_some_and(|d| d.contact == Some((device_id, id))) =>
+                {
+                    self.cancel();
+                    return None;
+                }
                 Event::PointerButton {
                     pos,
                     button: PointerButton::Primary,
@@ -280,7 +333,16 @@ impl Editor {
                 } if plot.rect.expand(4.).contains(pos) && drag.is_none() => {
                     self.message.clear();
                     let mode = self.begin(lane, plot, pos, settings)?;
-                    let a = plot.sample(pos);
+                    let contact = contact_start.take().filter(|(_, start, _)| *start == pos);
+                    let mut a = plot.sample(pos);
+                    let mut pressure = Pressure::default();
+                    if matches!(mode, Mode::Brush(Tool::Pencil | Tool::Step)) {
+                        pressure.blend(
+                            &mut a,
+                            contact.and_then(|(_, _, force)| force),
+                            settings.pressure,
+                        );
+                    }
                     drag = Some(Drag {
                         revision: doc.revision,
                         owner: response.id,
@@ -290,9 +352,16 @@ impl Editor {
                         last: pos,
                         samples: vec![a],
                         extent: [a.beat, a.beat],
+                        contact: contact.map(|(id, _, _)| id),
+                        pressure,
                     });
                 }
-                Event::PointerMoved(pos)
+                Event::Touch {
+                    phase: TouchPhase::Move | TouchPhase::End,
+                    pos,
+                    ..
+                }
+                | Event::PointerMoved(pos)
                 | Event::PointerButton {
                     pos,
                     button: PointerButton::Primary,
@@ -300,8 +369,28 @@ impl Editor {
                     ..
                 } => {
                     let Some(d) = &mut drag else { continue };
-                    release = matches!(event, Event::PointerButton { .. });
-                    if let Err(message) = d.append(pos, settings.spacing, release) {
+                    let force = match event {
+                        Event::Touch {
+                            device_id,
+                            id,
+                            phase,
+                            force,
+                            ..
+                        } => {
+                            if d.contact != Some((device_id, id)) {
+                                continue;
+                            }
+                            release = phase == TouchPhase::End;
+                            // Lift-off often reports zero even for a firm stroke.
+                            if release { None } else { force }
+                        }
+                        Event::PointerButton { .. } => {
+                            release = true;
+                            None
+                        }
+                        _ => None,
+                    };
+                    if let Err(message) = d.append(pos, force, settings, release) {
                         self.cancel();
                         self.message = message;
                         return None;

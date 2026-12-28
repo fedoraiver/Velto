@@ -70,21 +70,22 @@ impl CurveSource {
             // paths before combining them. Do not discard accents inside a long stroke.
             let mut beats: Vec<_> = stroke.points[offset..]
                 .iter()
-                .map(|p| (p.beat, &p.id, false))
+                .map(|p| (p.beat, p, false))
                 .collect();
             beats.extend(
                 self.points
                     .iter()
                     .filter(|p| p.beat >= start && p.beat <= last)
-                    .map(|p| (p.beat, &p.id, true)),
+                    .map(|p| (p.beat, p, true)),
             );
             beats.sort_by(|a, b| a.0.total_cmp(&b.0));
-            for (beat, id, original) in beats {
+            for (beat, knot, original) in beats {
                 if let Some(p) = points.last_mut()
                     && BeatRange::same_beat(p.beat, beat)
                 {
                     if original {
-                        p.id = id.clone();
+                        p.id.clone_from(&knot.id);
+                        p.midi.clone_from(&knot.midi);
                     }
                     continue;
                 }
@@ -110,14 +111,14 @@ impl CurveSource {
                     Interpolation::Linear
                 };
                 points.push(CurvePoint {
-                    id: id.clone(),
+                    id: knot.id.clone(),
                     beat,
                     value,
                     curve,
                     handles: None,
                     incoming: None,
                     step_value: None,
-                    midi: None,
+                    midi: if original { knot.midi.clone() } else { None },
                 });
             }
         }

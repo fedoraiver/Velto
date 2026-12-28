@@ -215,6 +215,11 @@ fn draw(
             }
         };
         let mut knot = point(id, existing.map_or(beat, |p| p.beat), lane.normalized(p.y));
+        // Redrawing an existing knot changes its final value. Earlier messages
+        // at that beat keep their imported values and wire order.
+        if settings.mode == BrushMode::Replace {
+            knot.midi = existing.and_then(|p| p.midi.clone());
+        }
         if tool == Tool::Step {
             knot.curve = Interpolation::Hold;
         }

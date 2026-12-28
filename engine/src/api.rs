@@ -180,7 +180,7 @@ pub enum Command {
         transform: crate::model::curve_io::Transform,
     },
     #[schemars(
-        description = "Preview SVG paths, CSV, TXT, JSON, a Velto brush preset or point pairs. Supply text, a local file path or points. Inspect paths and conflicts, then submit revision and changes to edit_curves for one undo step. No project writes."
+        description = "Preview SVG paths, static PNG contours (local file only, options.png controls alpha and color), CSV, TXT, JSON, a Velto brush preset or point pairs. Map paths to curve targets, inspect conflicts, then submit revision and changes to edit_curves for one undo step. No project writes."
     )]
     PreviewCurveImport(Box<crate::model::curve_io::Import>),
     #[schemars(
