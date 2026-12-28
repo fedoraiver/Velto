@@ -3,6 +3,9 @@
 use super::*;
 use velto_protocol::keyboard::presets::{self, Preset, Presets, Preview};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Default)]
 pub(super) struct Panel {
     selected: Option<String>,

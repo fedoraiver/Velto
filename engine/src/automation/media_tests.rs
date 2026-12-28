@@ -78,10 +78,10 @@ fn media_page_metadata_requires_all_read_grants_before_lookup() {
     let mut session = Session::open(path, dir.path().join("settings.json"));
     let revision = session.doc.revision;
     let args = json!({"revision":revision,"clip_uid":"unknown","start":0,"end":1,"columns":32});
-    let read = |permissions: &[&str]| {
+    let mut read = |permissions: &[&str]| {
         let (reply, rx) = std::sync::mpsc::sync_channel(1);
         events::serve(
-            &session,
+            &mut session,
             &json!({"permissions":permissions}),
             &json!(revision),
             Request {
