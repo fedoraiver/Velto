@@ -77,6 +77,8 @@ if (preview.changed) {
 
 `redo` 接受 `undo` 返回的修订号。遇到 `conflict` 时，请获取当前文档和 ID，协调变更后重新预览。
 
+调用 `listPluginDevices()` 查看[离线设备和保留的预设](plugin-history.zh.md)。将返回的修订号和一项变更传给 `editPluginDevice(revision, change)`。要预览，请在 `previewTransaction` 中单独传入一条 `edit_plugin_device`。指定 `new_instance` 即可在预览和提交时使用相同的 ID。这些调用都不会加载插件或打开编辑器。
+
 ## 查看可用操作并跟踪任务
 
 `listActions()` 返回本机操作目录，包括未向 MCP 公开的操作。检查 `error` 了解清单加载错误，通过 `describeAction(id)` 查看 `inputSchema`、`when` 和权限。内置操作和宏直接返回操作结果。调用脚本时，第二个参数传入 `{ arguments, selection, revision }`，使用查询选区时获得的修订号。默认调用来源是 `node`。

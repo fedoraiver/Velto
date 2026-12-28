@@ -477,3 +477,69 @@ fn links_cannot_redirect_the_store_or_recovery() {
     );
     assert!(!dir.path().join("bad.velto").exists());
 }
+
+#[test]
+fn recovered_device_and_unused_preset_keep_versions_and_protection() {
+    let (dir, mut s) = fixture();
+    let bytes = Snapshot {
+        component: vec![0, 1, 255],
+        controller: Some(vec![0x81, 0]),
+    };
+    s.insert_plugin_state(s.doc.revision, TARGET, bytes.clone())
+        .unwrap();
+    let edit = |s: &mut Session, mut body: Value| {
+        body["revision"] = s.doc.revision.into();
+        body["op"] = json!("edit_plugin_device");
+        s.execute(serde_json::from_value(body).unwrap()).unwrap()
+    };
+    edit(
+        &mut s,
+        json!({"action":"place","track":"keys","instance":"opaque","class_id":"00112233445566778899AABBCCDDEEFF"}),
+    );
+    let id = s.list_plugin_devices().unwrap()["devices"][0]["preset"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    s.protect_resource(s.doc.revision, &id, true).unwrap();
+    edit(
+        &mut s,
+        json!({"action":"replace","instance":"opaque","new_instance":"new_device","class_id":"00112233445566778899AABBCCDDEEF0"}),
+    );
+    let page = s.list_plugin_devices().unwrap();
+    assert_eq!(page["presets"][0]["protected"], true);
+    assert_eq!(page["presets"][0]["state_version"], TARGET.version);
+    assert_eq!(
+        s.list_resources(Some(json!({"id":id})), None, None)
+            .unwrap()["resources"][0]["unused"],
+        true
+    );
+    let saved = tick(&mut s, Instant::now()).pop().unwrap();
+    let path = dir.path().join("recover");
+    fs::create_dir(&path).unwrap();
+    s.recover_backup(s.doc.revision, &saved.info.id, "recover/copy.velto")
+        .unwrap();
+    let mut copy = Session::open(path.join("copy.velto"), path.join("settings.json"));
+    let next = copy.list_plugin_devices().unwrap();
+    assert_eq!(next["devices"], page["devices"]);
+    assert_eq!(next["presets"], page["presets"]);
+    assert_ne!(next["project_id"], page["project_id"]);
+    copy.reuse_resource(
+        copy.doc.revision,
+        &id,
+        None,
+        None,
+        None,
+        Some(TARGET.instance.into()),
+    )
+    .unwrap();
+    assert_eq!(
+        copy.plugin_snapshot(copy.doc.revision, TARGET).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        copy.edit_plugin_state(copy.doc.revision, TARGET, |_| panic!())
+            .unwrap_err()
+            .0,
+        "denied"
+    );
+}

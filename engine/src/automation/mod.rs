@@ -75,6 +75,9 @@ pub(super) fn capabilities() -> Value {
     "midi":{"actions":["midi.play_note","midi.cancel"],"permission":"midi.write","clock":"time_us",
         "recording":{"action":"midi.recording","script_actions":["commit"],"overlap":["merge","replace"]},
         "max_notes":timed_midi::LIMIT,"max_delay_ms":timed_midi::MAX_MS,"max_duration_ms":timed_midi::MAX_MS},
+    "plugin_devices":{"operations":["list_plugin_devices","edit_plugin_device"],
+        "read":["project.read","plugins.read"],"write":["project.write","plugins.write"],
+        "native_load":false,"native_gui":false},
     "plugin_discovery":{"format":"vst3","supported":cfg!(all(windows,target_arch="x86_64")),
         "operations":["list_plugins","discover_plugins","scan_plugin"],"native_scan":"local_confirmation"},
     "plugin_parameters":{"version":crate::model::parameters::Definition::VERSION,
@@ -98,10 +101,11 @@ fn has(info: &Value, permission: &str) -> bool {
 fn check_plugin_edits(info: &Value, edits: &[Value]) -> Outcome<()> {
     if !has(info, "plugins.write")
         && edits.iter().any(|edit| {
-            edit["op"] == "set_parameter"
-                && edit["address"]
-                    .as_str()
-                    .is_some_and(|a| a.starts_with("plugin:"))
+            edit["op"] == "edit_plugin_device"
+                || edit["op"] == "set_parameter"
+                    && edit["address"]
+                        .as_str()
+                        .is_some_and(|a| a.starts_with("plugin:"))
         })
     {
         return Err(denied());
@@ -397,6 +401,18 @@ impl Session {
             let mut parameters: Vec<_> = context::parameters(p).collect();
             if has(&info, "plugins.read") {
                 parameters.extend(self.plugin_parameters(None)?);
+                ctx["project"]["plugin_devices"] = Value::Array(self.device_rows(p));
+            } else if let Some(tracks) = ctx["project"]["tracks"].as_array_mut() {
+                for track in tracks {
+                    for slot in track
+                        .get_mut("inserts")
+                        .and_then(Value::as_array_mut)
+                        .into_iter()
+                        .flatten()
+                    {
+                        slot.as_object_mut().unwrap().remove("device");
+                    }
+                }
             }
             ctx["project"]["parameters"] = Value::Array(parameters);
         }
@@ -684,8 +700,8 @@ impl Session {
                             );
                         }
                         "edit_note" | "edit_track" | "edit_media" | "edit_routing"
-                        | "edit_clip" | "edit_time_map" | "set_tempo" | "set_track"
-                        | "set_parameter" | "edit_automation" | "edit_curves"
+                        | "edit_plugin_device" | "edit_clip" | "edit_time_map" | "set_tempo"
+                        | "set_track" | "set_parameter" | "edit_automation" | "edit_curves"
                         | "persist_project_id"
                             if has(&t.info, "project.write") =>
                         {
@@ -813,4 +829,67 @@ impl Session {
             self.automation.jobs.insert(i, t);
         }
     }
+}
+
+#[test]
+fn device_script_edits_require_both_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.velto");
+    let text = "velto 1\ntitle \"Offline\"\ntempo 120\nmeter 4/4\nbars 1\ntrack keys \"Keys\"\nend\nfinish";
+    std::fs::write(&path, text).unwrap();
+    let mut s = Session::open(path.clone(), dir.path().join("settings.json"));
+    let mut run = |permissions: &[&str], preview: bool, invoke: bool| {
+        let info = json!({"id":"user.device","kind":"script","permissions":permissions,"expose_to_mcp":false});
+        let mut task = Task {
+            worker: None,
+            status: json!({"base_revision":s.doc.revision,"preview":preview}),
+            cause: s.automation.action_cause("cli", &info).unwrap(),
+            info,
+            trigger: Trigger {
+                window: None,
+                sample: None,
+            },
+            catalog: 1,
+            stop_epoch: 0,
+        };
+        let mut add = json!({"action":"add","track":"keys","new_instance":"offline",
+            "class_id":"00112233445566778899AABBCCDDEEFF"});
+        let mut reply = if invoke {
+            json!({"edits":[],"actions":[{"id":"velto.edit_plugin_device","arguments":add}]})
+        } else {
+            add["op"] = json!("edit_plugin_device");
+            json!({"edits":[add],"actions":[]})
+        };
+        s.complete(&mut task, &mut reply).map(|_| task.status)
+    };
+    for permissions in [
+        &["project.write"][..],
+        &["plugins.write"][..],
+        &["plugins.read", "project.write", "actions.invoke"][..],
+    ] {
+        for invoke in [false, true] {
+            assert_eq!(run(permissions, false, invoke).unwrap_err().0, "denied");
+        }
+    }
+    let grants = ["project.write", "plugins.write", "actions.invoke"];
+    assert_eq!(
+        run(&grants, true, true).unwrap()["edits"][0]["op"],
+        "edit_plugin_device"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    run(&grants, false, false).unwrap();
+    assert_eq!(s.undo.len(), 1);
+    assert_eq!(
+        s.list_plugin_devices().unwrap()["devices"][0]["load_authorized"],
+        false
+    );
+    let actions = registry::builtin();
+    assert_eq!(
+        actions["velto.edit_plugin_device"].info["permissions"],
+        json!(["project.write", "plugins.write"])
+    );
+    assert_eq!(
+        actions["velto.list_plugin_devices"].info["permissions"],
+        json!(["project.read", "plugins.read"])
+    );
 }

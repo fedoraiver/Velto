@@ -145,6 +145,10 @@ impl Session {
                     || start.is_some()
                     || !format::identifier(&instance)
                     || self.plugins.index.contains_key(&instance)
+                    || self
+                        .project()?
+                        .plugin_devices()
+                        .any(|(_, _, _, d)| d.instance_id == instance)
                 {
                     return Err(invalid("Specify only a new plugin instance ID."));
                 }

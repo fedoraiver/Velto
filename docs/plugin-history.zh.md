@@ -4,6 +4,28 @@
 
 移动片段、编辑离线插件、调整轨道增益的操作按发生顺序撤销，所有客户端共享这一顺序。[会话](../engine/src/session.rs)最多保留 20 份先前有效的工程文本。编辑插件只需替换文本中的短引用。重启后保留磁盘上的当前状态，历史从头开始记录。当前实现仅使用模拟适配器。
 
+## 在检查器中管理设备
+
+选择轨道，打开**检查器 → 插件设备 → 添加插件**。可以选择**设置 → 插件**中已查找到的处理器，输入 32 位十六进制类 ID 创建离线占位设备，或放置已知处理器类的现有状态。打开列表不会启动查找、扫描模块、加载代码或打开编辑器。原生运行与编辑器分别授权，本阶段两者均不可用。
+
+下面的顶层命令将实例 `fx` 放在轨道 `keys` 的插入位 `input` 上。请在该轨道内声明 `insert input 0`。最后两个字段分别是模块 SHA-256 指纹（`-` 表示未固定）和 `on` 或 `bypass`。可另用同一实例 ID 的 `plugin_state` 保存两路状态。新设备在首次保存快照前没有状态格式版本。
+
+```text
+plugin_device fx keys input vst3 0123456789ABCDEF0123456789ABCDEF - on
+```
+
+调用 `list_plugin_devices` 可取得 `project_id`、`revision`、按顺序排列的设备 `devices`、未放置的状态 `unplaced` 和预设 `presets`。实例 ID 在工程内保持稳定。格式和类共同标识处理器类型，指纹固定模块的某次构建。即使构建匹配，状态仍为 `unauthorized`。其他状态包括 `unknown`、`missing`、`unpinned` 和 `fingerprint_mismatch`。显式绑定离线适配器只会影响 `bound`。每个保留快照都有独立的内容版本，与状态格式版本和工程修订号分开。
+
+```json
+{"op":"edit_plugin_device","revision":42,"action":"add","track":"keys","new_instance":"fx","class_id":"0123456789ABCDEF0123456789ABCDEF"}
+```
+
+- `add` 接收轨道、类 ID 和可选的指纹。`place` 还需指定未放置的现有 `instance`。已有适配器绑定时，类和指纹须与其一致。新 VST3 状态流的插件 ID 采用 `vst3_<大写类 ID>`。
+- `move` 接收目标轨道或从零开始的插入位序号，计数包括所有插入位。省略序号时移到末尾。已有侧链会随设备移动，即使目标轨道已有同名插入位也能保留关联。若产生路由环，整次编辑失败。执行 `delete` 前请先断开传入的侧链。
+- `copy` 共享不可变的状态字节，包括未知格式。`replace` 保留插入位和路由，用指定的类创建新实例。执行 `add`、`copy` 或 `replace` 时，可传入全新的 `new_instance`，也可从返回结果读取自动生成的 `instance_id`。副本和替换后的实例都不会继承绑定。
+- `bypass` 接收布尔值 `bypassed`。**状态预设**列出快照哈希。保护快照后，即使无人使用也可保留。使用操作 `preset`，在 `preset` 字段传入资源 ID，即可调用两路状态。已有状态的设备要求插件 ID 和状态格式版本均匹配。`add` 和 `replace` 使用初始快照时，插件 ID 须与类匹配。
+- 每次写入使用最新 `revision`，每次变更进入共享撤销历史。单个 `edit_plugin_device` 也可在事务中预览或提交。脚本读取 `ctx.project.plugin_devices` 需要 `project.read` 和 `plugins.read`。调用 `tx.edit_plugin_device(action, **fields)` 需要 `project.write` 和 `plugins.write`。参数写入请单独提交事务。
+
 ## 引用与恢复
 
 [工程格式](guide.zh.md)允许在文件头之后、`finish` 之前加入以下顶层声明。

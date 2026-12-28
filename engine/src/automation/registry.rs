@@ -75,6 +75,8 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "edit_note"
                 | "edit_track"
                 | "edit_routing"
+                | "list_plugin_devices"
+                | "edit_plugin_device"
                 | "edit_clip"
                 | "edit_media"
                 | "check_media"
@@ -140,7 +142,7 @@ pub(in crate::session) fn builtin() -> Catalog {
             | "edit_time_map" | "set_tempo" | "set_track" | "set_parameter" | "edit_automation"
             | "edit_curves" | "persist_project_id" | "apply" | "replace" | "transaction"
             | "import_midi" => ("Edit", "project.write", "single"),
-            "reuse_resource" => ("Edit", "project.write", "single"),
+            "reuse_resource" | "edit_plugin_device" => ("Edit", "project.write", "single"),
             "protect_resource" => ("Edit", "project.write", "none"),
             "undo" | "redo" => ("History", "project.write", "history"),
             "list_templates" => ("File", "templates.read", "none"),
@@ -162,6 +164,8 @@ pub(in crate::session) fn builtin() -> Catalog {
             _ => ("Read", "project.read", "none"),
         };
         let permissions = match op {
+            "list_plugin_devices" => vec![permission, "plugins.read"],
+            "edit_plugin_device" => vec![permission, "plugins.write"],
             "midi_recording" => vec![permission, "midi.write", "actions.invoke"],
             "save_template" | "reuse_resource" | "protect_resource" => {
                 vec![permission, "project.read"]

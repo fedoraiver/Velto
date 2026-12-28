@@ -41,7 +41,7 @@ impl Content {
         format!("{:x}", Sha256::digest(canonical.as_bytes()))
     }
 
-    fn plugin_id(&self) -> String {
+    pub(crate) fn plugin_id(&self) -> String {
         format!("plugin_state:{}", self.version())
     }
 
@@ -284,6 +284,29 @@ impl<'a> Pool<'a> {
         item.protected = value;
         self.archive.save(verify)?;
         Ok(true)
+    }
+
+    /// Each plugin snapshot has a content-derived ID. Select the current or
+    /// retained version once and keep the pool as the authority for protection.
+    pub(crate) fn plugin_presets(&self) -> impl Iterator<Item = Value> + '_ {
+        self.current
+            .keys()
+            .chain(self.archive.entries.keys())
+            .filter(|id| id.starts_with("plugin_state:"))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|id| {
+                let content = self.resolve(id, None)?;
+                let Content::PluginState { state } = content else {
+                    return None;
+                };
+                Some(
+                    json!({"id":id, "version":content.version(),"plugin_id":state.plugin,
+                    "state_version":state.version,
+                    "size_bytes":content.dependencies().map(Resource::len).sum::<usize>(),
+                    "protected":self.archive.entries.get(id).is_some_and(|e|e.protected)}),
+                )
+            })
     }
 
     pub(crate) fn rows(mut self) -> impl Iterator<Item = Value> {

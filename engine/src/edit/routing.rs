@@ -45,6 +45,12 @@ pub fn routing(project: &Project, source: &str, e: RoutingEdit) -> Result<Edit, 
         _ => return Err("Specify a valid routing ID.".into()),
     };
     let old = rows.iter().position(|r| r.1 == id);
+    if e.kind == RouteKind::Insert
+        && old.is_some_and(|i| track.inserts[i].device.is_some())
+        && (e.action == Delete || e.position.is_some())
+    {
+        return Err("Use edit_plugin_device to move or delete an occupied insert.".into());
+    }
     match (e.action, old) {
         (Add, Some(_)) => return Err(format!("Duplicate {kind} ID '{id}'.")),
         (Update | Delete, None) => return Err(format!("Unknown {kind} ID '{id}'.")),

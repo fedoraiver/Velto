@@ -29,6 +29,12 @@ async function checkClient(client: VeltoClient) {
     edits.push({ op: "set_parameter", address, value, record_at: 1.5 });
     edits.push({ op: "edit_automation", address, action: "add", beat: 2, value, curve: "hold" });
   }
+  const devices = await client.listPluginDevices();
+  for (const { instance_id: instance } of devices.devices) {
+    await client.editPluginDevice(devices.revision, { action: "bypass", instance, bypassed: true });
+    // @ts-expect-error Project edits cannot approve native execution.
+    await client.editPluginDevice(devices.revision, { action: "delete", instance, load_authorized: true });
+  }
   const { project } = await client.getContext({ fields: ["project"] });
   const { graph } = await client.getContext({ fields: ["graph"] });
   graph?.edges.filter(e => e.kind === "send" && e.tap === "pre");

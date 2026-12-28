@@ -164,7 +164,7 @@ fn read(access: &dyn Access, state: &Snapshot, field: &Definition) -> Outcome<Pa
 }
 
 impl Session {
-    fn parameter_binding(&self, instance: &str) -> Outcome<(&dyn Access, Binding)> {
+    pub(super) fn parameter_binding(&self, instance: &str) -> Outcome<(&dyn Access, Binding)> {
         if !self.plugins.index.contains_key(instance) {
             return Err(invalid("Unknown plugin instance."));
         }
@@ -175,6 +175,7 @@ impl Session {
             .and_then(|a| a.parameters())
             .ok_or_else(denied)?;
         let mut binding = access.binding().map_err(|e| ("denied", e))?;
+        self.check_device_binding(instance, &binding)?;
         if let Some(module) = &binding.module
             && !self
                 .discovery

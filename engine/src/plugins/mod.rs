@@ -138,6 +138,27 @@ impl Manager {
             })
     }
 
+    /// Project reads consult the catalog in memory only.
+    pub(crate) fn processor_status(&self, cid: &str, hash: Option<&str>) -> &'static str {
+        if self.job.is_some() || !self.catalog.discovered || self.catalog.error.is_some() {
+            return "unknown";
+        }
+        let mut status = "missing";
+        for m in &self.catalog.modules {
+            if m.error.is_none() && m.classes.iter().any(|c| c.cid.eq_ignore_ascii_case(cid)) {
+                if hash.is_some() && m.fingerprint.as_deref() == hash {
+                    return "unauthorized";
+                }
+                status = if hash.is_none() {
+                    "unpinned"
+                } else {
+                    "fingerprint_mismatch"
+                };
+            }
+        }
+        status
+    }
+
     pub fn set_roots(&mut self, roots: Vec<PathBuf>) {
         self.roots = roots;
     }

@@ -274,6 +274,9 @@ class Transaction:
     def route(self, track, output):
         self.edit("edit_track", action="update", track=track, output=output)
 
+    def edit_plugin_device(self, action, **fields):
+        self.edit("edit_plugin_device", action=action, **fields)
+
     def edit_routing(self, track, kind, action, **fields):
         self.edit("edit_routing", track=track, kind=kind, action=action, **fields)
 

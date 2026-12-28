@@ -97,3 +97,18 @@ test("curve samples preserve the note occurrence or project beat", async t => {
   }
   client.close();
 });
+
+test("offline devices use explicit commands and the caller revision", async t => {
+  const { client, socket } = await socketFixture(t);
+  const page = client.listPluginDevices();
+  await Promise.resolve();
+  assert.deepEqual(socket.sent, [{ op: "list_plugin_devices" }]);
+  socket.reply('{"ok":true,"result":{"revision":42,"devices":[]}}');
+  const { revision } = await page;
+  const edit = client.editPluginDevice(revision, { action: "copy", instance: "fx", revision: 1 });
+  await Promise.resolve();
+  assert.deepEqual(socket.sent[1], { op: "edit_plugin_device", action: "copy", instance: "fx", revision });
+  socket.reply('{"ok":true,"result":{"revision":43,"instance_id":"copy"}}');
+  assert.equal((await edit).instance_id, "copy");
+  client.close();
+});

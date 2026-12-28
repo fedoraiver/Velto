@@ -372,3 +372,32 @@ fn discovery_keeps_the_project_redo_step_and_never_restores_trust() {
         "denied"
     );
 }
+
+#[test]
+fn offline_device_status_never_grants_load_or_editor_permission() {
+    let mut manager = Manager::default();
+    let hash = "a".repeat(64);
+    assert_eq!(manager.processor_status(CID, Some(&hash)), "unknown");
+    manager.catalog.discovered = true;
+    assert_eq!(manager.processor_status(CID, Some(&hash)), "missing");
+    manager.catalog.modules.push(PluginModule {
+        id: "test".into(),
+        path: String::new(),
+        fingerprint: Some(hash.clone()),
+        source: PluginSource::ModuleInfo,
+        classes: vec![PluginClass {
+            cid: CID.into(),
+            name: "Test".into(),
+            vendor: String::new(),
+        }],
+        duplicates: Vec::new(),
+        error: None,
+    });
+    assert_eq!(manager.processor_status(CID, None), "unpinned");
+    assert_eq!(
+        manager.processor_status(CID, Some(&"b".repeat(64))),
+        "fingerprint_mismatch"
+    );
+    assert_eq!(manager.processor_status(CID, Some(&hash)), "unauthorized");
+    assert!(manager.job.is_none());
+}

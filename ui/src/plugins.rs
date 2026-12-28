@@ -1,4 +1,5 @@
 //! Window-local controls. Only the engine can ask for native scan permission.
+mod devices;
 use crate::tr;
 use egui::{Button, CollapsingHeader, TextEdit, Ui};
 use serde_json::{Value, json};
@@ -8,6 +9,7 @@ use velto_protocol::plugins::{PluginCatalog, PluginModule, PluginSource};
 #[derive(Default)]
 pub struct Manager {
     catalog: PluginCatalog,
+    devices: devices::Devices,
     query: String,
     problems: bool,
     next_poll: Option<Instant>,
@@ -15,6 +17,10 @@ pub struct Manager {
 
 impl Manager {
     pub fn receive(&mut self, op: &str, reply: &Value) {
+        if op == "list_plugin_devices" {
+            self.devices.receive(reply);
+            return;
+        }
         if !matches!(op, "list_plugins" | "discover_plugins" | "scan_plugin") {
             return;
         }
@@ -25,6 +31,7 @@ impl Manager {
                     self.catalog.error = None;
                 } else {
                     self.catalog = catalog;
+                    self.devices = Default::default();
                 }
             }
         } else {

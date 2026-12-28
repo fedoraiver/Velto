@@ -66,6 +66,8 @@ impl SendRoute {
 pub struct Insert {
     pub id: String,
     pub latency_frames: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<crate::plugins::PluginDevice>,
 }
 
 /// Indices refer to the immutable project. A missing send denotes the main output.

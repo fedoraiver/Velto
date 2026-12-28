@@ -124,7 +124,15 @@ export interface SendRoute {
   gain_db: number;
 }
 
+export interface PluginDevice {
+  instance_id: string;
+  class_id: string;
+  fingerprint: string | null;
+  bypassed: boolean;
+}
+
 export interface Insert {
+  device?: PluginDevice;
   id: string;
   latency_frames: number;
 }
@@ -313,7 +321,39 @@ type RoutingEdit = { op: "edit_routing"; track: string } & (
     | { action: "update"; id: string }
   ))
 );
+type Processor = { class_id: string; fingerprint?: string };
+type Placement = { track: string; position?: number };
+export interface PluginDevices {
+  project_id: string;
+  revision: number;
+  devices: (PluginDevice & {
+    track: string; slot: string; position: number; format: "vst3"; plugin_id: string;
+    state_version: number | null; preset: string | null; bound: boolean;
+    status: "unknown" | "missing" | "unauthorized" | "unpinned" | "fingerprint_mismatch";
+    load_authorized: boolean; gui_authorized: boolean;
+  })[];
+  unplaced: {
+    instance_id: string; plugin_id: string; state_version: number;
+    class_id: string | null; fingerprint: string | null;
+  }[];
+  presets: {
+    id: string; version: string; plugin_id: string; state_version: number;
+    protected: boolean; size_bytes: number;
+  }[];
+}
+export type PluginDeviceEdit = { op: "edit_plugin_device" } & PluginDeviceChange;
+export type PluginDeviceChange = (
+  | ({ action: "add"; new_instance?: string; preset?: string } & Processor & Placement)
+  | ({ action: "place"; instance: string } & Processor & Placement)
+  | ({ action: "replace"; instance: string; new_instance?: string; preset?: string } & Processor)
+  | { action: "move"; instance: string; track?: string; position?: number }
+  | { action: "copy"; instance: string; new_instance?: string; track?: string; position?: number }
+  | { action: "delete"; instance: string }
+  | { action: "preset"; instance: string; preset: string }
+  | { action: "bypass"; instance: string; bypassed: boolean }
+);
 export type Edit =
+  | PluginDeviceEdit
   | { op: "edit_curves"; changes: CurveChange[] }
   | RoutingEdit
   | { op: "set_tempo"; tempo: number }
@@ -410,6 +450,8 @@ export interface VeltoClient {
   getParameter(address: string, beat?: number): Promise<{
     revision: number; parameter: Parameter; beat: number | null; value: number | boolean;
   }>;
+  listPluginDevices(): Promise<PluginDevices>;
+  editPluginDevice(revision: number, edit: PluginDeviceChange): Promise<Commit & { instance_id: string }>;
   previewTransaction(revision: number, edits: readonly Edit[]): Promise<Preview>;
   transaction(revision: number, edits: readonly Edit[]): Promise<Commit>;
   undo(revision: number): Promise<Session>;
