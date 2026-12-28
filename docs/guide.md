@@ -14,7 +14,9 @@ Install a recent stable Rust toolchain with Cargo and support for the 2024 editi
 
 `.\tools\Start-Velto.ps1` builds missing executables with Cargo. Use `-Project` for an existing `.velto` file, `-Port` for a free port, and `-Settings` for a `.json` settings path. Relative paths resolve from the directory where you run the command. Without `-Project`, the launcher opens the original example. The engine keeps running when you close the GUI. Press Ctrl+C in the launch terminal to stop it.
 
-To start the programs manually instead, run the following commands from the repository root. In the first terminal, build the workspace and open a temporary copy with its own settings.
+The launcher passes `--desktop` to the engine. This starts the matching GUI beside the engine executable and gives it a private pipe for [native editor shortcuts](plugin-history.md). To use these shortcuts when starting manually, append `--desktop` to the engine command below and skip the separate GUI command. A separately started GUI retains its own shortcuts.
+
+To start the programs manually, run the following commands from the repository root. In the first terminal, build the workspace and open a temporary copy with its own settings.
 
 ```powershell
 cargo build --workspace --locked

@@ -27,5 +27,7 @@ add_library(velto_vst3 SHARED bridge.cpp editor.cpp
 target_compile_features(velto_vst3 PRIVATE cxx_std_17)
 target_compile_definitions(velto_vst3 PRIVATE UNICODE _UNICODE NOMINMAX)
 target_link_libraries(velto_vst3 PRIVATE sdk_hosting user32 ole32 shell32)
+add_executable(velto_shortcuts_test EXCLUDE_FROM_ALL shortcuts_test.cpp)
+target_compile_features(velto_shortcuts_test PRIVATE cxx_std_17)
 install(TARGETS velto_vst3 RUNTIME DESTINATION .)
 install(FILES "${VST3_SDK}/LICENSE.txt" DESTINATION . RENAME VST3-SDK-LICENSE.txt)

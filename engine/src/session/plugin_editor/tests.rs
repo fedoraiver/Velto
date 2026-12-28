@@ -8,7 +8,7 @@ fn fixture() -> Value {
     }]}]})
 }
 
-fn wait(editors: &mut Editors) -> Option<Target> {
+fn wait(editors: &mut Editors) -> Option<(Target, bool)> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while editors
         .pending
@@ -29,7 +29,7 @@ fn local_grants_are_one_shot_and_scoped_to_the_running_identity() {
     assert!(!open);
     assert!(target(&list, "fx", 4).is_none());
     assert!(target(&list, "another", 3).is_none());
-    let yes = |_: Lang, _: &Target| true;
+    let yes = |_: Lang, _: &Target, desktop: bool| Some(desktop);
     assert!(editors.request(&t, open, Focus, Lang::En, yes).is_err());
     assert_eq!(
         editors.request(&t, open, Open, Lang::En, yes).unwrap(),
@@ -42,7 +42,7 @@ fn local_grants_are_one_shot_and_scoped_to_the_running_identity() {
             .0,
         "busy"
     );
-    assert_eq!(wait(&mut editors), Some(t.clone()));
+    assert_eq!(wait(&mut editors), Some((t.clone(), false)));
     assert_eq!(wait(&mut editors), None);
     assert_eq!(
         editors.request(&t, true, Focus, Lang::En, yes).unwrap(),
@@ -53,7 +53,7 @@ fn local_grants_are_one_shot_and_scoped_to_the_running_identity() {
         Some("close")
     );
     editors
-        .request(&t, false, Open, Lang::En, |_, _| false)
+        .request(&t, false, Open, Lang::En, |_, _, _| None)
         .unwrap();
     assert_eq!(wait(&mut editors), None);
     assert!(editors.failure.is_some());
@@ -81,7 +81,9 @@ fn public_editor_command_is_not_a_grant_or_an_input_channel() {
         let reply: Value = serde_json::from_str(&session.dispatch_from(1, cmd, client)).unwrap();
         assert_eq!(reply["code"], "denied");
     }
-    for key in ["hwnd", "approved", "keys", "parent", "path"] {
+    for key in [
+        "hwnd", "approved", "keys", "parent", "path", "bindings", "epoch", "hit", "shortcut",
+    ] {
         let mut bad = request.clone();
         bad[key] = json!(1);
         assert!(serde_json::from_value::<Command>(bad).is_err());

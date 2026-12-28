@@ -55,9 +55,19 @@ impl Shortcuts {
     }
 
     pub fn hints(&self) -> Hints {
+        let mut hints = Hints::default();
+        self.for_each_winner(|winner| {
+            let keys = hints.0.entry(winner.command.clone()).or_default();
+            if keys.last() != Some(&winner.key) {
+                keys.push(winner.key.clone());
+            }
+        });
+        hints
+    }
+
+    pub(crate) fn for_each_winner(&self, mut visit: impl FnMut(&Binding)) {
         // The first layer matching a stroke owns all its continuations.
         let mut taken = HashSet::new();
-        let mut hints = Hints::default();
         for group in &self.0 {
             let mut sequences = HashMap::<&str, Matches>::new();
             let mut prefixes = HashSet::new();
@@ -78,15 +88,11 @@ impl Shortcuts {
                     && let Some(m) = sequences.remove(key)
                 {
                     for winner in m.winners() {
-                        let keys = hints.0.entry(winner.command.clone()).or_default();
-                        if keys.last().is_none_or(|last| last != key) {
-                            keys.push(key.into());
-                        }
+                        visit(winner);
                     }
                 }
             }
         }
-        hints
     }
 }
 

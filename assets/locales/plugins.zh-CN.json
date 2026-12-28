@@ -57,6 +57,7 @@
   "Point ID · X · Y": "点 ID · X · Y",
   "Check parameter limits": "请检查参数限制",
   "Open this running plug-in's native editor once? The separate host runs with your Windows account privileges. Closing the view ends this approval.": "是否允许打开此运行中插件的原生编辑器一次？独立宿主以你的 Windows 账户权限运行。关闭窗口后本次授权失效。",
+  "Allow desktop Undo and Redo shortcuts in this window's Velto frame until it closes? These affect shared project history. Plug-in controls keep their keys.": "是否允许在此窗口的 Velto 外框中使用桌面端的撤销和重做快捷键？操作会改变共享工程历史。插件控件仍自行处理按键，关闭窗口后授权失效。",
   "Parameter controls never start a plug-in.": "参数控件不会启动插件。",
   "Host running": "宿主正在运行",
   "Open native editor…": "打开原生编辑器…",

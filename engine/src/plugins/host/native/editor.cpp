@@ -54,7 +54,22 @@ LRESULT CALLBACK Editor::dispatch(HWND window, UINT msg, WPARAM w, LPARAM l) {
             self->close();
             return 0;
         case WM_ACTIVATE:
+            if (LOWORD(w) == WA_INACTIVE) self->shortcuts.clear();
             self->view->onFocus(LOWORD(w) != WA_INACTIVE);
+            break;
+        case WM_IME_STARTCOMPOSITION:
+            self->composing = true;
+            self->shortcuts.clear();
+            break;
+        case WM_IME_ENDCOMPOSITION:
+        case WM_KILLFOCUS:
+            self->composing = false;
+            [[fallthrough]];
+        case WM_CANCELMODE:
+        case WM_INPUTLANGCHANGE:
+        case WM_ENTERMENULOOP:
+        case WM_ENTERSIZEMOVE:
+            self->shortcuts.clear();
             break;
         case WM_DPICHANGED: {
             const auto rect = *reinterpret_cast<const RECT*>(l);
@@ -126,26 +141,51 @@ void Editor::close() {
     view.reset();
     DestroyWindow(hwnd);
     hwnd = nullptr;
-    count = 0;
+    composing = false;
+    shortcuts.clear();
+}
+
+bool Editor::eligible() const {
+    GUITHREADINFO info{sizeof(GUITHREADINFO)};
+    return attached && hwnd && !composing && GetFocus() == hwnd && GetForegroundWindow() == hwnd &&
+           IsWindowEnabled(hwnd) && IsWindowVisible(hwnd) && !IsIconic(hwnd) &&
+           GetLastActivePopup(hwnd) == hwnd && GetWindow(hwnd, GW_ENABLEDPOPUP) == hwnd &&
+           GetGUIThreadInfo(GetCurrentThreadId(), &info) && !info.hwndCaret &&
+           !info.hwndCapture && !(info.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE |
+                                                 GUI_SYSTEMMENUMODE | GUI_INMOVESIZE));
+}
+
+void Editor::bindings(uint64_t epoch, const Shortcut* map, uint32_t count) {
+    if (eligible()) shortcuts.install(epoch, map, count, GetTickCount64());
+    else shortcuts.clear();
 }
 
 void Editor::inspect(Status& out) {
     out.open = attached;
     out.focused = attached && GetForegroundWindow() == hwnd;
     out.text = out.focused && textInput(hwnd);
-    out.count = count;
-    std::copy_n(keys, count, out.keys);
-    count = 0;
+    if (!eligible()) shortcuts.clear();
+    shortcuts.inspect(out, GetTickCount64());
 }
 
-void Editor::key(const MSG& msg) {
-    // Only report input directed at our own frame. Unknown plug-in child
-    // controls may implement custom text editors. Never intercept their keys.
-    if (count >= 32 || msg.hwnd != hwnd || GetFocus() != hwnd || textInput(hwnd)) return;
+bool Editor::key(const MSG& msg) {
+    const auto now = GetTickCount64();
+    if (msg.hwnd != hwnd || !shortcuts.active(now)) return false;
+    if (!eligible()) { shortcuts.clear(); return false; }
+    if (msg.lParam & (1u << 30)) return false;
+    switch (msg.wParam) {
+        case VK_SHIFT: case VK_CONTROL: case VK_MENU:
+        case VK_LSHIFT: case VK_RSHIFT: case VK_LCONTROL: case VK_RCONTROL:
+        case VK_LMENU: case VK_RMENU: return false;
+    }
     auto down = [](int vk) { return (GetKeyState(vk) & 0x8000) != 0; };
-    uint32_t flags = uint32_t(down(VK_CONTROL)) | (down(VK_MENU) << 1) | (down(VK_SHIFT) << 2) |
-        ((down(VK_LWIN) || down(VK_RWIN)) << 3) | (((msg.lParam >> 30) & 1) << 4);
-    keys[count++] = {static_cast<uint32_t>(msg.wParam), uint32_t((msg.lParam >> 16) & 511), flags};
+    if (down(VK_LWIN) || down(VK_RWIN) || (down(VK_RMENU) && down(VK_CONTROL)) ||
+        msg.wParam == VK_ESCAPE || msg.wParam == VK_PROCESSKEY || msg.wParam == VK_PACKET)
+        return shortcuts.press(0, 0, now);
+    const uint32_t flags = (uint32_t(down(VK_CONTROL)) | (down(VK_MENU) << 1) |
+                            (down(VK_SHIFT) << 2)) << 10;
+    return shortcuts.press(flags | uint32_t(msg.wParam & 255),
+                           flags | 0x200 | uint32_t((msg.lParam >> 16) & 511), now);
 }
 
 void Editor::pump() {
@@ -154,7 +194,7 @@ void Editor::pump() {
         if (msg.hwnd && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) &&
             GetClassLongPtrW(msg.hwnd, GCLP_WNDPROC) == reinterpret_cast<ULONG_PTR>(dispatch)) {
             auto frame = reinterpret_cast<Editor*>(GetWindowLongPtrW(msg.hwnd, GWLP_USERDATA));
-            if (frame) frame->key(msg);
+            if (frame && frame->key(msg)) continue;
         }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);

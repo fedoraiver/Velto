@@ -1,6 +1,6 @@
 //! Private, length-delimited control pipe. One outstanding call per endpoint.
 //! The bounded reply deadline covers writes as well as reads.
-use super::{Device, Info, shared::Mapping};
+use super::{Bindings, Device, Info, shared::Mapping};
 use crate::plugin_state::{Snapshot, StateRef, resources::Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const LIMIT: usize = 1024 * 1024;
 const START: Duration = Duration::from_secs(12);
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -33,7 +33,7 @@ enum Call {
         rate: u32,
         devices: Vec<Device>,
     },
-    Idle,
+    Idle(Option<Bindings>),
     Editor {
         index: usize,
         action: String,
@@ -146,6 +146,7 @@ pub(super) struct Worker {
     token: Token,
     pub(super) map: Arc<Mapping>,
     pub(super) infos: Vec<Info>,
+    pub(super) bindings: Option<Bindings>,
     count: usize,
     deadline: Option<Instant>,
     next: Instant,
@@ -194,6 +195,7 @@ impl Worker {
             token,
             map,
             infos: vec![],
+            bindings: None,
             count: devices.len(),
             deadline: None,
             next: Instant::now(),
@@ -237,7 +239,7 @@ impl Worker {
             || infos.iter().enumerate().any(|(i, s)| {
                 s.latency_frames > 16_384
                     || (s.instrument && i != 0)
-                    || s.keys.len() > 32
+                    || s.keys.len() > 1
                     || self.infos.get(i).is_some_and(|old| {
                         old.latency_frames != s.latency_frames || old.instrument != s.instrument
                     })
@@ -246,10 +248,10 @@ impl Worker {
             return Err("Invalid or changed VST3 chain configuration".into());
         }
         for (old, new) in self.infos.iter_mut().zip(&mut infos) {
-            if !new.editor_open {
-                new.keys.clear()
+            if !new.editor_open || !new.editor_focused || new.text_input {
+                new.keys.clear();
             } else if new.keys.is_empty() {
-                new.keys = std::mem::take(&mut old.keys)
+                new.keys = std::mem::take(&mut old.keys);
             }
         }
         self.infos = infos;
@@ -286,7 +288,7 @@ impl Worker {
         } else if self.child.try_wait().map_err(|e| e.to_string())?.is_some() {
             return Err("VST3 worker exited unexpectedly".into());
         } else if Instant::now() >= self.next {
-            self.send(Call::Idle, DEADLINE)?
+            self.send(Call::Idle(self.bindings.clone()), DEADLINE)?
         }
         Ok(())
     }
@@ -434,7 +436,10 @@ fn serve() -> io::Result<()> {
                     return Err(io::Error::other("Invalid VST3 control sequence"));
                 }
                 accepted = match call {
-                    Call::Idle => true,
+                    Call::Idle(map) => {
+                        rack.bindings(map.as_ref());
+                        true
+                    }
                     Call::Editor { index, action } => rack.editor(index, &action),
                     Call::Stop => return Ok(()),
                     Call::Start { .. } => return Err(io::Error::other("Duplicate VST3 start")),

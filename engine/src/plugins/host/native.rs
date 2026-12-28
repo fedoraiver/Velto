@@ -1,6 +1,6 @@
 //! Worker-only bindings. No SDK object crosses the pipe. The processing
 //! thread borrows handles until it joins, then the owner detaches the views.
-use super::{Device, Info, Key, shared::Block};
+use super::{Bindings, Device, Info, Key, shared::Block};
 use crate::plugin_state::Snapshot;
 use std::{
     ffi::{CString, c_char, c_void},
@@ -19,9 +19,9 @@ pub(super) fn path() -> Result<PathBuf, String> {
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct KeyData {
-    vk: u32,
-    scan: u32,
-    flags: u32,
+    epoch_low: u32,
+    epoch_high: u32,
+    index: u32,
 }
 
 #[repr(C)]
@@ -64,8 +64,9 @@ struct Api {
     process: unsafe extern "C" fn(Handle, *mut Block) -> i32,
     release: unsafe extern "C" fn(Handle),
     pump: unsafe extern "C" fn(),
+    bindings: unsafe extern "C" fn(Handle, u64, *const [u32; 8], u32),
 }
-const _: () = assert!(size_of::<Status>() == 408 && size_of::<Api>() == 64);
+const _: () = assert!(size_of::<Status>() == 408 && size_of::<Api>() == 72);
 
 pub(super) struct Bridge(&'static Api);
 
@@ -88,7 +89,7 @@ impl Bridge {
             let get: unsafe extern "C" fn() -> *const Api = std::mem::transmute(symbol);
             let ptr = get();
             if ptr.is_null()
-                || (*ptr).version != 1
+                || (*ptr).version != 0x0002_0001
                 || (*ptr).size as usize != size_of::<Api>()
                 || (*ptr).block_size as usize != size_of::<Block>()
                 || (*ptr).status_size as usize != size_of::<Status>()
@@ -137,40 +138,20 @@ impl Bridge {
             };
             return Err(format!("VST3 {step} failed for {}", device.instance));
         }
-        Ok(Instance {
-            ptr,
-            api: self.0,
-            seq: 0,
-        })
+        Ok(Instance { ptr, api: self.0 })
     }
 }
 
 pub(super) struct Instance {
     ptr: Handle,
     api: &'static Api,
-    seq: u64,
 }
 impl Instance {
     pub(super) fn inspect(&mut self) -> Result<Info, String> {
         let mut s = Status::default();
         // SAFETY: this UI-thread handle remains owned by self.
-        if unsafe { (self.api.inspect)(self.ptr, &mut s) } != 0 || s.count > 32 {
+        if unsafe { (self.api.inspect)(self.ptr, &mut s) } != 0 || s.count > 1 {
             return Err("VST3 configuration changed or status failed. Restart the chain.".into());
-        }
-        let mut keys = vec![];
-        for k in &s.keys[..s.count as usize] {
-            self.seq += 1;
-            keys.push(Key {
-                seq: self.seq,
-                vk: k.vk,
-                scan: k.scan,
-                ctrl: k.flags & 1 != 0,
-                alt: k.flags & 2 != 0,
-                shift: k.flags & 4 != 0,
-                meta: k.flags & 8 != 0,
-                repeat: k.flags & 16 != 0,
-                text_input: false,
-            });
         }
         Ok(Info {
             latency_frames: s.latency as usize,
@@ -178,8 +159,19 @@ impl Instance {
             editor_open: s.open != 0,
             editor_focused: s.focused != 0,
             text_input: s.text != 0,
-            keys,
+            keys: s.keys[..s.count as usize]
+                .iter()
+                .map(|k| Key {
+                    epoch: (u64::from(k.epoch_high) << 32) | u64::from(k.epoch_low),
+                    index: k.index as usize,
+                })
+                .collect(),
         })
+    }
+    pub(super) fn bindings(&self, map: Option<&Bindings>) {
+        let (id, bindings) = map.map_or((0, &[][..]), |m| (m.epoch, m.sequences.as_slice()));
+        // SAFETY: the UI-thread call copies these fixed-size sequences before returning.
+        unsafe { (self.api.bindings)(self.ptr, id, bindings.as_ptr(), bindings.len() as u32) }
     }
     pub(super) fn editor(&self, action: &str) -> bool {
         let op = match action {

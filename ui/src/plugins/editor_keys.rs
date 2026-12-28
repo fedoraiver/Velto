@@ -1,267 +1,205 @@
-//! Private input only. Neither a sync snapshot nor an API operation supplies
-//! keystrokes. Leave the receiver disconnected until the desktop authenticates.
+//! The desktop sends effective bindings to its parent. Input never comes back.
 use crate::{
-    Document, Status,
-    actions::{self, Action, Chords, Trigger},
-    arrangement::Canvas,
-    extensions::Extensions,
-    preferences::Desktop,
+    Studio,
+    actions::{self, Action, Trigger},
 };
-use egui::{Context, Key, Modifiers};
-use serde::Deserialize;
-use serde_json::{Value, json};
-use std::{collections::HashMap, sync::mpsc::Receiver};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Stroke {
-    seq: u64,
-    vk: u32,
-    scan: u32,
-    ctrl: bool,
-    alt: bool,
-    shift: bool,
-    meta: bool,
-    repeat: bool,
-    text_input: bool,
-}
-
-struct Packet {
-    instance: String,
-    generation: u64,
-    revision: u64,
-    stroke: Stroke,
-}
-
-#[derive(Default)]
-struct View {
-    generation: u64,
-    focused: bool,
-    seq: Option<u64>,
-}
-
-#[derive(Default)]
-pub(crate) struct Keys {
-    input: Option<Receiver<Packet>>,
-    revision: Option<u64>,
-    views: HashMap<String, View>,
-    chords: Chords,
-}
-
-impl Keys {
-    pub(super) fn observe(&mut self, status: &Value) {
-        let old = std::mem::take(&mut self.views);
-        let revision = status["revision"].as_u64();
-        if self.revision != revision {
-            self.chords.clear();
-        }
-        self.revision = revision;
-        if let Some(views) = status["editors"].as_object() {
-            for (instance, view) in views {
-                let Some(generation) = view["generation"].as_u64() else {
-                    continue;
-                };
-                if view["editor_open"] != true {
-                    continue;
-                }
-                let seq = old
-                    .get(instance)
-                    .filter(|v| v.generation == generation)
-                    .and_then(|v| v.seq);
-                let focused = view["editor_focused"] == true && view["text_input"] == false;
-                self.views.insert(
-                    instance.clone(),
-                    View {
-                        generation,
-                        focused,
-                        seq,
-                    },
-                );
-            }
-        }
-        for (id, view) in old {
-            if self
-                .views
-                .get(&id)
-                .is_none_or(|v| !v.focused || v.generation != view.generation)
-            {
-                self.chords
-                    .cancel(&format!("plugin.{id}.{}", view.generation));
-            }
-        }
-    }
-
-    pub(crate) fn next(
-        &mut self,
-        ctx: &Context,
-        doc: &Document,
-        state: &Status,
-        canvas: &Canvas,
-        d: &Desktop,
-        extensions: &Extensions,
-    ) -> Option<Action> {
-        let packet = self.input.as_ref()?.try_recv().ok()?;
-        if doc.revision != packet.revision || doc.error.is_some() {
-            return None;
-        }
-        let window = format!("plugin.{}.{}", packet.instance, packet.generation);
-        let mut context =
-            actions::context(ctx, doc, state, "plugin_editor", &window, canvas, d.grid);
-        context["windowFocus"] = json!(true);
-        self.route(packet, context, ctx.input(|i| i.time), d, extensions)
-    }
-
-    fn route(
-        &mut self,
-        packet: Packet,
-        context: Value,
-        time: f64,
-        d: &Desktop,
-        extensions: &Extensions,
-    ) -> Option<Action> {
-        let view = self.views.get_mut(&packet.instance)?;
-        let key = packet.stroke;
-        if view.generation != packet.generation
-            || self.revision != Some(packet.revision)
-            || view.seq.is_some_and(|seq| key.seq <= seq)
-        {
-            return None;
-        }
-        view.seq = Some(key.seq);
-        if !view.focused || key.text_input || !actions::enabled(&context) {
-            self.chords.clear();
-            return None;
-        }
-        if key.repeat || key.meta {
-            return None;
-        }
-        let modifiers = Modifiers {
-            ctrl: key.ctrl,
-            shift: key.shift,
-            alt: key.alt,
-            ..Default::default()
-        };
-        let logical = virtual_key(key.vk)
-            .map(|k| actions::chord(k, modifiers))
-            .unwrap_or_default();
-        let physical = physical_key(key.scan)
-            .map(|k| actions::chord(k, modifiers))
-            .unwrap_or_default();
-        let buttons = d
-            .panel_shortcuts(&extensions.registry, &context)
-            .into_iter()
-            .map(|(b, _)| b)
-            .collect();
-        let (shortcuts, _) = extensions.shortcuts(d, &context, &buttons);
-        self.chords.tick(&context, time);
-        let bindings = self
-            .chords
-            .press(&shortcuts, &context, time, &logical, &physical)?;
-        let b = bindings
-            .iter()
-            .find(|b| b.trigger == Trigger::Press && b.tap_hold.is_none())?;
-        // Never turn a plugin message into a script, live key or arbitrary API call.
-        actions::resolve(&b.command).filter(|a| matches!(a, Action::Undo | Action::Redo))
-    }
-}
-
-fn virtual_key(vk: u32) -> Option<Key> {
-    match vk {
-        0x30..=0x39 | 0x41..=0x5a => Key::from_name(&char::from_u32(vk)?.to_string()),
-        0x70..=0x87 => Key::from_name(&format!("F{}", vk - 0x6f)),
-        0x08 => Some(Key::Backspace),
-        0x09 => Some(Key::Tab),
-        0x0d => Some(Key::Enter),
-        0x1b => Some(Key::Escape),
-        0x20 => Some(Key::Space),
-        0x21 => Some(Key::PageUp),
-        0x22 => Some(Key::PageDown),
-        0x23 => Some(Key::End),
-        0x24 => Some(Key::Home),
-        0x25 => Some(Key::ArrowLeft),
-        0x26 => Some(Key::ArrowUp),
-        0x27 => Some(Key::ArrowRight),
-        0x28 => Some(Key::ArrowDown),
-        0x2d => Some(Key::Insert),
-        0x2e => Some(Key::Delete),
-        _ => None,
-    }
-}
-
-// The host reports Windows scan codes. Unknown positions cannot match a
-// physical binding just because their layout-dependent names happen to match.
-fn physical_key(scan: u32) -> Option<Key> {
-    let (start, row) = match scan {
-        0x02..=0x0b => (0x02, b"1234567890".as_slice()),
-        0x10..=0x19 => (0x10, b"QWERTYUIOP".as_slice()),
-        0x1e..=0x26 => (0x1e, b"ASDFGHJKL".as_slice()),
-        0x2c..=0x32 => (0x2c, b"ZXCVBNM".as_slice()),
-        _ => return None,
-    };
-    virtual_key(row[(scan - start) as usize].into())
-}
+use egui::Context;
+use std::{io, sync::mpsc, thread};
+use velto_protocol::keyboard::editor::{self, History, Query, Shortcut};
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests;
 
-    #[test]
-    fn private_input_checks_focused_generation_sequence_and_effective_chords() {
-        let mut keys = Keys::default();
-        let extensions = Extensions::default();
-        let mut d = Desktop::default();
-        d.keys = vec![actions::Binding {
-            key: "ctrl+k ctrl+y".into(),
-            command: "velto.undo".into(),
-            when: "panel == plugin_editor && !textInputFocus".into(),
-            ..Default::default()
-        }];
-        let status = |focused| {
-            json!({"revision":42,"editors":{"fx":{"editor_open":true,"generation":5,
-            "editor_focused":focused,"text_input":false}}})
-        };
-        keys.observe(&status(true));
-        let stroke = |keys: &mut Keys, d: &Desktop, seq, generation, vk: u8, text| {
-            let packet = Packet {
-                instance: "fx".into(),
-                generation,
-                revision: 42,
-                stroke: Stroke {
-                    seq,
-                    vk: vk.into(),
-                    scan: 0,
-                    ctrl: true,
-                    alt: false,
-                    shift: false,
-                    meta: false,
-                    repeat: false,
-                    text_input: text,
-                },
-            };
-            keys.route(
-                packet,
-                json!({"window":"plugin.fx.5","panel":"plugin_editor","windowFocus":true,
-                "textInputFocus":false,"terminalFocus":false}),
-                0.5,
-                d,
-                &extensions,
-            )
-        };
-        assert_eq!(stroke(&mut keys, &d, 1, 5, b'K', false), None);
-        assert_eq!(stroke(&mut keys, &d, 2, 5, b'Y', false), Some(Action::Undo));
-        assert_eq!(stroke(&mut keys, &d, 3, 5, b'K', false), None);
-        assert_eq!(stroke(&mut keys, &d, 3, 5, b'Y', false), None);
-        assert_eq!(stroke(&mut keys, &d, 4, 6, b'Y', false), None);
-        assert_eq!(stroke(&mut keys, &d, 4, 5, b'Y', true), None);
-        assert_eq!(stroke(&mut keys, &d, 5, 5, b'Y', false), None);
-        assert_eq!(stroke(&mut keys, &d, 6, 5, b'K', false), None);
-        keys.observe(&status(false));
-        keys.observe(&status(true));
-        assert_eq!(stroke(&mut keys, &d, 7, 5, b'Y', false), None);
-        d.keys.clear();
-        assert_eq!(stroke(&mut keys, &d, 8, 5, b'K', false), None);
-        assert_eq!(stroke(&mut keys, &d, 9, 5, b'Y', false), None);
-        keys.observe(&Value::Null);
-        assert!(keys.views.is_empty());
+pub(crate) struct DesktopPipe {
+    requests: mpsc::Receiver<Query>,
+    replies: mpsc::SyncSender<Vec<Shortcut>>,
+}
+
+impl DesktopPipe {
+    pub(crate) fn connect() -> Self {
+        let (tx, requests) = mpsc::sync_channel(1);
+        let (replies, rx) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let (mut input, mut output) = (io::stdin(), io::stdout());
+            while let Ok(query) = editor::read(&mut input) {
+                if tx.send(query).is_err() {
+                    break;
+                }
+                let Ok(map) = rx.recv() else { break };
+                if editor::write(&mut output, &map).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { requests, replies }
     }
+
+    pub(crate) fn poll(&self, ctx: &Context, studio: &Studio) {
+        if let Ok(query) = self.requests.try_recv() {
+            let _ = self.replies.try_send(bindings(ctx, studio, &query));
+        }
+    }
+}
+
+fn bindings(ctx: &Context, s: &Studio, q: &Query) -> Vec<Shortcut> {
+    let Some(doc) = s.doc.as_ref() else {
+        return vec![];
+    };
+    if s.offline.is_some()
+        || doc.error.is_some()
+        || doc.project.is_none()
+        || doc.revision != q.revision
+        || s.desktop_id != Some(q.desktop)
+        || s.settings.error.is_some()
+        || s.in_flight.is_some()
+        || s.saved.as_ref() != Some(&s.desktop)
+        || s.state.track != q.track
+        || s.state.clip != q.clip
+        || s.state.playing != q.playing
+        || s.settings.open
+        || s.panel_editor.open
+        || s.file_action.is_some()
+        || s.extensions.pending.is_some()
+        || egui::Popup::is_any_open(ctx)
+        || ctx.input(|i| i.viewport().close_requested())
+    {
+        return vec![];
+    }
+    let window = format!("plugin.{}.{}", q.instance, q.generation);
+    let mut context = actions::context(
+        ctx,
+        doc,
+        &s.state,
+        "plugin_editor",
+        &window,
+        &s.canvas,
+        s.desktop.grid,
+    );
+    // The engine requests a map only for the focused native frame. The egui
+    // window itself is normally inactive and may still have a text selection.
+    context["windowFocus"] = true.into();
+    if !actions::enabled(&context) {
+        return vec![];
+    }
+    let buttons = s
+        .desktop
+        .panel_shortcuts(&s.extensions.registry, &context)
+        .into_iter()
+        .map(|(b, _)| b)
+        .collect();
+    let (keys, _) = s.extensions.shortcuts(&s.desktop, &context, &buttons);
+    let mut map = vec![];
+    keys.for_each_winner(|b| {
+        if b.trigger != Trigger::Press || b.tap_hold.is_some() {
+            return;
+        }
+        let action = match actions::resolve(&b.command) {
+            Some(Action::Undo) if q.can_undo && s.state.can_undo => History::Undo,
+            Some(Action::Redo) if q.can_redo && s.state.can_redo => History::Redo,
+            _ => return,
+        };
+        let mut steps = [0; 8];
+        for (step, key) in steps.iter_mut().zip(b.key.split_whitespace()) {
+            let Some(code) = stroke(key, b.physical) else {
+                return;
+            };
+            *step = code;
+        }
+        map.push(Shortcut { action, steps });
+    });
+    if map.len() > editor::MAX_SHORTCUTS {
+        map.clear();
+    }
+    map
+}
+
+// The Windows frame compares these codes locally. Never substitute a logical
+// key for an unsupported physical position or drop an unknown chord step.
+fn stroke(key: &str, physical: bool) -> Option<u32> {
+    let mut modifiers = 0;
+    let mut parts = key.split('+');
+    let name = parts.next_back()?;
+    for part in parts {
+        modifiers |= match part {
+            "ctrl" => 1,
+            "alt" => 2,
+            "shift" => 4,
+            _ => return None,
+        };
+    }
+    let code = if physical {
+        scan(name)? | 0x200
+    } else {
+        virtual_key(name)?
+    };
+    Some((modifiers << 10) | code)
+}
+
+fn virtual_key(name: &str) -> Option<u32> {
+    Some(match name {
+        "backspace" => 0x08,
+        "tab" => 0x09,
+        "enter" => 0x0d,
+        "space" => 0x20,
+        "pageup" => 0x21,
+        "pagedown" => 0x22,
+        "end" => 0x23,
+        "home" => 0x24,
+        "left" => 0x25,
+        "up" => 0x26,
+        "right" => 0x27,
+        "down" => 0x28,
+        "insert" => 0x2d,
+        "delete" => 0x2e,
+        _ if name.len() == 1 && name.as_bytes()[0].is_ascii_alphanumeric() => {
+            name.as_bytes()[0].to_ascii_uppercase().into()
+        }
+        _ => {
+            0x6f + name
+                .strip_prefix('f')?
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (1..=24).contains(n))?
+        }
+    })
+}
+
+fn scan(name: &str) -> Option<u32> {
+    if name.len() == 1 {
+        for (start, row) in [
+            (0x02, "1234567890"),
+            (0x10, "qwertyuiop"),
+            (0x1e, "asdfghjkl"),
+            (0x2c, "zxcvbnm"),
+        ] {
+            if let Some(i) = row.find(name) {
+                return Some(start + i as u32);
+            }
+        }
+    }
+    Some(match name {
+        "backspace" => 0x0e,
+        "tab" => 0x0f,
+        "enter" => 0x1c,
+        "space" => 0x39,
+        "pageup" => 0x149,
+        "pagedown" => 0x151,
+        "end" => 0x14f,
+        "home" => 0x147,
+        "left" => 0x14b,
+        "up" => 0x148,
+        "right" => 0x14d,
+        "down" => 0x150,
+        "insert" => 0x152,
+        "delete" => 0x153,
+        "f11" => 0x57,
+        "f12" => 0x58,
+        _ => {
+            0x3a + name
+                .strip_prefix('f')?
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (1..=10).contains(n))?
+        }
+    })
 }

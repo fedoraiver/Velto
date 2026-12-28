@@ -1,6 +1,6 @@
 //! Native instances never exist in the engine. Tests replace the entire
 //! loader with metadata, including in the spawned test executable.
-use super::{Device, Info};
+use super::{Bindings, Device, Info};
 use crate::plugin_state::Snapshot;
 
 #[cfg(not(test))]
@@ -59,6 +59,11 @@ impl Rack {
     pub(super) fn pump(&self) {
         self.bridge.pump()
     }
+    pub(super) fn bindings(&self, map: Option<&Bindings>) {
+        for (index, instance) in self.instances.iter().enumerate() {
+            instance.bindings(map.filter(|m| m.index == index));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -93,11 +98,17 @@ impl Rack {
         };
         match action {
             "open" => status.editor_open = true,
-            "close" => status.editor_open = false,
-            "focus" if status.editor_open => status.editor_focused = true,
+            "close" => {
+                status.editor_open = false;
+                status.editor_focused = false;
+            }
+            "focus" if status.editor_open => {
+                status.editor_focused = true;
+            }
             _ => return false,
         }
         true
     }
     pub(super) fn pump(&self) {}
+    pub(super) fn bindings(&self, _: Option<&Bindings>) {}
 }

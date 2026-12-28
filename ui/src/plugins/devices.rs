@@ -102,7 +102,6 @@ impl Manager {
     pub(super) fn host_status(&mut self, result: &Value) {
         let page = &mut self.devices.page;
         if page.is_null() || result["revision"] != page["revision"] {
-            self.keys.observe(&Value::Null);
             if let Some(views) = page.get_mut("editors") {
                 *views = json!({});
             }
@@ -126,7 +125,6 @@ impl Manager {
             }
         }
         page["editors"] = Value::Object(views);
-        self.keys.observe(page);
     }
 
     pub(crate) fn inspector(

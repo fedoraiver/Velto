@@ -22,7 +22,7 @@ if (!(Test-Path -LiteralPath $engine) -or !(Test-Path -LiteralPath $gui) -or !(T
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 }
 
-$engineArgs = @(('"' + $projectPath + '"'), '--port', "$Port")
+$engineArgs = @(('"' + $projectPath + '"'), '--port', "$Port", '--desktop')
 if ($MidiPorts) {
     $previousEncoding = [Console]::OutputEncoding
     try {
@@ -69,7 +69,6 @@ try {
         if ($LASTEXITCODE -eq 0 -and !$server.HasExited) { $ready = $true; break }
     }
     if (!$ready) { throw "Could not start Velto. Check the project, settings path and port $Port." }
-    Start-Process -FilePath $gui -ArgumentList @('--port', "$Port") -WindowStyle Normal
     Write-Host "Open project $projectPath"
     Write-Host "Velto is listening on port $Port. Press Ctrl+C in this terminal to stop the engine."
     while (!$server.WaitForExit(500)) {}

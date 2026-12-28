@@ -269,11 +269,14 @@ int32_t process(void* ptr, Block* block) try {
 } catch (...) { return -1; }
 void release(void* ptr) { delete static_cast<Device*>(ptr); }
 void pump() noexcept { Editor::pump(); }
+void bindings(void* ptr, uint64_t epoch, const Shortcut* map, uint32_t count) noexcept {
+    static_cast<Device*>(ptr)->editor->bindings(epoch, map, count);
+}
 }
 
 extern "C" __declspec(dllexport) const Api* velto_vst3_api() {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    static const Api api{1, sizeof(Api), sizeof(Block), sizeof(Status), create, inspect, editor,
-                         process, release, pump};
+    static const Api api{0x00020001, sizeof(Api), sizeof(Block), sizeof(Status), create, inspect, editor,
+                         process, release, pump, bindings};
     return &api;
 }

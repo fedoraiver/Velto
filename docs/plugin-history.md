@@ -34,7 +34,11 @@ With a host connected, refresh **Plug-in devices**. The `editors` map in `list_p
 
 - `open` requests one local confirmation for the running module, class, fingerprint, instance and generation. A pending reply means the dialog was requested. Refresh to check the outcome. The engine rechecks the project and host before forwarding approval. A restart, changed revision, cancellation or lost host invalidates the request.
 - `focus` targets an open view. `close` cancels an outstanding approval or closes the view. The host owns the window, per-monitor scaling, size negotiation and teardown. No native handle crosses the API. None of these operations changes project history.
-- Native key forwarding remains disconnected pending an authenticated private desktop channel. Public results never carry keystrokes. The simulated route checks focus, text input, generation and sequence before resolving the current undo and redo bindings. The desktop's own text editors keep their local editing keys.
+- With the [launcher](guide.md) or `velto-engine --desktop`, a second local question lets you enable **Undo** and **Redo** for this window until it closes. Declining leaves the view usable. Focus the Velto frame itself to use the shortcuts. Plug-in controls, text fields, menus and popups keep their input. A separate GUI, CLI or script cannot supply a map or report a key.
+
+Change `velto.undo` and `velto.redo` in **Settings → Keyboard & Layers**. The desktop resolves the current `key`, `command` and `when` for `panel == plugin_editor` and window `plugin.<instance>.<generation>`. Removing all bindings disables the shortcuts. Only available press bindings participate. The frame supports up to 64 sequences of one to eight steps with letters, digits, navigation keys and function keys. Unsupported sequences, hold and release actions stay inactive. Escape, a missed continuation, two seconds between steps, a focus change or a new map cancels a chord.
+
+The [private channel](../engine/src/session/plugin_editor/bindings.rs) carries effective bindings to the host. The window matches them locally and returns only a completed match identifier. The engine rechecks the map and revision before running the same project `undo` or `redo` once. Closing the desktop, losing the host or switching projects ends access. Public snapshots never include input. The checks use simulated events and a silent worker. Native plug-in behavior remains unverified.
 
 ## References and recovery
 
