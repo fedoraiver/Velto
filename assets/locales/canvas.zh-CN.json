@@ -25,6 +25,8 @@
   "Duplicate clip": "复制片段",
   "Delete clip": "删除片段",
   "Split here": "在此切分",
+  "Split clips at playhead": "在播放头处切分片段",
+  "Split notes": "切分音符",
   "Trim start here": "将起点裁至此处",
   "Trim end here": "将终点裁至此处",
   "Fit timeline": "适应时间线宽度",

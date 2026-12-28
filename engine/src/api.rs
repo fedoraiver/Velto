@@ -249,7 +249,7 @@ pub enum Command {
     )]
     EditClip(ClipEdit),
     #[schemars(
-        description = "Edit notes by note_id or note_ids (or zero-based index or indices). Add requires start and midi. Instance scope uses displayed clip positions and pitches. Pattern scope edits shared, untransposed source notes relative to the pattern. Batch changes use offsets from the first note."
+        description = "Edit notes by note_id or note_ids (or zero-based index or indices). Add requires start and midi. Instance scope uses displayed clip positions and pitches. Split selected instances at range boundaries in project beats or at each interior grid line relative to the clip start. The first piece keeps its ID. Pattern scope edits shared, untransposed source notes relative to the pattern. Batch updates use offsets from the first note."
     )]
     EditNote(NoteEdit),
     #[schemars(description = "Undo the most recent edit saved through the API.")]
@@ -835,6 +835,7 @@ pub enum NoteAction {
     Duplicate,
     Delete,
     Quantize,
+    Split,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -856,7 +857,12 @@ pub struct NoteEdit {
     pub midi: Option<u8>,
     pub length: Option<f64>,
     pub velocity: Option<u8>,
+    #[schemars(
+        description = "Positive beat interval for quantize or split. For split, omit range."
+    )]
     pub grid: Option<f64>,
+    #[schemars(description = "Split only. Cut at both project beat boundaries instead of grid.")]
+    pub range: Option<crate::model::BeatRange>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, PartialEq)]

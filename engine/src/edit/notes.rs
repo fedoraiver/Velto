@@ -2,7 +2,7 @@ use super::{Edit, Text, clips::uid_suffix, code, find_clip, find_track, new_id, 
 use crate::{
     api::{NoteAction, NoteEdit},
     format,
-    model::{Clip, Note, Project},
+    model::{BeatRange, Clip, Note, Project},
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -266,6 +266,59 @@ impl<'a> NoteSet<'a> {
         self.slots.push(Some(note));
     }
 
+    // Work backwards so each cut shortens the original occurrence and only
+    // the new right-hand pieces need IDs. Never select a newly appended slot.
+    fn split(&mut self, i: usize, e: &NoteEdit) -> Result<(), String> {
+        let note = self.slots[i].as_ref().unwrap();
+        let start = note.start;
+        let original_end = start + note.length;
+        let mut end = original_end;
+        let origin = self.displayed.start;
+        let mut cut = |at: f64| -> Result<(), String> {
+            if at <= start
+                || at >= end
+                || BeatRange::same_beat(origin + at, origin + start)
+                || BeatRange::same_beat(origin + at, origin + end)
+            {
+                return Ok(());
+            }
+            if self.slots.len() >= format::MAX_NOTES {
+                return Err("Splitting would exceed the project note limit.".into());
+            }
+            let left = self.slots[i].as_mut().unwrap();
+            let mut right = left.clone();
+            left.length = at - start;
+            right.start = at;
+            right.length = end - at;
+            self.append(right, e.revision);
+            end = at;
+            Ok(())
+        };
+        match (e.range, e.grid) {
+            (Some(range), None) => {
+                cut(range.end - origin)?;
+                cut(range.start - origin)?;
+            }
+            (None, Some(grid)) if grid.is_finite() && grid > 0. => {
+                // Bound the loop before converting tick numbers to integers.
+                // Derive positions from ticks to avoid accumulated rounding.
+                let first = (start / grid).floor();
+                let last = (original_end / grid).ceil();
+                if !last.is_finite()
+                    || last - first > (format::MAX_NOTES + 1) as f64
+                    || BeatRange::same_beat(origin + start, origin + start + grid)
+                {
+                    return Err("Grid is too fine to split these notes.".into());
+                }
+                for tick in (first as u64 + 1..last as u64).rev() {
+                    cut(tick as f64 * grid)?;
+                }
+            }
+            _ => return Err("Split requires either a range or a positive grid in beats.".into()),
+        }
+        Ok(())
+    }
+
     fn apply(&mut self, e: &NoteEdit) -> Result<(), String> {
         use NoteAction::*;
         let indices = self.selection(e)?;
@@ -274,8 +327,11 @@ impl<'a> NoteSet<'a> {
         if matches!(e.action, Delete | Quantize) && changed {
             return Err("Do not supply note properties for delete or quantize.".into());
         }
-        if e.action != Quantize && e.grid.is_some() {
-            return Err("Only quantize accepts a grid.".into());
+        if !matches!(e.action, Quantize | Split) && e.grid.is_some() {
+            return Err("Only quantize and split accept a grid.".into());
+        }
+        if e.action != Split && e.range.is_some() {
+            return Err("Only split accepts a range.".into());
         }
         match e.action {
             Add => self.append(
@@ -291,6 +347,14 @@ impl<'a> NoteSet<'a> {
             Delete => {
                 for i in indices {
                     self.slots[i] = None;
+                }
+            }
+            Split => {
+                if changed || e.scope.as_deref() == Some("pattern") {
+                    return Err("Split requires instance scope and no note properties.".into());
+                }
+                for i in indices {
+                    self.split(i, e)?;
                 }
             }
             Quantize => {
@@ -401,6 +465,9 @@ pub fn note_batch(
             != (first.track.as_str(), first.clip.as_str(), &first.scope)
         {
             return Err("A note batch must have one target and scope.".into());
+        }
+        if e.range.is_some_and(|r| !r.within(project.beats())) {
+            return Err("Specify a nonempty range inside the project in beats.".into());
         }
         batch.apply(e)?;
     }
