@@ -22,6 +22,9 @@ enum Anchors {
 #[serde(default)]
 pub(super) struct GridOptions {
     pub live: [bool; 2],
+    // Existing curve grids predate the timeline option and can have custom targets.
+    #[serde(default)]
+    pub follow_timeline: bool,
     pub post: [bool; 2],
     pub interval: Interval,
     anchors: Anchors,
@@ -43,6 +46,7 @@ impl Default for GridOptions {
     fn default() -> Self {
         Self {
             live: [false, false],
+            follow_timeline: true,
             post: [true, false],
             interval: Interval::Beats { step: 0.25 },
             anchors: Anchors::None,
@@ -156,24 +160,35 @@ impl GridOptions {
         &self,
         project: &Project,
         lane: Lane<'_>,
-        points: Vec<q::Point>,
+        mut points: Vec<q::Point>,
         live: bool,
+        snap: Option<TimeSnap>,
+        reference: Option<f64>,
     ) -> Result<q::Preview, String> {
-        let [x, y] = if live { self.live } else { self.post };
-        let result = q::Quantize {
+        let [mut x, y] = if live { self.live } else { self.post };
+        let bounds = BeatRange {
+            start: lane.i.start,
+            end: lane.end(),
+        };
+        if x && let Some(time) = snap {
+            if time.mode == SnapMode::Continuous {
+                x = false;
+            } else if self.follow_timeline || time.mode == SnapMode::Relative {
+                for p in &mut points {
+                    if !same(p.x, bounds.start) {
+                        p.x = time.at(p.x, reference).clamp(bounds.start, bounds.end);
+                    }
+                }
+                x = false;
+            }
+        }
+        q::Quantize {
             points,
             x: x.then(|| self.time(project, lane, live)),
             y: y.then(|| self.value(lane)).transpose()?,
             merge: self.merge,
         }
-        .preview_in(
-            project,
-            BeatRange {
-                start: lane.i.start,
-                end: lane.end(),
-            },
-        )?;
-        Ok(result)
+        .preview_live(project, bounds, snap)
     }
 
     pub fn controls(&mut self, ui: &mut Ui, zh: bool) {
@@ -187,6 +202,7 @@ impl GridOptions {
             ui.toggle_value(&mut self.post[0], "X");
             ui.toggle_value(&mut self.post[1], "Y");
         });
+        ui.checkbox(&mut self.follow_timeline, t("Follow timeline grid"));
         ui.separator();
         ui.horizontal(|ui| {
             ui.strong("X");

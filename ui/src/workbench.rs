@@ -27,7 +27,7 @@ impl Studio {
             &name,
             window,
             &self.canvas,
-            self.desktop.grid,
+            &self.desktop,
         );
         let mut canvas = self.canvas.context(doc, &self.state);
         if canvas["panel"] != name || !ctx.input(|i| i.pointer.hover_pos().is_some()) {
@@ -53,10 +53,8 @@ impl Studio {
         view["revision"] = json!(doc.revision);
         view["cursor"] = json!({"beat":self.state.beat});
         view["layout"] = json!(self.desktop.workspace);
-        view["snap"] = json!(self.desktop.grid > 0.);
         if name == Panel::Curves.id() {
             view["tool"] = json!(self.desktop.curves.describe_tool());
-            view["snap"] = json!(self.desktop.curves.snapping());
         }
         tap_tempo::remember_press(ctx, &view);
         let mut result = if self.settings.open

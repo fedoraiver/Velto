@@ -202,8 +202,15 @@ impl Canvas {
         };
         let t = ui
             .push_id("piano", |ui| {
-                self.roll
-                    .open(ui, geometry, doc.revision, grid, self.gestures, theme)
+                self.roll.open(
+                    ui,
+                    geometry,
+                    doc.revision,
+                    grid,
+                    self.snap_mode,
+                    self.gestures,
+                    theme,
+                )
             })
             .inner?;
         self.selection.refresh(doc, status);
@@ -580,11 +587,9 @@ fn hit(t: &Timeline, clip: &Clip, pos: Pos2) -> Target {
 }
 
 fn create_note(t: &Timeline, start: Pos2, end: Pos2) -> Note {
-    let unit = if t.grid > 0. { t.grid } else { 0.25 };
-    let beat = t.cell(start.x.min(end.x)).min((t.length - unit).max(0.));
-    let length = (t.snapped(t.beat(end.x.max(start.x))) - beat)
-        .max(unit)
-        .min(t.length - beat);
+    let (beat, length) = t
+        .snap
+        .draw(t.beat(start.x), t.beat(end.x), t.length, t.snap.step);
     Note {
         id: String::new(),
         source_id: String::new(),
@@ -629,8 +634,8 @@ fn preview_change(
     let mut dv = 0_i16;
     match part {
         Part::Length => {
-            let unit = if t.grid > 0. { t.grid } else { 1. / 960. };
-            dl = t.snapped(anchor.length + dx).max(unit) - anchor.length;
+            let end = anchor.start + anchor.length;
+            dl = t.snap.at(end + dx, Some(end)) - end;
         }
         Part::Velocity => {
             let bounds = velocity_bounds(t);
@@ -638,7 +643,7 @@ fn preview_change(
             dv = v.clamp(1., 127.) as i16 - i16::from(anchor.velocity);
         }
         Part::Move => {
-            dt = t.snapped(anchor.start + dx) - anchor.start;
+            dt = t.snap.at(anchor.start + dx, Some(anchor.start)) - anchor.start;
             dp = i16::from(midi_at(t, g.point.y)) - i16::from(midi_at(t, g.origin.y));
         }
     }
@@ -646,7 +651,8 @@ fn preview_change(
         let n = &clip.notes[i];
         let room = (clip.length - n.start - n.length).max(0.);
         dt = dt.clamp(-n.start, room);
-        dl = dl.clamp((1. / 960_f64).min(n.length) - n.length, room);
+        let minimum = TimeSnap::minimum_span(clip.length);
+        dl = dl.clamp(minimum.min(n.length) - n.length, room);
         dp = dp.clamp(-i16::from(n.midi), 127 - i16::from(n.midi));
         dv = dv.clamp(1 - i16::from(n.velocity), 127 - i16::from(n.velocity));
     }

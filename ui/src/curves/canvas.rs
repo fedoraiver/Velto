@@ -97,7 +97,7 @@ pub(crate) fn paint_path(
 
 enum Mode {
     Marquee,
-    Move,
+    Move(f64),
     Handle(String, usize),
     Brush(Tool),
 }
@@ -180,11 +180,13 @@ impl Drag {
         let [lo, hi] = self.extent;
         match &self.mode {
             Mode::Marquee => None,
-            Mode::Move => (self.last.distance(self.origin) > 1.).then_some(Edit::Move(Transform {
-                shift: b.beat - a.beat,
-                lift: b.value - a.value,
-                ..Default::default()
-            })),
+            Mode::Move(_) => {
+                (self.last.distance(self.origin) > 1.).then_some(Edit::Move(Transform {
+                    shift: b.beat - a.beat,
+                    lift: b.value - a.value,
+                    ..Default::default()
+                }))
+            }
             Mode::Handle(id, n) => Some(Edit::Handle(id, *n, b)),
             Mode::Brush(Tool::Erase) => Some(Edit::Erase(lo - radius, hi + radius)),
             Mode::Brush(Tool::Smooth) => Some(Edit::Smooth(lo - radius, hi + radius)),
@@ -252,7 +254,7 @@ impl Editor {
                 self.selected
                     .insert(lane.s.id.clone(), HashSet::from([knot.id.clone()]));
             }
-            Some(Mode::Move)
+            Some(Mode::Move(lane.x(knot.beat)))
         } else {
             self.selected.clear();
             Some(Mode::Marquee)
@@ -266,6 +268,7 @@ impl Editor {
         lane: Lane<'_>,
         doc: &Document,
         settings: &Settings,
+        snap: TimeSnap,
     ) -> Option<Value> {
         let ctx = &response.ctx;
         if !response.enabled()
@@ -420,8 +423,17 @@ impl Editor {
             if !ids.is_empty() {
                 self.selected.insert(lane.s.id.clone(), ids);
             }
-        } else if let Some(op) = d.operation(settings) {
-            self.stage(doc, op, settings);
+        } else if let Some(mut op) = d.operation(settings) {
+            // Snap the grabbed knot once, so a selection keeps its spacing.
+            let mut snap = snap;
+            if settings.time_snapping()
+                && let (Mode::Move(anchor), Edit::Move(t)) = (&d.mode, &mut op)
+                && (settings.grid.follow_timeline || snap.mode == SnapMode::Relative)
+            {
+                t.shift = snap.at(*anchor + t.shift, Some(*anchor)) - *anchor;
+                snap.mode = SnapMode::Continuous;
+            }
+            self.stage_at(doc, op, settings, Some(snap));
         } else {
             self.preview = None;
         }
@@ -526,6 +538,7 @@ impl Editor {
         cursor: f64,
         division: f64,
         zh: bool,
+        mode: SnapMode,
     ) -> Option<Value> {
         let c = &project.curves;
         let available = ui.available_rect_before_wrap();
@@ -548,6 +561,13 @@ impl Editor {
         if ruler.right <= ruler.left || ruler.visible.start >= ruler.visible.end {
             return None;
         }
+        let snap = TimeSnap {
+            mode,
+            step: division,
+            origin: ruler.pattern.unwrap_or_default(),
+            points_per_beat: f64::from(ruler.right - ruler.left)
+                / (ruler.visible.end - ruler.visible.start),
+        };
         use crate::beat_grid::{Meter, Tick};
         let meter = Meter::Project(project);
         let mut ticks = Vec::new();
@@ -611,7 +631,8 @@ impl Editor {
                         lane.i.transform.to,
                         lane.domain.unit
                     ));
-                    if let Some(request) = self.interact(&response, plot, lane, doc, settings) {
+                    if let Some(request) = self.interact(&response, plot, lane, doc, settings, snap)
+                    {
                         cmd = Some(request);
                     }
                     let p = ui.painter_at(bounds);

@@ -1,5 +1,11 @@
 {
   "Canvas": "画布",
+  "Time snap": "时间吸附",
+  "Relative": "相对吸附",
+  "Magnetic": "磁性吸附",
+  "Continuous": "连续自由",
+  "Grid spacing (beats)": "网格间距（拍）",
+  "Follow timeline grid": "跟随时间线网格",
   "Subdivisions": "细分",
   "Beat lines": "拍线",
   "Bar lines": "小节线",

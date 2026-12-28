@@ -50,6 +50,17 @@ Open **View → Manage panels → Mixer**. Choose **Arc**, **Ring** or **Minimal
 - **Automation** appears as a dot at the playhead value. The readout edits the base value. Add **+ Envelope** to a custom panel and select a track parameter for a read-only overview across project beats. It includes shared curve instances and shows the playhead position.
 - **Level meter** shows two segmented bars. Set **Peak hold** to one second, three seconds or **Off**. A separate mark on each bar holds its highest level. Use **+ Level meter** to follow the master or a specific track in a custom panel.
 
+## Time snapping
+
+Open the grid menu in **Transport** to choose a mode and spacing in beats. The menu shows the current mode. With the default mouse settings, hold Shift to bypass time snapping temporarily. **Canvas** in the theme settings controls grid visibility independently.
+
+- **Grid** aligns edits to the ruler. Drawing starts in the cell under the pointer.
+- **Relative** moves an existing start or edge by whole grid steps. With a 0.25-beat grid, moving a note from 1.08 by one step places it at 1.33. Splits use the clip start as the reference.
+- **Magnetic** attracts an edit within six screen points of a grid line, up to a quarter of the grid spacing. Zoom in for finer control.
+- **Continuous** lets you draw, move, resize, split and trim freely. Drag to draw a short note or a fraction of a bar. A click still gives a new note or clip a default duration.
+
+In **Curves**, enable live **X** snapping to follow the same modes. Embedded lanes use their host ruler. Turn off **Follow timeline grid** to use custom targets in Grid and Magnetic modes. The Y switch and explicit quantization remain independent.
+
 ## Edit a clip and play it back
 
 1. In **Arrangement**, click the first clip, `Ripple`, on **Glass Keys**. **Browser** also lets you select tracks and clips, or jump to a section by name.

@@ -24,6 +24,7 @@ use grid::GridOptions;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
+use velto_protocol::time_snap::{SnapMode, TimeSnap};
 use velto_protocol::{BeatRange, Document, Project, Status, curves::*, quantize as q};
 
 fn same(a: f64, b: f64) -> bool {
@@ -107,8 +108,8 @@ impl Settings {
         action.id().trim_start_matches("curve.")
     }
 
-    pub(crate) fn snapping(&self) -> bool {
-        self.grid.live.iter().any(|on| *on)
+    pub(crate) fn time_snapping(&self) -> bool {
+        self.grid.live[0]
     }
 
     pub fn normalize(&mut self) {
@@ -291,12 +292,22 @@ impl Editor {
     }
 
     fn stage(&mut self, doc: &Document, op: Edit<'_>, settings: &Settings) {
+        self.stage_at(doc, op, settings, None);
+    }
+
+    fn stage_at(
+        &mut self,
+        doc: &Document,
+        op: Edit<'_>,
+        settings: &Settings,
+        snap: Option<TimeSnap>,
+    ) {
         self.preview = None;
         let Some(project) = doc.project.as_ref() else {
             return;
         };
-        let result = Batch::build(project, &self.targets(), &self.selected, op, settings).and_then(
-            |batch| {
+        let result = Batch::build(project, &self.targets(), &self.selected, op, settings, snap)
+            .and_then(|batch| {
                 if batch.changes.is_empty() {
                     return Ok(None);
                 }
@@ -306,8 +317,7 @@ impl Editor {
                     curves,
                     batch,
                 }))
-            },
-        );
+            });
         match result {
             Ok(preview) => {
                 self.preview = preview;
@@ -451,6 +461,7 @@ impl Studio {
             Layout::top_down(Align::Min),
         );
         self.canvas.curve_ruler = None;
+        self.canvas.snap_mode = self.desktop.snap_mode;
         let hints = &self.extensions.hints;
         let cmd = if piano {
             let cmd = self.canvas.piano(
@@ -551,6 +562,7 @@ impl Studio {
             ui.centered_and_justified(|ui| ui.label(tr(zh, "Add a target to start a curve.")));
             return request;
         }
+        let bypass = self.desktop.gestures.bypass_snap(ui.input(|i| i.modifiers));
         ed.canvas(
             ui,
             doc,
@@ -561,6 +573,7 @@ impl Studio {
             self.state.beat,
             self.desktop.grid,
             zh,
+            self.desktop.snap_mode.effective(bypass),
         )
         .or(request)
     }

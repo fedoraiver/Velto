@@ -71,6 +71,10 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 [分隔线](studio.zh.md)调整的栏高以逻辑点保存。在 `desktop.theme.canvas` 中，`velocity_height` 接受 36 至 180，设为 `null` 则自动调整。将 `velocity_collapsed` 设为 `true` 可在折叠时保留展开高度。`desktop.curves.lane_heights` 的外层键为已保存的工程 ID（没有保存 ID 的工程使用文件路径），内层键为曲线实例 ID。各实例的高度可设为 72 至 2048 个逻辑点。删除某个实例的条目后，面板会根据 `desktop.curves.lane_height` 和可用空间自动调整该栏的高度。
 
+将 `desktop.snap_mode` 设为 `grid`、`relative`、`magnetic` 或 `continuous`。网格间距 `desktop.grid` 以拍为单位，即使自由编辑也保持为正数。旧设置中的零间距会按 `continuous` 加载，显示间距为 0.25 拍。手势用法见[时间吸附](studio.zh.md)。直接调用 API 时，传入的拍位按原值使用。
+
+可在 `capabilities.time_snap` 中查看模式和上下文字段。具有 `ui.read` 权限的脚本可读取 `ctx.ui.grid`、`ctx.ui.snap_mode`、`ctx.ui.snap`（当前面板的时间吸附是否生效）和 `ctx.ui.snap_bypassed`（是否临时绕过吸附）。这些字段也能用于 `when` 条件，例如 `snap && snap_mode == relative`。客户端可调用 `get_context` 并传入 `fields: ["ui"]`。没有可用窗口时，界面上下文可能为 null。
+
 引擎运行期间，如果设置文件失效或被删除，引擎会保留上一次有效的设置。请查看 `result.settings_error`，在 `result.settings_file` 指定的路径修复或恢复文件，等引擎重新加载后再修改设置。
 
 若要在不同会话中沿用同一份设置，可用 `--settings` 指定固定路径。例如，将第一个终端中的引擎启动命令换成下面这条。

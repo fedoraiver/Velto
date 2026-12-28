@@ -15,6 +15,7 @@ use marquee::NoteChange;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use timeline::{Geometry, Timeline, View};
+use velto_protocol::time_snap::{SnapMode, TimeSnap};
 use velto_protocol::{Clip, Document, Project, Status, Track};
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,8 +48,15 @@ impl Default for Gestures {
     }
 }
 
+impl Gestures {
+    pub(crate) fn bypass_snap(self, modifiers: Modifiers) -> bool {
+        self.shift_bypass_snap && modifiers.shift
+    }
+}
+
 #[derive(Default)]
 pub struct Canvas {
+    pub snap_mode: SnapMode,
     pub display_beat: Option<f64>,
     pub tool: Tool,
     pub curve_ruler: Option<crate::curves::Ruler>,
@@ -313,8 +321,15 @@ impl Canvas {
         };
         let mut t = ui
             .push_id("arrangement", |ui| {
-                self.tracks
-                    .open(ui, geometry, doc.revision, grid, self.gestures, theme)
+                self.tracks.open(
+                    ui,
+                    geometry,
+                    doc.revision,
+                    grid,
+                    self.snap_mode,
+                    self.gestures,
+                    theme,
+                )
             })
             .inner?;
         self.curve_ruler = Some(t.curve_ruler(0.));
@@ -435,7 +450,10 @@ impl Canvas {
                             Edge::Right => &mut end,
                         };
                         let original = *boundary;
-                        *boundary = t.snapped(original + delta).clamp(0., project.beats());
+                        *boundary = t
+                            .snap
+                            .at(original + delta, Some(original))
+                            .clamp(0., project.beats());
                         let span = velto_protocol::BeatRange { start, end };
                         if target.trimmed(project, span).is_some() {
                             ghost(&t, t.row_at(g.origin.y), start, end - start, theme);
@@ -466,8 +484,13 @@ impl Canvas {
                         if resize {
                             ui.set_cursor_icon(CursorIcon::ResizeHorizontal);
                             let max = project.beats() - clip.start;
-                            let length = (t.snapped(clip.start + clip.length + delta) - clip.start)
-                                .clamp((1. / 960_f64).min(max), max);
+                            let end = clip.start + clip.length;
+                            let length = (t.snap.at(end + delta, Some(end)) - clip.start).clamp(
+                                TimeSnap::minimum_span(project.beats())
+                                    .min(clip.length)
+                                    .min(max),
+                                max,
+                            );
                             request["length"] = json!(length);
                             ghost(&t, t.row_at(g.origin.y), clip.start, length, theme);
                             if g.commit && (clip.length - length).abs() > 1e-8 {
@@ -485,7 +508,10 @@ impl Canvas {
                                     )
                                 },
                             );
-                            let start = t.snapped(clip.start + delta).clamp(0., latest.max(0.));
+                            let start = t
+                                .snap
+                                .at(clip.start + delta, Some(clip.start))
+                                .clamp(0., latest.max(0.));
                             request["start"] = json!(start);
                             if track.id != project.tracks[lane].id {
                                 request["target_track"] = json!(project.tracks[lane].id);
@@ -533,21 +559,23 @@ impl Canvas {
                             if menu_item(ui,zh,"Duplicate clip", hints.action(Action::Duplicate)) {
                                 result = Some(clip_request(doc.revision,"duplicate",track,clip));
                             }
-                            let at = t.snapped(t.beat(pos.x));
                             let end = clip.start + clip.length;
-                            if at > clip.start && at < end {
-                                if menu_item(ui,zh,"Split here", "") {
-                                    let mut request = clip_request(doc.revision,"split",track,clip);
-                                    request["at"] = json!(at);
+                            let point = t.beat(pos.x);
+                            let at = t.snap.at(point, Some(clip.start));
+                            let inside = |beat| velto_protocol::BeatRange {start:clip.start,end:beat}.within(end)
+                                && velto_protocol::BeatRange {start:beat,end}.within(end);
+                            if inside(at) && menu_item(ui,zh,"Split here", "") {
+                                let mut request = clip_request(doc.revision,"split",track,clip);
+                                request["at"] = json!(at);
+                                result = Some(request);
+                            }
+                            let right = t.snap.at(point, Some(end));
+                            for (label,cut,start,end) in [("Trim start here",at,at,end),("Trim end here",right,clip.start,right)] {
+                                if inside(cut) && menu_item(ui,zh,label, "") {
+                                    let mut request = clip_request(doc.revision,"trim",track,clip);
+                                    request["start"] = json!(start);
+                                    request["end"] = json!(end);
                                     result = Some(request);
-                                }
-                                for (label,start,end) in [("Trim start here",at,end),("Trim end here",clip.start,at)] {
-                                    if menu_item(ui,zh,label, "") {
-                                        let mut request = clip_request(doc.revision,"trim",track,clip);
-                                        request["start"] = json!(start);
-                                        request["end"] = json!(end);
-                                        result = Some(request);
-                                    }
                                 }
                             }
                             if menu_item(ui,zh,"Delete clip", hints.action(Action::DeleteClip)) {
@@ -586,18 +614,9 @@ impl Canvas {
 }
 
 fn new_clip(t: &Timeline, p: &Project, x: f32, end: f32) -> (f64, f64) {
-    let start = t.cell(x.min(end)).min(p.bar_start(p.bars));
-    let first = p.bar_position(start).0;
-    let offset = start - p.bar_start(first);
-    let target = t.beat(x.max(end)) - offset;
-    let (bar, beat) = p.bar_position(target);
-    let last = (bar + u32::from(beat > 1.))
-        .min(p.bar_position(p.beats() - offset).0)
-        .max(first + 1);
-    (
-        start,
-        (p.bar_start(last) - p.bar_start(first)).min(p.beats() - start),
-    )
+    let a = t.beat(x);
+    t.snap
+        .draw(a, t.beat(end), t.length, f64::from(p.meter_at(a).0))
 }
 
 fn clip_rect(t: &Timeline, lane: usize, start: f64, length: f64) -> Rect {

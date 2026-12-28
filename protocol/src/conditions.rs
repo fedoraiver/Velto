@@ -16,6 +16,9 @@ pub const KEYS: &[&str] = &[
     "hasProject",
     "tool",
     "grid",
+    "snap_mode",
+    "snap",
+    "snap_bypassed",
 ];
 
 /// Parse every branch, including branches whose value cannot affect the result.
@@ -43,7 +46,7 @@ pub fn validate(rule: &str) -> Result<(), String> {
     let mut context = serde_json::json!({});
     for &key in KEYS {
         context[key] = match key {
-            "panel" | "window" | "tool" => Value::String(String::new()),
+            "panel" | "window" | "tool" | "snap_mode" => Value::String(String::new()),
             "grid" => Value::from(0.),
             _ => Value::Bool(false),
         };
@@ -132,7 +135,7 @@ impl<'a> Parser<'a> {
             .get(key)
             .ok_or_else(|| format!("Missing context key '{key}'"))?;
         let valid = match key {
-            "panel" | "window" | "tool" => actual.is_string(),
+            "panel" | "window" | "tool" | "snap_mode" => actual.is_string(),
             "grid" => actual.is_number(),
             _ => actual.is_boolean(),
         };
