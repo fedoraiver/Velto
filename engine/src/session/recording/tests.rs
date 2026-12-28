@@ -2,6 +2,9 @@ use super::*;
 use crate::audio::Audio;
 use std::fs;
 
+#[path = "clock_metadata.rs"]
+mod clock_metadata;
+
 const PROJECT: &str = r#"velto 1
 title "Recording"
 tempo 120

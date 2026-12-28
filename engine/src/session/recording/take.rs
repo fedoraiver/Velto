@@ -13,7 +13,7 @@ use crate::session::{
     midi_ports::raw_message,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     time::Instant,
 };
 
@@ -454,6 +454,7 @@ impl Take {
         for dest in self.destinations {
             let clip = placement(project, &dest.target, self.beat)?;
             let limit = clip.start + clip.length;
+            let mut lanes = BTreeSet::new();
             for event in dest.controls {
                 let at = map.resolve(event.time);
                 let until = map.resolve(event.end.unwrap_or(stop));
@@ -464,8 +465,10 @@ impl Take {
                 {
                     continue;
                 }
-                // A first value exactly at stop still needs a nonempty lane.
-                let end = if BeatRange::same_beat(at.beat, end) && at.beat < limit {
+                // Only a lane's first value needs room past an immediate stop.
+                // A release at stop must not extend an existing interval.
+                let first = lanes.insert((event.control.channel, event.control.kind));
+                let end = if first && BeatRange::same_beat(at.beat, end) && at.beat < limit {
                     (at.beat + 1. / 480.).min(at.region.map_or(limit, |r| r.end.min(limit)))
                 } else {
                     end

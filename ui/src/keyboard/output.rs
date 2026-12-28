@@ -13,7 +13,7 @@ use std::{
 use velto_protocol::Client;
 
 type Packet = (u64, Instant, Value);
-type Reply = Result<(u64, Value), String>;
+type Reply = Result<(u64, Instant, Value), String>;
 
 pub(super) struct Output {
     tx: SyncSender<Packet>,
@@ -53,7 +53,7 @@ impl Output {
                     }
                     if recording {
                         replies
-                            .try_send(Ok((id, reply["result"].take())))
+                            .try_send(Ok((id, queued, reply["result"].take())))
                             .map_err(|_| "Recording response queue unavailable".to_owned())?;
                     }
                     Ok(())
@@ -99,7 +99,7 @@ impl Output {
         self.recording.reconcile(epoch);
         while let Ok(reply) = self.replies.try_recv() {
             match reply {
-                Ok((id, value)) if id == epoch => self.recording.receive(value),
+                Ok((id, queued, value)) if id == epoch => self.recording.receive(queued, value),
                 Err(error) => self.error = Some(error),
                 _ => {}
             }
