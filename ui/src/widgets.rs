@@ -5,4 +5,4 @@ mod inputs;
 mod tests;
 
 pub use controls::{Control, Icon, divider, hint, menu, scroll};
-pub use inputs::{dropdown, number, text_field};
+pub use inputs::{dropdown, number, pointer_cancelled, text_field};

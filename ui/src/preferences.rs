@@ -206,7 +206,9 @@ impl Preferences {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     for (i, name) in ["General", "Appearance", "Keyboard & Layers", "Toolbar", "Mouse", "Extensions", "MIDI ports", "Plug-ins", "Audio devices"].iter().enumerate() {
-                        if ui.selectable_value(&mut self.page, i, t(name)).clicked() {
+                        if ui.add(crate::widgets::Control::new(&d.theme, &t(name))
+                            .id(ui.id().with(("settings-page",i))).selected(self.page == i).quiet()).clicked() {
+                            self.page = i;
                             self.keyboard.cancel();
                             self.learn.cancel();
                         }

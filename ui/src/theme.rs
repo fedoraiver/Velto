@@ -1,11 +1,13 @@
 //! Stored appearance → panel-local theme → egui styles and custom painters.
 //! Only the base theme sets global zoom. Panel overrides never mutate the context.
+mod canvas;
 mod editor;
 #[cfg(test)]
 mod input_tests;
 mod style;
 
 use crate::layout::Panel;
+pub use canvas::{CanvasStyle, GridDetail};
 pub use editor::Editor;
 use egui::*;
 use serde::{Deserialize, Serialize};
@@ -176,6 +178,7 @@ pub struct Theme {
     pub typography: Typography,
     pub semantic: Semantic,
     pub components: Components,
+    pub canvas: CanvasStyle,
 }
 impl Default for Theme {
     fn default() -> Self {
@@ -205,11 +208,13 @@ impl Default for Theme {
             typography: Typography::default(),
             semantic: Semantic::default(),
             components: Components::default(),
+            canvas: CanvasStyle::default(),
         }
     }
 }
 impl Theme {
     pub fn normalize(&mut self) {
+        self.canvas.normalize();
         self.zoom_percent = self
             .zoom_percent
             .clamp(*ZOOM_PERCENT.start(), *ZOOM_PERCENT.end());

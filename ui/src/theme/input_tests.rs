@@ -211,3 +211,43 @@ fn pasted_theme_and_clipboard_export_are_scoped_to_appearance() {
         assert_eq!(Appearance::from_json(text).unwrap(), expected.theme);
     }
 }
+
+#[test]
+fn canvas_controls_roundtrip_without_touching_snap_bindings_or_permissions() {
+    for zh in [false, true] {
+        let desktop = Desktop::load(json!({
+            "keys":[], "layers":[], "toolbar":[], "grid":0.5,
+            "theme":{"panel_overrides":{"piano":{"accent":[63,152,207,255]}}}
+        }))
+        .unwrap();
+        let mut w = Window::open(zh, vec2(1240., 880.), desktop.clone());
+        w.click("Canvas");
+        w.click("Bar lines");
+        w.click("Drag guides and values");
+        let restored = Desktop::load(serde_json::to_value(&w.studio.desktop).unwrap()).unwrap();
+        assert_eq!(restored.theme.canvas.grid, super::GridDetail::Bars);
+        assert!(!restored.theme.canvas.guides);
+        assert_eq!(
+            restored.theme.for_panel(crate::Panel::Piano).feedback(),
+            Color32::from_rgb(63, 152, 207)
+        );
+        assert_eq!(restored.grid, 0.5);
+        assert!(restored.keys.is_empty() && restored.layers.is_empty());
+        w.click("Reset canvas");
+        assert!(w.studio.desktop == desktop);
+    }
+    for key in ["permissions", "bindings", "keys", "scripts"] {
+        assert!(Appearance::from_json(&json!({"canvas":{(key):[]}}).to_string()).is_err());
+    }
+    let theme = Appearance::from_json(
+        r#"{"canvas":{"min_spacing":-1,"clip_gap":100,
+        "velocity_width":0,"velocity_height":999,"step_gap":999,"strip_gap":-4}}"#,
+    )
+    .unwrap();
+    let c = theme.canvas;
+    assert_eq!((c.min_spacing, c.clip_gap, c.velocity_width), (4., 12., 1.));
+    assert_eq!(
+        (c.velocity_height, c.step_gap, c.strip_gap),
+        (Some(180.), 8., Some(0.))
+    );
+}

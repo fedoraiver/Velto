@@ -133,7 +133,7 @@ impl Studio {
                 .max_height(height)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    Frame::new().inner_margin(6).show(ui, |ui| {
+                    Frame::new().inner_margin(theme.padding).show(ui, |ui| {
                         for row in panel.controls.chunks(panel.columns) {
                             ui.horizontal(|ui| {
                                 for c in row {

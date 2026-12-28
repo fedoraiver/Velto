@@ -1,6 +1,22 @@
 //! Keep native edit state, IME, selection, clipboard, undo and popup behavior.
 use egui::*;
 
+pub fn pointer_cancelled(input: &InputState) -> bool {
+    !input.focused
+        || input.viewport().close_requested()
+        || input.events.iter().any(|event| {
+            matches!(
+                event,
+                Event::WindowFocused(false)
+                    | Event::PointerGone
+                    | Event::Touch {
+                        phase: TouchPhase::Cancel,
+                        ..
+                    }
+            )
+        })
+}
+
 fn focus(ui: &Ui, response: &Response) {
     if response.has_focus() {
         let v = ui.visuals();

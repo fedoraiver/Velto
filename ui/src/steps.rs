@@ -1,5 +1,9 @@
 //! A paged step editor over the same expanded clip notes as the piano roll.
-use crate::{theme::Theme, tr};
+use crate::{
+    theme::{GridDetail, State, TextRole, Theme},
+    tr,
+    widgets::dropdown,
+};
 use egui::*;
 use serde_json::{Value, json};
 use velto_protocol::{Clip, Document, Status};
@@ -39,14 +43,17 @@ impl Page {
             }
             ui.separator();
             ui.label(tr(zh, "Steps per beat"));
-            ComboBox::from_id_salt("divisions")
-                .selected_text(self.division.to_string())
-                .width(48.)
-                .show_ui(ui, |ui| {
+            dropdown(
+                ui,
+                ComboBox::from_id_salt("divisions")
+                    .selected_text(self.division.to_string())
+                    .width(48.),
+                |ui| {
                     for value in DIVISIONS {
                         ui.selectable_value(&mut self.division, value, value.to_string());
                     }
-                });
+                },
+            );
             ui.separator();
             ui.label(tr(zh, "Lowest key"));
             ui.add(DragValue::new(&mut self.base).range(0..=116).speed(0.2))
@@ -119,6 +126,28 @@ struct Grid {
 }
 
 impl Grid {
+    // A horizontal stroke always follows the initial pad. Existing notes in
+    // a fill and off-grid notes in a clear must keep their IDs and velocities.
+    fn stroke(&self, row: usize, anchor: usize, end: usize) -> Option<Value> {
+        let empty = |col: usize| self.cells[row * self.columns + col].note_ids.is_empty();
+        let fill = empty(anchor);
+        let cols = anchor.min(end)..=anchor.max(end);
+        if !fill {
+            let ids: Vec<_> = cols
+                .flat_map(|col| &self.cells[row * self.columns + col].note_ids)
+                .collect();
+            return Some(json!({"op":"edit_note", "action":"delete", "note_ids":ids}));
+        }
+        let mut edits: Vec<_> = cols
+            .filter(|&col| empty(col))
+            .map(|col| self.edit(row, col, false))
+            .collect();
+        if edits.len() <= 1 {
+            return edits.pop();
+        }
+        Some(json!({"op":"transaction", "edits":edits}))
+    }
+
     fn edit(&self, row: usize, col: usize, accent: bool) -> Value {
         let cell = &self.cells[row * self.columns + col];
         let mut cmd = json!({"op":"edit_note"});
@@ -148,7 +177,10 @@ impl Grid {
         let mut request = None;
         let header = vec2(52., 22.);
         let w = ((ui.available_width() - header.x - 10.) / self.columns as f32).clamp(18., 88.);
-        let h = (t.font + 7.).clamp(16., 30.);
+        let h = t
+            .canvas
+            .step_height
+            .unwrap_or_else(|| (t.font + 7.).clamp(16., 30.));
         let size = Vec2::new(w * self.columns as f32, h * ROWS as f32) + header;
         let play = ((beat - self.offset) * self.page.division as f64).floor() as i32;
         ScrollArea::both()
@@ -172,6 +204,19 @@ impl Grid {
                     body.right_top(),
                 ));
                 let origin = r.min + header;
+                let pad = |row, col| {
+                    let y = origin.y + (ROWS - 1 - row) as f32 * h;
+                    let x = origin.x + w * col as f32;
+                    Rect::from_min_size(pos2(x, y), vec2(w, h)).shrink(t.canvas.step_gap * 0.5)
+                };
+                let mut stroke = None;
+                let cancel = !ui.is_enabled() || ui.input(crate::widgets::pointer_cancelled);
+                let owner = ui.id().with("step-stroke");
+                let pressed = ui.input(|i| i.pointer.primary_pressed());
+                let mut active = ui.data(|d| d.get_temp::<Id>(owner));
+                if pressed || cancel {
+                    active = None;
+                }
                 for row in 0..ROWS {
                     let y = origin.y + (ROWS - 1 - row) as f32 * h;
                     if y + h < body.top() || y > body.bottom() {
@@ -182,7 +227,7 @@ impl Grid {
                         pos2(body.left() - 8., y + h * 0.5),
                         Align2::RIGHT_CENTER,
                         &pitch,
-                        FontId::monospace(t.font - 1.),
+                        t.font_id(TextRole::Unit),
                         t.muted,
                     );
                     for col in 0..self.columns {
@@ -191,47 +236,104 @@ impl Grid {
                             continue;
                         }
                         let cell = &self.cells[row * self.columns + col];
-                        let b = Rect::from_min_size(pos2(x, y), vec2(w, h)).shrink(1.5);
+                        let b = pad(row, col);
                         let response = ui.interact(
                             b.intersect(body),
-                            ui.id().with((revision, row, col)),
-                            Sense::click(),
+                            ui.id().with((revision, self.page.bar, row, col)),
+                            Sense::click_and_drag(),
                         );
-                        let background = if (col / self.page.division).is_multiple_of(2) {
-                            t.raised
-                        } else {
-                            t.line
-                        };
+                        if pressed && !cancel && response.is_pointer_button_down_on() {
+                            active = Some(response.id);
+                        }
+                        if active == Some(response.id)
+                            && (response.dragged_by(PointerButton::Primary)
+                                || response.drag_stopped_by(PointerButton::Primary))
+                            && response.enabled()
+                            && !cancel
+                            && let Some(pos) = response.interact_pointer_pos()
+                        {
+                            let end = (((body.clamp(pos).x - origin.x) / w) as usize)
+                                .min(self.columns - 1);
+                            stroke = Some((row, col, end));
+                            if response.drag_stopped_by(PointerButton::Primary) {
+                                request = self.stroke(row, col, end);
+                            }
+                        }
+                        let background =
+                            if matches!(t.canvas.grid, GridDetail::Off | GridDetail::Bars)
+                                || (col / self.page.division).is_multiple_of(2)
+                            {
+                                t.raised
+                            } else {
+                                t.canvas
+                                    .grid_color
+                                    .map_or(t.line, |ink| t.raised.lerp_to_gamma(ink, 0.2))
+                            };
                         let fill = if !cell.note_ids.is_empty() {
                             t.bg.lerp_to_gamma(
                                 t.accent,
                                 0.35 + 0.65 * f32::from(cell.velocity) / 127.,
                             )
                         } else if response.hovered() {
-                            t.muted
+                            t.color(State::Hover)
                         } else {
                             background
                         };
                         p.rect_filled(b, t.radius, fill);
-                        if play == col as i32 {
+                        if response.is_pointer_button_down_on()
+                            || response.has_focus()
+                            || response.hovered()
+                        {
+                            p.rect_stroke(b, t.radius, (1.5, t.feedback()), StrokeKind::Inside);
+                        } else if play == col as i32 {
                             p.rect_stroke(b, t.radius, (1., t.text), StrokeKind::Inside);
                         }
                         if cell.between {
                             p.circle_filled(b.right_bottom() - Vec2::splat(4.), 1.8, t.text);
                         }
-                        if response.clicked() || response.secondary_clicked() {
+                        if !cancel && (response.clicked() || response.secondary_clicked()) {
                             request = Some(self.edit(row, col, response.secondary_clicked()));
                         }
                         if response.hovered() {
                             let msg = if cell.between {
                                 "An off-grid note is preserved in this step."
                             } else {
-                                "Click to toggle. Right-click for accent."
+                                "Drag to fill or clear a row. Right-click for accent."
                             };
                             response
                                 .on_hover_cursor(CursorIcon::PointingHand)
                                 .on_hover_text(tr(zh, msg));
                         }
+                    }
+                }
+                if let Some(id) = active
+                    && ui.input(|i| i.pointer.primary_down())
+                {
+                    ui.data_mut(|d| d.insert_temp(owner, id));
+                } else {
+                    ui.data_mut(|d| d.remove::<Id>(owner));
+                }
+                if let Some((row, anchor, end)) = stroke {
+                    let fill = self.cells[row * self.columns + anchor].note_ids.is_empty();
+                    let mut changed = 0;
+                    for col in anchor.min(end)..=anchor.max(end) {
+                        let cell = &self.cells[row * self.columns + col];
+                        if cell.note_ids.is_empty() == fill {
+                            changed += 1;
+                            let b = pad(row, col);
+                            if !fill {
+                                p.rect_filled(b, t.radius, t.bg.gamma_multiply(0.8));
+                            }
+                            t.outline(&p, b, t.radius);
+                        }
+                    }
+                    if t.canvas.guides {
+                        let label = if fill { "Fill" } else { "Clear" };
+                        t.readout(
+                            &p,
+                            pad(row, end).center(),
+                            format!("{}  {changed}", tr(zh, label)),
+                        );
                     }
                 }
                 for col in 0..self.columns {
@@ -285,6 +387,9 @@ pub fn draw(ui: &mut Ui, doc: &Document, s: &Status, zh: bool, t: &Theme) -> Opt
     page.bar = page.bar.clamp(1, bars);
     page.controls(ui, bars, zh, t);
     ui.data_mut(|d| d.insert_temp(id, page));
+    if doc.error.is_some() {
+        ui.disable();
+    }
     let grid = page.grid(clip, beats);
     let mut request = ui
         .push_id((id, page.base, page.division), |ui| {
@@ -292,8 +397,15 @@ pub fn draw(ui: &mut Ui, doc: &Document, s: &Status, zh: bool, t: &Theme) -> Opt
         })
         .inner?;
     request["revision"] = json!(doc.revision);
-    request["track"] = json!(track.id);
-    request["clip"] = json!(clip.id);
+    let target = |edit: &mut Value| {
+        edit["track"] = json!(track.id);
+        edit["clip"] = json!(clip.id);
+    };
+    if let Some(edits) = request.get_mut("edits").and_then(Value::as_array_mut) {
+        edits.iter_mut().for_each(target);
+    } else {
+        target(&mut request);
+    }
     Some(request)
 }
 
@@ -428,5 +540,96 @@ mod tests {
         assert_eq!(cmd["action"], "add");
         assert_eq!(cmd["midi"], 71);
         assert_eq!(cmd["start"], 1.);
+    }
+
+    #[test]
+    fn horizontal_stroke_previews_then_fills_only_empty_steps_in_one_transaction() {
+        let (mut doc, status) = crate::arrangement::tests::document();
+        let ctx = Context::default();
+        let mut theme = Theme::default();
+        theme.canvas.step_height = Some(28.);
+        theme.canvas.step_gap = 6.;
+        theme.canvas.grid = GridDetail::Off;
+        let frame = |doc: &Document, events| {
+            let mut cmd = None;
+            let mut out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(950., 540.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| cmd = draw(ui, doc, &status, false, &theme),
+            );
+            out.textures_delta.clear();
+            let cells: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Rect(r)
+                        if (r.rect.height() - 22.).abs() < 0.01 && r.rect.width() > 42. =>
+                    {
+                        Some(r.rect.center())
+                    }
+                    _ => None,
+                })
+                .collect();
+            let preview = out.shapes.iter().any(|s| {
+                matches!(&s.shape,Shape::Rect(r)
+                if r.fill == theme.feedback().gamma_multiply(0.14))
+            });
+            (cmd, cells, preview)
+        };
+        frame(&doc, vec![]);
+        let (_, cells, _) = frame(&doc, vec![]);
+        let y = cells.iter().map(|p| p.y).reduce(f32::max).unwrap();
+        let pads: Vec<_> = cells.into_iter().filter(|p| p.y == y).collect();
+        assert_eq!(pads.len(), 16);
+        let down = |pos, pressed| {
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        assert!(frame(&doc, down(pads[5], true)).0.is_none());
+        let (cmd, _, preview) = frame(&doc, vec![Event::PointerMoved(pads[2])]);
+        assert!(cmd.is_none() && preview);
+        let cmd = frame(&doc, down(pads[2], false)).0.unwrap();
+        assert_eq!(cmd["op"], "transaction");
+        assert_eq!(cmd["revision"], 3);
+        let edits = cmd["edits"].as_array().unwrap();
+        assert_eq!(edits.len(), 3);
+        for (edit, beat) in edits.iter().zip([0.5, 0.75, 1.25]) {
+            assert_eq!(edit["start"], beat);
+            assert_eq!(edit["track"], "keys");
+            assert_eq!(edit["clip"], "a");
+            assert!(edit.get("revision").is_none());
+        }
+        assert!(frame(&doc, vec![]).0.is_none());
+        assert!(frame(&doc, down(pads[1], true)).0.is_none());
+        assert!(frame(&doc, vec![Event::PointerMoved(pads[6])]).2);
+        assert!(!frame(&doc, vec![Event::WindowFocused(false)]).2);
+        assert!(frame(&doc, down(pads[6], false)).0.is_none());
+        assert!(frame(&doc, down(pads[0], true)).0.is_none());
+        assert!(frame(&doc, vec![Event::PointerMoved(pads[5])]).2);
+        doc.revision += 1;
+        assert!(frame(&doc, down(pads[5], false)).0.is_none());
+    }
+
+    #[test]
+    fn clear_stroke_keeps_off_grid_neighbors() {
+        let clip = clip();
+        let grid = Page::new(&clip).grid(&clip, 4);
+        assert!(grid.cells[12].between);
+        assert_eq!(
+            grid.stroke(0, 0, 12).unwrap(),
+            json!({
+                "op":"edit_note","action":"delete","note_ids":["note-0"]
+            })
+        );
     }
 }

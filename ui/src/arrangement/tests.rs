@@ -87,6 +87,8 @@ struct Harness {
     piano: bool,
     viewport: Rect,
     rectangles: Vec<(Rect, Color32)>,
+    labels: Vec<String>,
+    theme: Theme,
 }
 
 impl Harness {
@@ -100,6 +102,8 @@ impl Harness {
             piano,
             viewport: Rect::NOTHING,
             rectangles: Vec::new(),
+            labels: Vec::new(),
+            theme: Theme::default(),
         };
         h.frame(vec![]);
         h.frame(vec![]);
@@ -114,7 +118,7 @@ impl Harness {
         let mut command = None;
         let mut output = self.ctx.run_ui(input, |ui| {
             self.viewport = ui.available_rect_before_wrap();
-            let theme = Theme::default();
+            let theme = self.theme;
             command = if self.piano {
                 self.canvas.piano(
                     ui,
@@ -139,6 +143,14 @@ impl Harness {
             };
         });
         output.textures_delta.clear();
+        self.labels = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
         self.rectangles = output
             .shapes
             .iter()
@@ -179,6 +191,58 @@ impl Harness {
         let height = self.viewport.height();
         22. + (height - 30. - height * 0.18) * 0.5
     }
+}
+
+#[test]
+fn hidden_grid_keeps_clip_snapping_and_themed_preview_cancels_on_blur() {
+    let mut h = Harness::new(false);
+    let color = Color32::from_rgb(232, 172, 61);
+    h.theme.canvas.feedback = Some(color);
+    h.theme.canvas.clip_gap = 12.;
+    h.theme.canvas.grid = crate::theme::GridDetail::Off;
+    let from = h.point(4.5, 53.);
+    let to = h.point(6.56, 113.);
+    assert!(h.button(from, true).is_none());
+    assert!(h.frame(vec![Event::PointerMoved(to)]).is_none());
+    assert!(
+        h.rectangles
+            .iter()
+            .any(|(rect, fill)| *fill == color.gamma_multiply(0.14)
+                && (rect.height() - 48.).abs() < 0.1
+                && rect.contains(to))
+    );
+    assert!(h.labels.iter().any(|s| s == "6.000 … 10.000"));
+    assert!(h.frame(vec![Event::WindowFocused(false)]).is_none());
+    assert!(h.button(to, false).is_none());
+    h.theme.canvas.guides = false;
+    assert!(h.button(from, true).is_none());
+    assert!(h.frame(vec![Event::PointerMoved(to)]).is_none());
+    assert!(!h.labels.iter().any(|s| s.contains('…')));
+    assert_eq!(h.button(to, false).unwrap()["start"], 6.);
+}
+
+#[test]
+fn velocity_marquee_selects_tips_and_edits_the_group_once() {
+    let mut h = Harness::new(true);
+    h.theme.canvas.velocity_height = Some(110.);
+    h.theme.canvas.velocity_width = 7.;
+    h.theme.canvas.note_gap = 4.;
+    h.doc.project.as_mut().unwrap().tracks[0].clips[0].notes[0].start = 0.5;
+    h.frame(vec![]);
+    let bottom = h.viewport.height() - 12.;
+    let from = h.point(1.2, bottom - 95.);
+    let to = h.point(0.25, bottom - 65.);
+    assert!(h.button(from, true).is_none());
+    assert!(h.frame(vec![Event::PointerMoved(to)]).is_none());
+    assert!(h.labels.iter().any(|s| s == "2 ×"));
+    assert!(h.button(to, false).is_none());
+    let view = h.canvas.context(&h.doc, &h.status);
+    assert_eq!(view["note_ids"], json!(["note-0", "note-1"]));
+    assert!(view["range"].is_null());
+    let cmd = h.drag(h.point(0.5, bottom - 76.), h.point(0.5, bottom - 40.));
+    assert_eq!(cmd["note_ids"], view["note_ids"]);
+    assert_eq!(cmd["velocity"], 51);
+    assert!(h.frame(vec![]).is_none());
 }
 
 #[test]

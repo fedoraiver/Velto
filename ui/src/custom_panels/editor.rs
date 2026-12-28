@@ -3,6 +3,7 @@ use crate::{
     Studio,
     extensions::defaults_for,
     layout::{Panel, Workspace},
+    widgets::{Control as ButtonControl, text_field},
 };
 use egui::*;
 use velto_protocol::{Project, conditions};
@@ -73,12 +74,16 @@ impl Editor {
             .filter(|p| d.panels.contains(*p))
             .unwrap_or(Panel::Transport);
         ui.horizontal_wrapped(|ui| {
-            if ui.button(t("New panel")).clicked()
+            if ui
+                .add(ButtonControl::new(&d.theme, &t("New panel")))
+                .clicked()
                 && let Some(new) = d.create_panel(None, zh)
             {
                 self.select(new);
             }
-            if ui.button(t("Copy panel")).clicked()
+            if ui
+                .add(ButtonControl::new(&d.theme, &t("Copy panel")))
+                .clicked()
                 && let Some(new) = d.create_panel(Some(p), zh)
             {
                 self.select(new);
@@ -133,6 +138,13 @@ impl Editor {
                 .filter(|p| d.panels.contains(*p))
                 .unwrap_or(Panel::Transport);
             ui.allocate_ui_with_layout(ui.available_size(), Layout::top_down(Align::Min), |ui| {
+                let theme = d.theme.for_panel(panel);
+                theme.apply_style(ui.style_mut());
+                ui.painter().rect_filled(
+                    ui.available_rect_before_wrap(),
+                    theme.radius,
+                    theme.panel,
+                );
                 ScrollArea::vertical()
                     .id_salt(("definition", panel))
                     .show(ui, |ui| {
@@ -211,7 +223,8 @@ impl Editor {
         let definition = d.panels.items.get_mut(&id).unwrap();
         ui.horizontal_wrapped(|ui| {
             ui.label(t("Panel name"));
-            ui.add(
+            text_field(
+                ui,
                 TextEdit::singleline(&mut definition.name)
                     .char_limit(64)
                     .desired_width(160.)
@@ -242,11 +255,17 @@ impl Editor {
             }
         });
         ui.separator();
+        let theme = d.theme.for_panel(panel);
         ui.horizontal_wrapped(|ui| {
             for (index, c) in definition.controls.iter().enumerate() {
                 let title = format!("{}  {}", index + 1, c.title(registry, zh));
                 if ui
-                    .selectable_label(self.control == Some(c.id), title)
+                    .add(
+                        ButtonControl::new(&theme, &title)
+                            .id(ui.id().with((panel, c.id)))
+                            .selected(self.control == Some(c.id))
+                            .quiet(),
+                    )
                     .clicked()
                 {
                     self.control = Some(c.id);
@@ -284,7 +303,7 @@ impl Editor {
         });
         if !deleted && let Some(c) = list.iter_mut().find(|c| Some(c.id) == self.control) {
             ui.push_id(c.id, |ui| {
-                self.properties(ui, c, registry, d.theme.text, zh, project)
+                self.properties(ui, c, registry, theme.text, zh, project)
             });
         }
     }
@@ -301,7 +320,8 @@ impl Editor {
         let t = |key: &str| tr(zh, key);
         ui.horizontal_wrapped(|ui| {
             ui.label(t("Label"));
-            ui.add(
+            text_field(
+                ui,
                 TextEdit::singleline(&mut c.label)
                     .desired_width(135.)
                     .char_limit(64)
@@ -401,7 +421,8 @@ impl Editor {
                         id.clone()
                     })
                     .show_ui(ui, |ui| {
-                        ui.add(
+                        text_field(
+                            ui,
                             TextEdit::singleline(&mut self.search)
                                 .hint_text(t("Find an action"))
                                 .desired_width(250.),

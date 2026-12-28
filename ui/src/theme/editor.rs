@@ -1,4 +1,6 @@
-use super::{Appearance, Component, PanelOverride, State, TextRole, Theme, ZOOM_PERCENT};
+use super::{
+    Appearance, Component, GridDetail, PanelOverride, State, TextRole, Theme, ZOOM_PERCENT,
+};
 use crate::{custom_panels::Library, icon, layout::Panel, tr};
 use egui::*;
 
@@ -8,6 +10,7 @@ enum Section {
     Palette,
     Type,
     Geometry,
+    Canvas,
     States,
     Components,
     Panels,
@@ -102,12 +105,17 @@ impl Editor {
         } else {
             t("Mixer")
         };
-        preview_strip(ui, &preview, zh, title);
+        if self.section == Section::Canvas {
+            preview_canvas(ui, &preview);
+        } else {
+            preview_strip(ui, &preview, zh, title);
+        }
         ui.horizontal_wrapped(|ui| {
             for (id, name) in [
                 (Section::Palette, "Palette"),
                 (Section::Type, "Type"),
                 (Section::Geometry, "Sizing"),
+                (Section::Canvas, "Canvas"),
                 (Section::States, "States"),
                 (Section::Components, "Components"),
                 (Section::Panels, "Panels"),
@@ -169,6 +177,7 @@ impl Editor {
                 ui.add(Slider::new(&mut v.strip, 92.0..=190.).text(t("Mixer width")));
                 ui.add(Slider::new(&mut v.fader, 12.0..=40.).text(t("Fader width")));
             }
+            Section::Canvas => canvas(ui, v, zh),
             Section::States => {
                 inherit_hint(ui, zh);
                 let parent = *v;
@@ -283,7 +292,8 @@ impl Editor {
             .id_salt("theme-json")
             .max_height(150.)
             .show(ui, |ui| {
-                ui.add(
+                crate::widgets::text_field(
+                    ui,
                     TextEdit::multiline(&mut self.buffer)
                         .code_editor()
                         .desired_rows(5)
@@ -291,6 +301,103 @@ impl Editor {
                         .hint_text(tr(zh, "Paste theme JSON")),
                 );
             });
+    }
+}
+
+fn canvas(ui: &mut Ui, theme: &mut Theme, zh: bool) {
+    let t = |key| tr(zh, key);
+    let focus = theme.color(State::Focus);
+    let c = &mut theme.canvas;
+    ui.horizontal_wrapped(|ui| {
+        for (detail, name) in [
+            (GridDetail::Full, "Subdivisions"),
+            (GridDetail::Beats, "Beat lines"),
+            (GridDetail::Bars, "Bar lines"),
+            (GridDetail::Off, "Off"),
+        ] {
+            ui.selectable_value(&mut c.grid, detail, t(name));
+        }
+    });
+    ui.weak(t("Grid visibility does not change snapping."));
+    ui.add(Slider::new(&mut c.min_spacing, 4.0..=40.).text(t("Minimum grid spacing")));
+    ui.checkbox(&mut c.guides, t("Drag guides and values"));
+    color(ui, t("Grid color"), &mut c.grid_color, theme.muted);
+    color(ui, t("Selection and preview"), &mut c.feedback, focus);
+    ui.separator();
+    ui.add(Slider::new(&mut c.clip_gap, 0.0..=12.).text(t("Clip gap")));
+    ui.add(Slider::new(&mut c.note_gap, 0.0..=5.).text(t("Note gap")));
+    ui.add(Slider::new(&mut c.velocity_width, 1.0..=8.).text(t("Velocity stem width")));
+    ui.add(Slider::new(&mut c.step_gap, 0.0..=8.).text(t("Pad gap")));
+    ui.weak(t("Unchecked sizes adapt to the panel or font."));
+    number(
+        ui,
+        t("Velocity height"),
+        &mut c.velocity_height,
+        60.,
+        36.0..=180.,
+    );
+    number(
+        ui,
+        t("Pad height"),
+        &mut c.step_height,
+        theme.font + 7.,
+        16.0..=48.,
+    );
+    number(
+        ui,
+        t("Channel gap"),
+        &mut c.strip_gap,
+        theme.padding,
+        0.0..=24.,
+    );
+    if ui.button(t("Reset canvas")).clicked() {
+        *c = Default::default();
+    }
+}
+
+fn preview_canvas(ui: &mut Ui, theme: &Theme) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 76.), Sense::hover());
+    let p = ui.painter_at(r);
+    p.rect_filled(r, theme.radius, theme.bg);
+    let x = |beat: f64| r.left() + r.width() * (beat / 8.) as f32;
+    crate::beat_grid::Meter::Pattern {
+        origin: 0.,
+        beats: 4.,
+    }
+    .ticks(
+        velto_protocol::BeatRange { start: 0., end: 8. },
+        r.width(),
+        0.25,
+        &theme.canvas,
+        |beat, tick| {
+            p.vline(x(beat), r.y_range(), theme.grid_line(tick.alpha()));
+        },
+    );
+    let clip = Rect::from_min_max(pos2(x(0.5), r.top()), pos2(x(4.), r.top() + 30.))
+        .shrink2(vec2(0., theme.canvas.clip_gap * 0.5));
+    theme.outline(&p, clip, theme.radius);
+    let width = theme.canvas.velocity_width;
+    for (beat, row, velocity) in [
+        (0.5, 1., 10.),
+        (1.5, 0., 15.),
+        (3., 1., 7.),
+        (4.5, 0., 13.),
+        (6., 1., 9.),
+    ] {
+        let color = if beat < 4. {
+            theme.feedback()
+        } else {
+            theme.muted
+        };
+        let note = Rect::from_min_size(
+            pos2(x(beat), r.top() + 30. + row * 12.),
+            vec2(r.width() * 0.115, 12.),
+        )
+        .shrink2(vec2(0., theme.canvas.note_gap * 0.5));
+        p.rect_filled(note, theme.radius.min(3), color);
+        let tip = pos2(note.left() + 2., r.bottom() - velocity - 3.);
+        p.vline(tip.x, tip.y..=r.bottom() - 3., (width, color));
+        p.circle_filled(tip, (width * 0.5 + 1.5).min(5.), color);
     }
 }
 
