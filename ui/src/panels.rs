@@ -1,4 +1,5 @@
 mod automation;
+mod routing;
 
 use crate::{
     theme::Theme,
@@ -37,10 +38,10 @@ fn route(ui: &mut Ui, doc: &Document, p: &Project, track: &Track, zh: bool) -> O
         .width(ui.available_width().max(62.))
         .selected_text(title)
         .show_ui(ui, |ui| {
+            let targets = routing::destinations(p, track);
             for (id, name) in std::iter::once(("@master", tr(zh, "Master"))).chain(
-                p.tracks
-                    .iter()
-                    .filter(|other| other.id != track.id)
+                targets
+                    .into_iter()
                     .map(|other| (other.id.as_str(), format!("{} · {}", other.name, other.id))),
             ) {
                 if ui.selectable_label(current == id, name).clicked() && current != id {
@@ -249,6 +250,7 @@ pub fn inspector(
         if let Some(cmd)=automation::inspector(ui,automation_id,doc,track,s.beat,zh){out=Some(cmd);}
         ui.colored_label(t.muted,text("Output"));
         if let Some(v)=route(ui,doc,project,track,zh){out=Some(v);}
+        if let Some(v)=routing::inspector(ui,doc,project,track,zh){out=Some(v);}
         ui.separator();
         if let Some(c)=clip {
             ui.add(Label::new(RichText::new(format!("{}   {}",text("Clip"),c.id)).strong()).truncate());

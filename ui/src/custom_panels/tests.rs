@@ -533,6 +533,48 @@ fn choose_a_track_parameter_in_the_panel_editor() {
 }
 
 #[test]
+fn send_gain_binding_survives_selection_changes_and_disables_on_removal() {
+    let ctx = Context::default();
+    let mut s = track_studio();
+    let project = s.doc.as_mut().unwrap().project.as_mut().unwrap();
+    let mut bus = project.tracks[0].clone();
+    bus.id = "bus".into();
+    project.tracks.push(bus);
+    project.tracks[0]
+        .sends
+        .push(velto_protocol::routing::SendRoute {
+            id: "aux".into(),
+            target: "bus".into(),
+            gain_db: -12.,
+            tap: velto_protocol::routing::Tap::Pre,
+        });
+    s.desktop.create_panel(None, false);
+    let panel = s.desktop.panels.items.get_mut(&1).unwrap();
+    let address = "send:keys:aux:gain";
+    panel.add(Kind::Fader(Number::Track(address.into())));
+    panel.controls[0].label = "Return".into();
+    s.state.track = Some("bus".into());
+    let label = locate(&ctx, &mut s, "Return");
+    let start = label + vec2(74., 0.);
+    let end = label + vec2(98., 0.);
+    assert!(frame(&ctx, &mut s, pointer(start, true)).1.is_none());
+    assert!(
+        frame(&ctx, &mut s, vec![Event::PointerMoved(end)])
+            .1
+            .is_none()
+    );
+    let cmd = frame(&ctx, &mut s, pointer(end, false)).1.unwrap();
+    assert_eq!(cmd["op"], "set_parameter");
+    assert_eq!(cmd["revision"], 42);
+    assert_eq!(cmd["address"], address);
+    assert!((-90.0..=12.0).contains(&cmd["value"].as_f64().unwrap()));
+    s.doc.as_mut().unwrap().project.as_mut().unwrap().tracks[0]
+        .sends
+        .clear();
+    locate(&ctx, &mut s, "Unavailable");
+}
+
+#[test]
 fn track_parameter_bindings_survive_reload_and_never_fall_back_to_selection() {
     let ctx = Context::default();
     let mut s = track_studio();

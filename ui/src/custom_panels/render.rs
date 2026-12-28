@@ -16,7 +16,13 @@ impl Number {
             Self::Tempo => Some((doc.project.as_ref()?.tempo, 20.0..=400.0, 0.25)),
             Self::MasterGain => Some((state.master_gain as f64, -90.0..=12.0, 0.25)),
             Self::Track(address) => {
-                let (track, key) = Parameter::resolve(doc.project.as_ref()?, address)?;
+                let project = doc.project.as_ref()?;
+                if let Some((_, send)) =
+                    velto_protocol::routing::SendRoute::resolve(project, address)
+                {
+                    return Some((send.gain_db.into(), Parameter::Gain.range()?, 0.2));
+                }
+                let (track, key) = Parameter::resolve(project, address)?;
                 let speed = if key == Parameter::Pan { 0.01 } else { 0.2 };
                 Some((key.value(track).as_f64()?, key.range()?, speed))
             }

@@ -2,7 +2,7 @@
 //! schedule. Every node owns its state and destination indices remain stable
 //! until the entire playback plan is replaced.
 use super::{Click, MAX_VOICES, Note, Project, Status, live};
-use crate::model::Track;
+use crate::model::{Routing, Track, routing::Tap};
 use std::collections::BTreeMap;
 
 pub(super) const BLOCK: usize = 128;
@@ -67,12 +67,66 @@ pub(super) struct Channel {
     buffer: Box<[Stereo; BLOCK]>,
     active: bool,
     gain: Stereo,
-    output: Option<usize>,
+    source_delay: Delay,
+    inserts: Vec<Insert>,
+    outputs: Vec<Output>,
+    buffered: bool,
     track: usize,
 }
 
+/// All storage belongs to the plan. Advance even on silent fragments so a
+/// short voice or the end of a selection can drain through a longer delay.
+#[derive(Default)]
+struct Delay {
+    frames: Box<[Stereo]>,
+    next: usize,
+}
+
+impl Delay {
+    fn new(frames: usize) -> Self {
+        Self {
+            frames: vec![[0.; 2]; frames].into_boxed_slice(),
+            next: 0,
+        }
+    }
+
+    fn push(&mut self, input: Stereo) -> Stereo {
+        if self.frames.is_empty() {
+            return input;
+        }
+        let output = std::mem::replace(&mut self.frames[self.next], input);
+        self.next += 1;
+        if self.next == self.frames.len() {
+            self.next = 0;
+        }
+        output
+    }
+
+    fn apply(&mut self, buffer: &mut [Stereo]) {
+        if !self.frames.is_empty() {
+            for frame in buffer {
+                *frame = self.push(*frame);
+            }
+        }
+    }
+}
+
+struct Insert {
+    key: Box<[Stereo; BLOCK]>,
+    align: Delay,
+    latency: Delay,
+}
+
+struct Output {
+    target: Option<usize>,
+    sidechain: Option<usize>,
+    tap: Tap,
+    gain: f32,
+    delay: Delay,
+}
+
 impl Channel {
-    fn new(track: usize, t: &Track, output: Option<usize>) -> Self {
+    fn new(track: usize, t: &Track, route: &Routing, slots: &[usize]) -> Self {
         let linear = 10f32.powf(t.gain_db / 20.);
         // Unity at center preserves stereo signals routed through a bus.
         let gain = if t.pan == 0. {
@@ -82,12 +136,42 @@ impl Channel {
             let scale = linear * std::f32::consts::SQRT_2;
             [left.max(0.) * scale, right * scale]
         };
+        let timing = &route.timing[track];
+        let inserts = t
+            .inserts
+            .iter()
+            .zip(&timing.inserts)
+            .map(|(slot, time)| Insert {
+                key: Box::new([[0.; 2]; BLOCK]),
+                align: Delay::new(time.main_delay),
+                latency: Delay::new(slot.latency_frames),
+            })
+            .collect();
+        let mut buffered = timing.output_latency != 0;
+        let outputs = route.edges[track]
+            .iter()
+            .filter(|e| e.enabled)
+            .map(|e| {
+                let send = e.send.map(|k| &t.sends[k]);
+                buffered |= e.delay_frames != 0;
+                Output {
+                    target: e.target.map(|j| slots[j]),
+                    sidechain: e.sidechain,
+                    tap: send.map_or(Tap::Post, |s| s.tap),
+                    gain: send.map_or(1., |s| 10f32.powf(s.gain_db / 20.)),
+                    delay: Delay::new(e.delay_frames),
+                }
+            })
+            .collect();
         Self {
             instrument: Instrument::default(),
             buffer: Box::new([[0.; 2]; BLOCK]),
             active: false,
             gain,
-            output,
+            source_delay: Delay::new(timing.source_delay),
+            inserts,
+            outputs,
+            buffered,
             track,
         }
     }
@@ -101,14 +185,55 @@ impl Channel {
         input
     }
 
-    fn mix_into(&self, out: &mut [Stereo], peak: &mut Stereo) {
-        for (frame, input) in out.iter_mut().zip(self.buffer.iter()) {
+    fn process(
+        &mut self,
+        index: usize,
+        rest: &mut [Channel],
+        master: &mut [Stereo],
+        peak: &mut Stereo,
+    ) {
+        if !self.active && !self.buffered {
+            return;
+        }
+        let frames = master.len();
+        self.input(frames);
+        let main = &mut self.buffer[..frames];
+        for slot in &mut self.inserts {
+            slot.align.apply(main);
+            // An empty slot has a separate aligned key inlet and no effect.
+            // Its reserved pipeline latency applies once, after the join.
+            slot.latency.apply(main);
+        }
+        let mut post = [[0.; 2]; BLOCK];
+        for (frame, input) in post.iter_mut().zip(main.iter()) {
             for i in 0..2 {
                 // Long chains of boosted buses must remain finite, even
                 // before an opposing channel or hard pan reaches the master.
                 let sample = (input[i] * self.gain[i]).clamp(-1e30, 1e30);
                 peak[i] = peak[i].max(sample.abs().min(1.));
-                frame[i] += sample;
+                frame[i] = sample;
+            }
+        }
+        for output in &mut self.outputs {
+            let input = match output.tap {
+                Tap::Pre => &*main,
+                Tap::Post => &post[..frames],
+            };
+            let dest = match output.target {
+                None => &mut *master,
+                Some(target) => {
+                    let channel = &mut rest[target - index - 1];
+                    match output.sidechain {
+                        None => channel.input(frames),
+                        Some(slot) => &mut channel.inserts[slot].key[..frames],
+                    }
+                }
+            };
+            for (frame, &input) in dest.iter_mut().zip(input) {
+                let sample = output.delay.push(input);
+                for i in 0..2 {
+                    frame[i] += (sample[i] * output.gain).clamp(-1e30, 1e30);
+                }
             }
         }
     }
@@ -118,16 +243,18 @@ impl Channel {
 struct Master {
     gain: f32,
     click: Option<Click>,
+    click_delay: Delay,
 }
 
 impl Master {
-    fn render(&self, start: Option<u64>, rate: f64, out: &mut [Stereo]) {
+    fn render(&mut self, start: Option<u64>, rate: f64, out: &mut [Stereo]) {
         for (i, frame) in out.iter_mut().enumerate() {
             let click = self
                 .click
                 .as_ref()
                 .zip(start)
                 .map_or(0., |(c, frame)| c.sample(frame + i as u64, rate));
+            let click = self.click_delay.push([click; 2])[0];
             *frame = frame.map(|value| ((value + click) * self.gain).clamp(-1., 1.));
         }
     }
@@ -174,6 +301,9 @@ impl SerialSchedule {
             match *job {
                 Job::Instrument(i) => {
                     let node = &mut nodes.channels[i];
+                    for insert in &mut node.inserts {
+                        insert.key[..out.len()].fill([0.; 2]);
+                    }
                     node.active = start.is_some_and(|start| {
                         node.instrument
                             .render(start, rate, &mut node.buffer[..out.len()])
@@ -183,18 +313,17 @@ impl SerialSchedule {
                     if let Some(voices) = live.take() {
                         voices.render(rate, out.len(), &mut nodes.channels);
                     }
+                    for node in &mut nodes.channels {
+                        if !node.source_delay.frames.is_empty() {
+                            node.input(out.len());
+                            node.source_delay.apply(&mut node.buffer[..out.len()]);
+                        }
+                    }
                 }
                 Job::Channel(i) => {
                     let (done, rest) = nodes.channels.split_at_mut(i + 1);
-                    let node = &done[i];
-                    if !node.active {
-                        continue;
-                    }
-                    let dest = match node.output {
-                        Some(target) => rest[target - i - 1].input(out.len()),
-                        None => &mut *out,
-                    };
-                    node.mix_into(dest, &mut nodes.peaks[node.track]);
+                    let node = &mut done[i];
+                    node.process(i, rest, out, &mut nodes.peaks[node.track]);
                 }
                 Job::Master => nodes.master.render(start, rate, out),
             }
@@ -223,20 +352,21 @@ impl Graph {
         rate: f64,
         frame: u64,
         loop_start: u64,
-    ) -> Result<Self, String> {
-        let routing = p.routing().map_err(|(_, message)| message)?;
+        routing: Routing,
+    ) -> Self {
         let mut slots = vec![0usize; p.tracks.len()];
         let order: Vec<_> = routing
             .order
-            .into_iter()
-            .filter(|&i| routing.channels[i])
+            .iter()
+            .copied()
+            .filter(|&i| routing.required[i])
             .collect();
         for (slot, &index) in order.iter().enumerate() {
             slots[index] = slot;
         }
         let mut channels: Vec<_> = order
             .iter()
-            .map(|&i| Channel::new(i, &p.tracks[i], routing.outputs[i].map(|j| slots[j])))
+            .map(|&i| Channel::new(i, &p.tracks[i], &routing, &slots))
             .collect();
         let mut routes = BTreeMap::new();
         let mut notes = Vec::new();
@@ -283,9 +413,14 @@ impl Graph {
         let master = Master {
             gain: 10f32.powf(state.master_gain / 20.),
             click: state.metronome.then(|| Click::compile(p, rate)),
+            click_delay: Delay::new(if state.metronome {
+                routing.latency_frames
+            } else {
+                0
+            }),
         };
         let schedule = SerialSchedule::compile(&channels);
-        Ok(Self {
+        Self {
             nodes: Nodes {
                 channels,
                 master,
@@ -293,7 +428,7 @@ impl Graph {
             },
             schedule,
             routes,
-        })
+        }
     }
 
     pub(super) fn begin_block(&mut self, frames: usize, rate: f64) {
@@ -323,6 +458,10 @@ impl Graph {
 
     pub(super) fn peaks(&self) -> &[Stereo] {
         &self.nodes.peaks
+    }
+
+    pub(super) fn clear_peaks(&mut self) {
+        self.nodes.peaks.fill([0.; 2]);
     }
 
     #[cfg(test)]

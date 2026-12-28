@@ -116,6 +116,8 @@ finish
 | 自动化点 | 在轨道内每行写一个 `point gain fade 1.5 -12 linear` 这样的点。依次填写 `gain` 或 `pan`、点 ID、从 0 起算的工程拍位置、参数值及通向下一个点的曲线类型 `linear` 或 `hold`。每个工程最多 20,000 个点。 |
 | 共享曲线 | 在轨道和音型之外写入 `curve_source`、`curve_point` 和 `curve_instance`。各字段见下文的**共享曲线**。两类点共用工程上限。 |
 | 输出 | 在轨道内写 `output @master` 输出到主总线（默认），或写 `output ID` 将信号送到另一条轨道。目标轨道可以混合输入信号和自身片段，也可以在文件后面定义。引擎会拒绝指向不存在的轨道、自身或形成环路的连接。 |
+| 发送 | `send room pre bus -9` 增加一条名为 `room` 的并行路由，以 −9 dB 发送到轨道 `bus`。`pre` 在增益和声像之前取信号，`post` 在两者之后取信号。`send key post bus:input 0` 只送到 `bus` 上插入位 `input` 的侧链。 |
+| 插入位 | `insert input 64` 在推子前名为 `input` 的位置预留 64 帧延迟。插入位按文本顺序执行，先于两种发送取信号的位置。空插入位不加载效果器。 |
 | 片段 | 在轨道内写 `clip ID 小节:拍 音型ID [repeat 次数] [transpose 半音数] [uid 原轨道ID:原片段ID]`。次数为 1–256，包含首次播放。移调为 −127 至 127 半音。片段不能超过工程末尾，移调后音高必须仍在 MIDI 范围内。 |
 | 离线插件状态 | 顶层命令 `plugin_state instance plugin version component [controller]` 保存[不透明状态引用](plugin-history.zh.md)。移动工程时请保留同级的 `.velto-resources` 目录。引擎不会运行插件。 |
 | 文件尾 | 至少有一条轨道。最后一条命令为 `finish`。 |
@@ -186,6 +188,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `edit_curves` | `revision, changes` | 同时修改曲线源和实例，整批可一次撤销。 |
 | `sample_curve` | `address, beat?, note_id?` | 读取原生单位下的值、取值范围、位置和生效的实例。读取力度时用音符实例 ID。 |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | 新增、修改、复制或删除轨道。调整后的轨道位置从 0 起算。将输出设为 `@master` 可恢复直连主总线 |
+| `edit_routing` | `revision, track, kind, action, id?, target?, tap?, gain_db?, position?, latency_frames?` | 新增、修改或删除发送或插入位。每项修改都可以在事务中预览，也可以撤销。 |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?` | 新增、修改、复制、删除、裁剪或切分片段。通过 `target_track` 跨轨移动或复制。移调值为相对当前音高的半音数 |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | 在一个片段实例或共享音型中新增、修改、复制、删除或量化音符 |
 | `preview_transaction` | `revision, edits` | 校验整批修改，返回拟写入的 `source` 和 `project`，不保存 |
@@ -336,11 +339,30 @@ if (-not $bus.ok) { throw $bus.error }
 '{"enabled":true}' | & $velto loop -
 ```
 
-静音总线会同时静音接入它的轨道。独奏总线时可听到接入它的轨道。若只独奏一条信号源轨道，它的输出路径会保持畅通，接入同一总线的其他轨道须单独开启独奏才能听到。
+静音总线会关闭经过它的路径，并行的直连输出仍然畅通。独奏总线时可听到接入它的轨道，但不会混入这些轨道并行输出的干声。独奏信号源会保留它的下游路径，排除接入同一总线的其他信号源。侧链接入独立端口，信号不会混入目标的主信号。
+
+### 发送、侧链与插入顺序
+
+选中轨道，打开**检查器 → 发送与插入**。点击**添加总线**会创建一条普通轨道。重新选中源轨，在**添加发送**中选择总线。将**推子后**切换为**推子前**，发送就不受源轨增益和声像影响。如需侧链，先在目标轨道上添加插入位，再从源轨的发送菜单中选择该插入位。点击**前移**和**后移**可以调整顺序，已有连接保持不变。
+
+在示例工程上可以一起预览以下修改。第一条发送接入 `pad` 的主输入，第二条提供独立的侧链输入。将 `revision` 换成当前修订号，使用 `transaction` 提交。
+
+```json
+{"op":"preview_transaction","revision":1,"edits":[
+  {"op":"edit_routing","track":"pad","kind":"insert","action":"add","id":"input","latency_frames":64},
+  {"op":"edit_routing","track":"keys","kind":"send","action":"add","id":"room","target":"pad","tap":"pre","gain_db":-9},
+  {"op":"edit_routing","track":"kick","kind":"send","action":"add","id":"key","target":"pad:input"}
+]}
+```
+
+- **标识与编辑。** 同一轨道内，同类对象的 ID 必须唯一。`add` 时省略 `id` 可自动分配。`update` 时提供 ID 和待改字段。`delete` 时除轨道和类型外只需提供 ID。移除目标前先断开接入的路由。脚本编辑需要 `project.write`。
+- **发送电平。** `target` 可填轨道 ID 或 `track:insert`。默认为 `post` 和 0 dB。通过 `gain_db` 调整 −90 至 +12 dB 的电平，也可以用 `set_parameter` 写入 `send:keys:room:gain`。通过 `query` 发现参数，用 `get_parameter` 读取基础值。发送增益不接受 `record_at`。
+- **对齐。** 插入位的 `position` 从 0 起算，默认追加到末尾。每个插入位可预留 0 至 16,384 帧，默认为 0。总线、侧链汇合点和主总线上的较短分支都会等待最晚到达的输入。调用 `get_context` 并指定 `fields:["graph"]`，可查看顺序、启用的连接、补偿帧数和总延迟帧数。脚本读取该计划需要 `graph.read`。
+- **限制。** 每条轨道最多容纳 16 条发送和 16 个插入位，全工程两类合计不超过 2,048 个。每条路径的延迟上限为 65,536 帧，整张图最多为延迟预留 2,097,152 个立体声帧。目标缺失、环路（含侧链）和越界编辑都会在保存前被拒绝。
 
 ### 预览与提交一批修改
 
-在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。支持 `edit_note`、`edit_clip`、`edit_track`、`edit_time_map`、`persist_project_id`、`set_track`、`set_parameter`、`edit_automation`、`edit_curves` 和 `set_tempo`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
+在外层请求中提供当前 `revision`。`edits` 的每个条目填写 `op` 和对应参数，无需重复版本号。支持 `edit_note`、`edit_clip`、`edit_track`、`edit_routing`、`edit_time_map`、`persist_project_id`、`set_track`、`set_parameter`、`edit_automation`、`edit_curves` 和 `set_tempo`。引擎依次在内存中应用各条修改。若某条无效或发生版本冲突，文件和撤销历史都会保持原样。整批操作未改变文本时，不会新增历史记录。
 
 在示例副本中同时预览一次力度调整和一次声像调整。
 

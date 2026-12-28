@@ -8,11 +8,12 @@ pub mod midi_ports;
 pub mod parameters;
 pub mod plugins;
 pub mod quantize;
+pub mod routing;
+pub use routing::Routing;
 pub mod time_map;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::{BTreeSet, HashMap},
     net::{Ipv4Addr, TcpStream},
     time::Duration,
 };
@@ -252,6 +253,10 @@ pub struct Track {
     pub solo: bool,
     pub output: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sends: Vec<routing::SendRoute>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inserts: Vec<routing::Insert>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub automation: Vec<parameters::Point>,
     pub clips: Vec<Clip>,
     pub line: usize,
@@ -324,15 +329,6 @@ impl BeatRange {
     }
 }
 
-/// Indices refer to project tracks. The engine compiles the resolved edges
-/// into DSP nodes. Clients can use the same solo and mute rules for display.
-pub struct Routing {
-    pub outputs: Vec<Option<usize>>,
-    pub order: Vec<usize>,
-    pub sources: Vec<bool>,
-    pub channels: Vec<bool>,
-}
-
 impl Project {
     pub fn beats(&self) -> f64 {
         self.bar_start(self.bars + 1)
@@ -341,78 +337,6 @@ impl Project {
     pub fn seconds_per_beat(&self) -> f64 {
         60.0 / self.tempo * 4.0 / f64::from(self.meter.1)
     }
-    pub fn routing(&self) -> Result<Routing, (usize, String)> {
-        let tracks = &self.tracks;
-        let ids: HashMap<_, _> = tracks
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (t.id.as_str(), i))
-            .collect();
-        let mut outputs = Vec::with_capacity(tracks.len());
-        let mut dependencies = vec![0usize; tracks.len()];
-        for t in tracks {
-            outputs.push(match t.output.as_deref() {
-                None => None,
-                Some(id) => {
-                    let &target = ids
-                        .get(id)
-                        .ok_or_else(|| (t.line, format!("Unknown output track '{id}'.")))?;
-                    dependencies[target] += 1;
-                    Some(target)
-                }
-            });
-        }
-        // Break ties by stable identity so floating-point summation is
-        // deterministic when the arrangement view is reordered.
-        let mut ready: BTreeSet<_> = tracks
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| dependencies[*i] == 0)
-            .map(|(i, t)| (&t.id, i))
-            .collect();
-        let mut order = Vec::with_capacity(tracks.len());
-        while let Some((_, i)) = ready.pop_first() {
-            order.push(i);
-            if let Some(target) = outputs[i] {
-                dependencies[target] -= 1;
-                if dependencies[target] == 0 {
-                    ready.insert((&tracks[target].id, target));
-                }
-            }
-        }
-        if let Some(i) = dependencies.iter().position(|&n| n > 0) {
-            let t = &tracks[i];
-            return Err((
-                t.line,
-                format!("Output routing creates a cycle at '{}'.", t.id),
-            ));
-        }
-        let solo = tracks.iter().any(|t| t.solo);
-        let mut to_master = vec![true; tracks.len()];
-        let mut sources = vec![false; tracks.len()];
-        for &i in order.iter().rev() {
-            to_master[i] = !tracks[i].mute && outputs[i].is_none_or(|target| to_master[target]);
-            sources[i] = to_master[i]
-                && (!solo || tracks[i].solo || outputs[i].is_some_and(|target| sources[target]));
-        }
-        // A soloed source keeps its destination buses open without unmuting
-        // their own instruments or other sources feeding the same buses.
-        let mut channels = sources.clone();
-        for &i in &order {
-            if channels[i]
-                && let Some(target) = outputs[i]
-            {
-                channels[target] = true;
-            }
-        }
-        Ok(Routing {
-            outputs,
-            order,
-            sources,
-            channels,
-        })
-    }
-
     pub fn audibility(&self) -> Vec<bool> {
         self.routing()
             .map(|r| r.channels)

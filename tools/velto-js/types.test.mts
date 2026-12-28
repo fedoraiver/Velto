@@ -30,6 +30,14 @@ async function checkClient(client: VeltoClient) {
     edits.push({ op: "edit_automation", address, action: "add", beat: 2, value, curve: "hold" });
   }
   const { project } = await client.getContext({ fields: ["project"] });
+  const { graph } = await client.getContext({ fields: ["graph"] });
+  graph?.edges.filter(e => e.kind === "send" && e.tap === "pre");
+  edits.push({ op: "edit_routing", track: "keys", kind: "insert",
+    action: "add", id: "key", position: 0, latency_frames: 64 });
+  edits.push({ op: "edit_routing", track: "kick", kind: "send", action: "add",
+    id: "control", target: "keys:key", tap: "post", gain_db: -6 });
+  // @ts-expect-error A new send needs a stable target.
+  edits.push({ op: "edit_routing", track: "keys", kind: "send", action: "add" });
   if (project && !project.id_persisted) edits.push({ op: "persist_project_id" });
   const time = await client.convertTime({ bar: 2, beat_in_bar: 1.5 });
   await client.convertTime({ frame: time.frame, sample_rate: time.sample_rate });

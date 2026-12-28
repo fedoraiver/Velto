@@ -2,6 +2,7 @@
 mod curves;
 mod time_map;
 use crate::model::parameters::{Curve, Parameter, Point};
+use crate::model::routing::{Insert, MAX_INSERT_FRAMES, MAX_INSERTS, MAX_SENDS, SendRoute, Tap};
 use crate::model::{BeatRange, Clip, Note, Project, Sound, Track};
 use crate::plugin_state::{Index, StateRef};
 use std::collections::{HashMap, HashSet};
@@ -362,6 +363,8 @@ fn track(
         mute: false,
         solo: false,
         output: None,
+        sends: Vec::new(),
+        inserts: Vec::new(),
         automation: Vec::new(),
         clips: Vec::new(),
     };
@@ -376,7 +379,7 @@ fn track(
                 track.line
             ));
         };
-        if !matches!(key, "clip" | "point") && !seen.insert(key) {
+        if !matches!(key, "clip" | "point" | "send" | "insert") && !seen.insert(key) {
             return Err(format!("Duplicate track property '{key}'."));
         }
         match key {
@@ -429,6 +432,26 @@ fn track(
             "output" => {
                 let target = r.word("output track ID or @master")?;
                 track.output = (target != "@master").then(|| target.to_owned());
+            }
+            "send" => {
+                if track.sends.len() >= MAX_SENDS {
+                    return Err("A track can have at most 16 sends.".into());
+                }
+                track.sends.push(SendRoute {
+                    id: r.id()?,
+                    tap: Tap::parse(r.word("send tap")?)?,
+                    target: r.word("track ID or track:insert")?.to_owned(),
+                    gain_db: r.number::<f64>("Send gain (dB)", -90., 12.)? as f32,
+                });
+            }
+            "insert" => {
+                if track.inserts.len() >= MAX_INSERTS {
+                    return Err("A track can have at most 16 inserts.".into());
+                }
+                track.inserts.push(Insert {
+                    id: r.id()?,
+                    latency_frames: r.number("Insert latency (frames)", 0, MAX_INSERT_FRAMES)?,
+                });
             }
             "mute" => {
                 track.mute = r
@@ -722,11 +745,16 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
     }
     curves.resolve(r, &mut project)?;
     if let Err((line, reason)) = crate::audio::validate_routing(&project) {
-        // The graph identifies the offending track. Highlight its output argument.
+        // For a single destination, highlight its line. Otherwise identify the strip.
         r.at = lines
             .skip(line)
             .take_while(|row| row.split("//").next().unwrap().trim() != "end")
-            .position(|row| row.split_whitespace().next() == Some("output"))
+            .position(|row| {
+                matches!(
+                    row.split_whitespace().next(),
+                    Some("output" | "send" | "insert")
+                )
+            })
             .map_or(line, |i| line + i + 1);
         return Err(reason);
     }

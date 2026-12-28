@@ -345,6 +345,7 @@ impl Session {
         use Command::*;
         let op = match &cmd {
             EditTrack(_) => "edit_track",
+            EditRouting(_) => "edit_routing",
             EditNote(_) => "edit_note",
             EditClip(_) => "edit_clip",
             SetTrack { .. } => "set_track",

@@ -69,6 +69,7 @@ interface Clip {
 export interface Parameter {
   address: string;
   track: string;
+  send?: string;
   key: "gain" | "pan" | "mute" | "solo";
   unit: "dB" | "normalized" | "boolean";
   type: "number" | "boolean";
@@ -116,6 +117,17 @@ export type CurveChange =
       from?: number; to?: number }
   | { action: "detach"; id: string; source: string }
   | { action: "delete_instance" | "delete_source"; id: string };
+export interface SendRoute {
+  id: string;
+  target: string;
+  tap: "pre" | "post";
+  gain_db: number;
+}
+
+export interface Insert {
+  id: string;
+  latency_frames: number;
+}
 
 interface Track {
   id: string;
@@ -127,6 +139,8 @@ interface Track {
   solo: boolean;
   mute: boolean;
   output: string | null;
+  sends?: SendRoute[];
+  inserts?: Insert[];
 }
 
 export type TimePosition = { sample_rate?: number } & (
@@ -200,8 +214,10 @@ export interface Rows {
   patterns: { id: string; line: number };
   notes: Note & { track: string; clip: string; clip_uid: string; pattern: string; project_start: number };
   nodes: {
-    id: string; kind: "master" | "source" | "channel"; track?: string;
+    id: string; kind: "master" | "source" | "channel" | "insert"; track?: string;
     sound?: Sound; gain_db?: number; pan?: number; output?: string;
+    enabled?: boolean; audible?: boolean; position?: number;
+    latency_frames?: number; arrival_frames?: number; main_delay_frames?: number;
   };
   actions: Action;
 }
@@ -244,8 +260,12 @@ export interface Context {
   selection: Required<Selection> & { notes: Rows["notes"][] };
   graph: {
     nodes: Rows["nodes"][];
-    edges: { from: string; to: string }[];
+    edges: {
+      from: string; to: string; kind: "source" | "insert" | "output" | "send" | "sidechain";
+      id?: string; tap?: SendRoute["tap"]; gain_db?: number; delay_frames?: number; enabled?: boolean;
+    }[];
     order: string[];
+    latency_frames: number;
   } | null;
   ui: Fields | null;
   trigger: { origin: string; window: Json; panel: Json };
@@ -282,8 +302,20 @@ export type FinishedJob = CancelledJob
   | (Job & { state: "failed"; logs?: string[]; code: string; error: string });
 
 type Change = "add" | "update" | "duplicate" | "delete";
+type RoutingEdit = { op: "edit_routing"; track: string } & (
+  | { kind: "send" | "insert"; action: "delete"; id: string }
+  | ({ kind: "send"; tap?: SendRoute["tap"]; gain_db?: number } & (
+    | { action: "add"; id?: string; target: string }
+    | { action: "update"; id: string; target?: string }
+  ))
+  | ({ kind: "insert"; position?: number; latency_frames?: number } & (
+    | { action: "add"; id?: string }
+    | { action: "update"; id: string }
+  ))
+);
 export type Edit =
   | { op: "edit_curves"; changes: CurveChange[] }
+  | RoutingEdit
   | { op: "set_tempo"; tempo: number }
   | { op: "set_parameter"; address: string; value: number | boolean; record_at?: number }
   | { op: "edit_automation"; address: string; action: "add" | "update" | "delete";

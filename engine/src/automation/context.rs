@@ -4,40 +4,89 @@ use selection::{QueryScope, occurrence};
 use std::collections::HashSet;
 
 pub(super) fn parameters(p: &Project) -> impl Iterator<Item = Value> + '_ {
-    p.tracks
-        .iter()
-        .flat_map(|track| Parameter::ALL.map(|key| key.describe(track)))
+    p.tracks.iter().flat_map(|track| {
+        Parameter::ALL
+            .map(|key| key.describe(track))
+            .into_iter()
+            .chain(track.sends.iter().map(|s| s.describe(track)))
+    })
 }
 
 fn graph(p: &Project) -> Value {
-    let mut nodes = vec![json!({"id":"master","kind":"master"})];
+    let Ok(plan) = p.routing() else {
+        return Value::Null;
+    };
+    let mut nodes =
+        vec![json!({"id":"master","kind":"master","latency_frames":plan.latency_frames})];
     let mut edges = Vec::new();
     let mut order = Vec::new();
-    for t in &p.tracks {
+    let inlet = |i: usize| {
+        let t = &p.tracks[i];
+        t.inserts.first().map_or_else(
+            || format!("channel:{}", t.id),
+            |slot| format!("insert:{}:{}", t.id, slot.id),
+        )
+    };
+    for &i in &plan.order {
+        if plan.required[i] {
+            order.push(format!("source:{}", p.tracks[i].id));
+        }
+    }
+    for &i in &plan.order {
+        let t = &p.tracks[i];
+        let timing = &plan.timing[i];
         let src = format!("source:{}", t.id);
         let ch = format!("channel:{}", t.id);
-        let target = t
-            .output
-            .as_ref()
-            .map_or_else(|| "master".into(), |s| format!("channel:{s}"));
-        nodes.push(json!({"id":src,"track":t.id,"kind":"source","sound":t.sound}));
-        nodes.push(json!({"id":ch,"track":t.id,"kind":"channel","gain_db":t.gain_db,"pan":t.pan,"output":target}));
-        edges.push(json!({"from":src,"to":ch}));
-        edges.push(json!({"from":ch,"to":target}));
-    }
-    if let Ok(route) = p.routing() {
-        for prefix in ["source", "channel"] {
-            order.extend(
-                route
-                    .order
-                    .iter()
-                    .filter(|&&i| route.channels[i])
-                    .map(|i| format!("{prefix}:{}", p.tracks[*i].id)),
-            );
+        let target = plan.outputs[i].map_or_else(|| "master".into(), inlet);
+        nodes.push(json!({"id":src,"track":t.id,"kind":"source","sound":t.sound,"enabled":plan.sources[i]}));
+        nodes.push(json!({"id":ch,"track":t.id,"kind":"channel","gain_db":t.gain_db,"pan":t.pan,
+            "output":target,"enabled":plan.required[i],"audible":plan.channels[i],"latency_frames":timing.output_latency}));
+        edges.push(
+            json!({"from":src,"to":inlet(i),"kind":"source","delay_frames":timing.source_delay}),
+        );
+        for (k, slot) in t.inserts.iter().enumerate() {
+            let id = format!("insert:{}:{}", t.id, slot.id);
+            let next = t
+                .inserts
+                .get(k + 1)
+                .map_or_else(|| ch.clone(), |s| format!("insert:{}:{}", t.id, s.id));
+            let time = &timing.inserts[k];
+            nodes.push(json!({"id":id,"track":t.id,"kind":"insert","position":k,
+                "latency_frames":slot.latency_frames,"arrival_frames":time.arrival,"main_delay_frames":time.main_delay}));
+            edges.push(json!({"from":id,"to":next,"kind":"insert"}));
+            if plan.required[i] {
+                order.push(id);
+            }
+        }
+        for edge in &plan.edges[i] {
+            let mut row = json!({"from":ch,"to":target,"kind":"output",
+                "enabled":edge.enabled,"delay_frames":edge.delay_frames});
+            if let Some(k) = edge.send {
+                let send = &t.sends[k];
+                let j = edge.target.unwrap();
+                let (kind, to) = if let Some(slot) = edge.sidechain {
+                    let dest = &p.tracks[j];
+                    (
+                        "sidechain",
+                        format!("insert:{}:{}", dest.id, dest.inserts[slot].id),
+                    )
+                } else {
+                    ("send", inlet(j))
+                };
+                row["kind"] = json!(kind);
+                row["to"] = json!(to);
+                row["id"] = json!(format!("send:{}:{}", t.id, send.id));
+                row["tap"] = json!(send.tap);
+                row["gain_db"] = json!(send.gain_db);
+            }
+            edges.push(row);
+        }
+        if plan.required[i] {
+            order.push(ch);
         }
     }
     order.push("master".into());
-    json!({"nodes":nodes,"edges":edges,"order":order})
+    json!({"nodes":nodes,"edges":edges,"order":order,"latency_frames":plan.latency_frames})
 }
 fn select(obj: &mut Value, fields: &[String]) -> Outcome<()> {
     if let Some(m) = obj.as_object_mut() {
@@ -208,7 +257,7 @@ impl Session {
                     }
                     if entity == "tracks" {
                         emit(
-                            json!({"id":t.id,"name":t.name,"sound":t.sound,"color":t.color,"gain_db":t.gain_db,"pan":t.pan,"solo":t.solo,"mute":t.mute,"output":t.output,"clips":t.clips.len()}),
+                            json!({"id":t.id,"name":t.name,"sound":t.sound,"color":t.color,"gain_db":t.gain_db,"pan":t.pan,"solo":t.solo,"mute":t.mute,"output":t.output,"sends":t.sends,"inserts":t.inserts,"clips":t.clips.len()}),
                         )?;
                         continue;
                     }

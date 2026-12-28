@@ -13,7 +13,7 @@ import time
 from automation_tests import prepare_manifest, verify_automation
 from event_tests import verify_events
 from isolated_session import BIN, EXE, run_case, session, test_programs
-from transaction_tests import verify_transactions
+from transaction_tests import verify_curve_routing, verify_transactions
 
 
 SOURCE = """velto 1
@@ -141,6 +141,7 @@ def verify(path, server, args, bridge, options):
         verify_midi_controls(cli, mcp)
         verify_automation(path, cli, mcp, rpc, include_transport=False)
         verify_transactions(path, cli, mcp)
+        verify_curve_routing(path, cli, mcp)
         assert path.read_bytes() == SOURCE.encode()
         if options.gui:
             cli("select", track="keys", clip="a")

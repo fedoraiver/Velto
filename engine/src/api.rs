@@ -96,7 +96,7 @@ pub enum Command {
     )]
     GetParameter { address: String, beat: Option<f64> },
     #[schemars(
-        description = "Set a track parameter by address. Supply a number for gain (dB) or pan (-1 to 1), a Boolean for mute or solo. With record_at, write a gain or pan point at that project beat and preserve the base value. Batch with transaction."
+        description = "Set a track or send parameter by address. Supply a number for gain (dB) or pan (-1 to 1), a Boolean for mute or solo. With record_at, write a track gain or pan point at that project beat and preserve the base value. Batch with transaction."
     )]
     SetParameter {
         revision: u64,
@@ -123,6 +123,10 @@ pub enum Command {
         description = "Add, duplicate, delete or update a track. Omit track for add. Changes can rename, set color (#RRGGBB), choose a sound, route output or reorder at a zero-based position."
     )]
     EditTrack(TrackEdit),
+    #[schemars(
+        description = "Add, update or delete a send or insert on a track. Sends tap pre or post fader at -90 to +12 dB. Target a track or track:insert sidechain. Inserts reserve pipeline frames without loading effects. Use stable IDs and zero-based insert positions. One undo step, also available in transactions."
+    )]
+    EditRouting(RoutingEdit),
     #[schemars(
         description = "Add, move, duplicate, resize, transpose, split, trim or delete a clip instance. Omit clip for add. Split at a project beat or give the left length. Trim retains [start,end) within the clip. Crossing notes are cut at each boundary."
     )]
@@ -354,7 +358,7 @@ pub enum Command {
     )]
     PreviewTransaction { revision: u64, edits: Vec<Value> },
     #[schemars(
-        description = "Commit ordered edit_track, edit_clip, edit_note, edit_time_map, set_track, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. Supply op in each edit and revision once at the top level."
+        description = "Commit ordered edit_track, edit_routing, edit_clip, edit_note, edit_time_map, set_track, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. Supply op in each edit and revision once at the top level."
     )]
     Transaction { revision: u64, edits: Vec<Value> },
     #[schemars(
@@ -422,6 +426,34 @@ pub struct TrackEdit {
     pub position: Option<usize>,
     #[schemars(description = "Destination track ID or @master. Routing must remain acyclic.")]
     pub output: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteKind {
+    Send,
+    Insert,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoutingEdit {
+    pub revision: u64,
+    pub track: String,
+    pub action: PointAction,
+    pub kind: RouteKind,
+    #[schemars(description = "Stable ID within this track and kind. Optional only on add.")]
+    pub id: Option<String>,
+    #[schemars(description = "Send destination track ID or track:insert. Required on send add.")]
+    pub target: Option<String>,
+    #[schemars(description = "Send tap, pre or post (default).")]
+    pub tap: Option<String>,
+    #[schemars(description = "Send level in dB, -90 to +12. Default 0.")]
+    pub gain_db: Option<f64>,
+    #[schemars(description = "Zero-based insert position. Append by default.")]
+    pub position: Option<usize>,
+    #[schemars(description = "Insert latency in frames, 0 to 16384. Default 0.")]
+    pub latency_frames: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema, PartialEq)]

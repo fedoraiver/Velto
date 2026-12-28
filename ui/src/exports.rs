@@ -233,7 +233,14 @@ impl Dialog {
         let buses: HashSet<_> = p
             .tracks
             .iter()
-            .filter_map(|t| t.output.as_deref())
+            .flat_map(|t| {
+                t.output.as_deref().into_iter().chain(
+                    t.sends
+                        .iter()
+                        .filter(|s| !s.target.contains(':'))
+                        .map(|s| s.target.as_str()),
+                )
+            })
             .collect();
         let audible = p.audibility();
         ScrollArea::vertical()

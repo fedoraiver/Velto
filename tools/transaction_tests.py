@@ -93,3 +93,46 @@ def verify_transactions(path, cli, mcp):
     status = original["status"]
     if status["track"] is not None:
         cli("select", track=status["track"], clip=status["clip"])
+
+
+def verify_curve_routing(path, cli, mcp):
+    """One atomic cross-client gesture over a shared shape and a mixer send."""
+    original = path.read_bytes()
+    rev = cli("get")["revision"]
+    changes = [dict(action="add_source", source=dict(
+        id="rise", length=2, points=[dict(id="lo", beat=0, value=0),
+                                     dict(id="hi", beat=2, value=1)]))]
+    mappings = [
+        ("mod", "midi:keys:1:cc:1", 20, 110),
+        ("expression", "midi:keys:1:cc:11", 45, 125),
+        ("wet", "mock:keys:reverb", 30, 10),
+        ("level", "track:keys:gain", -18, 0),
+    ]
+    for name, address, low, high in mappings:
+        changes.append(dict(action="add_instance", instance=dict(
+            id=name, source="rise", start=0, length=4, target=address,
+            transform={"id": "map_" + name, "from": low, "to": high})))
+    group = dict(op="edit_track", action="add", name="Return")
+    tracks = cli("preview_transaction", revision=rev, edits=[group])["project"]["tracks"]
+    target = next(track["id"] for track in tracks if track["name"] == "Return")
+    send = dict(op="edit_routing", track="keys", kind="send", action="add",
+                id="wet", tap="pre", target=target, gain_db=-12)
+    edits = [group, send, dict(op="edit_curves", changes=changes)]
+    preview = mcp("preview_transaction", revision=rev, edits=edits)
+    assert preview["changed"] and original == path.read_bytes()
+    result = cli("transaction", revision=rev, edits=edits)
+    saved = path.read_bytes()
+    assert saved != original
+    for _, address, low, high in mappings:
+        point = mcp("sample_curve", address=address, beat=2)
+        assert point["source"] == "rise" and point["value"] == (low + high) / 2
+    assert cli("get_parameter", address="track:keys:gain", beat=2)["value"] == -9
+    assert mcp("get_parameter", address="send:keys:wet:gain")["value"] == -12
+    assert cli("edit_curves", success=False, revision=rev, changes=changes)["code"] == "conflict"
+    assert path.read_bytes() == saved
+    undone = mcp("undo", revision=result["revision"])
+    assert path.read_bytes() == original
+    redone = cli("redo", revision=undone["revision"])
+    assert path.read_bytes() == saved
+    mcp("undo", revision=redone["revision"])
+    assert path.read_bytes() == original

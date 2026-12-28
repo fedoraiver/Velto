@@ -116,6 +116,8 @@ Write one command per line. Blank lines, indentation, and `//` comments outside 
 | Automation point | Inside a track, put each point on its own line, for example `point gain fade 1.5 -12 linear`. Specify `gain` or `pan`, point ID, zero-based project beat, value and outgoing curve (`linear` or `hold`). A project can hold up to 20,000 points. |
 | Shared curve | Put `curve_source`, `curve_point` and `curve_instance` lines outside tracks and patterns. See **Shared curves** below for the fields. The project limit includes both kinds of point. |
 | Output | Inside a track, use `output @master` for the master bus (the default) or `output id` to send the signal to another track. A destination can mix incoming tracks with its own clips. Forward references are valid. Missing targets, self-connections, and cycles are rejected. |
+| Sends | `send room pre bus -9` adds a parallel route named `room` to track `bus` at −9 dB. Use `pre` before gain and pan or `post` after both. `send key post bus:input 0` feeds only the sidechain of insert `input` on `bus`. |
+| Inserts | `insert input 64` reserves 64 frames of latency at a named position before the fader. Inserts run in text order before both send taps. Empty slots load no effects. |
 | Clip | Inside a track, write `clip id bar:beat pattern_id [repeat count] [transpose semitones] [uid origin_track:origin_clip]`. The count ranges from 1 to 256 and includes the first play. Transposition ranges from −127 to 127 semitones. The full clip must fit within the project and all transposed pitches must stay within the MIDI range. |
 | Offline plugin state | A top-level `plugin_state instance plugin version component [controller]` preserves [opaque state references](plugin-history.md). Keep the adjacent `.velto-resources` directory with the project. No plugin runs. |
 | End of file | Include at least one track. End the project with `finish`. |
@@ -186,6 +188,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `edit_curves` | `revision, changes` | Apply source and instance edits together in one undo step. |
 | `sample_curve` | `address, beat?, note_id?` | Read the native value, domain, position and active instance. Use a note occurrence ID for velocity. |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | Add, update, duplicate, or delete a track. The final track position is zero-based. Use `@master` to restore direct master output. |
+| `edit_routing` | `revision, track, kind, action, id?, target?, tap?, gain_db?, position?, latency_frames?` | Add, update or delete a send or insert. Each change supports preview in a transaction and undo. |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?` | Add, update, duplicate, delete, trim or split a clip. Move or copy across tracks with `target_track`. Apply relative transposition in semitones. |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?` | Add, update, duplicate, delete, or quantize notes in one placement or the shared pattern. |
 | `preview_transaction` | `revision, edits` | Validate a batch and return its proposed `source` and `project` without saving. |
@@ -336,11 +339,30 @@ if (-not $bus.ok) { throw $bus.error }
 '{"enabled":true}' | & $velto loop -
 ```
 
-A muted bus silences its inputs. Soloing a bus includes its routed inputs. Soloing one source keeps its output path open and excludes sibling sources unless they are also soloed.
+Muting a bus closes paths through that bus. A parallel direct output stays open. Soloing a bus includes its inputs and excludes their parallel dry paths. Soloing a source keeps its downstream paths open and excludes sibling sources. A sidechain feeds a separate input and never sums into the destination's main signal.
+
+### Sends, sidechains and insert order
+
+Select a track and open **Inspector → Sends and inserts**. **Add bus** creates a regular track. Select the source again and choose the bus under **Add send**. Toggle **Post-fader** to **Pre-fader** to keep the send independent of source gain and pan. For a sidechain, add an insert on the destination first, then choose that insert from the source's send menu. **Earlier** and **Later** move the slot without changing its incoming connections.
+
+For example, preview these edits together on the example project. The first send goes to the main input of `pad`. The second supplies a separate sidechain. Replace `revision` with the current value and use `transaction` to commit.
+
+```json
+{"op":"preview_transaction","revision":1,"edits":[
+  {"op":"edit_routing","track":"pad","kind":"insert","action":"add","id":"input","latency_frames":64},
+  {"op":"edit_routing","track":"keys","kind":"send","action":"add","id":"room","target":"pad","tap":"pre","gain_db":-9},
+  {"op":"edit_routing","track":"kick","kind":"send","action":"add","id":"key","target":"pad:input"}
+]}
+```
+
+- **Identity and edits.** IDs are unique per track and kind. Omit `id` on `add` to allocate one. For `update`, pass the ID and changed fields. For `delete`, pass the ID alone with the track and kind. Disconnect incoming routes before removing a target. Edits require `project.write` in scripts.
+- **Send levels.** Use `target` with a track ID or `track:insert`. Defaults are `post` and 0 dB. Adjust −90 to +12 dB with `gain_db` or use `set_parameter` at `send:keys:room:gain`. Discover and read this base value through `query` and `get_parameter`. Send gain does not accept `record_at`.
+- **Alignment.** Insert `position` is zero-based and defaults to the end. Each slot reserves 0–16,384 frames, default 0. At every bus, sidechain join and master sum, shorter branches wait for the latest input. Inspect `get_context` with `fields:["graph"]` for order, active edges, delays and total latency in frames. Scripts need `graph.read` for this plan.
+- **Limits.** Each track allows 16 sends and 16 inserts, with 2,048 combined per project. Paths can span 65,536 frames and the graph can reserve 2,097,152 stereo frames for delays. Missing targets, cycles including sidechains, and out-of-range edits fail before saving.
 
 ### Previewing and committing a batch
 
-Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Supported operations are `edit_note`, `edit_clip`, `edit_track`, `edit_time_map`, `persist_project_id`, `set_track`, `set_parameter`, `edit_automation`, `edit_curves`, and `set_tempo`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
+Put the current `revision` on the outer request. Each entry in `edits` supplies `op` and its arguments without a revision. Supported operations are `edit_note`, `edit_clip`, `edit_track`, `edit_routing`, `edit_time_map`, `persist_project_id`, `set_track`, `set_parameter`, `edit_automation`, `edit_curves`, and `set_tempo`. The engine stages entries in order. Any invalid edit or revision conflict leaves the file and history unchanged. An unchanged batch adds no history entry.
 
 On the example copy, preview a velocity edit and a pan adjustment together.
 

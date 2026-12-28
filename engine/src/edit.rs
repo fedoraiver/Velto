@@ -3,11 +3,13 @@ mod clips;
 mod curves;
 mod notes;
 pub mod parameters;
+mod routing;
 mod time_map;
 
 pub use clips::clip;
 pub use curves::curves;
 pub use notes::{note, note_batch};
+pub use routing::routing;
 pub use time_map::time_map;
 
 use crate::{
@@ -159,11 +161,12 @@ pub fn track(project: &Project, source: &str, edit: TrackEdit) -> Result<Edit, S
             return Err("Keep at least one track in the project.".into());
         }
         let track = existing.unwrap();
-        if project
-            .tracks
-            .iter()
-            .any(|t| t.output.as_ref() == Some(&track.id))
-        {
+        if project.tracks.iter().any(|t| {
+            t.output.as_ref() == Some(&track.id)
+                || t.sends
+                    .iter()
+                    .any(|s| s.target.split(':').next() == Some(track.id.as_str()))
+        }) {
             return Err("Reroute incoming tracks before deleting their destination.".into());
         }
         let line = track.line;

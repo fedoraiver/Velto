@@ -83,6 +83,27 @@ pub fn set(
     value: ParameterValue,
     record_at: Option<f64>,
 ) -> Result<Edit, String> {
+    if let Some((track, send)) = crate::model::routing::SendRoute::resolve(project, &address) {
+        let (ParameterValue::Number(value), None) = (value, record_at) else {
+            return Err("Send gain accepts a numeric base value without record_at.".into());
+        };
+        return super::routing(
+            project,
+            source,
+            crate::api::RoutingEdit {
+                revision,
+                track: track.id.clone(),
+                action: PointAction::Update,
+                kind: crate::api::RouteKind::Send,
+                id: Some(send.id.clone()),
+                gain_db: Some(value),
+                target: None,
+                tap: None,
+                position: None,
+                latency_frames: None,
+            },
+        );
+    }
     let (track, parameter) = resolve(project, &address)?;
     if let Some(beat) = record_at {
         let ParameterValue::Number(value) = value else {

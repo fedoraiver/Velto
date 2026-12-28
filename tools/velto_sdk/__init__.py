@@ -268,6 +268,9 @@ class Transaction:
     def route(self, track, output):
         self.edit("edit_track", action="update", track=track, output=output)
 
+    def edit_routing(self, track, kind, action, **fields):
+        self.edit("edit_routing", track=track, kind=kind, action=action, **fields)
+
 
 class Context(Snapshot):
     """One invocation's project, selection, transport, mixer, graph and events."""

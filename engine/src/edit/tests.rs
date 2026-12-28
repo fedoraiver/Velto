@@ -6,6 +6,8 @@ use std::fs;
 mod parameters;
 #[path = "range_tests.rs"]
 mod ranges;
+#[path = "routing_tests.rs"]
+mod routing;
 
 const SOURCE: &str = r#"velto 1
 title "Working copy"
