@@ -432,7 +432,7 @@ mod tests {
         let doc = document();
         let p = doc.project.as_ref().unwrap();
         let mut request = None;
-        let output = ctx.run_ui(
+        let mut output = ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(410., 640.))),
                 focused: true,
@@ -441,6 +441,7 @@ mod tests {
             },
             |ui| request = manager.inspector(ui, &doc, p, &p.tracks[0], false),
         );
+        output.textures_delta.clear();
         (output, request)
     }
 
