@@ -147,12 +147,13 @@ impl Midi {
         let Some(start) = start else { return };
         let end = start + frames as u64;
         for (id, voice) in source.voices.iter().enumerate() {
-            let first = voice.notes.partition_point(|n| n.end <= start);
+            let first = voice.notes.partition_point(|n| n.note.end <= start);
             let notes = &voice.notes[first..];
-            if notes.first().is_none_or(|n| n.start >= start) {
+            if notes.first().is_none_or(|n| n.note.start >= start) {
                 self.release(id, 0)
             }
-            for n in notes {
+            for scheduled in notes {
+                let n = &scheduled.note;
                 if n.start >= end || self.overflow {
                     break;
                 }

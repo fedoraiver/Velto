@@ -1,7 +1,7 @@
 //! Resolve track connections on the control thread, then compile a serial
 //! schedule. Every node owns its state and destination indices remain stable
 //! until the entire playback plan is replaced.
-use super::controls::{Compiler, Expression, Fader, Midi, Receiver, StripClock};
+use super::controls::{Compiler, Expression, Fader, Midi, NoteExpression, Receiver, StripClock};
 use super::{Click, MAX_VOICES, Note, Project, Status, live, media};
 use crate::model::{Routing, Track, routing::Tap};
 use crate::plugins::host::{
@@ -15,9 +15,14 @@ use hosted::{Clock, Midi as HostMidi};
 pub(super) const BLOCK: usize = 128;
 pub(super) type Stereo = [f32; 2];
 
+struct ScheduledNote {
+    note: Note,
+    expression: Option<Box<NoteExpression>>,
+}
+
 #[derive(Default)]
 struct Voice {
-    notes: Vec<Note>,
+    notes: Vec<ScheduledNote>,
     next: usize,
     loop_next: usize,
 }
@@ -30,24 +35,27 @@ struct Instrument {
 }
 
 impl Instrument {
-    fn push(&mut self, note: Note) {
+    fn push(&mut self, note: Note, expression: Option<Box<NoteExpression>>) {
         let i = self
             .voices
             .iter()
-            .position(|v| v.notes.last().is_none_or(|n| n.end <= note.start))
+            .position(|v| v.notes.last().is_none_or(|n| n.note.end <= note.start))
             .unwrap_or(self.voices.len());
         if i == self.voices.len() {
             self.voices.push(Voice::default());
         }
-        self.voices[i].notes.push(note);
+        self.voices[i]
+            .notes
+            .push(ScheduledNote { note, expression });
     }
 
     fn render(&mut self, start: u64, rate: f64, out: &mut [Stereo]) -> bool {
         let controls = self.controls.block(self.channel.unwrap_or(1));
+        let mut scratch = None;
         let end = start + out.len() as u64;
         let mut active = false;
         for voice in &mut self.voices {
-            while let Some(note) = voice.notes.get(voice.next) {
+            while let Some(ScheduledNote { note, expression }) = voice.notes.get(voice.next) {
                 if note.start >= end {
                     break;
                 }
@@ -57,6 +65,17 @@ impl Instrument {
                 }
                 let first = note.start.saturating_sub(start) as usize;
                 let last = (note.end.min(end) - start) as usize;
+                let controls = if let Some(binding) = expression {
+                    let block = scratch.get_or_insert_with(|| [Expression::default(); BLOCK]);
+                    binding.prepare(
+                        start + first as u64,
+                        controls.map(|channel| &channel[first..last]),
+                        &mut block[first..last],
+                    );
+                    Some(&*block)
+                } else {
+                    controls
+                };
                 for (offset, frame) in out[first..last].iter_mut().enumerate() {
                     let at = start + (first + offset) as u64;
                     let expression =
@@ -482,13 +501,13 @@ impl Graph {
         for &index in &order {
             let t = &p.tracks[index];
             let source = routing.sources[index];
-            let controls = compiler.track(index, &routing)?;
+            let mut controls = compiler.track(index, &routing)?;
             if source {
                 routes.insert(live::TrackId::new(&t.id), slots[index]);
             }
             for clip in t.clips.iter().filter(|_| source) {
                 for note in &clip.notes {
-                    let onset = controls.onset(p, rate, clip, note);
+                    let onset = controls.take_onset(p, rate, clip, note);
                     if onset.end <= onset.start || onset.velocity == 0 {
                         continue;
                     }
@@ -501,7 +520,7 @@ impl Graph {
                         rate,
                     );
                     voice.pitch_origin = onset.pitch_origin;
-                    notes.push((index, onset.id, voice));
+                    notes.push((index, onset.id, voice, onset.expression));
                 }
             }
             let mut channel =
@@ -513,23 +532,23 @@ impl Graph {
         }
         // Admission is global and deterministic even with more than 64
         // simultaneous notes or when a user moves a track in the arrangement.
-        notes.sort_by(|(i, left, a), (j, right, b)| {
+        notes.sort_by(|(i, left, a, _), (j, right, b, _)| {
             a.start
                 .cmp(&b.start)
                 .then_with(|| p.tracks[*i].id.cmp(&p.tracks[*j].id))
                 .then_with(|| left.cmp(right))
         });
         let mut until = [0; MAX_VOICES];
-        for (i, _, note) in notes {
+        for (i, _, note, expression) in notes {
             if let Some(free) = until.iter_mut().find(|u| **u <= note.start) {
                 *free = note.end;
-                channels[slots[i]].instrument.push(note);
+                channels[slots[i]].instrument.push(note, expression);
             }
         }
         for channel in &mut channels {
             for voice in &mut channel.instrument.voices {
-                voice.next = voice.notes.partition_point(|n| n.end <= frame);
-                voice.loop_next = voice.notes.partition_point(|n| n.end <= loop_start);
+                voice.next = voice.notes.partition_point(|n| n.note.end <= frame);
+                voice.loop_next = voice.notes.partition_point(|n| n.note.end <= loop_start);
             }
         }
         let master = Master {

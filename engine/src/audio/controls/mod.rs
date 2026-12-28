@@ -13,8 +13,8 @@ mod midi;
 #[cfg(test)]
 mod tests;
 pub(super) use fader::{Fader, StripClock};
-use midi::Control;
-pub(super) use midi::{Expression, Midi, Overrides, Receiver};
+use midi::{Bindings, Control};
+pub(super) use midi::{Expression, Midi, NoteExpression, Overrides, Receiver};
 
 // A source can have thousands of placements. Bound expansion independently
 // of the input file limit and fail the whole plan before publication.
@@ -98,14 +98,18 @@ impl<'a> Compiler<'a> {
     ) -> Result<Controls<'a>, String> {
         let track = &self.project.tracks[index];
         let lanes = self.tracks.remove(track.id.as_str()).unwrap_or_default();
+        let channel = track.midi_channel.unwrap_or(1);
+        let fader = Fader::compile(self, track, &lanes)?;
+        let (midi, bindings) = if routing.sources[index] {
+            Midi::compile(self, lanes.midi, channel)?
+        } else {
+            Default::default()
+        };
         Ok(Controls {
-            channel: track.midi_channel.unwrap_or(1),
-            fader: Fader::compile(self, track, &lanes)?,
-            midi: if routing.sources[index] {
-                Midi::compile(self, lanes.midi)?
-            } else {
-                Midi::default()
-            },
+            channel,
+            fader,
+            midi,
+            bindings,
             velocity: lanes.velocity,
         })
     }
@@ -115,6 +119,7 @@ pub(super) struct Controls<'a> {
     channel: u8,
     pub fader: Fader,
     pub midi: Midi,
+    bindings: Bindings<'a>,
     velocity: Lane<'a>,
 }
 
@@ -124,11 +129,13 @@ pub(super) struct Onset<'a> {
     pub end: u64,
     pub velocity: u8,
     pub pitch_origin: f64,
+    pub expression: Option<Box<NoteExpression>>,
 }
 
 impl Controls<'_> {
-    pub(super) fn onset<'a>(
-        &self,
+    /// Transfer the occurrence's timelines to its voice before admission.
+    pub(super) fn take_onset<'a>(
+        &mut self,
         p: &Project,
         rate: f64,
         clip: &crate::model::Clip,
@@ -137,11 +144,15 @@ impl Controls<'_> {
         let beat = clip.start + note.start;
         let start = p.frame_at(beat, rate);
         let end = p.frame_at(beat + note.length, rate);
+        let expression = self.bindings.remove(note.id.as_str());
         Onset {
             id: &note.id,
             start,
             end: if end > start {
-                self.midi.release(self.channel, end)
+                expression
+                    .as_ref()
+                    .and_then(|e| e.release)
+                    .unwrap_or_else(|| self.midi.release(self.channel, end))
             } else {
                 end
             },
@@ -149,7 +160,11 @@ impl Controls<'_> {
                 .velocity
                 .at_for_note(beat, &note.id)
                 .map_or(note.velocity, |v| v as u8),
-            pitch_origin: self.midi.pitch_time(self.channel, start),
+            pitch_origin: expression
+                .as_ref()
+                .and_then(|e| e.pitch_origin)
+                .unwrap_or_else(|| self.midi.pitch_time(self.channel, start)),
+            expression,
         }
     }
 }

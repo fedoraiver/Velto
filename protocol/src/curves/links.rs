@@ -179,9 +179,14 @@ impl Curves {
     }
 }
 
-impl PreparedLane<'_> {
+impl<'a> PreparedLane<'a> {
     pub fn global(&self) -> impl Iterator<Item = (&CurveInstance, &CurveSource)> {
         self.global.iter().map(|(i, s)| (*i, s.as_ref()))
+    }
+
+    /// The occurrence ID and effective placement for each note override, in no particular order.
+    pub fn bindings(&self) -> impl Iterator<Item = (&'a str, &CurveInstance, &CurveSource)> {
+        self.notes.iter().map(|(&id, (i, s))| (id, *i, s.as_ref()))
     }
 
     pub fn at(&self, beat: f64) -> Option<f64> {

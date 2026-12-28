@@ -290,6 +290,11 @@ fn prepared_lanes_apply_each_stage_once_and_isolate_note_overrides() {
     let lanes = curves.prepare_lanes().unwrap();
     let lane = &lanes[address];
     assert_eq!(lane.global().count(), 1);
+    let mut bindings = lane.bindings();
+    let (id, placement, effective) = bindings.next().unwrap();
+    assert_eq!((id, placement.id.as_str()), ("note1", "local"));
+    assert_eq!(placement.at_effective(effective, 4.), Some(20.));
+    assert!(bindings.next().is_none());
     assert_eq!(lane.at(4.), Some(80.));
     assert_eq!(lane.at_for_note(4., "note1"), Some(20.));
     assert_eq!(lane.at_for_note(4., "note2"), Some(80.));

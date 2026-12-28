@@ -1,7 +1,11 @@
 use super::{Compiler, Lane};
 use crate::audio::graph::BLOCK;
-use crate::model::curves::Interpolation;
+use crate::model::curves::{CurveInstance, CurveSource, Interpolation};
 use std::{collections::BTreeMap, ops::Range};
+
+mod notes;
+pub(super) use notes::Bindings;
+pub(in crate::audio) use notes::NoteExpression;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(in super::super) enum Control {
@@ -129,13 +133,17 @@ impl Timeline {
         });
     }
 
-    fn compile(c: &mut Compiler, control: Control, lane: Lane) -> Result<Self, String> {
+    fn compile<'a>(
+        c: &mut Compiler,
+        control: Control,
+        placements: impl IntoIterator<Item = (&'a CurveInstance, &'a CurveSource)>,
+    ) -> Result<Self, String> {
         let mut result = Self {
             control,
             events: Vec::new(),
         };
         let step = (c.rate / 250.).round().max(1.) as u64;
-        for (i, s) in lane.global() {
+        for (i, s) in placements {
             c.reserve(s.points.len() + 2)?;
             let end = i.start + i.length;
             let last = c.frame(end);
@@ -209,12 +217,16 @@ pub(in super::super) struct Midi {
 }
 
 impl Midi {
-    pub(super) fn compile(
+    pub(super) fn compile<'a>(
         c: &mut Compiler,
-        lanes: BTreeMap<(u8, Control), Lane>,
-    ) -> Result<Self, String> {
+        lanes: BTreeMap<(u8, Control), Lane<'a>>,
+        channel: u8,
+    ) -> Result<(Self, Bindings<'a>), String> {
         let mut plan = Self::default();
-        for ((number, control), lane) in lanes {
+        for (&(number, control), lane) in &lanes {
+            if lane.global().next().is_none() {
+                continue;
+            }
             if plan.channels.last().is_none_or(|ch| ch.number != number) {
                 plan.channels.push(Channel {
                     number,
@@ -223,7 +235,7 @@ impl Midi {
                 });
             }
             let ch = plan.channels.last_mut().unwrap();
-            let timeline = Timeline::compile(c, control, lane)?;
+            let timeline = Timeline::compile(c, control, lane.global())?;
             if control == Control::Cc(64) {
                 let mut down = None;
                 for e in &timeline.events {
@@ -237,7 +249,8 @@ impl Midi {
             }
             ch.lanes.push(timeline);
         }
-        Ok(plan)
+        let bindings = NoteExpression::compile(c, &plan, channel, lanes)?;
+        Ok((plan, bindings))
     }
 
     fn channel(&self, number: u8) -> Option<&Channel> {
@@ -306,16 +319,21 @@ impl Receiver {
             let Some(block) = &mut self.blocks[channel as usize - 1] else {
                 return;
             };
-            let v = event.value.map(|v| v as u8);
-            let range = &mut block[span];
-            match control {
-                Control::Cc(1) => range.iter_mut().for_each(|x| x.modulation = v.unwrap_or(0)),
-                Control::Cc(7) => range.iter_mut().for_each(|x| x.volume = v),
-                Control::Cc(11) => range.iter_mut().for_each(|x| x.expression = v),
-                Control::Pressure => range.iter_mut().for_each(|x| x.pressure = v.unwrap_or(0)),
-                Control::Bend => range.iter_mut().for_each(|x| x.pitch = event.pitch),
-                Control::Cc(_) => {}
-            }
+            control.apply(&mut block[span], event);
         });
+    }
+}
+
+impl Control {
+    fn apply(self, range: &mut [Expression], event: Change) {
+        let v = event.value.map(|v| v as u8);
+        match self {
+            Self::Cc(1) => range.iter_mut().for_each(|x| x.modulation = v.unwrap_or(0)),
+            Self::Cc(7) => range.iter_mut().for_each(|x| x.volume = v),
+            Self::Cc(11) => range.iter_mut().for_each(|x| x.expression = v),
+            Self::Pressure => range.iter_mut().for_each(|x| x.pressure = v.unwrap_or(0)),
+            Self::Bend => range.iter_mut().for_each(|x| x.pitch = event.pitch),
+            Self::Cc(_) => {}
+        }
     }
 }
