@@ -1,6 +1,6 @@
 //! Native instances never exist in the engine. Tests replace the entire
 //! loader with metadata, including in the spawned test executable.
-use super::{Device, Gesture, Info};
+use super::{Bindings, Device, Gesture, Info};
 use crate::plugin_state::{Snapshot, StateRef};
 
 /// Control-thread state only. No plugin bytes or resource paths enter a Block.
@@ -198,6 +198,11 @@ impl Rack {
     fn restore(&mut self, index: usize, state: &Snapshot) -> Result<(), String> {
         self.instances[index].restore(state)
     }
+    pub(super) fn bindings(&self, map: Option<&Bindings>) {
+        for (index, instance) in self.instances.iter().enumerate() {
+            instance.bindings(map.filter(|m| m.index == index));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -250,8 +255,13 @@ impl Rack {
         let status = &mut f.info;
         match action {
             "open" => status.editor_open = true,
-            "close" => status.editor_open = false,
-            "focus" if status.editor_open => status.editor_focused = true,
+            "close" => {
+                status.editor_open = false;
+                status.editor_focused = false;
+            }
+            "focus" if status.editor_open => {
+                status.editor_focused = true;
+            }
             "move" | "silent" if status.editor_open => f.live.component[0] += 1,
             "end" if status.editor_open => f.pending = true,
             "bad_restore" => f.bad_restore = true,
@@ -275,4 +285,5 @@ impl Rack {
         }
         Ok(())
     }
+    pub(super) fn bindings(&self, _: Option<&Bindings>) {}
 }

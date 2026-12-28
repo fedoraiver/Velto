@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 
-// Version 3. Every pointer is borrowed for one call in the worker process.
+// Version 4. Every pointer is borrowed for one call in the worker process.
 // The main thread owns instances and UI. Only process runs on the DSP thread.
 struct Note {
     double quarter;
@@ -28,8 +28,13 @@ struct Block {
     Note notes[256];
     float samples[128][2];
 };
+struct Shortcut {
+    uint32_t steps[8];
+};
+// Preserve the status capacity and 12-byte slot layout. Only a completed
+// whitelist match can occupy a slot. No keyboard event crosses this ABI.
 struct Key {
-    uint32_t vk, scan, flags;
+    uint32_t epoch_low, epoch_high, index;
 };
 struct Status {
     uint32_t latency, tail, instrument, open, focused, text, count;
@@ -59,6 +64,7 @@ struct Api {
     // 2 checks the live preimage. The sink copies both borrowed streams.
     int32_t (*capture)(void*, uint32_t, void*, StateSink);
     int32_t (*restore)(void*, State, State);
+    void (*bindings)(void*, uint64_t, const Shortcut*, uint32_t);
 };
 static_assert(sizeof(Note)==24 && sizeof(Block)==12072 && sizeof(Status)==412 &&
-              sizeof(Parameter)==280 && sizeof(Api)==88);
+              sizeof(Parameter)==280 && sizeof(Api)==96 && sizeof(Shortcut)==32);

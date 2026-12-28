@@ -4,6 +4,8 @@ use super::{Outcome, Session, invalid};
 use crate::{api::PluginEditorAction, i18n::Lang};
 use serde_json::{Value, json};
 use std::thread::{self, JoinHandle};
+#[path = "plugin_editor/bindings.rs"]
+mod bindings;
 
 #[cfg(test)]
 #[path = "plugin_editor/tests.rs"]
@@ -71,7 +73,7 @@ fn target(list: &Value, instance: &str, generation: u64) -> Option<(Target, bool
 
 struct Approval {
     target: Target,
-    result: JoinHandle<bool>,
+    result: JoinHandle<Option<bool>>,
     cancelled: bool,
 }
 
@@ -79,6 +81,8 @@ struct Approval {
 pub(super) struct Editors {
     pending: Option<Approval>,
     failure: Option<(Target, String)>,
+    desktop: Option<bindings::Desktop>,
+    approved: Vec<Target>,
 }
 
 impl Editors {
@@ -92,15 +96,16 @@ impl Editors {
         &mut self,
         target: Target,
         lang: Lang,
-        prompt: fn(Lang, &Target) -> bool,
+        prompt: fn(Lang, &Target, bool) -> Option<bool>,
     ) -> Outcome<()> {
         if self.pending.is_some() {
             return Err(("busy", "An editor confirmation is already pending.".into()));
         }
         let display = target.clone();
+        let desktop = self.desktop.is_some();
         let result = thread::Builder::new()
             .name("plugin-editor-approval".into())
-            .spawn(move || prompt(lang, &display))
+            .spawn(move || prompt(lang, &display, desktop))
             .map_err(super::io_error)?;
         self.failure = None;
         self.pending = Some(Approval {
@@ -117,7 +122,7 @@ impl Editors {
         open: bool,
         action: PluginEditorAction,
         lang: Lang,
-        prompt: fn(Lang, &Target) -> bool,
+        prompt: fn(Lang, &Target, bool) -> Option<bool>,
     ) -> Outcome<Option<&'static str>> {
         use PluginEditorAction::*;
         match action {
@@ -139,20 +144,20 @@ impl Editors {
         Ok(None)
     }
 
-    fn finish(&mut self) -> Option<Target> {
+    fn finish(&mut self) -> Option<(Target, bool)> {
         if !self.pending.as_ref()?.result.is_finished() {
             return None;
         }
         let p = self.pending.take()?;
-        let approved = p.result.join().unwrap_or(false);
+        let approved = p.result.join().ok().flatten();
         if p.cancelled {
             return None;
         }
-        if !approved {
+        let Some(shortcuts) = approved else {
             self.failure = Some((p.target, "Editor request declined.".into()));
             return None;
-        }
-        Some(p.target)
+        };
+        Some((p.target, shortcuts))
     }
 }
 
@@ -216,7 +221,7 @@ impl Session {
         {
             p.cancelled = true;
         }
-        let Some(t) = self.editors.finish() else {
+        let Some((t, shortcuts)) = self.editors.finish() else {
             return;
         };
         let mut request = || -> Outcome<()> {
@@ -231,6 +236,8 @@ impl Session {
         };
         if let Err((_, error)) = request() {
             self.editors.failure = Some((t, error));
+        } else if shortcuts {
+            self.editors.approved.push(t);
         }
     }
 
@@ -279,9 +286,27 @@ impl Session {
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn confirm(lang: Lang, t: &Target) -> bool {
+fn confirm(lang: Lang, t: &Target, desktop: bool) -> Option<bool> {
+    if !ask(
+        lang,
+        t,
+        "Open this running plug-in's native editor once? The separate host runs with your Windows account privileges. Closing the view ends this approval.",
+    ) {
+        return None;
+    }
+    Some(
+        desktop
+            && ask(
+                lang,
+                t,
+                "Allow desktop Undo and Redo shortcuts in this window's Velto frame until it closes? These affect shared project history. Plug-in controls keep their keys.",
+            ),
+    )
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn ask(lang: Lang, t: &Target, key: &str) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    let key = "Open this running plug-in's native editor once? The separate host runs with your Windows account privileges. Closing the view ends this approval.";
     let table: Value =
         serde_json::from_str(include_str!("../../../assets/locales/plugins.zh-CN.json"))
             .unwrap_or_default();
@@ -311,6 +336,6 @@ fn confirm(lang: Lang, t: &Target) -> bool {
 }
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
-fn confirm(_: Lang, _: &Target) -> bool {
-    false
+fn confirm(_: Lang, _: &Target, _: bool) -> Option<bool> {
+    None
 }

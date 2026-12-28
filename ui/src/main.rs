@@ -113,6 +113,7 @@ fn main() -> eframe::Result {
             .with_min_inner_size([780., 540.]),
         ..Default::default()
     };
+    let private = args.next().as_deref() == Some("--editor-bindings");
     eframe::run_native(
         "Velto",
         options,
@@ -124,6 +125,7 @@ fn main() -> eframe::Result {
             studio.extensions.keyboard.connect(port);
             Ok(Box::new(Application {
                 studio,
+                editor_bindings: private.then(plugins::editor_keys::DesktopPipe::connect),
                 remote: Remote::start(port),
                 last_save: Instant::now(),
             }))
@@ -132,6 +134,7 @@ fn main() -> eframe::Result {
 }
 struct Application {
     studio: Studio,
+    editor_bindings: Option<plugins::editor_keys::DesktopPipe>,
     remote: Remote,
     last_save: Instant,
 }
@@ -148,6 +151,9 @@ impl eframe::App for Application {
             .frame(Frame::new().fill(s.desktop.theme.bg))
             .show(ui, |ui| s.draw(ui, self.remote.port))
             .inner;
+        if let Some(pipe) = &self.editor_bindings {
+            pipe.poll(ui.ctx(), s);
+        }
         // Keep the focused window in the engine's bounded sync list.
         const MAX_SYNC_VIEWS: usize = 10;
         if s.views.len() > MAX_SYNC_VIEWS
@@ -233,6 +239,7 @@ struct Studio {
     settings: Preferences,
     desktop: Desktop,
     saved: Option<Desktop>,
+    desktop_id: Option<u64>,
     in_flight: Option<Desktop>,
     applied: Option<theme::Theme>,
     doc: Option<Box<Document>>,
@@ -286,6 +293,7 @@ impl Studio {
                     self.settings.error = error;
                     self.settings.backup_error = backup_error;
                     self.settings.load_backups(backups);
+                    self.desktop_id = Some(velto_protocol::keyboard::editor::settings_id(&desktop));
                     match Desktop::load(desktop) {
                         Ok(d) => {
                             if self.saved.as_ref() != Some(&d) && self.in_flight.is_none() {
@@ -498,16 +506,7 @@ impl Studio {
             })
             .or_else(|| jobs.first().map(|j| j.0))
             .unwrap_or(Panel::Arrangement);
-        let shortcut = self.shortcut(ui.ctx(), &doc, focus, "main").or_else(|| {
-            self.settings.plugins.keys.next(
-                ui.ctx(),
-                &doc,
-                &self.state,
-                &self.canvas,
-                &self.desktop,
-                &self.extensions,
-            )
-        });
+        let shortcut = self.shortcut(ui.ctx(), &doc, focus, "main");
         if let Some((p, r)) = self.dock.tab.take() {
             let keys = self.extensions.hints.panel(p);
             if !keys.is_empty() {

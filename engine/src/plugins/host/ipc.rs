@@ -1,6 +1,6 @@
 //! Private, length-delimited control pipe. One outstanding call per endpoint.
 //! The bounded reply deadline covers writes as well as reads.
-use super::{Device, Gesture, Info, shared::Mapping, worker::Binding};
+use super::{Bindings, Device, Gesture, Info, shared::Mapping, worker::Binding};
 use crate::plugin_state::{Snapshot, StateRef, resources::Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const LIMIT: usize = 1024 * 1024;
 const START: Duration = Duration::from_secs(12);
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -34,7 +34,7 @@ enum Call {
         offline: bool,
         devices: Vec<Device>,
     },
-    Idle,
+    Idle(Option<Bindings>),
     Editor {
         index: usize,
         action: String,
@@ -174,6 +174,7 @@ pub(super) struct Worker {
     pub(super) infos: Vec<Info>,
     pub(super) gesture: Option<Gesture>,
     approved_views: Vec<bool>,
+    pub(super) bindings: Option<Bindings>,
     count: usize,
     deadline: Option<Instant>,
     next: Instant,
@@ -234,6 +235,7 @@ impl Worker {
             infos: vec![],
             gesture: None,
             approved_views: vec![false; devices.len()],
+            bindings: None,
             count: devices.len(),
             deadline: None,
             next: Instant::now(),
@@ -279,7 +281,7 @@ impl Worker {
             || infos.iter().enumerate().any(|(i, s)| {
                 s.latency_frames > 16_384
                     || (s.instrument && i != 0)
-                    || s.keys.len() > 32
+                    || s.keys.len() > 1
                     || self.infos.get(i).is_some_and(|old| {
                         old.latency_frames != s.latency_frames
                             || old.instrument != s.instrument
@@ -322,10 +324,10 @@ impl Worker {
         }
         for (old, new) in self.infos.iter_mut().zip(&mut infos) {
             new.parameters = std::mem::take(&mut old.parameters);
-            if !new.editor_open {
-                new.keys.clear()
+            if !new.editor_open || !new.editor_focused || new.text_input {
+                new.keys.clear();
             } else if new.keys.is_empty() {
-                new.keys = std::mem::take(&mut old.keys)
+                new.keys = std::mem::take(&mut old.keys);
             }
         }
         self.infos = infos;
@@ -362,7 +364,7 @@ impl Worker {
         } else if self.child.try_wait().map_err(|e| e.to_string())?.is_some() {
             return Err("VST3 worker exited unexpectedly".into());
         } else if self.gesture.is_none() && Instant::now() >= self.next {
-            self.send(Call::Idle, DEADLINE)?
+            self.send(Call::Idle(self.bindings.clone()), DEADLINE)?
         }
         Ok(())
     }
@@ -374,7 +376,7 @@ impl Worker {
         if self.deadline.is_some() {
             self.wait()?;
         }
-        self.send(Call::Idle, DEADLINE)?;
+        self.send(Call::Idle(self.bindings.clone()), DEADLINE)?;
         self.wait()?;
         Ok(())
     }
@@ -615,7 +617,10 @@ fn serve() -> io::Result<()> {
                 }
                 observe = !matches!(call, Call::Restore { .. });
                 accepted = match call {
-                    Call::Idle => true,
+                    Call::Idle(map) => {
+                        rack.bindings(map.as_ref());
+                        true
+                    }
                     Call::Editor { index, action } => !offline && rack.editor(index, &action),
                     Call::Restore {
                         index,

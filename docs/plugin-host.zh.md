@@ -2,7 +2,7 @@
 
 [English](plugin-host.md) | 中文
 
-Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。桥接库和控制协议均要求版本 3。请随引擎重新构建 DLL。真实插件、音频与实际导出尚未验证。
+Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。桥接库和控制协议均要求版本 4。请随引擎重新构建 DLL。真实插件、音频与实际导出尚未验证。
 
 ## 启动和停止原生插件链
 
@@ -22,7 +22,7 @@ Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinbe
 - 轮询 `list_plugin_hosts`，直到 `busy` 为 false。用 `available` 检查桥接文件是否存在，用 `error` 查看握手失败原因。`hosts` 列出各轨道、代次、采样率、以帧计的延迟、错过期限的次数和实例。各实例包含 `instance`、`class_id`、`module_id`、`fingerprint`、原生延迟 `latency_frames`、`instrument`、`editor_open`、`editor_focused` 和 `text_input`。打开原生界面需在本机另行批准。公开响应不含按键事件或原生句柄。 在 `inactive` 中查看已启用但没有处理进程的实例。在检查器中展开**参数**，可按名称或 ParamID 搜索。归一化启动值为只读，自动化通过曲线编辑器设置。
 - 默认分组包含选中设备和相邻的已启用、尚未托管的设备。若要拆分插件链，先用 `isolated: true` 启动中间插槽。乐器必须位于源轨道的第一个插槽。暂不支持原生侧链。停止任一成员即撤销整组权限。可指定代次以防误停新进程。旁通、移动、外部重载和切换工程会使受影响的绑定失效。发生故障后需停止并重新请求启动。
 - 在实时图中，每个工作进程在原生延迟之外增加 1024 帧。计划替换所占插槽的预留延迟，并遵守现有路由上限。缺失输出时使用对齐的干声，乐器则输出静音。输入溢出、持续超时、工作进程故障或插件报告配置变化时，引擎会撤下工作进程。在 `failed` 中查看保留的延迟与降级方式 `fallback`（`dry` 或 `silence`）。可重新授权并重试同一组，或停止该组以清除降级状态。离线导出需单独授权。托管处理器不代表具备 Warp 或保音高能力。
-- 本版引擎使用桥接 ABI 3，私有协议拒绝旧版本。工作进程恢复版本 1 的组件数据流和可选控制器数据流，逐字节核对回读结果。每个实例报告 `state_version`（首次保存前为 null）和 `state_history`。值为 `notified_gestures` 时，已获授权的编辑器可以提交[通过校验的编辑](plugin-history.zh.md)。值为 `unavailable` 时，编辑只在本次运行中有效。两种模式都无法保证自动保存或撤销插件未通知宿主的编辑。
+- 本版引擎使用桥接 ABI 4，私有协议拒绝旧版本。工作进程恢复版本 1 的组件数据流和可选控制器数据流，逐字节核对回读结果。每个实例报告 `state_version`（首次保存前为 null）和 `state_history`。值为 `notified_gestures` 时，已获授权的编辑器可以提交[通过校验的编辑](plugin-history.zh.md)。值为 `unavailable` 时，编辑只在本次运行中有效。两种模式都无法保证自动保存或撤销插件未通知宿主的编辑。
 
 ## 构建可选桥接库
 

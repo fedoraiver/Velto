@@ -1,5 +1,6 @@
 //! Keyboard settings shared by the desktop editor and trusted action batches.
 pub mod actions;
+pub mod editor;
 pub mod mapping;
 use crate::conditions;
 use crate::live::{MidiAction, MidiInput, valid_targets};

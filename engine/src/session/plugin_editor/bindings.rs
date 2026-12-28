@@ -1,0 +1,252 @@
+//! Private control-thread bridge. A child desktop can narrow an approved
+//! frame's map. Only a match returned by that frame can move project history.
+use super::Session;
+use crate::{
+    api::Command,
+    model::keyboard::editor::{self, History, Query, Shortcut},
+    plugins::host::{Hosts, Key},
+};
+use std::{
+    io,
+    process::{Command as Process, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+const LEASE: Duration = Duration::from_millis(400);
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[path = "binding_tests.rs"]
+mod tests;
+
+struct Active {
+    query: Query,
+    epoch: u64,
+    map: Vec<Shortcut>,
+    refreshed: Instant,
+}
+
+struct Pending {
+    query: Query,
+    cancelled: bool,
+    sent: Instant,
+    hit: Option<Key>,
+}
+
+pub(super) struct Desktop {
+    tx: mpsc::SyncSender<Query>,
+    rx: mpsc::Receiver<Vec<Shortcut>>,
+    pending: Option<Pending>,
+    active: Option<Active>,
+}
+
+impl Session {
+    pub(crate) fn launch_desktop(&mut self, port: u16) -> io::Result<()> {
+        let exe = std::env::current_exe()?
+            .with_file_name(format!("velto-ui{}", std::env::consts::EXE_SUFFIX));
+        let mut cmd = Process::new(exe);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let mut child = cmd
+            .args(["--port", &port.to_string(), "--editor-bindings"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut input = child.stdin.take().unwrap();
+        let mut output = child.stdout.take().unwrap();
+        let (tx, requests) = mpsc::sync_channel(1);
+        let (replies, rx) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("desktop-bindings".into())
+            .spawn(move || {
+                loop {
+                    let query = match requests.recv_timeout(LEASE) {
+                        Ok(q) => q,
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                            if matches!(child.try_wait(), Ok(None)) =>
+                        {
+                            continue;
+                        }
+                        Err(_) => break,
+                    };
+                    if editor::write(&mut input, &query).is_err() {
+                        break;
+                    }
+                    let Ok(map) = editor::read(&mut output) else {
+                        break;
+                    };
+                    if replies.send(map).is_err() {
+                        break;
+                    }
+                }
+                drop(replies);
+                drop(input);
+                let _ = child.wait();
+            })?;
+        self.editors.desktop = Some(Desktop {
+            tx,
+            rx,
+            pending: None,
+            active: None,
+        });
+        Ok(())
+    }
+
+    fn binding_query(&self) -> Option<Query> {
+        if self.doc.error.is_some() || self.editors.pending.is_some() {
+            return None;
+        }
+        let t = self
+            .editors
+            .approved
+            .iter()
+            .find(|t| self.hosts.editor_info(&t.instance, t.generation) == Some(true))?;
+        Some(Query {
+            instance: t.instance.clone(),
+            generation: t.generation,
+            revision: self.doc.revision,
+            desktop: self.settings.desktop_id()?,
+            track: self.state.track.clone(),
+            clip: self.state.clip.clone(),
+            playing: self.state.playing,
+            can_undo: !self.undo.is_empty(),
+            can_redo: !self.redo.is_empty(),
+        })
+    }
+
+    pub(in crate::session) fn poll_editor_bindings(&mut self) {
+        self.editors
+            .approved
+            .retain(|t| self.hosts.editor_info(&t.instance, t.generation).is_some());
+        let query = self.binding_query();
+        let Some(pipe) = &mut self.editors.desktop else {
+            return;
+        };
+        match pipe.poll(&mut self.hosts, query, Instant::now()) {
+            Err(()) => {
+                pipe.revoke(&mut self.hosts);
+                self.editors.desktop = None;
+                self.editors.approved.clear();
+            }
+            Ok(Some((q, action))) => {
+                let revision = q.revision;
+                let command = match action {
+                    History::Undo => Command::Undo { revision },
+                    History::Redo => Command::Redo { revision },
+                };
+                self.refresh();
+                if self.binding_query().as_ref() == Some(&q)
+                    && let Err((_, error)) = self.run_command(command, "gui")
+                    && let Some(t) = self
+                        .editors
+                        .approved
+                        .iter()
+                        .find(|t| t.instance == q.instance && t.generation == q.generation)
+                {
+                    self.editors.failure = Some((
+                        super::Target {
+                            revision,
+                            ..t.clone()
+                        },
+                        error,
+                    ));
+                }
+            }
+            Ok(None) => {}
+        }
+    }
+}
+
+impl Desktop {
+    fn revoke(&mut self, hosts: &mut Hosts) {
+        if let Some(a) = self.active.take() {
+            hosts.bind_editor(&a.query.instance, a.query.generation, 0, vec![]);
+        }
+    }
+
+    fn poll(
+        &mut self,
+        hosts: &mut Hosts,
+        query: Option<Query>,
+        now: Instant,
+    ) -> Result<Option<(Query, History)>, ()> {
+        if self.active.as_ref().is_some_and(|a| {
+            Some(&a.query) != query.as_ref() || now.duration_since(a.refreshed) >= LEASE
+        }) {
+            self.revoke(hosts);
+        }
+        if let Some(p) = &mut self.pending
+            && query.as_ref() != Some(&p.query)
+        {
+            // Invalidate a reply even if the same frame regains focus later.
+            p.cancelled = true;
+        }
+        let map = match self.rx.try_recv() {
+            Ok(map) => Some(map),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => return Err(()),
+        };
+        if let Some(map) = map {
+            let p = self.pending.take().ok_or(())?;
+            if !p.cancelled && now.duration_since(p.sent) < LEASE {
+                if map.len() > editor::MAX_SHORTCUTS
+                    || map.iter().any(|b| {
+                        b.steps[0] == 0
+                            || match b.action {
+                                History::Undo => !p.query.can_undo,
+                                History::Redo => !p.query.can_redo,
+                            }
+                    })
+                {
+                    return Err(());
+                }
+                if self.active.as_ref().is_some_and(|a| a.map != map) {
+                    self.revoke(hosts);
+                }
+                if let Some(a) = &mut self.active {
+                    a.refreshed = now;
+                    // A fresh desktop resolution *after* the match must agree.
+                    // Spend before dispatch, including when the project write fails.
+                    if let Some(hit) = p.hit
+                        && hit.epoch == a.epoch
+                        && let Some(binding) = map.get(hit.index)
+                    {
+                        self.revoke(hosts);
+                        return Ok(Some((p.query, binding.action)));
+                    }
+                } else if !map.is_empty() {
+                    let epoch = rand::random_range(1..=u64::MAX);
+                    hosts.bind_editor(
+                        &p.query.instance,
+                        p.query.generation,
+                        epoch,
+                        map.iter().map(|b| b.steps).collect(),
+                    );
+                    self.active = Some(Active {
+                        query: p.query,
+                        epoch,
+                        map,
+                        refreshed: now,
+                    });
+                }
+            }
+        }
+        if self.pending.is_none()
+            && let Some(q) = query
+        {
+            let hit = hosts.editor_keys(&q.instance, q.generation);
+            self.tx.try_send(q.clone()).map_err(|_| ())?;
+            self.pending = Some(Pending {
+                query: q,
+                cancelled: false,
+                sent: now,
+                hit,
+            });
+        }
+        Ok(None)
+    }
+}

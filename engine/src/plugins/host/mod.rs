@@ -31,6 +31,7 @@ mod ipc {
         pub(super) infos: Vec<Info>,
         pub(super) map: std::sync::Arc<shared::Mapping>,
         pub(super) gesture: Option<Gesture>,
+        pub(super) bindings: Option<Bindings>,
     }
     impl Worker {
         pub(super) fn launch(
@@ -89,17 +90,18 @@ struct Device {
     state: Option<StateRef>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-struct Key {
-    seq: u64,
-    vk: u32,
-    scan: u32,
-    ctrl: bool,
-    alt: bool,
-    shift: bool,
-    meta: bool,
-    repeat: bool,
-    text_input: bool,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Bindings {
+    index: usize,
+    epoch: u64,
+    sequences: Vec<[u32; 8]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Key {
+    pub epoch: u64,
+    pub index: usize,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -349,18 +351,57 @@ impl Hosts {
             .iter()
             .any(|g| g.generation == generation && g.ready() && g.chain.contains(instance))
     }
-    #[allow(dead_code)]
-    pub(crate) fn editor_keys(&self, instance: &str, generation: u64) -> Value {
-        for g in &self.groups {
+    pub(crate) fn editor_info(&self, instance: &str, generation: u64) -> Option<bool> {
+        let g = self
+            .groups
+            .iter()
+            .find(|g| g.generation == generation && g.ready())?;
+        let index = g
+            .chain
+            .devices
+            .iter()
+            .position(|d| d.instance == instance)?;
+        let info = &g.worker.infos[index];
+        info.editor_open
+            .then_some(info.editor_focused && !info.text_input)
+    }
+
+    pub(crate) fn editor_keys(&mut self, instance: &str, generation: u64) -> Option<Key> {
+        if self.editor_info(instance, generation) != Some(true) {
+            return None;
+        }
+        let g = self
+            .groups
+            .iter_mut()
+            .find(|g| g.generation == generation && g.ready())?;
+        let index = g
+            .chain
+            .devices
+            .iter()
+            .position(|d| d.instance == instance)?;
+        g.worker.infos[index].keys.pop()
+    }
+
+    pub(crate) fn bind_editor(
+        &mut self,
+        instance: &str,
+        generation: u64,
+        epoch: u64,
+        sequences: Vec<[u32; 8]>,
+    ) {
+        for g in &mut self.groups {
             if g.generation == generation
                 && g.ready()
                 && let Some(index) = g.chain.devices.iter().position(|d| d.instance == instance)
-                && g.worker.infos[index].editor_open
             {
-                return json!(g.worker.infos[index].keys);
+                g.worker.bindings = (!sequences.is_empty()).then_some(Bindings {
+                    index,
+                    epoch,
+                    sequences,
+                });
+                return;
             }
         }
-        json!([])
     }
     #[allow(dead_code)]
     pub(crate) fn editor(

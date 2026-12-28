@@ -1,5 +1,6 @@
 #pragma once
 #include "bridge.h"
+#include "shortcuts.h"
 #include "pluginterfaces/base/funknownimpl.h"
 #include "pluginterfaces/gui/iplugview.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
@@ -11,18 +12,20 @@ class Editor final : public Steinberg::U::Implements<Steinberg::U::Directly<Stei
     HWND hwnd = nullptr;
     Steinberg::IPtr<View> view;
     bool attached = false, resizing = false;
-    Key keys[32]{};
-    uint32_t count = 0;
+    Shortcuts shortcuts;
+    bool composing = false;
     static LRESULT CALLBACK dispatch(HWND, UINT, WPARAM, LPARAM);
     void scale(UINT);
     bool size(Rect, bool);
-    void key(const MSG&);
+    bool eligible() const;
+    bool key(const MSG&);
 public:
     ~Editor() override { close(); }
     bool open(Steinberg::Vst::IEditController*);
     void close();
     bool focus();
     void inspect(Status&);
+    void bindings(uint64_t, const Shortcut*, uint32_t);
     static void pump(const uint32_t& pendingGestures);
     Steinberg::tresult PLUGIN_API resizeView(View*, Rect*) override;
 };

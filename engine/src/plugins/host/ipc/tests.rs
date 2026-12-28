@@ -23,11 +23,36 @@ fn start() -> (tempfile::TempDir, Worker) {
     (dir, worker)
 }
 
+impl Hosts {
+    pub(crate) fn silent_frame(&mut self) {
+        let (_dir, worker) = start();
+        self.groups.push(Group {
+            generation: 7,
+            rate: 48000,
+            chain: Chain {
+                track: "keys".into(),
+                devices: vec![device("fx")],
+            },
+            worker,
+        });
+        self.editor("fx", 7, "open").unwrap();
+        self.editor("fx", 7, "focus").unwrap();
+    }
+
+    pub(crate) fn simulate_match(&mut self, epoch: u64) {
+        let worker = &mut self.groups[0].worker;
+        assert!(worker.bindings.is_some());
+        worker.infos[0]
+            .keys
+            .push(super::super::Key { epoch, index: 0 });
+    }
+}
+
 #[test]
 fn silent_child_negotiates_scope_status_and_editor_lifetimes() {
     let (_dir, mut worker) = start();
     assert_eq!(worker.token.seq, 1);
-    worker.send(Call::Idle, DEADLINE).unwrap();
+    worker.send(Call::Idle(None), DEADLINE).unwrap();
     assert!(worker.wait().unwrap());
     assert_eq!(worker.infos[0].latency_frames, 17);
     let mapping = worker.map.clone();
@@ -47,13 +72,20 @@ fn silent_child_negotiates_scope_status_and_editor_lifetimes() {
     assert!(hosts.editor("fx", 7, "focus").is_err());
     hosts.editor("fx", 7, "open").unwrap();
     hosts.editor("fx", 7, "focus").unwrap();
+    hosts.bind_editor("fx", 7, 9, vec![[1, 2, 0, 0, 0, 0, 0, 0]]);
+    let worker = &mut hosts.groups[0].worker;
+    worker
+        .send(Call::Idle(worker.bindings.clone()), DEADLINE)
+        .unwrap();
+    assert!(worker.wait().unwrap());
+    assert!(hosts.editor_keys("fx", 7).is_none());
     let status = hosts.list(53);
     let group = &status["hosts"][0];
     assert_eq!(group["latency_frames"], super::super::shared::LEAD + 17);
     assert_eq!(group["instances"][0]["editor_open"], true);
     assert_eq!(group["instances"][0]["editor_focused"], true);
     assert!(group["instances"][0].get("keys").is_none());
-    assert_eq!(hosts.editor_keys("fx", 6), serde_json::json!([]));
+    assert_eq!(hosts.editor_keys("fx", 6), None);
     hosts.editor("fx", 7, "close").unwrap();
     assert!(hosts.stop("fx", Some(6)).is_err());
     hosts.stop("fx", Some(7)).unwrap();
@@ -134,7 +166,7 @@ fn worker_metadata_cannot_approve_a_state_edit() {
             state: Some(state),
         }),
     });
-    worker.send(Call::Idle, DEADLINE).unwrap();
+    worker.send(Call::Idle(None), DEADLINE).unwrap();
     assert!(worker.accept((worker.token.clone(), reply)).is_err());
     assert!(worker.gesture.is_none());
 }

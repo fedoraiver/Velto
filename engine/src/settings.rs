@@ -129,6 +129,7 @@ pub struct SettingsStore {
     current: Settings,
     source: Option<String>,
     error: Option<String>,
+    desktop_id: std::sync::OnceLock<u64>,
 }
 
 impl SettingsStore {
@@ -143,6 +144,7 @@ impl SettingsStore {
             watcher: Watcher::start(path.clone()),
             path,
             current: Settings::default(),
+            desktop_id: Default::default(),
             source: None,
             error: None,
         };
@@ -151,6 +153,7 @@ impl SettingsStore {
     }
 
     fn load(&mut self, update: Result<String, String>) {
+        self.desktop_id.take();
         match update.and_then(|text| decode(&text).map(|settings| (text, settings))) {
             Ok((text, settings)) => {
                 self.current = settings;
@@ -185,6 +188,13 @@ impl SettingsStore {
 
     pub fn desktop(&self) -> Option<&Value> {
         self.current.other.get("desktop")
+    }
+
+    pub fn desktop_id(&self) -> Option<u64> {
+        self.source.as_ref()?;
+        Some(*self.desktop_id.get_or_init(|| {
+            crate::model::keyboard::editor::settings_id(self.desktop().unwrap_or(&Value::Null))
+        }))
     }
 
     pub fn audio(&self) -> Option<&AudioSettings> {
@@ -294,6 +304,7 @@ impl SettingsStore {
             |e| e.to_string(),
         )?;
         self.watcher.saved(&text);
+        self.desktop_id.take();
         self.current = settings;
         self.source = Some(text);
         self.error = None;

@@ -440,11 +440,14 @@ int32_t restore(void* ptr, State main, State ui) try {
     h.muted = muted;
     return 0;
 } catch (...) { return -1; }
+void bindings(void* ptr, uint64_t epoch, const Shortcut* map, uint32_t count) noexcept {
+    static_cast<Device*>(ptr)->editor->bindings(epoch, map, count);
+}
 }
 
 extern "C" __declspec(dllexport) const Api* velto_vst3_api() {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    static const Api api{3, sizeof(Api), sizeof(Block), sizeof(Status), create, parameter, inspect, editor,
-                         process, release, pump, capture, restore};
+    static const Api api{4, sizeof(Api), sizeof(Block), sizeof(Status), create, parameter, inspect, editor,
+                         process, release, pump, capture, restore, bindings};
     return &api;
 }

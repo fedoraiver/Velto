@@ -1,6 +1,6 @@
 //! Window-local controls. Only the engine can ask for native scan permission.
 mod devices;
-mod editor_keys;
+pub(crate) mod editor_keys;
 mod hosts;
 mod native;
 pub(crate) mod parameters;
@@ -15,7 +15,6 @@ pub struct Manager {
     catalog: PluginCatalog,
     devices: devices::Devices,
     pub(crate) parameters: parameters::Editor,
-    pub(crate) keys: editor_keys::Keys,
     query: String,
     problems: bool,
     next_poll: Option<Instant>,
@@ -28,7 +27,6 @@ impl Manager {
             return;
         }
         if op == "control_plugin_editor" {
-            self.keys.observe(&Value::Null);
             self.devices.changed();
             return;
         }
@@ -36,7 +34,6 @@ impl Manager {
             self.parameters = Default::default();
         }
         if op == "list_plugin_devices" {
-            self.keys.observe(&reply["result"]);
             self.devices.receive(reply);
             return;
         }

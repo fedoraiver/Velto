@@ -176,6 +176,7 @@ fn run() -> Result<(), String> {
     let mut file = None;
     let mut config = settings::default_path();
     let mut actions = None;
+    let mut desktop = false;
     let mut allow_audio_input = false;
     let mut allow_audio_recording = false;
     let mut vst3_dirs = Vec::new();
@@ -183,7 +184,7 @@ fn run() -> Result<(), String> {
     let mut adapter_fixtures = Vec::new();
     let mut adapter_plans = Vec::new();
     let mut midi_ports = vec![];
-    const USAGE: &str = "velto-engine <project.velto> [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--media-dir directory]... [--vst3-dir directory]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256]...\nvelto-engine --list-midi-ports";
+    const USAGE: &str = "velto-engine <project.velto> [--desktop] [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--media-dir directory]... [--vst3-dir directory]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256]...\nvelto-engine --list-midi-ports";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -203,6 +204,7 @@ fn run() -> Result<(), String> {
                 PathBuf::from(args.next().ok_or(USAGE)?),
                 args.next().ok_or(USAGE)?,
             )),
+            "--desktop" => desktop = true,
             "--adapter-fixture" => adapter_fixtures.push((
                 PathBuf::from(args.next().ok_or(USAGE)?),
                 PathBuf::from(args.next().ok_or(USAGE)?),
@@ -259,6 +261,11 @@ fn run() -> Result<(), String> {
     }
     if let Some(path) = actions {
         session.trust_actions(path)?;
+    }
+    if desktop {
+        session
+            .launch_desktop(port)
+            .map_err(|e| format!("Could not launch the desktop: {e}"))?;
     }
     let (tx, rx) = mpsc::sync_channel::<Call>(32);
     thread::spawn(move || {

@@ -176,6 +176,7 @@ impl Session {
         self.poll_exports();
         self.poll_midi_ports();
         self.settings.poll();
+        self.poll_editor_bindings();
         self.apply_audio_settings();
         self.poll_devices();
         self.poll_automation();
