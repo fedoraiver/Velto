@@ -45,6 +45,8 @@ After building the desktop workspace, run `python tools/plugin_tests.py` on Wind
 
 ## Run the application checks
 
+With debug builds of `velto-engine` and `velto` available, run `python .\tools\keymap_tests.py` from the workspace root. The [keyboard preset test](../../tools/keymap_tests.py) uses a temporary project, a separate settings file and a free loopback port. The CLI and MCP preview, save and activate a user preset. A trusted Python action looks up a shortcut by command and edits it. The test checks that the engine rejects unauthorized requests and writes with a stale `settings_version`. The first restart verifies the edit and the removal of another shortcut. The second verifies that an explicitly cleared list stays empty. Each session checks that the project file, revision and availability of undo and redo stay unchanged.
+
 For [shared curves](../curve-links.md), run the following checks from the workspace root. The [cross-client test](../../tools/curve_tests.py) uses temporary projects, settings, trusted scripts and loopback ports. It checks CLI and MCP edits, script permissions, undo, reopening and MIDI file exchange. The two Rust tests check message order in a MIDI file and the timing of CC events in a mock receiver. None of these checks opens a device, plays the project or renders audio.
 
 ```powershell
