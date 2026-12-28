@@ -233,7 +233,7 @@ export interface AxisLink { driver: string; axis: "time" | "value" }
 export type CurveFormat = "svg" | "csv" | "json" | "txt" | "preset";
 export type CurveInput =
   | { format: CurveFormat; text: string; path?: never }
-  | { format: CurveFormat; path: string; text?: never }
+  | { format: CurveFormat | "png"; path: string; text?: never }
   | { format: "points"; points: [number, number][] };
 export type CurveMerge = "last" | "average" | "minimum" | "maximum";
 export type CurveInterval =
@@ -268,6 +268,8 @@ export type CurveTransform = { points: CurveSample[]; merge?: CurveMerge } & (
 export interface CurveImport {
   input: CurveInput;
   options?: CurveAxes & {
+    /** PNG files only. Channels and tolerance use the 0..255 scale, min_alpha starts at 1. */
+    png?: { min_alpha?: number; color?: [number, number, number]; tolerance?: number; largest_only?: boolean };
     fold?: "split" | "upper" | "lower" | "progress"; unit?: "beats" | "seconds" | "milliseconds";
     sample_step?: number; start?: number; length?: number; repeat?: number; crop?: [number, number];
     flip_x?: boolean; flip_y?: boolean; input_range?: [number, number]; range?: [number, number];

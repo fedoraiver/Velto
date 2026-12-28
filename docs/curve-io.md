@@ -27,9 +27,27 @@ Supply one `input` object. For a file use `{"format":"csv","path":"stroke.csv"}`
 | `csv` or `txt` | One value or a time and value per line. Use commas for CSV and whitespace for TXT. Optional headers are `value`, `x,y`, `time,value` or `beat,value` with the corresponding separator. Blank lines and lines beginning with `#` are ignored. |
 | `json` | An array of numbers, pairs or `{"x":0,"y":1}` objects. Keep a consistent column count. |
 | `svg` | Raw path data or plain SVG paths and groups. Curved segments are sampled. The top of the view box maps to one. Without a view box the drawing's vertical extent sets the range. Each output spans one beat before stretching. |
+| `png` | A static local PNG file, for import only. Trace pixel boundaries, with the top edge of the image at one and the bottom at zero. Each output spans one beat before stretching. |
 | `preset` | A version 1 `.velto-curve` brush with a validated native source, including point IDs, handles, holds and boundary values. It contains no target bindings or permissions. |
 
 For SVG choose `options.fold`. The default `split` separates runs at vertical edges and reversals, ordering each by increasing X. `upper` and `lower` trace the corresponding edge of each subpath including crossings. `progress` unfolds by distance along the path and also handles purely vertical strokes. Unsupported elements, scripts, links, styles, transforms and document types fail. No external resources are loaded.
+
+## Trace a PNG
+
+This example follows the upper edge of the largest dark shape on an opaque background. Omit `color` to select by opacity alone.
+
+```json
+{"op":"preview_curve_import","input":{"format":"png","path":"outline.png"},
+ "options":{"png":{"min_alpha":128,"color":[0,0,0],"tolerance":32,"largest_only":true},
+            "fold":"upper","length":4},
+ "targets":[{"path":0,"target":"track:keys:pan","from":1,"to":-1}]}
+```
+
+Pixels qualify at or above `min_alpha` (1–255, default 128). With an RGB `color`, each 8-bit channel must also be within `tolerance` (0–255, default 32). Diagonal contacts connect. By default outlines include holes and follow scan order, top to bottom then left to right. `largest_only` selects the greatest enclosed area before folding, keeping the first on ties.
+
+Choose `progress` for a full closed perimeter. For `split`, `upper` and `lower`, the engine first replaces vertical pixel steps within a continuous leftward or rightward run with their midpoints, then applies the SVG folding rules to each contour. Check the resulting indices in `paths` before assigning targets.
+
+Use a regular `.png` file up to 4 MiB, 4096 pixels per side and 4,194,304 pixels total. The engine limits decoded pixels to 16 MiB and traces up to 20,000 exposed pixel edges across the mask. An empty mask, animation, decoding error or exceeded limit rejects the whole preview. Script reads require both `project.read` and `files.read`.
 
 ## Placement and shape
 
@@ -52,7 +70,7 @@ The result includes `revision`, `points`, `generated_ids` and `interpolation`. B
 
 ## Export and script permissions
 
-Call `export_curve` with `source` set to a source ID or an inline preview shape and `format` from the table. Omit `path` for `result.text`. Save a brush with `{"op":"export_curve","source":"rise","format":"preset","path":"rise.velto-curve"}`. For other formats the default samples nonlinear segments and includes the source end. Set a positive `interval` in source beats for uniform samples.
+Call `export_curve` with `source` set to a source ID or an inline preview shape and `format` set to `svg`, `csv`, `txt`, `json` or `preset`. Omit `path` for `result.text`. Save a brush with `{"op":"export_curve","source":"rise","format":"preset","path":"rise.velto-curve"}`. For other formats the default samples nonlinear segments and includes the source end. Set a positive `interval` in source beats for uniform samples.
 
 Relative paths start in the project directory. Use a new local file with a matching extension. The engine rejects parent traversal, file streams and existing destinations. Use UTF-8 up to 4 MiB. Imports allow 64 paths, 20,000 samples including repetitions, and 128 proposed changes, subject to project limits. Excessive SVG and simplification work fails.
 

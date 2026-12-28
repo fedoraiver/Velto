@@ -15,6 +15,8 @@ use std::{collections::HashSet, path::Path};
 mod formats;
 #[path = "curve_io/prepare.rs"]
 mod prepare;
+#[path = "curve_io/raster.rs"]
+mod raster;
 #[path = "curve_io/svg.rs"]
 mod svg;
 
@@ -186,7 +188,7 @@ impl Session {
         let mut result =
             export_text(self.project()?, self.doc.revision, &request).map_err(invalid)?;
         if let Some(name) = request.path {
-            let path = formats::file_path(&self.path, &name, request.format)?;
+            let path = formats::file_path(&self.path, &name, FileFormat::Text(request.format))?;
             formats::write(
                 &path,
                 self.settings.path(),

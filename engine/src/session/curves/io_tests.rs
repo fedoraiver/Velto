@@ -13,6 +13,241 @@ fn shape(value: &Value) -> CurveSource {
     serde_json::from_value(value["paths"][0]["source"].clone()).unwrap()
 }
 
+fn geometry(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+    let rgba = (0..width * height)
+        .flat_map(|i| pixel(i % width, i / width))
+        .collect::<Vec<_>>();
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&rgba)
+        .unwrap();
+    bytes
+}
+
+#[test]
+fn png_masks_fold_each_contour_and_commit_shared_targets_once() {
+    let (dir, mut s) = session();
+    let before = s.doc.source.clone();
+    let image = geometry(8, 8, |x, y| match (x, y) {
+        (1..=3, 1..=2) => [200, 20, 10, 128],
+        (5..=6, 5) => [202, 20, 10, 255],
+        (0, 7) => [203, 20, 10, 255],
+        _ => [200, 20, 10, 127],
+    });
+    fs::write(dir.path().join("boxes.png"), image).unwrap();
+    let input = json!({"format":"png","path":"boxes.png"});
+    let mask = json!({"min_alpha":128,"color":[200,20,10],"tolerance":2});
+    let inspect = |s: &mut Session, fold: &str| {
+        preview(s, input.clone(), json!({"png":mask,"fold":fold})).unwrap()
+    };
+    let split = inspect(&mut s, "split");
+    assert_eq!(split["paths"].as_array().unwrap().len(), 4);
+    assert_eq!(split, inspect(&mut s, "split"));
+    let progress = shape(&inspect(&mut s, "progress"));
+    assert_eq!(progress.points.len(), 5);
+    assert_eq!(progress.points[1].beat, 0.3);
+    assert_eq!(shape(&inspect(&mut s, "lower")).at(0., false), Some(0.625));
+    let mut options = json!({"png":mask,"fold":"upper","start":2,"length":4});
+    options["png"]["largest_only"] = json!(true);
+    let largest = preview(&mut s, input.clone(), options.clone()).unwrap();
+    assert_eq!(largest["paths"].as_array().unwrap().len(), 1);
+    assert_eq!(shape(&largest).at(1., false), Some(0.875));
+    options["png"]["largest_only"] = json!(false);
+    let request = json!({"op":"preview_curve_import","input":input,"options":options,
+        "targets":[{"target":CC1,"from":0,"to":80},{"target":REVERB,"from":80,"to":0},
+                   {"path":1,"target":"track:keys:pan"}]});
+    let proposal = run(&mut s, request.clone()).unwrap();
+    assert_eq!(proposal["paths"].as_array().unwrap().len(), 2);
+    assert_eq!(proposal["changes"].as_array().unwrap().len(), 5);
+    let mut invalid = request;
+    invalid["targets"][2]["target"] = json!(CC1);
+    assert!(run(&mut s, invalid).is_err());
+    assert_eq!(s.doc.source, before);
+    assert!(s.undo.is_empty());
+    fs::remove_file(dir.path().join("boxes.png")).unwrap();
+    let commit =
+        json!({"op":"edit_curves","revision":proposal["revision"],"changes":proposal["changes"]});
+    run(&mut s, commit.clone()).unwrap();
+    assert_eq!(sample(&mut s, CC1, 4.)["value"], 70.);
+    assert_eq!(sample(&mut s, REVERB, 4.)["value"], 10.);
+    assert_eq!(sample(&mut s, "track:keys:pan", 4.)["value"], -0.25);
+    assert_eq!(run(&mut s, commit).unwrap_err().0, "conflict");
+    assert_eq!(s.undo.len(), 1);
+    let revision = s.doc.revision;
+    run(&mut s, json!({"op":"undo","revision":revision})).unwrap();
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), before);
+}
+
+#[test]
+fn png_holes_and_diagonal_contacts_keep_distinct_closed_outlines() {
+    let (dir, mut s) = session();
+    let input = json!({"format":"png","path":"mask.png"});
+    let path = dir.path().join("mask.png");
+    for (image, count) in [
+        (
+            geometry(
+                5,
+                5,
+                |x, y| if x == 2 && y == 2 { [0; 4] } else { [255; 4] },
+            ),
+            2,
+        ),
+        (
+            geometry(100, 100, |x, y| if x == y { [255; 4] } else { [0; 4] }),
+            1,
+        ),
+    ] {
+        fs::write(&path, image).unwrap();
+        for (fold, paths) in [("progress", count), ("upper", count), ("split", count * 2)] {
+            let result = preview(&mut s, input.clone(), json!({"fold":fold})).unwrap();
+            assert_eq!(result["paths"].as_array().unwrap().len(), paths);
+            let curve = shape(&result);
+            assert!(
+                curve
+                    .points
+                    .windows(2)
+                    .all(|pair| pair[0].beat < pair[1].beat)
+            );
+            if fold == "progress" {
+                assert_eq!(curve.at(0., false), curve.at(1., false));
+            }
+        }
+    }
+}
+
+#[test]
+fn png_palette_transparency_and_color_filter_use_decoded_channels() {
+    let (dir, mut s) = session();
+    let file = fs::File::create(dir.path().join("palette.png")).unwrap();
+    let mut encoder = png::Encoder::new(file, 2, 3);
+    encoder.set_color(png::ColorType::Indexed);
+    encoder.set_palette(vec![0, 0, 255, 0, 0, 255, 255, 255, 255]);
+    encoder.set_trns(vec![0, 255, 255]);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&[0, 0, 1, 1, 2, 2])
+        .unwrap();
+    let input = json!({"format":"png","path":"palette.png"});
+    let result = preview(
+        &mut s,
+        input.clone(),
+        json!({
+            "png":{"color":[0,0,255],"tolerance":0},"fold":"progress"
+        }),
+    )
+    .unwrap();
+    let source = shape(&result);
+    assert_eq!(source.points[0].value, 2. / 3.);
+    assert_eq!(source.points[2].value, 1. / 3.);
+    for options in [json!({"unit":"seconds"}), json!({"sample_step":2})] {
+        assert!(preview(&mut s, input.clone(), options).is_err());
+    }
+    assert!(
+        preview(
+            &mut s,
+            json!({"format":"svg","text":"M0 0L1 1"}),
+            json!({"png":{}})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn png_input_rejects_bad_masks_files_and_geometry_beyond_limits() {
+    let (dir, mut s) = session();
+    let input = json!({"format":"png","path":"mask.png"});
+    let path = dir.path().join("mask.png");
+    let mut truncated = geometry(2, 2, |_, _| [255; 4]);
+    truncated.truncate(truncated.len() - 12);
+    let mut animated = Vec::new();
+    let mut encoder = png::Encoder::new(&mut animated, 1, 1);
+    encoder.set_animated(1, 0).unwrap();
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&[0])
+        .unwrap();
+    let mut oversized = Vec::new();
+    png::Encoder::new(&mut oversized, 4096, 1025)
+        .write_header()
+        .unwrap();
+    for (bytes, message) in [
+        (vec![0; 4 * 1024 * 1024 + 1], "4 MiB"),
+        (oversized, "4194304"),
+        (geometry(4097, 1, |_, _| [255; 4]), "4096"),
+        (truncated, "Invalid PNG"),
+        (animated, "static PNG"),
+        (geometry(4, 4, |_, _| [0; 4]), "No PNG pixels"),
+        (
+            geometry(
+                24,
+                24,
+                |x, y| if x % 2 + y % 2 == 0 { [255; 4] } else { [0; 4] },
+            ),
+            "64 paths",
+        ),
+        (
+            geometry(
+                128,
+                128,
+                |x, y| if (x + y) % 2 == 0 { [255; 4] } else { [0; 4] },
+            ),
+            "20000 pixel edges",
+        ),
+    ] {
+        fs::write(&path, bytes).unwrap();
+        let error = preview(&mut s, input.clone(), json!({"fold":"progress"})).unwrap_err();
+        assert!(error.1.contains(message), "{error:?}");
+    }
+    for name in ["../mask.png", "mask.txt", "NUL.png", "mask.png:data.png"] {
+        assert!(preview(&mut s, json!({"format":"png","path":name}), json!({})).is_err());
+    }
+    assert!(preview(&mut s, input, json!({"png":{"min_alpha":0}})).is_err());
+    for request in [
+        json!({"op":"preview_curve_import","input":{"format":"png","text":"x"}}),
+        json!({"op":"preview_curve_import","input":{"format":"png","path":"mask.png"},"options":{"png":{"tolerance":256}}}),
+        json!({"op":"export_curve","format":"png","source":"rise"}),
+    ] {
+        assert!(serde_json::from_value::<crate::api::Command>(request).is_err());
+    }
+    assert!(s.undo.is_empty());
+}
+
+#[test]
+fn png_is_discoverable_only_as_a_file_import() {
+    let catalog = crate::api::describe();
+    let schema = |name: &str| {
+        catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap()["inputSchema"]["properties"]
+            .clone()
+    };
+    let properties = schema("preview_curve_import");
+    let variants = properties["input"]["anyOf"].as_array().unwrap();
+    for variant in variants {
+        let fields = &variant["properties"];
+        assert_eq!(
+            fields["format"].to_string().contains("\"png\""),
+            fields.get("path").is_some(),
+            "{fields}"
+        );
+    }
+    assert!(properties["options"].to_string().contains("\"min_alpha\""));
+    assert!(
+        !schema("export_curve")["format"]
+            .to_string()
+            .contains("\"png\"")
+    );
+}
+
 #[test]
 fn paths_share_targets_without_writing_until_one_undoable_commit() {
     let (_dir, mut s) = session();

@@ -66,6 +66,7 @@ pub(crate) struct Settings {
     tint: Option<Color32>,
     lane_height: f32,
     spacing: f32,
+    pressure: f32,
     brush: f32,
     mode: BrushMode,
     mix: f64,
@@ -86,6 +87,7 @@ impl Default for Settings {
             tint: None,
             lane_height: 140.,
             spacing: 0.,
+            pressure: 0.,
             brush: 7.,
             mode: BrushMode::Replace,
             mix: 0.5,
@@ -110,6 +112,7 @@ impl Settings {
         self.radius = self.radius.clamp(1., 8.);
         self.lane_height = self.lane_height.clamp(72., 380.);
         self.spacing = self.spacing.clamp(0., 32.);
+        self.pressure = self.pressure.clamp(0., 1.);
         self.brush = self.brush.clamp(1., 60.);
         self.mix = self.mix.clamp(0., 1.);
         self.tension = self.tension.clamp(0., 0.5);

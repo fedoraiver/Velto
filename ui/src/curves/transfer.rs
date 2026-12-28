@@ -2,10 +2,13 @@
 //! the exact proposed batch, including its original revision.
 use super::*;
 use std::time::Instant;
-use velto_protocol::curve_io::{Blend, Fold, Format, ImportPreview, Options, Unit};
+use velto_protocol::curve_io::{
+    Blend, FileFormat, Fold, Format, ImportPreview, Options, PngMask, Unit,
+};
 
 struct Draft {
-    format: Format,
+    format: FileFormat,
+    mask: PngMask,
     file: bool,
     input: String,
     path: String,
@@ -16,7 +19,8 @@ struct Draft {
 impl Default for Draft {
     fn default() -> Self {
         Self {
-            format: Format::Svg,
+            format: FileFormat::Text(Format::Svg),
+            mask: PngMask::default(),
             file: false,
             input: String::new(),
             path: String::new(),
@@ -40,17 +44,13 @@ pub(super) struct Transfer {
     note: String,
 }
 
-fn format_menu(ui: &mut Ui, format: &mut Format, zh: bool) {
-    for (value, label) in [
-        (Format::Svg, "SVG"),
-        (Format::Csv, "CSV"),
-        (Format::Json, "JSON"),
-        (Format::Txt, "TXT"),
-        (Format::Preset, "Brush preset"),
-    ] {
-        ui.selectable_value(format, value, tr(zh, label));
-    }
-}
+const TEXT_FORMATS: [(Format, &str); 5] = [
+    (Format::Svg, "SVG"),
+    (Format::Csv, "CSV"),
+    (Format::Json, "JSON"),
+    (Format::Txt, "TXT"),
+    (Format::Preset, "Brush preset"),
+];
 
 fn number(ui: &mut Ui, label: &str, value: &mut Option<f64>, initial: f64, min: f64, max: f64) {
     let mut on = value.is_some();
@@ -63,9 +63,13 @@ fn number(ui: &mut Ui, label: &str, value: &mut Option<f64>, initial: f64, min: 
 }
 
 impl Draft {
+    fn use_path(&self) -> bool {
+        self.file || self.format == FileFormat::Png
+    }
+
     fn request(&self) -> Value {
         let mut input = json!({"format":self.format});
-        if self.file {
+        if self.use_path() {
             input["path"] = json!(self.path);
         } else {
             input["text"] = json!(self.input);
@@ -75,7 +79,42 @@ impl Draft {
             .iter()
             .map(|(i, form)| form.mapping(*i))
             .collect();
-        json!({"op":"preview_curve_import","input":input,"options":self.options,"targets":targets})
+        let mut options = self.options.clone();
+        if self.format == FileFormat::Png {
+            options.png = Some(self.mask);
+        }
+        if matches!(
+            self.format,
+            FileFormat::Png | FileFormat::Text(Format::Svg | Format::Preset)
+        ) {
+            options.unit = Unit::Beats;
+            options.sample_step = None;
+        }
+        json!({"op":"preview_curve_import","input":input,"options":options,"targets":targets})
+    }
+
+    fn png_options(&mut self, ui: &mut Ui, zh: bool) {
+        let t = |s: &str| tr(zh, s);
+        let mask = &mut self.mask;
+        ui.horizontal_wrapped(|ui| {
+            ui.add(Slider::new(&mut mask.min_alpha, 1..=255).text(t("Minimum alpha")));
+            let mut by_color = mask.color.is_some();
+            if ui.checkbox(&mut by_color, t("Match color")).changed() {
+                mask.color = by_color.then_some([0; 3]);
+            }
+            if let Some(rgb) = &mut mask.color {
+                ui.color_edit_button_srgb(rgb);
+                ui.add(Slider::new(&mut mask.tolerance, 0..=255).text(t("Color tolerance")));
+            } else {
+                ui.weak(t(
+                    "Match a color to separate a line from an opaque background.",
+                ));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut mask.largest_only, false, t("All contours"));
+            ui.selectable_value(&mut mask.largest_only, true, t("Largest contour"));
+        });
     }
 
     fn placement(&mut self, ui: &mut Ui, doc: &Document, status: &Status, zh: bool) {
@@ -231,12 +270,17 @@ impl Draft {
     fn show(&mut self, ui: &mut Ui, doc: &Document, status: &Status, zh: bool) -> bool {
         let t = |s: &str| tr(zh, s);
         ui.horizontal_wrapped(|ui| {
-            format_menu(ui, &mut self.format, zh);
-            ui.separator();
-            ui.selectable_value(&mut self.file, false, t("Paste text"));
-            ui.selectable_value(&mut self.file, true, t("File path"));
+            for (value, label) in TEXT_FORMATS {
+                ui.selectable_value(&mut self.format, FileFormat::Text(value), t(label));
+            }
+            ui.selectable_value(&mut self.format, FileFormat::Png, "PNG");
+            if self.format != FileFormat::Png {
+                ui.separator();
+                ui.selectable_value(&mut self.file, false, t("Paste text"));
+                ui.selectable_value(&mut self.file, true, t("File path"));
+            }
         });
-        if self.file {
+        if self.use_path() {
             ui.add(
                 TextEdit::singleline(&mut self.path)
                     .desired_width(f32::INFINITY)
@@ -255,8 +299,11 @@ impl Draft {
                     );
                 });
         }
+        if self.format == FileFormat::Png {
+            self.png_options(ui, zh);
+        }
         ui.horizontal_wrapped(|ui| match self.format {
-            Format::Svg => {
+            FileFormat::Png | FileFormat::Text(Format::Svg) => {
                 ui.label(t("Overlapping paths"));
                 for (v, label) in [
                     (Fold::Split, "Split"),
@@ -272,7 +319,7 @@ impl Draft {
                     }
                 }
             }
-            Format::Preset => {}
+            FileFormat::Text(Format::Preset) => {}
             _ => {
                 for (u, label) in [
                     (Unit::Beats, "Beats"),
@@ -299,7 +346,7 @@ impl Draft {
             ui.push_id(i, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(t("Path index"));
-                    ui.add(DragValue::new(path).range(0..=127));
+                    ui.add(DragValue::new(path).range(0..=63));
                     if ui.button(t("Remove")).clicked() {
                         remove = Some(i);
                     }
@@ -324,9 +371,13 @@ impl Draft {
             submit = ui
                 .add_enabled(
                     valid
-                        && !(if self.file { &self.path } else { &self.input })
-                            .trim()
-                            .is_empty(),
+                        && !(if self.use_path() {
+                            &self.path
+                        } else {
+                            &self.input
+                        })
+                        .trim()
+                        .is_empty(),
                     Button::new(t("Preview import")),
                 )
                 .clicked();
@@ -335,10 +386,66 @@ impl Draft {
     }
 }
 
+// Imported instances are new, with no links or transformation stages. Sample
+// their shared source in native units, including stepped and descending ranges.
+fn target_preview(ui: &mut Ui, instance: &CurveInstance, source: &CurveSource) {
+    let Some(target) = Target::parse(&instance.target) else {
+        return;
+    };
+    let domain = target.domain();
+    ui.label(format!(
+        "{} → {} · {} → {} {}",
+        instance.source,
+        instance.target,
+        instance.transform.from,
+        instance.transform.to,
+        domain.unit
+    ));
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 64.), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    ui.painter()
+        .rect_filled(rect, 2., ui.visuals().extreme_bg_color);
+    let plot = rect.shrink(4.);
+    if !plot.is_positive() {
+        return;
+    }
+    let sample = |t: f32| {
+        let beat = instance.start + instance.length * f64::from(t);
+        instance
+            .at_effective(source, beat)
+            .map(|value| (beat, value))
+    };
+    let steps = plot.width().ceil().clamp(1., 1024.) as usize;
+    let points = (0..=steps)
+        .filter_map(|i| {
+            let t = i as f32 / steps as f32;
+            let (_, value) = sample(t)?;
+            let y = (value - domain.min) / (domain.max - domain.min);
+            Some(plot.lerp_inside(vec2(t, 1. - y as f32)))
+        })
+        .collect();
+    ui.painter().add(Shape::line(
+        points,
+        Stroke::new(1.5, ui.visuals().hyperlink_color),
+    ));
+    if let Some(pos) = response.hover_pos()
+        && let Some((beat, value)) = sample(((pos.x - plot.left()) / plot.width()).clamp(0., 1.))
+    {
+        response.on_hover_text(format!("{beat:.4} · {value:.4} {}", domain.unit));
+    }
+}
+
 impl Transfer {
     #[cfg(test)]
     pub(super) fn paste_svg(&mut self, text: &str) {
         self.draft.input = text.to_string();
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_path(&mut self, path: &str) {
+        self.draft.path = path.to_string();
     }
 
     fn export(&mut self, ui: &mut Ui, doc: &Document, zh: bool) -> Option<Value> {
@@ -366,7 +473,10 @@ impl Transfer {
                             ui.selectable_value(&mut self.source, s.id.clone(), &s.id);
                         }
                     });
-                format_menu(ui, self.export_format.get_or_insert(Format::Preset), zh);
+                let format = self.export_format.get_or_insert(Format::Preset);
+                for (value, label) in TEXT_FORMATS {
+                    ui.selectable_value(format, value, t(label));
+                }
             });
             ui.horizontal_wrapped(|ui| {
                 ui.add(
@@ -482,14 +592,13 @@ impl Transfer {
                         }
                     }
                     for change in &preview.changes {
-                        if let CurveChange::AddInstance { instance } = change {
-                            ui.label(format!(
-                                "{} → {} · {} → {}",
-                                instance.source,
-                                instance.target,
-                                instance.transform.from,
-                                instance.transform.to
-                            ));
+                        if let CurveChange::AddInstance { instance } = change
+                            && let Some(path) = preview
+                                .paths
+                                .iter()
+                                .find(|p| p.source.id == instance.source)
+                        {
+                            target_preview(ui, instance, &path.source);
                         }
                     }
                 } else if self.draft.show(ui, doc, status, zh) {

@@ -61,6 +61,102 @@ fn press(pos: Pos2, pressed: bool) -> Event {
     }
 }
 
+fn touch(id: u64, phase: TouchPhase, pos: Pos2, force: Option<f32>) -> Event {
+    Event::Touch {
+        device_id: TouchDeviceId(7),
+        id: TouchId(id),
+        phase,
+        pos,
+        force,
+    }
+}
+
+#[test]
+fn pen_pressure_tracks_one_contact_and_fades_across_missing_samples() {
+    let mut r = Rig::new();
+    r.studio.desktop.curves.pressure = 0.8;
+    let settings = serde_json::to_value(&r.studio.desktop.curves).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Settings>(settings)
+            .unwrap()
+            .pressure,
+        0.8
+    );
+    let rect = r.bounds();
+    let pos = |x| rect.lerp_inside(vec2(x, 0.75));
+    assert!(
+        r.frame(vec![
+            touch(1, TouchPhase::Start, pos(0.125), Some(1.)),
+            Event::PointerMoved(pos(0.125)),
+            press(pos(0.125), true),
+        ])
+        .is_none()
+    );
+    assert!(
+        r.frame(vec![
+            touch(2, TouchPhase::Start, pos(0.25), Some(0.)),
+            touch(2, TouchPhase::Cancel, pos(0.25), None),
+            touch(1, TouchPhase::Move, pos(0.25), None),
+            Event::PointerMoved(pos(0.25)),
+            touch(1, TouchPhase::Move, pos(0.375), Some(f32::NAN)),
+            Event::PointerMoved(pos(0.375)),
+            touch(1, TouchPhase::Move, pos(0.5), Some(0.5)),
+            Event::PointerMoved(pos(0.5)),
+            touch(1, TouchPhase::Move, pos(0.5), Some(0.75)),
+        ])
+        .is_none()
+    );
+    let cmd = r
+        .frame(vec![
+            touch(1, TouchPhase::End, pos(0.5), Some(0.)),
+            press(pos(0.5), false),
+            Event::PointerGone,
+        ])
+        .unwrap();
+    assert_eq!(cmd["changes"].as_array().unwrap().len(), 1);
+    let curves = r.edited(&cmd);
+    let source = curves.source("shared").unwrap();
+    for (beat, expected) in [(1., 0.85), (2., 0.55), (3., 0.4), (4., 0.65)] {
+        assert!(
+            (source.at(beat, false).unwrap() - expected).abs() < 1e-5,
+            "{beat}: {source:?}"
+        );
+    }
+    assert!(r.frame(vec![]).is_none());
+}
+
+#[test]
+fn pressure_is_opt_in_and_mouse_and_cancel_keep_their_semantics() {
+    for (mix, force) in [(0., Some(1.)), (1., None)] {
+        let mut r = Rig::new();
+        r.studio.desktop.curves.pressure = mix;
+        r.studio.desktop.curves.tool = Tool::Step;
+        let rect = r.bounds();
+        let pos = rect.lerp_inside(vec2(0.125, 0.75));
+        let start = || {
+            let mut events = vec![Event::PointerMoved(pos), press(pos, true)];
+            if force.is_some() {
+                events.insert(0, touch(1, TouchPhase::Start, pos, force));
+            }
+            events
+        };
+        assert!(r.frame(start()).is_none());
+        let cmd = r.frame(vec![press(pos, false)]).unwrap();
+        let curves = r.edited(&cmd);
+        let source = curves.source("shared").unwrap();
+        assert!((source.at(1., false).unwrap() - 0.25).abs() < 1e-5);
+        assert_eq!(source.points[1].curve, Interpolation::Hold);
+        assert!(r.frame(start()).is_none());
+        let cancel = if force.is_some() {
+            touch(1, TouchPhase::Cancel, pos, None)
+        } else {
+            Event::PointerGone
+        };
+        assert!(r.frame(vec![cancel, press(pos, false)]).is_none());
+        assert!(r.studio.curves.drag.is_none() && r.studio.curves.preview.is_none());
+    }
+}
+
 fn key(key: Key) -> Event {
     Event::Key {
         key,
@@ -345,6 +441,44 @@ fn chain_menu_bakes_draft_and_preserves_shared_input() {
     let next = r.edited(&again);
     assert_ne!(next.instances[0].source, c.instances[0].source);
     assert_eq!(next.instances[1].source, "shared");
+}
+
+#[test]
+fn stroke_keeps_midi_order_and_instance_stages_at_reused_knots() {
+    let mut r = Rig::new();
+    let doc = r.studio.doc.as_mut().unwrap();
+    let p = doc.project.as_mut().unwrap();
+    p.curves.sources[1].points[1].midi = Some(MidiSequence {
+        order: 7,
+        before: vec![(2, 0.1), (4, 0.9)],
+    });
+    p.curves.instances[2].chain.push(CurveStage {
+        id: "flip".into(),
+        enabled: true,
+        effect: CurveEffect::Invert,
+    });
+    let stroke = [Sample {
+        beat: 4.,
+        value: 0.25,
+    }];
+    for mode in [BrushMode::Replace, BrushMode::Multiply] {
+        let batch = Batch::build(
+            p,
+            &["independent".into()],
+            &Selection::default(),
+            Edit::Draw(Tool::Pencil, &stroke),
+            &Settings {
+                mode,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let after = p.curves.edited(p, batch.changes).unwrap();
+        let knot = &after.sources[1].points[1];
+        assert_ne!(knot.value, 0.5);
+        assert_eq!(knot.midi, p.curves.sources[1].points[1].midi);
+        assert_eq!(after.instances[2].chain, p.curves.instances[2].chain);
+    }
 }
 
 #[test]
@@ -633,6 +767,59 @@ fn a_crossing_line_clips_at_the_instance_edge_and_preserves_the_left_segment() {
     let source = next.source("shared").unwrap();
     assert_eq!(source.at(1., false), Some(1.));
     assert_eq!(source.at(8., false), Some(0.5));
+}
+
+#[test]
+fn png_draft_previews_target_units_and_applies_the_returned_batch() {
+    let mut r = Rig::new();
+    assert!(r.click("Import / export").is_none());
+    r.settle();
+    assert!(r.click("PNG").is_none());
+    r.studio.curves.transfer.set_path("boxes.png");
+    r.settle();
+    assert!(!r.labels.iter().any(|(s, _)| s == "Paste text"));
+    for label in [
+        "Match color",
+        "Largest contour",
+        "Upper",
+        "Add target",
+        "Preview import",
+    ] {
+        assert!(r.click(label).is_none());
+        r.settle();
+    }
+    let (ticket, cmd) = r.studio.curves.take_transfer_request().unwrap();
+    assert_eq!(cmd["input"], json!({"format":"png","path":"boxes.png"}));
+    assert_eq!(
+        cmd["options"]["png"],
+        json!({"min_alpha":128,"color":[0,0,0],"tolerance":32,"largest_only":true})
+    );
+    assert_eq!(cmd["options"]["fold"], "upper");
+    assert_eq!(cmd["targets"][0]["path"], 0);
+    let doc = r.studio.doc.as_ref().unwrap();
+    let mut source = doc.project.as_ref().unwrap().curves.sources[0].clone();
+    source.id = "outline".into();
+    let mut wet = instance("wet", "outline", "mock:keys:wet");
+    wet.length = source.length;
+    wet.transform.from = 80.;
+    wet.transform.to = 10.;
+    let mut pedal = instance("pedal", "outline", "midi:keys:1:cc:64");
+    pedal.length = source.length;
+    let changes = json!([{"action":"add_source","source":source},
+        {"action":"add_instance","instance":wet},{"action":"add_instance","instance":pedal}]);
+    let reply = json!({"ok":true,"result":{"revision":doc.revision,
+        "paths":[{"index":0,"start":0.,"source":source,"conflicts":[],"input_count":4,
+            "max_error":0.,"max_shift":0.,"sampled_preset":false}],"changes":changes}});
+    r.studio.curves.transfer_response(ticket, reply);
+    r.settle();
+    assert!(r.labels.iter().any(|(s, _)| s.contains("80 → 10 %")));
+    assert!(r.labels.iter().any(|(s, _)| s.contains("0 → 127 midi7")));
+    let commit = r.click("Apply").unwrap();
+    assert_eq!(commit["changes"], changes);
+    let applied = r.edited(&commit);
+    assert_eq!(applied.at("mock:keys:wet", 2.), Some(45.));
+    assert_eq!(applied.at("midi:keys:1:cc:64", 1.), Some(0.));
+    assert!(r.command(Action::CurveApply).is_none());
 }
 
 #[test]

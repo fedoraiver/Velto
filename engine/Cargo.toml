@@ -20,6 +20,7 @@ midir = { version = "0.11.2", features = ["winrt"] }
 rand = "0.9"
 roxmltree = "0.21"
 svgtypes = "0.16"
+png = "0.18"
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader", "Win32_System_Diagnostics_Debug", "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_UI_Shell", "Win32_System_Memory", "Win32_Security", "Win32_Storage_FileSystem"] }

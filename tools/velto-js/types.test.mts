@@ -254,6 +254,12 @@ async function checkCurveTransfer(client: VeltoClient, note_id: string) {
   await client.previewTransaction(revision, [{ op: "edit_curves", changes }]);
   await client.query("curve_presets", { fields: ["id", "chain"] });
   await client.sampleCurve(target, { beat: 1, note_id });
+  await client.previewCurveImport({
+    input: { format: "png", path: "profile.png" },
+    options: { png: { min_alpha: 128, color: [127, 10, 40], tolerance: 20, largest_only: true } },
+  });
+  // @ts-expect-error PNG input requires a file, not an inline string.
+  await client.previewCurveImport({ input: { format: "png", text: "invalid" } });
   // @ts-expect-error File and inline sources are mutually exclusive.
   await client.previewCurveImport({ input: { format: "svg", path: "a.svg", text: "M0,0" } });
   // @ts-expect-error Every stage needs its identity.

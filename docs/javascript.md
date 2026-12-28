@@ -85,7 +85,7 @@ For offline parameters, use `query("parameters", { filter: { instance_id: "fx" }
 
 ## Import a shared curve
 
-Pass inline text, a permitted file path or numeric pairs to `previewCurveImport`. Project time uses beats. The following example maps the same shape to two controllers on the `keys` track of a Sketch copy. It only previews the changes.
+Pass inline text, a permitted file path or numeric pairs to `previewCurveImport`. For [PNG outlines](curve-io.md), supply `input: { format: "png", path: "profile.png" }` and optionally set `options.png` to select an alpha threshold, RGB color, tolerance or the largest contour. PNG is file input only. Project time uses beats. The following example maps the same shape to two controllers on the `keys` track of a Sketch copy. It only previews the changes.
 
 ```js
 const plan = await client.previewCurveImport({

@@ -10,7 +10,7 @@ use std::{
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const SIZE_ERROR: &str = "Use a UTF-8 curve file up to 4 MiB.";
 
-pub(super) fn file_path(project: &Path, name: &str, format: Format) -> Outcome<PathBuf> {
+pub(super) fn file_path(project: &Path, name: &str, format: FileFormat) -> Outcome<PathBuf> {
     let path = Path::new(name);
     templates::check_destination(path)?;
     if name.is_empty()
@@ -44,11 +44,12 @@ pub(super) fn file_path(project: &Path, name: &str, format: Format) -> Outcome<P
         return Err(invalid("Choose a regular local curve file."));
     }
     let suffix = match format {
-        Format::Svg => "svg",
-        Format::Csv => "csv",
-        Format::Json => "json",
-        Format::Txt => "txt",
-        Format::Preset => "velto-curve",
+        FileFormat::Png => "png",
+        FileFormat::Text(Format::Svg) => "svg",
+        FileFormat::Text(Format::Csv) => "csv",
+        FileFormat::Text(Format::Json) => "json",
+        FileFormat::Text(Format::Txt) => "txt",
+        FileFormat::Text(Format::Preset) => "velto-curve",
     };
     if !path
         .extension()
@@ -67,7 +68,7 @@ pub(super) fn file_path(project: &Path, name: &str, format: Format) -> Outcome<P
     ))
 }
 
-fn read_file(path: &Path) -> Outcome<String> {
+fn read_file(path: &Path) -> Outcome<Vec<u8>> {
     let meta = fs::symlink_metadata(path).map_err(io_error)?;
     if !meta.is_file() || templates::linked(&meta) || meta.len() > MAX_BYTES as u64 {
         return Err(invalid(
@@ -78,11 +79,14 @@ fn read_file(path: &Path) -> Outcome<String> {
     if !file.metadata().map_err(io_error)?.is_file() {
         return Err(invalid("Expected a regular curve file."));
     }
-    let mut text = String::new();
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take((MAX_BYTES + 1) as u64)
-        .read_to_string(&mut text)
+        .read_to_end(&mut bytes)
         .map_err(io_error)?;
-    Ok(text)
+    if bytes.len() > MAX_BYTES {
+        return Err(invalid("Use a curve file up to 4 MiB."));
+    }
+    Ok(bytes)
 }
 
 pub(super) fn write(path: &Path, settings: &Path, text: &str) -> Outcome<()> {
@@ -109,10 +113,41 @@ pub(super) fn write(path: &Path, settings: &Path, text: &str) -> Outcome<()> {
 }
 
 pub(super) fn read(input: Input, project: &Path, options: &Options) -> Outcome<Data> {
+    if options.png.is_some()
+        && !matches!(
+            input,
+            Input::File {
+                format: FileFormat::Png,
+                ..
+            }
+        )
+    {
+        return Err(invalid("Use options.png only with a PNG file."));
+    }
     let (format, text) = match input {
         Input::Points { points, .. } => return Ok(Data::Samples(vec![points])),
         Input::Text { format, text } => (format, text),
-        Input::File { format, path } => (format, read_file(&file_path(project, &path, format)?)?),
+        Input::File { format, path } => {
+            if format == FileFormat::Png
+                && (options.unit != Unit::Beats || options.sample_step.is_some())
+            {
+                return Err(invalid(
+                    "PNG paths span one beat. Set length to stretch them.",
+                ));
+            }
+            let bytes = read_file(&file_path(project, &path, format)?)?;
+            match format {
+                FileFormat::Text(format) => (
+                    format,
+                    String::from_utf8(bytes).map_err(|_| invalid(SIZE_ERROR))?,
+                ),
+                FileFormat::Png => {
+                    return raster::trace(&bytes, options.png.unwrap_or_default(), options.fold)
+                        .map(Data::Samples)
+                        .map_err(invalid);
+                }
+            }
+        }
     };
     if text.len() > MAX_BYTES {
         return Err(invalid(SIZE_ERROR));

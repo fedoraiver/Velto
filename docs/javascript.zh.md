@@ -85,7 +85,7 @@ if (preview.changed) {
 
 ## 导入共享曲线
 
-向 `previewCurveImport` 传入内联文本、允许访问的文件路径或数值对。工程时间以拍为单位。下面的示例把同一条曲线映射到 Sketch 副本中 `keys` 轨道的两个控制器，仅预览改动。
+向 `previewCurveImport` 传入内联文本、允许访问的文件路径或数值对。要提取 [PNG 轮廓](curve-io.zh.md)，传入 `input: { format: "png", path: "profile.png" }`。可通过 `options.png` 设置透明度阈值、RGB 颜色、容差或只保留最大轮廓。PNG 仅支持文件输入。工程时间以拍为单位。下面的示例把同一条曲线映射到 Sketch 副本中 `keys` 轨道的两个控制器，仅预览改动。
 
 ```js
 const plan = await client.previewCurveImport({
