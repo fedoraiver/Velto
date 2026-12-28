@@ -1,5 +1,6 @@
 use super::{
-    Appearance, Component, GridDetail, PanelOverride, State, TextRole, Theme, ZOOM_PERCENT,
+    Appearance, Component, GridDetail, KeyStyle, PanelOverride, State, TextRole, Theme,
+    ZOOM_PERCENT,
 };
 use crate::{custom_panels::Library, icon, layout::Panel, tr};
 use egui::*;
@@ -324,6 +325,40 @@ fn canvas(ui: &mut Ui, theme: &mut Theme, zh: bool) {
     color(ui, t("Grid color"), &mut c.grid_color, theme.muted);
     color(ui, t("Waveform color"), &mut c.waveform_color, theme.accent);
     color(ui, t("Selection and preview"), &mut c.feedback, focus);
+    ui.collapsing(t("Piano roll keys"), |ui| {
+        let keys = &mut c.piano_keys;
+        ui.horizontal_wrapped(|ui| {
+            for (style, name) in [
+                (KeyStyle::Realistic, "Realistic"),
+                (KeyStyle::Flat, "Flat"),
+                (KeyStyle::Minimal, "Minimal"),
+            ] {
+                ui.selectable_value(&mut keys.style, style, t(name));
+            }
+        });
+        ui.add(Slider::new(&mut keys.width, 48.0..=160.).text(t("Keyboard width")));
+        ui.add(
+            Slider::new(&mut keys.black_percent, 35..=85)
+                .suffix("%")
+                .text(t("Black key length")),
+        );
+        ui.add(Slider::new(&mut keys.radius, 0..=8).text(t("Corner radius")));
+        ui.horizontal_wrapped(|ui| {
+            ui.color_edit_button_srgba(&mut keys.white);
+            ui.label(t("White keys"));
+            ui.color_edit_button_srgba(&mut keys.black);
+            ui.label(t("Black keys"));
+        });
+        color(
+            ui,
+            t("Pressed key"),
+            &mut keys.pressed,
+            c.feedback.unwrap_or(focus),
+        );
+        if ui.button(t("Reset piano keys")).clicked() {
+            *keys = Default::default();
+        }
+    });
     ui.separator();
     ui.add(Slider::new(&mut c.clip_gap, 0.0..=12.).text(t("Clip gap")));
     ui.add(Slider::new(&mut c.note_gap, 0.0..=5.).text(t("Note gap")));
