@@ -1,9 +1,53 @@
 //! Local discovery results never carry native execution permissions.
 use serde::{Deserialize, Serialize};
 
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginFormat {
+    #[default]
+    Vst3,
+    Clap,
+}
+
+impl PluginFormat {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Vst3 => "vst3",
+            Self::Clap => "clap",
+        }
+    }
+
+    pub fn valid_id(self, id: &str) -> bool {
+        match self {
+            Self::Vst3 => {
+                id.len() == 32
+                    && id.bytes().all(|c| c.is_ascii_hexdigit())
+                    && id.bytes().any(|c| c != b'0')
+            }
+            Self::Clap => {
+                !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
+            }
+        }
+    }
+
+    // Native CLAP IDs are case-sensitive UTF-8 strings. Keep the original on
+    // the placement and use a bounded, grammar-safe key for opaque resources.
+    pub fn plugin_id(self, id: &str) -> String {
+        use sha2::{Digest, Sha256};
+        match self {
+            Self::Vst3 => format!("vst3_{}", id.to_ascii_uppercase()),
+            Self::Clap => format!("clap_{:x}", Sha256::digest(id.as_bytes())),
+        }
+    }
+}
+
 /// Stable project identity is independent of the discovery path and current state.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PluginDevice {
+    #[serde(default)]
+    pub format: PluginFormat,
     pub instance_id: String,
     pub class_id: String,
     pub fingerprint: Option<String>,
@@ -11,31 +55,37 @@ pub struct PluginDevice {
 }
 
 impl PluginDevice {
-    pub fn vst3(
+    pub fn new(
+        format: PluginFormat,
         instance_id: String,
         class_id: &str,
         fingerprint: Option<&str>,
         bypassed: bool,
     ) -> Result<Self, String> {
         if !crate::identifier(&instance_id)
-            || class_id.len() != 32
-            || !class_id.bytes().all(|c| c.is_ascii_hexdigit())
-            || class_id.bytes().all(|c| c == b'0')
+            || !format.valid_id(class_id)
             || fingerprint
                 .is_some_and(|s| s.len() != 64 || !s.bytes().all(|c| c.is_ascii_hexdigit()))
         {
-            return Err("Expected an instance ID, nonzero VST3 class ID (32 hex digits) and optional SHA-256 fingerprint.".into());
+            return Err(match format {
+                PluginFormat::Vst3 => "Expected an instance ID, nonzero VST3 class ID (32 hex digits) and optional SHA-256 fingerprint.",
+                PluginFormat::Clap => "Expected an instance ID, nonblank CLAP ID (up to 256 UTF-8 bytes without control characters) and optional SHA-256 fingerprint.",
+            }.into());
         }
         Ok(Self {
             instance_id,
-            class_id: class_id.to_ascii_uppercase(),
+            format,
+            class_id: match format {
+                PluginFormat::Vst3 => class_id.to_ascii_uppercase(),
+                PluginFormat::Clap => class_id.to_owned(),
+            },
             fingerprint: fingerprint.map(str::to_ascii_lowercase),
             bypassed,
         })
     }
 
     pub fn plugin_id(&self) -> String {
-        format!("vst3_{}", self.class_id)
+        self.format.plugin_id(&self.class_id)
     }
 }
 
@@ -65,6 +115,8 @@ pub struct PluginCatalog {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PluginModule {
+    #[serde(default)]
+    pub format: PluginFormat,
     pub id: String,
     pub path: String,
     pub fingerprint: Option<String>,

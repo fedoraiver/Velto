@@ -171,6 +171,7 @@ impl Chain {
                     && slot.device.as_ref().is_some_and(|v| {
                         !v.bypassed
                             && v.instance_id == d.instance
+                            && v.format == crate::model::plugins::PluginFormat::Vst3
                             && v.class_id == d.class_id
                             && v.fingerprint.as_ref() == Some(&d.fingerprint)
                     })
@@ -514,6 +515,9 @@ impl Hosts {
         for position in start..end {
             let slot = &track.inserts[position];
             let d = slot.device.as_ref().unwrap();
+            if d.format != crate::model::plugins::PluginFormat::Vst3 {
+                return Err("CLAP execution is unavailable.".into());
+            }
             let hash = d
                 .fingerprint
                 .as_ref()
@@ -524,6 +528,7 @@ impl Hosts {
                 .iter()
                 .find(|m| {
                     m.error.is_none()
+                        && m.format == d.format
                         && m.fingerprint.as_ref() == Some(hash)
                         && m.classes.iter().any(|c| c.cid == d.class_id)
                 })

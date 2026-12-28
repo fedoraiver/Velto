@@ -6,9 +6,9 @@ Moving a clip, editing a plugin and changing track gain share one undo order acr
 
 ## Devices in the Inspector
 
-Select a track, then open **Inspector → Plug-in devices → Add plug-in**. Choose a processor from **Settings → Plug-ins** discovery results, enter a 32-digit hexadecimal class ID for an offline placeholder, or place an existing state with a known class. Opening the list never starts discovery, scans a module, loads code or opens an editor. [Native execution](plugin-host.md) and editor access require separate approval. Only a running host sets `load_authorized` for its instances.
+Select a track, then open **Inspector → Plug-in devices → Add plug-in**. Choose a processor from **Settings → Plug-ins** discovery results, select a format and enter its processor ID for an offline placeholder, or place an existing state with a known class. Opening the list never starts discovery, scans a module, loads code or opens an editor. [Native execution](plugin-host.md) and editor access require separate approval. Only a running host sets `load_authorized` for its instances.
 
-The following top-level line places instance `fx` in insert `input` on track `keys`. Declare `insert input 0` inside that track. The last two fields are the module SHA-256 fingerprint (or `-` for unpinned) and `on` or `bypass`. A separate optional `plugin_state` with the same instance ID stores the two streams. A new device without a snapshot has no state version yet.
+The following top-level line places instance `fx` in insert `input` on track `keys`. Declare `insert input 0` inside that track. The last two fields are the module SHA-256 fingerprint (or `-` for unpinned) and `on` or `bypass`. A separate optional `plugin_state` with the same instance ID references the state streams. A new device without a snapshot has no state version yet.
 
 ```text
 plugin_device fx keys input vst3 0123456789ABCDEF0123456789ABCDEF - on
@@ -20,7 +20,7 @@ Call `list_plugin_devices` to get `project_id`, `revision`, ordered `devices`, `
 {"op":"edit_plugin_device","revision":42,"action":"add","track":"keys","new_instance":"fx","class_id":"0123456789ABCDEF0123456789ABCDEF"}
 ```
 
-- `add` takes a track, class ID and optional fingerprint. `place` also takes the existing unplaced `instance`. Use the class and fingerprint of any bound adapter. New VST3 streams use `vst3_<uppercase class ID>` as the plugin ID.
+- `add` takes a track, class ID and optional fingerprint. `place` also takes the existing unplaced `instance`. Use the class and fingerprint of any bound adapter. For `add`, `place` and `replace`, `format` defaults to `vst3`. Pass `"format":"clap"` and the exact `cid` as `class_id` for CLAP. The project writes, for example, `plugin_device fx keys input clap "org.example.Echo" - on`. The state key is `clap_` followed by the lowercase SHA-256 digest of the exact UTF-8 ID. Version 1 uses the component stream alone. New VST3 streams use `vst3_<uppercase class ID>` as the plugin ID.
 - `move` takes a destination track or zero-based position among all inserts. Omitting the position appends the device. Incoming sidechains follow it, including when a slot ID collides. A routing cycle fails the whole edit. Disconnect incoming sidechains before `delete`. Disconnect auxiliary output sends before deleting a device or moving it to another track. A reorder on the original track preserves the taps.
 - `copy` shares the immutable bytes, including unknown formats. `replace` keeps the insert and routes and starts a new instance with the supplied class. For `add`, `copy` or `replace`, supply a fresh `new_instance` or read the generated `instance_id` from the result. A copy or replacement never inherits a binding.
 - `bypass` takes a Boolean `bypassed`. **State presets** lists snapshot hashes. Protect one to retain it independently of current users. Use action `preset` with a `preset` resource ID to recall both streams. For a device with state, the plugin ID and state format version must match. For an initial snapshot on `add` or `replace`, the plugin ID must match the class.

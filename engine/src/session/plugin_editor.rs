@@ -30,7 +30,8 @@ struct Target {
 
 impl Target {
     fn matches(&self, device: &crate::model::plugins::PluginDevice) -> bool {
-        device.instance_id == self.instance
+        device.format == crate::model::plugins::PluginFormat::Vst3
+            && device.instance_id == self.instance
             && device.class_id.eq_ignore_ascii_case(&self.class_id)
             && device
                 .fingerprint

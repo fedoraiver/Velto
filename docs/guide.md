@@ -123,7 +123,7 @@ Write one command per line. Blank lines, indentation, and `//` comments outside 
 | Clip | Inside a track, write `clip id bar:beat pattern_id [repeat count] [transpose semitones] [uid origin_track:origin_clip]`. The count ranges from 1 to 256 and includes the first play. Transposition ranges from −127 to 127 semitones. The full clip must fit within the project and all transposed pitches must stay within the MIDI range. |
 | Offline plugin state | A top-level `plugin_state instance plugin version component [controller]` preserves [opaque state references](plugin-history.md). Keep the adjacent `.velto-resources` directory with the project. No plugin runs. |
 | Media | Declare `media id "path" [duration_seconds]` or `media id "path" frames count sample_rate` at project level. Inside a track use `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip] [options]`. Forward references are valid. |
-| Offline device | `plugin_device instance track slot vst3 class_id fingerprint on` places a [device](plugin-history.md) on an insert. Use `-` for an unpinned module and `bypass` instead of `on` to bypass it. |
+| Offline device | `plugin_device instance track slot format class_id fingerprint on` places a [device](plugin-history.md) on an insert. Choose `vst3` (32 hex digits) or `clap` (case-sensitive descriptor ID in double quotes). Use `-` for an unpinned module and `bypass` instead of `on` to bypass it. |
 | Media | Declare `media id "path" [duration_seconds]` at project level. Inside a track use `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip]`. Forward references are valid. |
 | End of file | Include at least one track. End the project with `finish`. |
 
@@ -170,14 +170,14 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `unsubscribe_events` | `subscription` | Release a subscription. |
 | `get` | None | Returns `revision`, the event `cursor`, `document`, `status`, `midi_ports`, `settings`, `settings_file`, and `settings_error`. |
 | `get_settings` | None | Returns the current `settings`, the active path in `settings_file`, and any diagnostic in `settings_error`. |
-| `list_plugins` | None | Read [VST3 discovery](plugin-discovery.md) results and job status. |
-| `discover_plugins` | None | Refresh Windows x64 VST3 file metadata and cached results. Default folders require local approval. |
+| `list_plugins` | None | Read [VST3 and CLAP discovery](plugin-discovery.md) results and job status. |
+| `discover_plugins` | None | Refresh Windows x64 VST3 and CLAP file metadata and cached results. Use `--vst3-dir` and `--clap-dir` to limit discovery to explicit folders. Default folders require local approval. |
 | `scan_plugin` | `id, fingerprint` | Request a fresh factory scan of one module. Each scan requires local confirmation. |
 | `list_plugin_devices` | None | List placed offline devices, unplaced snapshots and retained presets. |
 | `list_plugin_hosts` | None | Inspect [VST3 workers](plugin-host.md), startup status, latency in frames, faults and each instance's [gesture history support](plugin-history.md) (`state_history`) and `state_version`. |
 | `control_plugin_host` | `revision`, `instance`, `action` | Local GUI or CLI only. Use `start` (optionally `isolated: true`), `stop` (optionally guarded by `generation`) or `restart` with a failed `generation`. Each launch requires fresh local confirmation. |
 | `control_plugin_editor` | `revision, instance, generation, action` | Request `open`, `focus` or `close` for a [native view](plugin-history.md) on an already running host. Opening requires separate local confirmation. Unavailable without a host. |
-| `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, class_id?, fingerprint?, bypassed?, preset?` | [Add, place, move, copy, replace, delete, bypass or recall a preset](plugin-history.md). Use one device edit per transaction. |
+| `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, format?, class_id?, fingerprint?, bypassed?, preset?` | [Add, place, move, copy, replace, delete, bypass or recall a preset](plugin-history.md). Use one device edit per transaction. |
 | `list_audio_devices` | None | Scan device IDs, default rates and supported formats. |
 | `configure_audio` | `settings` | Replace local `settings.audio` preferences. A change stops active streams. |
 | `set_audio_input` | `armed, input?, track?, monitor?` | Arm the selected input on a track, change monitoring or disarm. |

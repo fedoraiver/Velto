@@ -123,7 +123,7 @@ finish
 | 片段 | 在轨道内写 `clip ID 小节:拍 音型ID [repeat 次数] [transpose 半音数] [uid 原轨道ID:原片段ID]`。次数为 1–256，包含首次播放。移调为 −127 至 127 半音。片段不能超过工程末尾，移调后音高必须仍在 MIDI 范围内。 |
 | 离线插件状态 | 顶层命令 `plugin_state instance plugin version component [controller]` 保存[不透明状态引用](plugin-history.zh.md)。移动工程时请保留同级的 `.velto-resources` 目录。引擎不会运行插件。 |
 | 媒体素材 | 在工程顶层声明 `media id "path" [duration_seconds]` 或 `media id "path" frames count sample_rate`，在轨道内写 `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip] [options]`。可先引用后声明。 |
-| 离线设备 | `plugin_device instance track slot vst3 class_id fingerprint on` 在插入位上放置[设备](plugin-history.zh.md)。指纹填 `-` 表示不固定模块，将 `on` 换为 `bypass` 可旁通设备。 |
+| 离线设备 | `plugin_device instance track slot format class_id fingerprint on` 在插入位上放置[设备](plugin-history.zh.md)。格式选择 `vst3`（32 位十六进制数）或 `clap`（区分大小写的描述符 ID，用双引号括起）。指纹填 `-` 表示不固定模块，将 `on` 换为 `bypass` 可旁通设备。 |
 | 媒体素材 | 在工程顶层声明 `media id "path" [duration_seconds]`，在轨道内写 `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip]`。可先引用后声明。 |
 | 文件尾 | 至少有一条轨道。最后一条命令为 `finish`。 |
 
@@ -170,14 +170,14 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `unsubscribe_events` | `subscription` | 取消订阅。 |
 | `get` | 无 | `revision`、事件游标 `cursor`、`document`、`status`、`midi_ports`、`settings`、`settings_file` 和 `settings_error` |
 | `get_settings` | 无 | 读取本机配置 `settings`、实际路径 `settings_file` 和诊断 `settings_error` |
-| `list_plugins` | 无 | 读取 [VST3 插件查找](plugin-discovery.zh.md)结果和任务状态 |
-| `discover_plugins` | 无 | 刷新 Windows x64 VST3 文件元数据和缓存结果。访问默认目录需要在本机授权 |
+| `list_plugins` | 无 | 读取 [VST3 和 CLAP 插件查找](plugin-discovery.zh.md)结果和任务状态 |
+| `discover_plugins` | 无 | 刷新 Windows x64 VST3 和 CLAP 文件元数据和缓存结果。使用 `--vst3-dir` 和 `--clap-dir` 可将查找范围限制在显式指定的目录。访问默认目录需要在本机授权 |
 | `scan_plugin` | `id, fingerprint` | 请求重新枚举单个模块的工厂。每次扫描都需要在本机确认 |
 | `list_plugin_devices` | 无 | 列出已放置的离线设备、未放置的快照和保留的预设。 |
 | `list_plugin_hosts` | 无 | 查看 [VST3 工作进程](plugin-host.zh.md)、启动状态、以帧计的延迟、故障及各实例的[手势历史支持情况](plugin-history.zh.md)（`state_history`）和 `state_version`。 |
 | `control_plugin_host` | `revision`、`instance`、`action` | 仅限本机 GUI 或 CLI。用 `start` 启动（可选 `isolated: true`）、`stop` 停止（可选 `generation` 核对代次），或用 `restart` 加上故障代次 `generation` 重新启动。每次启动都需重新在本机确认。 |
 | `control_plugin_editor` | `revision, instance, generation, action` | 对已运行宿主的[原生窗口](plugin-history.zh.md)请求 `open`、`focus` 或 `close`。打开窗口需在本机单独确认。没有宿主时不可用。 |
-| `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, class_id?, fingerprint?, bypassed?, preset?` | [添加、放置、移动、复制、替换、删除、旁通设备或调用预设](plugin-history.zh.md)。每个事务仅包含一项设备编辑。 |
+| `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, format?, class_id?, fingerprint?, bypassed?, preset?` | [添加、放置、移动、复制、替换、删除、旁通设备或调用预设](plugin-history.zh.md)。每个事务仅包含一项设备编辑。 |
 | `list_audio_devices` | 无 | 扫描设备 ID、默认采样率和支持的格式 |
 | `configure_audio` | `settings` | 替换本地偏好 `settings.audio`。更改会停止活动的流 |
 | `set_audio_input` | `armed, input?, track?, monitor?` | 为音轨准备所选输入、更改监听或解除准备 |

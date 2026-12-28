@@ -376,11 +376,11 @@ pub enum Command {
         limit: Option<usize>,
     },
     #[schemars(
-        description = "Read the local VST3 discovery job and processor catalog without accessing plug-in files. Poll until busy is false."
+        description = "Read the local VST3 and CLAP discovery job and processor catalog without accessing plug-in files. Poll until busy is false."
     )]
     ListPlugins {},
     #[schemars(
-        description = "List ordered offline VST3 devices and unplaced states with preset and preset_version, plus retained preset resource rows with current users, slot references and protection. Never scans, grants access or runs plugin code."
+        description = "List ordered offline VST3 and CLAP devices and unplaced states with preset and preset_version, plus retained preset resource rows with current users, slot references and protection. Never scans, grants access or runs plugin code."
     )]
     ListPluginDevices {},
     #[schemars(
@@ -413,15 +413,15 @@ pub enum Command {
         action: PluginEditorAction,
     },
     #[schemars(
-        description = "Edit one offline VST3 device in a single undo step. Add a class on a track, place an unplaced state, move, copy, replace, delete, bypass or recall a preset. No loading or GUI approval. Use a separate transaction for this operation."
+        description = "Edit one offline VST3 or CLAP device in a single undo step. Add a class on a track, place an unplaced state, move, copy, replace, delete, bypass or recall a preset. No loading or GUI approval. Use a separate transaction for this operation."
     )]
     EditPluginDevice(PluginDeviceEdit),
     #[schemars(
-        description = "Refresh Windows x64 VST3 metadata and unchanged cache entries asynchronously. Never loads code. Default folders require local user consent."
+        description = "Refresh Windows x64 VST3 and CLAP metadata and unchanged cache entries asynchronously. Never loads code. Default folders require local user consent."
     )]
     DiscoverPlugins {},
     #[schemars(
-        description = "Request a fresh isolated factory scan for one discovered VST3 module. Requires one-time approval from the local user. Poll list_plugins for results."
+        description = "Request a fresh isolated factory scan for one discovered VST3 or CLAP module. Requires one-time approval from the local user. Poll list_plugins for results."
     )]
     ScanPlugin {
         #[schemars(description = "Module ID from list_plugins.")]
@@ -995,7 +995,13 @@ pub struct PluginDeviceEdit {
     pub track: Option<String>,
     #[schemars(description = "Zero-based destination among all inserts. Defaults to the end.")]
     pub position: Option<usize>,
-    #[schemars(description = "VST3 processor class ID for add, place or replace (32 hex digits).")]
+    #[schemars(
+        description = "Processor format for add, place or replace. Defaults to vst3. Pass clap for a CLAP descriptor."
+    )]
+    pub format: Option<crate::model::plugins::PluginFormat>,
+    #[schemars(
+        description = "Processor ID for add, place or replace. Use the 32-digit hexadecimal VST3 class ID or exact case-sensitive CLAP descriptor ID from list_plugins."
+    )]
     pub class_id: Option<String>,
     #[schemars(
         description = "Optional SHA-256 module fingerprint for add, place or replace. An unpinned device remains offline."

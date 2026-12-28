@@ -353,7 +353,9 @@ export interface SendRoute {
   gain_db: number;
 }
 
+export type PluginFormat = "vst3" | "clap";
 export interface PluginDevice {
+  format: PluginFormat;
   instance_id: string;
   class_id: string;
   fingerprint: string | null;
@@ -649,7 +651,7 @@ type RoutingEdit = { op: "edit_routing"; track: string } & (
     | { action: "update"; id: string }
   ))
 );
-type Processor = { class_id: string; fingerprint?: string };
+type Processor = { format?: PluginFormat; class_id: string; fingerprint?: string };
 type DevicePlacement = { track: string; position?: number };
 interface EditorStatus {
   editor_open: boolean; editor_focused: boolean; text_input: boolean;
@@ -679,13 +681,13 @@ export interface PluginDevices {
   revision: number;
   editors: Record<string, EditorStatus & { generation: number; pending: boolean; error: string | null }>;
   devices: (PluginDevice & {
-    track: string; slot: string; position: number; format: "vst3"; plugin_id: string;
+    track: string; slot: string; position: number; plugin_id: string;
     state_version: number | null; preset: string | null; preset_version: string | null; bound: boolean;
     status: "unknown" | "missing" | "unauthorized" | "unpinned" | "fingerprint_mismatch";
     load_authorized: boolean; gui_authorized: boolean;
   })[];
   unplaced: {
-    instance_id: string; plugin_id: string; state_version: number; bound: boolean;
+    format: PluginFormat; instance_id: string; plugin_id: string; state_version: number; bound: boolean;
     preset: string; preset_version: string;
     class_id: string | null; fingerprint: string | null;
   }[];

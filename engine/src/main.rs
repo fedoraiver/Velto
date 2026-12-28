@@ -168,7 +168,7 @@ fn run() -> Result<(), String> {
     }
     #[cfg(all(windows, target_arch = "x86_64"))]
     if args.len() == 1
-        && env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--vst3-probe"))
+        && env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--plugin-probe"))
     {
         return plugins::probe_child();
     }
@@ -179,12 +179,12 @@ fn run() -> Result<(), String> {
     let mut desktop = false;
     let mut allow_audio_input = false;
     let mut allow_audio_recording = false;
-    let mut vst3_dirs = Vec::new();
+    let mut plugin_dirs = Vec::new();
     let mut media_dirs = Vec::new();
     let mut adapter_fixtures = Vec::new();
     let mut adapter_plans = Vec::new();
     let mut midi_ports = vec![];
-    const USAGE: &str = "velto-engine <project.velto> [--desktop] [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--media-dir directory]... [--vst3-dir directory]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256 [--adapter-editor instance]]...\nvelto-engine --list-midi-ports";
+    const USAGE: &str = "velto-engine <project.velto> [--desktop] [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--media-dir directory]... [--vst3-dir directory]... [--clap-dir directory]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256 [--adapter-editor instance]]...\nvelto-engine --list-midi-ports";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -222,8 +222,18 @@ fn run() -> Result<(), String> {
             }
             "--allow-midi" => midi_ports.push(args.next().ok_or(USAGE)?),
             "--media-dir" => media_dirs.push(PathBuf::from(args.next().ok_or(USAGE)?)),
-            "--vst3-dir" => vst3_dirs
-                .push(std::path::absolute(args.next().ok_or(USAGE)?).map_err(|e| e.to_string())?),
+            "--vst3-dir" | "--clap-dir" => {
+                use model::plugins::PluginFormat;
+                let format = if arg == "--clap-dir" {
+                    PluginFormat::Clap
+                } else {
+                    PluginFormat::Vst3
+                };
+                plugin_dirs.push((
+                    std::path::absolute(args.next().ok_or(USAGE)?).map_err(|e| e.to_string())?,
+                    format,
+                ));
+            }
             "--allow-audio-input" => allow_audio_input = true,
             "--allow-audio-recording" => allow_audio_recording = true,
             "--settings" => config = PathBuf::from(args.next().ok_or(USAGE)?),
@@ -257,7 +267,7 @@ fn run() -> Result<(), String> {
     let mut session = session::Session::open(path, config);
     session.allow_midi_ports(midi_ports)?;
     session.allow_media_dirs(media_dirs)?;
-    session.discovery.set_roots(vst3_dirs);
+    session.discovery.set_roots(plugin_dirs);
     session.allow_audio_input(allow_audio_input || allow_audio_recording);
     session.allow_audio_recording(allow_audio_recording);
     for (store, result) in adapter_fixtures {

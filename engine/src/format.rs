@@ -659,19 +659,27 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
             Some("plugin_device") => {
                 let id = r.id()?;
                 let slot = (r.id()?, r.id()?);
-                if r.word("plugin format")? != "vst3" {
-                    return Err("Expected vst3.".into());
-                }
-                let class = r.word("processor class ID")?;
+                use crate::model::plugins::PluginFormat;
+                let format = match r.word("plugin format")? {
+                    "vst3" => PluginFormat::Vst3,
+                    "clap" => PluginFormat::Clap,
+                    _ => return Err("Expected vst3 or clap.".into()),
+                };
+                let class = if format == PluginFormat::Clap && r.rest.starts_with('"') {
+                    r.text()?
+                } else {
+                    r.word("processor class ID")?.to_owned()
+                };
                 let hash = r.word("module fingerprint or -")?;
                 let bypassed = match r.word("bypass")? {
                     "on" => false,
                     "bypass" => true,
                     _ => return Err("Expected on or bypass.".into()),
                 };
-                let device = crate::model::plugins::PluginDevice::vst3(
+                let device = crate::model::plugins::PluginDevice::new(
+                    format,
                     id.clone(),
-                    class,
+                    &class,
                     (hash != "-").then_some(hash),
                     bypassed,
                 )?;
@@ -860,8 +868,15 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
         for slot in &mut track.inserts {
             if let Some((line, device)) = devices.remove(&(track.id.clone(), slot.id.clone())) {
                 if let Some(state) = states.get(&device.instance_id)
-                    && state.plugin.starts_with("vst3_")
-                    && state.plugin != device.plugin_id()
+                    && (if device.format == crate::model::plugins::PluginFormat::Clap {
+                        state.plugin != device.plugin_id()
+                            || state.controller.is_some()
+                            || state.version != 1
+                    } else {
+                        state.plugin.starts_with("clap_")
+                            || (state.plugin.starts_with("vst3_")
+                                && state.plugin != device.plugin_id())
+                    })
                 {
                     r.at = line;
                     return Err("Plugin state belongs to another processor class.".into());

@@ -50,7 +50,13 @@ fn static_files_packages_legacy_metadata_and_per_module_failures() {
     fs::write(b.join("moduleinfo.json"), metadata("Legacy")).unwrap();
     fs::write(c.join("moduleinfo.json"), "{").unwrap();
     let cache = Cache(dir.path().join("cache"));
-    let catalog = discovery::discover(&[root.clone(), root.join("nested")], &cache);
+    let catalog = discovery::discover(
+        &[
+            (root.clone(), PluginFormat::Vst3),
+            (root.join("nested"), PluginFormat::Vst3),
+        ],
+        &cache,
+    );
     assert_eq!(catalog.modules.len(), 7);
     let find = |name: &str| {
         catalog
@@ -106,7 +112,7 @@ fn cache_cannot_select_a_path_or_authorize_replaced_deleted_or_volatile_code() {
     let path = root.join("Fixture.vst3");
     stub(&path);
     let cache = Cache(dir.path().join("cache"));
-    let read = || discovery::discover(std::slice::from_ref(&root), &cache).modules;
+    let read = || discovery::discover(&[(root.clone(), PluginFormat::Vst3)], &cache).modules;
     let mut m = read().pop().unwrap();
     let hash = m.fingerprint.clone().unwrap();
     scan_one(&mut m, &cache, hash.clone(), |_, _| Err("Timed out".into())).unwrap();
@@ -164,7 +170,7 @@ fn only_local_confirmation_can_authorize_native_scans_even_after_cache_hits() {
         assert_eq!(m.start(None, client, &settings).unwrap_err().0, "denied");
     }
     stub(&root.join("Mock.vst3"));
-    m.set_roots(vec![root]);
+    m.set_roots(vec![(root, PluginFormat::Vst3)]);
     assert_eq!(m.start(None, "cli", &settings).unwrap()["busy"], true);
     assert_eq!(m.start(None, "cli", &settings).unwrap_err().0, "busy");
     finish(&mut m);
@@ -224,7 +230,7 @@ fn isolated_mock_factory_enumerates_processors_and_survives_crash_and_timeout() 
     fs::copy(&dll, contents.join("x86_64-win/Good.vst3")).unwrap();
     let settings = SettingsStore::open(dir.path().join("settings.json"));
     let mut m = Manager::default();
-    m.set_roots(vec![root]);
+    m.set_roots(vec![(root, PluginFormat::Vst3)]);
     m.start(None, "cli", &settings).unwrap();
     finish(&mut m);
     let module = |m: &Manager, name: &str| {
@@ -330,7 +336,7 @@ fn discovery_keeps_the_project_redo_step_and_never_restores_trust() {
     stub(&root.join("Mock.vst3"));
     fs::write(&project, include_str!("../../../examples/Sketch.velto")).unwrap();
     let mut s = Session::open(project, dir.path().join("settings.json"));
-    s.discovery.set_roots(vec![root]);
+    s.discovery.set_roots(vec![(root, PluginFormat::Vst3)]);
     let call = |s: &mut Session, req: Value| -> Value {
         serde_json::from_str(&s.dispatch_from(1, serde_json::from_value(req).unwrap(), "mcp"))
             .unwrap()
@@ -377,10 +383,17 @@ fn discovery_keeps_the_project_redo_step_and_never_restores_trust() {
 fn offline_device_status_never_grants_load_or_editor_permission() {
     let mut manager = Manager::default();
     let hash = "a".repeat(64);
-    assert_eq!(manager.processor_status(CID, Some(&hash)), "unknown");
+    assert_eq!(
+        manager.processor_status(PluginFormat::Vst3, CID, Some(&hash)),
+        "unknown"
+    );
     manager.catalog.discovered = true;
-    assert_eq!(manager.processor_status(CID, Some(&hash)), "missing");
+    assert_eq!(
+        manager.processor_status(PluginFormat::Vst3, CID, Some(&hash)),
+        "missing"
+    );
     manager.catalog.modules.push(PluginModule {
+        format: crate::model::plugins::PluginFormat::Vst3,
         id: "test".into(),
         path: String::new(),
         fingerprint: Some(hash.clone()),
@@ -393,11 +406,135 @@ fn offline_device_status_never_grants_load_or_editor_permission() {
         duplicates: Vec::new(),
         error: None,
     });
-    assert_eq!(manager.processor_status(CID, None), "unpinned");
     assert_eq!(
-        manager.processor_status(CID, Some(&"b".repeat(64))),
+        manager.processor_status(PluginFormat::Vst3, CID, None),
+        "unpinned"
+    );
+    assert_eq!(
+        manager.processor_status(PluginFormat::Vst3, CID, Some(&"b".repeat(64))),
         "fingerprint_mismatch"
     );
-    assert_eq!(manager.processor_status(CID, Some(&hash)), "unauthorized");
+    assert_eq!(
+        manager.processor_status(PluginFormat::Vst3, CID, Some(&hash)),
+        "unauthorized"
+    );
     assert!(manager.job.is_none());
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn isolated_clap_factory_preserves_ids_roots_and_native_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("modules");
+    let content = package(&root, "A.vst3");
+    fs::write(content.join("moduleinfo.json"), metadata("VST3")).unwrap();
+    let dll = root.join("Mock.CLAP");
+    assert!(
+        std::process::Command::new("rustc")
+            .args(["--edition=2024", "--crate-type=cdylib", "-Cdebuginfo=0"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugins/fixtures/clap.rs"))
+            .arg("-o")
+            .arg(&dll)
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let settings = SettingsStore::open(dir.path().join("settings.json"));
+    let mut m = Manager::default();
+    m.set_roots(vec![(root.clone(), PluginFormat::Vst3)]);
+    m.start(None, "mcp", &settings).unwrap();
+    finish(&mut m);
+    assert_eq!(m.catalog.modules.len(), 1);
+    m.set_roots(vec![(root.clone(), PluginFormat::Clap)]);
+    m.start(None, "mcp", &settings).unwrap();
+    finish(&mut m);
+    assert_eq!(m.catalog.modules.len(), 1);
+    let module = &m.catalog.modules[0];
+    assert!(module.classes.is_empty());
+    assert_eq!(module.format, PluginFormat::Clap);
+    let hash = module.fingerprint.clone().unwrap();
+    let id = module.id.clone();
+    let request = Some((id.clone(), hash.clone()));
+    assert_eq!(
+        m.start(request.clone(), "mcp", &settings).unwrap_err().0,
+        "denied"
+    );
+    m.start_with(request.clone(), "cli", &settings, |_, m| {
+        m.unwrap().format == PluginFormat::Clap
+    })
+    .unwrap();
+    finish(&mut m);
+    assert_eq!(m.catalog.modules[0].error, None);
+    assert!(!m.matches_processor(&id, &hash, CID));
+    m.set_roots(vec![
+        (root.clone(), PluginFormat::Vst3),
+        (root, PluginFormat::Clap),
+    ]);
+    m.start(None, "mcp", &settings).unwrap();
+    finish(&mut m);
+    let view = m.list();
+    let modules = view["modules"].as_array().unwrap();
+    assert_eq!(modules.len(), 2);
+    assert_eq!(modules[0]["classes"][0]["cid"], CID);
+    assert_eq!(modules[1]["format"], "clap");
+    assert_eq!(modules[1]["source"], "cache");
+    assert_eq!(modules[1]["classes"][0]["cid"], "org.example.Test");
+    assert_eq!(modules[1]["classes"][1]["cid"], "org.example.test");
+    assert_eq!(modules[1]["classes"][2]["cid"], CID);
+    assert_eq!(
+        m.processor_status(PluginFormat::Clap, "org.example.TEST", Some(&hash)),
+        "missing"
+    );
+    assert_eq!(m.start(request, "mcp", &settings).unwrap_err().0, "denied");
+}
+
+#[test]
+fn clap_device_roundtrip_preserves_identity_comments_and_shared_history() {
+    use crate::session::Session;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty.velto");
+    let id = r#"org.example//Test "A" \Beta"#;
+    let source = "velto 1\r\ntitle \"Silent\"\r\ntempo 120\r\nmeter 4/4\r\nbars 1\r\ntrack keys \"Keys\"\r\ninsert s 0\r\nend\r\nfinish\r\n";
+    fs::write(&path, source).unwrap();
+    let mut s = Session::open(path.clone(), dir.path().join("settings.json"));
+    let mut call = |req: Value| -> Value {
+        serde_json::from_str(&s.dispatch_from(1, serde_json::from_value(req).unwrap(), "mcp"))
+            .unwrap()
+    };
+    let rev = call(json!({"op":"get"}))["result"]["revision"].clone();
+    let add = json!({"op":"edit_plugin_device","revision":rev,"track":"keys","action":"add","new_instance":"fx","format":"clap","class_id":id,"fingerprint":"a".repeat(64)});
+    let reply = call(add.clone());
+    assert_eq!(reply["ok"], true, "{reply}");
+    let first = fs::read_to_string(&path).unwrap();
+    let list = call(json!({"op":"list_plugin_devices"}));
+    let d = &list["result"]["devices"][0];
+    assert_eq!(d["format"], "clap");
+    assert_eq!(d["class_id"], id);
+    assert_eq!(d["plugin_id"], PluginFormat::Clap.plugin_id(id));
+    assert_ne!(
+        d["plugin_id"],
+        PluginFormat::Clap.plugin_id(&id.to_lowercase())
+    );
+    assert_eq!(d["load_authorized"], false);
+    assert_eq!(call(add)["code"], "conflict");
+    let undo = call(json!({"op":"undo","revision":reply["result"]["revision"]}));
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    let redo = call(json!({"op":"redo","revision":undo["result"]["revision"]}));
+    assert_eq!(redo["ok"], true);
+    assert_eq!(fs::read_to_string(&path).unwrap(), first);
+    drop(s);
+    fs::write(&path, first.replace(" on\r\n", " on // keep\r\n")).unwrap();
+    let mut reopened = Session::open(path.clone(), dir.path().join("other.json"));
+    let cmd = |req| serde_json::from_value(req).unwrap();
+    let read: Value =
+        serde_json::from_str(&reopened.dispatch_from(1, cmd(json!({"op":"get"})), "mcp")).unwrap();
+    let reply:Value=serde_json::from_str(&reopened.dispatch_from(1,cmd(json!({"op":"edit_plugin_device","revision":read["result"]["revision"],"action":"bypass","instance":"fx","bypassed":true})),"mcp")).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        first.replace(" on\r\n", " bypass // keep\r\n")
+    );
+    assert!(crate::format::parse(&first.replace(" clap ", " vst3 ")).is_err());
+    assert!(crate::format::parse(&first.replace("finish","curve_source a 1\ncurve_point a b 0 0 linear\ncurve_instance lane a 0 1 plugin:fx:vst3_42 x 0 1\nfinish")).is_err());
 }

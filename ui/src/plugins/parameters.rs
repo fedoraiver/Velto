@@ -318,8 +318,11 @@ impl Editor {
                 .address
                 .strip_prefix("plugin:")
                 .and_then(|s| s.split_once(':'))
-            && p.plugin_devices()
-                .any(|(_, _, _, d)| d.instance_id == id && d.class_id == binding.class_id)
+            && p.plugin_devices().any(|(_, _, _, d)| {
+                d.instance_id == id
+                    && d.format == velto_protocol::plugins::PluginFormat::Vst3
+                    && d.class_id == binding.class_id
+            })
             && let Some(field) = self
                 .page(id)
                 .rows

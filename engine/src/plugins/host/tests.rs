@@ -127,6 +127,7 @@ finish"
     let mut manager = Manager::default();
     manager.catalog.discovered = true;
     manager.catalog.modules.push(PluginModule {
+        format: crate::model::plugins::PluginFormat::Vst3,
         id: "module".into(),
         path: "fixture".into(),
         fingerprint: Some(hash),
