@@ -32,6 +32,7 @@ fn settings_preserve_empty_lists_and_migrate_only_missing_rows() {
 // native window, rendering backend, live session or audio device.
 fn clicks(studio: &mut Studio, target: Target, objects: &[&str]) -> Vec<(bool, Option<Action>)> {
     let ctx = Context::default();
+    let (doc, _) = crate::arrangement::tests::document();
     let view = json!({"window":"detached:arrangement","panel":"arrangement","revision":3,
         "windowFocus":true,"textInputFocus":false,"terminalFocus":false,"tool":"select"});
     studio.views = vec![view.clone()];
@@ -65,7 +66,7 @@ fn clicks(studio: &mut Studio, target: Target, objects: &[&str]) -> Vec<(bool, O
                 json!({"clip_uid":object,"track":"keys"}),
             );
             let mut action = None;
-            studio.finish_mouse(&ctx, &mut action, None);
+            studio.finish_mouse(&ctx, &doc, &mut action, None);
             if pressed == Some(false) {
                 results.push((local, action));
             }
@@ -103,12 +104,44 @@ fn double_click_requires_the_same_object_and_honors_disabled_rows() {
 }
 
 #[test]
+fn single_click_edit_uses_the_hit_placement_and_leaves_session_selection_alone() {
+    let mut studio = Studio::default();
+    studio.state.track = Some("other".into());
+    studio.views.push(json!({"window":"main","revision":3}));
+    let (doc, _) = crate::arrangement::tests::document();
+    let ctx = Context::default();
+    let run = Invocation {
+        window: "main".into(),
+        target: Target::MidiClip,
+        binding: Binding {
+            command: Action::DeleteClip.id().into(),
+            ..Default::default()
+        },
+        object: json!({"track":"keys","clip":"a","clip_uid":"test-clip"}),
+    };
+    let id = state(&ctx);
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Window>(id).queued = Some(run));
+    let request = studio.finish_mouse(&ctx, &doc, &mut None, None).unwrap();
+    assert_eq!(
+        request,
+        json!({"op":"edit_clip","revision":3,"action":"delete","track":"keys","clip":"a"})
+    );
+    assert_eq!(studio.state.track.as_deref(), Some("other"));
+}
+
+#[test]
 fn opening_a_detached_editor_focuses_it_without_docking_or_duplicating_it() {
     let mut studio = Studio::default();
     let (doc, _) = crate::arrangement::tests::document();
     let ctx = Context::default();
+    ctx.set_embed_viewports(false);
     studio.desktop.workspace.apply(Op::Detach(Panel::Piano));
     let output = ctx.run_ui(RawInput::default(), |ui| {
+        ui.ctx().show_viewport_deferred(
+            Panel::Piano.viewport(),
+            egui::ViewportBuilder::default(),
+            |_, _| {},
+        );
         assert!(studio.execute(Action::Piano, &doc, ui.ctx()).is_none());
     });
     assert_eq!(studio.focus, Some(Panel::Piano));

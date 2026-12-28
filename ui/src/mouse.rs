@@ -15,7 +15,7 @@ use crate::{
 };
 use egui::{Context, Id, PointerButton, Response};
 use serde_json::{Value, json};
-use std::hash::Hash;
+use std::{fmt::Debug, hash::Hash};
 use velto_protocol::mouse::{self, Gesture, Modifiers};
 
 #[derive(Clone)]
@@ -140,14 +140,14 @@ pub(crate) fn dispatch(response: &Response, target: Target) -> bool {
     dispatch_at(response, target, ())
 }
 
-pub(crate) fn dispatch_at(response: &Response, target: Target, object: impl Hash) -> bool {
+pub(crate) fn dispatch_at(response: &Response, target: Target, object: impl Hash + Debug) -> bool {
     hit(response, target, object, Value::Null)
 }
 
 pub(crate) fn hit(
     response: &Response,
     target: Target,
-    object: impl Hash,
+    object: impl Hash + Debug,
     mut mouse: Value,
 ) -> bool {
     if !response.enabled()
@@ -203,6 +203,7 @@ impl Studio {
     pub(crate) fn finish_mouse(
         &mut self,
         ctx: &Context,
+        doc: &crate::Document,
         action: &mut Option<Action>,
         request: Option<Value>,
     ) -> Option<Value> {
@@ -231,6 +232,29 @@ impl Studio {
                 if let Some(local) =
                     actions::resolve(&run.binding.command).filter(|&a| a != Action::TapTempo)
                 {
+                    // A rebound single click may arrive before the engine has selected
+                    // this placement. Never apply an edit to the previously focused clip.
+                    if matches!(
+                        run.target,
+                        Target::MidiClip
+                            | Target::MediaClip
+                            | Target::EmptyLane
+                            | Target::TrackName
+                    ) && matches!(
+                        local,
+                        Action::Delete
+                            | Action::DeleteClip
+                            | Action::Duplicate
+                            | Action::Up
+                            | Action::Down
+                            | Action::Quantize
+                            | Action::AddClip
+                    ) {
+                        let mut target = self.state.clone();
+                        target.track = view["mouse"]["track"].as_str().map(str::to_owned);
+                        target.clip = view["mouse"]["clip"].as_str().map(str::to_owned);
+                        return self.execute_at(local, doc, ctx, Some(&target));
+                    }
                     *action = Some(local);
                 } else {
                     let args = arguments(&self.extensions, &run.binding)?;

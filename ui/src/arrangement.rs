@@ -375,20 +375,26 @@ impl Canvas {
             let create = if !g.drag && g.commit && self.tool == Tool::Select {
                 use crate::mouse::{Target, hit};
                 match target {
-                    Hit::Clip(_, clip, _) => {
+                    Hit::Clip(track, clip, _) => {
                         let kind = if clip.media.is_some() {
                             Target::MediaClip
                         } else {
                             Target::MidiClip
                         };
-                        hit(&t.response, kind, &clip.uid, self.mouse.clone());
+                        hit(
+                            &t.response,
+                            kind,
+                            &clip.uid,
+                            json!({"track":track.id, "clip":clip.id, "clip_uid":clip.uid,
+                                "beat":t.beat(g.origin.x)}),
+                        );
                         false
                     }
                     Hit::Space(track) => hit(
                         &t.response,
                         Target::EmptyLane,
                         &track.id,
-                        self.mouse.clone(),
+                        json!({"track":track.id,"beat":t.beat(g.origin.x)}),
                     ),
                     _ => false,
                 }

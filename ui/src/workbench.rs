@@ -174,7 +174,16 @@ impl Studio {
         doc: &Document,
         ctx: &Context,
     ) -> Option<Value> {
-        let s = &self.state;
+        self.execute_at(action, doc, ctx, None)
+    }
+    pub(super) fn execute_at(
+        &mut self,
+        action: Action,
+        doc: &Document,
+        ctx: &Context,
+        target: Option<&Status>,
+    ) -> Option<Value> {
+        let s = target.unwrap_or(&self.state);
         let rev = doc.revision;
         if action.id().starts_with("curve.") {
             if self.desktop.workspace.disabled.contains(&Panel::Curves) {

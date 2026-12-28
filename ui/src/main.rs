@@ -916,6 +916,6 @@ impl Studio {
                     .inner
             }
         };
-        self.finish_mouse(ui.ctx(), action, request)
+        self.finish_mouse(ui.ctx(), doc, action, request)
     }
 }
