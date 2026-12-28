@@ -6,6 +6,7 @@ mod render;
 use crate::{
     actions::{self, Binding},
     layout::{Op, Panel},
+    music_controls::{Number, Options},
     preferences::Desktop,
     tr,
 };
@@ -39,6 +40,8 @@ struct Control {
     width: u16,
     height: u16,
     color: Option<Color32>,
+    #[serde(default, skip_serializing_if = "Options::is_default")]
+    options: Options,
     kind: Kind,
 }
 
@@ -50,17 +53,12 @@ enum Kind {
         arguments: Value,
     },
     Number(Number),
+    Knob(Number),
     Fader(Number),
+    Meter(Option<String>),
+    Envelope(String),
     Switch(Switch),
     Status(String),
-}
-
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Number {
-    Tempo,
-    MasterGain,
-    Track(String),
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -148,13 +146,18 @@ impl Definition {
         self.controls.push(Control {
             id: self.last_control,
             label: String::new(),
-            width: if matches!(kind, Kind::Fader(_)) {
-                220
-            } else {
-                144
+            width: match kind {
+                Kind::Fader(_) | Kind::Knob(_) | Kind::Meter(_) => 220,
+                Kind::Envelope(_) => 284,
+                _ => 144,
             },
-            height: 32,
+            height: match kind {
+                Kind::Knob(_) => 52,
+                Kind::Envelope(_) => 64,
+                _ => 32,
+            },
             color: None,
+            options: Options::default(),
             kind,
         });
         Some(self.last_control)
@@ -162,14 +165,17 @@ impl Definition {
 }
 
 impl Kind {
-    fn choices() -> [Self; 5] {
+    fn choices() -> [Self; 8] {
         [
             Self::Button {
                 binding: Box::default(),
                 arguments: json!({}),
             },
             Self::Number(Number::Tempo),
+            Self::Knob(Number::MasterGain),
             Self::Fader(Number::MasterGain),
+            Self::Meter(None),
+            Self::Envelope(String::new()),
             Self::Switch(Switch::Metronome),
             Self::Status("track".into()),
         ]
@@ -178,7 +184,10 @@ impl Kind {
         match self {
             Self::Button { .. } => "Button",
             Self::Number(_) => "Number",
+            Self::Knob(_) => "Knob",
             Self::Fader(_) => "Fader",
+            Self::Meter(_) => "Level meter",
+            Self::Envelope(_) => "Envelope",
             Self::Switch(_) => "Switch",
             Self::Status(_) => "Read-only status",
         }
@@ -223,9 +232,13 @@ impl Control {
                     .to_owned()
             }
             Kind::Number(Number::Track(address))
+            | Kind::Knob(Number::Track(address))
             | Kind::Fader(Number::Track(address))
             | Kind::Switch(Switch::Track(address)) => binding_label(address, zh),
-            Kind::Number(p) | Kind::Fader(p) => tr(zh, p.name()),
+            Kind::Number(p) | Kind::Knob(p) | Kind::Fader(p) => tr(zh, p.name()),
+            Kind::Meter(track) => track.clone().unwrap_or_else(|| tr(zh, "Master")),
+            Kind::Envelope(address) if address.is_empty() => tr(zh, "Envelope"),
+            Kind::Envelope(address) => binding_label(address, zh),
             Kind::Switch(p) => tr(zh, p.name()),
             Kind::Status(key) => tr(zh, key),
         }

@@ -1,9 +1,10 @@
 mod automation;
 
 use crate::{
+    music_controls::{Controls, Number, Options as MusicOptions, ShapeKind},
     theme::Theme,
     tr,
-    widgets::{fader, knob, meter, number},
+    widgets::number,
 };
 use egui::*;
 use serde_json::{Value, json};
@@ -74,8 +75,15 @@ pub fn mixer(
     zh: bool,
     t: &Theme,
     sensitivity: f32,
+    options: MusicOptions,
 ) -> Option<Value> {
     let p = doc.project.as_ref()?;
+    let controls = Controls {
+        theme: t,
+        options,
+        sensitivity,
+        zh,
+    };
     let audible = p.audibility();
     let mut out = None;
     let height = ui.available_height();
@@ -88,7 +96,10 @@ pub fn mixer(
                 .chain(std::iter::once(None))
                 .enumerate()
             {
-                ui.push_id((doc.revision, i), |ui| {
+                ui.push_id((&doc.file, doc.revision, track.map(|a| &a.id)), |ui| {
+                    if track.is_some() && doc.error.is_some() {
+                        ui.disable();
+                    }
                     ui.vertical(|ui| {
                         let selected = track.is_some_and(|a| Some(&a.id) == s.track.as_ref());
                         Frame::new()
@@ -97,11 +108,9 @@ pub fn mixer(
                             .stroke(Stroke::new(1., if selected { t.accent } else { t.line }))
                             .show(ui, |ui| {
                                 ui.set_width(t.strip - 16.);
-                                let gain = track.map_or(s.master_gain, |a| a.gain_db);
                                 let peak = track.map_or(s.peaks, |_| {
                                     s.track_peaks.get(i).copied().unwrap_or_default()
                                 });
-                                let mut change = None;
                                 let (r, _) =
                                     ui.allocate_exact_size(vec2(t.strip - 16., 3.), Sense::hover());
                                 ui.painter()
@@ -134,36 +143,58 @@ pub fn mixer(
                                                 out = Some(v);
                                             }
                                         });
-                                        if let Some(v) = knob(ui, track.pan, t, sensitivity) {
-                                            out = Some(update(doc, track, "pan", json!(v)));
-                                        }
+                                        let pan = Number::Track(
+                                            velto_protocol::parameters::Parameter::Pan
+                                                .address(&track.id),
+                                        );
+                                        let label = format!("{} · {}", track.name, tr(zh, "Pan"));
+                                        ui.push_id("pan", |ui| {
+                                            if let Some(reading) = pan.read(doc, s)
+                                                && let Some(v) = controls.edit(
+                                                    ui,
+                                                    ShapeKind::Knob,
+                                                    &label,
+                                                    &reading,
+                                                    vec2(ui.available_width(), 36.),
+                                                )
+                                            {
+                                                out = Some(pan.write(doc, v));
+                                            }
+                                        });
                                     } else {
                                         ui.strong(tr(zh, "Master"));
-                                        ui.add_space(t.font + 40. + t.padding * 2.);
+                                        ui.add_space(
+                                            ui.spacing().interact_size.y + 36. + t.padding * 2.,
+                                        );
                                     }
-                                    let h = (height - 195.).max(86.);
-                                    ui.horizontal(|ui| {
-                                        ui.add_space((t.strip - t.fader - 58.).max(0.) / 2.);
-                                        change = fader(ui, gain, h, t);
-                                        meter(ui, peak, h, t);
-                                    });
-                                    if let Some(n) = number(
-                                        ui,
-                                        gain.into(),
-                                        -90.0..=12.,
-                                        0.2 * sensitivity as f64,
-                                        1,
-                                        " dB",
-                                    ) {
-                                        change = Some(n as f32);
+                                    let (gain, label) = if let Some(track) = track {
+                                        (
+                                            Number::Track(
+                                                velto_protocol::parameters::Parameter::Gain
+                                                    .address(&track.id),
+                                            ),
+                                            format!("{} · {}", track.name, tr(zh, "Gain (dB)")),
+                                        )
+                                    } else {
+                                        (Number::MasterGain, tr(zh, "Master gain (dB)"))
+                                    };
+                                    let h = (height
+                                        - 72.
+                                        - 3. * ui.spacing().interact_size.y
+                                        - 6. * t.padding)
+                                        .max(124.);
+                                    if let Some(reading) = gain.read(doc, s)
+                                        && let Some(n) = controls.edit(
+                                            ui,
+                                            ShapeKind::Vertical(peak),
+                                            &label,
+                                            &reading,
+                                            vec2(ui.available_width(), h),
+                                        )
+                                    {
+                                        out = Some(gain.write(doc, n));
                                     }
                                 });
-                                if let Some(v) = change {
-                                    out = Some(match track {
-                                        Some(track) => update(doc, track, "gain", json!(v)),
-                                        None => json!({"op":"set_transport","master_gain":v}),
-                                    });
-                                }
                                 if let Some(track) = track {
                                     if let Some(v) = route(ui, doc, p, track, zh) {
                                         out = Some(v);

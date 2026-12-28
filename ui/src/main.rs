@@ -11,6 +11,7 @@ mod icon;
 mod keyboard;
 mod layout;
 mod midi_ports;
+mod music_controls;
 mod panels;
 mod plugins;
 mod preferences;
@@ -50,6 +51,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/keyboard.zh-CN.json"),
             include_str!("../../assets/locales/exports.zh-CN.json"),
             include_str!("../../assets/locales/panels.zh-CN.json"),
+            include_str!("../../assets/locales/music-controls.zh-CN.json"),
             include_str!("../../assets/locales/time-map.zh-CN.json"),
             include_str!("../../assets/locales/midi-ports.zh-CN.json"),
             include_str!("../../assets/locales/plugins.zh-CN.json"),
@@ -677,7 +679,12 @@ impl Studio {
                             sp,
                         ),
                         Panel::Browser => panels::browser(ui, doc, s, zh, &t),
-                        Panel::Mixer => panels::mixer(ui, doc, s, zh, &t, sp),
+                        Panel::Mixer => {
+                            if self.offline.is_some() {
+                                ui.disable();
+                            }
+                            panels::mixer(ui, doc, s, zh, &t, sp, self.desktop.mixer)
+                        }
                         Panel::Steps => steps::draw(ui, doc, s, zh, &t),
                         _ => None,
                     })

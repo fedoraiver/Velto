@@ -1,0 +1,19 @@
+{
+  "Knob": "旋钮",
+  "Arc": "弧形",
+  "Ring": "环形",
+  "Minimal": "极简",
+  "Drag horizontally": "横向拖动",
+  "Cap": "带帽",
+  "Slim": "细线",
+  "Relative drag": "相对拖动",
+  "Level meter": "电平表",
+  "Peak hold": "峰值保持",
+  "1 s": "1 秒",
+  "3 s": "3 秒",
+  "Envelope": "包络",
+  "Reset mixer controls": "重置混音台控件",
+  "Default value": "默认值",
+  "Enter a value in range": "请输入范围内的数值",
+  "Automation at playhead": "播放头处的自动化值"
+}
