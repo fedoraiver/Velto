@@ -45,6 +45,8 @@ cargo test --locked -j 1 -p velto-engine -- --exact --test-threads=1 `
 
 ## 运行程序检查
 
+准备好 `velto-engine` 和 `velto` 的调试版后，在工作区根目录运行 `python .\tools\keymap_tests.py`。[键盘预设测试](../../tools/keymap_tests.py)使用临时工程、独立设置文件和空闲的本机回环端口。CLI 和 MCP 预览、保存并启用一套用户预设，受信任的 Python 动作按命令反查并修改快捷键。测试检查引擎是否拒绝未获授权的请求和携带过期 `settings_version` 的写入。第一次重启后，验证对两条快捷键的修改和删除是否保留。第二次重启后，验证主动清空的绑定列表是否仍为空。每次会话都核对工程文件、修订号以及撤销和重做的可用状态是否保持不变。
+
 检查[共享曲线](../curve-links.zh.md)时，在工作区根目录运行以下命令。[跨客户端测试](../../tools/curve_tests.py)使用临时工程、独立设置、临时受信任脚本和本机回环端口，验证 CLI 和 MCP 编辑、脚本权限、撤销、重新打开工程和 MIDI 文件往返。两个 Rust 测试分别检查 MIDI 文件中的消息顺序和模拟接收端收到 CC 事件的时刻。这些检查均不会打开设备、播放工程或渲染音频。
 
 ```powershell
