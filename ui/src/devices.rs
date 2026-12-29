@@ -22,6 +22,28 @@ pub fn disarm() -> Value {
     json!({"op":"set_audio_input", "armed":false})
 }
 
+pub fn error_text(zh: bool, error: &str) -> String {
+    // Older engines can return startup instructions after rejecting a request.
+    tr(
+        zh,
+        match error {
+            "MIDI port requires local approval at engine startup." => {
+                "MIDI port access is unavailable for this connection."
+            }
+            "Audio input requires --allow-audio-input at engine startup." => {
+                "Audio input is unavailable for this connection."
+            }
+            "Audio recording requires --allow-audio-recording at startup." => {
+                "Audio recording is unavailable for this connection."
+            }
+            "Audio input disconnected. Restore the device and arm again."
+            | "Audio output disconnected. Restore the device and retry."
+            | "MIDI port unavailable." => error,
+            _ => return error.to_owned(),
+        },
+    )
+}
+
 pub fn disarm_label(status: &Status, zh: bool) -> String {
     tr(
         zh,
@@ -283,19 +305,18 @@ impl Editor {
             stream(ui, zh, "Input active", info);
         }
         if !state.recording_allowed {
-            ui.weak(t("Start with -AllowAudioRecording to enable recording."));
-        } else if state.armed_track.is_some() {
-            ui.weak(t(if state.owns_input {
-                "Use Record audio on the status bar to start a take."
-            } else {
-                "Another client armed this input. Disarming discards any pending take."
-            }));
+            ui.weak(t("Audio recording is unavailable for this connection."));
+        } else if state.input_allowed && state.owns_input && state.armed_track.is_some() {
+            ui.weak(t("Use Record audio on the status bar to start a take."));
         }
         if !state.input_allowed {
-            ui.label(t(
-                "Input is locked. Start with -AllowAudioInput to enable arming.",
-            ));
+            ui.label(t("Audio input is unavailable for this connection."));
         } else if let Some(track) = state.armed_track.as_deref() {
+            if state.recording_allowed && !state.owns_input {
+                ui.weak(t(
+                    "Another client armed this input. Disarming discards any pending take.",
+                ));
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.strong(format!("{} · {}", t("Input armed"), track));
                 if ui.button(disarm_label(status, zh)).clicked() {
@@ -328,7 +349,11 @@ impl Editor {
                 .iter()
                 .any(|track| self.track.as_ref() == Some(&track.id))
             {
-                self.track = status.track.clone();
+                self.track = status
+                    .track
+                    .as_ref()
+                    .filter(|id| tracks.iter().any(|track| &track.id == *id))
+                    .cloned();
             }
             ui.horizontal_wrapped(|ui| {
                 ComboBox::from_label(t("Input track"))
@@ -349,14 +374,24 @@ impl Editor {
                 }
             });
             ui.weak(t("Arming opens the selected input without recording."));
+            ui.weak(t(
+                "If input access is blocked, check your system microphone permissions.",
+            ));
         } else {
             ui.weak(t("Choose an input and apply the settings to arm a track."));
+            if self
+                .list
+                .as_ref()
+                .is_some_and(|list| list.inputs.is_empty())
+            {
+                ui.weak(t("No audio inputs found. Check the device connection and system microphone permissions, then refresh."));
+            }
         }
         for message in [&self.error, &state.input_error, &status.audio_error]
             .into_iter()
             .flatten()
         {
-            ui.colored_label(ui.visuals().error_fg_color, message);
+            ui.colored_label(ui.visuals().error_fg_color, error_text(zh, message));
         }
         request
     }

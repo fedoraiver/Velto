@@ -506,6 +506,7 @@ impl Studio {
                         self.resources.cancel_review();
                     }
                     self.settings.devices.receive(&op, &reply);
+                    self.settings.ports.receive(&op, &reply);
                     if op == "check_media" && reply["ok"] == true {
                         self.media.receive(&reply["result"]);
                     }
@@ -533,10 +534,10 @@ impl Studio {
                     }
                     self.error = reply["ok"] != true;
                     self.notice = if self.error {
-                        reply["error"]
-                            .as_str()
-                            .unwrap_or("Operation failed")
-                            .to_string()
+                        devices::error_text(
+                            self.settings.zh,
+                            reply["error"].as_str().unwrap_or("Operation failed"),
+                        )
                     } else if op == "execute_action"
                         && let Some(count) = self.receive_notes(&reply)
                     {
@@ -879,6 +880,7 @@ impl Studio {
                 &mut self.extensions,
                 &self.state,
                 doc.project.as_ref(),
+                self.offline.is_none(),
             )
         {
             out = Some(cmd);
@@ -904,7 +906,9 @@ impl Studio {
             Id::new("status"),
             Layout::left_to_right(Align::Center),
         );
-        if let Some(track) = &self.state.devices.armed_track {
+        if self.offline.is_none()
+            && let Some(track) = &self.state.devices.armed_track
+        {
             let label = if self.state.devices.monitoring {
                 "Monitoring"
             } else {

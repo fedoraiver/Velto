@@ -1,5 +1,4 @@
-//! The local picker belongs to engine startup. This view has only the
-//! approved session catalog and sends the same commands as other clients.
+//! Show the current connection's MIDI catalog and send commands on explicit clicks.
 use crate::tr;
 use egui::Ui;
 use serde_json::{Value, json};
@@ -13,6 +12,8 @@ use velto_protocol::{
 pub struct Ports {
     catalog: MidiPorts,
     drafts: BTreeMap<String, Vec<String>>,
+    error: Option<String>,
+    scanned: bool,
 }
 
 pub(super) fn name(port: &MidiPort) -> String {
@@ -51,28 +52,40 @@ pub fn destinations(ui: &mut Ui, options: &[(String, String)], selected: &mut Ve
 }
 
 impl Ports {
+    pub fn enabled(&self) -> bool {
+        self.catalog.enabled
+    }
+
     pub fn inputs(&self) -> impl Iterator<Item = &MidiPort> {
         self.catalog
             .ports
             .iter()
-            .filter(|p| p.direction == Direction::Input && p.connected)
+            .filter(|p| self.enabled() && p.direction == Direction::Input && p.connected)
     }
 
     pub fn recording_inputs(&self) -> impl Iterator<Item = (&str, String)> {
-        self.catalog
-            .ports
-            .iter()
-            .filter(|p| p.connected && p.direction == Direction::Input)
-            .map(|p| (p.id.as_str(), name(p)))
+        self.inputs().map(|p| (p.id.as_str(), name(p)))
     }
 
     pub fn update(&mut self, ports: MidiPorts) {
         self.drafts.retain(|id, _| {
             let old = self.catalog.ports.iter().find(|p| &p.id == id);
             let new = ports.ports.iter().find(|p| &p.id == id);
-            new.is_some() && old == new
+            ports.enabled && new.is_some() && old == new
         });
         self.catalog = ports;
+    }
+
+    pub fn receive(&mut self, op: &str, reply: &Value) {
+        if matches!(
+            op,
+            "list_midi_ports" | "connect_midi_port" | "disconnect_midi_port"
+        ) {
+            self.error = reply["error"].as_str().map(str::to_owned);
+        }
+        if op == "list_midi_ports" && reply["ok"] == true {
+            self.scanned = true;
+        }
     }
 
     pub fn choices(&self, project: Option<&Project>, zh: bool) -> Vec<(String, String)> {
@@ -89,7 +102,7 @@ impl Ports {
             self.catalog
                 .ports
                 .iter()
-                .filter(|p| p.direction == Direction::Output && p.connected)
+                .filter(|p| self.enabled() && p.direction == Direction::Output && p.connected)
                 .map(|p| (p.id.clone(), name(p))),
         );
         options
@@ -97,27 +110,29 @@ impl Ports {
 
     pub fn draw(&mut self, ui: &mut Ui, project: Option<&Project>, zh: bool) -> Option<Value> {
         let t = |key| tr(zh, key);
-        if !self.catalog.enabled {
-            ui.label(t(
-                "MIDI ports are off. Start Velto with -MidiPorts to approve devices for this run.",
-            ));
+        if let Some(error) = self.error.as_deref().or(self.catalog.error.as_deref()) {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                crate::devices::error_text(zh, error),
+            );
+        }
+        if !self.enabled() {
+            ui.label(t("MIDI ports are unavailable for this connection."));
             return None;
         }
         let mut request = None;
-        ui.horizontal_wrapped(|ui| {
-            if ui.button(t("Refresh")).clicked() {
-                request = Some(json!({"op":"list_midi_ports"}));
-            }
-            ui.weak(t("Only locally approved ports are shown."));
-        });
-        if !self.catalog.create_virtual_port {
+        if ui.button(t("Refresh")).clicked() {
+            request = Some(json!({"op":"list_midi_ports"}));
+        }
+        if self.catalog.os_virtual_ports && !self.catalog.create_virtual_port {
             ui.weak(t("Use virtual ports provided by the operating system or a driver. Velto cannot create them."));
         }
-        if let Some(error) = &self.catalog.error {
-            ui.colored_label(ui.visuals().warn_fg_color, error);
-        }
-        if self.catalog.ports.is_empty() {
-            ui.label(t("No approved ports available."));
+        if self.catalog.ports.is_empty() && self.catalog.error.is_none() && self.error.is_none() {
+            ui.label(t(if self.scanned {
+                "No MIDI ports found. Check the device connection and refresh."
+            } else {
+                "Refresh to look for MIDI ports."
+            }));
         }
         let options = self.choices(project, zh);
         for direction in [Direction::Output, Direction::Input] {
@@ -171,25 +186,22 @@ mod tests {
     use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2};
 
     fn click(ctx: &Context, ports: &mut Ports, label: &str) -> Option<Value> {
-        let mut command = None;
         let mut frame = |events| {
+            let mut command = None;
             let mut output = ctx.run_ui(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 480.))),
                     events,
                     ..Default::default()
                 },
-                |ui| {
-                    if let Some(value) = ports.draw(ui, None, false) {
-                        command = Some(value);
-                    }
-                },
+                |ui| command = ports.draw(ui, None, false),
             );
             output.textures_delta.clear();
-            output
+            (output, command)
         };
-        let _ = frame(vec![]);
-        let output = frame(vec![]);
+        assert!(frame(vec![]).1.is_none());
+        let (output, command) = frame(vec![]);
+        assert!(command.is_none());
         // The output row is above its matching checkbox in the input row.
         let pos = output
             .shapes
@@ -202,8 +214,8 @@ mod tests {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("Missing control {label}"));
-        for pressed in [true, false] {
-            let _ = frame(vec![
+        let button = |pressed| {
+            vec![
                 Event::PointerMoved(pos),
                 Event::PointerButton {
                     pos,
@@ -211,15 +223,24 @@ mod tests {
                     pressed,
                     modifiers: Modifiers::NONE,
                 },
-            ]);
-        }
-        command
+            ]
+        };
+        assert!(frame(button(true)).1.is_none());
+        frame(button(false)).1
     }
 
     #[test]
     fn input_picker_emits_shared_commands_without_granting_access() {
         let ctx = Context::default();
         let mut ports = Ports::default();
+        assert!(
+            click(
+                &ctx,
+                &mut ports,
+                "MIDI ports are unavailable for this connection.",
+            )
+            .is_none()
+        );
         let mut catalog = MidiPorts {
             enabled: true,
             ports: vec![
@@ -240,11 +261,16 @@ mod tests {
             ],
             ..Default::default()
         };
-        ports.update(catalog.clone());
+        ports.update(MidiPorts {
+            enabled: true,
+            ..Default::default()
+        });
         assert_eq!(
             click(&ctx, &mut ports, "Refresh"),
             Some(json!({"op":"list_midi_ports"}))
         );
+        ports.update(catalog.clone());
+        assert!(ports.inputs().next().is_none());
         assert!(click(&ctx, &mut ports, "Selected track").is_none());
         assert!(click(&ctx, &mut ports, "Cable · 123456").is_none());
         assert_eq!(
@@ -256,6 +282,7 @@ mod tests {
         catalog.ports[0].connected = true;
         catalog.ports[0].targets = vec!["selected_track".into(), "midi:out:123456".into()];
         ports.update(catalog);
+        assert_eq!(ports.inputs().next().unwrap().id, "midi:in:a");
         assert!(click(&ctx, &mut ports, "Selected track").is_none());
         assert_eq!(
             click(&ctx, &mut ports, "Apply routes"),
@@ -295,7 +322,13 @@ mod tests {
             .drafts
             .insert("midi:in:1".into(), vec!["midi:out:3".into()]);
         catalog.ports[0].connected = false;
-        ports.update(catalog);
+        ports.update(catalog.clone());
         assert!(ports.drafts.is_empty());
+
+        catalog.enabled = false;
+        catalog.ports[0].connected = true;
+        ports.update(catalog);
+        assert!(ports.recording_inputs().next().is_none());
+        assert_eq!(ports.choices(None, false).len(), 1);
     }
 }

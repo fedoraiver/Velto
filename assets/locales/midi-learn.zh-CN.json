@@ -6,7 +6,7 @@
     "Cancel learning": "取消学习",
     "Waiting for a fresh cursor…": "正在准备接收新事件…",
     "Press a note or move a CC control.": "按下琴键或操作 CC 控制器。",
-    "Connect an approved input below to learn a control.": "请先在下方连接已批准的输入端口，再学习控制器。",
+    "Connect a MIDI input below to learn a control.": "请先在下方连接一个 MIDI 输入端口，再学习控制器。",
     "Mappings pause in Settings. Input routes stay live. Leave targets empty for control only.": "打开设置时映射暂停，输入路由仍然生效。只用于控制时，请留空路由目标。",
     "Disconnected": "已断开",
     "Any layer": "任意层",

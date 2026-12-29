@@ -123,7 +123,9 @@ impl Editor {
         });
         if !connected {
             self.cancel();
-            ui.weak(t("Connect an approved input below to learn a control."));
+            if ports.enabled() {
+                ui.weak(t("Connect a MIDI input below to learn a control."));
+            }
         } else {
             ui.weak(t("Mappings pause in Settings. Input routes stay live. Leave targets empty for control only."));
         }

@@ -35,6 +35,8 @@ fn menu_builds_explicit_requests_only_for_the_arming_window() {
     assert!(start(&doc, &status, None).is_none());
     status.devices.recording_allowed = true;
     assert!(start(&doc, &status, None).is_none());
+    status.devices.input_allowed = true;
+    assert!(start(&doc, &status, None).is_none());
     status.devices.owns_input = true;
     let range = Some(Punch { start: 4., end: 8. });
     assert_eq!(
@@ -46,12 +48,31 @@ fn menu_builds_explicit_requests_only_for_the_arming_window() {
     status.beat = 5.;
     assert!(start(&doc, &status, range).is_none());
     assert!(start(&doc, &status, None).unwrap().get("punch").is_none());
+
+    let ctx = egui::Context::default();
+    crate::preferences::click_input(&ctx, "Record audio", |ui| {
+        assert!(controls(ui, &doc, &status, false).is_none());
+    });
+    let mut command = None;
+    crate::preferences::click_input(&ctx, "Start at playhead", |ui| {
+        if let Some(request) = controls(ui, &doc, &status, false) {
+            command = Some(request);
+        }
+    });
+    assert_eq!(
+        command,
+        Some(
+            json!({"op":"audio_recording","action":"start","project_id":"p_example","revision":42,
+            "input":"selected","track":"keys","beat":5.,"count_in_beats":0})
+        )
+    );
 }
 
 fn start(doc: &Document, status: &Status, punch: Option<Punch>) -> Option<Value> {
     let d = &status.devices;
     let p = doc.project.as_ref()?;
-    if !d.owns_input
+    if !d.input_allowed
+        || !d.owns_input
         || !d.recording_allowed
         || d.recording.is_some()
         || doc.error.is_some()
@@ -71,7 +92,7 @@ fn start(doc: &Document, status: &Status, punch: Option<Punch>) -> Option<Value>
 pub fn controls(ui: &mut Ui, doc: &Document, status: &Status, zh: bool) -> Option<Value> {
     let t = |key: &str| tr(zh, key);
     let d = &status.devices;
-    if !d.recording_allowed {
+    if !d.input_allowed || !d.recording_allowed {
         return None;
     }
     if let Some(take) = &d.recording {

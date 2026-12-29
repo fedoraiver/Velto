@@ -132,6 +132,7 @@ impl Desktop {
 const KEYBOARD: usize = 2;
 const MOUSE: usize = 4;
 const MIDI_PORTS: usize = 6;
+const AUDIO_DEVICES: usize = 8;
 const PAGES: &[(usize, &str)] = &[
     (0, "General"),
     (1, "Appearance"),
@@ -140,7 +141,7 @@ const PAGES: &[(usize, &str)] = &[
     (5, "Extensions"),
     (MIDI_PORTS, "MIDI ports"),
     (7, "Plug-ins"),
-    (8, "Audio devices"),
+    (AUDIO_DEVICES, "Audio devices"),
 ];
 
 #[derive(Default)]
@@ -400,6 +401,7 @@ impl Preferences {
         extensions: &mut Extensions,
         state: &velto_protocol::Status,
         project: Option<&velto_protocol::Project>,
+        connected: bool,
     ) -> Option<Value> {
         let mut open = self.open;
         let zh = self.zh;
@@ -457,6 +459,9 @@ impl Preferences {
                     }
                     KEYBOARD | MOUSE => self.input(ui, d, extensions, project),
                     5=>request=extensions.settings(ui,d,zh),
+                    MIDI_PORTS | AUDIO_DEVICES if !connected => {
+                        ui.label(t("Reconnect to the engine to use device controls."));
+                    }
                     MIDI_PORTS=>{
                         self.learn.draw(ui,d,extensions,project,&self.ports,zh);
                         ui.separator();
@@ -470,7 +475,7 @@ impl Preferences {
                         ui.separator();
                         request=self.plugins.draw(ui,zh);
                     }
-                    8=>request=self.devices.draw(ui,state,project,zh),
+                    AUDIO_DEVICES=>request=self.devices.draw(ui,state,project,zh),
                     3=>{
                         if ui.button(t("Reset toolbar")).clicked(){d.toolbar=actions::toolbar();}
                         for (i,a) in d.toolbar.clone().into_iter().enumerate(){
