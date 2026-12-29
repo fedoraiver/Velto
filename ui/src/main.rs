@@ -26,6 +26,7 @@ mod mouse;
 mod music_controls;
 mod notifications;
 mod panels;
+mod patchbay;
 mod playhead;
 mod plugin_launch;
 mod plugins;
@@ -83,6 +84,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/midi-learn.zh-CN.json"),
             include_str!("../../assets/locales/mouse.zh-CN.json"),
             include_str!("../../assets/locales/notifications.zh-CN.json"),
+            include_str!("../../assets/locales/routing.zh-CN.json"),
         ] {
             table.extend(
                 serde_json::from_str::<HashMap<String, String>>(text)

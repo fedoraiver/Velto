@@ -7,24 +7,7 @@ use velto_protocol::{
     routing::{AUX_INPUT_BUSES, AUX_OUTPUT_BUSES, MAX_INSERT_FRAMES, MAX_INSERTS, MAX_SENDS, Tap},
 };
 
-/// A new connection cannot point to the source or any of its upstream dependencies.
-pub(super) fn destinations<'a>(p: &'a Project, source: &Track) -> Vec<&'a Track> {
-    let Ok(plan) = p.routing() else {
-        return Vec::new();
-    };
-    let mut blocked = vec![false; p.tracks.len()];
-    for &i in plan.order.iter().rev() {
-        blocked[i] = p.tracks[i].id == source.id
-            || plan.edges[i]
-                .iter()
-                .any(|e| e.target.is_some_and(|j| blocked[j]));
-    }
-    p.tracks
-        .iter()
-        .zip(blocked)
-        .filter_map(|(t, b)| (!b).then_some(t))
-        .collect()
-}
+pub(super) use crate::patchbay::routes::destinations;
 
 type Layout<'a> = &'a dyn Fn(&str) -> Option<(usize, usize)>;
 
