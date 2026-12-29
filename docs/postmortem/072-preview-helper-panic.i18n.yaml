@@ -1,0 +1,12 @@
+/072-retiring-a-preview-plan-can-propagate-a-helper-panic:
+  en: 8c77f067df1217c6
+  zh: 8eac2dad93b1760b
+/072-retiring-a-preview-plan-can-propagate-a-helper-panic/trigger-and-cause:
+  en: 03d96567b6334b06
+  zh: fc49f60b4f99dbab
+/072-retiring-a-preview-plan-can-propagate-a-helper-panic/correction:
+  en: b604d7ad53d85c3c
+  zh: 4d0294aeff7623c8
+/072-retiring-a-preview-plan-can-propagate-a-helper-panic/regression-and-limits:
+  en: ed813ffa0953567f
+  zh: b867d215d6e37074

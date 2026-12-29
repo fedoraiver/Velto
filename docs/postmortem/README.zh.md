@@ -71,3 +71,5 @@
 - [068 · 管理命令已回包，调用方却超时](068-manager-stdio-inheritance.zh.md)
 - [069 · 清理临时工程包时报 Windows 错误 32](069-workspace-close-race.zh.md)
 - [070 · 后台工作期间，复用同一会话却判为不同](070-session-reuse-activity.zh.md)
+- [071 · 独立通道仍逐条串行执行](071-serial-graph.zh.md)
+- [072 · 回收预览计划可能传播辅助线程的 panic](072-preview-helper-panic.zh.md)
