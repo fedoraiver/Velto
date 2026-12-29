@@ -297,7 +297,7 @@ Add `-Actions <manifest>` to the launcher or pass `--actions <manifest>` directl
 
 ### Project identity
 
-Read `project.id` and `project.id_persisted` from `get_context` or the same fields under `get` → `document.project`. The path is in `document.file`. A header such as `velto 1 id demo_42` keeps the ID across renames, moves and restarts. Preserve the header when replacing the full source. Changing or deleting its ID changes the identity reported by the engine.
+Read `project.id` and `project.id_persisted` from `get_context` or the same fields under `get` → `document.project`. `document.file` is the path to the binary package. A header such as `velto 1 id demo_42` keeps the ID across renames, moves and restarts. Preserve the header when replacing the full source. Velto rejects a different project identity inside an open package.
 
 With plain `velto 1`, the engine assigns a temporary ID for this open document. Reads, previews and ordinary edits leave the ID out of the file. The ID stays the same across edits and reloads, but reopening after a switch or restart generates another one. To keep it, choose **File → Save project ID** or call `persist_project_id` with the current revision. Undo removes the added ID and redo restores it. Repeating the operation still checks for conflicts and adds no undo step.
 
@@ -805,7 +805,7 @@ For the same operation from a client, supply the current revision and the actual
 
 ### Saving, conflicts, and hot reload
 
-Check `result.document.file` with `get` before writing. This example reads the current revision and sets the tempo of the open file to 132 BPM.
+Use `get` to check the target package in `result.document.file`. The following direct session example reads the working revision and changes the tempo to 132 BPM. To keep the edit, save the package from the desktop or send `save_package` with the new revision.
 
 ```powershell
 $read = & $velto source | ConvertFrom-Json
@@ -816,9 +816,9 @@ if ($read.result.error) { throw $read.result.error }
 ```
 
 - **API edits.** Read `source` and submit the returned `revision` with your edit. You can check a proposed full file with `validate` first. The engine validates the new text and checks the original file on disk before saving. If you receive `conflict`, read the latest text, merge your changes, and retry. Reusing stale text with a newer revision can overwrite someone else's work.
-- **Concurrent writes.** The final disk check and the rename are separate operations. An external editor that saves between them can still lose its changes. For simultaneous edits from multiple clients, send writes through the same engine.
-- **External saves.** The watcher reads the file about every 100 ms and detects same-size edits and file replacements. After two matching reads, the engine rechecks the file before accepting a change. The engine strips a leading UTF-8 BOM on read and writes changed text without a BOM.
-- **Recovery.** Check `document.error`. A syntax error updates `source` but keeps the last valid `project`, or `null` if none has loaded. Repair the text in an editor or use `apply` or `replace` to produce valid source. Until then, `set_tempo` and `set_track` fail. A read error leaves the previous source in place and blocks all project writes through the API. Restore a readable file, wait for reload, then fetch `source` again.
+- **Concurrent writes.** Submit all edits to the same engine. The last disk check and the rename are separate operations. Keep other tools out of the private workspace. If the outer package changes, preserve both versions and follow [package recovery](project-packages.md).
+- **Hot reload.** The engine watches the private working text about every 100 ms. After two matching reads it checks the file again. This can detect same-size changes and replacements. It removes a leading UTF-8 BOM on read and writes changed text without a BOM. The outer `.veltopack` is a binary archive. Never write plain text to it.
+- **Recovery.** Check `document.error`. A syntax error updates `source` but keeps the last valid `project`, or `null` if none has loaded. Repair the draft in **Source** or use `apply` or `replace` to produce valid source. Until then, `set_tempo` and `set_track` fail. A read error leaves the previous source in place and blocks all project writes through the API. Restore a readable file, wait for reload, then fetch `source` again.
 - **Session state.** All clients share an in-memory undo history of up to 20 previous valid versions. Saving identical text leaves the revision and history unchanged. An accepted external change, including a read or syntax error, advances the revision and clears undo and redo. Restarting the engine resets the playhead, selection, and history. Saved project edits remain on disk.
 
 ### WebSocket and MCP
@@ -829,7 +829,7 @@ Use `set_settings` to change the desktop language. Commands accept the arguments
 
 The CLI prints one JSON response per command. Success sets `ok` to `true` and puts the data in `result`. Failure sets `ok` to `false` and includes `code` and `error`. Only errors from the engine session include `revision`. Argument (`cli`), connection (`transport`), and request decoding (`bad_request`) errors omit it. The CLI exits with a nonzero code on failure.
 
-For an ordinary session, use the fixed-port configuration below. Start the engine first. Then configure an MCP client to launch `velto --port 47351 mcp` over stdio. This example assumes you ran `Start-Velto.ps1` in `D:\Velto`. Set `command` to the CLI beside your engine (`target/debug/velto.exe` for the manual build above) and the port in `args` to the one serving your project.
+For an ordinary session, use the fixed-port configuration below. Start the engine first. Then configure an MCP client to launch `velto --port 47351 mcp` over stdio. This example assumes you ran `Start-Velto.ps1 -Port 47351` in `D:\Velto`. Set `command` to the CLI beside your engine (`target/debug/velto.exe` for the manual build above) and the port in `args` to the one serving your project.
 
 ```json
 {
