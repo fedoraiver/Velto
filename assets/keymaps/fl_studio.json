@@ -284,5 +284,67 @@
       "command": "curve.delete",
       "when": "windowFocus && !textInputFocus && !terminalFocus && panel == curves && hasProject"
     }
+  ],
+  "mouse": [
+    {
+      "id": "midi-clip",
+      "key": "double_left",
+      "command": "clip.open_piano",
+      "when": "mouseTarget == midi_clip && tool == select"
+    },
+    {
+      "id": "media-clip",
+      "key": "double_left",
+      "command": "clip.open_media",
+      "when": "mouseTarget == media_clip && tool == select"
+    },
+    {
+      "id": "empty-lane",
+      "key": "double_left",
+      "command": "clip.create_at_pointer",
+      "when": "mouseTarget == empty_lane && tool == select"
+    },
+    {
+      "id": "track-name",
+      "key": "double_left",
+      "command": "track.rename",
+      "when": "mouseTarget == track_name"
+    },
+    {
+      "id": "parameter",
+      "key": "double_left",
+      "command": "parameter.reset",
+      "when": "mouseTarget == parameter"
+    },
+    {
+      "id": "divider",
+      "key": "double_left",
+      "command": "divider.reset",
+      "when": "mouseTarget == divider"
+    },
+    {
+      "id": "automation",
+      "key": "double_left",
+      "command": "automation.add_point",
+      "when": "mouseTarget == automation"
+    },
+    {
+      "id": "piano-key",
+      "key": "double_left",
+      "command": "piano.select_pitch",
+      "when": "mouseTarget == piano_key"
+    },
+    {
+      "id": "fl_studio.mouse.create_note",
+      "key": "left",
+      "command": "note.create_at_pointer",
+      "when": "mouseTarget == empty_roll && tool == select"
+    },
+    {
+      "id": "fl_studio.mouse.delete_note",
+      "key": "right",
+      "command": "note.delete_at_pointer",
+      "when": "mouseTarget == note && (tool == select || tool == draw)"
+    }
   ]
 }
