@@ -201,9 +201,17 @@ impl Session {
             }
             (Some(_), _) => &Value::Null,
             (_, Some(view)) => view,
+            _ if self.contexts.connection().is_some() => {
+                self.context_view(window).unwrap_or(&Value::Null)
+            }
             _ => self.require_window(window)?,
         };
         check_input(view)?;
+        let selection = selection.or_else(|| {
+            self.contexts
+                .connection()
+                .and_then(|_| self.selection_fallback(view))
+        });
         let resolved = selection::resolve(self.doc.project.as_ref(), selection, view)?;
         Ok(scope.targets(&resolved, view))
     }

@@ -15,6 +15,7 @@ const MAX_SUBSCRIPTIONS: usize = 128;
 pub(super) struct Cause {
     pub id: u64,
     pub source: &'static str,
+    pub context_connection: Option<u64>,
     origin: String,
     operation: &'static str,
     private: bool,
@@ -54,6 +55,7 @@ impl Runtime {
         Cause {
             id: self.cursor + 1,
             source,
+            context_connection: None,
             origin: source.into(),
             operation,
             private: false,
@@ -446,7 +448,11 @@ impl Session {
             ConfigureAudio { .. } => "configure_audio",
             _ => return self.execute_from(cmd, source),
         };
-        self.command_events(cmd, &self.automation.cause(source, op))
+        let cause = Cause {
+            context_connection: self.contexts.connection(),
+            ..self.automation.cause(source, op)
+        };
+        self.command_events(cmd, &cause)
     }
 
     pub(super) fn command_events(&mut self, cmd: Command, cause: &Cause) -> Outcome<Value> {
@@ -492,6 +498,7 @@ impl Session {
             cmd,
             Play {} | Stop {} | Pause {} | Loop { .. } | SetTransport { .. } | Seek { .. }
         );
+        let select = matches!(cmd, Select { .. });
         let is_export = export.is_some();
         if is_export && !midi_export {
             self.automation.submitting = Some(cause.clone());
@@ -512,6 +519,9 @@ impl Session {
             self.automation.record(cause, "export", data);
         }
         let mut value = result?;
+        if select {
+            self.stop_following_on_select();
+        }
         if before.0 != revision || is_export {
             value["change_id"] = json!(cause.id);
         }
@@ -545,22 +555,28 @@ impl Session {
         revision: u64,
         edits: Vec<Value>,
         freeze: Option<&str>,
-    ) -> Outcome<()> {
+    ) -> Outcome<String> {
         let cause = self
             .automation
             .exports
             .get(&id)
             .cloned()
             .ok_or_else(|| invalid("Missing export submission."))?;
-        let before = self.before_change();
-        self.transaction_with_publication(
-            revision,
-            edits,
-            false,
-            freeze.map(crate::session::transaction::Publication::Freeze),
-        )?;
-        self.publish(&cause, before);
-        Ok(())
+        self.with_deferred_client_context(cause.context_connection, |session| {
+            let before = session.before_change();
+            session.transaction_with_publication(
+                revision,
+                edits,
+                false,
+                freeze.map(crate::session::transaction::Publication::Freeze),
+            )?;
+            session.publish(&cause, before);
+            Ok(session
+                .state
+                .clip
+                .clone()
+                .expect("Consolidation selected a clip"))
+        })
     }
 
     pub(in crate::session) fn external_change(&mut self, update: Result<String, String>) {
@@ -603,7 +619,9 @@ impl Session {
                 }
             }
         }
-        if track != self.state.track || clip != self.state.clip {
+        if self.contexts.connection().is_none()
+            && (track != self.state.track || clip != self.state.clip)
+        {
             self.automation.record(
                 cause,
                 "selection",

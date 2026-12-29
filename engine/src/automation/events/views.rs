@@ -39,16 +39,17 @@ impl Runtime {
         let focused = views.iter().find(|v| v["windowFocus"] == true);
         let name = |v: &Value| v["window"].as_str().unwrap_or("main").to_owned();
         if batch {
-            self.views.retain(|id, (_, _, owner)| {
+            self.views.entries.retain(|id, (_, _, owner)| {
                 *owner != connection || views.iter().any(|v| name(v) == *id)
             });
         }
         if let Some(v) = focused {
             let window = name(v);
-            if self.focus.as_ref() != Some(&window)
-                || self.views.get(&window).is_none_or(|(_, old, _)| {
-                    old["panel"] != v["panel"] || old["textInputFocus"] != v["textInputFocus"]
-                })
+            if !self.private_windows
+                && (self.views.focus.as_ref() != Some(&window)
+                    || self.views.entries.get(&window).is_none_or(|(_, old, _)| {
+                        old["panel"] != v["panel"] || old["textInputFocus"] != v["textInputFocus"]
+                    }))
             {
                 self.record(
                     &cause,
@@ -57,28 +58,33 @@ impl Runtime {
                     "focused":true,"text_input":v["textInputFocus"] == true,"revision":revision}),
                 );
             }
-            self.focus = Some(window);
-        } else if let Some(window) = &self.focus
+            self.views.focus = Some(window);
+        } else if let Some(window) = &self.views.focus
             && ((batch
                 && self
                     .views
+                    .entries
                     .get(window)
                     .is_none_or(|(_, _, owner)| *owner == connection))
                 || name(&views[0]) == *window)
         {
-            self.record(
-                &cause,
-                "focus",
-                json!({"window":window,"focused":false,"revision":revision}),
-            );
-            self.focus = None;
+            if !self.private_windows {
+                self.record(
+                    &cause,
+                    "focus",
+                    json!({"window":window,"focused":false,"revision":revision}),
+                );
+            }
+            self.views.focus = None;
         }
         for mut v in views {
             let window = name(&v);
-            if self
-                .views
-                .get(&window)
-                .is_none_or(|(_, old, _)| selection::FIELDS.iter().any(|k| old[*k] != v[*k]))
+            if !self.private_windows
+                && self
+                    .views
+                    .entries
+                    .get(&window)
+                    .is_none_or(|(_, old, _)| selection::FIELDS.iter().any(|k| old[*k] != v[*k]))
             {
                 let ids = v["note_ids"]
                     .as_array()
@@ -92,11 +98,13 @@ impl Runtime {
                     "revision":v["revision"].as_u64().unwrap_or(revision)}),
                 );
             }
-            if self.views.len() >= 32 && !self.views.contains_key(&window) {
-                self.views.clear();
+            if self.views.entries.len() >= 32 && !self.views.entries.contains_key(&window) {
+                self.views.entries.clear();
             }
             v["window"] = json!(window);
-            self.views.insert(window, (Instant::now(), v, connection));
+            self.views
+                .entries
+                .insert(window, (Instant::now(), v, connection));
         }
 
         let mut out =
@@ -124,21 +132,52 @@ impl Runtime {
     }
     pub(in crate::session) fn forget_windows(&mut self, connection: u64) {
         self.views
+            .entries
             .retain(|_, (_, _, owner)| *owner != Some(connection));
         if self
+            .views
             .focus
             .as_ref()
-            .is_some_and(|id| !self.views.contains_key(id))
+            .is_some_and(|id| !self.views.entries.contains_key(id))
         {
-            self.focus = None;
+            self.views.focus = None;
         }
     }
 
     pub(in crate::session) fn view(&self, window: Option<&str>) -> Option<&Value> {
+        self.views.view(window, !self.private_windows)
+    }
+
+    pub(in crate::session) fn replace_windows(
+        &mut self,
+        windows: WindowViews,
+        private: bool,
+    ) -> WindowViews {
+        self.private_windows = private;
+        std::mem::replace(&mut self.views, windows)
+    }
+
+    pub(in crate::session) fn clear_view_selection(&mut self) {
+        self.views.clear_selection();
+    }
+}
+
+impl WindowViews {
+    pub(in crate::session) fn view(&self, window: Option<&str>, expire: bool) -> Option<&Value> {
         let id = window.or(self.focus.as_deref())?;
-        self.views
+        self.entries
             .get(id)
-            .filter(|(at, _, _)| at.elapsed() < Duration::from_secs(3))
+            .filter(|(at, _, _)| !expire || at.elapsed() < Duration::from_secs(3))
             .map(|(_, v, _)| v)
+    }
+
+    pub(in crate::session) fn clear_selection(&mut self) {
+        for (_, view, _) in self.entries.values_mut() {
+            if let Some(view) = view.as_object_mut() {
+                for field in selection::FIELDS {
+                    view.remove(*field);
+                }
+            }
+        }
     }
 }

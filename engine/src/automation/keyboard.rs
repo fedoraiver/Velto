@@ -85,16 +85,15 @@ fn valid_id(id: &str) -> Outcome<()> {
 
 impl Session {
     pub(super) fn require_window(&self, window: Option<&str>) -> Outcome<&Value> {
-        self.automation
-            .view(window)
-            .filter(|v| v["revision"] == self.doc.revision)
-            .ok_or_else(unavailable)
+        if self.contexts.connection().is_some() {
+            return Err(unavailable());
+        }
+        self.context_view(window).ok_or_else(unavailable)
     }
 
     pub(super) fn keyboard_snapshot(&self, window: Option<&str>) -> Value {
         let view = self
-            .require_window(window)
-            .ok()
+            .context_view(window)
             .filter(|v| v["keyboard"]["active_layer"].is_string());
         let state = view.map_or(&Value::Null, |v| &v["keyboard"]);
         let ids = self

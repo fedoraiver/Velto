@@ -390,6 +390,12 @@ struct Task {
     catalog: u64,
     stop_epoch: u64,
 }
+#[derive(Default)]
+pub(super) struct WindowViews {
+    entries: HashMap<String, (Instant, Value, Option<u64>)>,
+    focus: Option<String>,
+}
+
 pub(super) struct Runtime {
     started: Instant,
     history: input::History,
@@ -408,8 +414,8 @@ pub(super) struct Runtime {
     subscriptions: HashMap<u64, events::Subscription>,
     pub(super) cursor: u64,
     next: u64,
-    views: HashMap<String, (Instant, Value, Option<u64>)>,
-    focus: Option<String>,
+    views: WindowViews,
+    private_windows: bool,
     jobs: VecDeque<Task>,
 }
 impl Default for Runtime {
@@ -432,8 +438,8 @@ impl Default for Runtime {
             subscriptions: HashMap::new(),
             cursor: 0,
             next: 0,
-            views: HashMap::new(),
-            focus: None,
+            views: Default::default(),
+            private_windows: false,
             jobs: VecDeque::new(),
         }
     }
@@ -527,7 +533,8 @@ impl Session {
     }
     pub(super) fn invoke(&mut self, input: Invocation) -> Outcome<Value> {
         let info = self.automation.describe(&input.id, input.origin == "mcp")?;
-        let cause = self.automation.action_cause(&input.origin, &info)?;
+        let mut cause = self.automation.action_cause(&input.origin, &info)?;
+        cause.context_connection = self.contexts.connection();
         let result = self.start_action(input, info, &cause);
         let (state, job) = match &result {
             Ok(value) if value["state"] == "running" => ("running", value["job"].as_u64()),
@@ -1331,7 +1338,9 @@ impl Session {
             t.worker = None;
             let result = result.map_err(|msg| ("worker", msg)).and_then(|mut reply| {
                 t.status["logs"] = reply["logs"].take();
-                self.complete(&mut t, &mut reply)?;
+                self.with_deferred_client_context(t.cause.context_connection, |session| {
+                    session.complete(&mut t, &mut reply)
+                })?;
                 if let Some(jobs) = reply.get("export_jobs") {
                     t.status["export_jobs"] = jobs.clone();
                 }

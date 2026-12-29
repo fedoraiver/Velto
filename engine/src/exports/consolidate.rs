@@ -153,12 +153,8 @@ impl Session {
             return Err(invalid("The published WAV is no longer available."));
         }
         let freeze = job.consolidation.as_ref().unwrap().freeze_track.as_deref();
-        self.commit_export_edits(job.id, job.revision, edits, freeze)?;
-        let uid = format!(
-            "{}:{}",
-            job.source.as_deref().unwrap(),
-            self.state.clip.as_deref().unwrap()
-        );
+        let clip = self.commit_export_edits(job.id, job.revision, edits, freeze)?;
+        let uid = format!("{}:{clip}", job.source.as_deref().unwrap());
         Ok((self.doc.revision, uid))
     }
 }

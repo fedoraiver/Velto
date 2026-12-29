@@ -137,6 +137,23 @@ fn select(obj: &mut Value, fields: &[String]) -> Outcome<()> {
     Ok(())
 }
 impl Session {
+    pub(super) fn context_view(&self, window: Option<&str>) -> Option<&Value> {
+        match self.contexts.followed_windows() {
+            Some(desktop) => desktop.view(window, true),
+            None => self.automation.view(window),
+        }
+        .filter(|view| view["revision"] == self.doc.revision)
+    }
+
+    pub(super) fn selection_fallback(&self, view: &Value) -> Option<Value> {
+        (view.is_null()
+            || self.contexts.connection().is_some()
+                && selection::FIELDS
+                    .iter()
+                    .all(|field| view.get(*field).is_none()))
+        .then(|| json!({"track":self.state.track,"clip":self.state.clip}))
+    }
+
     pub(in crate::session) fn get_parameter(
         &mut self,
         address: &str,
@@ -214,19 +231,10 @@ impl Session {
             return Err(super::super::conflict());
         }
         let view = ui
-            .or_else(|| {
-                self.automation
-                    .view(window)
-                    .filter(|v| v["revision"] == revision)
-                    .cloned()
-            })
+            .or_else(|| self.context_view(window).cloned())
             .unwrap_or(Value::Null);
-        let fallback = (selection.is_none() && view.is_null()).then(|| {
-            json!({
-                "track":self.state.track,"clip":self.state.clip
-            })
-        });
-        let resolved = selection::resolve(p, selection.or(fallback), &view)?;
+        let selection = selection.or_else(|| self.selection_fallback(&view));
+        let resolved = selection::resolve(p, selection, &view)?;
         let mut ctx = json!({"revision":revision,"project":p.map(|p|json!({"id":p.id,"id_persisted":p.id_persisted,"title":p.title,"tempo":p.tempo,"meter":p.meter,"bars":p.bars,"sections":p.sections,"time_map":p.time_map})),
             "transport":self.state,"selection":resolved,
             "ui":view,"graph":null,"trigger":{"origin":origin,"window":window.or_else(|| view["window"].as_str()),"panel":view["panel"]},
