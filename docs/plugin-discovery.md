@@ -11,6 +11,12 @@ English | [中文](plugin-discovery.zh.md)
 3. For a trusted VST2 DLL, CLAP file or VST3 module without metadata, choose **Scan**. Use **Rescan** to repeat a native scan, including a cached failure. To scan several modules, filter the list and review the pending modules first. After replacing or removing files, choose **Discover plug-ins** again.
 4. Open **Browser → Plug-ins** to [add an instrument or effect](studio.md). Double-click a processor to target the selected track. For an unknown type, choose how to use it.
 
+## From a catalog entry to an editor
+
+A scan identifies processors. It cannot tell you whether a specific instance will run or offer a native view. On the verified desktop, check **Settings → Plug-ins** before placing an unfamiliar processor. By default, adding or replacing a fingerprinted catalog device also requests an isolated start and opens its [plug-in wrapper](plugin-wrapper.md). Disable automatic startup before placement to keep both steps manual. Turning off only automatic opening still allows the worker to load code.
+
+If the class is listed but the device will not start, compare its format, class ID and saved fingerprint with the catalog. Rediscovery or a rescan leaves the project pin unchanged. Check `list_plugin_hosts` for the individual format and its diagnostics. For VST3, a missing or incompatible [bridge](plugin-host.md) can prevent hosting even when discovery succeeds. For a running device, check `editor_supported` before requesting a native view. Use **Parameters** when the host reports no editor.
+
 ## Scan pending modules
 
 In **Settings → Plug-ins**, choose **Pending scan** to see files with a module ID and fingerprint but no processor classes or duplicates from static discovery (`file` or `module_info`). A metadata error can leave a module pending. Results from a previous scan (`factory` or `cache`) never enter the batch.
