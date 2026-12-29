@@ -315,11 +315,7 @@ fn media_permissions_separate_project_edits_from_explicit_file_checks() {
     let mixed = json!([consolidate[0], consolidate[0]]);
     assert_eq!(run(&required, false, mixed).unwrap_err().0, "invalid");
     for (id, grants, args) in [
-        (
-            "velto.freeze_track",
-            &required[..],
-            json!({"track":"t","path":"freeze.wav"}),
-        ),
+        ("velto.freeze_track", &required[..], json!({"track":"t"})),
         (
             "velto.thaw_track",
             &["actions.invoke", "project.read", "project.write"][..],

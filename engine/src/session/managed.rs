@@ -26,13 +26,15 @@ pub(super) struct PackageFreeze<'a> {
     path: &'a str,
     bytes: &'a [u8],
     bom: bool,
-    index: crate::resource_pool::FreezeIndex,
+    pub(super) index: crate::resource_pool::FreezeIndex,
 }
 
 impl<'a> PackageFreeze<'a> {
     pub(super) fn stage(
         session: &Session,
         output: Option<&'a crate::audio::wav::FreezeOutput>,
+        next: (&Project, &str, &crate::plugin_state::Index),
+        recording: Option<&str>,
     ) -> Outcome<Option<Self>> {
         let Some(output) = output else {
             return Ok(None);
@@ -45,7 +47,9 @@ impl<'a> PackageFreeze<'a> {
             == session.doc.source.len() as u64 + 3;
         let index = session
             .resource_pool()?
-            .retain_freeze(source, || session.verify_resource_source())
+            .retain_package_media(&session.path, session.project()?, next, recording, || {
+                session.verify_resource_source()
+            })
             .map_err(io_error)?;
         Ok(Some(Self {
             path: &source.path,
@@ -129,7 +133,7 @@ impl Session {
                 && !self.package_links.contains(&source.path)
         }) {
             return Err(invalid(
-                "Collect a direct copy into a folder before adding or changing media. Use relink_media_link to repair a linked file.",
+                "Import media with edit_media or use relink_media_link to repair a linked file.",
             ));
         }
         Ok(())
@@ -408,6 +412,7 @@ impl Session {
                             | "set_parameter"
                             | "resolve_proposal"
                             | "edit_clip"
+                            | "edit_media"
                             | "edit_routing"
                             | "edit_automation"
                             | "edit_curves"

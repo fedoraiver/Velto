@@ -32,11 +32,20 @@ type Index = BTreeMap<PathBuf, [u8; 32]>;
 
 /// Reserved layout for generated copies. The spelling alone grants no read access.
 pub(crate) fn freeze_path(path: &str) -> bool {
-    path.strip_prefix("Media/freeze_")
-        .and_then(|name| name.strip_suffix(".wav"))
-        .is_some_and(|id| {
-            id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        })
+    let Some((name, extension)) = path
+        .strip_prefix("Media/")
+        .and_then(|file| file.rsplit_once('.'))
+    else {
+        return false;
+    };
+    let Some((kind, id)) = name.split_once('_') else {
+        return false;
+    };
+    matches!(
+        (kind, extension),
+        ("freeze" | "take" | "consolidated", "wav") | ("import", "wav" | "aif" | "aiff")
+    ) && id.len() == 32
+        && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn invalid(reason: impl Into<String>) -> io::Error {

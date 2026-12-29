@@ -62,40 +62,34 @@ pub(super) struct Manifest {
     pub(super) entries: BTreeMap<String, Entry>,
 }
 
-/// A package freeze adds one media version. Keep the exact previous bytes
-/// until the workspace and the outer package have both been published.
+/// Keep the previous manifest until the package publication is durable.
 pub(crate) struct FreezeIndex {
     manifest: Manifest,
     previous: Option<Vec<u8>>,
+    pub(crate) recording_version: Option<String>,
 }
 
 impl super::Pool<'_> {
-    pub(crate) fn retain_freeze(
-        self,
-        source: &crate::model::media::Source,
+    pub(crate) fn retain_package_media(
+        mut self,
+        path: &Path,
+        project: &Project,
+        next: (&Project, &str, &crate::plugin_state::Index),
+        recording: Option<&str>,
         verify: impl Fn() -> io::Result<()>,
     ) -> io::Result<FreezeIndex> {
-        let mut manifest = self.archive;
-        let (Some(frames), Some(rate)) = (source.frames, source.sample_rate) else {
-            return Err(invalid("Missing freeze bounds."));
-        };
-        let id = format!("media:{}", source.id);
-        if !super::collect::relative(&source.path) || manifest.entries.contains_key(&id) {
-            return Err(invalid("Expected a new package media resource."));
+        if project.id != next.0.id || project.id_persisted != next.0.id_persisted {
+            return Err(invalid("The package identity changed during publication."));
         }
-        // A collected instrument-only project may have no manifest yet.
-        manifest.portable = true;
-        manifest
-            .entries
-            .entry(id)
-            .or_default()
-            .select(&super::Content::Media {
-                path: source.path.clone(),
-                attributes: format!("frames {frames} {rate}"),
-            });
-        let previous = manifest.original.clone();
-        manifest.save(verify)?;
-        Ok(FreezeIndex { manifest, previous })
+        self.archive.portable = true;
+        let previous = self.archive.original.clone();
+        let recording_version =
+            self.preserve_index(path, project, Some(next), recording, verify)?;
+        Ok(FreezeIndex {
+            manifest: self.archive,
+            previous,
+            recording_version,
+        })
     }
 }
 
@@ -144,7 +138,7 @@ impl Manifest {
     pub(super) fn open(path: &Path, project: &Project) -> io::Result<Self> {
         let mut file = Self {
             store: Store::beside(path),
-            portable: false,
+            portable: crate::package_workspace::internal(path),
             owner: owner(path, project),
             original: None,
             entries: BTreeMap::new(),

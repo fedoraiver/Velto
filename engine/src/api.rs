@@ -322,15 +322,11 @@ pub enum Command {
         sample_rate: Option<u32>,
     },
     #[schemars(
-        description = "Freeze a built-in instrument track by stable ID to a new 32-bit float WAV for the whole project (44100, 48000 default or 96000 Hz). Requires direct master routing, no inserts, sends, inputs, media or instrument curves. Omit path in an open package to embed the WAV and save the package, including pending edits. Follow status.exports[].consolidation for the prepared media and single undoable replacement. No plug-in execution."
+        description = "Freeze a built-in instrument track by stable ID to a new 32-bit float WAV for the whole project (44100, 48000 default or 96000 Hz). Requires direct master routing, no inserts, sends, inputs, media or instrument curves. The WAV is embedded and the package is saved, including pending edits. Follow status.exports[].consolidation for the prepared media and single undoable replacement. No plug-in execution."
     )]
     FreezeTrack {
         revision: u64,
         track: String,
-        #[schemars(
-            description = "Required only for a plain .velto project. New local .wav path, absolute or relative to the project, without parent traversal. Reloading external media requires an approved directory."
-        )]
-        path: Option<String>,
         #[schemars(description = "44100, 48000 (default) or 96000 Hz.")]
         sample_rate: Option<u32>,
     },

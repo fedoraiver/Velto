@@ -388,6 +388,17 @@ impl<'a> Pool<'a> {
         recording: Option<&str>,
         verify: impl Fn() -> io::Result<()>,
     ) -> io::Result<Option<String>> {
+        self.preserve_index(path, previous, next, recording, verify)
+    }
+
+    fn preserve_index(
+        &mut self,
+        path: &Path,
+        previous: &Project,
+        next: Option<(&Project, &str, &Index)>,
+        recording: Option<&str>,
+        verify: impl Fn() -> io::Result<()>,
+    ) -> io::Result<Option<String>> {
         let mut migration = None;
         let after = if let Some((p, text, states)) = next.filter(|(p, _, _)| previous.id == p.id) {
             if previous.id_persisted != p.id_persisted {

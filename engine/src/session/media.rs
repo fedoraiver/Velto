@@ -1,4 +1,4 @@
-//! Explicit one-shot reads and verified, embedded package freezes. Nothing in
+//! Explicit one-shot reads and verified, embedded package media. Nothing in
 //! the arrangement or the desktop settings can add an allowed directory.
 use super::{Outcome, Session, Value, invalid, io_error, json};
 use crate::{api::PrepareAction, media::access::Directories};
@@ -22,31 +22,34 @@ impl Session {
             .flat_map(|track| &track.clips)
             .filter_map(|clip| clip.media.as_ref().map(|r| &r.source))
             .collect();
-        let sources: Vec<_> = project
-            .media
-            .iter()
-            .filter(|source| {
-                active.contains(&source.id)
-                    && workspace.contains_freeze(&source.path)
-                    && source
-                        .id
-                        .strip_prefix("frozen_")
-                        .is_some_and(|nonce| source.path == format!("Media/freeze_{nonce}.wav"))
-            })
-            .cloned()
-            .collect();
+        let sources: Vec<_> =
+            project
+                .media
+                .iter()
+                .filter(|source| {
+                    active.contains(&source.id)
+                        && workspace.contains_freeze(&source.path)
+                        && (source.id.strip_prefix("frozen_").is_some_and(|nonce| {
+                            source.path == format!("Media/freeze_{nonce}.wav")
+                        }) || ((source.id.starts_with("take_")
+                            || source.id.starts_with("consolidated_"))
+                            && source.path == format!("Media/{}.wav", source.id))
+                            || source.path.starts_with("Media/import_"))
+                })
+                .cloned()
+                .collect();
         let mut first_error = None;
         for source in sources {
             let path = source.path.clone();
             let result = self
                 .read_project_media(&path, None)
                 .map_err(|e| e.to_string())
-                .and_then(|(bytes, hash)| self.media.decode(source, &bytes, hash));
+                .and_then(|(bytes, hash)| self.media.decode_embedded(source, &bytes, hash));
             match result {
                 Ok(loaded) => self.media.install(loaded),
                 Err(error) => {
                     first_error.get_or_insert_with(|| {
-                        format!("Could not prepare packaged freeze '{path}'. {error}")
+                        format!("Could not prepare packaged media '{path}'. {error}")
                     });
                 }
             }

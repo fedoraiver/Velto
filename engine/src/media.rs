@@ -186,15 +186,6 @@ pub fn resolve(project: &Path, path: &str) -> Option<PathBuf> {
     Some(project.with_file_name(local))
 }
 
-/// Rebase without canonicalizing the target, which may be offline. Project
-/// paths on Windows often have a verbatim prefix after opening a project.
-pub fn for_copy(project: &Path, destination: &Path, path: &str) -> Result<Option<String>, String> {
-    if project.parent() == destination.parent() || is_anchored(path) {
-        return Ok(None);
-    }
-    anchored(project, path).map(Some)
-}
-
 pub fn is_anchored(path: &str) -> bool {
     Path::new(path).is_absolute() || foreign(path)
 }

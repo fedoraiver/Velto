@@ -4,7 +4,6 @@ use crate::{
     media,
     model::{Project, media::Source},
 };
-use std::path::Path;
 
 // The path can contain // inside quotes. Only touch the quoted token, or
 // the whole declaration when a duration changes or a reference is removed.
@@ -88,15 +87,6 @@ pub fn media(project: &Project, source: &str, e: MediaEdit) -> Result<Edit, Stri
         }
     }
     Ok(text.finish(None))
-}
-
-pub fn copy_source(
-    project: &Project,
-    source: &str,
-    from: &Path,
-    to: &Path,
-) -> Result<String, String> {
-    map_media(project, source, |path| media::for_copy(from, to, path))
 }
 
 pub(crate) fn map_media(

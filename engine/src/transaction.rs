@@ -10,6 +10,11 @@ const MAX_STAGES: usize = 128;
 /// Only engine-owned jobs can attach a take ID or deactivate instrument clips.
 pub(super) enum Publication<'a> {
     Recording(&'a str),
+    Embedded {
+        media_id: &'a str,
+        output: Option<&'a crate::audio::wav::FreezeOutput>,
+        recording: bool,
+    },
     Freeze {
         track: &'a str,
         media_id: &'a str,
@@ -222,6 +227,22 @@ impl Session {
         }
         let (recording, freeze, new_id) = match publication {
             Some(Publication::Recording(id)) => (Some(id), None, None),
+            Some(Publication::Embedded {
+                media_id,
+                output,
+                recording,
+            }) => {
+                if self.workspace.is_none()
+                    || (!preview && output.is_none())
+                    || output.is_some_and(|o| {
+                        o.loaded.native.id != media_id
+                            || !matches!(&o.target, crate::audio::wav::FreezeTarget::Package(_))
+                    })
+                {
+                    return Err(invalid("Missing or mismatched package media."));
+                }
+                (recording.then_some(media_id), output, Some(media_id))
+            }
             Some(Publication::Freeze {
                 track,
                 media_id,

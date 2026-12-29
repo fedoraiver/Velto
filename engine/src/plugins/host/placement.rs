@@ -190,7 +190,7 @@ impl Hosts {
         self.editor_slot(instance, generation)
             .is_some_and(|(group, index)| {
                 let slot = &self.groups[group].worker.placements[index];
-                slot.pending.is_some() || slot.in_flight
+                slot.pending.is_some() || slot.in_flight()
             })
     }
 

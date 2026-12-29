@@ -400,7 +400,7 @@ impl Session {
         if let Some(output) = freeze
             && !project.media.iter().any(|s| output.loaded.matches(s))
         {
-            return Err(invalid("The frozen media declaration changed."));
+            return Err(invalid("The packaged media declaration changed."));
         }
         self.check_package_media_except(&project, freeze.map(|f| f.loaded.native.id.as_str()))?;
         if text == self.doc.source {
@@ -417,10 +417,11 @@ impl Session {
         self.verify_source()?;
         let mut touched = Vec::new();
         self.check_host_write(&change)?;
-        let pending = managed::PackageFreeze::stage(self, freeze)?;
+        let pending =
+            managed::PackageFreeze::stage(self, freeze, (&project, &text, &states), recording)?;
         let saved_package = pending.is_some();
-        let recording_version = if saved_package {
-            None
+        let recording_version = if let Some(publication) = &pending {
+            publication.index.recording_version.clone()
         } else {
             self.preserve_resources(Some((&project, &text, &states)), recording, || {
                 self.verify_resource_source()
@@ -919,10 +920,9 @@ impl Session {
             FreezeTrack {
                 revision,
                 track,
-                path,
                 sample_rate,
             } => {
-                return self.freeze_track(revision, track, path, sample_rate);
+                return self.freeze_track(revision, track, sample_rate);
             }
             ThawTrack { revision, track } => {
                 self.arrange(revision, |p, s| edit::thaw(p, s, &track))?;

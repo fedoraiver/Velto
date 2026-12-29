@@ -238,6 +238,19 @@ impl Pool {
         Loaded::decode(source, layout, fingerprint, false)
     }
 
+    pub(crate) fn decode_embedded(
+        &mut self,
+        source: Source,
+        bytes: &[u8],
+        fingerprint: String,
+    ) -> Result<Arc<Loaded>, String> {
+        let mut loaded = self.decode(source, bytes, fingerprint)?;
+        Arc::get_mut(&mut loaded)
+            .ok_or("Expected a newly decoded package source.")?
+            .generated = true;
+        Ok(loaded)
+    }
+
     pub(crate) fn check_capacity(&mut self, frames: usize) -> Result<(), String> {
         self.retained.retain(|s| s.strong_count() != 0);
         let mut remaining = SOURCE_FRAMES;

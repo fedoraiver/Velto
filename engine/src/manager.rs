@@ -8,6 +8,7 @@ mod registry;
 mod tests;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(not(test))]
 pub(crate) use registry::protect;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
