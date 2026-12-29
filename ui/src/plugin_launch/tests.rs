@@ -255,7 +255,7 @@ fn slow_plugin_phases_get_separate_bounded_budgets_after_leaving_the_queue() {
 }
 
 #[test]
-fn double_click_is_consumed_once_and_focuses_an_existing_editor_with_auto_start_off() {
+fn double_click_hands_focus_to_the_wrapper_once_with_auto_start_off() {
     let ctx = Context::default();
     let mut studio = Studio::default();
     studio.desktop.auto_start_plugins = false;
@@ -267,16 +267,26 @@ fn double_click_is_consumed_once_and_focuses_an_existing_editor_with_auto_start_
     }
     let q = &mut studio.plugin_launches;
     let (ticket, _) = take(q, &doc);
-    q.receive(ticket, "list_plugin_hosts", &running(true), false)
-        .unwrap();
-    let (focus, cmd) = take(q, &doc);
-    assert_eq!(
-        cmd,
-        json!({"op":"control_plugin_editor","revision":42,"generation":9,"instance":"fx","action":"focus"})
-    );
     assert!(matches!(
-        q.receive(focus, "control_plugin_editor", &editor_ack(false), false),
-        Ok(Progress::Open { instance, generation: 9, native: true }) if instance == "fx"
+        q.receive(ticket, "list_plugin_hosts", &running(true), false),
+        Ok(Progress::Focus { instance, generation: 9 }) if instance == "fx"
+    ));
+    assert!(q.next(&doc, Instant::now() + POLL).is_none());
+    assert!(matches!(
+        q.receive(ticket, "list_plugin_hosts", &running(true), false),
+        Ok(Progress::Ignored)
+    ));
+    assert!(q.jobs.is_empty());
+}
+
+#[test]
+fn wrapper_dismissal_cancels_a_late_focus_before_it_can_raise_the_tab() {
+    let (mut q, doc) = placed(&Desktop::default());
+    let (ticket, _) = take(&mut q, &doc);
+    q.cancel_editor("fx");
+    assert!(matches!(
+        q.receive(ticket, "list_plugin_hosts", &running(true), false),
+        Ok(Progress::Ignored)
     ));
     assert!(q.jobs.is_empty());
 }

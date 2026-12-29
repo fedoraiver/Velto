@@ -33,9 +33,32 @@ struct Placement {
     surface: Option<EditorSurface>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operation {
+    Close,
+    Detach,
+    Focus,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Ready,
+    Sent(u64),
+    Confirming,
+}
+
+#[derive(Clone, Copy)]
+struct Request {
+    operation: Operation,
+    revision: u64,
+    phase: Phase,
+    deadline: Instant,
+}
+
 #[derive(Default)]
 struct View {
     generation: u64,
+    title: String,
     device: Option<PluginDevice>,
     controls: controls::Controls,
     mode: Mode,
@@ -43,14 +66,190 @@ struct View {
     failure: Option<String>,
     pending: Option<(u64, Placement)>,
     applied: Option<Placement>,
+    confirmed: bool,
+    request: Option<Request>,
+    request_error: Option<String>,
     retry: Option<Instant>,
 }
 
 impl View {
-    fn desired(&self, revision: u64, surface: Option<EditorSurface>) -> Option<Placement> {
-        if !self.open || self.pending.is_some() || self.retry.is_some_and(|t| t > Instant::now()) {
-            return None;
+    fn check_zoom(&mut self, scale: f32) -> bool {
+        if !self.open || self.mode == Mode::Parameters || scale == 1.0 {
+            return false;
         }
+        // The zoom belongs to the wrapper, independently of desktop DPI.
+        // Keep any focus request until the separate window is confirmed.
+        self.mode = Mode::External;
+        true
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        if !self.dismissing() {
+            self.request = None;
+            self.mode = mode;
+        }
+    }
+
+    fn dismissing(&self) -> bool {
+        self.request
+            .is_some_and(|r| r.operation != Operation::Focus)
+    }
+
+    fn begin(&mut self, operation: Operation, revision: u64) {
+        if self.dismissing() || (operation == Operation::Focus && self.request.is_some()) {
+            return;
+        }
+        self.request_error = None;
+        self.request = Some(Request {
+            operation,
+            revision,
+            phase: Phase::Ready,
+            deadline: Instant::now() + velto_protocol::plugins::PLUGIN_LOAD_TIMEOUT,
+        });
+    }
+
+    fn reject(&mut self, error: Option<&str>) {
+        if self
+            .request
+            .take()
+            .is_some_and(|r| r.operation == Operation::Detach)
+        {
+            // The worker may already have restored the independent window.
+            self.applied = None;
+            self.confirmed = false;
+        }
+        self.request_error = Some(error.unwrap_or_default().to_owned());
+    }
+
+    fn can_focus(&self, revision: u64, surface: Option<EditorSurface>) -> bool {
+        let target = self.target(revision, surface);
+        self.open
+            && self.mode != Mode::Parameters
+            && target.surface.is_none_or(|s| s.visible)
+            && self.pending.is_none()
+            && self.confirmed
+            && self.applied == Some(target)
+    }
+
+    fn dispatch(
+        &mut self,
+        id: &str,
+        revision: u64,
+        surface: Option<EditorSurface>,
+        send: impl FnOnce(Value) -> Result<u64, String>,
+    ) {
+        if let Some(r) = self.request {
+            if r.revision != revision || Instant::now() >= r.deadline {
+                self.reject(None);
+            } else if r.phase == Phase::Ready
+                && (r.operation != Operation::Focus || self.can_focus(revision, surface))
+            {
+                let cmd = match r.operation {
+                    Operation::Detach => json!({"op":"place_plugin_editor","revision":revision,
+                            "instance":id,"generation":self.generation,"surface":null}),
+                    Operation::Close | Operation::Focus => json!({"op":"control_plugin_editor",
+                            "action":if r.operation == Operation::Close {"close"} else {"focus"},
+                            "revision":revision,"instance":id,"generation":self.generation}),
+                };
+                match send(cmd) {
+                    Ok(ticket) => {
+                        self.request = Some(Request {
+                            phase: Phase::Sent(ticket),
+                            ..r
+                        })
+                    }
+                    Err(e) => self.reject(Some(&e)),
+                }
+                return;
+            }
+        }
+        // Never overwrite an outstanding detach with the still visible frame.
+        if !self.dismissing()
+            && let Some(p) = self.desired(revision, surface)
+            && let Ok(ticket) = send(json!({"op":"place_plugin_editor","revision":revision,
+                "instance":id,"generation":self.generation,"surface":p.surface}))
+        {
+            self.pending = Some((ticket, p));
+            self.confirmed = false;
+        }
+    }
+
+    // Return true only when this exact view can be forgotten.
+    fn complete(&mut self, id: &str, ticket: u64, reply: &Value) -> bool {
+        let Some(r) = self.request.filter(|r| r.phase == Phase::Sent(ticket)) else {
+            return false;
+        };
+        let result = &reply["result"];
+        // Closing with auto-save can commit one new revision.
+        let revision = result["revision"].as_u64();
+        if reply["ok"] != true
+            || result["instance"] != id
+            || result["generation"] != self.generation
+            || !result["pending"].is_boolean()
+            || !(revision == Some(r.revision)
+                || (r.operation == Operation::Close
+                    && revision.is_some()
+                    && revision == r.revision.checked_add(1)))
+        {
+            self.reject(reply["error"].as_str());
+            return false;
+        }
+        if r.operation != Operation::Focus && result["pending"] == true {
+            self.request = Some(Request {
+                phase: Phase::Confirming,
+                ..r
+            });
+            return false;
+        }
+        self.request = None;
+        r.operation != Operation::Focus
+    }
+
+    fn observe(&mut self, status: &Value) -> bool {
+        if status["generation"] != self.generation {
+            return false;
+        }
+        let closed = status["editor_open"] == false && status["pending"] == false;
+        if let Some(r) = self.request.filter(|r| r.phase == Phase::Confirming) {
+            if closed {
+                return true;
+            }
+            match r.operation {
+                Operation::Detach if status["placement_pending"] == false => {
+                    if status["editor_open"] == true && status["placement_error"].is_null() {
+                        return true;
+                    }
+                    self.reject(status["placement_error"].as_str());
+                }
+                Operation::Close if status["pending"] == false => {
+                    self.reject(status["error"].as_str());
+                }
+                _ => {}
+            }
+            return false;
+        }
+        if closed {
+            self.open = false;
+            self.applied = None;
+            self.confirmed = false;
+            self.mode = Mode::Parameters;
+            if !self.dismissing() {
+                self.request = None;
+            }
+        } else if self.pending.is_none() && status["placement_pending"] == false {
+            if let Some(error) = status["placement_error"].as_str() {
+                self.fallback(error);
+                self.confirmed = false;
+            } else {
+                self.confirmed = status["editor_open"] == true && self.applied.is_some();
+            }
+        } else {
+            self.confirmed = false;
+        }
+        false
+    }
+
+    fn target(&self, revision: u64, surface: Option<EditorSurface>) -> Placement {
         let hidden = EditorSurface {
             x: 0,
             y: 0,
@@ -65,7 +264,14 @@ impl View {
             Mode::Parameters => Some(hidden),
             Mode::Native => Some(surface.unwrap_or(hidden)),
         };
-        let placement = Placement { revision, surface };
+        Placement { revision, surface }
+    }
+
+    fn desired(&self, revision: u64, surface: Option<EditorSurface>) -> Option<Placement> {
+        if !self.open || self.pending.is_some() || self.retry.is_some_and(|t| t > Instant::now()) {
+            return None;
+        }
+        let placement = self.target(revision, surface);
         (self.applied != Some(placement)).then_some(placement)
     }
 
@@ -76,7 +282,7 @@ impl View {
         self.failure = Some(error.to_owned());
     }
 
-    fn acknowledge(&mut self, ticket: u64, reply: &Value) {
+    fn acknowledge(&mut self, id: &str, ticket: u64, reply: &Value) {
         let Some((sent, placement)) = self.pending else {
             return;
         };
@@ -84,8 +290,10 @@ impl View {
             return;
         }
         self.pending = None;
+        self.confirmed = false;
         let result = &reply["result"];
         if reply["ok"] == true
+            && result["instance"] == id
             && result["generation"] == self.generation
             && result["revision"] == placement.revision
         {
@@ -96,6 +304,9 @@ impl View {
         } else {
             // Do not repeatedly send a placement the worker cannot support.
             self.fallback(reply["error"].as_str().unwrap_or("Editor placement failed"));
+            if !self.dismissing() {
+                self.request = None;
+            }
             self.applied = Some(Placement {
                 revision: placement.revision,
                 surface: None,
@@ -113,7 +324,6 @@ pub(crate) struct Wrapper {
     poll: Option<(u64, u64, bool)>,
     next: Option<Instant>,
     hosts: bool,
-    detached: Vec<(String, u64)>,
 }
 
 impl Wrapper {
@@ -130,11 +340,11 @@ impl Wrapper {
         {
             return;
         }
-        self.detached.retain(|(id, _)| id != instance);
         let v = self.views.entry(instance.into()).or_default();
-        if v.generation != generation || v.device.is_none() {
+        if v.generation != generation || v.title.is_empty() {
             *v = View {
                 generation,
+                title: instance.to_owned(),
                 mode: if native {
                     Mode::Native
                 } else {
@@ -142,26 +352,57 @@ impl Wrapper {
                 },
                 ..Default::default()
             };
+        } else if v.dismissing() {
+            return;
         } else if native && !v.open {
             v.mode = Mode::Native;
             v.applied = None;
             v.failure = None;
         }
         v.open = native;
-        self.frames.open(instance, instance);
+        self.frames.open(instance, &v.title);
         self.next = None;
     }
 
-    fn close(&mut self, instance: &str, release: bool) {
-        self.frames.close(instance);
-        if let Some(v) = self.views.remove(instance)
-            && release
-            && v.open
-        {
-            // A workspace action may dismiss the frame, but may not cause
-            // an implicit state save via control_plugin_editor(close).
-            self.detached.push((instance.into(), v.generation));
+    pub(super) fn focus(&mut self, instance: &str, generation: u64, revision: u64) {
+        self.open(instance, generation, true);
+        for (id, v) in &mut self.views {
+            if v.dismissing() {
+                continue;
+            }
+            if id == instance {
+                if v.mode == Mode::Parameters {
+                    v.mode = if v.failure.is_some() {
+                        Mode::External
+                    } else {
+                        Mode::Native
+                    };
+                }
+                if v.failure.is_some() {
+                    // A refused move does not prove that a hidden window was restored.
+                    v.applied = None;
+                    v.confirmed = false;
+                }
+                v.begin(Operation::Focus, revision);
+            } else {
+                // A later gesture supersedes any focus waiting on an obscured tab.
+                v.request = None;
+            }
         }
+    }
+
+    fn dismiss(&mut self, instance: &str, revision: u64, operation: Operation) {
+        let Some(v) = self.views.get_mut(instance) else {
+            return;
+        };
+        if !v.open && !v.dismissing() {
+            self.frames.close(instance);
+            self.views.remove(instance);
+            return;
+        }
+        // Frames::show removes a clicked tab. Keep it reachable until success.
+        self.frames.open(instance, &v.title);
+        v.begin(operation, revision);
     }
 
     fn reconcile(&mut self, ctx: &Context, doc: &Document, manager: &plugins::Manager) {
@@ -202,7 +443,8 @@ impl Wrapper {
                     .find(|c| c.cid == device.class_id && !c.name.is_empty())
                     .map(|c| c.name.as_str())
                     .unwrap_or(id);
-                self.frames.open(id, &format!("{} · {}", name, track.name));
+                v.title = format!("{} · {}", name, track.name);
+                self.frames.open(id, &v.title);
                 v.device = Some(device.clone());
             }
             if manager
@@ -211,10 +453,12 @@ impl Wrapper {
             {
                 v.mode = Mode::Parameters;
                 v.open = false;
+                v.request = None;
             }
         }
         for id in removed {
-            self.close(&id, false)
+            self.frames.close(&id);
+            self.views.remove(&id);
         }
     }
 
@@ -234,35 +478,64 @@ impl Wrapper {
                 || result["revision"] != revision
                 || !doc.is_some_and(|d| d.revision == revision)
             {
+                if !hosts {
+                    for view in self.views.values_mut() {
+                        if view.request.is_some_and(|r| r.phase == Phase::Confirming) {
+                            view.reject(reply["error"].as_str());
+                        }
+                    }
+                }
                 return;
             }
             if hosts {
                 manager.observe_wrapper_hosts(reply);
-            } else {
+            } else if doc
+                .and_then(|d| d.project.as_ref())
+                .is_some_and(|p| result["project_id"] == p.id)
+            {
                 manager.observe_wrapper_editors(reply);
-                for (id, v) in &mut self.views {
+                self.views.retain(|id, v| {
                     v.controls.devices(result);
-                    let status = &result["editors"][id];
-                    if status["generation"] != v.generation {
-                        continue;
+                    if v.request.is_some_and(|r| r.revision != revision) {
+                        v.reject(None);
                     }
-                    if let Some(error) = status["placement_error"].as_str() {
-                        v.fallback(error);
+                    let remove = v.observe(&result["editors"][id]);
+                    if remove {
+                        self.frames.close(id);
                     }
-                    if status["editor_open"] == false && status["pending"] != true {
-                        v.open = false;
-                        v.applied = None;
-                        v.mode = Mode::Parameters;
-                    }
-                }
+                    !remove
+                });
             }
             return;
         }
-        for view in self.views.values_mut() {
-            if view.pending.is_some_and(|(t, _)| t == ticket) {
-                view.acknowledge(ticket, reply);
-                return;
+        for (id, view) in &mut self.views {
+            if let Some(r) = view.request.filter(|r| r.phase == Phase::Sent(ticket)) {
+                if r.operation != Operation::Detach {
+                    manager.receive("control_plugin_editor", reply);
+                }
+                if view.complete(id, ticket, reply) {
+                    self.frames.close(id);
+                    let id = id.clone();
+                    self.views.remove(&id);
+                    return;
+                }
+            } else if view.pending.is_some_and(|(t, _)| t == ticket) {
+                view.acknowledge(id, ticket, reply);
+            } else {
+                continue;
             }
+            // Only a later status poll can confirm a new placement.
+            if self
+                .poll
+                .is_some_and(|(sent, _, hosts)| !hosts && sent < ticket)
+            {
+                self.poll = None;
+            }
+            if view.request.is_some() {
+                self.hosts = false;
+                self.next = None;
+            }
+            return;
         }
     }
 
@@ -271,37 +544,15 @@ impl Wrapper {
             return;
         }
         let mut areas = self.geometry.finish(ctx);
-        while let Some((instance, generation)) = self.detached.last() {
-            self.serial += 1;
-            if remote
-                .wrapper(
-                    self.serial,
-                    json!({"op":"place_plugin_editor","revision":revision,
-                "instance":instance,"generation":generation,"surface":null}),
-                )
-                .is_err()
-            {
-                break;
-            }
-            self.detached.pop();
-        }
         if self.views.is_empty() {
             return;
         }
         for (id, view) in &mut self.views {
-            if let Some(p) = view.desired(revision, areas.remove(id)) {
+            view.dispatch(id, revision, areas.remove(id), |cmd| {
                 self.serial += 1;
-                if remote
-                    .wrapper(
-                        self.serial,
-                        json!({"op":"place_plugin_editor","revision":revision,
-                "instance":id,"generation":view.generation,"surface":p.surface}),
-                    )
-                    .is_ok()
-                {
-                    view.pending = Some((self.serial, p));
-                }
-            }
+                remote.wrapper(self.serial, cmd)?;
+                Ok(self.serial)
+            });
         }
         let now = Instant::now();
         if self.poll.is_none() && self.next.is_none_or(|t| now >= t) {
@@ -336,7 +587,7 @@ impl Studio {
                     .get_mut(instance)
                     .filter(|v| v.generation == generation)
                 {
-                    v.mode = Mode::Parameters;
+                    v.set_mode(Mode::Parameters);
                 }
             }
             Action::WrapperClose
@@ -345,7 +596,9 @@ impl Studio {
                     .get(instance)
                     .is_some_and(|v| v.generation == generation) =>
             {
-                wrapper.close(instance, true);
+                self.plugin_launches.cancel_editor(instance);
+                // Workspace dismissal must not trigger a project auto-save.
+                wrapper.dismiss(instance, doc.revision, Operation::Detach);
             }
             Action::WrapperNative | Action::WrapperStandalone => {
                 if let Some(v) = wrapper
@@ -360,11 +613,11 @@ impl Studio {
                             g["generation"] == generation && r["editor_open"] == true
                         })
                 {
-                    v.mode = if action == Action::WrapperNative {
+                    v.set_mode(if action == Action::WrapperNative {
                         Mode::Native
                     } else {
                         Mode::External
-                    };
+                    });
                 }
             }
             _ => {}
@@ -414,6 +667,17 @@ impl Studio {
                 let Some(view) = wrapper.views.get_mut(id) else {
                     return;
                 };
+                if view.dismissing() {
+                    ui.spinner();
+                    return;
+                }
+                if let Some(error) = &view.request_error {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        tr(zh, crate::plugin_launch::EDITOR_FAILED),
+                    )
+                    .on_hover_text(error);
+                }
                 if self.offline.is_some() || doc.error.is_some() {
                     ui.disable()
                 }
@@ -430,7 +694,9 @@ impl Studio {
                     return;
                 }
                 let t = |s: &'static str| tr(zh, s);
-                if let Some(message) = &view.failure {
+                if view.check_zoom(scale) {
+                    ui.weak(t("At this zoom, the editor uses a separate window. Set zoom to 100% and select Native to embed it."));
+                } else if let Some(message) = &view.failure {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
                         t("The editor needs a separate window."),
@@ -461,10 +727,11 @@ impl Studio {
                                 )
                             });
                         }
-                        view.mode = mode;
+                        view.set_mode(mode);
                         if mode == Mode::Native {
                             view.failure = None;
                             view.applied = None;
+                            view.check_zoom(scale);
                         }
                     }
                     None => {}
@@ -481,17 +748,13 @@ impl Studio {
         manager.parameters = parameters;
         *work = region.available_rect_before_wrap();
         for id in closed {
-            let close=wrapper.views.get(&id).filter(|v|v.open)
-                .map(|v|json!({"op":"control_plugin_editor","action":"close","instance":id,"revision":doc.revision,"generation":v.generation}));
-            if request.is_none()
-                && let Some(cmd) = close
-                && doc.error.is_none()
-            {
-                request = Some(cmd);
-                wrapper.close(&id, false);
+            self.plugin_launches.cancel_editor(&id);
+            let operation = if doc.error.is_none() {
+                Operation::Close
             } else {
-                wrapper.close(&id, true);
-            }
+                Operation::Detach
+            };
+            wrapper.dismiss(&id, doc.revision, operation);
         }
         request
     }

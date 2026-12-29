@@ -19,7 +19,7 @@ const TIMEOUT: Duration =
 const FAILED: &str = "Host failed. Reload the plug-in in Inspector → Plug-in devices.";
 const EDITOR_BUSY: &str =
     "An editor request is already pending. Wait for it to finish before trying again.";
-const EDITOR_FAILED: &str = "The editor request failed. Check the plug-in in Inspector.";
+pub(super) const EDITOR_FAILED: &str = "The editor request failed. Check the plug-in in Inspector.";
 const NOT_FOUND: &str =
     "The saved plug-in was not found. Check the folders and scan its factory in Settings.";
 const NO_EDITOR: &str = "No native editor is available. Use the parameter controls in Inspector.";
@@ -61,7 +61,7 @@ enum Step {
     Discovering,
     Start,
     Starting,
-    Show { generation: u64, focus: bool },
+    Show { generation: u64 },
     Opening { generation: u64 },
 }
 
@@ -70,6 +70,10 @@ enum Progress {
     Ignored,
     Next(Step),
     Done,
+    Focus {
+        instance: String,
+        generation: u64,
+    },
     Open {
         instance: String,
         generation: u64,
@@ -191,6 +195,21 @@ impl Studio {
             _ => {}
         }
         match progress {
+            Ok(Progress::Focus {
+                instance,
+                generation,
+            }) => {
+                if let Some(doc) = current
+                    && plugins
+                        .wrapper_host(doc.revision, &instance)
+                        .is_some_and(|(group, row)| {
+                            group["generation"] == generation && row["editor_open"] == true
+                        })
+                {
+                    // Only the wrapper knows whether its native surface is visible.
+                    self.wrapper.focus(&instance, generation, doc.revision);
+                }
+            }
             Ok(Progress::Open {
                 instance,
                 generation,
@@ -220,6 +239,10 @@ fn device<'a>(doc: &'a Document, id: &str) -> Option<&'a PluginDevice> {
 }
 
 impl Launches {
+    pub(super) fn cancel_editor(&mut self, instance: &str) {
+        self.jobs.retain(|j| j.device.instance_id != instance);
+    }
+
     pub(super) fn clear(&mut self) {
         self.panel_edit = None;
         self.edits.clear();
@@ -304,7 +327,7 @@ impl Launches {
         // Let an explicit window or host command supersede a pending automatic one.
         if matches!(
             cmd["op"].as_str(),
-            Some("undo" | "redo" | "open_project" | "new_project" | "new_from_template")
+            Some("undo" | "redo" | "new_from_template")
         ) {
             self.panel_edit = None;
             self.edits.clear();
@@ -503,8 +526,8 @@ impl Job {
             Step::Start => {
                 json!({"op":op,"action":"start","instance":id,"revision":self.revision,"isolated":true})
             }
-            Step::Show { generation, focus } => {
-                json!({"op":op,"action":if focus {"focus"} else {"open"},
+            Step::Show { generation } => {
+                json!({"op":op,"action":"open",
                 "instance":id,"revision":self.revision,"generation":generation})
             }
             _ => json!({"op":op}),
@@ -589,20 +612,15 @@ impl Job {
             return Ok(Done);
         }
         match self.step {
-            Step::Show { generation, focus } => {
+            Step::Show { generation } => {
                 if result["instance"] != id
                     || result["generation"] != generation
                     || !result["pending"].is_boolean()
                 {
                     return Ok(Done);
                 }
-                // A successful focus targets an already open editor. An open
-                // acknowledgement alone does not prove the view exists.
-                return Ok(if focus && result["pending"] == false {
-                    open(generation, true)
-                } else {
-                    Next(Step::Opening { generation })
-                });
+                // An open acknowledgement alone does not prove the view exists.
+                return Ok(Next(Step::Opening { generation }));
             }
             Step::Opening { generation } => {
                 let view = &result["editors"][id];
@@ -653,7 +671,11 @@ impl Job {
                 return Ok(Done);
             };
             return Ok(match (supported, focus) {
-                (true, _) => Next(Step::Show { generation, focus }),
+                (true, true) => Progress::Focus {
+                    instance: id.to_owned(),
+                    generation,
+                },
+                (true, false) => Next(Step::Show { generation }),
                 (false, false) => open(generation, false),
                 (false, true) => Done,
             });
