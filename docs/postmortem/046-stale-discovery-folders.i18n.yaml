@@ -1,0 +1,12 @@
+/046-discover-uses-a-different-folder-list-from-the-one-displayed:
+  en: 43456f20d231af1e
+  zh: b6f8f124a53f8c2f
+/046-discover-uses-a-different-folder-list-from-the-one-displayed/symptom-and-cause:
+  en: e4fbfba16adbac1f
+  zh: 22f37106350cff06
+/046-discover-uses-a-different-folder-list-from-the-one-displayed/correction:
+  en: 3779ccf2540236fb
+  zh: 19e31351e65890c2
+/046-discover-uses-a-different-folder-list-from-the-one-displayed/regression-and-limits:
+  en: d1c64d51cfbb0b63
+  zh: bb52bc83bd2933a7

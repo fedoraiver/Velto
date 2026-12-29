@@ -17,3 +17,5 @@
 核对位置 · [piano.rs](../../ui/src/keyboard/tests/piano.rs) · `07435dc` · `9cfbab0` · `8a9ed1c`
 
 相关案例 · [010](010-timecode-stretched-frame.zh.md)
+
+同一断言也曾中断协作面板的全部五项测试。逐帧清理纹理增量后，五项均在 159 项无头回归中通过。参见[面板测试](../../ui/src/collaboration.rs)。

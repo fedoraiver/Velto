@@ -14,6 +14,8 @@ Install a recent stable Rust toolchain with Cargo and support for the 2024 editi
 
 In Windows PowerShell 5.1 or PowerShell 7, `.\tools\Start-Velto.ps1` builds the current workspace incrementally with Cargo. The default output is `target/debug`, with a separate build cache in `target/integration-build`. The launcher checks that the engine, GUI and CLI reported by Cargo share a build ID, commit and timestamp. It verifies the copied files before publishing them to `target/use` and starts the engine there. A failed build or verification stops startup.
 
+For [managed sessions](collaboration.md), run `.\tools\Start-Velto.ps1 -Managed -Project .\examples\Sketch.velto` and configure MCP once with `.\target\use\velto.exe mcp --manager`. Close any ordinary session editing that file first. The manager assigns an endpoint for each project. Opening a [project package](project-packages.md) selects managed mode automatically.
+
 To skip the build, add `-UseExisting` to your original command. The launcher checks `target/use/velto-launch.json`, file hashes and build information without Cargo or the VST3 SDK. It uses the launch arguments you supply each time. If the copy is missing or damaged, rerun without `-UseExisting`. If the manifest is invalid or the directory contains unexpected files, move the directory aside first.
 
 - If another launch holds the lock, wait for it to finish preparing the files and retry.
@@ -214,13 +216,28 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `new_project` | `revision, path` | Create and switch to a new 16-bar project. |
 | `open_project` | `revision, path` | Validate and open an existing project for all connected clients. |
 | `save_copy` | `revision, path` | Save a validated copy with a fresh project ID and keep the current project open. |
-| `collect_project` | `revision, path, preview_id?` | Preview the current and retained media for a new folder. Repeat with the returned preview ID to save a portable copy. |
+| `collect_project` | `revision, path, media_mode?, preview_id?` | Preview a folder with copied or linked media. Repeat with the preview ID to publish it. |
+| `pack_project` | `revision, path, media_mode?, preview_id?` | Preview a new `.veltopack`. Confirm with the same inputs and preview ID. |
+| `save_package` | `revision` | Write changes to the original package after checking for external changes. |
+| `relink_media_link` | `revision, path, source` | Repair a managed link to an authorized original with the same bytes. |
+| `bind_session` | `session_id, actor` | Bind a connection as a reader. The engine assigns the actor ID. |
+| `list_participants` | — | Read connected participants and their grants. |
+| `set_participant` | `actor_id, role, tracks?` | The verified desktop grants read, proposal or scoped write access. |
+| `follow_selection` | `follow` | Follow the desktop selection or use an independent selection. |
+| `merge_transaction` | `revision, edits, preview?, base?` | Preview for a dependency token. Commit the same edits and original revision with that token. |
+| `propose_transaction` | `revision, edits, title` | Save a proposed change and its diff without editing the project. |
+| `list_proposals` | — | Inspect pending proposals and freshness. |
+| `resolve_proposal` | `revision, proposal_id, accept` | The verified desktop rejects a proposal or rechecks and applies it atomically. |
+| `list_changes` | — | Inspect recent transaction IDs, actors and dependencies. |
+| `undo_change` | `revision, transaction_id?, actor?` | Undo an eligible independent gain or pan change. |
+| `realtime_status` | — | Inspect device ownership and sleep blockers. |
+| `set_realtime_mode` | `mode` | Select `foreground`, `background`, `realtime` or `sleeping`. |
 | `list_backups` | None | List local snapshots across projects, newest first. Each entry in `backups` has `id`, `file`, `project_id`, `id_persisted`, `revision` and `created_ms` (Unix milliseconds). |
 | `recover_backup` | `revision, id, path` | Write a verified copy with a new project ID. Returns the current revision and destination path. Keeps the active session and history unchanged. |
 | `persist_project_id` | `revision` | Save the current temporary ID in the header. Leave an existing ID unchanged. |
 | `save_template` | `revision, id` | Save the current project source under a new template name. |
 | `list_templates` | None | Return the sorted array of template IDs in `templates`. |
-| `new_from_template` | `revision, id, path` | Validate a template and open an independent copy at an unused `.velto` path. |
+| `new_from_template` | `revision, id, path` | Create an independent `.velto` copy. Ordinary sessions switch to it. Managed sessions return its path for a separate open. |
 | `source` | None | Returns `source`, `revision`, and `error`. Use this before editing. |
 | `status` | None | Returns `revision` and `status`. |
 | `sync` | `since?, view?, cursor?, catalog?` | Returns the same fields as `get`. When `since` matches the current revision, `document` is `null`. The response still includes `revision`, `cursor`, `status`, `midi_ports`, `media_generation`, `backup_error`, `settings`, `settings_version`, `settings_file`, and `settings_error`. Passing `view` adds `automation`. Omit `since` or supply a different revision to get the full document. |
@@ -286,7 +303,7 @@ Read `project.id` and `project.id_persisted` from `get_context` or the same fiel
 
 With plain `velto 1`, the engine assigns a temporary ID for this open document. Reads, previews and ordinary edits leave the ID out of the file. The ID stays the same across edits and reloads, but reopening after a switch or restart generates another one. To keep it, choose **File → Save project ID** or call `persist_project_id` with the current revision. Undo removes the added ID and redo restores it. Repeating the operation still checks for conflicts and adds no undo step.
 
-`new_project`, `new_from_template`, `save_copy` and `collect_project` each write a fresh project ID. A copy keeps the original track IDs, media IDs, clip UIDs and note IDs. Store `(project.id, media.id)` for a source and `(project.id, clip.uid)` for a placement. Relinking changes the source path and keeps both identities. Deleting references, undoing edits, clearing history or dropping old revisions leaves the files in place. Copying a file outside Velto preserves any ID in its text. IDs do not grant permissions.
+`new_project`, `new_from_template`, `save_copy`, `collect_project` and `pack_project` each write a fresh project ID. A copy keeps the original track IDs, media IDs, clip UIDs and note IDs. Store `(project.id, media.id)` for a source and `(project.id, clip.uid)` for a placement. Relinking changes the source path and keeps both identities. Deleting references, undoing edits, clearing history or dropping old revisions leaves the files in place. Copying a file outside Velto preserves any ID in its text. IDs do not grant permissions.
 
 
 ### Project resources
@@ -694,6 +711,8 @@ The first onset uses `arguments.beat`, then the start of the time selection, the
 Trusted scripts invoke one clipboard action at a time, separately from previews and other edits. All three require `actions.invoke`, `selection.read` and `project.read`. Cut and paste also need `project.write`. Paste needs `transport.read` to fall back to the playhead. Copy and cut return `clipboard` on the completed job. Scripts and API clients exchange the data explicitly and cannot read or replace the studio's clipboard.
 
 ### Collect a portable project
+
+The steps below use `media_mode: "copy"`, the default. To leave the bytes outside the folder or package, select **Symbolic links** (`symlink`). Each linked original must remain available and authorized. See [Project packages](project-packages.md) for repair, conversion to a direct copy and recovery.
 
 1. Start the engine with `--media-dir` for each folder containing original files, including earlier versions you have relinked or removed. Save any Source draft. Choose **File → Collect project** and enter a new folder under an existing local directory. Relative paths start in the open project's directory. Drive roots are excluded.
 2. Choose **Preview** to check the file list, destination names and total media bytes. Inspect unused and protected material before sharing. Velto copies each distinct source file once, numbers names to avoid collisions and keeps the original bytes. Collection accepts up to 4,096 WAV or AIFF files, 256 MiB each and 1 GiB in total. The separate resource copy limit is 256 MiB of distinct blobs. Missing files, unapproved locations, links, parent traversal and damaged resources block collection.

@@ -21,6 +21,8 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
 
 By default the launcher builds the workspace incrementally in `target/debug`, checks that the engine, GUI and CLI match, then publishes them to `target/use` and runs Velto from there. On later launches, add `-UseExisting` to the same command to verify and reuse that copy without Cargo or the VST3 SDK.
 
+For multiple projects, add `-Managed` and use **Settings → Sessions** to share a project with other clients. Opening a `.veltopack` selects managed mode automatically. See [Collaboration](docs/collaboration.md) and [Project packages](docs/project-packages.md).
+
 The title bar shows the Git commit and UTC build time. Open the temporary project in a text editor, change `tempo 108` to `tempo 120`, and save. The BPM at the top of the GUI updates automatically. Omitting `-Project` opens the original example.
 
 Closing the window leaves the engine running. On Windows x64, reopen a matching session from a second terminal by repeating just the launcher command with the original paths in place of `$demo`. Press Ctrl+C in the original terminal to stop the engine.

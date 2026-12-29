@@ -1,0 +1,12 @@
+/051-a-zero-input-vst2-instrument-receives-a-null-pointer-table:
+  en: 53fb4844acff1cac
+  zh: bafdc774a625e41a
+/051-a-zero-input-vst2-instrument-receives-a-null-pointer-table/symptom-and-cause:
+  en: a8bf13b4c01176f3
+  zh: c39fccaf9155351e
+/051-a-zero-input-vst2-instrument-receives-a-null-pointer-table/correction:
+  en: 7e33350d9e9cad59
+  zh: 46167280a22ac21f
+/051-a-zero-input-vst2-instrument-receives-a-null-pointer-table/regression-and-limits:
+  en: 29c3ebb4168a3d5c
+  zh: 018f5837a9e31ba9

@@ -1,0 +1,12 @@
+/044-the-first-keyboard-event-breaks-an-older-desktop-connection:
+  en: e2ffa8c6de29c791
+  zh: a189d176fe7975fc
+/044-the-first-keyboard-event-breaks-an-older-desktop-connection/symptom-and-cause:
+  en: e15c0476aa587572
+  zh: 022f32c073ca7652
+/044-the-first-keyboard-event-breaks-an-older-desktop-connection/correction:
+  en: c5c49c3c708b0ccf
+  zh: 3ee448cf0602f59b
+/044-the-first-keyboard-event-breaks-an-older-desktop-connection/regression-and-limits:
+  en: 191f1d7d222e3a60
+  zh: 74ea85e00e1dde37

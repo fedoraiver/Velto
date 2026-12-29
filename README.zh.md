@@ -21,6 +21,8 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
 
 脚本默认在 `target/debug` 增量构建工作区，核对引擎、界面和 CLI 的版本一致后，将它们发布到 `target/use`，再从这里启动 Velto。以后在原命令末尾加上 `-UseExisting` 就能校验并复用这套程序，无需 Cargo 或 VST3 SDK。
 
+同时使用多个工程时加上 `-Managed`，在**设置 → 会话**里让其他客户端加入工程。打开 `.veltopack` 会自动使用受管模式。参见[协作](docs/collaboration.zh.md)与[工程包](docs/project-packages.zh.md)。
+
 标题栏显示 Git 提交号和 UTC 构建时间。用文本编辑器打开工程的临时副本，把 `tempo 108` 改为 `tempo 120`，保存后就能看到界面顶部的 BPM 更新。省略 `-Project` 会打开示例原件。
 
 关闭窗口后引擎仍会运行。在 Windows x64 上，可在第二个终端将 `$demo` 换成原临时目录的实际路径，只重跑最后一条启动命令，在匹配的会话中重新打开界面。回到原终端按 Ctrl+C 可停止引擎。

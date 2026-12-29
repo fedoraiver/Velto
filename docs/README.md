@@ -4,13 +4,15 @@ English | [中文](README.zh.md)
 
 [Project home](../README.md)
 
-One Velto engine manages one open project. Select a clip in the studio and the CLI or an AI assistant using MCP can read the selection with `status`. The engine keeps the arrangement in `.velto`, retains resource versions in the adjacent `.velto-resources` directory and references media files by path.
+Each engine owns one open project. In an ordinary session clients share the selection. In a managed session each participant starts with an independent selection and can follow the desktop. Plain `.velto` projects can reference a resource pool and external media.
 
 ## Start with a task
 
 | I want to… | Start here | What to look for |
 | --- | --- | --- |
 | Open a project for the first time | [Quick start](../README.md) | Start the engine and GUI, change the tempo, and check the playhead. |
+| Work with several projects or agents | [Collaboration](collaboration.md) | Open sessions, set track permissions and review proposals. |
+| Move a project to another machine | [Project packages](project-packages.md) | Choose copied or linked media and save a `.veltopack`. |
 | Find a control or understand what it changes | [Studio tour](studio.md) | Follow a clip through the arrangement, piano roll, source editor, and Actions panel. |
 | Play notes with the computer keyboard | [Keyboard and layers](keyboard.md) | Switch layers, map physical keys and adjust MIDI defaults. |
 | Monitor or record an input | [Audio devices](devices.md) | Select channels, arm input on a track and save a WAV take. |

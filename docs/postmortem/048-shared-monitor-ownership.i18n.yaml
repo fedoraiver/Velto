@@ -1,0 +1,12 @@
+/048-changing-a-shared-monitor-unexpectedly-reports-busy:
+  en: 9499e8a5d2cc2022
+  zh: b687ccc4a838c8b4
+/048-changing-a-shared-monitor-unexpectedly-reports-busy/symptom-and-cause:
+  en: 39c04902541ff28c
+  zh: bffdb22c11899132
+/048-changing-a-shared-monitor-unexpectedly-reports-busy/correction:
+  en: c3944e121058a245
+  zh: f6961a9796310941
+/048-changing-a-shared-monitor-unexpectedly-reports-busy/regression-and-limits:
+  en: 55d850c412235e38
+  zh: b5a15feec9e3d046

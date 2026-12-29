@@ -103,6 +103,8 @@ Run `{"op":"list_changes","session_id":"SESSION"}`. In `result.changes`, find th
 
 On the desktop, open **Selective undo** and choose **Undo this change** for an eligible gain or pan change. The desktop sends `{"op":"undo_change","revision":10,"transaction_id":"TRANSACTION_ID","actor":"ACTOR_ID"}` with the **current** revision and both identifiers from the chosen row. Omitting `actor` defaults to the caller. Selective undo records a new edit and preserves independent work. If unavailable, review the current mix before making a correction. Global undo can reverse someone else’s latest edit.
 
+On a persistent CLI or MCP bridge, `unbind_session` with the chosen `session_id` releases just that connection. To return, bind again and request any required track grants. Other projects remain connected.
+
 ## 7. Find, reopen or close a session
 
 For management calls, use `velto manage` or send one JSON line on stdin to the matching `velto-engine.exe --manage`. It returns one line on stdout with `ok` and `result` on success, or `ok: false`, `code` and `error` on failure. For example, to list sessions directly from PowerShell, run the following command.

@@ -17,3 +17,5 @@ The corrected simulated input and timecode cases passed. Check that the intended
 Source · [piano.rs](../../ui/src/keyboard/tests/piano.rs) · `07435dc` · `9cfbab0` · `8a9ed1c`
 
 Related cases · [010](010-timecode-stretched-frame.md)
+
+The same assertion interrupted all five collaboration panel tests. After disposing each frame's texture delta, the five tests passed in the 159-case headless run. See [the panel tests](../../ui/src/collaboration.rs).

@@ -23,6 +23,24 @@ node .\examples\javascript\preview.mjs 47352 96
 
 ## 连接与信任边界
 
+使用[受管协作](collaboration.zh.md)时，在仓库根目录运行下例，工作目录下应已有 `Sketch.velto`。每个连接绑定一个工程。新参与者可读取经过筛选的快照。在桌面授予提案或指定轨道写入权限。工作结束后分别关闭各客户端。
+
+```js
+import { connect, createManager } from "./tools/velto-js/index.mjs";
+import { resolve } from "node:path";
+
+const manager = createManager({ enginePath: resolve("target/use/velto-engine.exe") });
+const row = await manager.openSession({ project: resolve("Sketch.velto"), desktop: false });
+const reader = await connect({ ...row, actor: "Arrangement review" });
+try {
+  console.log(reader.binding, (await reader.get()).revision);
+} finally {
+  reader.close();
+}
+```
+
+用 `proposeTransaction(revision, edits, title)` 提交审核。已有写入权限时，调用 `mergeTransaction(revision, edits, { preview: true })`，再传 `{ base: preview.base }`，沿用相同修订和编辑。断线后应重新绑定并为新身份授权。下文普通连接使用固定端点。
+
 只运行可信的 Node.js 代码。它以你的账户独立运行，默认连接 `ws://127.0.0.1:47351/v1`。本地客户端可以访问共享会话，包括写入工程、撤销编辑和调用已安装的操作。引擎没有按客户端区分的登录机制。请仅在本机使用该端点。引擎会拒绝带有 `Origin` 请求头的浏览器连接。
 
 [Python 工作进程](automation.zh.md)接收按权限筛选的快照，并将拟议的编辑交回引擎。解释器仍有操作系统访问权限。Node.js 客户端直接调用运行中的引擎，不受工作进程权限的约束。它无法安装处理程序或提交待执行的代码。运行脚本操作要求引擎在启动时加载本机已批准的清单，并且需要 Python 3.10 或更高版本。`origin` 用于标记事件来源，不能证明身份。
@@ -218,6 +236,8 @@ const { jobs: [jobId] } = await client.consolidate(revision, {
 用 `client.freezeTrack(revision, { track: "keys", path: "takes/keys.wav" })` 冻结[内置乐器轨道](guide.zh.md)。查看任务时使用与合并片段相同的字段。编辑提交后，单独准备新素材。要恢复乐器，请用最新版本号调用 `client.thawTrack(revision, "keys")`。此操作会保留媒体资源和文件。
 
 ## 收集便携副本
+
+如需单文件，调用 `packProject(revision, { path, media_mode })`，再带上 `preview_id` 确认。收集文件夹和打包都支持 `copy` 与 `symlink`。所需授权见[工程包](project-packages.zh.md)。
 
 在事务之外调用 `client.collectProject`。选择尚未占用的文件夹，启动引擎时授权覆盖全部当前版本和保留版本的[素材目录](guide.zh.md)。调用 `save` 前请核对文件路径和总字节数。保存成功后会返回新工程的 ID，原工程保持打开。
 

@@ -23,6 +23,24 @@ node .\examples\javascript\preview.mjs 47352 96
 
 ## Connection and trust
 
+For [managed collaboration](collaboration.md), start from the repository root with an existing `Sketch.velto` in the working directory. Each connection binds to one project. A new participant can read a filtered snapshot. Grant proposal or track write access from the desktop. Close each client independently when finished.
+
+```js
+import { connect, createManager } from "./tools/velto-js/index.mjs";
+import { resolve } from "node:path";
+
+const manager = createManager({ enginePath: resolve("target/use/velto-engine.exe") });
+const row = await manager.openSession({ project: resolve("Sketch.velto"), desktop: false });
+const reader = await connect({ ...row, actor: "Arrangement review" });
+try {
+  console.log(reader.binding, (await reader.get()).revision);
+} finally {
+  reader.close();
+}
+```
+
+Use `proposeTransaction(revision, edits, title)` for review. With write access, call `mergeTransaction(revision, edits, { preview: true })` and repeat with `{ base: preview.base }`, keeping the same revision and edits. Rebind after a disconnect. The new actor needs a fresh grant. The following ordinary connection uses a fixed endpoint.
+
 Run only trusted Node.js code. It runs independently under your account and connects to `ws://127.0.0.1:47351/v1` by default. A local client can access the shared session, including project writes, history and installed actions. The engine has no per-client login. Keep the endpoint local. It rejects browser connections with an `Origin` header.
 
 The [Python worker](automation.md) receives a permission-filtered snapshot and returns proposed edits to the engine. Its interpreter still has operating system access. The Node.js client calls the live engine directly, outside those worker permissions. It cannot install a handler or submit code to run. A script action requires a locally approved manifest at engine startup and Python 3.10 or later. `origin` labels events and is not proof of identity.
@@ -218,6 +236,8 @@ const { jobs: [jobId] } = await client.consolidate(revision, {
 Use `client.freezeTrack(revision, { track: "keys", path: "takes/keys.wav" })` for a [built-in instrument](guide.md). Follow the same job fields as consolidation. After the edit commits, prepare the new media separately. To restore the instrument, pass the latest revision to `client.thawTrack(revision, "keys")`. This keeps the media resource and file.
 
 ## Collect a portable copy
+
+For a single file, use `packProject(revision, { path, media_mode })` and repeat with `preview_id`. Both folder collection and packaging support `copy` and `symlink`. See [Project packages](project-packages.md) for the required grants.
 
 Use `client.collectProject` outside transactions. Choose an unused folder and start the engine with the [media directories](guide.md) that cover all current and retained versions. Inspect the file paths and total bytes before calling `save`. A successful save returns the new project's ID and keeps the original open.
 

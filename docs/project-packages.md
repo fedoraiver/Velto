@@ -28,6 +28,8 @@ The result has a fresh project ID. Creation leaves the open project, its revisio
 
 Closing a window does not write back edits. A managed session with unsaved package changes stays alive and refuses a close request. Reopen its window from **Settings → Sessions** to save. If you see `permissions_mismatch`, the running session has different media grants. Save first, close its window, disconnect participants and finish outstanding work. Close the session from another window's **Sessions** page, then reopen with the required folders.
 
+Relative destinations for new projects, templates, backup recovery and exports resolve beside the outer package. Keep private workspace files under Velto's control. For new media, replacing a source with different content, recording, freezing or consolidating, first collect a direct copy in a permanent folder and open its `project.velto`. Links into temporary package media are refused.
+
 ## Repair a moved original
 
 1. Open the linked package with access to the new location. Velto checks the originals before rebuilding links. If restoration fails, look for the error under **Settings → Project packages**.

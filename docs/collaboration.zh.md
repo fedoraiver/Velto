@@ -103,6 +103,8 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
 
 在桌面端打开**选择性撤销**，找到可以单独撤销的增益或声像修改，选择**撤销这次修改**。桌面端会发送 `{"op":"undo_change","revision":10,"transaction_id":"TRANSACTION_ID","actor":"ACTOR_ID"}`，使用**当前**修订号和选中记录里的两个标识符。省略 `actor` 时默认为调用者。选择性撤销会记为一次新编辑，保留其他独立修改。若无法单独撤销，请先检查当前混音再做修正。全局撤销可能会撤销别人的最新修改。
 
+使用常驻 CLI 或 MCP 桥时，向 `unbind_session` 传入选定的 `session_id`，仅释放该连接。重新加入时需再次绑定并申请所需的轨道权限，其他工程仍保持连接。
+
 ## 7. 查找、重新显示或关闭会话
 
 管理操作可以通过 `velto manage` 调用，也可以向同一构建版本的 `velto-engine.exe --manage` 的标准输入发送一行 JSON。标准输出返回一行回复，成功时包含 `ok` 和 `result`，失败时包含 `ok: false`、`code` 和 `error`。例如，在 PowerShell 中可以直接运行以下命令列出会话。

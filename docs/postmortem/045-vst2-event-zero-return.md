@@ -1,0 +1,15 @@
+# 045 · The first VST2 note retires an otherwise healthy worker
+
+English | [中文](045-vst2-event-zero-return.zh.md)
+
+## Symptom and cause
+
+A MIDI dispatcher can consume events and return zero. Requiring a positive result turned a successful delivery into a failure of the entire worker group.
+
+## Correction
+
+The [event packer](../../engine/src/plugins/host/vst2/midi.rs) checks the event bounds, sends once and ignores the nonportable acknowledgement. Configuration checks remain in the worker. Do not retry the event on a zero return.
+
+## Regression and limits
+
+`vst2_zero_return_after_event_delivery_keeps_the_group_alive` uses a fake dispatcher. Check channel 16, the relative offset, a single release after reset and rejection of an invalid ID. This covers event data only.

@@ -14,6 +14,8 @@ Velto 是一个用 Rust 编写的 DAW 原型。一个 UTF-8 文本文件保存�
 
 在 Windows PowerShell 5.1 或 PowerShell 7 中运行 `.\tools\Start-Velto.ps1`，脚本会调用 Cargo 增量构建当前工作区。程序默认输出到 `target/debug`，构建缓存另存于 `target/integration-build`。脚本按 Cargo 返回的路径核对引擎、GUI 和 CLI 的构建 ID、提交号和构建时间，确认一致后再复制。副本校验通过后，脚本将这套程序发布到 `target/use`，并从这里启动引擎。构建或校验失败时停止启动。
 
+使用[受管会话](collaboration.zh.md)时运行 `.\tools\Start-Velto.ps1 -Managed -Project .\examples\Sketch.velto`，将 MCP 一次配置为 `.\target\use\velto.exe mcp --manager`。如普通会话正在编辑同一文件，请先自行关闭它。管理器为每个工程分配端点。打开[工程包](project-packages.zh.md)自动使用受管模式。
+
 要跳过构建，在原命令末尾加上 `-UseExisting`。脚本会核对 `target/use/velto-launch.json`、文件哈希和构建信息，无需 Cargo 或 VST3 SDK。启动参数以本次传入的值为准。若副本缺失或损坏，去掉 `-UseExisting` 后重试。若清单无效或目录中有清单以外的文件，先将该目录移到别处。
 
 - 若另一个启动脚本持有锁，等它准备好文件后再试。
@@ -214,13 +216,28 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `new_project` | `revision, path` | 新建一份 16 小节的工程并切换到该工程 |
 | `open_project` | `revision, path` | 校验并打开已有工程，所有已连接的客户端一起切换 |
 | `save_copy` | `revision, path` | 校验并保存具有新工程 ID 的副本，继续使用当前工程 |
-| `collect_project` | `revision, path, preview_id?` | 预览新文件夹将收集的当前素材和保留版本。带上返回的预览 ID 再次调用，即可保存便携副本。 |
+| `collect_project` | `revision, path, media_mode?, preview_id?` | 预览包含直接复制或软链接素材的文件夹，用预览 ID 确认生成。 |
+| `pack_project` | `revision, path, media_mode?, preview_id?` | 预览新建 `.veltopack`，用相同输入和预览 ID 确认。 |
+| `save_package` | `revision` | 复核外部变更后回存原包。 |
+| `relink_media_link` | `revision, path, source` | 将托管链接修复为已授权的同内容原件。 |
+| `bind_session` | `session_id, actor` | 连接以只读身份绑定，引擎分配参与者 ID。 |
+| `list_participants` | — | 读取在线参与者及授权范围。 |
+| `set_participant` | `actor_id, role, tracks?` | 经验证的桌面可授予读取、提案或限定轨道写入权限。 |
+| `follow_selection` | `follow` | 跟随桌面选区或独立选择。 |
+| `merge_transaction` | `revision, edits, preview?, base?` | 预演取得依赖令牌。提交时沿用原编辑、原修订和令牌。 |
+| `propose_transaction` | `revision, edits, title` | 保存提案与差异，工程保持不变。 |
+| `list_proposals` | — | 查看待审提案及是否过期。 |
+| `resolve_proposal` | `revision, proposal_id, accept` | 经验证的桌面可拒绝提案，或复核后一次性应用。 |
+| `list_changes` | — | 查看最近的事务 ID、参与者及依赖。 |
+| `undo_change` | `revision, transaction_id?, actor?` | 撤销满足条件的独立增益或声像变更。 |
+| `realtime_status` | — | 查看设备占用及阻止休眠的原因。 |
+| `set_realtime_mode` | `mode` | 选择 `foreground`、`background`、`realtime` 或 `sleeping`。 |
 | `list_backups` | 无 | 按从新到旧的顺序列出本机各工程的快照。`backups` 中每项包含 `id`、`file`、`project_id`、`id_persisted`、`revision` 和 `created_ms`（Unix 毫秒时间戳） |
 | `recover_backup` | `revision, id, path` | 校验后写出具有新工程 ID 的副本，返回当前版本号和目标路径。当前会话与历史保持不变 |
 | `persist_project_id` | `revision` | 将当前临时 ID 写入文件头，已有 ID 保持不变 |
 | `save_template` | `revision, id` | 将当前工程源码保存为新名称的模板 |
 | `list_templates` | 无 | 在 `templates` 中返回排好序的模板 ID 数组 |
-| `new_from_template` | `revision, id, path` | 校验模板，在未占用的 `.velto` 路径创建并打开独立副本 |
+| `new_from_template` | `revision, id, path` | 创建独立 `.velto` 副本。普通会话切换到副本，受管会话返回路径供单独打开。 |
 | `source` | 无 | 读取 `source`、`revision` 和 `error`，适合编辑前获取原文 |
 | `status` | 无 | `revision` 和 `status` |
 | `sync` | `since?, view?, cursor?, catalog?` | 返回与 `get` 相同的字段。`since` 与当前版本号相同时，`document` 为 `null`，仍返回 `revision`、`cursor`、`status`、`midi_ports`、`media_generation`、`backup_error`、`settings`、`settings_version`、`settings_file` 和 `settings_error`。传入 `view` 时还会返回 `automation`。省略 `since` 或传入不同的版本号时返回完整文档 |
@@ -286,7 +303,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 
 如果文件头只有 `velto 1`，引擎会为本次打开的工程分配临时 ID。读取、预览和常规编辑都不会把 ID 写入文件。编辑和热重载期间临时 ID 保持不变，切换到其他工程或重启后再打开则会重新分配。要保留它，请选择**文件 → 保存工程 ID**，或用当前版本号调用 `persist_project_id`。撤销会移除新增的 ID，重做会恢复它。重复执行仍会检查冲突，且不会增加撤销记录。
 
-`new_project`、`new_from_template`、`save_copy` 和 `collect_project` 都会写入新的工程 ID。副本会保留原有的轨道 ID、素材 ID、片段 UID 和音符 ID。保存素材引用时记录 `(project.id, media.id)`，保存片段实例引用时记录 `(project.id, clip.uid)`。重新链接会改变素材路径，两种身份均保持不变。删除引用、撤销编辑、清空历史或淘汰旧版本都会保留原文件。在 Velto 外部复制文件会保留文本中已有的 ID。ID 不会授予权限。
+`new_project`、`new_from_template`、`save_copy`、`collect_project` 和 `pack_project` 都会写入新的工程 ID。副本会保留原有的轨道 ID、素材 ID、片段 UID 和音符 ID。保存素材引用时记录 `(project.id, media.id)`，保存片段实例引用时记录 `(project.id, clip.uid)`。重新链接会改变素材路径，两种身份均保持不变。删除引用、撤销编辑、清空历史或淘汰旧版本都会保留原文件。在 Velto 外部复制文件会保留文本中已有的 ID。ID 不会授予权限。
 
 
 ### 工程资源
@@ -694,6 +711,8 @@ $preview.result.source
 受信任脚本每次只能调用一个剪贴板动作，须与预览和其他编辑分开执行。三个动作都需要 `actions.invoke`、`selection.read` 和 `project.read`。剪切和粘贴还需要 `project.write`。粘贴回退到播放头位置时还需要 `transport.read`。复制和剪切会在已完成任务的 `clipboard` 字段中返回数据。脚本和 API 客户端显式交换数据，无法读取或替换工作区的音符剪贴板。
 
 ### 收集便携工程
+
+以下步骤使用默认的 `media_mode: "copy"`。选择**软链接**（`symlink`）可将素材字节留在文件夹或包外。每个外部原件都必须可用并已获授权。有关修复、转为直接复制和恢复的操作，参见[工程包](project-packages.zh.md)。
 
 1. 启动引擎时，用 `--media-dir` 逐个授权原文件所在的目录，包括重新链接或移除引用前的旧版本所在目录。保存源码草稿，选择**文件 → 收集工程**，在已有的本地目录下指定新文件夹。相对路径从当前工程目录算起。不能选择驱动器根目录。
 2. 点击**预览**，核对文件列表、目标文件名和素材总字节数。分享前请检查闲置和受保护的内容。Velto 对同一源文件只复制一次，用编号区分同名文件，并保留原始字节。一次最多收集 4,096 个 WAV 或 AIFF 文件，单个文件不超过 256 MiB，总计不超过 1 GiB。另行复制的二进制资源去重后总计不超过 256 MiB。文件缺失、路径未授权、链接、上级目录跳转和资源损坏都会阻止收集。
