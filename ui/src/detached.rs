@@ -9,6 +9,9 @@ use egui::*;
 use serde_json::Value;
 use std::collections::HashMap;
 
+mod window;
+pub(crate) use window::show_window;
+
 #[cfg(test)]
 mod tests;
 
@@ -278,40 +281,33 @@ impl Studio {
         let title = panel.title(self.settings.zh, &self.desktop.panels);
         let mut open = true;
         let mut command = None;
-        let frame = self
-            .detached
-            .prepare(ctx, window, work, index, title)
-            .frame(
-                Frame::window(&ctx.global_style())
-                    .inner_margin(4)
-                    .fill(theme.bg),
-            )
-            .open(&mut open)
-            .show(ctx, |ui| {
-                let rect = ui.available_rect_before_wrap();
-                ui.set_min_size(rect.size());
-                if ui.is_sizing_pass() {
-                    return;
-                }
-                let mut content = content(ui, panel, rect);
-                theme.apply_style(content.style_mut());
-                content.horizontal_wrapped(|ui| {
-                    self.floating_controls(ui, panel, &mut pinned, &theme)
-                });
-                content.separator();
-                let body = content.available_rect_before_wrap();
-                if preview {
-                    content.label(tr(self.settings.zh, "Previewing in main window"));
-                } else if body.width() >= 32. && body.height() >= 18. {
-                    let mut child = layout::child(
-                        &mut content,
-                        body,
-                        Id::new(("panel", panel)),
-                        Layout::top_down(Align::Min),
-                    );
-                    command = self.panel(&mut child, panel, doc, action);
-                }
-            });
+        let window = self.detached.prepare(ctx, window, work, index, title);
+        let frame = Frame::window(&ctx.global_style())
+            .inner_margin(4)
+            .fill(theme.bg);
+        let frame = show_window(ctx, window, frame, &mut open, |ui| {
+            let rect = ui.available_rect_before_wrap();
+            ui.set_min_size(rect.size());
+            if ui.is_sizing_pass() {
+                return;
+            }
+            let mut content = content(ui, panel, rect);
+            theme.apply_style(content.style_mut());
+            content.horizontal_wrapped(|ui| self.floating_controls(ui, panel, &mut pinned, &theme));
+            content.separator();
+            let body = content.available_rect_before_wrap();
+            if preview {
+                content.label(tr(self.settings.zh, "Previewing in main window"));
+            } else if body.width() >= 32. && body.height() >= 18. {
+                let mut child = layout::child(
+                    &mut content,
+                    body,
+                    Id::new(("panel", panel)),
+                    Layout::top_down(Align::Min),
+                );
+                command = self.panel(&mut child, panel, doc, action);
+            }
+        });
         if !open {
             self.dock.op = Some(Op::Return(panel));
         }

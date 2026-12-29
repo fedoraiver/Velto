@@ -111,6 +111,145 @@ fn label(out: &FullOutput, text: &str) -> Pos2 {
         .unwrap_or_else(|| panic!("Missing label {text}"))
 }
 
+fn close_highlight(out: &FullOutput, pos: Pos2) -> Option<Color32> {
+    out.shapes.iter().find_map(|s| match &s.shape {
+        Shape::Rect(r)
+            if s.clip_rect.contains(pos)
+                && r.rect.contains(pos)
+                && r.fill.r() > r.fill.g().saturating_mul(2)
+                && r.fill.r() > r.fill.b().saturating_mul(2) =>
+        {
+            Some(r.fill)
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn settings_cover_the_pinned_close_button_and_close_independently() {
+    let mut r = Rig::new();
+    r.ctx.global_style_mut(|style| style.animation_time = 0.);
+    r.studio.desktop.workspace.windows[0].pinned = true;
+    r.settle();
+    let panel = r.rect().right_top() + vec2(-22., 15.);
+    let hover = r.frame(vec![Event::PointerMoved(panel)]);
+    let red = close_highlight(&hover, panel).unwrap();
+
+    r.studio.settings.open = true;
+    let covered = r.settle();
+    let settings = r
+        .ctx
+        .memory(|m| m.area_rect(Id::new("preferences")))
+        .unwrap();
+    assert!(settings.contains(panel));
+    assert!(close_highlight(&covered, panel).is_none());
+    let close = settings.right_top() + vec2(-22., 16.);
+    let hover = r.frame(vec![Event::PointerMoved(close)]);
+    assert_eq!(close_highlight(&hover, close), Some(red));
+    r.button(close, true);
+    assert!(r.studio.settings.open);
+    r.button(close, false);
+    r.settle();
+    assert!(!r.studio.settings.open);
+    assert_eq!(r.studio.desktop.workspace.windows.len(), 1);
+    assert!(r.studio.desktop.workspace.windows[0].pinned);
+}
+
+#[test]
+fn dragging_off_close_keeps_a_narrow_panel_in_place_and_its_corner_resizable() {
+    let mut r = Rig::new();
+    r.studio.desktop.workspace.windows[0].size = minimum(Panel::Source);
+    r.settle();
+    let before = r.rect();
+    let close = before.right_top() + vec2(-22., 15.);
+    let hover = r.frame(vec![Event::PointerMoved(close)]);
+    let red = close_highlight(&hover, close).unwrap();
+    r.button(close, true);
+    let pressed = r.frame(vec![]);
+    assert!(close_highlight(&pressed, close).unwrap().r() < red.r());
+    let away = before.center();
+    let moved = r.frame(vec![Event::PointerMoved(away)]);
+    assert!(close_highlight(&moved, close).is_none());
+    r.button(away, false);
+    r.settle();
+    assert_eq!(r.rect(), before);
+
+    r.drag(before.right_top() + vec2(-2., 2.), vec2(48., -20.));
+    assert!(r.rect().width() > before.width() && r.rect().height() > before.height());
+}
+
+#[test]
+fn native_title_double_click_and_popup_hit_testing_survive_the_close_control() {
+    let ctx = Context::default();
+    ctx.global_style_mut(|style| style.animation_time = 0.);
+    let mut open = true;
+    let mut frame = |events, popup: Option<Pos2>| {
+        let mut rect = Rect::NOTHING;
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640., 480.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let window = Window::new("A long dialog title ".repeat(6))
+                    .id(Id::new("dialog"))
+                    .default_rect(Rect::from_min_size(pos2(60., 70.), vec2(240., 180.)))
+                    .vscroll(true);
+                if let Some(shown) = show_window(
+                    ui.ctx(),
+                    window,
+                    Frame::window(ui.style()),
+                    &mut open,
+                    |ui| {
+                        if let Some(pos) = popup {
+                            Popup::new(Id::new("choices"), ctx.clone(), pos, ui.layer_id())
+                                .show(|ui| ui.set_min_size(vec2(64., 40.)));
+                        }
+                        ui.set_min_height(300.);
+                    },
+                ) {
+                    rect = shown.response.rect;
+                }
+            },
+        );
+        out.textures_delta.clear();
+        (rect, out)
+    };
+    let button = |pos, pressed| {
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    };
+    frame(vec![], None);
+    let (expanded, _) = frame(vec![], None);
+    let close = expanded.right_top() + vec2(-22., 16.);
+    let popup = Some(close - vec2(20., 18.));
+    frame(vec![], popup);
+    frame(vec![], popup);
+    let (_, covered) = frame(vec![Event::PointerMoved(close)], popup);
+    assert_eq!(ctx.layer_id_at(close).unwrap().order, Order::Foreground);
+    assert!(close_highlight(&covered, close).is_none());
+
+    let title = expanded.center_top() + vec2(0., 16.);
+    for _ in 0..2 {
+        frame(button(title, true), None);
+        frame(button(title, false), None);
+    }
+    let (collapsed, _) = frame(vec![], None);
+    assert!(collapsed.height() < expanded.height());
+    let close = collapsed.right_top() + vec2(-22., 16.);
+    frame(button(close, true), None);
+    frame(button(close, false), None);
+    assert!(!open);
+}
+
 #[test]
 fn offscreen_panel_is_clamped_and_stays_inside_the_workspace() {
     let mut r = Rig::new();

@@ -513,34 +513,34 @@ impl Preferences {
             .max(vec2(200., 140.))
             .min(bounds.size());
         let initial = Rect::from_center_size(bounds.center(), vec2(610., 600.).min(available));
-        egui::Window::new(t("Settings"))
+        let window = egui::Window::new(t("Settings"))
             .id(Id::new("preferences"))
-            .open(&mut open)
             .collapsible(false)
             .default_rect(initial)
             .min_size(vec2(420., 280.).min(available))
             .max_size(available)
-            .constrain_to(bounds)
-            .show(ctx, |ui| {
-                // Navigation is part of the window, independent of each page's
-                // scroll position and minimum content width.
-                ui.horizontal_wrapped(|ui| {
-                    for &(i, name) in PAGES {
-                        let selected = self.page == i || (self.page == MOUSE && i == KEYBOARD);
-                        let label = t(name);
-                        let tab = crate::widgets::Control::new(&d.theme, &label)
-                            .id(ui.id().with(("settings-page", i)))
-                            .selected(selected)
-                            .quiet();
-                        if ui.add(tab).clicked() && !selected {
-                            self.page = i;
-                            self.keyboard.cancel();
-                            self.learn.cancel();
-                        }
+            .constrain_to(bounds);
+        let frame = Frame::window(&ctx.global_style());
+        crate::detached::show_window(ctx, window, frame, &mut open, |ui| {
+            // Navigation is part of the window, independent of each page's
+            // scroll position and minimum content width.
+            ui.horizontal_wrapped(|ui| {
+                for &(i, name) in PAGES {
+                    let selected = self.page == i || (self.page == MOUSE && i == KEYBOARD);
+                    let label = t(name);
+                    let tab = crate::widgets::Control::new(&d.theme, &label)
+                        .id(ui.id().with(("settings-page", i)))
+                        .selected(selected)
+                        .quiet();
+                    if ui.add(tab).clicked() && !selected {
+                        self.page = i;
+                        self.keyboard.cancel();
+                        self.learn.cancel();
                     }
-                });
-                ui.separator();
-                ScrollArea::both().id_salt(("settings-content", self.page))
+                }
+            });
+            ui.separator();
+            ScrollArea::both().id_salt(("settings-content", self.page))
                     .auto_shrink([false, false])
                     .min_scrolled_height(0.)
                     .show(ui, |ui| {
