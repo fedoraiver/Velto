@@ -20,6 +20,7 @@ TOOLS = Path(__file__).resolve().parent
 PROGRAMS = {"Engine": "velto-engine", "Gui": "velto-ui", "Cli": "velto"}
 CARGO_PACKAGES = {"Engine": ("engine", "velto-engine"), "Gui": ("ui", "velto-ui"),
                   "Cli": ("cli", "velto-cli")}
+BRIDGE_FILES = ("velto_vst3.dll", "VST3-SDK-LICENSE.txt")
 # U10 added customizable tool cursors at this commit. These identities model a
 # build at that commit and one at its parent.
 CURSOR_BUILD = {
@@ -57,7 +58,9 @@ class LauncherStub
         }
         if (args.Length == 1 && args[0] == "--build-info")
         {
-            Console.WriteLine(File.ReadAllText(exe + ".json"));
+            // The identity travels with the executable, even in a staging directory.
+            string info = Path.Combine(fixture, "build-info", "BUILD_ID", name + ".exe.json");
+            Console.WriteLine(File.ReadAllText(info));
             return 0;
         }
         if (name == "velto-ui" && Array.IndexOf(args, "--editor-bindings") >= 0)
@@ -67,7 +70,7 @@ class LauncherStub
             File.WriteAllText(pending, "");
             Stopwatch timeout = Stopwatch.StartNew();
             while (!File.Exists(pending + ".close") && !File.Exists(Path.Combine(fixture, "done"))
-                    && timeout.ElapsedMilliseconds < 30000)
+                    && timeout.ElapsedMilliseconds < 120000)
                 Thread.Sleep(25);
             File.WriteAllText(pending + ".closed", "");
             return 0;
@@ -85,6 +88,30 @@ class LauncherStub
         Console.Error.WriteLine("Unexpected invocation of " + exe);
         return 2;
     }
+}
+"""
+
+BRIDGE = r"""
+function Install-VeltoBridge {
+    param([string] $Root, [string] $Destination)
+    if ($Root -ne $env:VELTO_TEST_FIXTURE -or
+        $Destination -ne (Join-Path $env:CARGO_TARGET_DIR 'debug')) {
+        throw 'Unexpected bridge installation directory.'
+    }
+    $source = Join-Path $Root 'mock bridge'
+    if (!(Test-Path -LiteralPath $source)) {
+        return [pscustomobject]@{ Available = $false; Files = [string[]]@(); Reason = 'No SDK' }
+    }
+    $files = foreach ($name in 'velto_vst3.dll', 'VST3-SDK-LICENSE.txt') {
+        $path = Join-Path $Destination $name
+        Copy-Item -LiteralPath (Join-Path $source $name) -Destination $path
+        $path
+    }
+    # Simulate another build replacing a verified artifact before staging.
+    if (Test-Path -LiteralPath (Join-Path $Root 'replace-ui')) {
+        Copy-Item -LiteralPath (Join-Path $Root 'target\debug\velto-ui.exe') -Destination $Destination
+    }
+    [pscustomobject]@{ Available = $true; Files = [string[]]$files; Reason = '' }
 }
 """
 
@@ -112,7 +139,12 @@ try {
         & (Join-Path $root 'tools\Start-Velto.ps1') @arguments
     } else {
         . (Join-Path $root 'tools\Velto-Build.ps1')
-        $result = Resolve-VeltoBuild -Root $root
+        $result = switch ($Mode) {
+            'resolve' { Resolve-VeltoBuild -Root $root }
+            'deploy' { Resolve-VeltoLaunch -Root $root }
+            'reuse' { Resolve-VeltoLaunch -Root $root -UseExisting }
+            default { throw "Unexpected test mode $Mode" }
+        }
         'VELTO_TEST_RESULT ' + (ConvertTo-Json -InputObject $result -Depth 5 -Compress)
     }
 } catch {
@@ -138,20 +170,23 @@ class WindowsFixture(unittest.TestCase):
         if not compiler.is_file():
             raise unittest.SkipTest("the Windows .NET Framework C# compiler is unavailable")
         if not (TOOLS / "Velto-Build.ps1").is_file():
-            raise RuntimeError("tools/Velto-Build.ps1 is required. Run after integrating L02.")
+            raise RuntimeError("tools/Velto-Build.ps1 is required.")
         temp = tempfile.TemporaryDirectory(prefix="velto launcher stub ")
         cls.addClassCleanup(temp.cleanup)
-        source = Path(temp.name) / "LauncherStub.cs"
-        cls.stub = source.with_suffix(".exe")
-        source.write_text(MOCK_SOURCE, encoding="ascii")
-        result = subprocess.run(
-            [str(compiler), "/nologo", "/target:exe", "/reference:System.Web.Extensions.dll",
-             f"/out:{cls.stub}", str(source)],
-            capture_output=True, text=True, timeout=30,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        if result.returncode:
-            raise RuntimeError(result.stdout + result.stderr)
+        cls.stubs = {}
+        for build in (STALE_BUILD, CURSOR_BUILD):
+            source = Path(temp.name) / (build["id"] + ".cs")
+            stub = source.with_suffix(".exe")
+            source.write_text(MOCK_SOURCE.replace("BUILD_ID", build["id"]), encoding="ascii")
+            result = subprocess.run(
+                [str(compiler), "/nologo", "/target:exe", "/reference:System.Web.Extensions.dll",
+                 f"/out:{stub}", str(source)],
+                cwd=temp.name, capture_output=True, text=True, timeout=30,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            if result.returncode:
+                raise RuntimeError(result.stdout + result.stderr)
+            cls.stubs[build["id"]] = stub
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="velto launcher fixture ")
@@ -159,6 +194,7 @@ class WindowsFixture(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.caller = self.root / "caller with spaces"
         self.stale = self.root / "target/debug"
+        self.use = self.root / "target/use"
         self.selected = self.root / "isolated target/debug"
         self.cargo = self.root / "mock commands/cargo.exe"
         self.calls_dir = self.root / "calls"
@@ -167,7 +203,9 @@ class WindowsFixture(unittest.TestCase):
             path.mkdir(parents=True)
         shutil.copy2(TOOLS / "Start-Velto.ps1", self.root / "tools")
         for helper in TOOLS.glob("Velto-*.ps1"):
-            shutil.copy2(helper, self.root / "tools")
+            if helper.name != "Velto-Bridge.ps1":
+                shutil.copy2(helper, self.root / "tools")
+        (self.root / "tools/Velto-Bridge.ps1").write_text(BRIDGE, encoding="ascii")
         (self.root / "Cargo.toml").write_text("[workspace]\n", encoding="ascii")
         for member, package in CARGO_PACKAGES.values():
             source = self.root / member
@@ -177,16 +215,18 @@ class WindowsFixture(unittest.TestCase):
                 f'[package]\nname = "{package}"\nversion = "0.1.0"\n', encoding="ascii",
             )
         (self.root / "driver.ps1").write_text(DRIVER, encoding="ascii")
-        shutil.copy2(self.stub, self.cargo)
+        shutil.copy2(self.stubs[CURSOR_BUILD["id"]], self.cargo)
         self.install(self.stale, STALE_BUILD)
         self.install(self.selected, CURSOR_BUILD)
         self.artifacts()
 
     def install(self, directory, metadata):
+        info = self.root / "build-info" / metadata["id"]
+        info.mkdir(parents=True, exist_ok=True)
         for name in PROGRAMS.values():
             exe = directory / f"{name}.exe"
-            shutil.copy2(self.stub, exe)
-            write_json(exe.with_suffix(".exe.json"), metadata)
+            shutil.copy2(self.stubs[metadata["id"]], exe)
+            write_json(info / (exe.name + ".json"), metadata)
 
     def artifacts(self, fresh=False, exit_code=0):
         artifacts = [{
@@ -227,7 +267,8 @@ class WindowsFixture(unittest.TestCase):
             [str(self.powershell), "-NoLogo", "-NoProfile", "-NonInteractive",
              "-ExecutionPolicy", "Bypass", "-File", str(self.root / "driver.ps1"), mode],
             cwd=self.caller, env=env, capture_output=True, text=True, errors="replace",
-            timeout=25, creationflags=subprocess.CREATE_NO_WINDOW,
+            # Deployment checks all three binaries both before and after copying.
+            timeout=90, creationflags=subprocess.CREATE_NO_WINDOW,
         )
 
     def calls(self):
@@ -248,17 +289,18 @@ class WindowsFixture(unittest.TestCase):
                                 if flag == "--message-format"]
             self.assertTrue(any(value.startswith("json") for value in message_formats), args)
 
-    def resolve(self):
-        result = self.run_powershell("resolve")
+    def resolve(self, mode="resolve", expected_build=CURSOR_BUILD):
+        result = self.run_powershell(mode)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         prefix = "VELTO_TEST_RESULT "
         rows = [line[len(prefix):] for line in result.stdout.splitlines()
                 if line.startswith(prefix)]
         self.assertEqual(len(rows), 1, result.stdout)
         resolved = json.loads(rows[0])
+        directory = self.selected if mode == "resolve" else self.use
         for field, name in PROGRAMS.items():
-            self.assertEqual(Path(resolved[field]), self.selected / f"{name}.exe")
-        for key, expected in CURSOR_BUILD.items():
+            self.assertEqual(Path(resolved[field]), directory / f"{name}.exe")
+        for key, expected in expected_build.items():
             self.assertEqual(resolved["Build"][key], expected)
         return resolved
 
@@ -332,7 +374,76 @@ class LauncherTests(WindowsFixture):
         self.cargo_calls(2)
         self.assert_only_selected_binaries_were_used()
 
-    def write_launcher_arguments(self):
+    def mock_bridge(self, version):
+        source = self.root / "mock bridge"
+        source.mkdir(exist_ok=True)
+        for name in BRIDGE_FILES:
+            (source / name).write_text(f"{name} {version}", encoding="ascii")
+
+    def deployment(self):
+        return {path.name: path.read_bytes() for path in self.use.iterdir() if path.is_file()}
+
+    def test_deploy_switches_the_entire_build_and_optional_bridge(self):
+        self.install(self.selected, STALE_BUILD)
+        self.mock_bridge("old")
+        self.resolve("deploy", STALE_BUILD)
+        previous = self.deployment()
+        self.install(self.selected, CURSOR_BUILD)
+        self.mock_bridge("new")
+        self.resolve("deploy")
+        current = self.deployment()
+        executables = [f"{name}.exe" for name in PROGRAMS.values()]
+        for name in [*executables, *BRIDGE_FILES]:
+            self.assertEqual(current[name], (self.selected / name).read_bytes())
+            self.assertNotEqual(current[name], previous[name])
+        self.assertFalse(list(self.use.glob("*.exe.json")))
+        self.cargo_calls(2)
+
+    def test_failed_update_preserves_the_last_complete_deployment(self):
+        self.install(self.selected, STALE_BUILD)
+        self.mock_bridge("old")
+        previous = self.resolve("deploy", STALE_BUILD)
+        files = self.deployment()
+        self.install(self.selected, CURSOR_BUILD)
+        self.mock_bridge("new")
+        for failure in ("cargo", "mixed staging"):
+            with self.subTest(failure=failure):
+                self.artifacts(exit_code=101 if failure == "cargo" else 0)
+                if failure == "mixed staging":
+                    (self.root / "replace-ui").touch()
+                result = self.run_powershell("deploy")
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                if failure == "mixed staging":
+                    self.assertEqual((self.selected / "velto-ui.exe").read_bytes(),
+                                     (self.stale / "velto-ui.exe").read_bytes())
+                self.assertEqual(self.deployment(), files)
+                self.assertEqual(self.resolve("reuse", STALE_BUILD), previous)
+        self.cargo_calls(3)
+
+    def test_reuse_rejects_missing_or_mixed_copies_without_building(self):
+        self.resolve("deploy")
+        for failure in ("mixed", "missing"):
+            with self.subTest(failure=failure):
+                gui = self.use / "velto-ui.exe"
+                if failure == "mixed":
+                    shutil.copy2(self.stale / gui.name, gui)
+                else:
+                    gui.unlink()
+                result = self.run_powershell("reuse")
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.cargo_calls(1)
+
+    def write_launcher_arguments(self, use_existing=False):
+        # Keep every launcher invocation away from real services on the host.
+        (self.root / "tools" / "Velto-Session.ps1").write_text(r"""
+function Get-VeltoPortState {
+    param($Port)
+    if (!$server) { return [pscustomobject]@{ Kind = 'Free' } }
+    [IO.File]::WriteAllText((Join-Path $env:VELTO_TEST_FIXTURE 'readiness-receipt'), '')
+    [pscustomobject]@{ Kind = 'Velto'; BuildId = $resolvedBuild.Build.id; EngineId = $server.Id }
+}
+function Assert-VeltoPortState { param($State, $Port, $BuildId) }
+""", encoding="ascii")
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
@@ -347,6 +458,8 @@ class LauncherTests(WindowsFixture):
             "AllowAudioRecording": True,
             "Port": port,
         }
+        if use_existing:
+            arguments["UseExisting"] = True
         for key in ("Project", "Actions"):
             (self.caller / arguments[key]).touch()
         for key in ("MediaDir", "Vst3Dir", "ClapDir"):
@@ -366,7 +479,7 @@ class LauncherTests(WindowsFixture):
                           if exe != self.cargo and args != ["--build-info"]], self.calls())
 
     def test_launcher_refuses_mixed_binary_identities(self):
-        write_json(self.selected / "velto-ui.exe.json", STALE_BUILD)
+        shutil.copy2(self.stale / "velto-ui.exe", self.selected)
         self.assert_launcher_refused(
             r"(?i)mismatch|different build|same build|inconsistent|does not match",
         )
@@ -375,25 +488,32 @@ class LauncherTests(WindowsFixture):
         self.artifacts(fresh=True, exit_code=101)
         self.assert_launcher_refused(r"(?i)build.*fail|cargo.*101")
 
-    def test_launcher_passes_arguments_with_spaces_to_selected_engine(self):
-        # Isolate forwarding from port discovery. Only the temporary copy is stubbed.
-        (self.root / "tools" / "Velto-Session.ps1").write_text(r"""
-function Get-VeltoPortState {
-    param($Port)
-    if (!$server) { return [pscustomobject]@{ Kind = 'Free' } }
-    [IO.File]::WriteAllText((Join-Path $env:VELTO_TEST_FIXTURE 'readiness-receipt'), '')
-    [pscustomobject]@{ Kind = 'Velto'; BuildId = $resolvedBuild.Build.id; EngineId = $server.Id }
-}
-function Assert-VeltoPortState { param($State, $Port, $BuildId) }
-""", encoding="ascii")
-        args = self.write_launcher_arguments()
+    def test_launcher_passes_arguments_with_spaces_to_deployed_engine(self):
+        self.assert_launcher_started(use_existing=False)
+
+    def test_use_existing_starts_without_cargo_or_build_outputs(self):
+        self.resolve("deploy")
+        self.cargo_calls(1)
+        self.calls_dir.rename(self.root / "deploy calls")
+        self.calls_dir.mkdir()
+        self.cargo.unlink()
+        self.selected.rename(self.root / "unavailable")
+        self.assert_launcher_started(use_existing=True)
+        for name in PROGRAMS.values():
+            self.assertIn((self.use / f"{name}.exe", ["--build-info"]), self.calls())
+
+    def assert_launcher_started(self, use_existing):
+        args = self.write_launcher_arguments(use_existing)
         result = self.run_powershell("launch")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.cargo_calls(1)
-        self.assert_only_selected_binaries_were_used()
-        launch = [args for exe, args in self.calls()
-                  if exe == self.selected / "velto-engine.exe" and args != ["--build-info"]]
-        self.assertEqual(launch, [[
+        self.cargo_calls(0 if use_existing else 1)
+        calls = self.calls()
+        for exe, _ in calls:
+            self.assertTrue(exe.is_relative_to(self.root), exe)
+            self.assertNotEqual(exe.parent, self.stale)
+        launch = [(exe, argv) for exe, argv in calls
+                  if exe != self.cargo and argv != ["--build-info"]]
+        self.assertEqual(launch, [(self.use / "velto-engine.exe", [
             str(self.caller / args["Project"]), "--port", str(args["Port"]), "--desktop",
             "--settings", str(self.caller / args["Settings"]),
             "--allow-audio-input", "--allow-audio-recording",
@@ -402,7 +522,7 @@ function Assert-VeltoPortState { param($State, $Port, $BuildId) }
             "--vst3-dir", str(self.caller / args["Vst3Dir"][0]),
             "--clap-dir", str(self.caller / args["ClapDir"][0]),
             "--actions", str(self.caller / args["Actions"]),
-        ]])
+        ])])
         self.assertTrue((self.root / "readiness-receipt").exists())
 
 

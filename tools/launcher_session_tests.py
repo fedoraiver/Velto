@@ -11,12 +11,13 @@ import subprocess
 import time
 import unittest
 
-from isolated_session import BIN
-from test_launcher import WindowsFixture, write_json
+from test_launcher import CURSOR_BUILD, WindowsFixture, write_json
 
 
 class ReopenTests(WindowsFixture):
     def test_reopen_only_the_matching_live_session(self):
+        from isolated_session import BIN
+
         engine = self.selected / "velto-engine.exe"
         cli = self.selected / "velto.exe"
         for exe in (engine, cli):
@@ -28,7 +29,11 @@ class ReopenTests(WindowsFixture):
         with gui.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as contents:
             for marker in (b"Velto cursors", b"Edit cursor shape"):
                 self.assertGreaterEqual(contents.find(marker), 0, f"Missing cursor editor text {marker!r}")
-        write_json(self.selected / "velto-ui.exe.json", metadata)
+        write_json(self.root / "build-info" / CURSOR_BUILD["id"] / "velto-ui.exe.json", metadata)
+        # Both ends of the private pipe must run the same deployed engine image.
+        self.resolve("deploy", metadata)
+        engine = self.use / engine.name
+        cli = self.use / cli.name
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -38,7 +43,7 @@ class ReopenTests(WindowsFixture):
         source = 'velto 1\ntitle "Session"\ntempo 120\nmeter 4/4\nbars 1\ntrack keys "Keys"\nend\nfinish\n'
         for path in (project, other):
             path.write_text(source, encoding="utf-8")
-        base = dict(Port=port, Project=str(project), Settings=str(settings))
+        base = dict(Port=port, Project=str(project), Settings=str(settings), UseExisting=True)
         address = ["--port", str(port)]
 
         def launch(success, text, **changes):
@@ -102,6 +107,7 @@ class ReopenTests(WindowsFixture):
                     server.terminate()
         for path in (project, other):
             self.assertEqual(path.read_text(encoding="utf-8"), source)
+        self.cargo_calls(1)
 
 
 if __name__ == "__main__":
