@@ -321,12 +321,18 @@ fn three_files_align_and_only_the_failure_retries_on_the_original_snapshot() {
     }
     assert_eq!(s.doc.revision, revision);
     assert!(s.undo.is_empty());
-    fs::create_dir(dir.path().join("other")).unwrap();
-    s.execute(Command::NewProject {
+    // A second session has its own queue. Edits here must not change the
+    // snapshot used by the pending jobs or the later retry.
+    let (_other_dir, mut other) = fixture();
+    assert!(other.state.exports.is_empty());
+    s.execute(Command::SetTempo {
         revision,
-        path: "other/new.velto".into(),
+        tempo: 90.,
     })
     .unwrap();
+    s.state.master_gain = -12.;
+    assert_ne!(s.doc.source, SOURCE);
+    assert_ne!(s.doc.revision, revision);
     wait_for(&mut s, |jobs| jobs.iter().all(|j| j.state.finished()));
     let jobs = &s.state.exports;
     assert_eq!(
@@ -334,6 +340,7 @@ fn three_files_align_and_only_the_failure_retries_on_the_original_snapshot() {
         (Completed, Failed, Completed)
     );
     assert_eq!(jobs[1].error.as_deref(), Some("Simulated write failure"));
+    assert!(other.retry_export(ids[1], None, None).is_err());
     assert!(s.retry_export(ids[0], None, None).is_err());
     // A directory at the destination exercises no-clobber without creating a WAV.
     fs::create_dir(dir.path().join("left.wav")).unwrap();

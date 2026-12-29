@@ -26,6 +26,15 @@ fn context(s: &mut Session) -> Value {
         .take()
 }
 
+fn pack_copy(revision: u64, preview_id: Option<String>) -> Command {
+    Command::PackProject {
+        revision,
+        path: "copy.veltopack".into(),
+        preview_id,
+        media_mode: None,
+    }
+}
+
 #[test]
 fn legacy_reads_and_external_reloads_never_migrate_the_file() {
     let (dir, mut s) = fixture(LEGACY);
@@ -175,15 +184,17 @@ fn invalid_headers_and_external_races_reject_even_no_op_writes() {
     assert_eq!(unchanged["revision"], revision);
     assert_eq!(unchanged["status"]["can_redo"], true);
     assert_eq!(fs::read_to_string(&s.path).unwrap(), original);
-    let copy = |revision| Command::SaveCopy {
-        revision,
-        path: "copy.velto".into(),
-    };
+    let plan = s.execute(pack_copy(revision, None)).unwrap();
+    let token = plan["preview_id"].as_str().unwrap().to_owned();
     fs::write(&s.path, "broken").unwrap();
-    for command in [Command::PersistProjectId { revision }, copy(revision)] {
+    for command in [
+        Command::PersistProjectId { revision },
+        pack_copy(revision, None),
+        pack_copy(revision, Some(token)),
+    ] {
         assert_eq!(s.execute(command).unwrap_err().0, "conflict");
     }
-    assert!(!dir.path().join("copy.velto").exists());
+    assert!(!dir.path().join("copy.veltopack").exists());
     s.external(s.read());
     assert_eq!(context(&mut s)["id"], "custom-ID");
     let revision = s.doc.revision;
@@ -193,7 +204,11 @@ fn invalid_headers_and_external_races_reject_even_no_op_writes() {
             .0,
         "invalid"
     );
-    assert_eq!(s.execute(copy(revision)).unwrap_err().0, "invalid");
+    assert_eq!(
+        s.execute(pack_copy(revision, None)).unwrap_err().0,
+        "invalid"
+    );
+    assert!(!dir.path().join("copy.veltopack").exists());
     assert_eq!(fs::read_to_string(&s.path).unwrap(), "broken");
     assert!(s.undo.is_empty());
 }
@@ -203,13 +218,18 @@ fn copying_replaces_only_the_id_token_and_leaves_the_active_document_alone() {
     let original = LEGACY.replace("1// header", "1  id\tcustom-ID \t// custom-ID");
     let (dir, mut s) = fixture(&original);
     let revision = s.doc.revision;
-    s.execute(Command::SaveCopy {
-        revision,
-        path: "copy.velto".into(),
-    })
-    .unwrap();
-    let text = fs::read_to_string(dir.path().join("copy.velto")).unwrap();
+    let path = dir.path().join("copy.veltopack");
+    let plan = s.execute(pack_copy(revision, None)).unwrap();
+    assert_eq!(plan["created"], false);
+    assert!(!path.exists());
+    let token = plan["preview_id"].as_str().unwrap().to_owned();
+    let result = s.execute(pack_copy(revision, Some(token))).unwrap();
+    assert_eq!(result["created"], true);
+    let workspace = tempfile::tempdir().unwrap();
+    crate::package::unpack(&path, workspace.path()).unwrap();
+    let text = fs::read_to_string(workspace.path().join(collect::PROJECT)).unwrap();
     let copy = format::parse(&text).unwrap();
+    assert_eq!(copy.id, result["project_id"]);
     assert!(copy.id_persisted);
     assert_ne!(copy.id, "custom-ID");
     assert_eq!(text, original.replacen("custom-ID", &copy.id, 1));

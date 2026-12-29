@@ -1,7 +1,7 @@
 use super::*;
 use crate::api::Command;
 use serde_json::{Value, json};
-use std::{cell::Cell, fs, rc::Rc};
+use std::{cell::Cell, fs, path::Path, rc::Rc};
 use tempfile::TempDir;
 
 const RACK: Target<'static> = Target {
@@ -538,6 +538,48 @@ fn large_opaque_streams_deduplicate_across_instances_and_survive_eviction() {
     assert_eq!(&changed.component[3..], &state.component[3..]);
 }
 
+fn pack(revision: u64, path: &str, preview_id: Option<String>) -> Command {
+    Command::PackProject {
+        revision,
+        path: path.into(),
+        preview_id,
+        media_mode: None,
+    }
+}
+
+fn reopen_package(path: &Path) -> Session {
+    let workspace = path.with_extension("workspace");
+    fs::create_dir(&workspace).unwrap();
+    crate::package::unpack(path, &workspace).unwrap();
+    Session::open(
+        workspace.join(crate::session::collect::PROJECT),
+        path.with_extension("settings.json"),
+    )
+}
+
+fn instantiate(s: &mut Session, id: &str, path: &str) -> Session {
+    let before = history(s);
+    let original = s.path.clone();
+    let result = s
+        .execute(Command::NewFromTemplate {
+            revision: before.0,
+            id: id.into(),
+            path: path.into(),
+        })
+        .unwrap();
+    assert_eq!(result["created"], true);
+    assert_eq!(result["revision"], before.0);
+    assert_eq!(history(s), before);
+    assert_eq!(s.path, original);
+    let package = Path::new(result["project"].as_str().unwrap());
+    assert!(package.is_absolute());
+    assert_eq!(
+        package.canonicalize().unwrap(),
+        original.with_file_name(path).canonicalize().unwrap()
+    );
+    reopen_package(package)
+}
+
 #[test]
 fn reopening_copy_and_template_restore_references_without_granting_trust() {
     let (dir, mut s) = fixture();
@@ -554,15 +596,18 @@ fn reopening_copy_and_template_restore_references_without_granting_trust() {
         id: "Rack".into(),
     })
     .unwrap();
-    s.execute(Command::SaveCopy {
-        revision: before.0,
-        path: "other/copy.velto".into(),
-    })
-    .unwrap();
+    let path = "other/copy.veltopack";
+    let plan = s.execute(pack(before.0, path, None)).unwrap();
+    assert_eq!(plan["created"], false);
+    assert!(!dir.path().join(path).exists());
+    let token = plan["preview_id"].as_str().unwrap().to_owned();
+    let result = s.execute(pack(before.0, path, Some(token))).unwrap();
+    assert_eq!(result["created"], true);
     assert_eq!(history(&s), before);
     let original_id = s.project().unwrap().id.clone();
-    let copy = Session::open(other.join("copy.velto"), other.join("settings.json"));
+    let copy = reopen_package(&dir.path().join(path));
     let copied = copy.project().unwrap();
+    assert_eq!(copied.id, result["project_id"]);
     assert!(copied.id_persisted);
     assert_ne!(copied.id, original_id);
     let mut expected = before.1.clone();
@@ -578,37 +623,41 @@ fn reopening_copy_and_template_restore_references_without_granting_trust() {
     s.edit_plugin_state(s.doc.revision, EQ, bump).unwrap();
     let fresh = dir.path().join("fresh");
     fs::create_dir(&fresh).unwrap();
-    s.execute(Command::NewFromTemplate {
-        revision: s.doc.revision,
-        id: "Rack".into(),
-        path: "fresh/new.velto".into(),
-    })
-    .unwrap();
-    let fresh = s.project().unwrap();
+    let mut instance = instantiate(&mut s, "Rack", "fresh/new.veltopack");
+    assert!(s.plugins.active.contains_key(EQ.instance));
+    assert_ne!(s.plugin_snapshot(s.doc.revision, EQ).unwrap(), changed);
+    let fresh = instance.project().unwrap();
     assert!(fresh.id_persisted);
     assert_ne!(fresh.id, copied.id);
     assert_ne!(fresh.id, original_id);
     crate::identity::set(&mut expected, &fresh.id);
-    assert_eq!(s.doc.source, expected);
-    assert_eq!(s.plugin_snapshot(s.doc.revision, EQ).unwrap(), changed);
-    assert!(s.plugins.active.is_empty() && s.undo.is_empty() && s.redo.is_empty());
-    assert_eq!(blobs(&s).len(), 4);
+    assert_eq!(instance.doc.source, expected);
+    assert_eq!(
+        instance.plugin_snapshot(instance.doc.revision, EQ).unwrap(),
+        changed
+    );
+    assert!(
+        instance.plugins.active.is_empty() && instance.undo.is_empty() && instance.redo.is_empty()
+    );
+    assert_eq!(blobs(&instance).len(), 4);
     assert_eq!(fs::read_to_string(&foreign).unwrap(), "user data");
-    bind(&mut s, EQ);
-    s.edit_plugin_state(s.doc.revision, EQ, bump).unwrap();
+    bind(&mut instance, EQ);
+    instance
+        .edit_plugin_state(instance.doc.revision, EQ, bump)
+        .unwrap();
     assert_eq!(
         copy.plugin_snapshot(copy.doc.revision, EQ).unwrap(),
         changed
     );
-    let valid = s.doc.source.clone();
-    s.external(Ok("invalid".into()));
-    assert!(s.doc.error.is_some());
-    assert!(s.plugin_snapshot(s.doc.revision, EQ).is_err());
-    assert!(s.undo.is_empty() && s.redo.is_empty());
-    s.external(Ok(valid));
-    assert!(s.plugins.active.is_empty());
-    assert!(s.doc.error.is_none());
-    assert!(s.undo.is_empty() && s.redo.is_empty());
+    let valid = instance.doc.source.clone();
+    instance.external(Ok("invalid".into()));
+    assert!(instance.doc.error.is_some());
+    assert!(instance.plugin_snapshot(instance.doc.revision, EQ).is_err());
+    assert!(instance.undo.is_empty() && instance.redo.is_empty());
+    instance.external(Ok(valid));
+    assert!(instance.plugins.active.is_empty());
+    assert!(instance.doc.error.is_none());
+    assert!(instance.undo.is_empty() && instance.redo.is_empty());
 }
 
 #[test]
@@ -681,20 +730,19 @@ fn a_resource_collision_never_overwrites_or_removes_user_files() {
     assert_eq!(s.plugin_snapshot(before.0, EQ).unwrap(), eq());
     let blocked = dir.path().join("blocked");
     fs::create_dir(&blocked).unwrap();
-    fs::write(blocked.join(".velto-resources"), "user data").unwrap();
-    assert!(
-        s.execute(Command::SaveCopy {
-            revision: before.0,
-            path: "blocked/project.velto".into()
-        })
-        .is_err()
-    );
+    let resources = blocked.join(".velto-resources");
+    fs::write(&resources, "user data").unwrap();
+    let path = "blocked/project.veltopack";
+    let plan = s.execute(pack(before.0, path, None)).unwrap();
+    let token = plan["preview_id"].as_str().unwrap().to_owned();
+    let destination = dir.path().join(path);
+    assert!(!destination.exists());
+    // A competing writer claims the reviewed path before confirmation.
+    fs::hard_link(&resources, &destination).unwrap();
+    assert!(s.execute(pack(before.0, path, Some(token))).is_err());
     assert_eq!(history(&s), before);
-    assert!(!blocked.join("project.velto").exists());
-    assert_eq!(
-        fs::read_to_string(blocked.join(".velto-resources")).unwrap(),
-        "user data"
-    );
+    assert_eq!(fs::read_to_string(&destination).unwrap(), "user data");
+    assert_eq!(fs::read_to_string(&resources).unwrap(), "user data");
 }
 
 const CLASS: &str = "0123456789ABCDEF0123456789ABCDEF";
@@ -1167,12 +1215,7 @@ fn unknown_device_streams_and_protected_presets_survive_template_copies() {
     })
     .unwrap();
     fs::create_dir(dir.path().join("other")).unwrap();
-    s.execute(Command::NewFromTemplate {
-        revision: s.doc.revision,
-        id: "Future".into(),
-        path: "other/independent.velto".into(),
-    })
-    .unwrap();
+    let s = instantiate(&mut s, "Future", "other/independent.veltopack");
     assert_eq!(
         s.list_resources(Some(json!({"id":id})), None, None)
             .unwrap()["resources"],
