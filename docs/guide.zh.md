@@ -26,7 +26,7 @@ Velto 是一个用 Rust 编写的 DAW 原型。一个 UTF-8 文本文件保存�
 
 在 Windows x64 上，在第二个终端用原参数重跑启动命令可重新打开已关闭的界面。若第一个终端用了局部变量，请换成实际路径。正在运行的引擎通过专用通道核对程序路径、Windows 登录会话、构建版本、当前工程、设置路径、动作清单和启动权限。已打开的匹配窗口会保留，引擎仍由原终端控制。无界面引擎、手动授予适配器权限的引擎、旧版本或无关服务无法复用。若核验失败，请先查看原终端再选择其他端口。避免同时在两个会话编辑同一文件。
 
-启动脚本支持以下选项。用 `-Project` 指定已有的 `.velto` 文件，`-Port` 指定空闲端口，`-Settings` 指定 `.json` 设置文件路径。相对路径从运行命令时所在的目录解析。用 `-Vst3Dir` 和 `-ClapDir` 可将[插件查找](plugin-discovery.zh.md)限制在各格式指定的目录内。两者均可传入数组。只要指定其中一项，就会替换全部默认搜索目录。扫描插件工厂或启动宿主仍需单独授权。省略 `-Project` 会打开示例原件。关闭 GUI 后引擎仍可接受命令，在启动脚本的终端按 Ctrl+C 停止引擎。
+启动脚本支持以下选项。用 `-Project` 指定已有的 `.velto` 文件，`-Port` 指定空闲端口，`-Settings` 指定 `.json` 设置文件路径。相对路径从运行命令时所在的目录解析。用 `-Vst3Dir` 和 `-ClapDir` 可将[插件查找](plugin-discovery.zh.md)限制在各格式指定的目录内。两者均可传入数组。只要指定其中一项，就会替换全部默认搜索目录。引擎启动的桌面默认信任本机插件，可直接查找、扫描工厂、启动宿主和打开编辑器。其他客户端不能借用该身份。省略 `-Project` 会打开示例原件。关闭 GUI 后引擎仍可接受命令，在启动脚本的终端按 Ctrl+C 停止引擎。
 
 启动脚本向引擎传入 `--desktop`。引擎会启动同目录的配套 GUI，并为[原生编辑器快捷键](plugin-history.zh.md)建立专用管道。手动启动时，如需使用这些快捷键，请在下方引擎命令末尾加上 `--desktop`，跳过单独启动 GUI 的命令。单独启动的 GUI 仍可使用自身的快捷键。
 
@@ -197,12 +197,12 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `get_keymaps` | `id?, preset?, binding?, command?, key?, keep_switches?, flatten?` | 列出、校验、预览或导出[键鼠预设](keymaps.zh.md) |
 | `set_keymap` | `settings_version, change` | 保存、克隆、重命名键鼠预设，切换时可指定 `scope`。用 `replace` 或 `replace_mouse` 分别替换绑定，用 `reset` 还原本地修改 |
 | `list_plugins` | 无 | 读取 [VST3 和 CLAP 插件查找](plugin-discovery.zh.md)结果和任务状态 |
-| `discover_plugins` | 无 | 刷新 Windows x64 VST3 和 CLAP 文件元数据和缓存结果。使用 `--vst3-dir` 和 `--clap-dir` 可将查找范围限制在显式指定的目录。访问默认目录需要在本机授权 |
-| `scan_plugin` | `id, fingerprint` | 请求重新枚举单个模块的工厂。每次扫描都需要在本机确认 |
+| `discover_plugins` | 无 | 刷新 Windows x64 VST3 和 CLAP 文件元数据和缓存结果。使用 `--vst3-dir` 和 `--clap-dir` 可将查找范围限制在显式指定的目录。经验证的桌面可直接查找默认目录。其他客户端仍受各自权限限制 |
+| `scan_plugin` | `id, fingerprint` | 请求重新枚举单个模块的工厂。经验证的桌面免去 Velto 确认框，其他调用方仍需本机确认 |
 | `list_plugin_devices` | 无 | 列出已放置的离线设备、未放置的快照和保留的预设。 |
-| `list_plugin_hosts` | 无 | 查看 [VST3 和 CLAP 工作进程](plugin-host.zh.md)、启动状态、以帧计的延迟、故障及各实例的[手势历史支持情况](plugin-history.zh.md)（`state_history`）、`can_save_state` 和 `state_version`。 |
-| `control_plugin_host` | `revision`、`instance`、`action` | 仅限本机 GUI 或 CLI。用 `start` 启动（可选 `isolated: true`）、`stop` 停止（可选 `generation` 核对代次），或用 `restart` 加上故障代次 `generation` 重新启动。每次启动都需重新在本机确认。若 VST3 或 CLAP 实例报告 `can_save_state: true`，可用 `save_state` 并传入当前 `generation`。新增或更改快照只记一步撤销。 |
-| `control_plugin_editor` | `revision, instance, generation, action` | 仅限本机 GUI 或 CLI。对已运行宿主的[原生窗口](plugin-history.zh.md)请求 `open`、`focus` 或 `close`。查看 `editor_supported` 确认是否支持 VST3 或[嵌入式 CLAP Win32 视图](plugin-host.zh.md)。打开窗口和启用 VST3 的 `enable_auto_save` 各需一次本机确认。仅在 `can_auto_save: true` 时可启用。失焦或从 Velto 关闭时检测到的变化合为一步撤销。用 `disable_auto_save` 取消请求或关闭自动保存。 |
+| `list_plugin_hosts` | 无 | 查看 [VST3 和 CLAP 工作进程](plugin-host.zh.md)、各格式的可用性及 `format_diagnostics`、启动状态、以帧计的延迟、`error_kind` 及各实例的[手势历史支持情况](plugin-history.zh.md)（`state_history`）、`can_save_state` 和 `state_version`。 |
+| `control_plugin_host` | `revision`、`instance`、`action` | 仅限本机 GUI 或 CLI。用 `start` 启动（可选 `isolated: true`）、`stop` 停止（可选 `generation` 核对代次），或用 `restart` 加上故障代次 `generation` 重新启动。只有经验证的桌面可免去启动时的本机确认。若 VST3 或 CLAP 实例报告 `can_save_state: true`，可用 `save_state` 并传入当前 `generation`。新增或更改快照只记一步撤销。 |
+| `control_plugin_editor` | `revision, instance, generation, action` | 仅限本机 GUI 或 CLI。对已运行宿主的[原生窗口](plugin-history.zh.md)请求 `open`、`focus` 或 `close`。查看 `editor_supported` 确认是否支持 VST3 或[嵌入式 CLAP Win32 视图](plugin-host.zh.md)。经验证的桌面打开窗口时不弹 Velto 确认框。启用 VST3 的 `enable_auto_save` 仍需本机确认。仅在 `can_auto_save: true` 时可启用。失焦或从 Velto 关闭时检测到的变化合为一步撤销。用 `disable_auto_save` 取消请求或关闭自动保存。 |
 | `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, format?, class_id?, fingerprint?, bypassed?, preset?` | [添加、放置、移动、复制、替换、删除、旁通设备或调用预设](plugin-history.zh.md)。每个事务仅包含一项设备编辑。 |
 | `set_instrument_parts` | `revision, instance, parts` | 替换一个共享乐器的声部映射及返回发送。传入空列表解除全部声部关联。 |
 | `list_audio_devices` | 无 | 扫描设备 ID、默认采样率和支持的格式 |

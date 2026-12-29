@@ -64,7 +64,7 @@ FL 混音器插入轨的效果在信号返回 Velto 前生效。要在返回后�
 | `bass` | 2 | 2 | FL 2 | 2（通道 3–4） | `part_bass` |
 | `lead` | 3 | 3 | FL 3 | 3（通道 5–6） | `part_lead` |
 
-1. 准备试用真实包装器时，通过[可选的 VST3 桥接和宿主控件](plugin-host.zh.md)启动该设备，并在本机确认。仅当运行中的实例支持原生编辑器时才打开编辑器，打开时须另行批准。在 PatchWork 的一个插槽中，通过 **Load VST** 加载 FL Studio VSTi Multi。将该插槽的 MIDI 输入选为 **Host**，允许通道 1–3 通过，保持通道编号。通过 **Audio I/O** 核对 FL 1、FL 2 和 FL 3 是否按上表顺序到达三对独立的外层立体声输出。见 [Blue Cat PatchWork 手册](https://www.bluecataudio.com/Doc/Product_PatchWork/)。
+1. 准备试用真实包装器时，通过[可选的 VST3 桥接和宿主控件](plugin-host.zh.md)按需启动该设备。仅当运行中的实例支持原生编辑器时才打开编辑器。经验证的桌面在这两步均不弹 Velto 确认框。在 PatchWork 的一个插槽中，通过 **Load VST** 加载 FL Studio VSTi Multi。将该插槽的 MIDI 输入选为 **Host**，允许通道 1–3 通过，保持通道编号。通过 **Audio I/O** 核对 FL 1、FL 2 和 FL 3 是否按上表顺序到达三对独立的外层立体声输出。见 [Blue Cat PatchWork 手册](https://www.bluecataudio.com/Doc/Product_PatchWork/)。
 2. 在 FL Studio 中选用三个乐器通道，并按表手动核对每个 MIDI 通道触发的是哪个乐器。用 Channel Rack 的混音器路由选择器将各个乐器分配到独立的混音器插入轨，再在每个插入轨的 **OUT** 选择器中选中对应的 FL 输出。MIDI 通道、混音器插入轨和 OUT 各自独立设置。见 [Image-Line VST 手册](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm)和 [Image-Line 混音器路由](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer_iorouting.htm)。
 3. 在 FL 混音器中，关闭每条直接返回的插入轨向 **Master** 的发送，并检查是否有经其他混音器轨道绕到 Master 的发送。保持 FL Master 混音与各返回输出分离，避免听到第二份信号，包括 FL 1 上的重复。核对每对外层输出只到达分配给它的 Velto 轨道。见 [Image-Line 混音器路由](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer_iorouting.htm)。
 
@@ -72,7 +72,7 @@ FL Studio VSTi Multi 内部最多提供 16 对立体声输出。外层 PatchWork
 
 ## 验证本地配置
 
-1. 批准启动后，反复调用 `list_plugin_hosts` 直到 `busy` 为 false。检查运行中的实例及其 `audio_outputs`，确认主输出和两条辅助总线均可用。如启动或总线协商失败，检查报错并停止本次验证。离线映射仍可用于检查布局。
+1. 启动后，反复调用 `list_plugin_hosts` 直到 `busy` 为 false。检查运行中的实例及其 `audio_outputs`，确认主输出和两条辅助总线均可用。如启动或总线协商失败，检查报错并停止本次验证。离线映射仍可用于检查布局。
 2. 逐一检查各声部。依次从 `keys`、`bass`、`lead` 各发送一个短音符。在 FL Studio 内确认每个音符只触发预期的乐器和混音器插入轨。更改 Channel Rack 的次序或路由后重新核对。
 3. 如果包装器能在 Velto 中运行，请先在 Velto 中开始播放，检查期间保持播放，必要时可循环播放选区。播放、实时输入和效果尾音都结束后，混音器可能静音。在 FL Studio 内逐个触发乐器，从插入轨电平表沿包装器输出检查到指定的 Velto 轨道电平表。测试输出 2 和 3 时，确认 `keys` 电平表无信号。将负责接收的 Velto 轨道静音，确认该信号从 Velto 主输出消失。如果仍有信号，重新检查 FL Master 发送和包装器输出映射。
 
