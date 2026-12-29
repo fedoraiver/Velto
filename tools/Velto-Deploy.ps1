@@ -165,6 +165,7 @@ function Publish-VeltoDeployment {
         }
         $manifest = [ordered]@{ format = 'velto-launch-v1'; id = $Source.Build.id; files = $files }
         [IO.File]::WriteAllText((Join-Path $stage $manifestName), (ConvertTo-Json $manifest -Depth 4))
+        $manifestHash = Get-VeltoFileHash (Join-Path $stage $manifestName)
         $candidate = Read-VeltoDeployment $stage
         if (!(Test-VeltoDeployment $stage $candidate)) { throw "Velto copy verification failed in '$stage'." }
         $verified = Get-VeltoProgramSet -Directory $stage -ExpectedId $candidate.id -LaunchDirectory $use
@@ -183,7 +184,27 @@ function Publish-VeltoDeployment {
             catch { throw "$occupied $_" }
         }
         try {
-            [IO.Directory]::Move($stage, $use)
+            # A reader can briefly hold a staged executable after --build-info.
+            # Retry only the verified candidate, never a busy live deployment.
+            for ($attempt = 0; ; $attempt++) {
+                try {
+                    if ($attempt -gt 0) {
+                        $null = Read-VeltoDeployment $stage
+                        if ((Get-VeltoFileHash (Join-Path $stage $manifestName)) -cne $manifestHash -or
+                            !(Test-VeltoDeployment $stage $candidate)) {
+                            throw "Velto copy changed while waiting to publish '$stage'."
+                        }
+                    }
+                    [IO.Directory]::Move($stage, $use)
+                    break
+                } catch {
+                    $code = $_.Exception.GetBaseException().HResult -band 0xffff
+                    if ($attempt -ge 5 -or $code -notin 5, 32, 33 -or [IO.Directory]::Exists($use)) {
+                        throw "Cannot move the verified Velto copy from '$stage' to '$use'. $_"
+                    }
+                    Start-Sleep -Milliseconds (40 -shl $attempt)
+                }
+            }
         } catch {
             if ($hadCopy) {
                 try { [IO.Directory]::Move($backup, $use) }

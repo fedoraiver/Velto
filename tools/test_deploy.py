@@ -55,8 +55,33 @@ function cargo {
     '{"reason":"build-finished","success":true}'
 }
 
+# Keep one staged file open through the first rename. Release it shortly
+# after the old deployment moves aside, even on a slow build machine.
+Add-Type -TypeDefinition @"
+using System.IO;
+using System.Threading.Tasks;
+public static class StageReader {
+    public static Task Hold(string path, string current) {
+        var file = File.OpenRead(path);
+        return Task.Run(async () => {
+            using (file) {
+                for (int i = 0; i < 500 && Directory.Exists(current); i++)
+                    await Task.Delay(10);
+                await Task.Delay(100);
+            }
+        });
+    }
+}
+"@
+
 function Get-VeltoBuildInfo {
     param($Path)
+    if ($script:pinStage -and $Path -like '*.velto-stage-*\velto.exe') {
+        $script:pinned = [IO.File]::OpenRead($Path)
+    }
+    if ($script:holdStage -and $Path -like '*.velto-stage-*\velto.exe') {
+        $script:reader = [StageReader]::Hold($Path, $script:use)
+    }
     $id = [IO.File]::ReadAllText($Path)
     if ($script:badCopy -and $Path -like '*.velto-stage-*') { $id = 'wrong' }
     # Simulate a failed rename after staging has been verified.
@@ -125,7 +150,14 @@ Assert-Copy (Resolve-VeltoLaunch $root -UseExisting) 'first'
 if (![IO.Directory]::Exists((Join-Path $root 'displaced'))) { throw 'Rename failure not exercised' }
 $busy = [IO.File]::OpenRead($first.Gui)
 try { Assert-Refused { Resolve-VeltoLaunch $root } 'in use' } finally { $busy.Dispose() }
-Assert-Copy (Resolve-VeltoLaunch $root) 'second'
+$holdStage = $true
+try {
+    Assert-Copy (Resolve-VeltoLaunch $root) 'second'
+    if (!$reader.IsCompleted) { throw 'Expected the temporary stage lock to be released' }
+} finally {
+    $holdStage = $false
+    if ($reader) { [void]$reader.GetAwaiter().GetResult() }
+}
 $dll = Join-Path $use 'velto_vst3.dll'
 $license = Join-Path $use 'VST3-SDK-LICENSE.txt'
 if ([IO.File]::ReadAllText($dll) -ne 'bridge-2') { throw 'Stale bridge' }
@@ -140,6 +172,15 @@ if ([IO.File]::Exists($dll) -or [IO.File]::Exists($license)) { throw 'Unexpected
 $guard = [IO.File]::Open((Join-Path $target '.velto-launch.lock'), 'Open', 'ReadWrite', 'None')
 try { Assert-Refused { Resolve-VeltoLaunch $root -UseExisting } 'cannot lock' } finally { $guard.Dispose() }
 if ([IO.Directory]::GetDirectories($target, '.velto-*').Length) { throw 'Temporary directory left behind' }
+$pinStage = $true
+$version = 'third'
+try {
+    Assert-Refused { Resolve-VeltoLaunch $root } 'Cannot move the verified'
+    Assert-Copy (Resolve-VeltoLaunch $root -UseExisting) 'second'
+} finally {
+    $pinStage = $false
+    if ($pinned) { $pinned.Dispose() }
+}
 $extra = Join-Path $use 'user-data.txt'
 [IO.File]::WriteAllText($extra, 'keep')
 Assert-Refused { Resolve-VeltoLaunch $root } 'unexpected file'
