@@ -34,6 +34,8 @@ mod merge;
 mod midi;
 #[path = "session/midi_input.rs"]
 mod midi_input;
+#[path = "session/midi_memory.rs"]
+mod midi_memory;
 #[path = "session/midi_ports/mod.rs"]
 pub(crate) mod midi_ports;
 #[path = "session/pack.rs"]
@@ -240,6 +242,7 @@ impl Session {
             self.poll_devices();
         }
         self.poll_automation();
+        self.sync_midi_selection();
         self.poll_backups(std::time::Instant::now());
         self.release_idle_realtime();
         let Some(update) = self.watcher.poll() else {
@@ -254,6 +257,7 @@ impl Session {
         // Ignore stale notifications that raced an API save.
         if update == self.read() {
             self.external_change(update);
+            self.sync_midi_selection();
         } else {
             // The worker must observe the last *installed* bytes, even if the file
             // changes back to the rejected candidate between its next two samples.
@@ -573,6 +577,7 @@ impl Session {
             | Command::Sync { .. }
             | Command::ListMidiPorts {}
             | Command::ConnectMidiPort { .. }
+            | Command::RememberMidiInput { .. }
             | Command::DisconnectMidiPort { .. }
             | Command::ReadMidiEvents { .. }
             | Command::ConfigureAudio { .. }
@@ -591,6 +596,7 @@ impl Session {
             desktop || verified_catalog,
             keyboard,
         );
+        self.sync_midi_selection();
         self.release_idle_realtime();
         self.trusted_plugin_request = false;
         self.trusted_device_request = false;
@@ -922,9 +928,18 @@ impl Session {
             MidiRecording(request) => return self.midi_recording(request),
             ListMidiPorts {} => {
                 self.refresh_midi_ports();
-                return Ok(json!(self.ports.status(self.trusted_device_request)));
+                return Ok(json!(self.midi_port_status()));
             }
-            ConnectMidiPort { port, targets } => return self.connect_midi_port(port, targets),
+            ConnectMidiPort {
+                port,
+                targets,
+                automatic,
+            } => return self.connect_midi_port(port, targets, automatic),
+            RememberMidiInput {
+                port,
+                targets,
+                reconnect,
+            } => return self.remember_midi_input(&port, targets, reconnect),
             DisconnectMidiPort { port } => return self.disconnect_midi_port(&port),
             ReadMidiEvents { since, limit } => {
                 return self
@@ -1192,7 +1207,7 @@ impl Session {
                     )?;
                 }
                 result["cursor"] = json!(self.automation.cursor);
-                result["midi_ports"] = json!(self.ports.status(self.trusted_device_request));
+                result["midi_ports"] = json!(self.midi_port_status());
                 result["media_generation"] = json!(self.media.generation());
                 result["revision"] = json!(current);
                 result["status"] = json!(self.state);

@@ -394,11 +394,25 @@ pub enum Command {
     )]
     ConnectMidiPort {
         port: String,
+        #[serde(default)]
+        #[schemars(
+            description = "Verified desktop only. Recheck foreground ownership and avoid changing an existing route when restoring an input."
+        )]
+        automatic: bool,
         #[schemars(
             description = "Input only. Distinct track IDs, selected_track or connected output IDs.",
             length(max = 64)
         )]
         targets: Option<Vec<String>>,
+    },
+    #[schemars(
+        description = "Remember a uniquely named MIDI input and its current route for the verified desktop. Disabling reconnect retains the route. This preference never grants access to other clients."
+    )]
+    RememberMidiInput {
+        port: String,
+        #[schemars(length(max = 64))]
+        targets: Vec<String>,
+        reconnect: bool,
     },
     #[schemars(
         description = "Release held messages and close one approved MIDI port. Removes this output from input routes."

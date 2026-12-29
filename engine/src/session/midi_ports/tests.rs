@@ -100,6 +100,58 @@ fn fixture() -> (tempfile::TempDir, Session, Fake) {
     (dir, s, fake)
 }
 
+#[test]
+fn remembered_input_is_private_and_keeps_monitor_only_after_restart() {
+    use crate::model::keyboard::editor::DesktopReply;
+    let (dir, mut s, fake) = fixture();
+    let name = "KL Essential 61 mk3 MIDI";
+    fake.0.borrow_mut().ports[0].name = name.into();
+    let pipe = s.simulated_desktop();
+    pipe.send(Ok(DesktopReply::Connected(71))).unwrap();
+    s.poll_editor_bindings();
+    let desktop = |s: &mut Session, cmd| s.socket_reply(11, "gui", Some(71), cmd);
+    let connect = json!({"op":"connect_midi_port","port":IN,"targets":[]});
+    assert_eq!(desktop(&mut s, connect)["ok"], true);
+    let cmd = json!({"op":"remember_midi_input","port":IN,"targets":[],"reconnect":true});
+    assert_eq!(
+        s.socket_reply(14, "gui", Some(93), cmd.clone())["code"],
+        "denied"
+    );
+    assert_eq!(send(&mut s, 15, cmd.clone())["code"], "denied");
+    let mut wrong = cmd.clone();
+    wrong["targets"] = json!(["selected_track"]);
+    assert_eq!(desktop(&mut s, wrong)["code"], "invalid");
+    let reply = desktop(&mut s, cmd.clone());
+    assert_eq!(
+        reply["result"]["remembered"],
+        json!([{"name":name,"targets":[],"reconnect":true}])
+    );
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+    assert!(
+        !send(&mut s, 15, json!({"op":"get"}))
+            .to_string()
+            .contains(name)
+    );
+    let open = || crate::settings::SettingsStore::open(dir.path().join("settings.json"));
+    assert_eq!(open().midi_inputs(), s.settings.midi_inputs());
+    s.settings
+        .update(None, Some(json!({"midi_inputs":[]})), None, None)
+        .unwrap();
+    assert_eq!(open().midi_inputs().len(), 1);
+    assert!(open().midi_inputs()[0].targets.is_empty());
+    assert_eq!(
+        desktop(&mut s, json!({"op":"disconnect_midi_port","port":IN}))["ok"],
+        true
+    );
+    let mut off = cmd;
+    off["reconnect"] = json!(false);
+    assert_eq!(desktop(&mut s, off.clone())["ok"], true);
+    assert!(!open().midi_inputs()[0].reconnect);
+    fake.0.borrow_mut().ports[1].name = name.into();
+    desktop(&mut s, json!({"op":"list_midi_ports"}));
+    assert_eq!(desktop(&mut s, off)["code"], "invalid");
+}
+
 fn allow(s: &mut Session) {
     s.allow_midi_ports([IN, OTHER, OUT, SECOND].map(str::to_string).to_vec())
         .unwrap();

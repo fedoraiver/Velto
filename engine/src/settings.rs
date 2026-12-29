@@ -1,5 +1,6 @@
 //! Preferences are local to the installation and never enter project history.
 use crate::model::devices::AudioSettings;
+use crate::model::midi_ports::RememberedInput;
 use crate::{
     i18n::Lang,
     model::{
@@ -45,6 +46,9 @@ pub fn default_path() -> PathBuf {
 #[derive(Default, Serialize, Deserialize)]
 struct Settings {
     language: Lang,
+    // Keep hardware preferences out of the client-writable desktop object.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    midi_inputs: Vec<RememberedInput>,
     #[serde(
         default,
         skip_serializing_if = "crate::plugins::folders::Preferences::is_empty"
@@ -293,7 +297,21 @@ impl SettingsStore {
         &mut self,
         folders: crate::plugins::folders::Preferences,
     ) -> Result<(), String> {
-        self.save(None, None, None, None, None, Some(folders))
+        self.save(None, None, None, None, None, Some(folders), None)
+    }
+
+    pub(crate) fn midi_inputs(&self) -> &[RememberedInput] {
+        &self.current.midi_inputs
+    }
+
+    pub(crate) fn remember_input(&mut self, input: RememberedInput) -> Result<(), String> {
+        let mut rows = self.current.midi_inputs.clone();
+        rows.retain(|row| row.name != input.name);
+        if rows.len() >= 128 {
+            return Err("At most 128 MIDI input preferences can be saved.".into());
+        }
+        rows.push(input);
+        self.save(None, None, None, None, None, None, Some(rows))
     }
 
     pub fn version(&self) -> Option<&str> {
@@ -355,12 +373,12 @@ impl SettingsStore {
         backups: Option<BackupSettings>,
         paths: Option<[String; 2]>,
     ) -> Result<(), String> {
-        self.save(language, desktop, backups, paths, None, None)
+        self.save(language, desktop, backups, paths, None, None, None)
     }
 
     pub fn configure_audio(&mut self, settings: AudioSettings) -> Result<(), String> {
         settings.validate()?;
-        self.save(None, None, None, None, Some(settings), None)
+        self.save(None, None, None, None, Some(settings), None, None)
     }
 
     fn save(
@@ -371,6 +389,7 @@ impl SettingsStore {
         paths: Option<[String; 2]>,
         audio: Option<AudioSettings>,
         plugin_folders: Option<crate::plugins::folders::Preferences>,
+        midi_inputs: Option<Vec<RememberedInput>>,
     ) -> Result<(), String> {
         let conflict = || "Settings changed on disk. Reload them and try again.".to_owned();
         let disk = read(&self.path)?;
@@ -383,6 +402,9 @@ impl SettingsStore {
         }
         if let Some(folders) = plugin_folders {
             settings.plugin_folders = folders;
+        }
+        if let Some(inputs) = midi_inputs {
+            settings.midi_inputs = inputs;
         }
         if let Some(audio) = audio {
             settings.audio = Some(audio);

@@ -78,7 +78,7 @@ pub(super) fn capabilities() -> Value {
     "key_maps":{"operation":"set_key_map","scopes":["track","instance"],"read":"project.read","write":"project.write",
         "instance_read":"plugins.read","instance_write":"plugins.write"},
     "devices":{"list":"devices.read","configure":"devices.write","arm_and_monitor":"audio.input","requires_engine_opt_in":true,
-        "trusted_desktop":["configure_audio","set_audio_input","audio_recording","list_midi_ports","connect_midi_port","disconnect_midi_port","read_midi_events","midi_input","midi_recording"],
+        "trusted_desktop":["configure_audio","set_audio_input","audio_recording","list_midi_ports","connect_midi_port","remember_midi_input","disconnect_midi_port","read_midi_events","midi_input","midi_recording"],
         "recording":{"action":"velto.audio_recording","permission":"audio.record","requires_armed_connection":true}},
     "keyboard":{"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind","velto.set_keymap"],
         "presets":{"query":"get_keymaps","write":"set_keymap","schema":crate::model::keyboard::presets::SCHEMA},

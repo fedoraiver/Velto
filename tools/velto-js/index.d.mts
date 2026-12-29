@@ -1102,6 +1102,8 @@ export interface Snapshot extends Session {
   } | null;
   media_generation: number;
   midi_ports: {
+    desktop?: boolean; auto_connect?: boolean;
+    remembered?: { name: string; targets: string[]; reconnect: boolean }[];
     enabled: boolean; os_virtual_ports: boolean; create_virtual_port: boolean; error: string | null;
     ports: { id: string; name: string; direction: "input" | "output";
              connected: boolean; targets: string[] }[];
