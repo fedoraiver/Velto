@@ -478,6 +478,85 @@ fn occupied_slots_keep_the_second_click_when_the_picker_has_a_long_list() {
 }
 
 #[test]
+fn clearing_slot_search_restores_visible_rows_in_both_pickers() {
+    let mut catalog = fixture();
+    let classes = &mut Arc::make_mut(&mut catalog).modules[0].classes;
+    for i in 0..24 {
+        let cid = format!("Extra{i}");
+        classes.push(PluginClass {
+            plugin_id: PluginFormat::Clap.plugin_id(&cid),
+            cid: cid.clone(),
+            name: cid,
+            vendor: "Test".into(),
+            role: PluginRole::Unknown,
+        });
+    }
+    let (doc, _) = document();
+    let track = &doc.project.as_ref().unwrap().tracks[0];
+    for (target, label, top) in [
+        (Target::Instrument, "Instrument", 20.),
+        (Target::Effect(None), "Add effect", 300.),
+    ] {
+        let ctx = Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        publish(&ctx, Some(&catalog));
+        let draw = |events| {
+            let (output, request) = frame(&ctx, events, |ui| {
+                ui.add_space(top);
+                slot(ui, &doc, track, target, false)
+            });
+            assert_eq!(request, None);
+            output
+        };
+        let visible_rows = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .filter(|shape| match &shape.shape {
+                    Shape::Text(text) => {
+                        text.galley.text().starts_with("CLAP ·")
+                            && shape
+                                .clip_rect
+                                .contains(text.pos + text.galley.rect.center().to_vec2())
+                    }
+                    _ => false,
+                })
+                .count()
+        };
+        let button = locate(&draw(vec![]), label);
+        draw(pointer(button, true));
+        draw(pointer(button, false));
+        draw(vec![]);
+        let initial = draw(vec![]);
+        let count = visible_rows(&initial);
+        assert!(count >= 4, "{label} initially showed only {count} rows");
+
+        let search = locate(&initial, "Find name, path or class ID");
+        draw(pointer(search, true));
+        draw(pointer(search, false));
+        draw(vec![Event::Text("Legacy".into())]);
+        assert_eq!(visible_rows(&draw(vec![])), 1);
+        draw(vec![Event::Text(" absent".into())]);
+        let empty = draw(vec![]);
+        assert_eq!(visible_rows(&empty), 0);
+        locate(&empty, "No matching plug-ins");
+
+        let key = |key, modifiers| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        draw(vec![
+            key(egui::Key::A, Modifiers::COMMAND),
+            key(egui::Key::Backspace, Modifiers::NONE),
+        ]);
+        assert_eq!(visible_rows(&draw(vec![])), count, "{label}");
+    }
+}
+
+#[test]
 fn clicking_a_filtered_instrument_row_places_only_that_processor() {
     let ctx = Context::default();
     ctx.global_style_mut(|style| style.animation_time = 0.);

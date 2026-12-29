@@ -122,7 +122,9 @@ pub(crate) fn slot(
         .show(|ui| {
             ui.set_width(width);
             ScrollArea::vertical()
-                .min_scrolled_height(0.)
+                // The area starts with its previous size. Use the room at the anchor
+                // so a short frame cannot clip a larger list on the next frame.
+                .min_scrolled_height(room)
                 .max_height(room)
                 .show(ui, |ui| {
                     // Keep the filter visible while the list scrolls whenever it fits.
@@ -176,6 +178,7 @@ fn choose(
     let needle = query.trim().to_lowercase();
     ui.data_mut(|d| d.insert_temp(id, query));
     let mut rows = Vec::new();
+    let mut eligible = 0;
     for module in &index.catalog.modules {
         let Some(hash) = &module.fingerprint else {
             continue;
@@ -185,26 +188,35 @@ fn choose(
         }
         let all = needle.is_empty() || module.path.to_lowercase().contains(&needle);
         for class in &module.classes {
-            if accepts(target, &class.role)
-                && (all
-                    || [&class.name, &class.vendor, &class.cid]
-                        .iter()
-                        .any(|s| s.to_lowercase().contains(&needle)))
-                && index.find(module.format, &class.cid, hash).is_some()
+            if !accepts(target, &class.role)
+                || index.find(module.format, &class.cid, hash).is_none()
+            {
+                continue;
+            }
+            eligible += 1;
+            if all
+                || [&class.name, &class.vendor, &class.cid]
+                    .iter()
+                    .any(|s| s.to_lowercase().contains(&needle))
             {
                 rows.push((module, class, hash));
             }
         }
     }
-    if rows.is_empty() {
-        ui.weak(tr(zh, "No matching plug-ins"));
-    }
     let height = ui.spacing().interact_size.y;
+    let gap = ui.spacing().item_spacing.y;
+    let list_height = ((height + gap) * eligible.max(1) as f32 - gap)
+        .min(ui.available_height().clamp(height, 240.));
     let mut choice = None;
     ScrollArea::vertical()
-        .min_scrolled_height(height)
-        .max_height((ui.ctx().content_rect().height() - 120.).clamp(height, 240.))
-        .show_rows(ui, height, rows.len(), |ui, range| {
+        .min_scrolled_height(list_height)
+        .max_height(list_height)
+        .auto_shrink([true, false])
+        .show_rows(ui, height, rows.len().max(1), |ui, range| {
+            if rows.is_empty() {
+                ui.weak(tr(zh, "No matching plug-ins"));
+                return;
+            }
             for &(module, class, hash) in &rows[range] {
                 let format = module.format.key().to_ascii_uppercase();
                 let role = if matches!(class.role, PluginRole::Unknown) {
