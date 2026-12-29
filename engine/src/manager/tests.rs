@@ -126,12 +126,13 @@ fn hard_links_reuse_only_with_identical_media_approvals() {
     let first = manager
         .open(score(), false, false, None, roots.clone())
         .unwrap();
-    assert_eq!(
-        manager
-            .open(alias.clone(), false, false, None, roots)
-            .unwrap(),
-        first
-    );
+    let reused = manager
+        .open(alias.clone(), false, false, None, roots)
+        .unwrap();
+    assert_eq!(first["reused"], false);
+    let mut expected = first;
+    expected["reused"] = true.into();
+    assert_eq!(reused, expected);
     for changed in [vec![], vec![PathBuf::from(r"D:\Other")]] {
         assert_eq!(
             manager

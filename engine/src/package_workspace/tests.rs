@@ -107,8 +107,10 @@ fn freeze_rejects_conflicts_and_rolls_back_only_its_new_member() {
         (&text, None),
         (&text, Some([0; 32])),
     ] {
-        assert!(w.save_freeze(FREEZE, MARKER, expected, manifest).is_err());
-        assert!(!target.exists());
+        let reason = w
+            .save_freeze(FREEZE, MARKER, expected, manifest)
+            .unwrap_err();
+        assert!(!target.exists(), "{reason}");
         assert_eq!(fs::read(&path).unwrap(), original);
         assert!(!w.contains_freeze(FREEZE));
     }

@@ -102,11 +102,10 @@ impl Workspace {
             let mut temp = NamedTempFile::new_in(&media)?;
             temp.write_all(bytes)?;
             temp.as_file().sync_all()?;
-            let version = Version::staged(&temp)?;
             self.lease.verify()?;
             storage::verify_directory(&media, &guard)?;
-            temp.persist_noclobber(&target).map_err(|e| e.error)?;
-            Ok(version)
+            let file = temp.persist_noclobber(&target).map_err(|e| e.error)?;
+            Version::published(file, pending.audio)
         };
         let version = stage().map_err(|e| e.to_string())?;
         if let Err(reason) = self.write(true, Some(pending)) {

@@ -134,6 +134,20 @@ impl Version {
         })
     }
 
+    // A same-name Windows rename may inherit a recently deleted file's
+    // creation time. Capture it on the published handle, never by reopening
+    // a potentially substituted path or by using the pre-rename timestamp.
+    pub(super) fn published(file: File, hash: [u8; 32]) -> io::Result<Self> {
+        Ok(Self {
+            id: identity(&file)?,
+            #[cfg(windows)]
+            created: file.metadata()?.created()?,
+            #[cfg(not(windows))]
+            _pin: file,
+            hash,
+        })
+    }
+
     pub(super) fn staged(temp: &tempfile::NamedTempFile) -> io::Result<Self> {
         let next = Self::read(temp.path())?;
         if next.id != identity(temp.as_file())? {
