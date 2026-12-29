@@ -5,6 +5,7 @@ use crate::model::{
     Routing, Track,
     curves::{PreparedLane as Lane, Target},
     parameters::Parameter,
+    plugins::InstrumentPart,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -30,6 +31,7 @@ pub(super) struct Compiler<'a> {
 
 #[derive(Default)]
 struct Lanes<'a> {
+    part: Option<&'a InstrumentPart>,
     gain: Lane<'a>,
     pan: Lane<'a>,
     velocity: Lane<'a>,
@@ -39,6 +41,9 @@ struct Lanes<'a> {
 impl<'a> Compiler<'a> {
     pub(super) fn new(project: &'a Project, rate: f64) -> Result<Self, String> {
         let mut tracks = HashMap::<_, Lanes>::new();
+        for part in &project.instrument_parts {
+            tracks.entry(part.track.as_str()).or_default().part = Some(part);
+        }
         for (address, prepared) in project.curves.prepare_lanes()? {
             let Some(target) = Target::parse(address) else {
                 continue;
@@ -102,7 +107,11 @@ impl<'a> Compiler<'a> {
     ) -> Result<Controls<'a>, String> {
         let track = &self.project.tracks[index];
         let lanes = self.tracks.remove(track.id.as_str()).unwrap_or_default();
-        let channel = track.midi_channel.unwrap_or(1);
+        let channel = lanes
+            .part
+            .map(|p| p.midi_channel)
+            .or(track.midi_channel)
+            .unwrap_or(1);
         let fader = Fader::compile(self, track, &lanes)?;
         let (midi, bindings) = if routing.sources[index] {
             Midi::compile(self, lanes.midi, channel)?
@@ -110,6 +119,7 @@ impl<'a> Compiler<'a> {
             Default::default()
         };
         Ok(Controls {
+            part: lanes.part,
             channel,
             fader,
             midi,
@@ -120,7 +130,8 @@ impl<'a> Compiler<'a> {
 }
 
 pub(super) struct Controls<'a> {
-    channel: u8,
+    pub part: Option<&'a InstrumentPart>,
+    pub channel: u8,
     pub fader: Fader,
     pub midi: Midi,
     bindings: Bindings<'a>,

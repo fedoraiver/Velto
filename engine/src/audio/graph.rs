@@ -10,13 +10,16 @@ use crate::plugins::host::{
 };
 use std::collections::BTreeMap;
 mod hosted;
+mod parts;
 use hosted::{Clock, Midi as HostMidi};
+use parts::NoteTarget;
 
 pub(super) const BLOCK: usize = 128;
 pub(super) type Stereo = [f32; 2];
 
 struct ScheduledNote {
     note: Note,
+    channel: u8,
     expression: Option<Box<NoteExpression>>,
 }
 
@@ -35,7 +38,7 @@ struct Instrument {
 }
 
 impl Instrument {
-    fn push(&mut self, note: Note, expression: Option<Box<NoteExpression>>) {
+    fn push(&mut self, note: Note, channel: u8, expression: Option<Box<NoteExpression>>) {
         let i = self
             .voices
             .iter()
@@ -44,9 +47,11 @@ impl Instrument {
         if i == self.voices.len() {
             self.voices.push(Voice::default());
         }
-        self.voices[i]
-            .notes
-            .push(ScheduledNote { note, expression });
+        self.voices[i].notes.push(ScheduledNote {
+            note,
+            channel,
+            expression,
+        });
     }
 
     fn render(&mut self, start: u64, rate: f64, out: &mut [Stereo]) -> bool {
@@ -55,7 +60,10 @@ impl Instrument {
         let end = start + out.len() as u64;
         let mut active = false;
         for voice in &mut self.voices {
-            while let Some(ScheduledNote { note, expression }) = voice.notes.get(voice.next) {
+            while let Some(ScheduledNote {
+                note, expression, ..
+            }) = voice.notes.get(voice.next)
+            {
                 if note.start >= end {
                     break;
                 }
@@ -98,12 +106,13 @@ impl Instrument {
 }
 
 pub(super) struct Channel {
+    pub(super) note_target: Option<NoteTarget>,
     instrument: Instrument,
     host_midi: Option<Box<HostMidi>>,
     media: media::Timeline,
     buffer: Box<[Stereo; BLOCK]>,
     active: bool,
-    fader: Fader,
+    fader: Option<Fader>,
     latency: usize,
     midi: Midi,
     source_delay: Delay,
@@ -187,6 +196,7 @@ impl Channel {
         t: &Track,
         route: &Routing,
         slots: &[usize],
+        note_target: Option<NoteTarget>,
         mut fader: Fader,
         midi: Midi,
     ) -> Self {
@@ -195,6 +205,7 @@ impl Channel {
         let inserts = t
             .inserts
             .iter()
+            .take(route.required_inserts[track])
             .zip(&timing.inserts)
             .map(|(slot, time)| Insert {
                 worker: None,
@@ -226,6 +237,7 @@ impl Channel {
             })
             .collect();
         Self {
+            note_target,
             media: media::Timeline::default(),
             instrument: Instrument {
                 controls: midi.receiver(),
@@ -235,7 +247,8 @@ impl Channel {
             host_midi: None,
             buffer: Box::new([[0.; 2]; BLOCK]),
             active: false,
-            fader,
+            // A processor retained only for other parts has no main strip to meter.
+            fader: (route.channels[track] || route.sources[track]).then_some(fader),
             latency: timing.output_latency,
             midi,
             source_delay: Delay::new(timing.source_delay),
@@ -292,14 +305,21 @@ impl Channel {
             slot.align.apply(main);
             if let Some(worker) = &mut slot.worker {
                 let midi = self.host_midi.as_ref().unwrap();
-                if midi.overflow {
-                    worker.fail()
-                }
+                // Other parts' notes must not reach effects on the owner's main output.
+                let notes =
+                    if !worker.instrument && self.note_target.is_some_and(NoteTarget::is_part) {
+                        &[][..]
+                    } else {
+                        if midi.overflow {
+                            worker.fail()
+                        }
+                        &midi.events[..midi.count]
+                    };
                 host_clock.unwrap().submit(
                     worker,
                     clock,
                     slot.arrival,
-                    midi,
+                    notes,
                     main,
                     &slot.keys,
                     &mut slot.returns,
@@ -312,16 +332,16 @@ impl Channel {
             slot.latency.apply(main);
         }
         let mut post = [[0.; 2]; BLOCK];
-        for (offset, (frame, input)) in post.iter_mut().zip(main.iter()).enumerate() {
-            let gain = self
-                .fader
-                .at(clock.and_then(|c| c.at(offset, self.latency)));
-            for i in 0..2 {
-                // Long chains of boosted buses must remain finite, even
-                // before an opposing channel or hard pan reaches the master.
-                let sample = (input[i] * gain[i]).clamp(-1e30, 1e30);
-                peak[i] = peak[i].max(sample.abs().min(1.));
-                frame[i] = sample;
+        if let Some(fader) = &self.fader {
+            for (offset, (frame, input)) in post.iter_mut().zip(main.iter()).enumerate() {
+                let gain = fader.at(clock.and_then(|c| c.at(offset, self.latency)));
+                for i in 0..2 {
+                    // Long chains of boosted buses must remain finite, even
+                    // before an opposing channel or hard pan reaches the master.
+                    let sample = (input[i] * gain[i]).clamp(-1e30, 1e30);
+                    peak[i] = peak[i].max(sample.abs().min(1.));
+                    frame[i] = sample;
+                }
             }
         }
         for output in &mut self.outputs {
@@ -494,6 +514,7 @@ impl Graph {
         loop_end: u64,
         routing: Routing,
         media: Vec<media::Timeline>,
+        hosted: Option<&Plan>,
     ) -> Result<Self, String> {
         let mut slots = vec![0usize; p.tracks.len()];
         let order: Vec<_> = routing
@@ -506,6 +527,11 @@ impl Graph {
             slots[index] = slot;
         }
         let mut compiler = Compiler::new(p, rate)?;
+        let owners = parts::owners(p, &routing, &slots, |i| {
+            hosted
+                .and_then(|plan| plan.endpoints.get(&(i, 0)))
+                .is_some_and(|endpoint| endpoint.instrument)
+        });
         let mut channels = Vec::with_capacity(order.len());
         let mut routes = BTreeMap::new();
         let mut notes = Vec::new();
@@ -513,29 +539,46 @@ impl Graph {
             let t = &p.tracks[index];
             let source = routing.sources[index];
             let mut controls = compiler.track(index, &routing)?;
+            let target = NoteTarget::resolve(slots[index], controls.part, &owners);
             if source {
                 routes.insert(live::TrackId::new(&t.id), slots[index]);
             }
-            for clip in t.clips.iter().filter(|_| source) {
-                for note in &clip.notes {
-                    let onset = controls.take_onset(p, rate, clip, note);
-                    if onset.end <= onset.start || onset.velocity == 0 {
-                        continue;
+            if let Some(target) = target.filter(|_| source) {
+                for clip in &t.clips {
+                    for note in &clip.notes {
+                        let onset = controls.take_onset(p, rate, clip, note);
+                        if onset.end <= onset.start || onset.velocity == 0 {
+                            continue;
+                        }
+                        let mut voice = Note::new(
+                            onset.start,
+                            onset.end,
+                            note.midi,
+                            onset.velocity,
+                            t.sound,
+                            rate,
+                        );
+                        voice.pitch_origin = onset.pitch_origin;
+                        notes.push((
+                            index,
+                            onset.id,
+                            voice,
+                            target.slot,
+                            target.channel(controls.channel),
+                            onset.expression,
+                        ));
                     }
-                    let mut voice = Note::new(
-                        onset.start,
-                        onset.end,
-                        note.midi,
-                        onset.velocity,
-                        t.sound,
-                        rate,
-                    );
-                    voice.pitch_origin = onset.pitch_origin;
-                    notes.push((index, onset.id, voice, onset.expression));
                 }
             }
-            let mut channel =
-                Channel::new(index, t, &routing, &slots, controls.fader, controls.midi);
+            let mut channel = Channel::new(
+                index,
+                t,
+                &routing,
+                &slots,
+                target,
+                controls.fader,
+                controls.midi,
+            );
             if let Some(timeline) = media.get(index) {
                 channel.media = timeline.clone();
             }
@@ -543,17 +586,17 @@ impl Graph {
         }
         // Admission is global and deterministic even with more than 64
         // simultaneous notes or when a user moves a track in the arrangement.
-        notes.sort_by(|(i, left, a, _), (j, right, b, _)| {
+        notes.sort_by(|(i, left, a, ..), (j, right, b, ..)| {
             a.start
                 .cmp(&b.start)
                 .then_with(|| p.tracks[*i].id.cmp(&p.tracks[*j].id))
                 .then_with(|| left.cmp(right))
         });
         let mut until = [0; MAX_VOICES];
-        for (i, _, note, expression) in notes {
+        for (_, _, note, slot, channel, expression) in notes {
             if let Some(free) = until.iter_mut().find(|u| **u <= note.start) {
                 *free = note.end;
-                channels[slots[i]].instrument.push(note, expression);
+                channels[slot].instrument.push(note, channel, expression);
             }
         }
         for channel in &mut channels {

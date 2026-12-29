@@ -155,7 +155,7 @@ impl Playback {
         range_end: Option<u64>,
         sources: media::Input<'_>,
     ) -> Result<Self, String> {
-        Self::compiled(p, state, rate, routing, range_end, sources, false)
+        Self::compiled(p, state, rate, routing, range_end, sources, None)
     }
 
     fn compiled(
@@ -165,7 +165,7 @@ impl Playback {
         routing: Routing,
         range_end: Option<u64>,
         sources: media::Input<'_>,
-        hosted: bool,
+        hosted: Option<&crate::plugins::host::Plan>,
     ) -> Result<Self, String> {
         let length = p.frame_at(p.beats(), rate).max(1);
         let mut frame = p.frame_at(state.beat, rate).min(length);
@@ -198,6 +198,7 @@ impl Playback {
             loop_end,
             routing,
             media.tracks,
+            hosted,
         )?;
         let mut plan = Self {
             graph,
@@ -217,7 +218,7 @@ impl Playback {
         };
         // Prime scheduled sources on the control thread. Transport and exported
         // ranges stay in output time. Live input starts only in the callback.
-        if hosted && plan.playing {
+        if hosted.is_some() && plan.playing {
             // The callback is the only SPSC producer, even during a seek.
             // Prime in device time and hold the reported playhead at entry.
             plan.priming = latency;
@@ -519,7 +520,7 @@ impl Audio {
             routing,
             None,
             media::Input::Preview(pool),
-            plan.is_some(),
+            plan.as_ref(),
         )?;
         if let Some(plan) = plan {
             playback.host_tail = plan.tail_frames.min(30 * self.sample_rate() as usize);

@@ -155,7 +155,7 @@ pub(crate) fn write_hosted(
         routing,
         Some(end),
         super::media::Input::Export(media, progress),
-        hosted.is_some(),
+        hosted.as_ref(),
     )?;
     if plan.frame != job.first_frame || end > plan.length || job.frames == 0 {
         return Err("Export bounds disagree with the frozen project.".into());

@@ -140,11 +140,18 @@ pub struct Edge {
     pub input_bus: usize,
     /// Source insert position and auxiliary output bus, before later inserts.
     pub output_bus: Option<(usize, usize)>,
+    /// An instrument part owns its MIDI and strip independently of the
+    /// track hosting its processor. Only the processor feeds this edge.
+    part_return: bool,
     pub delay_frames: usize,
     pub enabled: bool,
 }
 
 impl Edge {
+    fn carries_strip(&self) -> bool {
+        self.sidechain.is_none() && !self.part_return
+    }
+
     fn connected(&self, source: &Track) -> bool {
         self.output_bus.is_none_or(|(slot, _)| {
             source.inserts[slot]
@@ -202,6 +209,11 @@ impl Project {
             }
         }
         let mut edges = Vec::with_capacity(n);
+        let parts: HashMap<_, _> = self
+            .instrument_parts
+            .iter()
+            .map(|part| (part.track.as_str(), part))
+            .collect();
         let mut dependencies = vec![0usize; n];
         let mut count = 0;
         for (i, t) in tracks.iter().enumerate() {
@@ -222,7 +234,10 @@ impl Project {
             }
             seen.clear();
             let mut outgoing = Vec::with_capacity(1 + t.sends.len());
-            let mut connect = |send, target: Option<&str>, slot: Option<&str>, output_bus| {
+            let mut connect = |send,
+                               target: Option<&str>,
+                               slot: Option<&str>,
+                               output_bus: Option<(usize, usize)>| {
                 let target = target
                     .map(|id| {
                         ids.get(id)
@@ -257,12 +272,23 @@ impl Project {
                         sidechain = Some(position);
                     }
                 }
+                let part_return = sidechain.is_none()
+                    && target.zip(output_bus).is_some_and(|(j, (k, bus))| {
+                        parts.get(tracks[j].id.as_str()).is_some_and(|part| {
+                            usize::from(part.output) == bus + 1
+                                && t.inserts[k]
+                                    .device
+                                    .as_ref()
+                                    .is_some_and(|d| d.instance_id == part.instance)
+                        })
+                    });
                 outgoing.push(Edge {
                     send,
                     target,
                     sidechain,
                     input_bus,
                     output_bus,
+                    part_return,
                     delay_frames: 0,
                     enabled: false,
                 });
@@ -411,7 +437,7 @@ impl Routing {
         for &i in self.order.iter().rev() {
             let main = self.edges[i]
                 .iter()
-                .filter(|e| e.sidechain.is_none() && e.connected(&tracks[i]));
+                .filter(|e| e.carries_strip() && e.connected(&tracks[i]));
             audible[i] =
                 !tracks[i].mute && main.clone().any(|e| e.target.is_none_or(|j| audible[j]));
             self.sources[i] = audible[i]
@@ -425,7 +451,7 @@ impl Routing {
             downstream[i] |= tracks[i].solo && audible[i];
             self.channels[i] = self.sources[i] || downstream[i];
             for e in &mut self.edges[i] {
-                if e.sidechain.is_some() || !self.channels[i] || !e.connected(&tracks[i]) {
+                if !e.carries_strip() || !self.channels[i] || !e.connected(&tracks[i]) {
                     continue;
                 }
                 e.enabled = e.target.map_or(!solo || downstream[i], |j| {
@@ -442,11 +468,15 @@ impl Routing {
         self.required_inserts.fill(0);
         let mut keys = vec![false; tracks.len()];
         for &i in self.order.iter().rev() {
-            if tracks[i].mute {
-                continue;
-            }
             for e in &mut self.edges[i] {
-                if let Some(j) = e.target
+                if e.part_return {
+                    // Recompute after stem isolation and key admission. Even a
+                    // muted owner may have to run its first insert for a part.
+                    e.enabled =
+                        e.connected(&tracks[i]) && e.target.is_some_and(|j| self.sources[j]);
+                    self.required[i] |= e.enabled;
+                } else if !tracks[i].mute
+                    && let Some(j) = e.target
                     && e.connected(&tracks[i])
                     && (if let Some(slot) = e.sidechain {
                         self.required[j]
@@ -481,14 +511,14 @@ impl Routing {
         let mut downstream = vec![false; tracks.len()];
         upstream[target] = self.channels[target];
         for &i in self.order.iter().rev() {
-            upstream[i] |= self.edges[i].iter().any(|e| {
-                e.enabled && e.sidechain.is_none() && e.target.is_some_and(|j| upstream[j])
-            });
+            upstream[i] |= self.edges[i]
+                .iter()
+                .any(|e| e.enabled && e.carries_strip() && e.target.is_some_and(|j| upstream[j]));
         }
         downstream[target] = through_master && self.channels[target];
         for &i in &self.order {
             for e in &mut self.edges[i] {
-                e.enabled &= e.sidechain.is_none()
+                e.enabled &= e.carries_strip()
                     && self.channels[i]
                     && (downstream[i] || (upstream[i] && e.target.is_some_and(|j| upstream[j])));
                 if downstream[i]
@@ -509,6 +539,7 @@ impl Routing {
                 sidechain: None,
                 input_bus: 0,
                 output_bus: None,
+                part_return: false,
                 delay_frames: 0,
                 enabled: self.channels[target],
             };

@@ -88,6 +88,16 @@ impl Hosts {
                 );
             }
             for (device, info) in group.chain.devices.iter().zip(&group.worker.infos) {
+                if !info.instrument
+                    && p.instrument_parts
+                        .iter()
+                        .any(|part| part.instance == device.instance)
+                {
+                    return Err(format!(
+                        "Plugin '{}' must be an instrument to receive instrument parts.",
+                        device.instance
+                    ));
+                }
                 tails[i][device.position] = info.tail_frames as usize;
                 let slot = track
                     .inserts

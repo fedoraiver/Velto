@@ -131,9 +131,14 @@ impl Voices {
         for (id, slot) in self.slots.iter_mut().enumerate() {
             let Some(voice) = slot else { continue };
             let count = (voice.note.end - voice.age).min(frames as u64) as usize;
-            if let Some(route) = voice.route {
-                let channel = &mut channels[route];
-                if !channel.live_note(id, voice.channel - 1, voice.note, voice.age == 0) {
+            if let Some(target) = voice.route.and_then(|i| channels[i].note_target) {
+                let channel = &mut channels[target.slot];
+                if !channel.live_note(
+                    id,
+                    target.channel(voice.channel),
+                    voice.note,
+                    voice.age == 0,
+                ) {
                     let (input, controls) = channel.live_input(frames, voice.channel);
                     for (i, frame) in input[..count].iter_mut().enumerate() {
                         let age = voice.age + i as u64;

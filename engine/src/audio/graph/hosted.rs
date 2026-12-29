@@ -71,14 +71,14 @@ impl Clock {
         worker: &mut Endpoint,
         clock: Option<StripClock>,
         arrival: usize,
-        midi: &Midi,
+        notes: &[Event],
         main: &mut [Stereo],
         keys: &[Bus],
         returns: &mut [Bus],
         latency: &mut Delay,
     ) {
         let mut offset = 0;
-        let mut events = midi.events[..midi.count].iter().peekable();
+        let mut events = notes.iter().peekable();
         while offset < main.len() {
             let (block, schedule) = worker.begin();
             let frames =
@@ -179,6 +179,55 @@ const VOICES: usize = MAX_VOICES + live::POLYPHONY;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn part_note_ids_preserve_channels_across_overlaps_releases_and_reuse() {
+        let note = |start, end| Note {
+            start,
+            end,
+            midi: 60,
+            velocity: 90,
+            pitch_origin: 0.,
+            cycles_per_frame: 0.,
+            gain: 0.,
+            sound: crate::model::Sound::Sine,
+        };
+        let mut source = Instrument::default();
+        source.push(note(0, 12), 1, None);
+        source.push(note(0, 24), 15, None);
+        source.push(note(12, 20), 4, None);
+        let mut midi = Midi::new();
+        let events = |m: &Midi| {
+            m.events[..m.count]
+                .iter()
+                .map(|e| (e.offset, e.id, e.channel, e.on))
+                .collect::<Vec<_>>()
+        };
+        let live = MAX_VOICES as i32;
+        midi.begin(Some(0), 12, &source);
+        midi.live_note(0, 15, note(0, u64::MAX), true);
+        midi.live_note(1, 1, note(0, u64::MAX), true);
+        midi.finish();
+        assert_eq!(
+            events(&midi),
+            [
+                (0, 0, 1, 1),
+                (0, 1, 15, 1),
+                (0, live, 15, 1),
+                (0, live + 1, 1, 1)
+            ]
+        );
+        midi.begin(Some(12), 12, &source);
+        midi.live_note(1, 1, note(0, u64::MAX), false);
+        midi.finish();
+        assert_eq!(
+            events(&midi),
+            [(0, 0, 1, 0), (0, live, 15, 0), (0, 0, 4, 1), (8, 0, 4, 0)]
+        );
+        midi.begin(None, 1, &source);
+        midi.finish();
+        assert_eq!(events(&midi), [(0, 1, 15, 0), (0, live + 1, 1, 0)]);
+    }
 
     #[test]
     fn context_splits_at_time_map_edges_and_tracks_each_input_latency() {
@@ -302,7 +351,7 @@ impl Midi {
                 if self.held[id].is_none() {
                     self.hold(
                         id,
-                        source.channel.unwrap_or(1) - 1,
+                        scheduled.channel,
                         n,
                         n.start.saturating_sub(start) as u32,
                     )
@@ -323,6 +372,19 @@ impl Midi {
         // same offset precedes reusing a note ID.
         self.events[..self.count].sort_unstable_by_key(|e| (e.offset, e.on, e.id));
     }
+
+    fn live_note(&mut self, id: usize, channel: u8, n: Note, fresh: bool) {
+        if n.end == u64::MAX {
+            self.live |= 1 << id;
+            let slot = MAX_VOICES + id;
+            if fresh {
+                self.release(slot, 0)
+            }
+            if self.held[slot].is_none() {
+                self.hold(slot, channel, &n, 0)
+            }
+        }
+    }
 }
 
 impl Channel {
@@ -336,16 +398,7 @@ impl Channel {
         let Some(midi) = &mut self.host_midi else {
             return false;
         };
-        if n.end == u64::MAX {
-            midi.live |= 1 << id;
-            let slot = MAX_VOICES + id;
-            if fresh {
-                midi.release(slot, 0)
-            }
-            if midi.held[slot].is_none() {
-                midi.hold(slot, channel, &n, 0)
-            }
-        }
+        midi.live_note(id, channel, n, fresh);
         midi.instrument
     }
 }
