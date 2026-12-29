@@ -174,8 +174,18 @@ impl Processor {
                 while let Some((_, p)) = self.changes.get(point)
                     && p.offset as usize == first
                 {
+                    let raw = self.handle.raw;
+                    let index = p.id as i32;
+                    let value = p.value as f32;
+                    let set = self.set?;
                     // SAFETY: only validated, writable, automatable IDs reach here.
-                    unsafe { self.set.unwrap()(self.handle.raw, p.id as i32, p.value as f32) };
+                    let write = || unsafe { set(raw, index, value) };
+                    if let Some(slots) = self.host.writes.get() {
+                        let read = || unsafe { (*raw).get.map(|get| get(raw, index)) };
+                        slots.get(p.id as usize)?.apply(value, read, write);
+                    } else {
+                        write();
+                    }
                     point += 1;
                 }
                 let end = self

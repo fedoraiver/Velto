@@ -1,6 +1,6 @@
 //! The entry point can query the host before it returns an effect. Afterwards
 //! the host-reserved slot identifies the instance, including on editor threads.
-use super::{abi::*, shared::FRAMES};
+use super::{abi::*, automation::Writes, shared::FRAMES};
 use std::{
     cell::Cell,
     ffi::c_void,
@@ -54,6 +54,7 @@ pub(super) struct Host {
     pub offline: bool,
     pub midi: AtomicBool,
     pub approved: OnceLock<Configuration>,
+    pub writes: Writes,
     pub changed: AtomicBool,
     pub editing: AtomicBool,
     pub size: AtomicU64,
@@ -129,6 +130,14 @@ unsafe extern "C" fn callback(
     let (processing, time) = PROCESS.get();
     let in_process = !effect.is_null() && processing == effect;
     match op {
+        0 if !in_process => {
+            // An editor can report an edit even if it selected exactly the
+            // last scheduled value. This never implicitly saves a gesture.
+            if let Some(slot) = host.writes.get().and_then(|w| w.get(index as usize)) {
+                slot.invalidate();
+            }
+            0
+        }
         4 => {
             // Pin queries use the inverse convention: zero means connected.
             let connected = if value == 0 {

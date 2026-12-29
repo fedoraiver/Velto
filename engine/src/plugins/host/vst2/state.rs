@@ -77,8 +77,17 @@ impl Instance {
             };
             component.extend_from_slice(PARAMS);
             component.extend_from_slice(&program.to_le_bytes());
+            let start = component.len();
             for index in 0..count {
                 component.extend_from_slice(&plugin.value(index)?.to_le_bytes());
+            }
+            if !plugin.host.offline {
+                self.history.capture(
+                    &plugin.host.writes,
+                    mode,
+                    program,
+                    &mut component[start..],
+                )?;
             }
         }
         Ok(Some(Snapshot {
@@ -130,6 +139,8 @@ impl Instance {
             {
                 return Err("Invalid VST2 program or normalized parameter".into());
             }
+            // No previous curve may explain away a failed restore readback.
+            self.history.reset(&plugin.host.writes, program);
             if program >= 0 {
                 handle.command(Op::SetProgram, 0, program as isize);
                 if plugin.parameter_count()? != count {

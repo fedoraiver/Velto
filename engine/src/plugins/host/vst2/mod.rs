@@ -3,6 +3,7 @@
 // Test workers use the scanner and ABI layout checks only.
 #[cfg_attr(test, allow(dead_code))]
 mod abi;
+mod automation;
 mod callback;
 #[cfg(not(test))]
 mod gui;
@@ -201,6 +202,7 @@ pub(super) struct Instance {
     stage: usize,
     info: Info,
     automatable: Vec<bool>,
+    history: automation::ParameterHistory,
     frame: Option<gui::Frame>,
     active: bool,
 }
@@ -242,6 +244,7 @@ impl Instance {
             stage,
             info: Info::default(),
             automatable: vec![],
+            history: automation::ParameterHistory::default(),
             frame: None,
             active: false,
         };
