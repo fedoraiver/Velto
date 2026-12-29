@@ -127,6 +127,7 @@ impl Session {
             ));
         }
         self.check_undo_scope(&entry.actor, before, &after)?;
+        effects.check_rows(self, before, &after)?;
         self.check_package_media(&after)?;
         let device = !effects.devices.is_empty();
         for (needed, capability) in [(device, "plugins"), (effects.files, "files")] {

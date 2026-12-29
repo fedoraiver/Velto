@@ -133,6 +133,126 @@ fn participant_undo_requires_authorship_and_current_write_scope() {
 }
 
 #[test]
+fn a_new_client_needs_the_original_identity_and_current_undo_grant() {
+    let (_dir, mut s) = open(SOURCE, true);
+    let first = s.bind_session(1, "test", "Writer", None).unwrap();
+    let actor = first["actor_id"].as_str().unwrap();
+    let tracks = ["a".to_owned()];
+    s.set_participant(actor, "contributor", &tracks, None)
+        .unwrap();
+    edit(&mut s, actor, "-6.00", "-3");
+    let revision = s.doc.revision;
+    let tx = s.changes.entries[0].id.clone();
+    s.drop_participant(1);
+    let fresh = s.bind_session(1, "test", "Writer", None).unwrap();
+    let fresh_id = fresh["actor_id"].as_str().unwrap();
+    assert_ne!(fresh_id, actor);
+    assert_eq!(fresh["role"], "viewer");
+    // Even an identical grant does not transfer the old actor's history.
+    s.set_participant(fresh_id, "contributor", &tracks, None)
+        .unwrap();
+    s.connection = Some(1);
+    s.actor_id = fresh_id.into();
+    assert_eq!(s.list_changes().unwrap()["changes"][0]["can_undo"], false);
+    assert!(s.undo_change(revision, Some(&tx), None).is_err());
+    assert_eq!(
+        s.undo_change(revision, Some(&tx), Some(actor))
+            .unwrap_err()
+            .0,
+        "denied"
+    );
+
+    s.connection = None;
+    let rebound = s
+        .bind_session(2, "test", "Renamed", first["credential"].as_str())
+        .unwrap();
+    assert_eq!(rebound["actor_id"], actor);
+    s.actor_id = actor.into();
+    s.connection = Some(2);
+    assert_eq!(s.list_changes().unwrap()["changes"][0]["can_undo"], true);
+    for capabilities in [vec!["edit".into()], vec!["undo".into()], vec![]] {
+        s.connection = None;
+        s.set_participant(actor, "contributor", &tracks, Some(&capabilities))
+            .unwrap();
+        s.connection = Some(2);
+        assert_eq!(s.list_changes().unwrap()["changes"][0]["can_undo"], false);
+        assert_eq!(
+            s.undo_change(revision, Some(&tx), None).unwrap_err().0,
+            "denied"
+        );
+        assert_eq!(s.doc.revision, revision);
+        assert_eq!(s.undo.len(), 1);
+    }
+    s.connection = None;
+    s.set_participant(actor, "contributor", &tracks, None)
+        .unwrap();
+    s.connection = Some(2);
+    s.undo_change(revision, Some(&tx), None).unwrap();
+    assert_eq!(s.doc.source, SOURCE);
+}
+
+#[test]
+fn text_only_edits_and_unplaced_sources_cannot_escape_a_narrowed_grant() {
+    let shared = ARRANGEMENT.replace("bass 2:1 low", "bass 2:1 riff");
+    let on_a = ARRANGEMENT.replace("track:b:pan", "track:a:pan");
+    for (source, from, to) in [
+        (SOURCE, "-6.00", "-6"),
+        (shared.as_str(), "C4 1 id first", "D4 1 id first"),
+        (shared.as_str(), "C4 1 id first", "C4 1.0 id first"),
+        (shared.as_str(), "G2 1", "B2 1"),
+        (shared.as_str(), "tempo 110", "tempo 110.0"),
+        (on_a.as_str(), "shape p 0 0 linear", "shape p 0 0.0 linear"),
+    ] {
+        let (_dir, mut s) = open(source, true);
+        let first = s.bind_session(1, "test", "Writer", None).unwrap();
+        let actor = first["actor_id"].as_str().unwrap();
+        s.set_participant(actor, "editor", &[], None).unwrap();
+        edit(&mut s, actor, from, to);
+        let revision = s.doc.revision;
+        let text = s.doc.source.clone();
+        s.connection = Some(1);
+        assert_eq!(
+            s.list_changes().unwrap()["changes"][0]["can_undo"],
+            true,
+            "{from}"
+        );
+        s.connection = None;
+        s.set_participant(actor, "contributor", &["b".into()], None)
+            .unwrap();
+        s.connection = Some(1);
+        let row = &s.list_changes().unwrap()["changes"][0];
+        assert_eq!(row["can_undo"], false, "{from}");
+        assert!(row["blocked_reason"].is_string());
+        assert_eq!(
+            s.undo_change(revision, None, None).unwrap_err().0,
+            "denied",
+            "{from}"
+        );
+        assert_eq!(s.doc.revision, revision);
+        assert_eq!(s.doc.source, text);
+        assert_eq!(fs::read_to_string(&s.path).unwrap(), text);
+    }
+}
+
+#[test]
+fn equivalent_project_text_still_requires_structure() {
+    let (_dir, mut s) = open(SOURCE, true);
+    let bound = s.bind_session(1, "test", "Editor", None).unwrap();
+    let actor = bound["actor_id"].as_str().unwrap();
+    s.set_participant(actor, "editor", &[], None).unwrap();
+    edit(&mut s, actor, "tempo 110", "tempo 110.0");
+    s.set_participant(actor, "editor", &[], Some(&["edit".into(), "undo".into()]))
+        .unwrap();
+    s.connection = Some(1);
+    let row = &s.list_changes().unwrap()["changes"][0];
+    assert_eq!(row["can_undo"], false);
+    let (code, reason) = s.undo_change(s.doc.revision, None, None).unwrap_err();
+    assert_eq!(code, "denied");
+    assert_eq!(row["blocked_reason"], reason);
+    assert_eq!(s.doc.source, SOURCE.replace("tempo 110", "tempo 110.0"));
+}
+
+#[test]
 fn removing_an_inserted_row_leaves_the_other_tracks_edit_undoable() {
     let (_dir, mut s) = session();
     edit(&mut s, "local", "  gain", "  pan 0.2\r\n  gain");
@@ -439,6 +559,9 @@ fn verified_desktop_rechecks_checkpoint_bytes_before_cross_actor_undo() {
         session::plugin_history::Target,
     };
     let (dir, mut s) = open(SOURCE, true);
+    let owner = s.bind_session(2, "test", "Manager", None).unwrap();
+    s.set_participant(owner["actor_id"].as_str().unwrap(), "owner", &[], None)
+        .unwrap();
     let pipe = s.simulated_desktop();
     pipe.send(Ok(DesktopReply::Connected(1))).unwrap();
     s.poll_editor_bindings();
@@ -460,6 +583,21 @@ fn verified_desktop_rechecks_checkpoint_bytes_before_cross_actor_undo() {
     assert_eq!(row["can_undo"], true, "{row}");
     let request = json!({"op":"undo_change", "revision":s.doc.revision, "actor":"writer", "transaction_id":row["transaction_id"]});
     let text = s.doc.source.clone();
+    // A global manager cannot borrow the verified pipe. A verified desktop
+    // limited to a track cannot remove an unplaced checkpoint either.
+    assert_eq!(
+        s.socket_reply(2, "client", None, request.clone())["code"],
+        "denied"
+    );
+    let desktop = crate::session::actors::DESKTOP_ID;
+    s.set_participant(desktop, "owner", &["b".into()], None)
+        .unwrap();
+    assert_eq!(
+        s.socket_reply(1, "gui", Some(1), request.clone())["code"],
+        "denied"
+    );
+    assert_eq!(s.doc.source, text);
+    s.set_participant(desktop, "owner", &[], None).unwrap();
     let key = s.plugins.index["rack"].component.to_string();
     let digest = key.rsplit_once(':').unwrap().1;
     let path = dir

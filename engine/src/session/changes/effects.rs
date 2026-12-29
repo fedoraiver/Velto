@@ -1,6 +1,7 @@
 //! Track writes separately from references. Two children of the same parent
 //! are independent, but removing their parent must not discard either child.
-use super::rows::Row;
+use super::{Outcome, Project, Session, rows::Row};
+use crate::model::curves::Target;
 use std::collections::BTreeSet;
 
 #[derive(Default, PartialEq)]
@@ -18,6 +19,119 @@ pub(super) struct Effects {
 }
 
 impl Effects {
+    // The parsed project omits unplaced patterns and plugin checkpoints.
+    // Even a placed row can change its bytes without changing a parsed value.
+    // Authorize the rows themselves as well as the resulting project delta.
+    pub fn check_rows(&self, session: &Session, before: &Project, after: &Project) -> Outcome<()> {
+        let mut tracks = BTreeSet::new();
+        for address in &self.reads {
+            if let Some(id) = address.strip_prefix("track:") {
+                tracks.insert(id.split(':').next().unwrap().to_owned());
+            }
+        }
+        let mut global = false;
+        let mut structure = false;
+        let mut plugins = false;
+        let mut patterns = BTreeSet::new();
+        let mut shapes = BTreeSet::new();
+        let mut instances = BTreeSet::new();
+        let mut devices = BTreeSet::new();
+        for address in self.objects.iter().chain(&self.members) {
+            let mut fields = address.split(':');
+            let kind = fields.next().unwrap();
+            let id = fields.next().unwrap();
+            match kind {
+                "pattern" => {
+                    patterns.insert(id);
+                }
+                "curve_source" => {
+                    shapes.insert(id);
+                }
+                "curve_instance" => {
+                    instances.insert(id);
+                }
+                "plugin" | "instrument_key" => {
+                    devices.insert(id);
+                }
+                "curve_preset" => global = true,
+                "project" if id == "comment" => global = true,
+                "project" | "media" | "section" | "instrument_part" => structure = true,
+                "track" => match fields.next() {
+                    None | Some("output" | "insert") => structure = true,
+                    Some("solo") => global = true,
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        let mut unplaced_patterns = patterns.clone();
+        let mut unplaced_shapes = shapes.clone();
+        let mut unplaced_devices = devices.clone();
+        for project in [before, after] {
+            if !patterns.is_empty() {
+                for track in &project.tracks {
+                    for clip in track.all_clips() {
+                        if patterns.contains(clip.pattern.as_str()) {
+                            unplaced_patterns.remove(clip.pattern.as_str());
+                            tracks.insert(track.id.clone());
+                        }
+                    }
+                }
+            }
+            if !devices.is_empty() {
+                for (track, _, _, device) in project.plugin_devices() {
+                    if devices.contains(device.instance_id.as_str()) {
+                        unplaced_devices.remove(device.instance_id.as_str());
+                        tracks.insert(track.id.clone());
+                    }
+                }
+            }
+            if shapes.is_empty() && instances.is_empty() {
+                continue;
+            }
+            let drivers: BTreeSet<_> = project
+                .curves
+                .instances
+                .iter()
+                .filter(|i| shapes.contains(i.source.as_str()))
+                .map(|i| i.id.as_str())
+                .collect();
+            for curve in &project.curves.instances {
+                if shapes.contains(curve.source.as_str()) {
+                    unplaced_shapes.remove(curve.source.as_str());
+                } else if !instances.contains(curve.id.as_str())
+                    && !curve
+                        .link
+                        .as_ref()
+                        .is_some_and(|l| drivers.contains(l.driver.as_str()))
+                {
+                    continue;
+                }
+                let target = project
+                    .curve_target(&curve.target)
+                    .map_err(super::blocked)?;
+                tracks.insert(target.track().to_owned());
+                plugins |= matches!(target, Target::Plugin { .. });
+            }
+        }
+        global |= structure
+            || !unplaced_patterns.is_empty()
+            || !unplaced_shapes.is_empty()
+            || !unplaced_devices.is_empty()
+            || tracks.is_empty();
+        session.check_undo_tracks(&tracks, global)?;
+        let caller = session.connection.or_else(|| session.contexts.connection());
+        for (needed, capability) in [(structure, "structure"), (plugins, "plugins")] {
+            if needed && !caller.is_some_and(|id| session.has_capability(id, capability)) {
+                return Err((
+                    "denied",
+                    format!("Restoring the original text requires the {capability} capability."),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn overlap<'a>(&'a self, other: &'a Self) -> Option<&'a str> {
         [
             (&self.objects, &other.objects),
