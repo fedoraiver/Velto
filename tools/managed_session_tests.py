@@ -1,0 +1,319 @@
+"""Run python tools/managed_session_tests.py after building the Windows workspace.
+
+Use only the two temporary projects below. Never attach a desktop or start audio.
+"""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import queue
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+
+from isolated_session import BIN, EXE, ROOT
+
+
+SOURCE = """velto 1
+title "Managed readers"
+tempo 120
+meter 4/4
+bars 2
+track keys "Keys"
+end
+track lead "Lead"
+  clip a 1:1 motif
+end
+track bass "Bass"
+  clip b 1:1 motif
+end
+pattern motif 1
+end
+finish
+"""
+ACTOR = "Reviewer"
+TIMEOUT = 40
+ENV = os.environ.copy()
+ENV.pop("VELTO_MANAGER_TOKEN", None)
+
+
+def check_reply(op, reply, error=None):
+    if error is None and reply["ok"] is True:
+        return reply["result"]
+    if error and reply["ok"] is False and reply["code"] == error and reply["error"]:
+        return
+    raise AssertionError(f"{op} expected {error or 'success'}, got "
+                         f"{reply.get('code')}: {reply.get('error')}")
+
+
+def manage(op, **fields):
+    process = subprocess.run(
+        [BIN / ("velto-engine" + EXE), "--manage"], cwd=ROOT, env=ENV,
+        input=json.dumps(dict(op=op, **fields)) + "\n", capture_output=True,
+        encoding="utf-8", timeout=TIMEOUT, check=True,
+    )
+    return json.loads(process.stdout)
+
+
+def sessions():
+    return check_reply("list_sessions", manage("list_sessions"))["sessions"]
+
+
+def local_path(value):
+    # Rust's Windows canonical paths may include the verbatim prefix. Compare
+    # paths lexically so discovery never opens files from other sessions.
+    return Path(value.removeprefix("\\\\?\\"))
+
+
+@contextmanager
+def client(mode):
+    """Keep one stdio process alive across discovery, binding and business calls."""
+    with subprocess.Popen(
+        [BIN / ("velto" + EXE), mode, "--manager"], cwd=ROOT, env=ENV,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8",
+    ) as process:
+        lines = queue.Queue()
+
+        def drain():
+            try:
+                for line in process.stdout:
+                    lines.put(line)
+            finally:
+                lines.put(None)
+
+        threading.Thread(target=drain, daemon=True).start()
+
+        def send(message):
+            print(json.dumps(message), file=process.stdin, flush=True)
+
+        def receive(label):
+            try:
+                line = lines.get(timeout=TIMEOUT)
+            except queue.Empty:
+                raise AssertionError(f"{mode} timed out during {label}") from None
+            if not line:
+                raise AssertionError(f"{mode} closed during {label}")
+            return json.loads(line)
+
+        request_id = 0
+
+        def rpc(method, **params):
+            nonlocal request_id
+            request_id += 1
+            send(dict(jsonrpc="2.0", id=request_id, method=method, params=params))
+            response = receive(method)
+            if response.get("id") != request_id or "result" not in response:
+                raise AssertionError(f"Unexpected {method} reply: {response.get('error')}")
+            return response["result"]
+
+        def catalog():
+            return {tool["name"]: tool["inputSchema"] for tool in rpc("tools/list")["tools"]}
+
+        bound = False
+
+        def call(op, *, error=None, **fields):
+            nonlocal bound
+            if mode == "session":
+                send(dict(op=op, **fields))
+                return check_reply(op, receive(op), error)
+            result = rpc("tools/call", name=op, arguments=fields)
+            reply = json.loads(result["content"][0]["text"])
+            if result["isError"] == reply["ok"]:
+                raise AssertionError(f"Inconsistent MCP error flag for {op}")
+            value = check_reply(op, reply, error)
+            if op == "bind_session" and not error and not bound:
+                bound = True
+                if receive(op).get("method") != "notifications/tools/list_changed":
+                    raise AssertionError("Expected MCP tool refresh after binding")
+                tools = catalog()
+                for name in ("get", "get_context", "list_participants", "follow_selection"):
+                    if "session_id" not in tools[name]["required"]:
+                        raise AssertionError(f"Missing session_id requirement for {name}")
+                private = {"manage_session", "set_participant", "open_project", "save_copy",
+                           "execute_action", "control_plugin_host", "configure_audio"}
+                if private.intersection(tools):
+                    raise AssertionError("MCP advertised a privileged operation")
+            return value
+
+        try:
+            if mode == "mcp":
+                rpc("initialize", protocolVersion="2025-11-25", capabilities={},
+                    clientInfo={"name": "managed-session-test", "version": "1"})
+                send(dict(jsonrpc="2.0", method="notifications/initialized"))
+                if catalog().keys() != {"list_sessions", "open_session", "show_session",
+                                        "close_session", "bind_session"}:
+                    raise AssertionError("Unexpected tools before binding")
+            yield call
+        finally:
+            try:
+                process.stdin.close()
+                if process.wait(timeout=10):
+                    raise AssertionError(f"{mode} exited with {process.returncode}")
+            finally:
+                if process.poll() is None:
+                    process.kill()  # Only this test's stdio child, never a managed engine.
+
+
+@unittest.skipUnless(os.name == "nt", "Managed sessions require Windows")
+class ManagedSessions(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="Velto managed ")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.settings = self.root / "test settings.json"
+        self.settings.write_text('{"language":"en"}', encoding="utf-8")
+        self.existing = {row["session_id"]: local_path(row["project"]) for row in sessions()}
+
+    def open_project(self, path, *, create):
+        self.assertTrue(path.is_absolute() and path.is_relative_to(self.root))
+        self.assertFalse(path in self.existing.values(), "Project already has a session")
+        self.assertEqual(path.exists(), not create)
+        reply = manage("open_session", project=str(path), create=create, desktop=False,
+                       settings=str(self.settings))
+        row = check_reply("open_session", reply)
+        sid = row["session_id"]
+        self.assertTrue(isinstance(sid, str) and sid.strip() and sid not in self.existing)
+        self.assertTrue(local_path(row["project"]) == path, "Manager returned another project")
+        self.addCleanup(self.close_project, path, sid)
+        self.assertTrue(path.is_file())
+        self.assertFalse(row["desktop"])
+        self.assertTrue(0 < row["port"] <= 65535 and row["pid"] > 0)
+        self.assertIsInstance(row["build"], dict)
+        self.assertNotIn("token", row)
+        return row
+
+    def close_project(self, path, sid):
+        # EOF releases the participants asynchronously. Retry only a definite busy refusal.
+        deadline = time.monotonic() + 15
+        while True:
+            rows = [r for r in sessions() if r["session_id"] == sid]
+            self.assertTrue(len(rows) == 1 and local_path(rows[0]["project"]) == path,
+                            "Refusing to close an unverified session")
+            reply = manage("close_session", session_id=sid)
+            if reply.get("code") != "busy" or time.monotonic() >= deadline:
+                check_reply("close_session", reply)
+                break
+            time.sleep(0.1)
+        while any(r["session_id"] == sid for r in sessions()):
+            self.assertLess(time.monotonic(), deadline, "Session remained open after close")
+            time.sleep(0.1)
+
+    def bind(self, call, row):
+        sid = row["session_id"]
+        call("get", session_id=sid, error="session_mismatch")
+        actor = call("bind_session", session_id=sid, actor=ACTOR)
+        self.assertTrue(isinstance(actor["actor_id"], str) and actor["actor_id"].strip())
+        self.assertEqual(actor, dict(actor_id=actor["actor_id"], actor=ACTOR, session_id=sid,
+                                     project=row["project"], role="read", tracks=[], following=False))
+        call("get", error="bad_request")
+        snapshot = call("get", session_id=sid)
+        self.assertEqual(local_path(snapshot["document"]["file"]), local_path(row["project"]))
+        self.assertEqual(local_path(snapshot["settings_file"]), self.settings)
+        self.assertIsNone(snapshot["document"]["error"])
+        self.assertIsNone(snapshot["status"]["track"])
+        self.assertEqual(call("status", session_id=sid)["engine_pid"], row["pid"])
+        return actor
+
+    def participants(self, call, sid, *actors):
+        deadline = time.monotonic() + 5
+        while True:
+            result = call("list_participants", session_id=sid)
+            self.assertEqual(result["session_id"], sid)
+            if len(result["participants"]) == len(actors) or time.monotonic() >= deadline:
+                self.assertCountEqual(result["participants"], actors)
+                return
+            time.sleep(0.05)
+
+    def reader(self, call, actor, revision, other):
+        sid = actor["session_id"]
+        for role in ("propose", "write"):
+            call("set_participant", session_id=sid, actor_id=actor["actor_id"], role=role,
+                 tracks=["lead"], error="forbidden")
+        call("open_project", session_id=sid, revision=revision, path=str(other), error="forbidden")
+        edit = dict(track="lead", mute=True)
+        call("set_track", session_id=sid, revision=revision, error="denied", **edit)
+        edits = [dict(op="set_track", **edit)]
+        call("transaction", session_id=sid, revision=revision, edits=edits, error="denied")
+        call("propose_transaction", session_id=sid, revision=revision, edits=edits,
+             title="Mute lead", error="denied")
+
+    def selection(self, call, sid, revision, track, clip):
+        ctx = call("get_context", session_id=sid, fields=["selection", "ui"])
+        self.assertEqual(ctx["revision"], revision)
+        self.assertIsNone(ctx["ui"])
+        sync = call("sync", session_id=sid, since=revision)
+        self.assertIsNone(sync["document"])
+        for selection in (ctx["selection"], sync["status"]):
+            self.assertEqual((selection["track"], selection["clip"]), (track, clip))
+
+    def test_managed_sessions(self):
+        blank = self.root / "Project.velto"
+        score = self.root / "Second" / blank.name
+        score.parent.mkdir()
+        score.write_bytes(SOURCE.encode())
+        first = self.open_project(blank, create=True)
+        original = blank.read_bytes()
+        second = self.open_project(score, create=False)
+        for field in ("session_id", "pid", "port"):
+            self.assertNotEqual(first[field], second[field])
+        sid = second["session_id"]
+        other = first["session_id"]
+
+        with client("session") as cli:
+            with client("mcp") as mcp:
+                alias = score.parent / ".." / blank.name
+                reused = mcp("open_session", project=str(alias), settings=str(self.settings),
+                             desktop=False, media_dirs=[])
+                self.assertEqual(reused, first)
+                listed = cli("list_sessions")["sessions"]
+                owned = [r for r in listed if local_path(r["project"]) in (blank, score)]
+                self.assertCountEqual(owned, [first, second])
+
+                reviewer = self.bind(cli, second)
+                peer = self.bind(mcp, second)
+                self.assertNotEqual(reviewer["actor_id"], peer["actor_id"])
+                self.participants(cli, sid, reviewer, peer)
+                self.participants(mcp, sid, reviewer, peer)
+                mcp("close_session", session_id=sid, error="busy")
+                cli("bind_session", session_id=sid, actor=ACTOR, error="conflict")
+                snapshot = cli("get", session_id=sid)["document"]
+                revision = snapshot["revision"]
+                self.assertEqual(snapshot["source"], SOURCE)
+                self.reader(cli, reviewer, revision, blank)
+                self.reader(mcp, peer, revision, blank)
+
+                cli("select", session_id=sid, track="bass", clip="b")
+                mcp("select", session_id=sid, track="lead", clip="a")
+                self.selection(cli, sid, revision, "bass", "b")
+                self.selection(mcp, sid, revision, "lead", "a")
+                mcp("follow_selection", session_id=sid, follow=True)
+                self.participants(cli, sid, reviewer, dict(peer, following=True))
+                self.selection(mcp, sid, revision, "keys", None)
+                self.selection(cli, sid, revision, "bass", "b")
+                mcp("follow_selection", session_id=sid, follow=False)
+                self.selection(mcp, sid, revision, "lead", "a")
+
+                # A second binding in one process must not redirect the first socket.
+                guest = self.bind(mcp, first)
+                self.participants(mcp, other, guest)
+                self.selection(mcp, sid, revision, "lead", "a")
+                cli("get", session_id=other, error="session_mismatch")
+                mcp("follow_selection", session_id=sid, follow=True)
+
+            self.participants(cli, sid, reviewer)
+            self.selection(cli, sid, revision, "bass", "b")
+            with client("mcp") as reconnect:
+                fresh = self.bind(reconnect, second)
+                self.assertNotIn(fresh["actor_id"], (reviewer["actor_id"], peer["actor_id"]))
+                self.participants(cli, sid, reviewer, fresh)
+                self.selection(reconnect, sid, revision, None, None)
+                self.reader(reconnect, fresh, revision, blank)
+                self.assertEqual(reconnect("get", session_id=sid)["document"], snapshot)
+        self.assertEqual(blank.read_bytes(), original)
+        self.assertEqual(score.read_bytes(), SOURCE.encode())
+
+
+if __name__ == "__main__":
+    unittest.main()
