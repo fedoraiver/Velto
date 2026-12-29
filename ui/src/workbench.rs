@@ -10,7 +10,7 @@ mod project_open;
 mod transport;
 
 pub(crate) use collection::Collection;
-use collection::{Output, is_package};
+use collection::Output;
 
 impl Studio {
     fn can_persist_project_id(&self, doc: &Document) -> bool {
@@ -528,6 +528,7 @@ impl Studio {
             New => ("new_project", "velto"),
             NewFromTemplate => ("new_from_template", "velto"),
             SaveTemplate => ("save_template", ""),
+            Copy if self.collection.has_package() => ("pack_project", "veltopack"),
             Copy => ("save_copy", "velto"),
             Collect => (self.collection.output.op(), ""),
             RecoverBackup => ("recover_backup", "velto"),
@@ -540,6 +541,8 @@ impl Studio {
         let mut open = true;
         let mut request = None;
         let template = matches!(a, SaveTemplate | NewFromTemplate);
+        let separate = self.collection.separate_window();
+        let package_copy = a == Copy && self.collection.has_package();
         let needs_id = template || a == RecoverBackup;
         let stale = needs_id && doc.revision != self.file_revision;
         let mut submitted = false;
@@ -555,7 +558,7 @@ impl Studio {
             .collapsible(false)
             .resizable(true)
             .default_width(512.)
-            .vscroll(matches!(a, Collect | Open))
+            .vscroll(matches!(a, Collect | Open) || (a == New && separate))
             .show(ctx, |ui| {
                 if a == Collect {
                     request = self.collection_fields(ui, doc);
@@ -598,6 +601,9 @@ impl Studio {
                     }
                 }
                 if a == NewFromTemplate {
+                    if separate {
+                        ui.label(t("Create the project in a separate window. This project stays open."));
+                    }
                     match &self.template_ids {
                         None => {
                             ui.spinner();
@@ -624,7 +630,7 @@ impl Studio {
                         widgets::text_field(ui, TextEdit::singleline(&mut self.file_id));
                         return;
                     }
-                    let hint = if matches!(a, Open | Copy) {
+                    let hint = if matches!(a, Open | Copy) && !package_copy {
                         "name.velto / name.veltopack".to_owned()
                     } else {
                         format!("name.{ext}")
@@ -643,7 +649,7 @@ impl Studio {
                     if ui.button(t("Browse")).clicked() {
                         let mut dialog = rfd::FileDialog::new().add_filter(
                             ext,
-                            if matches!(a, Open | Copy) {
+                            if matches!(a, Open | Copy) && !package_copy {
                                 &["velto", "veltopack"][..]
                             } else if ext == "mid" {
                                 &["mid", "midi"][..]
@@ -651,11 +657,7 @@ impl Studio {
                                 std::slice::from_ref(&ext)
                             },
                         );
-                        let base = if matches!(a, Open | Copy) {
-                            self.collection.project_path(doc)
-                        } else {
-                            &doc.file
-                        };
+                        let base = self.collection.project_path(doc);
                         if let Some(dir) = std::path::Path::new(base).parent() {
                             dialog = dialog.set_directory(dir);
                         }
@@ -669,16 +671,26 @@ impl Studio {
                         }
                     }
                 });
-                if a == Copy && is_package(&self.file_path) {
-                    self.collection.begin(Output::Package);
-                    self.file_action = Some(Collect);
+                if a == Copy && let Some(output) = self.collection.copy_output(&self.file_path) {
+                    if output == Output::Package {
+                        self.collection.begin(output);
+                        self.file_action = Some(Collect);
+                    } else {
+                        ui.label(t("Save a .veltopack copy, or use Collect project to save a .velto file with its media in a new folder."));
+                        if ui.button(t("Collect project")).clicked() {
+                            self.begin_collection(doc.revision, output);
+                        }
+                    }
                     return;
                 }
-                if a == Open && self.collection.uses_manager(&self.file_path) {
-                    submitted = self.open_session_fields(ui, doc);
+                if (a == Open && self.collection.uses_manager(&self.file_path))
+                    || (a == New && separate)
+                {
+                    submitted = self.open_session_fields(ui, doc, a == New);
                     return;
                 }
-                let dirty = (template || matches!(a, New | Open | ImportMidi)) && self.draft.dirty;
+                let dirty = self.draft.dirty && (matches!(a, SaveTemplate | New | Open | ImportMidi)
+                    || (a == NewFromTemplate && !separate));
                 if a == ImportMidi {
                     if let Some(track) = &self.state.track {
                         let beat = self.state.beat;
@@ -696,7 +708,7 @@ impl Studio {
                         {
                             request =
                                 Some(json!({"op":"import_midi_controls","revision":doc.revision,
-                                "path":self.file_path.trim(),"track":track,"beat":beat}));
+                                "path":self.collection.destination(&self.file_path),"track":track,"beat":beat}));
                             submitted = true;
                         }
                         ui.separator();
@@ -735,11 +747,7 @@ impl Studio {
                 if ui.add_enabled(ready, Button::new(t(submit))).clicked() {
                     let mut value = json!({"op":op});
                     if a != SaveTemplate {
-                        value["path"] = if a == Copy {
-                            json!(self.collection.destination(&self.file_path))
-                        } else {
-                            json!(self.file_path.trim())
-                        };
+                        value["path"] = json!(self.collection.destination(&self.file_path));
                     }
                     if needs_id {
                         value["id"] = json!(self.file_id.trim());

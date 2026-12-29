@@ -66,6 +66,7 @@ impl Collection {
     pub(crate) fn set_package(&mut self, package: Value) {
         if self.package["path"] != package["path"] {
             self.preview = None;
+            self.open.clear_grants();
         }
         self.package = package;
     }
@@ -73,6 +74,7 @@ impl Collection {
     pub(crate) fn disconnect(&mut self) {
         self.pending = false;
         self.preview = None;
+        self.open.clear_grants();
         self.package = Value::Null;
     }
 
@@ -82,6 +84,14 @@ impl Collection {
 
     pub(super) fn project_path<'a>(&'a self, doc: &'a Document) -> &'a str {
         self.package["path"].as_str().unwrap_or(&doc.file)
+    }
+
+    pub(super) fn copy_output(&self, path: &str) -> Option<Output> {
+        if is_package(path) {
+            Some(Output::Package)
+        } else {
+            self.has_package().then_some(Output::Folder)
+        }
     }
 
     pub(super) fn begin(&mut self, output: Output) {
@@ -353,6 +363,30 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_copies_keep_media_and_use_the_outer_directory() {
+        let mut collection = Collection::default();
+        assert!(collection.copy_output("copy.velto").is_none());
+        assert!(matches!(
+            collection.copy_output("copy.veltopack"),
+            Some(Output::Package)
+        ));
+        let root = Path::new(if cfg!(windows) { r"C:\Tour" } else { "/Tour" });
+        collection.set_package(json!({"path":root.join("Song.veltopack")}));
+        assert!(matches!(
+            collection.copy_output("copy.velto"),
+            Some(Output::Folder)
+        ));
+        assert!(matches!(
+            collection.copy_output("pack.VELTOPACK"),
+            Some(Output::Package)
+        ));
+        assert_eq!(
+            collection.destination("New.velto"),
+            root.join("New.velto").display().to_string()
+        );
+    }
 
     #[test]
     fn collection_requires_a_matching_preview_for_each_output_and_mode() {

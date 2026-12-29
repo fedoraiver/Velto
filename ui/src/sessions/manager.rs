@@ -8,7 +8,6 @@ use std::{
     thread,
     time::Duration,
 };
-use velto_protocol::Document;
 
 #[derive(Deserialize)]
 struct Session {
@@ -59,7 +58,7 @@ pub(super) struct Manager {
     notice: Option<&'static str>,
 }
 
-fn open_request(
+pub(crate) fn open_request(
     file: &str,
     path: &str,
     create: bool,
@@ -179,14 +178,14 @@ impl Manager {
         }
     }
 
-    fn project(&mut self, ui: &mut Ui, doc: &Document, zh: bool) {
+    fn project(&mut self, ui: &mut Ui, file: &str, zh: bool) {
         let t = |s: &str| tr(zh, s);
         let previous_mode = self.create;
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.create, false, t("Open project"));
             ui.selectable_value(&mut self.create, true, t("New project"));
         });
-        let mut changed = previous_mode != self.create || self.base_file != doc.file;
+        let mut changed = previous_mode != self.create || self.base_file != file;
         ui.horizontal(|ui| {
             let hint = if self.create {
                 "name.velto"
@@ -202,7 +201,10 @@ impl Manager {
             .changed();
             #[cfg(windows)]
             if ui.button(t("Browse")).clicked() {
-                let dialog = rfd::FileDialog::new();
+                let mut dialog = rfd::FileDialog::new();
+                if let Some(dir) = Path::new(file).parent() {
+                    dialog = dialog.set_directory(dir);
+                }
                 let path = if self.create {
                     dialog.add_filter("Velto", &["velto"]).save_file()
                 } else {
@@ -217,7 +219,7 @@ impl Manager {
             }
         });
         if changed {
-            self.base_file.clone_from(&doc.file);
+            file.clone_into(&mut self.base_file);
             self.media_dirs.clear();
             self.error = None;
             self.notice = None;
@@ -233,14 +235,14 @@ impl Manager {
             .add_enabled(!self.path.trim().is_empty(), Button::new(t(action)))
             .clicked()
         {
-            match open_request(&doc.file, &self.path, self.create, &self.media_dirs) {
+            match open_request(file, &self.path, self.create, &self.media_dirs) {
                 Ok(request) => self.start(ui.ctx(), request),
                 Err(error) => self.error = Some(error.into()),
             }
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, doc: &Document, current: Option<&str>, zh: bool) {
+    pub(super) fn show(&mut self, ui: &mut Ui, file: &str, current: Option<&str>, zh: bool) {
         let t = |s: &str| tr(zh, s);
         self.poll(ui.ctx());
         if self.listing.is_none() && self.error.is_none() && self.pending.is_none() {
@@ -263,7 +265,7 @@ impl Manager {
                 ui.weak(t(notice));
             }
         });
-        ui.add_enabled_ui(self.pending.is_none(), |ui| self.project(ui, doc, zh));
+        ui.add_enabled_ui(self.pending.is_none(), |ui| self.project(ui, file, zh));
         let Some(listing) = &self.listing else { return };
         if listing.sessions.is_empty() {
             ui.weak(t("No managed sessions."));
