@@ -52,7 +52,8 @@ def manage(op, **fields):
     process = subprocess.run(
         [BIN / ("velto-engine" + EXE), "--manage"], cwd=ROOT, env=ENV,
         input=json.dumps(dict(op=op, **fields)) + "\n", capture_output=True,
-        encoding="utf-8", timeout=TIMEOUT, check=True,
+        # A cold list must finish well before the manager's 30-second idle exit.
+        encoding="utf-8", timeout=15 if op == "list_sessions" else TIMEOUT, check=True,
     )
     return json.loads(process.stdout)
 
@@ -191,10 +192,19 @@ class ManagedSessions(unittest.TestCase):
             rows = [r for r in sessions() if r["session_id"] == sid]
             self.assertTrue(len(rows) == 1 and local_path(rows[0]["project"]) == path,
                             "Refusing to close an unverified session")
-            reply = manage("close_session", session_id=sid)
-            if reply.get("code") != "busy" or time.monotonic() >= deadline:
-                check_reply("close_session", reply)
-                break
+            # A closing engine disappears from discovery before Windows releases
+            # its workspace. Wait on the verified process, never a recycled PID.
+            import _winapi
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, rows[0]["pid"])
+            try:
+                reply = manage("close_session", session_id=sid)
+                if reply.get("code") != "busy" or time.monotonic() >= deadline:
+                    check_reply("close_session", reply)
+                    self.assertEqual(_winapi.WaitForSingleObject(handle, 15000),
+                                     _winapi.WAIT_OBJECT_0, "Engine did not exit after close")
+                    break
+            finally:
+                _winapi.CloseHandle(handle)
             time.sleep(0.1)
         while any(r["session_id"] == sid for r in sessions()):
             self.assertLess(time.monotonic(), deadline, "Session remained open after close")
@@ -295,10 +305,13 @@ class ManagedSessions(unittest.TestCase):
                 alias = score.parent / ".." / blank.name
                 reused = mcp("open_session", project=str(alias), settings=str(self.settings),
                              desktop=False, media_dirs=[])
-                self.assertEqual(reused, first)
+                # Backup work can change idle/active between requests.
+                def identity(row):
+                    return tuple(row[k] for k in ("session_id", "port", "pid", "project", "build"))
+                self.assertEqual(identity(reused), identity(first))
                 listed = cli("list_sessions")["sessions"]
                 owned = [r for r in listed if local_path(r["project"]) in (blank, score)]
-                self.assertCountEqual(owned, [first, second])
+                self.assertCountEqual([identity(r) for r in owned], [identity(first), identity(second)])
 
                 reviewer = self.bind(cli, second)
                 peer = self.bind(mcp, second)

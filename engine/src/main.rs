@@ -328,6 +328,8 @@ fn run() -> Result<(), String> {
                 && !desktop
                 && file.is_absolute() =>
         {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            manager::isolate_standard_pipes()?;
             Some((id, secret))
         }
         (None, _) if port != 0 && !create => None,

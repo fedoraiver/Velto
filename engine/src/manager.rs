@@ -118,6 +118,36 @@ struct Registration {
     token: String,
 }
 
+// CREATE_NO_WINDOW and null standard streams still allow other inheritable
+// handles through CreateProcess. Keep the caller's pipes in this process so
+// readers see EOF when the short-lived command exits.
+pub(crate) fn isolate_standard_pipes() -> std::result::Result<(), String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{
+        Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation},
+        Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType},
+    };
+
+    for handle in [
+        io::stdin().as_raw_handle(),
+        io::stdout().as_raw_handle(),
+        io::stderr().as_raw_handle(),
+    ] {
+        // SAFETY: these borrowed handles are never closed or transferred.
+        unsafe {
+            if GetFileType(handle) == FILE_TYPE_PIPE
+                && SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) == 0
+            {
+                return Err(format!(
+                    "Cannot isolate the manager pipe: {}",
+                    io::Error::last_os_error()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn engine_command() -> io::Result<Command> {
     let mut command = Command::new(env::current_exe()?);
     command
@@ -140,6 +170,7 @@ fn read_line(reader: impl BufRead) -> Result<Value> {
 }
 
 pub(crate) fn request() -> std::result::Result<(), String> {
+    isolate_standard_pipes()?;
     let answer = read_line(io::stdin().lock())
         .and_then(|value| {
             serde_json::from_value(value)
