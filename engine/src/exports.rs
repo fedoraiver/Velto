@@ -197,12 +197,13 @@ impl Session {
             if consolidation.is_some() {
                 output.source = Some(p.tracks[0].id.clone());
             }
-            let path = if let Some(workspace) = &self.workspace
-                && consolidation
-                    .as_ref()
-                    .is_some_and(|c| c.freeze_track.is_some())
+            let path = if consolidation
+                .as_ref()
+                .is_some_and(|c| c.freeze_track.is_some())
             {
-                workspace
+                self.workspace
+                    .as_ref()
+                    .ok_or_else(|| invalid("Freezing a track requires an open package."))?
                     .check_freeze(&output.path, spec.file_bytes())
                     .map_err(|e| ("conflict", e))?;
                 output.path
@@ -445,11 +446,10 @@ impl Session {
         let source = self.export.snapshots[&job.revision].clone();
         let media = self.export.media[&job.id].clone();
         let mut progress = Progress::default();
-        progress.package_freeze = self.workspace.is_some()
-            && job
-                .consolidation
-                .as_ref()
-                .is_some_and(|c| c.freeze_track.is_some());
+        progress.package_freeze = job
+            .consolidation
+            .as_ref()
+            .is_some_and(|c| c.freeze_track.is_some());
         let progress = Arc::new(progress);
         let control = progress.clone();
         let render = self.export.render;

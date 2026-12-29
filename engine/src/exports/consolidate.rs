@@ -1,8 +1,13 @@
-//! Only an explicit submission creates a replacement. A completed file is
-//! independent of project history, including a rejected or undone replacement.
+//! Freeze publishes the generated member together with the project edit.
+//! A standalone consolidation file is independent of project history.
 use super::*;
 use crate::media;
 use crate::session::transaction::Publication;
+
+enum Replacement {
+    Consolidate { path: String },
+    Freeze { track: String },
+}
 
 impl Session {
     pub(in crate::session) fn consolidate(
@@ -14,14 +19,19 @@ impl Session {
         path: String,
         sample_rate: Option<u32>,
     ) -> Outcome<Value> {
-        self.queue_replacement(revision, clips, start..end, Some(path), sample_rate, None)
+        self.queue_replacement(
+            revision,
+            clips,
+            start..end,
+            sample_rate,
+            Replacement::Consolidate { path },
+        )
     }
 
     pub(in crate::session) fn freeze_track(
         &mut self,
         revision: u64,
         track: String,
-        path: Option<String>,
         sample_rate: Option<u32>,
     ) -> Outcome<Value> {
         self.check(revision)?;
@@ -36,9 +46,8 @@ impl Session {
             revision,
             clips,
             0.0..p.beats(),
-            path,
             sample_rate,
-            Some(track),
+            Replacement::Freeze { track },
         )
     }
 
@@ -47,30 +56,25 @@ impl Session {
         revision: u64,
         clips: Vec<String>,
         range: std::ops::Range<f64>,
-        path: Option<String>,
         sample_rate: Option<u32>,
-        freeze_track: Option<String>,
+        replacement: Replacement,
     ) -> Outcome<Value> {
         self.check(revision)?;
         if let Some(error) = &self.doc.error {
             return Err(invalid(error));
         }
         let nonce = format!("{:032x}", rand::random::<u128>());
-        let path = match (&self.workspace, path) {
-            (Some(_), _) if freeze_track.is_none() => {
-                return Err(invalid(
-                    "Collect a direct copy into a folder before creating new media.",
-                ));
+        let (path, freeze_track, prefix) = match replacement {
+            Replacement::Freeze { track } => {
+                (format!("Media/freeze_{nonce}.wav"), Some(track), "frozen")
             }
-            (Some(_), Some(_)) => {
-                return Err(invalid("Omit path to freeze inside the open package."));
-            }
-            (Some(_), None) => format!("Media/freeze_{nonce}.wav"),
-            (None, Some(path)) => path,
-            (None, None) => {
-                return Err(invalid(
-                    "Open a package or supply a new WAV path for this project.",
-                ));
+            Replacement::Consolidate { path } => {
+                if self.workspace.is_some() {
+                    return Err(invalid(
+                        "Collect a direct copy into a folder before creating new media.",
+                    ));
+                }
+                (path, None, "consolidated")
             }
         };
         media::validate_path(&path).map_err(invalid)?;
@@ -90,15 +94,10 @@ impl Session {
             .resource_pool()?
             .media_paths()
             .any(|p| media::anchored(&self.path, p).is_ok_and(|p| path_key(&p) == key))
-            || (self.workspace.is_none() && target.try_exists().map_err(io_error)?)
+            || (freeze_track.is_none() && target.try_exists().map_err(io_error)?)
         {
             return Err(invalid("Choose a new WAV path unused by existing media."));
         }
-        let prefix = if freeze_track.is_some() {
-            "frozen"
-        } else {
-            "consolidated"
-        };
         let selection = Consolidation {
             freeze_track,
             clips,
@@ -187,9 +186,6 @@ impl Session {
                 ));
             }
             match (&self.workspace, &output.target) {
-                (None, wav::FreezeTarget::File(file)) => {
-                    media::access::check_published(file, Path::new(&job.path)).map_err(io_error)?;
-                }
                 (Some(workspace), wav::FreezeTarget::Package(bytes))
                     if job.path == selection.media_path =>
                 {
