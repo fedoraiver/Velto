@@ -148,16 +148,17 @@ fn old_project_edits_original_ids_and_follows_track_changes_without_a_revision()
 
 #[test]
 fn numeric_drags_commit_once_on_release_to_the_original_point() {
-    let mut r = legacy();
     for (label, field, original) in [("Beat", "beat", 2.), ("Value", "value", 0.25)] {
-        let origin = r.labels.iter().find(|(s, _)| s == label).unwrap().1;
+        let mut r = legacy();
+        let origin = r.labels.iter().rfind(|(s, _)| s == label).unwrap().1;
         let start = r
             .labels
             .iter()
+            .filter(|(text, _)| text.parse::<f64>().ok() == Some(original))
             .map(|(_, pos)| *pos)
             .filter(|p| p.x > origin.x && (p.y - origin.y).abs() < 5.)
             .min_by(|a, b| a.x.total_cmp(&b.x))
-            .unwrap();
+            .unwrap_or_else(|| panic!("Missing {label} input: {:?}", r.labels));
         let end = start + vec2(30., 0.);
         assert!(
             r.frame(vec![Event::PointerMoved(start), press(start, true)])
@@ -169,8 +170,8 @@ fn numeric_drags_commit_once_on_release_to_the_original_point() {
         assert_eq!(edit["address"], "track:keys:pan");
         assert_eq!(edit["action"], "update");
         assert_eq!(edit["point_id"], "existing");
-        assert!(edit[field].as_f64().unwrap() > original);
-        r.settle();
+        assert!(edit[field].as_f64().is_some_and(|n| n > original), "{edit}");
+        assert!(r.frame(vec![]).is_none());
     }
 }
 

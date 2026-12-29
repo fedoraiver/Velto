@@ -336,6 +336,7 @@ impl Rows<'_> {
                 }
                 if !label.saved
                     && label.warning.is_none()
+                    && self.labels.catalog.device_comment(device).is_some()
                     && ui
                         .add_enabled(self.can_annotate, Button::new(t("Add plug-in comment")))
                         .clicked()

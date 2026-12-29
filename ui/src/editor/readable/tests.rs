@@ -85,7 +85,7 @@ impl Panel {
 
     fn frame(&mut self, events: Vec<Event>) -> Option<Value> {
         let mut request = None;
-        let output = self.ctx.run_ui(
+        let mut output = self.ctx.run_ui(
             RawInput {
                 focused: true,
                 events,
@@ -98,6 +98,7 @@ impl Panel {
                 }
             },
         );
+        output.textures_delta.clear();
         self.labels = output
             .shapes
             .iter()

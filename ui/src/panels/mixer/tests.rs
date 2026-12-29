@@ -35,7 +35,7 @@ impl Harness {
 
     fn frame(&self, events: Vec<Event>) -> (FullOutput, Option<Value>) {
         let mut command = None;
-        let output = self.ctx.run_ui(
+        let mut output = self.ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
                 focused: true,
@@ -57,6 +57,7 @@ impl Harness {
                 );
             },
         );
+        output.textures_delta.clear();
         (output, command)
     }
 
