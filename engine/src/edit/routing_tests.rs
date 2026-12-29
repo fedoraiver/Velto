@@ -380,6 +380,47 @@ end
 finish"#;
 
 #[test]
+fn routing_and_track_points_round_trip_with_shared_curves() {
+    use crate::model::{Project, parameters::Parameter, routing::Tap};
+
+    let source = GRAPH
+        .replace("velto 1", "velto 1 id mix")
+        .replace(
+            "send aux pre bus -3",
+            "output @master\ngain -9\nsend aux pre bus -3\n\
+             point gain fade 1 -12 hold\npoint pan swing 1 0.5 linear",
+        )
+        .replace(
+            "finish",
+            "curve_source rise 1\ncurve_point rise a 0 0 linear\ncurve_point rise b 1 1 linear\n\
+             curve_instance lift rise 2 1 track:dry:gain scale -6 0\nfinish",
+        );
+    let parsed = format::parse(&source).unwrap();
+    let snapshot = serde_json::to_value(&parsed).unwrap();
+    let project: Project = serde_json::from_value(snapshot).unwrap();
+    let routing = project.routing().unwrap();
+    assert_eq!(routing.outputs, [None, None, None, Some(0)]);
+    let dry = &project.tracks[1];
+    assert_eq!(dry.sends[0].tap, Tap::Pre);
+    let aux = &routing.edges[1][1];
+    assert_eq!((aux.target, aux.sidechain), (Some(0), None));
+    assert_eq!(project.tracks[2].sends[0].tap, Tap::Post);
+    let key = &routing.edges[2][1];
+    assert_eq!(
+        (key.target, key.sidechain, key.input_bus),
+        (Some(0), Some(1), 1)
+    );
+
+    assert_eq!(dry.automation, parsed.tracks[1].automation);
+    let gain = |beat| Parameter::Gain.at_project(&project, dry, beat);
+    assert_eq!(gain(0.), json!(-9.0));
+    assert_eq!(gain(1.), json!(-12.0));
+    assert_eq!(gain(2.5), json!(-3.0));
+    assert_eq!(gain(3.5), json!(-12.0));
+    assert_eq!(Parameter::Pan.at_project(&project, dry, 2.5), json!(0.5));
+}
+
+#[test]
 fn plan_aligns_main_sidechain_and_master_in_dependency_order() {
     let p = format::parse(GRAPH).unwrap();
     let plan = p.routing().unwrap();
