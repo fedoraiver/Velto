@@ -1,3 +1,4 @@
+mod managed;
 mod mcp;
 
 use serde_json::{Value, json};
@@ -21,7 +22,8 @@ fn main() -> ExitCode {
 fn run() -> Result<Option<Value>, String> {
     let mut args = env::args().skip(1).peekable();
     let mut port = DEFAULT_PORT;
-    if args.peek().is_some_and(|arg| arg == "--port") {
+    let explicit_port = args.peek().is_some_and(|arg| arg == "--port");
+    if explicit_port {
         args.next();
         port = args
             .next()
@@ -36,47 +38,80 @@ fn run() -> Result<Option<Value>, String> {
     }
     if matches!(op.as_str(), "" | "-h" | "--help") {
         return Ok(Some(json!({"ok":true, "result":{
-            "usage":"velto [--port N] <op> [JSON|-] | velto [--port N] mcp | velto [--port N] session | velto --build-info",
+            "usage":"velto [--port N] <op> [JSON|-] | velto [--port N] mcp | velto [--port N] session | velto manage <op> [JSON|-] | velto mcp --manager | velto session --manager | velto --build-info",
             "port":port,
             "help":"Run 'velto describe' to list all backend commands. Pass arguments as a JSON object or use - to read UTF-8 JSON from stdin.",
-            "examples":["velto get","velto play",r#"velto seek '{"beat":4}'"#]
+            "examples":["velto get","velto play",r#"velto seek '{"beat":4}'"#,"velto manage list_sessions"],
+            "manage":"Use list_sessions, open_session, show_session or close_session. open_session requires an absolute project path and desktop boolean. Optional create, settings and media_dirs accept a boolean, absolute path and list of explicitly authorized absolute directories respectively.",
+            "session --manager":"Send one JSON command per line until EOF. Bind first. Include session_id on every command. Use a separate process for another actor. After a disconnect, bind again and check state before retrying.",
+            "lines":[{"op":"bind_session","session_id":"ID","actor":"Reviewer"},{"op":"list_participants","session_id":"ID"},{"op":"follow_selection","session_id":"ID","follow":true}]
         }})));
     }
-    let raw = args.next();
-    if args.next().is_some() || (matches!(op.as_str(), "mcp" | "session") && raw.is_some()) {
+    if op == "manage" {
+        if explicit_port {
+            return Err("The manager chooses the port. Omit --port.".into());
+        }
+        let name = args.next().ok_or("Expected a management operation.")?;
+        return Ok(Some(managed::manage(command(&name, arguments(args)?)?)));
+    }
+    if !matches!(op.as_str(), "mcp" | "session") {
+        return Ok(Some(forward(
+            port,
+            cli_command(&op, arguments(args)?)?,
+            "cli",
+        )));
+    }
+    let managed = args.next_if(|arg| arg == "--manager").is_some();
+    if managed && explicit_port {
+        return Err("The manager chooses the port. Omit --port.".into());
+    }
+    if args.next().is_some() {
         return Err("Too many arguments. Run 'velto --help' for usage.".into());
     }
     if op == "session" {
         // Keep one socket for commands that own live input until EOF.
         use std::io::{BufRead, Write};
-        let mut client = Client::connect_as(port, "cli")?;
+        let mut client = if managed {
+            None
+        } else {
+            Some(Client::connect_as(port, "cli")?)
+        };
+        let mut sessions = managed::Sessions::default();
         let mut out = io::stdout().lock();
         for line in io::stdin().lock().lines() {
             let line = line.map_err(|e| e.to_string())?;
             let request = serde_json::from_str(line.trim_start_matches('\u{feff}'))
                 .map_err(|e| format!("Invalid command ({e})"))?;
-            writeln!(out, "{}", client.request(request)?)
+            let reply = match &mut client {
+                Some(client) => client.request(request)?,
+                None => sessions.request(request, "cli"),
+            };
+            writeln!(out, "{reply}")
                 .and_then(|_| out.flush())
                 .map_err(|e| e.to_string())?;
         }
         return Ok(None);
     }
-    if op == "mcp" {
-        // stdout belongs exclusively to the MCP transport.
-        if let Err(error) = mcp::serve(port) {
-            eprintln!("MCP stdio: {error}");
-            std::process::exit(1);
-        }
-        return Ok(None);
+    // stdout belongs exclusively to the MCP transport.
+    if let Err(error) = mcp::serve((!managed).then_some(port)) {
+        eprintln!("MCP stdio: {error}");
+        std::process::exit(1);
+    }
+    Ok(None)
+}
+
+fn arguments(mut args: impl Iterator<Item = String>) -> Result<Value, String> {
+    let raw = args.next();
+    if args.next().is_some() {
+        return Err("Too many arguments. Run 'velto --help' for usage.".into());
     }
     let text = match raw {
         Some(s) if s == "-" => io::read_to_string(io::stdin()).map_err(|e| e.to_string())?,
         Some(s) => s,
         None => "{}".into(),
     };
-    let args = serde_json::from_str(text.trim_start_matches('\u{feff}'))
-        .map_err(|e| format!("Invalid JSON arguments ({e})"))?;
-    Ok(Some(forward(port, cli_command(&op, args)?, "cli")))
+    serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("Invalid JSON arguments ({e})"))
 }
 
 fn cli_command(op: &str, args: Value) -> Result<Value, &'static str> {

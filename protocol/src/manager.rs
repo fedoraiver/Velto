@@ -1,0 +1,244 @@
+//! Discovery and lifecycle requests only. Project operations stay on the bound WebSocket.
+use serde_json::Value;
+use std::{
+    env,
+    io::{self, BufRead, BufReader, Read, Write},
+    path::Path,
+    process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+pub fn is_operation(op: &str) -> bool {
+    matches!(
+        op,
+        "list_sessions" | "open_session" | "show_session" | "close_session"
+    )
+}
+
+/// Send one JSON line to the matching sibling engine and unwrap its result.
+/// Never retry a lifecycle operation: a timed-out open or close may have succeeded.
+pub fn request(value: Value) -> Result<Value, String> {
+    let mut response = request_envelope(value)?;
+    if response["ok"] == true {
+        Ok(response["result"].take())
+    } else {
+        Err(format!(
+            "{}: {}",
+            response["code"].as_str().unwrap(),
+            response["error"].as_str().unwrap()
+        ))
+    }
+}
+
+/// Preserve manager error codes (for example, busy) for CLI and MCP callers.
+pub fn request_envelope(value: Value) -> Result<Value, String> {
+    let engine = env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name(format!("velto-engine{}", env::consts::EXE_SUFFIX));
+    dispatch(value, |flag, input, timeout| {
+        run(&engine, flag, input, timeout)
+    })
+}
+
+fn dispatch(
+    value: Value,
+    mut invoke: impl FnMut(&str, Option<Value>, Duration) -> Result<Value, String>,
+) -> Result<Value, String> {
+    validate(&value)?;
+    let build = invoke("--build-info", None, Duration::from_secs(5))?;
+    if build != crate::build_info() {
+        return Err("The adjacent velto-engine belongs to a different build.".into());
+    }
+    envelope(invoke("--manage", Some(value), Duration::from_secs(30))?)
+}
+
+fn envelope(response: Value) -> Result<Value, String> {
+    match response["ok"].as_bool() {
+        Some(true) if response.get("result").is_some() => Ok(response),
+        Some(false) if response["code"].is_string() && response["error"].is_string() => {
+            Ok(response)
+        }
+        _ => Err("Invalid manager reply.".into()),
+    }
+}
+
+fn validate(value: &Value) -> Result<(), String> {
+    let op = value["op"].as_str().unwrap_or_default();
+    if !is_operation(op) {
+        return Err("Expected list_sessions, open_session, show_session or close_session.".into());
+    }
+    let allowed: &[&str] = match op {
+        "list_sessions" => &[],
+        "open_session" => {
+            let absolute = |v: &Value| v.as_str().is_some_and(|s| Path::new(s).is_absolute());
+            if !absolute(&value["project"])
+                || !value["desktop"].is_boolean()
+                || value.get("create").is_some_and(|v| !v.is_boolean())
+                || value.get("settings").is_some_and(|v| !absolute(v))
+                || value
+                    .get("media_dirs")
+                    .is_some_and(|v| !v.as_array().is_some_and(|dirs| dirs.iter().all(absolute)))
+            {
+                return Err("open_session expects absolute project, settings and media_dirs paths, a desktop boolean and an optional create boolean.".into());
+            }
+            &["project", "desktop", "create", "settings", "media_dirs"]
+        }
+        _ => {
+            if !value["session_id"]
+                .as_str()
+                .is_some_and(|id| !id.trim().is_empty())
+            {
+                return Err("Expected a nonempty session_id.".into());
+            }
+            &["session_id"]
+        }
+    };
+    if let Some(key) = value
+        .as_object()
+        .unwrap()
+        .keys()
+        .find(|k| *k != "op" && !allowed.contains(&k.as_str()))
+    {
+        return Err(format!("Unexpected {op} argument '{key}'."));
+    }
+    Ok(())
+}
+
+fn run(
+    engine: &Path,
+    flag: &str,
+    input: Option<Value>,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let mut command = Command::new(engine);
+    command
+        .arg(flag)
+        .env_remove("VELTO_MANAGER_TOKEN")
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Cannot start {} {flag}: {e}", engine.display()))?;
+    let deadline = Instant::now() + timeout;
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    // Both pipe directions can block. Drain stdout before waiting for exit, and
+    // stop at the first line even if a long-lived descendant inherited the pipe.
+    let exchange = move || -> io::Result<Vec<u8>> {
+        if let (Some(mut stdin), Some(input)) = (stdin, input) {
+            writeln!(stdin, "{input}")?;
+        }
+        let mut line = Vec::new();
+        BufReader::new(stdout)
+            .take(8 * 1024 * 1024)
+            .read_until(b'\n', &mut line)?;
+        Ok(line)
+    };
+    let wait = || -> Result<Value, String> {
+        thread::Builder::new()
+            .spawn(move || {
+                let _ = tx.send(exchange());
+            })
+            .map_err(|e| e.to_string())?;
+        let timed_out =
+            || format!("velto-engine {flag} timed out. Check list_sessions before retrying.");
+        let line = rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| timed_out())?
+            .map_err(|e| format!("velto-engine {flag} pipe failed: {e}"))?;
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                return Err(timed_out());
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        let reply: Value = serde_json::from_slice(&line)
+            .map_err(|e| format!("Invalid velto-engine {flag} reply ({status}): {e}"))?;
+        if !status.success() && !(flag == "--manage" && reply["ok"] == false) {
+            return Err(format!("velto-engine {flag} failed ({status})."));
+        }
+        Ok(reply)
+    };
+    let reply = wait();
+    if reply.is_err() && child.kill().is_ok() {
+        let _ = child.wait();
+    }
+    reply
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn checks_the_build_before_forwarding_and_never_retries_a_timeout() {
+        let close = json!({"op":"close_session","session_id":"s"});
+        let mismatch = dispatch(close.clone(), |flag, input, _| {
+            assert_eq!(flag, "--build-info");
+            assert_eq!(input, None);
+            Ok(json!({"id":"stale"}))
+        });
+        assert!(mismatch.is_err());
+        let mut flags = Vec::new();
+        let timeout = dispatch(close.clone(), |flag, input, _| {
+            flags.push(flag.to_owned());
+            if flag == "--build-info" {
+                return Ok(crate::build_info());
+            }
+            assert_eq!(input.as_ref(), Some(&close));
+            Err("timed out".into())
+        });
+        assert_eq!(timeout.unwrap_err(), "timed out");
+        assert_eq!(flags, ["--build-info", "--manage"]);
+    }
+
+    #[test]
+    fn lifecycle_commands_cannot_carry_control_credentials_or_force_flags() {
+        for invalid in [
+            json!({"op":"manage_session","token":"x"}),
+            json!({"op":"bind_session"}),
+            json!({"op":"list_sessions","token":"x"}),
+            json!({"op":"close_session","session_id":"s","force":true}),
+            json!({"op":"show_session","session_id":"  "}),
+            json!({"op":"open_session","project":"relative.velto","desktop":false}),
+        ] {
+            assert!(validate(&invalid).is_err());
+        }
+        let path = env::current_dir().unwrap().join("test.velto");
+        assert!(validate(&json!({"op":"open_session","project":path,"desktop":true,"media_dirs":["relative"]})).is_err());
+        for valid in [
+            json!({"op":"list_sessions"}),
+            json!({"op":"open_session","project":path,"desktop":false,"create":true,"media_dirs":[path.parent().unwrap()]}),
+            json!({"op":"show_session","session_id":"s"}),
+            json!({"op":"close_session","session_id":"s"}),
+        ] {
+            validate(&valid).unwrap();
+        }
+    }
+
+    #[test]
+    fn manager_envelope_preserves_error_codes_and_rejects_invalid_replies() {
+        let busy = json!({"ok":false,"code":"busy","error":"In use"});
+        assert_eq!(envelope(busy.clone()).unwrap(), busy);
+        assert!(envelope(json!({"ok":true,"result":{"sessions":[]}})).is_ok());
+        assert!(envelope(json!({"ok":true})).is_err());
+        assert!(envelope(json!({"ok":false,"error":"failed"})).is_err());
+    }
+}

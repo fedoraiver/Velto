@@ -1,4 +1,5 @@
 //! Line-delimited JSON-RPC over stdio. Tools are described by the running engine.
+use super::managed::Sessions;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use velto_protocol::Client;
@@ -6,13 +7,43 @@ use velto_protocol::Client;
 const LEGACY: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MODERN: &str = "2026-07-28";
 
-pub fn serve(port: u16) -> io::Result<()> {
+enum ToolRequest {
+    List,
+    Call(Value),
+}
+
+impl ToolRequest {
+    fn command(self) -> Value {
+        match self {
+            Self::List => json!({"op":"describe"}),
+            Self::Call(command) => command,
+        }
+    }
+}
+
+pub fn serve(port: Option<u16>) -> io::Result<()> {
     let mut out = io::stdout().lock();
     let mut live = None;
+    let mut sessions = Sessions::default();
+    let mut initialized = false;
     for line in io::stdin().lock().split(b'\n') {
         let line = line?;
-        if let Some(response) = reply(&line, |request| forward(port, &mut live, request)) {
+        let bound = sessions.is_bound();
+        let response = reply(&line, port.is_none(), |request| match (port, request) {
+            (Some(port), request) => forward(port, &mut live, request.command()),
+            (None, ToolRequest::List) => sessions.catalog(),
+            (None, ToolRequest::Call(command)) => sessions.request(command, "mcp"),
+        });
+        if let Some(response) = response {
             writeln!(out, "{response}")?;
+            initialized |= response["result"]["capabilities"]["tools"]["listChanged"] == true;
+            if initialized && bound != sessions.is_bound() {
+                writeln!(
+                    out,
+                    "{}",
+                    json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"})
+                )?;
+            }
             out.flush()?;
         }
     }
@@ -48,7 +79,7 @@ fn forward(port: u16, live: &mut Option<Client>, request: Value) -> Value {
     })
 }
 
-fn reply(line: &[u8], send: impl FnOnce(Value) -> Value) -> Option<Value> {
+fn reply(line: &[u8], managed: bool, send: impl FnOnce(ToolRequest) -> Value) -> Option<Value> {
     let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
     let Ok(request) = serde_json::from_slice::<Value>(line) else {
         return Some(
@@ -84,6 +115,11 @@ fn reply(line: &[u8], send: impl FnOnce(Value) -> Value) -> Option<Value> {
         }}));
     }
     let info = json!({"name":"velto","version":env!("CARGO_PKG_VERSION")});
+    let tools = if managed {
+        json!({"listChanged":true})
+    } else {
+        json!({})
+    };
     let mut result = match method {
         "initialize" => {
             let offered = params["protocolVersion"].as_str().unwrap_or_default();
@@ -92,15 +128,15 @@ fn reply(line: &[u8], send: impl FnOnce(Value) -> Value) -> Option<Value> {
             } else {
                 LEGACY[0]
             };
-            json!({"protocolVersion":chosen,"serverInfo":info,"capabilities":{"tools":{}}})
+            json!({"protocolVersion":chosen,"serverInfo":info,"capabilities":{"tools":tools}})
         }
         "server/discover" => json!({
-            "supportedVersions":[MODERN],"capabilities":{"tools":{}},
+            "supportedVersions":[MODERN],"capabilities":{"tools":tools},
             "_meta":{"io.modelcontextprotocol/serverInfo":info}
         }),
         "ping" => json!({}),
         "tools/list" => {
-            let mut response = send(json!({"op":"describe"}));
+            let mut response = send(ToolRequest::List);
             if response["ok"] != true || !response["result"]["tools"].is_array() {
                 return fail(
                     -32603,
@@ -127,7 +163,7 @@ fn reply(line: &[u8], send: impl FnOnce(Value) -> Value) -> Option<Value> {
                 Ok(command) => command,
                 Err(message) => return fail(-32602, message),
             };
-            if name.contains('.') {
+            if name.contains('.') && !managed {
                 command.as_object_mut().unwrap().remove("op");
                 command =
                     json!({"op":"execute_action","id":name,"arguments":command,"origin":"mcp"});
@@ -146,7 +182,7 @@ fn reply(line: &[u8], send: impl FnOnce(Value) -> Value) -> Option<Value> {
             } else if name == "sync" && command.get("view").is_some() {
                 return fail(-32602, "Only the desktop can publish a view.");
             }
-            let response = send(command);
+            let response = send(ToolRequest::Call(command));
             json!({"content":[{"type":"text","text":response.to_string()}],"isError":response["ok"] != true})
         }
         _ => return fail(-32601, "Method not found"),
@@ -160,6 +196,46 @@ fn reply(line: &[u8], send: impl FnOnce(Value) -> Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn legacy_reply(line: &[u8], send: impl FnOnce(Value) -> Value) -> Option<Value> {
+        reply(line, false, |request| send(request.command()))
+    }
+
+    #[test]
+    fn managed_discovery_is_distinct_from_an_explicit_describe_call() {
+        let initialize = br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#;
+        let initialized = reply(initialize, true, |_| panic!()).unwrap();
+        assert_eq!(
+            initialized["result"]["capabilities"]["tools"]["listChanged"],
+            true
+        );
+        let list = br#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+        let mut sessions = Sessions::default();
+        let catalog = reply(list, true, |request| {
+            assert!(matches!(request, ToolRequest::List));
+            sessions.catalog()
+        })
+        .unwrap();
+        assert_eq!(catalog["result"]["tools"][4]["name"], "bind_session");
+        let describe =
+            br#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"describe"}}"#;
+        let failure = reply(describe, true, |request| {
+            let ToolRequest::Call(command) = request else {
+                panic!()
+            };
+            sessions.request(command, "mcp")
+        })
+        .unwrap();
+        assert_eq!(failure["result"]["isError"], true);
+        assert!(
+            failure["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("session_id")
+        );
+        let notification = br#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"close_session","arguments":{"session_id":"a"}}}"#;
+        assert!(reply(notification, true, |_| panic!()).is_none());
+    }
 
     #[test]
     fn recording_tools_use_the_live_input_connection() {
@@ -176,7 +252,7 @@ mod tests {
         ] {
             let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
                 "params":{"name":name,"arguments":{}}});
-            let response = reply(call.to_string().as_bytes(), |request| {
+            let response = legacy_reply(call.to_string().as_bytes(), |request| {
                 assert_eq!(uses_live_connection(&request), name != "status");
                 json!({"ok":true})
             })
@@ -189,7 +265,7 @@ mod tests {
     fn lists_only_engine_descriptors() {
         let request = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
         let tools = json!([{"name":"future","description":"test","inputSchema":{"type":"object"}}]);
-        let response = reply(request, |command| {
+        let response = legacy_reply(request, |command| {
             assert_eq!(command, json!({"op":"describe"}));
             json!({"ok":true,"result":{"tools":tools}})
         })
@@ -200,7 +276,7 @@ mod tests {
     #[test]
     fn notifications_and_op_overrides_never_reach_backend() {
         assert!(
-            reply(
+            legacy_reply(
                 br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
                 |_| panic!()
             )
@@ -208,7 +284,7 @@ mod tests {
         );
         let injection = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x","arguments":{"op":"y"}}}"#;
         assert_eq!(
-            reply(injection, |_| panic!()).unwrap()["error"]["code"],
+            legacy_reply(injection, |_| panic!()).unwrap()["error"]["code"],
             -32602
         );
     }
@@ -217,7 +293,7 @@ mod tests {
     fn routes_future_tools_and_preserves_errors() {
         let request = br#"{"jsonrpc":"2.0","id":"x","method":"tools/call","params":{"name":"future","arguments":{"beat":2}}}"#;
         let envelope = json!({"ok":false,"code":"bad_beat","error":"Out of range"});
-        let response = reply(request, |command| {
+        let response = legacy_reply(request, |command| {
             assert_eq!(command, json!({"op":"future","beat":2}));
             envelope.clone()
         })
