@@ -816,7 +816,7 @@ test("media preparation propagates denials without retrying or changing authorit
 
 test("media commands keep the outer revision, frame units and parameter timestamp", async t => {
   const { client, socket } = await socketFixture(t);
-  const source = { action: "add", id: "voice", path: "voice.mock", sample_rate: 48000, frames: 96000 };
+  const source = { action: "add", id: "voice", path: "Media/voice.wav", sample_rate: 48000, frames: 576000 };
   const placement = { action: "add", track: "lead", media_id: "voice", offset_frames: 0, duration_frames: 48000 };
   const address = "clip:lead:take:gain_db";
   const calls = [

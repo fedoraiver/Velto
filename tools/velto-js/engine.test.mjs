@@ -235,7 +235,7 @@ test("media references, explicit checks and parameter edits share the live revis
   const address = "track:lead:gain";
   const { value } = await client.getParameter(address);
   const edits = [
-    { op: "edit_media", action: "relink", id: "take", path: voicePath, duration_seconds: 10 },
+    { op: "edit_media", action: "relink", id: "take", path: voicePath, duration_seconds: 12 },
     { op: "set_parameter", address, value: -9 },
   ];
   const preview = await client.previewTransaction(added.revision, edits);
@@ -253,7 +253,7 @@ test("media references, explicit checks and parameter edits share the live revis
   assert.equal(retained.recording, false);
   assert.equal(retained.recording_version, null);
   assert.deepEqual(retained.media_versions.find(item => item.version === retained.version), {
-    version: retained.version, duration_seconds: 10, frames: null, sample_rate: null,
+    version: retained.version, duration_seconds: 12, frames: null, sample_rate: null,
   });
   const undone = await client.undo(saved.revision);
   assert.equal((await client.getParameter(address)).value, value);
@@ -267,7 +267,7 @@ test("media references, explicit checks and parameter edits share the live revis
     { action: "add", id: "take", path: voicePath }), { code: "invalid" });
   const [unused] = (await client.query("resources", { filter })).items;
   assert.ok(unused.unused && !unused.in_source && unused.versions.includes(retained.version));
-  assert.ok(unused.media_versions.some(item => item.version === retained.version && item.duration_seconds === 10));
+  assert.ok(unused.media_versions.some(item => item.version === retained.version && item.duration_seconds === 12));
   const pinned = await client.protectResource(clean.revision, retained.id, true);
   await assert.rejects(client.reuseResource(clean.revision, retained.id), { code: "conflict" });
   await client.reuseResource(pinned.revision, retained.id, { version: retained.version });
@@ -285,7 +285,11 @@ test("media queries distinguish sources, shared placements, MIDI and the selecti
   if ((await client.describe()).tools.some(tool => tool.name === "prepare_media")) {
     assert.equal(page.items[0].prepared, false);
   }
+  // The packaged example declares seconds even though its WAV has a known frame count.
+  assert.equal(page.items[0].path, voicePath);
   assert.equal(page.items[0].duration_seconds, 12);
+  assert.equal(page.items[0].frames, undefined);
+  assert.equal(page.items[0].sample_rate, undefined);
   const { items } = await client.query("clips", { filter: { media_id: "voice" } });
   assert.deepEqual(items.map(c => c.uid), ["lead:take", "double:take"]);
   assert.ok(items.every(c => c.id === "take" && c.pattern === null && c.media.source === "voice"));
@@ -305,7 +309,7 @@ test("media creation and placement can be previewed together and undone once", a
   const { tools } = await client.describe();
   assert.ok(tools.find(tool => tool.name === "edit_media").inputSchema.properties.frames);
   const edits = [
-    { op: "edit_media", action: "add", id: "new", path: voicePath, sample_rate: 48000, frames: 144000 },
+    { op: "edit_media", action: "add", id: "new", path: voicePath, sample_rate: 48000, frames: 576000 },
     { op: "edit_clip", action: "add", track: "lead", media_id: "new", start: 12,
       offset_frames: 48000, duration_frames: 96000 },
   ];
@@ -318,7 +322,7 @@ test("media creation and placement can be previewed together and undone once", a
   assert.deepEqual(items.map(c => c.uid), [clip.uid]);
   const sources = await client.query("media", { filter: { id: "new" } });
   assert.equal(sources.items[0].sample_rate, 48000);
-  assert.equal(sources.items[0].frames, 144000);
+  assert.equal(sources.items[0].frames, 576000);
   assert.deepEqual(items[0].source_frames, { start: 48000, end: 144000 });
   const { events } = await client.getChanges({ since: snapshot.cursor, topics: ["media"] });
   assert.ok(events.length);
