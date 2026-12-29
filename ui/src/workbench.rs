@@ -3,9 +3,14 @@ use actions::Action::*;
 use arrangement::Tool;
 use widgets::{Control, Icon};
 
+mod collection;
 mod common_edits;
 mod note_clipboard;
+mod project_open;
 mod transport;
+
+pub(crate) use collection::Collection;
+use collection::{Output, is_package};
 
 impl Studio {
     fn can_persist_project_id(&self, doc: &Document) -> bool {
@@ -238,11 +243,12 @@ impl Studio {
                     json!({"op":"edit_clip","action":"add","revision":rev,"track":s.track.as_ref()?,"start":start,"length":length}),
                 );
             }
-            New | Open | Copy | Collect | Export | ImportMidi | ExportMidi | SaveTemplate
+            Collect => self.begin_collection(rev, Output::Folder),
+            New | Open | Copy | Export | ImportMidi | ExportMidi | SaveTemplate
             | NewFromTemplate | RecoverBackup => {
                 self.file_action = Some(action);
                 self.file_path.clear();
-                self.collection = None;
+                self.collection.open.clear_grants();
                 self.file_revision = rev;
                 self.file_id.clear();
                 self.template_ids = None;
@@ -280,6 +286,7 @@ impl Studio {
         None
     }
     pub(super) fn header(&mut self, ui: &mut Ui, doc: &Document) -> Option<Action> {
+        self.poll_project_open();
         let zh = self.settings.zh;
         let t = |k: &str| tr(zh, k);
         let theme = self.desktop.theme.base;
@@ -309,12 +316,16 @@ impl Studio {
         if title_width > 20. {
             widgets::divider(ui, &theme);
             let title = doc.project.as_ref().map_or("Velto", |p| p.title.as_str());
-            let modified = if self.draft.dirty { " *" } else { "" };
+            let modified = if self.draft.dirty || self.collection.package["dirty"] == true {
+                " *"
+            } else {
+                ""
+            };
             ui.add_sized(
                 [title_width, ui.available_height()],
                 Label::new(RichText::new(format!("{title}{modified}")).strong()).truncate(),
             )
-            .on_hover_text(&doc.file);
+            .on_hover_text(self.collection.project_path(doc));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let response = ui.add(Control::new(&theme, &t("Settings")));
@@ -408,6 +419,17 @@ impl Studio {
                         pending = Some(a);
                         ui.close();
                     }
+                    if a == Collect {
+                        for target in [Output::Package, Output::Current] {
+                            if target == Output::Current && !self.collection.has_package() {
+                                continue;
+                            }
+                            if ui.button(t(target.title())).clicked() {
+                                self.begin_collection(doc.revision, target);
+                                ui.close();
+                            }
+                        }
+                    }
                 }
                 if name == "File" && !self.settings.recent.is_empty() {
                     ui.separator();
@@ -416,6 +438,7 @@ impl Studio {
                         if ui.button(path).clicked() {
                             self.file_action = Some(Open);
                             self.file_path = path.clone();
+                            self.collection.open.clear_grants();
                             ui.close();
                         }
                     }
@@ -506,7 +529,7 @@ impl Studio {
             NewFromTemplate => ("new_from_template", "velto"),
             SaveTemplate => ("save_template", ""),
             Copy => ("save_copy", "velto"),
-            Collect => ("collect_project", ""),
+            Collect => (self.collection.output.op(), ""),
             RecoverBackup => ("recover_backup", "velto"),
             ImportMidi => ("import_midi", "mid"),
             ExportMidi => ("export_midi", "mid"),
@@ -517,19 +540,27 @@ impl Studio {
         let mut open = true;
         let mut request = None;
         let template = matches!(a, SaveTemplate | NewFromTemplate);
-        let dirty =
-            (template || matches!(a, New | Open | ImportMidi | Collect)) && self.draft.dirty;
         let needs_id = template || a == RecoverBackup;
-        let stale = (needs_id || a == Collect) && doc.revision != self.file_revision;
+        let stale = needs_id && doc.revision != self.file_revision;
         let mut submitted = false;
-        egui::Window::new(t(a.name()))
+        let title = if a == Collect {
+            self.collection.output.title()
+        } else {
+            a.name()
+        };
+        egui::Window::new(t(title))
             .id(Id::new("files"))
             .open(&mut open)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .collapsible(false)
             .resizable(true)
             .default_width(512.)
+            .vscroll(matches!(a, Collect | Open))
             .show(ctx, |ui| {
+                if a == Collect {
+                    request = self.collection_fields(ui, doc);
+                    return;
+                }
                 if a == RecoverBackup {
                     ui.label(t(
                         "Recovery saves a new copy and keeps the current project open.",
@@ -583,9 +614,6 @@ impl Studio {
                         }
                     }
                 }
-                if a == Collect {
-                    ui.label(t("Choose a new folder. The copy includes unused and protected versions. All media must be in approved --media-dir folders."));
-                }
                 ui.label(t(if a == SaveTemplate {
                     "Template name"
                 } else {
@@ -596,33 +624,39 @@ impl Studio {
                         widgets::text_field(ui, TextEdit::singleline(&mut self.file_id));
                         return;
                     }
-                    let hint = if a == Collect { t("New folder") } else { format!("name.{ext}") };
+                    let hint = if matches!(a, Open | Copy) {
+                        "name.velto / name.veltopack".to_owned()
+                    } else {
+                        format!("name.{ext}")
+                    };
                     if widgets::text_field(
                         ui,
                         TextEdit::singleline(&mut self.file_path)
                             .hint_text(hint)
                             .desired_width(ui.available_width() - 88.),
-                    ).changed() {
-                        self.collection = None;
+                    )
+                    .changed()
+                    {
+                        self.collection.open.clear_grants();
                     }
                     #[cfg(windows)]
                     if ui.button(t("Browse")).clicked() {
-                        if a == Collect {
-                            if let Some(parent) = rfd::FileDialog::new().pick_folder() {
-                                self.file_path = parent.join(t("New folder")).to_string_lossy().into_owned();
-                                self.collection = None;
-                            }
-                            return;
-                        }
                         let mut dialog = rfd::FileDialog::new().add_filter(
                             ext,
-                            if ext == "mid" {
+                            if matches!(a, Open | Copy) {
+                                &["velto", "veltopack"][..]
+                            } else if ext == "mid" {
                                 &["mid", "midi"][..]
                             } else {
                                 std::slice::from_ref(&ext)
                             },
                         );
-                        if let Some(dir) = std::path::Path::new(&doc.file).parent() {
+                        let base = if matches!(a, Open | Copy) {
+                            self.collection.project_path(doc)
+                        } else {
+                            &doc.file
+                        };
+                        if let Some(dir) = std::path::Path::new(base).parent() {
                             dialog = dialog.set_directory(dir);
                         }
                         if let Some(path) = if matches!(a, Open | ImportMidi) {
@@ -631,21 +665,20 @@ impl Studio {
                             dialog.save_file()
                         } {
                             self.file_path = path.to_string_lossy().into_owned();
+                            self.collection.open.clear_grants();
                         }
                     }
                 });
-                if a == Collect && let Some(plan) = &self.collection {
-                    ui.separator();
-                    ui.label(plan["project"].as_str().unwrap_or_default());
-                    if let Some(files) = plan["files"].as_array() {
-                        ui.strong(format!("{} {} · {} {}", files.len(), t("media files"), plan["media_bytes"], t("bytes")));
-                        ScrollArea::vertical().max_height(180.).show(ui, |ui| {
-                            for file in files {
-                                ui.label(format!("{} → {}", file["source"].as_str().unwrap_or_default(), file["path"].as_str().unwrap_or_default()));
-                            }
-                        });
-                    }
+                if a == Copy && is_package(&self.file_path) {
+                    self.collection.begin(Output::Package);
+                    self.file_action = Some(Collect);
+                    return;
                 }
+                if a == Open && self.collection.uses_manager(&self.file_path) {
+                    submitted = self.open_session_fields(ui, doc);
+                    return;
+                }
+                let dirty = (template || matches!(a, New | Open | ImportMidi)) && self.draft.dirty;
                 if a == ImportMidi {
                     if let Some(track) = &self.state.track {
                         let beat = self.state.beat;
@@ -681,24 +714,18 @@ impl Studio {
                 } else if dirty {
                     ui.colored_label(
                         self.desktop.theme.warning,
-                        t(if matches!(a, SaveTemplate | Collect) {
+                        t(if a == SaveTemplate {
                             "Save or discard the source draft first."
                         } else {
                             "Save or discard the source draft before switching."
                         }),
                     );
                 }
-                if a == Collect && self.collecting {
-                    ui.spinner();
-                }
                 let ready = !dirty
-                    && (a != Collect || !self.collecting)
                     && !stale
                     && (a == SaveTemplate || !self.file_path.trim().is_empty())
                     && (!needs_id || !self.file_id.trim().is_empty());
                 let submit = match a {
-                    Collect if self.collection.is_none() => "Preview",
-                    Collect => "Save portable copy",
                     ImportMidi => "Replace arrangement",
                     SaveTemplate => "Save template",
                     NewFromTemplate => "Create project",
@@ -708,13 +735,14 @@ impl Studio {
                 if ui.add_enabled(ready, Button::new(t(submit))).clicked() {
                     let mut value = json!({"op":op});
                     if a != SaveTemplate {
-                        value["path"] = json!(self.file_path.trim());
+                        value["path"] = if a == Copy {
+                            json!(self.collection.destination(&self.file_path))
+                        } else {
+                            json!(self.file_path.trim())
+                        };
                     }
                     if needs_id {
                         value["id"] = json!(self.file_id.trim());
-                    }
-                    if a == Collect && let Some(plan) = &self.collection {
-                        value["preview_id"] = plan["preview_id"].clone();
                     }
                     if a != ExportMidi {
                         value["revision"] = json!(doc.revision);
