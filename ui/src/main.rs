@@ -41,7 +41,9 @@ mod steps;
 mod tap_tempo;
 mod theme;
 mod time_map;
+mod titlebar;
 mod widgets;
+mod window_frame;
 mod workbench;
 mod wrapper;
 
@@ -91,6 +93,8 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/plugins.zh-CN.json"),
             include_str!("../../assets/locales/wrapper.zh-CN.json"),
             include_str!("../../assets/locales/wrapper-controls.zh-CN.json"),
+            include_str!("../../assets/locales/titlebar.zh-CN.json"),
+            include_str!("../../assets/locales/hover.zh-CN.json"),
             include_str!("../../assets/locales/wrapper-frame.zh-CN.json"),
             include_str!("../../assets/locales/plugin-placement.zh-CN.json"),
             include_str!("../../assets/locales/devices.zh-CN.json"),
@@ -142,7 +146,7 @@ fn main() -> eframe::Result {
     };
     let options = eframe::NativeOptions {
         viewport: icon::viewport()
-            .with_title(build_info::title(false, None))
+            .with_title("Velto")
             .with_inner_size([1360., 850.])
             .with_min_inner_size([780., 540.]),
         ..Default::default()
@@ -154,6 +158,7 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             #[cfg(windows)]
             icon::install_taskbar_icon(cc);
+            window_frame::install(cc);
             style(&cc.egui_ctx);
             let mut studio = Studio::default();
             #[cfg(windows)]
@@ -183,9 +188,6 @@ impl eframe::App for Application {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let s = &mut self.studio;
         s.receive(&self.remote);
-        if let Some(title) = s.pending_title.take() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::Title(title));
-        }
         if s.applied != Some(s.desktop.theme.base) {
             s.desktop.theme.apply(ui.ctx());
             ui.reset_style();
@@ -195,6 +197,10 @@ impl eframe::App for Application {
             .frame(Frame::new().fill(s.desktop.theme.bg))
             .show(ui, |ui| s.draw(ui, self.remote.port))
             .inner;
+        window_frame::update(
+            ui.ctx(),
+            titlebar::hit_regions(ui.ctx()).map(|r| r.maximize),
+        );
         if let Some(pipe) = &self.editor_bindings {
             pipe.poll(ui.ctx(), s);
         }
@@ -332,7 +338,7 @@ struct Studio {
     dock_preferences: Option<Box<Desktop>>,
     detached: detached::Windows,
     offline: Option<String>,
-    pending_title: Option<String>,
+    engine_build: Option<Value>,
     notifications: notifications::Notifications,
     notice: String,
     error: bool,
@@ -375,7 +381,7 @@ impl Studio {
                     backup_error,
                     recent,
                 } => {
-                    self.pending_title = Some(build_info::title(zh, Some(&build)));
+                    self.engine_build = Some(build);
                     if let Some(tools) = tools {
                         self.preparation = media::Preparation::from_catalog(&tools);
                         self.palette.tools = tools;
@@ -428,9 +434,7 @@ impl Studio {
                 Event::MidiPortReply(reply) => self.settings.ports.port_reply(reply),
                 Event::MidiRead(at, reply) => self.controller.receive(at, reply),
                 Event::Offline(msg) => {
-                    if self.offline.is_none() || self.pending_title.is_some() {
-                        self.pending_title = Some(build_info::title(self.settings.zh, None));
-                    }
+                    self.engine_build = None;
                     self.canvas.waveforms = Default::default();
                     self.collection.disconnect();
                     self.settings.sync_session(None, &Value::Null);
@@ -631,6 +635,7 @@ impl Studio {
             .plugins
             .publish_catalog(ui.ctx(), self.offline.is_none() && self.doc.is_some());
         let Some(doc) = self.doc.take() else {
+            self.waiting_header(ui);
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.4);
                 ui.heading(tr(self.settings.zh, "Waiting for engine"));
@@ -664,13 +669,12 @@ impl Studio {
         let t = self.desktop.theme.base;
         let bounds = ui.available_rect_before_wrap();
         let mut work = bounds;
-        work.min.y += (t.font_id(theme::TextRole::Parameter).size + 14.).max(34.);
+        work.min.y += self.desktop.titlebar.height(&t);
         work.max.y -= 24.;
         let mut header = bounds;
         header.max.y = work.top();
         let mut footer = bounds;
         footer.min.y = work.bottom();
-        ui.painter().rect_filled(header, 0, t.panel);
         ui.painter().rect_filled(footer, 0, t.panel);
         let mut out = self
             .wrappers(ui, &mut work, &doc)
@@ -747,7 +751,7 @@ impl Studio {
         let mut action = self.header(
             &mut layout::child(
                 ui,
-                header.shrink2(vec2(9., 0.)),
+                header,
                 Id::new("header"),
                 Layout::left_to_right(Align::Center),
             ),

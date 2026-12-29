@@ -32,6 +32,7 @@ pub struct Desktop {
     pub workspace: Workspace,
     pub panels: Library,
     pub mixer: crate::music_controls::Options,
+    pub(crate) titlebar: crate::titlebar::Preferences,
     pub(crate) wrapper_layout: crate::wrapper::frame::Layout,
     pub(crate) wrapper_controls: crate::wrapper::controls::Preferences,
     pub auto_start_plugins: bool,
@@ -63,6 +64,7 @@ impl Default for Desktop {
             workspace: Default::default(),
             panels: Default::default(),
             mixer: Default::default(),
+            titlebar: Default::default(),
             wrapper_layout: Default::default(),
             wrapper_controls: Default::default(),
             auto_start_plugins: true,
@@ -576,6 +578,7 @@ impl Preferences {
                     }
                     1=>{
                         ui.collapsing(t("Piano roll scale"), |ui| d.piano_scale.editor(ui,zh));
+                        d.titlebar.ui(ui,zh);
                         self.appearance.draw(ui,&mut d.theme,&d.panels,zh);
                     }
                     KEYBOARD | MOUSE => self.input(ui, d, extensions, project),
