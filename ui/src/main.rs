@@ -220,6 +220,11 @@ impl eframe::App for Application {
                 s.preparation.receive(&json!({"ok":false,"error":e}));
             }
             s.midi_frame(ui.ctx(), &self.remote);
+            if let Some((ticket, cmd)) = s.settings.plugins.take_scan_request()
+                && let Err(error) = self.remote.plugin_status(cmd, Some(ticket))
+            {
+                s.settings.plugins.scan_send_failed(ticket, error);
+            }
             if let Some(cmd) = s.settings.plugins.take_status_request(&s.palette.tools)
                 && let Err(error) = self.remote.plugin_status(cmd, None)
             {
@@ -479,6 +484,9 @@ impl Studio {
                     self.settings.plugins.parameters.receive(ticket, reply)
                 }
                 Event::PluginStatus(None, op, reply) => self.settings.plugins.receive(&op, &reply),
+                Event::PluginStatus(Some(ticket), op, reply) if plugins::is_scan_ticket(ticket) => {
+                    self.settings.plugins.scan_reply(ticket, &op, &reply);
+                }
                 Event::PluginStatus(Some(ticket), op, reply) => {
                     self.plugin_launch_reply(ticket, &op, &reply);
                 }
