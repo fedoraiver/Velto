@@ -66,3 +66,5 @@
 - [063 · 重建轨道继承了旧授权](063-recreated-track-grant.zh.md)
 - [064 · 自动备份让空闲引擎无法退出](064-backup-resets-idle.zh.md)
 - [065 · 启动迟到导致未登记的引擎仍占工程锁](065-late-engine-registration.zh.md)
+- [066 · 列出会话时报文件意外结束](066-empty-manager-pipe.zh.md)
+- [067 · 编辑前测试文件就已混用换行](067-mixed-fixture-endings.zh.md)
