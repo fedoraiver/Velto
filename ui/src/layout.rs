@@ -450,6 +450,8 @@ pub struct Detached {
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_header_width: Option<f32>,
     #[serde(default)]
     pub disabled: Vec<Panel>,
     #[serde(default)]
@@ -513,6 +515,7 @@ impl Workspace {
         );
         let center = Node::split(false, 0.175, Node::tabs(&[Inspector, Browser]), center);
         Self {
+            track_header_width: None,
             disabled: vec![],
             maximized: None,
             root: Some(Node::split(true, 0.05, Node::tabs(&[Transport]), center)),
@@ -522,7 +525,9 @@ impl Workspace {
     }
     pub fn valid(&self, library: &Library) -> bool {
         let mut seen = HashSet::new();
-        self.root.as_ref().is_none_or(|n| n.valid(&mut seen))
+        self.track_header_width
+            .is_none_or(|width| width.is_finite() && width > 0.)
+            && self.root.as_ref().is_none_or(|n| n.valid(&mut seen))
             && self.windows.iter().chain(&self.hidden_windows).all(|w| {
                 seen.insert(w.panel)
                     && w.size.is_finite()

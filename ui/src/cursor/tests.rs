@@ -284,6 +284,7 @@ fn arrangement_cursor_covers_empty_grid_and_releases_the_clip() {
                 &theme.base,
                 0.25,
                 54.,
+                &mut None,
                 &Hints::default(),
             );
         })
@@ -299,7 +300,7 @@ fn arrangement_cursor_covers_empty_grid_and_releases_the_clip() {
     run(Tool::Select, Event::PointerMoved(Pos2::ZERO));
     for pos in [
         blank,
-        pos2(140., 291.),
+        pos2(146., 291.),
         pos2(391., 291.),
         pos2(396., 240.),
         pos2(300., 296.),
@@ -309,6 +310,7 @@ fn arrangement_cursor_covers_empty_grid_and_releases_the_clip() {
         assert_eq!(out.cursor_icon, CursorIcon::Default);
     }
     for (pos, icon) in [
+        (pos2(140., 291.), CursorIcon::ResizeHorizontal),
         (pos2(300., 50.), CursorIcon::Crosshair),
         (pos2(264., 50.), CursorIcon::ResizeHorizontal),
         (clip, CursorIcon::Grab),

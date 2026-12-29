@@ -207,7 +207,9 @@ mod tests {
                 let command = if piano {
                     canvas.piano(ui, &doc, &status, false, &mut theme, 0.25, &hints)
                 } else {
-                    canvas.arrangement(ui, &doc, &status, false, &theme, 0.25, 60., &hints)
+                    canvas.arrangement(
+                        ui, &doc, &status, false, &theme, 0.25, 60., &mut None, &hints,
+                    )
                 };
                 assert!(command.is_none());
             });

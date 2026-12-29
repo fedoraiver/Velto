@@ -1,5 +1,6 @@
 //! The two editors draw optimistic drag previews, then send one revisioned command on release.
 mod common_edits;
+mod header_divider;
 mod headers;
 mod marquee;
 mod piano;
@@ -330,25 +331,26 @@ impl Canvas {
         theme: &Theme,
         grid: f64,
         track_height: f32,
+        header_width: &mut Option<f32>,
         hints: &Hints,
     ) -> Option<Value> {
         let project = doc.project.as_ref()?;
         let mut routes = patchbay::View::new(ui, doc, status, zh, patchbay::Surface::Arrangement);
-        let left = (ui.available_width() * 0.19)
-            .clamp(140., 205.)
-            .min(ui.available_width() * 0.45);
+        // Reserve ports independently of the drag so the rail cannot jump underneath it.
+        let mut timeline = ui.available_rect_before_wrap();
+        let automatic = header_divider::automatic(timeline.width());
+        let gutter =
+            if routes.active() && timeline.width() - automatic >= headers::PORTS_WIDTH + 24. {
+                let x = timeline.left();
+                timeline.min.x += headers::PORTS_WIDTH;
+                Some(x)
+            } else {
+                None
+            };
+        let (left, preview) = header_divider::width(ui, timeline.width(), automatic, header_width);
         let compact =
             project.sections.is_empty() && !routes.active() && left >= headers::TOOLBAR_WIDTH;
         let top = if compact { 23. } else { 45. };
-        // Keep the patch cables outside the timeline's click-and-drag surface.
-        let mut timeline = ui.available_rect_before_wrap();
-        let gutter = if routes.active() && timeline.width() - left >= headers::PORTS_WIDTH + 24. {
-            let x = timeline.left();
-            timeline.min.x += headers::PORTS_WIDTH;
-            Some(x)
-        } else {
-            None
-        };
         let geometry = Geometry {
             header: vec2(left, top),
             footer: 0.,
@@ -358,9 +360,12 @@ impl Canvas {
             length: project.beats(),
         };
         let builder = UiBuilder::new().id_salt("arrangement").max_rect(timeline);
+        // A wider grid can clamp zoom and scroll. Keep those changes local until release.
+        let mut preview_view = preview.then(|| self.tracks.clone());
+        let tracks = preview_view.as_mut().unwrap_or(&mut self.tracks);
         let mut t = ui
             .scope_builder(builder, |ui| {
-                self.tracks.open(
+                tracks.open(
                     ui,
                     geometry,
                     doc.revision,
@@ -680,6 +685,7 @@ impl Canvas {
             }
         }
         t.playhead(self.display_beat.unwrap_or(status.beat), theme);
+        header_divider::show(ui, &t, theme, zh);
         headers::finish(ui, &t, project, theme, routes, gutter).or(result)
     }
 }

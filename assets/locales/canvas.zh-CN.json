@@ -55,6 +55,7 @@
   "Unchecked sizes adapt to the panel or font.": "未勾选的尺寸随面板或字体自动调整。",
   "Velocity height": "力度区高度",
   "Drag to resize the lane": "拖动调整栏高",
+  "Drag to resize track headers": "拖动调整轨道头宽度",
   "Collapse velocity lane": "折叠力度栏",
   "Expand velocity lane": "展开力度栏",
   "Pad height": "步进格高度",

@@ -98,6 +98,13 @@ fn selected_bus_inputs_follow_scrolled_rows_and_master_stays_pinned() {
     assert_eq!(h.frame(vec![]), None);
     let center = (h.viewport.top() + 45. + h.viewport.bottom() - 8.) * 0.5;
     let x = h.viewport.left();
+    let divider = pos2(h.canvas.curve_ruler.unwrap().left, center);
+    let moved = pos2(x + headers::PORTS_WIDTH + 280., center);
+    assert_eq!(h.button(divider, true), None);
+    assert_eq!(h.frame(vec![Event::PointerMoved(moved)]), None);
+    assert_eq!(h.button(moved, false), None);
+    assert_eq!(h.desktop.workspace.track_header_width, Some(280.));
+    assert_eq!(h.canvas.curve_ruler.unwrap().left, moved.x);
     let input = pos2(x + 10.5, center + 120.);
     for y in [center, center + 60.] {
         assert!(h.cables.contains(&(pos2(x + 31.5, y), input)));

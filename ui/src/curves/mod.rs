@@ -518,6 +518,7 @@ impl Studio {
                 &t,
                 self.desktop.grid,
                 t.row,
+                &mut self.desktop.workspace.track_header_width,
                 hints,
             )
         };
@@ -530,7 +531,7 @@ impl Studio {
             .map_or(rect.left() + 64., |r| r.left);
         let button = Rect::from_min_max(
             pos2((right - 63.).max(rect.left()), rect.top() + 1.),
-            pos2(right - 2., rect.top() + 21.),
+            pos2(right - if piano { 2. } else { 5. }, rect.top() + 21.),
         );
         ui.painter().rect_filled(button, 0, t.panel);
         let response = ui

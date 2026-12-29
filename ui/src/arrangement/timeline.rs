@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use velto_protocol::Status;
 use velto_protocol::time_snap::{SnapMode, TimeSnap};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct View {
     offset: Vec2,
     scale: Option<f32>,
@@ -88,6 +88,10 @@ fn scrollbar(ui: &mut Ui, axis: usize, rect: Rect, value: &mut f32, max: f32, th
     ui.painter().rect_filled(thumb.shrink(1.), 3, color);
 }
 
+pub(super) fn gesture_cancelled(input: &InputState) -> bool {
+    input.key_pressed(Key::Escape) || crate::widgets::pointer_cancelled(input)
+}
+
 impl View {
     pub fn zoom(&mut self, multiplier: f32) {
         self.selection = None;
@@ -163,7 +167,7 @@ impl View {
                 i.modifiers,
                 i.pointer.interact_pos(),
                 i.pointer.primary_pressed(),
-                i.key_pressed(Key::Escape) || crate::widgets::pointer_cancelled(i),
+                gesture_cancelled(i),
             )
         });
         if pressed && (response.is_pointer_button_down_on() || response.clicked()) {

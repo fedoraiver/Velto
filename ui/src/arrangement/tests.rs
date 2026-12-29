@@ -2,6 +2,7 @@
 use super::*;
 use velto_protocol::{Note, Sound};
 
+mod header_width;
 mod mouse_bindings;
 mod routing;
 
@@ -173,6 +174,9 @@ impl Harness {
         h
     }
     fn frame(&mut self, events: Vec<Event>) -> Option<Value> {
+        self.frame_at_width(900., events)
+    }
+    fn frame_at_width(&mut self, width: f32, events: Vec<Event>) -> Option<Value> {
         let panel = if self.piano {
             crate::layout::Panel::Piano
         } else {
@@ -184,7 +188,7 @@ impl Harness {
             "main".into()
         };
         let mut input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 330.))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 330.))),
             events,
             ..Default::default()
         };
@@ -229,6 +233,7 @@ impl Harness {
                     &self.theme,
                     0.25,
                     60.,
+                    &mut self.desktop.workspace.track_header_width,
                     &Hints::default(),
                 )
             };
