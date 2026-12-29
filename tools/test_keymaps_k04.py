@@ -66,7 +66,7 @@ class PresetTests(unittest.TestCase):
     def test_versioned_base_bindings(self):
         for name, data in self.presets.items():
             title, version = PRESETS[name]
-            self.assertEqual(set(data), {"schema", "id", "name", "version", "platform", "reference", "keys"})
+            self.assertEqual(set(data), {"schema", "id", "name", "version", "platform", "reference", "keys", "mouse"})
             self.assertEqual((data["id"], data["name"], data["platform"]), (name, title, "Windows"))
             self.assertIn(version, data["reference"])
             self.assertEqual((data["schema"], data["version"]), (1, 1))

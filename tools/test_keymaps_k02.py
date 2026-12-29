@@ -79,10 +79,11 @@ class WindowsKeymaps(unittest.TestCase):
         for name, preset in self.presets.items():
             with self.subTest(preset=name):
                 title, reference = PRESETS[name]
-                self.assertEqual({k: v for k, v in preset.items() if k != "keys"}, {
+                self.assertEqual({k: v for k, v in preset.items() if k not in ("keys", "mouse")}, {
                     "schema": 1, "id": name, "name": title, "version": 1,
                     "platform": "Windows", "reference": reference,
                 })
+                self.assertTrue(preset["mouse"])
                 rows = preset["keys"]
                 self.assertEqual(len(rows), len({row["id"] for row in rows}))
                 for row in rows:

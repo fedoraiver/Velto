@@ -12,6 +12,8 @@ Open **Settings → Input**. Check which preset is active for each input. Previe
 - [REAPER, Studio One and Pro Tools](keymaps/k03.md) use Windows layouts.
 - [Logic Pro and Bitwig Studio](keymaps/k04.md) include a Windows adaptation of Logic Pro for Mac.
 
+To try FL Studio gestures with the default Select tool, apply **FL Studio** to both inputs or just the mouse. Left-click empty space in the piano roll to add a note. Right-click one note to delete just that occurrence, then undo once to restore it. Right-clicking the arrangement does not inherit this erase action. Compare the [FL Studio, Cubase, Live and REAPER mouse mappings](keymaps/k13.md) and [Studio One, Pro Tools, Logic Pro and Bitwig mouse mappings](keymaps/k14.md).
+
 To use the FL Studio layout with a personal mixer key, choose **FL Studio**. If the drum layer shares its mixer key, leave **Keep conflicting layer shortcuts** off to use the mixer. Turn it on to keep the layer binding in contention. Apply, enter **My Studio** and choose **Save as**. Keep **Full copy instead of differences** off for a linked preset. In the default layer, find `velto.toggle_mixer`, record a new key and remove any unwanted binding. You can restore a removed binding by ID or reset the edits for a whole input.
 
 Choose **New empty preset** to start from scratch. **Copy preset JSON** copies the definition and your changes. A linked copy needs its base. A full copy can travel on its own. Paste it into **Import preset**, choose **Preview import** and apply after review. An ID already in use gets a new ID for the imported copy. Unknown actions stay unavailable until registered and authorized. If another client changes settings before a save, reload the current values and reapply the edit.

@@ -187,8 +187,8 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `unsubscribe_events` | `subscription` | Release a subscription. |
 | `get` | None | Returns `revision`, the event `cursor`, `document`, `status`, `midi_ports`, `settings`, `settings_file`, and `settings_error`. |
 | `get_settings` | None | Returns the current `settings`, `settings_version`, the active path in `settings_file`, and any diagnostic in `settings_error`. |
-| `get_keymaps` | `id?, preset?, binding?, command?, key?, keep_switches?, flatten?` | List, validate, preview or export [keyboard presets](keymaps.md). |
-| `set_keymap` | `settings_version, change` | Save, clone, rename, switch, replace bindings or reset local overrides. |
+| `get_keymaps` | `id?, preset?, binding?, command?, key?, keep_switches?, flatten?` | List, validate, preview or export [keyboard and mouse presets](keymaps.md). |
+| `set_keymap` | `settings_version, change` | Save, clone or rename a keyboard and mouse preset. Use `scope` when switching. Use `replace` for keys, `replace_mouse` for gestures and `reset` to restore local overrides to their defaults. |
 | `list_plugins` | None | Read [VST3 and CLAP discovery](plugin-discovery.md) results and job status. |
 | `discover_plugins` | None | Refresh Windows x64 VST3 and CLAP file metadata and cached results. Use `--vst3-dir` and `--clap-dir` to limit discovery to explicit folders. Default folders require local approval. |
 | `scan_plugin` | `id, fingerprint` | Request a fresh factory scan of one module. Each scan requires local confirmation. |
@@ -662,7 +662,7 @@ Use `list_actions` and `describe_action` to discover the corresponding `midi.*` 
 
 For an automatically released note, call `execute_action` with `id: "midi.play_note"` and `arguments: {"note":60,"duration_ms":250}`. The engine owns the timer after the CLI exits. Pass the returned `notes[0].schedule` to `midi.cancel` as `schedule` to cancel early. Read `get_context` with `fields: ["midi","keyboard"]` for engine time in microseconds and the specified or focused window's layer state.
 
-Use `keyboard.create_layer` and `keyboard.bind` to save local shortcuts. Use `keyboard.activate_layer` with `arguments: {"layer":"piano"}` to switch one window temporarily. Specify `execute_action.window` to target a detached window. MCP also exposes [keyboard presets](keymaps.md) through `get_keymaps` and `set_keymap`. See [script permissions and scheduling](automation.md) for limits, errors and examples.
+Use `keyboard.create_layer` and `keyboard.bind` to save local shortcuts. Use `keyboard.activate_layer` with `arguments: {"layer":"piano"}` to switch one window temporarily. Specify `execute_action.window` to target a detached window. MCP also exposes [keyboard and mouse presets](keymaps.md) through `get_keymaps` and `set_keymap`. See [script permissions and scheduling](automation.md) for limits, errors and examples.
 
 These built-in actions take no arguments. Assign them to shortcuts or custom buttons, use `execute_action`, or call `ctx.actions.invoke` in a trusted script with `actions.invoke` and the grants below.
 

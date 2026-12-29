@@ -12,6 +12,8 @@
 - [REAPER、Studio One 和 Pro Tools](keymaps/k03.zh.md) 使用 Windows 布局。
 - [Logic Pro 和 Bitwig Studio](keymaps/k04.zh.md) 包含 Logic Pro Mac 键位的 Windows 适配版。
 
+要使用 FL Studio 的鼠标手势，可以将 **FL Studio** 同时应用到键盘和鼠标，或仅应用到鼠标。保持默认的选择工具，左击钢琴卷帘空白处即可添加音符，右击音符只删除命中的实例，撤销一次即可还原。编排区右键不会继承这一擦除操作。可对照 [FL Studio、Cubase、Live 和 REAPER 的鼠标映射](keymaps/k13.zh.md)及 [Studio One、Pro Tools、Logic Pro 和 Bitwig 的鼠标映射](keymaps/k14.zh.md)。
+
 要基于 FL Studio 布局自定义混音器快捷键，先选 **FL Studio**。如果鼓层和混音器共用按键，保持**冲突时保留切层键**关闭即可使用混音器快捷键。开启后，切层键也会参与匹配。应用预设，输入 **My Studio** 并选择**另存为**。保持**保存完整副本**关闭即可只记录相对于基础预设的差异。在默认层查找 `velto.toggle_mixer`，录入新键并移除不需要的绑定。可以按 ID 恢复已删除的绑定，也可以重置键盘或鼠标的全部修改。
 
 选择**新建空预设**可从头配置。**复制预设 JSON** 会复制定义和修改。关联副本需要对应的基础预设，完整副本可以单独分享。在**导入预设**中粘贴，点击**预览导入**，核对后再应用。如果 ID 已占用，导入的副本会获得新 ID。未知动作必须完成注册和授权后才能使用。如果保存前其他客户端改动了设置，请在重新加载最新配置后再次应用修改。

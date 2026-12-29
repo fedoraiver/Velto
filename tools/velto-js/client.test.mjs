@@ -96,6 +96,12 @@ test("keymap writes keep stable IDs, explicit clears and the caller's settings v
     [{ action: "replace", keys: [] }, { settings_version: "settings-f", active: "custom" }],
     [{ action: "reset", binding: row.id }, { settings_version: "settings-g", active: "custom" }],
     [{ action: "reset" }, { settings_version: "settings-h", active: "custom" }],
+    [{ action: "switch", id: "fl_studio", scope: "mouse" },
+      { settings_version: "settings-i", active: "custom", active_mouse: "fl_studio" }],
+    [{ action: "replace_mouse", mouse: [] },
+      { settings_version: "settings-j", active: "custom", active_mouse: "fl_studio" }],
+    [{ action: "reset", binding: "insert", scope: "mouse" },
+      { settings_version: "settings-k", active: "custom", active_mouse: "fl_studio" }],
   ]) {
     const pending = client.setKeymap(settings.settings_version, change);
     await new Promise(resolve => setImmediate(resolve));

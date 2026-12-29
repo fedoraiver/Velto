@@ -253,7 +253,7 @@ console.log(await runAction(info.id));
 
 `getActionsStatus()` lists recent tasks. Pass a job number to filter. `waitForAction(job)` polls until `completed`, `failed` or `cancelled`. Inspect the returned state even when the call succeeds. `cancelAction(job)` discards pending script edits and fails if the job already finished. Closing a socket does not cancel a job.
 
-## Read and edit keyboard presets
+## Read and edit keyboard and mouse presets
 
 `client.getKeymaps()` returns the active base preset ID, the preset catalog and the effective base bindings in `preview.keys`. Pass `{ id }` to preview a stored preset or `{ preset }` to validate and preview an inline schema 1 preset. Both forms leave local settings intact. Inspect `preview.added`, `changed`, `removed`, `sources` and `conflicts` by binding ID before applying a change. A `conditional` conflict entry flags bindings with different conditions for review. Use `flatten: true` to get a standalone export in `preset` with inherited bindings included.
 
@@ -273,6 +273,10 @@ console.log(byKey.preview.keys, byCommand.preview.keys, plan.preview, plan.unava
 To save the reviewed definition, call `client.setKeymap(plan.settings_version, { action: "save", preset })` after checking that the settings version is a string. Use the returned version for the next write. A `switch` takes the destination `id`. Use the same `keep_switches` option when previewing and switching. `clone` takes the source `id`, a new `new_id` and a `name`. `rename` takes the preset `id` and its new `name`.
 
 `replace` takes the full ordered `keys` list for the active base map. Start from an unfiltered read and preserve the `id`, `key`, `command` and `when` of unchanged bindings. Pass `{ action: "replace", keys: [] }` to persist an explicitly empty list across restarts. Use `{ action: "reset", binding: id }` to revert a local override by ID, or omit `binding` to reset all local edits to the active preset.
+
+`active` identifies the keyboard preset and `active_mouse` identifies the mouse preset. Check `mouse_preview.keys`, `mouse_preview.conflicts`, `mouse_preview.sources` and `mouse_unavailable` before applying gestures. In a schema 1 definition, omit `mouse` to inherit gestures or keep the existing ones when there is no base. An empty `mouse: []` explicitly removes gestures. Importing a preset cannot authorize a script.
+
+To keep your keyboard layout, preview the mouse gestures, then apply only the mouse part with `scope: "mouse"`. Use `scope: "keyboard"` to keep your gestures or `scope: "both"` to apply both. To edit gestures, pass the complete ordered list with `{ action: "replace_mouse", mouse }`. Restore one inherited row with `{ action: "reset", scope: "mouse", binding: id }`.
 
 The opaque `settings_version` guards local settings writes independently of project revision and undo. If it is `null`, check `settings_error` from `client.get()` before editing. On `conflict` or a settings error reporting an external edit, refresh the settings and review the change again.
 

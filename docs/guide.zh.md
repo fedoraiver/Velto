@@ -187,8 +187,8 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `unsubscribe_events` | `subscription` | 取消订阅。 |
 | `get` | 无 | `revision`、事件游标 `cursor`、`document`、`status`、`midi_ports`、`settings`、`settings_file` 和 `settings_error` |
 | `get_settings` | 无 | 读取本机配置 `settings`、`settings_version`、实际路径 `settings_file` 和诊断 `settings_error` |
-| `get_keymaps` | `id?, preset?, binding?, command?, key?, keep_switches?, flatten?` | 列出、校验、预览或导出[键位预设](keymaps.zh.md) |
-| `set_keymap` | `settings_version, change` | 保存、克隆、重命名、切换、替换绑定或重置本地修改 |
+| `get_keymaps` | `id?, preset?, binding?, command?, key?, keep_switches?, flatten?` | 列出、校验、预览或导出[键鼠预设](keymaps.zh.md) |
+| `set_keymap` | `settings_version, change` | 保存、克隆、重命名键鼠预设，切换时可指定 `scope`。用 `replace` 或 `replace_mouse` 分别替换绑定，用 `reset` 还原本地修改 |
 | `list_plugins` | 无 | 读取 [VST3 和 CLAP 插件查找](plugin-discovery.zh.md)结果和任务状态 |
 | `discover_plugins` | 无 | 刷新 Windows x64 VST3 和 CLAP 文件元数据和缓存结果。使用 `--vst3-dir` 和 `--clap-dir` 可将查找范围限制在显式指定的目录。访问默认目录需要在本机授权 |
 | `scan_plugin` | `id, fingerprint` | 请求重新枚举单个模块的工厂。每次扫描都需要在本机确认 |
@@ -662,7 +662,7 @@ $preview.result.source
 
 如需自动释放音符，可调用 `execute_action`，指定 `id: "midi.play_note"` 和 `arguments: {"note":60,"duration_ms":250}`。CLI 退出后引擎仍负责计时。要提前取消，将返回的 `notes[0].schedule` 作为 `schedule` 传给 `midi.cancel`。调用 `get_context` 并指定 `fields: ["midi","keyboard"]` 可读取以微秒计的引擎时间，以及指定窗口或焦点窗口的键盘层状态。
 
-用 `keyboard.create_layer` 和 `keyboard.bind` 保存本地快捷键。用 `keyboard.activate_layer` 和 `arguments: {"layer":"piano"}` 为单个窗口临时切层。可通过 `execute_action.window` 指定分离窗口。MCP 也通过 `get_keymaps` 和 `set_keymap` 提供[键位预设](keymaps.zh.md)接口。限制、错误和示例见[脚本权限与调度](automation.zh.md)。
+用 `keyboard.create_layer` 和 `keyboard.bind` 保存本地快捷键。用 `keyboard.activate_layer` 和 `arguments: {"layer":"piano"}` 为单个窗口临时切层。可通过 `execute_action.window` 指定分离窗口。MCP 也通过 `get_keymaps` 和 `set_keymap` 提供[键鼠预设](keymaps.zh.md)接口。限制、错误和示例见[脚本权限与调度](automation.zh.md)。
 
 以下内置动作均无参数。可将它们绑定到快捷键或自定义按钮，通过 `execute_action` 执行，或在受信脚本中用 `ctx.actions.invoke` 调用。脚本需要 `actions.invoke` 和下列相应权限。
 

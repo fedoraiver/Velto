@@ -73,7 +73,7 @@ In **Curves**, enable live **X** snapping to follow the same modes. Embedded lan
 
 With the default bindings, select notes and press **Ctrl+X** to move a phrase. Use **Ctrl+C** to leave the originals in place. Open the target MIDI clip and choose the **Select** tool. Click empty space in the piano roll to position the playhead, then press **Ctrl+V**. A time selection places the first note at its start. Leave room for the entire phrase. The **Edit** menu and the piano roll context menu offer the same actions. The [note clipboard](guide.md) stays inside Velto, including in detached windows.
 
-Press a piano key to audition the selected clip's track instrument, including an authorized instrument plug-in. Slide across the keys to change pitch. Releasing the pointer, leaving the keys, changing tracks or losing window focus ends the note. Every key uses velocity 100 across its width. Turn on **Settings → Mouse → Audition note edits** to hear notes at their own velocity while drawing, moving, resizing or editing them. Auditions stay out of the project, undo history and MIDI takes.
+Press a piano key to audition the selected clip's track instrument, including an authorized instrument plug-in. Slide across the keys to change pitch. Releasing the pointer, leaving the keys, changing tracks or losing window focus ends the note. Every key uses velocity 100 across its width. Turn on **Settings → Input → Mouse → Audition note edits** to hear notes at their own velocity while drawing, moving, resizing or editing them. Auditions stay out of the project, undo history and MIDI takes.
 
 In **Settings → Appearance → Canvas → Piano roll keys**, choose **Realistic**, **Flat** or **Minimal**. Adjust the keyboard width, corner radius, key colors and black key length (60% by default). Press the exposed end of a white key beside a black key to hear the white key's pitch. Visible pitches keep equal-height grid rows. These preferences live in `desktop.theme.canvas.piano_keys` and leave the project and undo history unchanged.
 
@@ -141,7 +141,7 @@ Open **View → Curves**, or use **Curves** at the left of the ruler in Arrangem
 - **Resample** reads the curve at a fixed interval between the selected endpoints, including held and Bézier segments. Select a contiguous range or the whole shape. The interval and offset apply independently of the two axis switches.
 - **Make staircase** changes outgoing interpolation to hold without inserting samples. See [quantization previews](quantize.md) for grid units and collision rules.
 
-A stroke previews locally and sends one revision-checked `edit_curves` on release. A confirmed preview also makes one request. Undo reverses the entire change, including edits to several targets. Losing focus during a stroke, cancelling it or receiving a newer revision discards the pending stroke. Configure the cancel action and other curve commands in **Settings → Keyboard & Layers** with `panel == curves`. The desktop stores these bindings separately from the project.
+A stroke previews locally and sends one revision-checked `edit_curves` on release. A confirmed preview also makes one request. Undo reverses the entire change, including edits to several targets. Losing focus during a stroke, cancelling it or receiving a newer revision discards the pending stroke. Configure the cancel action and other curve commands in **Settings → Input → Keyboard & Layers** with `panel == curves`. The desktop stores these bindings separately from the project.
 
 ### Import a curve or save a brush
 
@@ -175,15 +175,15 @@ Open **View → Resource Manager**. You can dock, split, detach or pin it like o
 - In **Import MIDI**, choose **Add controls only** to add curves at the playhead on the selected track. **Replace arrangement** imports notes, controls and timing together. Either edit takes one undo. **Export MIDI** writes all three.
 - **Export audio** opens the [export queue](guide.md). Choose the full mix or select tracks and buses. Set the [format and bit depth](export-formats.md), sample rate, folder, names, beat range and signal path, then click **Add to queue**. Reopen this window to check paths and progress, cancel a job or retry a failure under a new name.
 - Open **Settings → Appearance** to customize the theme.
-- **Settings → Toolbar** lets you add, remove and reorder actions. **Mouse** controls zoom direction, right-click erase, mouse actions, Shift snap bypass and drag sensitivity.
+- **Settings → Toolbar** lets you add, remove and reorder actions. **Input → Mouse** controls zoom direction, right-click erase, mouse actions, Shift snap bypass and drag sensitivity.
 
 ## Mouse actions
 
 With the factory bindings and Select, double-click a MIDI clip to select it and open Piano roll. Double-click a media clip to reveal its editor in Inspector. If the panel is detached, Velto focuses its window. Double-click an empty lane or an empty area of the piano roll to draw at the pointer. Double-click a track name to rename it, a knob or fader to reset it, or empty space in the Inspector automation graph to add a point at that beat and value.
 
-In **Settings → Mouse**, edit the gesture, command and `when` condition. **Add binding** starts with a target's factory row. Choose a desktop action or a trusted action and keep the `mouseTarget` condition to restrict it to that object. Scripts receive the window, `ui.mouseTarget` and `ui.mouse` hit details. Their own conditions and permissions still apply.
+In **Settings → Input → Mouse**, edit the gesture, command and `when` condition. **Add binding** starts with a target's factory row. Choose a desktop action or a trusted action and keep the `mouseTarget` condition to restrict it to that object. Scripts receive the window, `ui.mouseTarget` and `ui.mouse` hit details. Their own conditions and permissions still apply.
 
-Use `left` or `double_left`, optionally with `ctrl+`, `alt+` and `shift+`. The highest priority eligible row owns both click counts for the same target and modifiers. Later rows win ties. The first click can still select an object. Dragging, text editing and right-click menus do not trigger these bindings. Remove individual rows or use **Clear mouse bindings** to remove them all. **Reset mouse bindings** restores the factory list.
+Use `left`, `double_left`, `right` or `double_right`, optionally with `ctrl+`, `alt+` and `shift+`. The highest priority eligible row owns both click counts for the same target and modifiers. Later rows win ties. The first click can still select an object. Dragging and text editing do not trigger click bindings. When a right click is bound to an action on a note, use an unbound modifier with the right click to open the menu. Remove individual rows or use **Clear mouse bindings** to remove them all. **Reset mouse bindings** restores the factory list.
 - Desktop preferences save outside the project and its undo history. **Settings → General** switches the interface language. Engine diagnostics, command names and operation descriptions stay in English.
 
 ## Customize the theme
@@ -219,7 +219,7 @@ The [local settings API](guide.md) stores this object under `desktop.theme`. Rea
 
 See [shortcut presets](keymaps.md) to compare DAW layouts, save a personal copy or share selected overrides.
 
-1. Open **Settings → Keyboard & Layers** and search by name, command ID, key or condition. Choose **Add binding** or select an existing row and click **Duplicate binding**. See [Keyboard and layers](keyboard.md) for live playing and layer switches.
+1. Open **Settings → Input → Keyboard & Layers** and search by name, command ID, key or condition. Choose **Add binding** or select an existing row and click **Duplicate binding**. See [Keyboard and layers](keyboard.md) for live playing and layer switches.
 2. Type a key sequence, or choose **Record**, press the keys and click **Use keys**. Esc cancels recording. Separate up to eight combinations with spaces. For `ctrl+k ctrl+s`, press Ctrl+K, then Ctrl+S. You can keep Ctrl down or release it between steps.
 3. Edit `when` to limit where the shortcut works. Expand **Context keys** for the available names. Use `!`, `&&`, `||`, parentheses, `==` and `!=`. For example, `panel == piano && notesSelected && !playing` requires selected piano-roll notes and stopped or paused playback. An empty condition adds no restriction. An invalid expression or unknown key such as `!terminalFoucs` shows an error and disables that binding.
 4. Set **Priority** and click **Apply**. For identical sequences, the last matching binding at the highest priority wins. A longer enabled sequence takes priority over a shorter prefix. The status bar shows the pending keys.

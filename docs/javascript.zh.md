@@ -253,7 +253,7 @@ console.log(await runAction(info.id));
 
 `getActionsStatus()` 列出近期任务。传入任务号即可筛选。`waitForAction(job)` 会轮询到 `completed`、`failed` 或 `cancelled` 为止。即使调用成功，也要检查返回的任务状态。`cancelAction(job)` 会丢弃脚本尚未提交的编辑。如果任务已经结束，取消操作会失败。关闭连接不会取消任务。
 
-## 读取与编辑键盘预设
+## 读取与编辑键鼠预设
 
 `client.getKeymaps()` 返回当前基础预设的 ID、预设目录，以及 `preview.keys` 中生效的基础绑定。传入 `{ id }` 可预览已保存的预设，传入 `{ preset }` 可校验并预览内联的 schema 1 预设。两种操作都保留原有本地设置。应用更改前，请按绑定 ID 检查 `preview.added`、`changed`、`removed`、`sources` 和 `conflicts`。`conditional` 冲突条目标出条件不同、需要检查的绑定。设定 `flatten: true` 可在 `preset` 中取得包含继承绑定的独立导出。
 
@@ -273,6 +273,10 @@ console.log(byKey.preview.keys, byCommand.preview.keys, plan.preview, plan.unava
 确认设置版本为字符串后，调用 `client.setKeymap(plan.settings_version, { action: "save", preset })` 保存已检查的预设定义。下次写入时使用返回的版本。`switch` 接受目标预设的 `id`。预览和切换时使用相同的 `keep_switches` 选项。`clone` 接受源预设的 `id`、新的 `new_id` 和 `name`。`rename` 接受预设的 `id` 和新的 `name`。
 
 `replace` 接受当前基础键位表的完整有序 `keys` 列表。先读取未经筛选的列表，并保留未修改绑定的 `id`、`key`、`command` 和 `when`。传入 `{ action: "replace", keys: [] }` 可显式清空列表，并在重启后保留空列表。用 `{ action: "reset", binding: id }` 按 ID 撤销一项本地覆盖，或省略 `binding` 来重置当前预设的全部本地修改。
+
+`active` 是键盘预设 ID，`active_mouse` 是鼠标预设 ID。应用前可查看 `mouse_preview.keys`、`mouse_preview.conflicts`、`mouse_preview.sources` 和 `mouse_unavailable`。在 schema 1 的定义中，省略 `mouse` 可继承手势，没有基础预设时保留原有手势。显式传入 `mouse: []` 会清空手势。导入预设不会授予脚本权限。
+
+若要保留现有键盘布局，请先预览鼠标手势，再用 `scope: "mouse"` 只应用鼠标部分。用 `scope: "keyboard"` 可保留鼠标手势，用 `scope: "both"` 可同时应用两者。修改手势时，用 `{ action: "replace_mouse", mouse }` 传入完整有序列表。用 `{ action: "reset", scope: "mouse", binding: id }` 可还原一条继承的绑定。
 
 不透明的 `settings_version` 用于保护本地设置写入，独立于工程修订号和撤销历史。若其值为 `null`，请在编辑前检查 `client.get()` 返回的 `settings_error`。遇到 `conflict` 或提示有外部修改的设置错误时，请刷新设置并重新检查更改。
 

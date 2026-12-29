@@ -99,11 +99,14 @@ test("keyboard presets keep custom edits, removals and layer choices across clie
   t.after(() => peer.close());
   const initial = await client.getKeymaps();
   assert.equal(initial.active, "velto");
+  assert.equal(initial.active_mouse, "velto");
   const bundled = initial.presets.filter(p => p.builtin);
   assert.equal(bundled.length, 9);
   for (const { id } of bundled) {
     const map = await peer.getKeymaps({ id });
     assert.deepEqual(map.unavailable, [], id);
+    assert.deepEqual(map.mouse_unavailable, [], id);
+    assert.ok(map.mouse_preview.keys.length > 0, id);
     assert.equal(map.settings_version, initial.settings_version);
   }
   const mixer = "velto.toggle_mixer";
@@ -135,6 +138,36 @@ test("keyboard presets keep custom edits, removals and layer choices across clie
   assert.deepEqual((await next.client.getKeymaps({ command: mixer })).preview.keys.map(b => b.key),
     ["ctrl+f11"]);
   assert.equal((await next.client.get()).revision, next.snapshot.revision);
+  assert.deepEqual(await readFile(project), before);
+});
+
+test("mouse presets keep edits independent of keyboard activation and project undo", async t => {
+  const { client, reopen, project, snapshot } = await startEngine(t, mediaExample);
+  const before = await readFile(project);
+  const fl = await client.getKeymaps({ id: "fl_studio" });
+  const deletion = fl.mouse_preview.keys.find(b => b.command === "note.delete_at_pointer");
+  assert.equal(deletion.key, "right");
+  const change = await client.setKeymap(fl.settings_version, {
+    action: "switch", scope: "mouse", id: "fl_studio",
+  });
+  assert.equal(change.active, "velto");
+  assert.equal(change.active_mouse, "fl_studio");
+  const edited = fl.mouse_preview.keys.map(b => b.id === deletion.id ? { ...b, key: "Alt+right" } : b);
+  const saved = await client.setKeymap(change.settings_version, { action: "replace_mouse", mouse: edited });
+  const switched = await client.setKeymap(saved.settings_version, {
+    action: "switch", scope: "keyboard", id: "cubase",
+  });
+  assert.equal(switched.active_mouse, "fl_studio");
+  assert.equal((await client.get()).revision, snapshot.revision);
+  const next = await reopen();
+  const preferences = await next.client.getKeymaps();
+  assert.equal(preferences.active, "cubase");
+  assert.equal(preferences.active_mouse, "fl_studio");
+  const read = await next.client.getKeymaps({ id: preferences.active_mouse, binding: deletion.id });
+  assert.deepEqual(read.mouse_preview.keys.map(b => b.key), ["Alt+right"]);
+  await next.client.setKeymap(read.settings_version, { action: "reset", scope: "mouse", binding: deletion.id });
+  const reset = await next.client.getKeymaps({ id: "fl_studio", binding: deletion.id });
+  assert.deepEqual(reset.mouse_preview.keys.map(b => b.key), ["right"]);
   assert.deepEqual(await readFile(project), before);
 });
 

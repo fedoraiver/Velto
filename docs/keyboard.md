@@ -4,7 +4,7 @@ English | [中文](keyboard.zh.md)
 
 ## Change or remove a shortcut
 
-Open **Settings → Keyboard & Layers** and select **Default** or a named layer. Edit the key or sequence, command, target layer, trigger and condition, then apply the change. For example, replace the Piano toggle with a two-step sequence, change its target to a layer you created, or use **Remove** to leave the keys free. A held layer ends on the original physical key's release or when the window loses focus.
+Open **Settings → Input** and select **Default** or a named layer. Edit the key or sequence, command, target layer, trigger and condition, then apply the change. For example, replace the Piano toggle with a two-step sequence, change its target to a layer you created, or use **Remove** to leave the keys free. A held layer ends on the original physical key's release or when the window loses focus.
 
 The [factory bindings](../assets/keyboard.json) and [key orders](../assets/keyboard-layouts.json) supply the initial configuration. Saved binding and layer lists each replace their defaults, including empty lists. Use **Restore defaults** to bring them back. The shortcuts in the table below describe the factory preset.
 
@@ -25,14 +25,14 @@ Live input requires an engine with `midi_input`. The GUI uses a dedicated persis
 
 ## Edit the keyboard
 
-1. Open **Settings → Keyboard & Layers**. Select Default or a named layer. **New layer** starts empty. **Copy layer** gives a copy a separate ID. Under **Layer settings**, change its name, icon, parent, fallback, condition or MIDI defaults. Deleting a layer removes switches that targeted it and detaches its children.
+1. Open **Settings → Input**. Select Default or a named layer. **New layer** starts empty. **Copy layer** gives a copy a separate ID. Under **Layer settings**, change its name, icon, parent, fallback, condition or MIDI defaults. Deleting a layer removes switches that targeted it and detaches its children.
 2. Select a key in the diagram, search or expand **All bindings**. **Add binding** also works for keys outside the diagram. Choose **Physical** for a fixed position or **Logical** for the key reported by your layout. **Record** captures up to eight combinations. Click **Use keys** or press Esc to cancel recording.
 3. Choose a command, edit its JSON arguments and set the trigger, priority, condition, label and color. For a layer switch, choose the destination from the list. Different conditions can share a key. Right-click a mapped note in the diagram to hear it, or click **Audition** to try the edited parameters. **Apply** saves the binding. **Duplicate binding** creates a draft with a separate ID.
 4. Use **Export to clipboard** for a backup. **Edit JSON** opens the current configuration. **Import JSON** opens a blank field for pasted data. **Apply JSON** replaces both lists after validation. **Restore defaults** resets both lists. Desktop preferences save independently of the project revision and undo history. Active layers and temporary MIDI adjustments reset on restart.
 
 ## Map a scale
 
-Select Piano or a new layer in **Keyboard & Layers**. Turn on **Scale mapping**, choose **Major**, root **D**, starting octave **3** and **Home row**. The diagram updates immediately. A, S and D now start at MIDI notes 50, 52 and 54. K starts the next octave at 62. The layer's octave and transpose adjustments still apply to these pitches.
+Select Piano or a new layer in **Input**. Turn on **Scale mapping**, choose **Major**, root **D**, starting octave **3** and **Home row**. The diagram updates immediately. A, S and D now start at MIDI notes 50, 52 and 54. K starts the next octave at 62. The layer's octave and transpose adjustments still apply to these pitches.
 
 - **Piano keys** uses the physical order in the default Piano layer. **Home row** uses A through L. **Three rows** continues up to Q through P and then 1 through 0. **Custom order** accepts 1–64 different physical key names separated by spaces. Leave out modifiers and Esc. Mapping stops at MIDI note 127.
 - **Override one key.** Click S, change its note or choose another command and click **Apply**. Changing the scale keeps the override. Remove it to follow the scale again. Existing bindings, including notes from older configurations, take precedence whenever their conditions match. Longer sequences still have priority. Turning off the mapping leaves your explicit bindings in place.

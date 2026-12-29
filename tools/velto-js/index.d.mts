@@ -886,7 +886,7 @@ export interface PluginCatalog {
   modules: {
     format: PluginFormat; id: string; path: string; fingerprint: string | null;
     source: "file" | "module_info" | "factory" | "cache";
-    classes: { cid: string; plugin_id: string; name: string; vendor: string }[];
+    classes: { cid: string; plugin_id: string; name: string; vendor: string; role: "instrument" | "effect" | "unknown" }[];
     duplicates: string[]; error: string | null;
   }[];
 }
@@ -1067,6 +1067,11 @@ export interface KeymapPresetInput extends KeymapBase {
   reference?: string;
   base?: KeymapBase | null;
   keys: readonly KeymapBindingInput[];
+  /** Omit to inherit gestures. An explicit empty list clears them. */
+  mouse?: readonly KeymapBindingInput[];
+  mouse_removed?: readonly string[];
+  mouse_clear?: boolean;
+  mouse_order?: readonly string[];
   removed?: readonly string[];
   clear?: boolean;
   order?: readonly string[];
@@ -1077,6 +1082,9 @@ export interface KeymapPreset extends KeymapPresetInput {
   reference: string;
   base?: KeymapBase;
   keys: KeymapBinding[];
+  mouse?: KeymapBinding[];
+  mouse_removed?: string[];
+  mouse_order?: string[];
   removed?: string[];
   order?: string[];
 }
@@ -1110,23 +1118,29 @@ export interface KeymapPreview {
 export interface Keymaps {
   settings_version: string | null;
   active: string;
+  active_mouse: string;
   presets: (Pick<KeymapPreset, "id" | "name" | "schema" | "version" | "reference" | "platform"> & {
     base: KeymapBase | null;
     builtin: boolean;
   })[];
   preset: KeymapPreset;
   preview: KeymapPreview;
+  mouse_preview: KeymapPreview;
+  mouse_unavailable: string[];
   unavailable: string[];
   keep_switches: boolean;
 }
+
+export type KeymapScope = "both" | "keyboard" | "mouse";
 
 export type KeymapChange =
   | { action: "save"; preset: KeymapPresetInput }
   | { action: "clone"; id: string; new_id: string; name: string; inherit?: boolean }
   | { action: "rename"; id: string; name: string }
-  | { action: "switch"; id: string; keep_switches?: boolean }
+  | { action: "switch"; id: string; keep_switches?: boolean; scope?: KeymapScope }
   | { action: "replace"; keys: readonly KeymapBindingInput[] }
-  | { action: "reset"; binding?: string };
+  | { action: "replace_mouse"; mouse: readonly KeymapBindingInput[] }
+  | { action: "reset"; binding?: string; scope?: KeymapScope };
 
 export interface VeltoClient {
   close(): void;
@@ -1134,7 +1148,7 @@ export interface VeltoClient {
   describe(): Promise<{ version: number; tools: Tool[]; extensions: Tool[] }>;
   listCapabilities(): Promise<Capabilities>;
   getKeymaps(options?: KeymapQuery): Promise<Keymaps>;
-  setKeymap(settingsVersion: string, change: KeymapChange): Promise<{ settings_version: string; active: string }>;
+  setKeymap(settingsVersion: string, change: KeymapChange): Promise<{ settings_version: string; active: string; active_mouse: string }>;
   listActions(): Promise<{ actions: Action[]; catalog: number; error: string | null }>;
   describeAction(id: string): Promise<Action>;
   /** Scripts return a running job. Built-ins and macros return their operation result. */

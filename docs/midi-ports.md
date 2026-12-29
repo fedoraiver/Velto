@@ -24,7 +24,7 @@ For a manual launch, run `velto-engine --list-midi-ports` locally to print a JSO
 
 1. Open **Settings → MIDI ports**. Click **Refresh** after attaching a device. Check the ID suffix if two names match. Connect the desired outputs first.
 2. For an input, check tracks and connected outputs, then click **Connect**. Leave all boxes clear to monitor without forwarding. **Apply routes** releases the old input and opens a fresh stream. **Selected track** follows the selection on each press. Avoid selecting the same track twice.
-3. For computer keys, open **Settings → Keyboard & Layers**, choose a layer and expand **Layer settings → Route to tracks and MIDI outputs**. Layer destinations are desktop preferences. A saved output ID still requires local approval and a connection each time.
+3. For computer keys, open **Settings → Input**, choose a layer and expand **Layer settings → Route to tracks and MIDI outputs**. Layer destinations are desktop preferences. A saved output ID still requires local approval and a connection each time.
 4. Click **Disconnect** before shutting down. Closing an input releases that source. Closing an output removes it from input routes. Reconnect and reselect it to resume. Switching projects closes all ports and clears input history. Connections, routes and incoming events leave project text, revision and undo history unchanged.
 
 Monitoring and output-only routes do not open audio. A note targeting an internal track can open the audio device. There is no arrangement playback to MIDI ports.

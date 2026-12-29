@@ -26,6 +26,7 @@ async function checkPianoKeyMaps(client: VeltoClient) {
 async function checkKeymaps(client: VeltoClient) {
   const preset = {
     schema: 1, id: "custom", version: 1, name: "Custom",
+    mouse: [{ id: "insert", key: "left", command: "note.create_at_pointer", when: "mouseTarget == empty_roll" }],
     keys: [{ id: "inspect", key: "Ctrl+K Ctrl+I", command: "user.uninstalled", when: "" }],
   } as const;
   const plan = await client.getKeymaps({ preset, keep_switches: false, flatten: true });
@@ -41,7 +42,15 @@ async function checkKeymaps(client: VeltoClient) {
   if (settings_version !== null) {
     const saved = await client.setKeymap(settings_version, { action: "save", preset });
     const cleared = await client.setKeymap(saved.settings_version, { action: "replace", keys: [] });
-    await client.setKeymap(cleared.settings_version, { action: "reset", binding: "inspect" });
+    const reset = await client.setKeymap(cleared.settings_version, { action: "reset", binding: "inspect" });
+    const apply = await client.setKeymap(reset.settings_version, { action: "switch", id: preset.id, scope: "mouse" });
+    const mouse = plan.mouse_preview.keys.filter(b => !plan.mouse_unavailable.includes(b.id));
+    const edit = await client.setKeymap(apply.settings_version, { action: "replace_mouse", mouse });
+    await client.setKeymap(edit.settings_version, { action: "reset", scope: "mouse", binding: "insert" });
+    // @ts-expect-error Mouse edits require an explicit list, including when clearing it.
+    await client.setKeymap(edit.settings_version, { action: "replace_mouse" });
+    // @ts-expect-error An unrecognized scope must not select both devices.
+    await client.setKeymap(edit.settings_version, { action: "switch", id: edit.active_mouse, scope: "all" });
   }
   // @ts-expect-error A preview selects either a stored ID or an inline preset.
   await client.getKeymaps({ id: "custom", preset });

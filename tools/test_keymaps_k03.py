@@ -71,6 +71,7 @@ class KeymapTests(unittest.TestCase):
             with self.subTest(preset=preset_id):
                 preset = load_preset(preset_id)
                 rows = preset.pop("keys")
+                self.assertTrue(preset.pop("mouse"))
                 self.assertEqual(preset, {
                     "schema": 1, "id": preset_id, "name": name, "version": 1,
                     "platform": "Windows", "reference": reference,
