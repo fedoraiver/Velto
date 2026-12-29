@@ -204,7 +204,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `list_plugin_hosts` | 无 | 查看 [VST2、VST3 和 CLAP 工作进程](plugin-host.zh.md)、各格式的可用性及 `format_diagnostics`、启动状态、以帧计的延迟、`error_kind` 及各实例的[手势历史支持情况](plugin-history.zh.md)（`state_history`）、`can_save_state` 和 `state_version`。 |
 | `control_plugin_host` | `revision`、`instance`、`action` | 仅限本机 GUI 或 CLI。用 `start` 启动（可选 `isolated: true`）、`stop` 停止（可选 `generation` 核对代次），或用 `restart` 加上故障代次 `generation` 重新启动。只有经验证的桌面可免去启动时的本机确认。若 VST2、VST3 或 CLAP 实例报告 `can_save_state: true`，可用 `save_state` 并传入当前 `generation`。新增或更改快照只记一步撤销。 |
 | `control_plugin_editor` | `revision, instance, generation, action` | 仅限本机 GUI 或 CLI。对已运行宿主的[原生窗口](plugin-history.zh.md)请求 `open`、`focus` 或 `close`。查看 `editor_supported` 确认是否支持 VST2、VST3 或[嵌入式 CLAP Win32 视图](plugin-host.zh.md)。经验证的桌面打开窗口时不弹 Velto 确认框。启用 VST3 的 `enable_auto_save` 仍需本机确认。仅在 `can_auto_save: true` 时可启用。失焦或从 Velto 关闭时检测到的变化合为一步撤销。用 `disable_auto_save` 取消请求或关闭自动保存。 |
-| `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, format?, class_id?, fingerprint?, bypassed?, preset?` | [添加、放置、移动、复制、替换、删除、旁通设备或调用预设](plugin-history.zh.md)。对旧工程可传入 `action: "annotate"` 和 `instance` 补全显示注释。目录中须有与固定指纹唯一匹配的条目。重复提交相同注释不会改写文本。每个事务仅包含一项设备编辑。 |
+| `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, format?, class_id?, fingerprint?, bypassed?, preset?` | [添加、放置、移动、复制、替换、删除、旁通设备或调用预设](plugin-history.zh.md)。对旧工程可传入 `action: "annotate"` 和 `instance` 补全显示注释。目录中须有与固定指纹匹配且无歧义的条目。重复提交相同注释不会改写文本。每个事务仅包含一项设备编辑。 |
 | `set_instrument_parts` | `revision, instance, parts` | 替换一个共享乐器的声部映射及返回发送。传入空列表解除全部声部关联。 |
 | `list_audio_devices` | 无 | 扫描设备 ID、默认采样率和支持的格式 |
 | `configure_audio` | `settings` | 替换本地偏好 `settings.audio`。更改会停止活动的流 |

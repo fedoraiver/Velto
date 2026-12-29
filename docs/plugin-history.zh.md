@@ -8,7 +8,7 @@
 
 选择轨道，打开**检查器 → 插件设备 → 添加插件**。可以选择**设置 → 插件**中已查找到的处理器，选择格式并输入对应的处理器 ID 创建离线占位设备，或放置已知处理器类的现有状态。打开列表不会启动查找、扫描模块、加载代码或打开编辑器。只有运行中的宿主才会为其实例设置 `load_authorized`。
 
-使用[启动脚本](guide.zh.md)或 `velto-engine --desktop`，由引擎启动桌面端并验证其身份。直接在这个桌面端[查找插件或扫描插件工厂](plugin-discovery.zh.md)、[启动或重启实时宿主](plugin-host.zh.md)、打开原生编辑器时，Velto 不会弹出确认框。Windows 或插件厂商仍可能要求授权。工厂扫描和实时宿主会以你的 Windows 账户权限运行插件代码。使用插件离线导出仍需单独授权。
+使用[启动脚本](guide.zh.md)或 `velto-engine --desktop`，由引擎启动桌面端并验证其身份。直接在这个桌面端[查找插件或执行原生扫描](plugin-discovery.zh.md)、[启动或重启实时宿主](plugin-host.zh.md)、打开原生编辑器时，Velto 不会弹出确认框。Windows 或插件厂商仍可能要求授权。原生扫描和实时宿主会以你的 Windows 账户权限运行插件代码。使用插件离线导出仍需单独授权。
 
 下面的顶层命令将实例 `fx` 放在轨道 `keys` 的插入位 `input` 上。请在该轨道内声明 `insert input 0`。最后两个字段分别是模块 SHA-256 指纹（`-` 表示未固定）和 `on` 或 `bypass`。可另用同一实例 ID 的 `plugin_state` 引用状态流。新设备在首次保存快照前没有状态格式版本。
 
@@ -26,7 +26,7 @@ plugin_device fx keys input vst3 0123456789ABCDEF0123456789ABCDEF - on
 - 对于 VST2，传入 `"format":"vst2"`，将扫描得到的 `cid` 填入 `class_id`。Velto 接受除 `00000000` 之外的 8 位十六进制数，并将小写字母规范为大写。例如，`plugin_device fx keys input vst2 ABCD0001 - on` 未固定模块，托管时需另行提供匹配的 DLL 指纹。其 `plugin_id` 为 `vst2_ABCD0001`。即使尚未放置，`vst2_` 状态也必须使用有效 ID、版本 1 和单路组件数据流，不能包含控制器数据流。VST3 适配器不能绑定该状态。
 - `move` 接收目标轨道或从零开始的插入位序号，计数包括所有插入位。省略序号时移到末尾。已有侧链会随设备移动，即使目标轨道已有同名插入位也能保留关联。若产生路由环，整次编辑失败。执行 `delete` 前请先断开传入的侧链。删除设备或跨轨移动前还需断开辅助输出发送。在原轨道内调整顺序会保留这些取出点。
 - `copy` 共享不可变的状态字节，包括未知格式。`replace` 保留插入位和路由，用指定的类创建新实例。执行 `add`、`copy` 或 `replace` 时，可传入全新的 `new_instance`，也可从返回结果读取自动生成的 `instance_id`。副本和替换后的实例都不会继承绑定。
-- `add`、`place`、`copy` 和 `replace` 可在固定了指纹的设备声明正上方写入 `// velto-plugin` 注释。目录中的格式、类和指纹须明确匹配。注释同时记录实例、身份、名称、厂商和用途，只供显示。给旧设备补注释时，请替换示例中的版本与实例并发送 `{"op":"edit_plugin_device","revision":42,"action":"annotate","instance":"fx"}`。没有匹配项时返回 `invalid`。重复补入相同注释不会改变历史。浏览工程不会生成注释。
+- `add`、`place`、`copy` 和 `replace` 可在固定了指纹的设备声明正上方写入 `// velto-plugin` 注释。目录中的格式、类和指纹须明确匹配。注释同时记录实例、身份、名称、厂商和用途，只供显示。给已固定指纹的旧设备补注释时，请替换示例中的版本与实例并发送 `{"op":"edit_plugin_device","revision":42,"action":"annotate","instance":"fx"}`。没有匹配项时返回 `invalid`。重复补入相同注释不会改变历史。浏览工程不会生成注释。
 - `bypass` 接收布尔值 `bypassed`。**状态预设**列出快照哈希。保护快照后，即使无人使用也可保留。使用操作 `preset`，在 `preset` 字段传入资源 ID，即可调用已保存的状态流。已有状态的设备要求插件 ID 和状态格式版本均匹配。`add` 和 `replace` 使用初始快照时，插件 ID 须与类匹配。
 - 每次写入使用最新 `revision`，每次变更进入共享撤销历史。单个 `edit_plugin_device` 也可在事务中预览或提交。脚本读取 `ctx.project.plugin_devices` 需要 `project.read` 和 `plugins.read`。调用 `tx.edit_plugin_device(action, **fields)` 需要 `project.write` 和 `plugins.write`。参数写入请单独提交事务。
 
