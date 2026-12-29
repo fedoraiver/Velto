@@ -15,7 +15,7 @@ Copy-Item -LiteralPath .\examples\fl-studio\FL-Studio.velto -Destination $demo
 .\tools\Start-Velto.ps1 -Project "$demo\FL-Studio.velto" -Port 47352 -Settings "$demo\settings.json"
 ```
 
-对该副本调用 `list_plugin_devices`。应看到一个设备 `fl_placeholder`，位于 `keys` 的 `position: 0`，且 `bypassed: true`、`load_authorized: false`，以及 `parts` 下的三条记录。宿主加载兼容乐器后，设备所在轨道接收主立体声输出。另外两条轨道各有独立返回，`part_bass` 来自 `wrapper:1`，`part_lead` 来自 `wrapper:2`。示例没有片段或音符，因此保持无声。
+保持启动终端打开。在第二个终端切换到仓库根目录，用相同端口执行 CLI 命令。对该副本调用 `list_plugin_devices`。应看到一个设备 `fl_placeholder`，位于 `keys` 的 `position: 0`，且 `bypassed: true`、`load_authorized: false`，以及 `parts` 下的三条记录。宿主加载兼容乐器后，设备所在轨道接收主立体声输出。另外两条轨道各有独立返回，`part_bass` 来自 `wrapper:1`，`part_lead` 来自 `wrapper:2`。示例没有片段或音符，因此保持无声。
 
 ## 在 Windows x64 上安装和授权
 
@@ -26,7 +26,9 @@ Steinberg 的 FAQ 说明了 VST3 SDK 的 MIT 条款，以及独立的旧版 VST2
 
 ## 在真正的首插槽 VST3 设备上重建分轨映射
 
-在**检查器 → 插件设备 → 乐器声部**中编辑各声部的名称、轨道、MIDI 通道和 OUT。选择**应用声部**可一次提交映射和发送。要解除示例中的关联，请选**清空声部**，再确认移除所有声部。在三条可用的 MIDI 轨道上新建映射时，可用 **FLEX · Sytrus · Harmor 模板**填写草稿。实际乐器仍需在 FL Studio 中选择。各声部所在轨道显示共享实例及各自的返回，所有声部共用一个原生编辑器。
+外层 VST3 必须提供事件输入，且**音频输入总线数为零**。设备所在轨道必须是源轨道，不能接收其他轨道的发送或输出。选用包装器前请先确认这两项条件。
+
+选中设备所在轨道，打开**检查器 → 插件设备 → 乐器声部**，编辑各声部的名称和 MIDI 通道。设备所在轨道固定使用 OUT 1。只有次级声部可以更改轨道和 OUT。选择**应用声部**可一次提交映射和发送。要解除示例中的关联，请选**清空声部**，再确认**移除所有声部**。在三条可用的 MIDI 轨道上新建映射时，可用 **FLEX · Sytrus · Harmor 模板**填写草稿。实际乐器仍需在 FL Studio 中选择。各声部所在轨道显示共享实例及各自的返回，所有声部共用一个原生编辑器。更改已连接的总线后，受影响的宿主组会停止。需重新批准启动才能使用新布局。
 
 每次写入都使用 `list_plugin_devices` 返回的当前 `revision`。在示例副本上，先调用 `set_instrument_parts`，将 `instance` 设为 `fl_placeholder`，将 `parts` 设为 `[]`。这会解除分轨映射并移除其管理的返回发送，随后才可替换插槽内的设备。
 
@@ -72,6 +74,6 @@ FL Studio VSTi Multi 内部最多提供 16 对立体声输出。外层 PatchWork
 
 1. 批准启动后，反复调用 `list_plugin_hosts` 直到 `busy` 为 false。检查运行中的实例及其 `audio_outputs`，确认主输出和两条辅助总线均可用。如启动或总线协商失败，检查报错并停止本次验证。离线映射仍可用于检查布局。
 2. 逐一检查各声部。依次从 `keys`、`bass`、`lead` 各发送一个短音符。在 FL Studio 内确认每个音符只触发预期的乐器和混音器插入轨。更改 Channel Rack 的次序或路由后重新核对。
-3. 如果包装器能在 Velto 中运行，在 FL Studio 内逐个触发乐器，从插入轨电平表沿包装器输出检查到指定的 Velto 轨道电平表。测试输出 2 和 3 时，确认 `keys` 电平表无信号。将负责接收的 Velto 轨道静音，确认该信号从 Velto 主输出消失。如果仍有信号，重新检查 FL Master 发送和包装器输出映射。
+3. 如果包装器能在 Velto 中运行，请先在 Velto 中开始播放，检查期间保持播放，必要时可循环播放选区。播放、实时输入和效果尾音都结束后，混音器可能静音。在 FL Studio 内逐个触发乐器，从插入轨电平表沿包装器输出检查到指定的 Velto 轨道电平表。测试输出 2 和 3 时，确认 `keys` 电平表无信号。将负责接收的 Velto 轨道静音，确认该信号从 Velto 主输出消失。如果仍有信号，重新检查 FL Master 发送和包装器输出映射。
 
 以上是供用户在本地执行的验证步骤。随附示例的检查覆盖工程文本和路由声明，真实插件运行和参数访问尚未验证。

@@ -15,7 +15,7 @@ Copy-Item -LiteralPath .\examples\fl-studio\FL-Studio.velto -Destination $demo
 .\tools\Start-Velto.ps1 -Project "$demo\FL-Studio.velto" -Port 47352 -Settings "$demo\settings.json"
 ```
 
-On that copy, call `list_plugin_devices`. Expect one device, `fl_placeholder`, on `keys` at `position: 0`, with `bypassed: true` and `load_authorized: false`, and three entries under `parts`. The owner track carries the main stereo output when a compatible instrument is hosted. The other two tracks have their own returns, `part_bass` from `wrapper:1` and `part_lead` from `wrapper:2`. The example has no clips or notes and is silent.
+Keep the launch terminal open. Run CLI commands in a second terminal from the repository root, using the same port. Call `list_plugin_devices` on the copy. Expect one device, `fl_placeholder`, on `keys` at `position: 0`, with `bypassed: true` and `load_authorized: false`, and three entries under `parts`. The owner track carries the main stereo output when a compatible instrument is hosted. The other two tracks have their own returns, `part_bass` from `wrapper:1` and `part_lead` from `wrapper:2`. The example has no clips or notes and is silent.
 
 ## Install and license on Windows x64
 
@@ -26,7 +26,9 @@ Steinberg's FAQ describes the MIT terms for the VST3 SDK and the separate legacy
 
 ## Rebuild the part map on a real first-slot VST3
 
-In **Inspector → Plug-in devices → Instrument parts**, edit each name, track, MIDI channel and OUT. **Apply parts** commits the map and its sends together. To detach the example, choose **Clear parts** and confirm **Remove all parts**. For a new map on three available MIDI tracks, the **FLEX · Sytrus · Harmor template** fills in a draft. You still choose the actual instruments in FL Studio. Each part track shows the shared instance and its own return. All parts use the same native editor.
+The outer VST3 must expose an event input and **zero audio input buses**. Use a source track with no incoming sends or track outputs as the owner. Check both conditions before relying on a particular wrapper.
+
+Select the owner track and open **Inspector → Plug-in devices → Instrument parts**. Edit each name and MIDI channel. The owner stays on OUT 1. Only secondary parts let you change the track and OUT. **Apply parts** commits the map and its sends together. To detach the example, choose **Clear parts** and confirm **Remove all parts**. For a new map on three available MIDI tracks, the **FLEX · Sytrus · Harmor template** fills in a draft. You still choose the actual instruments in FL Studio. Each part track shows the shared instance and its own return. All parts use the same native editor. Changing the connected buses retires the affected group. Approve a new launch to use the new layout.
 
 Use the current `revision` from `list_plugin_devices` for each write. On a copy of the example, first call `set_instrument_parts` with `instance` set to `fl_placeholder` and `parts` set to `[]`. This detaches the map and removes its managed returns, so the slot can be replaced.
 
@@ -72,6 +74,6 @@ FL Studio VSTi Multi offers up to 16 stereo outputs internally. The outer PatchW
 
 1. After an approved launch, poll `list_plugin_hosts` until `busy` is false. Check the running instance and `audio_outputs` for the main and both auxiliary buses. If launch or negotiation fails, check the error and stop there. The offline map is still useful for inspecting the layout.
 2. Check the parts one at a time. Send one short note from `keys`, then `bass`, then `lead`. In FL Studio, check that each note triggers only the intended instrument and Mixer insert. Repeat this check after changing the Channel Rack order or routing.
-3. To check Velto's audio returns if the wrapper runs, trigger each instrument individually inside FL Studio and follow its signal from the insert meter to the wrapper and the assigned Velto track meter. For outputs 2 and 3, check that the `keys` meter stays idle. Mute the receiving Velto track and check that its signal disappears from the Velto master. If it persists, check the FL Master sends and the wrapper output mapping again.
+3. If the wrapper runs, start playback in Velto and keep it running during this check. Loop the range if needed. Once playback, live input and effect tails stop, the mixer can go silent. Trigger each instrument individually inside FL Studio and follow its signal from the insert meter to the wrapper and the assigned Velto track meter. For outputs 2 and 3, check that the `keys` meter stays idle. Mute the receiving Velto track and check that its signal disappears from the Velto master. If it persists, check the FL Master sends and the wrapper output mapping again.
 
 These are local verification steps. The shipped example's checks cover the text and routing declarations, and real plug-in operation and parameter access remain unverified.
