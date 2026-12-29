@@ -1035,21 +1035,25 @@ mod tests {
     }
 
     #[test]
-    fn inspector_stops_the_displayed_generation_including_failed_groups() {
+    fn stop_group_hides_the_generation_and_rejects_clicks_across_restarts() {
         let ctx = Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.);
         let mut manager = placed(&ctx);
         let mut reply = status();
         reply["result"]["hosts"] = json!([{"generation":7,"track":"keys",
             "instances":[{"instance":"fx","editor_open":false}]}]);
         manager.receive("list_plugin_hosts", &reply);
         assert!(find(&ctx, &mut manager, "Start chain…").is_none());
-        let pos = find(&ctx, &mut manager, "Stop group · #7").unwrap();
+        let label = "Stop group";
+        let pos = find(&ctx, &mut manager, label).unwrap();
         assert!(frame(&ctx, &mut manager, pointer(pos, true)).1.is_none());
         reply["result"]["hosts"][0]["generation"] = 8.into();
         manager.receive("list_plugin_hosts", &reply);
-        assert!(frame(&ctx, &mut manager, pointer(pos, false)).1.is_none());
+        let (view, request) = frame(&ctx, &mut manager, pointer(pos, false));
+        assert_eq!(locate(&view, label), Some(pos));
+        assert_eq!(request, None);
         assert_eq!(
-            click_label(&ctx, &mut manager, "Stop group · #8"),
+            click_label(&ctx, &mut manager, label),
             Some(
                 json!({"op":"control_plugin_host","revision":42,"action":"stop","instance":"fx","generation":8})
             )
@@ -1062,14 +1066,14 @@ mod tests {
         manager.receive("list_plugin_hosts", &reply);
         assert!(find(&ctx, &mut manager, "Host failed · Silence").is_some());
         assert_eq!(
-            click_label(&ctx, &mut manager, "Stop group · #9"),
+            click_label(&ctx, &mut manager, label),
             Some(
                 json!({"op":"control_plugin_host","revision":42,"action":"stop","instance":"fx","generation":9})
             )
         );
         reply["result"]["revision"] = 41.into();
         manager.receive("list_plugin_hosts", &reply);
-        assert!(find(&ctx, &mut manager, "Stop group · #9").is_none());
+        assert!(find(&ctx, &mut manager, label).is_none());
     }
 
     #[test]
@@ -1172,7 +1176,7 @@ mod tests {
         );
         assert!(find(&ctx, &mut manager, "Start chain…").is_none());
         assert_eq!(
-            click_label(&ctx, &mut manager, "Stop group · #7"),
+            click_label(&ctx, &mut manager, "Stop group"),
             Some(
                 json!({"op":"control_plugin_host","action":"stop","revision":42,"instance":"fx","generation":7})
             )

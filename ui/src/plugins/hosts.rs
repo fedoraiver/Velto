@@ -179,7 +179,7 @@ impl Hosts {
                             ui.weak(format!("{}  {inputs} / {outputs}", t("Stereo inputs / outputs")));
                         }
                     }
-                    ui.small_button(format!("{} · #{generation}", t("Stop group")))
+                    ui.small_button(t("Stop group"))
                         .on_hover_text(t("Stop all instances in this host group."))
                         .clicked()
                         .then(|| {
