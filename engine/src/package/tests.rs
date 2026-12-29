@@ -1,0 +1,286 @@
+//! Inert project text, resource blocks and opaque marker bytes only.
+use super::*;
+use crate::plugin_state::resources::Resource;
+use serde_json::json;
+use tempfile::tempdir;
+
+const TEXT: &str = "velto 1 id packaged\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 4\ntrack t \"T\"\nend\nfinish\n";
+
+fn member(path: &str, bytes: u64) -> Member {
+    Member {
+        path: path.into(),
+        bytes,
+    }
+}
+
+fn header(files: Vec<Member>) -> Header {
+    Header {
+        version: VERSION,
+        media_mode: "copy".into(),
+        files,
+    }
+}
+
+fn raw(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let header = header(
+        files
+            .iter()
+            .map(|(path, data)| member(path, data.len() as u64))
+            .collect(),
+    );
+    let mut package = prefix(&serde_json::to_vec(&header).unwrap()).unwrap();
+    let mut hash = Sha256::new_with_prefix(&package);
+    for (_, bytes) in files {
+        package.extend_from_slice(bytes);
+        hash.update(Sha256::digest(bytes));
+    }
+    package.extend(hash.finalize());
+    package
+}
+
+#[test]
+fn copy_round_trip_selects_only_current_and_retained_content() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let resources = root.join(RESOURCES);
+    fs::create_dir(&resources).unwrap();
+    fs::create_dir(root.join("Media")).unwrap();
+    let block = b"pattern riff 1\nend\n";
+    let live = b"opaque";
+    for data in [block.as_slice(), live.as_slice(), b"unowned"] {
+        fs::write(
+            resources.join(format!("{:x}.blob", Sha256::digest(data))),
+            data,
+        )
+        .unwrap();
+    }
+    let text = format!(
+        "\u{feff}{}",
+        TEXT.replace(
+            "track t",
+            &format!(
+                "media m \"Media/take.wav\" 3\nplugin_state fx missing 1 {}\ntrack t",
+                Resource::of(live).unwrap()
+            )
+        )
+        .replace('\n', "\r\n")
+    );
+    fs::write(root.join(PROJECT), &text).unwrap();
+    fs::write(root.join("Media/take.wav"), b"first").unwrap();
+    fs::write(root.join("Media/old.aif"), b"second").unwrap();
+    let owner = format!("{:x}", Sha256::digest(b"project:packaged"));
+    let manifest = json!({"format":2,"owner":owner,"entries":{
+        "pattern:riff":{"protected":true,"versions":[
+            {"kind":"pattern","block":Resource::of(block).unwrap(),"beats":4}
+        ]},
+        "media:removed":{"protected":false,"versions":[
+            {"kind":"media","path":"Media/old.aif","attributes":"2"}
+        ]}
+    }});
+    let pool = format!("{RESOURCES}/pool-{owner}.json");
+    fs::write(root.join(&pool), manifest.to_string()).unwrap();
+    let other = format!("{RESOURCES}/pool-{}.json", "1".repeat(64));
+    for path in [
+        "copy.velto-backup",
+        "Media/private.wav",
+        "settings.json",
+        &other,
+    ] {
+        fs::write(root.join(path), b"private").unwrap();
+    }
+    let package = root.join("move.veltopack");
+    let sent = write_indexed(root, &mut fs::File::create_new(&package).unwrap(), "copy").unwrap();
+    let moved = tempdir().unwrap();
+    let (mode, received) = unpack_indexed(&package, moved.path()).unwrap();
+    assert_eq!(mode, "copy");
+    assert_eq!(sent, received);
+    assert_eq!(sent.len(), 6);
+    assert_eq!(
+        fs::read_to_string(moved.path().join(PROJECT)).unwrap(),
+        text
+    );
+    assert_eq!(
+        fs::read(moved.path().join("Media/old.aif")).unwrap(),
+        b"second"
+    );
+    assert_eq!(
+        fs::read(moved.path().join("Media/take.wav")).unwrap(),
+        b"first"
+    );
+    assert_eq!(
+        fs::read_to_string(moved.path().join(pool)).unwrap(),
+        manifest.to_string()
+    );
+    for (path, hash) in sent {
+        let bytes = fs::read(moved.path().join(path)).unwrap();
+        assert_eq!(Sha256::digest(bytes)[..], hash);
+    }
+    assert_eq!(
+        fs::read_dir(moved.path().join(RESOURCES)).unwrap().count(),
+        3
+    );
+    assert!(!moved.path().join("Media/private.wav").exists());
+    assert!(!moved.path().join("settings.json").exists());
+    assert!(!moved.path().join("copy.velto-backup").exists());
+}
+
+#[test]
+fn link_description_is_inert_and_does_not_embed_media() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let original = root.join("external.wav");
+    let marker = b"private original";
+    fs::write(&original, marker).unwrap();
+    fs::create_dir(root.join("Media")).unwrap();
+    let path = "Media/0001-item.wav";
+    let link = root.join(path);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&original, &link).unwrap();
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_file(&original, &link) {
+        // A Windows test runner need not have SeCreateSymbolicLinkPrivilege.
+        assert!(e.raw_os_error() == Some(1314) || e.kind() == io::ErrorKind::PermissionDenied);
+        fs::hard_link(&original, &link).unwrap();
+    }
+    let text = TEXT.replace("track t", &format!("media m \"{path}\" 1\ntrack t"));
+    fs::write(root.join(PROJECT), text).unwrap();
+    let descriptor = json!({"version":1,"files":[{
+        "source":original,"path":path,"bytes":marker.len(),
+        "fingerprint":format!("{:x}", Sha256::digest(marker))
+    }]})
+    .to_string();
+    fs::write(root.join(LINKS), &descriptor).unwrap();
+    assert!(write(root, &mut tempfile::tempfile().unwrap(), "copy").is_err());
+    let package = root.join("link.veltopack");
+    write(
+        root,
+        &mut fs::File::create_new(&package).unwrap(),
+        "symlink",
+    )
+    .unwrap();
+    let bytes = fs::read(&package).unwrap();
+    assert!(!bytes.windows(marker.len()).any(|w| w == marker));
+    let target = tempdir().unwrap();
+    assert_eq!(unpack(&package, target.path()).unwrap(), "symlink");
+    assert_eq!(
+        fs::read_to_string(target.path().join(LINKS)).unwrap(),
+        descriptor
+    );
+    assert_eq!(
+        fs::read_dir(target.path().join("Media")).unwrap().count(),
+        0
+    );
+    assert_eq!(fs::read(original).unwrap(), marker);
+}
+
+#[test]
+fn rejects_unsafe_names_duplicates_and_unreachable_entries_even_with_valid_digest() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("bad.veltopack");
+    let root = dir.path().join("empty");
+    fs::create_dir(&root).unwrap();
+    for name in [
+        "../escape.wav",
+        "/escape.wav",
+        r"C:\escape.wav",
+        r"\\server\share\file.wav",
+        "Media/../../escape.wav",
+        r"Media/..\escape.wav",
+        "Media//file.wav",
+        "Media/COM1.wav",
+        "Media/aux .wav",
+        "Media/file:name.wav",
+        "Media/a\0.wav",
+        "Media/unused.wav",
+        "Media/not-media.exe",
+        ".velto-resources/not-a-hash.blob",
+        PROJECT,
+        LINKS,
+        "backup.meta",
+    ] {
+        fs::write(
+            &input,
+            raw(&[(name, b"outside"), (PROJECT, TEXT.as_bytes())]),
+        )
+        .unwrap();
+        assert!(unpack(&input, &root).is_err(), "{name:?}");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        assert!(!dir.path().join("escape.wav").exists());
+    }
+    let duplicate = header(vec![
+        member("Media/A.wav", 1),
+        member("Media/a.WAV", 1),
+        member(PROJECT, 1),
+    ]);
+    assert!(duplicate.validate().is_err());
+}
+
+#[test]
+fn rejects_bad_lengths_corruption_trailing_data_and_nonempty_workspace() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("bad.veltopack");
+    let workspace = tempdir().unwrap();
+    let valid = raw(&[(PROJECT, TEXT.as_bytes())]);
+    let mut huge = valid.clone();
+    huge[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+    let mut corrupt = valid.clone();
+    corrupt[valid.len() - 33] ^= 1;
+    let mut version = header(vec![member(PROJECT, 0)]);
+    version.version += 1;
+    let mut wrong_version = prefix(&serde_json::to_vec(&version).unwrap()).unwrap();
+    wrong_version.extend([0; 32]);
+    for package in [
+        vec![],
+        huge,
+        corrupt,
+        wrong_version,
+        valid[..valid.len() - 1].to_vec(),
+        [valid.as_slice(), b"x"].concat(),
+    ] {
+        fs::write(&input, package).unwrap();
+        assert!(unpack(&input, workspace.path()).is_err());
+        assert_eq!(fs::read_dir(workspace.path()).unwrap().count(), 0);
+    }
+    fs::write(&input, valid).unwrap();
+    let original = workspace.path().join(PROJECT);
+    fs::write(&original, b"keep").unwrap();
+    assert!(unpack(&input, workspace.path()).is_err());
+    assert_eq!(fs::read(&original).unwrap(), b"keep");
+}
+
+#[test]
+fn valid_container_checksum_cannot_substitute_a_missing_or_corrupt_blob() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("bad.veltopack");
+    let root = tempdir().unwrap();
+    let original = b"opaque";
+    let key = Resource::of(original).unwrap();
+    let text = TEXT.replace(
+        "finish",
+        &format!("plugin_state fx missing 1 {key}\nfinish"),
+    );
+    let blob = format!("{RESOURCES}/{:x}.blob", Sha256::digest(original));
+    for package in [
+        raw(&[(PROJECT, text.as_bytes())]),
+        raw(&[(&blob, b"forged"), (PROJECT, text.as_bytes())]),
+        raw(&[(&blob, original), (PROJECT, TEXT.as_bytes())]),
+    ] {
+        fs::write(&input, package).unwrap();
+        assert!(unpack(&input, root.path()).is_err());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn declared_sizes_are_bounded_before_any_allocation_or_extraction() {
+    assert!(header(vec![member(PROJECT, u64::MAX)]).validate().is_err());
+    let mut large = header(vec![member(PROJECT, 1)]);
+    for id in 0..5 {
+        large
+            .files
+            .push(member(&format!("Media/{id}.wav"), 256 * MIB));
+    }
+    assert!(large.validate().is_err());
+    let unknown = br#"{"version":1,"media_mode":"copy","files":[{"path":"project.velto","bytes":0,"symlink":"outside"}]}"#;
+    assert!(serde_json::from_slice::<Header>(unknown).is_err());
+}

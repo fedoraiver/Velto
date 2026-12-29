@@ -1,0 +1,170 @@
+//! Velto package v1. The magic and a little-endian u32 byte count precede a
+//! UTF-8 JSON header. Regular file bodies follow in header order, uncompressed.
+//! The trailer is SHA-256(prefix, header, SHA-256(body 1), ..., SHA-256(body n)).
+//! It detects corruption, never grants access to anything outside the package.
+mod files;
+mod inventory;
+#[cfg(test)]
+mod tests;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Read, Seek, Write},
+    path::{Path, PathBuf},
+};
+
+const MAGIC: &[u8; 8] = b"VELTOPK\0";
+const VERSION: u32 = 1;
+const MIB: u64 = 1024 * 1024;
+const MAX_HEADER: usize = 4 * MIB as usize;
+const MAX_FILES: usize = 16_384;
+const PROJECT: &str = "project.velto";
+const LINKS: &str = ".velto-links.json";
+const RESOURCES: &str = ".velto-resources";
+type Index = BTreeMap<PathBuf, [u8; 32]>;
+
+fn invalid(reason: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason.into())
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Header {
+    version: u32,
+    media_mode: String,
+    files: Vec<Member>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Member {
+    path: String,
+    bytes: u64,
+}
+
+fn prefix(header: &[u8]) -> io::Result<Vec<u8>> {
+    if header.len() > MAX_HEADER {
+        return Err(invalid("The package header exceeds 4 MiB."));
+    }
+    let mut bytes = Vec::with_capacity(12 + header.len());
+    bytes.extend(MAGIC);
+    bytes.extend((header.len() as u32).to_le_bytes());
+    bytes.extend(header);
+    Ok(bytes)
+}
+
+fn transfer(
+    input: &mut fs::File,
+    output: &mut fs::File,
+    mut bytes: u64,
+    buffer: &mut [u8],
+) -> io::Result<[u8; 32]> {
+    let mut hash = Sha256::new();
+    while bytes != 0 {
+        let count = bytes.min(buffer.len() as u64) as usize;
+        let chunk = &mut buffer[..count];
+        input.read_exact(chunk)?;
+        output.write_all(chunk)?;
+        hash.update(chunk);
+        bytes -= count as u64;
+    }
+    Ok(hash.finalize().into())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn write(root: &Path, output: &mut fs::File, media_mode: &str) -> Result<(), String> {
+    write_indexed(root, output, media_mode).map(|_| ())
+}
+
+/// Return the hashes of the bytes actually streamed, so the workspace can
+/// detect subsequent edits without reopening or unpacking the new package.
+pub(crate) fn write_indexed(
+    root: &Path,
+    output: &mut fs::File,
+    media_mode: &str,
+) -> Result<Index, String> {
+    encode(root, output, media_mode).map_err(|e| format!("Could not write Velto package. {e}"))
+}
+
+fn encode(root: &Path, output: &mut fs::File, mode: &str) -> io::Result<Index> {
+    if output.metadata()?.len() != 0 || output.stream_position()? != 0 {
+        return Err(invalid("Expected an empty package output file."));
+    }
+    let _root = files::directory(root)?;
+    let (header, expected) = inventory::select(root, mode)?;
+    header.validate()?;
+    let prefix = prefix(&serde_json::to_vec(&header)?)?;
+    output.write_all(&prefix)?;
+    let mut digest = Sha256::new_with_prefix(&prefix);
+    let mut index = Index::new();
+    let mut buffer = vec![0; 64 * 1024];
+    for member in &header.files {
+        let mut file = files::open(&root.join(&member.path))?;
+        let hash = transfer(&mut file, output, member.bytes, &mut buffer)?;
+        if file.read(&mut [0])? != 0 {
+            return Err(invalid("A package source changed during collection."));
+        }
+        digest.update(hash);
+        index.insert(PathBuf::from(&member.path), hash);
+    }
+    inventory::verify(&expected, &index)?;
+    output.write_all(&digest.finalize())?;
+    Ok(index)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn unpack(input: &Path, root: &Path) -> Result<String, String> {
+    unpack_indexed(input, root).map(|(mode, _)| mode)
+}
+
+pub(crate) fn unpack_indexed(input: &Path, root: &Path) -> Result<(String, Index), String> {
+    decode(input, root).map_err(|e| format!("Could not open Velto package. {e}"))
+}
+
+fn decode(input: &Path, root: &Path) -> io::Result<(String, Index)> {
+    let mut input = files::open(input)?;
+    let mut prefix = [0; 12];
+    input.read_exact(&mut prefix)?;
+    if &prefix[..8] != MAGIC {
+        return Err(invalid("Expected a Velto package."));
+    }
+    let size = u32::from_le_bytes(prefix[8..].try_into().unwrap()) as usize;
+    if size > MAX_HEADER {
+        return Err(invalid("The package header exceeds 4 MiB."));
+    }
+    let mut bytes = vec![0; size];
+    input.read_exact(&mut bytes)?;
+    let header: Header = serde_json::from_slice(&bytes)?;
+    let payload = header.validate()?;
+    if input.metadata()?.len() != 12 + size as u64 + payload + 32 {
+        return Err(invalid("The package length does not match its header."));
+    }
+    let mut digest = Sha256::new_with_prefix(prefix);
+    digest.update(&bytes);
+    let mut index = Index::new();
+    let mut buffer = vec![0; 64 * 1024];
+    let mut extraction = files::Extraction::start(root)?;
+    for member in &header.files {
+        let mut file = extraction.create(&member.path)?;
+        let hash = transfer(&mut input, &mut file, member.bytes, &mut buffer)?;
+        digest.update(hash);
+        index.insert(PathBuf::from(&member.path), hash);
+    }
+    let mut trailer = [0; 32];
+    input.read_exact(&mut trailer)?;
+    if input.read(&mut [0])? != 0 || digest.finalize()[..] != trailer {
+        return Err(invalid("The package integrity check failed."));
+    }
+    // A valid checksum alone cannot establish that an entry belongs to this
+    // project. Reject injected files, other owners' indices and missing blobs.
+    let (selected, expected) = inventory::select(root, &header.media_mode)?;
+    if selected.files != header.files {
+        return Err(invalid("The package contents do not match the project."));
+    }
+    inventory::verify(&expected, &index)?;
+    extraction.finish();
+    Ok((header.media_mode, index))
+}
