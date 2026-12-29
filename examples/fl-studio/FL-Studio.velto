@@ -1,0 +1,26 @@
+velto 1
+title "FL Studio Multi - Silent Routing Layout"
+tempo 120
+meter 4/4
+bars 4
+
+track keys "Keys - Main"
+    insert wrapper 0
+    send part_bass wrapper:1 bass 0
+    send part_lead wrapper:2 lead 0
+end
+
+track bass "Bass - Return 2"
+end
+
+track lead "Lead - Return 3"
+end
+
+// Synthetic class ID for an unauthorized, bypassed VST3 placeholder.
+plugin_device fl_placeholder keys wrapper vst3 F1030000000000000000000000000001 - bypass
+
+// MIDI channel, stereo output and FL Mixer insert are one-based.
+instrument_part keys fl_placeholder keys 1 1 "Keys" 1
+instrument_part bass fl_placeholder bass 2 2 "Bass" 2
+instrument_part lead fl_placeholder lead 3 3 "Lead" 3
+finish
