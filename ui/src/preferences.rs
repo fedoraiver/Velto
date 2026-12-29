@@ -415,6 +415,7 @@ impl Preferences {
     }
     pub(crate) fn sync_session(&mut self, id: Option<&str>, package: &Value) {
         self.sessions.sync(id);
+        self.sessions.package(package);
         self.collaboration.sync(id);
         self.packages.sync(package);
     }

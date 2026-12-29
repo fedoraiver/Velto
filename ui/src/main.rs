@@ -66,6 +66,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/zh-CN.json"),
             include_str!("../../assets/locales/sessions.zh-CN.json"),
             include_str!("../../assets/locales/collaboration.zh-CN.json"),
+            include_str!("../../assets/locales/managed-new.zh-CN.json"),
             include_str!("../../assets/locales/package-controls.zh-CN.json"),
             include_str!("../../assets/locales/theme.zh-CN.json"),
             include_str!("../../assets/locales/editor.zh-CN.json"),
@@ -489,6 +490,9 @@ impl Studio {
                     if let Some(ticket) = placement {
                         self.plugin_launches
                             .edited(ticket, self.doc.as_deref(), &reply);
+                    }
+                    if op == "new_from_template" {
+                        self.template_reply(&reply);
                     }
                     self.collection_reply(&op, &reply);
                     self.settings.session_response(&op, &reply);
