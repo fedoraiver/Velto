@@ -62,6 +62,66 @@ pub(super) struct Manifest {
     pub(super) entries: BTreeMap<String, Entry>,
 }
 
+/// A package freeze adds one media version. Keep the exact previous bytes
+/// until the workspace and the outer package have both been published.
+pub(crate) struct FreezeIndex {
+    manifest: Manifest,
+    previous: Option<Vec<u8>>,
+}
+
+impl super::Pool<'_> {
+    pub(crate) fn retain_freeze(
+        self,
+        source: &crate::model::media::Source,
+        verify: impl Fn() -> io::Result<()>,
+    ) -> io::Result<FreezeIndex> {
+        let mut manifest = self.archive;
+        let (Some(frames), Some(rate)) = (source.frames, source.sample_rate) else {
+            return Err(invalid("Missing freeze bounds."));
+        };
+        let id = format!("media:{}", source.id);
+        if !super::collect::relative(&source.path) || manifest.entries.contains_key(&id) {
+            return Err(invalid("Expected a new package media resource."));
+        }
+        // A collected instrument-only project may have no manifest yet.
+        manifest.portable = true;
+        manifest
+            .entries
+            .entry(id)
+            .or_default()
+            .select(&super::Content::Media {
+                path: source.path.clone(),
+                attributes: format!("frames {frames} {rate}"),
+            });
+        let previous = manifest.original.clone();
+        manifest.save(verify)?;
+        Ok(FreezeIndex { manifest, previous })
+    }
+}
+
+impl FreezeIndex {
+    pub(crate) fn stamp(&self) -> Option<[u8; 32]> {
+        self.manifest
+            .original
+            .as_ref()
+            .map(|bytes| Sha256::digest(bytes).into())
+    }
+
+    pub(crate) fn rollback(self) -> io::Result<()> {
+        let dir = self.manifest.store.directory(false)?;
+        let path = dir.join(self.manifest.name());
+        if let Some(previous) = self.previous {
+            let mut file = NamedTempFile::new_in(dir)?;
+            file.write_all(&previous)?;
+            file.as_file().sync_all()?;
+            reload::replace(file, &path, || self.manifest.verify(), |e| e)
+        } else {
+            self.manifest.verify()?;
+            fs::remove_file(path)
+        }
+    }
+}
+
 fn owner(path: &Path, project: &Project) -> String {
     // Templates and backup snapshots are independent even when several
     // documents in their directory carry the same persisted project ID.

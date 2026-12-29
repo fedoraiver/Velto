@@ -37,6 +37,15 @@ fn plain(path: &Path) -> io::Result<Metadata> {
     Ok(meta)
 }
 
+/// Verify the still-open output without opening the destination for reading.
+pub(crate) fn check_published(file: &File, path: &Path) -> io::Result<()> {
+    let canonical = path.canonicalize()?;
+    if !plain(path)?.is_file() || local(&canonical)? != local(&std::path::absolute(path)?)? {
+        return Err(denied());
+    }
+    check_handle(file, &canonical)
+}
+
 // Use ordinary absolute paths for the lexical check, including when the
 // engine opened a project via Windows canonicalization (verbatim prefix).
 fn local(path: &Path) -> io::Result<PathBuf> {

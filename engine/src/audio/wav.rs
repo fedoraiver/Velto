@@ -1,20 +1,50 @@
 //! Offline rendering uses absolute project time and never opens a device.
-use super::{BLOCK, Playback, Project, Status, export_format::FileSpec};
-use crate::model::{EXPORT_SAMPLE_RATES, ExportFormat, ExportJob, Routing};
+use super::{BLOCK, Playback, Project, Status, export_format::FileSpec, media::Loaded};
+use crate::model::{EXPORT_SAMPLE_RATES, ExportFormat, ExportJob, Routing, media::Source};
 use crate::plugins::host::{
     Hosts,
     offline::{self, Frozen},
 };
 use std::{
+    fs::File,
     io::{self, BufWriter, Write},
     path::Path,
+    sync::Arc,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use tempfile::NamedTempFile;
 
+/// A package job never opens its relative path. The session publishes the
+/// bytes alongside the replacement after rechecking the document and package.
+pub(crate) enum FreezeTarget {
+    Package(Vec<u8>),
+    File(File),
+}
+
+pub(crate) struct FreezeOutput {
+    pub target: FreezeTarget,
+    pub loaded: Arc<Loaded>,
+}
+
+pub(crate) type Output = Result<Option<FreezeOutput>, String>;
+
+pub(crate) fn freeze_source(job: &ExportJob) -> Option<Source> {
+    let selection = job.consolidation.as_ref()?;
+    selection.freeze_track.as_ref()?;
+    Some(Source {
+        id: selection.media_id.clone(),
+        path: selection.media_path.clone(),
+        duration_seconds: Some(job.frames as f64 / f64::from(job.sample_rate)),
+        frames: Some(job.frames),
+        sample_rate: Some(job.sample_rate),
+        line: 0,
+    })
+}
+
 #[derive(Default)]
 pub(crate) struct Progress {
     pub written: AtomicU64,
+    pub package_freeze: bool,
     closed: std::sync::Arc<AtomicBool>,
 }
 
@@ -86,7 +116,7 @@ pub(crate) fn write_file(
     job: &ExportJob,
     progress: &Progress,
     media: &super::media::Snapshot,
-) -> Result<(), String> {
+) -> Output {
     write_hosted(source, job, progress, media, None)
 }
 
@@ -96,13 +126,17 @@ pub(crate) fn write_hosted(
     progress: &Progress,
     media: &super::media::Snapshot,
     frozen: Option<&Frozen>,
-) -> Result<(), String> {
+) -> Output {
     let path = Path::new(&job.path);
-    if path.try_exists().map_err(|e| e.to_string())? {
-        return Err("The destination already exists. Choose a new file.".into());
-    }
-    let parent = path.parent().ok_or("Invalid export directory.")?;
-    let mut temp = NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    let mut temp = if progress.package_freeze {
+        None
+    } else {
+        if path.try_exists().map_err(|e| e.to_string())? {
+            return Err("The destination already exists. Choose a new file.".into());
+        }
+        let parent = path.parent().ok_or("Invalid export directory.")?;
+        Some(NamedTempFile::new_in(parent).map_err(|e| e.to_string())?)
+    };
     let (mut project, states) = crate::format::parse_with_states(source)?;
     let mut workers = Hosts::default();
     let mut hosted = None;
@@ -163,9 +197,23 @@ pub(crate) fn write_hosted(
     if let Some(hosted) = hosted {
         plan.graph.attach(hosted, &state, job.sample_rate.into());
     }
+    let freeze = freeze_source(job);
+    let mut bytes = Vec::new();
+    let output: &mut dyn Write = if freeze.is_some() {
+        let size = FileSpec::new(job.format, job.bit_depth, job.frames)?.file_bytes();
+        if size > crate::media::access::MAX_BYTES {
+            return Err("Frozen WAV exceeds the 256 MiB media preparation limit.".into());
+        }
+        bytes
+            .try_reserve_exact(size as usize)
+            .map_err(|e| e.to_string())?;
+        &mut bytes
+    } else {
+        temp.as_mut().ok_or("Expected a package freeze job.")?
+    };
     render_range(
         &mut plan,
-        &mut temp,
+        output,
         job.sample_rate,
         job.format,
         job.bit_depth,
@@ -174,12 +222,27 @@ pub(crate) fn write_hosted(
         &mut workers,
     )
     .map_err(|e| e.to_string())?;
-    temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    let loaded = if let Some(source) = freeze {
+        if let Some(temp) = &mut temp {
+            temp.write_all(&bytes).map_err(|e| e.to_string())?;
+        }
+        Some(Loaded::from_freeze(source, &bytes)?)
+    } else {
+        None
+    };
+    if let Some(temp) = &temp {
+        temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    }
     workers.verify_export(true)?;
     progress.begin_publication()?;
-    temp.persist_noclobber(path)
-        .map_err(|e| e.error.to_string())?;
-    Ok(())
+    let target = match temp {
+        Some(temp) => FreezeTarget::File(
+            temp.persist_noclobber(path)
+                .map_err(|e| e.error.to_string())?,
+        ),
+        None => FreezeTarget::Package(bytes),
+    };
+    Ok(loaded.map(|loaded| FreezeOutput { target, loaded }))
 }
 
 #[cfg(test)]

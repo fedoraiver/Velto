@@ -37,12 +37,7 @@ pattern p 1
 end
 finish"#;
 
-fn fake(
-    source: &str,
-    job: &ExportJob,
-    progress: &Progress,
-    _media: &Snapshot,
-) -> Result<(), String> {
+fn fake(source: &str, job: &ExportJob, progress: &Progress, _media: &Snapshot) -> wav::Output {
     assert_eq!(source, SOURCE);
     progress.written.store(7, Ordering::Relaxed);
     if job.path.ends_with("wait.wav") {
@@ -54,7 +49,8 @@ fn fake(
     if job.path.ends_with("fail.wav") {
         return Err("Simulated write failure".into());
     }
-    progress.begin_publication()
+    progress.begin_publication()?;
+    Ok(None)
 }
 
 fn fixture() -> (tempfile::TempDir, Session) {

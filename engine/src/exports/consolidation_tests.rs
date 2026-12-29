@@ -22,7 +22,7 @@ track bus "Bus"
 end
 finish"#;
 
-fn marker(source: &str, job: &ExportJob, progress: &Progress, _: &Snapshot) -> Result<(), String> {
+fn marker(source: &str, job: &ExportJob, progress: &Progress, _: &Snapshot) -> wav::Output {
     let selection = job.consolidation.as_ref().unwrap();
     let mut p = format::parse(source)?;
     crate::media::isolate_clips(
@@ -53,7 +53,7 @@ fn marker(source: &str, job: &ExportJob, progress: &Progress, _: &Snapshot) -> R
     if !job.path.ends_with("gone.wav") {
         fs::write(&job.path, "published marker").map_err(|e| e.to_string())?;
     }
-    Ok(())
+    Ok(None)
 }
 
 fn setup() -> (tempfile::TempDir, Session) {

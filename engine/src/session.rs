@@ -271,6 +271,7 @@ impl Session {
         self.recordings.clear();
         self.undo.clear();
         self.redo.clear();
+        self.media.discard_redo();
         self.doc.revision += 1;
         self.read_error = update.as_ref().err().cloned();
         match update {
@@ -376,21 +377,28 @@ impl Session {
         Ok(())
     }
     fn save(&mut self, text: String, change: Change) -> Outcome<()> {
-        self.save_with_take(text, change, None).map(|_| ())
+        self.save_with_publication(text, change, None, None)
+            .map(|_| ())
     }
 
-    fn save_with_take(
+    fn save_with_publication(
         &mut self,
         mut text: String,
         change: Change,
         recording: Option<&str>,
+        freeze: Option<&crate::audio::wav::FreezeOutput>,
     ) -> Outcome<Option<String>> {
         if text.starts_with('\u{feff}') {
             text.remove(0);
         }
         let (project, states) =
             format::parse_document(&text, &self.temporary_id).map_err(invalid)?;
-        self.check_package_media(&project)?;
+        if let Some(output) = freeze
+            && !project.media.iter().any(|s| output.loaded.matches(s))
+        {
+            return Err(invalid("The frozen media declaration changed."));
+        }
+        self.check_package_media_except(&project, freeze.map(|f| f.loaded.native.id.as_str()))?;
         if text == self.doc.source {
             return self.verify_source().map(|()| None);
         }
@@ -403,12 +411,17 @@ impl Session {
         }
         let prepared = self.prepare_plugin_change(&states, &change)?;
         self.verify_source()?;
-        let recording_version =
-            self.preserve_resources(Some((&project, &text, &states)), recording, || {
-                self.verify_resource_source()
-            })?;
         let mut touched = Vec::new();
         self.check_host_write(&change)?;
+        let pending = managed::PackageFreeze::stage(self, freeze)?;
+        let saved_package = pending.is_some();
+        let recording_version = if saved_package {
+            None
+        } else {
+            self.preserve_resources(Some((&project, &text, &states)), recording, || {
+                self.verify_resource_source()
+            })?
+        };
         let publication = self
             .hosts
             .restore_states(&project, &states, &mut touched)
@@ -425,6 +438,11 @@ impl Session {
                     io_error,
                 )
             });
+        let publication = if let Some(freeze) = pending {
+            freeze.finish(self, &text, publication)
+        } else {
+            publication
+        };
         if let Err((code, reason)) = publication {
             if !touched.is_empty() {
                 self.hosts
@@ -455,6 +473,7 @@ impl Session {
         match change {
             Change::Edit | Change::Device | Change::Plugin { .. } | Change::ReusePlugin { .. } => {
                 self.redo.clear();
+                self.media.discard_redo();
                 if self.doc.error.is_none() {
                     if self.undo.len() >= 20 {
                         self.undo.remove(0);
@@ -463,18 +482,23 @@ impl Session {
                 }
             }
             Change::Undo => {
+                self.media.undo_freezes(next.project.as_ref().unwrap());
                 self.undo.pop();
                 self.redo.push(previous);
             }
             Change::Redo => {
+                self.media.redo_freezes(next.project.as_ref().unwrap());
                 self.redo.pop();
                 self.undo.push(previous);
             }
         }
         self.doc.revision += 1;
         self.refresh();
+        if let Some(output) = freeze {
+            self.media.install(output.loaded.clone());
+        }
         self.install(next.project.unwrap());
-        self.package_dirty |= self.workspace.is_some();
+        self.package_dirty = self.workspace.is_some() && !saved_package;
         Ok(recording_version)
     }
     fn arrange(

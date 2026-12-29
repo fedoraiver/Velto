@@ -29,7 +29,7 @@ mod tests;
 struct Worker {
     id: u64,
     progress: Arc<Progress>,
-    handle: JoinHandle<Result<(), String>>,
+    handle: JoinHandle<wav::Output>,
 }
 
 pub(super) struct Queue {
@@ -38,7 +38,7 @@ pub(super) struct Queue {
     media: HashMap<u64, Arc<Snapshot>>,
     hosted: HashMap<u64, Arc<Frozen>>,
     active: Option<Worker>,
-    render: fn(&str, &ExportJob, &Progress, &Snapshot) -> Result<(), String>,
+    render: fn(&str, &ExportJob, &Progress, &Snapshot) -> wav::Output,
 }
 
 impl Default for Queue {
@@ -197,11 +197,22 @@ impl Session {
             if consolidation.is_some() {
                 output.source = Some(p.tracks[0].id.clone());
             }
-            let path = destination(
-                &self.output_base().to_string_lossy(),
-                &output.path,
-                batch.format,
-            )?;
+            let path = if let Some(workspace) = &self.workspace
+                && consolidation
+                    .as_ref()
+                    .is_some_and(|c| c.freeze_track.is_some())
+            {
+                workspace
+                    .check_freeze(&output.path, spec.file_bytes())
+                    .map_err(|e| ("conflict", e))?;
+                output.path
+            } else {
+                destination(
+                    &self.output_base().to_string_lossy(),
+                    &output.path,
+                    batch.format,
+                )?
+            };
             if !paths.insert(path_key(&path)) {
                 return Err(invalid("Each pending export needs a distinct path."));
             }
@@ -262,7 +273,12 @@ impl Session {
             });
         }
 
-        if jobs[0].consolidation.is_some() {
+        if let Some(selection) = &jobs[0].consolidation {
+            if selection.freeze_track.is_some() {
+                self.media
+                    .check_capacity(frames as usize)
+                    .map_err(invalid)?;
+            }
             self.preview_consolidation(&jobs[0])?;
         } else {
             let mut required = std::collections::BTreeSet::new();
@@ -428,7 +444,13 @@ impl Session {
         };
         let source = self.export.snapshots[&job.revision].clone();
         let media = self.export.media[&job.id].clone();
-        let progress = Arc::new(Progress::default());
+        let mut progress = Progress::default();
+        progress.package_freeze = self.workspace.is_some()
+            && job
+                .consolidation
+                .as_ref()
+                .is_some_and(|c| c.freeze_track.is_some());
+        let progress = Arc::new(progress);
         let control = progress.clone();
         let render = self.export.render;
         let frozen = self.export.hosted.get(&job.id).cloned();
@@ -481,24 +503,37 @@ impl Session {
                 .handle
                 .join()
                 .unwrap_or_else(|_| Err("The export worker stopped unexpectedly.".into()));
+            let mut freeze = None;
             if job.state == Cancelling {
                 job.state = Cancelled;
-            } else if let Err(error) = result {
-                job.state = Failed;
-                job.error = Some(error);
             } else {
-                job.written = job.frames;
-                job.state = Completed;
+                match result {
+                    Err(error) => {
+                        job.state = Failed;
+                        job.error = Some(error);
+                    }
+                    Ok(output) => {
+                        freeze = output;
+                        job.written = job.frames;
+                        job.state = Completed;
+                    }
+                }
             }
             if job.state == Completed && job.consolidation.is_some() {
                 let finished = job.clone();
-                let result = self.commit_consolidation(&finished);
+                let packaged = self.workspace.is_some();
+                let result = self.commit_consolidation(&finished, freeze.as_ref());
                 let job = &mut self.state.exports[index];
                 let selection = job.consolidation.as_mut().unwrap();
                 match result {
                     Ok((revision, uid)) => {
                         selection.committed_revision = Some(revision);
                         selection.clip_uid = Some(uid);
+                    }
+                    Err((_, error)) if packaged => {
+                        // No standalone file was published for this job.
+                        job.state = Failed;
+                        job.error = Some(error);
                     }
                     Err((_, error)) => selection.error = Some(error),
                 }

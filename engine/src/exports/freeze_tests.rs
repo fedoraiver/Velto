@@ -29,7 +29,7 @@ pattern solo 1
 end
 finish"#;
 
-fn marker(source: &str, job: &ExportJob, progress: &Progress, _: &Snapshot) -> Result<(), String> {
+fn marker(source: &str, job: &ExportJob, progress: &Progress, _: &Snapshot) -> wav::Output {
     let selection = job.consolidation.as_ref().unwrap();
     assert_eq!(selection.freeze_track.as_deref(), Some("keys"));
     assert_eq!(selection.clips, ["original:a", "keys:c"]);
@@ -58,10 +58,28 @@ fn marker(source: &str, job: &ExportJob, progress: &Progress, _: &Snapshot) -> R
         }
     }
     progress.begin_publication()?;
-    if !job.path.ends_with("gone.wav") {
-        fs::File::create_new(&job.path).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    let mut source = wav::freeze_source(job).unwrap();
+    let target = if progress.package_freeze {
+        assert_eq!(source.path, job.path);
+        wav::FreezeTarget::Package(b"mock freeze".to_vec())
+    } else {
+        if job.path.ends_with("gone.wav") {
+            return Ok(None);
+        }
+        let file = fs::File::create_new(&job.path).map_err(|e| e.to_string())?;
+        if job.path.ends_with("swapped.wav") {
+            fs::rename(&job.path, Path::new(&job.path).with_extension("marker")).unwrap();
+            fs::File::create_new(&job.path).unwrap();
+        }
+        if job.path.ends_with("mismatch.wav") {
+            source.id = "other".into();
+        }
+        wav::FreezeTarget::File(file)
+    };
+    Ok(Some(wav::FreezeOutput {
+        target,
+        loaded: crate::audio::media::Loaded::metadata(source, true),
+    }))
 }
 
 fn setup(text: &str) -> (tempfile::TempDir, Session) {
@@ -122,7 +140,9 @@ fn freeze_and_thaw_preserve_identities_resources_and_history() {
     assert_eq!(result.clip_uid.as_deref(), Some("keys:clip2"));
     let media = result.media_id.clone();
     let resource_id = format!("media:{media}");
-    assert!(!s.media.prepared(&media));
+    assert!(s.media.prepared(&media));
+    let generation = s.media.generation();
+    assert_eq!(generation, 1);
     let t = &s.project().unwrap().tracks[0];
     assert_eq!(t.clips.len(), 1);
     assert_eq!(t.clips[0].media.as_ref().unwrap().source, media);
@@ -168,10 +188,15 @@ fn freeze_and_thaw_preserve_identities_resources_and_history() {
     );
     run(&mut s, json!({"op":"undo"})).unwrap();
     assert_eq!(s.doc.source, before);
+    assert!(!s.media.prepared(&media));
+    assert_eq!(s.media.generation(), generation + 1);
     assert_eq!(resource(&s, &resource_id)["unused"], true);
     run(&mut s, json!({"op":"redo"})).unwrap();
     assert_eq!(s.doc.source, frozen);
+    assert!(s.media.prepared(&media));
+    assert_eq!(s.media.generation(), generation + 2);
     run(&mut s, json!({"op":"thaw_track","track":"keys"})).unwrap();
+    assert!(s.media.prepared(&media));
     let thawed = s.doc.source.clone();
     assert_eq!(s.undo.len(), 2);
     assert_eq!(
@@ -209,6 +234,282 @@ fn freeze_and_thaw_preserve_identities_resources_and_history() {
     run(&mut s, json!({"op":"redo"})).unwrap();
     assert_eq!(s.doc.source, thawed);
     assert!(dir.path().join("frozen.wav").is_file());
+}
+
+#[test]
+fn standalone_freeze_never_grants_a_file_or_directory_read() {
+    let (_dir, mut s) = setup(TRACKS);
+    assert!(run(&mut s, json!({"op":"freeze_track","track":"keys"})).is_err());
+    submit(&mut s, "fresh.wav").unwrap();
+    finish(&mut s);
+    let id = s.state.exports[0]
+        .consolidation
+        .as_ref()
+        .unwrap()
+        .media_id
+        .clone();
+    assert!(s.media.prepared(&id));
+    let load =
+        |id: &str, path: &str| json!({"op":"prepare_media","action":"load","id":id,"path":path});
+    assert_eq!(
+        run(&mut s, load("other", "offline.wav")).unwrap_err().0,
+        "denied"
+    );
+    run(
+        &mut s,
+        json!({"op":"prepare_media","action":"unload","id":id}),
+    )
+    .unwrap();
+    run(&mut s, json!({"op":"undo"})).unwrap();
+    run(&mut s, json!({"op":"redo"})).unwrap();
+    assert!(!s.media.prepared(&id));
+    assert_eq!(run(&mut s, load(&id, "fresh.wav")).unwrap_err().0, "denied");
+}
+
+#[test]
+fn replaced_or_mismatched_worker_output_cannot_commit() {
+    let (_dir, mut s) = setup(TRACKS);
+    let before = s.doc.source.clone();
+    for path in ["swapped.wav", "mismatch.wav"] {
+        submit(&mut s, path).unwrap();
+        finish(&mut s);
+        let job = s.state.exports.last().unwrap();
+        assert!(job.consolidation.as_ref().unwrap().error.is_some());
+        assert_eq!(s.media.generation(), 0);
+        assert_eq!(s.doc.source, before);
+        assert!(s.undo.is_empty());
+    }
+}
+
+fn package_fixture(mode: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let text = TRACKS
+        .lines()
+        .filter(|s| !s.trim_start().starts_with("media"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (dir, s) = setup(&text);
+    let name = "instrument.veltopack";
+    let preview = s.pack_project(s.doc.revision, name, None, mode).unwrap();
+    s.pack_project(s.doc.revision, name, preview["preview_id"].as_str(), mode)
+        .unwrap();
+    let package = dir.path().join(name).canonicalize().unwrap();
+    (dir, package)
+}
+
+fn open_package(path: &Path) -> Session {
+    let lease = crate::project_lock::ProjectLock::acquire(path).unwrap();
+    let workspace = crate::package_workspace::Workspace::open(path).unwrap();
+    let mut s = Session::open(
+        workspace.project().to_owned(),
+        path.with_extension("prefs.json"),
+    );
+    s.export.render = marker;
+    s.media.mock_decode = Some(|source, bytes, hash| {
+        assert_eq!(bytes, b"mock freeze");
+        assert_eq!(hash.len(), 64);
+        Ok(crate::audio::media::Loaded::metadata(source, false))
+    });
+    s.attach_project(path.to_owned(), lease, Some(workspace), None, 0);
+    s
+}
+
+fn submit_packaged(s: &mut Session) -> Outcome<Value> {
+    run(s, json!({"op":"freeze_track","track":"keys"}))
+}
+
+#[test]
+fn package_freeze_embeds_prepares_and_reopens_in_both_modes() {
+    for mode in ["copy", "symlink"] {
+        let (_dir, package) = package_fixture(mode);
+        let mut s = open_package(&package);
+        assert!(submit(&mut s, "outside.wav").is_err());
+        assert!(s.state.exports.is_empty());
+        run(&mut s, json!({"op":"set_track","track":"keys","pan":0.5})).unwrap();
+        assert!(s.package_dirty);
+        let before = s.doc.source.clone();
+        submit_packaged(&mut s).unwrap();
+        finish(&mut s);
+        let job = &s.state.exports[0];
+        assert_eq!(job.state, Completed, "{:?}", job.error);
+        let result = job.consolidation.as_ref().unwrap();
+        assert_eq!(result.committed_revision, Some(s.doc.revision));
+        let id = result.media_id.clone();
+        let name = result.media_path.clone();
+        assert_eq!(
+            name,
+            format!("Media/freeze_{}.wav", id.strip_prefix("frozen_").unwrap())
+        );
+        assert!(s.media.prepared(&id));
+        assert!(!s.package_dirty && !s.workspace.as_ref().unwrap().dirty());
+        assert_eq!(s.undo.len(), 2);
+        let frozen = s.doc.source.clone();
+        run(&mut s, json!({"op":"undo"})).unwrap();
+        assert_eq!(s.doc.source, before);
+        assert!(!s.media.prepared(&id));
+        assert_eq!(resource(&s, &format!("media:{id}"))["unused"], true);
+        run(&mut s, json!({"op":"redo"})).unwrap();
+        assert!(s.media.prepared(&id));
+        assert_eq!(s.doc.source, frozen);
+        run(&mut s, json!({"op":"thaw_track","track":"keys"})).unwrap();
+        run(&mut s, json!({"op":"undo"})).unwrap();
+        assert_eq!(s.doc.source, frozen);
+        assert!(s.media.prepared(&id));
+        s.save_package(s.doc.revision).unwrap();
+        drop(s);
+        let s = open_package(&package);
+        assert_eq!(s.doc.source, frozen);
+        assert_eq!(s.package_error, None);
+        assert!(s.media.prepared(&id));
+        assert_eq!(s.read_project_media(&name, None).unwrap().0, b"mock freeze");
+        assert!(s.undo.is_empty() && s.redo.is_empty() && !s.package_dirty);
+        assert!(s.audio.is_none());
+    }
+}
+
+#[test]
+fn refreeze_saves_new_member_without_overwriting_or_loading_the_retained_take() {
+    let (_dir, package) = package_fixture("symlink");
+    let mut s = open_package(&package);
+    submit_packaged(&mut s).unwrap();
+    finish(&mut s);
+    let first = s.project().unwrap().media[0].clone();
+    drop(s);
+    let mut s = open_package(&package);
+    assert!(s.media.prepared(&first.id));
+    run(&mut s, json!({"op":"thaw_track","track":"keys"})).unwrap();
+    submit_packaged(&mut s).unwrap();
+    finish(&mut s);
+    assert_eq!(s.state.exports[0].state, Completed);
+    drop(s);
+    let s = open_package(&package);
+    let media = &s.project().unwrap().media;
+    assert_eq!(media.len(), 2);
+    let second = media.iter().find(|m| m.id != first.id).unwrap();
+    assert_ne!(second.path, first.path);
+    assert!(s.media.prepared(&second.id));
+    assert!(!s.media.prepared(&first.id));
+    assert_eq!(
+        s.read_project_media(&first.path, None).unwrap().0,
+        b"mock freeze"
+    );
+    assert_eq!(
+        s.read_project_media(&second.path, None).unwrap().0,
+        b"mock freeze"
+    );
+}
+
+#[test]
+fn package_revision_conflict_does_not_leave_private_files_or_preparation() {
+    let (_dir, package) = package_fixture("copy");
+    let mut s = open_package(&package);
+    let before = fs::read(&package).unwrap();
+    submit_packaged(&mut s).unwrap();
+    run(&mut s, json!({"op":"set_track","track":"keys","pan":0.5})).unwrap();
+    finish(&mut s);
+    let job = &s.state.exports[0];
+    assert_eq!(job.state, Failed);
+    assert!(job.error.as_deref().unwrap().contains("Project changed"));
+    assert_eq!(s.media.generation(), 0);
+    assert!(s.project().unwrap().media.is_empty());
+    assert_eq!(
+        fs::read_dir(s.path.with_file_name("Media"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(fs::read(&package).unwrap(), before);
+    assert_eq!(s.undo.len(), 1);
+    assert!(s.package_dirty);
+}
+
+#[test]
+fn package_freeze_rolls_back_text_and_index_on_late_save_conflict() {
+    use crate::session::transaction::Publication;
+    for existing_index in [false, true] {
+        let (_dir, package) = package_fixture("copy");
+        let mut s = open_package(&package);
+        if existing_index {
+            run(
+                &mut s,
+                json!({"op":"protect_resource","id":"pattern:shared","protected":true}),
+            )
+            .unwrap();
+        }
+        let revision = s.doc.revision;
+        let before = s.doc.source.clone();
+        let stamp = s.resource_pool().unwrap().manifest_stamp();
+        assert_eq!(stamp.is_some(), existing_index);
+        let dirty = s.package_dirty;
+        // Simulate replacement after admission. Exercise the same publication
+        // path with an opaque worker result and no renderer or decoder.
+        fs::write(&package, b"competing package").unwrap();
+        let id = "frozen_0123456789abcdef0123456789abcdef";
+        let path = "Media/freeze_0123456789abcdef0123456789abcdef.wav";
+        let source = crate::model::media::Source {
+            id: id.into(),
+            path: path.into(),
+            frames: Some(384000),
+            sample_rate: Some(48000),
+            duration_seconds: Some(8.),
+            line: 0,
+        };
+        let output = wav::FreezeOutput {
+            target: wav::FreezeTarget::Package(b"mock freeze".to_vec()),
+            loaded: crate::audio::media::Loaded::metadata(source, true),
+        };
+        let request = vec![
+            json!({"op":"edit_media","action":"add","id":id,"path":path,"frames":384000,"sample_rate":48000}),
+            json!({"op":"edit_clip","action":"add","track":"keys","start":0,"media_id":id,"duration_seconds":8}),
+        ];
+        let error = s
+            .transaction_with_publication(
+                revision,
+                request,
+                false,
+                Some(Publication::Freeze {
+                    track: "keys",
+                    media_id: id,
+                    output: Some(&output),
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(error.0, "conflict", "{error:?}");
+        assert_eq!(s.doc.revision, revision);
+        assert_eq!(s.doc.source, before);
+        assert_eq!(fs::read_to_string(&s.path).unwrap(), before);
+        assert_eq!(s.resource_pool().unwrap().manifest_stamp(), stamp);
+        assert_eq!(s.package_dirty, dirty);
+        assert_eq!(s.media.generation(), 0);
+        assert!(s.undo.is_empty() && s.redo.is_empty());
+        assert_eq!(fs::read(&package).unwrap(), b"competing package");
+        assert!(!s.path.with_file_name(path).exists());
+        assert!(submit_packaged(&mut s).is_err());
+        assert!(s.state.exports.is_empty());
+    }
+}
+
+#[test]
+fn cancelled_package_freeze_never_publishes() {
+    let (_dir, package) = package_fixture("symlink");
+    let mut s = open_package(&package);
+    let before = fs::read(&package).unwrap();
+    s.export.render = |_, _, progress, _| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !progress.cancelled() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        Err("Cancelled mock freeze.".into())
+    };
+    let job = submit_packaged(&mut s).unwrap()["jobs"][0]
+        .as_u64()
+        .unwrap();
+    s.cancel_export(job).unwrap();
+    finish(&mut s);
+    assert_eq!(s.state.exports[0].state, Cancelled);
+    assert!(!s.package_dirty && !s.workspace.as_ref().unwrap().dirty());
+    assert_eq!(fs::read(&package).unwrap(), before);
+    assert_eq!(s.media.generation(), 0);
+    assert!(s.undo.is_empty());
 }
 
 #[test]

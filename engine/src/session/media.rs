@@ -1,5 +1,5 @@
-//! Explicit one-shot reads. Nothing in the arrangement or the desktop settings
-//! can add an allowed directory or grant permission to open a path later.
+//! Explicit one-shot reads and verified, embedded package freezes. Nothing in
+//! the arrangement or the desktop settings can add an allowed directory.
 use super::{Outcome, Session, Value, invalid, io_error, json};
 use crate::{api::PrepareAction, media::access::Directories};
 use std::{io::ErrorKind, path::PathBuf};
@@ -12,6 +12,53 @@ mod peaks;
 mod tests;
 
 impl Session {
+    pub(super) fn restore_package_freezes(&mut self) {
+        let (Some(workspace), Some(project)) = (&self.workspace, &self.doc.project) else {
+            return;
+        };
+        let active: std::collections::HashSet<_> = project
+            .tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .filter_map(|clip| clip.media.as_ref().map(|r| &r.source))
+            .collect();
+        let sources: Vec<_> = project
+            .media
+            .iter()
+            .filter(|source| {
+                active.contains(&source.id)
+                    && workspace.contains_freeze(&source.path)
+                    && source
+                        .id
+                        .strip_prefix("frozen_")
+                        .is_some_and(|nonce| source.path == format!("Media/freeze_{nonce}.wav"))
+            })
+            .cloned()
+            .collect();
+        let mut first_error = None;
+        for source in sources {
+            let path = source.path.clone();
+            let result = self
+                .read_project_media(&path, None)
+                .map_err(|e| e.to_string())
+                .and_then(|(bytes, hash)| self.media.decode(source, &bytes, hash));
+            match result {
+                Ok(loaded) => self.media.install(loaded),
+                Err(error) => {
+                    first_error.get_or_insert_with(|| {
+                        format!("Could not prepare packaged freeze '{path}'. {error}")
+                    });
+                }
+            }
+        }
+        if let Some(message) = first_error {
+            self.package_error = Some(match self.package_error.take() {
+                Some(old) => format!("{old} {message}"),
+                None => message,
+            });
+        }
+    }
+
     pub(crate) fn allow_media_dirs(&mut self, roots: Vec<PathBuf>) -> Result<(), String> {
         self.media_dirs = Directories::new(roots).map_err(|e| e.to_string())?;
         Ok(())

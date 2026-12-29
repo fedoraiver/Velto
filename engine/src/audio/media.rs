@@ -85,8 +85,59 @@ pub(crate) struct Loaded {
     pub fingerprint: String,
     pub native: Source,
     declared: Source,
+    generated: bool,
     frames: Vec<Stereo>,
     overview: peaks::Overview,
+}
+
+impl Loaded {
+    pub(crate) fn matches(&self, source: &Source) -> bool {
+        let old = &self.declared;
+        old.id == source.id
+            && old.path == source.path
+            && old.frames == source.frames
+            && old.sample_rate == source.sample_rate
+            && old.duration_seconds == source.duration_seconds
+    }
+
+    fn decode(
+        source: Source,
+        layout: decode::Layout<'_>,
+        fingerprint: String,
+        generated: bool,
+    ) -> Result<Arc<Self>, String> {
+        let (rate, frames) = layout.decode()?;
+        let mut native = source.clone();
+        native.frames = Some(frames.len() as u64);
+        native.sample_rate = Some(rate);
+        native.duration_seconds = Some(frames.len() as f64 / f64::from(rate));
+        Ok(Arc::new(Self {
+            fingerprint,
+            native,
+            declared: source,
+            generated,
+            overview: peaks::Overview::build(&frames)?,
+            frames,
+        }))
+    }
+
+    pub(super) fn from_freeze(source: Source, bytes: &[u8]) -> Result<Arc<Self>, String> {
+        use sha2::{Digest, Sha256};
+        let layout = decode::Layout::parse(bytes, &source)?;
+        Self::decode(source, layout, format!("{:x}", Sha256::digest(bytes)), true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn metadata(source: Source, generated: bool) -> Arc<Self> {
+        Arc::new(Self {
+            fingerprint: String::new(),
+            native: source.clone(),
+            declared: source,
+            generated,
+            frames: Vec::new(),
+            overview: Default::default(),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -94,7 +145,11 @@ pub(crate) struct Snapshot(HashMap<String, Arc<Loaded>>);
 
 #[derive(Default)]
 pub(crate) struct Pool {
+    #[cfg(test)]
+    pub(crate) mock_decode: Option<fn(Source, &[u8], String) -> Result<Arc<Loaded>, String>>,
     current: Snapshot,
+    // Only an actual redo may reactivate an undone freeze. Never reopen a path.
+    redo: Snapshot,
     generation: u64,
     // Include loads retained by queued, running and retryable exports.
     retained: Vec<Weak<Loaded>>,
@@ -105,13 +160,7 @@ impl Pool {
     /// Metadata fixture for queue tests using a simulated worker only.
     #[cfg(test)]
     pub(crate) fn install_metadata(&mut self, source: Source) {
-        self.install(Arc::new(Loaded {
-            fingerprint: String::new(),
-            native: source.clone(),
-            declared: source,
-            frames: Vec::new(),
-            overview: Default::default(),
-        }));
+        self.install(Loaded::metadata(source, false));
     }
 
     pub(crate) fn prepared(&self, id: &str) -> bool {
@@ -127,9 +176,38 @@ impl Pool {
     }
 
     pub(crate) fn clear(&mut self) {
+        self.discard_redo();
         self.preview = None;
         self.generation += u64::from(!self.current.0.is_empty());
         self.current.0.clear();
+    }
+
+    pub(crate) fn discard_redo(&mut self) {
+        self.redo.0.clear();
+    }
+
+    pub(crate) fn undo_freezes(&mut self, project: &Project) {
+        for (id, loaded) in &self.current.0 {
+            if loaded.generated && !project.media.iter().any(|s| s.id == *id) {
+                self.redo.0.insert(id.clone(), loaded.clone());
+            }
+        }
+    }
+
+    pub(crate) fn redo_freezes(&mut self, project: &Project) {
+        if self.redo.0.is_empty() {
+            return;
+        }
+        for source in &project.media {
+            if let Some(loaded) = self.redo.0.remove(&source.id)
+                && loaded.matches(source)
+            {
+                // Retained already counts this allocation, including any export snapshots.
+                self.current.0.insert(source.id.clone(), loaded);
+                self.generation += 1;
+                self.preview = None;
+            }
+        }
     }
 
     pub(crate) fn reconcile(&mut self, project: &Project) {
@@ -139,15 +217,9 @@ impl Pool {
         }
         let refs: HashMap<_, _> = project.media.iter().map(|s| (&s.id, s)).collect();
         let before = self.current.0.len();
-        self.current.0.retain(|id, loaded| {
-            refs.get(id).is_some_and(|s| {
-                let old = &loaded.declared;
-                old.path == s.path
-                    && old.frames == s.frames
-                    && old.sample_rate == s.sample_rate
-                    && old.duration_seconds == s.duration_seconds
-            })
-        });
+        self.current
+            .0
+            .retain(|id, loaded| refs.get(id).is_some_and(|s| loaded.matches(s)));
         self.generation += u64::from(self.current.0.len() != before);
     }
 
@@ -157,27 +229,25 @@ impl Pool {
         bytes: &[u8],
         fingerprint: String,
     ) -> Result<Arc<Loaded>, String> {
+        #[cfg(test)]
+        if let Some(decode) = self.mock_decode {
+            return decode(source, bytes, fingerprint);
+        }
         let layout = decode::Layout::parse(bytes, &source)?;
+        self.check_capacity(layout.frames())?;
+        Loaded::decode(source, layout, fingerprint, false)
+    }
+
+    pub(crate) fn check_capacity(&mut self, frames: usize) -> Result<(), String> {
         self.retained.retain(|s| s.strong_count() != 0);
         let mut remaining = SOURCE_FRAMES;
         for item in self.retained.iter().filter_map(Weak::upgrade) {
             remaining = remaining.saturating_sub(item.frames.len());
         }
-        if layout.frames() > remaining {
+        if frames > remaining {
             return Err("Prepared sources and export snapshots exceed 512 MiB. Unload unused media or finish pending jobs.".into());
         }
-        let (rate, frames) = layout.decode()?;
-        let mut native = source.clone();
-        native.frames = Some(frames.len() as u64);
-        native.sample_rate = Some(rate);
-        native.duration_seconds = Some(frames.len() as f64 / f64::from(rate));
-        Ok(Arc::new(Loaded {
-            fingerprint,
-            native,
-            declared: source,
-            overview: peaks::Overview::build(&frames)?,
-            frames,
-        }))
+        Ok(())
     }
 
     pub(crate) fn install(&mut self, source: Arc<Loaded>) {
@@ -188,6 +258,7 @@ impl Pool {
     }
 
     pub(crate) fn unload(&mut self, id: &str) {
+        self.redo.0.remove(id);
         self.preview = None;
         self.generation += u64::from(self.current.0.remove(id).is_some());
     }

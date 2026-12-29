@@ -557,7 +557,7 @@ impl Session {
         id: u64,
         revision: u64,
         edits: Vec<Value>,
-        freeze: Option<&str>,
+        freeze: Option<crate::session::transaction::Publication<'_>>,
     ) -> Outcome<String> {
         let cause = self
             .automation
@@ -567,12 +567,7 @@ impl Session {
             .ok_or_else(|| invalid("Missing export submission."))?;
         self.with_deferred_client_context(cause.context_connection, |session| {
             let before = session.before_change();
-            session.transaction_with_publication(
-                revision,
-                edits,
-                false,
-                freeze.map(crate::session::transaction::Publication::Freeze),
-            )?;
+            session.transaction_with_publication(revision, edits, false, freeze)?;
             session.publish(&cause, before);
             Ok(session
                 .state

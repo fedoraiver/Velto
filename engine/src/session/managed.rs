@@ -14,6 +14,75 @@ pub(super) struct Managed {
     closing: Option<Instant>,
 }
 
+/// The worker never publishes into a private workspace. Keep the previous
+/// project and index recoverable until the entire package has been replaced.
+pub(super) struct PackageFreeze<'a> {
+    path: &'a str,
+    bytes: &'a [u8],
+    bom: bool,
+    index: crate::resource_pool::FreezeIndex,
+}
+
+impl<'a> PackageFreeze<'a> {
+    pub(super) fn stage(
+        session: &Session,
+        output: Option<&'a crate::audio::wav::FreezeOutput>,
+    ) -> Outcome<Option<Self>> {
+        let Some(output) = output else {
+            return Ok(None);
+        };
+        let crate::audio::wav::FreezeTarget::Package(bytes) = &output.target else {
+            return Ok(None);
+        };
+        let source = &output.loaded.native;
+        let bom = std::fs::metadata(&session.path).map_err(io_error)?.len()
+            == session.doc.source.len() as u64 + 3;
+        let index = session
+            .resource_pool()?
+            .retain_freeze(source, || session.verify_resource_source())
+            .map_err(io_error)?;
+        Ok(Some(Self {
+            path: &source.path,
+            bytes,
+            bom,
+            index,
+        }))
+    }
+
+    pub(super) fn finish(
+        self,
+        session: &mut Session,
+        text: &str,
+        publication: Outcome<()>,
+    ) -> Outcome<()> {
+        let replaced = publication.is_ok();
+        let result = publication.and_then(|()| {
+            session
+                .workspace
+                .as_mut()
+                .ok_or_else(conflict)?
+                .save_freeze(self.path, self.bytes, text, self.index.stamp())
+                .map_err(|e| ("conflict", e))
+        });
+        let Err((code, reason)) = result else {
+            return Ok(());
+        };
+        let rollback = if replaced {
+            session.rollback_freeze_text(text, self.bom)
+        } else {
+            Ok(())
+        };
+        if let Err((_, error)) = rollback.and_then(|()| self.index.rollback().map_err(io_error)) {
+            let message = format!("{reason} Could not restore the package workspace. {error}");
+            session.package_dirty = true;
+            session.package_error = Some(message.clone());
+            session.watcher.reset();
+            return Err((code, message));
+        }
+        Err((code, reason))
+    }
+}
+
 fn denied() -> (&'static str, String) {
     (
         "denied",
@@ -27,6 +96,14 @@ impl Session {
     }
 
     pub(super) fn check_package_media(&self, project: &Project) -> Outcome<()> {
+        self.check_package_media_except(project, None)
+    }
+
+    pub(super) fn check_package_media_except(
+        &self,
+        project: &Project,
+        new_freeze: Option<&str>,
+    ) -> Outcome<()> {
         let Some(workspace) = self.workspace.as_ref() else {
             return Ok(());
         };
@@ -39,13 +116,11 @@ impl Session {
             return Err(invalid("The project ID cannot change inside a package."));
         }
         // History can retain a media path even when the user immediately undoes the edit.
-        // Only permit paths carried by this package before publishing a new pool revision.
+        // The sole exception is the fresh ID of this engine-owned publication.
         if project.media.iter().any(|source| {
-            if workspace.mode() == "symlink" {
-                !self.package_links.contains(&source.path)
-            } else {
-                !workspace.contains_media(&source.path)
-            }
+            Some(source.id.as_str()) != new_freeze
+                && !workspace.contains_media(&source.path)
+                && !self.package_links.contains(&source.path)
         }) {
             return Err(invalid(
                 "Collect a direct copy into a folder before adding or changing media. Use relink_media_link to repair a linked file.",
@@ -72,6 +147,7 @@ impl Session {
         self.package_path = workspace.as_ref().map(|_| path.clone());
         self.workspace = workspace;
         self.refresh_links();
+        self.restore_package_freezes();
         self.managed = credentials.map(|(id, token)| Managed {
             id,
             token,
@@ -91,6 +167,34 @@ impl Session {
             self.package_links = self.link_targets().unwrap_or_default();
             self.package_error = self.restore_media_links().err().map(|e| e.1);
         }
+    }
+
+    fn rollback_freeze_text(&self, proposed: &str, bom: bool) -> Outcome<()> {
+        let mut temp = NamedTempFile::new_in(self.path.parent().unwrap()).map_err(io_error)?;
+        if bom {
+            temp.write_all(b"\xef\xbb\xbf").map_err(io_error)?;
+        }
+        temp.write_all(self.doc.source.as_bytes())
+            .map_err(io_error)?;
+        temp.as_file().sync_all().map_err(io_error)?;
+        reload::replace(
+            temp,
+            &self.path,
+            || {
+                let meta = self.path.symlink_metadata().map_err(io_error)?;
+                if !meta.is_file()
+                    || crate::plugin_state::resources::linked(&meta)
+                    || meta.len() != proposed.len() as u64
+                    || self.read().as_deref() != Ok(proposed)
+                {
+                    return Err(conflict());
+                }
+                Ok(())
+            },
+            io_error,
+        )?;
+        self.watcher.saved(&self.doc.source);
+        Ok(())
     }
 
     pub(super) fn package_view(&self) -> Value {

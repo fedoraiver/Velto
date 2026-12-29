@@ -10,7 +10,11 @@ const MAX_STAGES: usize = 128;
 /// Only engine-owned jobs can attach a take ID or deactivate instrument clips.
 pub(super) enum Publication<'a> {
     Recording(&'a str),
-    Freeze(&'a str),
+    Freeze {
+        track: &'a str,
+        media_id: &'a str,
+        output: Option<&'a crate::audio::wav::FreezeOutput>,
+    },
 }
 
 fn can_batch(e: &NoteEdit) -> bool {
@@ -216,21 +220,28 @@ impl Session {
             }
             staged = Some(parsed);
         }
-        let recording = match publication {
-            Some(Publication::Recording(id)) => Some(id),
-            Some(Publication::Freeze(track)) => {
+        let (recording, freeze, new_id) = match publication {
+            Some(Publication::Recording(id)) => (Some(id), None, None),
+            Some(Publication::Freeze {
+                track,
+                media_id,
+                output,
+            }) => {
                 source = edit::freeze(staged.as_ref().unwrap(), &source, track)
                     .map_err(invalid)?
                     .source;
                 staged = Some(format::parse_with_id(&source, &self.temporary_id).map_err(invalid)?);
-                None
+                if !preview && output.is_none() {
+                    return Err(invalid("Missing freeze result."));
+                }
+                (None, output, Some(media_id))
             }
-            None => None,
+            None => (None, None, None),
         };
         let changed = source != self.doc.source;
         if preview {
             if let Some(project) = &staged {
-                self.check_package_media(project)?;
+                self.check_package_media_except(project, new_id)?;
                 self.hosts.check_buses(project).map_err(invalid)?;
             }
             if self.read().as_ref() != Ok(&self.doc.source) {
@@ -241,7 +252,7 @@ impl Session {
                 "source":source,"project":staged,"status":self.state}),
             );
         }
-        let version = self.save_with_take(source, Change::Edit, recording)?;
+        let version = self.save_with_publication(source, Change::Edit, recording, freeze)?;
         if let Some((track, clip)) = selected {
             self.state.track = Some(track);
             self.state.clip = clip;

@@ -13,6 +13,7 @@ use crate::{
         resources::{Resource, Store},
     },
 };
+pub(crate) use manifest::FreezeIndex;
 use manifest::Manifest;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
