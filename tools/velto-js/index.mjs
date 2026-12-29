@@ -7,7 +7,7 @@ export { createManager } from "./manager.mjs";
 // The engine checks the current grant, track scope and nested edits on each request.
 const participantOperations = new Set([
   "describe", "status", "get", "get_context", "list_capabilities", "query", "get_parameter",
-  "convert_time", "select", "list_participants", "follow_selection", "realtime_status",
+  "convert_time", "select", "list_participants", "follow_selection",
   "set_parameter", "preview_transaction", "transaction", "merge_transaction",
   "propose_transaction", "list_proposals", "list_changes", "undo_change",
 ]);
@@ -371,7 +371,8 @@ class Client {
     return this.#request("merge_transaction", { revision, edits, preview, base });
   }
 
-  proposeTransaction(revision, edits, title) {
+  async proposeTransaction(revision, edits, title) {
+    if (!nonempty(title)) throw new TypeError("Expected a nonempty proposal title");
     return this.#request("propose_transaction", { revision, edits, title });
   }
 

@@ -156,6 +156,28 @@ test("each managed socket binds first and keeps an independent identity and requ
   for (const client of [b, c, replacement]) client.close();
 });
 
+test("close one participant connection and keep working in the other project", async t => {
+  const sockets = mockSockets(t);
+  const first = await bind(sockets, endpoint, "a");
+  const other = await bind(sockets, second, "b");
+
+  // Leave the first project without asking the manager to shut it down.
+  first.close();
+  assert.equal(sockets[0].closed, true);
+  assert.ok(!sockets[1].closed);
+  await assert.rejects(first.get(), { code: "closed" });
+  assert.deepEqual(sockets[0].sent, []);
+
+  const snapshot = await exchange(sockets[1], other.get(), { op: "get" }, {
+    session_id: second.session_id, build: second.build, revision: 4, cursor: 2,
+    status: {}, document: { file: second.project, revision: 4, project: null, source: "", error: null },
+  });
+  assert.equal(snapshot.session_id, other.binding.session_id);
+  assert.equal(snapshot.document.file, second.project);
+  assert.equal(sockets.length, 2);
+  other.close();
+});
+
 test("a failed bind never exposes a client or falls back to the default port", async t => {
   const sockets = mockSockets(t);
   for (const options of [{ actor: "Agent", session_id: "s1" }, { ...endpoint, actor: " " },
@@ -186,7 +208,7 @@ test("bound clients cannot grant access, start actions, switch sessions or reque
   }
   for (const request of [
     client.executeAction("velto.set_participant"), client.getContext({ session_id: "s2" }),
-    client.setRealtimeMode("realtime"), client.setAudioInput({ armed: true }),
+    client.realtimeStatus(), client.setRealtimeMode("realtime"), client.setAudioInput({ armed: true }),
     client.packProject(3, { path: "File.veltopack" }), client.savePackage(3), client.collectProject(3, {}),
     client.relinkMediaLink(3, "Media/a", "D:\\Other"), client.editPluginDevice(3, {}),
   ]) await assert.rejects(request, { code: "forbidden" });
@@ -211,6 +233,9 @@ test("managed edits retain the original merge base, proposal and selective undo 
   assert.deepEqual(socket.sent.shift(), { op: "transaction", revision, edits });
   socket.reply('{"ok":false,"code":"denied","error":"Permission denied","revision":5}');
   await assert.rejects(denied, { code: "denied", revision });
+  await assert.rejects(client.proposeTransaction(revision, edits), TypeError);
+  await assert.rejects(client.proposeTransaction(revision, edits, "  "), TypeError);
+  assert.deepEqual(socket.sent, []);
   const title = "Adjust keys";
   const proposal = await exchange(socket, client.proposeTransaction(revision, edits, title),
     { op: "propose_transaction", revision, edits, title }, { proposal_id: "p1", actor: "a", stale: false });

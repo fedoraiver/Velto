@@ -1110,6 +1110,12 @@ export interface Snapshot extends Session {
   settings_error: string | null;
 }
 
+/** The engine returns only these snapshot fields to a bound participant. */
+export type ParticipantSnapshot = Pick<Snapshot, "revision" | "status" | "cursor" | "document"> & {
+  build: BuildInfo;
+  session_id: string;
+};
+
 interface Batch extends Session {
   changed: boolean;
   count: number;
@@ -1239,6 +1245,7 @@ export type KeymapChange =
 
 export interface VeltoClient {
   readonly binding?: SessionBinding;
+  /** Disconnect only this client without requesting a managed session shutdown. */
   close(): void;
   get(): Promise<Snapshot>;
   describe(): Promise<{ version: number; tools: Tool[]; extensions: Tool[] }>;
@@ -1351,6 +1358,7 @@ export interface VeltoClient {
   mergeTransaction(revision: number, edits: readonly Edit[], options: {
     preview?: false; base: string;
   }): Promise<Commit>;
+  /** Supply a nonblank, single-line title of up to 256 UTF-8 bytes. */
   proposeTransaction(revision: number, edits: readonly Edit[], title: string): Promise<Proposal>;
   listProposals(): Promise<{ revision: number; proposals: Proposal[] }>;
   listChanges(): Promise<{ revision: number; changes: TransactionChange[] }>;
@@ -1370,11 +1378,14 @@ export interface VeltoClient {
 }
 
 export type ParticipantClient = Pick<VeltoClient,
-  "close" | "get" | "describe" | "status" | "listCapabilities" | "getContext" | "query" |
+  "close" | "describe" | "status" | "listCapabilities" | "getContext" | "query" |
   "getParameter" | "convertTime" | "select" | "listParticipants" | "followSelection" |
-  "realtimeStatus" | "setParameter" | "previewTransaction" | "transaction" | "mergeTransaction" |
+  "setParameter" | "previewTransaction" | "transaction" | "mergeTransaction" |
   "proposeTransaction" | "listProposals" | "listChanges" | "undoChange"
-> & { readonly binding: SessionBinding };
+> & {
+  readonly binding: SessionBinding;
+  get(): Promise<ParticipantSnapshot>;
+};
 
 /** Use connect({ ...session, actor }) for a fresh participant on a dedicated socket. */
 export function connect(options: {

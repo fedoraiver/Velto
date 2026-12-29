@@ -14,8 +14,27 @@ async function checkManagedSessions(enginePath: string, project: string, setting
   const { follow } = await client.followSelection(true);
   if (follow && me?.tracks.length) await client.select(me.tracks[0]);
   const { revision } = await client.status();
+  const snapshot = await client.get();
+  snapshot.document.source.trim();
+  snapshot.session_id.toUpperCase();
+  // @ts-expect-error Participant snapshots exclude local preferences.
+  snapshot.settings;
+  // @ts-expect-error Participant snapshots exclude the settings path.
+  snapshot.settings_file;
+  // @ts-expect-error Participant snapshots exclude settings diagnostics.
+  snapshot.settings_error;
+  // @ts-expect-error Participant snapshots exclude MIDI ports.
+  snapshot.midi_ports;
+  // @ts-expect-error Participant snapshots exclude the media generation.
+  snapshot.media_generation;
+  // @ts-expect-error Participant snapshots exclude package details.
+  snapshot.package;
+  // @ts-expect-error Participants cannot inspect realtime device ownership.
+  await client.realtimeStatus();
   const edits = [{ op: "set_track", track: "keys", pan: 0.2 }] as const;
   if (me?.role === "propose") {
+    // @ts-expect-error Every proposal requires a title.
+    await client.proposeTransaction(revision, edits);
     const submitted = await client.proposeTransaction(revision, edits, "Pan keys");
     const list = await client.listProposals();
     list.proposals.find(p => !p.stale && p.proposal_id === submitted.proposal_id)?.diff.trim();
@@ -115,7 +134,8 @@ async function checkKeymaps(client: VeltoClient) {
 }
 
 async function checkTakeClockAndMediaPages(client: VeltoClient) {
-  const { revision, media_generation, document, status } = await client.get();
+  const { revision, media_generation, document, status, settings_file } = await client.get();
+  settings_file.trim();
   if (!document.project) return;
   const options = { clip_uid: "lead:take", start: 0, end: 4, columns: 2000, media_generation };
   const page = await client.readMediaPeaks(revision, options);
