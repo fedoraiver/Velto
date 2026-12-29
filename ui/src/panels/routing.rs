@@ -3,7 +3,8 @@ use egui::*;
 use serde_json::{Value, json};
 use velto_protocol::{
     Document, Project, Track,
-    routing::{AUX_BUSES, MAX_INSERT_FRAMES, MAX_INSERTS, MAX_SENDS, Tap},
+    plugins::PluginFormat,
+    routing::{AUX_INPUT_BUSES, AUX_OUTPUT_BUSES, MAX_INSERT_FRAMES, MAX_INSERTS, MAX_SENDS, Tap},
 };
 
 /// A new connection cannot point to the source or any of its upstream dependencies.
@@ -53,11 +54,12 @@ fn target(
             for t in tracks {
                 let choices = std::iter::once((t.id.clone(), name(t))).chain(
                     t.inserts.iter().flat_map(|slot| {
-                        let inputs = slot
-                            .device
-                            .as_ref()
-                            .map_or(2, |d| layout(&d.instance_id).map_or(1 + AUX_BUSES, |v| v.0));
-                        (1..inputs).map(move |bus| {
+                        let inputs = match &slot.device {
+                            None => 2,
+                            Some(d) if d.format == PluginFormat::Clap => 1,
+                            Some(d) => layout(&d.instance_id).map_or(1 + AUX_INPUT_BUSES, |v| v.0),
+                        };
+                        (1..inputs.min(1 + AUX_INPUT_BUSES)).map(move |bus| {
                             let mut id = format!("{}:{}", t.id, slot.id);
                             if bus > 1 {
                                 id.push_str(&format!(":{bus}"));
@@ -96,11 +98,16 @@ fn source(ui: &mut Ui, track: &Track, current: &Tap, zh: bool, layout: Layout<'_
                 .iter()
                 .filter_map(|slot| {
                     let d = slot.device.as_ref()?;
-                    let n = layout(&d.instance_id).map_or(AUX_BUSES + 1, |v| v.1);
-                    Some((1..n).map(move |bus| Tap::Output {
-                        insert: slot.id.clone(),
-                        bus,
-                    }))
+                    if d.format == PluginFormat::Clap {
+                        return None;
+                    }
+                    let n = layout(&d.instance_id).map_or(1 + AUX_OUTPUT_BUSES, |v| v.1);
+                    Some(
+                        (1..n.min(1 + AUX_OUTPUT_BUSES)).map(move |bus| Tap::Output {
+                            insert: slot.id.clone(),
+                            bus,
+                        }),
+                    )
                 })
                 .flatten();
             for tap in [Tap::Pre, Tap::Post].into_iter().chain(outputs) {

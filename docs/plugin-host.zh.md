@@ -2,11 +2,11 @@
 
 [English](plugin-host.md) | 中文
 
-Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 5。私有工作进程协议第 8 版校验 CLAP 窗口报告，并保留[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。真实插件、音频与实际导出尚未验证。
+Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 6。私有工作进程协议第 9 版在打开映射前核对共享内存大小，并支持[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。真实插件、音频与实际导出尚未验证。
 
 ## 启动和停止原生插件链
 
-对于 VST3，[Windows x64 工作进程](../engine/src/plugins/host/mod.rs)在输入和输出方向各支持最多四条立体声音频总线，并接收第一条事件总线上的音符。第 0 路为主通路。没有音频输入的乐器必须有事件输入。先[查找插件](plugin-discovery.zh.md)，再用确切指纹[放置设备](plugin-history.zh.md)，保持设备启用。在音频设置中选择所需采样率，或用该采样率启动引擎。在设备打开之前，工作进程使用选定的采样率，默认为 48000 Hz。若实际采样率不同，需停止并重新启动宿主。
+对于 VST3，[Windows x64 工作进程](../engine/src/plugins/host/mod.rs)最多支持 16 路立体声输出总线和 4 路立体声输入总线。输入和输出均以第 0 路为主通路。没有音频输入的乐器必须有事件输入。工作进程通过第一条事件总线发送音符。先[查找插件](plugin-discovery.zh.md)，再用确切指纹[放置设备](plugin-history.zh.md)，保持设备启用。在音频设置中选择所需采样率，或用该采样率启动引擎。在设备打开之前，工作进程使用选定的采样率，默认为 48000 Hz。若实际采样率不同，需停止并重新启动宿主。
 
 在轨道的**检查器 → 插件设备**中找到目标设备。选择**启动插件链…**可同时启动相邻、已启用且尚未托管的设备，选择**单独启动…**则只启动该实例。在 Windows 确认窗口中逐一核对列出的设备。检查器会显示等待确认、启动错误和故障状态。**停止整组**只针对显示的代次，停止该组的所有实例。对于已故障的组，此操作会清除降级状态。打开检查器或恢复布局都不会申请启动。
 
@@ -23,7 +23,7 @@ Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinbe
 - 轮询 `list_plugin_hosts`，直到 `busy` 为 false。用 `formats.vst3` 检查桥接文件是否存在，用 `formats.clap` 检查内置宿主是否可用，用 `error` 查看握手失败原因。`available` 表示至少一种格式可用。`hosts` 列出各轨道、代次、采样率、以帧计的延迟、错过期限的次数和实例。各实例包含 `instance`、`format`、`plugin_id`、`class_id`、`editor_supported`、`module_id`、`fingerprint`、原生延迟 `latency_frames`、`instrument`、`editor_open`、`editor_focused` 和 `text_input`。打开原生界面需在本机另行批准。公开响应不含按键事件或原生句柄。 在 `inactive` 中查看已启用但没有处理进程的实例。在检查器中展开**参数**，可按名称或 ParamID 搜索。归一化启动值为只读，自动化通过曲线编辑器设置。
 - 默认分组包含选中设备和相邻的已启用、尚未托管的设备。若要拆分插件链，先用 `isolated: true` 启动中间插槽。乐器必须位于源轨道的第一个插槽。连接了侧链或辅助输出的插入位会独立运行。请分别启动相邻设备。停止任一成员即撤销整组权限。可指定代次以防误停新进程。旁通、移动、外部重载和切换工程会使受影响的绑定失效。
 - 在实时图中，每个工作进程在原生延迟之外增加 1024 帧。计划替换所占插槽的预留延迟，并遵守现有路由上限。缺失输出时使用对齐的干声，乐器则输出静音。输入溢出、持续超时、工作进程故障或插件报告配置变化时，引擎会撤下工作进程。在 `failed` 中查看保留的延迟与降级方式 `fallback`（`dry` 或 `silence`）。可重新授权并重试同一组，或停止该组以清除降级状态。离线导出需单独授权。托管处理器不代表具备 Warp 或保音高能力。
-- VST3 使用桥接 ABI 5，私有协议拒绝旧版本。工作进程恢复版本 1 的组件数据流和可选控制器数据流，逐字节核对回读结果。每个实例报告 `state_version`（首次保存前为 null）和 `state_history`。值为 `notified_gestures` 时，已获授权的编辑器可以提交[通过校验的编辑](plugin-history.zh.md)。值为 `unavailable` 时，编辑只在本次运行中有效。对于插件未上报的编辑，请检查 `can_save_state`，并在关闭宿主前[手动保存快照](plugin-history.zh.md)。
+- 将匹配的 `velto_vst3.dll` 安装到引擎所在目录。工作进程会拒绝旧版桥接库和大小不兼容的数据块。工作进程恢复版本 1 的组件数据流和可选控制器数据流，逐字节核对回读结果。每个实例报告 `state_version`（首次保存前为 null）和 `state_history`。值为 `notified_gestures` 时，已获授权的编辑器可以提交[通过校验的编辑](plugin-history.zh.md)。值为 `unavailable` 时，编辑只在本次运行中有效。对于插件未上报的编辑，请检查 `can_save_state`，并在关闭宿主前[手动保存快照](plugin-history.zh.md)。
 
 ## 使用 CLAP 设备
 
@@ -43,7 +43,8 @@ Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinbe
 
 在发送轨道上打开**检查器 → 发送与插入**。每条发送都有一个来源和一个目标。选择**辅助输出**可从已放置插件的插入位取出信号，跳过后续插入位和推子。可选一条轨道接收返回信号，也可以选择另一个插入位的侧链。送到同一输入的多条发送会在该处相加。使用[路由命令](guide.zh.md)预览、提交或撤销这些编辑。
 
-- `list_plugin_hosts.hosts[].instances[]` 的 `audio_inputs` 和 `audio_outputs` 包括主总线。编号 1 至 3 用于选择额外总线。总数为二时只有编号 1 可选。宿主为每条已报告的音频总线协商立体声，检查协商结果，只启用主通路和已连接的总线。若不支持总线数量、编号、布局或启用操作，宿主会明确报错。离线连接不加载插件，实际总线留到启动时验证。
+- `list_plugin_hosts.hosts[].instances[]` 的 `audio_inputs` 和 `audio_outputs` 包括主总线。VST3 辅助输出编号为 1 至 15，侧链输入编号为 1 至 3。编号必须小于对应方向报告的总线数。例如，将发送的 `tap` 设为 `drums:15`，即可使用插入位 `drums` 的第 16 路立体声输出，无需连接编号 1 至 14 的输出。
+- VST3 宿主为每条已报告的音频总线协商立体声，检查协商结果，只启用主通路和已连接的总线。若不支持总线数量、编号、布局或启用操作，宿主会明确报错。离线连接不加载插件，实际总线留到启动时验证。
 - 更改已连接的总线集合会停止受影响的插件组。编辑或撤销后需重新申请启动。调整增益、为同一已启用输入更换信号源时可继续使用原进程。设备旁通、缺失或故障时，辅助返回保持静音。故障时主通路上的效果器保留对齐的干声，乐器保持静音。其他组保留各自的授权。
 - 插件组发生故障时，查看 `failed[].restartable`，选择**重新启动整组…**，或用组内一个实例及显示的 `generation` 发送 `restart`。引擎会复核组成员、位置、原模块路径、指纹、类和当前恢复点。请再次在本机确认。替换进程必须使用新代次、保持相同布局并通过状态回读验证。拒绝授权、请求过期、数据流缺失或握手失败都会保留降级状态。选择**停止整组**会丢弃降级状态并取消待处理的重启。
 - 恢复使用当前已保存的组件和控制器数据，未保存状态时则恢复并校验原始启动快照。会话在内存中保留私有副本，重启后仍可撤销首次手势。每组初始快照总计不超过 256 MiB。未保存的更改、编辑器授权、按键匹配和处理队列不会转移。设备缺少已验证的恢复点时，需主动停止后重新启动。引擎不会自动重试。

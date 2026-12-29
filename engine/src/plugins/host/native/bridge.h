@@ -1,8 +1,13 @@
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
-// Version 5. Every pointer is borrowed for one call in the worker process.
+// Version 6. Every pointer is borrowed for one call in the worker process.
 // The main thread owns instances and UI. Only process runs on the DSP thread.
+constexpr int32_t kMaxAudioInputs = 4;
+constexpr int32_t kMaxAudioOutputs = 16;
+static_assert(kMaxAudioInputs <= kMaxAudioOutputs && kMaxAudioOutputs < 32);
+
 struct Note {
     double quarter;
     uint32_t offset;
@@ -13,6 +18,7 @@ struct Context {
     int64_t project;
     double tempo, quarter, bar;
     uint32_t numerator, denominator, playing;
+    int32_t bar_number;
 };
 struct Change {
     uint32_t id;
@@ -27,7 +33,7 @@ struct Block {
     Change changes[256];
     Note notes[256];
     float samples[128][2];
-    float aux[3][128][2];
+    float aux[kMaxAudioOutputs - 1][128][2];
 };
 struct Shortcut {
     uint32_t steps[8];
@@ -68,5 +74,7 @@ struct Api {
     int32_t (*restore)(void*, State, State);
     void (*bindings)(void*, uint64_t, const Shortcut*, uint32_t);
 };
-static_assert(sizeof(Note)==24 && sizeof(Block)==15144 && sizeof(Status)==420 &&
+static_assert(sizeof(Context)==48 && offsetof(Context, bar_number)==44 && sizeof(Change)==16);
+static_assert(sizeof(Block)==27432 && offsetof(Block, samples)==11048 && offsetof(Block, aux)==12072);
+static_assert(sizeof(Note)==24 && sizeof(Status)==420 &&
               sizeof(Parameter)==280 && sizeof(Api)==96 && sizeof(Shortcut)==32);

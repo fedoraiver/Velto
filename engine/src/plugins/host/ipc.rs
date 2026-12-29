@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 const LIMIT: usize = 1024 * 1024;
 const START: Duration = Duration::from_secs(12);
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -34,6 +34,9 @@ struct Token {
 enum Call {
     Start {
         initial: Vec<Option<Checkpoint>>,
+        // An older sender omits this field. Report the mismatch before mapping.
+        #[serde(default)]
+        mapping_bytes: u32,
         rate: u32,
         offline: bool,
         devices: Vec<Device>,
@@ -71,6 +74,35 @@ struct Response {
 }
 type Reply = Result<Response, String>;
 type Wire = (Token, Reply);
+
+fn check_transport(version: u32, mapping_bytes: u32) -> Result<(), String> {
+    if version != VERSION || mapping_bytes != Mapping::BYTES {
+        return Err(format!(
+            "Incompatible plugin worker protocol or mapping. Expected version {VERSION} and {} bytes, received version {version} and {mapping_bytes} bytes.",
+            Mapping::BYTES
+        ));
+    }
+    Ok(())
+}
+
+impl Info {
+    fn check_layout(&self, device: &Device) -> Result<(), String> {
+        if self.instrument != (self.audio_inputs == 0) {
+            return Err(format!(
+                "Invalid instrument input layout for '{}'",
+                device.instance
+            ));
+        }
+        if device.format == super::PluginFormat::Clap
+            && (self.audio_inputs > 1 || self.audio_outputs != 1)
+        {
+            return Err("CLAP requires a single stereo output and no auxiliary inputs".into());
+        }
+        device
+            .buses
+            .check(&device.instance, self.audio_inputs, self.audio_outputs)
+    }
+}
 
 fn write_frame(w: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
     let data = serde_json::to_vec(value)?;
@@ -309,6 +341,7 @@ impl Worker {
         worker.send(
             Call::Start {
                 initial,
+                mapping_bytes: Mapping::BYTES,
                 rate,
                 offline,
                 devices: devices.to_vec(),
@@ -347,20 +380,18 @@ impl Worker {
             accepted,
             gesture,
         } = result?;
+        for (info, device) in infos.iter().zip(&self.devices) {
+            info.check_layout(device)?;
+        }
         if mapped.is_some()
             || infos.len() != self.devices.len()
             || infos.iter().enumerate().any(|(i, s)| {
                 let device = &self.devices[i];
-                !s.valid_layout()
-                    || (s.clap_editor
-                        && (self.offline || device.format != super::PluginFormat::Clap))
+                (s.clap_editor && (self.offline || device.format != super::PluginFormat::Clap))
                     || (device.format == super::PluginFormat::Clap
-                        && (s.audio_inputs > 1
-                            || s.audio_outputs != 1
-                            || (s.editor_open
-                                && (!s.clap_editor
-                                    || !(self.approved_views[i]
-                                        || (opening == Some(i) && accepted))))
+                        && ((s.editor_open
+                            && (!s.clap_editor
+                                || !(self.approved_views[i] || (opening == Some(i) && accepted))))
                             || (!s.editor_open && (s.editor_focused || s.text_input))
                             || !s.keys.is_empty()))
                     || s.initial.as_ref().is_some_and(|c| {
@@ -660,6 +691,7 @@ fn serve() -> io::Result<()> {
     let (mut token, start): (Token, Call) = read_frame(&mut input)?;
     let Call::Start {
         mut initial,
+        mapping_bytes,
         rate,
         devices,
         offline,
@@ -667,8 +699,10 @@ fn serve() -> io::Result<()> {
     else {
         return Err(io::Error::other("Missing plugin start"));
     };
-    if token.version != VERSION
-        || token.seq != 0
+    if let Err(error) = check_transport(token.version, mapping_bytes) {
+        return write_frame(&mut output, &(token, Reply::Err(error)));
+    }
+    if token.seq != 0
         || token.scope.len() != 32
         || !token.scope.bytes().all(|c| c.is_ascii_hexdigit())
         || !(1..=16).contains(&devices.len())
@@ -763,10 +797,11 @@ fn serve() -> io::Result<()> {
         {
             let running = map.clone();
             let gate = &exclusive;
+            let mut packet = super::shared::Packet::allocate();
             scope.spawn(move || {
                 while running.healthy() {
                     if !gate.try_lock().is_ok_and(|_guard| {
-                        running.consume(generation, |b| {
+                        running.consume(generation, &mut packet, |b| {
                             b.changes[..b.points as usize]
                                 .iter()
                                 .all(|p| usize::from(p.stage) < processors.len())

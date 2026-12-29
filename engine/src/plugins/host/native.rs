@@ -11,7 +11,7 @@ use std::{
 use windows_sys::Win32::System::LibraryLoader::*;
 
 // Independent of the private engine-worker protocol. Matches native/bridge.h.
-const BRIDGE_VERSION: u32 = 5;
+const BRIDGE_VERSION: u32 = 6;
 
 pub(super) fn path() -> Result<PathBuf, String> {
     Ok(std::env::current_exe()
@@ -155,7 +155,10 @@ impl Bridge {
                 || (*ptr).block_size as usize != size_of::<Block>()
                 || (*ptr).status_size as usize != size_of::<Status>()
             {
-                return Err("Incompatible VST3 ABI layout".into());
+                return Err(format!(
+                    "Incompatible VST3 bridge. Expected ABI {BRIDGE_VERSION} and a {}-byte block. Install the matching velto_vst3.dll.",
+                    size_of::<Block>()
+                ));
             }
             let mapping = GetProcAddress(dll, c"velto_vst3_version_v1".as_ptr().cast())
                 .zip(GetProcAddress(dll, c"velto_vst3_stage_v1".as_ptr().cast()))
@@ -211,6 +214,21 @@ impl Bridge {
                 5 => "component handler",
                 6 => "stereo bus negotiation (check input and output indices and layouts)",
                 7 => "activation",
+                11 => {
+                    "bus count check (expected 0 to 4 stereo inputs and 1 to 16 stereo outputs including main)"
+                }
+                12 | 13 => {
+                    let (direction, mask) = if code == 12 {
+                        ("input", device.buses.inputs)
+                    } else {
+                        ("output", device.buses.outputs)
+                    };
+                    return Err(format!(
+                        "VST3 auxiliary {direction} {} is unavailable for '{}'. Check the plugin bus count including main.",
+                        mask.checked_ilog2().unwrap_or(0),
+                        device.instance
+                    ));
+                }
                 _ => "bridge call",
             };
             return Err(format!("VST3 {step} failed for {}", device.instance));

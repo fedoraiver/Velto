@@ -1,9 +1,13 @@
 //! Native activation is fixed for a worker lifetime. A project can describe
 //! wiring offline, but only an approved worker can report real bus counts.
-use super::{Chain, Hosts, Info, Project};
-use crate::model::routing::AUX_BUSES;
+use super::{Chain, Hosts, Project};
+use crate::model::routing::{AUX_INPUT_BUSES, AUX_OUTPUT_BUSES};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+const INPUTS: u32 = (AUX_INPUT_BUSES + 1) as u32;
+const OUTPUTS: u32 = (AUX_OUTPUT_BUSES + 1) as u32;
+const _: () = assert!(INPUTS <= OUTPUTS && OUTPUTS < u32::BITS);
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,29 +39,31 @@ impl Buses {
     }
 
     pub(super) fn valid(self, stages: usize) -> bool {
-        let mask = self.inputs | self.outputs;
-        mask == 0 || (stages == 1 && mask & 1 == 0 && mask < 1 << (AUX_BUSES + 1))
+        self == Self::default()
+            || (stages == 1
+                && (self.inputs | self.outputs) & 1 == 0
+                && self.inputs >> INPUTS == 0
+                && self.outputs >> OUTPUTS == 0)
     }
 
     pub(super) fn check(self, instance: &str, inputs: u32, outputs: u32) -> Result<(), String> {
-        if inputs > (AUX_BUSES + 1) as u32
-            || !(1..=(AUX_BUSES + 1) as u32).contains(&outputs)
-            || (self.inputs >> inputs) != 0
-            || (self.outputs >> outputs) != 0
-        {
+        if inputs > INPUTS || !(1..=OUTPUTS).contains(&outputs) {
             return Err(format!(
-                "Plugin '{instance}' has {inputs} stereo inputs and {outputs} stereo outputs including main. The requested bus is unavailable."
+                "Plugin '{instance}' reports {inputs} inputs and {outputs} outputs. Expected 0 to {INPUTS} stereo inputs and 1 to {OUTPUTS} stereo outputs including main."
             ));
         }
+        for (direction, mask, count) in [
+            ("input", self.inputs, inputs),
+            ("output", self.outputs, outputs),
+        ] {
+            if mask & 1 != 0 || mask >> count != 0 {
+                let index = if mask & 1 != 0 { 0 } else { mask.ilog2() };
+                return Err(format!(
+                    "Plugin '{instance}' auxiliary {direction} {index} is unavailable. The reported {direction} count is {count} including main."
+                ));
+            }
+        }
         Ok(())
-    }
-}
-
-impl Info {
-    pub(super) fn valid_layout(&self) -> bool {
-        self.audio_inputs <= (AUX_BUSES + 1) as u32
-            && (1..=(AUX_BUSES + 1) as u32).contains(&self.audio_outputs)
-            && self.instrument == (self.audio_inputs == 0)
     }
 }
 

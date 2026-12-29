@@ -80,15 +80,9 @@ impl Clock {
         let mut offset = 0;
         let mut events = midi.events[..midi.count].iter().peekable();
         while offset < main.len() {
-            let mut block = Block::default();
-            let frames = self.fragment(
-                &mut block,
-                &worker.schedule,
-                clock,
-                arrival,
-                offset,
-                main.len() - offset,
-            );
+            let (block, schedule) = worker.begin();
+            let frames =
+                self.fragment(block, schedule, clock, arrival, offset, main.len() - offset);
             if frames == 0 {
                 worker.fail();
                 return;
@@ -117,7 +111,7 @@ impl Clock {
             } else {
                 latency.apply(part)
             }
-            worker.exchange(block, part, returns, offset);
+            worker.exchange(part, returns, offset);
             offset = end;
         }
     }

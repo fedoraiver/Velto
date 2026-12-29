@@ -317,6 +317,46 @@ finish"
 }
 
 #[test]
+fn stereo_bus_metadata_preserves_sparse_and_full_output_masks() {
+    use crate::model::routing::Tap;
+    let mut p = routed_project();
+    let mut send = p.tracks[0].sends[0].clone();
+    send.tap = Tap::parse("b:15").unwrap();
+    p.tracks[0].sends = vec![send.clone()];
+    p.tracks[1].sends[1].target = "keys:b:3".into();
+    let route = p.routing().unwrap();
+    assert_eq!(route.edges[0][1].output_bus, Some((1, 15)));
+    assert_eq!(route.edges[1][2].input_bus, 3);
+    assert_eq!(route.timing[0].inserts[1].output_mask, 1 << 15);
+    assert_eq!(route.timing[0].inserts[1].input_mask, 0b1010);
+
+    for bus in 1..15 {
+        send.id = format!("aux{bus}");
+        send.tap = Tap::parse(&format!("b:{bus}")).unwrap();
+        p.tracks[0].sends.push(send.clone());
+    }
+    let (_, catalog) = fixture();
+    let chain = Hosts::default()
+        .resolve(&p, &Index::new(), &catalog, "two", false)
+        .unwrap();
+    assert_eq!(chain.devices.len(), 1);
+    let buses = chain.devices[0].buses;
+    assert_eq!(buses.outputs, 0xfffe);
+    assert!(buses.check("two", 4, 16).is_ok());
+    assert!(buses.check("two", 4, 15).is_err());
+    p.tracks[1].sends[1].target = "keys:b:4".into();
+    assert!(p.routing().unwrap_err().1.contains("input index"));
+    p.tracks[1].sends[1].target = "keys:b:3".into();
+    for bus in [0, 16, usize::MAX] {
+        p.tracks[0].sends[0].tap = Tap::Output {
+            insert: "b".into(),
+            bus,
+        };
+        assert!(p.routing().unwrap_err().1.contains("output index"));
+    }
+}
+
+#[test]
 fn routed_slots_split_chains_align_keys_and_exclude_later_stem_dependencies() {
     let p = routed_project();
     let (_, catalog) = fixture();

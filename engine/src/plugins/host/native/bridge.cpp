@@ -157,7 +157,7 @@ struct Device {
     int32 mode{kRealtime};
     int32 inputs{}, outputs{};
     uint32_t inputMask{}, outputMask{};
-    float in[4][2][128]{}, out[4][2][128]{};
+    float in[kMaxAudioInputs][2][128]{}, out[kMaxAudioOutputs][2][128]{};
 
     bool configureBuses(BusDirection direction, int32 count, uint32_t mask) {
         if (component->getBusCount(kAudio, direction) != count || (mask >> count)) return false;
@@ -237,7 +237,8 @@ struct Device {
         };
         const auto a = bytes(main), b = code == kResultOk ? bytes(ui) : State{};
         if (mode != 2) {
-            Device probe;
+            auto storage = std::make_unique<Device>();
+            auto& probe = *storage;
             probe.provider = std::make_unique<PlugProvider>(module->getFactory(), provider->getClassInfo());
             if (!probe.provider->initialize()) return -1;
             probe.component = probe.provider->getComponentPtr();
@@ -290,11 +291,16 @@ struct Device {
         outputs = component->getBusCount(kAudio, kOutput);
         instrument = inputs == 0;
         midi = component->getBusCount(kEvent, kInput) > 0;
-        if ((instrument && !midi) || inputs < 0 || inputs > 4 || outputs < 1 || outputs > 4) return 6;
+        if (inputs < 0 || inputs > kMaxAudioInputs || outputs < 1 || outputs > kMaxAudioOutputs)
+            return 11;
+        if (inputMask >> inputs) return 12;
+        if (outputMask >> outputs) return 13;
+        if (instrument && !midi) return 6;
         if (inputs) inputMask |= 1;
         outputMask |= 1;
-        SpeakerArrangement ins[4], outs[4];
-        for (int i = 0; i < 4; ++i) ins[i] = outs[i] = SpeakerArr::kStereo;
+        SpeakerArrangement ins[kMaxAudioInputs], outs[kMaxAudioOutputs];
+        for (auto& arrangement : ins) arrangement = SpeakerArr::kStereo;
+        for (auto& arrangement : outs) arrangement = SpeakerArr::kStereo;
         if (processor->setBusArrangements(inputs ? ins : nullptr, inputs, outs, outputs) != kResultOk ||
             !configureBuses(kInput, inputs, inputMask) || !configureBuses(kOutput, outputs, outputMask) ||
             (midi && component->activateBus(kEvent, kInput, 0, true) != kResultOk)) return 6;
@@ -373,9 +379,9 @@ struct Device {
             }
             if (events.addEvent(e) != kResultOk) return 8;
         }
-        AudioBusBuffers input[4]{}, output[4]{};
-        float* inputChannels[4][2]{};
-        float* outputChannels[4][2]{};
+        AudioBusBuffers input[kMaxAudioInputs]{}, output[kMaxAudioOutputs]{};
+        float* inputChannels[kMaxAudioInputs][2]{};
+        float* outputChannels[kMaxAudioOutputs][2]{};
         for (int32 bus = 0; bus < inputs; ++bus) {
             input[bus].numChannels = 2;
             input[bus].channelBuffers32 = inputChannels[bus];
@@ -409,11 +415,15 @@ struct Device {
         data.processContext = &ctx;
         if (processor->process(data) != kResultOk || handler->invalid) return 8;
         // Never echo a sidechain to a missing or inactive output.
-        for (int bus = 0; bus < 4; ++bus) {
+        for (int bus = 0; bus < kMaxAudioOutputs; ++bus) {
             auto dst = bus ? b.aux[bus - 1] : b.samples;
+            if (!(outputMask & (1u << bus))) {
+                std::memset(dst, 0, b.frames * sizeof(*dst));
+                continue;
+            }
             for (uint32_t i = 0; i < b.frames; ++i)
                 for (int ch = 0; ch < 2; ++ch)
-                    dst[i][ch] = !(outputMask & (1u << bus)) || (output[bus].silenceFlags & (1ull << ch))
+                    dst[i][ch] = (output[bus].silenceFlags & (1ull << ch))
                         ? 0.f : out[bus][ch][i];
         }
         return 0;
@@ -424,6 +434,8 @@ int32_t create(const char* path, const char* cid, uint32_t rate, uint32_t stage,
                uint32_t inputMask, uint32_t outputMask,
                State main, State ui, void** result) try {
     if (stage >= 16) return 8;
+    if ((inputMask & 1u) || (inputMask >> kMaxAudioInputs)) return 12;
+    if ((outputMask & 1u) || (outputMask >> kMaxAudioOutputs)) return 13;
     auto device = std::make_unique<Device>();
     device->stage = stage;
     device->inputMask = inputMask;
@@ -510,12 +522,12 @@ void bindings(void* ptr, uint64_t epoch, const Shortcut* map, uint32_t count) no
 
 extern "C" __declspec(dllexport) const Api* velto_vst3_api() {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    static const Api api{5, sizeof(Api), sizeof(Block), sizeof(Status), create, parameter, inspect, editor,
+    static const Api api{6, sizeof(Api), sizeof(Block), sizeof(Status), create, parameter, inspect, editor,
                          process, release, pump, capture, restore, bindings};
     return &api;
 }
 
-// Optional exports alongside ABI 5. Older bridges still host ordinary devices.
+// Optional exports alongside ABI 6.
 extern "C" __declspec(dllexport) int32_t velto_vst3_version_v1(void* ptr, char* out, uint32_t size) try {
     const auto& version = static_cast<Device*>(ptr)->provider->getClassInfo().version();
     if (version.empty() || version.size() > size) return -1;
@@ -544,7 +556,8 @@ extern "C" __declspec(dllexport) int32_t velto_vst3_stage_v1(
     auto& live = *static_cast<Device*>(ptr);
     if (!count || count > 64 || !main.data || !live.controller || live.handler->invalid ||
         live.handler->editing || live.handler->pending || !live.handler->tracking) return -1;
-    Device staged;
+    auto storage = std::make_unique<Device>();
+    auto& staged = *storage;
     staged.module = live.module;
     staged.provider = std::make_unique<PlugProvider>(live.module->getFactory(), live.provider->getClassInfo());
     staged.inputMask = live.inputMask;
@@ -567,7 +580,7 @@ extern "C" __declspec(dllexport) int32_t velto_vst3_stage_v1(
         if (!queue || queue->addPoint(0, edit.value, index) != kResultOk) return -1;
     }
     // Keep bus indices intact. The SDK permits zero channels during a flush.
-    AudioBusBuffers inputs[4]{}, outputs[4]{};
+    AudioBusBuffers inputs[kMaxAudioInputs]{}, outputs[kMaxAudioOutputs]{};
     ProcessData data{};
     data.processMode = kRealtime;
     data.symbolicSampleSize = kSample32;

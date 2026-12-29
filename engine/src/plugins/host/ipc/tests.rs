@@ -55,39 +55,74 @@ impl Hosts {
 }
 
 #[test]
-fn invalid_layout_and_unrequested_bus_masks_are_rejected() {
+fn stereo_bus_metadata_rejects_old_or_mismatched_transport() {
+    assert!(check_transport(VERSION, Mapping::BYTES).is_ok());
+    assert!(check_transport(8, Mapping::BYTES).is_err());
+    assert!(check_transport(VERSION, Mapping::BYTES - 1).is_err());
+    assert!(check_transport(VERSION, u32::MAX).is_err());
+}
+
+#[test]
+fn stereo_bus_metadata_validates_each_direction_and_format() {
     use super::super::Buses;
-    assert!(
-        !Buses {
-            inputs: 1,
-            outputs: 0
-        }
-        .valid(1)
-    );
-    assert!(
-        !Buses {
-            inputs: 0,
-            outputs: 16
-        }
-        .valid(1)
-    );
+    let mut vst = device("fx");
+    let mut layout = Info {
+        audio_inputs: 4,
+        audio_outputs: 16,
+        ..Default::default()
+    };
+    vst.buses = Buses {
+        inputs: 0b1110,
+        outputs: 0xfffe,
+    };
+    assert!(vst.buses.valid(1));
+    assert!(!vst.buses.valid(2));
+    assert!(layout.check_layout(&vst).is_ok());
+    layout.audio_outputs = 15;
+    assert!(layout.check_layout(&vst).unwrap_err().contains("output 15"));
+    layout.audio_outputs = 16;
+    layout.audio_inputs = 3;
+    assert!(layout.check_layout(&vst).unwrap_err().contains("input 3"));
+    for (inputs, outputs) in [(1, 0), (0, 1), (16, 0), (0, 1 << 16), (0, u32::MAX)] {
+        let invalid = Buses { inputs, outputs };
+        assert!(!invalid.valid(1));
+        assert!(invalid.check("fx", 4, 16).is_err());
+    }
+    vst.buses = Buses::default();
     for (inputs, outputs, instrument) in [
         (0, 1, false),
         (1, 0, false),
         (5, 2, false),
-        (1, 5, false),
+        (1, 17, false),
+        (u32::MAX, u32::MAX, false),
         (1, 1, true),
     ] {
         assert!(
-            !Info {
+            Info {
                 audio_inputs: inputs,
                 audio_outputs: outputs,
                 instrument,
                 ..Default::default()
             }
-            .valid_layout()
+            .check_layout(&vst)
+            .is_err()
         );
     }
+    layout.audio_inputs = 0;
+    layout.instrument = true;
+    assert!(layout.check_layout(&vst).is_ok());
+    let mut clap = device("clap");
+    clap.format = super::super::PluginFormat::Clap;
+    assert!(layout.check_layout(&clap).is_err());
+    layout.audio_outputs = 1;
+    assert!(layout.check_layout(&clap).is_ok());
+    layout.instrument = false;
+    layout.audio_inputs = 2;
+    assert!(layout.check_layout(&clap).is_err());
+}
+
+#[test]
+fn changed_bus_counts_are_rejected_after_start() {
     let (_dir, mut worker) = start();
     worker.send(Call::Idle(None), DEADLINE).unwrap();
     let mut infos = worker.infos.clone();

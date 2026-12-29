@@ -10,14 +10,17 @@ const MAX_PATH_FRAMES: usize = 65_536;
 const MAX_BUFFER_FRAMES: usize = 2_097_152;
 
 /// Bus zero is the main stereo path. Public auxiliary addresses are one-based.
-pub const AUX_BUSES: usize = 3;
+pub const AUX_INPUT_BUSES: usize = 3;
+pub const AUX_OUTPUT_BUSES: usize = 15;
+/// Common range supported in both directions by the original routing API.
+pub const AUX_BUSES: usize = AUX_INPUT_BUSES;
 
-fn bus_index(value: &str) -> Result<usize, String> {
+fn bus_index(value: &str, direction: &str, limit: usize) -> Result<usize, String> {
     value
         .parse::<usize>()
         .ok()
-        .filter(|n| (1..=AUX_BUSES).contains(n) && n.to_string() == value)
-        .ok_or_else(|| "Use a stereo auxiliary bus index from 1 to 3.".into())
+        .filter(|n| (1..=limit).contains(n) && n.to_string() == value)
+        .ok_or_else(|| format!("Use a stereo auxiliary {direction} index from 1 to {limit}."))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,7 +43,7 @@ impl Tap {
                     .ok_or("Choose pre, post or insert:bus for the send tap.")?;
                 Ok(Self::Output {
                     insert: insert.into(),
-                    bus: bus_index(bus)?,
+                    bus: bus_index(bus, "output", AUX_OUTPUT_BUSES)?,
                 })
             }
         }
@@ -65,6 +68,21 @@ impl TryFrom<String> for Tap {
 impl From<Tap> for String {
     fn from(value: Tap) -> String {
         value.key()
+    }
+}
+
+#[test]
+fn stereo_bus_metadata_round_trips_only_canonical_output_indices() {
+    for index in 1..=15 {
+        let key = format!("drums:{index}");
+        let tap = Tap::parse(&key).unwrap();
+        assert_eq!(tap.key(), key);
+        assert_eq!(serde_json::to_value(&tap).unwrap(), key);
+        assert_eq!(serde_json::from_value::<Tap>(key.into()).unwrap(), tap);
+    }
+    for index in ["", "0", "01", "+1", "-1", "15:1", "16", "4294967296"] {
+        let error = Tap::parse(&format!("drums:{index}")).unwrap_err();
+        assert!(error.contains("output index from 1 to 15"));
     }
 }
 
@@ -221,7 +239,8 @@ impl Project {
                     dependencies[j] += 1;
                     if let Some(id) = slot {
                         let (id, bus) = id.split_once(':').unwrap_or((id, "1"));
-                        input_bus = bus_index(bus).map_err(|msg| error(&msg))?;
+                        input_bus =
+                            bus_index(bus, "input", AUX_INPUT_BUSES).map_err(|msg| error(&msg))?;
                         let position = tracks[j]
                             .inserts
                             .iter()
@@ -266,7 +285,7 @@ impl Project {
                         .ok_or_else(|| {
                             error("Auxiliary outputs require a placed plugin on this track.")
                         })?;
-                    if !(1..=AUX_BUSES).contains(bus) {
+                    if !(1..=AUX_OUTPUT_BUSES).contains(bus) {
                         return Err(error("Unsupported auxiliary output index."));
                     }
                     Some((position, *bus))
