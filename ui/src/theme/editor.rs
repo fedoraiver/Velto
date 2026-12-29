@@ -533,13 +533,14 @@ mod tests {
         theme.typography.timecode = Some(24.);
         theme.components.timecode.fill = Some(Color32::from_rgb(54, 21, 92));
         let style = theme.component(Component::Timecode);
-        let out = Context::default().run_ui(
+        let mut out = Context::default().run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(215., 240.))),
                 ..Default::default()
             },
             |ui| preview_strip(ui, &theme, false, "Panel".into()),
         );
+        out.textures_delta.clear();
         let text = out
             .shapes
             .iter()
