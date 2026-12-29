@@ -17,3 +17,9 @@ Comparing a normalized new row with sparse stored JSON falsely classified migrat
 Source · [tests.rs](../../engine/src/automation/keymaps/tests.rs) · `8c5e2c4`
 
 Related cases · [Cleared shortcuts come back after restart](d74f911f-34bf-4467-8e41-96e05d319522-cleared-shortcuts-return.md)
+
+## Follow-up after removal of gesture migration
+
+`f8ec00e` removed the conversion of `gestures.double_click_draw` into mouse bindings. Without a saved list or selected mouse preset, the defaults apply. Keyboard edits preserve explicit rows, including an empty list. When a write first adds `keymaps`, [the permission check](../../engine/src/automation/keymaps.rs) still gives existing sparse rows the same IDs and defaults as the proposed rows before comparing them.
+
+The [current tests](../../engine/src/automation/keymaps/tests.rs) separate these cases. `missing_explicit_and_empty_mouse_rows_survive_keyboard_writes_and_restart` checks the three list states across restart. `mcp_can_preserve_unchanged_private_mouse_rows_but_cannot_rebind_them` permits the keyboard edit and checks that a denied rebind leaves settings unchanged.

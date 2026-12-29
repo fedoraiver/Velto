@@ -13,3 +13,9 @@ Both versions issue a socket challenge. Sending `MidiConnected` immediately make
 ## Regression and limits
 
 `desktop_midi_probes_before_writing_a_new_pipe_frame` simulates missing, malformed and already-confirmed fields, then a delayed handshake. No old executable or MIDI port is required.
+
+## Follow-up after removal of the compatibility probe
+
+`59ead2c` removed the preflight check for older engines. On receiving a challenge, [keyboard output](../../ui/src/keyboard/output.rs) first sends [`MidiConnected`](../../ui/src/plugins/editor_keys.rs) over the private pipe. If the write fails, it skips the status check. After a successful write, it polls read-only `status` on the keyboard socket while `desktop_midi` is false, with a 50 ms retry window. It never retries a note or recording command during identification.
+
+The replacement test `desktop_midi_checks_status_only_after_sending_the_challenge` simulates a failed send and a successful send followed by `false` then `true`. It checks the order of operations without testing compatibility with older engines.
