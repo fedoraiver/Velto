@@ -32,7 +32,7 @@
 ```
 
 1. [Start-Velto.ps1](../../tools/Start-Velto.ps1) 调用 [Velto-Build.ps1](../../tools/Velto-Build.ps1)，按锁定依赖构建工作区，从 Cargo 输出定位三个可执行文件，统一部署到 `target/use`。`-UseExisting` 跳过构建，要求已有通过校验的部署。改动源码后请省略该参数。
-2. 省略 `-Project` 时，启动脚本只在 `examples/Sketch.veltopack` 缺失时从[出厂包](../../assets/templates/Sketch.veltopack)复制，绝不覆盖已有副本。用 `-Project` 打开其他 `.veltopack`，或指定未使用的工程包路径并加上 `-Create` 新建。
+2. 省略 `-Project` 时，启动脚本只在 `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack` 缺失时从[出厂包](../../assets/templates/Sketch.veltopack)复制，绝不覆盖已有副本。用 `-Project` 打开其他 `.veltopack`，或指定未使用的工程包路径并加上 `-Create` 新建。
 3. 默认由 [Manager](../../engine/src/manager.rs) 处理带有 `desktop: true` 的 `open_session`，为工程包启动或复用引擎，返回会话 ID 和端口。新建时向[引擎](../../engine/src/manager/engine.rs)传入 `--create`。只有无窗口新建时显式指定 `claim_owner: true`，才会再传入 `--claim-owner`。
 4. [界面](../../ui/src/main.rs)启动网络线程并绘制主窗口。分离面板在同一进程中使用独立的原生视口。没有音频设备也能编辑。播放、发往内部轨道的实时音符和监听会按需请求打开配置的输出设备。
 

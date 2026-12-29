@@ -2,7 +2,7 @@
 
 English | [中文](adapters.zh.md)
 
-Use [adapters.py](../tools/adapters.py) with Python 3.10 or later to review a shared manifest and find parameter declarations for a plugin instance. The [Macro and MIDI CC](../examples/adapters/mock-macros.json) and [curve and module order](../examples/adapters/mock-state.json) examples use fictional VST3 classes. They provide no evidence of compatibility with a real plugin.
+Use [adapters.py](../tools/adapters.py) with Python 3.10 or later to review a shared manifest and find parameter declarations for a plugin instance. The [Macro and MIDI CC](../examples/adapters/mock-macros.json) and [curve and module order](../examples/adapters/offline/adapter.json) examples use fictional VST3 classes. They provide no evidence of compatibility with a real plugin.
 
 Inspection, registration and matching keep handler code inert. To [run an approved mapping](adapter-runtime.md), use the separate `run` command and explicitly bind its result at engine startup. The fixture below also works without a handler.
 
@@ -15,7 +15,7 @@ $tool = '.\tools\adapters.py'
 $demo = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP "Velto-$([guid]::NewGuid())")).FullName
 $store = Join-Path $demo 'adapters'
 $macros = '.\examples\adapters\mock-macros.json'
-$state = '.\examples\adapters\mock-state.json'
+$state = '.\examples\adapters\offline\adapter.json'
 $a = python -I -S $tool inspect $macros | ConvertFrom-Json
 $b = python -I -S $tool inspect $state | ConvertFrom-Json
 $a, $b | ConvertTo-Json -Depth 10
@@ -64,11 +64,11 @@ def resolve(store, instance_id):
 
 ## Edit a simulated instance
 
-After registration, try the [offline project](../examples/Offline.veltopack) with the [built executables](guide.md). Use an unused port in both terminals. Copy the `.veltopack` file to a temporary directory. It contains both state resources. Pass the full `match` output and private store explicitly at launch. The engine only accepts the bundled `demo.state` declaration, plugin version `3.1.0`, project plugin ID `mock_state` and state version `1`.
+After registration, try the [offline project](../examples/adapters/offline/Offline.veltopack) with the [built executables](guide.md). Use an unused port in both terminals. Copy the `.veltopack` file to a temporary directory. It contains both state resources. Pass the full `match` output and private store explicitly at launch. The engine only accepts the bundled `demo.state` declaration, plugin version `3.1.0`, project plugin ID `mock_state` and state version `1`.
 
 ```powershell
 $project = Join-Path $demo 'Offline.veltopack'
-Copy-Item -LiteralPath '.\examples\Offline.veltopack' -Destination $project
+Copy-Item -LiteralPath '.\examples\adapters\offline\Offline.veltopack' -Destination $project
 $match = Join-Path $demo 'match.json'
 python -I -S $tool --root $store match --format vst3 --class-id $b.manifest.target.class_id --version 3.1.0 --instance-id fx |
     Set-Content -LiteralPath $match -Encoding utf8

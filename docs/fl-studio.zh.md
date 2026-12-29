@@ -4,14 +4,14 @@
 
 ## 打开无声布局
 
-[FL Studio 工程包](../examples/FL-Studio/FL-Studio.veltopack)包含三条空白编排轨道和一个已旁通、未授权的 VST3 占位设备。它的虚构类 ID 只标识此占位设备。[可复用的分轨映射](../examples/FL-Studio/parts.json)与工程包位于同一目录。打开工程无需第三方插件，也不会启动插件宿主。
+[FL Studio 工程包](../examples/FL-Studio.veltopack)包含三条空白编排轨道和一个已旁通、未授权的 VST3 占位设备。它的虚构类 ID 只标识此占位设备。工程包通过 `instrument_part` 记录保存 Keys、Bass 和 Lead 三条声部的映射。打开工程无需第三方插件，也不会启动插件宿主。
 
 安装 Velto 的[前置依赖](../README.zh.md)后，用独立设置打开工程副本。请从仓库根目录运行以下命令。显式指定 `-Port` 可直连引擎，端口有冲突时可改用其他空闲端口。脚本从 `target/use` 启动 Velto。要复用已校验的程序，在最后一条命令末尾加上 `-UseExisting`。
 
 ```powershell
 $demo = Join-Path $env:TEMP "Velto-FL-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $demo | Out-Null
-Copy-Item -LiteralPath .\examples\FL-Studio\FL-Studio.veltopack -Destination $demo
+Copy-Item -LiteralPath .\examples\FL-Studio.veltopack -Destination $demo
 .\tools\Start-Velto.ps1 -Project "$demo\FL-Studio.veltopack" -Port 47352 -Settings "$demo\settings.json"
 ```
 
@@ -35,24 +35,56 @@ Copy-Item -LiteralPath .\examples\FL-Studio\FL-Studio.veltopack -Destination $de
 
 各声部所在轨道显示共享实例及各自的返回，所有声部共用一个原生编辑器。更改已连接的总线后，受影响的宿主组会被移除。请对设备执行 `start` 来使用新布局。`restart` 仅适用于仍有故障记录的代次。经验证的桌面无需 Velto 确认。
 
-**用 CLI 重建示例。** 每次写入都使用 `list_plugin_devices` 返回的当前 `revision`。如果尚未在检查器中清空声部，请在示例副本上调用 `set_instrument_parts`，将 `instance` 设为 `fl_placeholder`，将 `parts` 设为 `[]`。这会解除声部映射并移除其管理的返回发送，随后才可替换插槽内的设备。
+**用 CLI 重建示例。** 在第二个终端中操作一份尚未修改的示例副本。清空占位设备的声部前，先在内存中保留原映射。下面的命令通过 `list_plugin_devices` 读取三条声部，清空声部及其管理的返回发送，然后替换 `keys` 轨道首个插槽 `wrapper` 中的设备。新设备处于启用状态，仍需[获得加载授权](plugin-history.zh.md)。
 
-调用 `edit_plugin_device`，传入新的 `revision`、`action: "replace"`、`instance: "fl_placeholder"`、`new_instance: "fl_synth"`、`format: "vst2"`，将 `class_id` 设为扫描得到的 Multi `cid`，并填入复制的 `fingerprint`。通过 CLI 编辑后，新设备保留在 `keys` 的首个插槽 `wrapper`，处于启用状态，但仍未获准加载。见[设备编辑说明](plugin-history.zh.md)。
-
-使用 `parts.json` 作为 `set_instrument_parts` 的参数。添加当前 `revision`，并将顶层及三条记录的 `instance` 都改成新放置的设备实例 ID（上例为 `fl_synth`）。若要在另一工程中复用，把乐器放到设备所在轨道的首个插槽，另建两条 MIDI 轨道，再更新轨道 ID 和有冲突的分轨 ID。各分轨使用不同的轨道、MIDI 通道和立体声输出编号。将输出 1 分给设备所在轨道，三条分轨均不放置音频片段。
-
-从仓库根目录执行以下命令，在替换设备后应用映射。将 `$port` 设为打开副本所用的端口。如写入失败，先检查报错并取得当前修订号，再重试。
+输入之前复制的 Multi 类 ID 和模块指纹。脚本每次写入都使用上一步返回的修订号，并将请求和各条声部中的实例 ID 一并改为新值。这里分三次编辑。如果某一步失败，请先检查错误信息和工程现状。清空映射后，再次查询将读不到原来的三条记录，请保留 `$parts` 或从新的副本重新开始。
 
 ```powershell
 $velto = '.\target\use\velto.exe'
 $port = 47352
-$map = Get-Content -Raw -LiteralPath .\examples\FL-Studio\parts.json | ConvertFrom-Json
-$map.instance = 'fl_synth'
-$map.parts | ForEach-Object { $_.instance = $map.instance }
-$devices = & $velto --port $port list_plugin_devices | ConvertFrom-Json
-if (-not $devices.ok) { throw $devices.error }
-$map | Add-Member -NotePropertyName revision -NotePropertyValue $devices.result.revision
-$map | ConvertTo-Json -Depth 5 -Compress | & $velto --port $port set_instrument_parts -
+$format = 'vst2'
+$digits = switch ($format) {
+    'vst2' { 8 }
+    'vst3' { 32 }
+    default { throw 'Choose vst2 or vst3.' }
+}
+$cid = (Read-Host "$format class ID ($digits hex digits)").Trim()
+$fingerprint = (Read-Host 'Module fingerprint (64 hex digits)').Trim()
+if ($cid.Length -ne $digits -or $cid -notmatch '^[0-9a-f]+$' -or $cid -match '^0+$' -or
+    $fingerprint -notmatch '^[0-9a-f]{64}$') { throw 'Check the class ID and fingerprint.' }
+
+function Invoke-VeltoExampleEdit($operation, $fields) {
+    $reply = $fields | ConvertTo-Json -Depth 5 -Compress |
+        & $velto --port $port $operation - | ConvertFrom-Json
+    if (-not $reply.ok) { throw "Failed $operation. $($reply.error)" }
+    $reply.result
+}
+
+$page = & $velto --port $port list_plugin_devices | ConvertFrom-Json
+if (-not $page.ok) { throw $page.error }
+$parts = @($page.result.parts | Where-Object { $_.instance -eq 'fl_placeholder' })
+if ($parts.Count -ne 3) { throw 'Start with a fresh copy of the example.' }
+
+$cleared = Invoke-VeltoExampleEdit 'set_instrument_parts' @{
+    revision = $page.result.revision
+    instance = 'fl_placeholder'
+    parts = @()
+}
+$placed = Invoke-VeltoExampleEdit 'edit_plugin_device' @{
+    revision = $cleared.revision
+    action = 'replace'
+    instance = 'fl_placeholder'
+    new_instance = 'fl_synth'
+    format = $format
+    class_id = $cid
+    fingerprint = $fingerprint
+}
+$parts | ForEach-Object { $_.instance = $placed.instance_id }
+Invoke-VeltoExampleEdit 'set_instrument_parts' @{
+    revision = $placed.revision
+    instance = $placed.instance_id
+    parts = $parts
+}
 ```
 
 用 `list_plugin_devices` 读回设备和分轨，并用 `get` 读取工程源文本。核对首插槽中只有一个设备，格式、类 ID 和指纹与所选设备相符，三条分轨均指向该实例，且设备所在插槽分别向 `bass` 和 `lead` 发出返回。`set_instrument_parts` 会替换该实例的整套映射，并在映射发生变化时将变更及其受管理的发送记为一个撤销步骤。工程立体声输出从 1 编号。插槽取样总线 0 是主通路，所以工程输出 2 和 3 使用取样索引 1 和 2。
@@ -79,7 +111,7 @@ FL 混音器插入轨的效果在信号返回 Velto 前生效。要在返回后�
 如果已有使用包装器的配置，可按上文替换设备并设置映射，以下几处需要调整。
 
 1. 另行安装并授权 Windows x64 乐器包装器。包装器需能加载 VST2，并以 VST3 形式向宿主提供 MIDI 输入和多个立体声输出。下文以 Blue Cat 的 PatchWork Synth 为候选。将它的 **VST3 乐器版**装到 [Velto 的发现目录](plugin-discovery.zh.md)，使用自己的 Blue Cat 许可证注册。在 PatchWork 的 VST 搜索设置中填写 VST2 目录。Velto 发现外层 VST3，由 PatchWork 加载内层 FL Studio VSTi Multi。见 [Blue Cat PatchWork 手册](https://www.bluecataudio.com/Doc/Product_PatchWork/)和 [Blue Cat 注册说明](https://www.bluecataudio.com/HelpDesk/knowledgebase.php?article=14)。
-2. 替换时使用 `format: "vst3"` 及**外层乐器**的 `cid` 和 `fingerprint`。包装器需要事件输入、零条音频输入总线和 [VST3 桥接库](plugin-host.zh.md)。启动包装器并打开编辑器。在 PatchWork 的一个插槽中，通过 **Load VST** 加载 FL Studio VSTi Multi。将该插槽的 MIDI 输入选为 **Host**，允许通道 1–3 通过，保持通道编号。通过 **Audio I/O** 核对 FL 1、FL 2 和 FL 3 是否按上表顺序到达三对独立的外层立体声输出。见 [Blue Cat PatchWork 手册](https://www.bluecataudio.com/Doc/Product_PatchWork/)。
+2. 执行 CLI 示例前，将 `$format = 'vst2'` 改为 `$format = 'vst3'`。输入**外层乐器**的 32 位十六进制 `cid` 及其模块的 `fingerprint`。包装器需要事件输入、零条音频输入总线和 [VST3 桥接库](plugin-host.zh.md)。启动包装器并打开编辑器。在 PatchWork 的一个插槽中，通过 **Load VST** 加载 FL Studio VSTi Multi。将该插槽的 MIDI 输入选为 **Host**，允许通道 1–3 通过，保持通道编号。通过 **Audio I/O** 核对 FL 1、FL 2 和 FL 3 是否按上表顺序到达三对独立的外层立体声输出。见 [Blue Cat PatchWork 手册](https://www.bluecataudio.com/Doc/Product_PatchWork/)。
 3. FL Studio VSTi Multi 内部最多提供 16 对立体声输出。外层 PatchWork Synth 最多提供 16 个**音频通道**，即至多 8 对立体声输出，含主输出。Velto VST3 工作进程当前最多接受 16 条立体声输出总线，含主总线。使用这三条轨道时，请确认包装器实际提供了 Velto 能协商的布局，且包含主输出和两对辅助输出。兼容性取决于已安装的版本和总线布局。见 [Image-Line VST 手册](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm)、[Blue Cat PatchWork 手册](https://www.bluecataudio.com/Doc/Product_PatchWork/)和 [Velto 宿主说明](plugin-host.zh.md)。
 
 ## 验证本地配置

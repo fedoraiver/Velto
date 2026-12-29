@@ -17,7 +17,7 @@
 
 ## 从客户端提交一批任务
 
-未指定工程时，启动器默认通过 Manager 打开 `examples/Sketch.veltopack`。仅当该文件不存在时，启动器才会将[出厂的 Sketch 工程包](../assets/templates/Sketch.veltopack)复制到这里。先用 `get` 读取当前版本。下面的示例将 Sketch 的完整混音和一条对齐的分轨加入队列，格式为 AIFF。两个输出路径均为相对路径，文件会保存在工程包所在的目录中。请把 `17` 换成当前版本。CLI 和 MCP 调用 `queue_exports` 时传入相同的参数，省略 `op` 字段。
+未指定工程时，启动器默认通过 Manager 打开 `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack`。仅当该文件不存在时，启动器才会将[出厂的 Sketch 工程包](../assets/templates/Sketch.veltopack)复制到这里。先用 `get` 读取当前版本。下面的示例将 Sketch 的完整混音和一条对齐的分轨加入队列，格式为 AIFF。两个输出路径均为相对路径，文件会保存在工程包所在的目录中。请把 `17` 换成当前版本。CLI 和 MCP 调用 `queue_exports` 时传入相同的参数，省略 `op` 字段。
 
 ```json
 {

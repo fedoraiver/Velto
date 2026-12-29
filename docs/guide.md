@@ -10,7 +10,7 @@ Velto is a digital audio workstation prototype written in Rust. Each `.veltopack
 
 ## Start Velto in PowerShell
 
-Install a recent stable Rust toolchain with Cargo and support for the 2024 edition. On Windows, follow the [quick start](../README.md) to open a copy of the [factory example](../assets/templates/Sketch.veltopack). The launcher creates `examples/Sketch.veltopack` only when it is missing.
+Install a recent stable Rust toolchain with Cargo and support for the 2024 edition. On Windows, follow the [quick start](../README.md) to open a copy of the [factory example](../assets/templates/Sketch.veltopack). The launcher creates `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack` only when it is missing.
 
 In Windows PowerShell 5.1 or PowerShell 7, `.\tools\Start-Velto.ps1` builds the current workspace incrementally with Cargo. The default output is `target/debug`, with a separate build cache in `target/integration-build`. The launcher checks that the engine, GUI and CLI reported by Cargo share a build ID, commit and timestamp. It verifies the copied files before publishing them to `target/use` and starts the engine there. A failed build or verification stops startup.
 

@@ -2,7 +2,7 @@
 
 [English](adapters.md) | 中文
 
-使用 Python 3.10 或更高版本运行 [adapters.py](../tools/adapters.py)，即可检查他人分享的清单，查找适用于某个插件实例的参数声明。[Macro 和 MIDI CC](../examples/adapters/mock-macros.json) 以及[曲线和模块排列](../examples/adapters/mock-state.json) 两个示例使用虚构的 VST3 插件类型，无法据此判断真实插件的兼容性。
+使用 Python 3.10 或更高版本运行 [adapters.py](../tools/adapters.py)，即可检查他人分享的清单，查找适用于某个插件实例的参数声明。[Macro 和 MIDI CC](../examples/adapters/mock-macros.json) 以及[曲线和模块排列](../examples/adapters/offline/adapter.json) 两个示例使用虚构的 VST3 插件类型，无法据此判断真实插件的兼容性。
 
 检查、注册和匹配都不会执行处理器代码。要[运行已批准的映射](adapter-runtime.zh.md)，请单独使用 `run` 命令，并在引擎启动时显式绑定结果。下方模拟实例无需处理器即可使用。
 
@@ -15,7 +15,7 @@ $tool = '.\tools\adapters.py'
 $demo = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP "Velto-$([guid]::NewGuid())")).FullName
 $store = Join-Path $demo 'adapters'
 $macros = '.\examples\adapters\mock-macros.json'
-$state = '.\examples\adapters\mock-state.json'
+$state = '.\examples\adapters\offline\adapter.json'
 $a = python -I -S $tool inspect $macros | ConvertFrom-Json
 $b = python -I -S $tool inspect $state | ConvertFrom-Json
 $a, $b | ConvertTo-Json -Depth 10
@@ -64,11 +64,11 @@ def resolve(store, instance_id):
 
 ## 编辑模拟实例
 
-完成注册后，可用[离线工程](../examples/Offline.veltopack)和[已构建的可执行文件](guide.zh.md)试用参数读写。两个终端使用同一个空闲端口。将 `.veltopack` 文件复制到临时目录。包内已包含两个状态资源。启动时显式传入完整的 `match` 输出和私有存储目录。引擎仅接受随附的 `demo.state` 声明、插件版本 `3.1.0`、工程中的插件 ID `mock_state` 及状态版本 `1`。
+完成注册后，可用[离线工程](../examples/adapters/offline/Offline.veltopack)和[已构建的可执行文件](guide.zh.md)试用参数读写。两个终端使用同一个空闲端口。将 `.veltopack` 文件复制到临时目录。包内已包含两个状态资源。启动时显式传入完整的 `match` 输出和私有存储目录。引擎仅接受随附的 `demo.state` 声明、插件版本 `3.1.0`、工程中的插件 ID `mock_state` 及状态版本 `1`。
 
 ```powershell
 $project = Join-Path $demo 'Offline.veltopack'
-Copy-Item -LiteralPath '.\examples\Offline.veltopack' -Destination $project
+Copy-Item -LiteralPath '.\examples\adapters\offline\Offline.veltopack' -Destination $project
 $match = Join-Path $demo 'match.json'
 python -I -S $tool --root $store match --format vst3 --class-id $b.manifest.target.class_id --version 3.1.0 --instance-id fx |
     Set-Content -LiteralPath $match -Encoding utf8

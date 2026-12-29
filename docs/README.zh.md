@@ -37,7 +37,7 @@ Velto 只打开和新建 `.veltopack` 工程。默认由 Manager 为每个工程
 
 ## 各部分如何协作
 
-启动器只在可编辑副本缺失时，用[出厂工程包](../assets/templates/Sketch.veltopack)创建 `examples/Sketch.veltopack`。其他示例包括 [Controls](../examples/Controls.veltopack)、[Editor](../examples/Editor.veltopack)、[Offline](../examples/Offline.veltopack) 和 [Media](../examples/Media.veltopack)。`Media/voice.wav` 是占位路径。[FL Studio 示例](../examples/FL-Studio/FL-Studio.veltopack)和对应的 [parts.json](../examples/FL-Studio/parts.json) 单独放在同一子目录中。
+启动器默认打开 `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack` 下的 [Sketch 出厂工程包](../assets/templates/Sketch.veltopack)副本。[Media](../examples/Media.veltopack) 包含静音占位素材。[FL Studio](../examples/FL-Studio.veltopack) 将三条乐器声部映射保存在包内。[Controls](../examples/adapters/controls/Controls.veltopack)、[Editor](../examples/adapters/editor/Editor.veltopack) 和 [Offline](../examples/adapters/offline/Offline.veltopack) 的状态资源也在各自的工程包内。
 
 ```text
 velto-ui ─────────────────────────┐                                   ┌── .veltopack + workspace

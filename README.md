@@ -16,7 +16,9 @@ Install a recent stable version of Rust and Cargo for the first build. Open Wind
 .\tools\Start-Velto.ps1
 ```
 
-Without `-Project`, the launcher opens Glass Tide in `examples/Sketch.veltopack`. On first use it verifies the [factory package](assets/templates/Sketch.veltopack) and copies it there if missing. It never overwrites an existing example. Edits update a working copy. Choose **File → Save current package** before closing the window to keep your changes in the package.
+Without `-Project`, the launcher opens Glass Tide at `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack`. On first use it verifies the [factory package](assets/templates/Sketch.veltopack) and creates your editable copy there. Later launches reuse that copy. Choose **File → Save current package** before closing to keep your changes.
+
+If the package is missing but its `.workspace` directory remains, the launcher stops so you can [recover your work](docs/project-packages.md). An explicit `-Project` opens the path you choose and skips Sketch setup. To keep working on an earlier repository copy, pass its path explicitly. The launcher leaves that copy and its recovery directory in place.
 
 By default the launcher builds the workspace incrementally in `target/debug`, checks that the engine, GUI and CLI match, then publishes them to `target/use` and runs Velto from there. On later launches, add `-UseExisting` to verify and reuse that copy without Cargo or the VST3 SDK.
 
@@ -26,7 +28,7 @@ The launcher opens packages in a [managed session](docs/collaboration.md) and re
 
 ### Open an example or create a project
 
-To try another example, run `.\tools\Start-Velto.ps1 -Project .\examples\Controls.veltopack`. The [examples](examples/) directory also contains [Editor](examples/Editor.veltopack), [Offline](examples/Offline.veltopack) and [Media](examples/Media.veltopack). In Media, `Media/voice.wav` is a placeholder. The [FL Studio project](examples/FL-Studio/FL-Studio.veltopack) and its [parts.json](examples/FL-Studio/parts.json) are in `examples/FL-Studio/`.
+Try `.\tools\Start-Velto.ps1 -Project .\examples\FL-Studio.veltopack` to explore [three tracks sharing one instrument](docs/fl-studio.md). [Media](examples/Media.veltopack) contains a silent placeholder. [Controls](examples/adapters/controls/Controls.veltopack), [Editor](examples/adapters/editor/Editor.veltopack) and [Offline](examples/adapters/offline/Offline.veltopack) each sit beside their adapter manifest.
 
 After running the launcher, use the matching CLI to create a new package and open its desktop. The Manager assigns the port. `create: true` requires an unused absolute path and fails if the file already exists.
 

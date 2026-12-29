@@ -4,14 +4,14 @@ English | [中文](fl-studio.zh.md)
 
 ## Open the silent layout
 
-The [FL Studio project package](../examples/FL-Studio/FL-Studio.veltopack) contains three empty arrangement tracks and one bypassed, unauthorized VST3 placeholder. Its synthetic class ID identifies the placeholder only. The [reusable part map](../examples/FL-Studio/parts.json) sits beside the package. Opening the project needs no third-party plug-ins and starts no plug-in host.
+The [FL Studio project package](../examples/FL-Studio.veltopack) contains three empty arrangement tracks and one bypassed, unauthorized VST3 placeholder. Its synthetic class ID identifies the placeholder only. The package stores the Keys, Bass and Lead assignments as `instrument_part` rows. Opening the project needs no third-party plug-ins and starts no plug-in host.
 
 After installing Velto's [prerequisites](../README.md), open a project copy with separate settings. Run from the repository root. The explicit `-Port` connects directly to the engine. Choose another free port if needed. The launcher starts Velto from `target/use`. To reuse a verified build, add `-UseExisting` to the last command.
 
 ```powershell
 $demo = Join-Path $env:TEMP "Velto-FL-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $demo | Out-Null
-Copy-Item -LiteralPath .\examples\FL-Studio\FL-Studio.veltopack -Destination $demo
+Copy-Item -LiteralPath .\examples\FL-Studio.veltopack -Destination $demo
 .\tools\Start-Velto.ps1 -Project "$demo\FL-Studio.veltopack" -Port 47352 -Settings "$demo\settings.json"
 ```
 
@@ -35,24 +35,56 @@ Use a source track with no incoming sends or track outputs as the owner. The ins
 
 Each part track shows the shared instance and its own return. All parts use the same native editor. Changing the connected buses retires the affected group. Use `start` on the device to apply the new layout. The `restart` action requires a failed generation that still exists. The verified desktop needs no Velto confirmation.
 
-**Rebuild the example from the CLI.** Use the current `revision` from `list_plugin_devices` for each write. If you have not already cleared the parts in the Inspector, call `set_instrument_parts` on the copy with `instance` set to `fl_placeholder` and `parts` set to `[]`. This detaches the map and removes its managed returns, so the slot can be replaced.
+**Rebuild the example from the CLI.** Start with a fresh copy in a second terminal. Keep the original assignments in memory before clearing the placeholder. The following commands read the three parts from `list_plugin_devices`, clear the parts and their managed returns, then replace the device in the first slot (`wrapper`) on `keys`. The replacement is enabled but still needs [load authorization](plugin-history.md).
 
-Call `edit_plugin_device` with the new `revision`, `action: "replace"`, `instance: "fl_placeholder"`, `new_instance: "fl_synth"`, `format: "vst2"`, `class_id` set to the scanned Multi `cid`, and `fingerprint` set to the copied value. The CLI edit keeps the first insert `wrapper` on `keys` and places the new device enabled but still unauthorized to load. [Device editing](plugin-history.md)
-
-Use `parts.json` as the arguments for `set_instrument_parts`. Add the current `revision` and change the top-level `instance` and all three row `instance` fields to the placed device's ID (`fl_synth` above). For another project, put the instrument in the first slot of the owner track, create two more MIDI tracks, and update the track IDs and any conflicting part IDs. Use distinct tracks, MIDI channels and stereo output numbers. Assign output 1 to the owner and keep audio placements off all three part tracks.
-
-From the repository root, the following applies the map after replacement. Set `$port` to the port of your copy. If a write fails, check the reported error and fetch the current revision before retrying.
+Enter the Multi class ID and module fingerprint you copied earlier. The script uses the revision returned by each write and assigns the new instance ID to both the request and every part. These are three separate edits. If a step fails, check the error and the current project before continuing. Clearing the map removes the rows from subsequent listings, so keep `$parts` or start again on a fresh copy.
 
 ```powershell
 $velto = '.\target\use\velto.exe'
 $port = 47352
-$map = Get-Content -Raw -LiteralPath .\examples\FL-Studio\parts.json | ConvertFrom-Json
-$map.instance = 'fl_synth'
-$map.parts | ForEach-Object { $_.instance = $map.instance }
-$devices = & $velto --port $port list_plugin_devices | ConvertFrom-Json
-if (-not $devices.ok) { throw $devices.error }
-$map | Add-Member -NotePropertyName revision -NotePropertyValue $devices.result.revision
-$map | ConvertTo-Json -Depth 5 -Compress | & $velto --port $port set_instrument_parts -
+$format = 'vst2'
+$digits = switch ($format) {
+    'vst2' { 8 }
+    'vst3' { 32 }
+    default { throw 'Choose vst2 or vst3.' }
+}
+$cid = (Read-Host "$format class ID ($digits hex digits)").Trim()
+$fingerprint = (Read-Host 'Module fingerprint (64 hex digits)').Trim()
+if ($cid.Length -ne $digits -or $cid -notmatch '^[0-9a-f]+$' -or $cid -match '^0+$' -or
+    $fingerprint -notmatch '^[0-9a-f]{64}$') { throw 'Check the class ID and fingerprint.' }
+
+function Invoke-VeltoExampleEdit($operation, $fields) {
+    $reply = $fields | ConvertTo-Json -Depth 5 -Compress |
+        & $velto --port $port $operation - | ConvertFrom-Json
+    if (-not $reply.ok) { throw "Failed $operation. $($reply.error)" }
+    $reply.result
+}
+
+$page = & $velto --port $port list_plugin_devices | ConvertFrom-Json
+if (-not $page.ok) { throw $page.error }
+$parts = @($page.result.parts | Where-Object { $_.instance -eq 'fl_placeholder' })
+if ($parts.Count -ne 3) { throw 'Start with a fresh copy of the example.' }
+
+$cleared = Invoke-VeltoExampleEdit 'set_instrument_parts' @{
+    revision = $page.result.revision
+    instance = 'fl_placeholder'
+    parts = @()
+}
+$placed = Invoke-VeltoExampleEdit 'edit_plugin_device' @{
+    revision = $cleared.revision
+    action = 'replace'
+    instance = 'fl_placeholder'
+    new_instance = 'fl_synth'
+    format = $format
+    class_id = $cid
+    fingerprint = $fingerprint
+}
+$parts | ForEach-Object { $_.instance = $placed.instance_id }
+Invoke-VeltoExampleEdit 'set_instrument_parts' @{
+    revision = $placed.revision
+    instance = $placed.instance_id
+    parts = $parts
+}
 ```
 
 Read back `list_plugin_devices` and the project source with `get`. Check one first-slot device with the expected format, class and fingerprint, three parts pointing to that instance, and the two sends from the owner's slot to `bass` and `lead`. `set_instrument_parts` replaces the whole map for that instance and creates the managed sends in one undo step when the map changes. Project stereo outputs are one-based. Insert tap bus 0 is the main path, so project outputs 2 and 3 use tap indices 1 and 2.
@@ -79,7 +111,7 @@ FL Mixer effects process their insert before its output reaches Velto. For effec
 For a setup that already uses a wrapper, follow the same replacement and mapping steps with these changes.
 
 1. Separately install and authorize a Windows x64 wrapping instrument that can load VST2 and expose MIDI input and multiple stereo outputs to the host as VST3. The following steps use Blue Cat's PatchWork Synth as a candidate. Install its **VST3 instrument** in a [Velto discovery folder](plugin-discovery.md) and register it with your own Blue Cat license. The VST2 folder belongs in PatchWork's VST search preferences. Velto discovers the outer VST3, while PatchWork loads the inner FL Studio VSTi Multi. [Blue Cat PatchWork manual](https://www.bluecataudio.com/Doc/Product_PatchWork/) · [Blue Cat registration instructions](https://www.bluecataudio.com/HelpDesk/knowledgebase.php?article=14)
-2. Use `format: "vst3"` and the **outer instrument’s** `cid` and `fingerprint` for replacement. The wrapper needs an event input, zero audio input buses and the [VST3 bridge](plugin-host.md). Start it and open its editor. In a PatchWork slot, choose **Load VST** for FL Studio VSTi Multi. For that slot, choose **Host** as the MIDI input and allow channels 1–3 through without remapping them. Use **Audio I/O** to check that FL 1, FL 2 and FL 3 reach three separate outer stereo pairs in the order above. [Blue Cat PatchWork manual](https://www.bluecataudio.com/Doc/Product_PatchWork/)
+2. In the CLI example, change `$format = 'vst2'` to `$format = 'vst3'` before running the script. Enter the **outer instrument’s** 32-digit hexadecimal `cid` and its module’s `fingerprint`. The wrapper needs an event input, zero audio input buses and the [VST3 bridge](plugin-host.md). Start it and open its editor. In a PatchWork slot, choose **Load VST** for FL Studio VSTi Multi. For that slot, choose **Host** as the MIDI input and allow channels 1–3 through without remapping them. Use **Audio I/O** to check that FL 1, FL 2 and FL 3 reach three separate outer stereo pairs in the order above. [Blue Cat PatchWork manual](https://www.bluecataudio.com/Doc/Product_PatchWork/)
 3. FL Studio VSTi Multi offers up to 16 stereo outputs internally. The outer PatchWork Synth offers up to 16 **audio channels**, which is at most eight stereo pairs including the main pair. Velto's VST3 worker currently accepts up to 16 stereo output buses, including the main bus. For these three tracks, check that the wrapper actually exposes a layout that Velto can negotiate with the main pair and two auxiliary pairs available. Compatibility depends on the installed versions and bus layout. [Image-Line VST manual](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm) · [Blue Cat PatchWork manual](https://www.bluecataudio.com/Doc/Product_PatchWork/) · [Velto hosting](plugin-host.md)
 
 ## Verify a local setup

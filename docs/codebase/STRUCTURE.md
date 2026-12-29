@@ -58,7 +58,7 @@ Find a feature below and follow its links from the public request to its impleme
 
 ## Supporting files and entry points
 
-- [Start-Velto.ps1](../../tools/Start-Velto.ps1) starts the Windows session. It creates `examples/Sketch.veltopack` from the [factory package](../../assets/templates/Sketch.veltopack) only when missing. [assets](../../assets/) also holds factory bindings, design images and translations.
+- [Start-Velto.ps1](../../tools/Start-Velto.ps1) starts the Windows session. It creates `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack` from the [factory package](../../assets/templates/Sketch.veltopack) only when missing. [assets](../../assets/) also holds factory bindings, design images and translations.
 - [velto_sdk](../../tools/velto_sdk/__init__.py) and its [worker](../../tools/velto_sdk/worker.py) support trusted Python actions. [The Node.js Manager client](../../tools/velto-js/manager.mjs) opens and lists sessions. [velto-js](../../tools/velto-js/index.mjs) connects Node.js clients to the engine.
 - [e2e.py](../../tools/e2e.py) runs [cross-client tests](TESTING.md) with isolated processes from Cargo’s debug output (normally `target/debug`). The [launcher](STACK.md) uses the deployment in `target/use`.
 - [doc_sync.py](../../tools/doc_sync.py) checks the Markdown pairs, [test_doc_sync.py](../../tools/test_doc_sync.py) tests the checker, and the [GitHub workflow](../../.github/workflows/docs.yml) runs both. See the [development guidelines](../../AGENTS.md) for document naming and placement.

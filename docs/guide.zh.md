@@ -10,7 +10,7 @@ Velto 是用 Rust 编写的数字音频工作站原型。`.veltopack` 内含 UTF
 
 ## 在 PowerShell 中启动
 
-安装支持 2024 版且带 Cargo 的近期稳定版 Rust 工具链。Windows 用户可按[快速上手](../README.zh.md)打开[出厂示例](../assets/templates/Sketch.veltopack)的副本。启动器仅在 `examples/Sketch.veltopack` 不存在时创建它。
+安装支持 2024 版且带 Cargo 的近期稳定版 Rust 工具链。Windows 用户可按[快速上手](../README.zh.md)打开[出厂示例](../assets/templates/Sketch.veltopack)的副本。启动器仅在 `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack` 不存在时创建它。
 
 在 Windows PowerShell 5.1 或 PowerShell 7 中运行 `.\tools\Start-Velto.ps1`，脚本会调用 Cargo 增量构建当前工作区。程序默认输出到 `target/debug`，构建缓存另存于 `target/integration-build`。脚本按 Cargo 返回的路径核对引擎、GUI 和 CLI 的构建 ID、提交号和构建时间，确认一致后再复制。副本校验通过后，脚本将这套程序发布到 `target/use`，并从这里启动引擎。构建或校验失败时停止启动。
 

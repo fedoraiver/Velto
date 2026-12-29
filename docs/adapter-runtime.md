@@ -2,7 +2,7 @@
 
 English | [中文](adapter-runtime.zh.md)
 
-This [fictional device](../examples/Controls.veltopack) lets you try a [user mapping](../examples/adapters/controls/handler.py) without a native module, a MIDI port or a vendor program. Only the local operator can run the handler. The engine consumes a fixed mapping through its existing [parameter and history operations](plugin-history.md).
+This [fictional device](../examples/adapters/controls/Controls.veltopack) lets you try a [user mapping](../examples/adapters/controls/handler.py) without a native module, a MIDI port or a vendor program. Only the local operator can run the handler. The engine consumes a fixed mapping through its existing [parameter and history operations](plugin-history.md).
 
 ## Review and run
 
@@ -14,7 +14,7 @@ $tool = '.\tools\adapters.py'
 $store = Join-Path $demo 'store'
 $plan = Join-Path $demo 'plan.json'
 $project = Join-Path $demo 'Controls.veltopack'
-Copy-Item -LiteralPath '.\examples\Controls.veltopack' -Destination $project
+Copy-Item -LiteralPath '.\examples\adapters\controls\Controls.veltopack' -Destination $project
 $work = '.\examples\adapters\controls'
 $manifest = Join-Path $work 'adapter.json'
 $preset = Join-Path $work 'preset.json'
@@ -55,14 +55,14 @@ $edit | ConvertTo-Json | & $velto --port 47833 set_parameter -
 
 ## Try an accessible slider
 
-The [offline editor](../examples/Editor.veltopack) has a standard mix control and two normalized sliders. Velto owns the simulated accessibility tree in memory. It never opens a native editor or accesses system windows, input, screenshots or a shell. Use a fresh directory and review the source and field IDs before approving the example.
+The [offline editor](../examples/adapters/editor/Editor.veltopack) has a standard mix control and two normalized sliders. Velto owns the simulated accessibility tree in memory. It never opens a native editor or accesses system windows, input, screenshots or a shell. Use a fresh directory and review the source and field IDs before approving the example.
 
 ```powershell
 $demo = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP "Velto-$([guid]::NewGuid())")).FullName
 $store = Join-Path $demo 'store'
 $plan = Join-Path $demo 'plan.json'
 $project = Join-Path $demo 'Editor.veltopack'
-Copy-Item -LiteralPath '.\examples\Editor.veltopack' -Destination $project
+Copy-Item -LiteralPath '.\examples\adapters\editor\Editor.veltopack' -Destination $project
 $work = '.\examples\adapters\editor'
 $tool = '.\tools\adapters.py'
 $manifest = Join-Path $work 'adapter.json'

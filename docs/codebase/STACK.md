@@ -32,7 +32,7 @@ Run the launcher from the repository root in PowerShell on Windows. It opens the
 ```
 
 1. [Start-Velto.ps1](../../tools/Start-Velto.ps1) uses [Velto-Build.ps1](../../tools/Velto-Build.ps1) to build the locked workspace, locate the three executables from Cargo’s output and deploy them together under `target/use`. `-UseExisting` skips the build and requires a verified deployment. Omit it after source changes.
-2. With no `-Project`, the launcher copies the [factory package](../../assets/templates/Sketch.veltopack) to `examples/Sketch.veltopack` if missing. It never replaces an existing copy. Use `-Project` to open another `.veltopack` or add `-Create` with an unused package path to create one.
+2. With no `-Project`, the launcher copies the [factory package](../../assets/templates/Sketch.veltopack) to `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack` if missing. It never replaces an existing copy. Use `-Project` to open another `.veltopack` or add `-Create` with an unused package path to create one.
 3. By default the [Manager](../../engine/src/manager.rs) handles `open_session` with `desktop: true`. It starts or reuses an engine for the package and returns the session ID and port. For creation it passes `--create` to the [engine](../../engine/src/manager/engine.rs). Only explicit headless creation with `claim_owner: true` also passes `--claim-owner`.
 4. The [GUI](../../ui/src/main.rs) starts its network worker and draws the main window. Detached panels use native viewports in the same process. Editing works without an audio device. Playback, live notes routed to internal tracks and monitoring request the configured output on demand.
 

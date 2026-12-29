@@ -16,7 +16,9 @@ Velto 是一个用 Rust 编写的数字音频工作站原型。打开 `.veltopac
 .\tools\Start-Velto.ps1
 ```
 
-省略 `-Project` 时，脚本会打开 Glass Tide 示例工程包 `examples/Sketch.veltopack`。如果示例不存在，脚本会校验[出厂工程包](assets/templates/Sketch.veltopack)并将它复制到该路径，已有的示例不会被覆盖。编辑会更新工作副本。请在关闭窗口前选择**文件 → 保存当前工程包**，将修改写回工程包。
+省略 `-Project` 时，启动器会打开 `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack` 中的 Glass Tide。首次使用时，启动器会校验[出厂工程包](assets/templates/Sketch.veltopack)并在该位置创建可编辑副本。以后启动时会复用这份副本。关闭前请选择**文件 → 保存当前工程包**，将修改写回工程包。
+
+如果工程包缺失但对应的 `.workspace` 目录仍在，启动器会停止，以便你[恢复编辑内容](docs/project-packages.zh.md)。显式指定 `-Project` 会打开所选路径，跳过 Sketch 初始化。要继续编辑以前留在仓库里的副本，请显式传入它的路径。启动器会保留原副本及其恢复目录。
 
 脚本默认在 `target/debug` 增量构建工作区，核对引擎、界面和 CLI 的版本一致后，将它们发布到 `target/use`，再从这里启动 Velto。以后加上 `-UseExisting` 就能校验并复用这套程序，无需 Cargo 或 VST3 SDK。
 
@@ -26,7 +28,7 @@ Velto 是一个用 Rust 编写的数字音频工作站原型。打开 `.veltopac
 
 ### 打开示例或新建工程
 
-要试用其他示例，可运行 `.\tools\Start-Velto.ps1 -Project .\examples\Controls.veltopack`。[示例目录](examples/)下还有 [Editor](examples/Editor.veltopack)、[Offline](examples/Offline.veltopack) 和 [Media](examples/Media.veltopack)。Media 中的 `Media/voice.wav` 是占位路径。[FL Studio 工程包](examples/FL-Studio/FL-Studio.veltopack)和配套的 [parts.json](examples/FL-Studio/parts.json) 位于 `examples/FL-Studio/`。
+运行 `.\tools\Start-Velto.ps1 -Project .\examples\FL-Studio.veltopack`，查看[三条轨道如何共用一件乐器](docs/fl-studio.zh.md)。[Media](examples/Media.veltopack) 包含静音占位素材。[Controls](examples/adapters/controls/Controls.veltopack)、[Editor](examples/adapters/editor/Editor.veltopack) 和 [Offline](examples/adapters/offline/Offline.veltopack) 各自与配套的适配器清单位于同一目录。
 
 运行启动脚本后，用配套的 CLI 新建工程包并打开桌面端。管理器会分配端口。`create: true` 要求提供尚未使用的绝对路径，文件已存在时会报错。
 

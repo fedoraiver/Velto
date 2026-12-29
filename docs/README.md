@@ -37,7 +37,7 @@ Velto opens and creates only `.veltopack` projects. By default the Manager start
 
 ## How the parts fit together
 
-The launcher creates `examples/Sketch.veltopack` from the [factory package](../assets/templates/Sketch.veltopack) only if the editable copy is missing. The other examples are [Controls](../examples/Controls.veltopack), [Editor](../examples/Editor.veltopack), [Offline](../examples/Offline.veltopack) and [Media](../examples/Media.veltopack). `Media/voice.wav` is a placeholder. The [FL Studio example](../examples/FL-Studio/FL-Studio.veltopack) and its [parts.json](../examples/FL-Studio/parts.json) share a separate directory.
+By default the launcher opens your copy of the [factory Sketch package](../assets/templates/Sketch.veltopack) at `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack`. [Media](../examples/Media.veltopack) contains a silent placeholder. [FL Studio](../examples/FL-Studio.veltopack) stores its three instrument parts in the package. The [Controls](../examples/adapters/controls/Controls.veltopack), [Editor](../examples/adapters/editor/Editor.veltopack) and [Offline](../examples/adapters/offline/Offline.veltopack) packages include their own state resources.
 
 ```text
 velto-ui ─────────────────────────┐                                   ┌── .veltopack + workspace
