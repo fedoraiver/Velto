@@ -16,9 +16,19 @@ impl Session {
         })
     }
 
+    /// Periodic backups delay exit but must not restart the idle timer.
+    pub(crate) fn managed_idle_blocked(&self) -> bool {
+        self.managed_desktop_open() || self.managed_work_blocker(false).is_some()
+    }
+
     /// Sleep can keep the desktop attached. Inspect control-thread state only.
     /// Never prompt, capture a snapshot, or cancel a worker during this check.
     pub(crate) fn managed_work_busy(&self) -> Option<String> {
+        self.managed_work_blocker(self.backups.busy())
+            .map(str::to_owned)
+    }
+
+    fn managed_work_blocker(&self, backup_busy: bool) -> Option<&'static str> {
         let reason = if self.take.is_some() || self.state.devices.recording.is_some() {
             "Finish or cancel the audio recording first."
         } else if self.recordings.is_recording() {
@@ -27,7 +37,7 @@ impl Session {
             "An export is pending. Wait for completion or cancel the export."
         } else if self.automation.has_running_tasks() {
             "A script task is running. Wait for completion or cancel the task."
-        } else if self.backups.busy() {
+        } else if backup_busy {
             "Wait for the automatic backup to finish."
         } else if self.discovery.busy() {
             "Wait for plugin discovery or scanning to finish."
@@ -50,7 +60,7 @@ impl Session {
         } else {
             return None;
         };
-        Some(reason.into())
+        Some(reason)
     }
 }
 
@@ -76,6 +86,35 @@ mod tests {
     }
 
     #[test]
+    fn automatic_backup_blocks_exit_and_sleep_without_resetting_idle_time() {
+        use std::time::{Duration, Instant};
+
+        let (_dir, mut s) = fixture();
+        let now = Instant::now();
+        assert!(!s.managed_idle_blocked());
+        // The scheduler keeps the worker until the next poll, even if it finishes early.
+        s.poll_backups(now);
+        assert!(s.managed_work_busy().unwrap().contains("automatic backup"));
+        assert_eq!(s.managed_busy(), s.managed_work_busy());
+        assert!(!s.managed_idle_blocked());
+
+        // A backup must not mask a later blocker in the work checks.
+        s.pending_midi.reserve(1).unwrap();
+        assert!(s.managed_idle_blocked());
+        s.pending_midi.unreserve();
+        assert!(!s.managed_idle_blocked());
+
+        while s.backups.busy() {
+            assert!(now.elapsed() < Duration::from_secs(20), "Backup timed out");
+            std::thread::sleep(Duration::from_millis(5));
+            s.poll_backups(now);
+        }
+        assert_eq!(s.backups.error, None);
+        assert_eq!(s.managed_busy(), None);
+        assert!(!s.managed_idle_blocked());
+    }
+
+    #[test]
     fn managed_show_keeps_the_existing_pipe_and_its_challenge() {
         let (_dir, mut s) = fixture();
         let revision = s.doc.revision;
@@ -90,6 +129,7 @@ mod tests {
         assert!(opened);
         let pipe = pipe.unwrap();
         assert!(s.managed_desktop_open());
+        assert!(s.managed_idle_blocked());
         assert!(s.managed_busy().unwrap().contains("desktop"));
         assert_eq!(s.managed_work_busy(), None);
         assert!(!s.show_desktop(|_| panic!("duplicate desktop")).unwrap());
@@ -103,6 +143,7 @@ mod tests {
         s.poll_editor_bindings();
         assert!(!s.desktop_matches(91));
         assert!(!s.managed_desktop_open());
+        assert!(!s.managed_idle_blocked());
         assert_eq!(s.managed_busy(), None);
         assert_eq!(s.doc.revision, revision);
     }
