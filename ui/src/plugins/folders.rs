@@ -3,22 +3,13 @@ use crate::tr;
 use egui::{Button, Label, ScrollArea, Ui};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use velto_protocol::plugins::PluginFormat as Format;
 
-#[derive(Clone, Copy, Deserialize, Serialize, Hash, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-enum Format {
-    Vst2,
-    Clap,
-    Vst3,
-}
-
-impl Format {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Vst2 => "VST (VST2)",
-            Self::Clap => "CLAP",
-            Self::Vst3 => "VST3",
-        }
+fn format_label(format: Format) -> &'static str {
+    match format {
+        Format::Vst2 => "VST (VST2)",
+        Format::Clap => "CLAP",
+        Format::Vst3 => "VST3",
     }
 }
 
@@ -42,7 +33,7 @@ struct Folder {
 impl Folder {
     fn draw(&mut self, ui: &mut Ui, zh: bool) -> bool {
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.enabled, self.format.label());
+            ui.checkbox(&mut self.enabled, format_label(self.format));
             let remove = match self.source {
                 Source::Custom => ui.small_button(tr(zh, "Remove")).clicked(),
                 source => {
@@ -90,7 +81,7 @@ impl Folders {
     pub(super) fn receive(&mut self, op: &str, reply: &Value) {
         let write = op == "set_plugin_paths";
         if reply["ok"] != true {
-            if write
+            if (write || op == "discover_plugins")
                 && self.available()
                 && matches!(reply["code"].as_str(), Some("conflict" | "stale"))
             {
@@ -156,7 +147,11 @@ impl Folders {
             request["discover"] = true.into();
             Some(request)
         } else {
-            Some(json!({"op": "discover_plugins"}))
+            let mut request = json!({"op":"discover_plugins"});
+            if let Some(saved) = &self.saved {
+                request["paths_version"] = json!(&saved.paths_version);
+            }
+            Some(request)
         }
     }
 
@@ -188,7 +183,7 @@ impl Folders {
                 #[cfg(windows)]
                 ui.menu_button(t("Add folder"), |ui| {
                     for format in [Format::Vst2, Format::Clap, Format::Vst3] {
-                        if ui.button(format.label()).clicked() {
+                        if ui.button(format_label(format)).clicked() {
                             ui.close();
                             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                                 self.add(format, folder.to_string_lossy().into_owned());
@@ -290,7 +285,7 @@ mod tests {
         studio.settings.plugins.receive("list_plugins", &accepted);
         assert_eq!(
             click(&ctx, &mut studio, 0, "Discover plug-ins"),
-            Some(json!({"op":"discover_plugins"}))
+            Some(json!({"op":"discover_plugins","paths_version":"v2"}))
         );
         assert_eq!(
             click(&ctx, &mut studio, 0, "Restore defaults"),
@@ -321,7 +316,7 @@ mod tests {
         studio.settings.plugins.receive("list_plugins", &original);
         assert_eq!(
             click(&ctx, &mut studio, 0, "Discover plug-ins"),
-            Some(json!({"op":"discover_plugins"}))
+            Some(json!({"op":"discover_plugins","paths_version":"v1"}))
         );
     }
 

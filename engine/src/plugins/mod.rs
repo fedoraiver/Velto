@@ -352,11 +352,11 @@ impl Manager {
                     } else {
                         let defaults = roots.is_empty();
                         let mut roots = if defaults { default_roots() } else { roots };
-                        if let Some(selection) = selection {
-                            selection.apply(&mut roots, desktop);
-                        }
                         if defaults {
                             roots.retain(|(path, _)| path.exists());
+                        }
+                        if let Some(selection) = selection {
+                            selection.apply(&mut roots, desktop);
                         }
                         catalog = discovery::discover(&roots, &cache);
                         approved_defaults = consent && catalog.discovered;

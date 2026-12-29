@@ -460,7 +460,7 @@ impl Session {
         source == "gui"
             && matches!(
                 command,
-                Command::DiscoverPlugins {}
+                Command::DiscoverPlugins { .. }
                     | Command::ListPlugins {}
                     | Command::SetPluginPaths { .. }
                     | Command::ScanPlugin { .. }
@@ -901,7 +901,20 @@ impl Session {
                 return self.control_plugin_editor(revision, &instance, generation, action, client);
             }
             EditPluginDevice(edit) => return self.edit_plugin_device(edit, false),
-            DiscoverPlugins {} | ScanPlugin { .. } => {
+            DiscoverPlugins { .. } | ScanPlugin { .. } => {
+                if let DiscoverPlugins {
+                    paths_version: Some(version),
+                } = &command
+                {
+                    if !self.trusted_desktop() {
+                        return Err((
+                            "forbidden",
+                            "Only the verified desktop can check local plug-in folders.".into(),
+                        ));
+                    }
+                    self.discovery
+                        .check_folder_version(&self.settings, version)?;
+                }
                 use crate::plugins::Requester;
                 let requester = if self.trusted_desktop() {
                     Requester::Desktop

@@ -4,7 +4,7 @@ use super::{Manager, PluginFormat, Requester, Root, SettingsStore, default_searc
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 const MAX_PATHS: usize = 256;
@@ -27,6 +27,17 @@ fn key(path: &Path, format: PluginFormat) -> Key {
 
 fn digest(value: impl Serialize) -> String {
     format!("{:x}", Sha256::digest(json!(value).to_string().as_bytes()))
+}
+
+fn launch_key(roots: &[Root]) -> String {
+    let mut seen = HashSet::new();
+    digest(
+        roots
+            .iter()
+            .map(|(p, f)| key(p, *f))
+            .filter(|k| seen.insert(k.clone()))
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn valid_path(path: &Path) -> bool {
@@ -54,21 +65,25 @@ pub(crate) struct Preferences {
     // A special launch list must never silently become the ordinary search list.
     #[serde(skip_serializing_if = "Option::is_none")]
     launch: Option<(String, Selection)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    scopes: BTreeMap<String, Selection>,
 }
 
 impl Preferences {
     pub(crate) fn is_empty(&self) -> bool {
-        self.standard.is_none() && self.launch.is_none()
+        self.standard.is_none() && self.launch.is_none() && self.scopes.is_empty()
     }
 
     pub(super) fn for_roots(&self, roots: &[Root]) -> Option<&Selection> {
         if roots.is_empty() {
             self.standard.as_ref()
         } else {
-            self.launch
-                .as_ref()
-                .filter(|(id, _)| *id == digest(roots))
-                .map(|(_, rows)| rows)
+            self.scopes.get(&launch_key(roots)).or_else(|| {
+                self.launch
+                    .as_ref()
+                    .filter(|(id, _)| *id == digest(roots))
+                    .map(|(_, rows)| rows)
+            })
         }
     }
 }
@@ -162,6 +177,20 @@ impl Manager {
         (base, rows, version)
     }
 
+    pub(crate) fn check_folder_version(
+        &self,
+        settings: &SettingsStore,
+        version: &str,
+    ) -> Result<()> {
+        if self.path_rows(settings).2 != version {
+            return Err((
+                "conflict",
+                "Plug-in folders changed. Refresh the list and try again.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn desktop_list(&self, settings: &SettingsStore) -> Value {
         let (_, rows, version) = self.path_rows(settings);
         let mut catalog = self.list();
@@ -207,7 +236,19 @@ impl Manager {
         if self.roots.is_empty() {
             prefs.standard = selection;
         } else {
-            prefs.launch = selection.map(|s| (digest(&self.roots), s));
+            if prefs
+                .launch
+                .as_ref()
+                .is_some_and(|(id, _)| *id == digest(&self.roots))
+            {
+                prefs.launch = None;
+            }
+            let id = launch_key(&self.roots);
+            if let Some(selection) = selection {
+                prefs.scopes.insert(id, selection);
+            } else {
+                prefs.scopes.remove(&id);
+            }
         }
         settings
             .set_plugin_folders(prefs)

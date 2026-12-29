@@ -14,7 +14,9 @@ fn only_the_socket_identified_by_the_child_can_request_plugin_access() {
     .unwrap();
     let mut session = Session::open(path, dir.path().join("settings.json"));
     let replies = session.simulated_desktop();
-    let discover = Command::DiscoverPlugins {};
+    let discover = Command::DiscoverPlugins {
+        paths_version: None,
+    };
     assert!(!session.desktop_plugin_request(&discover, "gui", Some(1)));
     replies.send(Ok(DesktopReply::Connected(1))).unwrap();
     session.poll_editor_bindings();

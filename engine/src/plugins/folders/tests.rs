@@ -74,6 +74,54 @@ fn plugin_folders_custom_paths_are_only_used_by_the_verified_desktop() {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
+fn plugin_folders_keep_cleared_launch_scopes_separate_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    let mut settings = SettingsStore::open(file.clone());
+    let mut manager = Manager::default();
+    let root = |name: &str| (dir.path().join(name), PluginFormat::Vst2);
+    manager.set_roots(vec![root("A")]);
+    let page = manager.desktop_list(&settings);
+    let version = page["paths_version"].as_str().unwrap();
+    manager.check_folder_version(&settings, version).unwrap();
+    manager
+        .set_paths(&mut settings, version, vec![], false, false)
+        .unwrap();
+    assert_eq!(
+        manager
+            .check_folder_version(&settings, version)
+            .unwrap_err()
+            .0,
+        "conflict"
+    );
+    assert!(manager.job.is_none());
+    manager.set_roots(vec![root("B")]);
+    for reset in [false, true] {
+        let page = manager.desktop_list(&settings);
+        manager
+            .set_paths(
+                &mut settings,
+                page["paths_version"].as_str().unwrap(),
+                vec![],
+                reset,
+                false,
+            )
+            .unwrap();
+        let reopened = SettingsStore::open(file.clone());
+        let mut other = Manager::default();
+        other.set_roots(vec![root("a"), root("A")]);
+        let rows = other.desktop_list(&reopened);
+        assert_eq!(rows["search_paths"].as_array().unwrap().len(), 1);
+        assert_eq!(rows["search_paths"][0]["enabled"], false);
+        assert_eq!(
+            manager.desktop_list(&reopened)["search_paths"][0]["enabled"],
+            reset
+        );
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
 fn plugin_folders_save_reopen_search_conflict_and_reset_use_only_temporary_roots() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("settings.json");

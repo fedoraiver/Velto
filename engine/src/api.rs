@@ -476,7 +476,12 @@ pub enum Command {
     #[schemars(
         description = "Refresh Windows x64 VST3, VST2 and CLAP metadata and unchanged cache entries asynchronously without loading code. The engine-launched desktop can search default folders directly. Other clients need local approval for those folders."
     )]
-    DiscoverPlugins {},
+    DiscoverPlugins {
+        #[schemars(
+            description = "Optional version from the verified desktop's list_plugins. Reject a changed search list before reading any folders."
+        )]
+        paths_version: Option<String>,
+    },
     #[schemars(
         description = "Load and inspect one discovered VST3, VST2 or CLAP module in a separate process. The engine-launched desktop can request a scan directly. Other local requests require fresh confirmation. Poll list_plugins for results."
     )]
