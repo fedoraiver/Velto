@@ -3,7 +3,10 @@
 use super::{Change, Index, Outcome, Session, edit, format, invalid, parameters::Binding};
 use crate::{
     api::PluginDeviceEdit,
-    model::{Project, plugins::PluginDevice},
+    model::{
+        Project,
+        plugins::{PluginDevice, PluginFormat},
+    },
     resource_pool::Content,
 };
 use serde_json::{Value, json};
@@ -22,7 +25,7 @@ fn locations(project: &Project) -> BTreeMap<&str, (&str, &str, &PluginDevice)> {
 }
 
 fn matches(device: &PluginDevice, binding: &Binding) -> bool {
-    device.format == crate::model::plugins::PluginFormat::Vst3
+    device.format == PluginFormat::Vst3
         && device.class_id.eq_ignore_ascii_case(&binding.class_id)
         && device.fingerprint.as_deref() == binding.module.as_ref().map(|m| m.fingerprint.as_str())
 }
@@ -33,7 +36,13 @@ impl Session {
             .project()?
             .plugin_devices()
             .find(|(_, _, _, d)| d.instance_id == id);
-        if placed.is_some_and(|(_, _, _, device)| !matches(device, binding))
+        let state_format = self
+            .plugins
+            .index
+            .get(id)
+            .and_then(|state| format::plugin_state_format(&state.plugin));
+        if state_format.is_some_and(|format| format != PluginFormat::Vst3)
+            || placed.is_some_and(|(_, _, _, device)| !matches(device, binding))
             || (binding.editor_generation.is_some() && placed.is_none())
         {
             return Err((
@@ -120,11 +129,20 @@ impl Session {
             .collect();
         let unplaced: Vec<_> = self.plugins.index.iter().filter(|(id,_)| !placed.contains(id))
             .map(|(id,state)| {
-                let binding = self.plugins.active.get(id).and_then(|a| a.parameters()).and_then(|a|a.binding().ok());
+                let format = format::plugin_state_format(&state.plugin).unwrap_or_default();
+                let binding = self.plugins.active.get(id)
+                    .filter(|_| format == PluginFormat::Vst3)
+                    .and_then(|a| a.parameters()).and_then(|a|a.binding().ok());
+                let class_id = match format {
+                    PluginFormat::Vst2 => state.plugin.strip_prefix("vst2_"),
+                    PluginFormat::Vst3 => binding.as_ref().map(|b|b.class_id.as_str())
+                        .or_else(|| state.plugin.strip_prefix("vst3_")),
+                    PluginFormat::Clap => None,
+                };
                 let (resource, version) = Content::PluginState { state: state.clone() }.preset();
-                json!({"instance_id":id,"format":if state.plugin.starts_with("clap_") {"clap"} else {"vst3"},"plugin_id":state.plugin,"state_version":state.version,"bound":binding.is_some(),
+                json!({"instance_id":id,"format":format,"plugin_id":state.plugin,"state_version":state.version,"bound":binding.is_some(),
                     "preset":resource,"preset_version":version,
-                    "class_id":binding.as_ref().map(|b|b.class_id.as_str()).or_else(||state.plugin.strip_prefix("vst3_")),
+                    "class_id":class_id,
                     "fingerprint":binding.as_ref().and_then(|b|b.module.as_ref()).map(|m| &m.fingerprint)})
             }).collect();
         let presets: Vec<_> = self.resource_pool()?.plugin_presets().collect();
@@ -185,5 +203,128 @@ impl Session {
             json!({"revision":self.doc.revision,"preview":false,"changed":changed,"count":1,
             "instance_id":id,"status":self.state}),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        api::Command,
+        plugin_state::{Snapshot, StateRef},
+        session::plugin_history::Target,
+    };
+    use std::fs;
+
+    #[test]
+    fn vst2_snapshots_keep_their_identity_through_placement_capture_and_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("silent.velto");
+        let settings = dir.path().join("settings.json");
+        let source = "velto 1\ntitle \"Silent\"\ntempo 120\nmeter 4/4\nbars 1\ntrack t \"Keys\"\nend\nfinish\n";
+        fs::write(&path, source).unwrap();
+        let mut s = Session::open(path.clone(), settings.clone());
+        let target = Target {
+            instance: "rack",
+            plugin: "vst2_FFFFFFFF",
+            version: 1,
+        };
+        let initial = Snapshot {
+            component: vec![0, 1, 255],
+            controller: None,
+        };
+        s.insert_plugin_state(s.doc.revision, target, initial.clone())
+            .unwrap();
+        let unplaced = s.list_plugin_devices().unwrap()["unplaced"][0].clone();
+        assert_eq!(unplaced["format"], "vst2");
+        assert_eq!(unplaced["class_id"], "FFFFFFFF");
+        assert_eq!(unplaced["plugin_id"], target.plugin);
+        assert_eq!(unplaced["bound"], false);
+        assert!(unplaced["fingerprint"].is_null());
+        let binding = Binding {
+            class_id: "FFFFFFFF".into(),
+            plugin_id: target.plugin.into(),
+            state_version: 1,
+            plugin_version: "1".into(),
+            module: None,
+            registration: None,
+            editor_generation: None,
+            fallback: None,
+            fields: Vec::new(),
+        };
+        assert_eq!(
+            s.check_device_binding("rack", &binding).unwrap_err().0,
+            "denied"
+        );
+        let revision = s.doc.revision;
+        let place = |format: &str, class: &str| {
+            serde_json::from_value(json!({"op":"edit_plugin_device","revision":revision,
+                "action":"place","track":"t","instance":"rack","format":format,"class_id":class}))
+            .unwrap()
+        };
+        for (format, class) in [
+            ("vst2", "00000000"),
+            ("vst2", "FFFFFFFFF"),
+            ("vst2", "FFFFFFFE"),
+            ("vst3", "0123456789ABCDEF0123456789ABCDEF"),
+            ("clap", "FFFFFFFF"),
+        ] {
+            assert_eq!(s.execute(place(format, class)).unwrap_err().0, "invalid");
+            assert_eq!(s.doc.revision, revision);
+        }
+        s.execute(place("vst2", "ffffffff")).unwrap();
+        assert_eq!(
+            s.execute(place("vst2", "ffffffff")).unwrap_err().0,
+            "conflict"
+        );
+        assert_eq!(
+            s.check_device_binding("rack", &binding).unwrap_err().0,
+            "denied"
+        );
+        let placed = s.doc.source.clone();
+        let invalid = Snapshot {
+            component: vec![42],
+            controller: Some(Vec::new()),
+        };
+        let reference = StateRef::capture(target.plugin, 1, &invalid).unwrap();
+        let revision = s.doc.revision;
+        assert_eq!(
+            s.commit_host_gesture("rack", &reference, invalid)
+                .unwrap_err()
+                .0,
+            "invalid"
+        );
+        assert_eq!(s.doc.revision, revision);
+        assert_eq!(fs::read_to_string(&path).unwrap(), placed);
+        let updated = Snapshot {
+            component: vec![42, 0, 128],
+            controller: None,
+        };
+        let reference = StateRef::capture(target.plugin, 1, &updated).unwrap();
+        s.commit_host_gesture("rack", &reference, updated.clone())
+            .unwrap();
+        let saved = s.doc.source.clone();
+        let revision = s.doc.revision;
+        s.commit_host_gesture("rack", &reference, updated.clone())
+            .unwrap();
+        assert_eq!(s.doc.revision, revision);
+        assert_eq!(s.plugin_snapshot(revision, target).unwrap(), updated);
+        s.execute(Command::Undo { revision }).unwrap();
+        assert_eq!(s.doc.source, placed);
+        assert_eq!(s.plugin_snapshot(s.doc.revision, target).unwrap(), initial);
+        s.execute(Command::Redo {
+            revision: s.doc.revision,
+        })
+        .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+        drop(s);
+        let s = Session::open(path, settings);
+        assert_eq!(s.plugin_snapshot(s.doc.revision, target).unwrap(), updated);
+        let row = &s.list_plugin_devices().unwrap()["devices"][0];
+        assert_eq!(row["plugin_id"], target.plugin);
+        assert_eq!(row["state_version"], 1);
+        assert_eq!(row["load_authorized"], false);
+        assert_eq!(row["gui_authorized"], false);
+        assert!(s.audio.is_none());
     }
 }

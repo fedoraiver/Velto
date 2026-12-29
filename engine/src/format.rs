@@ -6,6 +6,7 @@ pub(crate) use media::MediaBounds;
 mod time_map;
 use crate::model::media::Region;
 use crate::model::parameters::{Curve, Parameter, Point};
+use crate::model::plugins::{PluginDevice, PluginFormat};
 use crate::model::routing::{Insert, MAX_INSERT_FRAMES, MAX_INSERTS, MAX_SENDS, SendRoute, Tap};
 use crate::model::{BeatRange, Clip, Note, Project, Sound, Track};
 use crate::plugin_state::{Index, StateRef};
@@ -14,6 +15,24 @@ use std::str::{FromStr, Lines};
 
 pub(crate) const MAX_NOTES: usize = 100_000;
 type Parsed<T> = Result<T, String>;
+
+pub(crate) fn plugin_state_format(plugin: &str) -> Option<PluginFormat> {
+    PluginFormat::from_key(plugin.split_once('_')?.0)
+}
+
+fn validate_device_state(device: &PluginDevice, state: &StateRef) -> Parsed<()> {
+    // Older VST3 placements can carry opaque adapter IDs without a format prefix.
+    if device.format == PluginFormat::Vst3 && plugin_state_format(&state.plugin).is_none() {
+        return Ok(());
+    }
+    if state.plugin != device.plugin_id() {
+        return Err("Plugin state belongs to another processor class.".into());
+    }
+    if device.format == PluginFormat::Clap && (state.version != 1 || state.controller.is_some()) {
+        return Err("CLAP state requires version 1 and a component stream only.".into());
+    }
+    Ok(())
+}
 
 struct Reader<'a> {
     lines: Lines<'a>,
@@ -705,12 +724,8 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
             Some("plugin_device") => {
                 let id = r.id()?;
                 let slot = (r.id()?, r.id()?);
-                use crate::model::plugins::PluginFormat;
-                let format = match r.word("plugin format")? {
-                    "vst3" => PluginFormat::Vst3,
-                    "clap" => PluginFormat::Clap,
-                    _ => return Err("Expected vst3 or clap.".into()),
-                };
+                let format = PluginFormat::from_key(r.word("plugin format")?)
+                    .ok_or("Expected vst3, vst2 or clap.")?;
                 let class = if format == PluginFormat::Clap && r.rest.starts_with('"') {
                     r.text()?
                 } else {
@@ -722,7 +737,7 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
                     "bypass" => true,
                     _ => return Err("Expected on or bypass.".into()),
                 };
-                let device = crate::model::plugins::PluginDevice::new(
+                let device = PluginDevice::new(
                     format,
                     id.clone(),
                     &class,
@@ -735,7 +750,7 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
             }
             Some("plugin_state") => {
                 let id = r.id()?;
-                let state = StateRef {
+                let mut state = StateRef {
                     plugin: r.id()?,
                     version: r.number("State version", 1, u32::MAX)?,
                     component: r.word("component reference")?.parse()?,
@@ -745,6 +760,17 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
                         None
                     },
                 };
+                if let Some(class) = state.plugin.strip_prefix("vst2_") {
+                    if !PluginFormat::Vst2.valid_id(class) {
+                        return Err("Expected a nonzero VST2 uniqueID (8 hex digits).".into());
+                    }
+                    if state.version != 1 || state.controller.is_some() {
+                        return Err(
+                            "VST2 state requires version 1 and a component stream only.".into()
+                        );
+                    }
+                    state.plugin = PluginFormat::Vst2.plugin_id(class);
+                }
                 if states.insert(id.clone(), state).is_some() {
                     return Err(format!("Duplicate plugin instance ID '{id}'."));
                 }
@@ -925,18 +951,10 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
         for slot in &mut track.inserts {
             if let Some((line, device)) = devices.remove(&(track.id.clone(), slot.id.clone())) {
                 if let Some(state) = states.get(&device.instance_id)
-                    && (if device.format == crate::model::plugins::PluginFormat::Clap {
-                        state.plugin != device.plugin_id()
-                            || state.controller.is_some()
-                            || state.version != 1
-                    } else {
-                        state.plugin.starts_with("clap_")
-                            || (state.plugin.starts_with("vst3_")
-                                && state.plugin != device.plugin_id())
-                    })
+                    && let Err(reason) = validate_device_state(&device, state)
                 {
                     r.at = line;
-                    return Err("Plugin state belongs to another processor class.".into());
+                    return Err(reason);
                 }
                 if let Some((_, map)) = instrument_keys.remove(&device.instance_id) {
                     track
@@ -1030,6 +1048,67 @@ pattern motif 1
     step 35 "x. .x" 72
 end
 finish"#;
+
+    #[test]
+    fn vst2_requires_matching_component_state_and_preserves_legacy_vst3_ids() {
+        let blob = format!("sha256:1:{}", "a".repeat(64));
+        let source = SOURCE.replace("    gain", "    insert slot 0\n    gain").replace(
+            "finish",
+            &format!(
+                "plugin_state fx vst2_deadbeef 1 {blob}\nplugin_device fx keys slot vst2 deadBeef - on\nfinish"
+            ),
+        );
+        let (project, states) = parse_with_states(&source).unwrap();
+        let device = project.plugin_devices().next().unwrap().3;
+        assert_eq!(device.class_id, "DEADBEEF");
+        assert_eq!(states["fx"].plugin, "vst2_DEADBEEF");
+        assert_eq!(states["fx"].plugin, device.plugin_id());
+        for (from, to, reason) in [
+            ("deadBeef", "00000000", "uniqueID"),
+            ("vst2_deadbeef", "vst2_00000000", "uniqueID"),
+            ("vst2_deadbeef", "vst2_FFFFFFF", "uniqueID"),
+            ("vst2_deadbeef 1", "vst2_deadbeef 2", "version 1"),
+            ("vst2_deadbeef", "vst2_DEADBEE0", "another processor"),
+            ("vst2_deadbeef", "clap_legacy", "another processor"),
+            ("vst2_deadbeef", "mock_rack", "another processor"),
+            ("vst2 deadBeef", "clap deadBeef", "another processor"),
+            ("vst2 deadBeef", "dll deadBeef", "Expected vst3"),
+        ] {
+            let error = parse(&source.replace(from, to)).unwrap_err();
+            assert!(error.contains(reason), "{to}: {error}");
+        }
+        let controller = source.replace(&blob, &format!("{blob} {blob}"));
+        assert!(
+            parse(&controller)
+                .unwrap_err()
+                .contains("component stream only")
+        );
+        let vst3 = source.replace("vst2 deadBeef", "vst3 00112233445566778899AABBCCDDEEFF");
+        assert!(parse(&vst3).unwrap_err().contains("another processor"));
+        let legacy = vst3.replace("vst2_deadbeef 1", "mock_rack 7");
+        let (_, states) =
+            parse_with_states(&legacy.replace(&blob, &format!("{blob} {blob}"))).unwrap();
+        assert_eq!(states["fx"].version, 7);
+        assert!(states["fx"].controller.is_some());
+    }
+
+    #[test]
+    fn vst2_curves_resolve_only_on_the_matching_format_and_instance() {
+        let source = SOURCE
+            .replace("    gain", "    insert slot 0\n    gain")
+            .replace(
+                "finish",
+                "curve_source shape 1\ncurve_point shape p 0 0 linear\n\
+                 curve_instance lane shape 0 1 plugin:fx:vst2_0 m 0 1\n\
+                 plugin_device fx keys slot vst2 ffffffff - on\nfinish",
+            );
+        let project = parse(&source).unwrap();
+        let target = project.curve_target("plugin:fx:vst2_0").unwrap();
+        assert_eq!(target.track(), "keys");
+        for invalid in ["fx:vst3_0", "fx:clap_0", "fx:vst2_01", "other:vst2_0"] {
+            assert!(parse(&source.replace("fx:vst2_0", invalid)).is_err());
+        }
+    }
 
     #[test]
     fn instrument_parts_resolve_forward_references_and_report_the_declaration_line() {

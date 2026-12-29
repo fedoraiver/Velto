@@ -1,23 +1,19 @@
 //! One physical instrument owns the state. Its secondary outputs are ordinary
 //! sends so the same latency, cycle and export checks cover every return.
 use super::{Edit, Text, code, quoted};
-use crate::model::{
-    Project, Track,
-    plugins::{InstrumentPart, PluginFormat},
-    routing::Tap,
-};
+use crate::model::{Project, Track, plugins::InstrumentPart, routing::Tap};
 use std::collections::{HashMap, HashSet};
 
 fn placements(project: &Project) -> impl Iterator<Item = (&str, (&Track, &str))> {
     project
         .plugin_devices()
-        .filter(|(_, pos, _, d)| *pos == 0 && d.format == PluginFormat::Vst3)
+        .filter(|(_, pos, _, d)| *pos == 0 && d.format.supports_instrument_parts())
         .map(|(t, _, slot, d)| (d.instance_id.as_str(), (t, slot.id.as_str())))
 }
 
 fn missing_placement(instance: &str) -> String {
     format!(
-        "Shared instrument '{instance}' requires a first-slot VST3 device. Detach its parts before moving or replacing it."
+        "Shared instrument '{instance}' requires a first-slot VST3 or VST2 device. Detach its parts before moving or replacing it."
     )
 }
 

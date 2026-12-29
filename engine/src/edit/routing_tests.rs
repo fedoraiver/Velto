@@ -15,6 +15,63 @@ fn example() -> Vec<Value> {
 }
 
 #[test]
+fn vst2_shared_instrument_uses_the_first_slot_and_output_sixteen() {
+    let (mut s, _dir) = session();
+    let original = s.doc.source.clone();
+    let add = json!({"op":"edit_plugin_device","action":"add","track":"keys",
+        "new_instance":"rack","format":"vst2","class_id":"da7aAbcD","fingerprint":"A".repeat(64)});
+    let revision = s.doc.revision;
+    let preview = query(
+        &mut s,
+        json!({"op":"preview_transaction","revision":revision,"edits":[add]}),
+    );
+    assert_eq!(s.doc.source, original);
+    save(&mut s, add);
+    assert_eq!(s.doc.source, preview["source"]);
+    let placed = s.doc.source.clone();
+    assert!(placed.contains(&format!(
+        "plugin_device rack keys rack vst2 DA7AABCD {} on\r\n",
+        "a".repeat(64)
+    )));
+    let parts = json!([
+        {"id":"main","instance":"rack","track":"keys","name":"Keys","midi_channel":1,"output":1},
+        {"id":"aux","instance":"rack","track":"master","name":"Return","midi_channel":16,"output":16}
+    ]);
+    let edit = json!({"op":"set_instrument_parts","instance":"rack","parts":parts});
+    save(&mut s, edit.clone());
+    let shared = s.doc.source.clone();
+    assert!(shared.contains("send part_aux rack:15 master 0\r\n"));
+    let rows = query(&mut s, json!({"op":"list_plugin_devices"}));
+    assert_eq!(rows["parts"], parts);
+    assert_eq!(rows["devices"][0]["plugin_id"], "vst2_DA7AABCD");
+    assert_eq!(rows["devices"][0]["load_authorized"], false);
+    let revision = s.doc.revision;
+    let mut invalid_output = edit;
+    invalid_output["parts"][1]["output"] = json!(17);
+    for request in [
+        invalid_output,
+        json!({"op":"edit_plugin_device","action":"delete","instance":"rack"}),
+        json!({"op":"edit_routing","action":"add","kind":"insert","track":"keys","position":0,"id":"first"}),
+    ] {
+        assert_eq!(send(&mut s, request)["code"], "invalid");
+        assert_eq!(s.doc.source, shared);
+        assert_eq!(s.doc.revision, revision);
+    }
+    save(&mut s, json!({"op":"undo"}));
+    assert_eq!(s.doc.source, placed);
+    let sidechain = json!({"op":"edit_routing","action":"add","kind":"send",
+        "track":"master","target":"keys:rack","id":"side"});
+    let response = send(&mut s, sidechain);
+    assert_eq!(response["code"], "invalid");
+    assert!(response["error"].as_str().unwrap().contains("VST2"));
+    save(&mut s, json!({"op":"redo"}));
+    assert_eq!(s.doc.source, shared);
+    save(&mut s, json!({"op":"undo"}));
+    save(&mut s, json!({"op":"undo"}));
+    assert_eq!(s.doc.source, original);
+}
+
+#[test]
 fn auxiliary_routes_share_revision_preview_gain_and_global_undo() {
     let (mut s, _dir) = session();
     for (track, instance) in [("keys", "drums"), ("master", "comp")] {

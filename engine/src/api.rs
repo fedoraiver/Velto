@@ -212,7 +212,7 @@ pub enum Command {
         changes: Vec<crate::model::curves::CurveChange>,
     },
     #[schemars(
-        description = "Read a native curve value and its domain at a project beat. Use track:ID:gain or pan, midi:ID:CHANNEL:cc:NUMBER, midi:ID:CHANNEL:pitch_bend or channel_pressure, plugin:INSTANCE:vst3_PARAMID or plugin:INSTANCE:clap_PARAMID (normalized), or mock:ID:PARAMETER (%). For track:ID:velocity supply an occurrence note_id instead of beat. For note-specific MIDI or mock expression supply both note_id and beat. No playback."
+        description = "Read a native curve value and its domain at a project beat. Use track:ID:gain or pan, midi:ID:CHANNEL:cc:NUMBER, midi:ID:CHANNEL:pitch_bend or channel_pressure, plugin:INSTANCE:vst3_PARAMID, plugin:INSTANCE:vst2_INDEX (zero-based decimal) or plugin:INSTANCE:clap_PARAMID (normalized), or mock:ID:PARAMETER (%). For track:ID:velocity supply an occurrence note_id instead of beat. For note-specific MIDI or mock expression supply both note_id and beat. No playback."
     )]
     SampleCurve(CurveQuery),
     #[schemars(
@@ -234,7 +234,7 @@ pub enum Command {
     )]
     EditTrack(TrackEdit),
     #[schemars(
-        description = "Add, update or delete a send or insert. Tap pre, post or insert:bus at -90 to +12 dB. Target a track or track:insert[:bus] sidechain. Auxiliary stereo inputs 1 to 3 and outputs 1 to 15 require host support. No loading. Use stable IDs and zero-based insert positions. One undo step, also available in transactions."
+        description = "Add, update or delete a send or insert. Tap pre, post or insert:bus at -90 to +12 dB. Target a track or track:insert[:bus] sidechain. Auxiliary stereo inputs 1 to 3 and outputs 1 to 15 require host support. VST2 accepts no sidechain inputs. No loading. Use stable IDs and zero-based insert positions. One undo step, also available in transactions."
     )]
     EditRouting(RoutingEdit),
     #[schemars(
@@ -413,7 +413,7 @@ pub enum Command {
         limit: Option<usize>,
     },
     #[schemars(
-        description = "Read the local VST3 and CLAP discovery job and processor catalog without accessing plug-in files. Poll until busy is false."
+        description = "Read the local VST3, VST2 and CLAP discovery job and processor catalog without accessing plug-in files. The verified desktop also receives search_paths and paths_version. Poll until busy is false."
     )]
     ListPlugins {},
     #[schemars(
@@ -429,11 +429,11 @@ pub enum Command {
         discover: bool,
     },
     #[schemars(
-        description = "List ordered offline VST3 and CLAP devices and unplaced states with preset and preset_version, plus retained preset resource rows with current users, slot references and protection. Never scans, grants access or runs plugin code."
+        description = "List ordered offline VST3, VST2 and CLAP devices and unplaced states with preset and preset_version, plus retained preset resource rows with current users, slot references and protection. Never scans, grants access or runs plugin code."
     )]
     ListPluginDevices {},
     #[schemars(
-        description = "Replace the complete logical instrument track map for one first-slot VST3 instance. Specify the owner on output 1 and distinct tracks, MIDI channels and stereo outputs (1..16). Each secondary output creates a managed send. An empty list detaches all parts. Mixer insert is a manual routing annotation. No plugin is loaded or reconfigured."
+        description = "Replace the complete logical instrument track map for one first-slot VST3 or VST2 instance. Specify the owner on output 1 and distinct tracks, MIDI channels and stereo outputs (1..16). Each secondary output creates a managed send. An empty list detaches all parts. Mixer insert is a manual routing annotation. No plugin is loaded or reconfigured."
     )]
     SetInstrumentParts {
         revision: u64,
@@ -441,11 +441,11 @@ pub enum Command {
         parts: Vec<velto_protocol::plugins::InstrumentPart>,
     },
     #[schemars(
-        description = "Read VST3 and CLAP formats, audio_inputs and audio_outputs (including main), editor_supported, state_history, can_save_state, state_version, can_auto_save, auto_save and auto_save_error, native and pipeline latency, tail_frames (4294967295 means infinite), parameter IDs and startup values, misses and failed generations. No loading, file scan or editor access."
+        description = "Read VST3, VST2 and CLAP formats, audio_inputs and audio_outputs (including main), editor_supported, state_history, can_save_state, state_version, can_auto_save, auto_save and auto_save_error, native and pipeline latency, tail_frames (4294967295 means infinite), parameter IDs and startup values, misses and failed generations. No loading, file scan or editor access."
     )]
     ListPluginHosts {},
     #[schemars(
-        description = "Start a Windows x64 VST3 or CLAP chain, restart a failed generation with its original devices and verified state, or stop a group. Only direct requests from the authenticated desktop can start or restart without local confirmation. Poll list_plugin_hosts until busy is false. Only save_state edits the project. Supply the current generation of a running instance with can_save_state to store its verified state in one undo step if changed. Local GUI and CLI requests only."
+        description = "Start a Windows x64 VST3, VST2 or CLAP chain, restart a failed generation with its original devices and verified state, or stop a group. Only direct requests from the authenticated desktop can start or restart without local confirmation. Poll list_plugin_hosts until busy is false. Only save_state edits the project. VST2 and CLAP require explicit capture. Supply the current generation of a running instance with can_save_state to store its verified state in one undo step if changed. Local GUI and CLI requests only."
     )]
     ControlPluginHost {
         revision: u64,
@@ -461,7 +461,7 @@ pub enum Command {
         generation: Option<u64>,
     },
     #[schemars(
-        description = "Local GUI or CLI only. Request open, focus or close on a running VST3 or CLAP instance with editor_supported using its current revision and generation. Only direct requests from the authenticated desktop can open without local confirmation. VST3 enable_auto_save always requires separate local confirmation. Automatic saving is off by default and requires an approved open view with can_auto_save. On observed focus loss or before explicit close, a verified change adds one project undo step. Use disable_auto_save to cancel or turn it off. Closing ends consent."
+        description = "Local GUI or CLI only. Request open, focus or close on a running VST3, VST2 or CLAP instance with editor_supported using its current revision and generation. Only direct requests from the authenticated desktop can open without local confirmation. VST3 enable_auto_save always requires separate local confirmation. Automatic saving is off by default and requires an approved open view with can_auto_save. On observed focus loss or before explicit close, a verified change adds one project undo step. Use disable_auto_save to cancel or turn it off. Closing ends consent."
     )]
     ControlPluginEditor {
         revision: u64,
@@ -470,15 +470,15 @@ pub enum Command {
         action: PluginEditorAction,
     },
     #[schemars(
-        description = "Edit one offline VST3 or CLAP device in a single undo step. Add a class on a track, place an unplaced state, move, copy, replace, delete, bypass or recall a preset. No loading or GUI approval. Use a separate transaction for this operation."
+        description = "Edit one offline VST3, VST2 or CLAP device in a single undo step. Add a class on a track, place an unplaced state, move, copy, replace, delete, bypass or recall a preset. No loading or GUI approval. Use a separate transaction for this operation."
     )]
     EditPluginDevice(PluginDeviceEdit),
     #[schemars(
-        description = "Refresh Windows x64 VST3 and CLAP metadata and unchanged cache entries asynchronously without loading code. The engine-launched desktop can search default folders directly. Other clients need local approval for those folders."
+        description = "Refresh Windows x64 VST3, VST2 and CLAP metadata and unchanged cache entries asynchronously without loading code. The engine-launched desktop can search default folders directly. Other clients need local approval for those folders."
     )]
     DiscoverPlugins {},
     #[schemars(
-        description = "Run one discovered VST3 or CLAP module's factory in a separate process. The engine-launched desktop can request a scan directly. Other local requests require fresh confirmation. Poll list_plugins for results."
+        description = "Load and inspect one discovered VST3, VST2 or CLAP module in a separate process. The engine-launched desktop can request a scan directly. Other local requests require fresh confirmation. Poll list_plugins for results."
     )]
     ScanPlugin {
         #[schemars(description = "Module ID from list_plugins.")]
@@ -737,7 +737,7 @@ pub struct RoutingEdit {
     #[schemars(description = "Stable ID within this track and kind. Optional only on add.")]
     pub id: Option<String>,
     #[schemars(
-        description = "Destination track or track:insert[:bus]. Sidechain defaults to bus 1. Required on send add."
+        description = "Destination track or track:insert[:bus]. Sidechain defaults to bus 1 and is unavailable on VST2. Required on send add."
     )]
     pub target: Option<String>,
     #[schemars(
@@ -1102,11 +1102,11 @@ pub struct PluginDeviceEdit {
     #[schemars(description = "Zero-based destination among all inserts. Defaults to the end.")]
     pub position: Option<usize>,
     #[schemars(
-        description = "Processor format for add, place or replace. Defaults to vst3. Pass clap for a CLAP descriptor."
+        description = "Processor format for add, place or replace. Choose vst3 (default), vst2 or clap."
     )]
     pub format: Option<crate::model::plugins::PluginFormat>,
     #[schemars(
-        description = "Processor ID for add, place or replace. Use the 32-digit hexadecimal VST3 class ID or exact case-sensitive CLAP descriptor ID from list_plugins."
+        description = "Processor ID for add, place or replace. Use the VST3 class ID (32 hex digits), nonzero VST2 uniqueID (8 hex digits) or exact case-sensitive CLAP descriptor ID from list_plugins."
     )]
     pub class_id: Option<String>,
     #[schemars(
