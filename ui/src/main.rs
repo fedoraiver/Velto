@@ -43,6 +43,7 @@ mod theme;
 mod time_map;
 mod widgets;
 mod workbench;
+mod wrapper;
 
 use actions::Action;
 use arrangement::Canvas;
@@ -88,6 +89,9 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/resources.zh-CN.json"),
             include_str!("../../assets/locales/midi-ports.zh-CN.json"),
             include_str!("../../assets/locales/plugins.zh-CN.json"),
+            include_str!("../../assets/locales/wrapper.zh-CN.json"),
+            include_str!("../../assets/locales/wrapper-controls.zh-CN.json"),
+            include_str!("../../assets/locales/wrapper-frame.zh-CN.json"),
             include_str!("../../assets/locales/plugin-placement.zh-CN.json"),
             include_str!("../../assets/locales/devices.zh-CN.json"),
             include_str!("../../assets/locales/midi-recording.zh-CN.json"),
@@ -231,6 +235,7 @@ impl eframe::App for Application {
                 }
             }
             s.poll_plugin_launches(&self.remote);
+            s.wrapper_poll(ui.ctx(), &self.remote);
             s.poll_freeze(&self.remote);
             if let Some(cmd) = s.preparation.take_request()
                 && let Err(e) = self.remote.media_query(cmd)
@@ -306,6 +311,7 @@ struct Studio {
     clip_editor: media::Editor,
     resources: resources::Manager,
     plugin_launches: plugin_launch::Launches,
+    wrapper: wrapper::Wrapper,
     focus: Option<Panel>,
     views: Vec<Value>,
     settings: Preferences,
@@ -431,6 +437,7 @@ impl Studio {
                     self.playhead = Default::default();
                     self.settings.plugins = Default::default();
                     self.plugin_launches.clear();
+                    self.wrapper.clear();
                     self.settings.devices = Default::default();
                     self.media = Default::default();
                     self.preparation = Default::default();
@@ -464,6 +471,7 @@ impl Studio {
                                     != doc.project.as_ref().map(|p| &p.id)
                         }) {
                             self.settings.plugins = Default::default();
+                            self.wrapper.clear();
                         }
                         if self.doc.as_ref().is_some_and(|d| d.file != doc.file) {
                             self.media = Default::default();
@@ -523,6 +531,7 @@ impl Studio {
                 Event::CurveTransfer(ticket, reply) => self.curves.transfer_response(ticket, reply),
                 Event::MediaPreview(ticket, reply) => self.clip_editor.receive(ticket, reply),
                 Event::FreezePack(ticket, reply) => self.collection.freeze.receive(ticket, reply),
+                Event::Wrapper(ticket, reply) => self.wrapper_reply(ticket, &reply),
                 Event::MediaQuery(reply) => self.preparation.receive(&reply),
                 Event::MediaPeaks(ticket, page) => self.canvas.waveforms.receive(ticket, page),
                 Event::Response(op, reply, origin, placement) => {
@@ -663,7 +672,9 @@ impl Studio {
         footer.min.y = work.bottom();
         ui.painter().rect_filled(header, 0, t.panel);
         ui.painter().rect_filled(footer, 0, t.panel);
-        let mut out = None;
+        let mut out = self
+            .wrappers(ui, &mut work, &doc)
+            .map(|cmd| (cmd, main_origin));
         let mut source_panel = None;
         let jobs = self.desktop.workspace.draw(
             ui,

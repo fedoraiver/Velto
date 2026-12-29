@@ -5,7 +5,7 @@ mod folders;
 mod hosts;
 mod native;
 pub(crate) mod parameters;
-mod parts;
+pub(crate) mod parts;
 pub(crate) mod placement;
 mod scan;
 use crate::tr;

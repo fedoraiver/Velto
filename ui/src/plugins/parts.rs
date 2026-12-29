@@ -185,7 +185,7 @@ fn apply(ui: &mut Ui, draft: &[Part], instance: &str, rev: u64, zh: bool) -> (Op
     }).inner
 }
 
-pub(super) fn editor(
+pub(crate) fn editor(
     ui: &mut Ui,
     parts: &[Part],
     project: &Project,

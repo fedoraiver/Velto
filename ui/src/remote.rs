@@ -36,6 +36,7 @@ pub enum Event {
     MediaPreview(u64, Value),
     MediaQuery(Value),
     FreezePack(u64, Value),
+    Wrapper(u64, Value),
     MediaPeaks(Instant, Option<PeakPage>),
     Resources(u64, Value),
     PluginParameters(Instant, Value),
@@ -55,6 +56,7 @@ enum Destination {
     MediaPreview(u64),
     MediaQuery,
     FreezePack(u64),
+    Wrapper(u64),
     MediaPeaks(Instant),
     Resources(u64),
     PluginParameters(Instant),
@@ -146,6 +148,11 @@ impl Remote {
     pub fn media_query(&self, request: Value) -> Result<(), String> {
         self.tx
             .try_send((request, Destination::MediaQuery))
+            .map_err(|_| "Request queue unavailable".to_string())
+    }
+    pub fn wrapper(&self, ticket: u64, request: Value) -> Result<(), String> {
+        self.tx
+            .try_send((request, Destination::Wrapper(ticket)))
             .map_err(|_| "Request queue unavailable".to_string())
     }
     pub fn freeze_pack(&self, ticket: u64, request: Value) -> Result<(), String> {
@@ -384,6 +391,7 @@ fn run_connection(
                     }
                     Destination::MediaPreview(ticket) => Event::MediaPreview(ticket, response),
                     Destination::MediaQuery => Event::MediaQuery(response),
+                    Destination::Wrapper(ticket) => Event::Wrapper(ticket, response),
                     Destination::FreezePack(ticket) => Event::FreezePack(ticket, response),
                     Destination::MediaPeaks(ticket) => Event::MediaPeaks(
                         ticket,
