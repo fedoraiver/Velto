@@ -8,6 +8,8 @@ Follow the [quick start](../README.md) to open a **copy** of [Glass Tide](../exa
 
 ## Set up the workspace
 
+Errors and action feedback appear near the pointer in the window where the action started. **Settings → General → Notification duration (seconds)** accepts 0.5–30 seconds and defaults to 2. If the pointer is unavailable, look at the top center of that window. Open **Messages** on the main status bar for the current project diagnostic and the last 20 messages in this session. Connection, recording and progress indicators remain visible.
+
 Use **View** to show a panel or focus its detached window. The default layout puts Transport at the top, Inspector and Browser on the left, Arrangement on the right, and the editors below Arrangement.
 
 - **Reorder tabs.** Drag a built-in or custom tab along its tab bar or onto another group’s tab bar. The line shows where the tab will land. Drop on the left half of a tab to insert before it, or the right half to insert after it. You can also right-click a tab and choose **Move left**, **Move right**, **Move to first** or **Move to last**. Velto saves the order with the layout.

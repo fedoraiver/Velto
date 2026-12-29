@@ -39,7 +39,7 @@ GUI、[CLI 和 MCP](guide.zh.md) 共用 `describe` 列出的操作。通过 `lis
 
 | 操作 | 参数 | 结果 |
 | --- | --- | --- |
-| `discover_plugins` | 无 | 启动静态刷新。引擎读取文件并复用匹配的缓存条目，不加载模块。 |
+| `discover_plugins` | 可选 `paths_version` | 开始静态查找，不加载模块。通过身份校验的桌面会附带当前显示的目录版本。版本不匹配时，查找开始前就返回 `conflict`。 |
 | `scan_plugin` | 同一条目的 `id` 和 `fingerprint` | 请求对该模块重新执行原生扫描。引擎和子进程都会在加载前复核二进制文件。 |
 | `list_plugins` | 无 | 轮询直至 `busy` 为 false。检查 `discovered`、任务级别的 `error` 以及 `modules` 中的每个条目。 |
 | `set_plugin_paths` | `paths_version`、`paths`，可选 `reset`、`discover` | 仅经验证的桌面端可替换本机目录偏好。返回更新后的插件和目录列表。 |

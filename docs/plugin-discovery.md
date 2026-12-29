@@ -39,7 +39,7 @@ The GUI, [CLI and MCP](guide.md) share the operations in `describe`. Check `list
 
 | Operation | Arguments | Result |
 | --- | --- | --- |
-| `discover_plugins` | None | Start a static refresh. The engine reads files and reuses matching cache entries without loading modules. |
+| `discover_plugins` | Optional `paths_version` | Start a static refresh without loading modules. The verified desktop sends its displayed folder version. A mismatch returns `conflict` before discovery. |
 | `scan_plugin` | `id`, `fingerprint` from the same entry | Request a fresh native scan of that module. The engine and child recheck the binary before loading. |
 | `list_plugins` | None | Poll until `busy` is false. Check `discovered`, the job-level `error` and each entry in `modules`. |
 | `set_plugin_paths` | `paths_version`, `paths`, optional `reset`, `discover` | Only the verified desktop can replace local folder preferences. Return the updated catalog and folder list. |

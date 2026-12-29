@@ -38,7 +38,7 @@
 | `-AllowAudioInput` | `--allow-audio-input` | 准备和监听输入，不能录音。 |
 | `-AllowAudioRecording` | `--allow-audio-recording` | 准备输入、监听和录音。 |
 
-请在发出请求的连接上查看 `status.devices.input_allowed` 和 `recording_allowed`。客户端标签、工程、布局和偏好文件都无法授予权限。脚本还需要下文列出的权限。
+请在发出请求的连接上查看 `status.devices.input_allowed` 和 `recording_allowed`。客户端标签、工程、布局和偏好文件都无法授予权限。脚本还需要下文列出的权限。 `monitoring_shared` 为真时，拥有输入权限的客户端可以切换同一条已准备音轨的监听状态。录音归属不会随之转移。
 
 ### 通过 API 录音
 
@@ -58,7 +58,7 @@
 
 ## 使用公共操作
 
-[CLI 和 MCP](guide.zh.md) 使用同一套操作。列出和配置设备无需输入权限。要用第三和第四条请求准备输入并开启监听，启动时需添加上面任一音频参数。逐条发送以下请求，把设备占位符替换为首个响应中的 ID，并使用有效的音轨 ID。
+[CLI 和 MCP](guide.zh.md) 使用同一套操作。列出设备无需输入权限。桌面已准备私有输入时，其他客户端不能解除准备，也不能通过更改配置关闭输入流。要用第三和第四条请求准备输入并开启监听，启动时需添加上面任一音频参数。逐条发送以下请求，把设备占位符替换为首个响应中的 ID，并使用有效的音轨 ID。
 
 ```json
 {"op":"list_audio_devices"}

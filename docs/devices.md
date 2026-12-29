@@ -38,7 +38,7 @@ Use these optional [launcher](../tools/Start-Velto.ps1) or engine flags only if 
 | `-AllowAudioInput` | `--allow-audio-input` | Arm and monitor input without recording. |
 | `-AllowAudioRecording` | `--allow-audio-recording` | Arm, monitor and record input. |
 
-Check `status.devices.input_allowed` and `recording_allowed` on the connection making the request. A client label, project, layout or preferences file cannot grant access. Scripts also need the permissions listed below.
+Check `status.devices.input_allowed` and `recording_allowed` on the connection making the request. A client label, project, layout or preferences file cannot grant access. Scripts also need the permissions listed below. When `monitoring_shared` is true, clients with input access can change monitoring on the same armed track. This never transfers recording ownership.
 
 ### Record through the API
 
@@ -58,7 +58,7 @@ For the following requests, enable recording for the client and use one persiste
 
 ## Use the public operations
 
-The [CLI and MCP](guide.md) accept the same operations. Listing and configuring devices require no input grant. To arm and monitor with the third and fourth requests, use either audio flag above. Send these requests individually, substituting IDs from the first response and a valid track ID.
+The [CLI and MCP](guide.md) accept the same operations. Listing devices requires no input grant. While the desktop has a private input armed, other clients cannot disarm it or change the configuration that would close its stream. To arm and monitor with the third and fourth requests, use either audio flag above. Send these requests individually, substituting IDs from the first response and a valid track ID.
 
 ```json
 {"op":"list_audio_devices"}
