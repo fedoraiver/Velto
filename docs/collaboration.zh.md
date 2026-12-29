@@ -19,15 +19,21 @@
 
 下文的 JSON 行是 `tools/call` 参数。每次发送一条，从工具返回的文本中读取 Velto 的 JSON 回复。先检查 `ok`，成功后再读取 `result`。失败时查看 `code` 和 `error`。
 
-**新建工程。** 在 A 中选一个尚未使用的 `.velto` 绝对路径，确保父目录解析后位于授权目录内。只传以下四个参数，省略 `settings` 和 `media_dirs`。
+**新建工程。** 在 A 中选一个尚未使用的 `.veltopack` 绝对路径，确保父目录解析后位于授权目录内。目标已存在时，`create: true` 会失败。无论新建还是打开工程，MCP 都拒绝接收 `settings` 和 `media_dirs`。如需指定这些路径，请使用本机 CLI。
+
+本例中 A 在新建无界面会话时显式申领所有者凭据。
 
 ```json
-{"name":"open_session","arguments":{"project":"C:\\Music\\Drafts\\Duo.velto","desktop":false,"create":true,"claim_owner":true}}
+{"name":"open_session","arguments":{"project":"C:\\Music\\Drafts\\Duo.veltopack","desktop":false,"create":true,"claim_owner":true}}
 ```
 
-核对 `result.project`、`result.session_id` 和 `reused: false`。只有显式申领并成功独占新建文件时，才会在 `result.credential` 中返回所有者的持久凭据，且只返回一次。会话管理器会向新引擎传入 `--claim-owner`。常规新建、打开已有文件或复用会话都不会发放所有者凭据。若未收到回复，请用 `list_sessions` 核对会话并通过桌面端授权。重试无法找回凭据。
+核对 `result.project`、`result.session_id` 和 `reused: false`。只有显式申领并成功独占新建文件时，才会在 `result.credential` 中返回所有者的持久凭据，且只返回一次。本例中，管理器向新引擎传入 `--create` 和 `--claim-owner`。常规新建、打开已有文件或复用会话都不会发放所有者凭据。若未收到回复，请用 `list_sessions` 核对会话并通过桌面端授权。重试无法找回凭据。
 
-**已有工程。** 跳过新建步骤。请用副本练习，先关闭正在编辑该副本的普通会话。用 `.\tools\Start-Velto.ps1 -Managed -Project "C:\Music\Drafts\Duo.velto"` 打开副本，或用 `list_sessions` 查找正在运行的会话。受管模式会分配端口。在**设置 → 会话**中核对完整路径，选择**复制会话 ID**。如果打开的是工程包，请核对外层 `.veltopack` 文件的路径。
+**已有工程。** 请用工程包副本练习，先关闭正在编辑该副本的普通会话。向 `open_session` 传入副本的绝对路径和 `desktop: true`，或用 `list_sessions` 查找已有会话。管理器会分配端口。在**设置 → 会话**中核对外层工程包路径，选择**复制会话 ID**。
+
+```json
+{"name":"open_session","arguments":{"project":"C:\\Music\\Drafts\\Duo.veltopack","desktop":true}}
+```
 
 ## 2. 绑定两个客户端并打开桌面端
 
@@ -42,7 +48,7 @@
 {"name":"list_participants","arguments":{"session_id":"SESSION"}}
 ```
 
-核对两次绑定回复中的 `session_id` 和规范化的 `project` 路径，确认这两个字段与 `list_participants` 结果顶层及 `participants` 各行中的值一致。对于工程包，这里也使用外层工程包路径。顶层 `client_id` 标识调用方。每行代表一条当前连接，已验证的桌面端连接后也会列在其中。
+核对两次绑定回复中的 `session_id` 和规范化的 `project` 路径，确认这两个字段与 `list_participants` 结果顶层及 `participants` 各行中的值一致。请始终核对外层工程包路径。顶层 `client_id` 标识调用方。每行代表一条当前连接，已验证的桌面端连接后也会列在其中。
 
 | 字段 | 用法 |
 | --- | --- |
@@ -77,7 +83,7 @@
 
 添加轨道除了需要 `edit` 能力，还要求全工程范围和 `structure` 能力。授权需要全工程的 `manage` 能力，且只能授予自己拥有的能力。要撤销访问权限，请调用 `set_participant`，传入原来的 `actor_id` 和 `role: "revoked"`。桌面端通过私有管道验证身份，`actor_id` 为 `desktop`，初始角色是所有者。你也可以限制或撤销桌面端的权限。请至少保留一名拥有全工程 `manage` 能力的所有者。
 
-即使是所有者，操作文件、插件、设备或控制播放时也必须满足本机的独立要求。目录授权、单独审批、设备归属和仅限桌面端的操作限制仍然有效。
+即使是所有者，操作文件、插件、设备或控制播放时也必须满足本机的独立要求。外部素材目录授权、单独审批、设备归属和仅限桌面端的操作限制仍然有效。管理工程包内自行生成的素材无需额外通过 CLI 授权目录。
 
 每条连接起初都独立选择。在 B 中传入 A 的 `client_id` 即可跟随 A，省略 `client_id` 则跟随已验证的桌面端。最后一条调用用于停止跟随。
 
@@ -144,8 +150,7 @@
 
 ## 7. 保存、重连和关闭
 
-- **文本工程。** 成功的编辑会直接写入打开的 `.velto` 文件。尚未提交的源文本草稿需要单独保存。
-- **[工程包](project-packages.zh.md)。** 编辑会更新工作副本。分享或关闭前，在有权限的桌面端选择**文件 → 保存当前工程包**并确认。关闭窗口不会回写工程包。存在未保存的修改时无法关闭会话。
+- **[保存工程包](project-packages.zh.md)。** 请先提交想保留的源文本草稿。编辑会更新工作副本。分享或关闭前，在有权限的桌面端选择**文件 → 保存当前工程包**并确认。关闭窗口不会回写工程包。存在未保存的修改时无法关闭会话。
 - **重连。** 调用 `unbind_session` 并传入 `session_id` 可释放桥接进程中的一条连接。其他工程仍保持绑定。断线后，用 `list_sessions` 找到当前会话并核对路径。用保存的凭据绑定，改用新的 `client_id`。授权保存在本机，与工程路径和身份关联。只有临时 ID 的工程在重启后无法继承授权。如果无法确定某次写入是否成功，重试前请先核对工程和历史。
 - **为所有人关闭会话。** 结束正在进行的工作，关闭桌面窗口，断开各客户端，再调用 `close_session` 并传入 `session_id`。若返回 `busy`，请检查会话列表中的 `desktop`、`participants` 和 `active`。没有强制关闭选项。
 
@@ -153,6 +158,6 @@
 
 **CLI。** 用 `velto manage list_sessions` 查看 `result.sessions`。每行都包含 `session_id`、`project`、`port`、`pid`、`build` 和 `desktop`。需要常驻客户端时，运行 `velto session --manager`，每行发送一个 JSON 对象。将工具名称作为 `op` 的值，其他参数与它放在同一层。例如，绑定后发送 `{"op":"list_participants","session_id":"SESSION"}`。
 
-**本机会话管理器。** 使用 `velto manage open_session`，或向同一构建版本的 `velto-engine.exe --manage` 发送一行 JSON。打开已有工程时，需要提供工程绝对路径 `project` 和布尔值 `desktop`。可选参数 `create` 默认为 `false`。在 `settings` 和 `media_dirs` 中使用本机设置文件和获准访问的媒体目录的绝对路径。媒体目录列表不同或明确指定不同的设置文件时，无法复用会话。用 `show_session` 返回正在运行的窗口。
+**本机会话管理器。** 使用 `velto manage open_session`，或向同一构建版本的 `velto-engine.exe --manage` 发送一行 JSON。请将 `project` 设为 `.veltopack` 绝对路径，并提供布尔值 `desktop`。默认 `create: false` 打开已有工程包，`create: true` 只新建工程包。在 `settings` 和 `media_dirs` 中使用本机设置文件和获准访问的媒体目录的绝对路径。媒体目录列表不同或明确指定不同的设置文件时，无法复用会话。用 `show_session` 返回正在运行的窗口。
 
 **直连 WebSocket。** 使用已核对的会话行中的端口连接 `ws://127.0.0.1:PORT/v1`。发送凭据前，在同一个套接字上发送 `{"op":"describe"}`，核对 `result.session_id` 和 `result.project` 是否均与会话行一致。如有不符，请停止。受管 CLI 和 MCP 桥在带凭据绑定时会执行这项检查。发送 `bind_session` 时带上会话 ID，随后直发引擎的请求省略路由字段 `session_id`。

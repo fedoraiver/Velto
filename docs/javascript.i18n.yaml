@@ -2,20 +2,20 @@
   en: 407937949efa9470
   zh: 247145da32112c19
 /velto-for-node-js/preview-an-edit-on-a-copy:
-  en: 642827ded05b6822
-  zh: 4ab123d843373e4b
+  en: 2f840613d144177b
+  zh: 360d8e3534a7ec26
 /velto-for-node-js/connection-and-trust:
   en: 95ed5eee8dbf9679
   zh: b56b0f6c0317af07
 /velto-for-node-js/connection-and-trust/join-a-managed-project:
-  en: 37f90e6cd4704761
-  zh: 7cc30b6d6647d8ff
+  en: ad21639e32259c36
+  zh: 67784ae031dc95a4
 /velto-for-node-js/connection-and-trust/grant-access-and-review-edits:
   en: 09fc902c9cf2a9f1
   zh: 323990fc8335de32
 /velto-for-node-js/connection-and-trust/create-a-managed-project-without-a-desktop:
-  en: 4642010ba2f205e1
-  zh: a23b570e05429a45
+  en: 44454a6c6aa0d393
+  zh: 827da0858ce268b0
 /velto-for-node-js/connection-and-trust/connect-to-an-ordinary-session:
   en: a935bdc607cb88a1
   zh: aa2407a2b5313981
@@ -29,11 +29,11 @@
   en: 8534f045b0bb01ba
   zh: 8e2bc8e1f64baba5
 /velto-for-node-js/edit-shared-media-without-changing-the-file:
-  en: e2b16b6b0ae3469e
-  zh: c0f0b6cc3600f006
-/velto-for-node-js/collect-a-portable-copy:
-  en: 46d56d56154a5f90
-  zh: bb2864ffa411fec4
+  en: 1dbe07f09c0dfc16
+  zh: 6dffbbb3bda09c8b
+/velto-for-node-js/save-a-portable-package:
+  en: 190c50f8de4bc09e
+  zh: 76967f318a0b1064
 /velto-for-node-js/discover-actions-and-follow-jobs:
   en: 96eaea56596fb938
   zh: e4a533aa093d6a02
@@ -44,5 +44,5 @@
   en: 8aa141e5ac1dce78
   zh: 9388d25410477adb
 /velto-for-node-js/verify-the-client:
-  en: 841efb5909b8eb21
-  zh: c5ff1cad06d1cca0
+  en: a5afd852eebe0f52
+  zh: f8777c1250c2a40b

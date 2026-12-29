@@ -6,13 +6,13 @@ The [JavaScript client](../tools/velto-js/index.mjs) uses Node.js 22.13 or later
 
 ## Preview an edit on a copy
 
-From the repository root in PowerShell, build the engine and use a temporary project and settings file. Choose an unused port. Keep this terminal open.
+From the repository root in PowerShell, build the engine and copy the factory package to a temporary path. Use separate settings and an unused port. Keep this terminal open.
 
 ```powershell
 cargo build -p velto-engine --locked
 $demo = Join-Path $env:TEMP "velto-js-$([guid]::NewGuid())"
-Copy-Item -LiteralPath .\examples\Sketch.velto -Destination "$demo.velto"
-.\target\debug\velto-engine.exe "$demo.velto" --settings "$demo.json" --port 47352
+Copy-Item -LiteralPath .\assets\templates\Sketch.veltopack -Destination "$demo.veltopack"
+.\target\debug\velto-engine.exe "$demo.veltopack" --settings "$demo.json" --port 47352
 ```
 
 In a second terminal at the repository root, pass the same port and a velocity from 1 to 127. The [example](../examples/javascript/preview.mjs) prints the first note's original values, requested velocity, revision and whether the text would change. It leaves the file and undo history untouched. Stop the engine with Ctrl+C when finished.
@@ -27,7 +27,7 @@ Run only trusted Node.js code. It runs under your account. Keep the engine endpo
 
 ### Join a managed project
 
-On Windows x64, use the launcher to deploy `target/use` and open a [managed session](collaboration.md). In a `.mjs` file at the repository root, replace `SESSION` and `Review.velto` with the verified session ID and project path. On the same socket, `connect` first calls `describe` to verify the session ID and supplied path, then sends `bind_session`. A mismatch stops the connection before it sends a credential.
+On Windows x64, use the launcher to deploy `target/use` and open a [managed session](collaboration.md). In a `.mjs` file at the repository root, replace `SESSION` and `Review.veltopack` with the verified session ID and outer package path. On the same socket, `connect` first calls `describe` to verify the session ID and supplied path, then sends `bind_session`. A mismatch stops the connection before it sends a credential.
 
 ```js
 import { connect, createManager } from "./tools/velto-js/index.mjs";
@@ -35,7 +35,7 @@ import { resolve } from "node:path";
 
 const manager = createManager({ enginePath: resolve("target/use/velto-engine.exe") });
 const { sessions } = await manager.listSessions();
-const row = sessions.find(s => s.session_id === "SESSION" && s.project === resolve("Review.velto"));
+const row = sessions.find(s => s.session_id === "SESSION" && s.project === resolve("Review.veltopack"));
 if (!row) throw new Error("Session unavailable");
 const actor = "Arrangement review";
 const reader = await connect({ ...row, actor });
@@ -77,7 +77,7 @@ For example, `await client.setParticipant(actorId, "contributor", ["keys"], ["pr
 
 ### Create a managed project without a desktop
 
-Reuse the imports and `manager` declaration above. The Manager needs local permission to create the project. Pass an unused absolute `.velto` path and your own function for saving the secret privately. **Calling this function creates a file and sets its tempo to 108 BPM.** The Manager returns the owner credential only once, when it creates the file exclusively. Reopening a project or reusing a session cannot recover it. Pass it explicitly to `connect`.
+Reuse the imports and `manager` declaration above. Pass an unused absolute `.veltopack` path in a writable folder and your own function for saving the secret privately. **This function creates a package and sets the working copy's tempo to 108 BPM.** With `create: true`, an existing destination fails. Only an explicit `claim_owner: true` on successful headless creation returns the Owner credential. Pass it explicitly to `connect`. Reopening the package or reusing the session cannot recover it.
 
 ```js
 async function createSong(project, saveCredential) {
@@ -95,6 +95,8 @@ async function createSong(project, saveCredential) {
   }
 }
 ```
+
+Closing the connection leaves the session running. To keep the tempo change, open the [managed desktop](collaboration.md) and choose **File → Save current package**. For an existing package, call `manager.openSession({ project, desktop: true })` with its absolute path.
 
 ### Connect to an ordinary session
 
@@ -214,7 +216,7 @@ Undoing an import leaves its ID in the resource pool. Use `client.query("resourc
 
 For media, match `recording_version` against `media_versions[].version` to find the original take and its declared frame bounds after relinking. The `recording` flag describes the current version only. For plug-ins, `listPluginDevices()` returns `preset` and `preset_version` for placed and unplaced instances. A device with no saved state has neither value. These references confer no file or plug-in permissions.
 
-Start a fresh engine as above, copying [Media.velto](../examples/javascript/Media.velto) instead of Sketch.velto. Its two tracks each have a clip called `take` that references `voice`. The file `voice.mock` can stay missing. Run the [media example](../examples/javascript/media.mjs) in the second terminal. Each command prints one transaction preview and leaves the project untouched.
+Start a fresh engine as above, using `.\examples\Media.veltopack` as the source of the temporary copy. In [Media](../examples/Media.veltopack), two tracks each have a clip called `take` that references `voice`. The path `Media/voice.wav` is a placeholder. Run the [media example](../examples/javascript/media.mjs) in the second terminal. Each command previews one transaction without modifying the project.
 
 ```powershell
 node .\examples\javascript\media.mjs 47352 trim
@@ -241,7 +243,7 @@ if (uses.revision !== revision) throw new Error("Refresh the references");
 console.log(source, uses.items, await client.checkMedia(revision, source.id));
 ```
 
-Check `describe()` for `prepare_media` before using `client.prepareMedia(revision, options)`. Start the engine with `--media-dir` or the launcher with `-MediaDir` and the directory you authorize. Only request a load after reviewing the source. Pass its exact `path` from the query, optionally with a lowercase SHA-256 `fingerprint`. The missing example file is suitable for editing only.
+Check `describe()` for `prepare_media` before using `client.prepareMedia(revision, options)`. Managing media generated inside the package needs no CLI directory grant. For external originals, authorize their directory with `--media-dir` on the engine or `-MediaDir` on the launcher. Only request a load after reviewing the source. Pass its exact `path` from the query, optionally with a lowercase SHA-256 `fingerprint`. The missing example file is suitable for editing only.
 
 ```js
 async function prepareReviewedSource(client, revision, { id, path }, fingerprint) {
@@ -297,21 +299,24 @@ const { jobs: [jobId] } = await client.consolidate(revision, {
 
 Use `client.freezeTrack(revision, { track: "keys", path: "takes/keys.wav" })` for a [built-in instrument](guide.md). Follow the same job fields as consolidation. After the edit commits, prepare the new media separately. To restore the instrument, pass the latest revision to `client.thawTrack(revision, "keys")`. This keeps the media resource and file.
 
-## Collect a portable copy
+## Save a portable package
 
-For a single file, use `packProject(revision, { path, media_mode })` and repeat with `preview_id`. Both folder collection and packaging support `copy` and `symlink`. See [Project packages](project-packages.md) for the required grants.
+Use `client.packProject` outside transactions to create a new [project package](project-packages.md). Choose an unused absolute path outside the private workspace. Use `copy` for a portable file or `symlink` to link external originals. Authorize access to external media, including retained versions. Try this with the Sketch copy, which needs no external audio.
 
-Use `client.collectProject` outside transactions. Choose an unused folder and start the engine with the [media directories](guide.md) that cover all current and retained versions. Inspect the file paths and total bytes before calling `save`. A successful save returns the new project's ID and keeps the original open.
+Review the paths and total bytes before calling `await save()`. The preview writes nothing. Confirmation returns the new project's ID and package path and keeps the original open.
 
 ```js
 const { revision } = await client.get();
-const path = "Road copy";
-const plan = await client.collectProject(revision, { path });
+const { resolve } = await import("node:path");
+const options = { path: resolve("Road copy.veltopack"), media_mode: "copy" };
+const plan = await client.packProject(revision, options);
 console.log(plan.project, plan.media_bytes, plan.files);
-const save = () => client.collectProject(revision, { path, preview_id: plan.preview_id });
+const save = () => client.packProject(revision, { ...options, preview_id: plan.preview_id });
 ```
 
 If the source, resource pool or files change, preview again. Large collections can take longer than the default eight seconds. Allow more time with `connect({ timeoutMs: 300000 })`. After a timeout, check the destination before retrying. A completed script job reports the same result in `collection`.
+
+Use `client.collectProject` only to export an archive directory. Supply an unused directory path and follow the same preview and confirmation steps. Its `project.velto` is internal text. Neither the directory nor this file can be opened as a project.
 
 ## Discover actions and follow jobs
 
@@ -386,7 +391,7 @@ After building the engine, run the [connection tests](../tools/velto-js/client.t
 node --test tools/velto-js/client.test.mjs tools/velto-js/engine.test.mjs
 ```
 
-To compare media edits across clients, run the [media tests](../tools/media_tests.py) with Node.js and Python on `PATH`. They use a temporary copy of [Media.velto](../examples/javascript/Media.velto), declared frame bounds and placeholder bytes. The tests compare JavaScript previews with CLI and MCP results, check a registered Python Action’s permissions and run the [TypeScript client test](../tools/velto-js/media.mts) against the same engine. Add `--gui` to click **Preview** and **Apply** in a headless Inspector and undo the batch from the CLI.
+To compare media edits across clients, run the [media tests](../tools/media_tests.py) with Node.js and Python on `PATH`. They use a temporary copy of [Media.veltopack](../examples/Media.veltopack), declared frame bounds and placeholder bytes. The tests compare JavaScript previews with CLI and MCP results, check a registered Python Action’s permissions and run the [TypeScript client test](../tools/velto-js/media.mts) against the same engine. Add `--gui` to click **Preview** and **Apply** in a headless Inspector and undo the batch from the CLI.
 
 ```powershell
 cargo build --locked -j 1 -p velto-engine -p velto

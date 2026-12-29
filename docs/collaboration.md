@@ -19,15 +19,21 @@ You can repeat `--allow-create-in` for additional absolute directories. MCP call
 
 The JSON lines below are `tools/call` parameters. Send one at a time. Read the Velto JSON reply in the tool's text content. Check `ok` before using `result`. On failure inspect `code` and `error`.
 
-**New project.** In A, choose an unused absolute `.velto` path whose parent resolves inside the approved directory. Send exactly these four arguments, omitting `settings` and `media_dirs`.
+**New project.** In A, choose an unused absolute `.veltopack` path whose parent resolves inside the approved directory. `create: true` fails if the destination exists. For both creation and opening, MCP rejects `settings` and `media_dirs`. Use the local CLI to supply those paths.
+
+Here A explicitly requests the Owner credential for a new headless session.
 
 ```json
-{"name":"open_session","arguments":{"project":"C:\\Music\\Drafts\\Duo.velto","desktop":false,"create":true,"claim_owner":true}}
+{"name":"open_session","arguments":{"project":"C:\\Music\\Drafts\\Duo.veltopack","desktop":false,"create":true,"claim_owner":true}}
 ```
 
-Check `result.project`, `result.session_id` and `reused: false`. Only successful exclusive creation with this explicit claim returns a one-time copy of the Owner's persistent `result.credential`. The Manager passes `--claim-owner` to the new engine. Ordinary creation, opening an existing file and reusing a session never issue an Owner credential. If the response is lost, check `list_sessions` and use the desktop to grant access. Retrying cannot recover the secret.
+Check `result.project`, `result.session_id` and `reused: false`. Only successful exclusive creation with this explicit claim returns a one-time copy of the Owner's persistent `result.credential`. In this example the Manager passes `--create` and `--claim-owner` to the new engine. Ordinary creation, opening an existing file and reusing a session never issue an Owner credential. If the response is lost, check `list_sessions` and use the desktop to grant access. Retrying cannot recover the secret.
 
-**Existing project.** Skip creation. Use a disposable copy and close any ordinary session editing the copy first. Open it with `.\tools\Start-Velto.ps1 -Managed -Project "C:\Music\Drafts\Duo.velto"` or find the running session with `list_sessions`. Managed mode assigns the port. In **Settings → Sessions**, check the full path and choose **Copy session ID**. For a package, match the outer `.veltopack` path.
+**Existing project.** Use a disposable package copy. Close any ordinary session editing that copy first. Call `open_session` with its absolute path and `desktop: true`, or find an existing session with `list_sessions`. The Manager assigns the port. In **Settings → Sessions**, verify the outer package path and choose **Copy session ID**.
+
+```json
+{"name":"open_session","arguments":{"project":"C:\\Music\\Drafts\\Duo.veltopack","desktop":true}}
+```
 
 ## 2. Bind both clients and open the desktop
 
@@ -42,7 +48,7 @@ Run `list_sessions` with `{}` in each client. Match the full path in `result.ses
 {"name":"list_participants","arguments":{"session_id":"SESSION"}}
 ```
 
-Check `session_id` and the canonical `project` path in each bind reply. Match both fields against the top level of the `list_participants` result and each row in `participants`. For packages, use the outer package path here too. The top-level `client_id` identifies the caller. Each row describes one live connection, including the verified desktop when connected.
+Check `session_id` and the canonical `project` path in each bind reply. Match both fields against the top level of the `list_participants` result and each row in `participants`. Always use the outer package path. The top-level `client_id` identifies the caller. Each row describes one live connection, including the verified desktop when connected.
 
 | Field | How to use it |
 | --- | --- |
@@ -77,7 +83,7 @@ Each grant replaces the previous one for all connections of that actor. Omit `ca
 
 Adding a track requires project-wide scope and `structure` in addition to `edit`. Granting access requires project-wide `manage`, and you can only grant capabilities you hold. To withdraw access, call `set_participant` with the same `actor_id` and `role: "revoked"`. The desktop authenticates through a private pipe with `actor_id` set to `desktop` and starts as an Owner. You can restrict or revoke it too. Keep at least one project-wide Owner with `manage`.
 
-Even an Owner must meet the separate local requirements for files, plug-ins, devices and transport. Directory grants, approvals, device ownership and desktop-only operations still apply.
+Even an Owner must meet the separate local requirements for files, plug-ins, devices and transport. Directory grants for external media, approvals, device ownership and desktop-only operations still apply. Managing media generated inside the package needs no additional CLI directory grant.
 
 Each connection starts with its own selection. In B, use A's `client_id` to follow A, or omit `client_id` to follow the verified desktop. Use the last call to stop.
 
@@ -144,8 +150,7 @@ Recent history can include notes, clip placements and curve points as well as mi
 
 ## 7. Save, reconnect and close
 
-- **Text projects.** Successful edits write directly to the open `.velto` file. Save any uncommitted Source draft separately.
-- **[Project packages](project-packages.md).** Edits update the working copy. On the authorized desktop choose **File → Save current package** and confirm before sharing or closing. Closing the window does not write back the package. Unsaved changes block session closure.
+- **[Save the package](project-packages.md).** Commit any Source draft you want to keep. Edits update the working copy. On the authorized desktop choose **File → Save current package** and confirm before sharing or closing. Closing the window does not write back the package. Unsaved changes block session closure.
 - **Reconnect.** Use `unbind_session` with `session_id` to release one bridge connection. Other projects stay bound. After a disconnect, find the current session with `list_sessions` and verify the path. Bind with the saved credential and use the new `client_id`. Grants are local to the project path and identity. A temporary project ID cannot carry them across restarts. Check the project and history before retrying a write with an unknown outcome.
 - **Close for everyone.** Finish active work, close the desktop, release the clients and call `close_session` with `session_id`. On `busy` check `desktop`, `participants` and `active` in the session list. There is no force-close option.
 
@@ -153,6 +158,6 @@ Recent history can include notes, clip placements and curve points as well as mi
 
 **CLI.** Use `velto manage list_sessions` to inspect `result.sessions`. Each row includes `session_id`, `project`, `port`, `pid`, `build` and `desktop`. For a persistent client run `velto session --manager` and send one JSON object per line. Use the tool name as `op` and put the arguments beside it. For example, after binding, send `{"op":"list_participants","session_id":"SESSION"}`.
 
-**Local Manager.** Use `velto manage open_session` or send one JSON line to the matching `velto-engine.exe --manage`. An existing project needs an absolute `project` and a Boolean `desktop`. Optional `create` defaults to `false`. Local settings and approved media directories use absolute paths in `settings` and `media_dirs`. A different media directory list or explicitly different settings file prevents reuse. Use `show_session` to return to the running window.
+**Local Manager.** Use `velto manage open_session` or send one JSON line to the matching `velto-engine.exe --manage`. Set `project` to an absolute `.veltopack` path and supply a Boolean `desktop`. The default `create: false` opens an existing package. Use `create: true` only for a new package. Local settings and approved media directories use absolute paths in `settings` and `media_dirs`. A different media directory list or explicitly different settings file prevents reuse. Use `show_session` to return to the running window.
 
 **Direct WebSocket.** Connect to `ws://127.0.0.1:PORT/v1` using the verified session row. Before sending a credential, send `{"op":"describe"}` on that same socket and match both `result.session_id` and `result.project` to the row. Stop on mismatch. The managed CLI and MCP bridge perform this check for credential binds. Send `bind_session` with the session ID. Subsequent direct engine requests omit the routing field `session_id`.

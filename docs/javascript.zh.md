@@ -6,13 +6,13 @@
 
 ## 在副本上预览编辑
 
-在仓库根目录打开 PowerShell，构建引擎并使用临时工程和设置文件。选择一个未占用的端口，保持此终端运行。
+在仓库根目录打开 PowerShell，构建引擎并将出厂工程包复制到临时路径。使用独立设置和空闲端口，保持此终端运行。
 
 ```powershell
 cargo build -p velto-engine --locked
 $demo = Join-Path $env:TEMP "velto-js-$([guid]::NewGuid())"
-Copy-Item -LiteralPath .\examples\Sketch.velto -Destination "$demo.velto"
-.\target\debug\velto-engine.exe "$demo.velto" --settings "$demo.json" --port 47352
+Copy-Item -LiteralPath .\assets\templates\Sketch.veltopack -Destination "$demo.veltopack"
+.\target\debug\velto-engine.exe "$demo.veltopack" --settings "$demo.json" --port 47352
 ```
 
 在仓库根目录打开第二个终端，传入相同的端口和 1 到 127 之间的力度值。[示例](../examples/javascript/preview.mjs)会打印第一个音符的原始字段、请求的力度、修订号以及文本是否会发生变化。文件和撤销历史保持不变。用完后在第一个终端按 Ctrl+C 停止引擎。
@@ -27,7 +27,7 @@ node .\examples\javascript\preview.mjs 47352 96
 
 ### 加入受管工程
 
-在 Windows x64 上，先通过启动器部署 `target/use` 并打开[受管会话](collaboration.zh.md)。将下例保存为仓库根目录下的 `.mjs` 文件，把 `SESSION` 和 `Review.velto` 换成已核对的会话 ID 和工程路径。`connect` 会在同一条连接上先调用 `describe` 核对会话 ID 和传入的路径，再发送 `bind_session`。核对不符时会断开连接，不发送凭据。
+在 Windows x64 上，先通过启动器部署 `target/use` 并打开[受管会话](collaboration.zh.md)。将下例保存为仓库根目录下的 `.mjs` 文件，把 `SESSION` 和 `Review.veltopack` 换成已核对的会话 ID 和外层工程包路径。`connect` 会在同一条连接上先调用 `describe` 核对会话 ID 和传入的路径，再发送 `bind_session`。核对不符时会断开连接，不发送凭据。
 
 ```js
 import { connect, createManager } from "./tools/velto-js/index.mjs";
@@ -35,7 +35,7 @@ import { resolve } from "node:path";
 
 const manager = createManager({ enginePath: resolve("target/use/velto-engine.exe") });
 const { sessions } = await manager.listSessions();
-const row = sessions.find(s => s.session_id === "SESSION" && s.project === resolve("Review.velto"));
+const row = sessions.find(s => s.session_id === "SESSION" && s.project === resolve("Review.veltopack"));
 if (!row) throw new Error("Session unavailable");
 const actor = "Arrangement review";
 const reader = await connect({ ...row, actor });
@@ -77,7 +77,7 @@ try {
 
 ### 在无界面模式下新建受管工程
 
-沿用上文的导入和 `manager` 声明。管理器须已获得本机新建工程的授权。请传入尚未使用的 `.velto` 绝对路径，并自行提供将凭据存入私有凭据库的函数。**调用此函数会创建文件并将速度设为 108 BPM。** 管理器仅在独占新建文件成功时返回一次所有者凭据。重新打开工程或复用会话都无法取回该凭据。调用 `connect` 时须显式传入凭据。
+沿用上文的导入和 `manager` 声明。在可写目录中选择尚未使用的 `.veltopack` 绝对路径，并自行提供将凭据存入私有凭据库的函数。**调用此函数会创建工程包并将工作副本的速度设为 108 BPM。** 目标已存在时，`create: true` 会失败。只有在无界面模式下显式指定 `claim_owner: true` 并成功新建时，才会返回所有者凭据。调用 `connect` 时须显式传入该凭据。重新打开工程包或复用会话都无法取回凭据。
 
 ```js
 async function createSong(project, saveCredential) {
@@ -95,6 +95,8 @@ async function createSong(project, saveCredential) {
   }
 }
 ```
+
+断开连接后会话仍在运行。要保留速度修改，请打开[受管会话的桌面端](collaboration.zh.md)，选择**文件 → 保存当前工程包**。要打开已有工程包，请将其绝对路径传给 `manager.openSession({ project, desktop: true })`。
 
 ### 连接普通会话
 
@@ -214,7 +216,7 @@ const preview = await client.previewTransaction(plan.revision, edits);
 
 素材重新链接后，可用 `recording_version` 匹配 `media_versions[].version`，找到原始录音及其声明的采样帧范围。`recording` 只描述当前版本。查询插件时，`listPluginDevices()` 会为已放置和未放置的实例返回 `preset` 和 `preset_version`。设备没有保存状态时，两项均为空。资源引用不授予文件访问或插件运行权限。
 
-按上文步骤启动新的引擎，这次复制 [Media.velto](../examples/javascript/Media.velto)，将它用作示例工程。两条轨道上各有一个名为 `take` 的片段，都引用 `voice`。`voice.mock` 文件可以不存在。在第二个终端运行[素材示例](../examples/javascript/media.mjs)。每条命令都打印一次事务预览，不修改工程。
+按上文步骤启动新的引擎，这次从 `.\examples\Media.veltopack` 复制临时工程包。[Media](../examples/Media.veltopack) 中的两条轨道上各有一个名为 `take` 的片段，都引用 `voice`。`Media/voice.wav` 是占位路径。在第二个终端运行[素材示例](../examples/javascript/media.mjs)。每条命令都预览一次事务，不修改工程。
 
 ```powershell
 node .\examples\javascript\media.mjs 47352 trim
@@ -241,7 +243,7 @@ if (uses.revision !== revision) throw new Error("Refresh the references");
 console.log(source, uses.items, await client.checkMedia(revision, source.id));
 ```
 
-使用 `client.prepareMedia(revision, options)` 前，先在 `describe()` 中查找 `prepare_media`。启动引擎时使用 `--media-dir`，或在启动脚本中使用 `-MediaDir`，后接要授权的目录。核对素材后再请求加载。原样传入查询返回的 `path`，也可用 `fingerprint` 指定小写的 SHA-256 指纹。示例中的文件缺失时只能用于编辑。
+使用 `client.prepareMedia(revision, options)` 前，先在 `describe()` 中查找 `prepare_media`。管理工程包内自行生成的素材无需通过 CLI 授权目录。访问外部原件时，请用引擎的 `--media-dir` 或启动脚本的 `-MediaDir` 授权相应目录。核对素材后再请求加载。原样传入查询返回的 `path`，也可用 `fingerprint` 指定小写的 SHA-256 指纹。示例中的文件缺失时只能用于编辑。
 
 ```js
 async function prepareReviewedSource(client, revision, { id, path }, fingerprint) {
@@ -297,21 +299,24 @@ const { jobs: [jobId] } = await client.consolidate(revision, {
 
 用 `client.freezeTrack(revision, { track: "keys", path: "takes/keys.wav" })` 冻结[内置乐器轨道](guide.zh.md)。查看任务时使用与合并片段相同的字段。编辑提交后，单独准备新素材。要恢复乐器，请用最新版本号调用 `client.thawTrack(revision, "keys")`。此操作会保留媒体资源和文件。
 
-## 收集便携副本
+## 保存便携工程包
 
-如需单文件，调用 `packProject(revision, { path, media_mode })`，再带上 `preview_id` 确认。收集文件夹和打包都支持 `copy` 与 `symlink`。所需授权见[工程包](project-packages.zh.md)。
+在事务之外调用 `client.packProject` 新建[工程包](project-packages.zh.md)。请选择私有工作区外尚未使用的绝对路径。用 `copy` 生成便携文件，或用 `symlink` 链接外部原件。请授权访问外部素材，包括保留的旧版本。可以用无需外部音频的 Sketch 副本试用。
 
-在事务之外调用 `client.collectProject`。选择尚未占用的文件夹，启动引擎时授权覆盖全部当前版本和保留版本的[素材目录](guide.zh.md)。调用 `save` 前请核对文件路径和总字节数。保存成功后会返回新工程的 ID，原工程保持打开。
+请先核对路径和总字节数，再调用 `await save()`。预览不会写入文件。确认后会返回新工程的 ID 和工程包路径，原工程保持打开。
 
 ```js
 const { revision } = await client.get();
-const path = "Road copy";
-const plan = await client.collectProject(revision, { path });
+const { resolve } = await import("node:path");
+const options = { path: resolve("Road copy.veltopack"), media_mode: "copy" };
+const plan = await client.packProject(revision, options);
 console.log(plan.project, plan.media_bytes, plan.files);
-const save = () => client.collectProject(revision, { path, preview_id: plan.preview_id });
+const save = () => client.packProject(revision, { ...options, preview_id: plan.preview_id });
 ```
 
-若源码、资源池或文件有变动，请重新预览。收集大量文件可能超过默认的八秒超时，可用 `connect({ timeoutMs: 300000 })` 延长等待时间。遇到超时时，先检查目标文件夹再重试。脚本任务完成后可在 `collection` 中读取相同的结果。
+若源码、资源池或文件有变动，请重新预览。收集大量文件可能超过默认的八秒超时，可用 `connect({ timeoutMs: 300000 })` 延长等待时间。遇到超时时，先检查目标路径再重试。脚本任务完成后可在 `collection` 中读取相同的结果。
+
+只有在需要导出归档目录时才使用 `client.collectProject`。传入尚未使用的目录路径，按同样的步骤预览和确认。目录中的 `project.velto` 是内部文本，目录和该文件都不能作为工程打开。
 
 ## 查看可用操作并跟踪任务
 
@@ -386,7 +391,7 @@ try {
 node --test tools/velto-js/client.test.mjs tools/velto-js/engine.test.mjs
 ```
 
-要核对各客户端的素材编辑结果，请确保 `PATH` 中有 Node.js 和 Python，再运行[素材测试](../tools/media_tests.py)。测试使用 [Media.velto](../examples/javascript/Media.velto) 的临时副本、声明的帧范围和占位字节。测试会将 JavaScript 预览与 CLI 和 MCP 的结果进行比较，检查已注册 Python Action 的权限，并在同一引擎上运行 [TypeScript 客户端测试](../tools/velto-js/media.mts)。加上 `--gui` 后，测试还会在无窗口的检查器中点击**预览**和**应用**，再通过 CLI 撤销整批编辑。
+要核对各客户端的素材编辑结果，请确保 `PATH` 中有 Node.js 和 Python，再运行[素材测试](../tools/media_tests.py)。测试使用 [Media.veltopack](../examples/Media.veltopack) 的临时副本、声明的帧范围和占位字节。测试会将 JavaScript 预览与 CLI 和 MCP 的结果进行比较，检查已注册 Python Action 的权限，并在同一引擎上运行 [TypeScript 客户端测试](../tools/velto-js/media.mts)。加上 `--gui` 后，测试还会在无窗口的检查器中点击**预览**和**应用**，再通过 CLI 撤销整批编辑。
 
 ```powershell
 cargo build --locked -j 1 -p velto-engine -p velto

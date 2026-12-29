@@ -4,7 +4,7 @@ English | [中文](README.zh.md)
 
 [Documentation](docs/README.md) · [Studio tour](docs/studio.md) · [User guide](docs/guide.md) · [Automation](docs/automation.md) · [Module map](docs/codebase/STRUCTURE.md)
 
-Velto is a digital audio workstation prototype written in Rust. Edit the arrangement in a text editor or in a customizable egui workspace with dockable and detachable panels. In an ordinary session the desktop, CLI, and AI assistants using MCP share one [engine session](docs/codebase/ARCHITECTURE.md), including its selection, playhead, and undo history.
+Velto is a digital audio workstation prototype written in Rust. Open a `.veltopack` project and edit its arrangement in the Source panel or the customizable egui workspace. You can dock and detach panels. The desktop, CLI and AI assistants using MCP share the [engine session](docs/codebase/ARCHITECTURE.md), playhead and undo history.
 
 To share a project and its media as one file, choose **File → Save as package (.veltopack) → Direct copy**. A [project package](docs/project-packages.md) can also link to external originals on the same computer.
 
@@ -16,7 +16,7 @@ Install a recent stable version of Rust and Cargo for the first build. Open Wind
 .\tools\Start-Velto.ps1
 ```
 
-Without `-Project`, the launcher opens Glass Tide in `examples/Sketch.veltopack`. If the package is missing, the launcher creates it from a verified built-in template. It reuses an existing package and leaves the separate text example untouched. Choose **File → Save current package** to keep your edits. Closing the window alone does not save them.
+Without `-Project`, the launcher opens Glass Tide in `examples/Sketch.veltopack`. On first use it verifies the [factory package](assets/templates/Sketch.veltopack) and copies it there if missing. It never overwrites an existing example. Edits update a working copy. Choose **File → Save current package** before closing the window to keep your changes in the package.
 
 By default the launcher builds the workspace incrementally in `target/debug`, checks that the engine, GUI and CLI match, then publishes them to `target/use` and runs Velto from there. On later launches, add `-UseExisting` to verify and reuse that copy without Cargo or the VST3 SDK.
 
@@ -24,39 +24,30 @@ The deployed desktop tries to register `.veltopack` for your Windows account. Yo
 
 The launcher opens packages in a [managed session](docs/collaboration.md) and returns when the manager responds. Use **Settings → Sessions** to share the project. Each participant starts with a private selection. After saving and disconnecting clients, close the session through **Sessions** or `close_session`.
 
-### Try a text project and the CLI
+### Open an example or create a project
 
-For an ordinary session on a fixed port, pass a `.velto` file explicitly. Edits write directly to that file. These commands use a temporary copy of the [text example](examples/Sketch.velto) and separate settings.
+To try another example, run `.\tools\Start-Velto.ps1 -Project .\examples\Controls.veltopack`. The [examples](examples/) directory also contains [Editor](examples/Editor.veltopack), [Offline](examples/Offline.veltopack) and [Media](examples/Media.veltopack). In Media, `Media/voice.wav` is a placeholder. The [FL Studio project](examples/FL-Studio/FL-Studio.veltopack) and its [parts.json](examples/FL-Studio/parts.json) are in `examples/FL-Studio/`.
 
-```powershell
-$demo = Join-Path $env:TEMP "Velto-$([guid]::NewGuid())"
-New-Item -ItemType Directory -Path $demo | Out-Null
-Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
-.\tools\Start-Velto.ps1 -Project "$demo\Sketch.velto" -Settings "$demo\settings.json"
-```
-
-The title bar shows the Git commit and UTC build time. Open the temporary project in a text editor, change `tempo 108` to `tempo 120`, and save. The BPM at the top of the GUI updates automatically. To open a text project in managed mode instead, add `-Managed` and skip the fixed-port steps below.
-
-The following fixed-port steps apply to ordinary sessions. Closing the window leaves the engine running. On Windows x64, reopen a matching session from a second terminal by repeating just the launcher command with the original paths in place of `$demo`. Press Ctrl+C in the original terminal to stop the engine.
-
-For an incompatible session or another service on the default port `47351`, choose a free port. For example, add `-Port 47352` to the launcher command and put `--port 47352` before each CLI operation or the `mcp` subcommand.
-
-In a second PowerShell terminal at the repository root, use the matching CLI to move the playhead to bar 2.
+After running the launcher, use the matching CLI to create a new package and open its desktop. The Manager assigns the port. `create: true` requires an unused absolute path and fails if the file already exists.
 
 ```powershell
-'{"beat":4}' | .\target\use\velto.exe seek -
-.\target\use\velto.exe status
+$project = Join-Path $env:TEMP "Duo-$([guid]::NewGuid()).veltopack"
+@{ project = $project; desktop = $true; create = $true } |
+    ConvertTo-Json -Compress | .\target\use\velto.exe manage open_session -
+.\target\use\velto.exe manage list_sessions
 ```
+
+To reopen the package, run `.\tools\Start-Velto.ps1 -Project $project` in the same terminal. See [collaboration](docs/collaboration.md) to bind a client to the session.
 
 The interface defaults to English. Choose **Settings → General → Language** to switch to Simplified Chinese. Without `-Settings`, Velto stores the preference in `%APPDATA%\Velto\settings.json` by default.
 
-**When moving a text project, keep the adjacent `.velto-resources` directory with it** for retained versions and offline plug-in state. The UTF-8 `.velto` file holds the arrangement and references to separate media files, including recorded WAVs. Back up those originals separately. See [project storage and recovery](docs/codebase/INTEGRATIONS.md).
+Only `.veltopack` files open as projects. The `project.velto` text inside a package or an exported archive directory is internal. To create another openable copy, use `pack_project`. Back up linked originals separately. See [project storage and recovery](docs/codebase/INTEGRATIONS.md).
 
 ## What you can edit
 
 Arrange notes in the piano roll or step sequencer, link [automation curves](docs/curve-links.md), [record MIDI](docs/midi-recording.md), and export [WAV or AIFF stems](docs/export-formats.md). On the desktop opened by the launcher, choose [MIDI ports](docs/midi-ports.md) or arm an [audio input for recording](docs/devices.md) in Settings. No startup flags are necessary.
 
-You can trim and split media clips and edit fades, pitch, stretch and Warp anchors without changing the originals. These settings persist in the project. For basic playback or export, [prepare the source](docs/guide.md) from an approved directory. Preview skips unsupported processing and reports the affected clip. Export rejects affected jobs. Velto supports [VST2, VST3 and CLAP discovery](docs/plugin-discovery.md) on Windows x64 and [offline plug-in state](docs/plugin-history.md). The optional [VST3 host](docs/plugin-host.md) needs a matching bridge. The desktop started by the engine trusts local plug-ins by default. Other GUI or CLI launch requests still require local confirmation. Plugin compatibility depends on the device.
+You can trim and split media clips and edit fades, pitch, stretch and Warp anchors without changing the originals. These settings persist in the project. For basic playback or export, [prepare the source](docs/guide.md) first. Managing media generated inside the package needs no CLI directory grant. External originals still require authorization. Preview skips unsupported processing and reports the affected clip. Export rejects affected jobs. Velto supports [VST2, VST3 and CLAP discovery](docs/plugin-discovery.md) on Windows x64 and [offline plug-in state](docs/plugin-history.md). The optional [VST3 host](docs/plugin-host.md) needs a matching bridge. The desktop started by the engine trusts local plug-ins by default. Other GUI or CLI launch requests still require local confirmation. Plugin compatibility depends on the device.
 
 ## Development and testing
 

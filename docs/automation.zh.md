@@ -10,13 +10,13 @@
 
 **运行前先确认代码可信。** 请一起检查 Python 源码和[清单](../examples/actions/trusted.json)。引擎会启动独立的解释器，并隔离模块导入路径。脚本仍持有当前操作系统账户的权限。清单中的权限控制引擎向 SDK 提供哪些数据、接受哪些操作，无法阻止 Python 代码直接访问本机文件或网络。
 
-1. 安装 Python 3.10 或更高版本，并将其加入 `PATH`。在仓库根目录打开 PowerShell，构建程序，用临时工程和设置文件运行示例。请选择空闲端口，两个终端使用相同的端口号。
+1. 安装 Python 3.10 或更高版本，并将其加入 `PATH`。在仓库根目录打开 PowerShell，构建程序，将出厂工程包复制到临时路径。用审阅过的清单和独立设置直接启动引擎。请选择空闲端口，两个终端使用相同的端口号。
 
 ```powershell
 cargo build --workspace --locked
 $demo = Join-Path $env:TEMP "Velto-$([guid]::NewGuid())"
-Copy-Item -LiteralPath .\examples\Sketch.velto -Destination "$demo.velto"
-.\tools\Start-Velto.ps1 -Project "$demo.velto" -Settings "$demo.json" -Port 47352 -Actions .\examples\actions\trusted.json
+Copy-Item -LiteralPath .\assets\templates\Sketch.veltopack -Destination "$demo.veltopack"
+.\target\debug\velto-engine.exe "$demo.veltopack" --desktop --settings "$demo.json" --port 47352 --actions .\examples\actions\trusted.json
 ```
 
 2. 在钢琴卷帘中选中片段里的音符，按 **Ctrl+Alt+H**。`notesSelected` 条件要求已有音符选区。示例默认最多改变 6 个力度单位，随机种子为 0。新力度在 1 到 127 之间，且与原值不同。一次撤销即可还原整批修改。
@@ -50,13 +50,13 @@ do {
 $task | ConvertTo-Json -Depth 6
 ```
 
-收到任务号表示任务已启动。请查看最终状态、结果、日志和错误。`base_revision` 记录启动时的版本，任务完成后 `revision` 表示当时的工程版本。向 `cancel_action` 传入正在运行的任务号，可以取消任务。如果出现版本冲突，请重新读取选区和版本后再试。回到第一个终端按 Ctrl+C 可以停止示例引擎。
+收到任务号表示任务已启动。请查看最终状态、结果、日志和错误。`base_revision` 记录启动时的版本，任务完成后 `revision` 表示当时的工程版本。向 `cancel_action` 传入正在运行的任务号，可以取消任务。如果出现版本冲突，请重新读取选区和版本后再试。编辑会更新工作副本。若要保留修改，请在桌面端选择**文件 → 保存当前工程包**。回到第一个终端按 Ctrl+C 可以停止示例引擎。
 
 预览脚本时，向 `execute_action` 传入 `preview: true`。受信脚本运行一次，引擎校验其工程编辑，并在已完成任务的 `edits` 中返回这些编辑，不写入文件。预览会拒绝播放控制或界面操作请求，无法阻止 SDK 之外的副作用。若编辑列表非空，将任务的 `revision` 和 `edits` 传给 `preview_transaction` 查看文本，再传给 `transaction` 提交同一批编辑。放弃预览无需撤销。
 
 ## 选择要安装的操作
 
-引擎加载由 `--actions` 或启动脚本的 `-Actions` 指定的清单。打开工程不会授权执行其中的脚本。脚本相对路径从清单所在目录解析。一个清单最多包含 128 个用户操作，大小不得超过 512 KiB。
+用 `--actions` 指定引擎启动时加载的清单。打开工程不会授权执行其中的脚本。脚本相对路径从清单所在目录解析。一个清单最多包含 128 个用户操作，大小不得超过 512 KiB。
 
 | 字段 | 含义 |
 | --- | --- |
@@ -128,8 +128,8 @@ def run(ctx, velocity=96):
 - 发现、读取、预览或写入[模拟编辑器字段](adapter-runtime.zh.md)还需要 `windows.control`，嵌套宏也一样。请使用当前编辑器代次返回的地址。此权限无法打开编辑器或授权访问其他窗口。
 - **安排操作。** `ctx.actions.invoke("velto.seek", beat=4)` 与 `ctx.actions.seek(4)` 会提交相同的请求。其他辅助方法有 `play()`、`pause()`、`stop()` 和 `select(track, clip)`。要操作桌面界面，可以通过 `ctx.ui.show_panel(panel)` 和 `ctx.ui.set_tool(tool)` 提交请求。这些调用会延后执行，并且需要相应权限。
 - **自定义导出。** 同时授予 `actions.invoke` 和 `exports.write` 后，每次运行可调用一次 `velto.queue_exports`、`velto.export_wav`、`velto.cancel_export` 或 `velto.retry_export`，需与工程编辑和播放控制分开执行。有 `project.read` 权限时，可从 `ctx.project.tracks` 按所需顺序生成 `outputs`，为每个来源指定路径。例如，`ctx.actions.invoke("velto.queue_exports", outputs=outputs, priority=5)` 会使用调用时的工程版本。提交后可从脚本任务的 `export_jobs` 获取导出任务 ID。下次运行时可凭 `transport.read` 权限读取 `ctx.transport.exports`，也可通过[队列接口](guide.zh.md)查看完成情况。
-- **工程模板。** 授予 `templates.read` 后，`ctx.templates` 会列出脚本启动时可用的模板 ID。要创建并打开工程，还需授予 `files.write`，然后调用 `ctx.actions.invoke("velto.new_from_template", id="Band", path="first.velto")`。调用 `ctx.actions.invoke("velto.save_template", id="Band")` 保存模板需要 `project.read` 和 `templates.write`。这两种文件操作都要单独提交。引擎会检查任务启动时的版本号。请在切换工程后用单独的动作执行初始化编辑。
-- **从备份恢复。** 只有允许查看本机各工程备份元数据（包括原件路径）的脚本才应授予 `backups.read`。从 `ctx.backups` 中选取一项。调用 `ctx.actions.invoke("velto.recover_backup", id=entry.id, path="recovered.velto")` 还需 `actions.invoke` 和 `files.write`。请在非预览模式下单独提交。引擎会检查任务启动时的版本号，保存独立副本，保留当前工程且不授予信任。
+- **工程模板。** 授予 `templates.read` 后，`ctx.templates` 会列出脚本启动时可用的模板 ID。再授予 `files.write` 就能调用 `ctx.actions.invoke("velto.new_from_template", id="Band", path="first.veltopack")`。请选择尚未使用的工程包路径。调用 `ctx.actions.invoke("velto.save_template", id="Band")` 保存模板需要 `project.read` 和 `templates.write`。这两种文件操作都要单独提交。引擎会检查任务启动时的版本号。`new_from_template` 命令返回 `created: true`、`revision` 和新工程包的绝对路径 `project`。当前会话仍打开原工程。请先通过[会话管理器](collaboration.zh.md)打开新工程包，再执行初始化编辑。
+- **从备份恢复。** 只有允许查看本机各工程备份元数据（包括原件路径）的脚本才应授予 `backups.read`。从 `ctx.backups` 中选取一项。调用 `ctx.actions.invoke("velto.recover_backup", id=entry.id, path="recovered.veltopack")` 还需 `actions.invoke` 和 `files.write`。请选择尚未使用的工程包路径，在非预览模式下单独提交。引擎会检查任务启动时的版本号，保存独立副本，保留当前工程且不授予信任。
 - **报告结果。** 使用 `ctx.log(message)` 或 `print()`。[脚本进程](../engine/src/scripts.rs)最多返回 64 条日志，每条最多 512 个字符。任务失败、取消或超时时，引擎会丢弃未提交的脚本编辑。
 - **读取实时变更。** 获得 `events.read` 权限后，可调用 `ctx.events.read()` 或轮询短期订阅。筛选、权限检查和事件缺失时的恢复方法见[事件指南](events.zh.md)。
 

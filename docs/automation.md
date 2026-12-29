@@ -10,13 +10,13 @@ An action has a stable ID, an input schema, and a handler. Run the same action f
 
 **Trust the code before you run it.** Review the Python source and the [manifest](../examples/actions/trusted.json) together. The engine starts a separate interpreter with isolated imports. The script still runs with your operating system account's access. Manifest permissions govern what the engine provides and accepts through the SDK. They cannot prevent arbitrary Python code from accessing local files or the network.
 
-1. Install Python 3.10 or newer on `PATH`. In PowerShell at the repository root, build the programs and run the example on a temporary project and settings file. Choose an unused port and use it in both terminals.
+1. Install Python 3.10 or newer on `PATH`. In PowerShell at the repository root, build the programs and copy the factory package to a temporary path. Start the engine directly with the reviewed manifest and separate settings. Choose an unused port and use it in both terminals.
 
 ```powershell
 cargo build --workspace --locked
 $demo = Join-Path $env:TEMP "Velto-$([guid]::NewGuid())"
-Copy-Item -LiteralPath .\examples\Sketch.velto -Destination "$demo.velto"
-.\tools\Start-Velto.ps1 -Project "$demo.velto" -Settings "$demo.json" -Port 47352 -Actions .\examples\actions\trusted.json
+Copy-Item -LiteralPath .\assets\templates\Sketch.veltopack -Destination "$demo.veltopack"
+.\target\debug\velto-engine.exe "$demo.veltopack" --desktop --settings "$demo.json" --port 47352 --actions .\examples\actions\trusted.json
 ```
 
 2. In the piano roll, select notes in a clip and press **Ctrl+Alt+H**. The `notesSelected` condition requires a selection. The example uses a maximum velocity change of 6 and seed 0 by default. Each new velocity is between 1 and 127 and differs from the original. A single undo restores the batch.
@@ -50,13 +50,13 @@ do {
 $task | ConvertTo-Json -Depth 6
 ```
 
-A job number confirms that work started. Check the final state, result, logs, and error. `base_revision` records the launch revision. On completion, `revision` reports the current project revision. To cancel a running job, send its number to `cancel_action`. On a revision conflict, read the selection and revision again before retrying. Stop the example engine with Ctrl+C in the first terminal.
+A job number confirms that work started. Check the final state, result, logs, and error. `base_revision` records the launch revision. On completion, `revision` reports the current project revision. To cancel a running job, send its number to `cancel_action`. On a revision conflict, read the selection and revision again before retrying. Edits update the working copy. To keep them, choose **File → Save current package** on the desktop. Stop the example engine with Ctrl+C in the first terminal.
 
 For a script preview, pass `preview: true` to `execute_action`. The trusted script runs once. The engine validates its project edits and returns them in the completed job's `edits` without saving. Preview rejects requests for transport or UI effects. It cannot prevent effects outside the SDK. For a nonempty proposal, pass the job's `revision` and `edits` to `preview_transaction` to inspect the text, then to `transaction` to commit the exact batch. Discarding a proposal requires no undo.
 
 ## Choose what to install
 
-The engine loads the manifest specified by `--actions` or by the launcher's `-Actions`. Opening a project does not authorize scripts inside it. Relative script paths resolve from the manifest directory. A manifest can include up to 128 user actions and must fit in 512 KiB.
+Use `--actions` to specify the manifest the engine loads at startup. Opening a project does not authorize scripts inside it. Relative script paths resolve from the manifest directory. A manifest can include up to 128 user actions and must fit in 512 KiB.
 
 | Field | Meaning |
 | --- | --- |
@@ -128,8 +128,8 @@ def run(ctx, velocity=96):
 - [Simulated editor fields](adapter-runtime.md) also require `windows.control` for discovery, reads, previews and writes, including nested macros. Use the returned address for the current editor generation. This permission never opens an editor or grants access to another window.
 - **Schedule actions.** `ctx.actions.invoke("velto.seek", beat=4)` and `ctx.actions.seek(4)` enqueue the same request. Other helpers include `play()`, `pause()`, `stop()`, and `select(track, clip)`. For desktop changes, `ctx.ui.show_panel(panel)` and `ctx.ui.set_tool(tool)` request UI actions. These calls are deferred and require the corresponding permissions.
 - **Customize exports.** Grant `actions.invoke` and `exports.write` to allow one `velto.queue_exports`, `velto.export_wav`, `velto.cancel_export` or `velto.retry_export` call per run. Keep it separate from edits and transport changes. With `project.read`, build `outputs` from `ctx.project.tracks` in the desired order and choose a path per source. For example, `ctx.actions.invoke("velto.queue_exports", outputs=outputs, priority=5)` uses the invocation revision. The script task returns `export_jobs` IDs on submission. Read `ctx.transport.exports` with `transport.read` on a subsequent run or use the [queue API](guide.md) to check completion.
-- **Project templates.** With `templates.read`, `ctx.templates` lists the template IDs available at launch. To create and open a project, also grant `files.write` and use `ctx.actions.invoke("velto.new_from_template", id="Band", path="first.velto")`. Saving with `ctx.actions.invoke("velto.save_template", id="Band")` requires `project.read` and `templates.write`. Queue either file operation alone. The engine checks the job's starting revision. Run initialization edits in a separate action after the switch.
-- **Recover a backup.** Grant `backups.read` only to scripts that may see local backup metadata, including original paths across projects. Choose an entry from `ctx.backups`. Calling `ctx.actions.invoke("velto.recover_backup", id=entry.id, path="recovered.velto")` also requires `actions.invoke` and `files.write`. Request it alone, outside preview. The engine checks the job's starting revision and saves an independent copy without switching projects or granting trust.
+- **Project templates.** With `templates.read`, `ctx.templates` lists the template IDs available at launch. Add `files.write` to call `ctx.actions.invoke("velto.new_from_template", id="Band", path="first.veltopack")`. Choose a new package path. Saving with `ctx.actions.invoke("velto.save_template", id="Band")` requires `project.read` and `templates.write`. Queue either file operation alone. The engine checks the job's starting revision. The `new_from_template` command returns `created: true`, `revision` and the absolute package path in `project`. The current session stays on the original project. Open the new package through the [Manager](collaboration.md) before running initialization edits.
+- **Recover a backup.** Grant `backups.read` only to scripts that may see local backup metadata, including original paths across projects. Choose an entry from `ctx.backups`. Calling `ctx.actions.invoke("velto.recover_backup", id=entry.id, path="recovered.veltopack")` also requires `actions.invoke` and `files.write`. Choose an unused package path and submit the request alone, outside preview. The engine checks the job's starting revision and saves an independent copy without switching projects or granting trust.
 - **Report results.** Use `ctx.log(message)` or `print()`. The [worker](../engine/src/scripts.rs) returns up to 64 log entries of 512 characters each. The engine discards uncommitted script edits on failure, cancellation, or timeout.
 - **Read live changes.** With `events.read`, use `ctx.events.read()` or poll a short-lived subscription. See [Events](events.md) for filtering, permission checks and recovery after a gap.
 
