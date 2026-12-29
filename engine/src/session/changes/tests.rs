@@ -75,6 +75,34 @@ fn selective_undo_preserves_other_actors_and_is_one_global_edit() {
 }
 
 #[test]
+fn participant_undo_requires_authorship_and_current_write_scope() {
+    let (_dir, mut s) = session();
+    let bound = s.bind_session(1, "test", "Agent").unwrap();
+    let actor = bound["actor_id"].as_str().unwrap();
+    s.set_participant(actor, "write", &["a".into()]).unwrap();
+    edit(&mut s, "local", "  gain", "  pan 0.4\r\n  gain");
+    edit(&mut s, actor, "-6.00", "-3");
+    let rev = s.doc.revision;
+    let desktop = s.enter_client_context(1);
+    let list = s.list_changes().unwrap();
+    assert_eq!(list["changes"][0]["can_undo"], false);
+    assert_eq!(list["changes"][1]["can_undo"], true);
+    for (role, track) in [("write", "b"), ("propose", "a"), ("read", "a")] {
+        s.set_participant(actor, role, &[track.into()]).unwrap();
+        let list = s.list_changes().unwrap();
+        assert_eq!(list["changes"][1]["can_undo"], false);
+        assert_eq!(list["changes"][1]["blocked_by"], json!([]));
+        assert_eq!(s.undo_change(rev, None, None).unwrap_err().0, "denied");
+    }
+    s.leave_client_context(1, desktop);
+    s.actor_id = "local".into();
+    let list = s.list_changes().unwrap();
+    assert_eq!(list["changes"][0]["can_undo"], true);
+    assert_eq!(list["changes"][1]["can_undo"], true);
+    assert_eq!(s.doc.revision, rev);
+}
+
+#[test]
 fn removing_an_inserted_row_leaves_the_other_tracks_edit_undoable() {
     let (_dir, mut s) = session();
     edit(&mut s, "local", "  gain", "  pan 0.2\r\n  gain");

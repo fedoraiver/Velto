@@ -182,11 +182,15 @@ impl Session {
                     .collect::<Vec<_>>()
             };
             let blocked_by = related(&entries[index + 1..]);
+            let can_undo = entry.supported()
+                && blocked_by.is_empty()
+                && (self.contexts.connection().is_none() || entry.actor == self.actor_id)
+                && self.check_inverse_scope(entry.fields.keys()).is_ok();
             changes.push(json!({
                 "transaction_id": entry.id, "actor": entry.actor, "revision": entry.revision,
                 "parameters": entry.fields.keys().collect::<Vec<_>>(),
                 "dependencies": related(&entries[..index]),
-                "can_undo": entry.supported() && blocked_by.is_empty(),
+                "can_undo": can_undo,
                 "blocked_by": blocked_by,
             }));
         }

@@ -34,6 +34,7 @@ fn submit(s: &mut Session, actor: &str) -> String {
     assert_eq!(result["count"], 2);
     assert_eq!(result["preview"], true);
     assert_eq!(result["stale"], false);
+    assert_eq!(result["can_accept"], true);
     let diff = result["diff"].as_str().unwrap();
     assert!(
         diff.contains("-  gain -3\r\n") && diff.contains("+  pan 0.25\r\n"),
@@ -62,6 +63,7 @@ fn only_direct_desktop_acceptance_commits_one_transaction_once() {
     let list = s.list_proposals().unwrap();
     assert_eq!(list["proposals"][0]["proposal_id"], id);
     assert_eq!(list["proposals"][0]["edits"], json!(edits()));
+    assert_eq!(list["proposals"][0]["can_accept"], true);
     for accept in [false, true] {
         assert_eq!(
             s.resolve_proposal(rev, &id, accept).unwrap_err().0,
@@ -127,11 +129,40 @@ fn denied_and_invalid_edits_never_create_an_inbox_and_revocation_is_immediate() 
     let id = submit(&mut s, &actor);
     s.set_participant(&actor, "read", &[]).unwrap();
     s.trusted_plugin_request = true;
+    let list = s.list_proposals().unwrap();
+    assert_eq!(list["proposals"][0]["stale"], false);
+    assert_eq!(list["proposals"][0]["can_accept"], false);
+    assert_eq!(s.resolve_proposal(rev, &id, true).unwrap_err().0, "denied");
+    s.set_participant(&actor, "propose", &["t".into()]).unwrap();
+    assert_eq!(
+        s.list_proposals().unwrap()["proposals"][0]["can_accept"],
+        true
+    );
+    s.set_participant(&actor, "read", &[]).unwrap();
     assert_eq!(s.resolve_proposal(rev, &id, true).unwrap_err().0, "denied");
     assert_eq!(
         s.resolve_proposal(rev, &id, false).unwrap()["accepted"],
         false
     );
+    unchanged(&s, rev);
+}
+
+#[test]
+fn rebinding_the_same_name_cannot_authorize_a_disconnected_authors_proposal() {
+    let (_dir, mut s, actor) = fixture();
+    let rev = s.doc.revision;
+    let id = submit(&mut s, &actor);
+    s.drop_participant(1);
+    let fresh = s.bind_session(1, "test", "Agent").unwrap();
+    s.set_participant(fresh["actor_id"].as_str().unwrap(), "propose", &[])
+        .unwrap();
+    s.trusted_plugin_request = true;
+    let list = s.list_proposals().unwrap();
+    assert_eq!(list["proposals"][0]["stale"], false);
+    assert_eq!(list["proposals"][0]["can_accept"], false);
+    assert_eq!(s.resolve_proposal(rev, &id, true).unwrap_err().0, "denied");
+    s.resolve_proposal(rev, &id, false).unwrap();
+    assert_eq!(s.list_proposals().unwrap()["proposals"], json!([]));
     unchanged(&s, rev);
 }
 
@@ -160,7 +191,9 @@ fn stale_revision_and_external_text_never_write_and_old_reviews_can_be_dismissed
     let other = submit(&mut s, &actor);
     s.resolve_proposal(rev, &other, true).unwrap();
     let current = s.doc.revision;
-    assert_eq!(s.list_proposals().unwrap()["proposals"][0]["stale"], true);
+    let list = s.list_proposals().unwrap();
+    assert_eq!(list["proposals"][0]["stale"], true);
+    assert_eq!(list["proposals"][0]["can_accept"], false);
     assert!(s.resolve_proposal(rev, &id, false).is_err());
     assert!(s.resolve_proposal(current, &id, true).is_err());
     s.resolve_proposal(current, &id, false).unwrap();

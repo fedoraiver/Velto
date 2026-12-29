@@ -36,6 +36,7 @@ struct Proposal {
     changed: bool,
     preview: bool,
     stale: bool,
+    can_accept: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -226,7 +227,8 @@ fn proposals(
                 && row.count == row.edits.len();
             ui.horizontal_wrapped(|ui| {
                 for (accept, label) in [(true, "Accept proposal"), (false, "Reject proposal")] {
-                    let enabled = !row.proposal_id.is_empty() && (!accept || (current && complete));
+                    let enabled = !row.proposal_id.is_empty()
+                        && (!accept || (current && complete && row.can_accept != Some(false)));
                     if ui.add_enabled(enabled, Button::new(t(label))).clicked() {
                         request = Some(json!({"op":"resolve_proposal","revision":doc.revision,
                             "proposal_id":row.proposal_id,"accept":accept}));
@@ -380,7 +382,7 @@ mod tests {
             self.page.response(op, &json!({"ok":true,"result":result}));
         }
 
-        fn proposal(&mut self, stale: bool) {
+        fn proposal(&mut self, stale: bool, can_accept: bool) {
             let revision = self.doc.revision;
             self.reply(
                 "list_proposals",
@@ -390,6 +392,7 @@ mod tests {
                     "revision":if stale { revision - 1 } else { revision },
                     "edits":[{"op":"set_track","track":"keys","gain":-3}],
                     "count":1,"changed":true,"preview":true,"stale":stale,
+                    "can_accept":can_accept,
                     "diff":"-gain 0\n+gain -3"
                 }]}),
             );
@@ -400,7 +403,7 @@ mod tests {
     #[test]
     fn review_accepts_only_the_displayed_proposal_and_reloads() {
         let mut test = Page::new();
-        test.proposal(false);
+        test.proposal(false, true);
         assert_eq!(test.click("-gain 0\n+gain -3"), None);
         assert_eq!(
             test.click("Accept proposal"),
@@ -415,16 +418,18 @@ mod tests {
     }
 
     #[test]
-    fn outdated_proposal_can_only_be_rejected_at_the_current_revision() {
-        let mut test = Page::new();
-        test.proposal(true);
-        assert_eq!(test.click("Accept proposal"), None);
-        assert_eq!(
-            test.click("Reject proposal"),
-            Some(json!({
-                "op":"resolve_proposal","revision":test.doc.revision,"proposal_id":"p1","accept":false
-            }))
-        );
+    fn outdated_or_unauthorized_proposals_can_only_be_rejected() {
+        for (stale, can_accept) in [(true, true), (false, false)] {
+            let mut test = Page::new();
+            test.proposal(stale, can_accept);
+            assert_eq!(test.click("Accept proposal"), None);
+            assert_eq!(
+                test.click("Reject proposal"),
+                Some(json!({
+                    "op":"resolve_proposal","revision":test.doc.revision,"proposal_id":"p1","accept":false
+                }))
+            );
+        }
     }
 
     #[test]
@@ -494,7 +499,7 @@ mod tests {
     #[test]
     fn session_and_revision_changes_discard_review_state() {
         let mut test = Page::new();
-        test.proposal(false);
+        test.proposal(false, true);
         test.page.sync(Some("first"));
         assert_eq!(test.frame(), None);
         test.page.sync(Some("second"));

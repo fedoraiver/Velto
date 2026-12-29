@@ -122,11 +122,18 @@ impl Proposal {
                 .is_some_and(|p| self.project_id == p.id)
     }
 
-    fn summary(&self, id: &str, current: bool) -> Value {
+    fn summary(&self, session: &Session, id: &str, source: &str) -> Value {
+        let current = self.current(session, id, source);
+        // A grant can change without invalidating the reviewed text.
+        let can_accept = current
+            && session
+                .check_proposal_scope(&self.actor, &self.edits)
+                .is_ok();
         json!({
             "proposal_id":id, "revision":self.revision, "project_id":self.project_id,
             "actor":self.actor, "title":self.title, "count":self.edits.len(), "edits":self.edits,
-            "preview":true, "changed":true, "diff":self.diff, "stale":!current
+            "preview":true, "changed":true, "diff":self.diff, "stale":!current,
+            "can_accept":can_accept
         })
     }
 }
@@ -176,7 +183,7 @@ impl Session {
         self.proposal_receipts
             .retain(|old| inbox.entries.iter().any(|(id, _)| id == old));
         self.proposal_receipts.insert(id.clone());
-        Ok(proposal.summary(&id, true))
+        Ok(proposal.summary(self, &id, &inbox.source))
     }
 
     pub(super) fn list_proposals(&self) -> Outcome<Value> {
@@ -184,7 +191,7 @@ impl Session {
         let proposals: Vec<_> = inbox
             .entries
             .iter()
-            .map(|(id, p)| p.summary(id, p.current(self, id, &inbox.source)))
+            .map(|(id, p)| p.summary(self, id, &inbox.source))
             .collect();
         Ok(json!({"revision":self.doc.revision, "proposals":proposals}))
     }
