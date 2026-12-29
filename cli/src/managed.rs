@@ -4,7 +4,10 @@ mod create;
 pub(crate) use create::CreationRoots;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use velto_protocol::{Client, build_info, manager};
+use velto_protocol::{
+    build_info,
+    manager::{self, Endpoint},
+};
 
 type Socket = Box<dyn FnMut(Value) -> Result<Value, String>>;
 
@@ -149,8 +152,8 @@ impl Sessions {
         if source == "mcp" && request["op"] == "open_session" {
             return self.roots.open(request, manage);
         }
-        self.route(request, manage, |port| {
-            let mut client = Client::connect_as(port, source)?;
+        self.route(request, manage, |endpoint| {
+            let mut client = endpoint.connect(source)?;
             Ok(Box::new(move |request| client.request(request)))
         })
     }
@@ -159,7 +162,7 @@ impl Sessions {
         &mut self,
         mut request: Value,
         manage: impl FnOnce(Value) -> Value,
-        connect: impl FnOnce(u16) -> Result<Socket, String>,
+        connect: impl FnOnce(Endpoint) -> Result<Socket, String>,
     ) -> Value {
         let Some(op) = request["op"].as_str().filter(|s| !s.trim().is_empty()) else {
             return error("bad_request", "Expected a command with an op.");
@@ -215,7 +218,7 @@ impl Sessions {
         id: &str,
         request: &Value,
         manage: impl FnOnce(Value) -> Value,
-        connect: impl FnOnce(u16) -> Result<Socket, String>,
+        connect: impl FnOnce(Endpoint) -> Result<Socket, String>,
     ) -> Value {
         if self.sockets.contains_key(id) {
             return error(
@@ -259,12 +262,8 @@ impl Sessions {
                 "Ambiguous session_id or incompatible engine build.",
             );
         }
-        let Some(port) = row["port"]
-            .as_u64()
-            .and_then(|p| u16::try_from(p).ok())
-            .filter(|p| *p != 0)
-        else {
-            return error("manager", "Invalid session port.");
+        let Some(endpoint) = Endpoint::from_row(row) else {
+            return error("manager", "Invalid session port or process ID.");
         };
         let Some(project) = row["project"]
             .as_str()
@@ -275,7 +274,7 @@ impl Sessions {
                 "Expected an absolute session package path.",
             );
         };
-        let mut socket = match connect(port) {
+        let mut socket = match connect(endpoint) {
             Ok(socket) => socket,
             Err(e) => return disconnected(e),
         };
@@ -510,8 +509,8 @@ mod tests {
     fn listing(request: Value) -> Value {
         assert_eq!(request, json!({"op":"list_sessions"}));
         json!({"ok":true,"result":{"sessions":[
-            {"session_id":"a","project":PROJECT_A,"port":41,"build":build_info()},
-            {"session_id":"b","project":PROJECT_B,"port":42,"build":build_info()}
+            {"session_id":"a","project":PROJECT_A,"port":41,"pid":501,"build":build_info()},
+            {"session_id":"b","project":PROJECT_B,"port":42,"pid":502,"build":build_info()}
         ]}})
     }
 
@@ -540,7 +539,7 @@ mod tests {
         for (id, project, port) in [("a", PROJECT_A, 41), ("b", PROJECT_B, 42)] {
             let count = writes.clone();
             let reply = sessions.route(bind(id), listing, |actual| {
-                assert_eq!(actual, port);
+                assert_eq!(actual.port(), port);
                 let mut first = true;
                 Ok(Box::new(move |request: Value| {
                     if first {
@@ -602,8 +601,8 @@ mod tests {
     fn unbind_releases_only_the_callers_socket_and_close_stays_with_the_manager() {
         let mut sessions = Sessions::default();
         let mut other = Sessions::default();
-        let connect = |port| -> Result<Socket, String> {
-            let (id, project) = match port {
+        let connect = |endpoint: Endpoint| -> Result<Socket, String> {
+            let (id, project) = match endpoint.port() {
                 41 => ("a", PROJECT_A),
                 42 => ("b", PROJECT_B),
                 _ => panic!("unexpected port"),
@@ -713,6 +712,16 @@ mod tests {
             assert_eq!(local(&mut sessions, resume.clone())["code"], "bad_request");
         }
         resume["credential"] = json!("b".repeat(64));
+        let invalid = sessions.route(
+            resume.clone(),
+            |request| {
+                let mut rows = listing(request);
+                rows["result"]["sessions"][0]["pid"] = json!(0);
+                rows
+            },
+            |_| panic!("invalid engine PID"),
+        );
+        assert_eq!(invalid["code"], "manager");
         for (id, project) in [("b", PROJECT_A), ("a", PROJECT_B)] {
             let result = sessions.route(resume.clone(), listing, |_| {
                 Ok(Box::new(move |request| {

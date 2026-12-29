@@ -40,6 +40,105 @@ pub fn valid_credential(value: &Value) -> bool {
     })
 }
 
+/// A local endpoint from a verified manager reply.
+#[derive(Clone, Copy)]
+pub struct Endpoint {
+    port: u16,
+    pid: u32,
+}
+
+impl Endpoint {
+    pub fn port(self) -> u16 {
+        self.port
+    }
+
+    pub fn from_row(row: &Value) -> Option<Self> {
+        let port = u16::try_from(row["port"].as_u64()?).ok()?;
+        let pid = u32::try_from(row["pid"].as_u64()?).ok()?;
+        (port != 0 && pid != 0).then_some(Self { port, pid })
+    }
+
+    /// Verify the server side of the established socket before any bind or
+    /// credential exchange. A listening port can change owners after discovery.
+    pub fn connect(self, source: &'static str) -> Result<crate::Client, String> {
+        #[cfg(windows)]
+        {
+            let client = crate::Client::connect_as(self.port, source)?;
+            let local = client.0.get_ref().local_addr().map_err(|e| e.to_string())?;
+            if !self.owns_connection(local.port()) {
+                return Err("Cannot verify the managed engine process.".into());
+            }
+            Ok(client)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (self.port, self.pid, source);
+            Err("Managed endpoint verification requires Windows.".into())
+        }
+    }
+
+    #[cfg(windows)]
+    fn owns_connection(self, client: u16) -> bool {
+        #[link(name = "iphlpapi")]
+        unsafe extern "system" {
+            fn GetExtendedTcpTable(
+                table: *mut std::ffi::c_void,
+                bytes: *mut u32,
+                order: i32,
+                family: u32,
+                class: i32,
+                reserved: u32,
+            ) -> u32;
+        }
+        const AF_INET: u32 = 2;
+        const TCP_TABLE_OWNER_PID_CONNECTIONS: i32 = 4;
+        const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+        let mut bytes = 16384u32;
+        for _ in 0..4 {
+            let mut table = vec![0u32; (bytes as usize).div_ceil(4)];
+            // SAFETY: DWORD-aligned, writable storage covers the supplied
+            // byte count. The API writes the required size on a short buffer.
+            let status = unsafe {
+                GetExtendedTcpTable(
+                    table.as_mut_ptr().cast(),
+                    &mut bytes,
+                    0,
+                    AF_INET,
+                    TCP_TABLE_OWNER_PID_CONNECTIONS,
+                    0,
+                )
+            };
+            match status {
+                ERROR_INSUFFICIENT_BUFFER => continue,
+                0 => return self.matches_table(&table, client),
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    #[cfg(any(windows, test))]
+    fn matches_table(self, table: &[u32], client: u16) -> bool {
+        const MIB_TCP_STATE_ESTAB: u32 = 5;
+        // MIB_TCPTABLE_OWNER_PID contains a count followed by six DWORDs
+        // per IPv4 row. Both ports are in network byte order.
+        let Some((&count, rows)) = table.split_first() else {
+            return false;
+        };
+        let loopback = u32::from_ne_bytes(std::net::Ipv4Addr::LOCALHOST.octets());
+        let rows = rows.chunks_exact(6);
+        count as usize <= rows.len()
+            && rows.take(count as usize).any(|row| {
+                row[0] == MIB_TCP_STATE_ESTAB
+                    && row[1] == loopback
+                    && row[3] == loopback
+                    && u16::from_be(row[2] as u16) == self.port
+                    && u16::from_be(row[4] as u16) == client
+                    && row[5] == self.pid
+            })
+    }
+}
+
 /// Send one JSON line to the matching sibling engine and unwrap its result.
 /// Never retry a lifecycle operation: a timed-out open or close may have succeeded.
 pub fn request(value: Value) -> Result<Value, String> {
@@ -105,6 +204,7 @@ fn dispatch(
     }
     if open && reply["ok"] == true {
         if result["build"] != crate::build_info()
+            || Endpoint::from_row(result).is_none()
             || !result["project"].as_str().is_some_and(is_package_path)
             || !result["session_id"]
                 .as_str()
@@ -270,6 +370,39 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn requires_the_server_pid_and_both_ports_on_the_same_established_loopback_connection() {
+        for pid in [json!(0), json!(null), json!("501"), json!(u64::MAX)] {
+            assert!(Endpoint::from_row(&json!({"pid":pid,"port":41})).is_none());
+        }
+        let endpoint = Endpoint::from_row(&json!({"pid":501,"port":41})).unwrap();
+        let addr = u32::from_ne_bytes([127, 0, 0, 1]);
+        let table = [
+            1,
+            5,
+            addr,
+            41u16.to_be().into(),
+            addr,
+            52000u16.to_be().into(),
+            501,
+        ];
+        assert!(endpoint.matches_table(&table, 52000));
+        assert!(!endpoint.matches_table(&table, 52001));
+        assert!(!endpoint.matches_table(&table[..6], 52000));
+        for (index, wrong) in [
+            (0, 0),
+            (1, 2),
+            (2, 0),
+            (3, 42u16.to_be().into()),
+            (4, 0),
+            (6, 502),
+        ] {
+            let mut changed = table;
+            changed[index] = wrong;
+            assert!(!endpoint.matches_table(&changed, 52000));
+        }
+    }
+
+    #[test]
     fn checks_the_build_before_forwarding_and_never_retries_a_timeout() {
         let close = json!({"op":"close_session","session_id":"s"});
         let mismatch = dispatch(close.clone(), |flag, input, _| {
@@ -319,7 +452,7 @@ mod tests {
                         assert_eq!(input.as_ref(), Some(&request));
                         Ok(
                             json!({"ok":true,"result":{"project":project,"session_id":session_id,
-                            "build":crate::build_info(),"reused":reused}}),
+                            "pid":501,"port":41,"build":crate::build_info(),"reused":reused}}),
                         )
                     })
                 };
@@ -355,7 +488,7 @@ mod tests {
                 }
                 Ok(
                     json!({"ok":true,"result":{"project":path,"session_id":"s","build":crate::build_info(),
-                    "reused":reused,"credential":credential}}),
+                    "pid":501,"port":41,"reused":reused,"credential":credential}}),
                 )
             })
         };
