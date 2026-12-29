@@ -75,7 +75,7 @@
   "Request approval for this plug-in alone.": "仅申请在独立进程中启动此插件。",
   "Enable the device and wait for an available host.": "请启用设备并等待宿主可用。",
   "Waiting for local approval or host startup": "正在等待本机确认或宿主启动",
-  "CLAP native editor unavailable": "暂不支持 CLAP 原生编辑器",
+  "CLAP native editor unavailable": "当前 CLAP 原生编辑器不可用",
   "Save plug-in state": "保存插件状态",
   "Auto-save on focus loss or close…": "失焦或关闭时自动保存…",
   "Turn off auto-save": "关闭自动保存",

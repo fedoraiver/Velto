@@ -328,7 +328,7 @@ export type PluginParameter = {
   adapter_id: string | null; adapter_version: string | null; sha256: string | null;
   /** Mapped controller values belong to one approved worker generation. */
   generation?: number;
-  value_source?: "host_controller";
+  value_source?: "host_controller" | "editor_range";
   normalized_value?: number;
   fallback: string | null;
   provider: "vst3" | "clap" | "vendor_api" | "midi_cc" | "macro" | "plugin_state" | "preset_file" | "window";
@@ -701,11 +701,25 @@ export interface Capabilities {
   };
   plugin_hosts: {
     formats: Record<PluginFormat, { editor: boolean; auxiliary_buses: number; requires_bridge: boolean }> & {
-      clap: { api: string; main: string; notes: string; offline: string; state: string; event_output: boolean };
+      clap: { api: string; editor_api: "win32_embedded"; main: string; notes: string; offline: string; state: string; event_output: boolean };
     };
     operations: string[]; actions: string[]; native_load: "local_confirmation"; script_control: false;
   };
+  plugin_editor: {
+    operation: "control_plugin_editor"; format: "vst3"; formats: PluginFormat[];
+    clients: ("gui" | "cli")[]; requires: string[];
+    actions: ("open" | "focus" | "close" | "enable_auto_save" | "disable_auto_save")[];
+    auto_save: {
+      formats: "vst3"[]; default: false; approval: "local_confirmation"; scope: "open_view";
+      requires: string[]; triggers: ("focus_loss" | "explicit_close")[];
+    };
+  };
   plugin_parameters: {
+    native_window: {
+      provider: "window"; permission: "windows.control"; scope: "approved_vst3_editor";
+      binding: "--adapter-access"; selector: "AutomationId"; pattern: "RangeValue";
+      max_fields: 1; writable: false; realtime: false;
+    };
     clap_automation: PluginAutomation; vst3_automation: PluginAutomation;
     version: number; binding: string; address: string; types: string[]; max_edits: number;
     read: string[]; write: string[];
@@ -849,6 +863,7 @@ type Processor = { format?: PluginFormat; class_id: string; fingerprint?: string
 type DevicePlacement = { track: string; position?: number };
 interface EditorStatus {
   editor_open: boolean; editor_focused: boolean; text_input: boolean;
+  can_auto_save: boolean; auto_save: boolean; auto_save_error: string | null;
 }
 interface HostGroup {
   generation: number; track: string; latency_frames: number;
@@ -887,7 +902,9 @@ export interface PluginHosts {
 export interface PluginDevices {
   project_id: string;
   revision: number;
-  editors: Record<string, EditorStatus & { generation: number; pending: boolean; error: string | null }>;
+  editors: Record<string, EditorStatus & {
+    generation: number; pending: boolean; auto_save_pending: boolean; error: string | null;
+  }>;
   devices: (PluginDevice & {
     track: string; slot: string; position: number; plugin_id: string;
     state_version: number | null; preset: string | null; preset_version: string | null; bound: boolean;

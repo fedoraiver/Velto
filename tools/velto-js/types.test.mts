@@ -122,7 +122,11 @@ async function checkMediaPreparation(client: VeltoClient) {
 }
 
 async function reorder(client: VeltoClient) {
-  const { plugin_parameters } = await client.listCapabilities();
+  const { plugin_parameters, plugin_editor, plugin_hosts } = await client.listCapabilities();
+  const readOnly: false = plugin_parameters.native_window.writable;
+  const embedded: "win32_embedded" = plugin_hosts.formats.clap.editor_api;
+  const captureFormat: "vst3" = plugin_editor.auto_save.formats[0];
+  void [readOnly, embedded, captureFormat];
   if (plugin_parameters.edit.version !== 1) return;
   const { revision, parameter: { edit, address } } = await client.getParameter("plugin:fx:modules.order");
   if (!edit?.actions.includes("move_item")) return;
@@ -236,15 +240,17 @@ async function checkPlugins(client: VeltoClient) {
   const ids: number[] = parameters.filter(p => p.automatable).map(p => p.id);
   const notifications: boolean = state_history === "notified_gestures";
   const manualCapture: boolean = group.instances[0].can_save_state;
+  const canEnable: boolean = group.instances[0].can_auto_save;
   const version: string | null = group.instances[0].plugin_version;
   const mapped = await client.query("parameters", { filter: { instance_id: instance },
     fields: ["generation", "value_source", "normalized_value", "plugin_version", "address", "writable"] });
   for (const row of mapped.items) {
+    if (row.value_source === "editor_range") continue;
     if (row.value_source !== "host_controller" || row.generation !== group.generation) continue;
     if (row.plugin_version === version) row.normalized_value?.toFixed(4);
   }
   const inactive: string[] = status.inactive.map(p => p.instance);
-  void [ids, notifications, manualCapture, inactive, tail_frames];
+  void [ids, notifications, manualCapture, canEnable, inactive, tail_frames];
   const fallback: "dry" | "silence" = status.failed[0].fallback;
   // @ts-expect-error Native host control is unavailable to this client.
   await client.controlPluginHost({ instance, action: "start" });
@@ -308,6 +314,11 @@ async function checkClient(client: VeltoClient) {
     edits.push({ op: "edit_automation", address, action: "add", beat: 2, value, curve: "hold" });
   }
   const devices = await client.listPluginDevices();
+  for (const editor of Object.values(devices.editors)) {
+    const active: boolean = editor.auto_save && !editor.auto_save_pending;
+    const failure: string | null = editor.auto_save_error;
+    void [active, failure];
+  }
   const assigned: (string | null)[] = devices.devices.map(d => d.preset_version);
   const detached: string[] = devices.unplaced.map(d => d.preset_version);
   void [assigned, detached];
