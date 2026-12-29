@@ -1,0 +1,12 @@
+/windows-leaves-a-new-freeze-file-behind-after-a-failed-package-save:
+  en: bca8e1ab1772c5fe
+  zh: 2683e19b7dc0c87b
+/windows-leaves-a-new-freeze-file-behind-after-a-failed-package-save/trigger-and-cause:
+  en: fc34a1c93a55dc6c
+  zh: ef7b114f09351b02
+/windows-leaves-a-new-freeze-file-behind-after-a-failed-package-save/correction:
+  en: f2d4e0a385af0102
+  zh: 1f757fde78f8bb1b
+/windows-leaves-a-new-freeze-file-behind-after-a-failed-package-save/regression-and-limits:
+  en: 70bf4c45b87b6d28
+  zh: 9a8934a39ed7b3f6
