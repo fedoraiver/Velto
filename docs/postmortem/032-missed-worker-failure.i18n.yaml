@@ -1,0 +1,12 @@
+/032-a-worker-crash-goes-unnoticed-with-inspector-closed:
+  en: 0f51a528be66ce97
+  zh: 98935348abb064ae
+/032-a-worker-crash-goes-unnoticed-with-inspector-closed/symptoms-and-reproduction:
+  en: 31511b5785bb99c2
+  zh: 806b0683689d69c4
+/032-a-worker-crash-goes-unnoticed-with-inspector-closed/cause-and-fix:
+  en: 47a8c4e09f2c974f
+  zh: 5c928024e84b2339
+/032-a-worker-crash-goes-unnoticed-with-inspector-closed/checks-and-limits:
+  en: d7cafbfa239d8579
+  zh: 40a926ccf96fea4e

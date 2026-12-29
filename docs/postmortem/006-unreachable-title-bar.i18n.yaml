@@ -1,0 +1,12 @@
+/006-a-restored-window-has-no-reachable-title-bar:
+  en: b67321db4a770183
+  zh: 14e43fda710d1e04
+/006-a-restored-window-has-no-reachable-title-bar/symptoms-and-reproduction:
+  en: 5d82ea37d52b277b
+  zh: d44aa37a7ed34364
+/006-a-restored-window-has-no-reachable-title-bar/cause-and-fix:
+  en: e9095a4e05ea1b1e
+  zh: 67e3dfee4f66d647
+/006-a-restored-window-has-no-reachable-title-bar/checks-and-limits:
+  en: 3a3466a801ddcb2f
+  zh: d9d8c1145387208a

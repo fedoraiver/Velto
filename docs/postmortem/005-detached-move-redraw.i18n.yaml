@@ -1,0 +1,12 @@
+/005-detached-piano-roll-still-stalls-without-geometry-commands:
+  en: 4209eae30390bb86
+  zh: dd1d4df08ba397a1
+/005-detached-piano-roll-still-stalls-without-geometry-commands/symptoms-and-reproduction:
+  en: 8822fcbd5e01e26c
+  zh: 178cbf28b16c0291
+/005-detached-piano-roll-still-stalls-without-geometry-commands/cause-and-fix:
+  en: 1c5ca6c1afd8cc1b
+  zh: 2974053cc27a0e33
+/005-detached-piano-roll-still-stalls-without-geometry-commands/checks-and-limits:
+  en: 809a257357e3b8ee
+  zh: 36d1e9f9f70c2d2e

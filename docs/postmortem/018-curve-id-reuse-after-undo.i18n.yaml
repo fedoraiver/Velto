@@ -1,0 +1,12 @@
+/018-reimport-or-bake-collides-with-a-source-retained-after-undo:
+  en: 88732f0aea9e831c
+  zh: 773a8e6122f434c8
+/018-reimport-or-bake-collides-with-a-source-retained-after-undo/symptoms-and-reproduction:
+  en: 720a7ee9e8746410
+  zh: b3c4cb563b4fa1df
+/018-reimport-or-bake-collides-with-a-source-retained-after-undo/cause-and-fix:
+  en: 2007b6c4822e72e2
+  zh: f42cd09947dff5fa
+/018-reimport-or-bake-collides-with-a-source-retained-after-undo/checks-and-limits:
+  en: 91e98cc6f2a8fcf4
+  zh: 74fae08c2e39d049

@@ -1,0 +1,12 @@
+/037-tests-compile-but-the-benchmark-example-cannot-dispatch:
+  en: 3aff9b3897254c8e
+  zh: b72296c42d447333
+/037-tests-compile-but-the-benchmark-example-cannot-dispatch/symptoms-and-reproduction:
+  en: fa75bbbed6f185dd
+  zh: c08121d4b9e8d70e
+/037-tests-compile-but-the-benchmark-example-cannot-dispatch/cause-and-fix:
+  en: 1aed38a358f774c7
+  zh: 68e5a51d3d3dea76
+/037-tests-compile-but-the-benchmark-example-cannot-dispatch/checks-and-limits:
+  en: f5ea7e53f0184fa5
+  zh: c29aa8d3bfdff0c4

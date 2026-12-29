@@ -1,0 +1,12 @@
+/030-a-saved-device-cannot-open-after-engine-restart:
+  en: efc63e5f66995d3e
+  zh: 08aeb7ea706a7948
+/030-a-saved-device-cannot-open-after-engine-restart/symptoms-and-reproduction:
+  en: cd0ec9739a0d9e99
+  zh: 75f4a42a39b97806
+/030-a-saved-device-cannot-open-after-engine-restart/cause-and-fix:
+  en: 5374bb359ae30618
+  zh: 54164e2b3ef2cdca
+/030-a-saved-device-cannot-open-after-engine-restart/checks-and-limits:
+  en: 244671f99b62c541
+  zh: 93a11f73b9d83847

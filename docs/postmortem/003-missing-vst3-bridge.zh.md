@@ -1,0 +1,19 @@
+# 003 · 能添加 VST3 设备但宿主不可用
+
+[English](003-missing-vst3-bridge.md) | 中文
+
+## 症状与复现
+
+可以选择并保存已安装的类，启动和开窗却被禁用。检查实际引擎目录对应的 `formats.vst3` 和 `format_diagnostics.vst3`。仅 CLAP 可用也会使 `available` 为真。
+
+## 原因与修复
+
+发现插件读取的是元数据，执行还依赖引擎旁匹配的 x64 动态库。配套构建或校验桥接库与许可，核对架构和 ABI 导出，修复后刷新状态。不要从其他工作树按修改时间挑选 DLL。
+
+## 验证与边界
+
+SDK 桥已编译，静态导出检查、重复构建及模拟缺失和不匹配用例通过。未加载 DLL，不能据此认定 Hammond B-3X 或其他厂商插件兼容。
+
+核对位置 · [Velto-Bridge.ps1](../../tools/Velto-Bridge.ps1) · `cb2c8cd` · `e1e4b42` · `1ca1e37`
+
+相关案例 · [001](001-launcher-stale-executables.zh.md)

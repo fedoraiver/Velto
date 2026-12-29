@@ -1,0 +1,19 @@
+# 009 · System arrow or I-beam leaks into editor space
+
+English | [中文](009-cursor-client-gaps.zh.md)
+
+## Symptoms and reproduction
+
+The empty grid below tracks and the Curves tab exposed the system arrow. A sporadic I-beam was also reported without a captured location.
+
+## Cause and fix
+
+A semantic cursor mark covered the object but missed nearby client space. Resolve the default over the active viewport and honor more specific clipped hits. Text focus alone cannot decide hover. Keep the native text cursor over actual text input and leave OS frames alone. The later 18-point artwork is a separate visual request.
+
+## Checks and limits
+
+`cursor_covers_every_panel_docked_maximized_and_detached` and the text-exit, cancellation and hotspot tests passed in headless egui. No unique cause was established for every intermittent I-beam. Check OS cursor composition separately.
+
+Source · [cursor.rs](../../ui/src/cursor.rs) · `45eff49` · `96a70fb`
+
+Related cases · [010](010-timecode-stretched-frame.md)

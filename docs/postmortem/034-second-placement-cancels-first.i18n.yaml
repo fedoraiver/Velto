@@ -1,0 +1,12 @@
+/034-adding-b-cancels-the-pending-editor-for-a:
+  en: 5f55caafe6d2bdd2
+  zh: 51b3946bdc43d31c
+/034-adding-b-cancels-the-pending-editor-for-a/symptoms-and-reproduction:
+  en: 62d99d9040985e3f
+  zh: 8e9031ef64d29a85
+/034-adding-b-cancels-the-pending-editor-for-a/cause-and-fix:
+  en: b743cd4f5d4a4de1
+  zh: 05e19eea3429403b
+/034-adding-b-cancels-the-pending-editor-for-a/checks-and-limits:
+  en: 26024b3dbe4132b5
+  zh: d07cfdb66d0fdada

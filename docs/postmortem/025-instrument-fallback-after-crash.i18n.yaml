@@ -1,0 +1,12 @@
+/025-a-failed-instrument-reverts-to-the-built-in-sound:
+  en: 156987f57a0bc46e
+  zh: 8ac582d9d20c850e
+/025-a-failed-instrument-reverts-to-the-built-in-sound/symptoms-and-reproduction:
+  en: 212e38db17b63911
+  zh: 9b239f0dcaab5499
+/025-a-failed-instrument-reverts-to-the-built-in-sound/cause-and-fix:
+  en: f0565c00c0e0975c
+  zh: 07eb07038fec2d27
+/025-a-failed-instrument-reverts-to-the-built-in-sound/checks-and-limits:
+  en: d74afe046f1836de
+  zh: d9d591008e5eef85

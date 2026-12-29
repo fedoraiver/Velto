@@ -8,6 +8,14 @@ Follow the [domain reading order](docs/domain.md) to find the relevant terms, de
 
 Write all Issue and PR titles, bodies, comments, reviews, and replies in English, including drafts. Write code comments and documentation comments in English, including in examples.
 
+## Postmortems
+
+When diagnosing a problem, you can search the [postmortem index](docs/postmortem/README.md) and the records in `docs/postmortem/` by symptom, error text or module. Check whether the evidence still applies to the current code.
+
+After fixing a bug, correcting a design, code or architecture error, or resolving a performance bottleneck, **record the lesson for future agents** in `docs/postmortem/`. Use one bilingual record per independent problem. Name it with the next sequential number and a short description, such as `001-launcher-stale-executables.md`, without a date. Add later fixes and verification for the same problem to its existing record. Give related but independent problems separate records and link them to each other. Update the symptom index.
+
+Include the trigger and symptoms, root cause, fix, verification method and results, and what remains unverified. Cite relevant source and regression checks. Label changes in user requirements separately from defects. Follow the bilingual documentation rules below.
+
 ## Development principles
 
 1. Design the interface, data and behavior before implementing a feature. Specify inputs, outputs, errors, permissions, units and undo semantics where applicable.

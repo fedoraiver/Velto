@@ -1,0 +1,12 @@
+/026-a-shared-instrument-return-duplicates-an-existing-send:
+  en: 408de3cea12d3add
+  zh: 129c643816357101
+/026-a-shared-instrument-return-duplicates-an-existing-send/symptoms-and-reproduction:
+  en: 5e9086171d6c763a
+  zh: 5b020c0676836651
+/026-a-shared-instrument-return-duplicates-an-existing-send/cause-and-fix:
+  en: 29efc32e7551fe25
+  zh: 7827bf5a444ba9e8
+/026-a-shared-instrument-return-duplicates-an-existing-send/checks-and-limits:
+  en: c1b562c8e2cc9868
+  zh: 521061aa85c2ffd2
