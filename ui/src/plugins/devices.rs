@@ -1,10 +1,10 @@
 //! Inspector controls share the discovery view. Opening the section requests
 //! project metadata only. Native discovery and scanning remain explicit.
-use super::{Manager, hosts::Hosts, parts, tr};
-use egui::{Button, Id, Label, Response, RichText, Sense, Ui};
+use super::{Manager, hosts::Hosts, parts, placement, tr};
+use egui::{Button, Label, RichText, Sense, Ui};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
-use velto_protocol::{Document, Project, Track, plugins::PluginCatalog, routing::MAX_INSERTS};
+use velto_protocol::{Document, Project, Track, plugins::PluginRole, routing::MAX_INSERTS};
 
 #[derive(Default)]
 pub(super) struct Devices {
@@ -58,58 +58,89 @@ pub(super) fn edit(revision: u64, action: &str, instance: Option<&str>, mut args
     args
 }
 
-pub(super) fn open_editor(
-    response: &Response,
-    doc: &Document,
-    track: &Track,
-    instance: &str,
-) -> bool {
-    if !crate::mouse::hit(
-        response,
-        crate::mouse::Target::PluginDevice,
-        (&doc.file, &track.id, instance),
-        json!({"track":track.id, "instance":instance}),
-    ) {
-        return false;
-    }
-    response.ctx.data_mut(|data| {
-        data.insert_temp(
-            Id::new("velto-open-plugin"),
-            (doc.revision, instance.to_owned()),
-        );
-    });
-    true
-}
-
 fn choose(
     ui: &mut Ui,
-    catalog: &PluginCatalog,
+    doc: &Document,
+    track: &Track,
+    replace: Option<&str>,
     class_id: &mut String,
     format: &mut velto_protocol::plugins::PluginFormat,
     zh: bool,
 ) -> Option<Value> {
-    let mut choice = None;
     let t = |key| tr(zh, key);
+    let project = doc.project.as_ref()?;
+    if replace.is_some_and(|id| placement::shared(project, id)) {
+        ui.weak(t(placement::SHARED));
+        return None;
+    }
+    let targets = placement::inspector_targets(ui.ctx(), track, replace);
+    let catalog = placement::catalog(ui.ctx());
     ui.weak(t("Use Settings → Plug-ins to discover processors."));
-    egui::ScrollArea::vertical()
+    let choice = egui::ScrollArea::vertical()
         .max_height(170.)
         .show(ui, |ui| {
             for module in &catalog.modules {
-                if module.error.is_some() || module.fingerprint.is_none() {
+                let Some(hash) = module
+                    .fingerprint
+                    .as_ref()
+                    .filter(|_| module.error.is_none())
+                else {
                     continue;
-                }
+                };
                 for class in &module.classes {
-                    if ui
-                        .button(format!("{} · {} · {}", module.format.key().to_ascii_uppercase(), class.name, class.vendor))
-                        .on_hover_text(&class.cid)
-                        .clicked()
-                    {
-                        choice =
-                            Some(json!({"format":module.format,"class_id":class.cid,"fingerprint":module.fingerprint}));
+                    for &target in &targets {
+                        if !placement::accepts(target, &class.role) {
+                            continue;
+                        }
+                        let mut label = format!(
+                            "{} · {} · {}",
+                            module.format.key().to_ascii_uppercase(),
+                            class.name,
+                            class.vendor
+                        );
+                        if class.role == PluginRole::Unknown {
+                            let role = match target {
+                                placement::Target::Instrument => "Use as instrument",
+                                placement::Target::Effect(_) => "Use as effect",
+                            };
+                            label.push_str(&format!(" · {}", t(role)));
+                        }
+                        let key = (
+                            &doc.file,
+                            doc.revision,
+                            &track.id,
+                            target,
+                            module.format,
+                            hash,
+                            &class.cid,
+                        );
+                        if ui
+                            .push_id(key, |ui| {
+                                ui.button(label).on_hover_text(&class.cid).clicked()
+                            })
+                            .inner
+                        {
+                            return Some((
+                                target,
+                                placement::Payload {
+                                    format: module.format,
+                                    class_id: class.cid.clone(),
+                                    fingerprint: hash.clone(),
+                                    revision: doc.revision,
+                                    project_id: project.id.clone(),
+                                },
+                            ));
+                        }
                     }
                 }
             }
-        });
+            None
+        })
+        .inner;
+    if let Some((target, payload)) = choice {
+        ui.close();
+        return placement::place(ui, doc, track, target, payload, zh);
+    }
     ui.separator();
     use velto_protocol::plugins::PluginFormat;
     ui.horizontal(|ui| {
@@ -127,12 +158,15 @@ fn choose(
         .add_enabled(valid, Button::new(t("Use placeholder")))
         .clicked()
     {
-        choice = Some(json!({"format":format,"class_id":class_id}));
-    }
-    if choice.is_some() {
         ui.close();
+        let mut args = json!({"format":format,"class_id":class_id});
+        if let Some(id) = replace {
+            return Some(edit(doc.revision, "replace", Some(id), args));
+        }
+        args["track"] = json!(track.id);
+        return Some(edit(doc.revision, "add", None, args));
     }
-    choice
+    None
 }
 
 impl Manager {
@@ -289,9 +323,8 @@ impl Manager {
                         ui.close();
                     }
                 }
-                if let Some(mut args)=choose(ui,catalog,&mut state.class_id,&mut state.format,zh) {
-                    args["track"]=json!(track.id);
-                    request=Some(edit(rev,"add",None,args));
+                if let Some(cmd) = choose(ui, doc, track, None, &mut state.class_id, &mut state.format, zh) {
+                    request = Some(cmd);
                 }
             });
         });
@@ -334,7 +367,7 @@ impl Manager {
                 let title = RichText::new(format!("{}. {name} · {format}", i + 1)).strong();
                 let response = ui.add(Label::new(title).selectable(false).sense(Sense::click()))
                     .on_hover_text(format!("{id}\n{cid}\n{fingerprint}"));
-                open_editor(&response, doc, track, id);
+                placement::open_editor(&response, doc, track, id);
                 // A pinned discovery match says nothing about why a host has
                 // not started. Show its current preflight or approval status below.
                 let label = match row["status"].as_str() {
@@ -407,8 +440,8 @@ impl Manager {
                         request = Some(action("copy", json!({})));
                     }
                     ui.menu_button(t("Replace plug-in"), |ui| {
-                        if let Some(args) = choose(ui, catalog, &mut state.class_id, &mut state.format, zh) {
-                            request = Some(action("replace", args));
+                        if let Some(cmd) = choose(ui, doc, track, Some(id), &mut state.class_id, &mut state.format, zh) {
+                            request = Some(cmd);
                         }
                     });
                     let key = format!("{}:{}", track.id, row["slot"].as_str().unwrap_or_default());
@@ -478,7 +511,7 @@ fn presets(ui: &mut Ui, page: &Value, row: &Value, id: &str, rev: u64, zh: bool)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2};
+    use egui::{Context, Event, Id, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, vec2};
 
     #[test]
     fn host_refresh_follows_restarts_closure_and_revocation_without_replaying_input() {

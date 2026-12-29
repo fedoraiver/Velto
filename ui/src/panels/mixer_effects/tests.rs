@@ -127,6 +127,96 @@ fn remove_requires_confirmation_for_the_current_revision() {
 }
 
 #[test]
+fn instrument_shared_and_unclassified_labels_open_only_the_displayed_instance() {
+    for (label, shared, known) in [
+        ("1 · Instrument", false, true),
+        ("1 · Shared instrument", true, false),
+        ("instance", false, false),
+    ] {
+        let ctx = Context::default();
+        let mut doc = fixture();
+        let project = doc.project.as_mut().unwrap();
+        project.tracks[0].inserts.remove(0);
+        if shared {
+            project.instrument_parts.push(serde_json::from_value(json!({
+                "id":"part","track":"keys","instance":"instance","name":"Keys","midi_channel":1,"output":1
+            })).unwrap());
+        }
+        let mut catalog = PluginCatalog::default();
+        if known {
+            project.tracks[0].inserts[0]
+                .device
+                .as_mut()
+                .unwrap()
+                .fingerprint = Some("a".repeat(64));
+            catalog.modules.push(serde_json::from_value(json!({
+                "format":"clap","id":"test","path":"test.clap","source":"cache",
+                "fingerprint":"a".repeat(64),"duplicates":[],
+                "classes":[{"cid":"fixture.effect","name":"Keys","vendor":"Test","role":"instrument"}]
+            })).unwrap());
+        }
+        let project = doc.project.as_ref().unwrap();
+        let track = &project.tracks[0];
+        let channel = Channel {
+            doc: &doc,
+            project,
+            track,
+            zh: false,
+        };
+        let desktop = crate::Desktop::default();
+        let view = json!({"window":"main","panel":"mixer","track":track.id,
+            "windowFocus":true,"terminalFocus":false,"revision":doc.revision});
+        let draw = |events| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    events,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::mouse::prepare(ui.ctx(), &desktop, &Default::default(), &view, false);
+                    ui.horizontal(|ui| {
+                        assert_eq!(channel.row(ui, &catalog, 1, &track.inserts[0]), None);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let output = draw(vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        for count in 1..=2 {
+            for pressed in [true, false] {
+                draw(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: PointerButton::Primary,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+            let intent = ctx.data(|d| d.get_temp::<(u64, String)>(Id::new("velto-open-plugin")));
+            assert_eq!(
+                intent,
+                (count == 2).then(|| (doc.revision, "instance".to_owned()))
+            );
+            assert!(!Popup::is_any_open(&ctx));
+        }
+    }
+}
+
+#[test]
 fn offline_first_slot_requires_a_choice_and_shared_instruments_stay_locked() {
     let ctx = Context::default();
     let mut doc = fixture();

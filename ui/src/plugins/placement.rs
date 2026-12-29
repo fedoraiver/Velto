@@ -19,6 +19,31 @@ use velto_protocol::{
 
 pub(crate) use picker::slot;
 
+pub(crate) fn open_editor(
+    response: &egui::Response,
+    doc: &Document,
+    track: &Track,
+    instance: &str,
+) -> bool {
+    if doc.error.is_some()
+        || !crate::mouse::hit(
+            response,
+            crate::mouse::Target::PluginDevice,
+            (&doc.file, &track.id, instance),
+            json!({"track":track.id, "instance":instance}),
+        )
+    {
+        return false;
+    }
+    response.ctx.data_mut(|data| {
+        data.insert_temp(
+            Id::new("velto-open-plugin"),
+            (doc.revision, instance.to_owned()),
+        );
+    });
+    true
+}
+
 #[derive(Clone, Copy, Debug, Hash)]
 pub(crate) enum Target<'a> {
     Instrument,
@@ -110,12 +135,12 @@ pub(crate) fn catalog(ctx: &Context) -> Arc<PluginCatalog> {
 
 const STALE: &str = "The project changed. Choose the plug-in again.";
 const MISSING: &str = "The plug-in list changed. Refresh the list and choose again.";
-const SHARED: &str =
+pub(super) const SHARED: &str =
     "Detach the shared instrument parts in the Inspector before changing the instrument.";
 const FULL: &str = "This track has no free insert slots.";
 const WRONG_ROLE: &str = "Choose an instrument for the first slot or an effect for an effect slot.";
 
-fn accepts(target: Target<'_>, role: &PluginRole) -> bool {
+pub(super) fn accepts(target: Target<'_>, role: &PluginRole) -> bool {
     matches!(
         (target, role),
         (_, PluginRole::Unknown)
@@ -124,7 +149,7 @@ fn accepts(target: Target<'_>, role: &PluginRole) -> bool {
     )
 }
 
-fn shared(project: &Project, instance: &str) -> bool {
+pub(crate) fn shared(project: &Project, instance: &str) -> bool {
     project
         .instrument_parts
         .iter()
@@ -142,6 +167,32 @@ fn current<'a>(index: &Index, track: &'a Track, target: Target<'_>) -> Option<&'
         Target::Effect(Some(id)) => track.inserts.iter().find(|s| s.id == id)?.device.as_ref(),
         Target::Effect(None) => None,
     }
+}
+
+// A replacement must never fall back to insertion or target a different device.
+pub(super) fn inspector_targets<'a>(
+    ctx: &Context,
+    track: &'a Track,
+    replace: Option<&str>,
+) -> Vec<Target<'a>> {
+    let Some(instance) = replace else {
+        return vec![Target::Instrument, Target::Effect(None)];
+    };
+    let Some(index) = index(ctx) else {
+        return vec![];
+    };
+    let mut targets = Vec::new();
+    if current(&index, track, Target::Instrument).is_some_and(|d| d.instance_id == instance) {
+        targets.push(Target::Instrument);
+    }
+    if let Some(slot) = track.inserts.iter().find(|slot| {
+        slot.device.as_ref().is_some_and(|d| {
+            d.instance_id == instance && !matches!(index.role(d), PluginRole::Instrument)
+        })
+    }) {
+        targets.push(Target::Effect(Some(&slot.id)));
+    }
+    targets
 }
 
 struct Plan<'a> {

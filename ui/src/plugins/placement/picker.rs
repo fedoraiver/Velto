@@ -1,4 +1,3 @@
-use super::super::devices::open_editor;
 use super::*;
 use egui::{Button, Popup, RichText, ScrollArea, TextEdit, vec2};
 
@@ -126,6 +125,8 @@ pub(crate) fn slot(
                 .min_scrolled_height(0.)
                 .max_height(room)
                 .show(ui, |ui| {
+                    // Keep the filter visible while the list scrolls whenever it fits.
+                    ui.set_max_height(room);
                     ui.strong(format!("{} · {}", track.name, t(title)));
                     if part.is_some() || device.is_some_and(|d| shared(project, &d.instance_id)) {
                         ui.label(t(SHARED));
@@ -201,6 +202,7 @@ fn choose(
     let height = ui.spacing().interact_size.y;
     let mut choice = None;
     ScrollArea::vertical()
+        .min_scrolled_height(height)
         .max_height((ui.ctx().content_rect().height() - 120.).clamp(height, 240.))
         .show_rows(ui, height, rows.len(), |ui, range| {
             for &(module, class, hash) in &rows[range] {

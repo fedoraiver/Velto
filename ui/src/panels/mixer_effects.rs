@@ -97,11 +97,7 @@ impl Channel<'_> {
         };
 
         // A shared owner is authoritative even when its module is offline.
-        let shared = self
-            .project
-            .instrument_parts
-            .iter()
-            .any(|part| part.instance == device.instance_id);
+        let shared = placement::shared(self.project, &device.instance_id);
         let role = role(catalog, device);
         if shared || role == PluginRole::Instrument {
             let kind = if shared {
@@ -110,8 +106,12 @@ impl Channel<'_> {
                 "Instrument"
             };
             let label = format!("{number} · {}", tr(zh, kind));
-            ui.add(Label::new(&label).truncate())
-                .on_hover_text(format!("{label} · {}", device.instance_id));
+            self.device_label(
+                ui,
+                device,
+                &label,
+                format!("{label} · {}", device.instance_id),
+            );
             return None;
         }
 
@@ -173,8 +173,12 @@ impl Channel<'_> {
                 });
         }
         if unknown {
-            ui.add(Label::new(&device.instance_id).truncate())
-                .on_hover_text(tr(zh, "The first insert may be an instrument."));
+            self.device_label(
+                ui,
+                device,
+                &device.instance_id,
+                tr(zh, "The first insert may be an instrument."),
+            );
             None
         } else {
             command.or(placement::slot(
@@ -185,6 +189,18 @@ impl Channel<'_> {
                 zh,
             ))
         }
+    }
+
+    fn device_label(&self, ui: &mut Ui, device: &PluginDevice, label: &str, hint: String) {
+        let response = ui
+            .add(
+                Label::new(label)
+                    .truncate()
+                    .selectable(false)
+                    .sense(Sense::click()),
+            )
+            .on_hover_text(hint);
+        placement::open_editor(&response, self.doc, self.track, &device.instance_id);
     }
 
     fn actions(

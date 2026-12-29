@@ -328,6 +328,104 @@ fn browser_replacement_waits_for_a_separate_confirmation_and_rechecks_revision()
 }
 
 #[test]
+fn inspector_catalog_uses_slot_rules_and_reviews_unknown_roles_and_replacements() {
+    for (menu, row, confirm, expected) in [
+        ("Add plug-in", "CLAP · Synth · Test", None, "first"),
+        ("Add plug-in", "CLAP · Delay · Test", None, "append"),
+        (
+            "Add plug-in",
+            "CLAP · Legacy · Test · Use as instrument",
+            Some("Use as instrument"),
+            "first",
+        ),
+        (
+            "Add plug-in",
+            "CLAP · Legacy · Test · Use as effect",
+            Some("Use as effect"),
+            "append",
+        ),
+        (
+            "Replace plug-in",
+            "CLAP · Delay · Test",
+            Some("Replace with effect"),
+            "replace",
+        ),
+    ] {
+        let ctx = Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let mut manager = Manager::default();
+        manager.receive(
+            "list_plugins",
+            &json!({"ok":true,"result":fixture().as_ref()}),
+        );
+        manager.publish_catalog(&ctx, true);
+        let (mut doc, _) = document();
+        doc.project.as_mut().unwrap().tracks[0].inserts = vec![insert("slot", "Delay")];
+        let project = doc.project.as_ref().unwrap();
+        let track = &project.tracks[0];
+        let click = |manager: &mut Manager, label: &str| {
+            let mut draw = |events| {
+                frame(&ctx, events, |ui| {
+                    manager.inspector(ui, &doc, project, track, false)
+                })
+            };
+            draw(vec![]);
+            let pos = locate(&draw(vec![]).0, label);
+            assert_eq!(draw(pointer(pos, true)).1, None);
+            draw(pointer(pos, false)).1
+        };
+        assert_eq!(
+            click(&mut manager, "Plug-in devices"),
+            Some(json!({"op":"list_plugin_devices"}))
+        );
+        manager.receive(
+            "list_plugin_devices",
+            &json!({"ok":true,"result":{
+                "project_id":project.id,"revision":doc.revision,"devices":[{
+                    "instance_id":"dev_slot","track":"keys","slot":"slot","position":0,
+                    "format":"clap","class_id":"Delay","fingerprint":"a".repeat(64)
+                }]
+            }}),
+        );
+        assert_eq!(click(&mut manager, menu), None);
+        let mut request = click(&mut manager, row);
+        if let Some(confirm) = confirm {
+            assert_eq!(request, None);
+            let draw = |events| frame(&ctx, events, |ui| dialog(ui.ctx(), &doc, false));
+            assert_eq!(draw(vec![]).1, None);
+            let pos = locate(&draw(vec![]).0, confirm);
+            assert_eq!(draw(pointer(pos, true)).1, None);
+            request = draw(pointer(pos, false)).1;
+        }
+        let class = row.split(" · ").nth(1).unwrap();
+        let replace = (expected == "replace").then(|| track.inserts[0].device.as_ref().unwrap());
+        assert_eq!(
+            request,
+            Some(edit(&payload(class), track, expected == "first", replace))
+        );
+    }
+}
+
+#[test]
+fn inspector_replacement_targets_cannot_redirect_to_another_insert() {
+    let ctx = Context::default();
+    publish(&ctx, Some(&fixture()));
+    let (mut doc, _) = document();
+    let track = &mut doc.project.as_mut().unwrap().tracks[0];
+    track.inserts = vec![insert("first", "Synth"), insert("last", "Delay")];
+    let targets = |instance| inspector_targets(&ctx, track, Some(instance));
+    assert!(matches!(
+        targets("dev_first").as_slice(),
+        [Target::Instrument]
+    ));
+    assert!(matches!(
+        targets("dev_last").as_slice(),
+        [Target::Effect(Some("last"))]
+    ));
+    assert!(targets("gone").is_empty());
+}
+
+#[test]
 fn occupied_slots_keep_the_second_click_when_the_picker_has_a_long_list() {
     let mut catalog = fixture();
     let classes = &mut Arc::make_mut(&mut catalog).modules[0].classes;
