@@ -15,7 +15,7 @@ use std::{
 use velto_protocol::{
     Document, Project,
     parameters::{Definition, ParameterValue, Provider},
-    plugins::PluginFormat,
+    plugins::{PluginDevice, PluginFormat},
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -41,6 +41,7 @@ struct Field {
     title: Option<String>,
     instance_id: String,
     class_id: String,
+    generation: Option<u64>,
     #[serde(flatten)]
     definition: Definition,
     value: ParameterValue,
@@ -49,6 +50,28 @@ struct Field {
 }
 
 impl Field {
+    fn matches(&self, term: &str) -> bool {
+        term.is_empty()
+            || self.address.to_lowercase().contains(term)
+            || self
+                .title
+                .as_ref()
+                .is_some_and(|name| name.to_lowercase().contains(term))
+    }
+
+    fn labeled_control(&self, ui: &mut Ui, doc: &Document, zh: bool) -> Option<Value> {
+        let label = self
+            .title
+            .as_ref()
+            .map(|name| format!("{name} · ParamID {}", self.definition.source));
+        self.control(
+            ui,
+            doc,
+            label.as_deref().unwrap_or(&self.definition.key),
+            zh,
+        )
+    }
+
     fn binding(&self, project: &Project) -> Binding {
         Binding {
             project: project.id.clone(),
@@ -231,20 +254,9 @@ impl Editor {
                     ui.data_mut(|d| d.insert_temp(id, search.clone()));
                 }
                 let term = search.trim().to_lowercase();
-                for f in page.rows.iter().filter(|f| {
-                    f.address.to_lowercase().contains(&term)
-                        || f.title
-                            .as_ref()
-                            .is_some_and(|name| name.to_lowercase().contains(&term))
-                }) {
+                for f in page.rows.iter().filter(|f| f.matches(&term)) {
                     ui.horizontal(|ui| {
-                        let label = f
-                            .title
-                            .as_ref()
-                            .map(|name| format!("{name} · ParamID {}", f.definition.source));
-                        if let Some(edit) =
-                            f.control(ui, doc, label.as_deref().unwrap_or(&f.definition.key), zh)
-                        {
+                        if let Some(edit) = f.labeled_control(ui, doc, zh) {
                             cmd = Some(edit);
                         }
                     });
@@ -252,6 +264,95 @@ impl Editor {
                 }
             }
         });
+        cmd
+    }
+
+    /// Use the Inspector's catalog and write path. Only a current host row can
+    /// offer a new automation lane, even while a replacement page is in flight.
+    pub(crate) fn browser(
+        &mut self,
+        ui: &mut Ui,
+        doc: &Document,
+        device: &PluginDevice,
+        generation: Option<u64>,
+        zh: bool,
+        mut automate: impl FnMut(&mut Ui, &str, f64) -> Option<Value>,
+    ) -> Option<Value> {
+        let t = |s| tr(zh, s);
+        if doc.error.is_some() || self.revision != Some(doc.revision) {
+            ui.weak(t("Parameters unavailable"));
+            return None;
+        }
+        let page = self.page(&device.instance_id);
+        if let Some(error) = &page.error {
+            ui.weak(t("Unavailable")).on_hover_text(error);
+            return None;
+        }
+        if page.rows.is_empty() {
+            if page.loading {
+                ui.spinner();
+            } else {
+                ui.weak(t("No readable parameters"));
+            }
+            return None;
+        }
+        let id = ui.id().with("browser-filter");
+        let (mut search, mut automation) = ui
+            .data(|d| d.get_temp::<(String, bool)>(id))
+            .unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            let changed = ui
+                .add(
+                    egui::TextEdit::singleline(&mut search)
+                        .desired_width(ui.available_width().min(210.))
+                        .hint_text(t("Find a parameter")),
+                )
+                .changed();
+            if ui.toggle_value(&mut automation, t("Automatable")).changed() || changed {
+                ui.data_mut(|d| d.insert_temp(id, (search.clone(), automation)));
+            }
+            if generation.is_some() {
+                ui.small(t("Native values are from host startup."));
+            }
+        });
+        let term = search.trim().to_lowercase();
+        let rows: Vec<_> = page
+            .rows
+            .iter()
+            .filter(|f| {
+                f.class_id == device.class_id
+                    && (f.generation.is_none() || f.generation == generation)
+                    && (!automation || (f.generation.is_some() && f.definition.automatable))
+                    && f.matches(&term)
+            })
+            .collect();
+        if rows.is_empty() {
+            ui.weak(t("No matching parameters"));
+            return None;
+        }
+        let mut cmd = None;
+        egui::ScrollArea::vertical()
+            .id_salt("parameter-rows")
+            .show_rows(ui, ui.spacing().interact_size.y, rows.len(), |ui, range| {
+                for f in &rows[range] {
+                    ui.horizontal(|ui| {
+                        if f.generation.is_some()
+                            && f.definition.automatable
+                            && let Some(value) = f.value.number()
+                            && let Some(request) = ui
+                                .push_id((doc.revision, &f.address), |ui| {
+                                    automate(ui, &f.address, value)
+                                })
+                                .inner
+                        {
+                            cmd = Some(request);
+                        }
+                        if let Some(request) = f.labeled_control(ui, doc, zh) {
+                            cmd = Some(request);
+                        }
+                    });
+                }
+            });
         cmd
     }
 

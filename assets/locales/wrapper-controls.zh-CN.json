@@ -1,0 +1,22 @@
+{
+  "Native": "内嵌",
+  "External": "独立窗口",
+  "Reload": "重新加载",
+  "MIDI / I/O": "MIDI / 输入输出",
+  "CPU and latency": "CPU 和延迟",
+  "Latency": "延迟",
+  "Group latency": "宿主组延迟",
+  "Pipeline latency": "管线延迟",
+  "Unknown": "未知",
+  "Save changes before stopping the group. Start the plug-in again to reload it.": "请先保存更改再停止整组。重新启动插件即可重新加载。",
+  "Waiting for device states…": "正在等待设备状态…",
+  "Assign the saved state to this slot.": "将已保存的当前状态分配到此槽位。",
+  "Save or choose a state in Presets first.": "请先在预设中保存或选择一个状态。",
+  "Set A": "设为 A",
+  "Set B": "设为 B",
+  "Clear A/B": "清空 A/B",
+  "No matching parameters": "没有匹配的参数",
+  "Native values are from host startup.": "原生参数显示宿主启动时的值。",
+  "+ Lane": "+ 自动化",
+  "Create a project-length automation lane at the startup value. Edit it in Curves.": "用启动值创建覆盖整个工程的自动化曲线，可在“曲线”面板中编辑。"
+}
