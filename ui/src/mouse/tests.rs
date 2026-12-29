@@ -253,22 +253,13 @@ fn opening_a_detached_editor_focuses_it_without_docking_or_duplicating_it() {
     ctx.set_embed_viewports(false);
     studio.desktop.workspace.apply(Op::Detach(Panel::Piano));
     let mut output = ctx.run_ui(RawInput::default(), |ui| {
-        ui.ctx().show_viewport_deferred(
-            Panel::Piano.viewport(),
-            egui::ViewportBuilder::default(),
-            |_, _| {},
-        );
         assert!(studio.execute(Action::Piano, &doc, ui.ctx()).is_none());
     });
     output.textures_delta.clear();
     assert_eq!(studio.focus, Some(Panel::Piano));
     assert_eq!(studio.desktop.workspace.windows.len(), 1);
-    assert!(
-        output.viewport_output[&Panel::Piano.viewport()]
-            .commands
-            .iter()
-            .any(|cmd| matches!(cmd, egui::ViewportCommand::Focus))
-    );
+    assert_eq!(output.viewport_output.len(), 1);
+    assert!(output.viewport_output.contains_key(&egui::ViewportId::ROOT));
 }
 
 #[test]

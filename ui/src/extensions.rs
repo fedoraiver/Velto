@@ -210,6 +210,12 @@ impl Extensions {
         (Shortcuts::new(groups, context), block)
     }
 
+    pub fn blur(&mut self, window: &str) {
+        self.chords.cancel(window);
+        self.keyboard.cancel(window);
+        self.clipboard_keys.cancel(window);
+    }
+
     pub fn shortcut(&mut self, ctx: &Context, d: &Desktop, context: &Value) -> Option<Action> {
         self.hints = Hints::default();
         let window = context["window"].as_str()?;
@@ -227,9 +233,7 @@ impl Extensions {
                         .any(|e| matches!(e, Event::WindowFocused(false)))
             })
         {
-            self.chords.cancel(window);
-            self.keyboard.cancel(window);
-            self.clipboard_keys.cancel(window);
+            self.blur(window);
             return None;
         }
         let buttons = d.panel_shortcuts(&self.registry, context);

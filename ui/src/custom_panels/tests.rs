@@ -4,7 +4,6 @@ use crate::{
     layout::{Panel, Side, Workspace},
 };
 use egui::*;
-use std::{cell::RefCell, rc::Rc};
 use velto_protocol::Project;
 
 mod music_controls;
@@ -228,7 +227,6 @@ fn cursor_crosses_from_project_source_to_a_custom_control_and_back() {
 
 #[test]
 fn cursor_covers_every_panel_docked_maximized_and_detached() {
-    use std::cell::Cell;
     let mut s = studio();
     let (doc, status) = crate::arrangement::tests::document();
     s.doc = Some(Box::new(doc));
@@ -238,29 +236,6 @@ fn cursor_covers_every_panel_docked_maximized_and_detached() {
     assert!(panels.contains(&custom));
     let ctx = Context::default();
     ctx.set_embed_viewports(false);
-    let child_input = Rc::new(Cell::new((Pos2::ZERO, false, false)));
-    let input = child_input.clone();
-    let child = Rc::new(RefCell::new(None));
-    let result = child.clone();
-    Context::set_immediate_viewport_renderer(move |ctx, viewport| {
-        let id = viewport.ids.this;
-        let (pos, maximized, minimized) = input.get();
-        let mut raw = RawInput {
-            viewport_id: id,
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 500.))),
-            events: vec![Event::PointerMoved(pos)],
-            ..Default::default()
-        };
-        let info = raw.viewports.entry(id).or_default();
-        info.parent = Some(ViewportId::ROOT);
-        info.native_pixels_per_point = Some(1.25);
-        info.inner_rect = raw.screen_rect;
-        info.maximized = Some(maximized);
-        info.minimized = Some(minimized);
-        let mut out = ctx.run_ui(raw, viewport.viewport_ui_cb);
-        out.textures_delta.clear();
-        result.replace(Some((id, out.platform_output.cursor_icon)));
-    });
     for panel in panels {
         s.desktop.workspace.root = Some(crate::layout::Node::Group {
             tabs: vec![panel],
@@ -286,23 +261,20 @@ fn cursor_covers_every_panel_docked_maximized_and_detached() {
         s.desktop.workspace.apply(Op::Detach(panel));
         for pinned in [false, true] {
             s.desktop.workspace.windows[0].pinned = pinned;
-            for (pos, maximized, minimized) in [
-                (pos2(12., 12.), false, false),
-                (pos2(897., 497.), true, false),
-                (pos2(897., 497.), false, true),
-                (pos2(897., 497.), false, false),
-            ] {
-                child_input.set((pos, maximized, minimized));
-                let (out, cmd) = frame(&ctx, &mut s, vec![Event::PointerGone]);
-                assert!(cmd.is_none() && out.platform_output.cursor_image.is_none());
-                let (id, icon) = child.take().unwrap();
-                assert_eq!(id, panel.viewport());
-                assert_eq!(
-                    icon == CursorIcon::None,
-                    !minimized,
-                    "{panel:?} at {pos:?}, pinned={pinned}, maximized={maximized}, minimized={minimized}"
-                );
+            for _ in 0..3 {
+                frame(&ctx, &mut s, vec![]);
             }
+            let window = &s.desktop.workspace.windows[0];
+            let title = window.pos.unwrap() + vec2(window.size.x * 0.5, 14.);
+            let (out, cmd) = frame(&ctx, &mut s, vec![Event::PointerMoved(title)]);
+            assert!(cmd.is_none());
+            assert_eq!(out.viewport_output.len(), 1);
+            assert!(
+                out.platform_output.cursor_image.is_some(),
+                "{panel:?}, pinned={pinned}"
+            );
+            let (out, _) = frame(&ctx, &mut s, vec![Event::PointerGone]);
+            assert!(out.platform_output.cursor_image.is_none());
         }
         s.desktop.workspace.apply(Op::Return(panel));
     }
@@ -906,88 +878,84 @@ fn detached_windows_restore_geometry_and_independent_pin_after_restart() {
     let mut s = studio();
     let panel = sample(&mut s);
     let other = s.desktop.create_panel(Some(panel), false).unwrap();
-    for p in [panel, other] {
-        s.desktop.workspace.apply(Op::Detach(p));
-    }
+    s.desktop.workspace.apply(Op::Detach(panel));
+    let pos = pos2(60., 100.);
+    let size = vec2(556., 324.);
+    s.desktop.workspace.windows[0].pos = Some(pos);
+    s.desktop.workspace.windows[0].size = size;
     let ctx = Context::default();
     ctx.set_embed_viewports(false);
-    let input = Rc::new(RefCell::new(Vec::<Event>::new()));
-    let queue = input.clone();
-    let builds = Rc::new(RefCell::new(std::collections::HashMap::new()));
-    let windows = builds.clone();
-    let pin = Rc::new(RefCell::new(Pos2::ZERO));
-    let location = pin.clone();
-    let pos = pos2(-720., 60.);
-    let size = vec2(556., 324.);
-    Context::set_immediate_viewport_renderer(move |ctx, viewport| {
-        let id = viewport.ids.this;
-        if windows.borrow().contains_key(&id) {
-            assert_eq!(viewport.builder.position, None);
-            assert_eq!(viewport.builder.inner_size, None);
-        }
-        windows.borrow_mut().insert(id, viewport.builder);
-        let mut raw = RawInput {
-            viewport_id: id,
-            time: Some(ctx.input(|i| i.time)),
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
-            focused: id == panel.viewport(),
-            ..Default::default()
-        };
-        let info = raw.viewports.entry(id).or_default();
-        info.parent = Some(ViewportId::ROOT);
-        info.native_pixels_per_point = Some(1.25);
-        info.inner_rect = Some(Rect::from_min_size(pos + vec2(8., 30.), size));
-        info.outer_rect = Some(Rect::from_min_size(pos, size + vec2(16., 38.)));
-        if id == panel.viewport() {
-            raw.events = std::mem::take(&mut *queue.borrow_mut());
-        }
-        let mut output = ctx.run_ui(raw, viewport.viewport_ui_cb);
-        output.textures_delta.clear();
-        if id == panel.viewport() {
-            *location.borrow_mut() = find(&output, "Always on top");
-        }
-    });
-    for time in [0., 0.1, 0.4] {
-        assert!(frame_at(&ctx, &mut s, vec![], Some(time)).1.is_none());
-    }
-    for pressed in [true, false] {
-        *input.borrow_mut() = pointer(*pin.borrow(), pressed);
-        assert!(frame(&ctx, &mut s, vec![]).1.is_none());
-    }
+    assert!(click(&ctx, &mut s, "Always on top").is_none());
+    assert!(s.desktop.workspace.windows[0].pinned);
+    s.desktop.workspace.apply(Op::Detach(other));
+    s.desktop.workspace.windows[1].pos = Some(pos2(700., 100.));
     let settings = serde_json::to_vec(&s.desktop).unwrap();
     let mut fresh = studio();
     fresh.desktop = Desktop::load(serde_json::from_slice(&settings).unwrap()).unwrap();
     let restarted = Context::default();
     restarted.set_embed_viewports(false);
-    builds.borrow_mut().clear();
-    let (output, command) = frame(&restarted, &mut fresh, vec![]);
-    assert!(command.is_none());
-    let builds = builds.borrow();
-    let first = &builds[&panel.viewport()];
-    assert_eq!(first.title.as_deref(), Some("Velto  /  Session tools"));
-    assert_eq!(first.inner_size, Some(size));
-    assert_eq!(first.position, if cfg!(windows) { None } else { Some(pos) });
-    assert_eq!(first.window_level, Some(WindowLevel::AlwaysOnTop));
-    assert_eq!(
-        builds[&other.viewport()].window_level,
-        Some(WindowLevel::Normal)
-    );
-    for p in [panel, other] {
-        assert_eq!(
-            output.viewport_output[&p.viewport()]
-                .commands
-                .iter()
-                .filter(|cmd| matches!(cmd, egui::ViewportCommand::OuterPosition(_)))
-                .count(),
-            usize::from(cfg!(windows))
-        );
+    for _ in 0..3 {
+        let (output, command) = frame(&restarted, &mut fresh, vec![]);
+        assert!(command.is_none());
+        assert_eq!(output.viewport_output.len(), 1);
     }
+    let windows = &fresh.desktop.workspace.windows;
+    assert_eq!(windows.len(), 2);
+    assert_eq!((windows[0].pos, windows[0].size), (Some(pos), size));
+    assert!(windows[0].pinned && !windows[1].pinned);
     assert!(
         fresh
             .views
             .iter()
             .any(|v| v["window"] == "detached:custom.1")
     );
+}
+
+#[test]
+fn floating_custom_panel_owns_clicks_and_chords_in_the_root_viewport() {
+    let mut s = studio();
+    let panel = sample(&mut s);
+    s.desktop.workspace.apply(Op::Show(Panel::Browser));
+    s.desktop.workspace.apply(Op::Detach(panel));
+    s.desktop.workspace.windows[0].size = vec2(560., 350.);
+    s.focus = Some(Panel::Browser);
+    let ctx = Context::default();
+    let request = click(&ctx, &mut s, "Shape notes").unwrap();
+    assert_eq!(request["window"], "detached:custom.1");
+    assert_eq!(request["ui"]["panel"], panel.id());
+    assert_eq!(s.focus, Some(panel));
+    assert_eq!(
+        s.views.iter().filter(|v| v["windowFocus"] == true).count(),
+        1
+    );
+    let key = |s: &mut Studio, key| {
+        let event = |pressed| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            },
+        };
+        frame(&ctx, s, vec![event(true), event(false)]).1
+    };
+    assert!(key(&mut s, Key::K).is_none());
+    assert!(s.extensions.waiting().is_some());
+    let command = key(&mut s, Key::J).unwrap();
+    assert_eq!(command["id"], "user.shape");
+    assert_eq!(command["window"], "detached:custom.1");
+    assert!(key(&mut s, Key::K).is_none());
+    for pressed in [true, false] {
+        frame(&ctx, &mut s, pointer(pos2(70., 470.), pressed));
+    }
+    assert_eq!(s.focus, Some(Panel::Browser));
+    assert!(s.extensions.waiting().is_none());
+    assert!(key(&mut s, Key::J).is_none());
+    assert_eq!(s.views[0]["windowFocus"], true);
+    assert_eq!(s.views[1]["windowFocus"], false);
 }
 
 /// Run inside the isolated desktop E2E session after loading the real action catalog.

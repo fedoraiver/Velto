@@ -2,7 +2,7 @@
 //! voice, so a held pointer cannot restart it after cancellation or reconnect.
 use super::{Keyboard, Midi, MidiAction, Sender, Voice, Window};
 use crate::{arrangement::selected, layout::Panel};
-use egui::{Ui, ViewportId};
+use egui::Ui;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use velto_protocol::{Document, Status, live::AUDITION_SOURCE};
@@ -20,11 +20,7 @@ pub(crate) struct PianoInput {
 impl PianoInput {
     pub fn new(ui: &Ui, panel: Panel) -> Self {
         Self {
-            window: if ui.ctx().viewport_id() == ViewportId::ROOT {
-                "main".into()
-            } else {
-                format!("detached:{}", panel.id())
-            },
+            window: crate::detached::owner(ui).map_or_else(|| "main".into(), crate::detached::name),
             start: true,
             end: false,
             notes: Vec::new(),

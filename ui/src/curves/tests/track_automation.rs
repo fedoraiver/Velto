@@ -40,7 +40,6 @@ fn inspector_gain_link_focuses_the_existing_detached_curves_window() {
     r.studio.desktop.workspace.apply(Op::Detach(Panel::Curves));
     r.studio.desktop.workspace.windows[0].pinned = true;
     r.studio.focus = Some(Panel::Inspector);
-    let id = Panel::Curves.viewport();
     let mut frame = |events| {
         let mut out = r.ctx.run_ui(
             RawInput {
@@ -49,8 +48,6 @@ fn inspector_gain_link_focuses_the_existing_detached_curves_window() {
                 ..Default::default()
             },
             |ui| {
-                ui.ctx()
-                    .show_viewport_deferred(id, ViewportBuilder::default(), |_, _| {});
                 let mut action = None;
                 r.studio.curves.automation_links(
                     ui,
@@ -82,12 +79,8 @@ fn inspector_gain_link_focuses_the_existing_detached_curves_window() {
         .unwrap();
     frame(vec![Event::PointerMoved(pos), press(pos, true)]);
     let out = frame(vec![press(pos, false)]);
-    assert!(
-        out.viewport_output[&id]
-            .commands
-            .iter()
-            .any(|c| matches!(c, ViewportCommand::Focus))
-    );
+    assert_eq!(out.viewport_output.len(), 1);
+    assert!(out.viewport_output.contains_key(&ViewportId::ROOT));
     assert_eq!(r.studio.focus, Some(Panel::Curves));
     assert_eq!(r.studio.desktop.workspace.windows.len(), 1);
     assert!(r.studio.desktop.workspace.windows[0].pinned);

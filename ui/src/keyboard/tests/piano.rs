@@ -5,7 +5,7 @@ use crate::{
     arrangement::{Canvas, Tool, tests::document},
     theme::Theme,
 };
-use egui::{PointerButton, Pos2, Rect, ViewportId, vec2};
+use egui::{PointerButton, Pos2, Rect, vec2};
 use velto_protocol::{
     Document, Status,
     live::{AUDITION_SOURCE, MidiInput},
@@ -226,15 +226,11 @@ fn piano_preview_cancels_on_blur_pointer_loss_switch_or_hidden_panel() {
 fn piano_window_close_and_reconnect_never_retarget_a_held_trigger() {
     let mut roll = Roll::new();
     let mut sample = None;
-    let mut input = RawInput {
-        viewport_id: ViewportId::from_hash_of("child"),
-        ..Default::default()
-    };
-    input
-        .viewports
-        .insert(input.viewport_id, Default::default());
-    let mut output = Context::default().run_ui(input, |ui| {
-        let mut contact = PianoInput::new(ui, crate::layout::Panel::Piano);
+    let mut output = Context::default().run_ui(RawInput::default(), |ui| {
+        let panel = crate::layout::Panel::Piano;
+        let rect = ui.available_rect_before_wrap();
+        let content = crate::detached::content(ui, panel, rect);
+        let mut contact = PianoInput::new(&content, panel);
         contact.notes.push(Some((60, 100)));
         sample = Some(contact);
     });

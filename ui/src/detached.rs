@@ -1,217 +1,345 @@
-//! Native placement belongs to the window manager between layout restores.
-use crate::layout::{Detached, Panel};
-use egui::{Context, InputState, Pos2, Vec2, ViewportBuilder, ViewportCommand};
-use std::collections::{HashMap, hash_map::Entry};
+//! Floating panels share the root input pass and retain their logical window IDs.
+use crate::{
+    Action, Document, Studio,
+    layout::{self, Detached, Op, Panel, Side},
+    theme::Theme,
+    tr, widgets,
+};
+use egui::*;
+use serde_json::Value;
+use std::collections::HashMap;
 
-#[cfg(windows)]
-mod native;
-#[cfg(not(windows))]
-pub(crate) use eframe::run_native;
-#[cfg(windows)]
-pub(crate) use native::run_native;
-
-#[cfg(windows)]
-mod placement;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Copy, PartialEq)]
-struct Geometry {
-    pos: Option<Pos2>,
-    position_scale: Option<f32>,
-    size: Vec2,
+fn layer(panel: Panel) -> LayerId {
+    // Reuse the panel's stable ID without creating an OS viewport.
+    LayerId::new(Order::Background, panel.viewport().0)
 }
 
-impl Geometry {
-    fn saved(window: &Detached) -> Self {
-        Self {
-            pos: window.pos,
-            position_scale: window.position_scale,
-            size: window.size,
-        }
-    }
-
-    fn read(input: &InputState, previous: Self) -> Option<Self> {
-        let info = input.viewport();
-        if info.minimized == Some(true)
-            || info.maximized == Some(true)
-            || info.fullscreen == Some(true)
-            || info.close_requested()
-        {
-            return None;
-        }
-        // Wayland may expose only the client area, with no desktop coordinates.
-        let inner = info.inner_rect.or(input.raw.screen_rect)?;
-        let scale = input.pixels_per_point();
-        let size = (inner.size() * scale).round() / scale;
-        if !size.is_finite() || size.x <= 0. || size.y <= 0. {
-            return None;
-        }
-        // Both rectangles are already in this viewport's egui points. Never
-        // substitute the client origin (below the title bar) for the frame.
-        let outer_pos = info
-            .outer_rect
-            .filter(|r| r.is_finite() && r.is_positive())
-            .map(|r| r.min);
-        Some(Self {
-            pos: outer_pos.or(previous.pos),
-            position_scale: if outer_pos.is_some() {
-                cfg!(windows).then_some(scale)
-            } else {
-                previous.position_scale
-            },
-            size,
-        })
-    }
-
-    fn write(self, window: &mut Detached) {
-        window.pos = self.pos;
-        window.position_scale = self.position_scale;
-        window.size = self.size;
-    }
+pub fn name(panel: Panel) -> String {
+    format!("detached:{}", panel.id())
 }
 
-struct Live {
-    saved: Option<Geometry>,
-    pending: Option<(Geometry, f64)>,
-    #[cfg(windows)]
-    place: bool,
+pub fn owner(ui: &Ui) -> Option<Panel> {
+    ui.stack()
+        .iter()
+        .find_map(|node| node.tags().get_downcast::<Panel>("floating-panel").copied())
+}
+
+pub fn content(ui: &mut Ui, panel: Panel, rect: Rect) -> Ui {
+    let mut content = ui.new_child(
+        UiBuilder::new()
+            .ui_stack_info(UiStackInfo::default().with_tag_value("floating-panel", panel))
+            .max_rect(rect),
+    );
+    content.set_clip_rect(rect.intersect(ui.clip_rect()));
+    content
+}
+
+fn minimum(panel: Panel) -> Vec2 {
+    vec2(
+        245.,
+        if panel == Panel::Transport {
+            124.
+        } else {
+            168.
+        },
+    )
+}
+
+// Old Windows layouts recorded desktop coordinates at the panel monitor's
+// scale. Older unscaled positions are best-effort guesses in logical points.
+fn placement(ctx: &Context, window: &Detached, work: Rect, index: usize) -> Rect {
+    let size = window.size.max(minimum(window.panel)).min(work.size());
+    let pos = match window.pos {
+        Some(pos) => match window.position_scale.filter(|s| s.is_finite() && *s > 0.) {
+            Some(scale) => {
+                let origin = ctx.input(|i| i.viewport().inner_rect.map_or(Pos2::ZERO, |r| r.min));
+                (pos * (scale / ctx.pixels_per_point()) - origin).to_pos2()
+            }
+            None => pos,
+        },
+        None => work.center() - size * 0.5 + Vec2::splat(24. * (index % 7) as f32),
+    };
+    Rect::from_min_size(pos.max(work.min).min(work.max - size), size)
 }
 
 #[derive(Default)]
-pub struct Windows(HashMap<Panel, Live>);
+pub struct Windows {
+    frames: HashMap<Panel, Rect>,
+    focused: Option<Panel>,
+    widget: Option<Id>,
+    drop_point: Option<(Panel, Pos2)>,
+}
 
 impl Windows {
-    pub fn retain(&mut self, windows: &[Detached]) {
-        self.0.retain(|p, _| windows.iter().any(|w| w.panel == *p));
-    }
-
     pub fn restore_layout(&mut self) {
-        // A layout may be reselected while its last move is still pending.
-        for live in self.0.values_mut() {
-            live.saved = None;
-            live.pending = None;
-            #[cfg(windows)]
-            {
-                live.place = true;
-            }
-        }
+        self.frames.clear();
+        self.focused = None;
+        self.drop_point = None;
     }
 
     pub fn snapshot(&self, windows: &mut [Detached]) {
         for window in windows {
-            if let Some((geometry, _)) = self.0.get(&window.panel).and_then(|w| w.pending) {
-                geometry.write(window);
+            if let Some(rect) = self.frames.get(&window.panel) {
+                window.pos = Some(rect.min);
+                window.size = rect.size();
+                window.position_scale = None;
             }
         }
     }
 
-    pub fn prepare(
+    pub fn begin(
         &mut self,
+        ui: &Ui,
+        windows: &[Detached],
+        jobs: &[(Panel, Rect)],
+        focus: &mut Option<Panel>,
+        previewing: bool,
+    ) -> Option<Panel> {
+        let ctx = ui.ctx();
+        self.frames
+            .retain(|p, _| windows.iter().any(|w| w.panel == *p));
+        let widget = ctx.memory(|m| m.focused());
+        let point = ui.input(|i| i.pointer.interact_pos().filter(|_| i.pointer.any_pressed()));
+        let target = if let Some(pos) = point {
+            ctx.layer_id_at(pos).map(|layer| (layer, pos))
+        } else if widget != self.widget
+            && focus.filter(|p| windows.iter().any(|w| w.panel == *p)) == self.focused
+        {
+            widget
+                .and_then(|id| ctx.read_response(id))
+                .map(|r| (r.layer_id, r.rect.center()))
+        } else {
+            None
+        };
+        self.widget = widget;
+        if !previewing && let Some((target, pos)) = target {
+            if let Some(window) = windows.iter().find(|w| layer(w.panel) == target) {
+                *focus = Some(window.panel);
+            } else if target == ui.layer_id()
+                && let Some((panel, _)) = jobs.iter().find(|(_, rect)| rect.contains(pos))
+            {
+                *focus = Some(*panel);
+            }
+        }
+        if jobs.is_empty()
+            && !previewing
+            && let Some(last) = windows.last()
+            && !windows.iter().any(|w| Some(w.panel) == *focus)
+        {
+            *focus = Some(last.panel);
+        }
+        let active = focus.filter(|p| windows.iter().any(|w| w.panel == *p));
+        if active != self.focused {
+            // A menu, script or inspector link can switch the active panel
+            // without a pointer press in the destination window.
+            if let Some(id) = widget
+                && let Some(r) = ctx.read_response(id)
+                && r.layer_id.order == Order::Background
+                && r.layer_id != active.map_or(ui.layer_id(), layer)
+            {
+                r.surrender_focus();
+            }
+            if let Some(p) = active {
+                ctx.move_to_top(layer(p));
+            }
+            self.focused = active;
+        }
+        active
+    }
+
+    fn prepare<'a>(
+        &self,
         ctx: &Context,
         window: &Detached,
-        mut builder: ViewportBuilder,
-    ) -> ViewportBuilder {
-        if ctx.embed_viewports() {
-            return builder;
+        work: Rect,
+        index: usize,
+        title: String,
+    ) -> Window<'a> {
+        let id = layer(window.panel);
+        // Ordinary panels are siblings immediately above the workspace. Pinned
+        // panels can rise above that group. All dialogs and popups stay above both.
+        if !window.pinned {
+            ctx.set_sublayer(LayerId::background(), id);
         }
-        let saved = Geometry::saved(window);
-        match self.0.entry(window.panel) {
-            Entry::Vacant(entry) => {
-                entry.insert(Live {
-                    saved: Some(saved),
-                    pending: None,
-                    #[cfg(windows)]
-                    place: window.pos.is_some(),
-                });
-                builder = builder.with_inner_size(window.size);
-                if !cfg!(windows)
-                    && let Some(pos) = window.pos
-                {
-                    builder = builder.with_position(pos);
-                }
+        let rect = placement(ctx, window, work, index);
+        let mut frame = Window::new(title)
+            .id(id.id)
+            .order(id.order)
+            .drag_area(WindowDrag::TitleBar)
+            .collapsible(false)
+            .fade_in(false)
+            .fade_out(false)
+            .constrain_to(work)
+            .default_rect(rect)
+            .min_size(minimum(window.panel).min(work.size()))
+            .max_size(work.size());
+        // A constrained edge can be rounded to the nearest physical pixel.
+        // Don't keep forcing the size while the user tries to move away from it.
+        let pixel = 1. / ctx.pixels_per_point();
+        if self.frames.get(&window.panel).is_none_or(|last| {
+            last.min.distance(rect.min) > pixel || last.max.distance(rect.max) > pixel
+        }) {
+            // A named layout can restore an already open window. Override egui's
+            // remembered size for this pass only. Placement already bounds the
+            // new rect, so don't constrain it a second time using the old size.
+            frame = frame
+                .constrain(false)
+                .current_pos(rect.min)
+                .min_size(rect.size())
+                .max_size(rect.size());
+        }
+        frame
+    }
+}
+
+impl Studio {
+    fn floating_controls(&mut self, ui: &mut Ui, panel: Panel, pinned: &mut bool, theme: &Theme) {
+        let zh = self.settings.zh;
+        let handle = ui.add(widgets::Control::new(theme, &tr(zh, "Dock")).draggable());
+        if handle.clicked() {
+            self.dock.op = Some(Op::Return(panel));
+        }
+        if layout::dragging_tab(&handle) {
+            let point = ui.input(|i| i.pointer.interact_pos());
+            let next = point.map(|pos| (panel, pos));
+            let released = handle.drag_stopped();
+            if released || next != self.detached.drop_point {
+                self.dock.drop_at(ui, theme, panel, point, released, false);
+                self.detached.drop_point = if released { None } else { next };
             }
-            Entry::Occupied(mut entry) => {
-                let live = entry.get_mut();
-                if live.saved != Some(saved) {
-                    #[cfg(not(windows))]
-                    {
-                        // egui caches the original builder, even after native moves.
-                        // An explicit restore to that same location still needs a command.
-                        let id = window.panel.viewport();
-                        if let Some(pos) = window.pos {
-                            ctx.send_viewport_cmd_to(id, ViewportCommand::OuterPosition(pos));
-                        }
-                        ctx.send_viewport_cmd_to(id, ViewportCommand::InnerSize(window.size));
+        } else {
+            if self.detached.drop_point.is_some_and(|(p, _)| p == panel) {
+                self.detached.drop_point = None;
+            }
+            self.dock.cancel_window_drag(ui.ctx(), panel);
+        }
+        widgets::menu(
+            ui,
+            widgets::Control::new(theme, &tr(zh, "Layout"))
+                .quiet()
+                .icon(widgets::Icon::More),
+            |ui| {
+                for (side, label) in [
+                    (Side::Left, "Left"),
+                    (Side::Right, "Right"),
+                    (Side::Above, "Top"),
+                    (Side::Below, "Bottom"),
+                    (Side::Center, "As tab"),
+                ] {
+                    if ui.button(tr(zh, label)).clicked() {
+                        let target = (side == Side::Center).then_some(if panel == Panel::Piano {
+                            Panel::Arrangement
+                        } else {
+                            Panel::Piano
+                        });
+                        self.dock.op = Some(Op::Move(panel, target, side));
+                        ui.close();
                     }
-                    live.saved = Some(saved);
-                    live.pending = None;
                 }
+                ui.separator();
+                if ui.button(tr(zh, "Hide")).clicked() {
+                    self.dock.op = Some(Op::Hide(panel));
+                    ui.close();
+                }
+            },
+        );
+        if ui
+            .add(
+                widgets::Control::new(theme, &tr(zh, "Always on top"))
+                    .selected(*pinned)
+                    .quiet(),
+            )
+            .clicked()
+        {
+            *pinned = !*pinned;
+            ui.ctx().request_repaint();
+        }
+        if let Some(view) = self.views.last() {
+            self.extensions
+                .keyboard
+                .status(ui, &self.desktop, view, zh, &self.extensions.hints);
+            if view["windowFocus"] == true
+                && let Some(label) = self.extensions.pending_label(&name(panel), zh)
+            {
+                ui.label(label);
             }
         }
-        builder
     }
 
-    pub fn update(&mut self, window: &mut Detached, ctx: &Context) {
-        #[cfg(windows)]
-        if self.place(window, ctx, placement::monitors) {
-            return;
-        }
-        ctx.input(|input| self.observe(window, input));
-    }
-
-    #[cfg(windows)]
-    fn place(
+    pub(super) fn floating_panel(
         &mut self,
-        window: &Detached,
         ctx: &Context,
-        monitors: impl FnOnce() -> Vec<placement::Monitor>,
-    ) -> bool {
-        let Some(live) = self.0.get_mut(&window.panel) else {
-            return false;
-        };
-        if !std::mem::take(&mut live.place) {
-            return false;
+        work: Rect,
+        index: usize,
+        preview: bool,
+        doc: &Document,
+        action: &mut Option<Action>,
+    ) -> Option<Value> {
+        if !work.is_positive() || ctx.input(|i| i.viewport().minimized == Some(true)) {
+            return None;
         }
-        // Resize at the window's current DPI. Winit preserves the logical
-        // client size if the following move crosses a DPI boundary.
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(window.size));
-        if let Some(pos) = window.pos {
-            let scale = ctx.input(InputState::pixels_per_point);
-            let pos = placement::position(
-                pos,
-                window.position_scale,
-                window.size,
-                scale,
-                ctx.zoom_factor(),
-                &monitors(),
-            );
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
-        }
-        // This input still describes the frame before the placement commands.
-        true
-    }
-
-    fn observe(&mut self, window: &mut Detached, input: &InputState) {
-        // Native title-bar drags do not reliably produce egui pointer events.
-        const SETTLE_SECONDS: f64 = 0.2;
-        let Some(live) = self.0.get_mut(&window.panel) else {
-            return;
-        };
-        let saved = Geometry::saved(window);
-        let Some(next) = Geometry::read(input, saved).filter(|g| *g != saved) else {
-            live.pending = None;
-            return;
-        };
-        match live.pending {
-            Some((last, since)) if last == next => {
-                if input.time - since >= SETTLE_SECONDS {
-                    next.write(window);
-                    live.saved = Some(next);
-                    live.pending = None;
+        let window = &self.desktop.workspace.windows[index];
+        let panel = window.panel;
+        let mut pinned = window.pinned;
+        let theme = self.desktop.theme.for_panel(panel);
+        let title = panel.title(self.settings.zh, &self.desktop.panels);
+        let mut open = true;
+        let mut command = None;
+        let frame = self
+            .detached
+            .prepare(ctx, window, work, index, title)
+            .frame(
+                Frame::window(&ctx.global_style())
+                    .inner_margin(4)
+                    .fill(theme.bg),
+            )
+            .open(&mut open)
+            .show(ctx, |ui| {
+                let rect = ui.available_rect_before_wrap();
+                ui.set_min_size(rect.size());
+                if ui.is_sizing_pass() {
+                    return;
                 }
-            }
-            _ => live.pending = Some((next, input.time)),
+                let mut content = content(ui, panel, rect);
+                theme.apply_style(content.style_mut());
+                content.horizontal_wrapped(|ui| {
+                    self.floating_controls(ui, panel, &mut pinned, &theme)
+                });
+                content.separator();
+                let body = content.available_rect_before_wrap();
+                if preview {
+                    content.label(tr(self.settings.zh, "Previewing in main window"));
+                } else if body.width() >= 32. && body.height() >= 18. {
+                    let mut child = layout::child(
+                        &mut content,
+                        body,
+                        Id::new(("panel", panel)),
+                        Layout::top_down(Align::Min),
+                    );
+                    command = self.panel(&mut child, panel, doc, action);
+                }
+            });
+        if !open {
+            self.dock.op = Some(Op::Return(panel));
         }
+        if let Some(frame) = frame {
+            let rect = frame.response.rect;
+            if rect.is_positive() && rect.is_finite() {
+                self.detached.frames.insert(panel, rect);
+            }
+        }
+        if let Some(window) = self
+            .desktop
+            .workspace
+            .windows
+            .iter_mut()
+            .find(|w| w.panel == panel)
+        {
+            window.pinned = pinned;
+        }
+        command
     }
 }

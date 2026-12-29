@@ -546,10 +546,7 @@ impl Studio {
             return cmd;
         }
         let lower = Rect::from_min_max(top.left_bottom(), rect.max);
-        if ui.input(|i| {
-            i.pointer.primary_pressed()
-                && i.pointer.interact_pos().is_some_and(|p| lower.contains(p))
-        }) {
+        if ui.input(|i| i.pointer.primary_pressed()) && ui.rect_contains_pointer(lower) {
             self.curves.embedded = Some((host, ui.ctx().viewport_id(), lower));
         }
         let mut child = layout::child(

@@ -19,14 +19,8 @@ impl Studio {
             && doc.project.as_ref().is_some_and(|p| !p.id_persisted)
     }
 
-    pub(super) fn shortcut(
-        &mut self,
-        ctx: &Context,
-        doc: &Document,
-        panel: Panel,
-        window: &str,
-    ) -> Option<Action> {
-        let name = self.curves.context_panel(ctx, panel).id();
+    fn view_context(&self, ctx: &Context, doc: &Document, panel: Panel, window: &str) -> Value {
+        let name = panel.id();
         let mut view = actions::context(
             ctx,
             doc,
@@ -63,6 +57,31 @@ impl Studio {
         if name == Panel::Curves.id() {
             view["tool"] = json!(self.desktop.curves.describe_tool());
         }
+        view
+    }
+    pub(super) fn background_view(
+        &mut self,
+        ctx: &Context,
+        doc: &Document,
+        panel: Panel,
+        window: &str,
+    ) {
+        let mut view = self.view_context(ctx, doc, panel, window);
+        view["windowFocus"] = json!(false);
+        view["textInputFocus"] = json!(false);
+        view["mouse"] = Value::Null;
+        view["keyboard"] = self.extensions.keyboard.snapshot(&self.desktop, &view);
+        self.views.push(view);
+    }
+    pub(super) fn shortcut(
+        &mut self,
+        ctx: &Context,
+        doc: &Document,
+        panel: Panel,
+        window: &str,
+    ) -> Option<Action> {
+        let panel = self.curves.context_panel(ctx, panel);
+        let mut view = self.view_context(ctx, doc, panel, window);
         tap_tempo::remember_press(ctx, &view);
         let blocked = self.settings.open
             || self.file_action.is_some()
@@ -206,11 +225,9 @@ impl Studio {
             if self.desktop.workspace.disabled.contains(&p) {
                 return None;
             }
-            if self.desktop.workspace.windows.iter().any(|w| w.panel == p) {
-                ctx.send_viewport_cmd_to(p.viewport(), ViewportCommand::Focus);
-            }
             self.desktop.workspace.apply(Op::Show(p));
             self.focus = Some(p);
+            ctx.request_repaint();
             return None;
         }
         match action {
@@ -468,10 +485,6 @@ impl Studio {
                                 .on_hover_text(p.id())
                                 .clicked()
                             {
-                                if self.desktop.workspace.windows.iter().any(|w| w.panel == p) {
-                                    ui.ctx()
-                                        .send_viewport_cmd_to(p.viewport(), ViewportCommand::Focus);
-                                }
                                 self.dock.op = Some(Op::Show(p));
                                 ui.close();
                             }

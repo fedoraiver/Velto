@@ -47,7 +47,7 @@ use actions::Action;
 use arrangement::Canvas;
 use editor::{Draft, Palette};
 use egui::*;
-use layout::{Interaction, Op, Panel, Side};
+use layout::{Interaction, Op, Panel};
 use notifications::Origin;
 use preferences::{Desktop, Preferences};
 use remote::{Event, Remote};
@@ -141,7 +141,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let private = args.next().as_deref() == Some("--editor-bindings");
-    detached::run_native(
+    eframe::run_native(
         "Velto",
         options,
         Box::new(move |cc| {
@@ -389,6 +389,9 @@ impl Studio {
                                     self.extensions.clear_pending();
                                     self.settings.keyboard = Default::default();
                                 }
+                                if self.desktop.workspace != d.workspace {
+                                    self.detached.restore_layout();
+                                }
                                 self.desktop = d.clone();
                                 self.saved = Some(d);
                             }
@@ -617,9 +620,6 @@ impl Studio {
         patchbay::publish_inputs(ui.ctx(), &doc, &self.settings.plugins);
         self.observe_messages(&doc);
         let main_origin = Origin::capture(ui.ctx());
-        let mut action_origin = main_origin;
-        let mut extension_origin = main_origin;
-        self.views.clear();
         self.canvas.can_paste_notes = self.note_clipboard.is_some();
         self.settings.plugins.parameters.sync(&doc);
         self.curves.refresh(&doc, &self.state);
@@ -663,20 +663,19 @@ impl Studio {
             && r.clicked()
         {
             self.focus = Some(*p);
-        } else if !previewing
-            && let Some(point) = ui.input(|i| {
-                i.pointer
-                    .any_pressed()
-                    .then(|| i.pointer.interact_pos())
-                    .flatten()
-            })
-            && let Some((panel, _)) = jobs.iter().find(|(_, r)| r.contains(point))
-        {
-            self.focus = Some(*panel);
         }
-        let focus = self
+        let floating = self.detached.begin(
+            ui,
+            &self.desktop.workspace.windows,
+            &jobs,
+            &mut self.focus,
+            previewing,
+        );
+        let main_panel = self
             .focus
-            .filter(|p| previewing || jobs.iter().any(|(panel, _)| panel == p))
+            .filter(|p| {
+                floating.is_none() && (previewing || jobs.iter().any(|(panel, _)| panel == p))
+            })
             .or_else(|| {
                 jobs.iter()
                     .find(|(p, _)| *p == Panel::Arrangement)
@@ -684,7 +683,35 @@ impl Studio {
             })
             .or_else(|| jobs.first().map(|j| j.0))
             .unwrap_or(Panel::Arrangement);
-        let shortcut = self.shortcut(ui.ctx(), &doc, focus, "main");
+        // Resolve shortcuts, press time and mouse bindings once before any panel
+        // consumes input. Each panel still sees its own logical view while drawing.
+        let floating_name = floating.map(detached::name);
+        let owner = floating_name.as_deref().unwrap_or("main");
+        if let Some(previous) = self
+            .views
+            .iter()
+            .find(|v| v["windowFocus"] == true)
+            .and_then(|v| v["window"].as_str())
+            .filter(|s| *s != owner)
+        {
+            self.extensions.blur(previous);
+        }
+        self.views.clear();
+        let shortcut = self.shortcut(ui.ctx(), &doc, floating.unwrap_or(main_panel), owner);
+        let mut floating_view = None;
+        if floating.is_some() {
+            floating_view = self.views.pop();
+            self.background_view(ui.ctx(), &doc, main_panel, "main");
+        }
+        // A layout selection in the header can change the workspace mid-pass.
+        // Never paint a panel again if its docked body is already scheduled.
+        let windows: Vec<_> = self
+            .desktop
+            .workspace
+            .windows
+            .iter()
+            .map(|w| w.panel)
+            .collect();
         if let Some((p, r)) = self.dock.tab.take() {
             let keys = self.extensions.hints.panel(p);
             if !keys.is_empty() {
@@ -734,215 +761,70 @@ impl Studio {
         if let Some(scratch) = &mut self.dock_preferences {
             std::mem::swap(&mut self.desktop, scratch.as_mut());
         }
+        self.stamp_pending(ui.ctx(), "main");
+        self.dock.overlay(ui, &t);
+        for panel in windows {
+            let Some(index) = self
+                .desktop
+                .workspace
+                .windows
+                .iter()
+                .position(|w| w.panel == panel)
+            else {
+                self.dock.cancel_window_drag(ui.ctx(), panel);
+                continue;
+            };
+            let window = detached::name(panel);
+            if let Some(view) = floating_view.take_if(|_| floating == Some(panel)) {
+                self.views.push(view);
+            } else {
+                self.background_view(ui.ctx(), &doc, panel, &window);
+            }
+            if let Some(cmd) = self.floating_panel(
+                ui.ctx(),
+                work,
+                index,
+                preview_window == Some(panel),
+                &doc,
+                &mut action,
+            ) {
+                source_panel = Some(panel);
+                out = Some((cmd, main_origin));
+            }
+            self.stamp_pending(ui.ctx(), &window);
+        }
+        self.detached.snapshot(&mut self.desktop.workspace.windows);
         if let Some(cmd) = plugins::placement::dialog(ui.ctx(), &doc, zh) {
             out = Some((cmd, main_origin));
         }
-        self.stamp_pending(ui.ctx(), "main");
-        self.dock.overlay(ui, &t);
-        let main_hints = std::mem::take(&mut self.extensions.hints);
-        self.detached.retain(&self.desktop.workspace.windows);
-        // Immediate children paint with the main window. When it is throttled,
-        // one visible child can drive the refresh for the whole studio.
-        let mut needs_timer = ui.input(|i| i.viewport().visible() == Some(false));
-        for window in self.desktop.workspace.windows.clone() {
-            let p = window.panel;
-            let window_theme = self.desktop.theme.for_panel(p);
-            let level = if window.pinned {
-                WindowLevel::AlwaysOnTop
-            } else {
-                WindowLevel::Normal
-            };
-            let build = icon::viewport()
-                .with_title(format!("Velto  /  {}", p.title(zh, &self.desktop.panels)))
-                .with_min_inner_size([245., if p == Panel::Transport { 86. } else { 168. }])
-                .with_window_level(level);
-            let build = self.detached.prepare(ui.ctx(), &window, build);
-            let mut dock_drop = None;
-            ui.ctx()
-                .show_viewport_immediate(p.viewport(), build, |child, class| {
-                    let window = format!("detached:{}", p.id());
-                    let origin = Origin::capture(child.ctx());
-                    if class != ViewportClass::EmbeddedWindow {
-                        if child.ctx().input(|i| i.viewport().close_requested()) {
-                            self.dock.op = Some(Op::Return(p));
-                        } else if let Some(w) = self
-                            .desktop
-                            .workspace
-                            .windows
-                            .iter_mut()
-                            .find(|w| w.panel == p)
-                        {
-                            self.detached.update(w, child.ctx());
-                        }
-                        if let Some(a) = self.shortcut(child.ctx(), &doc, p, &window) {
-                            action_origin = origin;
-                            action = Some(a);
-                        }
-                    }
-                    CentralPanel::default()
-                        .frame(Frame::new().fill(window_theme.bg))
-                        .show(child, |ui| {
-                            window_theme.apply_style(ui.style_mut());
-                            ui.horizontal_wrapped(|ui| {
-                                if class != ViewportClass::EmbeddedWindow
-                                    && let Some(view) = self.views.last()
-                                {
-                                    self.extensions.keyboard.status(
-                                        ui,
-                                        &self.desktop,
-                                        view,
-                                        zh,
-                                        &self.extensions.hints,
-                                    );
-                                }
-                                if ui.input(|i| i.focused)
-                                    && let Some(label) = self.extensions.pending_label(&window, zh)
-                                {
-                                    ui.label(label);
-                                }
-                                let handle = ui.add(
-                                    widgets::Control::new(&window_theme, &tr(zh, "Dock"))
-                                        .draggable(),
-                                );
-                                if handle.clicked() {
-                                    self.dock.op = Some(Op::Return(p));
-                                }
-                                if layout::dragging_tab(&handle) {
-                                    let point = ui.input(|i| {
-                                        let screen = i.viewport().inner_rect?.min
-                                            + i.pointer.interact_pos()?.to_vec2();
-                                        Some(
-                                            (screen
-                                                - i.raw
-                                                    .viewports
-                                                    .get(&ViewportId::ROOT)?
-                                                    .inner_rect?
-                                                    .min)
-                                                .to_pos2(),
-                                        )
-                                    });
-                                    dock_drop = Some((point, handle.drag_stopped()));
-                                }
-                                widgets::menu(
-                                    ui,
-                                    widgets::Control::new(&window_theme, &tr(zh, "Layout"))
-                                        .quiet()
-                                        .icon(widgets::Icon::More),
-                                    |ui| {
-                                        for (side, label) in [
-                                            (Side::Left, "Left"),
-                                            (Side::Right, "Right"),
-                                            (Side::Above, "Top"),
-                                            (Side::Below, "Bottom"),
-                                            (Side::Center, "As tab"),
-                                        ] {
-                                            if ui.button(tr(zh, label)).clicked() {
-                                                self.dock.op = Some(Op::Move(
-                                                    p,
-                                                    if side == Side::Center {
-                                                        Some(if p == Panel::Piano {
-                                                            Panel::Arrangement
-                                                        } else {
-                                                            Panel::Piano
-                                                        })
-                                                    } else {
-                                                        None
-                                                    },
-                                                    side,
-                                                ));
-                                                ui.close();
-                                            }
-                                        }
-                                    },
-                                );
-                                if let Some(w) = self
-                                    .desktop
-                                    .workspace
-                                    .windows
-                                    .iter_mut()
-                                    .find(|w| w.panel == p)
-                                    && ui
-                                        .add(
-                                            widgets::Control::new(
-                                                &window_theme,
-                                                &tr(zh, "Always on top"),
-                                            )
-                                            .selected(w.pinned)
-                                            .quiet(),
-                                        )
-                                        .clicked()
-                                {
-                                    w.pinned = !w.pinned;
-                                    ui.ctx().send_viewport_cmd(ViewportCommand::WindowLevel(
-                                        if w.pinned {
-                                            WindowLevel::AlwaysOnTop
-                                        } else {
-                                            WindowLevel::Normal
-                                        },
-                                    ));
-                                }
-                            });
-                            ui.separator();
-                            let before = action;
-                            if preview_window == Some(p) {
-                                ui.label(tr(zh, "Previewing in main window"));
-                            } else if let Some(cmd) = self.panel(ui, p, &doc, &mut action) {
-                                source_panel = Some(p);
-                                out = Some((cmd, origin));
-                            }
-                            if before != action {
-                                action_origin = origin;
-                            }
-                        });
-                    if class != ViewportClass::EmbeddedWindow {
-                        if let Some(cmd) = plugins::placement::dialog(child.ctx(), &doc, zh) {
-                            out = Some((cmd, origin));
-                        }
-                        self.notifications.paint(
-                            child.ctx(),
-                            origin,
-                            &window_theme,
-                            self.desktop.notification_seconds,
-                            self.desktop.theme.cursor.clearance(),
-                        );
-                        cursor::finish(child.ctx(), &self.desktop.theme.cursor);
-                    }
-                    self.stamp_pending(child.ctx(), &window);
-                    if let Some(cmd) = &self.extensions.pending
-                        && cmd["window"] == window
-                    {
-                        extension_origin = origin;
-                    }
-                    if needs_timer
-                        && class == ViewportClass::Immediate
-                        && child.input(|i| i.viewport().visible() != Some(false))
-                    {
-                        needs_timer = false;
-                        child.ctx().request_repaint_after(Duration::from_millis(
-                            if self.state.playing { 20 } else { 80 },
-                        ));
-                    }
-                });
-            if let Some((pos, released)) = dock_drop {
-                self.dock.drop_at(ui, &t, p, pos, released, false);
-            } else {
-                self.dock.cancel_window_drag(ui.ctx(), p);
-            }
-        }
-        self.extensions.hints = main_hints;
         // Only panel responses and the shared placement dialog have run so far.
         self.plugin_launches
             .panel_request(source_panel, out.as_ref().map(|(cmd, _)| cmd));
         if let Some(op) = self.dock.op.take() {
-            if let Op::Show(p) | Op::Return(p) | Op::Move(p, _, _) | Op::Maximize(p) = &op {
-                self.focus = Some(*p);
+            if let Op::Hide(p) = op
+                && self.desktop.workspace.windows.iter().any(|w| w.panel == p)
+            {
+                self.desktop.workspace.toggle(p);
+                if self.focus == Some(p) {
+                    self.focus = None;
+                }
+            } else {
+                if let Op::Show(p)
+                | Op::Detach(p)
+                | Op::Return(p)
+                | Op::Move(p, _, _)
+                | Op::Maximize(p) = op
+                {
+                    self.focus = Some(p);
+                }
+                self.desktop.workspace.apply(op);
             }
-            self.desktop.workspace.apply(op);
+            ui.ctx().request_repaint();
         }
         if let Some(a) = action
             && let Some(cmd) = self.execute(a, &doc, ui.ctx())
         {
-            out = Some((cmd, action_origin));
+            out = Some((cmd, main_origin));
         }
         if let Some(cmd) = self.file_dialog(ui.ctx(), &doc) {
             out = Some((cmd, main_origin));
@@ -964,7 +846,7 @@ impl Studio {
         }
         self.stamp_pending(ui.ctx(), "main");
         if let Some(run) = self.extension_request() {
-            out = Some((run, extension_origin));
+            out = Some((run, main_origin));
         }
         let piano = self.canvas.piano_input.take().filter(|_| {
             self.offline.is_none()

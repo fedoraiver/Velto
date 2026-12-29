@@ -184,11 +184,15 @@ impl Editor {
                 .add_enabled(enabled, Checkbox::new(&mut visible, t("Visible")))
                 .changed()
             {
-                d.workspace.apply(if visible {
-                    Op::Show(panel)
+                if d.workspace.windows.iter().any(|w| w.panel == panel) {
+                    d.workspace.toggle(panel);
                 } else {
-                    Op::Hide(panel)
-                });
+                    d.workspace.apply(if visible {
+                        Op::Show(panel)
+                    } else {
+                        Op::Hide(panel)
+                    });
+                }
             }
             let detached = d.workspace.windows.iter().any(|w| w.panel == panel);
             if ui
