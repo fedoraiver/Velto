@@ -238,7 +238,7 @@ pub enum Command {
     )]
     EditRouting(RoutingEdit),
     #[schemars(
-        description = "Add, relink or delete a project media reference by ID without touching the file. Add and relink require a local path (relative to the project or absolute). An optional positive duration_seconds bounds every placement. Relink keeps the previous bound when omitted. Delete requires an unused ID."
+        description = "Add, relink or delete a media reference by ID. A direct add or relink can copy an authorized external WAV or AIFF into the package, prepare it and save pending edits. A transaction may reference only known package members. Relink preserves omitted bounds. Delete requires an unused ID."
     )]
     EditMedia(MediaEdit),
     #[schemars(
@@ -872,7 +872,19 @@ pub struct RoutingEdit {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct MediaPlacement {
+    pub track: String,
+    #[schemars(description = "Start beat, measured from zero.")]
+    pub start: f64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct MediaEdit {
+    #[schemars(
+        description = "Only on direct add of an external file. Place the imported source from the beginning, trimmed to the project end, in the same undo step."
+    )]
+    pub placement: Option<MediaPlacement>,
     pub revision: u64,
     pub action: MediaAction,
     pub id: String,

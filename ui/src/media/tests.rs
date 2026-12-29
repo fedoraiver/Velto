@@ -508,13 +508,11 @@ fn browser_links_and_places_once_and_rejects_stale_checks() {
     });
     output.textures_delta.clear();
     assert!(browser.request(p, &status).is_none());
-    browser.path = "new.mock".into();
+    browser.path = "new.wav".into();
     assert_eq!(
         browser.request(p, &status).unwrap(),
-        json!({"op":"transaction","revision":8,"edits":[
-            {"op":"edit_media","action":"add","id":"media8","path":"new.mock"},
-            {"op":"edit_clip","action":"add","track":"keys","start":3.,"media_id":"media8"}
-        ]})
+        json!({"op":"edit_media","action":"add","id":"media8","path":"new.wav",
+            "revision":8,"placement":{"track":"keys","start":3.}})
     );
     browser.receive(&json!({"revision":8,"items":[{"id":"media1","state":"missing"}]}));
     browser.receive(&json!({"revision":7,"items":[{"id":"media1","state":"available"}]}));
@@ -523,21 +521,18 @@ fn browser_links_and_places_once_and_rejects_stale_checks() {
     assert_eq!(browser.request(p, &status).unwrap()["media_id"], "media1");
     browser.source = None;
     browser.revision = Some(10);
-    assert_eq!(
-        browser.request(p, &status).unwrap()["edits"][0]["id"],
-        "media10"
-    );
+    assert_eq!(browser.request(p, &status).unwrap()["id"], "media10");
     browser.bound = Bound::Frames(480000, 48000);
     let request = browser.request(p, &status).unwrap();
     assert_eq!(
-        request["edits"][0],
-        json!({"op":"edit_media","action":"add",
-        "id":"media10","path":"new.mock","frames":480000,"sample_rate":48000})
+        request,
+        json!({"op":"edit_media","action":"add","revision":10,"placement":{"track":"keys","start":3.},
+        "id":"media10","path":"new.wav","frames":480000,"sample_rate":48000})
     );
     browser.bound = Bound::Seconds(100.);
     let request = browser.request(p, &status).unwrap();
-    assert_eq!(request["edits"][0]["duration_seconds"], 100.);
-    assert_eq!(request["edits"][1]["duration_seconds"], 14.5);
+    assert_eq!(request["duration_seconds"], 100.);
+    assert_eq!(request["placement"], json!({"track":"keys","start":3.}));
 }
 
 #[test]

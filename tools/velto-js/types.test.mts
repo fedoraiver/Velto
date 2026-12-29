@@ -355,7 +355,8 @@ async function checkMedia(client: VeltoClient) {
   await client.setParameter(revision, `clip:${clip.uid}:envelope`, [{ id: "start", seconds: 0, gain_db: -3 }]);
   const points = await client.query("automation", { filter: { clip: clip.uid, parameter: "gain_db" } });
   points.items.filter(p => p.beat === null && p.seconds !== undefined);
-  await client.editMedia(revision, { action: "add", id: "new", path: "take.mock", sample_rate: 48000, frames: 96000 });
+  await client.editMedia(revision, { action: "add", id: "new", path: "take.wav", sample_rate: 48000, frames: 96000 });
+  await client.editMedia(revision, { action: "add", id: "placed", path: "take.wav", placement: { track: "keys", start: 4 } });
   const queued = await client.consolidate(revision, {
     clips: ["keys:take"], start: 0, end: 4, path: "joined.wav", sample_rate: 48000,
   });

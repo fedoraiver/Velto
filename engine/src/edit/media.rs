@@ -31,6 +31,9 @@ fn replace(text: &mut Text, source: &Source, path: Option<&str>, bound: Option<S
 
 pub fn media(project: &Project, source: &str, e: MediaEdit) -> Result<Edit, String> {
     use MediaAction::*;
+    if e.placement.is_some() {
+        return Err("Placement requires a direct external media import.".into());
+    }
     let mut text = Text::new(source, project);
     let previous = project.media.iter().find(|m| m.id == e.id);
     if !crate::format::identifier(&e.id) {

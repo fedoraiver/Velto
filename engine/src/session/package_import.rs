@@ -75,6 +75,17 @@ impl Session {
 
         let revision = e.revision;
         self.check(revision)?;
+        if let Some(place) = &e.placement {
+            let project = self.project()?;
+            if e.action != MediaAction::Add
+                || !(0.0..project.beats()).contains(&place.start)
+                || !project.tracks.iter().any(|t| t.id == place.track)
+            {
+                return Err(invalid(
+                    "Expected an external media add at a valid track and beat.",
+                ));
+            }
+        }
         // Loading the copy has the same restrictions as explicit preparation.
         self.check_realtime_command(&Command::PrepareMedia {
             revision,
@@ -113,10 +124,26 @@ impl Session {
             .map_err(|error| invalid(error.to_string()))?;
         drop(preview);
 
+        let bound = source.duration_seconds;
         let output = self.prepare_import(name, source, &extension)?;
+        let mut edits = vec![request];
+        if let Some(place) = e.placement {
+            let project = self.project()?;
+            let remaining = project.seconds_at(project.beats()) - project.seconds_at(place.start);
+            let length = output
+                .loaded
+                .native
+                .duration_seconds
+                .ok_or_else(|| invalid("Missing imported media duration."))?;
+            let duration = length.min(bound.unwrap_or(length)).min(remaining);
+            edits.push(json!({
+                "op":"edit_clip", "action":"add", "track":place.track, "start":place.start,
+                "media_id":e.id, "duration_seconds":duration,
+            }));
+        }
         self.transaction_with_publication(
             revision,
-            vec![request],
+            edits,
             false,
             Some(Publication::Embedded {
                 media_id: &e.id,

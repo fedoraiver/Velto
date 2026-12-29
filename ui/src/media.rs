@@ -102,19 +102,17 @@ impl Browser {
             .map(|i| format!("media{i}"))
             .find(|id| !ids.contains(id))?;
         let mut add = json!({"op":"edit_media","action":"add","id":id,"path":self.path});
-        let duration = match self.bound {
-            Bound::Unknown => None,
-            Bound::Seconds(n) => {
-                add["duration_seconds"] = json!(n);
-                Some(n)
-            }
+        match self.bound {
+            Bound::Unknown => {}
+            Bound::Seconds(n) => add["duration_seconds"] = json!(n),
             Bound::Frames(count, rate) => {
                 add["frames"] = json!(count);
                 add["sample_rate"] = json!(rate);
-                Some(count as f64 / f64::from(rate))
             }
-        };
-        Some(json!({"op":"transaction","revision":revision,"edits":[add,place(&id,duration)]}))
+        }
+        add["revision"] = json!(revision);
+        add["placement"] = json!({"track":track,"start":status.beat});
+        Some(add)
     }
 
     fn label(&self, zh: bool, id: &str) -> String {

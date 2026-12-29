@@ -138,6 +138,44 @@ fn package_import_and_relink_retain_both_copies_and_declared_bounds() {
 }
 
 #[test]
+fn package_import_at_playhead_commits_one_undo_and_trims_to_the_end() {
+    let (dir, mut s) = fixture("copy");
+    s.allow_media_dirs(vec![dir.path().join("takes")]).unwrap();
+    let mut edit = add("takes/one.WAV");
+    edit["placement"] = json!({"track":"t","start":31.5});
+    let before = s.doc.source.clone();
+    let revision = s.doc.revision;
+    assert!(s.transaction(revision, vec![edit.clone()], false).is_err());
+    assert_eq!(s.doc.source, before);
+    let mut invalid = edit.clone();
+    invalid["placement"]["track"] = json!("missing");
+    assert!(run(&mut s, invalid).is_err());
+    assert!(s.undo.is_empty());
+    assert_eq!(s.workspace.as_ref().unwrap().freeze_paths().count(), 0);
+    run(&mut s, edit).unwrap();
+    assert_eq!(s.doc.revision, revision + 1);
+    assert_eq!(s.undo.len(), 1);
+    assert!(s.media.prepared("vox") && !s.package_dirty);
+    let region = s.project().unwrap().tracks[0].clips[0]
+        .media
+        .as_ref()
+        .unwrap();
+    assert_eq!(region.source, "vox");
+    assert_eq!(region.duration_seconds, 0.25);
+    let package = s.output_base().to_owned();
+    run(&mut s, json!({"op":"undo"})).unwrap();
+    assert_eq!(s.doc.source, before);
+    assert!(!s.media.prepared("vox"));
+    run(&mut s, json!({"op":"redo"})).unwrap();
+    assert!(s.media.prepared("vox"));
+    run(&mut s, json!({"op":"save_package"})).unwrap();
+    drop(s);
+    fs::remove_file(dir.path().join("takes/one.WAV")).unwrap();
+    let s = open(&package);
+    assert!(s.media.prepared("vox"));
+}
+
+#[test]
 fn package_import_requires_startup_access_and_a_standalone_edit() {
     let (dir, mut s) = fixture("copy");
     let before = fs::read(s.output_base()).unwrap();

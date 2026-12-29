@@ -1377,7 +1377,9 @@ export interface VeltoClient {
   relinkMediaLink(revision: number, path: string, source: string): Promise<{
     revision: number; file: CollectionFile;
   }>;
-  editMedia(revision: number, options: MediaEdit): Promise<Session>;
+  editMedia(revision: number, options: MediaEdit | (MediaEdit & {
+    action: "add"; placement: { track: string; start: number };
+  })): Promise<Session>;
   consolidate(revision: number, options: ConsolidateOptions): Promise<Session & { jobs: [number] }>;
   /** The engine saves the generated media inside the current package. */
   freezeTrack(revision: number, options: {
