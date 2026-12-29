@@ -12,7 +12,7 @@ pub struct EditorSurface {
     pub width: u32,
     pub height: u32,
     pub visible: bool,
-    /// Desktop pixels per logical point. The rectangle is already scaled.
+    /// Wrapper zoom factor. The rectangle already includes desktop DPI scaling.
     pub scale: f32,
 }
 

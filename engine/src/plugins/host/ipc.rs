@@ -38,8 +38,6 @@ struct Token {
 enum Call {
     Start {
         initial: Vec<Option<Checkpoint>>,
-        // An older sender omits this field. Report the mismatch before mapping.
-        #[serde(default)]
         mapping_bytes: u32,
         rate: u32,
         offline: bool,
