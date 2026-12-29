@@ -14,7 +14,10 @@ fn open(path: &Path, settings: &str) -> Session {
         path,
         lease,
         None,
-        Some(("test".into(), "private".into())),
+        Some((
+            format!("s_{:032x}", rand::random::<u128>()),
+            "private".into(),
+        )),
         54001,
     );
     session
@@ -80,6 +83,47 @@ fn credential_is_issued_once_and_never_stored_or_echoed() {
             .credential
             .is_none()
     );
+}
+
+#[test]
+fn a_new_session_restores_same_name_grants_only_by_credential() {
+    let (_dir, path, session) = fixture();
+    session.actor_desktop().unwrap();
+    let first = session.actor_login("Composer", None, false).unwrap();
+    let second = session.actor_login("Composer", None, false).unwrap();
+    let grants = [
+        (&first, "editor", "a", "edit"),
+        (&second, "contributor", "b", "propose"),
+    ];
+    for (actor, role, track, capability) in grants {
+        session
+            .actor_save(
+                &actor.actor_id,
+                role,
+                &[track.into()],
+                Some(&[capability.into()]),
+            )
+            .unwrap();
+    }
+    drop(session);
+
+    let reopened = open(&path, "settings.json");
+    let newcomer = reopened.actor_login(" Composer ", None, false).unwrap();
+    assert_eq!(newcomer.role, "viewer");
+    assert!(newcomer.tracks.is_empty());
+    assert!(newcomer.capabilities.is_none());
+    assert!(newcomer.credential.is_some());
+    for (actor, role, track, capability) in grants.into_iter().rev() {
+        assert_ne!(newcomer.actor_id, actor.actor_id);
+        let restored = reopened
+            .actor_login("Composer", actor.credential.as_deref(), false)
+            .unwrap();
+        assert_eq!(restored.actor_id, actor.actor_id);
+        assert_eq!(restored.role, role);
+        assert_eq!(restored.tracks, [track]);
+        assert_eq!(restored.capabilities, Some(vec![capability.to_owned()]));
+        assert!(restored.credential.is_none());
+    }
 }
 
 #[test]
