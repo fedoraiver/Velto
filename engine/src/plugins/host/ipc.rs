@@ -479,6 +479,9 @@ impl Worker {
         if self.offline || !self.ready_to_capture()? {
             return Err("VST3 mapping unavailable during a pending gesture".into());
         }
+        if request.window.is_some() && self.approved_views.get(request.index) != Some(&true) {
+            return Err("An approved open editor is required".into());
+        }
         self.send(Call::Mapped(request), DEADLINE)?;
         let mut reply = self.receive()?;
         let result = reply

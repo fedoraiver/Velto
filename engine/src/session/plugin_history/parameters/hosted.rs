@@ -7,7 +7,11 @@ use super::{
     denied, invalid, json,
     registry::{Match, data, digest, name, registry},
 };
-use crate::{model::plugins::PluginFormat, plugin_state::Index, plugins::host::MappingTarget};
+use crate::{
+    model::plugins::PluginFormat,
+    plugin_state::Index,
+    plugins::host::{MappingTarget, WindowField},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -34,6 +38,15 @@ fn param_id(field: &Definition) -> u32 {
     field.source.as_u64().expect("validated ParamID") as u32
 }
 
+fn window_field(field: &Definition) -> Option<WindowField> {
+    let f = WindowField {
+        id: field.source.as_str()?.to_owned(),
+        min: field.min?,
+        max: field.max?,
+    };
+    f.valid().then_some(f)
+}
+
 fn bounds(field: &Definition) -> (f64, f64) {
     (field.min.unwrap(), field.max.unwrap())
 }
@@ -53,6 +66,7 @@ impl Session {
         root: PathBuf,
         path: &Path,
         pin: &str,
+        allow_access: bool,
     ) -> Result<(), String> {
         let bytes = data(path)?;
         if digest(&bytes) != pin {
@@ -71,9 +85,14 @@ impl Session {
             .filter(|_| self.doc.error.is_none())
             .and_then(|p| p.plugin_devices().find(|(_, _, _, d)| d.instance_id == *id))
             .ok_or(BAD)?;
+        let required: &[&str] = if allow_access {
+            &["plugins.load", "windows.control"]
+        } else {
+            &["plugins.load"]
+        };
         if plan.version != 1
             || plan.module_id.trim().is_empty()
-            || m.permissions != ["plugins.load"]
+            || m.permissions != required
             || device.format != PluginFormat::Vst3
             || device.class_id != m.class_id
             || device.fingerprint.as_ref() != Some(&plan.fingerprint)
@@ -90,15 +109,29 @@ impl Session {
         let mut ids = BTreeSet::new();
         let mut keys = BTreeSet::new();
         let mut fields = vec![];
+        let mut window = false;
         for p in &m.parameters {
             let f: Definition = serde_json::from_value(p.clone()).map_err(|_| BAD)?;
             let (Some(min), Some(max)) = (f.min, f.max) else {
                 return Err(BAD.into());
             };
-            if f.provider != Provider::Vst3
-                || f.kind != Kind::Scalar
-                || !f.source.as_u64().is_some_and(|n| n < u32::MAX as u64)
-                || !ids.insert(param_id(&f))
+            match f.provider {
+                Provider::Vst3
+                    if f.source.as_u64().is_some_and(|n| n < u32::MAX as u64)
+                        && ids.insert(param_id(&f)) => {}
+                Provider::Window
+                    if allow_access
+                        && !window
+                        && !f.writable
+                        && !f.automatable
+                        && !f.realtime
+                        && window_field(&f).is_some() =>
+                {
+                    window = true
+                }
+                _ => return Err(BAD.into()),
+            }
+            if f.kind != Kind::Scalar
                 || !name(&f.key)
                 || !keys.insert(f.key.clone())
                 || !f.readable
@@ -109,6 +142,9 @@ impl Session {
                 return Err(BAD.into());
             }
             fields.push(f);
+        }
+        if window != allow_access {
+            return Err(BAD.into());
         }
         self.plugins
             .hosted
@@ -131,7 +167,11 @@ impl Session {
                 self.project()?,
                 states,
                 &self.discovery,
-                grant.fields.iter().map(param_id),
+                grant
+                    .fields
+                    .iter()
+                    .filter(|f| f.provider == Provider::Vst3)
+                    .map(param_id),
             )
             .ok_or_else(denied)?;
         if self.doc.error.is_some()
@@ -158,7 +198,11 @@ impl Session {
                 version: m.adapter_version.clone(),
                 sha256: m.sha256.clone(),
             }),
-            editor_generation: None,
+            editor_generation: grant
+                .fields
+                .iter()
+                .any(|f| f.provider == Provider::Window)
+                .then_some(target.generation),
             fallback: None,
             fields: grant.fields.clone(),
         };
@@ -170,42 +214,69 @@ impl Session {
         Ok((target, binding))
     }
 
-    pub(super) fn mapped_rows(&mut self, instance: &str, key: Option<&str>) -> Outcome<Vec<Value>> {
+    pub(super) fn mapped_rows(
+        &mut self,
+        instance: &str,
+        key: Option<&str>,
+        allow_window: bool,
+    ) -> Outcome<Vec<Value>> {
         self.check_plugin_revision(self.doc.revision)?;
         let (target, binding) = self.host_binding(instance, &self.plugins.index)?;
         let fields = match key {
             Some(key) => std::slice::from_ref(binding.field(key).map_err(|_| denied())?),
             None => &binding.fields[..],
         };
-        let points = fields.iter().map(|f| (param_id(f), None)).collect();
-        let (values, _) = self
-            .hosts
-            .mapped_parameters(&target, points)
-            .map_err(invalid)?;
+        let mut rows = Vec::new();
+        if allow_window && let Some(field) = fields.iter().find(|f| f.provider == Provider::Window)
+        {
+            let request = window_field(field).ok_or_else(denied)?;
+            match self.hosts.read_window_field(&target, request) {
+                Ok(value) => {
+                    let value = ParameterValue::Number(value);
+                    if !field.accepts(&value) {
+                        return Err(invalid("Invalid editor readback."));
+                    }
+                    let mut row = binding.describe(None, instance, field, value);
+                    row["generation"] = json!(target.generation);
+                    row["value_source"] = json!("editor_range");
+                    rows.push(row);
+                }
+                Err(e) if key.is_some() => return Err(invalid(e)),
+                // A closed or inaccessible editor must not hide standard parameters.
+                Err(_) => {}
+            }
+        }
+        let native = fields.iter().filter(|f| f.provider == Provider::Vst3);
+        let points: Vec<_> = native.clone().map(|f| (param_id(f), None)).collect();
+        let values = if points.is_empty() {
+            Vec::new()
+        } else {
+            self.hosts
+                .mapped_parameters(&target, points)
+                .map_err(invalid)?
+                .0
+        };
         if self.host_binding(instance, &self.plugins.index)?.0 != target {
             return Err(denied());
         }
         self.verify_source()?;
-        fields
-            .iter()
-            .zip(values)
-            .map(|(field, value)| {
-                let (min, max) = bounds(field);
-                let mapped = ParameterValue::Number(if value == 1. {
-                    max
-                } else {
-                    value.mul_add(max - min, min)
-                });
-                if !field.accepts(&mapped) {
-                    return Err(invalid("Invalid mapped VST3 readback."));
-                }
-                let mut row = binding.describe(None, instance, field, mapped);
-                row["generation"] = json!(target.generation);
-                row["value_source"] = json!("host_controller");
-                row["normalized_value"] = json!(value);
-                Ok(row)
-            })
-            .collect()
+        for (field, value) in native.zip(values) {
+            let (min, max) = bounds(field);
+            let mapped = ParameterValue::Number(if value == 1. {
+                max
+            } else {
+                value.mul_add(max - min, min)
+            });
+            if !field.accepts(&mapped) {
+                return Err(invalid("Invalid mapped VST3 readback."));
+            }
+            let mut row = binding.describe(None, instance, field, mapped);
+            row["generation"] = json!(target.generation);
+            row["value_source"] = json!("host_controller");
+            row["normalized_value"] = json!(value);
+            rows.push(row);
+        }
+        Ok(rows)
     }
 
     pub(super) fn stage_host_parameters(

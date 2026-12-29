@@ -214,7 +214,7 @@ $version = '1.2.3'
 
 实际使用时，先在工程副本中检查另行获批的[宿主](plugin-host.zh.md)。将 `list_plugin_hosts` 中同一实例的 `module_id`、`fingerprint`、`instance` 和 `plugin_version` 分别填入上面的四个变量。检查前先编辑复制出的清单，设置唯一的适配器 ID 和版本、确切的 Class ID、支持的工厂版本以及所需的 ParamID、范围和单位。修改已安装的清单时，须递增适配器版本并批准更新。
 
-使用 1 至 64 个各不相同、可读且带数值上下限的 `vst3` 标量控件。宿主要求对应的标准参数连续、可见并支持自动化。要允许写入，将 `writable` 和 `undoable` 都设为 true，只读时都设为 false。只接受 `plugins.load` 权限。此接口不运行 Python 处理器，也不访问私有状态字段、窗口、MIDI、文件或厂商端点。
+使用 `--adapter-host` 时，声明 1 至 64 个各不相同、可读且带数值上下限的 `vst3` 标量控件。宿主要求对应的标准参数连续、可见并支持自动化。要允许写入，将 `writable` 和 `undoable` 都设为 true，只读时都设为 false。只接受 `plugins.load` 权限。此接口不运行 Python 处理器，也不访问私有状态字段、窗口、MIDI、文件或厂商端点。
 
 ```powershell
 $review = python -I -S $tool inspect $manifest | ConvertFrom-Json
@@ -259,3 +259,13 @@ $read = @{address=$row.address} | ConvertTo-Json | & $velto --port $port get_par
 - **身份。** 原样使用返回的地址，例如 `plugin:fx:host.7.trim`。重启后代次会变化。引擎会核对注册记录、模块、指纹、类、工厂版本、实例、状态版本和运行代次。版本缺失、旧桥接库缺少可选导出、注册记录不可用或映射不兼容时，只保留带有 `fallback: adapter_unavailable` 的标准参数行。过期写入不会改用其他地址。禁用或撤销注册即可收回权限。加载有效的外部修改或切换工程时会清除绑定。
 - **数值。** `value_source: host_controller` 表示读取当前控制器，`normalized_value` 表示底层归一化值。映射地址不接受按拍读取、自动化或录制。标准地址 `vst3_42` 保留原有的启动值和曲线语义。无法验证状态历史时，映射控件只读。
 - **历史。** 用 `preview_transaction` 和 `transaction` 在同一修订号下对单个实例最多提交 128 次标量编辑。工作进程核对当前状态后，用获批工厂创建独立实例，在零采样帧的处理调用中应用参数，再验证两条状态流和所有请求值。预览不改变运行实例或工程。提交时将候选状态恢复到运行设备，在替换工程文件前核对控制器读回值。一批生效的修改只增加一步撤销。恢复或最终读回失败时，引擎会停用该组工作进程，保留原工程和历史。若插件拒绝零采样帧调用、对参数取整或无法稳定还原状态，写入可能被拒绝。真实插件兼容性尚未验证。
+
+### 读取一个已授权的 Windows 编辑器控件
+
+若 VST3 控件提供稳定的 Windows UI 自动化 ID 和数值范围，可参考[无障碍示例](../examples/adapters/host-access.json)。将 `source` 设为完整 ID，将 `min` 和 `max` 设为控件原生范围的上下限。示例使用虚构的插件，以 dB 读取 `OutputTrim`，同时保留独立的标准 Mix 映射。
+
+1. 在单独的存储目录中按上述步骤检查和匹配这份清单。注册时同时授予 `--allow plugins.load` 和 `--allow windows.control`。检查完整匹配结果，包括锁定的模块和二进制指纹。
+2. 启动时使用 `--adapter-access store match.json sha256`，允许本次引擎会话的本机客户端读取指定字段。宿主和编辑器仍需在本机分别确认。工程、布局和常规的 `--adapter-host` 声明都不能授权此读取。
+3. 打开已获批的编辑器，刷新**参数**或查询实例。把返回的 `editor_range` 行的地址传给 `get_parameter`。脚本需要 `project.read`、`plugins.read` 和 `windows.control`。窗口关闭后该行不可用，重新启动宿主后旧地址失效。
+
+每份声明允许一个 `window` 标量和最多 63 个标准控件。工作进程只检查自己可见的窗口，要求与进程、ID 和 RangeValue 范围匹配的后代控件唯一、已启用、可见且不属于密码输入框。控件缺失、匹配不唯一或桥接库过旧时会省略该字段，直接读取会失败。读取不改变状态或历史，不支持写入、自动化、发送输入或读取其他应用。[Windows UI 自动化读取器](../engine/src/plugins/host/native/accessibility.cpp)在[独立的 COM 线程](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-threading)上运行。目前只验证了模拟控件。

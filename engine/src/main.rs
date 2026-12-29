@@ -185,7 +185,7 @@ fn run() -> Result<(), String> {
     let mut adapter_plans = Vec::new();
     let mut host_adapters = Vec::new();
     let mut midi_ports = vec![];
-    const USAGE: &str = "velto-engine <project.velto> [--desktop] [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--media-dir directory]... [--vst3-dir directory]... [--clap-dir directory]... [--adapter-host store match.json sha256]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256 [--adapter-editor instance]]...\nvelto-engine --list-midi-ports";
+    const USAGE: &str = "velto-engine <project.velto> [--desktop] [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--media-dir directory]... [--vst3-dir directory]... [--clap-dir directory]... [--adapter-host store match.json sha256]... [--adapter-access store match.json sha256]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256 [--adapter-editor instance]]...\nvelto-engine --list-midi-ports";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -200,7 +200,8 @@ fn run() -> Result<(), String> {
                     .ok_or(USAGE)?
             }
             "--actions" => actions = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
-            "--adapter-host" => host_adapters.push((
+            "--adapter-host" | "--adapter-access" => host_adapters.push((
+                arg == "--adapter-access",
                 PathBuf::from(args.next().ok_or(USAGE)?),
                 PathBuf::from(args.next().ok_or(USAGE)?),
                 args.next().ok_or(USAGE)?,
@@ -282,8 +283,8 @@ fn run() -> Result<(), String> {
     for (store, plan, pin, editor) in adapter_plans {
         session.bind_adapter_runtime(store, &plan, &pin, editor.as_deref())?;
     }
-    for (store, path, pin) in host_adapters {
-        session.bind_adapter_host(store, &path, &pin)?;
+    for (access, store, path, pin) in host_adapters {
+        session.bind_adapter_host(store, &path, &pin, access)?;
     }
     if let Some(path) = actions {
         session.trust_actions(path)?;

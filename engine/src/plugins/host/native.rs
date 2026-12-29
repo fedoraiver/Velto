@@ -128,7 +128,8 @@ type Version = unsafe extern "C" fn(Handle, *mut u8, u32) -> i32;
 type Stage =
     unsafe extern "C" fn(Handle, State, State, *const MappedParameter, u32, Handle, Sink) -> i32;
 
-pub(super) struct Bridge(&'static Api, Option<(Version, Stage)>);
+type ReadRange = unsafe extern "C" fn(Handle, *const u16, f64, f64, *mut f64) -> i32;
+pub(super) struct Bridge(&'static Api, Option<(Version, Stage)>, Option<ReadRange>);
 
 impl Bridge {
     pub(super) fn load() -> Result<Self, String> {
@@ -164,7 +165,9 @@ impl Bridge {
                         std::mem::transmute::<_, Stage>(s),
                     )
                 });
-            Ok(Self(&*ptr, mapping))
+            let range = GetProcAddress(dll, c"velto_vst3_read_range_v1".as_ptr().cast())
+                .map(|f| std::mem::transmute::<_, ReadRange>(f));
+            Ok(Self(&*ptr, mapping, range))
         }
     }
     pub(super) fn pump(&self) {
@@ -216,6 +219,7 @@ impl Bridge {
             ptr,
             api: self.0,
             parameters: vec![],
+            range: self.2,
             mapping: self.1.and_then(|(version, stage)| {
                 let mut bytes = [0; 32];
                 // SAFETY: the optional export writes at most the supplied capacity.
@@ -266,9 +270,30 @@ pub(super) struct Instance {
     api: &'static Api,
     parameters: Vec<Param>,
     mapping: Option<(String, Stage)>,
+    range: Option<ReadRange>,
     indices: std::collections::BTreeMap<u32, i32>,
 }
 impl Instance {
+    pub(super) fn window_value(
+        &self,
+        version: &str,
+        field: &super::mapped::WindowField,
+    ) -> Result<f64, String> {
+        let read = self
+            .range
+            .ok_or("The bridge has no accessibility support")?;
+        if self.mapping.as_ref().is_none_or(|m| m.0 != version) {
+            return Err("Unexpected editor version".into());
+        }
+        let name: Vec<u16> = field.id.encode_utf16().chain([0]).collect();
+        let mut value = f64::NAN;
+        // SAFETY: the worker lends a terminated selector and a writable result
+        // until the optional bridge export joins its single COM reader.
+        if unsafe { read(self.ptr, name.as_ptr(), field.min, field.max, &mut value) } != 0 {
+            return Err("Unavailable or ambiguous editor range".into());
+        }
+        Ok(value)
+    }
     pub(super) fn mapped_value(&self, version: &str, id: u32) -> Result<f64, String> {
         let index = *self.indices.get(&id).ok_or("Unknown VST3 ParamID")?;
         let mut p = Parameter {

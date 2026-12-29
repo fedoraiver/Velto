@@ -8,6 +8,10 @@ const TRIM: &str = "plugin:fx:host.7.trim";
 const WET: &str = "plugin:fx:host.7.mix";
 
 fn example() -> (Demo, Value) {
+    example_with(false)
+}
+
+fn example_with(access: bool) -> (Demo, Value) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("project.velto");
     let hash = "a".repeat(64);
@@ -54,16 +58,24 @@ finish",
         store,
         session,
     };
-    let file = "examples/adapters/host-range.json";
+    let file = if access {
+        "examples/adapters/host-access.json"
+    } else {
+        "examples/adapters/host-range.json"
+    };
     let review = demo.tool(&["inspect", file]);
-    demo.tool(&[
+    let mut register = vec![
         "register",
         file,
         "--approve",
         review["sha256"].as_str().unwrap(),
         "--allow",
         "plugins.load",
-    ]);
+    ];
+    if access {
+        register.extend(["--allow", "windows.control"]);
+    }
+    demo.tool(&register);
     let plan = demo.tool(&[
         "match",
         "--instance-id",
@@ -83,6 +95,10 @@ finish",
 }
 
 fn bind(demo: &mut Demo, plan: &Value) -> Result<(), String> {
+    bind_access(demo, plan, false)
+}
+
+fn bind_access(demo: &mut Demo, plan: &Value, access: bool) -> Result<(), String> {
     let path = demo.dir.path().join("match.json");
     let bytes = plan.to_string();
     fs::write(&path, &bytes).unwrap();
@@ -90,6 +106,7 @@ fn bind(demo: &mut Demo, plan: &Value) -> Result<(), String> {
         demo.store.clone(),
         &path,
         &registry::digest(bytes.as_bytes()),
+        access,
     )
 }
 
@@ -109,6 +126,56 @@ fn rows(s: &mut Session) -> Vec<Value> {
         .as_array()
         .unwrap()
         .clone()
+}
+
+#[test]
+fn window_access_is_read_only_scoped_and_independent_from_standard_mappings() {
+    let (mut demo, plan) = example_with(true);
+    assert!(bind(&mut demo, &plan).is_err());
+    let mut tampered = plan.clone();
+    tampered["binding"]["parameters"][0]["source"] = json!("AnotherControl");
+    assert!(bind_access(&mut demo, &tampered, true).is_err());
+    bind_access(&mut demo, &plan, true).unwrap();
+    let store = demo.store.clone();
+    let s = start(&mut demo);
+    let original = s.doc.source.clone();
+    let read = json!({"op":"get_parameter","address":TRIM});
+    assert_eq!(request(s, read.clone())["ok"], false);
+    assert_eq!(get(s, WET), 25.);
+    assert!(s.hosts.editor("fx", 8, "open").is_err());
+    s.hosts.editor("fx", 7, "open").unwrap();
+    let row = ok(s, read.clone());
+    assert_eq!(row["value"], -6.);
+    assert_eq!(row["parameter"]["provider"], "window");
+    assert_eq!(row["parameter"]["value_source"], "editor_range");
+    assert_eq!(row["parameter"]["editor_generation"], 7);
+    assert_eq!(row["parameter"]["writable"], false);
+    assert!(s.check_script_parameter(TRIM).is_err());
+    assert!(s.check_script_parameter(WET).is_ok());
+    assert!(
+        s.plugin_parameters(Some("fx"), false)
+            .unwrap()
+            .iter()
+            .all(|r| r["address"] != TRIM)
+    );
+    assert!(rows(s).iter().any(|r| r["address"] == TRIM));
+    assert_eq!(request(s, set(TRIM, json!(0)))["ok"], false);
+    assert_eq!(
+        request(
+            s,
+            json!({"op":"transaction","edits":[set(WET,json!(75)),set(TRIM,json!(3))]})
+        )["ok"],
+        false
+    );
+    assert_eq!(get(s, WET), 25.);
+    s.hosts.editor("fx", 7, "close").unwrap();
+    assert_eq!(request(s, read.clone())["ok"], false);
+    assert_eq!(get(s, WET), 25.);
+    s.hosts.editor("fx", 7, "open").unwrap();
+    fs::write(store.join(".lock"), "").unwrap();
+    assert_eq!(request(s, read)["ok"], false);
+    assert!(s.undo.is_empty());
+    assert_eq!(s.doc.source, original);
 }
 
 #[test]

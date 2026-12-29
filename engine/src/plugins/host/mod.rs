@@ -11,7 +11,7 @@ use std::{sync::atomic::Ordering, thread::JoinHandle};
 
 mod buses;
 mod mapped;
-pub(crate) use mapped::{MappingTarget, same_normalized};
+pub(crate) use mapped::{MappingTarget, WindowField, same_normalized};
 pub(crate) mod offline;
 mod plan;
 mod recovery;
@@ -439,6 +439,19 @@ impl Hosts {
         self.groups
             .iter()
             .any(|g| g.generation == generation && g.ready() && g.chain.contains(instance))
+    }
+    pub(crate) fn editor_supported(&self, instance: &str, generation: u64) -> Option<bool> {
+        let group = self
+            .groups
+            .iter()
+            .find(|g| g.generation == generation && g.ready())?;
+        let (device, info) = group
+            .chain
+            .devices
+            .iter()
+            .zip(&group.worker.infos)
+            .find(|(d, _)| d.instance == instance)?;
+        Some(device.format == PluginFormat::Vst3 || info.clap_editor)
     }
     pub(crate) fn editor_info(&self, instance: &str, generation: u64) -> Option<bool> {
         let g = self

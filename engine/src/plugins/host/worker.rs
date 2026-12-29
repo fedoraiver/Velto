@@ -74,9 +74,20 @@ impl Binding {
         let index = request.index;
         if self.instance != request.instance
             || self.current != request.before
-            || !(1..=64).contains(&request.points.len())
+            || (request.window.is_none() && !(1..=64).contains(&request.points.len()))
         {
             return Err("Stale or invalid VST3 mapping request".into());
+        }
+        if let Some(field) = request.window {
+            if !field.valid() || !request.points.is_empty() {
+                return Err("Invalid editor control lookup".into());
+            }
+            // UI Automation never enters the processing gate or stages a snapshot.
+            let value = rack.window_value(index, &request.version, &field)?;
+            if !(field.min..=field.max).contains(&value) {
+                return Err("Invalid editor value".into());
+            }
+            return Ok((vec![(0, value)], None));
         }
         let mut values = Vec::new();
         let mut edits = Vec::new();
@@ -363,6 +374,24 @@ impl Rack {
         true
     }
     pub(super) fn pump(&self) {}
+    fn window_value(
+        &self,
+        index: usize,
+        version: &str,
+        field: &super::mapped::WindowField,
+    ) -> Result<f64, String> {
+        let info = &self.0[index].info;
+        if info.editor_open
+            && info.plugin_version.as_deref() == Some(version)
+            && field.id == "OutputTrim"
+            && field.min == -24.
+            && field.max == 24.
+        {
+            Ok(-6.)
+        } else {
+            Err("Unknown fixture control or range".into())
+        }
+    }
     fn mapped_value(&self, index: usize, version: &str, id: u32) -> Result<f64, String> {
         let fixture = &self.0[index];
         if fixture.info.plugin_version.as_deref() != Some(version) || !(42..=43).contains(&id) {

@@ -5,7 +5,25 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct WindowField {
+    pub id: String,
+    pub min: f64,
+    pub max: f64,
+}
+impl WindowField {
+    pub(crate) fn valid(&self) -> bool {
+        !self.id.trim().is_empty()
+            && self.id.len() <= 256
+            && !self.id.chars().any(char::is_control)
+            && self.max > self.min
+            && (self.max - self.min).is_finite()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Request {
+    pub window: Option<WindowField>,
     pub index: usize,
     pub instance: String,
     pub before: Option<StateRef>,
@@ -96,6 +114,57 @@ impl Hosts {
         })
     }
 
+    pub(crate) fn read_window_field(
+        &mut self,
+        target: &MappingTarget,
+        field: WindowField,
+    ) -> Result<f64, String> {
+        let g = self
+            .groups
+            .iter_mut()
+            .find(|g| g.generation == target.generation && g.ready())
+            .ok_or("Stale editor generation")?;
+        let (index, d) = g
+            .chain
+            .devices
+            .iter()
+            .enumerate()
+            .find(|(_, d)| {
+                d.format == PluginFormat::Vst3
+                    && d.instance == target.instance
+                    && d.module_id == target.module
+                    && d.class_id == target.class_id
+                    && d.fingerprint == target.fingerprint
+            })
+            .ok_or("Unexpected editor identity")?;
+        let info = &g.worker.infos[index];
+        if !field.valid()
+            || !info.editor_open
+            || info.plugin_version.as_ref() != Some(&target.version)
+        {
+            return Err("Unavailable editor field".into());
+        }
+        let range = field.min..=field.max;
+        let (values, gesture) = g.worker.mapped(Request {
+            index,
+            instance: d.instance.clone(),
+            before: d.state.clone(),
+            version: target.version.clone(),
+            points: vec![],
+            window: Some(field),
+        })?;
+        match values.as_slice() {
+            [(0, value)]
+                if gesture.is_none()
+                    && range.contains(value)
+                    && g.worker.infos[index].editor_open =>
+            {
+                Ok(*value)
+            }
+            _ => Err("Invalid editor readback".into()),
+        }
+    }
+
     pub(crate) fn mapped_parameters(
         &mut self,
         target: &MappingTarget,
@@ -128,6 +197,7 @@ impl Hosts {
             return Err("Unsupported VST3 parameter mapping".into());
         }
         let (values, candidate) = g.worker.mapped(Request {
+            window: None,
             index,
             instance: device.instance.clone(),
             before: device.state.clone(),

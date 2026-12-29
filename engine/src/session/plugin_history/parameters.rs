@@ -321,7 +321,7 @@ impl Session {
             .cloned()
             .collect();
         for id in ids {
-            match self.mapped_rows(&id, None) {
+            match self.mapped_rows(&id, None, allow_window) {
                 Ok(mapped) => rows.extend(mapped),
                 Err(_) => {
                     for row in rows.iter_mut().filter(|r| r["instance_id"] == id) {
@@ -364,7 +364,15 @@ impl Session {
     pub(in crate::session) fn check_script_parameter(&self, address: &str) -> Outcome<()> {
         let (id, key) = split(address)?;
         if self.plugins.hosted.contains_key(id) {
-            self.host_binding(id, &self.plugins.index)?.1.field(key)?;
+            if self
+                .host_binding(id, &self.plugins.index)?
+                .1
+                .field(key)?
+                .provider
+                == Provider::Window
+            {
+                return Err(denied());
+            }
             return Ok(());
         }
         let (_, binding) = self.parameter_binding(id)?;
@@ -377,7 +385,10 @@ impl Session {
     pub(in crate::session) fn get_plugin_parameter(&mut self, address: &str) -> Outcome<Value> {
         let (id, key) = split(address)?;
         if self.plugins.hosted.contains_key(id) {
-            let row = self.mapped_rows(id, Some(key))?.pop().ok_or_else(denied)?;
+            let row = self
+                .mapped_rows(id, Some(key), true)?
+                .pop()
+                .ok_or_else(denied)?;
             return Ok(
                 json!({"revision":self.doc.revision,"value":row["value"],"beat":null,"parameter":row}),
             );

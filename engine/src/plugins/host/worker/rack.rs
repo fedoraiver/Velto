@@ -176,6 +176,18 @@ impl Rack {
         }
     }
 
+    pub(super) fn window_value(
+        &self,
+        index: usize,
+        version: &str,
+        field: &super::super::mapped::WindowField,
+    ) -> Result<f64, String> {
+        match &self.instances[index] {
+            Instance::Vst3(v) => v.window_value(version, field),
+            _ => Err("Expected a VST3 editor".into()),
+        }
+    }
+
     pub(super) fn mapped_value(&self, index: usize, version: &str, id: u32) -> Result<f64, String> {
         match &self.instances[index] {
             Instance::Vst3(v) => v.mapped_value(version, id),

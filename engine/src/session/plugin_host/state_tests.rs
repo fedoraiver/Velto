@@ -281,7 +281,8 @@ fn clap_capture_uses_one_shared_history_without_editor_or_script_grants() {
     let status = call(&mut s, "mcp", json!({"op":"list_plugin_hosts"}));
     let caps = call(&mut s, "mcp", json!({"op":"list_capabilities"}));
     let formats = &caps["result"]["plugin_hosts"]["formats"];
-    assert_eq!(formats["clap"]["editor"], false);
+    assert_eq!(formats["clap"]["editor"], true);
+    assert_eq!(formats["clap"]["editor_api"], "win32_embedded");
     assert_eq!(formats["clap"]["auxiliary_buses"], 0);
     assert_eq!(formats["vst3"]["requires_bridge"], true);
     let rows = &status["result"]["hosts"][0]["instances"];

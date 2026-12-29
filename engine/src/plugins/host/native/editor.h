@@ -24,6 +24,7 @@ public:
     bool open(Steinberg::Vst::IEditController*);
     void close();
     bool focus();
+    bool readRange(const wchar_t* automationId, double minimum, double maximum, double& value) const;
     void inspect(Status&);
     void bindings(uint64_t, const Shortcut*, uint32_t);
     static void pump(const uint32_t& pendingGestures);

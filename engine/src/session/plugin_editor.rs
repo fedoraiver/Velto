@@ -179,8 +179,15 @@ impl Session {
         generation: u64,
     ) -> Outcome<(Target, bool)> {
         self.check(revision)?;
-        if !self.hosts.contains(instance, generation) {
-            return Err(denied());
+        if !self
+            .hosts
+            .editor_supported(instance, generation)
+            .ok_or_else(denied)?
+        {
+            return Err((
+                "unsupported",
+                "This plug-in has no supported native editor. Use the parameter inspector.".into(),
+            ));
         }
         let (identity, open) =
             target(&self.hosts.list(revision), instance, generation).ok_or_else(denied)?;

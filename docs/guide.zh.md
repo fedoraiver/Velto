@@ -421,6 +421,8 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 
 按[宿主适配器示例](adapters.zh.md)注册自编的范围映射，在启动引擎时传入 `--adapter-host store match.json sha256`。另行批准启动对应的 VST3 实例后，查询 `parameters`，选用 `value_source` 为 `host_controller` 的行。将含当前代次的地址原样传给 `get_parameter` 或 `set_parameter`。映射值使用清单声明的单位。每批修改只涉及一个实例并共用一步撤销。重新启动宿主后请重新查询地址。
 
+若要从单独获批的 Windows VST3 编辑器中读取一个数值字段，请按[无障碍映射](adapters.zh.md)的说明使用 `--adapter-access store match.json sha256`。`editor_range` 行只读。脚本还需要 `windows.control`。
+
 ### 离线插件参数
 
 在已绑定的实例上打开**检查器 → 插件设备 → 参数**。也可以展开已绑定但未放置的状态。拖动或输入数值，选择枚举项，切换开关，或编辑文本和曲线点后选择**应用**。每次改变值的手势只提交一项编辑，并检查修订号。[自建面板](studio.zh.md)可为已放置的设备使用同一组控件。

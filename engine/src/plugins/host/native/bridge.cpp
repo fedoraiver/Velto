@@ -523,6 +523,14 @@ extern "C" __declspec(dllexport) int32_t velto_vst3_version_v1(void* ptr, char* 
     return int32_t(version.size());
 } catch (...) { return -1; }
 
+// The frame handle never crosses the worker boundary.
+extern "C" __declspec(dllexport) int32_t velto_vst3_read_range_v1(
+    void* ptr, const wchar_t* id, double minimum, double maximum, double* value) try {
+    if (!ptr || !id || !value) return -1;
+    auto& d = *static_cast<Device*>(ptr);
+    return d.editor->readRange(id, minimum, maximum, *value) ? 0 : -1;
+} catch (...) { return -1; }
+
 // Use only the approved factory. A zero-sample parameter flush on a private
 // processor leaves the live controller, its queue and the timeline untouched.
 struct MappedParameter {

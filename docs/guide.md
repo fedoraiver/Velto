@@ -421,6 +421,8 @@ Use `brush` to combine a stroke with the input. With `set_link`, two lanes can s
 
 Follow the [host adapter example](adapters.md) to register your range mapping and launch the engine with `--adapter-host store match.json sha256`. Approve the VST3 instance separately, query `parameters` and look for `value_source` equal to `host_controller`. Pass the returned address, including the current generation, to `get_parameter` or `set_parameter`. Values use the units you declared. One changed batch for one instance adds one undo step. Query again after a host restart.
 
+To read one numeric field from a separately approved Windows VST3 editor, use the [accessibility mapping](adapters.md) with `--adapter-access store match.json sha256`. The `editor_range` row is read-only. Scripts also need `windows.control`.
+
 ### Offline plugin parameters
 
 Open **Inspector → Plug-in devices → Parameters** on a bound instance. You can also expand an unplaced bound state. Drag a number or type it, select an enum option, toggle a switch or edit text or curve points and choose **Apply**. Each changed gesture submits one revision-checked edit. A [custom panel](studio.md) can use the same controls on a placed device.
