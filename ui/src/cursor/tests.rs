@@ -155,6 +155,99 @@ fn lane_divider_uses_velocity_during_capture_and_yields_on_release_or_cancel() {
 }
 
 #[test]
+fn music_controls_keep_their_axis_cursor_and_commit_only_on_release() {
+    use crate::music_controls::{Controls, Number, ShapeKind};
+    let (doc, status) = crate::arrangement::tests::document();
+    let theme = Appearance::default();
+    let gain = Number::Track("track:keys:gain".into());
+    let pan = Number::Track("track:keys:pan".into());
+    let vertical = ShapeKind::Vertical([0.; 2]);
+    for (number, shape, horizontal_knob, expected) in [
+        (&gain, vertical, false, Kind::Velocity),
+        (&Number::MasterGain, vertical, true, Kind::Velocity),
+        (&gain, ShapeKind::Horizontal, false, Kind::Stretch),
+        (&pan, ShapeKind::Knob, false, Kind::Velocity),
+        (&pan, ShapeKind::Knob, true, Kind::Stretch),
+    ] {
+        let ctx = Context::default();
+        let reading = number.read(&doc, &status).unwrap();
+        let controls = Controls {
+            theme: &theme.base,
+            options: serde_json::from_value(json!({"horizontal_drag": horizontal_knob})).unwrap(),
+            sensitivity: 1.,
+            zh: false,
+        };
+        let (size, start) = if matches!(shape, ShapeKind::Vertical(_)) {
+            // The 0 dB cap sits near the top of the nonlinear gain scale.
+            (vec2(160., 160.), pos2(72., 13.))
+        } else {
+            (vec2(180., 40.), pos2(20., 20.))
+        };
+        let end = pos2(280., 210.);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let run = |settings: &Settings, event| {
+            let mut command = None;
+            let out = frame(&ctx, settings, ViewportId::ROOT, 1., event, |ui| {
+                if let Some(value) = controls.edit(ui, shape, number.name(), &reading, size) {
+                    assert!(command.replace(number.write(&doc, value)).is_none());
+                }
+                mark(ui, ui.max_rect(), Kind::Pencil);
+            });
+            (out, command)
+        };
+        let settings = Settings {
+            color: Some([37, 83, 125]),
+            ..Default::default()
+        };
+        let hover = Event::PointerMoved(start);
+        run(&settings, hover.clone());
+        let icon = if expected == Kind::Velocity {
+            CursorIcon::ResizeVertical
+        } else {
+            CursorIcon::ResizeHorizontal
+        };
+        let image = settings.sprite(&ctx, expected, [0; 3]);
+        for event in [hover.clone(), button(start, true), Event::PointerMoved(end)] {
+            let (out, command) = run(&settings, event);
+            assert!(command.is_none());
+            assert_eq!(out.cursor_icon, icon);
+            assert_eq!(out.cursor_image.unwrap(), image.image);
+        }
+        let (out, command) = run(&settings, button(end, false));
+        assert_eq!(out.cursor_icon, CursorIcon::Crosshair);
+        let limit = if expected == Kind::Velocity {
+            reading.range.start()
+        } else {
+            reading.range.end()
+        };
+        assert_eq!(command, Some(number.write(&doc, *limit)));
+        let disabled = Settings {
+            enabled: false,
+            ..Default::default()
+        };
+        let (native, command) = run(&disabled, hover.clone());
+        assert!(command.is_none() && native.cursor_image.is_none());
+        assert_eq!(native.cursor_icon, icon);
+        for cancel in [Event::WindowFocused(false), Event::PointerGone] {
+            for event in [hover.clone(), button(start, true), Event::PointerMoved(end)] {
+                assert!(run(&settings, event).1.is_none());
+            }
+            let (out, command) = run(&settings, cancel);
+            assert!(command.is_none() && out.cursor_image.is_none());
+            let (out, command) = run(&settings, Event::PointerMoved(end));
+            assert!(command.is_none());
+            assert_eq!(out.cursor_icon, CursorIcon::Crosshair);
+            assert!(run(&settings, button(end, false)).1.is_none());
+        }
+    }
+}
+
+#[test]
 fn divider_hover_respects_clipping_text_and_ime() {
     let ctx = Context::default();
     let settings = Settings::default();

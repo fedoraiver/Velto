@@ -1,4 +1,5 @@
 use super::{Controls, Reading, Scale, ShapeKind, meter, tr};
+use crate::cursor::{self, Kind};
 use crate::theme::{Component, TextRole};
 use egui::*;
 
@@ -48,6 +49,14 @@ struct Drag {
 }
 
 impl Controls<'_> {
+    fn horizontal(&self, kind: ShapeKind) -> bool {
+        match kind {
+            ShapeKind::Horizontal => true,
+            ShapeKind::Knob => self.options.horizontal_drag,
+            ShapeKind::Vertical(_) => false,
+        }
+    }
+
     pub fn edit(
         &self,
         ui: &mut Ui,
@@ -110,12 +119,16 @@ impl Controls<'_> {
         entry.widget_info(|| WidgetInfo::labeled(WidgetType::Button, entry.enabled(), &details));
         let typed = self.editor(ui, &entry, &r, reading, &details);
         entry.on_hover_text(&details);
-        r.on_hover_cursor(match kind {
-            ShapeKind::Knob if self.options.horizontal_drag => CursorIcon::ResizeHorizontal,
-            ShapeKind::Horizontal => CursorIcon::ResizeHorizontal,
-            _ => CursorIcon::ResizeVertical,
-        })
-        .on_hover_text(details);
+        // egui can retain drag capture after the parameter preview was cancelled.
+        if !r.dragged() || ui.data(|d| d.get_temp::<Drag>(id).is_some()) {
+            let cursor = if self.horizontal(kind) {
+                Kind::Stretch
+            } else {
+                Kind::Velocity
+            };
+            cursor::drag_control(ui, &r, cursor);
+        }
+        r.on_hover_text(details);
 
         typed
             .or(commit)
@@ -175,10 +188,10 @@ impl Controls<'_> {
         };
         let delta = pos - drag.origin;
         let next = if matches!(kind, ShapeKind::Knob) || self.options.relative {
-            let dx = match kind {
-                ShapeKind::Knob if self.options.horizontal_drag => delta.x,
-                ShapeKind::Horizontal => delta.x,
-                _ => -delta.y,
+            let dx = if self.horizontal(kind) {
+                delta.x
+            } else {
+                -delta.y
             };
             base + f64::from(dx * self.sensitivity) * reading.speed
         } else {
