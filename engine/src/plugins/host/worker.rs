@@ -2,7 +2,7 @@
 //! loader with metadata, including in the spawned test executable.
 #[cfg(test)]
 use super::{Bindings, Info};
-use super::{Checkpoint, Device, Gesture};
+use super::{CaptureResult, Checkpoint, Device, Gesture, SaveMode};
 use crate::plugin_state::{Snapshot, StateRef};
 
 /// Control-thread state only. No plugin bytes or resource paths enter a Block.
@@ -139,22 +139,23 @@ impl Binding {
         &mut self,
         rack: &mut Rack,
         index: usize,
-        explicit: bool,
-    ) -> Result<Option<Gesture>, String> {
+        request: Option<SaveMode>,
+    ) -> Result<CaptureResult, String> {
         if !self.enabled {
-            return Ok(None);
+            return Ok(CaptureResult::Pending);
         }
         // Mode 0 also verifies VST3 streams on a detached instance. Read
         // back the live streams under the same processing gate before commit.
-        let Some(state) = rack.capture(index, if explicit { 0 } else { 1 })? else {
-            return Ok(None);
+        let Some(state) = rack.capture(index, if request.is_some() { 0 } else { 1 })? else {
+            return Ok(CaptureResult::Pending);
         };
-        if explicit {
-            if rack.capture(index, 2)?.as_ref() != Some(&state) {
-                return Err("Plugin snapshot readback mismatch".into());
-            }
-        } else if self.matches(&state) {
-            return Ok(None);
+        if request.is_some() && rack.capture(index, 2)?.as_ref() != Some(&state) {
+            return Err("Plugin snapshot readback mismatch".into());
+        }
+        // Only a manual save may publish an unchanged startup checkpoint.
+        // Keep current unset after a no-op so undo can still restore it.
+        if request != Some(SaveMode::Manual) && self.matches(&state) {
+            return Ok(CaptureResult::Unchanged);
         }
         let after = StateRef::capture(&self.plugin, 1, &state)?;
         let had_controller = self.current.as_ref().map_or_else(
@@ -168,7 +169,7 @@ impl Binding {
         if had_controller && state.controller.is_none() {
             return Err("VST3 controller state was lost".into());
         }
-        Ok(Some(Gesture {
+        Ok(CaptureResult::Changed(Gesture {
             index,
             instance: self.instance.clone(),
             before: self.current.replace(after.clone()),
@@ -322,13 +323,15 @@ impl Rack {
         let status = &mut f.info;
         match action {
             "open" => status.editor_open = true,
-            "close" => {
+            "close" | "dismiss" => {
                 status.editor_open = false;
                 status.editor_focused = false;
             }
             "focus" if status.editor_open => {
                 status.editor_focused = true;
             }
+            "blur" if status.editor_open => status.editor_focused = false,
+            "text" if status.editor_focused => status.text_input = true,
             "move" | "silent" if status.editor_open => f.live.component[0] += 1,
             "silent_controller" if status.editor_open => {
                 f.live.controller.as_mut().unwrap().push(42);

@@ -188,7 +188,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `list_plugin_devices` | 无 | 列出已放置的离线设备、未放置的快照和保留的预设。 |
 | `list_plugin_hosts` | 无 | 查看 [VST3 和 CLAP 工作进程](plugin-host.zh.md)、启动状态、以帧计的延迟、故障及各实例的[手势历史支持情况](plugin-history.zh.md)（`state_history`）、`can_save_state` 和 `state_version`。 |
 | `control_plugin_host` | `revision`、`instance`、`action` | 仅限本机 GUI 或 CLI。用 `start` 启动（可选 `isolated: true`）、`stop` 停止（可选 `generation` 核对代次），或用 `restart` 加上故障代次 `generation` 重新启动。每次启动都需重新在本机确认。若 VST3 或 CLAP 实例报告 `can_save_state: true`，可用 `save_state` 并传入当前 `generation`。新增或更改快照只记一步撤销。 |
-| `control_plugin_editor` | `revision, instance, generation, action` | 对已运行宿主的[原生窗口](plugin-history.zh.md)请求 `open`、`focus` 或 `close`。打开窗口需在本机单独确认。没有宿主时不可用。 |
+| `control_plugin_editor` | `revision, instance, generation, action` | 仅限本机 GUI 或 CLI。可对 [VST3 原生窗口](plugin-history.zh.md)请求 `open`、`focus` 或 `close`。打开窗口和 `enable_auto_save` 各需一次本机确认。`can_auto_save: true` 时可选择在失焦或显式关闭时将变化保存为一步撤销记录。用 `disable_auto_save` 取消请求或关闭自动保存。 |
 | `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, format?, class_id?, fingerprint?, bypassed?, preset?` | [添加、放置、移动、复制、替换、删除、旁通设备或调用预设](plugin-history.zh.md)。每个事务仅包含一项设备编辑。 |
 | `list_audio_devices` | 无 | 扫描设备 ID、默认采样率和支持的格式 |
 | `configure_audio` | `settings` | 替换本地偏好 `settings.audio`。更改会停止活动的流 |

@@ -1,7 +1,7 @@
 //! Session control only. Client labels can suppress prompts but cannot
 //! approve code. No host command participates in a transaction or preview.
 use super::{Outcome, Session, Value, invalid};
-use crate::{api::PluginHostAction, plugin_state::resources::Store};
+use crate::{api::PluginHostAction, plugin_state::resources::Store, plugins::host::SaveMode};
 
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 #[path = "plugin_host/state_tests.rs"]
@@ -40,34 +40,7 @@ impl Session {
                 let generation = generation.filter(|_| !isolated).ok_or_else(|| {
                     invalid("Save state requires the current generation without isolation")
                 })?;
-                self.verify_source()?;
-                let project = self
-                    .doc
-                    .project
-                    .as_ref()
-                    .filter(|_| self.doc.error.is_none())
-                    .ok_or_else(|| invalid("Fix the project before saving plugin state"))?;
-                let active = self.hosts.contains(instance, generation);
-                let c = match self.hosts.capture_state(
-                    project,
-                    &self.plugins.index,
-                    instance,
-                    generation,
-                ) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        if active && !self.hosts.contains(instance, generation) {
-                            self.update_audio();
-                        }
-                        return Err(invalid(e));
-                    }
-                };
-                if let Err(error) = self.commit_host_gesture(&c.instance, &c.reference, c.state) {
-                    self.hosts
-                        .retire_states(&[generation], &self.plugins.index, error.1.clone());
-                    self.update_audio();
-                    return Err(error);
-                }
+                self.save_host_state(instance, generation, SaveMode::Manual)?;
             }
             PluginHostAction::Stop => {
                 self.hosts.stop(instance, generation).map_err(invalid)?;
@@ -115,6 +88,60 @@ impl Session {
         Ok(self.host_status())
     }
 
+    pub(super) fn save_host_state(
+        &mut self,
+        instance: &str,
+        generation: u64,
+        mode: SaveMode,
+    ) -> Outcome<()> {
+        let result = self.capture_host_state(instance, generation, mode);
+        if mode != SaveMode::Manual || result.is_ok() {
+            self.hosts.report_auto_save(
+                instance,
+                generation,
+                result.as_ref().err().map(|(_, e)| e.clone()),
+            );
+        }
+        result
+    }
+
+    fn capture_host_state(
+        &mut self,
+        instance: &str,
+        generation: u64,
+        mode: SaveMode,
+    ) -> Outcome<()> {
+        self.verify_source()?;
+        let project = self
+            .doc
+            .project
+            .as_ref()
+            .filter(|_| self.doc.error.is_none())
+            .ok_or_else(|| invalid("Fix the project before saving plugin state"))?;
+        let active = self.hosts.contains(instance, generation);
+        let c =
+            match self
+                .hosts
+                .capture_state(project, &self.plugins.index, instance, generation, mode)
+            {
+                Ok(Some(c)) => c,
+                Ok(None) => return self.verify_source(),
+                Err(e) => {
+                    if active && !self.hosts.contains(instance, generation) {
+                        self.update_audio();
+                    }
+                    return Err(invalid(e));
+                }
+            };
+        if let Err(error) = self.commit_host_gesture(&c.instance, &c.reference, c.state) {
+            self.hosts
+                .retire_states(&[generation], &self.plugins.index, error.1.clone());
+            self.update_audio();
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub(super) fn poll_hosts(&mut self) {
         let Some(project) = &self.doc.project else {
             return;
@@ -154,6 +181,11 @@ impl Session {
                     .retire_states(&[generation], &self.plugins.index, reason);
                 self.update_audio();
             }
+        }
+        // Consume each observed focus loss once, after notified gestures.
+        // An error is reported on the instance or the retired host group.
+        while let Some((instance, generation)) = self.hosts.take_editor_blur() {
+            let _ = self.save_host_state(&instance, generation, SaveMode::FocusLoss);
         }
     }
 }

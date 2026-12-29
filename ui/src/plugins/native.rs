@@ -23,7 +23,11 @@ pub(super) fn buttons(
             ui.spinner();
             ui.label(t("Waiting for local approval"));
             if ui.small_button(t("Cancel")).clicked() {
-                action = Some("close");
+                action = Some(if view["auto_save_pending"] == true {
+                    "disable_auto_save"
+                } else {
+                    "close"
+                });
             }
         } else if view["editor_open"] == true {
             if ui
@@ -35,9 +39,25 @@ pub(super) fn buttons(
             {
                 action = Some("focus");
             }
-            if ui.small_button(t("Close editor")).clicked() {
-                action = Some("close");
-            }
+            let enabled = view["auto_save"] == true;
+            let label = if enabled {
+                "Turn off auto-save"
+            } else {
+                "Auto-save on focus loss or close…"
+            };
+            // A new generation or a changed saving decision invalidates a click in progress.
+            ui.push_id((revision, generation, enabled), |ui| {
+                if ui.small_button(t("Close editor")).clicked() {
+                    action = Some("close");
+                }
+                if ui.add_enabled(view["can_auto_save"] == true || enabled, Button::new(t(label)).small())
+                    .on_hover_text(t("Save verified changes in project history when this editor loses focus or you close it from Velto."))
+                    .on_disabled_hover_text(t("Requires an approved editor with verified state."))
+                    .clicked()
+                {
+                    action = Some(if enabled { "disable_auto_save" } else { "enable_auto_save" });
+                }
+            });
         } else if view["editor_open"] == false
             && ui.small_button(t("Open native editor…")).clicked()
         {
@@ -45,6 +65,9 @@ pub(super) fn buttons(
         }
     });
     if let Some(message) = view["error"].as_str() {
+        ui.colored_label(ui.visuals().warn_fg_color, message);
+    }
+    if let Some(message) = view["auto_save_error"].as_str() {
         ui.colored_label(ui.visuals().warn_fg_color, message);
     }
     action.map(|action|json!({"op":"control_plugin_editor","revision":revision,"instance":instance,"generation":generation,"action":action}))

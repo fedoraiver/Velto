@@ -8,6 +8,9 @@ use crate::{
 use serde_json::json;
 use std::fs;
 
+#[path = "auto_save_tests.rs"]
+mod auto_save_tests;
+
 const CID: &str = "0123456789ABCDEF0123456789ABCDEF";
 
 fn fixture() -> (tempfile::TempDir, Session) {
