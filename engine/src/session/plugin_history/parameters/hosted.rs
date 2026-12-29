@@ -98,12 +98,15 @@ impl Session {
         let m = &plan.binding;
         m.verify(&root, None)?;
         let id = &m.instance_id;
-        let (_, _, _, device) = self
+        let project = self
             .doc
             .project
             .as_ref()
             .filter(|_| self.doc.error.is_none())
-            .and_then(|p| p.plugin_devices().find(|(_, _, _, d)| d.instance_id == *id))
+            .ok_or(BAD)?;
+        let (_, _, _, device) = project
+            .plugin_devices()
+            .find(|(_, _, _, d)| d.instance_id == *id)
             .ok_or(BAD)?;
         let required: &[&str] = if allow_access {
             &["plugins.load", "windows.control"]
@@ -138,30 +141,22 @@ impl Session {
             let (Some(min), Some(max)) = (f.min, f.max) else {
                 return Err(BAD.into());
             };
-            if let Some(part) = part {
-                let route: PartRoute = serde_json::from_value(part).map_err(|_| BAD)?;
-                if f.provider != Provider::Vst3
-                    || !self
-                        .doc
-                        .project
-                        .as_ref()
-                        .is_some_and(|p| route.matches(p, id))
-                {
-                    return Err("The declared instrument part, MIDI channel and stereo output must match the project.".into());
-                }
-                let param = f
-                    .source
-                    .as_u64()
-                    .and_then(|v| u32::try_from(v).ok())
-                    .ok_or(BAD)?;
-                parts.insert(param, route);
-            }
             match f.provider {
                 Provider::Vst3
                     if f.source.as_u64().is_some_and(|n| n < u32::MAX as u64)
-                        && ids.insert(param_id(&f)) => {}
+                        && ids.insert(param_id(&f)) =>
+                {
+                    if let Some(part) = part {
+                        let route: PartRoute = serde_json::from_value(part).map_err(|_| BAD)?;
+                        if !route.matches(project, id) {
+                            return Err("The declared instrument part, MIDI channel and stereo output must match the project.".into());
+                        }
+                        parts.insert(param_id(&f), route);
+                    }
+                }
                 Provider::Window
-                    if allow_access
+                    if part.is_none()
+                        && allow_access
                         && !window
                         && !f.writable
                         && !f.automatable
@@ -184,7 +179,9 @@ impl Session {
             }
             fields.push(f);
         }
-        if window != allow_access {
+        if window != allow_access
+            || !parts.is_empty() && fields.iter().any(|f| f.automatable || f.realtime)
+        {
             return Err(BAD.into());
         }
         self.plugins.hosted.insert(
@@ -221,7 +218,7 @@ impl Session {
             .hosts
             .mapping_target(
                 instance,
-                self.project()?,
+                project,
                 states,
                 &self.discovery,
                 grant
@@ -341,6 +338,8 @@ impl Session {
                 row["part_id"] = json!(part.id);
                 row["midi_channel"] = json!(part.midi_channel);
                 row["output"] = json!(part.output);
+                // mapping_target verified this continuous, automatable ParamID
+                // on the same worker. Only the native address accepts curves.
                 row["native_address"] = json!(format!("plugin:{instance}:vst3_{id}"));
             }
             rows.push(row);

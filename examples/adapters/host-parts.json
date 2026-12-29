@@ -1,0 +1,26 @@
+{
+  "id": "demo.host-parts",
+  "version": "1.0.0",
+  "target": {
+    "format": "vst3",
+    "class_id": "0123456789ABCDEF0123456789ABCDEF",
+    "versions": ["1.2.3"]
+  },
+  "permissions": ["plugins.load"],
+  "parameters": [
+    {
+      "id": "piano.level", "provider": "vst3", "source": 42,
+      "part": {"id": "piano", "midi_channel": 7, "output": 1},
+      "type": "scalar", "unit": "%", "min": 0, "max": 100,
+      "readable": true, "writable": true, "undoable": true,
+      "automatable": false, "realtime": false
+    },
+    {
+      "id": "bass.level", "provider": "vst3", "source": 43,
+      "part": {"id": "bass", "midi_channel": 1, "output": 2},
+      "type": "scalar", "unit": "%", "min": 0, "max": 100,
+      "readable": true, "writable": true, "undoable": true,
+      "automatable": false, "realtime": false
+    }
+  ]
+}

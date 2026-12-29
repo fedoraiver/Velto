@@ -6,15 +6,14 @@ use crate::plugin_state::{StateRef, resources::Store};
 const CLASS: &str = "0123456789ABCDEF0123456789ABCDEF";
 const TRIM: &str = "plugin:fx:host.7.trim";
 const WET: &str = "plugin:fx:host.7.mix";
+const ACCESS: &str = "examples/adapters/host-access.json";
+const PARTS: &str = "examples/adapters/host-parts.json";
 
 fn example() -> (Demo, Value) {
-    example_with(false)
+    example_with("examples/adapters/host-range.json")
 }
 
-fn example_with(access: bool) -> (Demo, Value) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("project.velto");
-    let hash = "a".repeat(64);
+fn example_with(file: &str) -> (Demo, Value) {
     let state = Snapshot {
         component: [
             b"MAP1".as_slice(),
@@ -25,8 +24,30 @@ fn example_with(access: bool) -> (Demo, Value) {
         .concat(),
         controller: Some(vec![9, 8, 7]),
     };
+    registered_example(file, state)
+}
+
+fn registered_example(file: &str, state: Snapshot) -> (Demo, Value) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.velto");
+    let hash = "a".repeat(64);
     let reference = StateRef::capture(&format!("vst3_{CLASS}"), 1, &state).unwrap();
     reference.save(&Store::beside(&path), &state).unwrap();
+    let (routing, declarations) = if file == PARTS {
+        (
+            "send part_bass a:1 low 0\nend\ntrack low \"Bass\"",
+            "instrument_part piano fx keys 7 1 \"Piano\"\ninstrument_part bass fx low 1 2 \"Bass\""
+                .to_owned(),
+        )
+    } else {
+        (
+            "insert b 0",
+            format!(
+                "plugin_device other keys b vst3 {CLASS} {hash} on\n{}",
+                reference.declaration("other")
+            ),
+        )
+    };
     fs::write(
         &path,
         format!(
@@ -37,15 +58,13 @@ meter 4/4
 bars 1
 track keys \"Keys\"
 insert a 0
-insert b 0
+{routing}
 end
 plugin_device fx keys a vst3 {CLASS} {hash} on
-plugin_device other keys b vst3 {CLASS} {hash} on
+{declarations}
 {} // keep this
-{}
 finish",
             reference.declaration("fx"),
-            reference.declaration("other")
         )
         .replace('\n', "\r\n"),
     )
@@ -58,11 +77,6 @@ finish",
         store,
         session,
     };
-    let file = if access {
-        "examples/adapters/host-access.json"
-    } else {
-        "examples/adapters/host-range.json"
-    };
     let review = demo.tool(&["inspect", file]);
     let mut register = vec![
         "register",
@@ -72,7 +86,7 @@ finish",
         "--allow",
         "plugins.load",
     ];
-    if access {
+    if file == ACCESS {
         register.extend(["--allow", "windows.control"]);
     }
     demo.tool(&register);
@@ -128,9 +142,221 @@ fn rows(s: &mut Session) -> Vec<Value> {
         .clone()
 }
 
+fn part_rows(s: &mut Session, part: &str) -> Vec<Value> {
+    ok(
+        s,
+        json!({"op":"query","entity":"parameters","filter":{"part_id":part}}),
+    )["items"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn part_controls_share_state_and_history_but_only_native_addresses_accept_curves() {
+    let (mut demo, plan) = example_with(PARTS);
+    bind(&mut demo, &plan).unwrap();
+    assert!(part_rows(&mut demo.session, "bass").is_empty());
+    assert_eq!(
+        request(
+            &mut demo.session,
+            set("plugin:fx:host.7.bass.level", json!(75))
+        )["code"],
+        "denied"
+    );
+    let s = start(&mut demo);
+    let original = s.doc.source.clone();
+    let revision = s.doc.revision;
+    let fields = part_rows(s, "bass");
+    assert_eq!(fields.len(), 1, "{fields:?}");
+    let row = &fields[0];
+    assert_eq!(row["instance_id"], "fx");
+    assert_eq!(row["midi_channel"], 1);
+    assert_eq!(row["output"], 2);
+    assert_eq!(row["param_id"], 43);
+    assert_eq!(row["unit"], "%");
+    assert_eq!(row["value"], 25.);
+    assert_eq!(row["normalized_value"], 0.25);
+    assert_eq!(row["automatable"], false);
+    assert_eq!(row["realtime"], false);
+    let address = row["address"].as_str().unwrap();
+    let native = row["native_address"].as_str().unwrap();
+    assert_eq!(address, "plugin:fx:host.7.bass.level");
+    assert_eq!(native, "plugin:fx:vst3_43");
+    let raw = ok(s, json!({"op":"get_parameter","address":native}));
+    assert_eq!(raw["parameter"]["generation"], row["generation"]);
+    assert_eq!(raw["parameter"]["value_source"], "host_start");
+    assert_eq!(raw["parameter"]["automatable"], true);
+    assert_eq!(raw["parameter"]["writable"], false);
+    assert!(part_rows(s, "unknown").is_empty());
+    assert_eq!(request(s, set(native, json!(0.75)))["code"], "denied");
+    ok(s, set(address, json!(75)));
+    assert_eq!(s.doc.revision, revision + 1);
+    assert_eq!(s.plugins.index.len(), 1);
+    assert_eq!(s.undo.len(), 1);
+    assert_eq!(get(s, address), 75.);
+    assert_eq!(part_rows(s, "piano")[0]["value"], 25.);
+    assert_eq!(get(s, native), 0.25);
+    let curve = |target: &str| {
+        json!({"op":"transaction","edits":[{"op":"edit_curves","changes":[
+            {"action":"add_source","source":{"id":"rise","length":2,"points":[
+                {"id":"a","beat":0,"value":0},{"id":"b","beat":2,"value":1}]}},
+            {"action":"add_instance","instance":{"id":"lane","source":"rise","start":0,"length":2,
+                "target":target,"transform":{"id":"range","from":0,"to":1}}}
+        ]}]})
+    };
+    assert_eq!(request(s, curve(address))["ok"], false);
+    ok(s, curve(native));
+    assert_eq!(
+        ok(s, json!({"op":"get_parameter","address":native,"beat":1}))["value"],
+        0.5
+    );
+    assert_eq!(s.undo.len(), 2);
+    ok(s, json!({"op":"undo"}));
+    assert_eq!(get(s, address), 75.);
+    ok(s, json!({"op":"undo"}));
+    assert_eq!(get(s, address), 25.);
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), original);
+    assert!(s.undo.is_empty());
+    ok(s, json!({"op":"redo"}));
+    assert_eq!(get(s, address), 75.);
+}
+
+#[test]
+fn part_controls_are_unavailable_when_the_worker_lacks_a_declared_param_id() {
+    // This fixture advertises only ParamID 42. The approved manifest also needs 43.
+    let state = Snapshot {
+        component: b"LFO\0\0\0\0\0\0\0\0\0".to_vec(),
+        controller: Some(vec![0]),
+    };
+    let (mut demo, plan) = registered_example(PARTS, state);
+    bind(&mut demo, &plan).unwrap();
+    let s = start(&mut demo);
+    let fields = rows(s);
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0]["param_id"], 42);
+    assert_eq!(fields[0]["fallback"], "adapter_unavailable");
+    assert!(part_rows(s, "piano").is_empty());
+    assert!(part_rows(s, "bass").is_empty());
+    assert_eq!(
+        request(s, set("plugin:fx:host.7.piano.level", json!(50)))["code"],
+        "denied"
+    );
+    assert!(s.undo.is_empty());
+}
+
+#[test]
+fn part_controls_recheck_project_routes_and_revoke_the_complete_match() {
+    let (mut demo, plan) = example_with(PARTS);
+    let mut forged = plan.clone();
+    forged["binding"]["parameters"][1]["part"]["output"] = json!(3);
+    assert!(bind(&mut demo, &forged).is_err());
+    let parts = json!(demo.session.project().unwrap().instrument_parts);
+    let change = |parts: &Value| {
+        json!({"op":"transaction","edits":[
+            {"op":"set_instrument_parts","instance":"fx","parts":parts}
+        ]})
+    };
+    for (field, value) in [
+        ("id", json!("lead")),
+        ("output", json!(3)),
+        ("midi_channel", json!(2)),
+    ] {
+        let mut changed = parts.clone();
+        changed[1][field] = value;
+        ok(&mut demo.session, change(&changed));
+        assert!(
+            bind(&mut demo, &plan)
+                .unwrap_err()
+                .contains("instrument part")
+        );
+        ok(&mut demo.session, json!({"op":"undo"}));
+    }
+    let s = start(&mut demo);
+    assert!(part_rows(s, "bass").is_empty());
+    assert_eq!(rows(s).len(), 2);
+    bind(&mut demo, &plan).unwrap();
+    let s = &mut demo.session;
+    let bass = part_rows(s, "bass");
+    let address = bass[0]["address"].as_str().unwrap();
+    let mut changed = parts.clone();
+    changed[0]["midi_channel"] = json!(8);
+    ok(s, change(&changed));
+    let revision = s.doc.revision;
+    assert!(part_rows(s, "bass").is_empty());
+    let fallback = rows(s);
+    assert_eq!(fallback.len(), 2);
+    assert!(fallback.iter().all(|r| r["writable"] == false
+        && r["fallback"] == "adapter_unavailable"
+        && r.get("part_id").is_none()));
+    assert_eq!(
+        request(s, json!({"op":"get_parameter","address":address}))["code"],
+        "denied"
+    );
+    assert_eq!(request(s, set(address, json!(50)))["code"], "denied");
+    assert_eq!(s.doc.revision, revision);
+    ok(s, json!({"op":"undo"}));
+    assert_eq!(get(s, address), 25.);
+    demo.tool(&["disable", "demo.host-parts"]);
+    let s = &mut demo.session;
+    assert!(part_rows(s, "bass").is_empty());
+    assert_eq!(request(s, set(address, json!(50)))["code"], "denied");
+    assert!(s.undo.is_empty());
+}
+
+#[test]
+fn part_controls_require_script_read_and_write_grants_in_addition_to_host_approval() {
+    let (mut demo, plan) = example_with(PARTS);
+    bind(&mut demo, &plan).unwrap();
+    let source = r#"def run(ctx):
+    rows = [p for p in ctx.project.parameters if p.get('part_id') == 'bass']
+    if 'plugins.read' not in ctx.capabilities:
+        assert not rows and 'instrument_parts' not in ctx.project
+        try:
+            ctx.get_parameter('plugin:fx:host.7.bass.level')
+        except ValueError:
+            return
+        raise AssertionError('Unexpected plugin read')
+    row, = rows
+    part = next(p for p in ctx.project.instrument_parts if p.id == row.part_id)
+    assert (row.instance_id, row.midi_channel, row.output) == (part.instance, part.midi_channel, part.output)
+    assert ctx.get_parameter(row.address).value == 25
+    assert row.native_address == 'plugin:fx:vst3_43'
+    with ctx.transaction() as tx:
+        tx.set_parameter(row.address, 50)
+"#;
+    fs::write(demo.dir.path().join("parts.py"), source).unwrap();
+    let script = |id: &str, permissions: &[&str]| {
+        json!({
+            "id":id, "name":id, "description":"Check shared instrument controls",
+            "path":"parts.py", "sha256":format!("{:x}", Sha256::digest(source)), "permissions":permissions
+        })
+    };
+    let path = demo.dir.path().join("actions.json");
+    fs::write(&path, json!({"actions":[
+        script("user.hidden",&["project.read","windows.control"]),
+        script("user.project",&["project.read","plugins.read","project.write","windows.control"]),
+        script("user.plugin",&["project.read","plugins.read","plugins.write"]),
+        script("user.allowed",&["project.read","plugins.read","project.write","plugins.write"])
+    ]}).to_string()).unwrap();
+    let s = start(&mut demo);
+    s.trust_actions(path).unwrap();
+    let hidden = run_script(s, "user.hidden", false);
+    assert_eq!(hidden["state"], "completed", "{hidden}");
+    for id in ["user.project", "user.plugin"] {
+        let denied = run_script(s, id, false);
+        assert_eq!(denied["code"], "denied", "{denied}");
+    }
+    assert!(s.undo.is_empty());
+    let allowed = run_script(s, "user.allowed", false);
+    assert_eq!(allowed["state"], "completed", "{allowed}");
+    assert_eq!(part_rows(s, "bass")[0]["value"], 50.);
+    assert_eq!(s.undo.len(), 1);
+}
+
 #[test]
 fn window_access_is_read_only_scoped_and_independent_from_standard_mappings() {
-    let (mut demo, plan) = example_with(true);
+    let (mut demo, plan) = example_with(ACCESS);
     assert!(bind(&mut demo, &plan).is_err());
     let mut tampered = plan.clone();
     tampered["binding"]["parameters"][0]["source"] = json!("AnotherControl");

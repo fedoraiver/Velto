@@ -334,6 +334,7 @@ impl Hosts {
         path: &std::path::Path,
     ) {
         let track = &project.tracks[0];
+        let buses = super::Buses::resolve(project).unwrap();
         let devices: Vec<_> = track
             .inserts
             .iter()
@@ -342,7 +343,10 @@ impl Hosts {
                 let device = slot.device.as_ref()?;
                 Some(super::Device {
                     format: device.format,
-                    buses: Default::default(),
+                    buses: buses
+                        .get(device.instance_id.as_str())
+                        .copied()
+                        .unwrap_or_default(),
                     instance: device.instance_id.clone(),
                     class_id: device.class_id.clone(),
                     module_id: "fixture".into(),

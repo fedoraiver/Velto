@@ -89,6 +89,22 @@ $depth = $page.result.items | Where-Object source -eq 'depthSlider'
 - `--adapter-editor fx` separately approves the editor for the preceding pinned plan and placed instance. The GUI, CLI and MCP share this local grant. [Script actions](automation.md) additionally need `windows.control` alongside their usual project and plugin permissions. No project, panel, handler or action can approve an editor.
 - The example supports only its exact class and version. Each read and write checks the generation, instance, unique accessibility ID, owner, enabled state, range interface and slot. A changed transaction enters history once after detached readback. A failed readback discards the candidate. An unavailable editor or unsupported layout leaves read-only standard fields with `fallback` set to `editor_unavailable`. A stale address never selects another field. Stop the engine to end the approval.
 
+## Map controls for shared instrument parts
+
+The [two-part example](../examples/adapters/host-parts.json) maps two continuous VST3 parameters on one fictional instance. ParamID 42 controls `piano.level` on MIDI channel 7 and stereo output 1. ParamID 43 controls `bass.level` on channel 1 and output 2. Both display 0–100%. The [Windows x64 tests](../engine/src/session/plugin_history/parameters/tests/hosted.rs) register the example in a temporary store and use a simulated controller over IPC. They load no plugin.
+
+For your own mapping, follow the [host adapter steps](adapters.md) with a fresh store, the actual plugin identity and verified ParamIDs. Use a declarative manifest without a handler or key map. Add `part` to each part-specific `vst3` field. Its `id`, `midi_channel` and `output` must match the [project](guide.md) on the bound instance. Channels and outputs are numbered 1–16. Each field needs a distinct ParamID. Several controls can share the same part. Set `automatable` and `realtime` to `false` on mapped fields.
+
+Register your VST3 mapping with `plugins.load`, pin the complete match with `--adapter-host` and approve the host separately. With the example's instance and part IDs, this API request selects the bass controls.
+
+```json
+{"op":"query","entity":"parameters","filter":{"instance_id":"fx","part_id":"bass"}}
+```
+
+- Read the current controller with `get_parameter` using the returned `address`. If `writable` is true, use that address and the current revision with `set_parameter`. A change from 25 to 75 stores 0.75 on the shared instance and adds one global undo step. [Scripts](automation.md) need both `project.read` and `plugins.read` for discovery and reads, and both `project.write` and `plugins.write` for edits and previews.
+- For a curve, find the standard row at `native_address` (here `plugin:fx:vst3_43`) and check `automatable`. Use that target with `edit_curves` in normalized units from 0 to 1. The standard row keeps the startup value after a controller edit. A part declaration does not configure the plugin's internal routing or create a parameter.
+- A mismatched part rejects the binding at startup. A later mismatch or a disabled registration hides the entire mapping and rejects stale writes. A running host can still list standard rows with `fallback` set to `adapter_unavailable`. Query again after a host restart.
+
 ## Write a handler
 
 Start from the [manifest](../examples/adapters/controls/adapter.json). Change the handler digest after editing its bytes, increment the adapter version and [approve the update](adapters.md). The isolated [worker](../tools/adapter_worker.py) interprets two single-return functions in a restricted Python syntax. It receives the registered source and parameter IDs with their provider names. It never imports the handler. Only argument names, short strings, nonnegative integer literals up to 65535, `None`, equality, conditional expressions and bounded integer `+`, `-`, `*`, `//` and `%` are available. Calls, imports, attributes and loops fail validation.

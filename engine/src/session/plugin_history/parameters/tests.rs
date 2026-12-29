@@ -485,32 +485,6 @@ fn script_snapshots_previews_and_nested_macros_check_both_permissions() {
     )
     .unwrap();
     s.trust_actions(path).unwrap();
-    let run = |s: &mut Session, id: &str, preview: bool| {
-        let cmd = serde_json::from_value(json!({"op":"execute_action","id":id,"preview":preview}))
-            .unwrap();
-        let reply: Value = serde_json::from_str(&s.dispatch_from(2, cmd, "cli")).unwrap();
-        if reply["ok"] == false {
-            return reply;
-        }
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            s.poll_automation();
-            let status = s
-                .execute(
-                    serde_json::from_value(
-                        json!({"op":"get_actions_status","job":reply["result"]["job"]}),
-                    )
-                    .unwrap(),
-                )
-                .unwrap();
-            let task = &status["tasks"][0];
-            if task["state"] != "running" {
-                return task.clone();
-            }
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    };
     for id in [
         "user.denied",
         "user.missing",
@@ -518,18 +492,45 @@ fn script_snapshots_previews_and_nested_macros_check_both_permissions() {
         "user.nested",
         "user.order",
     ] {
-        let task = run(s, id, false);
+        let task = run_script(s, id, false);
         assert_eq!(task["code"], "denied", "{task}");
     }
-    assert_eq!(run(s, "user.missing", true)["code"], "denied");
-    assert_eq!(run(s, "user.order", true)["code"], "denied");
-    let preview = run(s, "user.valid", true);
+    assert_eq!(run_script(s, "user.missing", true)["code"], "denied");
+    assert_eq!(run_script(s, "user.order", true)["code"], "denied");
+    let preview = run_script(s, "user.valid", true);
     assert_eq!(preview["state"], "completed", "{preview}");
     assert!(s.undo.is_empty());
-    assert_eq!(run(s, "user.valid", false)["state"], "completed");
+    assert_eq!(run_script(s, "user.valid", false)["state"], "completed");
     assert_eq!(get(s, MIX), 0.75);
     assert_eq!(get(s, "plugin:fx:modules.order"), json!(["a", "b"]));
     assert_eq!(s.undo.len(), 1);
+}
+
+fn run_script(s: &mut Session, id: &str, preview: bool) -> Value {
+    let cmd =
+        serde_json::from_value(json!({"op":"execute_action","id":id,"preview":preview})).unwrap();
+    let reply: Value = serde_json::from_str(&s.dispatch_from(2, cmd, "cli")).unwrap();
+    if reply["ok"] == false {
+        return reply;
+    }
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        s.poll_automation();
+        let status = s
+            .execute(
+                serde_json::from_value(
+                    json!({"op":"get_actions_status","job":reply["result"]["job"]}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let task = &status["tasks"][0];
+        if task["state"] != "running" {
+            return task.clone();
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]

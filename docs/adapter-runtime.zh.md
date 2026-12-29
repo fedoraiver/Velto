@@ -89,6 +89,22 @@ $depth = $page.result.items | Where-Object source -eq 'depthSlider'
 - `--adapter-editor fx` 单独批准前一个已固定摘要的映射和对应已放置实例的编辑器。GUI、CLI 和 MCP 共享本机授权。[脚本动作](automation.zh.md)除了通常所需的工程和插件权限，还需要 `windows.control`。工程、面板、处理器和动作都无法批准编辑器。
 - 示例仅支持指定的类和确切版本。每次读写都会核对代次、实例、可访问控件 ID 的唯一性、所属编辑器、启用状态、范围值接口和槽位。有变更的事务在独立副本上通过回读后只计入一次历史。回读失败时丢弃候选状态。编辑器不可用或布局不受支持时，只保留标准字段的只读访问，`fallback` 为 `editor_unavailable`。过期地址不会转向其他字段。停止引擎即可结束授权。
 
+## 映射共享乐器的声部参数
+
+[双声部示例](../examples/adapters/host-parts.json)映射同一个虚构实例上的两个连续 VST3 参数。ParamID 42 控制 `piano.level`，对应 MIDI 通道 7 和立体声输出 1。ParamID 43 控制 `bass.level`，对应通道 1 和输出 2。两者的显示范围都是 0–100%。[Windows x64 测试](../engine/src/session/plugin_history/parameters/tests/hosted.rs)在临时存储目录中注册示例，通过 IPC 访问模拟控制器，不加载插件。
+
+自定义映射时，请按[宿主适配器的步骤](adapters.zh.md)操作，使用新的存储目录、实际插件标识和已核实的 ParamID。使用不含处理器和键位映射的声明式清单。为每个声部专属的 `vst3` 字段添加 `part`，其中的 `id`、`midi_channel` 和 `output` 必须与[工程](guide.zh.md)中所绑定实例的声部一致。通道和输出均从 1 编号到 16。每个字段都需要独立的 ParamID，同一声部可有多个控件。将映射字段的 `automatable` 和 `realtime` 都设为 `false`。
+
+使用 `plugins.load` 注册自己的 VST3 映射，通过 `--adapter-host` 固定完整匹配结果，并单独批准宿主。以下 API 请求使用示例中的实例和声部 ID 查询贝斯控件。
+
+```json
+{"op":"query","entity":"parameters","filter":{"instance_id":"fx","part_id":"bass"}}
+```
+
+- 将返回的 `address` 传给 `get_parameter`，读取控制器当前值。若 `writable` 为真，可将该地址和当前修订号传给 `set_parameter`。从 25 改为 75 会在共享实例上存储 0.75，并增加一个全局撤销步骤。[脚本](automation.zh.md)发现和读取参数时同时需要 `project.read` 和 `plugins.read`，编辑和预览时同时需要 `project.write` 和 `plugins.write`。
+- 创建曲线时，按 `native_address`（此处为 `plugin:fx:vst3_43`）找到标准参数行，检查 `automatable`。用该地址作为 `edit_curves` 的目标，取值范围为归一化的 0 到 1。编辑控制器后，标准参数行仍保留启动时的值。声部声明不会配置插件内部路由，也不会创建参数。
+- 启动时若声部不匹配，绑定会被拒绝。之后若声部失配或注册被禁用，整个映射都会隐藏，旧地址的写入会被拒绝。仍在运行的宿主可以继续列出标准参数行，此时 `fallback` 为 `adapter_unavailable`。宿主重启后请重新查询。
+
 ## 编写处理器
 
 从[清单](../examples/adapters/controls/adapter.json)开始。修改处理器字节后，更新其摘要，递增适配器版本并[批准更新](adapters.zh.md)。独立的[工作进程](../tools/adapter_worker.py)用受限的 Python 语法解释两个只有一条返回语句的函数。它只接收已注册的源码、参数 ID 及对应的提供方名称，绝不会导入处理器模块。可使用参数名、短字符串、最大为 65535 的非负整数字面量、`None`、相等比较、条件表达式以及有范围限制的整数 `+`、`-`、`*`、`//` 和 `%` 运算。调用、导入、属性访问和循环都无法通过验证。

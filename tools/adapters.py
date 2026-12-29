@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -123,6 +124,44 @@ def validate_parameter(param):
         require(param["undoable"], f"State writes require undo for {key}")
 
 
+def validate_host_parts(manifest):
+    """A part pins a controller in one complete, declarative host binding."""
+    params = manifest["parameters"]
+    require("path" not in manifest and "key_map" not in manifest and len(params) <= 64,
+            "Shared instrument controls require a declarative host adapter with at most 64 fields")
+    sources = set()
+    routes = {}
+    window = False
+    for p in params:
+        key = p["id"]
+        require(p["type"] == "scalar" and "min" in p and p["readable"]
+                and p["writable"] == p["undoable"] and not p["automatable"] and not p["realtime"],
+                f"Expected a readable host range with reversible writes for {key}")
+        try:
+            span = float(p["max"]) - float(p["min"])
+        except OverflowError:
+            span = math.inf
+        require(0 < span < math.inf, f"Invalid host range for {key}")
+        source = p["source"]
+        if p["provider"] == "window":
+            require(not window and not p["writable"] and len(source.encode()) <= 256
+                    and not re.search(r"[\x00-\x1f\x7f-\x9f]", source),
+                    "Expected at most one valid read-only window field")
+            window = True
+            continue
+        require(p["provider"] == "vst3" and source < 0xFFFFFFFF and source not in sources,
+                f"Expected a distinct VST3 ParamID for {key}")
+        sources.add(source)
+        if "part" in p:
+            part = p["part"]
+            route = (part["midi_channel"], part["output"])
+            require(routes.setdefault(part["id"], route) == route,
+                    f"Conflicting shared instrument route for {key}")
+    for axis in (0, 1):
+        require(len({route[axis] for route in routes.values()}) == len(routes),
+                "Use distinct MIDI channels and outputs for different parts")
+
+
 def review(source):
     require(isinstance(source, str) and len(source.encode()) <= packages.MANIFEST_LIMIT,
             "Expected an adapter manifest of at most 512 KiB")
@@ -156,13 +195,13 @@ def review(source):
     ids = set()
     for param in params:
         validate_parameter(param)
-        require("part" not in param or "path" not in manifest,
-                "Shared instrument controls require a declarative host adapter")
         require(param["id"] not in ids, f"Duplicate parameter ID {param['id']}")
         ids.add(param["id"])
         required.update(PROVIDERS[param["provider"]])
         if param["provider"] == "preset_file" and param["writable"]:
             required.add("files.write")
+    if any("part" in param for param in params):
+        validate_host_parts(manifest)
     if "path" in manifest:
         packages.script_path(manifest["path"])
         require(isinstance(manifest["sha256"], str) and re.fullmatch("[0-9a-f]{64}", manifest["sha256"]),

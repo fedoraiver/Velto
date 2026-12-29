@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples" / "adapters"
 MACROS = EXAMPLES / "mock-macros.json"
 STATE = EXAMPLES / "mock-state.json"
+PARTS = EXAMPLES / "host-parts.json"
 INSTANCE = {
     "format": "vst3", "class_id": "0123456789abcdef0123456789abcdef",
     "version": "2.0.0", "instance_id": "track.1.slot.4",
@@ -82,6 +83,61 @@ class AdapterTests(unittest.TestCase):
             "interface": "standard", "instance_id": changes.get("instance_id", INSTANCE["instance_id"]),
             "reason": reason,
         })
+
+    def test_host_parts_require_approval_and_pin_both_routes_to_one_instance(self):
+        review = self.cli("inspect", PARTS)
+        self.assertEqual(review["permissions"], ["plugins.load"])
+        self.cli("register", PARTS, *approval(PARTS), error="--allow")
+        self.fallback("not_registered", version="1.2.3")
+        self.register(PARTS)
+        plan = self.cli("match", "--format", "vst3", "--class-id", INSTANCE["class_id"],
+                        "--version", "1.2.3", "--instance-id", "fx",
+                        "--module-id", "fixture", "--fingerprint", "a" * 64)
+        binding = plan["binding"]
+        self.assertEqual(binding["instance_id"], "fx")
+        self.assertEqual(binding["sha256"], sha(PARTS))
+        self.assertEqual(binding["parameters"], review["manifest"]["parameters"])
+        self.assertEqual([(p["source"], p["part"]) for p in binding["parameters"]], [
+            (42, {"id": "piano", "midi_channel": 7, "output": 1}),
+            (43, {"id": "bass", "midi_channel": 1, "output": 2}),
+        ])
+        for op in ("automate", "realtime"):
+            self.fallback("unsupported_operation", version="1.2.3", parameter_id="bass.level",
+                          operation=op)
+        self.cli("disable", binding["adapter_id"])
+        self.fallback("disabled", version="1.2.3")
+
+    def test_host_parts_reject_invalid_or_ambiguous_routes_and_unsupported_fields(self):
+        manifest = json.loads(PARTS.read_bytes())
+        piano, bass = manifest["parameters"]
+        route = bass["part"]
+        for part in (None, {}, dict(route, track="low"), dict(route, id="a.b"),
+                     dict(route, id="a" * 124), dict(route, id="piano"),
+                     dict(route, midi_channel=7), dict(route, output=1),
+                     *(dict(route, **{key: value}) for key in ("midi_channel", "output")
+                       for value in (0, 17, True, 1.5))):
+            with self.subTest(part=part), self.assertRaises(ValueError):
+                adapters.review(json.dumps(dict(manifest, parameters=[piano, dict(bass, part=part)])))
+        for change in (dict(source=42), dict(source=0xFFFFFFFF), dict(provider="midi_cc"),
+                       dict(type="integer"), dict(undoable=False), dict(automatable=True),
+                       dict(min=-1e308, max=1e308)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                adapters.review(json.dumps(dict(manifest, parameters=[piano, dict(bass, **change)])))
+        with self.assertRaisesRegex(ValueError, "declarative"):
+            adapters.review(json.dumps(dict(manifest, path="handler.py", sha256="a" * 64,
+                                            permissions=["plugins.load", "code.run"])))
+        with self.assertRaisesRegex(ValueError, "declarative"):
+            adapters.review(json.dumps(dict(manifest, key_map={"keys": []})))
+        controls = [dict(piano, id=f"piano.{i}", source=i) for i in range(65)]
+        with self.assertRaisesRegex(ValueError, "64 fields"):
+            adapters.review(json.dumps(dict(manifest, parameters=controls)))
+        unbounded = {k: v for k, v in bass.items() if k not in ("min", "max")}
+        for other in (unbounded, self.manifest["parameters"][0]):
+            with self.subTest(other=other), self.assertRaises(ValueError):
+                adapters.review(json.dumps(dict(manifest, parameters=[piano, other])))
+        # Two different ParamIDs may describe the same part, including a read-only field.
+        other = dict(bass, part=piano["part"], id="piano.tone", writable=False, undoable=False)
+        adapters.review(json.dumps(dict(manifest, parameters=[piano, other])))
 
     def test_key_map_discovery_is_data_only_and_preserves_instance(self):
         mapping = {"keys": [{"midi": 0, "name": "Short", "keyswitch": True},
