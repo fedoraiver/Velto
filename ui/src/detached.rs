@@ -48,20 +48,11 @@ fn minimum(panel: Panel) -> Vec2 {
     )
 }
 
-// Old Windows layouts recorded desktop coordinates at the panel monitor's
-// scale. Older unscaled positions are best-effort guesses in logical points.
-fn placement(ctx: &Context, window: &Detached, work: Rect, index: usize) -> Rect {
+fn placement(window: &Detached, work: Rect, index: usize) -> Rect {
     let size = window.size.max(minimum(window.panel)).min(work.size());
-    let pos = match window.pos {
-        Some(pos) => match window.position_scale.filter(|s| s.is_finite() && *s > 0.) {
-            Some(scale) => {
-                let origin = ctx.input(|i| i.viewport().inner_rect.map_or(Pos2::ZERO, |r| r.min));
-                (pos * (scale / ctx.pixels_per_point()) - origin).to_pos2()
-            }
-            None => pos,
-        },
-        None => work.center() - size * 0.5 + Vec2::splat(24. * (index % 7) as f32),
-    };
+    let pos = window
+        .pos
+        .unwrap_or_else(|| work.center() - size * 0.5 + Vec2::splat(24. * (index % 7) as f32));
     Rect::from_min_size(pos.max(work.min).min(work.max - size), size)
 }
 
@@ -85,7 +76,6 @@ impl Windows {
             if let Some(rect) = self.frames.get(&window.panel) {
                 window.pos = Some(rect.min);
                 window.size = rect.size();
-                window.position_scale = None;
             }
         }
     }
@@ -164,7 +154,7 @@ impl Windows {
         if !window.pinned {
             ctx.set_sublayer(LayerId::background(), id);
         }
-        let rect = placement(ctx, window, work, index);
+        let rect = placement(window, work, index);
         let mut frame = Window::new(title)
             .id(id.id)
             .order(id.order)

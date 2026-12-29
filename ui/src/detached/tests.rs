@@ -112,18 +112,21 @@ fn label(out: &FullOutput, text: &str) -> Pos2 {
 }
 
 #[test]
-fn legacy_desktop_geometry_is_recovered_once_and_stays_inside_the_workspace() {
+fn offscreen_panel_is_clamped_and_stays_inside_the_workspace() {
     let mut r = Rig::new();
     let window = &mut r.studio.desktop.workspace.windows[0];
     window.pos = Some(pos2(-2400., 1450.));
-    window.position_scale = Some(1.5);
     window.pinned = true;
     r.settle();
     let frame = r.rect();
     assert!(Rect::from_min_size(Pos2::ZERO, r.size).contains_rect(frame));
     assert_eq!(frame.size(), vec2(460., 280.));
     let saved = r.studio.desktop.workspace.windows[0].clone();
-    assert!(saved.pinned && saved.position_scale.is_none());
+    assert!(saved.pinned);
+    let desktop = serde_json::to_value(&r.studio.desktop).unwrap();
+    let mut r = Rig::new();
+    r.studio.desktop = crate::Desktop::load(desktop).unwrap();
+    r.studio.detached.restore_layout();
     r.settle();
     assert!(r.studio.desktop.workspace.windows[0] == saved);
     r.size = vec2(410., 300.);

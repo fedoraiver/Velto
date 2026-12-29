@@ -188,7 +188,6 @@ fn detached(zh: bool, locale: &str, pixels: &Option<Pixels>, snapshots: &mut Val
     let size = vec2(640., 420.);
     h.studio.desktop.workspace.windows[0].size = size;
     h.studio.desktop.workspace.windows[0].pos = Some(pos2(-720., 60.));
-    h.studio.desktop.workspace.windows[0].position_scale = Some(2.);
     h.studio.focus = Some(Panel::Piano);
     for focused in [false, false, true, true] {
         let sample = h.frame(vec![], focused);
@@ -214,7 +213,7 @@ fn detached(zh: bool, locale: &str, pixels: &Option<Pixels>, snapshots: &mut Val
     assert!(pinned.command.is_none());
     assert!(h.studio.can_save());
     let window = &h.studio.desktop.workspace.windows[0];
-    assert!(window.pinned && window.position_scale.is_none());
+    assert!(window.pinned);
     assert!(
         Rect::from_min_size(Pos2::ZERO, SIZE)
             .contains_rect(Rect::from_min_size(window.pos.unwrap(), window.size))
