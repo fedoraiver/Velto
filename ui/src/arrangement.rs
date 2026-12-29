@@ -15,6 +15,7 @@ use crate::{
     actions::Hints,
     cursor::{self, Kind},
     mouse::{self, Dispatch},
+    patchbay,
     theme::Theme,
     tr,
 };
@@ -332,13 +333,21 @@ impl Canvas {
         hints: &Hints,
     ) -> Option<Value> {
         let project = doc.project.as_ref()?;
+        let mut routes = patchbay::View::new(ui, doc, status, zh, patchbay::Surface::Arrangement);
         let left = (ui.available_width() * 0.19)
             .clamp(140., 205.)
             .min(ui.available_width() * 0.45);
-        let top = if project.sections.is_empty() {
-            23.
+        let compact =
+            project.sections.is_empty() && !routes.active() && left >= headers::TOOLBAR_WIDTH;
+        let top = if compact { 23. } else { 45. };
+        // Keep the patch cables outside the timeline's click-and-drag surface.
+        let mut timeline = ui.available_rect_before_wrap();
+        let gutter = if routes.active() && timeline.width() - left >= headers::PORTS_WIDTH + 24. {
+            let x = timeline.left();
+            timeline.min.x += headers::PORTS_WIDTH;
+            Some(x)
         } else {
-            45.
+            None
         };
         let geometry = Geometry {
             header: vec2(left, top),
@@ -348,8 +357,9 @@ impl Canvas {
             keep_center: false,
             length: project.beats(),
         };
+        let builder = UiBuilder::new().id_salt("arrangement").max_rect(timeline);
         let mut t = ui
-            .push_id("arrangement", |ui| {
+            .scope_builder(builder, |ui| {
                 self.tracks.open(
                     ui,
                     geometry,
@@ -394,7 +404,7 @@ impl Canvas {
                 "clip_uid":clip.map(|v|&v.uid),"x":pos.x,"y":pos.y});
         }
         let mut result = t.transport(0., status, theme);
-        if let Some(command) = headers::show(ui, &mut t, doc, status, theme, zh) {
+        if let Some(command) = headers::show(ui, &mut t, doc, status, theme, zh, &mut routes) {
             self.clear_note_selection();
             result = Some(command);
         }
@@ -670,7 +680,7 @@ impl Canvas {
             }
         }
         t.playhead(self.display_beat.unwrap_or(status.beat), theme);
-        result
+        headers::finish(ui, &t, project, theme, routes, gutter).or(result)
     }
 }
 
@@ -753,7 +763,7 @@ fn hit<'a>(t: &Timeline, project: &'a Project, pos: Pos2) -> Hit<'a> {
         return Hit::None;
     };
     if pos.x < t.body.left() {
-        return if headers::over_button(t, index, pos) {
+        return if headers::over_button(t, index, track, pos) {
             Hit::Toggle(track)
         } else {
             Hit::Header(track)
@@ -787,14 +797,6 @@ fn draw_tracks(
 ) {
     let left = t.view.left();
     let top = t.view.top();
-    let header = Rect::from_min_max(t.view.min, t.body.min);
-    label(
-        &t.p,
-        header.shrink2(vec2(12., 0.)),
-        format!("{}   {}", tr(zh, "Tracks"), project.tracks.len()),
-        12.,
-        theme.muted,
-    );
     t.ruler(theme, project, 0.);
     let sections = t.p.with_clip_rect(Rect::from_min_max(
         pos2(t.body.left(), top),

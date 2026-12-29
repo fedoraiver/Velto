@@ -3,6 +3,7 @@ use super::*;
 use velto_protocol::{Note, Sound};
 
 mod mouse_bindings;
+mod routing;
 
 pub(crate) fn document() -> (Document, Status) {
     let track = Track {
@@ -95,6 +96,7 @@ struct Harness {
     menu_open: bool,
     viewport: Rect,
     rectangles: Vec<(Rect, Color32)>,
+    cables: Vec<(Pos2, Pos2)>,
     labels: Vec<(String, Pos2)>,
     theme: Theme,
 }
@@ -162,6 +164,7 @@ impl Harness {
             menu_open: false,
             viewport: Rect::NOTHING,
             rectangles: Vec::new(),
+            cables: Vec::new(),
             labels: Vec::new(),
             theme: Theme::default(),
         };
@@ -232,6 +235,14 @@ impl Harness {
             self.menu_open = Popup::is_any_open(ui.ctx());
         });
         output.textures_delta.clear();
+        self.cables = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::CubicBezier(c) => Some((c.points[0], c.points[3])),
+                _ => None,
+            })
+            .collect();
         self.labels = output
             .shapes
             .iter()

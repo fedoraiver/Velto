@@ -6,6 +6,89 @@ use crate::{
     widgets::{Control, hint},
 };
 
+pub(super) const PORTS_WIDTH: f32 = 42.;
+// The embedded curve switch occupies the rightmost 64 points of the ruler.
+const CURVES_WIDTH: f32 = 64.;
+pub(super) const TOOLBAR_WIDTH: f32 = CURVES_WIDTH + 70.;
+
+fn toolbar(
+    ui: &mut Ui,
+    t: &Timeline,
+    count: usize,
+    theme: &Theme,
+    zh: bool,
+    routes: &mut patchbay::View<'_>,
+) {
+    let mut title = Rect::from_min_max(t.view.min, t.body.min);
+    let mut button = title;
+    if title.height() < 44. {
+        button.max.x -= CURVES_WIDTH;
+        button.min.x = button.right() - 68.;
+        title.max.x = button.left();
+    } else {
+        button.min.y += 22.;
+        title.max.y = button.top();
+        title.max.x -= CURVES_WIDTH;
+    }
+    button.max.y = button.top() + 22.;
+    let mut toggle = crate::layout::child(
+        ui,
+        button.shrink(1.),
+        ui.id().with("routing-toggle"),
+        Layout::left_to_right(Align::Center),
+    );
+    toggle.spacing_mut().item_spacing.x = 3.;
+    toggle.spacing_mut().button_padding = vec2(3., 1.);
+    toggle.spacing_mut().interact_size.y = 20.;
+    routes.toggle(&mut toggle);
+    if title.width() >= 18. {
+        let text = if title.width() >= 62. {
+            format!("{}   {count}", tr(zh, "Tracks"))
+        } else {
+            count.to_string()
+        };
+        label(&t.p, title.shrink2(vec2(5., 0.)), text, 12., theme.muted);
+    }
+}
+
+pub(super) fn finish(
+    ui: &mut Ui,
+    t: &Timeline,
+    project: &Project,
+    theme: &Theme,
+    mut routes: patchbay::View<'_>,
+    gutter: Option<f32>,
+) -> Option<Value> {
+    let Some(x) = gutter else {
+        return routes.finish(ui);
+    };
+    let strip = Rect::from_min_max(pos2(x, t.view.top()), t.view.left_bottom());
+    let mut rail = crate::layout::child(
+        ui,
+        strip,
+        ui.id().with("routing-ports"),
+        Layout::top_down(Align::Min),
+    );
+    rail.painter().rect_filled(strip, 0, theme.panel);
+    rail.painter()
+        .vline(strip.right(), strip.y_range(), (1., theme.line));
+    let master = Rect::from_min_max(strip.min, pos2(strip.right(), t.body.top()));
+    routes.ports(&rail, None, master);
+    let clip = rail.clip_rect();
+    rail.set_clip_rect(clip.intersect(Rect::from_min_max(master.left_bottom(), strip.max)));
+    let first = t.row_at(t.body.top());
+    let last = t.row_at(t.body.bottom()).saturating_add(1);
+    for (index, track) in project.tracks.iter().enumerate().take(last).skip(first) {
+        // Retain the full row's center when a row is only partly visible.
+        let row = Rect::from_min_size(pos2(x, t.y(index)), vec2(strip.width(), t.row));
+        if rail.clip_rect().contains(row.center()) {
+            routes.ports(&rail, Some(track), row);
+        }
+    }
+    rail.set_clip_rect(clip);
+    routes.finish(&rail)
+}
+
 fn toggles(t: &Timeline, index: usize) -> [Rect; 2] {
     let width = ((t.body.left() - t.view.left() - 14.) * 0.5).clamp(1., 26.);
     let height = (t.row * 0.42).clamp(16., 24.);
@@ -23,9 +106,27 @@ fn instrument(t: &Timeline, index: usize) -> Option<Rect> {
     (rect.width() >= 32.).then_some(rect)
 }
 
-pub(super) fn over_button(t: &Timeline, index: usize, pos: Pos2) -> bool {
+fn title_and_output(t: &Timeline, index: usize, track: &Track) -> (Rect, Rect) {
+    let [mute, _] = toggles(t, index);
+    let mut title = Rect::from_min_max(
+        pos2(mute.left(), t.y(index) + 1.),
+        pos2(t.body.left() - 4., mute.top()),
+    );
+    let width = if track.output.as_deref().is_none_or(|id| id == "@master") {
+        28.
+    } else {
+        (title.width() - 68.).clamp(28., 76.)
+    };
+    let size = vec2(width.min(title.width().max(0.)), title.height().min(22.));
+    let output = Rect::from_center_size(title.right_center() - vec2(size.x * 0.5, 0.), size);
+    title.max.x = (output.left() - 3.).max(title.left());
+    (title, output)
+}
+
+pub(super) fn over_button(t: &Timeline, index: usize, track: &Track, pos: Pos2) -> bool {
     toggles(t, index).iter().any(|r| r.contains(pos))
         || instrument(t, index).is_some_and(|r| r.contains(pos))
+        || title_and_output(t, index, track).1.contains(pos)
 }
 
 pub(super) fn show(
@@ -35,8 +136,10 @@ pub(super) fn show(
     status: &Status,
     theme: &Theme,
     zh: bool,
+    routes: &mut patchbay::View<'_>,
 ) -> Option<Value> {
     let project = doc.project.as_ref()?;
+    toolbar(ui, t, project.tracks.len(), theme, zh, routes);
     let strip = Rect::from_min_max(pos2(t.view.left(), t.body.top()), t.body.left_bottom());
     let headers_id = ui.id().with("headers");
     let mut ui = crate::layout::child(ui, strip, headers_id, Layout::top_down(Align::Min));
@@ -60,7 +163,7 @@ pub(super) fn show(
         if response.clicked()
             && !response
                 .interact_pointer_pos()
-                .is_some_and(|pos| over_button(t, i, pos))
+                .is_some_and(|pos| over_button(t, i, track, pos))
         {
             request = Some(json!({"op":"select","track":track.id}));
         }
@@ -71,10 +174,18 @@ pub(super) fn show(
             1,
             track_color(track),
         );
-        let title = Rect::from_min_max(
-            pos2(mute.left(), y + 1.),
-            pos2(row.right() - 4., mute.top()),
-        );
+        let (title, output) = title_and_output(t, i, track);
+        if output.is_positive() && output.intersects(strip) {
+            let mut selector = crate::layout::child(
+                &mut ui,
+                output,
+                id.with("output"),
+                Layout::top_down(Align::Min),
+            );
+            selector.spacing_mut().interact_size.y = output.height();
+            selector.spacing_mut().button_padding = vec2(2., 1.);
+            routes.selector(&mut selector, track, output.width());
+        }
         let mut unit = theme.font_id(TextRole::Unit);
         unit.size = unit.size.min(mute.height() - 3.);
         let edit = id.with(("rename", &doc.file, doc.revision));
