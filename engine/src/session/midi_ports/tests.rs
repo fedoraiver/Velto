@@ -914,23 +914,22 @@ fn send_failure_releases_partial_holds_and_unroutes_the_failed_port() {
 }
 
 #[test]
-fn switching_project_closes_ports_and_forgets_input_history() {
+fn package_sessions_isolate_port_history_and_release_notes_on_close() {
     let (_dir, mut s, fake) = fixture();
     allow(&mut s);
     connect(&mut s, OUT, &[]);
     connect(&mut s, IN, &[OUT]);
     fake.emit(IN, &[0x90, 44, 87]);
     s.poll_midi_ports();
-    let revision = s.doc.revision;
-    ok(
-        &mut s,
-        2,
-        json!({"op":"new_project","path":"second.velto","revision":revision}),
-    );
-    assert!(s.ports.inputs.is_empty() && s.ports.outputs.is_empty());
-    assert!(s.ports.history.events.is_empty() && s.ports.shared.events.is_empty());
+    assert!(!s.ports.history.events.is_empty() && !s.ports.shared.events.is_empty());
+    let (_root, second) = s.packed_test_copy("second.veltopack");
+    assert!(second.ports.inputs.is_empty() && second.ports.outputs.is_empty());
+    assert!(second.ports.history.events.is_empty() && second.ports.shared.events.is_empty());
+    assert!(fake.0.borrow().sinks.contains_key(IN));
+    assert_eq!(fake.take(OUT), vec![vec![0x90, 44, 87]]);
+    drop(s);
     assert!(fake.0.borrow().sinks.is_empty());
-    assert_eq!(fake.take(OUT), vec![vec![0x90, 44, 87], vec![0x80, 44, 0]]);
+    assert_eq!(fake.take(OUT), vec![vec![0x80, 44, 0]]);
 }
 
 #[test]

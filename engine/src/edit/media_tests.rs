@@ -16,7 +16,7 @@ end
 pattern phrase 1
   note 1:1 D4 1 90
 end
-media   mic   "pool//old file.mock"   12 // reference
+media   mic   "pool//old file.wav"   12 // reference
 meter_point meter 2 6/8
 tempo_point ramp 3:1 90 linear
 finish"#;
@@ -41,6 +41,37 @@ fn check(s: &mut Session) -> Value {
     let reply = send(s, json!({"op":"check_media"}));
     assert_eq!(reply["ok"], true, "{reply}");
     reply["result"]["items"].clone()
+}
+
+impl Session {
+    // Exercise package publication and open the verified internal source in isolation.
+    // No Manager process, desktop, or device driver is needed by these session tests.
+    pub(in crate::session) fn packed_test_copy(&mut self, name: &str) -> (tempfile::TempDir, Self) {
+        let revision = self.doc.revision;
+        let package = self.output_base().with_file_name(name);
+        let mut request =
+            json!({"op":"pack_project","revision":revision,"path":name,"media_mode":"copy"});
+        let plan = get(self, request.clone());
+        assert_eq!(plan["created"], false);
+        assert!(!package.exists());
+        request["preview_id"] = plan["preview_id"].clone();
+        let result = get(self, request);
+        assert_eq!(result["created"], true);
+        assert_eq!(self.doc.revision, revision);
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            crate::package::unpack(&package, root.path()).unwrap(),
+            "copy"
+        );
+        let copy = Self::open(
+            root.path().join(collect::PROJECT),
+            root.path().join("settings.json"),
+        );
+        assert_eq!(copy.doc.error, None);
+        assert_eq!(copy.project().unwrap().id, result["project_id"]);
+        assert_ne!(copy.project().unwrap().id, self.project().unwrap().id);
+        (root, copy)
+    }
 }
 
 #[test]
@@ -167,19 +198,19 @@ fn moving_and_copying_across_tracks_preserves_native_duration_and_uids() {
 }
 
 #[test]
-fn references_relink_offline_and_survive_reopen_copies_and_templates() {
+fn relinked_media_survives_reopen_and_packing_but_blocks_text_templates() {
     let (mut s, dir) = fixture();
     let original = s.doc.source.clone();
     let revision = s.doc.revision;
     assert_eq!(check(&mut s), json!([{"id":"mic","state":"missing"}]));
     fs::create_dir(dir.path().join("pool")).unwrap();
-    let mock = dir.path().join("pool/new file.mock");
+    let mock = dir.path().join("pool/new file.wav");
     fs::write(&mock, b"placeholder").unwrap();
     assert_eq!(s.doc.revision, revision);
     assert!(s.undo.is_empty());
     save(
         &mut s,
-        json!({"op":"edit_media","action":"relink","id":"mic","path":"pool/new file.mock"}),
+        json!({"op":"edit_media","action":"relink","id":"mic","path":"pool/new file.wav"}),
     );
     assert_eq!(s.doc.source, original.replace("pool//old", "pool/new"));
     assert_eq!(check(&mut s)[0]["state"], "available");
@@ -193,33 +224,33 @@ fn references_relink_offline_and_survive_reopen_copies_and_templates() {
     );
     assert_eq!(
         rows["items"],
-        json!([{"id":"mic","path":"pool/new file.mock"}])
+        json!([{"id":"mic","path":"pool/new file.wav"}])
     );
     let mut reopened = Session::open(s.path.clone(), dir.path().join("other.json"));
     assert_eq!(check(&mut reopened)[0]["state"], "available");
     assert_eq!(reopened.project().unwrap().id, "demo");
-    fs::create_dir(dir.path().join("copies")).unwrap();
-    for req in [
-        json!({"op":"save_copy","path":"copies/fork.velto"}),
-        json!({"op":"save_template","id":"Media"}),
-        json!({"op":"new_from_template","id":"Media","path":"copies/instance.velto"}),
-        json!({"op":"open_project","path":"fork.velto"}),
-    ] {
-        let reply = send(&mut s, req);
-        assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(check(&mut s)[0]["state"], "available");
-        assert_eq!(s.project().unwrap().tracks[0].clips[1].uid, "keys:take");
-    }
-    assert_ne!(s.project().unwrap().id, "demo");
+    let rejected = send(&mut s, json!({"op":"save_template","id":"Media"}));
+    assert_eq!(rejected["code"], "invalid", "{rejected}");
+    assert!(rejected["error"].as_str().unwrap().contains("pack_project"));
+    // The original path is still retained by the resource pool after relinking.
+    fs::write(dir.path().join("pool/old file.wav"), b"previous").unwrap();
+    s.allow_media_dirs(vec![dir.path().join("pool")]).unwrap();
     let copies = dir.path().join("copies");
-    assert!(copies.join(".velto-resources").is_dir());
-    assert_eq!(fs::read_dir(&copies).unwrap().count(), 3);
-    assert!(!copies.join("pool").exists());
+    fs::create_dir(&copies).unwrap();
+    let (root, mut copy) = s.packed_test_copy("copies/fork.veltopack");
+    assert_eq!(fs::read_dir(&copies).unwrap().count(), 1);
+    assert_eq!(s.project().unwrap().id, "demo");
+    assert_eq!(copy.project().unwrap().tracks[0].clips[1].uid, "keys:take");
+    let member = &copy.project().unwrap().media[0].path;
+    assert!(member.starts_with("Media/"));
+    assert_eq!(fs::read(root.path().join(member)).unwrap(), b"placeholder");
+    assert_eq!(fs::read_dir(root.path().join("Media")).unwrap().count(), 2);
     assert_eq!(fs::read(&mock).unwrap(), b"placeholder");
     fs::remove_file(&mock).unwrap();
     assert_eq!(check(&mut s)[0]["state"], "missing");
     fs::create_dir(&mock).unwrap();
     assert_eq!(check(&mut s)[0]["state"], "not_file");
+    assert_eq!(check(&mut copy)[0]["state"], "available");
 }
 
 #[test]
@@ -227,7 +258,7 @@ fn deleting_references_and_discarding_history_keeps_original_files() {
     let (mut s, dir) = fixture();
     let pool = dir.path().join("pool");
     fs::create_dir(&pool).unwrap();
-    let file = pool.join("old file.mock");
+    let file = pool.join("old file.wav");
     fs::write(&file, b"original bytes").unwrap();
     assert_eq!(check(&mut s)[0]["state"], "available");
     let remove = json!({"op":"transaction","edits":[
@@ -245,10 +276,13 @@ fn deleting_references_and_discarding_history_keeps_original_files() {
         save(&mut s, json!({"op":"set_tempo","tempo":121+i}));
     }
     assert_eq!(s.undo.len(), 20);
-    assert!(s.undo.iter().all(|text| !text.contains("old file.mock")));
-    let switched = send(&mut s, json!({"op":"new_project","path":"empty.velto"}));
-    assert_eq!(switched["ok"], true, "{switched}");
-    assert!(s.undo.is_empty() && s.redo.is_empty());
+    assert!(s.undo.iter().all(|text| !text.contains("old file.wav")));
+    s.allow_media_dirs(vec![pool.clone()]).unwrap();
+    let (_root, mut copy) = s.packed_test_copy("empty.veltopack");
+    assert!(check(&mut copy).as_array().unwrap().is_empty());
+    assert!(copy.undo.is_empty() && copy.redo.is_empty());
+    assert_eq!(s.undo.len(), 20);
+    drop(s);
     assert_eq!(fs::read(&file).unwrap(), b"original bytes");
     assert_eq!(fs::read_dir(pool).unwrap().count(), 1);
 }

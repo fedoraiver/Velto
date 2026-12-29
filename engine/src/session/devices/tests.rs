@@ -502,7 +502,7 @@ fn verified_desktop_devices_are_direct_only_and_arming_never_starts_a_take() {
 }
 
 #[test]
-fn explicit_device_grants_survive_a_project_switch_without_arming() {
+fn explicit_device_grants_stay_in_the_originating_session_without_arming() {
     let (_dir, mut s, count) = fixture();
     s.allow_audio_input(true);
     let status = json!({"op":"status"});
@@ -513,9 +513,17 @@ fn explicit_device_grants_survive_a_project_switch_without_arming() {
         false
     );
     s.allow_audio_recording(true);
-    let new_project = json!({"op":"new_project","revision":s.doc.revision,"path":"second.velto"});
-    let result = call(&mut s, new_project, "cli");
-    assert_eq!(result["ok"], true, "{result}");
+    let (_root, mut second) = s.packed_test_copy("second.veltopack");
+    second.provider = Box::new(Fake {
+        opens: count.clone(),
+        fail: false,
+    });
+    let other = call(&mut second, status.clone(), "mcp");
+    let devices = &other["result"]["status"]["devices"];
+    assert_eq!(devices["input_allowed"], false);
+    assert_eq!(devices["recording_allowed"], false);
+    assert_eq!(call(&mut second, arm(false), "cli")["code"], "denied");
+    assert!(second.capture.is_none() && second.take.is_none());
     let result = call(&mut s, status, "mcp");
     assert_eq!(result["result"]["status"]["devices"]["input_allowed"], true);
     assert_eq!(

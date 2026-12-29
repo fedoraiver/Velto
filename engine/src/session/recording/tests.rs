@@ -525,8 +525,8 @@ fn fake_engine_clock_uses_offsets_and_closes_sustain() {
 }
 
 #[test]
-fn registry_status_tracks_the_owner_and_switching_projects_invalidates_a_take() {
-    let (dir, mut s) = fixture();
+fn registry_status_and_active_takes_are_local_to_the_owning_package_session() {
+    let (_dir, mut s) = fixture();
     let request = start(&s);
     let desc = ok(
         &mut s,
@@ -542,20 +542,18 @@ fn registry_status_tracks_the_owner_and_switching_projects_invalidates_a_take() 
     let take = ok(&mut s, 1, request.clone());
     assert_eq!(ok(&mut s, 1, status.clone())["take_id"], take["take_id"]);
     assert_eq!(ok(&mut s, 2, status.clone())["active"], false);
-    let second = dir.path().join("second.velto");
-    fs::write(&second, PROJECT).unwrap();
-    ok(
-        &mut s,
-        2,
-        json!({"op":"open_project","path":second,"revision":request["revision"]}),
-    );
+    let (_root, mut second) = s.packed_test_copy("second.veltopack");
+    let before = second.doc.source.clone();
+    assert_eq!(ok(&mut second, 1, status.clone())["active"], false);
+    let mut stale = stop(&request, &take, 1000);
+    stale["revision"] = json!(second.doc.revision);
+    assert_eq!(send(&mut second, 1, stale)["code"], "conflict");
+    assert_eq!(fs::read_to_string(&second.path).unwrap(), before);
+    assert!(second.undo.is_empty() && second.redo.is_empty());
+    assert_eq!(ok(&mut s, 1, status.clone())["take_id"], take["take_id"]);
+    s.disconnect(1);
     assert_eq!(ok(&mut s, 1, status)["active"], false);
-    assert_eq!(
-        send(&mut s, 1, stop(&request, &take, 1000))["code"],
-        "conflict"
-    );
-    assert_eq!(fs::read_to_string(second).unwrap(), PROJECT);
-    assert!(s.undo.is_empty() && s.redo.is_empty());
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), PROJECT);
 }
 
 #[test]

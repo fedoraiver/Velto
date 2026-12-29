@@ -119,7 +119,7 @@ fn unchanged(s: &Session) {
 }
 
 #[test]
-fn recorded_version_follows_history_relink_copies_templates_and_backup_reuse() {
+fn retained_recording_survives_packing_and_reuse_but_blocks_snapshot_publication() {
     let (dir, mut s, counts) = fixture();
     let stop = begin(&mut s, &counts);
     counts.borrow_mut().pending = 333;
@@ -178,10 +178,11 @@ fn recorded_version_follows_history_relink_copies_templates_and_backup_reuse() {
     assert_eq!(entry["candidate"], false);
     write(&mut s, json!({"op":"redo"}));
     assert_eq!(row(&s)["references"], initial["references"]);
+    fs::write(dir.path().join("another.wav"), b"replacement").unwrap();
     write(
         &mut s,
         json!({"op":"edit_media","action":"relink","id":result["media_id"],
-        "path":"another.mock","frames":1000,"sample_rate":2000}),
+        "path":"another.wav","frames":1000,"sample_rate":2000}),
     );
     let changed = row(&s);
     assert_ne!(changed["version"], *version);
@@ -201,8 +202,18 @@ fn recorded_version_follows_history_relink_copies_templates_and_backup_reuse() {
     assert_eq!(retained["protected"], true);
     assert_eq!(retained["versions"].as_array().unwrap().len(), 2);
     fs::create_dir(dir.path().join("other")).unwrap();
-    write(&mut s, json!({"op":"save_copy","path":"other/saved.velto"}));
-    write(&mut s, json!({"op":"save_template","id":"Takes"}));
+    let revision = s.doc.revision;
+    let reject_snapshot = |s: &mut Session, mut request: Value| {
+        request["revision"] = json!(revision);
+        let (code, message) = s
+            .execute(serde_json::from_value(request).unwrap())
+            .unwrap_err();
+        assert_eq!(code, "invalid", "{message}");
+        assert!(message.contains("pack_project"), "{message}");
+        assert_eq!(s.doc.revision, revision);
+        assert_eq!(row(s), retained);
+    };
+    reject_snapshot(&mut s, json!({"op":"save_template","id":"Takes"}));
     let now = Instant::now();
     let backup = loop {
         s.poll_backups(now);
@@ -218,48 +229,42 @@ fn recorded_version_follows_history_relink_copies_templates_and_backup_reuse() {
         assert!(now.elapsed() < Duration::from_secs(20));
         std::thread::sleep(Duration::from_millis(5));
     };
-    write(
+    reject_snapshot(
         &mut s,
-        json!({"op":"recover_backup","id":backup,"path":"other/recovered.velto"}),
+        json!({"op":"recover_backup","id":backup,"path":"other/recovered.veltopack"}),
     );
+    assert!(!dir.path().join("other/recovered.veltopack").exists());
+    // These two external fixture files are opaque, including the fake writer's empty take.
+    s.allow_media_dirs(vec![dir.path().to_owned()]).unwrap();
+    let (root, mut copy) = s.packed_test_copy("other/saved.veltopack");
+    assert_eq!(row(&s), retained);
+    let copied = row(&copy);
+    assert_eq!(copied["protected"], true);
+    assert_eq!(copied["in_source"], false);
+    assert_eq!(copied["recording"], false);
+    assert_eq!(copied["versions"].as_array().unwrap().len(), 2);
+    let copied_version = &copied["recording_version"];
+    assert_eq!(*copied_version, copied["versions"][0]);
+    assert_eq!(copied["media_versions"][1]["sample_rate"], 2000);
     write(
-        &mut s,
-        json!({"op":"new_from_template","id":"Takes","path":"other/instance.velto"}),
+        &mut copy,
+        json!({"op":"reuse_resource","id":id,"version":copied_version,"track":"keys"}),
     );
+    let source = &copy.project().unwrap().media[0];
+    assert_eq!(source.frames, Some(333));
+    assert_eq!(source.sample_rate, Some(1000));
+    assert!(source.path.starts_with("Media/"));
+    assert_eq!(fs::read(root.path().join(&source.path)).unwrap(), b"");
+    assert_eq!(row(&copy)["recording"], true);
+    assert_eq!(row(&copy)["version"], *copied_version);
+    assert_eq!(copy.undo.len(), 1);
+    write(&mut copy, json!({"op":"undo"}));
+    assert_eq!(row(&copy)["users"], 0);
+    let path = copy.path.clone();
+    drop(copy);
     drop(s);
-    for name in [
-        "other/saved.velto",
-        "other/instance.velto",
-        "other/recovered.velto",
-    ] {
-        let mut copy = Session::open(dir.path().join(name), dir.path().join("private.json"));
-        assert_eq!(row(&copy), retained);
-        write(
-            &mut copy,
-            json!({"op":"reuse_resource","id":id,"version":version,"track":"keys"}),
-        );
-        let source = &copy.project().unwrap().media[0];
-        assert_eq!(source.frames, Some(333));
-        assert_eq!(source.sample_rate, Some(1000));
-        assert_eq!(
-            crate::media::resolve(&copy.path, &source.path)
-                .unwrap()
-                .canonicalize()
-                .unwrap(),
-            file.canonicalize().unwrap()
-        );
-        assert_eq!(row(&copy)["recording"], true);
-        assert_eq!(row(&copy)["version"], *version);
-        assert_eq!(copy.undo.len(), 1);
-        write(&mut copy, json!({"op":"undo"}));
-        assert_eq!(row(&copy)["users"], 0);
-        assert_eq!(fs::read(&file).unwrap(), b"");
-    }
-    // Purge only the independent copy's unused pool entry.
-    let mut copy = Session::open(
-        dir.path().join("other/saved.velto"),
-        dir.path().join("private.json"),
-    );
+    // Purge only the unpacked fixture's unused pool entry after discarding its history.
+    let mut copy = Session::open(path, root.path().join("private.json"));
     write(
         &mut copy,
         json!({"op":"protect_resource","id":id,"protected":false}),
