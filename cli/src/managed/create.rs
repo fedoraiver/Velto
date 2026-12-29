@@ -284,7 +284,7 @@ mod tests {
         let existing = roots.create_with(request.clone(), |_| panic!(), |_| Ok(root()), |_| false);
         assert_eq!(existing["code"], "already_exists");
         for reused in [true, false] {
-            let path = root().join("real/new.veltopack");
+            let path = root().join("real").join("new.veltopack");
             let reply = roots.create_with(request.clone(), |sent| {
                 assert_eq!(sent, claim(&path));
                 json!({"ok":true,"result":{"project":path,"session_id":"s","build":velto_protocol::build_info(),
