@@ -1,5 +1,109 @@
 use super::*;
 
+fn packaged(source: &str, mode: &str) -> (TempDir, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.velto");
+    fs::write(&path, source).unwrap();
+    fs::write(dir.path().join("original.wav"), b"opaque").unwrap();
+    let mut origin = open(&path.canonicalize().unwrap());
+    origin
+        .allow_media_dirs(vec![dir.path().to_owned()])
+        .unwrap();
+    let rev = origin.doc.revision;
+    let plan = origin.collect_project(rev, "copy", None).unwrap();
+    origin
+        .collect_project(rev, "copy", plan["preview_id"].as_str())
+        .unwrap();
+    let root = dir.path().join("copy");
+    if mode == "symlink" {
+        // Use the real descriptors without requiring permission to create links.
+        let links = origin
+            .collect_project_mode(rev, "links", None, "symlink")
+            .unwrap();
+        fs::write(
+            root.join(".velto-links.json"),
+            json!({"version":1,"files":links["files"]}).to_string(),
+        )
+        .unwrap();
+    }
+    let package = dir.path().join("test.veltopack");
+    crate::package::write(&root, &mut fs::File::create_new(&package).unwrap(), mode).unwrap();
+    let workspace = crate::package_workspace::Workspace::open(&package).unwrap();
+    let mut s = Session::open(
+        workspace.project().to_owned(),
+        dir.path().join("prefs.json"),
+    );
+    s.workspace = Some(workspace);
+    s.package_path = Some(package);
+    (dir, s)
+}
+
+#[test]
+fn package_purge_preserves_media_and_link_inventory_before_any_write() {
+    let source = SOURCE.replace("track a", "media take \"original.wav\" 1\ntrack a");
+    for mode in ["copy", "symlink"] {
+        let (dir, mut s) = packaged(&source, mode);
+        let package = fs::read(s.package_path.as_ref().unwrap()).unwrap();
+        let plan = preview(&mut s, true, true);
+        assert_eq!(plan["candidates"], json!(["media:take"]));
+        let (code, message) = confirm(&mut s, &plan, true).unwrap_err();
+        assert_eq!(code, "invalid");
+        assert!(message.contains("Collect project"));
+        assert_eq!(s.doc.revision, plan["revision"]);
+        assert_eq!(fs::read_to_string(&s.path).unwrap(), s.doc.source);
+        assert!(!s.package_dirty && !s.workspace.as_ref().unwrap().dirty());
+        assert_eq!(fs::read(s.package_path.as_ref().unwrap()).unwrap(), package);
+        assert_eq!(
+            fs::read(dir.path().join("original.wav")).unwrap(),
+            b"opaque"
+        );
+        if mode == "symlink" {
+            assert_eq!(s.link_targets().unwrap(), ["Media/0001-original.wav"]);
+        }
+    }
+}
+
+#[test]
+fn package_purge_preserves_retained_blocks_and_confirmed_history() {
+    let (_dir, mut s) = packaged(SOURCE, "copy");
+    unused(&mut s);
+    let (before, _) = s.doc.source.split_once("pattern riff").unwrap();
+    let source = format!("{before}finish");
+    edit(&mut s, json!({"op":"apply","source":source}));
+    run(&mut s, json!({"op":"save_package"})).unwrap();
+    let history = s.undo.clone();
+    let plan = preview(&mut s, true, true);
+    assert_eq!(plan["candidates"], json!([RIFF]));
+    assert!(!plan["affected_history"].as_array().unwrap().is_empty());
+    let (_, message) = confirm(&mut s, &plan, true).unwrap_err();
+    assert!(message.contains("Collect project"));
+    assert_eq!(s.undo, history);
+    assert_eq!(s.doc.revision, plan["revision"]);
+    assert!(!s.package_dirty && !s.workspace.as_ref().unwrap().dirty());
+    assert_eq!(item(&s, RIFF)["in_source"], false);
+}
+
+#[test]
+fn package_protection_and_source_only_purge_mark_only_real_changes_dirty() {
+    let source = SOURCE.replace("finish", "pattern orphan 1\nend\nfinish");
+    let (_dir, mut s) = packaged(&source, "copy");
+    let protect = json!({"op":"protect_resource","id":RIFF,"protected":true});
+    edit(&mut s, protect.clone());
+    assert!(s.package_dirty);
+    run(&mut s, json!({"op":"save_package"})).unwrap();
+    edit(&mut s, protect);
+    assert!(!s.package_dirty);
+    let plan = preview(&mut s, false, false);
+    assert_eq!(plan["candidates"], json!(["pattern:orphan"]));
+    confirm(&mut s, &plan, false).unwrap();
+    assert!(s.package_dirty);
+    run(&mut s, json!({"op":"save_package"})).unwrap();
+    let empty = preview(&mut s, false, false);
+    assert_eq!(confirm(&mut s, &empty, false).unwrap()["purged"], json!([]));
+    assert!(!s.package_dirty && !s.workspace.as_ref().unwrap().dirty());
+    assert_eq!(item(&s, RIFF)["protected"], true);
+}
+
 #[test]
 fn shared_plugin_bytes_stay_readable_for_active_instances_templates_and_copies() {
     let (dir, mut s) = fixture();

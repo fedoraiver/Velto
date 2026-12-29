@@ -175,6 +175,7 @@ impl Session {
             .map_err(pool_error)?;
         if changed {
             self.doc.revision += 1;
+            self.package_dirty |= self.workspace.is_some();
         }
         Ok(())
     }

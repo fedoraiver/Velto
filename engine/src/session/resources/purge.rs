@@ -257,6 +257,22 @@ impl Session {
         Ok(())
     }
 
+    fn reviewed_purge(&self, preview: &Preview) -> Outcome<(Plan, Inputs)> {
+        let (pool, inputs, recovery) = self.purge_inputs(&self.doc.source).map_err(|_| stale())?;
+        if inputs != preview.inputs {
+            return Err(stale());
+        }
+        let plan = pool
+            .plan(
+                &self.doc.source,
+                &recovery,
+                preview.recursive,
+                preview.include_history,
+            )
+            .map_err(pool_error)?;
+        Ok((plan, inputs))
+    }
+
     pub(in crate::session) fn purge(
         &mut self,
         revision: u64,
@@ -266,22 +282,13 @@ impl Session {
         self.check(revision)?;
         let preview = self
             .purge_preview
-            .take_if(|p| p.id == preview_id)
+            .as_ref()
+            .filter(|p| p.id == preview_id)
             .ok_or_else(stale)?;
-        let (pool, inputs, recovery) = self.purge_inputs(&self.doc.source).map_err(|_| stale())?;
-        if inputs != preview.inputs {
-            return Err(stale());
-        }
-        let mut plan = pool
-            .plan(
-                &self.doc.source,
-                &recovery,
-                preview.recursive,
-                preview.include_history,
-            )
-            .map_err(pool_error)?;
+        let (mut plan, inputs) = self.reviewed_purge(preview).inspect_err(|_| {
+            self.purge_preview = None;
+        })?;
         if !plan.affected_history.is_empty() && !confirm_history {
-            self.purge_preview = Some(preview);
             return Err(invalid(
                 "Review affected_history and explicitly set confirm_history to true.",
             ));
@@ -294,16 +301,39 @@ impl Session {
                     "Purge would change active plugin state or project identity.",
                 ));
             }
+            if self.workspace.is_some() {
+                // With the proposed source and the original manifest, a removed
+                // definition still resolves only if the pool retained it. Purge
+                // cannot unlink orphaned blobs or rewrite the media link index.
+                let retained =
+                    Pool::open(&self.path, &project, &plan.source, &states).map_err(pool_error)?;
+                if retained.manifest_stamp() != inputs.manifest {
+                    return Err(stale());
+                }
+                if plan
+                    .candidates
+                    .iter()
+                    .any(|id| id.starts_with("media:") || retained.resolve(id, None).is_some())
+                {
+                    return Err(invalid(
+                        "This purge could leave package files or media links unreferenced. Use Collect project to save a copy in a persistent folder, then open that copy and purge there.",
+                    ));
+                }
+            }
+            self.purge_preview = None;
             self.publish_purge(&mut plan, &inputs)?;
             discard(&mut self.undo, "undo", &plan.affected_history, &plan.source);
             discard(&mut self.redo, "redo", &plan.affected_history, &plan.source);
             self.doc.revision += 1;
+            self.package_dirty |= self.workspace.is_some();
             if plan.source != self.doc.source {
                 self.watcher.saved(&plan.source);
                 self.doc.source = plan.source;
                 self.refresh();
                 self.install(project);
             }
+        } else {
+            self.purge_preview = None;
         }
         Ok(
             json!({"project_id":inputs.project_id,"revision":self.doc.revision,
