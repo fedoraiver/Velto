@@ -48,7 +48,7 @@ pub struct MidiPorts {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RememberedInput {
     pub name: String,
     pub targets: Vec<String>,
