@@ -1,6 +1,6 @@
 //! A paged step editor over the same expanded clip notes as the piano roll.
 use crate::{
-    theme::{GridDetail, State, TextRole, Theme},
+    theme::{GridDetail, State, TextRole, Theme, pointer_state},
     tr,
     widgets::dropdown,
 };
@@ -284,27 +284,45 @@ impl Grid {
                                     .grid_color
                                     .map_or(t.line, |ink| t.raised.lerp_to_gamma(ink, 0.2))
                             };
-                        let fill = if !cell.note_ids.is_empty() {
+                        let highlight = pointer_state(&response).map(|state| t.color(state));
+                        let occupied = !cell.note_ids.is_empty();
+                        let fill = if occupied {
                             t.bg.lerp_to_gamma(
                                 t.accent,
                                 0.35 + 0.65 * f32::from(cell.velocity) / 127.,
                             )
-                        } else if response.hovered() {
-                            t.color(State::Hover)
                         } else {
-                            background
+                            highlight.unwrap_or(background)
                         };
                         p.rect_filled(b, t.radius, fill);
-                        if response.is_pointer_button_down_on()
-                            || response.has_focus()
-                            || response.hovered()
-                        {
+                        // The face of an occupied pad encodes velocity. Keep it visible
+                        // beneath the pointer and reserve the outer edge for focus.
+                        if occupied && let Some(color) = highlight {
+                            p.rect_stroke(
+                                b.shrink(1.5),
+                                t.radius,
+                                (1.5, color),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        if response.enabled() && response.has_focus() {
+                            p.rect_stroke(
+                                b,
+                                t.radius,
+                                (1.5, t.color(State::Focus)),
+                                StrokeKind::Inside,
+                            );
+                        } else if highlight.is_some() {
                             p.rect_stroke(b, t.radius, (1.5, t.feedback()), StrokeKind::Inside);
                         } else if play == col as i32 {
                             p.rect_stroke(b, t.radius, (1., t.text), StrokeKind::Inside);
                         }
                         if cell.between {
-                            p.circle_filled(b.right_bottom() - Vec2::splat(4.), 1.8, t.text);
+                            p.circle_filled(
+                                b.right_bottom() - Vec2::splat(4.),
+                                1.8,
+                                t.interaction_text(fill, t.text),
+                            );
                         }
                         if !cancel && (response.clicked() || response.secondary_clicked()) {
                             request = Some(self.edit(row, col, response.secondary_clicked()));
@@ -611,6 +629,72 @@ mod tests {
         assert_eq!(cmd["action"], "add");
         assert_eq!(cmd["midi"], 71);
         assert_eq!(cmd["start"], 1.);
+    }
+
+    #[test]
+    fn pad_feedback_preserves_velocity_off_grid_markers_and_release_edits() {
+        let mut clip = clip();
+        clip.notes.truncate(2);
+        clip.notes[0].velocity = 127;
+        let grid = Page::new(&clip).grid(&clip, &project(4));
+        let mut t = Theme::default();
+        t.semantic.hover = Some(Color32::WHITE);
+        let ctx = Context::default();
+        let frame = |events| {
+            let mut command = None;
+            let mut out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800., 380.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| command = grid.draw(ui, -1., 3, false, &t),
+            );
+            out.textures_delta.clear();
+            (out, command)
+        };
+        let (idle, _) = frame(vec![]);
+        let occupied = idle
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Rect(r) if r.fill == t.accent => Some(r.rect),
+                _ => None,
+            })
+            .unwrap();
+        let dot = idle
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Circle(c) if c.radius == 1.8 => Some(c.center),
+                _ => None,
+            })
+            .unwrap();
+        let (hover, command) = frame(vec![Event::PointerMoved(occupied.center())]);
+        assert!(command.is_none());
+        assert!(hover.shapes.iter().any(|s| matches!(
+            &s.shape, Shape::Rect(r) if r.rect == occupied && r.fill == t.accent
+        )));
+        assert!(hover.shapes.iter().any(|s| matches!(
+            &s.shape, Shape::Rect(r) if occupied.contains_rect(r.rect) && r.stroke.color == Color32::WHITE
+        )));
+        let (hover, command) = frame(vec![Event::PointerMoved(dot)]);
+        assert!(command.is_none());
+        assert!(hover.shapes.iter().any(|s| matches!(
+            &s.shape, Shape::Circle(c) if c.center == dot && c.fill == Color32::BLACK
+        )));
+        let button = |pressed| Event::PointerButton {
+            pos: dot,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let (down, command) = frame(vec![button(true)]);
+        assert!(command.is_none());
+        assert!(down.shapes.iter().any(|s| matches!(
+            &s.shape, Shape::Rect(r) if r.rect.contains(dot) && r.fill == t.color(State::Pressed)
+        )));
+        assert_eq!(frame(vec![button(false)]).1, Some(grid.edit(0, 12, false)));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use super::{Controls, Knob, Reading, Scale, ShapeKind};
-use crate::theme::{Component, State};
+use crate::theme::{Component, State, pointer_state};
 use egui::*;
 use std::f32::consts::PI;
 
@@ -31,17 +31,12 @@ impl Controls<'_> {
         }
         let t = self.theme;
         let style = t.component(Component::Controls);
-        let fill = if r.is_pointer_button_down_on() {
-            t.color(State::Pressed)
-        } else if r.hovered() {
-            t.color(State::Hover)
-        } else {
-            style.fill
-        };
+        let highlight = pointer_state(r).map(|state| t.color(state));
+        let ink = |color| highlight.map_or(color, |fill| t.interaction_text(fill, color));
         let rect = r.rect.shrink(1.);
         let p = ui.painter();
         let width = style.stroke.width.max(1.);
-        if r.has_focus() {
+        if r.enabled() && r.has_focus() {
             p.rect_stroke(
                 rect,
                 style.radius,
@@ -73,8 +68,17 @@ impl Controls<'_> {
                 arc(0., 1., t.line);
                 arc(start, value, t.accent);
             }
-            if self.options.knob != Knob::Ring {
-                p.circle(c, radius - 2., fill, style.stroke);
+            if self.options.knob == Knob::Ring {
+                if let Some(fill) = highlight {
+                    p.circle_filled(c, radius - 2., fill);
+                }
+            } else {
+                p.circle(
+                    c,
+                    radius - 2.,
+                    highlight.unwrap_or(style.fill),
+                    style.stroke,
+                );
             }
             p.line_segment(
                 [point(base, radius - 1.), point(base, radius + 3.)],
@@ -87,7 +91,7 @@ impl Controls<'_> {
             };
             p.line_segment(
                 [point(value, radius * inner), point(value, radius - 1.)],
-                (width + 1., t.accent),
+                (width + 1., ink(t.accent)),
             );
             if let Some(v) = automated {
                 p.circle_filled(point(v, radius + 2.), 2.3, t.warning);
@@ -125,15 +129,20 @@ impl Controls<'_> {
                 vec2(handle, t.fader.min(rect.height() - 2.))
             };
             let cap = Rect::from_center_size(point(value), size);
+            let idle = if self.options.slim {
+                t.accent
+            } else {
+                style.fill
+            };
             p.rect(
                 cap,
                 style.radius,
-                if self.options.slim { t.accent } else { fill },
-                (width, t.muted),
+                highlight.unwrap_or(idle),
+                (width, ink(t.muted)),
                 StrokeKind::Inside,
             );
             if !self.options.slim {
-                tick(value, 0.42 * size.dot(across), style.text);
+                tick(value, 0.42 * size.dot(across), ink(style.text));
             }
             if let Some(v) = automated {
                 p.circle_filled(
@@ -142,6 +151,84 @@ impl Controls<'_> {
                     t.warning,
                 );
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{music_controls::Options, theme::Theme};
+
+    #[test]
+    fn knob_and_fader_styles_share_feedback_only_inside_the_control() {
+        let mut theme = Theme::default();
+        theme.semantic.hover = Some(Color32::WHITE);
+        let reading = Reading {
+            value: 0.5,
+            range: -1.0..=1.0,
+            speed: 0.01,
+            default: 0.,
+            scale: Scale::Pan,
+            automation: None,
+        };
+        let rect = Rect::from_min_size(pos2(10., 10.), vec2(64., 64.));
+        let pos = rect.center();
+        for (kind, knob, slim) in [
+            (ShapeKind::Knob, Knob::Arc, false),
+            (ShapeKind::Knob, Knob::Ring, false),
+            (ShapeKind::Knob, Knob::Minimal, false),
+            (ShapeKind::Horizontal, Knob::Arc, false),
+            (ShapeKind::Vertical([0.; 2]), Knob::Arc, true),
+        ] {
+            let controls = Controls {
+                theme: &theme,
+                options: Options {
+                    knob,
+                    slim,
+                    ..Default::default()
+                },
+                sensitivity: 1.,
+                zh: false,
+            };
+            let ctx = Context::default();
+            let frame = |events| {
+                let mut out = ctx.run_ui(
+                    RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let r = ui.interact(rect, Id::new("control"), Sense::click_and_drag());
+                        controls.paint(ui, &r, kind, &reading, reading.value);
+                    },
+                );
+                out.textures_delta.clear();
+                let fill = out.shapes.iter().find_map(|shape| match &shape.shape {
+                    Shape::Circle(c) => Some(c.fill),
+                    Shape::Rect(r) if r.rect != rect.shrink(1.) => Some(r.fill),
+                    _ => None,
+                });
+                let black_mark = out.shapes.iter().any(|s| matches!(
+                    &s.shape, Shape::LineSegment { stroke, .. } if stroke.color == Color32::BLACK
+                ));
+                (fill, black_mark)
+            };
+            let idle = frame(vec![]);
+            let hover = frame(vec![Event::PointerMoved(pos)]);
+            assert_eq!(hover.0, Some(Color32::WHITE));
+            if !slim {
+                assert!(hover.1);
+            }
+            let down = Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            };
+            assert_eq!(frame(vec![down]).0, Some(theme.color(State::Pressed)));
+            assert_eq!(frame(vec![Event::PointerMoved(pos2(100., 100.))]), idle);
+            assert_eq!(frame(vec![Event::PointerGone]), idle);
         }
     }
 }
