@@ -308,3 +308,192 @@ fn old_preferences_default_on_and_explicit_opt_outs_and_empty_bindings_survive()
     q.panel_request(Some(Panel::Inspector), Some(&edit()));
     assert!(q.track(&edit(), &saved).is_none());
 }
+
+#[test]
+fn explicit_open_rebuilds_a_cold_catalog_once_and_checks_the_pinned_class() {
+    for (class, hash, matches) in [(CID, "a", true), (CID, "b", false), ("other", "a", false)] {
+        let mut q = Launches::default();
+        let doc = document(42, "fx");
+        q.snapshot(&doc);
+        assert!(q.next(&doc, Instant::now()).is_none());
+        q.enqueue(&doc, 42, device(&doc, "fx").unwrap().clone(), true);
+        let (inspect, _) = take(&mut q, &doc);
+        q.receive(inspect, "list_plugin_hosts", &hosts(false), false)
+            .unwrap();
+        for (operation, busy) in [
+            ("list_plugins", false),
+            ("discover_plugins", true),
+            ("list_plugins", true),
+        ] {
+            let (ticket, cmd) = take(&mut q, &doc);
+            assert_eq!(cmd, json!({"op":operation}));
+            q.receive(
+                ticket,
+                operation,
+                &json!({"ok":true,"result":{"discovered":false,"busy":busy,"modules":[]}}),
+                false,
+            )
+            .unwrap();
+        }
+        let (ticket, cmd) = take(&mut q, &doc);
+        assert_eq!(cmd, json!({"op":"list_plugins"}));
+        let page = json!({"ok":true,"result":{"discovered":true,"busy":false,"modules":[
+            {"format":"vst3","fingerprint":hash.repeat(64),"classes":[{"cid":class}]}]}});
+        let result = q.receive(ticket, "list_plugins", &page, false);
+        if matches {
+            assert!(result.unwrap());
+            let (_, cmd) = take(&mut q, &doc);
+            assert_eq!(cmd["instance"], "fx");
+            assert_eq!(cmd["isolated"], true);
+        } else {
+            assert!(result.unwrap_err().contains(NOT_FOUND));
+            assert!(q.jobs.is_empty());
+        }
+    }
+}
+
+#[test]
+fn adjacent_placements_keep_prior_jobs_only_with_matching_identity() {
+    let desktop = Desktop::default();
+    let (mut q, doc) = placed(&desktop);
+    let (inspect, _) = take(&mut q, &doc);
+    let mut cmd = edit();
+    cmd["revision"] = json!(42);
+    q.panel_request(Some(Panel::Mixer), Some(&cmd));
+    let ticket = q.track(&cmd, &desktop).unwrap();
+    let mut reply = success();
+    reply["result"]["revision"] = json!(43);
+    reply["result"]["instance_id"] = json!("second");
+    q.edited(ticket, Some(&doc), &reply);
+    let mut next = document(43, "fx");
+    let slots = &mut next.project.as_mut().unwrap().tracks[0].inserts;
+    let mut second = slots[0].clone();
+    second.id = "other".into();
+    second.device.as_mut().unwrap().instance_id = "second".into();
+    slots.push(second);
+    q.snapshot(&next);
+    assert_eq!(q.jobs.len(), 2);
+    assert!(
+        !q.receive(inspect, "list_plugin_hosts", &running(false), false)
+            .unwrap()
+    );
+    let (ticket, cmd) = take(&mut q, &next);
+    assert_eq!(cmd["op"], "list_plugin_hosts");
+    let mut list = running(false);
+    list["result"]["revision"] = json!(43);
+    q.receive(ticket, "list_plugin_hosts", &list, false)
+        .unwrap();
+    let (_, cmd) = take(&mut q, &next);
+    assert_eq!(cmd["instance"], "fx");
+    assert_eq!(cmd["revision"], 43);
+    next.project.as_mut().unwrap().tracks[0].inserts.remove(0);
+    q.snapshot(&next);
+    assert_eq!(q.jobs.len(), 1);
+    assert_eq!(q.jobs[0].device.instance_id, "second");
+}
+
+#[test]
+fn worker_failures_are_reported_once_per_generation_without_the_inspector() {
+    let mut q = Launches::default();
+    let doc = document(42, "fx");
+    let now = Instant::now();
+    assert!(q.monitor_request(&doc, now).is_some());
+    assert!(q.monitor_request(&doc, now).is_none());
+    q.monitor = None;
+    assert!(q.monitor_request(&doc, now).is_none());
+    assert!(
+        q.monitor_request(&doc, now + Duration::from_secs(4))
+            .is_some()
+    );
+    let mut reply = hosts(false);
+    reply["result"]["failed"] = json!([{"generation":4,"instances":["unknown","fx"]}]);
+    assert_eq!(q.new_failures(&doc, &reply).as_deref(), Some("fx"));
+    assert!(q.new_failures(&doc, &reply).is_none());
+    reply["result"]["failed"][0]["generation"] = json!(5);
+    assert_eq!(q.new_failures(&doc, &reply).as_deref(), Some("fx"));
+    assert!(q.jobs.is_empty());
+}
+
+#[test]
+fn busy_editor_does_not_imply_an_unsupported_view() {
+    for (code, reason) in [("busy", EDITOR_BUSY), ("unsupported", NO_EDITOR)] {
+        let (mut q, doc) = placed(&Desktop::default());
+        let (ticket, _) = take(&mut q, &doc);
+        q.receive(ticket, "list_plugin_hosts", &running(false), false)
+            .unwrap();
+        let (ticket, _) = take(&mut q, &doc);
+        let error = q
+            .receive(
+                ticket,
+                "control_plugin_editor",
+                &json!({"ok":false,"code":code}),
+                false,
+            )
+            .unwrap_err();
+        assert!(error.contains(reason));
+    }
+}
+
+#[test]
+fn two_local_adds_each_start_and_open_once_across_a_revision_change() {
+    let desktop = Desktop::default();
+    let (mut q, first) = placed(&desktop);
+    let (inspect, _) = take(&mut q, &first);
+    q.receive(inspect, "list_plugin_hosts", &hosts(false), false)
+        .unwrap();
+    let (start, cmd) = take(&mut q, &first);
+    assert_eq!(cmd["action"], "start");
+    assert_eq!(cmd["instance"], "fx");
+    q.receive(start, "control_plugin_host", &hosts(true), false)
+        .unwrap();
+    let (stale, _) = take(&mut q, &first);
+    let mut second = edit();
+    second["revision"] = json!(42);
+    q.panel_request(Some(Panel::Browser), Some(&second));
+    let ticket = q.track(&second, &desktop).unwrap();
+    let mut success = success();
+    success["result"]["instance_id"] = json!("second");
+    success["result"]["revision"] = json!(43);
+    q.edited(ticket, Some(&first), &success);
+    let mut both = document(43, "fx");
+    let slots = &mut both.project.as_mut().unwrap().tracks[0].inserts;
+    let mut slot = slots[0].clone();
+    slot.id = "slot2".into();
+    slot.device.as_mut().unwrap().instance_id = "second".into();
+    slots.push(slot);
+    q.snapshot(&both);
+    assert!(
+        !q.receive(stale, "list_plugin_hosts", &running(false), false)
+            .unwrap()
+    );
+    let mut ready = running(false);
+    ready["result"]["revision"] = json!(43);
+    for (instance, generation) in [("fx", 9), ("second", 10)] {
+        let (poll, cmd) = take(&mut q, &both);
+        assert_eq!(cmd["op"], "list_plugin_hosts");
+        q.receive(poll, "list_plugin_hosts", &ready, false).unwrap();
+        if instance == "second" {
+            let (start, cmd) = take(&mut q, &both);
+            assert_eq!(cmd["action"], "start");
+            assert_eq!(cmd["instance"], instance);
+            let mut second = ready["result"]["hosts"][0].clone();
+            second["instances"][1]["instance"] = json!(instance);
+            second["generation"] = json!(generation);
+            ready["result"]["hosts"]
+                .as_array_mut()
+                .unwrap()
+                .push(second);
+            q.receive(start, "control_plugin_host", &ready, false)
+                .unwrap();
+        }
+        let (open, cmd) = take(&mut q, &both);
+        assert_eq!(
+            cmd,
+            json!({"op":"control_plugin_editor","revision":43,"generation":generation,"instance":instance,"action":"open"})
+        );
+        let opened = json!({"ok":true,"result":{"instance":instance,"generation":generation,"revision":43,"pending":false}});
+        q.receive(open, "control_plugin_editor", &opened, false)
+            .unwrap();
+    }
+    assert!(q.jobs.is_empty());
+}

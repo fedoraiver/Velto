@@ -4,7 +4,7 @@ use crate::{Desktop, Document, Panel, Remote, Studio, tr};
 use egui::{Context, Id};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     time::{Duration, Instant},
 };
 use velto_protocol::plugins::{PluginDevice, PluginFormat};
@@ -15,6 +15,11 @@ mod tests;
 const POLL: Duration = Duration::from_millis(200);
 const TIMEOUT: Duration = Duration::from_secs(60);
 const FAILED: &str = "Host failed. Reload the plug-in in Inspector → Plug-in devices.";
+const EDITOR_BUSY: &str =
+    "An editor request is already pending. Wait for it to finish before trying again.";
+const EDITOR_FAILED: &str = "The editor request failed. Check the plug-in in Inspector.";
+const NOT_FOUND: &str =
+    "The saved plug-in was not found. Check the folders and scan its factory in Settings.";
 const NO_EDITOR: &str = "No native editor is available. Use the parameter controls in Inspector.";
 
 #[derive(Default)]
@@ -23,6 +28,9 @@ pub(super) struct Launches {
     serial: u64,
     edits: HashMap<u64, Placement>,
     jobs: VecDeque<Job>,
+    monitor: Option<(u64, u64)>,
+    next_check: Option<Instant>,
+    reported: HashSet<(u64, String)>,
 }
 
 struct Placement {
@@ -36,6 +44,7 @@ struct Job {
     revision: u64,
     device: PluginDevice,
     open: bool,
+    check_catalog: bool,
     step: Step,
     ticket: Option<u64>,
     due: Instant,
@@ -45,6 +54,9 @@ struct Job {
 #[derive(Clone, Copy)]
 enum Step {
     Inspect,
+    Catalog,
+    Discover,
+    Discovering,
     Start,
     Starting,
     Show { generation: u64, focus: bool },
@@ -100,20 +112,46 @@ impl Studio {
                 self.settings.zh,
                 "Plug-in request timed out. Check the host in Inspector → Plug-in devices.",
             ));
-        } else if let Some((ticket, request)) = launches.next(doc, now)
-            && let Err(error) = remote.plugin_status(request, Some(ticket))
+        } else if let Some((ticket, request)) = launches.next(doc, now) {
+            if let Err(error) = remote.plugin_status(request, Some(ticket)) {
+                launches.jobs.pop_front();
+                self.fail(error);
+            }
+        } else if let Some(ticket) = launches.monitor_request(doc, now)
+            && let Err(error) =
+                remote.plugin_status(json!({"op":"list_plugin_hosts"}), Some(ticket))
         {
-            launches.jobs.pop_front();
+            launches.monitor = None;
             self.fail(error);
         }
     }
 
     pub(super) fn plugin_launch_reply(&mut self, ticket: u64, op: &str, reply: &Value) {
+        if op == "list_plugin_hosts"
+            && let Some((watch, revision)) = self.plugin_launches.monitor
+            && ticket == watch
+        {
+            self.plugin_launches.monitor = None;
+            if let Some(doc) = self.doc.as_deref().filter(|d| d.revision == revision)
+                && let Some(problem) = self.plugin_launches.new_failures(doc, reply)
+            {
+                self.fail(format!("{problem} · {}", tr(self.settings.zh, FAILED)));
+            }
+            return;
+        }
         match self
             .plugin_launches
             .receive(ticket, op, reply, self.settings.zh)
         {
-            Ok(true) if matches!(op, "control_plugin_host" | "control_plugin_editor") => {
+            Ok(true)
+                if matches!(
+                    op,
+                    "control_plugin_host"
+                        | "control_plugin_editor"
+                        | "list_plugins"
+                        | "discover_plugins"
+                ) =>
+            {
                 self.settings.plugins.receive(op, reply);
             }
             Err(error) => self.fail(error),
@@ -136,6 +174,63 @@ impl Launches {
         self.panel_edit = None;
         self.edits.clear();
         self.jobs.clear();
+        self.monitor = None;
+        self.next_check = None;
+        self.reported.clear();
+    }
+
+    // The Inspector can be closed while a worker is running. Only read status,
+    // and never retry a failed generation or open a view as a side effect.
+    fn monitor_request(&mut self, doc: &Document, now: Instant) -> Option<u64> {
+        if self.monitor.is_some()
+            || !self.jobs.is_empty()
+            || !self.edits.is_empty()
+            || self.next_check.is_some_and(|due| due > now)
+            || doc.error.is_some()
+        {
+            return None;
+        }
+        self.next_check = Some(now + Duration::from_secs(3));
+        if !doc
+            .project
+            .as_ref()?
+            .plugin_devices()
+            .any(|(_, _, _, d)| !d.bypassed)
+        {
+            return None;
+        }
+        self.serial += 1;
+        self.monitor = Some((self.serial, doc.revision));
+        Some(self.serial)
+    }
+
+    fn new_failures(&mut self, doc: &Document, reply: &Value) -> Option<String> {
+        let result = &reply["result"];
+        if reply["ok"] != true || result["revision"] != doc.revision {
+            return None;
+        }
+        let mut current = HashSet::new();
+        let mut names = Vec::new();
+        for group in result["failed"].as_array()? {
+            let Some(generation) = group["generation"].as_u64() else {
+                continue;
+            };
+            for id in group["instances"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+            {
+                if device(doc, id).is_some() {
+                    let key = (generation, id.to_owned());
+                    if !self.reported.contains(&key) {
+                        names.push(id);
+                    }
+                    current.insert(key);
+                }
+            }
+        }
+        self.reported = current;
+        (!names.is_empty()).then(|| names.join(", "))
     }
 
     // A confirmed placement dialog returns directly to Studio without a panel.
@@ -161,7 +256,10 @@ impl Launches {
             cmd["op"].as_str(),
             Some("undo" | "redo" | "open_project" | "new_project" | "new_from_template")
         ) {
-            self.clear();
+            self.panel_edit = None;
+            self.edits.clear();
+            self.jobs.clear();
+            self.monitor = None;
         } else if matches!(
             cmd["op"].as_str(),
             Some("control_plugin_host" | "control_plugin_editor" | "edit_plugin_device")
@@ -215,14 +313,31 @@ impl Launches {
             Some("clap") => PluginFormat::Clap,
             _ => return,
         };
-        if let Ok(device) = PluginDevice::new(
+        if let Ok(added) = PluginDevice::new(
             format,
             id.to_owned(),
             request["class_id"].as_str().unwrap_or_default(),
             request["fingerprint"].as_str(),
             false,
         ) {
-            self.enqueue(doc, revision, device, open);
+            // Only our own adjacent successful placement may carry an earlier
+            // intent forward. The following snapshot must still match its
+            // file, project and full device identity. Discard old read tickets.
+            for pending in &mut self.jobs {
+                if pending.revision == doc.revision
+                    && device(doc, &pending.device.instance_id) == Some(&pending.device)
+                {
+                    pending.revision = revision;
+                    if pending.ticket.is_some() && matches!(pending.step, Step::Discover) {
+                        pending.step = Step::Discovering;
+                    }
+                    pending.ticket = None;
+                    if matches!(pending.step, Step::Start | Step::Show { .. }) {
+                        pending.step = Step::Inspect;
+                    }
+                }
+            }
+            self.enqueue(doc, revision, added, open);
         }
     }
 
@@ -243,6 +358,7 @@ impl Launches {
             revision,
             device,
             open,
+            check_catalog: revision == doc.revision,
             step: Step::Inspect,
             ticket: None,
             due: now,
@@ -287,7 +403,9 @@ impl Launches {
             job.step = step;
             job.due = Instant::now()
                 + match step {
-                    Step::Inspect | Step::Starting | Step::Opening { .. } => POLL,
+                    Step::Inspect | Step::Discovering | Step::Starting | Step::Opening { .. } => {
+                        POLL
+                    }
                     _ => Duration::ZERO,
                 };
         } else {
@@ -301,6 +419,8 @@ impl Step {
     fn op(self) -> &'static str {
         match self {
             Self::Inspect | Self::Starting => "list_plugin_hosts",
+            Self::Catalog | Self::Discovering => "list_plugins",
+            Self::Discover => "discover_plugins",
             Self::Start => "control_plugin_host",
             Self::Show { .. } => "control_plugin_editor",
             Self::Opening { .. } => "list_plugin_devices",
@@ -335,15 +455,63 @@ impl Job {
             }
             message
         };
+        // After an engine restart the in-memory catalog is empty. Rebuild it
+        // only for an explicit open of a stopped device, never on project load.
+        if matches!(
+            self.step,
+            Step::Catalog | Step::Discover | Step::Discovering
+        ) {
+            if reply["code"] == "busy" || (reply["ok"] == true && result["busy"] == true) {
+                return Ok(Some(Step::Discovering));
+            }
+            if reply["ok"] != true {
+                return Err(error(NOT_FOUND, &reply["error"]));
+            }
+            if matches!(self.step, Step::Catalog) && result["discovered"] == false {
+                return Ok(Some(Step::Discover));
+            }
+            if result["discovered"] != true || result["error"].is_string() {
+                return Err(error(NOT_FOUND, &result["error"]));
+            }
+            // A duplicate class may be hidden from the picker. The engine
+            // rechecks the exact original module and class before launch.
+            let matched = result["modules"].as_array().into_iter().flatten().any(|m| {
+                m["error"].is_null()
+                    && m["format"] == self.device.format.key()
+                    && m["fingerprint"] == self.device.fingerprint.as_deref().unwrap_or_default()
+                    && (m["classes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|c| c["cid"] == self.device.class_id)
+                        || m["duplicates"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|c| c == &self.device.class_id))
+            });
+            return if matched {
+                Ok(Some(Step::Start))
+            } else {
+                Err(error(NOT_FOUND, &Value::Null))
+            };
+        }
         if reply["ok"] != true {
             if matches!(self.step, Step::Start) && reply["code"] == "busy" {
                 return Ok(Some(Step::Inspect));
             }
-            let editor = matches!(self.step, Step::Show { .. } | Step::Opening { .. });
-            return Err(error(
-                if editor { NO_EDITOR } else { FAILED },
-                &reply["error"],
-            ));
+            if reply["code"] == "conflict" {
+                return Ok(None);
+            }
+            let reason = match self.step {
+                Step::Show { .. } | Step::Opening { .. } if reply["code"] == "busy" => EDITOR_BUSY,
+                Step::Show { .. } | Step::Opening { .. } if reply["code"] == "unsupported" => {
+                    NO_EDITOR
+                }
+                Step::Show { .. } | Step::Opening { .. } => EDITOR_FAILED,
+                _ => FAILED,
+            };
+            return Err(error(reason, &reply["error"]));
         }
         if result["revision"] != self.revision {
             return Ok(None);
@@ -367,7 +535,7 @@ impl Job {
                     return Ok(None);
                 }
                 if view["error"].is_string() {
-                    return Err(error(NO_EDITOR, &view["error"]));
+                    return Err(error(EDITOR_FAILED, &view["error"]));
                 }
                 return Ok((view["pending"] == true).then_some(self.step));
             }
@@ -427,6 +595,10 @@ impl Job {
             };
             return Err(error(reason, &result["format_diagnostics"][format]));
         }
-        Ok(Some(Step::Start))
+        Ok(Some(if self.check_catalog {
+            Step::Catalog
+        } else {
+            Step::Start
+        }))
     }
 }
