@@ -7,13 +7,14 @@ use super::{
 };
 use serde_json::{Value, json};
 use std::{
-    io::BufReader,
+    io::{self, BufReader},
     net::{Ipv4Addr, TcpStream},
+    os::windows::io::AsHandle,
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{Child, Stdio},
     sync::mpsc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tungstenite::Message;
 
@@ -72,6 +73,57 @@ fn ready(
     Ok(endpoint)
 }
 
+fn startup_line(rx: mpsc::Receiver<Result<Value>>, timeout: Duration) -> Result<Value> {
+    match rx.recv_timeout(timeout) {
+        Ok(line) => line,
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(Error::new(
+            "timeout",
+            "Timed out waiting for the managed engine.",
+        )),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(Error::new(
+            "manager_io",
+            "The managed engine startup reader disconnected.",
+        )),
+    }
+}
+
+fn finish_startup<T>(result: Result<T>, cancel: impl FnOnce() -> io::Result<()>) -> Result<T> {
+    result.map_err(|mut error| {
+        if let Err(failure) = cancel() {
+            error
+                .message
+                .push_str(&format!(" Managed engine cleanup failed: {failure}"));
+        }
+        error
+    })
+}
+
+fn cancel_pending(child: &mut Child, me: &Identity) -> io::Result<()> {
+    if child.try_wait()?.is_some() {
+        return Ok(());
+    }
+    // Verify a duplicate of the spawn handle. Never reopen a PID from a
+    // startup reply or the registry to terminate a process.
+    let handle = child.as_handle().try_clone_to_owned()?;
+    if let Err(error) = me.verify(handle).and_then(|_| child.kill()) {
+        // The child may have exited while reporting a startup error.
+        return match child.try_wait()? {
+            Some(_) => Ok(()),
+            None => Err(error),
+        };
+    }
+    // Windows terminates asynchronously. Wait for the lock to be released,
+    // but do not stall the manager indefinitely on pending kernel I/O.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
 impl Backend for Engines<'_> {
     fn same_project(&self, a: &Path, b: &Path) -> bool {
         crate::project_lock::same_project(a, b)
@@ -114,23 +166,25 @@ impl Backend for Engines<'_> {
             command.arg("--media-dir").arg(dir);
         }
         let mut child = command.spawn()?;
-        let created = peer::created(&child)?;
-        let stdout = child.stdout.take().ok_or_else(Error::stale)?;
-        let (tx, rx) = mpsc::channel();
-        thread::Builder::new()
-            .name("engine-ready".into())
-            .spawn(move || {
-                let _ = tx.send(read_line(BufReader::new(stdout)));
-            })?;
-        let line = rx
-            .recv_timeout(Duration::from_secs(30))
-            .map_err(|_| Error::new("timeout", "Timed out waiting for the managed engine."))??;
-        let endpoint = ready(
-            line,
-            |actual| self.same_project(project, actual),
-            &id,
-            child.id(),
-        )?;
+        let startup = (|| {
+            let created = peer::created(&child)?;
+            let stdout = child.stdout.take().ok_or_else(Error::stale)?;
+            let (tx, rx) = mpsc::channel();
+            thread::Builder::new()
+                .name("engine-ready".into())
+                .spawn(move || {
+                    let _ = tx.send(read_line(BufReader::new(stdout)));
+                })?;
+            let line = startup_line(rx, Duration::from_secs(30))?;
+            let endpoint = ready(
+                line,
+                |actual| self.same_project(project, actual),
+                &id,
+                child.id(),
+            )?;
+            Ok((endpoint, created))
+        })();
+        let (endpoint, created) = finish_startup(startup, || cancel_pending(&mut child, self.me))?;
         Ok(Registration {
             endpoint,
             created,
@@ -182,6 +236,54 @@ impl Backend for Engines<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeout_cancels_pending_startup_before_a_late_reply() {
+        let (tx, rx) = mpsc::channel();
+        let mut cancelled = false;
+        let err = finish_startup(startup_line(rx, Duration::ZERO), || {
+            cancelled = true;
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(err.code, "timeout");
+        assert!(cancelled);
+        assert!(tx.send(Ok(json!({"ok":true}))).is_err());
+    }
+
+    #[test]
+    fn startup_distinguishes_disconnection_from_timeout_and_preserves_errors() {
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        let err = finish_startup(startup_line(rx, Duration::ZERO), || {
+            Err(io::ErrorKind::PermissionDenied.into())
+        })
+        .unwrap_err();
+        assert_eq!(err.code, "manager_io");
+        assert!(err.message.contains("disconnected"));
+        assert!(err.message.contains("cleanup failed"));
+
+        let (tx, rx) = mpsc::channel();
+        let reply = json!({"ok":false,"code":"open_failed","error":"In use."});
+        tx.send(Ok(reply)).unwrap();
+        let result = startup_line(rx, Duration::ZERO).and_then(success);
+        let err = finish_startup(result, || Ok(())).unwrap_err();
+        assert_eq!(err.code, "open_failed");
+        assert_eq!(err.message, "In use.");
+    }
+
+    #[test]
+    fn queued_ready_reply_transfers_ownership_even_at_the_deadline() {
+        let (tx, rx) = mpsc::channel();
+        let project = Path::new(r"C:\Music\Score.velto");
+        let row = json!({"project":project,"pid":13,"session_id":"s_test","port":54500,
+            "build":crate::model::build_info()});
+        tx.send(Ok(row)).unwrap();
+        let result = startup_line(rx, Duration::ZERO)
+            .and_then(|line| ready(line, |path| path == project, "s_test", 13));
+        let endpoint = finish_startup(result, || panic!("Cancelled a ready engine")).unwrap();
+        assert_eq!(endpoint.port, 54500);
+    }
 
     #[test]
     fn startup_requires_a_matching_live_child_and_allocated_port() {
