@@ -1,7 +1,10 @@
 use crate::session::{Command, Outcome, Session, plugin_history::Target};
 use crate::{plugin_state::Snapshot, resource_pool::copy_resources};
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 use tempfile::TempDir;
 
 #[path = "tests/bindings.rs"]
@@ -23,6 +26,33 @@ mod purge;
 
 fn open(path: &Path) -> Session {
     Session::open(path.to_owned(), path.with_file_name("settings.json"))
+}
+
+fn open_package(path: &Path) -> Session {
+    let workspace = crate::package_workspace::Workspace::open(path).unwrap();
+    let mut session = Session::open(
+        workspace.project().to_owned(),
+        path.with_file_name("settings.json"),
+    );
+    assert_eq!(session.doc.error, None);
+    session.workspace = Some(workspace);
+    session.package_path = Some(path.to_owned());
+    session
+}
+
+fn pack(s: &mut Session, path: &str) -> PathBuf {
+    let original = (s.path.clone(), s.doc.revision);
+    let mut request = json!({"op":"pack_project","path":path});
+    let plan = run(s, request.clone()).unwrap();
+    assert_eq!(plan["created"], false);
+    request["preview_id"] = plan["preview_id"].clone();
+    let result = run(s, request).unwrap();
+    assert_eq!(result["created"], true);
+    assert_ne!(result["project_id"], s.project().unwrap().id);
+    assert_eq!((s.path.clone(), s.doc.revision), original);
+    let output = PathBuf::from(result["project"].as_str().unwrap());
+    assert!(output.is_absolute() && output.is_file());
+    output
 }
 
 fn fixture() -> (TempDir, Session) {
@@ -220,10 +250,15 @@ fn shared_offline_state_is_reusable_after_undo_without_adapter_authority() {
     fs::create_dir(&sub).unwrap();
     let outside = dir.path().join(".velto-resources/foreign.blob");
     fs::write(&outside, b"unrelated").unwrap();
-    edit(&mut s, json!({"op":"save_copy","path":"sub/copy.velto"}));
-    let mut copy = open(&sub.join("copy.velto"));
+    let package = pack(&mut s, "sub/copy.veltopack");
+    let mut copy = open_package(&package);
     assert_eq!(item(&copy, id)["users"], 0);
-    assert!(!sub.join(".velto-resources/foreign.blob").exists());
+    assert!(
+        !copy
+            .path
+            .with_file_name(".velto-resources/foreign.blob")
+            .exists()
+    );
     edit(&mut copy, reuse.clone());
     assert!(run(&mut copy, reuse).is_err());
     let second = Target {
@@ -246,6 +281,27 @@ fn shared_offline_state_is_reusable_after_undo_without_adapter_authority() {
 
 #[test]
 fn external_changes_clear_history_without_dropping_assets_and_snapshots_are_independent() {
+    use std::time::{Duration, Instant};
+
+    fn snapshot(s: &mut Session, now: Instant) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        s.poll_backups(now);
+        while s.backups.busy() {
+            assert!(Instant::now() < deadline, "Backup timed out");
+            std::thread::sleep(Duration::from_millis(5));
+            s.poll_backups(now);
+        }
+        let catalog = s.list_backups().unwrap();
+        assert_eq!(catalog["backup_error"], Value::Null);
+        catalog["backups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["revision"] == s.doc.revision)
+            .unwrap()["id"]
+            .clone()
+    }
+
     let (dir, mut s) = fixture();
     edit(&mut s, json!({"op":"persist_project_id"}));
     let path = s.path.clone();
@@ -254,18 +310,45 @@ fn external_changes_clear_history_without_dropping_assets_and_snapshots_are_inde
     s.external(s.read());
     assert!(s.undo.is_empty() && s.redo.is_empty());
     assert_eq!(item(&s, RIFF)["unused"], true);
-    let a = dir.path().join("a.velto-backup");
-    let b = dir.path().join("b.velto-backup");
-    copy_resources(&replacement, &path, &a, &replacement).unwrap();
-    fs::write(&a, &replacement).unwrap();
+    s.execute(Command::SetSettings {
+        settings_version: None,
+        language: None,
+        desktop: None,
+        backups: Some(crate::model::BackupSettings {
+            enabled: true,
+            keep: 2,
+            interval_seconds: 5,
+        }),
+    })
+    .unwrap();
+    let now = Instant::now();
+    let a = snapshot(&mut s, now);
     edit(
         &mut s,
         json!({"op":"protect_resource","id":RIFF,"protected":true}),
     );
-    copy_resources(&replacement, &path, &b, &replacement).unwrap();
-    fs::write(&b, &replacement).unwrap();
-    assert_eq!(item(&open(&a), RIFF)["protected"], false);
-    assert_eq!(item(&open(&b), RIFF)["protected"], true);
+    let b = snapshot(&mut s, now + Duration::from_secs(6));
+    assert_ne!(a, b);
+    let revision = s.doc.revision;
+    for (id, name, protected) in [(a, "a.veltopack", false), (b, "b.veltopack", true)] {
+        let request = json!({"op":"recover_backup","id":id,"path":name});
+        let result = run(&mut s, request.clone()).unwrap();
+        assert_eq!(result["revision"], revision);
+        let recovered = Path::new(result["path"].as_str().unwrap());
+        assert_eq!(
+            recovered.canonicalize().unwrap(),
+            dir.path().join(name).canonicalize().unwrap()
+        );
+        let bytes = fs::read(recovered).unwrap();
+        assert!(run(&mut s, request).is_err());
+        assert_eq!(fs::read(recovered).unwrap(), bytes);
+        let copy = open_package(recovered);
+        assert_ne!(copy.project().unwrap().id, s.project().unwrap().id);
+        assert_eq!(item(&copy, RIFF)["protected"], protected);
+        assert_eq!(s.path, path);
+        assert_eq!(s.doc.revision, revision);
+        assert!(s.undo.is_empty() && s.redo.is_empty());
+    }
     fs::write(&path, "invalid").unwrap();
     s.external(s.read());
     assert!(s.doc.error.is_some());

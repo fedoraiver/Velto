@@ -181,7 +181,7 @@ fn same_store_copy_checks_retained_streams_and_refuses_existing_manifest() {
     s.insert_plugin_state(s.doc.revision, FX, snapshot(Some(vec![9, 2])))
         .unwrap();
     edit(&mut s, json!({"op":"undo"}));
-    let path = dir.path().join("copy.velto");
+    let path = dir.path().join("copy.veltopack");
     let before = s.doc.source.clone();
     let foreign = dir.path().join("other.velto-template");
     copy_resources(&before, &s.path, &foreign, &before).unwrap();
@@ -191,8 +191,12 @@ fn same_store_copy_checks_retained_streams_and_refuses_existing_manifest() {
         .map(|e| e.unwrap().path())
         .find(|p| fs::read(p).unwrap() == [9, 2])
         .unwrap();
+    let mut request = json!({"op":"pack_project","path":"copy.veltopack"});
+    let plan = run(&mut s, request.clone()).unwrap();
     fs::write(&controller, [3, 4]).unwrap();
-    assert!(run(&mut s, json!({"op":"save_copy","path":"copy.velto"})).is_err());
+    assert!(run(&mut s, request.clone()).is_err());
+    request["preview_id"] = plan["preview_id"].clone();
+    assert!(run(&mut s, request).is_err());
     assert!(!path.exists());
     assert_eq!(s.redo.len(), 1);
     assert_eq!(fs::read(&controller).unwrap(), [3, 4]);

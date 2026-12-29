@@ -5,7 +5,7 @@ const MEDIA: &str = "media:take";
 const SHAPE: &str = "curve_source:take";
 
 fn add_media() -> Value {
-    json!({"op":"edit_media","action":"add","id":"take","path":"takes//one.mock","duration_seconds":2.5})
+    json!({"op":"edit_media","action":"add","id":"take","path":"takes//one.wav","duration_seconds":2.5})
 }
 
 fn add_shape() -> Value {
@@ -31,7 +31,7 @@ fn import() -> Value {
 
 fn original(dir: &TempDir) -> std::path::PathBuf {
     fs::create_dir(dir.path().join("takes")).unwrap();
-    let path = dir.path().join("takes/one.mock");
+    let path = dir.path().join("takes/one.wav");
     fs::write(&path, b"opaque external original").unwrap();
     path
 }
@@ -59,7 +59,7 @@ fn mixed_sources_count_placements_and_keep_versions_independent_of_instances() {
     assert_eq!(media["kind"], "media");
     assert_eq!(media["users"], 1);
     assert_eq!(media["size_bytes"], 0);
-    assert!(!media.to_string().contains("one.mock"));
+    assert!(!media.to_string().contains("one.wav"));
     assert_eq!(
         media["references"][0]["instance"],
         s.project().unwrap().tracks[0].clips[1].uid
@@ -204,7 +204,7 @@ fn shared_curve_versions_survive_detach_zero_users_delete_history_eviction_and_r
 }
 
 #[test]
-fn undone_import_reserves_both_ids_and_survives_branching_copies_and_templates() {
+fn undone_import_reserves_both_ids_and_requires_a_package_for_retained_media() {
     let (dir, mut s) = fixture();
     let file = original(&dir);
     let before = s.doc.source.clone();
@@ -242,33 +242,69 @@ fn undone_import_reserves_both_ids_and_survives_branching_copies_and_templates()
     edit(&mut s, json!({"op":"persist_project_id"}));
     assert!(s.redo.is_empty());
     fs::create_dir(dir.path().join("copies")).unwrap();
-    edit(
-        &mut s,
-        json!({"op":"save_copy","path":"copies/saved.velto"}),
-    );
-    edit(&mut s, json!({"op":"save_template","id":"Sources"}));
+    s.allow_media_dirs(vec![dir.path().join("takes")]).unwrap();
+    let packed = pack(&mut s, "copies/saved.veltopack");
+    // A legacy template can retain media even when the source has no declarations.
+    let templates = dir.path().join("templates");
+    fs::create_dir(&templates).unwrap();
+    let legacy = templates.join("project-Sources.velto-template");
+    copy_resources(&s.doc.source, &s.path, &legacy, &s.doc.source).unwrap();
+    fs::write(&legacy, &s.doc.source).unwrap();
     let original_path = s.path.clone();
-    edit(
+    let (_, message) = run(
         &mut s,
-        json!({"op":"new_from_template","id":"Sources","path":"copies/created.velto"}),
-    );
-    let template_path = s.path.clone();
+        json!({"op":"new_from_template","id":"Sources","path":"copies/created.veltopack"}),
+    )
+    .unwrap_err();
+    assert!(message.contains("pack_project"));
+    assert!(!dir.path().join("copies/created.veltopack").exists());
+    assert_eq!(s.path, original_path);
     drop(s);
-    for path in [
-        original_path,
-        dir.path().join("copies/saved.velto"),
-        template_path,
-    ] {
-        let mut copy = open(&path);
+    for mut copy in [open(&original_path), open_package(&packed)] {
         for (id, version) in [MEDIA, SHAPE].into_iter().zip(&versions) {
             let row = item(&copy, id);
             assert_eq!(row["in_source"], false);
             assert_eq!(row["protected"], true);
-            assert_eq!(&row["version"], version);
+            if id == MEDIA && copy.workspace.is_some() {
+                // The relative member path is part of the media version.
+                assert_ne!(&row["version"], version);
+            } else {
+                assert_eq!(&row["version"], version);
+            }
             edit(&mut copy, json!({"op":"reuse_resource","id":id}));
             assert_eq!(item(&copy, id)["in_source"], true);
-            assert_eq!(&item(&copy, id)["version"], version);
+            assert_eq!(item(&copy, id)["version"], row["version"]);
         }
-        points_to(&copy, &file);
+        if copy.workspace.is_some() {
+            let member = &copy.project().unwrap().media[0].path;
+            assert!(member.starts_with("Media/"));
+            points_to(&copy, &copy.path.with_file_name(member));
+        } else {
+            points_to(&copy, &file);
+        }
     }
+    assert_eq!(fs::read(file).unwrap(), b"opaque external original");
+}
+
+#[test]
+fn template_package_keeps_an_undone_protected_curve_reusable() {
+    let (_dir, mut s) = fixture();
+    edit(&mut s, json!({"op":"edit_curves","changes":[add_shape()]}));
+    let shape = s.project().unwrap().curves.sources[0].clone();
+    edit(&mut s, json!({"op":"undo"}));
+    edit(
+        &mut s,
+        json!({"op":"protect_resource","id":SHAPE,"protected":true}),
+    );
+    edit(&mut s, json!({"op":"save_template","id":"Curve"}));
+    let result = run(
+        &mut s,
+        json!({"op":"new_from_template","id":"Curve","path":"curve.veltopack"}),
+    )
+    .unwrap();
+    let mut copy = open_package(Path::new(result["project"].as_str().unwrap()));
+    assert_eq!(item(&copy, SHAPE), item(&s, SHAPE));
+    edit(&mut copy, json!({"op":"reuse_resource","id":SHAPE}));
+    assert_eq!(copy.project().unwrap().curves.source("take"), Some(&shape));
+    assert_eq!(item(&s, SHAPE)["in_source"], false);
 }

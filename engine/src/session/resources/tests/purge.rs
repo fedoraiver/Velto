@@ -28,13 +28,7 @@ fn packaged(source: &str, mode: &str) -> (TempDir, Session) {
     }
     let package = dir.path().join("test.veltopack");
     crate::package::write(&root, &mut fs::File::create_new(&package).unwrap(), mode).unwrap();
-    let workspace = crate::package_workspace::Workspace::open(&package).unwrap();
-    let mut s = Session::open(
-        workspace.project().to_owned(),
-        dir.path().join("prefs.json"),
-    );
-    s.workspace = Some(workspace);
-    s.package_path = Some(package);
+    let s = open_package(&package);
     (dir, s)
 }
 
@@ -48,7 +42,7 @@ fn package_purge_preserves_media_and_link_inventory_before_any_write() {
         assert_eq!(plan["candidates"], json!(["media:take"]));
         let (code, message) = confirm(&mut s, &plan, true).unwrap_err();
         assert_eq!(code, "invalid");
-        assert!(message.contains("Collect project"));
+        assert!(message.contains("protect_resource"));
         assert_eq!(s.doc.revision, plan["revision"]);
         assert_eq!(fs::read_to_string(&s.path).unwrap(), s.doc.source);
         assert!(!s.package_dirty && !s.workspace.as_ref().unwrap().dirty());
@@ -60,6 +54,11 @@ fn package_purge_preserves_media_and_link_inventory_before_any_write() {
         if mode == "symlink" {
             assert_eq!(s.link_targets().unwrap(), ["Media/0001-original.wav"]);
         }
+        edit(
+            &mut s,
+            json!({"op":"protect_resource","id":"media:take","protected":true}),
+        );
+        assert_eq!(preview(&mut s, true, true)["candidates"], json!([]));
     }
 }
 
@@ -76,7 +75,7 @@ fn package_purge_preserves_retained_blocks_and_confirmed_history() {
     assert_eq!(plan["candidates"], json!([RIFF]));
     assert!(!plan["affected_history"].as_array().unwrap().is_empty());
     let (_, message) = confirm(&mut s, &plan, true).unwrap_err();
-    assert!(message.contains("Collect project"));
+    assert!(message.contains("protect_resource"));
     assert_eq!(s.undo, history);
     assert_eq!(s.doc.revision, plan["revision"]);
     assert!(!s.package_dirty && !s.workspace.as_ref().unwrap().dirty());
@@ -131,7 +130,7 @@ fn shared_plugin_bytes_stay_readable_for_active_instances_templates_and_copies()
             .clone()
     };
     let old = find(&s, "other");
-    edit(&mut s, json!({"op":"save_copy","path":"other.velto"}));
+    let package = pack(&mut s, "other.veltopack");
     edit(&mut s, json!({"op":"save_template","id":"Example"}));
     edit(&mut s, json!({"op":"undo"}));
     let plan = preview(&mut s, true, true);
@@ -152,22 +151,42 @@ fn shared_plugin_bytes_stay_readable_for_active_instances_templates_and_copies()
     assert_eq!(s.undo.len(), 1);
     assert!(s.redo.is_empty());
     assert_eq!(s.plugin_snapshot(s.doc.revision, first).unwrap(), bytes);
-    let copy = open(&dir.path().join("other.velto"));
+    let copy = open_package(&package);
     assert_eq!(
         copy.plugin_snapshot(copy.doc.revision, second).unwrap(),
         bytes
     );
-    edit(
-        &mut s,
-        json!({"op":"new_from_template","id":"Example","path":"new.velto"}),
+    let request = json!({"op":"new_from_template","id":"Example","path":"new.veltopack"});
+    let original = (s.path.clone(), s.doc.revision, s.undo.clone());
+    let result = run(&mut s, request.clone()).unwrap();
+    assert_eq!(result["created"], true);
+    assert_eq!(result["revision"], original.1);
+    let path = Path::new(result["project"].as_str().unwrap());
+    assert!(path.is_absolute());
+    assert_eq!(
+        path.canonicalize().unwrap(),
+        dir.path().join("new.veltopack").canonicalize().unwrap()
     );
-    assert_eq!(s.plugin_snapshot(s.doc.revision, second).unwrap(), bytes);
+    let published = fs::read(path).unwrap();
+    assert!(run(&mut s, request).is_err());
+    assert_eq!(fs::read(path).unwrap(), published);
+    assert_eq!((s.path.clone(), s.doc.revision, s.undo.clone()), original);
+    let created = open_package(path);
+    assert_ne!(created.project().unwrap().id, copy.project().unwrap().id);
+    assert_eq!(
+        created
+            .plugin_snapshot(created.doc.revision, second)
+            .unwrap(),
+        bytes
+    );
 }
 
 #[test]
 fn duplicate_owners_unknown_manifests_and_out_of_band_history_changes_are_refused() {
     let (dir, mut s) = fixture();
     edit(&mut s, json!({"op":"persist_project_id"}));
+    // A sibling package owns a separate pool. Never parse it as source text.
+    fs::write(dir.path().join("sibling.veltopack"), [0xff, 0xfe]).unwrap();
     unused(&mut s);
     let source = s.doc.source.clone();
     let p = preview(&mut s, true, true);
@@ -177,7 +196,8 @@ fn duplicate_owners_unknown_manifests_and_out_of_band_history_changes_are_refuse
     let duplicate = dir.path().join("manual.velto");
     fs::copy(&s.path, &duplicate).unwrap();
     assert_eq!(confirm(&mut s, &p, true).unwrap_err().0, "conflict");
-    assert!(run(&mut s, json!({"op":"preview_purge_unused_data"})).is_err());
+    let (_, message) = run(&mut s, json!({"op":"preview_purge_unused_data"})).unwrap_err();
+    assert!(message.contains("pack_project"));
     fs::remove_file(&duplicate).unwrap();
     let index = fs::read_dir(dir.path().join(".velto-resources"))
         .unwrap()
@@ -349,7 +369,7 @@ fn references_protection_and_each_stack_gate_a_one_time_confirmation() {
 fn ordinary_purge_after_history_reset_leaves_copies_and_unrelated_files_intact() {
     let (dir, mut s) = fixture();
     unused(&mut s);
-    edit(&mut s, json!({"op":"save_copy","path":"other.velto"}));
+    let package = pack(&mut s, "other.veltopack");
     let original = dir.path().join("original.mid");
     fs::write(&original, b"external").unwrap();
     let path = s.path.clone();
@@ -362,10 +382,7 @@ fn ordinary_purge_after_history_reset_leaves_copies_and_unrelated_files_intact()
     assert_eq!(result["revision"], plan["revision"].as_u64().unwrap() + 1);
     assert_eq!(result["affected_history"], json!([]));
     assert_eq!(fs::read(original).unwrap(), b"external");
-    assert_eq!(
-        item(&open(&dir.path().join("other.velto")), RIFF)["users"],
-        0
-    );
+    assert_eq!(item(&open_package(&package), RIFF)["users"], 0);
     let none = preview(&mut s, true, false);
     assert_eq!(
         confirm(&mut s, &none, false).unwrap()["revision"],

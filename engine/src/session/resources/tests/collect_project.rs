@@ -55,6 +55,16 @@ fn save(s: &mut Session, plan: &Value) -> Outcome<Value> {
     )
 }
 
+// Inspect the archived source and pool without opening the export as a session.
+fn archived_item(root: &Path, id: &str) -> Value {
+    let path = root.join("project.velto");
+    let text = fs::read_to_string(&path).unwrap();
+    let (project, states) = crate::format::parse_with_states(&text).unwrap();
+    let pool = crate::resource_pool::Pool::open(&path, &project, &text, &states).unwrap();
+    pool.verify_dependencies().unwrap();
+    pool.rows().find(|row| row["id"] == id).unwrap()
+}
+
 #[test]
 fn marker_follows_the_original_version_when_relinked_and_moved() {
     let (dir, mut s) = source();
@@ -78,16 +88,14 @@ fn marker_follows_the_original_version_when_relinked_and_moved() {
     let package = dir.path().join("Package");
     let moved = dir.path().join("Elsewhere");
     fs::rename(package, &moved).unwrap();
-    let mut copy = open(&moved.join("project.velto"));
-    let row = item(&copy, "media:solo");
+    let row = archived_item(&moved, "media:solo");
     assert_eq!(row["versions"].as_array().unwrap().len(), 2);
     assert_eq!(row["recording_version"], row["versions"][0]);
     assert_eq!(row["recording"], false);
     assert_eq!(row["media_versions"][0]["frames"], 48000);
-    edit(&mut copy, json!({"op":"save_copy","path":"ordinary.velto"}));
-    let ordinary = item(&open(&moved.join("ordinary.velto")), "media:solo");
-    assert_eq!(ordinary["recording_version"], ordinary["versions"][0]);
-    assert_eq!(ordinary["recording"], false);
+    let path = pack(&mut s, "Recorded.veltopack");
+    let copy = open_package(&path);
+    assert_eq!(item(&copy, "media:solo"), row);
 }
 
 #[test]
@@ -158,17 +166,27 @@ fn move_and_reopen_retains_paths_versions_protection_and_both_opaque_streams() {
     );
     assert!(!package.join(".velto-resources/unrelated.blob").exists());
     assert_eq!(fs::read_dir(package.join("Media")).unwrap().count(), 2);
-    let before = item(&open(&package.join("project.velto")), "media:old");
+    assert!(crate::package_workspace::Workspace::open(&package).is_err());
+    assert!(crate::package_workspace::Workspace::open(&package.join("project.velto")).is_err());
+    let before = archived_item(&package, "media:old");
     assert!(save(&mut s, &plan).is_err());
+    let packed = pack(&mut s, "Copy.veltopack");
     drop(s);
 
     let elsewhere = tempfile::tempdir().unwrap();
     let moved = elsewhere.path().join("Moved");
     fs::rename(package, &moved).unwrap();
+    let path = elsewhere.path().join("Moved.veltopack");
+    fs::rename(packed, &path).unwrap();
     drop(dir);
-    let path = moved.join("project.velto");
-    let mut copy = open(&path);
-    assert_eq!(copy.project().unwrap().id, result["project_id"]);
+    let archived = fs::read_to_string(moved.join("project.velto")).unwrap();
+    assert_eq!(
+        crate::format::parse(&archived).unwrap().id,
+        result["project_id"]
+    );
+    assert_eq!(archived_item(&moved, "media:old"), before);
+    let mut copy = open_package(&path);
+    assert_ne!(copy.project().unwrap().id, result["project_id"]);
     assert!(copy.undo.is_empty() && copy.redo.is_empty());
     assert!(
         copy.doc
@@ -181,6 +199,10 @@ fn move_and_reopen_retains_paths_versions_protection_and_both_opaque_streams() {
     assert_eq!(sources[0].path, sources[1].path);
     assert!(sources[0].path.starts_with("Media/"));
     assert_eq!(fs::read(moved.join(&sources[0].path)).unwrap(), b"first");
+    assert_eq!(
+        fs::read(copy.path.with_file_name(&sources[0].path)).unwrap(),
+        b"first"
+    );
     let row = item(&copy, "media:old");
     assert_eq!(row, before);
     assert_eq!(row["in_source"], false);
@@ -199,42 +221,38 @@ fn move_and_reopen_retains_paths_versions_protection_and_both_opaque_streams() {
         .unwrap();
     assert!(restored.path.starts_with("Media/"));
     assert_eq!(fs::read(moved.join(&restored.path)).unwrap(), b"second");
+    assert_eq!(
+        fs::read(copy.path.with_file_name(&restored.path)).unwrap(),
+        b"second"
+    );
     assert_eq!(restored.duration_seconds, Some(3.));
     edit(
         &mut copy,
         json!({"op":"reuse_resource","id":preset,"instance":"hidden"}),
     );
     assert_eq!(copy.plugin_snapshot(copy.doc.revision, fx).unwrap(), state);
+    edit(&mut copy, json!({"op":"save_package"}));
+    drop(copy);
+    let reopened = open_package(&path);
+    assert_eq!(item(&reopened, "media:old")["version"], row["versions"][0]);
     assert_eq!(
-        item(&open(&path), "media:old")["version"],
-        row["versions"][0]
+        reopened.plugin_snapshot(reopened.doc.revision, fx).unwrap(),
+        state
     );
     assert_eq!(
-        run(&mut copy, json!({"op":"collect_project","path":"Again"}))
-            .unwrap_err()
-            .0,
-        "denied"
-    );
-    fs::create_dir(moved.join("other")).unwrap();
-    edit(
-        &mut copy,
-        json!({"op":"save_copy","path":"other/copy.velto"}),
-    );
-    let ordinary = open(&moved.join("other/copy.velto"));
-    assert_eq!(
-        item(&ordinary, "media:old")["versions"]
+        item(&reopened, "media:old")["versions"]
             .as_array()
             .unwrap()
             .len(),
         2
     );
     assert!(
-        ordinary
+        reopened
             .project()
             .unwrap()
             .media
             .iter()
-            .all(|m| Path::new(&m.path).is_absolute())
+            .all(|m| m.path.starts_with("Media/"))
     );
 }
 
@@ -248,6 +266,13 @@ fn unauthorized_retained_files_links_and_traversal_fail_before_publication() {
     s.allow_media_dirs(vec![dir.path().join("left")]).unwrap();
     let request = json!({"op":"collect_project","path":"Package"});
     assert_eq!(run(&mut s, request.clone()).unwrap_err().0, "denied");
+    assert_eq!(
+        run(&mut s, json!({"op":"pack_project","path":"Copy.veltopack"}))
+            .unwrap_err()
+            .0,
+        "denied"
+    );
+    assert!(!dir.path().join("Copy.veltopack").exists());
     grant(&mut s, &dir);
     let hard = dir.path().join("link");
     fs::hard_link(dir.path().join("right/same.wav"), &hard).unwrap();

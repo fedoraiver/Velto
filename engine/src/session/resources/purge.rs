@@ -5,7 +5,6 @@ use crate::{
     plugin_state::resources::linked,
     reload,
     resource_pool::purge::{Plan, Recovery, history_ids},
-    session::files,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -83,13 +82,19 @@ impl Session {
     // Two manually copied files with the same persisted ID in a directory
     // share a manifest. Do not change it on behalf of just one of them.
     pub(super) fn check_pool_owner(&self, project: &Project) -> Outcome<PathBuf> {
-        files::project_extension(&self.path)?;
+        // The pool belongs to internal source text, never to a sibling package.
+        let is_source = |path: &Path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("velto"))
+        };
         let path = self.path.canonicalize().map_err(io_error)?;
-        files::project_extension(&path)?;
+        if !is_source(&self.path) || !is_source(&path) {
+            return Err(invalid("Expected internal project source text."));
+        }
         if project.id_persisted {
             for item in fs::read_dir(path.parent().unwrap()).map_err(io_error)? {
                 let other = item.map_err(io_error)?.path();
-                if other == path || files::project_extension(&other).is_err() {
+                if other == path || !is_source(&other) {
                     continue;
                 }
                 let meta = fs::symlink_metadata(&other).map_err(io_error)?;
@@ -104,7 +109,7 @@ impl Session {
                     .unwrap_or("");
                 if header.split_whitespace().nth(3) == Some(project.id.as_str()) {
                     return Err(invalid(
-                        "Another project file shares this resource pool. Use save_copy for an independent copy.",
+                        "Another project file shares this resource pool. Use pack_project to create an independent .veltopack.",
                     ));
                 }
             }
@@ -316,7 +321,7 @@ impl Session {
                     .any(|id| id.starts_with("media:") || retained.resolve(id, None).is_some())
                 {
                     return Err(invalid(
-                        "This purge could leave package files or media links unreferenced. Use Collect project to save a copy in a persistent folder, then open that copy and purge there.",
+                        "This purge could leave package files or media links unreferenced. Use protect_resource on the retained resources and media, then preview the purge again.",
                     ));
                 }
             }
