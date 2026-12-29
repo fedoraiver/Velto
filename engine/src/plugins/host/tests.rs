@@ -1,5 +1,5 @@
 use super::*;
-use velto_protocol::plugins::{PluginClass, PluginModule, PluginSource};
+use velto_protocol::plugins::{PluginClass, PluginDevice, PluginModule, PluginSource};
 
 const CID: &str = "0123456789ABCDEF0123456789ABCDEF";
 
@@ -224,6 +224,123 @@ fn catalog_and_layout_cannot_approve_a_chain_or_replace_an_instance() {
     assert!(hosts.resolve(&p, &index, &catalog, "one", true).is_err());
 }
 
+fn prepend_instrument(p: &mut Project) {
+    let slot = Insert {
+        id: "synth".into(),
+        latency_frames: 0,
+        device: Some(
+            PluginDevice::vst3(
+                "synth".into(),
+                "11111111111111111111111111111111",
+                Some(&"a".repeat(64)),
+                false,
+            )
+            .unwrap(),
+        ),
+    };
+    p.tracks[0].inserts.insert(0, slot);
+}
+
+#[test]
+fn shifted_effects_follow_a_leading_instrument_and_undo_without_regrouping() {
+    let (mut p, manager) = fixture();
+    let states = Index::new();
+    let hosts = Hosts::default();
+    let mut chain = hosts.resolve(&p, &states, &manager, "two", false).unwrap();
+    let original = chain.clone();
+    let effects = vec![Info::default(); 3];
+    prepend_instrument(&mut p);
+    assert!(!chain.current(&p, &states));
+    assert!(chain.shift_effects(&p, &states, &manager, &effects));
+    assert!(chain.current(&p, &states));
+    assert!(!chain.contains("synth"));
+    let mut expected = original.devices.clone();
+    for d in &mut expected {
+        d.position += 1;
+    }
+    assert_eq!(chain.devices, expected);
+
+    p.tracks[0].inserts.remove(0);
+    assert!(chain.shift_effects(&p, &states, &manager, &effects));
+    assert!(chain == original);
+}
+
+#[test]
+fn shifted_effects_reject_partial_moves_and_changed_identities_atomically() {
+    let (mut p, mut manager) = fixture();
+    let states = Index::new();
+    let mut chain = Hosts::default()
+        .resolve(&p, &states, &manager, "one", false)
+        .unwrap();
+    let original = chain.clone();
+    let mut effects = vec![Info::default(); 3];
+    prepend_instrument(&mut p);
+    assert!(!chain.shift_effects(&p, &states, &manager, &[]));
+    effects[0].instrument = true;
+    assert!(!chain.shift_effects(&p, &states, &manager, &effects));
+    effects[0].instrument = false;
+
+    let reject = |changed: Project| {
+        let mut candidate = original.clone();
+        assert!(!candidate.shift_effects(&changed, &states, &manager, &effects));
+        assert!(candidate == original);
+    };
+    let mut split = p.clone();
+    split.tracks[0].inserts.swap(0, 2);
+    reject(split);
+    let mut reordered = p.clone();
+    reordered.tracks[0].inserts.swap(2, 3);
+    reject(reordered);
+    let mut moved = p.clone();
+    moved.tracks[0].id = "other".into();
+    reject(moved);
+    let mut renamed = p.clone();
+    renamed.tracks[0].inserts[3].id = "other".into();
+    reject(renamed);
+    let changes: [fn(&mut PluginDevice); 5] = [
+        |d| d.bypassed = true,
+        |d| d.instance_id = "other".into(),
+        |d| d.fingerprint = None,
+        |d| d.class_id = "1".repeat(32),
+        |d| d.format = PluginFormat::Clap,
+    ];
+    for change in changes {
+        let mut changed = p.clone();
+        change(changed.tracks[0].inserts[3].device.as_mut().unwrap());
+        reject(changed);
+    }
+
+    let state = Snapshot {
+        component: vec![1],
+        controller: None,
+    };
+    let reference = StateRef::capture(&chain.devices[2].plugin_id(), 1, &state).unwrap();
+    let changed = Index::from([("three".into(), reference)]);
+    assert!(!chain.shift_effects(&p, &changed, &manager, &effects));
+    manager.catalog.modules[0].path = "replacement".into();
+    assert!(!chain.shift_effects(&p, &states, &manager, &effects));
+    assert!(chain == original);
+}
+
+#[test]
+fn shifted_effects_keep_isolated_bus_assignments_and_reject_rewiring() {
+    let mut p = routed_project();
+    let (_, manager) = fixture();
+    let states = Index::new();
+    let mut chain = Hosts::default()
+        .resolve(&p, &states, &manager, "two", false)
+        .unwrap();
+    prepend_instrument(&mut p);
+    assert!(chain.shift_effects(&p, &states, &manager, &[Info::default()]));
+    assert_eq!(chain.devices[0].position, 2);
+    assert!(chain.wired(&Buses::resolve(&p).unwrap()));
+    let route = p.routing().unwrap();
+    assert_eq!(route.edges[0][1].output_bus, Some((2, 1)));
+    assert_eq!(route.edges[1][1].sidechain, Some(2));
+    p.tracks[1].sends.pop();
+    assert!(!chain.wired(&Buses::resolve(&p).unwrap()));
+}
+
 #[test]
 fn trusted_desktop_start_and_restart_still_require_current_devices_and_generation() {
     let (mut p, mut catalog) = fixture();
@@ -382,7 +499,7 @@ fn silent_chain_latency_is_private_and_bypass_revokes_all_members() {
     assert!(hosts.prepare(&p, 44100).is_err());
     let mapping = hosts.groups[0].worker.map.clone();
     p.tracks[0].inserts[1].device.as_mut().unwrap().bypassed = true;
-    hosts.reconcile(&p, &index, 6);
+    hosts.reconcile(&p, &index, &Manager::default(), 6);
     assert!(hosts.groups.is_empty() && !mapping.healthy());
 }
 

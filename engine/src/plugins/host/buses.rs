@@ -68,7 +68,7 @@ impl Buses {
 }
 
 impl Chain {
-    fn wired(&self, buses: &BTreeMap<&str, Buses>) -> bool {
+    pub(super) fn wired(&self, buses: &BTreeMap<&str, Buses>) -> bool {
         self.devices
             .iter()
             .all(|d| d.buses == buses.get(d.instance.as_str()).copied().unwrap_or_default())

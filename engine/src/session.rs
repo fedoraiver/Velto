@@ -243,7 +243,7 @@ impl Session {
     fn install(&mut self, p: Project) {
         self.abort_take("The project changed during recording.");
         self.hosts
-            .reconcile(&p, &self.plugins.index, self.doc.revision);
+            .reconcile(&p, &self.plugins.index, &self.discovery, self.doc.revision);
         if self.doc.project.as_ref().is_some_and(|old| old.id != p.id) {
             self.media.clear();
         }

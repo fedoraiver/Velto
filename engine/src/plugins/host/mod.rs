@@ -2,7 +2,11 @@
 //! one process launch and is never reconstructed from project identifiers.
 use super::{Lang, Manager};
 use crate::{
-    model::{Project, plugins::PluginFormat},
+    model::{
+        Project,
+        plugins::{PluginFormat, PluginModule},
+        routing::Insert,
+    },
     plugin_state::{Index, Snapshot, StateRef, resources::Store},
 };
 use serde::{Deserialize, Serialize};
@@ -121,6 +125,18 @@ struct Device {
 }
 
 impl Device {
+    fn matches_slot(&self, slot: &Insert, states: &Index) -> bool {
+        slot.id == self.slot
+            && slot.device.as_ref().is_some_and(|v| {
+                !v.bypassed
+                    && v.instance_id == self.instance
+                    && v.format == self.format
+                    && v.class_id == self.class_id
+                    && v.fingerprint.as_ref() == Some(&self.fingerprint)
+            })
+            && self.state.as_ref() == states.get(&self.instance)
+    }
+
     fn plugin_id(&self) -> String {
         self.format.plugin_id(&self.class_id)
     }
@@ -130,6 +146,23 @@ impl Device {
             && state.version == 1
             && (self.format != PluginFormat::Clap || state.controller.is_none())
     }
+}
+
+fn pinned_module<'a>(
+    manager: &'a Manager,
+    format: PluginFormat,
+    class_id: &str,
+    fingerprint: &str,
+) -> Option<&'a PluginModule> {
+    if !manager.catalog.discovered || manager.catalog.error.is_some() || manager.job.is_some() {
+        return None;
+    }
+    manager.catalog.modules.iter().find(|m| {
+        m.error.is_none()
+            && m.format == format
+            && m.fingerprint.as_deref() == Some(fingerprint)
+            && m.classes.iter().any(|c| c.cid == class_id)
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,18 +250,53 @@ impl Chain {
             return false;
         };
         self.devices.iter().all(|d| {
-            track.inserts.get(d.position).is_some_and(|slot| {
-                slot.id == d.slot
-                    && slot.device.as_ref().is_some_and(|v| {
-                        !v.bypassed
-                            && v.instance_id == d.instance
-                            && v.format == d.format
-                            && v.class_id == d.class_id
-                            && v.fingerprint.as_ref() == Some(&d.fingerprint)
-                    })
-                    && d.state.as_ref() == states.get(&d.instance)
-            })
+            track
+                .inserts
+                .get(d.position)
+                .is_some_and(|slot| d.matches_slot(slot, states))
         })
+    }
+
+    // Only a running effect chain can move as a unit. A hosted instrument
+    // already occupies slot zero, so any shift would displace it.
+    fn shift_effects(
+        &mut self,
+        p: &Project,
+        states: &Index,
+        manager: &Manager,
+        infos: &[Info],
+    ) -> bool {
+        let Some(first) = self.devices.first() else {
+            return false;
+        };
+        let Some(track) = p.tracks.iter().find(|t| t.id == self.track) else {
+            return false;
+        };
+        let Some(start) = track.inserts.iter().position(|slot| slot.id == first.slot) else {
+            return false;
+        };
+        if start == first.position
+            || infos.len() != self.devices.len()
+            || infos.iter().any(|info| info.instrument)
+        {
+            return false;
+        }
+        let Some(slots) = track.inserts.get(start..start + self.devices.len()) else {
+            return false;
+        };
+        for (offset, (d, slot)) in self.devices.iter().zip(slots).enumerate() {
+            if d.position != first.position + offset
+                || !d.matches_slot(slot, states)
+                || pinned_module(manager, d.format, &d.class_id, &d.fingerprint)
+                    .is_none_or(|m| m.id != d.module_id || m.path != d.path)
+            {
+                return false;
+            }
+        }
+        for (offset, device) in self.devices.iter_mut().enumerate() {
+            device.position = start + offset;
+        }
+        true
     }
 }
 
@@ -466,7 +534,13 @@ impl Hosts {
     pub(crate) fn clear(&mut self) {
         *self = Self::default()
     }
-    pub(crate) fn reconcile(&mut self, p: &Project, index: &Index, revision: u64) {
+    pub(crate) fn reconcile(
+        &mut self,
+        p: &Project,
+        index: &Index,
+        manager: &Manager,
+        revision: u64,
+    ) {
         if self
             .approval
             .as_ref()
@@ -474,7 +548,10 @@ impl Hosts {
         {
             self.approval = None
         }
-        self.groups.retain(|g| g.chain.current(p, index));
+        self.groups.retain_mut(|g| {
+            g.chain.current(p, index)
+                || (g.ready() && g.chain.shift_effects(p, index, manager, &g.worker.infos))
+        });
         self.reconcile_buses(p);
         self.failed.retain_mut(|g| {
             g.chain.follow(index);
@@ -661,21 +738,7 @@ impl Hosts {
                 .fingerprint
                 .as_ref()
                 .ok_or("Pin the exact plugin binary fingerprint first")?;
-            let module = manager
-                .catalog
-                .modules
-                .iter()
-                .find(|m| {
-                    m.error.is_none()
-                        && m.format == d.format
-                        && m.fingerprint.as_ref() == Some(hash)
-                        && m.classes.iter().any(|c| c.cid == d.class_id)
-                })
-                .filter(|_| {
-                    manager.catalog.discovered
-                        && manager.catalog.error.is_none()
-                        && manager.job.is_none()
-                })
+            let module = pinned_module(manager, d.format, &d.class_id, hash)
                 .ok_or("Discover the pinned plugin processor first")?;
             let state = states.get(&d.instance_id).cloned();
             if let Some(s) = &state {
