@@ -3,17 +3,40 @@ use std::{fs, path::PathBuf};
 use tempfile::TempDir;
 
 const SOURCE: &str = "velto 1\ntitle \"Review\"\ntempo 120\nmeter 4/4\nbars 4\n\
-track t \"Track\"\n  gain -3\n  pan 0.1\nend\nfinish\n";
+track t \"Track\"\n  gain -3\n  pan 0.1\nend\ntrack b \"Other\"\n  gain -2\nend\nfinish\n";
+
+fn as_client(s: &mut Session, connection: u64) {
+    s.connection = Some(connection);
+    s.actor_id = s.participant_actor(connection).unwrap().to_owned();
+}
 
 fn fixture() -> (TempDir, Session, String) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let path = root.join("test.velto");
     fs::write(&path, SOURCE.replace('\n', "\r\n")).unwrap();
-    let mut s = Session::open(path, root.join("prefs/settings.json"));
-    let bound = s.bind_session(1, "test", "Agent").unwrap();
+    let mut s = Session::open(path.clone(), root.join("prefs/settings.json"));
+    let lease = crate::project_lock::ProjectLock::acquire(&path).unwrap();
+    s.attach_project(
+        path,
+        lease,
+        None,
+        Some(("test".into(), "private".into())),
+        54001,
+    );
+    let bound = s.bind_session(1, "test", "Agent", None).unwrap();
     let actor = bound["actor_id"].as_str().unwrap().to_owned();
-    s.set_participant(&actor, "propose", &[]).unwrap();
+    s.set_participant(&actor, "contributor", &[], Some(&["propose".into()]))
+        .unwrap();
+    let reviewer = s.bind_session(2, "test", "Reviewer", None).unwrap();
+    s.set_participant(
+        reviewer["actor_id"].as_str().unwrap(),
+        "reviewer",
+        &[],
+        None,
+    )
+    .unwrap();
+    as_client(&mut s, 1);
     (dir, s, actor)
 }
 
@@ -25,6 +48,7 @@ fn edits() -> Vec<Value> {
 }
 
 fn submit(s: &mut Session, actor: &str) -> String {
+    as_client(s, 1);
     let rev = s.doc.revision;
     let result = s
         .propose_transaction(rev, edits(), "Adjust mix", actor)
@@ -34,12 +58,14 @@ fn submit(s: &mut Session, actor: &str) -> String {
     assert_eq!(result["count"], 2);
     assert_eq!(result["preview"], true);
     assert_eq!(result["stale"], false);
-    assert_eq!(result["can_accept"], true);
+    assert_eq!(result["can_accept"], false);
+    assert_eq!(result["can_reject"], false);
     let diff = result["diff"].as_str().unwrap();
     assert!(
         diff.contains("-  gain -3\r\n") && diff.contains("+  pan 0.25\r\n"),
         "{diff}"
     );
+    as_client(s, 2);
     result["proposal_id"].as_str().unwrap().to_owned()
 }
 
@@ -56,7 +82,7 @@ fn unchanged(s: &Session, rev: u64) {
 }
 
 #[test]
-fn only_direct_desktop_acceptance_commits_one_transaction_once() {
+fn managed_review_commits_once_as_the_author_without_granting_edit_access() {
     let (_dir, mut s, actor) = fixture();
     let rev = s.doc.revision;
     let id = submit(&mut s, &actor);
@@ -64,15 +90,26 @@ fn only_direct_desktop_acceptance_commits_one_transaction_once() {
     assert_eq!(list["proposals"][0]["proposal_id"], id);
     assert_eq!(list["proposals"][0]["edits"], json!(edits()));
     assert_eq!(list["proposals"][0]["can_accept"], true);
-    for accept in [false, true] {
-        assert_eq!(
-            s.resolve_proposal(rev, &id, accept).unwrap_err().0,
-            "forbidden"
-        );
+    assert_eq!(list["proposals"][0]["can_reject"], true);
+    let reviewer = s.actor_id.clone();
+    assert!(!s.has_capability(2, "edit"));
+    as_client(&mut s, 1);
+    s.trusted_plugin_request = true;
+    for connection in [Some(1), None] {
+        s.connection = connection;
+        for accept in [false, true] {
+            assert_eq!(
+                s.resolve_proposal(rev, &id, accept).unwrap_err().0,
+                "denied"
+            );
+        }
     }
     unchanged(&s, rev);
-    s.trusted_plugin_request = true;
+    s.trusted_plugin_request = false;
+    as_client(&mut s, 2);
     let accepted = s.resolve_proposal(rev, &id, true).unwrap();
+    assert_eq!(s.actor_id, reviewer);
+    assert_eq!(s.list_changes().unwrap()["changes"][0]["actor"], actor);
     assert_eq!(accepted["accepted"], true);
     assert_eq!(accepted["revision"], rev + 1);
     assert_eq!(s.undo, vec![SOURCE.replace('\n', "\r\n")]);
@@ -81,6 +118,62 @@ fn only_direct_desktop_acceptance_commits_one_transaction_once() {
     assert_eq!(s.list_proposals().unwrap()["proposals"], json!([]));
     assert!(s.resolve_proposal(rev + 1, &id, true).is_err());
     assert_eq!(s.doc.revision, rev + 1);
+}
+
+#[test]
+fn review_rechecks_the_entire_scope_and_capability_before_either_decision() {
+    let (_dir, mut s, actor) = fixture();
+    let rev = s.doc.revision;
+    let mut batch = edits();
+    batch.push(json!({"op":"set_track","track":"b","gain":-7.0}));
+    let proposal = s
+        .propose_transaction(rev, batch, "Both tracks", &actor)
+        .unwrap();
+    let id = proposal["proposal_id"].as_str().unwrap();
+    as_client(&mut s, 2);
+    let reviewer = s.actor_id.clone();
+    for (tracks, caps) in [(vec!["t".into()], None), (vec![], Some(&[][..]))] {
+        assert_eq!(
+            s.list_proposals().unwrap()["proposals"][0]["can_accept"],
+            true
+        );
+        s.set_participant(&reviewer, "reviewer", &tracks, caps)
+            .unwrap();
+        let list = s.list_proposals().unwrap();
+        assert_eq!(list["proposals"][0]["can_accept"], false);
+        assert_eq!(list["proposals"][0]["can_reject"], false);
+        for accept in [false, true] {
+            assert_eq!(s.resolve_proposal(rev, id, accept).unwrap_err().0, "denied");
+        }
+        unchanged(&s, rev);
+        s.set_participant(&reviewer, "reviewer", &[], Some(&["review".into()]))
+            .unwrap();
+    }
+    s.resolve_proposal(rev, id, false).unwrap();
+    unchanged(&s, rev);
+}
+
+#[test]
+fn submission_requires_the_bound_author_but_review_allows_an_author_to_go_offline() {
+    let (_dir, mut s, actor) = fixture();
+    let rev = s.doc.revision;
+    let other = s.bind_session(3, "test", "Agent", None).unwrap();
+    as_client(&mut s, 3);
+    assert_ne!(other["actor_id"], actor);
+    assert_eq!(
+        s.propose_transaction(rev, edits(), "Forged", &actor)
+            .unwrap_err()
+            .0,
+        "denied"
+    );
+    let id = submit(&mut s, &actor);
+    s.drop_participant(1);
+    assert_eq!(
+        s.list_proposals().unwrap()["proposals"][0]["can_accept"],
+        true
+    );
+    s.resolve_proposal(rev, &id, true).unwrap();
+    assert_eq!(s.list_changes().unwrap()["changes"][0]["actor"], actor);
 }
 
 #[test]
@@ -127,18 +220,20 @@ fn denied_and_invalid_edits_never_create_an_inbox_and_revocation_is_immediate() 
     );
     assert!(!s.settings.path().with_file_name("proposals").exists());
     let id = submit(&mut s, &actor);
-    s.set_participant(&actor, "read", &[]).unwrap();
-    s.trusted_plugin_request = true;
+    s.set_participant(&actor, "viewer", &[], None).unwrap();
     let list = s.list_proposals().unwrap();
     assert_eq!(list["proposals"][0]["stale"], false);
     assert_eq!(list["proposals"][0]["can_accept"], false);
+    assert_eq!(list["proposals"][0]["can_reject"], true);
     assert_eq!(s.resolve_proposal(rev, &id, true).unwrap_err().0, "denied");
-    s.set_participant(&actor, "propose", &["t".into()]).unwrap();
+    s.set_participant(&actor, "contributor", &["t".into()], None)
+        .unwrap();
     assert_eq!(
         s.list_proposals().unwrap()["proposals"][0]["can_accept"],
         true
     );
-    s.set_participant(&actor, "read", &[]).unwrap();
+    s.set_participant(&actor, "contributor", &["b".into()], None)
+        .unwrap();
     assert_eq!(s.resolve_proposal(rev, &id, true).unwrap_err().0, "denied");
     assert_eq!(
         s.resolve_proposal(rev, &id, false).unwrap()["accepted"],
@@ -148,15 +243,21 @@ fn denied_and_invalid_edits_never_create_an_inbox_and_revocation_is_immediate() 
 }
 
 #[test]
-fn rebinding_the_same_name_cannot_authorize_a_disconnected_authors_proposal() {
+fn an_offline_authors_grant_is_independent_of_a_new_client_with_the_same_name() {
     let (_dir, mut s, actor) = fixture();
     let rev = s.doc.revision;
     let id = submit(&mut s, &actor);
+    s.set_participant(&actor, "viewer", &[], None).unwrap();
     s.drop_participant(1);
-    let fresh = s.bind_session(1, "test", "Agent").unwrap();
-    s.set_participant(fresh["actor_id"].as_str().unwrap(), "propose", &[])
-        .unwrap();
-    s.trusted_plugin_request = true;
+    let fresh = s.bind_session(1, "test", "Agent", None).unwrap();
+    assert_ne!(fresh["actor_id"], actor);
+    s.set_participant(
+        fresh["actor_id"].as_str().unwrap(),
+        "contributor",
+        &[],
+        None,
+    )
+    .unwrap();
     let list = s.list_proposals().unwrap();
     assert_eq!(list["proposals"][0]["stale"], false);
     assert_eq!(list["proposals"][0]["can_accept"], false);
@@ -171,7 +272,6 @@ fn stale_revision_and_external_text_never_write_and_old_reviews_can_be_dismissed
     let (_dir, mut s, actor) = fixture();
     let rev = s.doc.revision;
     let id = submit(&mut s, &actor);
-    s.trusted_plugin_request = true;
     let original = s.doc.source.clone();
     let external = original.replace("tempo 120", "tempo 119");
     fs::write(&s.path, &external).unwrap();
@@ -194,6 +294,7 @@ fn stale_revision_and_external_text_never_write_and_old_reviews_can_be_dismissed
     let list = s.list_proposals().unwrap();
     assert_eq!(list["proposals"][0]["stale"], true);
     assert_eq!(list["proposals"][0]["can_accept"], false);
+    assert_eq!(list["proposals"][0]["can_reject"], true);
     assert!(s.resolve_proposal(rev, &id, false).is_err());
     assert!(s.resolve_proposal(current, &id, true).is_err());
     s.resolve_proposal(current, &id, false).unwrap();
@@ -213,6 +314,13 @@ fn reopening_preserves_the_review_without_recreating_authority() {
     let list = reopened.list_proposals().unwrap();
     assert_eq!(list["proposals"][0]["proposal_id"], id);
     assert_eq!(list["proposals"][0]["stale"], true);
+    assert!(list["proposals"][0].get("can_reject").is_none());
+    for accept in [true, false] {
+        assert_eq!(
+            reopened.resolve_proposal(rev, &id, accept).unwrap_err().0,
+            "forbidden"
+        );
+    }
     reopened.trusted_plugin_request = true;
     assert!(reopened.resolve_proposal(rev, &id, true).is_err());
     reopened.resolve_proposal(rev, &id, false).unwrap();
@@ -226,13 +334,37 @@ fn reopening_preserves_the_review_without_recreating_authority() {
 }
 
 #[test]
+fn approval_replays_the_preview_even_with_a_live_receipt() {
+    let (_dir, mut s, actor) = fixture();
+    let rev = s.doc.revision;
+    submit(&mut s, &actor);
+    let path = inbox_path(&s);
+    let record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    // Simulate a live proposal whose preview no longer reproduces exactly.
+    for field in ["candidate", "diff"] {
+        let mut changed = record.clone();
+        changed[field] = json!("different");
+        let line = changed.to_string();
+        let id = digest(&line);
+        fs::write(&path, &line).unwrap();
+        s.proposal_receipts.insert(id.clone());
+        assert_eq!(
+            s.resolve_proposal(rev, &id, true).unwrap_err().0,
+            "conflict"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), line);
+        assert!(s.proposal_receipts.contains(&id));
+        unchanged(&s, rev);
+    }
+}
+
+#[test]
 fn forged_content_and_replayed_rejections_have_no_receipt() {
     let (_dir, mut s, actor) = fixture();
     let rev = s.doc.revision;
     let id = submit(&mut s, &actor);
     let path = inbox_path(&s);
     let original = fs::read_to_string(&path).unwrap();
-    s.trusted_plugin_request = true;
     fs::write(&path, original.replace("Adjust mix", "Forged")).unwrap();
     assert!(s.resolve_proposal(rev, &id, true).is_err());
     let forged = s.list_proposals().unwrap();
@@ -260,7 +392,6 @@ fn project_paths_links_and_storage_limits_are_checked_before_replacement() {
     fs::copy(&s.path, &other).unwrap();
     let copy = Session::open(other, s.settings.path().to_owned());
     assert_eq!(copy.list_proposals().unwrap()["proposals"], json!([]));
-    s.trusted_plugin_request = true;
     assert!(s.resolve_proposal(rev, "../settings.json", true).is_err());
     let link = path.with_file_name("alias");
     fs::hard_link(&path, &link).unwrap();
@@ -297,7 +428,6 @@ fn links_cannot_redirect_the_inbox_or_a_project() {
     let path = inbox_path(&s);
     fs::remove_file(&path).unwrap();
     symlink(&s.path, &path).unwrap();
-    s.trusted_plugin_request = true;
     assert!(s.resolve_proposal(rev, &id, false).is_err());
     unchanged(&s, rev);
 }

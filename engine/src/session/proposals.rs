@@ -32,6 +32,7 @@ struct Proposal {
     revision: u64,
     original: String,
     candidate: String,
+    // Stable author ID, never a display name or a credential.
     actor: String,
     title: String,
     edits: Vec<Value>,
@@ -124,17 +125,26 @@ impl Proposal {
 
     fn summary(&self, session: &Session, id: &str, source: &str) -> Value {
         let current = self.current(session, id, source);
-        // A grant can change without invalidating the reviewed text.
-        let can_accept = current
+        // Stale or revoked submissions can still be dismissed within review scope.
+        let can_reject = session.managed.is_none()
+            || session
+                .connection
+                .is_some_and(|id| session.check_review_scope(id, &self.edits).is_ok());
+        let can_accept = can_reject
+            && current
             && session
                 .check_proposal_scope(&self.actor, &self.edits)
                 .is_ok();
-        json!({
+        let mut summary = json!({
             "proposal_id":id, "revision":self.revision, "project_id":self.project_id,
             "actor":self.actor, "title":self.title, "count":self.edits.len(), "edits":self.edits,
             "preview":true, "changed":true, "diff":self.diff, "stale":!current,
             "can_accept":can_accept
-        })
+        });
+        if session.managed.is_some() {
+            summary["can_reject"] = json!(can_reject);
+        }
+        summary
     }
 }
 
@@ -159,6 +169,14 @@ impl Session {
     ) -> Outcome<Value> {
         self.check(revision)?;
         check_request(title, actor, &edits)?;
+        if self.managed.is_some()
+            && self.connection.and_then(|id| self.participant_actor(id)) != Some(actor)
+        {
+            return Err((
+                "denied",
+                "The proposal author must match the bound participant.".into(),
+            ));
+        }
         self.check_proposal_scope(actor, &edits)?;
         let mut inbox = Inbox::open(self)?;
         if inbox.entries.len() >= MAX_PROPOSALS {
@@ -202,12 +220,20 @@ impl Session {
         proposal_id: &str,
         accept: bool,
     ) -> Outcome<Value> {
-        if !self.trusted_desktop() {
+        let review_connection = if self.managed.is_some() {
+            let connection = self
+                .connection
+                .filter(|&id| self.has_capability(id, "review"))
+                .ok_or_else(|| ("denied", "Proposal review permission required.".to_owned()))?;
+            Some(connection)
+        } else if self.trusted_desktop() {
+            None
+        } else {
             return Err((
                 "forbidden",
                 "Only the verified desktop can resolve proposals.".into(),
             ));
-        }
+        };
         self.check(revision)?;
         let mut inbox = Inbox::open(self)?;
         let index = inbox
@@ -216,6 +242,9 @@ impl Session {
             .position(|(id, _)| id == proposal_id)
             .ok_or_else(|| ("conflict", "Unknown or already resolved proposal.".into()))?;
         let (_, proposal) = inbox.entries.remove(index);
+        if let Some(connection) = review_connection {
+            self.check_review_scope(connection, &proposal.edits)?;
+        }
         if accept {
             if !proposal.current(self, proposal_id, &inbox.source) {
                 return Err(conflict());
