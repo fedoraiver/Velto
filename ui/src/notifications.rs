@@ -46,7 +46,6 @@ struct Message {
 
 struct Bubble {
     message: Message,
-    pointer: Option<Pos2>,
     expires: Instant,
 }
 
@@ -207,12 +206,8 @@ impl Notifications {
                 bubble.message.text.push_str(&message.text);
                 bubble.message.warning |= message.warning;
             } else {
-                let anchor = origin
-                    .filter(|o| o.viewport == here.viewport)
-                    .unwrap_or(here);
                 next = Some(Bubble {
                     message: message.clone(),
-                    pointer: anchor.pointer,
                     expires: now + duration,
                 });
             }
@@ -242,13 +237,19 @@ impl Notifications {
         let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("notification")));
         let font = t.font_id(theme::TextRole::Body);
         let pad = vec2(10., 6.);
-        let area = available(bounds, bubble.pointer, gap, font.size * 3. + 2. * pad.y);
+        // A delayed reply belongs to the originating viewport. Its old pointer
+        // position must not pin the bubble or extend its lifetime.
+        let pointer = here.pointer.filter(|p| ctx.content_rect().contains(*p));
+        let area = available(bounds, pointer, gap, font.size * 3. + 2. * pad.y);
+        if area.width() <= pad.x * 2. || area.height() <= pad.y * 2. {
+            return;
+        }
         let width = (area.width() - pad.x * 2.).clamp(1., 360.);
         let rows = ((area.height() - pad.y * 2.) / (font.size * 1.25)).floor();
         let mut job = text::LayoutJob::simple(bubble.message.text.clone(), font, t.text, width);
         job.wrap.max_rows = rows.clamp(1., 5.) as usize;
         let galley = painter.layout_job(job);
-        let rect = position(area, bubble.pointer, galley.size() + pad * 2.);
+        let rect = position(area, pointer, galley.size() + pad * 2.);
         let accent = if bubble.message.warning {
             t.warning
         } else {

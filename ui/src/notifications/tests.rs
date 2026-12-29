@@ -2,7 +2,7 @@ use super::*;
 use crate::{Desktop, Panel};
 use serde_json::json;
 
-const DEFAULT: Duration = Duration::from_secs(2);
+const DEFAULT: Duration = Duration::from_millis(500);
 
 fn invalid_document() -> Document {
     Document {
@@ -15,24 +15,31 @@ fn invalid_document() -> Document {
 }
 
 #[test]
-fn old_preferences_default_to_two_seconds_and_custom_duration_reopens() {
+fn old_preferences_default_to_half_a_second_and_custom_duration_reopens() {
     assert_eq!(
         Desktop::default().notification_seconds,
         DEFAULT.as_secs_f32()
     );
     let mut studio = Studio::default();
     studio.desktop = Desktop::load(json!({"future": 7, "keys": []})).unwrap();
-    assert_eq!(studio.desktop.notification_seconds, 2.);
+    assert_eq!(studio.desktop.notification_seconds, 0.5);
     studio.saved = Some(studio.desktop.clone());
     assert!(!studio.can_save());
-    studio.desktop.notification_seconds = 6.25;
+    studio.desktop.notification_seconds = 1.5;
     assert!(studio.can_save());
     let wire = serde_json::to_value(&studio.desktop).unwrap();
-    assert_eq!(wire["notification_seconds"], 6.25);
+    assert_eq!(wire["notification_seconds"], 1.5);
     assert_eq!(wire["future"], 7);
     assert_eq!(wire["keys"], json!([]));
-    assert_eq!(Desktop::load(wire).unwrap().notification_seconds, 6.25);
-    for (input, expected) in [(-2., 0.5), (0.5, 0.5), (30., 30.), (80., 30.)] {
+    assert_eq!(Desktop::load(wire).unwrap().notification_seconds, 1.5);
+    for (input, expected) in [
+        (-2., 0.1),
+        (0.1, 0.1),
+        (0.32, 0.3),
+        (2., 2.),
+        (5., 5.),
+        (30., 5.),
+    ] {
         let d = Desktop::load(json!({"notification_seconds":input})).unwrap();
         assert_eq!(d.notification_seconds, expected);
     }
@@ -96,7 +103,7 @@ fn project_diagnostics_survive_expiry_without_restarting_on_revisions_or_other_e
 }
 
 #[test]
-fn detached_replies_keep_the_trigger_position_across_focus_changes_and_expire_independently() {
+fn replies_keep_the_trigger_viewport_across_focus_changes_and_expire_independently() {
     let mut n = Notifications::default();
     let now = Instant::now();
     let root = Origin::default();
@@ -108,7 +115,7 @@ fn detached_replies_keep_the_trigger_position_across_focus_changes_and_expire_in
         pointer: Some(pos2(220., 180.)),
         ..detached
     };
-    let custom = Duration::from_millis(6250);
+    let custom = Duration::from_millis(1500);
     n.post("Invalid source", true, Some(detached));
     n.post("Template saved", false, Some(root));
     n.advance(moved, false, now, custom);
@@ -116,12 +123,11 @@ fn detached_replies_keep_the_trigger_position_across_focus_changes_and_expire_in
     assert_eq!(n.visible[&root.viewport].message.text, "Template saved");
     n.advance(moved, true, now + DEFAULT, custom);
     assert_eq!(n.visible.len(), 1);
-    assert_eq!(n.visible[&detached.viewport].pointer, detached.pointer);
+    assert_eq!(n.visible[&detached.viewport].expires, now + custom);
     n.advance(moved, true, now + custom, custom);
     assert!(n.visible.is_empty());
     n.post("Invalid source", true, Some(detached));
     n.advance(root, true, now + custom, DEFAULT);
-    assert_eq!(n.visible[&root.viewport].pointer, None);
     assert_eq!(n.visible[&root.viewport].message.text, "Invalid source");
 }
 
@@ -137,21 +143,29 @@ fn unprompted_diagnostics_use_the_focused_window_even_without_a_pointer() {
     n.advance(child, true, now, DEFAULT);
     n.advance(Origin::default(), false, now, DEFAULT);
     assert_eq!(n.visible.len(), 1);
-    assert_eq!(n.visible[&child.viewport].pointer, None);
     let bounds = Rect::from_min_size(pos2(5., 5.), vec2(390., 250.));
     let rect = position(bounds, None, vec2(150., 35.));
     assert_eq!(rect.center_top(), bounds.center_top());
 }
 
 #[test]
-fn bubble_is_fixed_and_passes_clicks_to_the_underlying_control() {
+fn bubble_follows_the_pointer_without_extending_lifetime_or_blocking_clicks() {
     let ctx = Context::default();
     let mut n = Notifications::default();
     let start = pos2(70., 40.);
     let click = pos2(90., 78.);
     let mut clicked = false;
-    n.post("Template saved", false, None);
-    for event in [
+    let mut expiry = None;
+    let mut previous = None;
+    n.post(
+        "Template saved",
+        false,
+        Some(Origin {
+            pointer: Some(start),
+            ..Default::default()
+        }),
+    );
+    for (step, event) in [
         Event::PointerMoved(start),
         Event::PointerMoved(click),
         Event::PointerButton {
@@ -166,7 +180,11 @@ fn bubble_is_fixed_and_passes_clicks_to_the_underlying_control() {
             pressed: false,
             modifiers: Modifiers::NONE,
         },
-    ] {
+        Event::PointerGone,
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400., 250.))),
             events: vec![event],
@@ -179,16 +197,28 @@ fn bubble_is_fixed_and_passes_clicks_to_the_underlying_control() {
                 ui.ctx(),
                 Origin::capture(ui.ctx()),
                 &theme::Theme::default(),
-                30.,
+                5.,
                 24.,
             );
         });
         out.textures_delta.clear();
-        assert_eq!(n.visible[&ViewportId::ROOT].pointer, Some(start));
-        assert!(out.shapes.iter().any(|shape| {
-            matches!(&shape.shape, Shape::Text(text) if text.galley.text() == "Template saved"
-                && shape.clip_rect.contains(click))
-        }));
+        let expires = n.visible[&ViewportId::ROOT].expires;
+        assert_eq!(*expiry.get_or_insert(expires), expires);
+        let bubble = out.shapes.iter().find(|shape| {
+            matches!(&shape.shape, Shape::Text(text) if text.galley.text() == "Template saved")
+        }).unwrap().clip_rect;
+        assert!(ctx.content_rect().contains_rect(bubble));
+        if step == 0 {
+            assert!(bubble.contains(click));
+        } else if step == 4 {
+            assert_eq!(bubble.center_top(), pos2(200., 5.));
+        } else {
+            assert!(!bubble.expand(23.).contains(click));
+            if step == 1 {
+                assert_ne!(previous, Some(bubble));
+            }
+        }
+        previous = Some(bubble);
     }
     assert!(clicked);
 }

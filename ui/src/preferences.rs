@@ -15,7 +15,12 @@ use std::collections::BTreeMap;
 use velto_protocol::BackupSettings;
 use velto_protocol::time_snap::SnapMode;
 
-const NOTIFICATION_SECONDS: std::ops::RangeInclusive<f32> = 0.5..=30.;
+const NOTIFICATION_SECONDS: std::ops::RangeInclusive<f32> = 0.1..=5.;
+
+fn notification_duration(seconds: f32) -> f32 {
+    let bounded = seconds.clamp(*NOTIFICATION_SECONDS.start(), *NOTIFICATION_SECONDS.end());
+    (bounded * 10.).round() / 10.
+}
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -70,7 +75,7 @@ impl Default for Desktop {
             snap_mode: SnapMode::Grid,
             gestures: Default::default(),
             sensitivity: 1.,
-            notification_seconds: 2.,
+            notification_seconds: 0.5,
             extra: BTreeMap::new(),
         }
     }
@@ -127,9 +132,7 @@ impl Desktop {
         result.piano_scale.normalize();
         velto_protocol::key_map::validate_presets(&result.piano_key_presets)?;
         result.sensitivity = result.sensitivity.clamp(0.1, 4.);
-        result.notification_seconds = result
-            .notification_seconds
-            .clamp(*NOTIFICATION_SECONDS.start(), *NOTIFICATION_SECONDS.end());
+        result.notification_seconds = notification_duration(result.notification_seconds);
         Ok(result)
     }
 }
@@ -469,9 +472,12 @@ impl Preferences {
                         });
                         ui.horizontal(|ui| {
                             ui.label(t("Notification duration (seconds)"));
-                            ui.add(DragValue::new(&mut d.notification_seconds)
+                            if ui.add(DragValue::new(&mut d.notification_seconds)
                                 .speed(0.1)
-                                .range(NOTIFICATION_SECONDS));
+                                .fixed_decimals(1)
+                                .range(NOTIFICATION_SECONDS)).changed() {
+                                d.notification_seconds = notification_duration(d.notification_seconds);
+                            }
                         });
                         ui.separator();
                         ui.label(t("Local settings file"));
