@@ -1,0 +1,12 @@
+/068-a-manager-reply-arrives-promptly-but-the-caller-times-out:
+  en: 206ceb4599fbb91d
+  zh: d91c0b5942d6266d
+/068-a-manager-reply-arrives-promptly-but-the-caller-times-out/symptom-and-cause:
+  en: f83655c3dbfd6e2b
+  zh: 08727c94a8334082
+/068-a-manager-reply-arrives-promptly-but-the-caller-times-out/correction:
+  en: 8a27a0c0387b5ea9
+  zh: f5434d56fb99c4e6
+/068-a-manager-reply-arrives-promptly-but-the-caller-times-out/regression-and-limits:
+  en: 40addee6e3507b80
+  zh: b5e16dda9b7f1117
