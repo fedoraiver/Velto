@@ -230,7 +230,10 @@ impl Session {
             return Ok(json!({"revision":revision, "proposal_id":proposal_id,
                 "accepted":false, "changed":false}));
         }
-        match self.transaction(revision, proposal.edits, false) {
+        let reviewer = std::mem::replace(&mut self.actor_id, proposal.actor);
+        let result = self.transaction(revision, proposal.edits, false);
+        self.actor_id = reviewer;
+        match result {
             Ok(mut reply) => {
                 reply["proposal_id"] = json!(proposal_id);
                 reply["accepted"] = json!(true);

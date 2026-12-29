@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     env,
-    io::{self, BufRead, Read, Write},
+    io::{self, BufRead, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},

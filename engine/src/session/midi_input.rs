@@ -65,6 +65,8 @@ impl Session {
         Ok(())
     }
     pub(crate) fn disconnect(&mut self, connection: u64) {
+        self.drop_participant(connection);
+        self.forget_client_context(connection);
         if self.desktop_connection == Some(connection) {
             self.release_desktop_devices();
         }

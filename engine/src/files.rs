@@ -8,7 +8,7 @@ pub(super) enum Action {
     Copy,
     Template(String),
 }
-const EMPTY: &str = "velto 1\ntitle \"Untitled\"\ntempo 120\nmeter 4/4\nbars 16\n\ntrack keys \"Keys\"\n  sound triangle\n  gain -9\n  clip first 1:1 start\nend\n\npattern start 1\nend\nfinish\n";
+pub(super) const EMPTY: &str = "velto 1\ntitle \"Untitled\"\ntempo 120\nmeter 4/4\nbars 16\n\ntrack keys \"Keys\"\n  sound triangle\n  gain -9\n  clip first 1:1 start\nend\n\npattern start 1\nend\nfinish\n";
 
 pub(super) fn write_new(
     path: &Path,
@@ -55,6 +55,12 @@ impl Session {
         if self.doc.revision != revision {
             return Err(conflict());
         }
+        if (self.managed.is_some() || self.workspace.is_some()) && !matches!(action, Action::Copy) {
+            return Err((
+                "denied",
+                "Open the other project in its own session.".into(),
+            ));
+        }
         if matches!(action, Action::Template(_)) {
             templates::check_destination(Path::new(name.trim()))?;
         }
@@ -83,14 +89,15 @@ impl Session {
         let path = path.canonicalize().map_err(io_error)?;
         // An apparent project may be a link to a protected template.
         project_extension(&path)?;
+        let same_file =
+            matches!(action, Action::Open) && crate::project_lock::same_project(&path, &self.path);
+        let path = if same_file { self.path.clone() } else { path };
+        let lease = if !same_file && self.lease.is_some() {
+            Some(crate::project_lock::ProjectLock::acquire(&path).map_err(|e| ("busy", e))?)
+        } else {
+            None
+        };
         let text = reload::read_text(&path, String::new()).map_err(invalid)?;
-        // A recent-project entry can already be open. Keep its playback and edit
-        // history unless an external write actually changed the document.
-        let same_file = matches!(action, Action::Open)
-            && self
-                .path
-                .canonicalize()
-                .is_ok_and(|current| current == path);
         if same_file && self.doc.error.is_none() && text == self.doc.source {
             return Ok(());
         }
@@ -124,6 +131,9 @@ impl Session {
         };
         self.watcher = Watcher::start(path.clone());
         self.path = path;
+        if lease.is_some() {
+            self.lease = lease;
+        }
         self.media.clear();
         self.read_error = None;
         self.doc.source = text;

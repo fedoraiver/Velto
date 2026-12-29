@@ -4,6 +4,10 @@ mod audio_recording;
 mod automation;
 #[path = "session/backups.rs"]
 mod backups;
+#[path = "session/changes.rs"]
+mod changes;
+#[path = "session/client_context.rs"]
+mod client_context;
 #[path = "session/collect.rs"]
 mod collect;
 #[path = "session/count_in.rs"]
@@ -18,20 +22,34 @@ mod devices;
 mod exports;
 #[path = "files.rs"]
 mod files;
+#[path = "session/managed.rs"]
+mod managed;
+#[path = "session/managed_desktop.rs"]
+mod managed_desktop;
 #[path = "session/media.rs"]
 mod media;
+#[path = "session/merge.rs"]
+mod merge;
 #[path = "midi.rs"]
 mod midi;
 #[path = "session/midi_input.rs"]
 mod midi_input;
 #[path = "session/midi_ports/mod.rs"]
 pub(crate) mod midi_ports;
+#[path = "session/pack.rs"]
+mod pack;
+#[path = "session/participants.rs"]
+mod participants;
 #[path = "session/plugin_editor.rs"]
 mod plugin_editor;
 #[path = "session/plugin_history.rs"]
 pub(crate) mod plugin_history;
 #[path = "session/plugin_host.rs"]
 mod plugin_host;
+#[path = "session/proposals.rs"]
+mod proposals;
+#[path = "session/realtime.rs"]
+mod realtime;
 #[path = "session/recording.rs"]
 mod recording;
 #[path = "session/resources.rs"]
@@ -122,6 +140,20 @@ pub struct Session {
     trusted_device_request: bool,
     undo: Vec<String>,
     redo: Vec<String>,
+    realtime: realtime::Realtime,
+    managed: Option<managed::Managed>,
+    workspace: Option<crate::package_workspace::Workspace>,
+    package_path: Option<PathBuf>,
+    package_error: Option<String>,
+    package_links: Vec<String>,
+    package_dirty: bool,
+    lease: Option<crate::project_lock::ProjectLock>,
+    contexts: client_context::Contexts,
+    participants: participants::Participants,
+    merges: merge::Merges,
+    proposal_receipts: proposals::Receipts,
+    changes: changes::Changes,
+    actor_id: String,
 }
 
 impl Session {
@@ -171,6 +203,20 @@ impl Session {
             trusted_device_request: false,
             undo: vec![],
             redo: vec![],
+            realtime: Default::default(),
+            managed: Default::default(),
+            workspace: Default::default(),
+            package_path: Default::default(),
+            package_error: Default::default(),
+            package_links: Vec::new(),
+            package_dirty: Default::default(),
+            lease: Default::default(),
+            contexts: Default::default(),
+            participants: Default::default(),
+            merges: Default::default(),
+            proposal_receipts: Default::default(),
+            changes: Default::default(),
+            actor_id: "local".into(),
         };
         session.apply_audio_settings();
         session.external(session.read());
@@ -188,9 +234,14 @@ impl Session {
         self.settings.poll();
         self.poll_editor_bindings();
         self.apply_audio_settings();
-        self.poll_devices();
+        if self.managed.is_some() {
+            self.refresh();
+        } else {
+            self.poll_devices();
+        }
         self.poll_automation();
         self.poll_backups(std::time::Instant::now());
+        self.release_idle_realtime();
         let Some(update) = self.watcher.poll() else {
             return;
         };
@@ -210,6 +261,7 @@ impl Session {
         }
     }
     fn external(&mut self, update: Result<String, String>) {
+        self.package_dirty |= self.workspace.is_some();
         self.abort_take("The project changed during recording.");
         self.hosts.clear();
         self.recordings.clear();
@@ -281,6 +333,7 @@ impl Session {
         }
         self.automation
             .compare_project(self.doc.project.as_ref(), &p);
+        self.contexts.reconcile(&p);
         self.doc.project = Some(p);
         self.update_audio();
         self.poll_timed(self.midi_time_us());
@@ -379,7 +432,17 @@ impl Session {
             self.plugins.install(states, prepared);
         }
         self.watcher.saved(&text);
-        let previous = std::mem::replace(&mut self.doc.source, text);
+        // The persisted document is final. Borrow both versions for history
+        // before moving the old text to undo and installing the new graph.
+        let next = Document {
+            revision: self.doc.revision + 1,
+            file: self.doc.file.clone(),
+            source: text,
+            project: Some(project),
+            error: None,
+        };
+        self.changes.record(&self.actor_id, &self.doc, &next);
+        let previous = std::mem::replace(&mut self.doc.source, next.source);
         match change {
             Change::Edit | Change::Device | Change::Plugin { .. } | Change::ReusePlugin { .. } => {
                 self.redo.clear();
@@ -401,7 +464,8 @@ impl Session {
         }
         self.doc.revision += 1;
         self.refresh();
-        self.install(project);
+        self.install(next.project.unwrap());
+        self.package_dirty |= self.workspace.is_some();
         Ok(recording_version)
     }
     fn arrange(
@@ -466,6 +530,10 @@ impl Session {
                     | Command::ScanPlugin { .. }
                     | Command::ControlPluginHost { .. }
                     | Command::ControlPluginEditor { .. }
+                    | Command::SetParticipant { .. }
+                    | Command::ResolveProposal { .. }
+                    | Command::UndoChange { .. }
+                    | Command::SetRealtimeMode { .. }
             )
             && challenge.is_some_and(|nonce| self.desktop_matches(nonce))
     }
@@ -509,7 +577,16 @@ impl Session {
         };
         let keyboard_probe =
             source == "client" && challenge.is_some() && matches!(command, Command::Status {});
-        let mut result = self.run_command(command, source);
+        let verified_catalog = matches!(command, Command::Describe {})
+            && challenge.is_some_and(|nonce| self.desktop_matches(nonce));
+        let mut result = self.dispatch_scoped(
+            connection,
+            command,
+            source,
+            desktop || verified_catalog,
+            keyboard,
+        );
+        self.release_idle_realtime();
         self.trusted_plugin_request = false;
         self.trusted_device_request = false;
         self.state.devices.owns_input = false;
@@ -544,6 +621,7 @@ impl Session {
     fn execute_from(&mut self, command: Command, client: &'static str) -> Outcome<Value> {
         use Command::*;
         let current = self.doc.revision;
+        self.check_realtime_command(&command)?;
         let status_request = matches!(&command, Status {});
         if client == "mcp"
             && matches!(
@@ -951,12 +1029,85 @@ impl Session {
             SaveCopy { revision, path } => {
                 self.project_file(revision, path, files::Action::Copy)?
             }
+            ManageSession { .. }
+            | BindSession { .. }
+            | ListParticipants {}
+            | SetParticipant { .. }
+            | FollowSelection { .. } => {
+                return Err((
+                    "denied",
+                    "Session management requires a direct connection.".into(),
+                ));
+            }
+            MergeTransaction {
+                revision,
+                edits,
+                base,
+                preview,
+            } => return self.merge_transaction(revision, edits, base.as_deref(), preview),
+            ProposeTransaction {
+                revision,
+                edits,
+                title,
+            } => return self.propose_transaction(revision, edits, &title, &self.actor_id.clone()),
+            ListProposals {} => return self.list_proposals(),
+            ResolveProposal {
+                revision,
+                proposal_id,
+                accept,
+            } => return self.resolve_proposal(revision, &proposal_id, accept),
+            ListChanges {} => return self.list_changes(),
+            UndoChange {
+                revision,
+                transaction_id,
+                actor,
+            } => return self.undo_change(revision, transaction_id.as_deref(), actor.as_deref()),
+            RealtimeStatus {} => return Ok(self.realtime_view()),
+            SetRealtimeMode { mode } => {
+                if mode == "sleeping" && self.participants.len() > 0 {
+                    return Err((
+                        "busy",
+                        "Disconnect other project participants first.".into(),
+                    ));
+                }
+                return self.set_realtime_mode(&mode);
+            }
             CollectProject {
                 revision,
                 path,
                 preview_id,
+                media_mode,
             } => {
-                return self.collect_project(revision, &path, preview_id.as_deref());
+                return match media_mode {
+                    None => self.collect_project(revision, &path, preview_id.as_deref()),
+                    Some(mode) => {
+                        self.collect_project_mode(revision, &path, preview_id.as_deref(), &mode)
+                    }
+                };
+            }
+            PackProject {
+                revision,
+                path,
+                preview_id,
+                media_mode,
+            } => {
+                return self.pack_project(
+                    revision,
+                    &path,
+                    preview_id.as_deref(),
+                    media_mode.as_deref().unwrap_or("copy"),
+                );
+            }
+            SavePackage { revision } => return self.save_package(revision),
+            RelinkMediaLink {
+                revision,
+                path,
+                source,
+            } => {
+                let value = self.relink_media_link(revision, &path, &source)?;
+                self.package_dirty |= self.workspace.is_some();
+                self.refresh_links();
+                return Ok(value);
             }
             ListBackups {} => return self.list_backups(),
             RecoverBackup { revision, id, path } => {
@@ -1004,6 +1155,8 @@ impl Session {
                 let changed = !matches!(&command,Sync{since:Some(rev),..} if *rev==current);
                 let mut result = self.settings.describe();
                 result["build"] = velto_protocol::build_info();
+                result["session_id"] = json!(self.managed_id());
+                result["package"] = self.package_view();
                 if let Sync {
                     view: Some(view),
                     cursor,
@@ -1163,22 +1316,12 @@ impl Session {
                     .project
                     .as_ref()
                     .ok_or_else(|| invalid("Fix the source before using this project."))?;
-                let audio = match &mut self.audio {
-                    Some(audio) => audio,
-                    None => {
-                        let audio = self.audio.insert(
-                            self.provider
-                                .output(&self.state.devices.settings)
-                                .map_err(|e| {
-                                    self.state.audio_error = Some(e.clone());
-                                    ("audio", e)
-                                })?,
-                        );
-                        audio.live.attach(&mut self.pending_midi);
-                        self.state.devices.output = audio.stream_info();
-                        audio
-                    }
-                };
+                let audio = self.realtime.output(
+                    &mut self.audio,
+                    &mut *self.provider,
+                    &mut self.state,
+                    &mut self.pending_midi,
+                )?;
                 self.state.audio_error = None;
                 if audio.at_end(project, self.state.beat) {
                     self.state.beat = 0.0;

@@ -92,6 +92,11 @@ impl Participants {
                 participant.check_edits(doc, edits)
             }
             _ if participant.role != Role::Write => Err(denied()),
+            UndoChange { actor, .. }
+                if actor.as_deref().is_none_or(|id| id == participant.actor_id) =>
+            {
+                Ok(())
+            }
             Transaction { edits, .. } | MergeTransaction { edits, .. } => {
                 participant.check_edits(doc, edits)
             }
@@ -305,6 +310,32 @@ impl Session {
 
     pub(super) fn check_participant(&self, connection: u64, command: &Command) -> Outcome<()> {
         self.participants.check(connection, &self.doc, command)
+    }
+
+    pub(super) fn check_inverse_scope<'a>(
+        &self,
+        addresses: impl Iterator<Item = &'a String>,
+    ) -> Outcome<()> {
+        let Some(connection) = self.contexts.connection() else {
+            return Ok(());
+        };
+        let actor = self
+            .participants
+            .connections
+            .get(&connection)
+            .ok_or_else(denied)?;
+        let project = actor.project(&self.doc)?;
+        if actor.role != Role::Write || actor.actor_id != self.actor_id {
+            return Err(denied());
+        }
+        for key in addresses {
+            let Some((track, Parameter::Gain | Parameter::Pan)) = Parameter::resolve(project, key)
+            else {
+                return Err(denied());
+            };
+            actor.track(project, &track.id)?;
+        }
+        Ok(())
     }
 
     pub(super) fn check_proposal_scope(&self, actor_id: &str, edits: &[Value]) -> Outcome<()> {

@@ -216,6 +216,7 @@ impl Session {
                 "A later transaction may depend on this change.".into(),
             ));
         }
+        self.check_inverse_scope(entry.fields.keys())?;
         let source = inverse(
             &self.doc.source,
             &rows(&self.doc).ok_or_else(conflict)?,

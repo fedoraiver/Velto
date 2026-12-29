@@ -2,13 +2,20 @@ mod api;
 mod audio;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod desktop;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod desktop_focus;
 mod edit;
 mod format;
 mod i18n;
 mod identity;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod manager;
 mod media;
+mod package;
+mod package_workspace;
 mod plugin_state;
 mod plugins;
+mod project_lock;
 mod reload;
 mod resource_pool;
 mod scripts;
@@ -140,6 +147,7 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>, id: u64) {
                     {
                         live = ws.get_mut().set_read_timeout(None).is_ok();
                     }
+                    let binding = matches!(request, api::Command::BindSession { .. });
                     let (response, result) = mpsc::channel();
                     if source == "client"
                         && matches!(request, api::Command::Sync { view: Some(_), .. })
@@ -159,6 +167,12 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>, id: u64) {
                         break;
                     }
                     let Ok(body) = result.recv() else { break };
+                    if binding
+                        && serde_json::from_str::<serde_json::Value>(&body)
+                            .is_ok_and(|v| v["ok"] == true)
+                    {
+                        live = ws.get_mut().set_read_timeout(None).is_ok();
+                    }
                     body
                 }
                 Err(e) => {
@@ -181,6 +195,22 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>, id: u64) {
 }
 
 fn run() -> Result<(), String> {
+    // Consume the manager capability before creating threads or other processes.
+    let token = env::var("VELTO_MANAGER_TOKEN").ok();
+    if token.is_some() {
+        // SAFETY: run is called once by main, before any worker or library initialization.
+        unsafe { env::remove_var("VELTO_MANAGER_TOKEN") };
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if env::args_os().skip(1).eq(["--manager"]) {
+        return manager::run();
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if env::args_os().skip(1).eq(["--manage"]) {
+        return manager::request();
+    }
+    let mut managed = None;
+    let mut create = false;
     let mut args = env::args().skip(1);
     if env::args_os().skip(1).eq(["--build-info"]) {
         println!("{}", model::build_info());
@@ -220,13 +250,9 @@ fn run() -> Result<(), String> {
                 println!("{USAGE}");
                 return Ok(());
             }
-            "--port" => {
-                port = args
-                    .next()
-                    .and_then(|s| s.parse().ok())
-                    .filter(|n| *n > 0)
-                    .ok_or(USAGE)?
-            }
+            "--managed" if managed.is_none() => managed = Some(args.next().ok_or(USAGE)?),
+            "--create" => create = true,
+            "--port" => port = args.next().and_then(|s| s.parse().ok()).ok_or(USAGE)?,
             "--actions" => actions = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
             "--adapter-host" | "--adapter-access" => host_adapters.push((
                 arg == "--adapter-access",
@@ -290,16 +316,43 @@ fn run() -> Result<(), String> {
     {
         return Err("Expected a .json settings file".into());
     }
+    let file = file.ok_or(USAGE)?;
+    let credentials = match (managed, token) {
+        (Some(id), Some(secret))
+            if id.len() == 34
+                && id.starts_with("s_")
+                && id[2..].bytes().all(|b| b.is_ascii_hexdigit())
+                && secret.len() == 64
+                && secret.bytes().all(|b| b.is_ascii_hexdigit())
+                && port == 0
+                && !desktop
+                && file.is_absolute() =>
+        {
+            Some((id, secret))
+        }
+        (None, _) if port != 0 && !create => None,
+        _ => {
+            return Err(
+                "Invalid managed launch. Use open_session or specify a nonzero port.".into(),
+            );
+        }
+    };
+    if create {
+        session::Session::create_managed(&file)?;
+    }
     let path = file
-        .ok_or(USAGE)?
         .canonicalize()
         .map_err(|e| format!("Unable to open project · {e}"))?;
+    let package = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("veltopack"));
     if !path.is_file()
-        || !path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("velto"))
+        || (!package
+            && !path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("velto")))
     {
-        return Err("Expected a .velto project file".into());
+        return Err("Expected a .velto or .veltopack project file".into());
     }
     #[cfg(all(windows, target_arch = "x86_64"))]
     let launch = {
@@ -335,6 +388,11 @@ fn run() -> Result<(), String> {
     };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .map_err(|e| format!("Unable to bind port {port} · {e}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let lease = project_lock::ProjectLock::acquire(&path)?;
+    let workspace = package
+        .then(|| package_workspace::Workspace::open(&path))
+        .transpose()?;
     let (tx, rx) = mpsc::sync_channel::<Call>(32);
     #[cfg(all(windows, target_arch = "x86_64"))]
     if let Some(launch) = launch {
@@ -345,9 +403,17 @@ fn run() -> Result<(), String> {
         "Velto  ·  ws://127.0.0.1:{port}{ENDPOINT}  ·  {}",
         path.display()
     );
-    let mut session = session::Session::open(path, config);
+    let project = workspace.as_ref().map_or(path.as_path(), |w| w.project());
+    let mut session = session::Session::open(project.to_owned(), config);
     session.allow_midi_ports(midi_ports)?;
+    if workspace.as_ref().is_some_and(|w| w.mode() == "copy") {
+        let media = project.with_file_name("Media");
+        if media.is_dir() {
+            media_dirs.push(media);
+        }
+    }
     session.allow_media_dirs(media_dirs)?;
+    session.attach_project(path, lease, workspace, credentials, port);
     session.discovery.set_roots(plugin_dirs);
     session.allow_audio_input(allow_audio_input || allow_audio_recording);
     session.allow_audio_recording(allow_audio_recording);
@@ -379,9 +445,21 @@ fn run() -> Result<(), String> {
         }
     });
 
+    if let Some(row) = session.managed_row() {
+        use std::io::Write;
+        writeln!(
+            std::io::stdout().lock(),
+            "{}",
+            json!({"ok":true,"result":row})
+        )
+        .map_err(|e| e.to_string())?;
+    }
     // One owner serializes every read and mutation. Audio consumes prepared plans independently.
     loop {
         session.poll();
+        if session.managed_exit() {
+            return Ok(());
+        }
         match rx.recv_timeout(session.control_timeout()) {
             Ok(call) => call.handle(&mut session),
             Err(mpsc::RecvTimeoutError::Timeout) => (),
@@ -393,6 +471,9 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
+            if env::args_os().any(|arg| arg == "--managed") {
+                println!("{}", json!({"ok":false,"code":"open_failed","error":e}));
+            }
             eprintln!("{e}");
             ExitCode::FAILURE
         }

@@ -7,14 +7,19 @@
 mod engine {
     pub mod api;
     pub mod audio;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub mod desktop_focus;
     pub mod edit;
     pub mod format;
     pub mod i18n;
     pub mod identity;
     pub mod media;
+    pub mod package;
+    pub mod package_workspace;
     pub mod plugin_state;
     #[allow(unused_imports)]
     pub mod plugins;
+    pub mod project_lock;
     pub mod reload;
     pub mod resource_pool;
     pub mod scripts;

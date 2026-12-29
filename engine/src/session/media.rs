@@ -53,8 +53,7 @@ impl Session {
                 }
                 self.verify_source()?;
                 let (bytes, hash) = self
-                    .media_dirs
-                    .read(&self.path, &source.path, fingerprint)
+                    .read_project_media(&source.path, fingerprint)
                     .map_err(|e| match e.kind() {
                         ErrorKind::PermissionDenied => ("denied", e.to_string()),
                         ErrorKind::InvalidInput => invalid(e.to_string()),

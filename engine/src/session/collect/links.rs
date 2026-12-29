@@ -316,6 +316,15 @@ impl Session {
         self.media_dirs.read(&self.path, name, pin)
     }
 
+    // Omit original absolute paths and content hashes from the link picker.
+    pub(in crate::session) fn link_targets(&self) -> Outcome<Vec<String>> {
+        let pool = self.resource_pool()?;
+        let index = Manifest::load(&self.path, &pool)
+            .map_err(failure)?
+            .ok_or_else(|| invalid("Missing media manifest."))?;
+        Ok(index.files.into_iter().map(|file| file.path).collect())
+    }
+
     /// Called only after unpacking a symlink package and installing the user's
     /// startup grants. Validate the complete plan before creating any links.
     pub(crate) fn restore_media_links(&self) -> Outcome<Value> {

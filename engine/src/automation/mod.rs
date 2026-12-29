@@ -838,6 +838,7 @@ impl Session {
                             | "velto.new_from_template"
                             | "velto.recover_backup"
                             | "velto.collect_project"
+                            | "velto.pack_project"
                             | "velto.check_media"
                             | "velto.prepare_media"
                             | "velto.read_media_peaks"
@@ -1146,7 +1147,7 @@ impl Session {
                             return Ok(());
                         }
                         "save_template" | "new_from_template" | "recover_backup"
-                        | "collect_project" | "check_media" | "prepare_media"
+                        | "collect_project" | "pack_project" | "check_media" | "prepare_media"
                         | "read_media_peaks" | "consolidate" | "freeze_track" | "thaw_track"
                         | "reuse_resource" | "protect_resource" => {
                             if matches!(op, "reuse_resource" | "protect_resource")
@@ -1176,6 +1177,7 @@ impl Session {
                                     | "freeze_track"
                                     | "thaw_track"
                                     | "collect_project"
+                                    | "pack_project"
                             ) && request.get("revision").is_some_and(|r| r != revision)
                             {
                                 return Err(super::conflict());
@@ -1184,7 +1186,7 @@ impl Session {
                             let cmd = serde_json::from_value(request)
                                 .map_err(|e| invalid(e.to_string()))?;
                             let reply = self.command_events(cmd, &t.cause)?;
-                            if op == "collect_project" {
+                            if matches!(op, "collect_project" | "pack_project") {
                                 t.status["collection"] = reply;
                             } else if matches!(
                                 op,

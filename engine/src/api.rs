@@ -549,9 +549,10 @@ pub enum Command {
     )]
     SaveCopy { revision: u64, path: String },
     #[schemars(
-        description = "Preview a portable copy in a new local folder (relative to the project or absolute). Check all current and retained WAV/AIFF files under --media-dir and return files, media_bytes and preview_id without writing. Repeat with the same revision, path and preview_id to create project.velto with a fresh ID, Media and the resource pool. Never overwrite, switch projects or change undo history."
+        description = "Choose media_mode copy (default) or symlink. Preview a portable copy in a new local folder (relative to the project or absolute). Check all current and retained WAV/AIFF files under --media-dir and return files, media_bytes and preview_id without writing. Repeat with the same revision, path and preview_id to create project.velto with a fresh ID, Media and the resource pool. Never overwrite, switch projects or change undo history."
     )]
     CollectProject {
+        media_mode: Option<String>,
         revision: u64,
         path: String,
         preview_id: Option<String>,
@@ -560,6 +561,102 @@ pub enum Command {
         description = "List local automatic backups across projects, newest first, including the original file, project ID, revision and creation time in Unix milliseconds. No project changes."
     )]
     ListBackups {},
+    #[schemars(description = "Private authenticated manager lifecycle request.")]
+    ManageSession {
+        session_id: String,
+        token: String,
+        action: String,
+    },
+    #[schemars(
+        description = "Bind this connection to one managed project as a new reader. The actor label grants no rights."
+    )]
+    BindSession { session_id: String, actor: String },
+    #[schemars(description = "List connected actors and their track grants for the bound project.")]
+    ListParticipants {},
+    #[schemars(
+        description = "Verified desktop only. Set read, propose or write permission for one connected actor. Write requires explicit track IDs."
+    )]
+    SetParticipant {
+        actor_id: String,
+        role: String,
+        #[serde(default)]
+        tracks: Vec<String>,
+    },
+    #[schemars(
+        description = "Follow the desktop selection on this bound socket or return to independent selection."
+    )]
+    FollowSelection { follow: bool },
+    #[schemars(
+        description = "Preview a transaction with a dependency token. Commit the same edits with the original revision and base to allow unrelated changes. Conflicts leave the project unchanged."
+    )]
+    MergeTransaction {
+        revision: u64,
+        edits: Vec<Value>,
+        base: Option<String>,
+        #[serde(default)]
+        preview: bool,
+    },
+    #[schemars(
+        description = "Preview and retain a scoped editing proposal with its author, source and revision. No project edit."
+    )]
+    ProposeTransaction {
+        revision: u64,
+        edits: Vec<Value>,
+        #[serde(default)]
+        title: String,
+    },
+    #[schemars(
+        description = "Read pending proposals for this project, including their differences and stale status."
+    )]
+    ListProposals {},
+    #[schemars(
+        description = "Verified desktop only. Reject a proposal or recheck its author, source and revision before accepting it in a single transaction."
+    )]
+    ResolveProposal {
+        revision: u64,
+        proposal_id: String,
+        accept: bool,
+    },
+    #[schemars(
+        description = "List recent transaction IDs, actors, revisions, dependencies and selective undo availability."
+    )]
+    ListChanges {},
+    #[schemars(
+        description = "Selectively undo an independent change at the current revision. Defaults to the current actor. Dependent changes are refused."
+    )]
+    UndoChange {
+        revision: u64,
+        transaction_id: Option<String>,
+        actor: Option<String>,
+    },
+    #[schemars(
+        description = "Set foreground, background, realtime or sleeping mode. Active work or another owner can block the change."
+    )]
+    SetRealtimeMode { mode: String },
+    #[schemars(description = "Inspect the current real-time mode without opening a device.")]
+    RealtimeStatus {},
+    #[schemars(
+        description = "Preview collection into a new .veltopack with media_mode copy (default) or symlink. Repeat with preview_id to create it. Does not switch projects."
+    )]
+    PackProject {
+        revision: u64,
+        path: String,
+        preview_id: Option<String>,
+        media_mode: Option<String>,
+    },
+    #[schemars(
+        description = "Save an open .veltopack workspace after checking its original contents. Does not add a project undo step."
+    )]
+    SavePackage { revision: u64 },
+    #[schemars(
+        description = "Repair a managed Media link using a permitted absolute source with identical bytes. Leaves the project and original media unchanged."
+    )]
+    RelinkMediaLink {
+        revision: u64,
+        path: String,
+        source: String,
+    },
+
     #[schemars(
         description = "Recover a backup from list_backups to an unused .velto path with a fresh project ID. Supply the current session revision. Relative paths start in the current project folder. Keeps the current project and history open."
     )]
@@ -1221,6 +1318,7 @@ pub fn describe() -> Value {
         .as_array()
         .unwrap()
         .iter()
+        .filter(|variant| variant["properties"]["op"]["const"] != "manage_session")
         .map(|variant| {
             let mut args = variant.clone();
             let desc = args

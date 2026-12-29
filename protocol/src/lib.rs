@@ -6,6 +6,7 @@ pub mod devices;
 pub mod key_map;
 pub mod keyboard;
 pub mod live;
+pub mod manager;
 pub mod media;
 pub mod midi_learn;
 pub mod midi_ports;

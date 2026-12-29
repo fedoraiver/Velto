@@ -144,7 +144,7 @@ impl Session {
                 && let Ok(mut child) = process.try_lock()
                 && matches!(child.try_wait(), Ok(None))
             {
-                crate::desktop::focus(&child);
+                crate::desktop_focus::focus(&child);
             }
             return Ok(false);
         }
