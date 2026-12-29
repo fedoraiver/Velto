@@ -36,9 +36,9 @@ pub(super) struct Api {
     destroy: Option<unsafe extern "C" fn(Handle)>,
     scale: Option<unsafe extern "C" fn(Handle, f64) -> bool>,
     size: Option<unsafe extern "C" fn(Handle, *mut u32, *mut u32) -> bool>,
-    can_resize: Unused,
+    can_resize: Option<ViewCall>,
     hints: Unused,
-    adjust: Unused,
+    adjust: Option<unsafe extern "C" fn(Handle, *mut u32, *mut u32) -> bool>,
     set_size: Option<unsafe extern "C" fn(Handle, u32, u32) -> bool>,
     parent: Option<unsafe extern "C" fn(Handle, *const Parent) -> bool>,
     transient: Unused,
@@ -152,7 +152,7 @@ pub(in super::super) fn pump_messages() {
 }
 
 pub(super) struct Frame {
-    hwnd: HWND,
+    pub(super) hwnd: HWND,
     plugin: Handle,
     api: Api,
     req: *const Requests,
@@ -246,6 +246,29 @@ impl Frame {
         }
     }
 
+    pub(super) fn fit(&mut self, width: u32, height: u32) -> bool {
+        // SAFETY: the embedded view and GUI extension live on this thread.
+        // A refused resize is normal. Keep the last accepted size and clip.
+        unsafe {
+            if self.dpi != GetDpiForWindow(self.hwnd) && !self.scale() {
+                return false;
+            }
+            let (mut w, mut h) = (width.min(8192), height.min(8192));
+            if self.api.can_resize.is_some_and(|can| can(self.plugin))
+                && self
+                    .api
+                    .adjust
+                    .is_some_and(|adjust| adjust(self.plugin, &mut w, &mut h))
+                && valid(w, h)
+                && (w, h) != self.size
+                && self.api.set_size.is_some_and(|set| set(self.plugin, w, h))
+            {
+                return self.resize(w, h);
+            }
+        }
+        self.resize(self.size.0, self.size.1)
+    }
+
     fn resize(&mut self, w: u32, h: u32) -> bool {
         if !valid(w, h) {
             return false;
@@ -258,7 +281,13 @@ impl Frame {
         };
         // SAFETY: this thread owns the frame. The client dimensions are bounded.
         unsafe {
-            if AdjustWindowRectExForDpi(&mut bounds, STYLE, 0, 0, self.dpi) == 0
+            if AdjustWindowRectExForDpi(
+                &mut bounds,
+                GetWindowLongW(self.hwnd, GWL_STYLE) as u32,
+                0,
+                GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32,
+                self.dpi,
+            ) == 0
                 || SetWindowPos(
                     self.hwnd,
                     null_mut(),
@@ -266,7 +295,7 @@ impl Frame {
                     0,
                     bounds.right - bounds.left,
                     bounds.bottom - bounds.top,
-                    SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE,
+                    SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOACTIVATE,
                 ) == 0
             {
                 return false;

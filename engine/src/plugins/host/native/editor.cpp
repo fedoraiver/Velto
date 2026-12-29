@@ -30,16 +30,21 @@ bool Editor::size(Rect rect, bool fromView) {
     GetClientRect(hwnd, &client);
     if (client.right != rect.right || client.bottom != rect.bottom) {
         RECT bounds{0, 0, rect.right, rect.bottom};
-        AdjustWindowRectExForDpi(&bounds, GetWindowLongW(hwnd, GWL_STYLE), FALSE, 0, GetDpiForWindow(hwnd));
-        SetWindowPos(hwnd, nullptr, 0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top,
-                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if (!AdjustWindowRectExForDpi(&bounds, GetWindowLongW(hwnd, GWL_STYLE), FALSE,
+                                      GetWindowLongW(hwnd, GWL_EXSTYLE), GetDpiForWindow(hwnd)) ||
+            !SetWindowPos(hwnd, nullptr, 0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top,
+                          SWP_NOMOVE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE)) {
+            resizing = false;
+            return false;
+        }
     }
     Rect current{};
-    if ((fromView || attached) && (view->getSize(&current) != kResultOk ||
+    bool accepted = true;
+    if (view && (fromView || attached) && (view->getSize(&current) != kResultOk ||
         current.right != rect.right || current.bottom != rect.bottom || fromView))
-        view->onSize(&rect);
+        accepted = view->onSize(&rect) == kResultOk;
     resizing = false;
-    return true;
+    return hwnd && accepted;
 }
 
 tresult PLUGIN_API Editor::resizeView(View* sender, Rect* rect) {
@@ -53,6 +58,12 @@ LRESULT CALLBACK Editor::dispatch(HWND window, UINT msg, WPARAM w, LPARAM l) {
         case WM_CLOSE:
             self->close();
             return 0;
+        case WM_DESTROY:
+            // Owner teardown can bypass WM_CLOSE. Detach before the children die.
+            SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+            self->hwnd = nullptr;
+            self->close();
+            break;
         case WM_ACTIVATE:
             if (LOWORD(w) == WA_INACTIVE) self->shortcuts.clear();
             self->view->onFocus(LOWORD(w) != WA_INACTIVE);
@@ -74,12 +85,14 @@ LRESULT CALLBACK Editor::dispatch(HWND window, UINT msg, WPARAM w, LPARAM l) {
         case WM_DPICHANGED: {
             const auto rect = *reinterpret_cast<const RECT*>(l);
             self->scale(HIWORD(w));
+            if (GetWindowLongW(window, GWL_STYLE) & WS_POPUP) return 0;
             SetWindowPos(window, nullptr, rect.left, rect.top, rect.right - rect.left,
                          rect.bottom - rect.top, SWP_NOZORDER | SWP_NOACTIVATE);
             return 0;
         }
         case WM_SIZE:
-            if (w != SIZE_MINIMIZED && self->attached && !self->resizing) {
+            if (w != SIZE_MINIMIZED && self->attached && !self->resizing &&
+                !(GetWindowLongW(window, GWL_STYLE) & WS_POPUP)) {
                 Rect rect{0, 0, LOWORD(l), HIWORD(l)};
                 if (self->view->canResize() == kResultTrue)
                     self->view->checkSizeConstraint(&rect);
@@ -125,6 +138,20 @@ bool Editor::open(Vst::IEditController* controller) {
     return true;
 }
 
+HWND Editor::window(uint32_t width, uint32_t height) {
+    if (!attached || !hwnd || GetWindowThreadProcessId(hwnd, nullptr) != GetCurrentThreadId() ||
+        GetWindowLongPtrW(hwnd, GWLP_USERDATA) != reinterpret_cast<LONG_PTR>(this)) return nullptr;
+    if (width && height && (GetWindowLongW(hwnd, GWL_STYLE) & WS_POPUP)) {
+        Rect rect{0, 0, int32_t(std::min(width, 16384u)), int32_t(std::min(height, 16384u))};
+        // Fixed or constrained views keep their own dimensions inside the worker clip.
+        if (view->canResize() != kResultTrue || view->checkSizeConstraint(&rect) != kResultOk ||
+            !size(rect, false)) {
+            if (!view || view->getSize(&rect) != kResultOk || !size(rect, false)) return nullptr;
+        }
+    }
+    return hwnd;
+}
+
 bool Editor::focus() {
     if (!hwnd) return false;
     if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
@@ -133,13 +160,13 @@ bool Editor::focus() {
 }
 
 void Editor::close() {
-    if (!hwnd) return;
-    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+    if (!view) return;
+    if (hwnd) SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
     if (attached) view->removed();
     attached = false;
     view->setFrame(nullptr);
     view.reset();
-    DestroyWindow(hwnd);
+    if (hwnd) DestroyWindow(hwnd);
     hwnd = nullptr;
     composing = false;
     shortcuts.clear();

@@ -120,7 +120,13 @@ type Stage =
     unsafe extern "C" fn(Handle, State, State, *const MappedParameter, u32, Handle, Sink) -> i32;
 
 type ReadRange = unsafe extern "C" fn(Handle, *const u16, f64, f64, *mut f64) -> i32;
-pub(super) struct Bridge(&'static Api, Option<(Version, Stage)>, Option<ReadRange>);
+type EditorWindow = unsafe extern "C" fn(Handle, u32, u32) -> windows_sys::Win32::Foundation::HWND;
+pub(super) struct Bridge(
+    &'static Api,
+    Option<(Version, Stage)>,
+    Option<ReadRange>,
+    Option<EditorWindow>,
+);
 
 impl Bridge {
     pub(super) fn load() -> Result<Self, String> {
@@ -172,7 +178,9 @@ impl Bridge {
                 });
             let range = GetProcAddress(dll, c"velto_vst3_read_range_v1".as_ptr().cast())
                 .map(|f| std::mem::transmute::<_, ReadRange>(f));
-            Ok(Self(&*ptr, mapping, range))
+            let window = GetProcAddress(dll, c"velto_vst3_editor_window_v1".as_ptr().cast())
+                .map(|f| std::mem::transmute::<_, EditorWindow>(f));
+            Ok(Self(&*ptr, mapping, range, window))
         }
     }
     pub(super) fn pump(&self) {
@@ -241,6 +249,7 @@ impl Bridge {
             api: self.0,
             parameters: vec![],
             range: self.2,
+            window: self.3,
             mapping: self.1.and_then(|(version, stage)| {
                 let mut bytes = [0; 32];
                 // SAFETY: the optional export writes at most the supplied capacity.
@@ -293,9 +302,22 @@ pub(super) struct Instance {
     parameters: Vec<Param>,
     mapping: Option<(String, Stage)>,
     range: Option<ReadRange>,
+    window: Option<EditorWindow>,
     indices: std::collections::BTreeMap<u32, i32>,
 }
 impl Instance {
+    pub(super) fn editor_window(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> windows_sys::Win32::Foundation::HWND {
+        // SAFETY: this synchronous query/resize runs on the frame owner. No
+        // native handle enters the public protocol or crosses the worker pipe.
+        self.window.map_or(null_mut(), |window| unsafe {
+            window(self.ptr, width, height)
+        })
+    }
+
     pub(super) fn window_value(
         &self,
         version: &str,

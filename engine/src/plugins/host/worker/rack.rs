@@ -1,5 +1,10 @@
 //! One ordered rack per process. A mixed chain shares the same mapping,
 // generation, approval, control thread and failure boundary.
+#[path = "placement.rs"]
+mod placement;
+#[path = "surface.rs"]
+mod surface;
+
 use crate::{
     plugin_state::Snapshot,
     plugins::{
@@ -46,6 +51,7 @@ impl Processor {
 pub(in super::super) struct Rack {
     // Drop instances before unloading their DLLs and releasing file locks.
     instances: Vec<Instance>,
+    placements: Vec<placement::Placement>,
     modules: HashMap<PathBuf, Module>,
     bridge: Option<native::Bridge>,
     _locks: Vec<File>,
@@ -83,6 +89,10 @@ impl Rack {
             .transpose()?;
         let mut rack = Self {
             instances: vec![],
+            placements: devices
+                .iter()
+                .map(|_| placement::Placement::default())
+                .collect(),
             modules: HashMap::new(),
             bridge,
             _locks: locks,
@@ -152,6 +162,14 @@ impl Rack {
     }
 
     pub(in super::super) fn editor(&mut self, index: usize, action: &str) -> bool {
+        if let Some(placement) = self.placements.get_mut(index) {
+            if action == "close" {
+                // The frame and its region are destroyed together.
+                *placement = placement::Placement::default();
+            } else if matches!(action, "open" | "focus") && placement.hidden() {
+                return false;
+            }
+        }
         match self.instances.get_mut(index) {
             Some(Instance::Vst2(i)) => i.editor(action),
             Some(Instance::Vst3(i)) => i.editor(action),
@@ -160,18 +178,36 @@ impl Rack {
         }
     }
 
+    pub(in super::super) fn place_editor(
+        &mut self,
+        index: usize,
+        desktop_pid: u32,
+        surface: Option<velto_protocol::editor_surface::EditorSurface>,
+    ) -> Result<(), String> {
+        let instance = self
+            .instances
+            .get_mut(index)
+            .ok_or("Unknown plugin instance")?;
+        self.placements[index]
+            .place(instance, desktop_pid, surface)
+            .map_err(str::to_owned)
+    }
+
     pub(in super::super) fn pump(&mut self) {
         if let Some(bridge) = &self.bridge {
             bridge.pump();
         } else {
             clap::pump_messages();
         }
-        for instance in &mut self.instances {
+        for (instance, placement) in self.instances.iter_mut().zip(&mut self.placements) {
             match instance {
                 Instance::Vst2(i) => i.pump(),
                 Instance::Clap(i) => i.pump(),
                 Instance::Vst3(_) => {}
             }
+            // Owner moves, minimize and native close can occur between IPC calls.
+            // A lost surface only revokes placement, never the running processor.
+            let _ = placement.refresh(instance);
         }
     }
 

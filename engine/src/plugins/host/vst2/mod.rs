@@ -340,6 +340,14 @@ impl Instance {
         Processor::new(self)
     }
 
+    pub(super) fn editor_window(&self) -> windows_sys::Win32::Foundation::HWND {
+        self.frame.as_ref().map_or(null_mut(), |frame| frame.hwnd)
+    }
+
+    pub(super) fn restore_editor_size(&mut self) -> bool {
+        self.frame.as_mut().is_some_and(gui::Frame::restore_size)
+    }
+
     pub(super) fn editor(&mut self, action: &str) -> bool {
         match action {
             "open" if self.frame.is_none() && self.info.editor_supported => {
@@ -353,7 +361,7 @@ impl Instance {
     }
 
     pub(super) fn pump(&mut self) {
-        if self.frame.as_ref().is_some_and(|frame| !frame.refresh()) {
+        if self.frame.as_mut().is_some_and(|frame| !frame.refresh()) {
             self.frame.take();
         }
     }

@@ -22,6 +22,7 @@ class Editor final : public Steinberg::U::Implements<Steinberg::U::Directly<Stei
 public:
     ~Editor() override { close(); }
     bool open(Steinberg::Vst::IEditController*);
+    HWND window(uint32_t width, uint32_t height);
     void close();
     bool focus();
     bool readRange(const wchar_t* automationId, double minimum, double maximum, double& value) const;

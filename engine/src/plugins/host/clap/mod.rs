@@ -297,6 +297,18 @@ impl Instance {
         Ok(())
     }
 
+    pub(super) fn editor_window(&self) -> windows_sys::Win32::Foundation::HWND {
+        self.frame
+            .as_ref()
+            .map_or(std::ptr::null_mut(), |frame| frame.hwnd)
+    }
+
+    pub(super) fn fit_editor(&mut self, width: u32, height: u32) -> bool {
+        self.frame
+            .as_mut()
+            .is_some_and(|frame| frame.fit(width, height))
+    }
+
     pub(super) fn editor(&mut self, action: &str) -> bool {
         match action {
             "open" if self.frame.is_none() => {

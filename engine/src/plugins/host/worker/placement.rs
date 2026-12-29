@@ -1,0 +1,388 @@
+//! Only the worker UI thread borrows these handles. The studio is an owner,
+//! never a parent of a plug-in child or a target for writes.
+use super::{
+    Instance,
+    surface::{self, Plan},
+};
+use std::ptr::{from_mut, null_mut};
+use velto_protocol::editor_surface::EditorSurface;
+use windows_sys::Win32::{
+    Foundation::{GetLastError, HWND, LPARAM, RECT, SetLastError},
+    Graphics::Gdi::{CreateRectRgn, DeleteObject, GetWindowRgnBox, RGN_ERROR, SetWindowRgn},
+    System::Threading::GetCurrentThreadId,
+    UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
+};
+
+const POSITION: u32 = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER;
+const UNAVAILABLE: &str = "Native editor placement unavailable. Use the separate editor window.";
+const LOST: &str = "The native editor window is no longer available.";
+const RESTORE_FAILED: &str = "Could not restore the separate editor window.";
+
+fn class(window: HWND, name: &mut [u16; 64]) -> &[u16] {
+    // SAFETY: GetClassNameW writes at most the supplied capacity.
+    let len = unsafe { GetClassNameW(window, name.as_mut_ptr(), name.len() as i32) };
+    &name[..len as usize]
+}
+
+fn info(window: HWND) -> Option<WINDOWINFO> {
+    let mut info = WINDOWINFO {
+        cbSize: size_of::<WINDOWINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the caller supplies a borrowed HWND and initialized structure size.
+    (unsafe { GetWindowInfo(window, &mut info) } != 0).then_some(info)
+}
+
+fn studio(window: HWND, pid: u32) -> bool {
+    let mut actual = 0;
+    let mut title = [0; 32];
+    // SAFETY: only read the caption of a top-level window in the verified
+    // desktop child. GetWindowTextW reads the foreign caption without IPC.
+    unsafe {
+        if GetWindowThreadProcessId(window, &mut actual) == 0
+            || actual != pid
+            || GetAncestor(window, GA_ROOT) != window
+            || !GetWindow(window, GW_OWNER).is_null()
+        {
+            return false;
+        }
+        GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32);
+    }
+    surface::studio(pid, actual, class(window, &mut [0; 64]), &title)
+}
+
+fn find_studio(pid: u32) -> Option<HWND> {
+    struct Search {
+        pid: u32,
+        window: HWND,
+    }
+    unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> i32 {
+        // SAFETY: EnumWindows borrows this stack object synchronously.
+        let search = unsafe { &mut *(data as *mut Search) };
+        if studio(window, search.pid) {
+            if !search.window.is_null() {
+                return 0; // Ambiguous studio. Fail enumeration.
+            }
+            search.window = window;
+        }
+        1
+    }
+    let mut search = Search {
+        pid,
+        window: null_mut(),
+    };
+    // SAFETY: the callback cannot outlive search.
+    let ok = unsafe { EnumWindows(Some(visit), from_mut(&mut search) as LPARAM) };
+    (ok != 0 && !search.window.is_null()).then_some(search.window)
+}
+
+fn frame(instance: &Instance) -> Option<HWND> {
+    let (window, expected) = match instance {
+        Instance::Vst2(i) => (i.editor_window(), "Velto.VST2.Frame"),
+        Instance::Vst3(i) => (i.editor_window(0, 0), "Velto.VST3.Frame"),
+        Instance::Clap(i) => (i.editor_window(), "Velto.CLAP.Frame"),
+    };
+    let mut pid = 0;
+    // SAFETY: reject stale handles and child windows before mutating any style.
+    unsafe {
+        (!window.is_null()
+            && GetWindowThreadProcessId(window, &mut pid) == GetCurrentThreadId()
+            && pid == std::process::id()
+            && GetAncestor(window, GA_ROOT) == window
+            && GetWindowLongW(window, GWL_STYLE) as u32 & WS_CHILD == 0
+            && class(window, &mut [0; 64])
+                .iter()
+                .copied()
+                .eq(expected.encode_utf16()))
+        .then_some(window)
+    }
+}
+
+fn set(window: HWND, index: i32, value: isize) -> bool {
+    // SAFETY: only applied to the instance's checked, worker-owned top-level
+    // frame. For a top-level window GWLP_HWNDPARENT changes its owner.
+    unsafe {
+        SetLastError(0);
+        SetWindowLongPtrW(window, index, value) != 0 || GetLastError() == 0
+    }
+}
+
+fn visibility(window: HWND, visible: bool) -> bool {
+    // SAFETY: only called for a live worker frame. Keep Windows' owned-popup
+    // Z order without activating the editor or lifting the studio.
+    let flag = if visible {
+        SWP_SHOWWINDOW
+    } else {
+        SWP_HIDEWINDOW
+    };
+    unsafe {
+        (IsWindowVisible(window) != 0) == visible
+            || SetWindowPos(
+                window,
+                null_mut(),
+                0,
+                0,
+                0,
+                0,
+                POSITION | SWP_NOSIZE | SWP_NOMOVE | flag,
+            ) != 0
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Placement(Option<Popup>);
+
+struct Popup {
+    frame: HWND,
+    owner: HWND,
+    pid: u32,
+    surface: EditorSurface,
+    original: WINDOWPLACEMENT,
+    style: u32,
+    client: (u32, u32),
+    fitted: Option<(u32, u32, u32)>,
+    clip: Option<(i32, i32)>,
+}
+
+impl Placement {
+    pub(super) fn hidden(&self) -> bool {
+        // SAFETY: visibility queries also fail closed for destroyed windows.
+        self.0
+            .as_ref()
+            .is_some_and(|p| !p.surface.visible || unsafe { IsWindowVisible(p.frame) == 0 })
+    }
+
+    pub(super) fn place(
+        &mut self,
+        instance: &mut Instance,
+        pid: u32,
+        surface: Option<EditorSurface>,
+    ) -> Result<(), &'static str> {
+        if pid == 0 || pid == std::process::id() || self.0.as_ref().is_some_and(|p| p.pid != pid) {
+            return Err("Invalid editor desktop process.");
+        }
+        let Some(surface) = surface else {
+            return self.restore(instance);
+        };
+        if !surface.is_valid() {
+            return Err("Invalid editor surface.");
+        }
+        if let Some(popup) = &mut self.0 {
+            popup.surface = surface;
+        } else {
+            let popup = Popup::capture(instance, pid, surface)?;
+            let attached = popup.attach(instance);
+            self.0 = Some(popup);
+            if !attached {
+                self.restore(instance)?;
+                return Err(UNAVAILABLE);
+            }
+        }
+        self.refresh(instance)
+    }
+
+    fn restore(&mut self, instance: &mut Instance) -> Result<(), &'static str> {
+        if let Some(popup) = self.0.take() {
+            popup.restore(instance)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn refresh(&mut self, instance: &mut Instance) -> Result<(), &'static str> {
+        let Some(popup) = &mut self.0 else {
+            return Ok(());
+        };
+        let same = frame(instance) == Some(popup.frame);
+        // SAFETY: GW_OWNER is read on our own top-level popup.
+        let owner = (same
+            && unsafe { GetWindow(popup.frame, GW_OWNER) } == popup.owner
+            && studio(popup.owner, popup.pid))
+        .then(|| info(popup.owner))
+        .flatten();
+        match surface::plan(popup.surface, same, owner.as_ref()) {
+            Plan::Forget => {
+                self.0 = None;
+                return Err(LOST);
+            }
+            Plan::Restore => {}
+            Plan::Hide => {
+                if visibility(popup.frame, false) {
+                    return Ok(());
+                }
+            }
+            Plan::Show {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                if popup.show(instance, x, y, width, height) {
+                    return Ok(());
+                }
+            }
+        }
+        self.restore(instance)?;
+        Err(UNAVAILABLE)
+    }
+}
+
+impl Popup {
+    fn capture(
+        instance: &Instance,
+        pid: u32,
+        surface: EditorSurface,
+    ) -> Result<Self, &'static str> {
+        let frame = frame(instance).ok_or(UNAVAILABLE)?;
+        let owner = find_studio(pid).ok_or(UNAVAILABLE)?;
+        let mut original = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        let mut client = RECT::default();
+        let details = info(frame).ok_or(UNAVAILABLE)?;
+        // SAFETY: preserve an ordinary, unowned frame. Never overwrite a
+        // vendor-defined window region, owner or always-on-top policy.
+        unsafe {
+            if !GetWindow(frame, GW_OWNER).is_null()
+                || details.dwStyle & WS_POPUP != 0
+                || details.dwExStyle & WS_EX_TOPMOST != 0
+                || GetWindowRgnBox(frame, &mut RECT::default()) != RGN_ERROR
+                || GetWindowPlacement(frame, &mut original) == 0
+                || GetClientRect(frame, &mut client) == 0
+                || client.right <= 0
+                || client.bottom <= 0
+            {
+                return Err(UNAVAILABLE);
+            }
+        }
+        Ok(Self {
+            frame,
+            owner,
+            pid,
+            surface,
+            original,
+            style: details.dwStyle,
+            client: (client.right as u32, client.bottom as u32),
+            fitted: None,
+            clip: None,
+        })
+    }
+
+    fn attach(&self, instance: &Instance) -> bool {
+        let (_, popup) = surface::styles(self.style);
+        // SAFETY: the worker replaces only the non-client chrome on its own
+        // top-level window. The vendor's original child hierarchy stays intact.
+        unsafe {
+            visibility(self.frame, false)
+                && frame(instance) == Some(self.frame)
+                && studio(self.owner, self.pid)
+                && set(self.frame, GWLP_HWNDPARENT, self.owner as isize)
+                && set(self.frame, GWL_STYLE, popup as isize)
+                && SetWindowPos(
+                    self.frame,
+                    null_mut(),
+                    0,
+                    0,
+                    self.client.0 as i32,
+                    self.client.1 as i32,
+                    POSITION | SWP_NOMOVE | SWP_FRAMECHANGED,
+                ) != 0
+        }
+    }
+
+    fn show(&mut self, instance: &mut Instance, x: i32, y: i32, width: i32, height: i32) -> bool {
+        let Some(current) = info(self.frame) else {
+            return false;
+        };
+        // SAFETY: owner coordinates are physical pixels. Set the hit-test and
+        // paint region before moving. Windows owns the HRGN only on success.
+        unsafe {
+            if self.clip != Some((width, height)) {
+                let region = CreateRectRgn(0, 0, width, height);
+                if region.is_null() {
+                    return false;
+                }
+                if SetWindowRgn(self.frame, region, 1) == 0 {
+                    DeleteObject(region);
+                    return false;
+                }
+                self.clip = Some((width, height));
+            }
+            if (current.rcWindow.left, current.rcWindow.top) != (x, y)
+                && SetWindowPos(self.frame, null_mut(), x, y, 0, 0, POSITION | SWP_NOSIZE) == 0
+            {
+                return false;
+            }
+            // Monitor DPI is authoritative for vendor APIs. A refused size is
+            // clipped once, never retried on every five-millisecond pump.
+            let fit = (
+                self.surface.width,
+                self.surface.height,
+                GetDpiForWindow(self.frame),
+            );
+            if fit.2 == 0 {
+                return false;
+            }
+            if self.fitted != Some(fit) {
+                let ok = match instance {
+                    Instance::Vst2(_) => true, // The vendor drives sizeWindow.
+                    Instance::Vst3(i) => i.editor_window(fit.0, fit.1) == self.frame,
+                    Instance::Clap(i) => i.fit_editor(fit.0, fit.1),
+                };
+                if !ok || frame(instance) != Some(self.frame) {
+                    return false;
+                }
+                self.fitted = Some(fit);
+            }
+            visibility(self.frame, true)
+        }
+    }
+
+    fn restore(&self, instance: &mut Instance) -> Result<(), &'static str> {
+        if frame(instance) != Some(self.frame) {
+            return Err(LOST);
+        }
+        let mut original = self.original;
+        if original.showCmd == SW_SHOWNORMAL as u32 {
+            original.showCmd = SW_SHOWNOACTIVATE as u32;
+        }
+        // SAFETY: undo every step even after partial attachment failure. The
+        // placement uses workspace coordinates, as required by SetWindowPlacement.
+        unsafe {
+            let mut ok = visibility(self.frame, false);
+            if frame(instance) != Some(self.frame) {
+                return Err(LOST);
+            }
+            ok &= set(self.frame, GWLP_HWNDPARENT, 0);
+            ok &= set(
+                self.frame,
+                GWL_STYLE,
+                surface::styles(self.style).0 as isize,
+            );
+            if self.clip.is_some() {
+                ok &= SetWindowRgn(self.frame, null_mut(), 1) != 0;
+            }
+            ok &= SetWindowPos(
+                self.frame,
+                null_mut(),
+                0,
+                0,
+                0,
+                0,
+                POSITION | SWP_NOSIZE | SWP_NOMOVE | SWP_FRAMECHANGED,
+            ) != 0;
+            ok &= SetWindowPlacement(self.frame, &original) != 0;
+            ok &= match instance {
+                // sizeWindow may have changed the vendor's fixed size while docked.
+                Instance::Vst2(i) => i.restore_editor_size(),
+                Instance::Clap(i) => i.fit_editor(self.client.0, self.client.1),
+                Instance::Vst3(_) => true, // WM_SIZE negotiates the restored frame.
+            };
+            if !ok {
+                ShowWindow(self.frame, SW_SHOWNOACTIVATE);
+                return Err(RESTORE_FAILED);
+            }
+        }
+        Ok(())
+    }
+}

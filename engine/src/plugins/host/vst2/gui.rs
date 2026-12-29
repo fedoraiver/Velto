@@ -29,9 +29,10 @@ unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 }
 
 pub(super) struct Frame {
-    hwnd: HWND,
+    pub(super) hwnd: HWND,
     handle: Handle,
     host: Arc<Host>,
+    size: (i32, i32),
 }
 
 impl Frame {
@@ -70,10 +71,11 @@ impl Frame {
             if hwnd.is_null() {
                 return None;
             }
-            let frame = Self {
+            let mut frame = Self {
                 hwnd,
                 handle: plugin.handle,
                 host: plugin.host.clone(),
+                size: (0, 0),
             };
             frame.host.size.store(0, Ordering::Release);
             frame.host.editing.store(true, Ordering::Release);
@@ -104,7 +106,7 @@ impl Frame {
         }
     }
 
-    fn resize(&self, width: i32, height: i32) -> bool {
+    fn resize(&mut self, width: i32, height: i32) -> bool {
         if !(1..=8192).contains(&width) || !(1..=8192).contains(&height) {
             return false;
         }
@@ -115,8 +117,14 @@ impl Frame {
             bottom: height,
         };
         // SAFETY: the client size is bounded and this thread owns the parent.
-        unsafe {
-            AdjustWindowRectExForDpi(&mut r, STYLE, 0, 0, GetDpiForWindow(self.hwnd)) != 0
+        let resized = unsafe {
+            AdjustWindowRectExForDpi(
+                &mut r,
+                GetWindowLongW(self.hwnd, GWL_STYLE) as u32,
+                0,
+                GetWindowLongW(self.hwnd, GWL_EXSTYLE) as u32,
+                GetDpiForWindow(self.hwnd),
+            ) != 0
                 && SetWindowPos(
                     self.hwnd,
                     null_mut(),
@@ -124,12 +132,20 @@ impl Frame {
                     0,
                     r.right - r.left,
                     r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE,
+                    SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOACTIVATE,
                 ) != 0
+        };
+        if resized {
+            self.size = (width, height);
         }
+        resized
     }
 
-    pub fn refresh(&self) -> bool {
+    pub(super) fn restore_size(&mut self) -> bool {
+        self.resize(self.size.0, self.size.1)
+    }
+
+    pub fn refresh(&mut self) -> bool {
         // SAFETY: a close request only sets the frame's private marker.
         if unsafe { IsWindow(self.hwnd) == 0 || GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) != 0 } {
             return false;
