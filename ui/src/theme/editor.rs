@@ -522,3 +522,41 @@ fn number<T: emath::Numeric>(
         toggle(ui, label, value, parent);
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_theme_preview_keeps_the_timecode_on_one_line() {
+        let mut theme = Theme::default();
+        theme.typography.timecode = Some(24.);
+        theme.components.timecode.fill = Some(Color32::from_rgb(54, 21, 92));
+        let style = theme.component(Component::Timecode);
+        let out = Context::default().run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(215., 240.))),
+                ..Default::default()
+            },
+            |ui| preview_strip(ui, &theme, false, "Panel".into()),
+        );
+        let text = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(text) if text.galley.text() == "012.03.48" => Some(text),
+                _ => None,
+            })
+            .expect("Missing theme preview timecode");
+        assert_eq!(text.galley.rows.len(), 1);
+        assert!(
+            out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, Shape::Rect(rect)
+            if rect.fill == style.fill
+                && rect.stroke == style.stroke
+                && s.clip_rect.contains_rect(rect.rect)
+                && rect.rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2()))))
+        );
+    }
+}

@@ -85,18 +85,23 @@ pub enum State {
 impl Theme {
     pub fn timecode(&self, ui: &mut Ui, value: impl Into<String>) {
         let style = self.component(Component::Timecode);
-        Frame::new()
+        let frame = Frame::new()
             .fill(style.fill)
             .inner_margin(Margin::symmetric(8, 3))
             .corner_radius(style.radius)
-            .stroke(style.stroke)
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(value)
-                        .font(self.font_id(TextRole::Timecode))
-                        .color(style.text),
-                );
+            .stroke(style.stroke);
+        let text = ui.painter().layout_job(text::LayoutJob::simple_singleline(
+            value.into(),
+            self.font_id(TextRole::Timecode),
+            style.text,
+        ));
+        // Let the parent center the whole frame without passing the row height to its contents.
+        let size = text.size() + frame.total_margin().sum();
+        ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+            frame.show(ui, |ui| {
+                ui.add(Label::new(text));
             });
+        });
     }
 
     pub fn font_id(&self, role: TextRole) -> FontId {

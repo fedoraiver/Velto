@@ -203,6 +203,16 @@ fn strip(
     width: f32,
     events: Vec<Event>,
 ) -> (FullOutput, Option<Action>) {
+    strip_at_height(ctx, s, width, 42., events)
+}
+
+fn strip_at_height(
+    ctx: &Context,
+    s: &mut Studio,
+    width: f32,
+    height: f32,
+    events: Vec<Event>,
+) -> (FullOutput, Option<Action>) {
     let doc = s.doc.take().unwrap();
     let mut action = None;
     let mut out = ctx.run_ui(
@@ -216,7 +226,7 @@ fn strip(
             s.views.clear();
             s.shortcut(ui.ctx(), &doc, Panel::Transport, "main");
             let mut bounds = ui.available_rect_before_wrap();
-            bounds.set_height(42.);
+            bounds.set_height(height);
             let mut row = layout::child(
                 ui,
                 bounds,
@@ -242,6 +252,49 @@ fn more_position(out: &FullOutput) -> Pos2 {
 }
 
 #[test]
+fn transport_timecode_frame_keeps_its_size_and_stays_centered_as_the_strip_grows() {
+    let ctx = Context::default();
+    let mut s = studio();
+    let base = &mut s.desktop.theme.base;
+    base.typography.timecode = Some(22.);
+    base.components.timecode.fill = Some(Color32::from_rgb(54, 21, 92));
+    base.components.timecode.radius = Some(7);
+    base.components.timecode.stroke = Some(2.5);
+    base.apply(&ctx);
+    let style = s
+        .desktop
+        .theme
+        .for_panel(Panel::Transport)
+        .component(crate::theme::Component::Timecode);
+    for height in [42., 600.] {
+        let (out, _) = strip_at_height(&ctx, &mut s, 1450., height, vec![]);
+        let (frame, strip_bounds) = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Rect(rect) if rect.fill == style.fill => Some((rect, s.clip_rect)),
+                _ => None,
+            })
+            .expect("Missing timecode background");
+        assert_eq!(frame.stroke, style.stroke);
+        assert_eq!(frame.corner_radius, CornerRadius::same(style.radius));
+        let text = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(text) if text.galley.text() == "001.01.00" => Some(text),
+                _ => None,
+            })
+            .expect("Missing timecode text");
+        assert_eq!(text.galley.rows.len(), 1);
+        let padding = vec2(16., 6.) + Vec2::splat(2. * style.stroke.width);
+        assert!((frame.rect.size() - text.galley.size() - padding).length() < 1.);
+        assert!((frame.rect.center().y - strip_bounds.center().y).abs() < 1.);
+        assert!((frame.rect.center().y - position(&out, "Loop").y).abs() < 1.);
+    }
+}
+
+#[test]
 fn compact_transport_keeps_tap_still_and_exposes_the_estimate_and_toolbar() {
     for zh in [false, true] {
         let mut s = studio();
@@ -261,6 +314,11 @@ fn compact_transport_keeps_tap_still_and_exposes_the_estimate_and_toolbar() {
         assert_eq!(position(&out, &tr(zh, "TAP")), tap);
         let more = more_position(&out);
         assert!(more.x > tap.x && more.x < width - 8.);
+        assert!(
+            !out.shapes.iter().any(
+                |s| matches!(&s.shape, Shape::Text(text) if text.galley.text() == "001.01.00")
+            )
+        );
         for pressed in [true, false] {
             strip(&ctx, &mut s, width, pointer(more, pressed));
         }
@@ -270,6 +328,7 @@ fn compact_transport_keeps_tap_still_and_exposes_the_estimate_and_toolbar() {
         let out = strip(&ctx, &mut s, width, vec![]).0;
         position(&out, "114.00 BPM");
         position(&out, &tr(zh, "Apply"));
+        position(&out, "001.01.00");
         let draw = position(&out, &tr(zh, "Draw"));
         assert!(draw.x < width && draw.y < 680.);
         assert_eq!(strip(&ctx, &mut s, width, pointer(draw, true)).1, None);
