@@ -3,11 +3,7 @@ use crate::model::devices::AudioSettings;
 use crate::model::midi_ports::RememberedInput;
 use crate::{
     i18n::Lang,
-    model::{
-        BackupSettings,
-        keyboard::{actions::Keymap, presets::Presets},
-        mouse,
-    },
+    model::{BackupSettings, keyboard::presets::Presets},
     reload::{self, Watcher},
 };
 use serde::{Deserialize, Serialize};
@@ -71,26 +67,7 @@ fn keymap_snapshot(keys: &Value) -> String {
     format!("{:x}", Sha256::digest(keys.to_string().as_bytes()))
 }
 
-// Match the desktop's migration before a first keyboard-only save.
-pub(crate) fn legacy_mouse(desktop: &Value) -> Option<Keymap> {
-    if desktop.get("mouse_bindings").is_some()
-        || desktop["keymaps"].get("active_mouse").is_some()
-        || desktop["gestures"]["double_click_draw"] != false
-    {
-        return None;
-    }
-    let mut rows = mouse::defaults();
-    rows.retain(|b| {
-        !matches!(
-            mouse::local(&b.command),
-            Some(mouse::Target::EmptyLane | mouse::Target::EmptyRoll)
-        )
-    });
-    Some(rows)
-}
-
-// Upgrade each materialized list independently. A missing snapshot indicates a
-// legacy list, whose exact order and removals take precedence over the defaults.
+// Explicit lists, including removals, take precedence over preset defaults.
 pub(crate) fn capture_desktop_mouse(
     maps: &mut Presets,
     desktop: &Value,
@@ -104,8 +81,6 @@ pub(crate) fn capture_desktop_mouse(
                 .map_err(|e| format!("Invalid mouse bindings: {e}"))?;
             maps.capture_mouse(&bindings)?;
         }
-    } else if let Some(rows) = legacy_mouse(desktop) {
-        maps.capture_mouse(&rows)?;
     }
     Ok(())
 }

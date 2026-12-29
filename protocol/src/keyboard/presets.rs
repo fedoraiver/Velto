@@ -646,18 +646,11 @@ impl Presets {
     }
 
     /// Replace a user definition without overwriting its local edits or descendants.
-    pub fn save(&mut self, mut preset: Preset) -> Result<(), String> {
+    pub fn save(&mut self, preset: Preset) -> Result<(), String> {
         let mut next = self.clone();
         if let Some(old) = next.custom.iter_mut().find(|p| p.id == preset.id) {
             if preset.version < old.version {
                 return Err(format!("Cannot downgrade keymap '{}'", preset.id));
-            }
-            // Older clients write only the keyboard portion of a definition.
-            if !preset.defines_mouse() {
-                preset.mouse = old.mouse.take();
-                preset.mouse_removed = std::mem::take(&mut old.mouse_removed);
-                preset.mouse_order = std::mem::take(&mut old.mouse_order);
-                preset.mouse_clear = old.mouse_clear;
             }
             *old = preset;
         } else {

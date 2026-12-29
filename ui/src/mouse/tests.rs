@@ -3,19 +3,14 @@ use crate::layout::{Op, Panel};
 use egui::{Event, RawInput, Rect, Sense, pos2, vec2};
 
 #[test]
-fn settings_preserve_empty_lists_and_migrate_only_missing_rows() {
-    let old = json!({"gestures":{"double_click_draw":false}});
-    let mut desktop = Desktop::load(old.clone()).unwrap();
-    assert!(!desktop.mouse_bindings.iter().any(|b| matches!(
-        mouse::local(&b.command),
-        Some(Target::EmptyLane | Target::EmptyRoll)
-    )));
+fn settings_use_presets_only_for_missing_mouse_bindings() {
+    let mut desktop = Desktop::load(json!({"gestures":{"double_click_draw":false}})).unwrap();
+    assert_eq!(desktop.mouse_bindings, mouse::defaults());
     desktop.mouse_bindings.clear();
     let restored = Desktop::load(serde_json::to_value(desktop).unwrap()).unwrap();
     assert!(restored.mouse_bindings.is_empty());
-    let mut explicit = old;
-    explicit["mouse_bindings"] = json!([{"key":"shift+left","command":"clip.create_at_pointer",
-        "when":"mouseTarget == empty_lane","priority":5}]);
+    let explicit = json!({"mouse_bindings":[{"key":"shift+left","command":"clip.create_at_pointer",
+        "when":"mouseTarget == empty_lane","priority":5}]});
     let desktop = Desktop::load(explicit).unwrap();
     assert_eq!(desktop.mouse_bindings.len(), 1);
     assert_eq!(desktop.mouse_bindings[0].priority, 5);

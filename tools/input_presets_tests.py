@@ -230,14 +230,14 @@ def check_permissions(cli, mcp, settings, keys, buttons):
     write(mcp, "switch", id=PERSONAL, scope="mouse")
 
 
-def check_migrations(folder, *, cleared):
+def check_mouse_defaults(folder, *, cleared):
     project, settings = fixture(folder)
     settings.parent.mkdir()
     desktop = dict(keymaps=dict(active=FL), keys=[])
     if cleared:
         desktop["mouse_bindings"] = []
     settings.write_text(json.dumps(dict(language="en", desktop=desktop)), encoding="utf-8")
-    legacy = dict(schema=1, id="local.legacy", name="Keyboard only", version=1, keys=[])
+    keyboard = dict(schema=1, id="local.keyboard", name="Keyboard only", version=1, keys=[])
     with checked_session(project, settings) as (cli, mcp):
         state = read(cli, mcp)
         buttons = state["mouse_preview"]["keys"]
@@ -246,14 +246,14 @@ def check_migrations(folder, *, cleared):
         if not cleared:
             check_resource_rows(buttons, defaults)
         check_active(cli, mcp, FL, FACTORY, keys=[], buttons=buttons)
-        write(cli, "save", preset=legacy)
-        write(mcp, "switch", id=legacy["id"])
+        write(cli, "save", preset=keyboard)
+        write(mcp, "switch", id=keyboard["id"])
         state = read(cli, mcp)
-        assert state["active"] == legacy["id"], state
+        assert state["active"] == keyboard["id"], state
         active_mouse = state["active_mouse"]
-        check_active(cli, mcp, legacy["id"], active_mouse, keys=[], buttons=buttons)
+        check_active(cli, mcp, keyboard["id"], active_mouse, keys=[], buttons=buttons)
     with checked_session(project, settings) as (cli, mcp):
-        check_active(cli, mcp, legacy["id"], active_mouse, keys=[], buttons=buttons)
+        check_active(cli, mcp, keyboard["id"], active_mouse, keys=[], buttons=buttons)
 
 
 def check_roll_undo(folder):
@@ -302,9 +302,9 @@ def main(root):
         write(cli, "switch", id=PERSONAL, scope="both")
         check_active(cli, mcp, PERSONAL, PERSONAL, keys=keys, buttons=[])
 
-    check_migrations(root / "missing-mouse", cleared=False)
-    check_migrations(root / "cleared-mouse", cleared=True)
-    print("PASS: input presets, scoped switches, portable edits, legacy settings and MCP permissions")
+    check_mouse_defaults(root / "missing-mouse", cleared=False)
+    check_mouse_defaults(root / "cleared-mouse", cleared=True)
+    print("PASS: input presets, scoped switches, portable edits, mouse defaults and MCP permissions")
 
 
 if __name__ == "__main__":

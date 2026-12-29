@@ -40,58 +40,6 @@ fn definition(value: Value) -> Outcome<Preset> {
     presets::parse(&value.to_string()).map_err(invalid)
 }
 
-// A keyboard-only client may round-trip a library without any mouse fields.
-// Restore only missing fields. In particular, [] is a deliberate replacement.
-fn preserve_mouse(old: &Value, desktop: &mut Value) {
-    if !desktop.is_object() {
-        return;
-    }
-    if desktop.get("mouse_bindings").is_none() && desktop["keymaps"].get("active_mouse").is_none() {
-        if let Some(rows) = old.get("mouse_bindings") {
-            desktop["mouse_bindings"] = rows.clone();
-        } else if desktop["gestures"].get("double_click_draw").is_none()
-            && let Some(rows) = crate::settings::legacy_mouse(old)
-        {
-            desktop["mouse_bindings"] = json!(rows);
-        }
-    }
-    if !desktop["keymaps"].is_object() || desktop["keymaps"].get("active_mouse").is_some() {
-        return;
-    }
-    let maps = &mut desktop["keymaps"];
-    for field in ["active_mouse", "mouse_edits"] {
-        if maps.get(field).is_none()
-            && let Some(previous) = old["keymaps"].get(field)
-        {
-            maps[field] = previous.clone();
-        }
-    }
-    for p in maps
-        .get_mut("custom")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-    {
-        if !p.is_object() {
-            continue;
-        }
-        if let Some(previous) = old["keymaps"]["custom"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|v| v["id"] == p["id"])
-        {
-            for field in ["mouse", "mouse_removed", "mouse_order", "mouse_clear"] {
-                if p.get(field).is_none()
-                    && let Some(value) = previous.get(field)
-                {
-                    p[field] = value.clone();
-                }
-            }
-        }
-    }
-}
-
 impl Session {
     fn binding_available(&self, row: &Binding, mcp: bool, layers: &[Layer]) -> bool {
         let command = row.command.as_str();
@@ -300,8 +248,7 @@ impl Session {
         )
     }
 
-    // Old clients can still write a plain desktop. Once a preset library exists
-    // a stale whole-desktop replacement must not silently delete it.
+    // Require a version before changing an existing preset library.
     pub(in crate::session) fn prepare_keymaps(
         &self,
         desktop: &mut Value,
@@ -309,7 +256,15 @@ impl Session {
         mcp: bool,
     ) -> Outcome<()> {
         let old = self.settings.desktop().unwrap_or(&Value::Null);
-        preserve_mouse(old, desktop);
+        // A settings write that selects neither a list nor a mouse preset
+        // must preserve explicit bindings, including an empty list.
+        if desktop.is_object()
+            && desktop.get("mouse_bindings").is_none()
+            && desktop["keymaps"].get("active_mouse").is_none()
+            && let Some(rows) = old.get("mouse_bindings")
+        {
+            desktop["mouse_bindings"] = rows.clone();
+        }
         if desktop.get("keymaps").is_some() || old.get("keymaps").is_some() {
             if !versioned {
                 return Err(invalid(
@@ -339,20 +294,19 @@ impl Session {
     // Like MIDI mappings, an unchanged private action may pass through an
     // unrelated settings write. Adding or retargeting one needs MCP visibility.
     fn check_keymap_actions(&self, old: &Value, proposed: &Value) -> Outcome<()> {
-        // On the first preset write, a sparse legacy mouse row gets a stable ID,
-        // default fields and an entry in mouse_edits. Compare the same forms so
-        // an unrelated keyboard edit does not look like a new private action.
-        let mut migrated;
+        // Compare sparse rows with the same IDs and defaults as the proposed
+        // preset, so unrelated edits cannot be mistaken for private rebindings.
+        let mut normalized;
         let old = if old.get("keymaps").is_none()
             && old.get("mouse_bindings").is_some()
             && proposed.get("keymaps").is_some()
         {
             let mut maps = Presets::default();
             capture_desktop_mouse(&mut maps, old, None).map_err(invalid)?;
-            migrated = old.clone();
-            migrated["mouse_bindings"] = json!(maps.current_mouse().map_err(invalid)?);
-            migrated["keymaps"] = json!(maps);
-            &migrated
+            normalized = old.clone();
+            normalized["mouse_bindings"] = json!(maps.current_mouse().map_err(invalid)?);
+            normalized["keymaps"] = json!(maps);
+            &normalized
         } else {
             old
         };

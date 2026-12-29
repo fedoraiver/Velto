@@ -146,14 +146,15 @@ fn independent_switches_preserve_edits_and_explicit_clears_across_restarts() {
 }
 
 #[test]
-fn legacy_import_keeps_mouse_and_failed_switch_cannot_install_either_half() {
+fn keyboard_only_import_keeps_mouse_and_failed_switch_cannot_install_either_half() {
     let mut d = Desktop::default();
     d.mouse_bindings.truncate(1);
     let mouse = d.mouse_bindings.clone();
-    let legacy =
-        presets::parse(r#"{"schema":1,"id":"old","name":"Legacy","version":1,"keys":[]}"#).unwrap();
-    d.keymaps.save(legacy).unwrap();
-    switch_input(&mut d, "old", Scope::Both);
+    let keyboard =
+        presets::parse(r#"{"schema":1,"id":"keys","name":"Keyboard","version":1,"keys":[]}"#)
+            .unwrap();
+    d.keymaps.save(keyboard).unwrap();
+    switch_input(&mut d, "keys", Scope::Both);
     assert_eq!(d.mouse_bindings, mouse);
     let before = d.clone();
     let mut maps = capture(&d).unwrap();

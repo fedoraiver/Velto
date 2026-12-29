@@ -206,6 +206,26 @@ fn keyboard_only_inherited_and_explicitly_empty_mouse_definitions_are_distinct()
 }
 
 #[test]
+fn replacing_a_mouse_definition_can_restore_inheritance() {
+    let mut maps = Presets::default();
+    let mut preset = Preset::new("derived", "Derived");
+    preset.base = Some(maps.definition(FACTORY_ID).unwrap().as_base());
+    preset.mouse = Some(vec![]);
+    maps.save(preset.clone()).unwrap();
+    assert!(maps.switch_mouse("derived").unwrap().is_empty());
+
+    preset.mouse = None;
+    maps.save(preset.clone()).unwrap();
+    assert_eq!(maps.current_mouse().unwrap(), crate::mouse::defaults());
+
+    // Removing the only remaining source of the active mouse map is invalid.
+    preset.base = None;
+    let before = maps.clone();
+    assert!(maps.save(preset).is_err());
+    assert_eq!(maps, before);
+}
+
+#[test]
 fn mouse_deltas_preserve_order_sources_and_removals_after_updates() {
     let mut maps = Presets::default();
     maps.save(combined()).unwrap();

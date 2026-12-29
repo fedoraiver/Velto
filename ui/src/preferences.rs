@@ -87,7 +87,6 @@ impl Desktop {
         }
         let missing_keys = value.get("keys").is_none();
         let missing_mouse = value.get("mouse_bindings").is_none();
-        let drawing_disabled = missing_mouse && value["gestures"]["double_click_draw"] == false;
         let mut result: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
         result.keymaps.validate()?;
         if missing_keys {
@@ -95,15 +94,6 @@ impl Desktop {
         }
         if missing_mouse {
             result.mouse_bindings = result.keymaps.current_mouse()?;
-        }
-        if drawing_disabled {
-            use velto_protocol::mouse::{Target, local};
-            result.mouse_bindings.retain(|b| {
-                !matches!(
-                    local(&b.command),
-                    Some(Target::EmptyLane | Target::EmptyRoll)
-                )
-            });
         }
         keyboard::identify(&mut result.mouse_bindings)?;
         keyboard::validate(&result.keys, &result.layers)?;
@@ -123,8 +113,6 @@ impl Desktop {
         result.theme.normalize();
         result.curves.normalize();
         if result.grid <= 0. {
-            // Older settings encoded "Off" as a zero grid interval.
-            result.snap_mode = SnapMode::Continuous;
             result.grid = Self::default().grid;
         } else {
             result.grid = result.grid.min(32.);
@@ -182,14 +170,20 @@ pub struct Preferences {
 
 #[cfg(test)]
 #[test]
-fn time_snap_settings_migrate_grid_off_and_preserve_empty_bindings() {
+fn invalid_grid_preserves_snap_mode_and_empty_bindings() {
     let mut desktop = Desktop::load(json!({
         "grid":0, "keys":[], "layers":[], "toolbar":[], "future":42,
         "curves":{"grid":{"live":[true,false]}}
     }))
     .unwrap();
-    assert_eq!(desktop.snap_mode, SnapMode::Continuous);
-    assert!(desktop.grid > 0.);
+    assert_eq!(desktop.snap_mode, SnapMode::Grid);
+    assert_eq!(desktop.grid, Desktop::default().grid);
+    assert_eq!(
+        Desktop::load(json!({"grid":-1,"snap_mode":"continuous"}))
+            .unwrap()
+            .snap_mode,
+        SnapMode::Continuous
+    );
     desktop.grid = 0.5;
     for mode in SnapMode::ALL {
         desktop.snap_mode = mode;

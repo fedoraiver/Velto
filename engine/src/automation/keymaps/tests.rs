@@ -113,29 +113,25 @@ fn independent_mouse_switch_lookup_edit_clone_and_reopen() {
 }
 
 #[test]
-fn legacy_mouse_settings_survive_keyboard_only_writes_and_restart() {
-    for legacy in [
+fn missing_explicit_and_empty_mouse_rows_survive_keyboard_writes_and_restart() {
+    for desktop in [
         json!({"gestures":{"double_click_draw":false}}),
         json!({"mouse_bindings":[]}),
         json!({"mouse_bindings":[{"key":"alt+left","command":"clip.open_piano"}]}),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut s = session(&dir);
-        call(&mut s, json!({"op":"set_settings","desktop":legacy})).unwrap();
+        call(&mut s, json!({"op":"set_settings","desktop":desktop})).unwrap();
         let view = call(&mut s, json!({"op":"get_keymaps"})).unwrap();
         let rows = &view["mouse_preview"]["keys"];
-        if let Some(old) = legacy.get("mouse_bindings") {
+        if let Some(old) = desktop.get("mouse_bindings") {
             assert_eq!(
                 rows.as_array().unwrap().len(),
                 old.as_array().unwrap().len()
             );
             assert_eq!(rows[0]["key"], old[0]["key"]);
         } else {
-            assert!(!rows.as_array().unwrap().is_empty());
-            assert!(rows.as_array().unwrap().iter().all(|b| !matches!(
-                b["command"].as_str(),
-                Some("clip.create_at_pointer" | "note.create_at_pointer")
-            )));
+            assert_eq!(rows, &json!(mouse::defaults()));
         }
         change(&mut s, json!({"action":"save","preset":preset()})).unwrap();
         change(&mut s, json!({"action":"switch","id":"mine"})).unwrap();
@@ -183,7 +179,7 @@ fn private_mouse_bindings_require_mcp_visibility_on_save_and_switch() {
 }
 
 #[test]
-fn mcp_can_migrate_unchanged_private_mouse_rows_but_cannot_rebind_them() {
+fn mcp_can_preserve_unchanged_private_mouse_rows_but_cannot_rebind_them() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     let mut action = s.automation.registry.remove("velto.get_settings").unwrap();
