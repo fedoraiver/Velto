@@ -212,7 +212,7 @@ $version = '1.2.3'
 
 ### 编写并批准映射
 
-实际使用时，先在工程副本中检查另行获批的[宿主](plugin-host.zh.md)。将 `list_plugin_hosts` 中同一实例的 `module_id`、`fingerprint`、`instance` 和 `plugin_version` 分别填入上面的四个变量。检查前先编辑复制出的清单，设置唯一的适配器 ID 和版本、确切的 Class ID、支持的工厂版本以及所需的 ParamID、范围和单位。修改已安装的清单时，须递增适配器版本并批准更新。
+实际使用时，先在工程副本中启动[宿主](plugin-host.zh.md)。将 `list_plugin_hosts` 中同一实例的 `module_id`、`fingerprint`、`instance` 和 `plugin_version` 分别填入上面的四个变量。检查前先编辑复制出的清单，设置唯一的适配器 ID 和版本、确切的 Class ID、支持的工厂版本以及所需的 ParamID、范围和单位。修改已安装的清单时，须递增适配器版本并批准更新。
 
 使用 `--adapter-host` 时，声明 1 至 64 个各不相同、可读且带数值上下限的 `vst3` 标量控件。宿主要求对应的标准参数连续、可见并支持自动化。要允许写入，将 `writable` 和 `undoable` 都设为 true，只读时都设为 false。只接受 `plugins.load` 权限。此接口不运行 Python 处理器，也不访问私有状态字段、窗口、MIDI、文件或厂商端点。
 
@@ -236,12 +236,14 @@ $pin = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant
 
 ### 读取并提交修改
 
-[重新构建 Windows x64 桥接库](plugin-host.zh.md)后，将 `$project` 设为工程副本的路径。副本中应已启用该设备并固定其指纹。选用空闲的回环端口。启动时传入私有存储目录和匹配文件，再[发现](plugin-discovery.zh.md)模块并另行批准宿主。工程和客户端都不能授予这两项权限。
+[重新构建 Windows x64 桥接库](plugin-host.zh.md)后，将 `$project` 设为工程副本的路径。副本中应已启用该设备并固定其指纹。选用空闲的回环端口。启动引擎和桌面端时，传入私有存储目录、匹配文件及其摘要。
 
 ```powershell
 $port = 47835
-.\target\debug\velto-engine.exe $project --settings (Join-Path $demo 'settings.json') --port $port --adapter-host $store $file $pin
+.\target\debug\velto-engine.exe $project --desktop --settings (Join-Path $demo 'settings.json') --port $port --adapter-host $store $file $pin
 ```
+
+在引擎启动的桌面端[查找模块](plugin-discovery.zh.md)，必要时扫描插件工厂，然后启动宿主。直接执行这些操作时，Velto 不会弹出确认框。CLI 和单独启动的 GUI 搜索默认目录仍需本机授权，每次扫描工厂或启动宿主也需在本机确认。映射本身不授予这些权限。
 
 在另一终端中换成自己的实例 ID、参数键和范围内的值。示例使用 `fx` 和 `trim`。检查器、CLI、MCP 和已授权的操作共用返回的地址。脚本发现或读取参数需要 `project.read` 和 `plugins.read`，编辑和预览需要 `project.write` 和 `plugins.write`。
 
@@ -265,7 +267,7 @@ $read = @{address=$row.address} | ConvertTo-Json | & $velto --port $port get_par
 若 VST3 控件提供稳定的 Windows UI 自动化 ID 和数值范围，可参考[无障碍示例](../examples/adapters/host-access.json)。将 `source` 设为完整 ID，将 `min` 和 `max` 设为控件原生范围的上下限。示例使用虚构的插件，以 dB 读取 `OutputTrim`，同时保留独立的标准 Mix 映射。
 
 1. 在单独的存储目录中按上述步骤检查和匹配这份清单。注册时同时授予 `--allow plugins.load` 和 `--allow windows.control`。检查完整匹配结果，包括锁定的模块和二进制指纹。
-2. 启动时使用 `--adapter-access store match.json sha256`，允许本次引擎会话的本机客户端读取指定字段。宿主和编辑器仍需在本机分别确认。工程、布局和常规的 `--adapter-host` 声明都不能授权此读取。
-3. 打开已获批的编辑器，刷新**参数**或查询实例。把返回的 `editor_range` 行的地址传给 `get_parameter`。脚本需要 `project.read`、`plugins.read` 和 `windows.control`。窗口关闭后该行不可用，重新启动宿主后旧地址失效。
+2. 启动时使用 `--desktop` 和 `--adapter-access store match.json sha256`。后者允许本次引擎会话的本机客户端读取指定字段。打开编辑器、加载工程或布局、单独使用 `--adapter-host` 都不会授予此读取权限。
+3. 在引擎启动的桌面端直接启动宿主并[打开原生编辑器](plugin-history.zh.md)，两步都无需在 Velto 中确认。通过 CLI 或单独启动的 GUI 操作时，两步仍需分别确认。刷新**参数**或查询实例。把返回的 `editor_range` 行的地址传给 `get_parameter`。脚本需要 `project.read`、`plugins.read` 和 `windows.control`。窗口关闭后该行不可用，重新启动宿主后旧地址失效。
 
 每份声明允许一个 `window` 标量和最多 63 个标准控件。工作进程只检查自己可见的窗口，要求与进程、ID 和 RangeValue 范围匹配的后代控件唯一、已启用、可见且不属于密码输入框。控件缺失、匹配不唯一或桥接库过旧时会省略该字段，直接读取会失败。读取不改变状态或历史，不支持写入、自动化、发送输入或读取其他应用。[Windows UI 自动化读取器](../engine/src/plugins/host/native/accessibility.cpp)在[独立的 COM 线程](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-threading)上运行。目前只验证了模拟控件。

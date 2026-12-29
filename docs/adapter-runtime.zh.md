@@ -95,7 +95,7 @@ $depth = $page.result.items | Where-Object source -eq 'depthSlider'
 
 自定义映射时，请按[宿主适配器的步骤](adapters.zh.md)操作，使用新的存储目录、实际插件标识和已核实的 ParamID。使用不含处理器和键位映射的声明式清单。为每个声部专属的 `vst3` 字段添加 `part`，其中的 `id`、`midi_channel` 和 `output` 必须与[工程](guide.zh.md)中所绑定实例的声部一致。通道和输出均从 1 编号到 16。每个字段都需要独立的 ParamID，同一声部可有多个控件。将映射字段的 `automatable` 和 `realtime` 都设为 `false`。
 
-使用 `plugins.load` 注册自己的 VST3 映射，通过 `--adapter-host` 固定完整匹配结果，并单独批准宿主。以下 API 请求使用示例中的实例和声部 ID 查询贝斯控件。
+使用 `plugins.load` 注册自己的 VST3 映射，通过 `--adapter-host` 固定完整匹配结果，然后单独启动[宿主](plugin-host.zh.md)。直接在 `velto-engine --desktop` 启动的桌面端操作时，Velto 不会弹出确认框。通过 CLI 或单独启动的 GUI 操作时，仍需在本机确认。以下 API 请求使用示例中的实例和声部 ID 查询贝斯控件。
 
 ```json
 {"op":"query","entity":"parameters","filter":{"instance_id":"fx","part_id":"bass"}}

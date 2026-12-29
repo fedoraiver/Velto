@@ -212,7 +212,7 @@ $version = '1.2.3'
 
 ### Author and approve a mapping
 
-For real use, first inspect a separately approved [host](plugin-host.md) on a project copy. From the same instance in `list_plugin_hosts`, copy `module_id`, `fingerprint`, `instance` and `plugin_version` into the four variables above. Edit the copied manifest before inspection. Set a unique adapter ID and version, the exact Class ID, supported factory versions and the desired ParamIDs, ranges and units. Increment the adapter version and approve an update when changing an installed manifest.
+For real use, first start the [host](plugin-host.md) on a project copy. From the same instance in `list_plugin_hosts`, copy `module_id`, `fingerprint`, `instance` and `plugin_version` into the four variables above. Edit the copied manifest before inspection. Set a unique adapter ID and version, the exact Class ID, supported factory versions and the desired ParamIDs, ranges and units. Increment the adapter version and approve an update when changing an installed manifest.
 
 For `--adapter-host`, use 1–64 distinct, readable `vst3` scalar controls with numeric bounds. The host requires continuous, visible, automatable standard parameters. Declare both `writable` and `undoable` for writes or set both to false for read-only access. Only `plugins.load` is accepted. No Python handler, private state field, window, MIDI, file or vendor endpoint runs through this interface.
 
@@ -236,12 +236,14 @@ $pin = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant
 
 ### Read and commit a change
 
-With the [rebuilt Windows x64 bridge](plugin-host.md), set `$project` to the path of your project copy containing the enabled, fingerprinted device. Use a free loopback port. Launch with the private store and match. [Discover](plugin-discovery.md) the module and approve the host separately. A project or client cannot grant either permission.
+With the [rebuilt Windows x64 bridge](plugin-host.md), set `$project` to the path of your project copy containing the enabled, fingerprinted device. Use a free loopback port. Start the engine and desktop with the private store and pinned match.
 
 ```powershell
 $port = 47835
-.\target\debug\velto-engine.exe $project --settings (Join-Path $demo 'settings.json') --port $port --adapter-host $store $file $pin
+.\target\debug\velto-engine.exe $project --desktop --settings (Join-Path $demo 'settings.json') --port $port --adapter-host $store $file $pin
 ```
+
+In the desktop that the engine starts, [find the module](plugin-discovery.md), scan its factory if needed and start the host. Velto skips confirmation for these direct actions. The CLI and a separately launched GUI still need local approval for default search folders and confirmation for each factory scan and host launch. The mapping itself grants none of these permissions.
 
 In another terminal, substitute your instance ID, key and an in-range value. The example uses `fx` and `trim`. The Inspector, CLI, MCP and authorized actions share the returned address. Scripts need `project.read` and `plugins.read` for discovery or reads and `project.write` and `plugins.write` for edits and previews.
 
@@ -265,7 +267,7 @@ $read = @{address=$row.address} | ConvertTo-Json | & $velto --port $port get_par
 Use the [accessibility example](../examples/adapters/host-access.json) for a VST3 control that exposes a stable Windows UI Automation ID and a numeric range. Set `source` to that exact ID and set `min` and `max` to its native bounds. The example reads `OutputTrim` in dB and keeps a separate standard Mix mapping. It describes a fictional plug-in.
 
 1. Follow the same inspection and matching steps with this manifest in a separate store. On registration grant both `--allow plugins.load` and `--allow windows.control`. Review the entire match, including the module and binary pins.
-2. Launch with `--adapter-access store match.json sha256`. This grants read access to the named field for local clients of this engine session. Keep the separate local host and editor confirmations. A project, layout or ordinary `--adapter-host` declaration cannot authorize this read.
-3. Open the approved editor, then refresh **Parameters** or query the instance. Use the returned `editor_range` row's address with `get_parameter`. Scripts need `project.read`, `plugins.read` and `windows.control`. Closing the window makes the row unavailable. A new host generation invalidates old addresses.
+2. Launch with `--desktop` and `--adapter-access store match.json sha256`. The latter grants local clients of this engine session read access to the named field. Opening the editor, loading a project or layout, or using `--adapter-host` alone cannot authorize this read.
+3. Start the host and [open the native editor](plugin-history.md) directly in the engine-launched desktop. Velto skips both confirmations. The CLI and a separately launched GUI still require both. Refresh **Parameters** or query the instance. Use the returned `editor_range` row's address with `get_parameter`. Scripts need `project.read`, `plugins.read` and `windows.control`. Closing the window makes the row unavailable. A new host generation invalidates old addresses.
 
 One `window` scalar is allowed per declaration, with up to 63 standard controls. The worker checks its own visible frame for exactly one enabled, visible, non-password descendant with the expected process, ID and RangeValue bounds. Missing or ambiguous controls and older bridges omit the field. Direct reads fail. These reads do not change state or history and cannot write, automate, send input or read another application. The [Windows UI Automation reader](../engine/src/plugins/host/native/accessibility.cpp) runs on a [separate COM thread](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-threading). Only simulated controls have been tested.

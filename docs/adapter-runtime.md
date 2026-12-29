@@ -95,7 +95,7 @@ The [two-part example](../examples/adapters/host-parts.json) maps two continuous
 
 For your own mapping, follow the [host adapter steps](adapters.md) with a fresh store, the actual plugin identity and verified ParamIDs. Use a declarative manifest without a handler or key map. Add `part` to each part-specific `vst3` field. Its `id`, `midi_channel` and `output` must match the [project](guide.md) on the bound instance. Channels and outputs are numbered 1–16. Each field needs a distinct ParamID. Several controls can share the same part. Set `automatable` and `realtime` to `false` on mapped fields.
 
-Register your VST3 mapping with `plugins.load`, pin the complete match with `--adapter-host` and approve the host separately. With the example's instance and part IDs, this API request selects the bass controls.
+Register your VST3 mapping with `plugins.load` and pin the complete match with `--adapter-host`. Start the [host](plugin-host.md) separately. When you start it directly from the desktop launched by `velto-engine --desktop`, Velto skips confirmation. The CLI and a separately launched GUI still require local confirmation. With the example's instance and part IDs, this API request selects the bass controls.
 
 ```json
 {"op":"query","entity":"parameters","filter":{"instance_id":"fx","part_id":"bass"}}
