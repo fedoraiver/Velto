@@ -1,7 +1,7 @@
 //! Inspector controls share the discovery view. Opening the section requests
 //! project metadata only. Native discovery and scanning remain explicit.
 use super::{Manager, hosts::Hosts, parts, tr};
-use egui::{Button, Ui};
+use egui::{Button, Id, Label, Response, RichText, Sense, Ui};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use velto_protocol::{Document, Project, Track, plugins::PluginCatalog, routing::MAX_INSERTS};
@@ -56,6 +56,29 @@ pub(super) fn edit(revision: u64, action: &str, instance: Option<&str>, mut args
         args["instance"] = id.into();
     }
     args
+}
+
+pub(super) fn open_editor(
+    response: &Response,
+    doc: &Document,
+    track: &Track,
+    instance: &str,
+) -> bool {
+    if !crate::mouse::hit(
+        response,
+        crate::mouse::Target::PluginDevice,
+        (&doc.file, &track.id, instance),
+        json!({"track":track.id, "instance":instance}),
+    ) {
+        return false;
+    }
+    response.ctx.data_mut(|data| {
+        data.insert_temp(
+            Id::new("velto-open-plugin"),
+            (doc.revision, instance.to_owned()),
+        );
+    });
+    true
 }
 
 fn choose(
@@ -307,8 +330,11 @@ impl Manager {
                     .unwrap_or(id);
                 let cid = row["class_id"].as_str().unwrap_or_default();
                 let fingerprint = row["fingerprint"].as_str().unwrap_or("-");
-                ui.strong(format!("{}. {name} · {}", i + 1, row["format"].as_str().unwrap_or_default().to_ascii_uppercase()))
+                let format = row["format"].as_str().unwrap_or_default().to_ascii_uppercase();
+                let title = RichText::new(format!("{}. {name} · {format}", i + 1)).strong();
+                let response = ui.add(Label::new(title).selectable(false).sense(Sense::click()))
                     .on_hover_text(format!("{id}\n{cid}\n{fingerprint}"));
+                open_editor(&response, doc, track, id);
                 // A pinned discovery match says nothing about why a host has
                 // not started. Show its current preflight or approval status below.
                 let label = match row["status"].as_str() {
@@ -618,6 +644,74 @@ mod tests {
     fn status() -> Value {
         json!({"ok":true,"result":{"revision":42,"available":true,"busy":false,
             "hosts":[],"failed":[],"error":null}})
+    }
+
+    #[test]
+    fn inspector_device_title_uses_the_effective_editor_binding_without_editing() {
+        let defaults = crate::Desktop::default();
+        let mut rebound = defaults.clone();
+        let binding = rebound
+            .mouse_bindings
+            .iter_mut()
+            .find(|b| b.command == "plugin.open_editor")
+            .unwrap();
+        binding.key = "left".into();
+        binding.when = "mouseTarget == plugin_device && panel == inspector".into();
+        let mut cleared = defaults.clone();
+        cleared.mouse_bindings.clear();
+        for (desktop, panel, open_on) in [
+            (&defaults, "inspector", Some(2)),
+            (&cleared, "inspector", None),
+            (&rebound, "inspector", Some(1)),
+            (&rebound, "mixer", None),
+        ] {
+            let ctx = Context::default();
+            let mut manager = placed(&ctx);
+            manager.devices.page["devices"][0]["format"] = json!("vst3");
+            let mut doc = document();
+            doc.project.as_mut().unwrap().tracks[0].inserts[0].device = Some(
+                velto_protocol::plugins::PluginDevice::vst3(
+                    "fx".into(),
+                    "0123456789ABCDEF0123456789ABCDEF",
+                    None,
+                    false,
+                )
+                .unwrap(),
+            );
+            let project = doc.project.as_ref().unwrap();
+            let view = json!({"window":"main","panel":panel,"track":"keys",
+                "windowFocus":true,"terminalFocus":false,"revision":doc.revision});
+            let mut draw = |events| {
+                let mut output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(410., 640.))),
+                        focused: true,
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::mouse::prepare(ui.ctx(), desktop, &Default::default(), &view, false);
+                        assert_eq!(
+                            manager.inspector(ui, &doc, project, &project.tracks[0], false),
+                            None
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+                output
+            };
+            let pos = locate(&draw(vec![]), "1. fx · VST3").unwrap();
+            for count in 1..=2 {
+                draw(pointer(pos, true));
+                draw(pointer(pos, false));
+                let intent =
+                    ctx.data_mut(|d| d.remove_temp::<(u64, String)>(Id::new("velto-open-plugin")));
+                assert_eq!(
+                    intent,
+                    (open_on == Some(count)).then(|| (doc.revision, "fx".to_owned()))
+                );
+            }
+        }
     }
 
     #[test]

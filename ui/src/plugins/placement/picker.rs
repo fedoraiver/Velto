@@ -1,3 +1,4 @@
+use super::super::devices::open_editor;
 use super::*;
 use egui::{Button, Popup, RichText, ScrollArea, TextEdit, vec2};
 
@@ -85,19 +86,8 @@ pub(crate) fn slot(
         if matches!(index.role(d), PluginRole::Unknown) {
             hint.push_str(&format!("\n{}", t("Unknown plug-in type")));
         }
-        if crate::mouse::hit(
-            &response,
-            crate::mouse::Target::PluginDevice,
-            &d.instance_id,
-            json!({"track":track.id, "instance":d.instance_id}),
-        ) {
+        if open_editor(&response, doc, track, &d.instance_id) {
             Popup::close_id(ui.ctx(), Popup::default_response_id(&response));
-            ui.ctx().data_mut(|data| {
-                data.insert_temp(
-                    Id::new("velto-open-plugin"),
-                    (doc.revision, d.instance_id.clone()),
-                );
-            });
             return None;
         }
     }
@@ -117,35 +107,50 @@ pub(crate) fn slot(
             return place(ui, doc, track, target, (*payload).clone(), zh);
         }
     }
-    let width = (ui.ctx().content_rect().width() - 32.).clamp(150., 320.);
-    Popup::from_toggle_button_response(&response)
-        .width(width)
+    let screen = ui.ctx().content_rect();
+    let width = (screen.width() - 32.).clamp(150., 320.);
+    // A constrained popup can slide back over its button and take the second click.
+    let above = response.rect.top() - screen.top();
+    let below = screen.bottom() - response.rect.bottom();
+    let margin = egui::Frame::popup(ui.style()).total_margin().sum().y;
+    let room = (above.max(below) - margin).max(0.);
+    let mut popup = Popup::from_toggle_button_response(&response).width(width);
+    if above > below {
+        popup = popup.align(egui::RectAlign::TOP_START);
+    }
+    popup
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_width(width);
-            ui.strong(format!("{} · {}", track.name, t(title)));
-            if part.is_some() || device.is_some_and(|d| shared(project, &d.instance_id)) {
-                ui.label(t(SHARED));
-                return None;
-            }
-            if ui.small_button(t("Refresh list")).clicked() {
-                return Some(json!({"op":"list_plugins"}));
-            }
-            if let Some(error) = &index.catalog.error {
-                ui.colored_label(ui.visuals().warn_fg_color, error);
-                return None;
-            }
-            if index.catalog.busy {
-                ui.spinner();
-                return None;
-            }
-            if !index.catalog.discovered || index.classes.is_empty() {
-                ui.label(t("Use Settings → Plug-ins to discover processors."));
-                return None;
-            }
-            let payload = choose(ui, &index, target, doc.revision, &project.id, zh)?;
-            ui.close();
-            place(ui, doc, track, target, payload, zh)
+            ScrollArea::vertical()
+                .min_scrolled_height(0.)
+                .max_height(room)
+                .show(ui, |ui| {
+                    ui.strong(format!("{} · {}", track.name, t(title)));
+                    if part.is_some() || device.is_some_and(|d| shared(project, &d.instance_id)) {
+                        ui.label(t(SHARED));
+                        return None;
+                    }
+                    if ui.small_button(t("Refresh list")).clicked() {
+                        return Some(json!({"op":"list_plugins"}));
+                    }
+                    if let Some(error) = &index.catalog.error {
+                        ui.colored_label(ui.visuals().warn_fg_color, error);
+                        return None;
+                    }
+                    if index.catalog.busy {
+                        ui.spinner();
+                        return None;
+                    }
+                    if !index.catalog.discovered || index.classes.is_empty() {
+                        ui.label(t("Use Settings → Plug-ins to discover processors."));
+                        return None;
+                    }
+                    let payload = choose(ui, &index, target, doc.revision, &project.id, zh)?;
+                    ui.close();
+                    place(ui, doc, track, target, payload, zh)
+                })
+                .inner
         })
         .and_then(|r| r.inner)
 }

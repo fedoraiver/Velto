@@ -328,6 +328,58 @@ fn browser_replacement_waits_for_a_separate_confirmation_and_rechecks_revision()
 }
 
 #[test]
+fn occupied_slots_keep_the_second_click_when_the_picker_has_a_long_list() {
+    let mut catalog = fixture();
+    let classes = &mut Arc::make_mut(&mut catalog).modules[0].classes;
+    for i in 0..24 {
+        let cid = format!("Extra{i}");
+        classes.push(PluginClass {
+            plugin_id: PluginFormat::Clap.plugin_id(&cid),
+            cid: cid.clone(),
+            name: cid,
+            vendor: "Test".into(),
+            role: PluginRole::Unknown,
+        });
+    }
+    for (target, class, panel) in [
+        (Target::Instrument, "Synth", "arrangement"),
+        (Target::Effect(Some("slot")), "Delay", "mixer"),
+    ] {
+        let ctx = Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        publish(&ctx, Some(&catalog));
+        let (mut doc, _) = document();
+        doc.project.as_mut().unwrap().tracks[0].inserts = vec![insert("slot", class)];
+        let track = &doc.project.as_ref().unwrap().tracks[0];
+        let desktop = crate::Desktop::default();
+        let view = json!({"window":"main","panel":panel,"track":track.id,
+            "windowFocus":true,"terminalFocus":false,"revision":doc.revision});
+        let draw = |events| {
+            let (output, request) = frame(&ctx, events, |ui| {
+                crate::mouse::prepare(ui.ctx(), &desktop, &Default::default(), &view, false);
+                ui.add_space(210.);
+                slot(ui, &doc, track, target, false)
+            });
+            assert_eq!(request, None);
+            output
+        };
+        let pos = locate(&draw(vec![]), class);
+        let intent = || ctx.data(|d| d.get_temp::<(u64, String)>(Id::new("velto-open-plugin")));
+        draw(pointer(pos, true));
+        draw(pointer(pos, false));
+        draw(vec![]);
+        let list = draw(vec![]);
+        locate(&list, "Refresh list");
+        assert!(egui::Popup::is_any_open(&ctx));
+        assert_eq!(intent(), None);
+        draw(pointer(pos, true));
+        draw(pointer(pos, false));
+        assert_eq!(intent(), Some((doc.revision, "dev_slot".to_owned())));
+        assert!(!egui::Popup::is_any_open(&ctx));
+    }
+}
+
+#[test]
 fn clicking_a_filtered_instrument_row_places_only_that_processor() {
     let ctx = Context::default();
     ctx.global_style_mut(|style| style.animation_time = 0.);
