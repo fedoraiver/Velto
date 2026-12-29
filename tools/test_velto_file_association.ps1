@@ -116,6 +116,75 @@ try {
 }
 Assert-Equal 'absent' (Get-VeltoAssociationState $user $machine $entries).state
 
+function Test-PackIcon {
+    # Regenerate from the same source as ui/build.rs, then review and update both hashes:
+    # magick assets/velto-f-icon.png -filter Lanczos -resize 256x256 -strip -define icon:auto-resize=256,128,64,48,40,32,24,20,16 -compress none assets/veltopack.ico
+    $png = Join-Path (Split-Path -Parent $PSScriptRoot) 'assets\velto-f-icon.png'
+    Assert-Equal '03EEC9334C15857B1C3AEF11D05B1D838B3AB71CEA0AB75985131EF2423E8266' (Get-VeltoFileHash $png)
+    $iconHash = '241BA9E9D6C29EACF5D75D346C367697B4E56517953D51F7D932E8A92724397E'
+    Assert-Equal $iconHash (Get-VeltoFileHash $script:VeltoPackIcon)
+    Assert-Equal ("VeltoOpenPack:{0}:{1}" -f (Get-VeltoFileHash $script:VeltoPackSource), $iconHash) (Get-VeltoPackStamp)
+}
+
+function Test-AssociationRefresh {
+    $target = 'C:\Velto & Co\target'
+    $user = [MemoryRegistry]::new()
+    $machine = [MemoryRegistry]::new()
+    $fixture = @{ Stamp = ''; Builds = 0; Notifications = 0; DuringBuild = {} }
+    function Get-VeltoInstalledPackStamp { return $fixture.Stamp }
+    function Build-VeltoPackHelper($Target, $Helper, $BeforePublish) {
+        $fixture.Builds++
+        & $fixture.DuringBuild
+        & $BeforePublish
+        $fixture.Stamp = Get-VeltoPackStamp
+    }
+    function Send-VeltoAssociationChanged { $fixture.Notifications++ }
+    function Invoke-Operation([string] $Operation = 'Ensure') {
+        Invoke-VeltoAssociation $user $machine $target $Operation
+    }
+
+    # The legacy helper has no stamp. Upgrading it keeps the same shell command and icon index.
+    Assert-Equal $true (Update-VeltoAssociation $user $machine $entries 'Install')
+    $user.CreateSubKey($choice).SetValue('ProgId', $script:VeltoPackProgId, 'String')
+    $writes = $user.Writes
+    Assert-Equal $false (Invoke-Operation 'Status').ready
+    Assert-Equal 0 $fixture.Builds
+    Assert-Equal $true (Invoke-Operation).ready
+    Assert-Equal $true (Invoke-Operation).ready
+    Assert-Equal 1 $fixture.Builds
+    Assert-Equal 1 $fixture.Notifications
+    Assert-Equal $writes $user.Writes
+
+    $fixture.Stamp = 'previous'
+    $fixture.DuringBuild = { throw 'Simulated compiler failure.' }
+    Assert-Refused { Invoke-Operation } 'Simulated compiler failure.'
+    Assert-Equal 'previous' $fixture.Stamp
+    Assert-Equal 'installed' (Invoke-Operation 'Status').state
+    Assert-Equal $writes $user.Writes
+    Assert-Equal 1 $fixture.Notifications
+    $fixture.DuringBuild = {}
+    Assert-Equal $true (Invoke-Operation).ready
+    Assert-Equal 2 $fixture.Notifications
+    Assert-Equal $writes $user.Writes
+
+    $fixture.Stamp = 'previous'
+    $fixture.DuringBuild = { $user.CreateSubKey($choice).SetValue('ProgId', 'Other.App', 'String') }
+    Assert-Refused { Invoke-Operation } 'Windows already has a user choice'
+    Assert-Equal 'conflict' (Invoke-Operation).state
+    Assert-Equal 'Other.App' (Get-VeltoRegistryValue $user $choice 'ProgId').Value
+    Assert-Equal 'previous' $fixture.Stamp
+    Assert-Equal 4 $fixture.Builds
+    $user.CreateSubKey($choice).SetValue('ProgId', $script:VeltoPackProgId, 'String')
+    $fixture.DuringBuild = { Set-VeltoRegistryValue $user $script:VeltoPackOptOut }
+    Assert-Refused { Invoke-Operation } 'Automatic registration was disabled'
+    Assert-Equal $true (Invoke-Operation).opted_out
+    Assert-Equal 'previous' $fixture.Stamp
+    Assert-Equal 5 $fixture.Builds
+    Assert-Equal 2 $fixture.Notifications
+    Assert-Equal ($writes + 3) $user.Writes
+    Assert-Equal 0 $machine.Writes
+}
+
 function Test-AssociationStartup {
     # Replace every non-registry side effect before exercising the desktop operation.
     $target = 'C:\Velto & Co\target'
@@ -238,6 +307,8 @@ function Test-AssociationDeploymentGuard {
     Assert-Refused { Assert-VeltoAssociationDeployment $target 'desktop' } 'do not match'
 }
 
+Test-PackIcon
+Test-AssociationRefresh
 Test-AssociationStartup
 Test-AssociationDeploymentGuard
 if ($RegistryOnly) {
@@ -321,6 +392,10 @@ internal static class SilentManagerFixture
     } finally { $process.Dispose() }
     Build-VeltoPackHelper $test $helper
     Assert-Equal $true ([IO.File]::Exists($helper))
+    Assert-Equal $true (Test-VeltoPackReady $test $helper)
+    $previousHash = Get-VeltoFileHash $helper
+    Assert-Refused { Build-VeltoPackHelper $test $helper { throw 'Cancelled before publish.' } } 'Cancelled before publish.'
+    Assert-Equal $previousHash (Get-VeltoFileHash $helper)
     Build-VeltoPackHelper $test $helper
     Assert-Equal 1 ([IO.Directory]::GetFiles($deployment).Length)
 } finally {

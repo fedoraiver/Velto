@@ -8,6 +8,8 @@ param(
 $script:VeltoPackProgId = 'Velto.ProjectPack'
 $script:VeltoPackClass = "Software\Classes\$script:VeltoPackProgId"
 $script:VeltoPackExtension = 'Software\Classes\.veltopack'
+$script:VeltoPackSource = Join-Path $PSScriptRoot 'VeltoOpenPack.cs'
+$script:VeltoPackIcon = Join-Path (Split-Path -Parent $PSScriptRoot) 'assets\veltopack.ico'
 # Keep the account's decision outside the ProgID that removal deletes.
 $script:VeltoPackOptOut = @{ Path = 'Software\Velto'; Name = 'DisableAutomaticPackAssociation'; Value = '1' }
 
@@ -166,6 +168,15 @@ function Get-VeltoAssociationState {
     return $result
 }
 
+function Assert-VeltoAssociationWritable {
+    param($User, $Machine, $Entries, [string] $Operation)
+    $latest = Get-VeltoAssociationState $User $Machine $Entries
+    if ($latest.error) { throw [InvalidOperationException]::new($latest.error) }
+    if ($Operation -eq 'Ensure' -and $latest.opted_out) {
+        throw 'Automatic registration was disabled during installation.'
+    }
+}
+
 function Update-VeltoAssociation {
     param($User, $Machine, $Entries, [ValidateSet('Install', 'Remove', 'Ensure')] [string] $Operation)
     $state = Get-VeltoAssociationState $User $Machine $Entries
@@ -187,11 +198,7 @@ function Update-VeltoAssociation {
     try {
         foreach ($entry in $Entries) {
             if ($entry.Path -eq $script:VeltoPackExtension) {
-                $latest = Get-VeltoAssociationState $User $Machine $Entries
-                if ($latest.error) { throw $latest.error }
-                if ($Operation -eq 'Ensure' -and $latest.opted_out) {
-                    throw 'Automatic registration was disabled during installation.'
-                }
+                Assert-VeltoAssociationWritable $User $Machine $Entries $Operation
             }
             $current = Get-VeltoRegistryValue $User $entry.Path $entry.Name
             if ($null -eq $current) {
@@ -216,31 +223,45 @@ function Update-VeltoAssociation {
     return $added.Count -gt 0
 }
 
+function Get-VeltoPackStamp {
+    Assert-VeltoPlainPath $script:VeltoPackSource
+    Assert-VeltoPlainPath (Split-Path -Parent $script:VeltoPackIcon) -Directory
+    Assert-VeltoPlainPath $script:VeltoPackIcon
+    return 'VeltoOpenPack:{0}:{1}' -f (Get-VeltoFileHash $script:VeltoPackSource), (Get-VeltoFileHash $script:VeltoPackIcon)
+}
+
 function Build-VeltoPackHelper {
-    param([string] $Target, [string] $Helper)
+    param([string] $Target, [string] $Helper, [scriptblock] $BeforePublish)
     $engine = Join-Path $Target 'use\velto-engine.exe'
     if (![IO.File]::Exists($engine)) { throw "Velto is missing at '$engine'. Deploy Velto before installing the association." }
     $compiler = Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     if (![IO.File]::Exists($compiler)) { throw 'The Windows .NET Framework compiler is required to install the Velto open helper.' }
-    $source = Join-Path $PSScriptRoot 'VeltoOpenPack.cs'
-    $icon = Join-Path (Split-Path -Parent $PSScriptRoot) 'assets\veltopack.ico'
+    $stamp = Get-VeltoPackStamp
     $directory = Split-Path -Parent $Helper
-    Assert-VeltoPlainPath $source
-    Assert-VeltoPlainPath $icon
     Assert-VeltoPlainPath $Target -Directory
     Assert-VeltoPlainPath $directory -Directory -Optional
     Assert-VeltoPlainPath $Helper -Optional
     [void][IO.Directory]::CreateDirectory($directory)
 
     $staged = Join-Path $directory ('.velto-open-' + [Guid]::NewGuid().ToString('N') + '.exe')
+    $metadata = [IO.Path]::ChangeExtension($staged, '.cs')
     try {
+        # Store the input hashes in the executable's version resource so the icon and
+        # its stamp are published together. Reading it never loads the helper as code.
+        [IO.File]::WriteAllText($metadata, ('[assembly: System.Reflection.AssemblyDescription("{0}")]' -f $stamp))
         $messages = & $compiler /nologo /noconfig /target:winexe /platform:x64 /optimize+ `
             /r:System.dll /r:System.Core.dll /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll `
-            "/win32icon:$icon" "/out:$staged" $source 2>&1
+            "/win32icon:$script:VeltoPackIcon" "/out:$staged" $script:VeltoPackSource $metadata 2>&1
         if ($LASTEXITCODE -ne 0) { throw "Unable to build the Velto open helper. $($messages -join ' ')" }
+        if (!(Test-VeltoPackReady $Target $staged)) { throw 'The Velto open helper is missing after installation.' }
+        if ($BeforePublish) { & $BeforePublish }
+        Assert-VeltoPlainPath $Helper -Optional
         if ([IO.File]::Exists($Helper)) { [IO.File]::Replace($staged, $Helper, [NullString]::Value) }
         else { [IO.File]::Move($staged, $Helper) }
-    } finally { [IO.File]::Delete($staged) }
+    } finally {
+        [IO.File]::Delete($metadata)
+        [IO.File]::Delete($staged)
+    }
 }
 
 function Send-VeltoAssociationChanged {
@@ -250,16 +271,23 @@ function Send-VeltoAssociationChanged {
 public static extern void SHChangeNotify(int eventId, uint flags, System.IntPtr item1, System.IntPtr item2);
 '@
     }
+    # SHCNE_ASSOCCHANGED also invalidates cached icons when the path and index stay the same.
     [Velto.FileAssociationNotification]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
+}
+
+function Get-VeltoInstalledPackStamp {
+    param([string] $Target, [string] $Helper)
+    if (![IO.File]::Exists($Helper) -or ![IO.File]::Exists((Join-Path $Target 'use\velto-engine.exe'))) { return }
+    Assert-VeltoPlainPath (Split-Path -Parent $Helper) -Directory
+    Assert-VeltoPlainPath $Helper
+    return [Diagnostics.FileVersionInfo]::GetVersionInfo($Helper).Comments
 }
 
 function Test-VeltoPackReady {
     param([string] $Target, [string] $Helper)
-    if (![IO.File]::Exists($Helper) -or ![IO.File]::Exists((Join-Path $Target 'use\velto-engine.exe'))) { return $false }
     try {
-        Assert-VeltoPlainPath (Split-Path -Parent $Helper) -Directory
-        Assert-VeltoPlainPath $Helper
-        return $true
+        $stamp = Get-VeltoInstalledPackStamp $Target $Helper
+        return $stamp -and $stamp -ceq (Get-VeltoPackStamp)
     } catch { return $false }
 }
 
@@ -277,7 +305,10 @@ function Invoke-VeltoAssociation {
     if ($Operation -in 'Ensure', 'Install') {
         if ($state.error) { throw [InvalidOperationException]::new($state.error) }
         if (!$state.owned -or !$ready) {
-            Build-VeltoPackHelper $Target $helper
+            Build-VeltoPackHelper $Target $helper {
+                # Compiling can take time. Recheck ownership and consent before replacing a live helper.
+                Assert-VeltoAssociationWritable $User $Machine $entries $Operation
+            }
             $ready = Test-VeltoPackReady $Target $helper
             if (!$ready) { throw 'The Velto open helper is missing after installation.' }
             $rebuilt = $true
