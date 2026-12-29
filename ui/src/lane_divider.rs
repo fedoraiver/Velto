@@ -43,10 +43,12 @@ pub fn interact(ui: &Ui, id: Id, rect: Rect, theme: &Theme, zh: bool) -> Option<
         y,
         (3., if active { ink } else { theme.muted }),
     );
-    let response = response
-        .on_hover_and_drag_cursor(CursorIcon::ResizeVertical)
-        .on_hover_text(tr(zh, "Drag to resize the lane"));
+    crate::cursor::horizontal_divider(ui, &response);
+    let response = response.on_hover_text(tr(zh, "Drag to resize the lane"));
     if !response.enabled() || ui.input(pointer_cancelled) {
+        if response.dragged() {
+            ui.ctx().stop_dragging();
+        }
         ui.data_mut(|d| d.remove::<Press>(id));
         return None;
     }

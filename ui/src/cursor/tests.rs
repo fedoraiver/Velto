@@ -94,6 +94,116 @@ fn cursor_respects_native_controls_clipping_and_cancellation() {
 }
 
 #[test]
+fn lane_divider_uses_velocity_during_capture_and_yields_on_release_or_cancel() {
+    let ctx = Context::default();
+    let theme = Appearance::default();
+    let bar = Rect::from_center_size(CANVAS.center(), vec2(160., 8.));
+    let end = bar.center() + vec2(0., 60.);
+    let run = |settings: &Settings, event| {
+        frame(&ctx, settings, ViewportId::ROOT, 1., event, |ui| {
+            let _ = crate::lane_divider::interact(ui, Id::new("lane"), bar, &theme.base, false);
+            // A canvas painted later must not steal the captured divider's cursor.
+            mark(ui, CANVAS, Kind::Pencil);
+        })
+    };
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let settings = Settings {
+        color: Some([12, 34, 56]),
+        ..Default::default()
+    };
+    let hover = Event::PointerMoved(bar.center());
+    run(&settings, hover.clone());
+    let expected = settings.sprite(&ctx, Kind::Velocity, [0; 3]);
+    for event in [
+        hover.clone(),
+        button(bar.center(), true),
+        Event::PointerMoved(end),
+    ] {
+        let out = run(&settings, event);
+        assert_eq!(out.cursor_icon, CursorIcon::ResizeVertical);
+        assert_eq!(out.cursor_image.unwrap(), expected.image);
+    }
+    assert_eq!(
+        run(&settings, button(end, false)).cursor_icon,
+        CursorIcon::Crosshair
+    );
+    let disabled = Settings {
+        enabled: false,
+        ..Default::default()
+    };
+    let native = run(&disabled, hover);
+    assert_eq!(native.cursor_icon, CursorIcon::ResizeVertical);
+    assert!(native.cursor_image.is_none());
+    run(&settings, button(bar.center(), true));
+    run(&settings, Event::PointerMoved(end));
+    let cancelled = run(&settings, Event::WindowFocused(false));
+    assert!(cancelled.cursor_image.is_none());
+    assert_ne!(cancelled.cursor_icon, CursorIcon::ResizeVertical);
+    assert_eq!(
+        run(&settings, Event::PointerMoved(end)).cursor_icon,
+        CursorIcon::Crosshair
+    );
+    assert_eq!(
+        run(&settings, button(end, false)).cursor_icon,
+        CursorIcon::Crosshair
+    );
+}
+
+#[test]
+fn divider_hover_respects_clipping_text_and_ime() {
+    let ctx = Context::default();
+    let settings = Settings::default();
+    let bar = Rect::from_center_size(CANVAS.center(), vec2(160., 8.));
+    let run = |pos, icon, ime| {
+        frame(
+            &ctx,
+            &settings,
+            ViewportId::ROOT,
+            1.,
+            Event::PointerMoved(pos),
+            |ui| {
+                ui.set_clip_rect(Rect::from_min_max(CANVAS.min, pos2(150., CANVAS.bottom())));
+                let response = ui.interact(bar, Id::new("divider"), Sense::drag());
+                horizontal_divider(ui, &response);
+                ui.set_cursor_icon(icon);
+                if ime {
+                    ui.ctx().output_mut(|o| {
+                        o.ime = Some(output::IMEOutput {
+                            purpose: Default::default(),
+                            rect: bar,
+                            cursor_rect: bar,
+                            should_interrupt_composition: false,
+                        });
+                    });
+                }
+            },
+        )
+    };
+    let pos = bar.center();
+    run(pos, CursorIcon::Default, false);
+    assert_eq!(
+        run(pos, CursorIcon::Default, false).cursor_icon,
+        CursorIcon::ResizeVertical
+    );
+    for (icon, ime) in [(CursorIcon::Text, false), (CursorIcon::Default, true)] {
+        let out = run(pos, icon, ime);
+        assert_eq!(out.cursor_icon, icon);
+        assert!(out.cursor_image.is_none());
+    }
+    for outside in [bar.center_top() - vec2(0., 1.), pos2(151., pos.y)] {
+        assert_eq!(
+            run(outside, CursorIcon::Default, false).cursor_icon,
+            CursorIcon::Default
+        );
+    }
+}
+
+#[test]
 fn cursor_leaves_the_focused_text_field_without_interrupting_ime() {
     for viewport in [ViewportId::ROOT, ViewportId::from_hash_of("detached")] {
         let ctx = Context::default();
@@ -268,6 +378,12 @@ fn piano_hover_uses_the_existing_note_edges_and_velocity_lane() {
             pos2(77., 70.),
             CursorIcon::Crosshair,
             Kind::Pencil,
+        ),
+        (
+            Tool::Draw,
+            pos2(180., 238.),
+            CursorIcon::ResizeVertical,
+            Kind::Velocity,
         ),
         (
             Tool::Erase,

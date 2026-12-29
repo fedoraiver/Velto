@@ -166,9 +166,27 @@ fn request(ui: &Ui, kind: Kind, color: [u8; 3]) {
     ui.data_mut(|d| d.insert_temp(id, (kind, color)));
 }
 
+pub(crate) fn horizontal_divider(ui: &Ui, response: &Response) {
+    if response.enabled()
+        && (response.dragged()
+            || (response.hovered() && ui.rect_contains_pointer(response.interact_rect)))
+    {
+        let [r, g, b, _] = ui.visuals().text_color().to_srgba_unmultiplied();
+        let id = request_id(ui.ctx()).with("divider");
+        ui.data_mut(|d| d.insert_temp(id, [r, g, b]));
+    }
+}
+
 pub(crate) fn finish(ctx: &Context, settings: &Settings) {
     let id = request_id(ctx);
-    let request = ctx.data_mut(|d| d.remove_temp::<(Kind, [u8; 3])>(id));
+    // A captured divider can cross a canvas painted later. Consume both marks
+    // even on cancellation so neither survives into the next frame.
+    let request = ctx.data_mut(|d| {
+        let canvas = d.remove_temp::<(Kind, [u8; 3])>(id);
+        d.remove_temp::<[u8; 3]>(id.with("divider"))
+            .map(|color| (Kind::Velocity, color))
+            .or(canvas)
+    });
     ctx.set_cursor_image(None);
     let Some(pos) = ctx.pointer_hover_pos() else {
         return;

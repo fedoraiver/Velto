@@ -209,24 +209,27 @@ impl Node {
                 let mut a = rect;
                 let mut b = rect;
                 let mut divider = rect;
-                let cursor = if *vertical {
+                if *vertical {
                     a.max.y = rect.top() + pos - 2.;
                     b.min.y = a.max.y + 4.;
                     divider.min.y = a.bottom();
                     divider.max.y = b.top();
-                    CursorIcon::ResizeVertical
                 } else {
                     a.max.x = rect.left() + pos - 2.;
                     b.min.x = a.max.x + 4.;
                     divider.min.x = a.right();
                     divider.max.x = b.left();
-                    CursorIcon::ResizeHorizontal
-                };
+                }
                 if state.motion.is_none() {
-                    let r = ui
-                        .interact(divider, id, Sense::drag())
-                        .on_hover_and_drag_cursor(cursor);
-                    if r.dragged()
+                    let r = ui.interact(divider, id, Sense::drag());
+                    if *vertical {
+                        crate::cursor::horizontal_divider(ui, &r);
+                    } else if r.hovered() || r.dragged() {
+                        ui.set_cursor_icon(CursorIcon::ResizeHorizontal);
+                    }
+                    if *vertical && r.dragged() && ui.input(widgets::pointer_cancelled) {
+                        ui.ctx().stop_dragging();
+                    } else if r.dragged()
                         && let Some(p) = r.interact_pointer_pos()
                     {
                         let v = if *vertical {
@@ -928,8 +931,10 @@ mod tests {
         let tab = dock.tab(Curves).center();
         let gap = dock.group(Curves).strip.right_center() - vec2(4., 0.);
         let divider = dock.group(Arrangement).body.center_bottom() + vec2(0., 2.);
+        let side = dock.group(Arrangement).body.left_center() - vec2(2., 0.);
         for (pos, icon, custom) in [
-            (divider, CursorIcon::ResizeVertical, false),
+            (divider, CursorIcon::ResizeVertical, true),
+            (side, CursorIcon::ResizeHorizontal, false),
             (gap, CursorIcon::Default, true),
             (tab, CursorIcon::Grab, true),
         ] {
@@ -952,6 +957,28 @@ mod tests {
             .platform_output;
         assert_eq!(out.cursor_icon, CursorIcon::Default);
         assert!(out.cursor_image.is_some());
+    }
+
+    #[test]
+    fn horizontal_dock_divider_keeps_velocity_until_release_beyond_limit() {
+        let mut dock = Dock::default();
+        dock.frame(vec![]);
+        let divider = dock.group(Arrangement).body.center_bottom() + vec2(0., 2.);
+        let end = pos2(divider.x, 800.);
+        dock.pointer(divider, PointerButton::Primary, true);
+        let drag = dock.frame(vec![Event::PointerMoved(end)]).platform_output;
+        assert_eq!(drag.cursor_icon, CursorIcon::ResizeVertical);
+        assert!(drag.cursor_image.is_some());
+        let release = dock
+            .frame(vec![Event::PointerButton {
+                pos: end,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }])
+            .platform_output;
+        assert_eq!(release.cursor_icon, CursorIcon::Default);
+        assert!(release.cursor_image.is_some());
     }
 
     #[test]
