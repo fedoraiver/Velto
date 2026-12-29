@@ -1,0 +1,165 @@
+//! Only differences known to be independent are omitted from the comparison.
+//! Keep source rows in order, including plugin_state, unplaced patterns, routing,
+//! time maps, curves, media and placement options absent from expanded notes.
+use super::{Digest, Fingerprint, Outcome, Sha256, Value, conflict};
+use crate::model::{Project, parameters::Parameter};
+use std::collections::HashSet;
+
+pub(super) struct Dependencies {
+    input: Fingerprint,
+    pub(super) new_patterns: Option<Fingerprint>,
+}
+
+impl Dependencies {
+    pub(super) fn capture(
+        project: &Project,
+        source: &str,
+        edits: &[Value],
+        preview: &Value,
+    ) -> Option<Self> {
+        let input = inputs(project, source, edits)?;
+        let names = pattern_names(preview)?;
+        Some(Self {
+            input,
+            new_patterns: (names != declarations(source)).then_some(names),
+        })
+    }
+
+    pub(super) fn check(&self, project: &Project, source: &str, edits: &[Value]) -> Outcome<()> {
+        if inputs(project, source, edits) != Some(self.input) {
+            return Err(conflict(
+                "A target track, placement, shared pattern or project dependency changed.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+// The transaction decoder already validated this exact batch. Classify only
+// known operations. A single unsupported operation makes the whole batch strict.
+fn targets<'a>(project: &'a Project, edits: &'a [Value]) -> Option<HashSet<&'a str>> {
+    let mut tracks = HashSet::new();
+    let mut adding_notes = false;
+    for edit in edits {
+        let op = edit["op"].as_str()?;
+        let action = edit["action"].as_str();
+        if op == "edit_note" && action == Some("add") {
+            // New note IDs contain the revision. Only allow a suffix of adds,
+            // so no later edit can depend on an ID from the original preview.
+            adding_notes = true;
+        } else if adding_notes {
+            return None;
+        }
+        let id = match op {
+            "set_track" => edit["track"].as_str()?,
+            "set_parameter" if edit["record_at"].is_null() => {
+                let (track, _) = Parameter::resolve(project, edit["address"].as_str()?)?;
+                &track.id
+            }
+            "edit_note"
+                if adding_notes
+                    || (matches!(action, Some("update" | "delete" | "quantize"))
+                        && (!edit["note_id"].is_null() || !edit["note_ids"].is_null())) =>
+            {
+                edit["track"].as_str()?
+            }
+            "edit_clip"
+                if matches!(
+                    action,
+                    Some(
+                        "add"
+                            | "update"
+                            | "duplicate"
+                            | "delete"
+                            | "split"
+                            | "trim"
+                            | "slip"
+                            | "crossfade"
+                    )
+                ) =>
+            {
+                if let Some(destination) = edit["target_track"].as_str() {
+                    tracks.insert(destination);
+                }
+                edit["track"].as_str()?
+            }
+            _ => return None,
+        };
+        tracks.insert(id);
+    }
+    Some(tracks)
+}
+
+fn inputs(project: &Project, source: &str, edits: &[Value]) -> Option<Fingerprint> {
+    let tracks = targets(project, edits)?;
+    let patterns: HashSet<_> = project
+        .tracks
+        .iter()
+        .filter(|t| tracks.contains(t.id.as_str()))
+        .flat_map(|t| t.all_clips())
+        .map(|c| c.pattern.as_str())
+        .collect();
+    // Linked curves can follow a note across tracks. Shared instrument parts
+    // can also feed another track. Keep every placement and note in those cases.
+    let separate = project.instrument_parts.is_empty()
+        && project
+            .curves
+            .instances
+            .iter()
+            .all(|c| c.note_id.is_none() && c.link.is_none());
+    let mut hash = Sha256::new();
+    let mut other_track = false;
+    let mut other_pattern = false;
+    for line in source.split_inclusive('\n') {
+        // On validated text the command and the identifiers used here are
+        // unquoted tokens. Hash the original bytes for everything else.
+        let mut words = line.split("//").next()?.split_whitespace();
+        match words.next() {
+            Some("track") => other_track = !tracks.contains(words.next()?),
+            Some("pattern") => other_pattern = separate && !patterns.contains(words.next()?),
+            Some("end") => {
+                other_track = false;
+                other_pattern = false;
+            }
+            Some("gain" | "pan") if other_track => continue,
+            Some("note" | "step") if other_pattern => continue,
+            Some("clip") if separate && other_track => {
+                let id = words.next()?;
+                let _position = words.next()?;
+                let pattern = words.next()?;
+                if !patterns.contains(pattern) {
+                    // Allow a move in time only. Preserve ownership, order,
+                    // repeat, transpose and UID even on unrelated tracks.
+                    hash.update(format!("clip {id} * {pattern}"));
+                    for option in words {
+                        hash.update(b" ");
+                        hash.update(option);
+                    }
+                    hash.update(b"\n");
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        hash.update(line);
+    }
+    Some(hash.finalize().into())
+}
+
+fn declarations(source: &str) -> Fingerprint {
+    let mut hash = Sha256::new();
+    for line in source.lines() {
+        let mut words = line.split_whitespace();
+        if words.next() == Some("pattern")
+            && let Some(name) = words.next()
+        {
+            hash.update(name);
+            hash.update(b"\n");
+        }
+    }
+    hash.finalize().into()
+}
+
+pub(super) fn pattern_names(preview: &Value) -> Option<Fingerprint> {
+    Some(declarations(preview["source"].as_str()?))
+}
