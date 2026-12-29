@@ -1,5 +1,5 @@
 //! Line-delimited JSON-RPC over stdio. Tools are described by the running engine.
-use super::managed::Sessions;
+use super::managed::{CreationRoots, Sessions};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use velto_protocol::Client;
@@ -21,14 +21,14 @@ impl ToolRequest {
     }
 }
 
-pub fn serve(port: Option<u16>) -> io::Result<()> {
+pub fn serve(port: Option<u16>, roots: CreationRoots) -> io::Result<()> {
     let mut out = io::stdout().lock();
     let mut live = None;
-    let mut sessions = Sessions::default();
+    let mut sessions = Sessions::for_mcp(roots);
     let mut initialized = false;
     for line in io::stdin().lock().split(b'\n') {
         let line = line?;
-        let bound = sessions.is_bound();
+        let bound = sessions.binding_count();
         let response = reply(&line, port.is_none(), |request| match (port, request) {
             (Some(port), request) => forward(port, &mut live, request.command()),
             (None, ToolRequest::List) => sessions.catalog(),
@@ -37,7 +37,7 @@ pub fn serve(port: Option<u16>) -> io::Result<()> {
         if let Some(response) = response {
             writeln!(out, "{response}")?;
             initialized |= response["result"]["capabilities"]["tools"]["listChanged"] == true;
-            if initialized && bound != sessions.is_bound() {
+            if initialized && bound != sessions.binding_count() {
                 writeln!(
                     out,
                     "{}",
@@ -246,6 +246,34 @@ mod tests {
         );
         let notification = br#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"close_session","arguments":{"session_id":"a"}}}"#;
         assert!(reply(notification, true, |_| panic!()).is_none());
+    }
+
+    #[test]
+    fn managed_creation_cannot_be_enabled_by_a_tool_call() {
+        let mut sessions = Sessions::default();
+        let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"open_session","arguments":{"project":"new.velto","desktop":false,
+                "create":true,"claim_owner":true,"allow_create_in":["."]}}});
+        let response = reply(call.to_string().as_bytes(), true, |request| {
+            sessions.request(request.command(), "mcp")
+        })
+        .unwrap();
+        let result = &response["result"];
+        assert_eq!(result["isError"], true);
+        let envelope: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(envelope["code"], "forbidden");
+        let catalog = sessions.catalog();
+        let tools = &catalog["result"]["tools"];
+        assert!(
+            tools[1]["inputSchema"]["properties"]
+                .get("claim_owner")
+                .is_none()
+        );
+        assert_eq!(
+            tools[4]["inputSchema"]["properties"]["credential"]["writeOnly"],
+            true
+        );
     }
 
     #[test]

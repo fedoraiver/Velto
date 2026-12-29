@@ -1,18 +1,88 @@
-//! One participant per bound session until unbind, disconnect or stdio exit.
+//! One client per bound session until unbind, disconnect or stdio exit.
 //! The manager only resolves an explicit ID. Never reconnect or replay a command.
+mod create;
+pub(crate) use create::CreationRoots;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use velto_protocol::{Client, build_info, manager};
 
 type Socket = Box<dyn FnMut(Value) -> Result<Value, String>>;
 
+struct Binding {
+    socket: Socket,
+    project: String,
+    actor_id: String,
+    client_id: String,
+}
+
+impl Binding {
+    fn matches_participants(&self, result: &Value) -> bool {
+        if result
+            .get("client_id")
+            .is_some_and(|id| id != &self.client_id)
+        {
+            return false;
+        }
+        let Some(rows) = result["participants"].as_array() else {
+            return false;
+        };
+        let mut clients = BTreeSet::new();
+        let mut found = false;
+        for row in rows {
+            let Some(client) = row["client_id"].as_str() else {
+                return false;
+            };
+            if row.get("credential").is_some()
+                || client.trim().is_empty()
+                || !clients.insert(client)
+            {
+                return false;
+            }
+            if client == self.client_id {
+                found = row["actor_id"] == self.actor_id;
+            }
+        }
+        found
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Sessions {
-    sockets: BTreeMap<String, Socket>,
+    sockets: BTreeMap<String, Binding>,
+    roots: CreationRoots,
 }
 
 fn error(code: &str, message: impl AsRef<str>) -> Value {
     json!({"ok":false,"code":code,"error":message.as_ref()})
+}
+
+fn valid_participant(row: &Value, returning: bool) -> bool {
+    let nonempty = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
+    if !nonempty(&row["actor_id"])
+        || !nonempty(&row["client_id"])
+        || row["following"] != false
+        || !row["following_client_id"].is_null()
+        || !row["tracks"]
+            .as_array()
+            .is_some_and(|tracks| tracks.iter().all(nonempty))
+        || !row["capabilities"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().all(nonempty))
+    {
+        return false;
+    }
+    if returning {
+        row.get("credential").is_none()
+            && matches!(
+                row["role"].as_str(),
+                Some("owner" | "editor" | "contributor" | "reviewer" | "viewer")
+            )
+    } else {
+        row["role"] == "viewer"
+            && row["tracks"] == json!([])
+            && row["capabilities"] == json!([])
+            && manager::valid_credential(&row["credential"])
+    }
 }
 
 pub(crate) fn manage(request: Value) -> Value {
@@ -29,7 +99,6 @@ fn agent_operation(op: &str) -> bool {
             "bind_session"
                 | "unbind_session"
                 | "manage_session"
-                | "set_participant"
                 | "execute_action"
                 | "open_project"
                 | "new_project"
@@ -65,11 +134,24 @@ fn agent_operation(op: &str) -> bool {
 }
 
 impl Sessions {
-    pub(crate) fn is_bound(&self) -> bool {
-        !self.sockets.is_empty()
+    pub(crate) fn for_mcp(roots: CreationRoots) -> Self {
+        Self {
+            roots,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn binding_count(&self) -> usize {
+        self.sockets.len()
     }
 
     pub(crate) fn request(&mut self, request: Value, source: &'static str) -> Value {
+        if source == "mcp"
+            && request["op"] == "open_session"
+            && (request["create"] == true || request["claim_owner"] == true)
+        {
+            return self.roots.create(request, manage);
+        }
         self.route(request, manage, |port| {
             let mut client = Client::connect_as(port, source)?;
             Ok(Box::new(move |request| client.request(request)))
@@ -108,6 +190,9 @@ impl Sessions {
         };
         if op == "bind_session" {
             return self.bind(id, &request, manage, connect);
+        }
+        if request.get("credential").is_some() {
+            return error("bad_request", "Only bind_session accepts a credential.");
         }
         if op == "unbind_session" {
             if request.as_object().unwrap().len() != 2 {
@@ -148,10 +233,13 @@ impl Sessions {
         else {
             return error("bad_request", "Specify a nonempty actor display name.");
         };
-        if request.as_object().unwrap().len() != 3 {
+        let credential = request.get("credential");
+        if credential.is_some_and(|v| !manager::valid_credential(v))
+            || request.as_object().unwrap().len() != 3 + usize::from(credential.is_some())
+        {
             return error(
                 "bad_request",
-                "bind_session takes only session_id and actor.",
+                "Expected session_id, actor and optionally a 64-character lowercase hexadecimal credential.",
             );
         }
         let listing = manage(json!({"op":"list_sessions"}));
@@ -188,39 +276,65 @@ impl Sessions {
             Ok(socket) => socket,
             Err(e) => return disconnected(e),
         };
-        let reply = match socket(json!({"op":"bind_session","session_id":id,"actor":actor})) {
+        let mut bind = json!({"op":"bind_session","session_id":id,"actor":actor});
+        if let Some(credential) = credential {
+            // A manager listing can go stale before connect. Probe this same
+            // socket before handing it a persistent bearer credential.
+            let probe = match socket(json!({"op":"describe"})) {
+                Ok(probe) => probe,
+                Err(e) => return disconnected(e),
+            };
+            if probe["ok"] != true
+                || probe["result"]["session_id"] != id
+                || probe["result"]["project"] != project
+            {
+                return error(
+                    "session_mismatch",
+                    "The endpoint no longer matches the selected session.",
+                );
+            }
+            bind["credential"] = credential.clone();
+        }
+        let reply = match socket(bind) {
             Ok(reply) => reply,
-            Err(e) => return disconnected(e),
+            Err(_) => return disconnected("Bind failed".into()),
         };
         if reply["ok"] == false {
-            return reply;
+            return error(
+                reply["code"].as_str().unwrap_or("denied"),
+                "The engine refused the binding.",
+            );
         }
         let participant = &reply["result"];
         if reply["ok"] != true
             || participant["session_id"] != id
             || participant["project"] != project
             || participant["actor"] != actor
-            || participant["role"] != "read"
-            || participant["following"] != false
-            || !participant["tracks"].as_array().is_some_and(Vec::is_empty)
-            || !participant["actor_id"]
-                .as_str()
-                .is_some_and(|s| !s.trim().is_empty())
+            || !valid_participant(participant, credential.is_some())
         {
             return error(
                 "session_mismatch",
                 "Unexpected session, project or participant. Check list_sessions and bind_session again.",
             );
         }
-        self.sockets.insert(id.to_owned(), socket);
+        self.sockets.insert(
+            id.to_owned(),
+            Binding {
+                socket,
+                project: project.to_owned(),
+                actor_id: participant["actor_id"].as_str().unwrap().to_owned(),
+                client_id: participant["client_id"].as_str().unwrap().to_owned(),
+            },
+        );
         reply
     }
 
     fn call(&mut self, id: &str, request: Value) -> Value {
-        let Some(socket) = self.sockets.get_mut(id) else {
+        let Some(binding) = self.sockets.get_mut(id) else {
             return unbound();
         };
-        let reply = match socket(request) {
+        let listing = request["op"] == "list_participants";
+        let reply = match (binding.socket)(request) {
             Ok(reply) if reply["ok"].is_boolean() => reply,
             result => {
                 self.sockets.remove(id);
@@ -231,10 +345,20 @@ impl Sessions {
                 );
             }
         };
+        let result = &reply["result"];
         if reply["code"] == "session_mismatch"
+            || reply["code"] == "stale_session"
             || reply["result"]
                 .get("session_id")
                 .is_some_and(|actual| actual != id)
+            || result
+                .get("project")
+                .and_then(Value::as_str)
+                .is_some_and(|path| path != binding.project)
+            || result.get("credential").is_some()
+            || (listing
+                && reply["ok"] == true
+                && (result["session_id"] != id || !binding.matches_participants(result)))
         {
             self.sockets.remove(id);
             return error(
@@ -245,8 +369,8 @@ impl Sessions {
         reply
     }
 
-    // All bound engines have the same build. Only inspect the common public
-    // schema here. An explicit tools/call describe still needs its session_id.
+    // The build is common but the visible commands can differ by grant. The
+    // target engine rechecks authority on every actual call.
     pub(crate) fn catalog(&mut self) -> Value {
         let id = json!({"type":"string","minLength":1,"description":"Exact ID returned by list_sessions or open_session."});
         let mut tools = vec![
@@ -258,11 +382,10 @@ impl Sessions {
             ),
             tool(
                 "open_session",
-                "Open or reuse an absolute project path. Only supply media directories the user explicitly authorized.",
+                "Open or reuse an absolute project path. Creation requires local approval, desktop:false, create:true and claim_owner:true. Bind with the returned private credential.",
                 json!({
                     "project":{"type":"string","description":"Absolute project or package path."},
                     "desktop":{"type":"boolean"},
-                    "create":{"type":"boolean","default":false},
                     "settings":{"type":"string","description":"Absolute settings path."},
                     "media_dirs":{"type":"array","items":{"type":"string"},"description":"Absolute media directories. Omit for no grants."}
                 }),
@@ -282,20 +405,29 @@ impl Sessions {
             ),
             tool(
                 "bind_session",
-                "Join read-only on a persistent connection, then refresh tools/list. Use one client per actor. Pass session_id on every call.",
+                "Join as a new viewer or authenticate with your private credential. Save any issued credential privately. Refresh tools/list and pass session_id on every call.",
                 json!({
-                    "session_id":id, "actor":{"type":"string","minLength":1,"description":"Display name only. The engine assigns actor_id."}
+                    "session_id":id, "actor":{"type":"string","minLength":1,"description":"Display name only. The engine assigns actor_id."},
+                    "credential":{"type":"string","pattern":"^[0-9a-f]{64}$","writeOnly":true}
                 }),
                 &["session_id", "actor"],
             ),
         ];
-        if let Some(bound) = self.sockets.keys().next().cloned() {
+        if self.roots.enabled() {
+            let fields = &mut tools[1]["inputSchema"]["properties"];
+            fields["create"] = json!({"type":"boolean","default":false});
+            fields["claim_owner"] = json!({"type":"boolean","default":false});
+        }
+        if !self.sockets.is_empty() {
             tools.push(tool(
                 "unbind_session",
                 "Release only this client's connection to the specified session. This does not close the session.",
                 json!({"session_id":id}),
                 &["session_id"],
             ));
+        }
+        let mut seen = BTreeSet::new();
+        for bound in self.sockets.keys().cloned().collect::<Vec<_>>() {
             let mut response = self.call(&bound, json!({"op":"describe"}));
             if response["ok"] != true {
                 return response;
@@ -304,9 +436,13 @@ impl Sessions {
                 return error("bad_catalog", "Missing engine tool catalog.");
             };
             for mut descriptor in descriptors.drain(..) {
-                if !descriptor["name"].as_str().is_some_and(agent_operation) {
+                let Some(name) = descriptor["name"]
+                    .as_str()
+                    .filter(|s| agent_operation(s))
+                    .map(str::to_owned)
+                else {
                     continue;
-                }
+                };
                 let schema = &mut descriptor["inputSchema"];
                 if !schema["properties"].is_object()
                     || schema["properties"].get("session_id").is_some()
@@ -319,7 +455,9 @@ impl Sessions {
                 }
                 if let Some(required) = schema["required"].as_array_mut() {
                     required.push(json!("session_id"));
-                    tools.push(descriptor);
+                    if seen.insert(name) {
+                        tools.push(descriptor);
+                    }
                 }
             }
         }
@@ -368,7 +506,8 @@ mod tests {
 
     fn participant(id: &str, project: &str) -> Value {
         json!({"ok":true,"result":{"session_id":id,"project":project,"actor":"Reviewer",
-            "actor_id":format!("actor-{id}"),"role":"read","tracks":[],"following":false}})
+            "actor_id":format!("actor-{id}"),"client_id":format!("client-{id}"),
+            "credential":"a".repeat(64),"role":"viewer","tracks":[],"capabilities":[],"following":false}})
     }
 
     fn local(sessions: &mut Sessions, request: Value) -> Value {
@@ -396,7 +535,8 @@ mod tests {
                     }
                     assert!(request.get("session_id").is_none());
                     match request["op"].as_str().unwrap() {
-                        "list_participants" => Ok(json!({"ok":true,"result":{"session_id":id}})),
+                        "list_participants" => Ok(json!({"ok":true,"result":{"session_id":id,
+                            "participants":[{"actor_id":format!("actor-{id}"),"client_id":format!("client-{id}")}]}})),
                         "follow_selection" => {
                             assert_eq!(request, json!({"op":"follow_selection","follow":true}));
                             Ok(error("forbidden", "Denied"))
@@ -416,7 +556,7 @@ mod tests {
             json!({"op":"list_participants"}),
             json!({"op":"list_participants","session_id":"missing"}),
             json!({"op":"manage_session","session_id":"a"}),
-            json!({"op":"set_participant","session_id":"b"}),
+            json!({"op":"set_participant","session_id":"b","credential":"x"}),
             json!({"op":"open_project","session_id":"a"}),
             json!({"op":"execute_action","session_id":"a"}),
         ] {
@@ -508,7 +648,7 @@ mod tests {
                 Ok(Box::new(move |_| Ok(reply.clone())))
             });
             assert_eq!(result["code"], "session_mismatch");
-            assert!(!sessions.is_bound());
+            assert_eq!(sessions.binding_count(), 0);
         }
         let result = sessions.route(
             bind("a"),
@@ -523,6 +663,135 @@ mod tests {
     }
 
     #[test]
+    fn verifies_the_endpoint_before_disclosing_credentials_and_checks_the_identity() {
+        let mut sessions = Sessions::default();
+        let mut resume = bind("a");
+        for invalid in [
+            json!(null),
+            json!("A".repeat(64)),
+            json!("a".repeat(63)),
+            json!("g".repeat(64)),
+        ] {
+            resume["credential"] = invalid;
+            assert_eq!(local(&mut sessions, resume.clone())["code"], "bad_request");
+        }
+        resume["credential"] = json!("b".repeat(64));
+        for (id, project) in [("b", "A.velto"), ("a", "B.velto")] {
+            let result = sessions.route(resume.clone(), listing, |_| {
+                Ok(Box::new(move |request| {
+                    assert_eq!(request, json!({"op":"describe"}));
+                    Ok(json!({"ok":true,"result":{"session_id":id,"project":project}}))
+                }))
+            });
+            assert_eq!(result["code"], "session_mismatch");
+        }
+        for (key, value) in [
+            ("actor", json!("Someone else")),
+            ("actor_id", json!(" ")),
+            ("client_id", json!(1)),
+            ("role", json!("editor")),
+            ("capabilities", json!(["edit"])),
+            ("credential", json!("bad")),
+        ] {
+            let mut response = participant("a", "A.velto");
+            response["result"][key] = value;
+            let failure = sessions.route(bind("a"), listing, |_| {
+                Ok(Box::new(move |_| Ok(response.clone())))
+            });
+            assert_eq!(failure["code"], "session_mismatch");
+        }
+        assert_eq!(sessions.binding_count(), 0);
+    }
+
+    #[test]
+    fn owner_can_bind_twice_and_edit_without_forwarding_credentials_or_impersonating_a_peer() {
+        let mut resume = bind("a");
+        resume["credential"] = json!("b".repeat(64));
+        for client in ["one", "two"] {
+            let mut sessions = Sessions::default();
+            let expected = resume.clone();
+            let reply = sessions.route(resume.clone(), listing, |_| {
+                let mut step = 0;
+                Ok(Box::new(move |request| {
+                    step += 1;
+                    if step == 1 {
+                        assert_eq!(request, json!({"op":"describe"}));
+                        return Ok(json!({"ok":true,"result":{"session_id":"a","project":"A.velto"}}));
+                    }
+                    if step == 2 {
+                        assert_eq!(request, expected);
+                        return Ok(json!({"ok":true,"result":{"session_id":"a","project":"A.velto",
+                            "actor":"Reviewer","actor_id":"owner","client_id":client,"role":"owner",
+                            "capabilities":["edit","structure","manage"],"tracks":[],"following":false}}));
+                    }
+                    assert!(request.get("credential").is_none() && request.get("session_id").is_none());
+                    match request["op"].as_str().unwrap() {
+                        "edit_track" | "edit_clip" | "edit_note" => Ok(json!({"ok":true,"result":{}})),
+                        "set_participant" => {
+                            assert_eq!(request["capabilities"],json!([]));
+                            Ok(json!({"ok":true,"result":{}}))
+                        }
+                        "follow_selection" => {
+                            assert_eq!(request["client_id"],"desktop");
+                            Ok(json!({"ok":true,"result":{}}))
+                        }
+                        "list_participants" => Ok(json!({"ok":true,"result":{"session_id":"a",
+                            "participants":[{"actor_id":"other","client_id":client}]}})),
+                        _ => panic!("unexpected command"),
+                    }
+                }))
+            });
+            assert_eq!(reply["result"]["client_id"], client);
+            assert!(reply["result"].get("credential").is_none());
+            for request in [
+                json!({"op":"edit_track","session_id":"a","revision":1,"action":"add","name":"Lead"}),
+                json!({"op":"edit_clip","session_id":"a","revision":2,"action":"add","track":"lead","start":0,"bars":1}),
+                json!({"op":"edit_note","session_id":"a","revision":3,"action":"add","track":"lead","clip":"phrase","start":0,"length":1,"midi":60,"velocity":90}),
+                json!({"op":"set_participant","session_id":"a","actor_id":"other","role":"editor","capabilities":[]}),
+                json!({"op":"follow_selection","session_id":"a","follow":true,"client_id":"desktop"}),
+            ] {
+                assert_eq!(local(&mut sessions, request)["ok"], true);
+            }
+            let changed = local(
+                &mut sessions,
+                json!({"op":"list_participants","session_id":"a"}),
+            );
+            assert_eq!(changed["code"], "session_mismatch");
+            assert_eq!(sessions.binding_count(), 0);
+        }
+    }
+
+    #[test]
+    fn discovery_unions_bound_catalogs_without_changing_the_routing_target() {
+        let mut sessions = Sessions::default();
+        for id in ["a", "b"] {
+            let project = if id == "a" { "A.velto" } else { "B.velto" };
+            let reply = sessions.route(bind(id), listing, |_| {
+                Ok(Box::new(move |request| {
+                    if request == bind(id) {
+                        return Ok(participant(id, project));
+                    }
+                    assert_eq!(request, json!({"op":"describe"}));
+                    let mut tools = vec![tool("get", "Read", json!({}), &[])];
+                    if id == "b" {
+                        tools.push(tool("edit_note", "Edit", json!({}), &[]));
+                    }
+                    Ok(json!({"ok":true,"result":{"tools":tools}}))
+                }))
+            });
+            assert_eq!(reply["ok"], true);
+        }
+        let catalog = sessions.catalog();
+        let tools = catalog["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.iter().filter(|t| t["name"] == "get").count(), 1);
+        assert!(tools.iter().any(|t| t["name"] == "edit_note"));
+        assert_eq!(
+            local(&mut sessions, json!({"op":"edit_note"}))["code"],
+            "bad_request"
+        );
+    }
+
+    #[test]
     fn catalog_adds_session_id_and_preserves_engine_parameters() {
         let mut sessions = Sessions::default();
         let initial = sessions.catalog();
@@ -532,20 +801,26 @@ mod tests {
             && t["inputSchema"]["properties"]["media_dirs"]["type"] == "array"));
         sessions.sockets.insert(
             "a".into(),
-            Box::new(|request| {
-                assert_eq!(request, json!({"op":"describe"}));
-                Ok(json!({"ok":true,"result":{"tools":[
+            Binding {
+                project: "A.velto".into(),
+                actor_id: "actor-a".into(),
+                client_id: "client-a".into(),
+                socket: Box::new(|request| {
+                    assert_eq!(request, json!({"op":"describe"}));
+                    Ok(json!({"ok":true,"result":{"tools":[
                 tool("future","Public",json!({"revision":{"type":"integer"}}),&["revision"]),
                 tool("manage_session","Private",json!({}),&[]),
-                tool("set_participant","Desktop",json!({}),&[]),
+                tool("set_participant","Manage",json!({}),&[]),
                 tool("bind_session","Hidden token",json!({"token":{}}),&[]),
                 tool("unbind_session","Hidden actor",json!({"actor_id":{}}),&[]),
             ],"extensions":[{"name":"script.test"}]}}))
-            }),
+                }),
+            },
         );
         let catalog = sessions.catalog();
         let tools = catalog["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 8);
+        assert_eq!(tools[7]["name"], "set_participant");
         assert_eq!(tools[5]["name"], "unbind_session");
         let schema = &tools[5]["inputSchema"];
         assert_eq!(schema["required"], json!(["session_id"]));
@@ -563,7 +838,7 @@ mod tests {
         );
         let unbind = json!({"op":"unbind_session","session_id":"a"});
         assert_eq!(local(&mut sessions, unbind)["ok"], true);
-        assert!(!sessions.is_bound());
+        assert_eq!(sessions.binding_count(), 0);
         assert_eq!(sessions.catalog()["result"]["tools"], json!(initial));
     }
 }

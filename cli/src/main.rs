@@ -38,12 +38,13 @@ fn run() -> Result<Option<Value>, String> {
     }
     if matches!(op.as_str(), "" | "-h" | "--help") {
         return Ok(Some(json!({"ok":true, "result":{
-            "usage":"velto [--port N] <op> [JSON|-] | velto [--port N] mcp | velto [--port N] session | velto manage <op> [JSON|-] | velto mcp --manager | velto session --manager | velto --build-info",
+            "usage":"velto [--port N] <op> [JSON|-] | velto [--port N] mcp | velto [--port N] session | velto manage <op> [JSON|-] | velto mcp --manager [--allow-create-in <absolute-directory>]... | velto session --manager | velto --build-info",
             "port":port,
             "help":"Run 'velto describe' to list all backend commands. Pass arguments as a JSON object or use - to read UTF-8 JSON from stdin.",
             "examples":["velto get","velto play",r#"velto seek '{"beat":4}'"#,"velto manage list_sessions"],
             "manage":"Use list_sessions, open_session, show_session or close_session. open_session requires an absolute project path and desktop boolean. Optional create, settings and media_dirs accept a boolean, absolute path and list of explicitly authorized absolute directories respectively.",
-            "session --manager":"Send one JSON command per line until EOF. Bind first. Include session_id on every command. Use a separate process for another actor. After a disconnect, bind again and check state before retrying.",
+            "claim_owner":"For a new .velto file use open_session with create:true, desktop:false and claim_owner:true. Keep the returned credential private. MCP creation requires a local --allow-create-in grant.",
+            "session --manager":"Send one JSON command per line until EOF. Bind each session with actor and optionally credential. Without a credential you get a new viewer identity and private credential. Include session_id on every command. Use another process for a second client of the same session. After disconnect, bind again with your credential and check state before retrying.",
             "lines":[{"op":"bind_session","session_id":"ID","actor":"Reviewer"},{"op":"list_participants","session_id":"ID"},{"op":"follow_selection","session_id":"ID","follow":true}]
         }})));
     }
@@ -64,6 +65,12 @@ fn run() -> Result<Option<Value>, String> {
     let managed = args.next_if(|arg| arg == "--manager").is_some();
     if managed && explicit_port {
         return Err("The manager chooses the port. Omit --port.".into());
+    }
+    let mut roots = managed::CreationRoots::default();
+    if managed && op == "mcp" {
+        while args.next_if(|arg| arg == "--allow-create-in").is_some() {
+            roots.add(args.next().ok_or("Missing --allow-create-in directory.")?)?;
+        }
     }
     if args.next().is_some() {
         return Err("Too many arguments. Run 'velto --help' for usage.".into());
@@ -93,7 +100,7 @@ fn run() -> Result<Option<Value>, String> {
         return Ok(None);
     }
     // stdout belongs exclusively to the MCP transport.
-    if let Err(error) = mcp::serve((!managed).then_some(port)) {
+    if let Err(error) = mcp::serve((!managed).then_some(port), roots) {
         eprintln!("MCP stdio: {error}");
         std::process::exit(1);
     }

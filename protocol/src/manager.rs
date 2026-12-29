@@ -1,4 +1,4 @@
-//! Discovery and lifecycle requests only. Project operations stay on the bound WebSocket.
+//! Managed session discovery and lifecycle. Project operations stay on the bound WebSocket.
 use serde_json::Value;
 use std::{
     env,
@@ -17,6 +17,15 @@ pub fn is_operation(op: &str) -> bool {
     )
 }
 
+/// Validate the wire format only. The engine authenticates the bearer on every bind.
+pub fn valid_credential(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    })
+}
+
 /// Send one JSON line to the matching sibling engine and unwrap its result.
 /// Never retry a lifecycle operation: a timed-out open or close may have succeeded.
 pub fn request(value: Value) -> Result<Value, String> {
@@ -33,7 +42,24 @@ pub fn request(value: Value) -> Result<Value, String> {
 }
 
 /// Preserve manager error codes (for example, busy) for CLI and MCP callers.
-pub fn request_envelope(value: Value) -> Result<Value, String> {
+pub fn request_envelope(mut value: Value) -> Result<Value, String> {
+    if value["claim_owner"] == true {
+        validate(&value)?;
+        let path = Path::new(value["project"].as_str().unwrap());
+        // The leaf must not exist. Resolve only its parent, as the manager does.
+        let parent = path
+            .parent()
+            .ok_or("Missing project directory.")?
+            .canonicalize()
+            .map_err(|_| "Cannot resolve the project directory.")?;
+        let target = parent.join(path.file_name().ok_or("Missing project name.")?);
+        value["project"] = Value::String(
+            target
+                .to_str()
+                .ok_or("Expected a UTF-8 project path.")?
+                .into(),
+        );
+    }
     let engine = env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name(format!("velto-engine{}", env::consts::EXE_SUFFIX));
@@ -51,7 +77,35 @@ fn dispatch(
     if build != crate::build_info() {
         return Err("The adjacent velto-engine belongs to a different build.".into());
     }
-    envelope(invoke("--manage", Some(value), Duration::from_secs(30))?)
+    let claim = (value["claim_owner"] == true).then(|| value["project"].clone());
+    let reply = envelope(invoke("--manage", Some(value), Duration::from_secs(30))?)?;
+    let result = &reply["result"];
+    if reply.get("credential").is_some()
+        || result["sessions"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row.get("credential").is_some()))
+    {
+        return Err("Unexpected credential in manager reply.".into());
+    }
+    if let Some(project) = claim
+        && reply["ok"] == true
+    {
+        if result["reused"] != false
+            || result["build"] != crate::build_info()
+            || result["project"] != project
+            || !result["session_id"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+            || !valid_credential(&result["credential"])
+        {
+            return Err(
+                "Invalid new project owner reply. Check list_sessions before retrying.".into(),
+            );
+        }
+    } else if result.get("credential").is_some() {
+        return Err("Unexpected credential in manager reply.".into());
+    }
+    Ok(reply)
 }
 
 fn envelope(response: Value) -> Result<Value, String> {
@@ -83,7 +137,24 @@ fn validate(value: &Value) -> Result<(), String> {
             {
                 return Err("open_session expects absolute project, settings and media_dirs paths, a desktop boolean and an optional create boolean.".into());
             }
-            &["project", "desktop", "create", "settings", "media_dirs"]
+            if value.get("claim_owner").is_some_and(|v| !v.is_boolean())
+                || (value["claim_owner"] == true
+                    && (value["create"] != true
+                        || value["desktop"] != false
+                        || !Path::new(value["project"].as_str().unwrap())
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("velto"))))
+            {
+                return Err("claim_owner must be a boolean and requires create:true, desktop:false and a new .velto project when enabled.".into());
+            }
+            &[
+                "project",
+                "desktop",
+                "create",
+                "claim_owner",
+                "settings",
+                "media_dirs",
+            ]
         }
         _ => {
             if !value["session_id"]
@@ -207,6 +278,38 @@ mod tests {
         });
         assert_eq!(timeout.unwrap_err(), "timed out");
         assert_eq!(flags, ["--build-info", "--manage"]);
+    }
+
+    #[test]
+    fn owner_claims_require_exclusive_headless_creation_and_a_private_reply() {
+        let path = env::current_dir().unwrap().join("new.velto");
+        let claim = json!({"op":"open_session","project":path,"desktop":false,"create":true,"claim_owner":true});
+        for (field, value) in [
+            ("desktop", json!(true)),
+            ("create", json!(false)),
+            ("claim_owner", json!(1)),
+            ("project", json!(path.with_extension("veltopack"))),
+        ] {
+            let mut bad = claim.clone();
+            bad[field] = value;
+            assert!(dispatch(bad, |_, _, _| panic!()).is_err());
+        }
+        let check = |request: Value, reused: bool, credential: Value| {
+            dispatch(request, |flag, _, _| {
+                if flag == "--build-info" {
+                    return Ok(crate::build_info());
+                }
+                Ok(
+                    json!({"ok":true,"result":{"project":path,"session_id":"s","build":crate::build_info(),
+                    "reused":reused,"credential":credential}}),
+                )
+            })
+        };
+        let secret = json!("b".repeat(64));
+        assert!(check(claim.clone(), false, secret.clone()).is_ok());
+        assert!(check(claim.clone(), true, secret.clone()).is_err());
+        assert!(check(claim, false, json!("G".repeat(64))).is_err());
+        assert!(check(json!({"op":"list_sessions"}), false, secret).is_err());
     }
 
     #[test]
