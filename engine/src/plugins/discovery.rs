@@ -10,6 +10,7 @@ use velto_protocol::plugins::PluginRole;
 
 const MAX_MODULES: usize = 8192;
 const MAX_METADATA: u64 = 4 * 1024 * 1024;
+const LINK_ERROR: &str = "Linked paths are not scanned";
 
 fn is_link(meta: &Metadata) -> bool {
     #[cfg(windows)]
@@ -21,12 +22,13 @@ fn is_link(meta: &Metadata) -> bool {
     meta.is_symlink()
 }
 
-fn checked(path: &Path) -> io::Result<Metadata> {
+fn unlinked_metadata(path: &Path) -> io::Result<Option<Metadata>> {
     let meta = path.symlink_metadata()?;
-    if is_link(&meta) {
-        return Err(io::Error::other("Linked paths are not scanned"));
-    }
-    Ok(meta)
+    Ok((!is_link(&meta)).then_some(meta))
+}
+
+fn checked(path: &Path) -> io::Result<Metadata> {
+    unlinked_metadata(path)?.ok_or_else(|| io::Error::other(LINK_ERROR))
 }
 
 fn package_binary(path: &Path) -> io::Result<PathBuf> {
@@ -252,31 +254,58 @@ fn inspect(path: &Path, format: PluginFormat, cache: &Cache) -> Option<PluginMod
     Some(module)
 }
 
+// A linked support directory is neither a module nor a directory to descend into.
+// Keep diagnostics for blocked search roots and plug-in candidates.
+fn linked_entry(path: &Path, format: PluginFormat, is_root: bool) -> Option<PluginModule> {
+    let ext = path.extension().unwrap_or_default();
+    if !is_root
+        && ![PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Vst2]
+            .iter()
+            .any(|f| ext.eq_ignore_ascii_case(f.extension()))
+    {
+        return None;
+    }
+    Some(PluginModule {
+        error: Some(LINK_ERROR.into()),
+        ..entry(path, format)
+    })
+}
+
 pub(super) fn discover(roots: &[Root], cache: &Cache) -> PluginCatalog {
     let mut result = PluginCatalog {
         discovered: true,
         ..Default::default()
     };
     let mut seen = HashSet::new();
-    let mut paths: Vec<_> = roots.iter().rev().cloned().collect();
+    let mut paths: Vec<_> = roots
+        .iter()
+        .rev()
+        .map(|(path, format)| (path.clone(), *format, true))
+        .collect();
     let mut remaining = 100_000;
     let mut class_budget = 16_384;
-    while let Some((path, format)) = paths.pop() {
+    while let Some((path, format, is_root)) = paths.pop() {
         if result.modules.len() == MAX_MODULES || remaining == 0 {
             result.error = Some("Plug-in directory or module limit reached".into());
             break;
         }
         remaining -= 1;
         let visit = || -> io::Result<_> {
-            let meta = checked(&path)?;
+            let Some(meta) = unlinked_metadata(&path)? else {
+                return Ok(None);
+            };
             let canonical = path.canonicalize()?;
             if canonical.to_str().is_none() {
                 return Err(io::Error::other("Invalid Unicode path"));
             }
-            Ok((canonical, meta))
+            Ok(Some((canonical, meta)))
         };
         let (path, meta) = match visit() {
-            Ok(v) => v,
+            Ok(Some(v)) => v,
+            Ok(None) => {
+                result.modules.extend(linked_entry(&path, format, is_root));
+                continue;
+            }
             Err(e) => {
                 result.modules.push(PluginModule {
                     error: Some(e.to_string()),
@@ -328,7 +357,7 @@ pub(super) fn discover(roots: &[Root], cache: &Cache) -> PluginCatalog {
                 }),
             }
             children.sort();
-            paths.extend(children.into_iter().rev().map(|p| (p, format)));
+            paths.extend(children.into_iter().rev().map(|p| (p, format, false)));
         }
     }
     result
@@ -337,6 +366,38 @@ pub(super) fn discover(roots: &[Root], cache: &Cache) -> PluginCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linked_support_entries_do_not_create_failed_modules() {
+        for (path, format) in [
+            ("VST3/SurgeXTData", PluginFormat::Vst3),
+            ("CLAP/SurgeXTData", PluginFormat::Clap),
+            ("VstPlugins/Presets.data", PluginFormat::Vst2),
+        ] {
+            assert!(linked_entry(Path::new(path), format, false).is_none());
+        }
+    }
+
+    #[test]
+    fn linked_roots_and_plugin_candidates_remain_unscannable_errors() {
+        for (path, format, is_root) in [
+            ("CustomFolder", PluginFormat::Vst3, true),
+            ("Vendor/Synth.VsT3", PluginFormat::Vst3, false),
+            ("Vendor/Effect.CLAP", PluginFormat::Clap, false),
+            ("Vendor/Legacy.DLL", PluginFormat::Vst2, false),
+        ] {
+            let module = linked_entry(Path::new(path), format, is_root).unwrap();
+            assert_eq!(module.path, path);
+            assert_eq!(module.format, format);
+            assert_eq!(
+                module.error.as_deref(),
+                Some("Linked paths are not scanned")
+            );
+            assert_eq!(module.source, PluginSource::File);
+            assert!(module.fingerprint.is_none());
+            assert!(module.classes.is_empty());
+        }
+    }
 
     #[test]
     fn module_info_uses_only_unambiguous_processor_categories() {

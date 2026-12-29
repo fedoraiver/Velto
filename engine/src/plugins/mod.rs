@@ -364,7 +364,7 @@ impl Manager {
                         let defaults = roots.is_empty();
                         let mut roots = if defaults { default_roots() } else { roots };
                         if defaults {
-                            roots.retain(|(path, _)| path.exists());
+                            roots.retain(|(path, _)| path.symlink_metadata().is_ok());
                         }
                         if let Some(selection) = selection {
                             selection.apply(&mut roots, desktop);
