@@ -1,0 +1,287 @@
+//! Shared track outputs. The panels provide geometry, and only finish can
+//! return an edit. Keep the drag tied to the original panel and snapshot.
+mod paint;
+pub(crate) mod routes;
+#[cfg(test)]
+mod tests;
+
+use crate::{tr, widgets};
+use egui::*;
+use routes::{MASTER, Mode, output};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use velto_protocol::{Document, Status, Track};
+
+#[derive(Clone, Copy, Debug, Hash)]
+pub(crate) enum Surface {
+    Arrangement,
+    Mixer,
+}
+
+struct Drag {
+    owner: Id,
+    snapshot: Id,
+    mode: Mode,
+    source: String,
+    choices: HashSet<String>,
+}
+
+struct Ports {
+    input: Pos2,
+    output: Option<Pos2>,
+    clip: Rect,
+    over: bool,
+    enabled: bool,
+}
+
+pub(crate) struct View<'a> {
+    doc: &'a Document,
+    status: &'a Status,
+    zh: bool,
+    surface: Surface,
+    owner: Id,
+    snapshot: Id,
+    mode: Option<Mode>,
+    writable: bool,
+    tracks: HashMap<&'a str, &'a Track>,
+    ports: HashMap<&'a str, Ports>,
+    request: Option<Value>,
+}
+
+impl<'a> View<'a> {
+    pub(crate) fn new(
+        ui: &Ui,
+        doc: &'a Document,
+        status: &'a Status,
+        zh: bool,
+        surface: Surface,
+    ) -> Self {
+        let owner = ui.id().with(("patchbay", ui.ctx().viewport_id(), surface));
+        let project = doc.project.as_ref();
+        let snapshot = owner.with((&doc.file, project.map(|p| &p.id), doc.revision));
+        Self {
+            doc,
+            status,
+            zh,
+            surface,
+            owner,
+            snapshot,
+            mode: ui.data(|d| d.get_temp(owner)),
+            writable: ui.is_enabled() && project.is_some() && doc.error.is_none(),
+            tracks: project
+                .into_iter()
+                .flat_map(|p| &p.tracks)
+                .map(|t| (t.id.as_str(), t))
+                .collect(),
+            ports: HashMap::new(),
+            request: None,
+        }
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        self.mode.is_some()
+    }
+
+    pub(crate) fn toggle(&mut self, ui: &mut Ui) {
+        let previous = self.mode;
+        let button = ui.add(Button::selectable(self.active(), tr(self.zh, "Routing")).small())
+            .on_hover_text(tr(self.zh, "Show connections for the selected track. Drag an output to an input to change the route."));
+        if button.clicked() {
+            self.mode = (!self.active()).then_some(Mode::Output);
+        }
+        if let Some(mode) = self.mode
+            && Mode::ALL.len() > 1
+        {
+            ui.menu_button(tr(self.zh, mode.label()), |ui| {
+                for &choice in Mode::ALL {
+                    if ui
+                        .selectable_label(choice == mode, tr(self.zh, choice.label()))
+                        .clicked()
+                    {
+                        self.mode = Some(choice);
+                        ui.close();
+                    }
+                }
+            });
+        }
+        if self.mode != previous {
+            ui.data_mut(|d| match self.mode {
+                Some(mode) => d.insert_temp(self.owner, mode),
+                None => d.remove::<Mode>(self.owner),
+            });
+        }
+    }
+
+    pub(crate) fn selector(&mut self, ui: &mut Ui, track: &Track, width: f32) {
+        let Some(project) = self.doc.project.as_ref() else {
+            return;
+        };
+        let Some(&source) = self.tracks.get(track.id.as_str()) else {
+            return;
+        };
+        let current = output(source);
+        let master = tr(self.zh, "Master");
+        let title = self
+            .tracks
+            .get(current)
+            .map_or(master.as_str(), |t| t.name.as_str());
+        let enabled = self.writable && ui.is_enabled();
+        ui.scope(|ui| {
+            if !enabled {
+                ui.disable();
+            }
+            ui.set_width(width.max(1.));
+            ui.spacing_mut().button_padding.x = 3.;
+            ui.spacing_mut().icon_width = 10.;
+            let combo = ComboBox::from_id_salt(self.snapshot.with(("selector", &source.id)))
+                .width(width)
+                .selected_text(title)
+                .truncate();
+            widgets::dropdown(ui, combo, |ui| {
+                if !enabled {
+                    ui.close();
+                    return;
+                }
+                let tracks = routes::destinations(project, source);
+                for (id, name) in std::iter::once((MASTER, master.clone())).chain(
+                    tracks
+                        .into_iter()
+                        .map(|t| (t.id.as_str(), format!("{} · {}", t.name, t.id))),
+                ) {
+                    if ui.selectable_label(current == id, name).clicked() {
+                        self.request = Mode::Output.command(self.doc, source, id);
+                    }
+                }
+            })
+            .on_hover_text(format!(
+                "{} · {} · {}",
+                tr(self.zh, Mode::Output.label()),
+                title,
+                current
+            ));
+        });
+    }
+
+    pub(crate) fn ports(&mut self, ui: &Ui, track: Option<&Track>, rect: Rect) {
+        let Some(mode) = self.mode else { return };
+        let clip = rect.intersect(ui.clip_rect());
+        if !clip.is_positive() || !ui.is_rect_visible(rect) {
+            return;
+        }
+        let source = match track {
+            Some(track) => {
+                let Some(&source) = self.tracks.get(track.id.as_str()) else {
+                    return;
+                };
+                Some(source)
+            }
+            None => None,
+        };
+        let key = source.map_or(MASTER, |t| t.id.as_str());
+        let enabled = self.writable && ui.is_enabled();
+        let offset = vec2(rect.width() * 0.25, 0.);
+        let input = if source.is_some() {
+            rect.center() - offset
+        } else {
+            rect.center()
+        };
+        let output = source.map(|_| rect.center() + offset);
+        let hit = |at| Rect::from_center_size(at, Vec2::splat(20.)).intersect(rect);
+        let inlet = ui.interact(hit(input), self.snapshot.with(("in", key)), Sense::hover());
+        let over = enabled && ui.rect_contains_pointer(hit(input));
+        inlet.on_hover_text(source.map_or_else(
+            || tr(self.zh, "Master"),
+            |t| format!("{} · {} · {}", tr(self.zh, "Track input"), t.name, t.id),
+        ));
+        if let (Some(track), Some(at)) = (source, output) {
+            let sense = if enabled {
+                Sense::drag()
+            } else {
+                Sense::hover()
+            };
+            let response = ui
+                .interact(hit(at), self.outlet(key), sense)
+                .on_hover_text(format!(
+                    "{} · {} · {}",
+                    tr(self.zh, "Drag to an input"),
+                    track.name,
+                    track.id
+                ));
+            if enabled {
+                let response = response.on_hover_cursor(CursorIcon::Grab);
+                // Sense::drag captures the press immediately. Never recreate a
+                // cancelled payload just because the button is still held.
+                if response.drag_started_by(PointerButton::Primary)
+                    && !ui.input(widgets::pointer_cancelled)
+                    && let Some(project) = self.doc.project.as_ref()
+                {
+                    DragAndDrop::set_payload(
+                        ui.ctx(),
+                        Drag {
+                            owner: self.owner,
+                            snapshot: self.snapshot,
+                            mode,
+                            source: key.to_owned(),
+                            choices: mode.choices(project, track),
+                        },
+                    );
+                }
+            }
+        }
+        self.ports.insert(
+            key,
+            Ports {
+                input,
+                output,
+                clip,
+                over,
+                enabled,
+            },
+        );
+    }
+
+    fn outlet(&self, key: &str) -> Id {
+        self.snapshot.with(("out", key))
+    }
+
+    pub(crate) fn finish(mut self, ui: &Ui) -> Option<Value> {
+        let ctx = ui.ctx();
+        let mut drag = DragAndDrop::payload::<Drag>(ctx).filter(|d| d.owner == self.owner);
+        let released = ui.input(|i| i.pointer.primary_released());
+        if let Some(d) = drag.as_deref() {
+            let captured = if released {
+                ctx.drag_stopped_id()
+            } else {
+                ctx.dragged_id()
+            };
+            if d.snapshot != self.snapshot
+                || Some(d.mode) != self.mode
+                || !self.writable
+                || !ui.is_enabled()
+                || ui.input(widgets::pointer_cancelled)
+                || captured != Some(self.outlet(&d.source))
+                || !self.ports.get(d.source.as_str()).is_some_and(|p| p.enabled)
+            {
+                DragAndDrop::clear_payload(ctx);
+                drag = None;
+            }
+        }
+        let target = drag.as_deref().and_then(|d| {
+            self.ports
+                .iter()
+                .find_map(|(&id, port)| (port.over && d.choices.contains(id)).then_some(id))
+        });
+        if let Some(mode) = self.mode {
+            self.paint(ui, mode, drag.as_deref(), target);
+        }
+        if released && let Some(d) = drag {
+            DragAndDrop::clear_payload(ctx);
+            if let Some(target) = target
+                && let Some(&source) = self.tracks.get(d.source.as_str())
+            {
+                self.request = d.mode.command(self.doc, source, target);
+            }
+        }
+        self.request.filter(|_| self.writable && ui.is_enabled())
+    }
+}

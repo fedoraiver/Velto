@@ -1,0 +1,108 @@
+use super::*;
+
+fn wire(painter: &Painter, surface: Surface, from: Pos2, to: Pos2, color: Color32) {
+    let [a, b] = match surface {
+        Surface::Arrangement => {
+            let mid = (from.x + to.x) * 0.5;
+            [pos2(mid, from.y), pos2(mid, to.y)]
+        }
+        Surface::Mixer => {
+            let lift = ((to.x - from.x).abs() * 0.12 + 9.).min(22.);
+            [from - vec2(0., lift), to - vec2(0., lift)]
+        }
+    };
+    painter.add(epaint::CubicBezierShape::from_points_stroke(
+        [from, a, b, to],
+        false,
+        Color32::TRANSPARENT,
+        Stroke::new(2., color),
+    ));
+}
+
+impl View<'_> {
+    fn color(&self, id: &str, accent: Color32) -> Color32 {
+        self.tracks.get(id).map_or(accent, |track| {
+            let [r, g, b] = track.color;
+            Color32::from_rgb(r, g, b)
+        })
+    }
+
+    fn connections(&self, mode: Mode, mut draw: impl FnMut(&str, &Ports, &Ports)) {
+        let Some(selected) = self.status.track.as_deref() else {
+            return;
+        };
+        let Some(project) = self.doc.project.as_ref() else {
+            return;
+        };
+        for track in &project.tracks {
+            let Some(from) = self.ports.get(track.id.as_str()) else {
+                continue;
+            };
+            mode.each_target(track, |id| {
+                if (track.id == selected || id == selected)
+                    && let Some(to) = self.ports.get(id)
+                {
+                    draw(&track.id, from, to);
+                }
+            });
+        }
+    }
+
+    pub(super) fn paint(&self, ui: &Ui, mode: Mode, drag: Option<&Drag>, target: Option<&str>) {
+        let accent = ui.visuals().selection.stroke.color;
+        let weak = ui.visuals().weak_text_color();
+        let background = ui.visuals().extreme_bg_color;
+        self.connections(mode, |id, from, to| {
+            if let Some(at) = from.output {
+                let p = ui.painter_at(from.clip.union(to.clip));
+                wire(&p, self.surface, at, to.input, self.color(id, accent));
+            }
+        });
+        if let Some(d) = drag
+            && let Some(from) = self.ports.get(d.source.as_str()).and_then(|p| p.output)
+            && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
+        {
+            let to = target.map_or(pointer, |id| self.ports[id].input);
+            wire(ui.painter(), self.surface, from, to, accent);
+            ui.ctx().set_cursor_icon(if target.is_some() {
+                CursorIcon::Copy
+            } else if self.ports.values().any(|p| p.over) {
+                CursorIcon::NotAllowed
+            } else {
+                CursorIcon::Grabbing
+            });
+        }
+        for (&id, port) in &self.ports {
+            let p = ui.painter_at(port.clip);
+            let legal = port.enabled && drag.is_some_and(|d| d.choices.contains(id));
+            let ink = if legal { accent } else { weak };
+            let hot = target == Some(id);
+            if legal {
+                p.circle_stroke(port.input, 8., (if hot { 2.5 } else { 1. }, accent));
+            }
+            p.circle(
+                port.input,
+                5.,
+                if hot { ink } else { background },
+                (1.8, ink),
+            );
+            if let Some(at) = port.output {
+                let color = if port.enabled {
+                    self.color(id, accent)
+                } else {
+                    weak
+                };
+                p.circle(at, 6., background, (1.5, color));
+                p.add(Shape::convex_polygon(
+                    vec![
+                        at + vec2(-2., -3.5),
+                        at + vec2(3.5, 0.),
+                        at + vec2(-2., 3.5),
+                    ],
+                    color,
+                    Stroke::NONE,
+                ));
+            }
+        }
+    }
+}
