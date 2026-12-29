@@ -105,10 +105,17 @@ impl Session {
         if actions::resolve(command).is_some() || keyboard::COMMANDS.contains(&command) {
             return true;
         }
-        let Ok(info) = self.automation.describe(command, mcp) else {
+        self.registered_binding_available(row, mcp, true)
+    }
+
+    fn registered_binding_available(&self, row: &Binding, mcp: bool, keyboard: bool) -> bool {
+        let Ok(info) = self.automation.describe(&row.command, mcp) else {
             return false;
         };
-        if info["kind"] == "builtin" && info["handler"] != "timed_midi" {
+        if (keyboard && info["kind"] == "builtin" && info["handler"] != "timed_midi")
+            || info["trusted"] == false
+            || info["enabled"] == false
+        {
             return false;
         }
         let empty = json!({});
@@ -182,8 +189,7 @@ impl Session {
                 } else if actions::resolve(command).is_some() {
                     !b.args.is_null() && !b.args.as_object().is_some_and(|args| args.is_empty())
                 } else {
-                    keyboard::COMMANDS.contains(&command)
-                        || !self.binding_available(b, mcp, &layers)
+                    !self.registered_binding_available(b, mcp, false)
                 }
             })
             .map(|b| &b.id)
@@ -333,6 +339,23 @@ impl Session {
     // Like MIDI mappings, an unchanged private action may pass through an
     // unrelated settings write. Adding or retargeting one needs MCP visibility.
     fn check_keymap_actions(&self, old: &Value, proposed: &Value) -> Outcome<()> {
+        // On the first preset write, a sparse legacy mouse row gets a stable ID,
+        // default fields and an entry in mouse_edits. Compare the same forms so
+        // an unrelated keyboard edit does not look like a new private action.
+        let mut migrated;
+        let old = if old.get("keymaps").is_none()
+            && old.get("mouse_bindings").is_some()
+            && proposed.get("keymaps").is_some()
+        {
+            let mut maps = Presets::default();
+            capture_desktop_mouse(&mut maps, old, None).map_err(invalid)?;
+            migrated = old.clone();
+            migrated["mouse_bindings"] = json!(maps.current_mouse().map_err(invalid)?);
+            migrated["keymaps"] = json!(maps);
+            &migrated
+        } else {
+            old
+        };
         let check = |before: &Value, after: &Value| -> Outcome<()> {
             for b in after.as_array().into_iter().flatten() {
                 if let Some(cmd) = b["command"].as_str()

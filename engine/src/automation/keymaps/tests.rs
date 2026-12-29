@@ -183,6 +183,74 @@ fn private_mouse_bindings_require_mcp_visibility_on_save_and_switch() {
 }
 
 #[test]
+fn mcp_can_migrate_unchanged_private_mouse_rows_but_cannot_rebind_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let mut action = s.automation.registry.remove("velto.get_settings").unwrap();
+    action.info["expose_to_mcp"] = json!(false);
+    s.automation.registry.insert("user.pick".into(), action);
+    call(
+        &mut s,
+        json!({"op":"set_settings","desktop":{"mouse_bindings":[
+            {"key":"ctrl+left","command":"user.pick","when":"mouseTarget == empty_roll"}
+        ]}}),
+    )
+    .unwrap();
+    let request = json!({"op":"set_keymap","settings_version":s.settings.version(),"change":{"action":"replace","keys":[]}});
+    s.run_command(serde_json::from_value(request).unwrap(), "mcp")
+        .unwrap();
+    let before = s.settings.describe();
+    let mut rows = s.settings.desktop().unwrap()["mouse_bindings"].clone();
+    assert_eq!(rows[0]["command"], "user.pick");
+    assert!(rows[0]["id"].is_string());
+    rows[0]["key"] = json!("shift+left");
+    let request = json!({"op":"set_keymap","settings_version":s.settings.version(),"change":{"action":"replace_mouse","mouse":rows}});
+    assert_eq!(
+        s.run_command(serde_json::from_value(request).unwrap(), "mcp")
+            .unwrap_err()
+            .0,
+        "denied"
+    );
+    assert_eq!(s.settings.describe(), before);
+}
+
+#[test]
+fn mouse_snapshot_refreshes_defaults_without_replacing_edits_or_manual_clears() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    change(&mut s, json!({"action":"save","preset":combined()})).unwrap();
+    change(&mut s, json!({"action":"switch","id":"mine"})).unwrap();
+    let mut desktop = s.settings.desktop().unwrap().clone();
+    desktop["mouse_bindings"][0]["key"] = json!("shift+left");
+    let version = s.settings.version().unwrap().to_owned();
+    call(
+        &mut s,
+        json!({"op":"set_settings","desktop":desktop,"settings_version":version}),
+    )
+    .unwrap();
+    let path = s.settings.path().to_owned();
+    drop(s);
+    let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let updated = &mut doc["desktop"]["keymaps"]["custom"][0];
+    updated["version"] = json!(2);
+    updated["mouse"][0]["key"] = json!("left");
+    updated["mouse"][1]["key"] = json!("alt+left");
+    fs::write(&path, doc.to_string()).unwrap();
+    let s = session(&dir);
+    let rows = &s.settings.desktop().unwrap()["mouse_bindings"];
+    assert_eq!(rows[0]["key"], "shift+left");
+    assert_eq!(rows[1]["key"], "alt+left");
+    drop(s);
+    doc["desktop"]["mouse_bindings"] = json!([]);
+    fs::write(&path, doc.to_string()).unwrap();
+    let mut s = session(&dir);
+    change(&mut s, json!({"action":"replace","keys":[]})).unwrap();
+    drop(s);
+    let s = session(&dir);
+    assert_eq!(s.settings.desktop().unwrap()["mouse_bindings"], json!([]));
+}
+
+#[test]
 fn preview_switch_query_and_restart_preserve_the_desktop() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
