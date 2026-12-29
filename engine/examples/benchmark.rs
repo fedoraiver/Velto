@@ -24,6 +24,8 @@ mod engine {
     pub mod resource_pool;
     pub mod scripts;
     pub mod settings;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub mod user_data;
 }
 #[path = "../src/session.rs"]
 #[allow(dead_code)]

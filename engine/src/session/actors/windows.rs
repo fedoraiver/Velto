@@ -16,7 +16,7 @@ use windows_sys::{
 };
 
 pub(super) fn protect(data: &mut [u8], encrypt: bool) -> Outcome<Vec<u8>> {
-    crate::manager::protect(data, encrypt).map_err(|_| unavailable())
+    crate::user_data::protect(data, encrypt).map_err(|_| unavailable())
 }
 
 pub(super) struct Vault {

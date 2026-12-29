@@ -2,13 +2,11 @@
 //! Only engines we started have a registration. DPAPI also protects the records
 //! from disclosure through a copied value or a permissive inherited registry ACL.
 use super::Registration;
+use crate::user_data::protect;
 use std::{io, ptr};
 use windows_sys::{
     Win32::{
-        Foundation::{ERROR_FILE_NOT_FOUND, LocalFree},
-        Security::Cryptography::{
-            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
-        },
+        Foundation::ERROR_FILE_NOT_FOUND,
         System::Registry::{
             HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_BINARY,
             REG_OPTION_VOLATILE, RRF_RT_REG_BINARY, RegCloseKey, RegCreateKeyExW, RegGetValueW,
@@ -111,51 +109,5 @@ impl Registry {
 impl Drop for Registry {
     fn drop(&mut self) {
         unsafe { RegCloseKey(self.0) };
-    }
-}
-
-pub(crate) fn protect(data: &mut [u8], encrypt: bool) -> io::Result<Vec<u8>> {
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: data
-            .len()
-            .try_into()
-            .map_err(|_| io::ErrorKind::InvalidData)?,
-        pbData: data.as_mut_ptr(),
-    };
-    let mut output = CRYPT_INTEGER_BLOB::default();
-    // No machine-wide scope, prompt, UI or external key. DPAPI returns a
-    // LocalAlloc buffer on success, independent of the borrowed input.
-    unsafe {
-        let ok = if encrypt {
-            CryptProtectData(
-                &input,
-                ptr::null(),
-                ptr::null(),
-                ptr::null(),
-                ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        } else {
-            CryptUnprotectData(
-                &input,
-                ptr::null_mut(),
-                ptr::null(),
-                ptr::null(),
-                ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let bytes = if output.cbData == 0 {
-            Vec::new()
-        } else {
-            std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec()
-        };
-        LocalFree(output.pbData.cast());
-        Ok(bytes)
     }
 }

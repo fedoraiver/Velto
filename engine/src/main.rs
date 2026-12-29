@@ -21,6 +21,8 @@ mod resource_pool;
 mod scripts;
 mod session;
 mod settings;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod user_data;
 
 use model::{DEFAULT_PORT, ENDPOINT};
 use serde_json::json;
