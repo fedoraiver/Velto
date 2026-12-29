@@ -235,6 +235,11 @@ impl Session {
     ) -> Outcome<()> {
         let project = self.project()?;
         let mut store = self.actor_store(project)?;
+        // An existing project can have only anonymous viewers until the
+        // verified desktop joins. A grant change cannot bootstrap ownership.
+        if !store.records.iter().any(Record::managing_owner) {
+            return Err(denied());
+        }
         let record = store
             .records
             .iter_mut()

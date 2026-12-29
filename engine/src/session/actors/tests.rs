@@ -166,6 +166,35 @@ fn grants_and_revocation_survive_reopen_with_different_settings() {
 }
 
 #[test]
+fn anonymous_viewers_cannot_claim_an_existing_project_before_the_desktop_joins() {
+    let (_dir, path, session) = fixture();
+    let viewer = session.actor_login("Desktop", None, false).unwrap();
+    assert_eq!(viewer.role, "viewer");
+    assert_ne!(viewer.actor_id, DESKTOP_ID);
+    drop(session);
+
+    let reopened = open(&path, "settings.json");
+    assert!(reopened.actor_login("Creator", None, true).is_err());
+    assert!(
+        reopened
+            .actor_save(&viewer.actor_id, "owner", &[], None)
+            .is_err()
+    );
+    assert_eq!(
+        reopened.actor_lookup(&viewer.actor_id).unwrap().role,
+        "viewer"
+    );
+    let desktop = reopened.actor_desktop().unwrap();
+    assert_eq!(desktop.role, "owner");
+    assert!(
+        reopened
+            .actor_save(DESKTOP_ID, "revoked", &[], None)
+            .is_err()
+    );
+    assert_eq!(reopened.actor_desktop().unwrap().role, "owner");
+}
+
+#[test]
 fn bootstrap_is_exclusive_and_only_a_managing_owner_can_replace_the_desktop() {
     let (_dir, path, session) = fixture();
     let owner = session.actor_login("Creator", None, true).unwrap();
