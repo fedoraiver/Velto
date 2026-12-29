@@ -4,6 +4,13 @@ use egui::{Context, InputState, Pos2, Vec2, ViewportBuilder, ViewportCommand};
 use std::collections::{HashMap, hash_map::Entry};
 
 #[cfg(windows)]
+mod native;
+#[cfg(not(windows))]
+pub(crate) use eframe::run_native;
+#[cfg(windows)]
+pub(crate) use native::run_native;
+
+#[cfg(windows)]
 mod placement;
 #[cfg(test)]
 mod tests;

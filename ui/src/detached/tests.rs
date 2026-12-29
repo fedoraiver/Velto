@@ -153,6 +153,144 @@ fn explicit_layout_save_and_restore_include_unsettled_moves() {
     assert!(w == window());
 }
 
+#[cfg(windows)]
+#[test]
+fn child_moves_wait_for_a_scheduled_frame_without_filtering_input_or_lifecycle_events() {
+    use native::forward;
+    use std::time::{Duration, Instant};
+    use winit::{
+        dpi::{PhysicalPosition, PhysicalSize},
+        event::{DeviceId, WindowEvent},
+        event_loop::ControlFlow,
+        window::WindowId,
+    };
+
+    let root = WindowId::from(1);
+    let child = WindowId::from(2);
+    let wait = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(60));
+    for x in -120..120 {
+        let moved = WindowEvent::Moved(PhysicalPosition::new(x, 90));
+        assert!(!forward(Some(root), child, &moved, wait));
+        assert!(forward(Some(root), root, &moved, wait));
+        assert!(forward(None, child, &moved, wait));
+    }
+    // A native move loop can continue after winit's wakeup time.
+    let last = WindowEvent::Moved(PhysicalPosition::new(120, 90));
+    for flow in [ControlFlow::WaitUntil(Instant::now()), ControlFlow::Wait] {
+        assert!(forward(Some(root), child, &last, flow));
+    }
+    for event in [
+        WindowEvent::Resized(PhysicalSize::new(740, 480)),
+        WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: PhysicalPosition::new(42., 50.),
+        },
+        WindowEvent::RedrawRequested,
+        WindowEvent::Focused(true),
+        WindowEvent::Occluded(false),
+        WindowEvent::CloseRequested,
+        WindowEvent::Destroyed,
+    ] {
+        assert!(forward(Some(root), child, &event, wait));
+        assert!(forward(Some(root), root, &event, wait));
+    }
+}
+
+#[test]
+fn piano_moves_share_the_main_repaint_and_keep_the_last_normal_frame() {
+    use crate::{Studio, layout::Op};
+    use std::{cell::RefCell, rc::Rc, time::Duration};
+
+    let (doc, state) = crate::arrangement::tests::document();
+    let mut studio = Studio {
+        doc: Some(Box::new(doc)),
+        state,
+        ..Default::default()
+    };
+    studio.desktop.workspace.apply(Op::Detach(Panel::Piano));
+    let size = studio.desktop.workspace.windows[0].size;
+    let id = Panel::Piano.viewport();
+    let ctx = Context::default();
+    ctx.set_embed_viewports(false);
+    let info = Rc::new(RefCell::new(native(pos2(80., 90.), size, 1.)));
+    let child = info.clone();
+    let cached = RefCell::new(ViewportBuilder::default());
+    Context::set_immediate_viewport_renderer(move |ctx, viewport| {
+        assert_eq!(viewport.ids.this, id);
+        let mut raw = ctx.input(|i| RawInput {
+            viewport_id: id,
+            viewports: i.raw.viewports.clone(),
+            time: Some(i.time),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            focused: true,
+            ..Default::default()
+        });
+        raw.viewports.insert(id, child.borrow().clone());
+        let mut builder = cached.borrow_mut();
+        if builder.title.is_some() {
+            let (commands, recreate) = builder.patch(viewport.builder);
+            assert!(!recreate && commands.is_empty(), "{commands:?}");
+        } else {
+            *builder = viewport.builder;
+        }
+        let mut output = ctx.run_ui(raw, viewport.viewport_ui_cb);
+        output.textures_delta.clear();
+    });
+    let frame = |studio: &mut Studio, time, minimized| {
+        let mut raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 820.))),
+            time: Some(time),
+            focused: false,
+            ..Default::default()
+        };
+        raw.viewports.get_mut(&ViewportId::ROOT).unwrap().minimized = Some(minimized);
+        let mut output = ctx.run_ui(raw, |ui| assert!(studio.draw(ui, 0).is_none()));
+        output.textures_delta.clear();
+        assert!(
+            output.viewport_output[&id]
+                .commands
+                .iter()
+                .all(|cmd| !matches!(
+                    cmd,
+                    ViewportCommand::InnerSize(_) | ViewportCommand::OuterPosition(_)
+                ))
+        );
+        output.viewport_output[&id].repaint_delay
+    };
+    for t in [0., 0.3, 0.6] {
+        frame(&mut studio, t, false);
+    }
+    studio.saved = Some(studio.desktop.clone());
+    for i in 1..=32 {
+        let dpi = if i <= 16 { 1. } else { 1.5 };
+        info.replace(native(pos2(80. - 10. * i as f32, 90.), size, dpi));
+        let delay = frame(&mut studio, 0.6 + f64::from(i) * 0.01, false);
+        assert!(!studio.can_save());
+        assert_eq!(studio.views[1]["window"], "detached:piano");
+        assert_eq!(studio.views[1]["windowFocus"], true);
+        if i == 32 {
+            assert_eq!(delay, Duration::MAX, "Redundant child repaint timer");
+        }
+    }
+    let mut layout = studio.desktop.workspace.clone();
+    studio.detached.snapshot(&mut layout.windows);
+    assert_eq!(layout.windows[0].pos, Some(pos2(-240., 90.)));
+    assert_eq!(
+        layout.windows[0].position_scale,
+        cfg!(windows).then_some(1.5)
+    );
+    assert!(frame(&mut studio, 1.2, true) < Duration::MAX);
+    assert!(studio.can_save());
+    assert!(studio.desktop.workspace == layout);
+    info.borrow_mut().minimized = Some(true);
+    assert_eq!(frame(&mut studio, 1.3, true), Duration::MAX);
+    info.borrow_mut().minimized = Some(false);
+    assert_eq!(frame(&mut studio, 1.4, false), Duration::MAX);
+    info.borrow_mut().events.push(ViewportEvent::Close);
+    frame(&mut studio, 1.5, false);
+    assert!(studio.desktop.workspace.windows.is_empty());
+}
+
 #[test]
 fn transient_or_missing_native_bounds_preserve_the_normal_frame() {
     let mut windows = Windows::default();

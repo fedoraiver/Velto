@@ -127,7 +127,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let private = args.next().as_deref() == Some("--editor-bindings");
-    eframe::run_native(
+    detached::run_native(
         "Velto",
         options,
         Box::new(move |cc| {
@@ -653,6 +653,9 @@ impl Studio {
         self.dock.overlay(ui, &t);
         let main_hints = std::mem::take(&mut self.extensions.hints);
         self.detached.retain(&self.desktop.workspace.windows);
+        // Immediate children paint with the main window. When it is throttled,
+        // one visible child can drive the refresh for the whole studio.
+        let mut needs_timer = ui.input(|i| i.viewport().visible() == Some(false));
         for window in self.desktop.workspace.windows.clone() {
             let p = window.panel;
             let window_theme = self.desktop.theme.for_panel(p);
@@ -798,9 +801,15 @@ impl Studio {
                         cursor::finish(child.ctx(), &self.desktop.theme.cursor);
                     }
                     self.stamp_pending(child.ctx(), &window);
-                    child.ctx().request_repaint_after(Duration::from_millis(
-                        if self.state.playing { 20 } else { 80 },
-                    ));
+                    if needs_timer
+                        && class == ViewportClass::Immediate
+                        && child.input(|i| i.viewport().visible() != Some(false))
+                    {
+                        needs_timer = false;
+                        child.ctx().request_repaint_after(Duration::from_millis(
+                            if self.state.playing { 20 } else { 80 },
+                        ));
+                    }
                 });
             if let Some((pos, released)) = dock_drop {
                 self.dock.drop_at(ui, &t, p, pos, released, false);
