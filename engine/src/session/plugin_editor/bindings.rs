@@ -4,12 +4,12 @@ use super::Session;
 use crate::{
     api::Command,
     model::keyboard::editor::{self, DesktopReply, History, Query, Shortcut},
-    plugins::host::{Hosts, Key},
+    plugins::host::{EditorDesktop, Hosts, Key},
 };
 use std::{
     io,
     process::{Child, ChildStdin, ChildStdout, Command as Process, Stdio},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, TryLockError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -74,7 +74,84 @@ fn managed_desktop_command_uses_the_private_pipe_without_manager_credentials() {
     );
 }
 
+#[test]
+fn placement_needs_the_verified_gui_socket_and_a_live_desktop_child() {
+    use serde_json::{Value, json};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty.velto");
+    std::fs::write(
+        &path,
+        "velto 1\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 1\nfinish\n",
+    )
+    .unwrap();
+    let mut session = Session::open(path, dir.path().join("settings.json"));
+    let revision = session.doc.revision;
+    let request = json!({"op":"place_plugin_editor","instance":"fx","generation":7,
+        "revision":revision,"surface":null});
+    let command = || serde_json::from_value::<Command>(request.clone()).unwrap();
+    for key in ["hwnd", "pid", "desktop_pid", "trusted_desktop", "parent"] {
+        let mut bad = request.clone();
+        bad[key] = json!(1);
+        assert!(serde_json::from_value::<Command>(bad).is_err());
+    }
+    let replies = session.simulated_desktop();
+    replies.send(Ok(DesktopReply::Connected(41))).unwrap();
+    session.poll_editor_bindings();
+    assert!(session.desktop_plugin_request(&command(), "gui", Some(41)));
+    for (source, challenge) in [
+        ("gui", None),
+        ("gui", Some(42)),
+        ("cli", Some(41)),
+        ("mcp", Some(41)),
+        ("client", Some(41)),
+    ] {
+        assert!(!session.desktop_plugin_request(&command(), source, challenge));
+    }
+    // A simulated pipe has no OS child. Even the matching socket must fail.
+    let reply: Value =
+        serde_json::from_str(&session.dispatch_socket(1, command(), "gui", Some(41))).unwrap();
+    assert_eq!(reply["code"], "denied");
+    assert!(session.editor_desktop().unwrap().is_none());
+    assert!(!session.hosts.has_editor_surfaces());
+    assert_eq!(session.doc.revision, revision);
+    assert!(session.undo.is_empty() && session.redo.is_empty());
+    replies.send(Err(())).unwrap();
+    session.poll_editor_bindings();
+    assert!(!session.desktop_plugin_request(&command(), "gui", Some(41)));
+}
+
 impl Session {
+    // The pipe identifies the socket. Only the engine's retained child handle
+    // identifies the process. Never infer either identity from request fields.
+    pub(super) fn editor_desktop(&self) -> super::Outcome<Option<EditorDesktop>> {
+        let Some(connection) = self.desktop_connection else {
+            return Ok(None);
+        };
+        if self
+            .editors
+            .desktop
+            .as_ref()
+            .and_then(|pipe| pipe.challenge)
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let Some(process) = self.editors.desktop_process.upgrade() else {
+            return Ok(None);
+        };
+        let mut child = match process.try_lock() {
+            Ok(child) => child,
+            Err(TryLockError::WouldBlock) => {
+                return Err(("busy", "Desktop verification in progress.".into()));
+            }
+            Err(TryLockError::Poisoned(_)) => return Ok(None),
+        };
+        Ok(matches!(child.try_wait(), Ok(None)).then(|| EditorDesktop {
+            connection,
+            pid: child.id(),
+        }))
+    }
+
     pub(in crate::session) fn desktop_matches(&self, challenge: u128) -> bool {
         self.editors
             .desktop
@@ -244,6 +321,17 @@ impl Session {
     }
 
     pub(in crate::session) fn poll_editor_bindings(&mut self) {
+        self.poll_desktop_replies();
+        // Poll even after a disconnect so a hidden editor can be detached.
+        // A transient child lock contention just defers the handoff.
+        if self.hosts.has_editor_surfaces()
+            && let Ok(desktop) = self.editor_desktop()
+        {
+            self.hosts.poll_editor_surfaces(desktop, self.doc.revision);
+        }
+    }
+
+    fn poll_desktop_replies(&mut self) {
         self.editors
             .approved
             .retain(|t| self.hosts.editor_info(&t.instance, t.generation).is_some());

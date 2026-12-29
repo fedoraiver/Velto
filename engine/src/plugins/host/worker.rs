@@ -5,6 +5,10 @@ use super::{Bindings, Info, PluginFormat};
 use super::{CaptureResult, Checkpoint, Device, Gesture, SaveMode};
 use crate::plugin_state::{Snapshot, StateRef};
 
+#[cfg(test)]
+#[path = "worker/surface.rs"]
+mod surface;
+
 /// Control-thread state only. No plugin bytes or resource paths enter a Block.
 pub(super) struct Binding {
     instance: String,
@@ -235,6 +239,7 @@ pub(super) struct Rack(Vec<Fixture>);
 #[cfg(test)]
 struct Fixture {
     info: Info,
+    placement: Option<(u32, velto_protocol::editor_surface::EditorSurface)>,
     live: Snapshot,
     pending: bool,
     bad_restore: bool,
@@ -263,6 +268,7 @@ impl Rack {
                 .into_iter()
                 .zip(devices)
                 .map(|(state, device)| Fixture {
+                    placement: None,
                     info: Info {
                         editor_supported: !offline
                             && match device.format {
@@ -355,6 +361,7 @@ impl Rack {
                 status.editor_open = true;
             }
             "close" | "dismiss" => {
+                f.placement = None;
                 status.editor_open = false;
                 status.editor_focused = false;
             }
@@ -393,6 +400,29 @@ impl Rack {
             _ => return false,
         }
         true
+    }
+    pub(super) fn place_editor(
+        &mut self,
+        index: usize,
+        desktop_pid: u32,
+        surface: Option<velto_protocol::editor_surface::EditorSurface>,
+    ) -> Result<(), String> {
+        let fixture = self.0.get_mut(index).ok_or("Unknown fixture editor")?;
+        if !fixture.info.editor_open
+            || !fixture.info.editor_supported
+            || desktop_pid == 0
+            || surface.is_some_and(|s| !s.is_valid())
+        {
+            return Err("Invalid fixture editor placement".into());
+        }
+        fixture.placement = surface.map(|s| (desktop_pid, s));
+        Ok(())
+    }
+    pub(super) fn fixture_placement(
+        &self,
+        index: usize,
+    ) -> Option<(u32, velto_protocol::editor_surface::EditorSurface)> {
+        self.0[index].placement
     }
     pub(super) fn pump(&self) {}
     fn window_value(

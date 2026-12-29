@@ -2,7 +2,9 @@
 //! The bounded reply deadline covers writes as well as reads.
 use super::{
     AutoSave, Bindings, CaptureResult, Checkpoint, Device, Gesture, Info, PluginFormat, SaveMode,
-    shared::Mapping, worker::Binding,
+    placement::{Slot, Update},
+    shared::Mapping,
+    worker::Binding,
 };
 use crate::plugin_state::{Snapshot, StateRef, resources::Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -15,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u32 = 11;
+const VERSION: u32 = 12;
 const LIMIT: usize = 1024 * 1024;
 // Module initialization and construction of the native view can each start
 // an entire sampler. Keep the normal control deadline for a responsive rack.
@@ -54,6 +56,7 @@ enum Call {
         index: usize,
         action: String,
     },
+    PlaceEditors(Vec<Update>),
     Restore {
         index: usize,
         instance: String,
@@ -69,6 +72,8 @@ enum Call {
 
 #[derive(Serialize, Deserialize)]
 struct Response {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    placement_failures: Vec<usize>,
     mapped: Option<Result<Vec<(u32, f64)>, String>>,
     infos: Vec<Info>,
     accepted: bool,
@@ -76,6 +81,40 @@ struct Response {
 }
 type Reply = Result<Response, String>;
 type Wire = (Token, Reply);
+
+fn valid_placements(updates: &[Update], count: usize) -> bool {
+    !updates.is_empty()
+        && updates.len() <= count
+        && updates.windows(2).all(|pair| pair[0].index < pair[1].index)
+        && updates.iter().all(|update| {
+            update.index < count
+                && update.desktop_pid != 0
+                && update.surface.is_none_or(|surface| surface.is_valid())
+        })
+}
+
+fn apply_placements(
+    rack: &mut super::worker::Rack,
+    updates: Vec<Update>,
+    count: usize,
+    offline: bool,
+) -> io::Result<Vec<usize>> {
+    if offline || !valid_placements(&updates, count) {
+        return Err(io::Error::other("Invalid plugin editor placement"));
+    }
+    // Only the window thread touches native views. Position changes never
+    // take the processor gate or stage state. A refusal affects one view.
+    let mut failures = Vec::new();
+    for update in updates {
+        if rack
+            .place_editor(update.index, update.desktop_pid, update.surface)
+            .is_err()
+        {
+            failures.push(update.index);
+        }
+    }
+    Ok(failures)
+}
 
 fn check_transport(version: u32, mapping_bytes: u32) -> Result<(), String> {
     if version != VERSION || mapping_bytes != Mapping::BYTES {
@@ -264,6 +303,7 @@ pub(super) struct Worker {
     pub(super) infos: Vec<Info>,
     pub(super) gesture: Option<Gesture>,
     pub(super) approved_views: Vec<bool>,
+    pub(super) placements: Vec<Slot>,
     pub(super) auto_save: Vec<AutoSave>,
     pub(super) bindings: Option<Bindings>,
     devices: Vec<Device>,
@@ -330,6 +370,7 @@ impl Worker {
             infos: vec![],
             gesture: None,
             approved_views: vec![false; devices.len()],
+            placements: vec![Slot::default(); devices.len()],
             auto_save: (0..devices.len()).map(|_| AutoSave::default()).collect(),
             bindings: None,
             devices: devices.to_vec(),
@@ -392,11 +433,25 @@ impl Worker {
             return Err("Expired or stale plugin reply".into());
         }
         let Response {
+            placement_failures,
             mapped,
             mut infos,
             accepted,
             gesture,
         } = result?;
+        let placing = self.placements.iter().any(|slot| slot.in_flight);
+        if (placing && (!accepted || gesture.is_some()))
+            || placement_failures.len() > self.placements.len()
+            || !placement_failures.is_sorted_by(|a, b| a < b)
+            || placement_failures.iter().any(|&index| {
+                !self
+                    .placements
+                    .get(index)
+                    .is_some_and(|slot| slot.in_flight)
+            })
+        {
+            return Err("Unexpected plugin editor placement reply".into());
+        }
         for (info, device) in infos.iter().zip(&self.devices) {
             info.check_layout(device)?;
         }
@@ -476,8 +531,9 @@ impl Worker {
             }
             self.gesture = Some(g);
         }
-        for (approved, info) in self.approved_views.iter_mut().zip(&infos) {
+        for (index, (approved, info)) in self.approved_views.iter_mut().zip(&infos).enumerate() {
             *approved &= info.editor_open;
+            self.placements[index].finish(*approved, placement_failures.contains(&index));
         }
         for (index, (old, new)) in self.infos.iter_mut().zip(&mut infos).enumerate() {
             self.auto_save[index].observe(old, new);
@@ -492,7 +548,10 @@ impl Worker {
         self.infos = infos;
         self.token.seq += 1;
         self.deadline = None;
-        self.next = Instant::now() + PING;
+        // A stream of moves must never postpone gesture or shortcut polling.
+        if !placing {
+            self.next = Instant::now() + PING;
+        }
         Ok(accepted)
     }
 
@@ -640,6 +699,16 @@ impl Worker {
 
     pub(super) fn can_open(&self) -> bool {
         self.deadline.is_none() && self.gesture.is_none()
+    }
+
+    pub(super) fn can_place_editors(&self) -> bool {
+        // poll() may just have consumed a response. Keep the next turn free
+        // for an overdue heartbeat even if more geometry is already queued.
+        !self.offline && self.can_open() && Instant::now() < self.next
+    }
+
+    pub(super) fn place_editors(&mut self, updates: Vec<Update>) -> Result<(), String> {
+        self.send(Call::PlaceEditors(updates), DEADLINE)
     }
 
     pub(super) fn begin_open(&mut self, index: usize) -> Result<(), String> {
@@ -893,6 +962,7 @@ fn serve() -> io::Result<()> {
         }
         let result = (|| {
             let mut accepted = true;
+            let mut placement_failures = Vec::new();
             let mut observe = false;
             let mut capture: Option<(usize, SaveMode)> = None;
             let mut mapping: Option<super::mapped::Request> = None;
@@ -942,6 +1012,7 @@ fn serve() -> io::Result<()> {
                         }
                     }
                     Ok(Response {
+                        placement_failures: std::mem::take(&mut placement_failures),
                         mapped,
                         infos,
                         accepted,
@@ -983,7 +1054,7 @@ fn serve() -> io::Result<()> {
                 if request != token {
                     return Err(io::Error::other("Invalid plugin control sequence"));
                 }
-                observe = !offline && !matches!(call, Call::Restore { .. });
+                observe = !offline && !matches!(call, Call::Restore { .. } | Call::PlaceEditors(_));
                 accepted = match call {
                     Call::Mapped(request) => {
                         if offline
@@ -1021,6 +1092,11 @@ fn serve() -> io::Result<()> {
                         true
                     }
                     Call::Editor { index, action } => !offline && rack.editor(index, &action),
+                    Call::PlaceEditors(updates) => {
+                        placement_failures =
+                            apply_placements(&mut rack, updates, devices.len(), offline)?;
+                        true
+                    }
                     Call::Restore {
                         index,
                         instance,

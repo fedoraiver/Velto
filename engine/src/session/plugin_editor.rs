@@ -5,10 +5,11 @@ use crate::model::plugins::PluginFormat;
 use crate::{
     api::PluginEditorAction,
     i18n::Lang,
-    plugins::host::{LocalDecision, SaveMode},
+    plugins::host::{EditorPlacement, LocalDecision, SaveMode},
 };
 use serde_json::{Value, json};
 use std::thread;
+use velto_protocol::editor_surface::EditorSurface;
 #[path = "plugin_editor/bindings.rs"]
 mod bindings;
 
@@ -228,6 +229,38 @@ impl Editors {
 }
 
 impl Session {
+    pub(super) fn place_plugin_editor(
+        &mut self,
+        revision: u64,
+        instance: &str,
+        generation: u64,
+        surface: Option<EditorSurface>,
+    ) -> Outcome<Value> {
+        if !self.trusted_desktop() || self.connection != self.desktop_connection {
+            return Err(denied());
+        }
+        let desktop = self.editor_desktop()?.ok_or_else(denied)?;
+        self.check(revision)?;
+        if self.doc.error.is_some() && surface.is_some_and(|s| s.visible) {
+            return Err(invalid("Fix the source before placing a plugin editor."));
+        }
+        let project = self.doc.project.as_ref().ok_or_else(denied)?;
+        self.hosts
+            .place_editor(
+                project,
+                &self.plugins.index,
+                instance,
+                generation,
+                EditorPlacement {
+                    desktop,
+                    revision,
+                    surface,
+                },
+            )
+            .map_err(invalid)?;
+        Ok(json!({"revision":revision,"instance":instance,"generation":generation,"pending":true}))
+    }
+
     fn editor_target(
         &self,
         revision: u64,
@@ -435,6 +468,7 @@ impl Session {
                     .filter(|(who, _)| *who == t)
                     .map(|(_, e)| e);
                 views.insert(id.into(),json!({"generation":generation,"editor_open":open,
+                    "placement_error":self.hosts.placement_error(id, generation),
                     "editor_focused":row["editor_focused"] == true,"text_input":row["text_input"] != false,
                     "can_auto_save":row["can_auto_save"],"auto_save":row["auto_save"],"auto_save_error":row["auto_save_error"],
                     "auto_save_pending":self.editors.pending(&t) && self.editors.pending.as_ref().is_some_and(|p|p.action == PluginEditorAction::EnableAutoSave),

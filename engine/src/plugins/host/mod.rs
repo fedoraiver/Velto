@@ -19,6 +19,8 @@ mod buses;
 mod mapped;
 pub(crate) use mapped::{MappingTarget, WindowField, same_normalized};
 pub(crate) mod offline;
+mod placement;
+pub(crate) use placement::{EditorDesktop, EditorPlacement};
 mod plan;
 mod recovery;
 use buses::Buses;
@@ -51,6 +53,7 @@ mod ipc {
         pub(super) opening: Option<usize>,
         pub(super) bindings: Option<Bindings>,
         pub(super) approved_views: Vec<bool>,
+        pub(super) placements: Vec<placement::Slot>,
         pub(super) auto_save: Vec<AutoSave>,
     }
     impl Worker {
@@ -73,10 +76,16 @@ mod ipc {
         pub(super) fn can_open(&self) -> bool {
             false
         }
+        pub(super) fn can_place_editors(&self) -> bool {
+            false
+        }
         pub(super) fn begin_open(&mut self, _: usize) -> Result<(), String> {
             Err(UNAVAILABLE.into())
         }
         pub(super) fn editor(&mut self, _: usize, _: &str) -> Result<bool, String> {
+            Err(UNAVAILABLE.into())
+        }
+        pub(super) fn place_editors(&mut self, _: Vec<placement::Update>) -> Result<(), String> {
             Err(UNAVAILABLE.into())
         }
         pub(super) fn ready_to_capture(&mut self) -> Result<bool, String> {

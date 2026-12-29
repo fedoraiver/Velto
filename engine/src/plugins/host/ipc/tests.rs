@@ -17,6 +17,84 @@ fn device(id: &str) -> Device {
     }
 }
 
+#[test]
+fn placement_batch_checks_all_targets_before_touching_a_fixture_window() {
+    use super::super::worker::Rack;
+    use velto_protocol::editor_surface::EditorSurface;
+    let mut rack = Rack::new(
+        &[device("fx"), device("other")],
+        vec![None, None],
+        48000,
+        false,
+    )
+    .unwrap();
+    assert!(rack.editor(0, "open"));
+    assert!(rack.editor(0, "focus"));
+    let area = EditorSurface {
+        x: 10,
+        y: 20,
+        width: 300,
+        height: 200,
+        visible: true,
+        scale: 1.0,
+    };
+    let update = |index| Update {
+        index,
+        desktop_pid: 42,
+        surface: Some(area),
+    };
+    for invalid in [
+        update(0),
+        update(2),
+        Update {
+            desktop_pid: 0,
+            ..update(1)
+        },
+        Update {
+            surface: Some(EditorSurface { width: 0, ..area }),
+            ..update(1)
+        },
+    ] {
+        assert!(apply_placements(&mut rack, vec![update(0), invalid], 2, false).is_err());
+        assert_eq!(rack.fixture_placement(0), None);
+    }
+    assert!(apply_placements(&mut rack, vec![update(0)], 2, true).is_err());
+    assert_eq!(rack.fixture_placement(0), None);
+
+    // The second view was dismissed. It cannot prevent the first view moving.
+    assert!(rack.editor(1, "open"));
+    assert!(rack.editor(1, "dismiss"));
+    let mut wire = Vec::new();
+    write_frame(&mut wire, &Call::PlaceEditors(vec![update(0), update(1)])).unwrap();
+    let Call::PlaceEditors(batch) = read_frame(&mut wire.as_slice()).unwrap() else {
+        panic!()
+    };
+    assert_eq!(apply_placements(&mut rack, batch, 2, false).unwrap(), [1]);
+    assert_eq!(rack.fixture_placement(0), Some((42, area)));
+    assert_eq!(rack.fixture_placement(1), None);
+    for surface in [
+        Some(EditorSurface {
+            visible: false,
+            ..area
+        }),
+        None,
+    ] {
+        let change = Update {
+            surface,
+            ..update(0)
+        };
+        assert!(
+            apply_placements(&mut rack, vec![change], 2, false)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(rack.fixture_placement(0), surface.map(|s| (42, s)));
+        let infos = rack.inspect().unwrap();
+        assert!(infos[0].editor_open && infos[0].editor_focused);
+        assert!(!infos[1].editor_open);
+    }
+}
+
 fn start() -> (tempfile::TempDir, Worker) {
     let dir = tempfile::tempdir().unwrap();
     let worker = start_beside(&dir.path().join("silent.velto"));
@@ -151,6 +229,7 @@ fn changed_bus_counts_are_rejected_after_start() {
             .accept((
                 worker.token.clone(),
                 Ok(Response {
+                    placement_failures: vec![],
                     mapped: None,
                     infos,
                     accepted: true,
@@ -249,6 +328,7 @@ fn worker_exit_and_stale_generation_cannot_complete_an_idle_call() {
     };
     worker.send(Call::Exit, DEADLINE).unwrap();
     let reply = Ok(Response {
+        placement_failures: vec![],
         mapped: None,
         infos: vec![Info::default()],
         accepted: true,
@@ -324,6 +404,7 @@ fn check_view_approval(format: PluginFormat, class_id: &str) {
     stray.editor_focused = true;
     for invalid in [opened, injected, changed, stray] {
         let reply = Ok(Response {
+            placement_failures: vec![],
             mapped: None,
             infos: vec![invalid],
             accepted: true,
@@ -353,6 +434,7 @@ fn clap_rejects_foreign_checkpoints_editors_and_extra_ports() {
     worker.send(Call::Idle(None), DEADLINE).unwrap();
     for invalid in [wrong, editor, info] {
         let reply = Ok(Response {
+            placement_failures: vec![],
             mapped: None,
             infos: vec![invalid],
             accepted: true,
@@ -392,6 +474,7 @@ fn worker_metadata_cannot_approve_a_state_edit() {
         controller: None,
     };
     let reply = Ok(Response {
+        placement_failures: vec![],
         mapped: None,
         infos: worker.infos.clone(),
         accepted: true,
