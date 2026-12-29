@@ -1,0 +1,12 @@
+/floating-panels-keep-their-old-title-bar-position-after-layout-restore:
+  en: 2bb007ea97a00e35
+  zh: d84999d987786a6a
+/floating-panels-keep-their-old-title-bar-position-after-layout-restore/symptoms-and-reproduction:
+  en: 2439aebcdceae07f
+  zh: 076f7aff198e24e7
+/floating-panels-keep-their-old-title-bar-position-after-layout-restore/cause-and-fix:
+  en: 1d0a565bb905b30e
+  zh: 4810e41278c16556
+/floating-panels-keep-their-old-title-bar-position-after-layout-restore/checks-and-limits:
+  en: f7a67a06d71e330e
+  zh: c722e87f2ff5209c

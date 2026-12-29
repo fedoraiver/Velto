@@ -1,0 +1,12 @@
+/a-failed-close-or-detach-leaves-an-editor-without-its-wrapper-tab:
+  en: ee4a5d1174a2fa38
+  zh: 997e89e2e54a8d6e
+/a-failed-close-or-detach-leaves-an-editor-without-its-wrapper-tab/symptoms-and-reproduction:
+  en: 181280adba2f7125
+  zh: c66b70f6813243d3
+/a-failed-close-or-detach-leaves-an-editor-without-its-wrapper-tab/cause-and-fix:
+  en: bb045080518d9636
+  zh: 8174ced457a88a12
+/a-failed-close-or-detach-leaves-an-editor-without-its-wrapper-tab/checks-and-limits:
+  en: 428af74bb0231c22
+  zh: 5abc9677ad528463

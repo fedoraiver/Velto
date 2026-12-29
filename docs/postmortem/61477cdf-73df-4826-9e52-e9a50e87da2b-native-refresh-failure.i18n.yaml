@@ -1,0 +1,12 @@
+/native-editor-placement-fails-silently-between-requests:
+  en: c4eadead5b21f76e
+  zh: d5734a88adb3cf5b
+/native-editor-placement-fails-silently-between-requests/symptoms-and-reproduction:
+  en: b95ab7a6f530b23a
+  zh: b7e691306725013d
+/native-editor-placement-fails-silently-between-requests/cause-and-fix:
+  en: 42690e2ae67fe82a
+  zh: 7f268a9db0b667f2
+/native-editor-placement-fails-silently-between-requests/checks-and-limits:
+  en: 8d7196b2faae068b
+  zh: b521ee2d1ef6fa67
