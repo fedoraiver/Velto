@@ -3,8 +3,10 @@
 mod clap;
 mod discovery;
 pub(crate) mod host;
+mod vst2_exports;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows;
+pub(crate) use windows::default_search_paths;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) use windows::probe_child;
 #[cfg(not(all(windows, target_arch = "x86_64")))]
@@ -13,7 +15,7 @@ mod windows {
     pub(super) fn confirm(_: Lang, _: Option<&PluginModule>) -> bool {
         false
     }
-    pub(super) fn default_roots() -> Vec<Root> {
+    pub(crate) fn default_search_paths() -> Vec<Root> {
         Vec::new()
     }
     pub(super) fn probe(_: &Path, _: &str) -> Result<Scan, String> {
@@ -112,7 +114,7 @@ fn install(module: &mut PluginModule, scan: Result<Scan, String>, source: Plugin
     match scan {
         Ok(scan) => {
             module.classes = scan.classes;
-            if module.format == PluginFormat::Vst3 {
+            if matches!(module.format, PluginFormat::Vst3 | PluginFormat::Vst2) {
                 for c in &mut module.classes {
                     c.cid.make_ascii_uppercase();
                 }
@@ -168,7 +170,13 @@ impl Manager {
         }
         let mut status = "missing";
         for m in &self.catalog.modules {
-            if m.error.is_none() && m.format == format && m.classes.iter().any(|c| c.cid == cid) {
+            if m.error.is_none()
+                && m.format == format
+                && m.classes.iter().any(|c| match format {
+                    PluginFormat::Vst2 | PluginFormat::Vst3 => c.cid.eq_ignore_ascii_case(cid),
+                    PluginFormat::Clap => c.cid == cid,
+                })
+            {
                 if hash.is_some() && m.fingerprint.as_deref() == hash {
                     return "unauthorized";
                 }
@@ -239,7 +247,7 @@ impl Manager {
             request,
             requester,
             settings,
-            windows::default_roots,
+            default_search_paths,
             windows::confirm,
         )
     }
@@ -341,6 +349,9 @@ impl Manager {
                     } else {
                         let roots = if roots.is_empty() {
                             default_roots()
+                                .into_iter()
+                                .filter(|(path, _)| path.exists())
+                                .collect()
                         } else {
                             roots
                         };

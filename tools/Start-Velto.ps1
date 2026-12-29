@@ -10,7 +10,8 @@ param(
     [switch] $AllowAudioRecording,
     [string[]] $Vst3Dir = @(),
     [string[]] $ClapDir = @(),
-    [switch] $UseExisting
+    [switch] $UseExisting,
+    [string[]] $Vst2Dir = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -70,6 +71,7 @@ try {
     foreach ($scope in @(
         @{ Flag = '--vst3-dir'; Directories = $Vst3Dir }
         @{ Flag = '--clap-dir'; Directories = $ClapDir }
+        @{ Flag = '--vst2-dir'; Directories = $Vst2Dir }
     )) {
         foreach ($directory in $scope.Directories) {
             $location = Resolve-Path -LiteralPath $directory

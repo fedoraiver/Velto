@@ -38,7 +38,7 @@ fn package_binary(path: &Path) -> io::Result<PathBuf> {
         .is_some_and(|e| e.eq_ignore_ascii_case("vst3"))
     {
         return Err(io::Error::other(
-            "Expected a standalone Windows x64 CLAP file",
+            "Expected a standalone Windows x64 plug-in file",
         ));
     }
     let contents = path.join("Contents");
@@ -63,7 +63,12 @@ pub(super) fn open_binary(path: &Path) -> io::Result<(PathBuf, File, String)> {
     let mut file = options.open(&binary)?;
     let mut dos = [0; 64];
     let mut pe = [0; 26];
-    let invalid = || io::Error::other("Expected a Windows x64 plug-in DLL");
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Expected a Windows x64 plug-in DLL",
+        )
+    };
     file.read_exact(&mut dos).map_err(|_| invalid())?;
     if &dos[..2] != b"MZ" {
         return Err(invalid());
@@ -73,6 +78,12 @@ pub(super) fn open_binary(path: &Path) -> io::Result<(PathBuf, File, String)> {
     file.read_exact(&mut pe).map_err(|_| invalid())?;
     if &pe[..6] != b"PE\0\0\x64\x86" || pe[23] & 0x20 == 0 || pe[24..] != [0x0b, 2] {
         return Err(invalid());
+    }
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(PluginFormat::Vst2.extension()))
+    {
+        vst2_exports::check(&mut file, offset, &pe)?;
     }
     file.rewind()?;
     let mut hash = Sha256::new();
@@ -208,7 +219,7 @@ fn entry(path: &Path, format: PluginFormat) -> PluginModule {
     }
 }
 
-fn inspect(path: &Path, format: PluginFormat, cache: &Cache) -> PluginModule {
+fn inspect(path: &Path, format: PluginFormat, cache: &Cache) -> Option<PluginModule> {
     let mut module = entry(path, format);
     match open_binary(path) {
         Ok((binary, _, fingerprint)) => {
@@ -225,9 +236,20 @@ fn inspect(path: &Path, format: PluginFormat, cache: &Cache) -> PluginModule {
                 }
             }
         }
+        // VST2 folders often contain unrelated support DLLs. Keep them out of
+        // the catalog and never offer a native scan for a rejected image.
+        Err(e)
+            if format == PluginFormat::Vst2
+                && matches!(
+                    e.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+                ) =>
+        {
+            return None;
+        }
         Err(e) => module.error = Some(format!("Cannot inspect x64 module: {e}")),
     }
-    module
+    Some(module)
 }
 
 pub(super) fn discover(roots: &[Root], cache: &Cache) -> PluginCatalog {
@@ -267,8 +289,13 @@ pub(super) fn discover(roots: &[Root], cache: &Cache) -> PluginCatalog {
             continue;
         }
         let ext = path.extension().unwrap_or_default();
-        if ext.eq_ignore_ascii_case(format.key()) {
-            let module = inspect(&path, format, cache);
+        if ext.eq_ignore_ascii_case(format.extension()) {
+            if format == PluginFormat::Vst2 && !meta.is_file() {
+                continue;
+            }
+            let Some(module) = inspect(&path, format, cache) else {
+                continue;
+            };
             if module.classes.len() > class_budget {
                 result.error = Some("Plug-in catalog class limit reached".into());
                 break;

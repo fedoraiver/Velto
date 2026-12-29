@@ -213,7 +213,7 @@ fn run() -> Result<(), String> {
     let mut adapter_plans = Vec::new();
     let mut host_adapters = Vec::new();
     let mut midi_ports = vec![];
-    const USAGE: &str = "velto-engine <project.velto> [--desktop] [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--media-dir directory]... [--vst3-dir directory]... [--clap-dir directory]... [--adapter-host store match.json sha256]... [--adapter-access store match.json sha256]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256 [--adapter-editor instance]]...\nvelto-engine --list-midi-ports\nvelto-engine --build-info";
+    const USAGE: &str = "velto-engine <project.velto> [--desktop] [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--media-dir directory]... [--vst3-dir directory]... [--clap-dir directory]... [--vst2-dir directory]... [--adapter-host store match.json sha256]... [--adapter-access store match.json sha256]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256 [--adapter-editor instance]]...\nvelto-engine --list-midi-ports\nvelto-engine --build-info";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -265,12 +265,12 @@ fn run() -> Result<(), String> {
             }
             "--allow-midi" => midi_ports.push(args.next().ok_or(USAGE)?),
             "--media-dir" => media_dirs.push(PathBuf::from(args.next().ok_or(USAGE)?)),
-            "--vst3-dir" | "--clap-dir" => {
+            "--vst3-dir" | "--clap-dir" | "--vst2-dir" => {
                 use model::plugins::PluginFormat;
-                let format = if arg == "--clap-dir" {
-                    PluginFormat::Clap
-                } else {
-                    PluginFormat::Vst3
+                let format = match arg.as_str() {
+                    "--vst2-dir" => PluginFormat::Vst2,
+                    "--clap-dir" => PluginFormat::Clap,
+                    _ => PluginFormat::Vst3,
                 };
                 plugin_dirs.push((
                     std::path::absolute(args.next().ok_or(USAGE)?).map_err(|e| e.to_string())?,

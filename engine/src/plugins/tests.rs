@@ -17,6 +17,173 @@ fn stub(path: &Path) {
     fs::write(path, bytes).unwrap();
 }
 
+// File bytes only. The export tables and the target live in separate
+// sections with distinct raw offsets and RVAs. There is no runnable code.
+fn vst2_image(name: &[u8]) -> Vec<u8> {
+    let mut image = vec![0u8; 0x600];
+    image[..2].copy_from_slice(b"MZ");
+    image[0x3c] = 0x80;
+    image[0x80..0x86].copy_from_slice(b"PE\0\0\x64\x86");
+    image[0x86] = 2;
+    image[0x94] = 240;
+    image[0x96..0x9a].copy_from_slice(&[2, 0x20, 11, 2]);
+    let mut put = |offset: usize, value: u32| {
+        image[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    put(0x98 + 108, 16);
+    put(0x98 + 112, 0x2000);
+    put(0x98 + 116, 0x100);
+    for (section, rva, raw) in [(0x188, 0x1000, 0x200), (0x1b0, 0x2000, 0x400)] {
+        put(section + 8, 0x200);
+        put(section + 12, rva);
+        put(section + 16, 0x200);
+        put(section + 20, raw);
+    }
+    put(0x188 + 36, 0x6000_0020);
+    put(0x414, 2);
+    put(0x418, 1);
+    put(0x41c, 0x2040);
+    put(0x420, 0x2050);
+    put(0x424, 0x2060);
+    put(0x444, 0x1010);
+    put(0x450, 0x2080);
+    put(0x460, 1);
+    image[0x480..0x480 + name.len()].copy_from_slice(name);
+    image
+}
+
+#[test]
+fn vst2_discovery_requires_an_exact_direct_x64_code_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Synthetic.dll");
+    let accepts = |image: &[u8]| {
+        fs::write(&path, image).unwrap();
+        discovery::open_binary(&path).is_ok()
+    };
+    let image = vst2_image(b"VSTPluginMain");
+    assert!(accepts(&image));
+    assert!(accepts(&vst2_image(b"main")));
+    for name in [
+        b"VSTPluginMain2".as_slice(),
+        b"Main",
+        b"mainX",
+        b"GetPluginFactory",
+    ] {
+        assert!(!accepts(&vst2_image(name)));
+    }
+    for (offset, value) in [
+        (0x84, 0x0002_014cu32),    // x86
+        (0x84, 0x0002_aa64),       // ARM64
+        (0x96, 0x020b_0002),       // not a DLL
+        (0x98, 0x10b),             // PE32
+        (0x98 + 108, 0),           // no export directory
+        (0x98 + 116, u32::MAX),    // export range wraps
+        (0x188 + 36, 0x4000_0040), // data section
+        (0x418, u32::MAX),         // excessive name count
+        (0x420, 0x21ff),           // name pointer straddles end of section
+        (0x444, 0),                // missing target
+        (0x444, 0x2080),           // forwarder
+        (0x444, 0x1200),           // past the section
+        (0x450, 0x1000),           // name is present but unreferenced
+        (0x460, 2),                // invalid ordinal
+    ] {
+        let mut bad = image.clone();
+        bad[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        assert!(!accepts(&bad), "offset {offset:x}, value {value:x}");
+    }
+    for size in [0, 64, 0x90, 0x180, 0x440, 0x480, 0x48d] {
+        assert!(!accepts(&image[..size]));
+    }
+
+    let mut both = image;
+    both[0x418] = 2;
+    both[0x454..0x458].copy_from_slice(&0x20a0u32.to_le_bytes());
+    both[0x4a0..0x4a4].copy_from_slice(b"main");
+    both[0x440..0x444].copy_from_slice(&0x1000u32.to_le_bytes());
+    assert!(accepts(&both));
+    both[0x444..0x448].copy_from_slice(&0x20c0u32.to_le_bytes());
+    assert!(!accepts(&both));
+}
+
+#[test]
+fn vst2_roots_filter_support_dlls_and_cache_only_the_verified_module() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("shared");
+    let nested = root.join("nested");
+    let path = nested.join("Mock.DLL");
+    let cache = Cache(dir.path().join("cache"));
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(&path, vst2_image(b"main")).unwrap();
+    fs::write(root.join("Support.dll"), vst2_image(b"helper")).unwrap();
+    fs::write(root.join("Other.vst2"), vst2_image(b"main")).unwrap();
+    stub(&root.join("Truncated.dll"));
+    stub(&root.join("Other.clap"));
+    let contents = package(&root, "Bundle.vst3");
+    fs::write(contents.join("Internal.dll"), vst2_image(b"main")).unwrap();
+    let roots = [
+        (root.clone(), PluginFormat::Vst2),
+        (nested, PluginFormat::Vst2),
+    ];
+    let read = || discovery::discover(&roots, &cache);
+    let mut catalog = read();
+    assert_eq!(catalog.modules.len(), 1);
+    let module = &mut catalog.modules[0];
+    assert_eq!(module.format, PluginFormat::Vst2);
+    assert!(module.path.ends_with("Mock.DLL"));
+    assert!(module.classes.is_empty() && module.error.is_none());
+    let id = module.id.clone();
+    let hash = module.fingerprint.clone().unwrap();
+    scan_one(module, &cache, hash.clone(), |_, _| {
+        Ok(Scan {
+            classes: vec![PluginClass {
+                role: Default::default(),
+                plugin_id: String::new(),
+                cid: "fabcd012".into(),
+                name: "Synthetic".into(),
+                vendor: "Fixture".into(),
+            }],
+            discardable: false,
+        })
+    })
+    .unwrap();
+    assert_eq!(module.classes[0].cid, "FABCD012");
+    let manager = Manager {
+        catalog: read(),
+        ..Default::default()
+    };
+    let entry = &manager.list()["modules"][0];
+    assert_eq!(entry["source"], "cache");
+    assert_eq!(entry["classes"][0]["plugin_id"], "vst2_FABCD012");
+    assert!(!manager.matches_processor(&id, &hash, "FABCD012"));
+    assert_eq!(
+        manager.processor_status(PluginFormat::Vst2, "fabcd012", Some(&hash)),
+        "unauthorized"
+    );
+    assert_eq!(
+        manager.processor_status(PluginFormat::Vst2, "FABCD012", Some("changed")),
+        "fingerprint_mismatch"
+    );
+    let others = discovery::discover(
+        &[
+            (root.clone(), PluginFormat::Clap),
+            (root, PluginFormat::Vst3),
+        ],
+        &cache,
+    );
+    assert_eq!(others.modules.len(), 2);
+    assert!(
+        others
+            .modules
+            .iter()
+            .all(|m| m.format != PluginFormat::Vst2)
+    );
+    fs::write(&path, vst2_image(b"VSTPluginMain")).unwrap();
+    assert!(scan_one(module, &cache, hash, |_, _| panic!("Stale consent")).is_err());
+    assert_eq!(read().modules[0].source, PluginSource::File);
+    fs::write(&path, vst2_image(b"helper")).unwrap();
+    assert!(read().modules.is_empty());
+}
+
 fn package(root: &Path, name: &str) -> PathBuf {
     let contents = root.join(name).join("Contents");
     stub(&contents.join("x86_64-win").join(name));
@@ -158,6 +325,59 @@ fn finish(m: &mut Manager) {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn vst2_static_discovery_never_grants_a_native_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("VstPlugins");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("Mock.dll"), vst2_image(b"VSTPluginMain")).unwrap();
+    let settings = SettingsStore::open(dir.path().join("settings.json"));
+    let mut manager = Manager::default();
+    manager
+        .start_with(
+            None,
+            Desktop,
+            &settings,
+            move || {
+                vec![
+                    (root.join("missing"), PluginFormat::Vst2),
+                    (root, PluginFormat::Vst2),
+                ]
+            },
+            |_, _| panic!("Unexpected prompt"),
+        )
+        .unwrap();
+    finish(&mut manager);
+    assert_eq!(manager.catalog.modules.len(), 1);
+    let module = &manager.catalog.modules[0];
+    let request = Some((module.id.clone(), module.fingerprint.clone().unwrap()));
+    for client in ["mcp", "script", "client"] {
+        for operation in [None, request.clone()] {
+            assert_eq!(
+                manager
+                    .start(operation, Client(client), &settings)
+                    .unwrap_err()
+                    .0,
+                "denied"
+            );
+        }
+    }
+    manager
+        .start_with(request, Client("cli"), &settings, Vec::new, |_, module| {
+            assert_eq!(module.unwrap().format, PluginFormat::Vst2);
+            false
+        })
+        .unwrap();
+    finish(&mut manager);
+    assert_eq!(
+        manager.catalog.error.as_deref(),
+        Some("Local permission was not granted")
+    );
+    assert_eq!(manager.catalog.modules[0].source, PluginSource::File);
+    assert!(!manager.default_folders_approved);
 }
 
 #[test]
