@@ -125,7 +125,7 @@ fn ruler_actions_follow_the_embedded_window_even_with_piano_focus() {
                 Panel::Arrangement.viewport(),
                 ViewportBuilder::default().with_inner_size([860., 340.]),
                 |child, class| {
-                    assert_eq!(class, ViewportClass::EmbeddedWindow);
+                    assert!(class == ViewportClass::EmbeddedWindow);
                     let top = child.available_rect_before_wrap().top();
                     request = studio.panel(child, Panel::Arrangement, &doc, &mut action);
                     let scale = studio.canvas.curve_ruler.unwrap();
