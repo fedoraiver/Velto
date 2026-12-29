@@ -46,9 +46,9 @@
 - [引擎](../../engine/src/main.rs)绑定到 IPv4 本机回环地址，检查 `/v1` 路径并拒绝携带 `Origin` 请求头的连接。客户端标签用于标记事件来源。引擎没有逐客户端登录或只读角色，请只连接可信的本机客户端。Velto 自身不需要模型 API 密钥或数据库。
 - [设置模块](../../engine/src/settings.rs)在 Windows 上使用 `%APPDATA%\Velto\settings.json`，缺少该环境变量时从用户目录推导。其他平台使用绝对路径 `XDG_CONFIG_HOME` 或 `$HOME/.config`，再拼接 `velto/settings.json`。可用 `--settings` 指定路径。`get_settings` 返回实际的 `settings_file`。文件无效时沿用上次有效语言，并在 `settings_error` 中报告问题。
 - [用户动作](../automation.zh.md)来自本机通过 `--actions` 指定的清单。引擎核对脚本摘要、授权和执行条件。[Python 工作进程](../../engine/src/scripts.rs)接收按权限筛选的快照，返回编辑提案或待执行请求。这些检查约束 SDK 的使用。Python 仍以当前用户的操作系统权限运行。用户动作必须启用 `expose_to_mcp` 才能通过 MCP 调用。
-- 启动时要用 `--allow-midi` 逐个批准 [MIDI 端口](../midi-ports.zh.md)。监听[音频输入](../devices.zh.md)需要 `--allow-audio-input`，`--allow-audio-recording` 同时允许输入和录音。授权适用于该引擎的所有客户端。工程、模板、布局和已保存的设备偏好都不能授权。
+- 通过身份校验的桌面可按用户操作连接 [MIDI 端口](../midi-ports.zh.md)、准备[音频输入](../devices.zh.md)及开始录音。其他客户端仍需启动时显式授权。`--allow-midi` 共享指定端口，`--allow-audio-input` 共享输入监听，`--allow-audio-recording` 共享输入和录音。工程、模板、布局和保存的偏好都不能授权。
 - [录制 MIDI](../midi-recording.zh.md)时，同一次录制要使用同一条连接。录音时请使用直接准备该输入的连接。保存录音会生成独立的 WAV，并在一个撤销步骤中加入媒体引用和片段。撤销后 WAV 文件仍在。
-- Windows x64 上的 [VST3 和 CLAP 插件查找](../plugin-discovery.zh.md)可以读取元数据。每次扫描插件工厂都要在本机确认，子进程以当前用户权限运行原生代码。[离线适配器](../adapters.zh.md)模拟状态和参数变化。要运行处理器，需使用准确的模块指纹另行申请启动[宿主](../plugin-host.zh.md)。打开 VST3 原生编辑器或嵌入式 CLAP Win32 编辑器还需再次授权。其他 CLAP 设备使用通用参数编辑器。当 VST3 或 CLAP 实例报告 `can_save_state: true` 时，可选择**保存插件状态**，将状态提交到共享历史。
+- Windows x64 支持[查找 VST2、VST3 和 CLAP 插件](../plugin-discovery.zh.md)。工厂扫描在子进程中以用户权限运行原生代码。在通过身份校验的桌面直接扫描、启动[宿主](../plugin-host.zh.md)或打开受支持的编辑器时，Velto 不会另行弹窗确认。其他客户端沿用原有权限限制。工作进程核对模块身份。[离线适配器](../adapters.zh.md)模拟状态和参数变化。实例报告 `can_save_state: true` 时，点击**保存插件状态**可将状态提交到共享历史。
 
 ## 失败与恢复
 

@@ -26,7 +26,7 @@ Velto 是一个用 Rust 编写的 DAW 原型。一个 UTF-8 文本文件保存�
 
 在 Windows x64 上，在第二个终端用原参数重跑启动命令可重新打开已关闭的界面。若第一个终端用了局部变量，请换成实际路径。正在运行的引擎通过专用通道核对程序路径、Windows 登录会话、构建版本、当前工程、设置路径、动作清单和启动权限。已打开的匹配窗口会保留，引擎仍由原终端控制。无界面引擎、手动授予适配器权限的引擎、旧版本或无关服务无法复用。若核验失败，请先查看原终端再选择其他端口。避免同时在两个会话编辑同一文件。
 
-启动脚本支持以下选项。用 `-Project` 指定已有的 `.velto` 文件，`-Port` 指定空闲端口，`-Settings` 指定 `.json` 设置文件路径。相对路径从运行命令时所在的目录解析。用 `-Vst3Dir` 和 `-ClapDir` 可将[插件查找](plugin-discovery.zh.md)限制在各格式指定的目录内。两者均可传入数组。只要指定其中一项，就会替换全部默认搜索目录。引擎启动的桌面默认信任本机插件，可直接查找、扫描工厂、启动宿主和打开编辑器。其他客户端不能借用该身份。省略 `-Project` 会打开示例原件。关闭 GUI 后引擎仍可接受命令，在启动脚本的终端按 Ctrl+C 停止引擎。
+启动脚本支持以下选项。用 `-Project` 指定已有的 `.velto` 文件，`-Port` 指定空闲端口，`-Settings` 指定 `.json` 设置文件路径。相对路径从运行命令时所在的目录解析。在**设置 → 插件**中选择[插件查找](plugin-discovery.zh.md)目录。可选的 `-Vst2Dir`、`-Vst3Dir` 和 `-ClapDir` 数组会用传入的目录替换整个默认列表。引擎启动的桌面默认信任本机插件，可直接查找、扫描工厂、启动宿主和打开编辑器。其他客户端不能借用该身份。省略 `-Project` 会打开示例原件。关闭 GUI 后引擎仍可接受命令，在启动脚本的终端按 Ctrl+C 停止引擎。
 
 启动脚本向引擎传入 `--desktop`。引擎会启动同目录的配套 GUI，并为[原生编辑器快捷键](plugin-history.zh.md)建立专用管道。手动启动时，如需使用这些快捷键，请在下方引擎命令末尾加上 `--desktop`，跳过单独启动 GUI 的命令。单独启动的 GUI 仍可使用自身的快捷键。
 
@@ -65,7 +65,7 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 ## 本机设置
 
-在**设置 → 音频设备**中选择输出、可选输入、采样率、缓冲大小和通道。要允许本次会话手动准备和监听输入，请给启动脚本加上 `-AllowAudioInput`，或给引擎加上 `--allow-audio-input`。如还要允许[录音和切入录音](devices.zh.md)，请改用 `-AllowAudioRecording` 或 `--allow-audio-recording`。两种选项都会向本机客户端授权，请仅在可信会话中使用。
+在**设置 → 音频设备**中选择输入、输出、采样率、缓冲大小和通道。引擎启动的桌面可以直接准备输入、监听和[录音或切入录音](devices.zh.md)，无需启动参数。准备输入和录音均由你手动发起，系统的麦克风权限仍然生效。要向其他本机客户端开放输入，请用 `-AllowAudioInput` 或 `--allow-audio-input`。如还要开放录音，请改用 `-AllowAudioRecording` 或 `--allow-audio-recording`。
 
 引擎启动时，如果设置文件不存在，就会创建该文件。Windows 默认路径为 `%APPDATA%\Velto\settings.json`。上面的示例使用独立的临时 `.json` 文件。修改当前使用的文件并保存，引擎会自动重新加载设置。`en` 表示英文，`zh` 表示简体中文。新文件的默认内容如下。
 
@@ -146,7 +146,7 @@ finish
 | 片段 | 在轨道内写 `clip ID 小节:拍 音型ID [repeat 次数] [transpose 半音数] [uid 原轨道ID:原片段ID]`。次数为 1–256，包含首次播放。移调为 −127 至 127 半音。片段不能超过工程末尾，移调后音高必须仍在 MIDI 范围内。 |
 | 离线插件状态 | 顶层命令 `plugin_state instance plugin version component [controller]` 保存[不透明状态引用](plugin-history.zh.md)。移动工程时请保留同级的 `.velto-resources` 目录。引擎不会运行插件。 |
 | 媒体素材 | 在工程顶层声明 `media id "path" [duration_seconds]` 或 `media id "path" frames count sample_rate`，在轨道内写 `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip] [options]`。可先引用后声明。 |
-| 离线设备 | `plugin_device instance track slot format class_id fingerprint on` 在插入位上放置[设备](plugin-history.zh.md)。格式选择 `vst3`（32 位十六进制数）或 `clap`（区分大小写的描述符 ID，用双引号括起）。指纹填 `-` 表示不固定模块，将 `on` 换为 `bypass` 可旁通设备。 |
+| 离线设备 | `plugin_device instance track slot format class_id fingerprint on` 在插入位上放置[设备](plugin-history.zh.md)。格式选择 `vst2`（非零唯一 ID，8 个十六进制字符）、`vst3`（32 个十六进制字符）或 `clap`（区分大小写的描述符 ID，用双引号括起）。指纹填 `-` 表示不固定模块，将 `on` 换为 `bypass` 可旁通设备。 |
 | 共享乐器 | `instrument_part id instance track midi_channel output "name" [mixer_insert]` 将线性 MIDI 轨道关联到已放置的乐器。次级输出需保留对应的辅助发送。 |
 | 媒体素材 | 在工程顶层声明 `media id "path" [duration_seconds]`，在轨道内写 `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip]`。可先引用后声明。 |
 | 文件尾 | 至少有一条轨道。最后一条命令为 `finish`。 |
@@ -196,13 +196,14 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `get_settings` | 无 | 读取本机配置 `settings`、`settings_version`、实际路径 `settings_file` 和诊断 `settings_error` |
 | `get_keymaps` | `id?, preset?, binding?, command?, key?, keep_switches?, flatten?` | 列出、校验、预览或导出[键鼠预设](keymaps.zh.md) |
 | `set_keymap` | `settings_version, change` | 保存、克隆、重命名键鼠预设，切换时可指定 `scope`。用 `replace` 或 `replace_mouse` 分别替换绑定，用 `reset` 还原本地修改 |
-| `list_plugins` | 无 | 读取 [VST3 和 CLAP 插件查找](plugin-discovery.zh.md)结果和任务状态 |
-| `discover_plugins` | 无 | 刷新 Windows x64 VST3 和 CLAP 文件元数据和缓存结果。使用 `--vst3-dir` 和 `--clap-dir` 可将查找范围限制在显式指定的目录。经验证的桌面可直接查找默认目录。其他客户端仍受各自权限限制 |
+| `list_plugins` | 无 | 读取 [VST2、VST3 和 CLAP 查找](plugin-discovery.zh.md)结果。经验证的桌面还会收到 `search_paths` 和 `paths_version`。 |
+| `set_plugin_paths` | `paths_version, paths, reset?, discover?` | 仅限经验证的桌面。以 `{format,path,enabled}` 条目替换列表。传入 `[]` 禁用所有目录，传入 `[]` 并设置 `reset: true` 恢复默认目录。用 `discover: true` 在保存后立即查找。 |
+| `discover_plugins` | 可选 `paths_version` | 通过身份校验的桌面可核对当前显示的目录版本，若设置已变化则在查找前拒绝。 刷新 Windows x64 VST2、VST3 和 CLAP 文件元数据和缓存结果。使用 `--vst2-dir`、`--vst3-dir` 和 `--clap-dir` 可将查找范围限制在显式指定的目录。经验证的桌面可直接查找默认目录。其他客户端仍受各自权限限制 |
 | `scan_plugin` | `id, fingerprint` | 请求重新枚举单个模块的工厂。经验证的桌面免去 Velto 确认框，其他 GUI 和 CLI 请求需本机确认，MCP 和普通客户端会收到 `denied` |
 | `list_plugin_devices` | 无 | 列出已放置的离线设备、未放置的快照和保留的预设。 |
-| `list_plugin_hosts` | 无 | 查看 [VST3 和 CLAP 工作进程](plugin-host.zh.md)、各格式的可用性及 `format_diagnostics`、启动状态、以帧计的延迟、`error_kind` 及各实例的[手势历史支持情况](plugin-history.zh.md)（`state_history`）、`can_save_state` 和 `state_version`。 |
-| `control_plugin_host` | `revision`、`instance`、`action` | 仅限本机 GUI 或 CLI。用 `start` 启动（可选 `isolated: true`）、`stop` 停止（可选 `generation` 核对代次），或用 `restart` 加上故障代次 `generation` 重新启动。只有经验证的桌面可免去启动时的本机确认。若 VST3 或 CLAP 实例报告 `can_save_state: true`，可用 `save_state` 并传入当前 `generation`。新增或更改快照只记一步撤销。 |
-| `control_plugin_editor` | `revision, instance, generation, action` | 仅限本机 GUI 或 CLI。对已运行宿主的[原生窗口](plugin-history.zh.md)请求 `open`、`focus` 或 `close`。查看 `editor_supported` 确认是否支持 VST3 或[嵌入式 CLAP Win32 视图](plugin-host.zh.md)。经验证的桌面打开窗口时不弹 Velto 确认框。启用 VST3 的 `enable_auto_save` 仍需本机确认。仅在 `can_auto_save: true` 时可启用。失焦或从 Velto 关闭时检测到的变化合为一步撤销。用 `disable_auto_save` 取消请求或关闭自动保存。 |
+| `list_plugin_hosts` | 无 | 查看 [VST2、VST3 和 CLAP 工作进程](plugin-host.zh.md)、各格式的可用性及 `format_diagnostics`、启动状态、以帧计的延迟、`error_kind` 及各实例的[手势历史支持情况](plugin-history.zh.md)（`state_history`）、`can_save_state` 和 `state_version`。 |
+| `control_plugin_host` | `revision`、`instance`、`action` | 仅限本机 GUI 或 CLI。用 `start` 启动（可选 `isolated: true`）、`stop` 停止（可选 `generation` 核对代次），或用 `restart` 加上故障代次 `generation` 重新启动。只有经验证的桌面可免去启动时的本机确认。若 VST2、VST3 或 CLAP 实例报告 `can_save_state: true`，可用 `save_state` 并传入当前 `generation`。新增或更改快照只记一步撤销。 |
+| `control_plugin_editor` | `revision, instance, generation, action` | 仅限本机 GUI 或 CLI。对已运行宿主的[原生窗口](plugin-history.zh.md)请求 `open`、`focus` 或 `close`。查看 `editor_supported` 确认是否支持 VST2、VST3 或[嵌入式 CLAP Win32 视图](plugin-host.zh.md)。经验证的桌面打开窗口时不弹 Velto 确认框。启用 VST3 的 `enable_auto_save` 仍需本机确认。仅在 `can_auto_save: true` 时可启用。失焦或从 Velto 关闭时检测到的变化合为一步撤销。用 `disable_auto_save` 取消请求或关闭自动保存。 |
 | `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, format?, class_id?, fingerprint?, bypassed?, preset?` | [添加、放置、移动、复制、替换、删除、旁通设备或调用预设](plugin-history.zh.md)。每个事务仅包含一项设备编辑。 |
 | `set_instrument_parts` | `revision, instance, parts` | 替换一个共享乐器的声部映射及返回发送。传入空列表解除全部声部关联。 |
 | `list_audio_devices` | 无 | 扫描设备 ID、默认采样率和支持的格式 |
@@ -268,8 +269,8 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `export_midi` | `path` | 将所有轨道写入新的标准 MIDI 文件 |
 | `midi_input` | `action, source, window?, trigger_id?, target?, targets?, channel?, note?, notes?, velocity?, controller?, value?, release_value?, program?, time_us?` | 在当前连接上发送实时音符和控制消息，必填字段取决于操作类型 |
 | `midi_recording` | `action, project_id?, revision?, targets?, input_port?, beat?, count_in_beats?, follow_transport?, loop_range?, overlap?, take_id?, time_us?, events?` | 独立[录制 MIDI](midi-recording.zh.md)，或跟随播放和循环。停止录制或提交时一次保存，撤销一步即可还原。 |
-| `list_midi_ports` | — | 列出[本机已批准的 MIDI 端口](midi-ports.zh.md)及路由。查询不能批准设备。 |
-| `connect_midi_port` | `port, targets?` | 连接已批准的端口。可指定输入目标，传空数组时仅监视输入。 |
+| `list_midi_ports` | — | 刷新调用方可访问的 [MIDI 端口](midi-ports.zh.md)和路由。其他客户端只能看到启动时明确共享的端口。 |
+| `connect_midi_port` | `port, targets?` | 连接可用的端口。可指定输入目标，传空数组时仅监视输入。 |
 | `disconnect_midi_port` | `port` | 释放保持中的消息，关闭端口并移除指向该输出的路由。 |
 | `read_midi_events` | `since, limit?` | 读取路由前的输入事件，最多 256 条。从 `cursor` 继续，或从 `head` 开始只接收新输入。用 `streams` 核对当前连接。每个流独立计时，单位为微秒。 |
 
@@ -401,7 +402,7 @@ curve_instance expr rise 2 6 midi:keys:1:cc:11 m2 45 125
 curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 ```
 
-对已放置的 [VST3 或 CLAP 设备](plugin-host.zh.md)，在曲线编辑器中选择**插件参数**，选定实例后输入十进制 ParamID。例如，VST3 的 `plugin:fx:vst3_42` 或 CLAP 的 `plugin:fx:clap_42` 指向实例 `fx` 的 42 号参数，归一化取值为 0 到 1。宿主停止时仍可使用 `edit_curves` 和 `sample_curve`。宿主获批后，用 `query` 查询 `parameters`，查找可自动化的参数 ID。曲线无法启动插件。
+对已放置的 [VST2、VST3 或 CLAP 设备](plugin-host.zh.md)，在曲线编辑器中选择**插件参数**，选定实例后输入从零开始的 VST2 参数索引或十进制参数 ID。例如，VST2 的 `plugin:fx:vst2_42`、VST3 的 `plugin:fx:vst3_42` 或 CLAP 的 `plugin:fx:clap_42` 指向实例 `fx` 的 42 号参数，归一化取值为 0 到 1。宿主停止时仍可使用 `edit_curves` 和 `sample_curve`。宿主获批后，用 `query` 查询 `parameters`，查找可自动化的参数 ID。曲线无法启动插件。
 
 - **曲线源与点。** 指定源 ID 和正数长度，长度上限为 131072 拍。每个点依次写源 ID、点 ID、局部拍、0 到 1 的值和出段形状。第一个点位于第 0 拍，源内的拍位置和点 ID 分别唯一。最后一个点之后保持末值。可用 `linear`、`hold` 或 `bezier x1 y1 x2 y2`。两个控制柄都用源内的绝对坐标，拍位置在该段内依次排列，值在 0 到 1 之间。可用 `incoming y` 设置左极限，用 `step y` 保留切分处的开关值。
 - **实例。** 依次指定实例 ID、源 ID、工程起始拍、正数时长、目标地址、变换 ID，以及源取值为 0 和 1 时对应的两个不同的原生值。实例 ID 和变换 ID 在工程内分别唯一。每个工程最多有 4096 个实例。同一目标的实例可以首尾相接，交界拍归后一个实例。时间映射负责将工程拍换算成秒。
@@ -434,7 +435,7 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 
 ### 多条轨道共用一个乐器
 
-可使用带兼容 VST3 外层宿主的 [FL Studio Multi](fl-studio.zh.md) 或其他多音色乐器。将乐器放在主轨道的第一个插入位，每个额外声部各建一条 MIDI 轨道。在乐器内部给各声部分配不同的 MIDI 通道和立体声输出，确认外层插件实际提供了这些输出对。放置占位设备、载入工程或给声部命名都不会授予插件运行权限。
+可使用提供兼容 Windows x64 VST2 或 VST3 接口的 [FL Studio Multi](fl-studio.zh.md) 或其他多音色乐器。将乐器放在主轨道的第一个插入位，每个额外声部各建一条 MIDI 轨道。在乐器内部给各声部分配不同的 MIDI 通道和立体声输出，确认外层插件实际提供了这些输出对。放置占位设备、载入工程或给声部命名都不会授予插件运行权限。
 
 选择设备所在轨道，打开**检查器 → 插件设备 → 乐器声部**。选择**添加声部**或三声部模板，核对映射后选择**应用声部**。模板只填写草稿。FL 混音器插入轨上的效果在返回前生效。要处理返回后的信号，可在 Velto 的接收轨道上添加插入效果器。
 
@@ -526,7 +527,7 @@ if (-not $bus.ok) { throw $bus.error }
 
 - **标识与编辑。** 同一轨道内，同类对象的 ID 必须唯一。`add` 时省略 `id` 可自动分配。`update` 时提供 ID 和待改字段。`delete` 时除轨道和类型外只需提供 ID。移除目标前先断开接入的路由。脚本编辑需要 `project.write`。
 - **发送电平。** `target` 可填轨道 ID 或 `track:insert[:bus]`。默认为 `post` 和 0 dB。通过 `gain_db` 调整 −90 至 +12 dB 的电平，也可以用 `set_parameter` 写入 `send:keys:room:gain`。通过 `query` 发现参数，用 `get_parameter` 读取基础值。发送增益不接受 `record_at`。
-- **VST3 总线。** 对于[已放置的处理器](plugin-host.zh.md)，`send key pre bus:input 0` 使用第 1 路立体声输入。将 `target` 设为 `bus:input:2` 可使用第 2 路输入。发送来源可选**辅助输出**，或将 `tap` 设为 `insert:bus`。例如，`send snare drums:1 room -6` 从插入位 `drums` 的第 1 路输出以 −6 dB 直接送到轨道 `room`，跳过后续插入位和推子。在协商的布局内，辅助输入编号为 1 至 3，辅助输出编号为 1 至 15。路由图会在相应连接上报告 `input_bus` 和 `output_bus`。脚本更改插件侧链、辅助发送及其电平还需 `plugins.write`。更改启用的总线集合后需重新启动插件。
+- **插件总线。** VST2 和 VST3 可提供辅助输出，只有 VST3 支持侧链输入。 对于[已放置的处理器](plugin-host.zh.md)，`send key pre bus:input 0` 使用第 1 路立体声输入。将 `target` 设为 `bus:input:2` 可使用第 2 路输入。发送来源可选**辅助输出**，或将 `tap` 设为 `insert:bus`。例如，`send snare drums:1 room -6` 从插入位 `drums` 的第 1 路输出以 −6 dB 直接送到轨道 `room`，跳过后续插入位和推子。在协商的布局内，辅助输入编号为 1 至 3，辅助输出编号为 1 至 15。路由图会在相应连接上报告 `input_bus` 和 `output_bus`。脚本更改插件侧链、辅助发送及其电平还需 `plugins.write`。更改启用的总线集合后需重新启动插件。
 - **对齐。** 插入位的 `position` 从 0 起算，默认追加到末尾。每个插入位可预留 0 至 16,384 帧，默认为 0。总线、侧链汇合点和主总线上的较短分支都会等待最晚到达的输入。调用 `get_context` 并指定 `fields:["graph"]`，可查看顺序、启用的连接、补偿帧数和总延迟帧数。脚本读取该计划需要 `graph.read`。
 - **限制。** 每条轨道最多容纳 16 条发送和 16 个插入位，全工程两类合计不超过 2,048 个。每条路径的延迟上限为 65,536 帧，整张图最多为延迟预留 2,097,152 个立体声帧。目标缺失、环路（含侧链）和越界编辑都会在保存前被拒绝。
 
@@ -732,7 +733,7 @@ $preview.result.source
 - **替换编排**调用 `import_midi`，要求至少一个完整音符。每个含音符或控制事件的轨道与通道组合生成独立轨道及覆盖全曲的片段，播放头回到第 0 拍。两种导入都支持按四分音符划分时钟的格式 0 或 1 文件，支持变速和小节边界上的变拍。上限包括 4 MiB、500,000 条消息、100,000 个音符、20,000 个控制事件和 16,384 个时间图变化点。忽略音色切换和设备消息。
 - **导出 MIDI** 使用格式 1，每个四分音符 480 个时钟，包含静音轨道。导入的音符沿用 `midi_channel`，未指定时按轨道顺序分配通道，跳过通道 10。每个控制事件使用自身地址中的通道。同一时钟位置先松开音符，再发送控制消息，最后按下音符。CC11 不影响起音力度，只有力度曲线会改变导出的音符力度。速度渐变转成阶跃。连续控制段每个四分音符采样 32 次，最多采样 500,000 次、写出 20,000 个控制事件。MIDI 保存离散消息，再次导入时生成保持型曲线点，原有曲线链接和手柄不保留。
 - **导出音频**默认写入立体声 16 位 WAV，可按批次选择[格式和位深](export-formats.zh.md)。导出无需播放设备，忽略试听用的节拍器和循环。队列完成前请保持引擎运行。
-- **带插件导出。** 若可听路径需要 VST3 或 CLAP，请勾选**为每个导出文件单独请求插件授权**，或在本机 CLI 发送带 `request_plugin_hosts: true` 的 `queue_exports`。每个文件的每条插件链都要单独批准，重试时也一样。未请求授权时会拒绝整批导出，`export_wav` 也会被拒绝。导出不复用实时进程或编辑器手势。在**尾音（帧）**中填写帧数或传入 `tail_frames`，即可为每个文件统一追加尾音。默认追加零帧，最多为所选采样率下的 30 秒。所需源轨道含未准备的媒体时无法导出。
+- **带插件导出。** 若可听路径需要 VST2、VST3 或 CLAP，请勾选**为每个导出文件单独请求插件授权**，或在本机 CLI 发送带 `request_plugin_hosts: true` 的 `queue_exports`。每个文件的每条插件链都要单独批准，重试时也一样。未请求授权时会拒绝整批导出，`export_wav` 也会被拒绝。导出不复用实时进程或编辑器手势。在**尾音（帧）**中填写帧数或传入 `tail_frames`，即可为每个文件统一追加尾音。默认追加零帧，最多为所选采样率下的 30 秒。所需源轨道含未准备的媒体时无法导出。
 
 ### 合并媒体片段
 
@@ -830,8 +831,8 @@ MCP 桥接程序通过标准输入输出逐行收发 JSON-RPC 消息。工具请
 
 ## 当前限制
 
-- **音频**默认使用内置合成器。使用 [Windows x64 宿主](plugin-host.zh.md)（内置 CLAP 或可选的 VST3 桥接库）时，可在**检查器 → 插件设备**中对已放置的设备选择**启动插件链…**或**单独启动…**。经验证的桌面启动或重启本机插件时不弹出 Velto 确认框。其他 GUI 和 CLI 的启动请求需本机确认。请将已加载的素材与宿主乐器分轨放置。录音需要独立授权。播放、内部轨道的现场演奏和监听会按需打开所选输出设备。可通过 `status.devices` 和 `status.audio_error` 查看流的详情和错误。
-- **[MIDI 端口](midi-ports.zh.md)**为可选功能。用 `-MidiPorts` 在本机授权后，可以使用 `list_midi_ports`、`connect_midi_port`、`read_midi_events` 和 `disconnect_midi_port`。
+- **音频**默认使用内置合成器。使用 [Windows x64 宿主](plugin-host.zh.md)（内置 VST2 和 CLAP，VST3 需可选桥接库）时，可在**检查器 → 插件设备**中对已放置的设备选择**启动插件链…**或**单独启动…**。经验证的桌面启动或重启本机插件时不弹出 Velto 确认框。其他 GUI 和 CLI 的启动请求需本机确认。请将已加载的素材与宿主乐器分轨放置。播放、内部轨道的现场演奏和监听会按需打开所选输出设备。可通过 `status.devices` 和 `status.audio_error` 查看流的详情和错误。
+- **[MIDI 端口](midi-ports.zh.md)。** 在**设置 → MIDI 端口**中刷新并连接所需端口。要为其他客户端共享指定端口，可在启动时使用 `-MidiPorts`。公开命令为 `list_midi_ports`、`connect_midi_port`、`read_midi_events` 和 `disconnect_midi_port`。
 - **[MIDI 学习](midi-ports.zh.md)**位于**设置 → MIDI 端口**，可将音符和 CC 映射到动作，也可将 CC 映射到轨道增益和声像。使用 `get_settings` 和 `set_settings` 读取和替换 `desktop.midi_bindings`。映射不会授予设备访问权限。
 - **工程大小**上限为单文件 4 MiB，单行 16 KiB。工程最多包含 1,024 条轨道、20,000 个片段。音型中的源音符和编排展开后的音符各自最多 100,000 个。
 - **持久化**涵盖工程原文、引用的资源、自动备份和本机设置。会话状态保存在内存中。如上文所述，外部写入仍可能与最终的文件替换发生冲突。

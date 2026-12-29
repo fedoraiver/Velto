@@ -2,20 +2,20 @@
   en: 1009862c986f9cc9
   zh: 49ad2622c61e991f
 /velto/start-velto-in-powershell:
-  en: 9411c68d12ab47e5
-  zh: c5bac686e1b15c6a
+  en: 619be2278b70f2b4
+  zh: 332f91b10d5a6bd7
 /velto/local-settings:
-  en: 7b8ff72ee6ab95c1
-  zh: b8edea75cdff92f6
+  en: ad560fc522f528f3
+  zh: 519e8dc8e67be65f
 /velto/a-complete-velto-1-project:
-  en: 6e796c09c81fc9e5
-  zh: 4d14a102496e017d
+  en: 081d7731b9a470a8
+  zh: e70f8bfb89cdcd7d
 /velto/one-operation-across-three-clients:
   en: 0d1342f6683cbc22
   zh: dcf9ecbebd08fa7f
 /velto/one-operation-across-three-clients/operation-reference:
-  en: 7d0d1e0d0bbaac7b
-  zh: d8ed4ce64dbc0315
+  en: 005b52d24689db99
+  zh: 6ed7313ccfb996aa
 /velto/one-operation-across-three-clients/project-identity:
   en: adc384b6d6767974
   zh: d01de3666d83f569
@@ -41,11 +41,11 @@
   en: fc5cfb86c8bb7856
   zh: d3d021dab303212c
 /velto/one-operation-across-three-clients/shared-curves:
-  en: 3db818f946aecc83
-  zh: 4ead69d2ae716984
+  en: 646c1f5346c2ca26
+  zh: f4a771b0034670ae
 /velto/one-operation-across-three-clients/share-one-instrument-across-tracks:
-  en: 899c1ef165ce6c8e
-  zh: da47d879095814ad
+  en: 3a162d7f9fb3679e
+  zh: 32d0dd1d22ed54fd
 /velto/one-operation-across-three-clients/mapped-vst3-parameters:
   en: 0666de198b4dd5ec
   zh: d51d6ce3fa49c89e
@@ -56,8 +56,8 @@
   en: 35018c370920a418
   zh: f01594dbb7f6d6fd
 /velto/one-operation-across-three-clients/sends-sidechains-and-insert-order:
-  en: ae05d19d1830d8f6
-  zh: 3e653055272f4a2e
+  en: 0e4a86af28f32fb8
+  zh: d4d5f73d4e9e90f9
 /velto/one-operation-across-three-clients/media-references-and-clips:
   en: 5b4451dacb75a711
   zh: e9a6979fe32331dd
@@ -92,8 +92,8 @@
   en: ea0728ffe4bcd8f5
   zh: e5aa2ffdcfa576ce
 /velto/one-operation-across-three-clients/project-files-midi-and-audio:
-  en: 3cc6fa0ae8759bea
-  zh: adb2f8dcd30136ab
+  en: c8f44eca53aa79e7
+  zh: bf2d7b4d49cdd4ad
 /velto/one-operation-across-three-clients/consolidate-media-clips:
   en: 310865b12f1f464d
   zh: 42dbb29f2f63c6c0
@@ -110,8 +110,8 @@
   en: 3107c9636fcca2df
   zh: 670a558225f25e7a
 /velto/current-limits:
-  en: f70a518b66541a17
-  zh: df07db4cfb959646
+  en: 3ed87e59b8923160
+  zh: acc740063cac6ca5
 /velto/tests:
   en: 28f18980ec99b825
   zh: 0b2922a8d9a53d7e
