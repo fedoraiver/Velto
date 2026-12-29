@@ -1,0 +1,23 @@
+{
+  "Open plug-in editor": "打开插件编辑器",
+  "Add effect": "添加效果器",
+  "Effect": "效果器",
+  "Connect to the engine and fix any project errors first.": "请先连接引擎并修复工程错误。",
+  "Unknown plug-in type": "插件类型未知",
+  "No matching plug-ins": "没有匹配的插件",
+  "The project changed. Choose the plug-in again.": "工程已变更，请重新选择插件。",
+  "The plug-in list changed. Refresh the list and choose again.": "插件列表已变更，请刷新后重新选择。",
+  "Detach the shared instrument parts in the Inspector before changing the instrument.": "更换乐器前，请先在检查器中解除共享乐器的声部分配。",
+  "This track has no free insert slots.": "此轨道没有空余的插入槽位。",
+  "Choose an instrument for the first slot or an effect for an effect slot.": "请为首槽选择乐器，或为效果器槽位选择效果器。",
+  "Choose a source track without media clips or incoming audio.": "请选择没有媒体片段且不接收其他轨道音频的源轨道。",
+  "Choose an occupied effect slot or append a new effect.": "请选择已有的效果器槽位，或在末尾添加新效果器。",
+  "The plug-in type is unknown. Confirm how to use it.": "无法确定插件类型，请确认用途。",
+  "Use as instrument": "用作乐器",
+  "Use as effect": "用作效果器",
+  "The first plug-in has an unknown type. Keep it as an effect or replace it.": "无法确定首槽插件的类型，可将其保留为效果器，或直接替换。",
+  "Insert instrument before it": "在它前面插入乐器",
+  "Replacing creates a new instance without the previous state or key map.": "替换会创建新实例，不保留原实例的状态和琴键映射。",
+  "Replace with instrument": "替换为乐器",
+  "Replace with effect": "替换为效果器"
+}

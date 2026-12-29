@@ -1,6 +1,7 @@
 //! Native header clicks sit above the timeline, which still owns drag gestures.
 use super::*;
 use crate::{
+    plugins::placement::{self, Target},
     theme::TextRole,
     widgets::{Control, hint},
 };
@@ -13,8 +14,18 @@ fn toggles(t: &Timeline, index: usize) -> [Rect; 2] {
     [x, x + width + 3.].map(|x| Rect::from_min_size(pos2(x, y), vec2(width, height)))
 }
 
+fn instrument(t: &Timeline, index: usize) -> Option<Rect> {
+    let [_, solo] = toggles(t, index);
+    let rect = Rect::from_min_max(
+        solo.right_top() + vec2(4., 0.),
+        pos2(t.body.left() - 4., solo.bottom()),
+    );
+    (rect.width() >= 32.).then_some(rect)
+}
+
 pub(super) fn over_button(t: &Timeline, index: usize, pos: Pos2) -> bool {
     toggles(t, index).iter().any(|r| r.contains(pos))
+        || instrument(t, index).is_some_and(|r| r.contains(pos))
 }
 
 pub(super) fn show(
@@ -109,6 +120,7 @@ pub(super) fn show(
             }
         } else {
             let mut start = title.left_center();
+            let mut end = title.right();
             if title.width() >= 90. {
                 let number = painter.text(
                     start,
@@ -119,10 +131,21 @@ pub(super) fn show(
                 );
                 start.x = number.right() + theme.padding;
             }
+            let gain =
+                painter.layout_no_wrap(format!("{:.1} dB", track.gain_db), unit, theme.muted);
+            if end - start.x >= gain.size().x + theme.padding + 64. {
+                end -= gain.size().x;
+                painter.galley(
+                    pos2(end, title.center().y - gain.size().y * 0.5),
+                    gain,
+                    theme.muted,
+                );
+                end -= theme.padding;
+            }
             let mut font = theme.font_id(TextRole::Parameter);
             font.size = font.size.min((title.height() - 2.).max(9.));
             let mut job = text::LayoutJob::simple_singleline(track.name.clone(), font, theme.text);
-            job.wrap = text::TextWrapping::truncate_at_width((title.right() - start.x).max(1.));
+            job.wrap = text::TextWrapping::truncate_at_width((end - start.x).max(1.));
             let name = painter.layout_job(job);
             painter.with_clip_rect(title).galley(
                 start - vec2(0., name.size().y * 0.5),
@@ -130,16 +153,17 @@ pub(super) fn show(
                 theme.text,
             );
         }
-        let gain = painter.layout_no_wrap(format!("{:.1} dB", track.gain_db), unit, theme.muted);
-        if row.right() - solo.right() >= gain.size().x + 2. * theme.padding {
-            painter.galley(
-                pos2(
-                    row.right() - theme.padding - gain.size().x,
-                    solo.center().y - gain.size().y * 0.5,
-                ),
-                gain,
-                theme.muted,
+        if let Some(rect) = instrument(t, i).filter(|r| r.intersects(strip)) {
+            let mut picker = crate::layout::child(
+                &mut ui,
+                rect,
+                id.with("instrument"),
+                Layout::top_down(Align::Min),
             );
+            picker.spacing_mut().interact_size.y = rect.height();
+            if let Some(cmd) = placement::slot(&mut picker, doc, track, Target::Instrument, zh) {
+                request = Some(cmd);
+            }
         }
         let mut menu = response;
         for (rect, label, field, value, name) in [

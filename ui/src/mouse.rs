@@ -324,6 +324,7 @@ impl Studio {
                             | Target::MediaClip
                             | Target::EmptyLane
                             | Target::TrackName
+                            | Target::PluginDevice
                     ) && matches!(
                         local,
                         Action::Delete

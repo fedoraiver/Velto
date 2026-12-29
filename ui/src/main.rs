@@ -74,6 +74,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/resources.zh-CN.json"),
             include_str!("../../assets/locales/midi-ports.zh-CN.json"),
             include_str!("../../assets/locales/plugins.zh-CN.json"),
+            include_str!("../../assets/locales/plugin-placement.zh-CN.json"),
             include_str!("../../assets/locales/devices.zh-CN.json"),
             include_str!("../../assets/locales/midi-recording.zh-CN.json"),
             include_str!("../../assets/locales/midi-learn.zh-CN.json"),
@@ -391,6 +392,13 @@ impl Studio {
                     if let Some(doc) = doc {
                         self.playhead = Default::default();
                         self.canvas.clear_previews();
+                        if self.doc.as_ref().is_some_and(|old| {
+                            old.file != doc.file
+                                || old.project.as_ref().map(|p| &p.id)
+                                    != doc.project.as_ref().map(|p| &p.id)
+                        }) {
+                            self.settings.plugins = Default::default();
+                        }
                         if self.doc.as_ref().is_some_and(|d| d.file != doc.file) {
                             self.media = Default::default();
                             self.extensions.keyboard.reload();
@@ -546,6 +554,9 @@ impl Studio {
     }
     fn draw(&mut self, ui: &mut Ui, port: u16) -> Option<Value> {
         self.extensions.keyboard.poll();
+        self.settings
+            .plugins
+            .publish_catalog(ui.ctx(), self.offline.is_none() && self.doc.is_some());
         let Some(doc) = self.doc.take() else {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.4);
@@ -648,6 +659,9 @@ impl Studio {
             if let Some(cmd) = self.panel(&mut space, panel, &doc, &mut action) {
                 out = Some(cmd);
             }
+        }
+        if let Some(cmd) = plugins::placement::dialog(ui.ctx(), &doc, zh) {
+            out = Some(cmd);
         }
         self.stamp_pending(ui.ctx(), "main");
         self.dock.overlay(ui, &t);
@@ -798,6 +812,9 @@ impl Studio {
                             }
                         });
                     if class != ViewportClass::EmbeddedWindow {
+                        if let Some(cmd) = plugins::placement::dialog(child.ctx(), &doc, zh) {
+                            out = Some(cmd);
+                        }
                         cursor::finish(child.ctx(), &self.desktop.theme.cursor);
                     }
                     self.stamp_pending(child.ctx(), &window);

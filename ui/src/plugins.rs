@@ -5,15 +5,20 @@ mod hosts;
 mod native;
 pub(crate) mod parameters;
 mod parts;
+pub(crate) mod placement;
 use crate::tr;
 use egui::{Button, CollapsingHeader, TextEdit, Ui};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use velto_protocol::plugins::{PluginCatalog, PluginModule, PluginSource};
 
 #[derive(Default)]
 pub struct Manager {
-    catalog: PluginCatalog,
+    catalog: Arc<PluginCatalog>,
+    requested_catalog: bool,
     devices: devices::Devices,
     pub(crate) parameters: parameters::Editor,
     query: String,
@@ -22,6 +27,24 @@ pub struct Manager {
 }
 
 impl Manager {
+    pub(crate) fn publish_catalog(&self, ctx: &egui::Context, online: bool) {
+        placement::publish(ctx, online.then_some(&self.catalog));
+    }
+
+    fn catalog_request(&mut self, tools: &[Value]) -> Option<Value> {
+        if (!self.requested_catalog || self.next_poll.is_some_and(|at| at <= Instant::now()))
+            && tools.iter().any(|t| t["name"] == "list_plugins")
+        {
+            self.requested_catalog = true;
+            self.next_poll = self
+                .catalog
+                .busy
+                .then(|| Instant::now() + Duration::from_secs(2));
+            return Some(json!({"op":"list_plugins"}));
+        }
+        None
+    }
+
     pub fn receive(&mut self, op: &str, reply: &Value) {
         if matches!(op, "list_plugin_hosts" | "control_plugin_host") {
             self.host_status(op, reply);
@@ -41,20 +64,30 @@ impl Manager {
         if !matches!(op, "list_plugins" | "discover_plugins" | "scan_plugin") {
             return;
         }
+        self.requested_catalog = true;
         if reply["ok"] == true {
             if let Ok(catalog) = serde_json::from_value::<PluginCatalog>(reply["result"].clone()) {
                 if catalog.busy {
-                    self.catalog.busy = true;
-                    self.catalog.error = None;
+                    if !self.catalog.busy || self.catalog.error.is_some() {
+                        let current = Arc::make_mut(&mut self.catalog);
+                        current.busy = true;
+                        current.error = None;
+                    }
                 } else {
-                    self.catalog = catalog;
+                    self.catalog = Arc::new(catalog);
                     self.devices = Default::default();
                     self.parameters = Default::default();
                 }
+            } else {
+                self.catalog = Arc::new(PluginCatalog {
+                    error: Some("Invalid plug-in catalog response.".into()),
+                    ..Default::default()
+                });
             }
         } else {
-            self.catalog.error = reply["error"].as_str().map(str::to_owned);
-            self.catalog.busy = reply["code"] == "busy";
+            let catalog = Arc::make_mut(&mut self.catalog);
+            catalog.error = reply["error"].as_str().map(str::to_owned);
+            catalog.busy = reply["code"] == "busy";
         }
         self.next_poll = self
             .catalog
@@ -124,10 +157,6 @@ impl Manager {
             if row(ui, m, busy, zh) {
                 request = Some(json!({"op":"scan_plugin","id":m.id,"fingerprint":m.fingerprint}));
             }
-        }
-        if request.is_none() && self.next_poll.is_some_and(|at| at <= Instant::now()) {
-            self.next_poll = Some(Instant::now() + Duration::from_secs(2));
-            request = Some(json!({"op":"list_plugins"}));
         }
         request
     }

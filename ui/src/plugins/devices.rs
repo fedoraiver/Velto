@@ -48,7 +48,7 @@ impl Devices {
     }
 }
 
-fn edit(revision: u64, action: &str, instance: Option<&str>, mut args: Value) -> Value {
+pub(super) fn edit(revision: u64, action: &str, instance: Option<&str>, mut args: Value) -> Value {
     args["op"] = json!("edit_plugin_device");
     args["revision"] = revision.into();
     args["action"] = action.into();
@@ -120,6 +120,9 @@ impl Manager {
     }
     // Keep Inspector metadata reads and host polls out of the command palette.
     pub(crate) fn take_status_request(&mut self, tools: &[Value]) -> Option<Value> {
+        if let Some(request) = self.catalog_request(tools) {
+            return Some(request);
+        }
         if std::mem::take(&mut self.devices.summary) {
             return Some(json!({"op":"list_plugin_devices"}));
         }

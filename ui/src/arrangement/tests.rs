@@ -445,6 +445,43 @@ fn header_buttons_select_and_reorder_without_cross_triggering() {
 }
 
 #[test]
+fn header_plugin_uses_effective_mouse_bindings_without_selecting_or_moving_the_track() {
+    for enabled in [true, false] {
+        let mut h = Harness::new(false);
+        crate::plugins::Manager::default().publish_catalog(&h.ctx, true);
+        if !enabled {
+            h.desktop.mouse_bindings.clear();
+        }
+        let track = &mut h.doc.project.as_mut().unwrap().tracks[0];
+        track.inserts.push(velto_protocol::routing::Insert {
+            id: "first".into(),
+            latency_frames: 0,
+            device: Some(
+                velto_protocol::plugins::PluginDevice::vst3(
+                    "rack".into(),
+                    &"1".repeat(32),
+                    None,
+                    false,
+                )
+                .unwrap(),
+            ),
+        });
+        h.frame(vec![]);
+        let pos = h.viewport.min + vec2(107., 66.);
+        let pending = Id::new("velto-open-plugin");
+        for count in 1..=2 {
+            assert_eq!(h.button(pos, true), None);
+            assert_eq!(h.button(pos, false), None);
+            let open = h.ctx.data(|d| d.get_temp::<(u64, String)>(pending));
+            assert_eq!(
+                open,
+                (enabled && count == 2).then(|| (3, "rack".to_owned()))
+            );
+        }
+    }
+}
+
+#[test]
 fn header_toggle_ignores_stale_releases_and_invalid_sources() {
     let mut h = Harness::new(false);
     let p = h.viewport.min + vec2(21., 66.);

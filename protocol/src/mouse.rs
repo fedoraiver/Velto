@@ -16,6 +16,7 @@ pub enum Target {
     EmptyRoll,
     Note,
     TrackName,
+    PluginDevice,
     Parameter,
     Divider,
     Automation,
@@ -57,6 +58,12 @@ pub const CATALOG: &[(Target, &str, &str, &str)] = &[
         "Delete note at pointer",
     ),
     (TrackName, "track_name", "track.rename", "Rename track"),
+    (
+        PluginDevice,
+        "plugin_device",
+        "plugin.open_editor",
+        "Open plug-in editor",
+    ),
     (Parameter, "parameter", "parameter.reset", "Reset parameter"),
     (Divider, "divider", "divider.reset", "Reset divider"),
     (
