@@ -479,8 +479,8 @@ function Assert-VeltoPortState { param($State, $Port, $BuildId) }
             arguments["UseExisting"] = True
         for key in ("Project", "Actions"):
             (self.caller / arguments[key]).touch()
-        for key in ("MediaDir", "Vst3Dir", "ClapDir"):
-            for directory in arguments[key]:
+        for key in ("MediaDir", "Vst2Dir", "Vst3Dir", "ClapDir"):
+            for directory in arguments.get(key, []):
                 (self.caller / directory).mkdir()
         write_json(self.root / "arguments.json", arguments)
         return arguments
@@ -514,6 +514,11 @@ function Assert-VeltoPortState { param($State, $Port, $BuildId) }
 
     def test_launcher_passes_arguments_with_spaces_to_deployed_engine(self):
         self.assert_launcher_started(use_existing=False)
+
+    def test_launcher_passes_each_vst2_directory_separately(self):
+        self.assert_launcher_started(
+            Vst2Dir=["first VST2 directory", "second VST2 directory"], Vst3Dir=[], ClapDir=[],
+        )
 
     def mock_midi_selection(self, choice):
         ports = [
@@ -576,6 +581,11 @@ function Assert-VeltoPortState { param($State, $Port, $BuildId) }
             ("AllowAudioInput", "--allow-audio-input"),
             ("AllowAudioRecording", "--allow-audio-recording"),
         ) if switches.get(switch)]
+        plugin_flags = [arg for switch, flag in (
+            ("Vst2Dir", "--vst2-dir"),
+            ("Vst3Dir", "--vst3-dir"),
+            ("ClapDir", "--clap-dir"),
+        ) for directory in args.get(switch, []) for arg in (flag, str(self.caller / directory))]
         expected.append((engine, [
             str(self.caller / args["Project"]), "--port", str(args["Port"]), "--desktop",
             *[arg for port_id in midi_ids for arg in ("--allow-midi", port_id)],
@@ -583,8 +593,7 @@ function Assert-VeltoPortState { param($State, $Port, $BuildId) }
             *audio_flags,
             "--media-dir", str(self.caller / args["MediaDir"][0]),
             "--media-dir", str(self.caller / args["MediaDir"][1]),
-            "--vst3-dir", str(self.caller / args["Vst3Dir"][0]),
-            "--clap-dir", str(self.caller / args["ClapDir"][0]),
+            *plugin_flags,
             "--actions", str(self.caller / args["Actions"]),
         ]))
         self.assertCountEqual(launch, expected)
