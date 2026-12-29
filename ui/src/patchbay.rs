@@ -1,7 +1,10 @@
-//! Shared track outputs. The panels provide geometry, and only finish can
+//! Shared track routing. The panels provide geometry, and only finish can
 //! return an edit. Keep the drag tied to the original panel and snapshot.
 mod paint;
 pub(crate) mod routes;
+#[cfg(test)]
+mod send_tests;
+mod sends;
 #[cfg(test)]
 mod tests;
 
@@ -83,16 +86,29 @@ impl<'a> View<'a> {
     }
 
     pub(crate) fn toggle(&mut self, ui: &mut Ui) {
+        if ui.layout().is_vertical() {
+            ui.horizontal(|ui| self.toolbar(ui));
+        } else {
+            self.toolbar(ui);
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui) {
         let previous = self.mode;
         let button = ui.add(Button::selectable(self.active(), tr(self.zh, "Routing")).small())
             .on_hover_text(tr(self.zh, "Show connections for the selected track. Drag an output to an input to change the route."));
         if button.clicked() {
             self.mode = (!self.active()).then_some(Mode::Output);
         }
-        if let Some(mode) = self.mode
-            && Mode::ALL.len() > 1
-        {
-            ui.menu_button(tr(self.zh, mode.label()), |ui| {
+        if let Some(mode) = self.mode {
+            let label = tr(self.zh, mode.label());
+            let caption = if ui.available_width() < 120. {
+                "▼".to_owned()
+            } else {
+                format!("{label}  ▼")
+            };
+            let button = ui.small_button(caption).on_hover_text(label);
+            Popup::menu(&button).show(|ui| {
                 for &choice in Mode::ALL {
                     if ui
                         .selectable_label(choice == mode, tr(self.zh, choice.label()))
@@ -170,6 +186,17 @@ impl<'a> View<'a> {
         if !clip.is_positive() || !ui.is_rect_visible(rect) {
             return;
         }
+        if track.is_none() && mode != Mode::Output {
+            // Sends have no master inlet. Use the spare space as a compact legend.
+            ui.painter_at(clip).text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                tr(self.zh, mode.short_label()),
+                TextStyle::Small.resolve(ui.style()),
+                ui.visuals().text_color(),
+            );
+            return;
+        }
         let source = match track {
             Some(track) => {
                 let Some(&source) = self.tracks.get(track.id.as_str()) else {
@@ -188,31 +215,40 @@ impl<'a> View<'a> {
             rect.center()
         };
         let output = source.map(|_| rect.center() + offset);
-        let hit = |at| Rect::from_center_size(at, Vec2::splat(20.)).intersect(rect);
+        let hit = |at| {
+            Rect::from_center_size(at, vec2((rect.width() * 0.5).min(20.), 20.)).intersect(rect)
+        };
         let inlet = ui.interact(hit(input), self.snapshot.with(("in", key)), Sense::hover());
         let over = enabled && ui.rect_contains_pointer(hit(input));
-        inlet.on_hover_text(source.map_or_else(
-            || tr(self.zh, "Master"),
-            |t| format!("{} · {} · {}", tr(self.zh, "Track input"), t.name, t.id),
-        ));
+        inlet.on_hover_ui(|ui| self.inlet_hint(ui, source, mode));
         if let (Some(track), Some(at)) = (source, output) {
-            let sense = if enabled {
-                Sense::drag()
-            } else {
-                Sense::hover()
+            let sense = match (enabled, mode) {
+                (false, _) => Sense::hover(),
+                (_, Mode::Output) => Sense::drag(),
+                _ => Sense::click_and_drag(),
             };
             let response = ui
                 .interact(hit(at), self.outlet(key), sense)
                 .on_hover_text(format!(
-                    "{} · {} · {}",
-                    tr(self.zh, "Drag to an input"),
+                    "{} · {} · {}\n{}",
+                    tr(self.zh, mode.label()),
                     track.name,
-                    track.id
+                    track.id,
+                    tr(
+                        self.zh,
+                        if mode == Mode::Output {
+                            "Drag to an input"
+                        } else {
+                            "Click to add or adjust sends, or drag to an input."
+                        }
+                    ),
                 ));
             if enabled {
                 let response = response.on_hover_cursor(CursorIcon::Grab);
-                // Sense::drag captures the press immediately. Never recreate a
-                // cancelled payload just because the button is still held.
+                if mode != Mode::Output && !ui.input(widgets::pointer_cancelled) {
+                    self.send_menu(&response, track, mode);
+                }
+                // Never recreate a cancelled payload while the button is still held.
                 if response.drag_started_by(PointerButton::Primary)
                     && !ui.input(widgets::pointer_cancelled)
                     && let Some(project) = self.doc.project.as_ref()
@@ -243,7 +279,7 @@ impl<'a> View<'a> {
     }
 
     fn outlet(&self, key: &str) -> Id {
-        self.snapshot.with(("out", key))
+        self.snapshot.with(("out", self.mode, key))
     }
 
     pub(crate) fn finish(mut self, ui: &Ui) -> Option<Value> {
@@ -284,6 +320,7 @@ impl<'a> View<'a> {
                 self.request = d.mode.command(self.doc, source, target);
             }
         }
-        self.request.filter(|_| self.writable && ui.is_enabled())
+        self.request
+            .filter(|_| self.writable && ui.is_enabled() && !ui.input(widgets::pointer_cancelled))
     }
 }

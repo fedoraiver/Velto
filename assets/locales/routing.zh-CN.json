@@ -3,5 +3,10 @@
   "Main output": "主输出",
   "Show connections for the selected track. Drag an output to an input to change the route.": "显示所选轨道的连线。将输出端拖到输入端即可更改路由。",
   "Drag to an input": "拖到输入端",
-  "Track input": "轨道输入"
+  "Track input": "轨道输入",
+  "Parallel send": "并行发送",
+  "Send": "发送",
+  "Click to add or adjust sends, or drag to an input.": "点击可添加或调整发送，也可拖到输入端。",
+  "This track has no free sends.": "这条轨道的发送数量已达上限。",
+  "No available destinations": "没有可用的目标"
 }

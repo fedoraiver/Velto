@@ -1,7 +1,10 @@
 use crate::panels;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use velto_protocol::{Document, Project, Track};
+use velto_protocol::{
+    Document, Project, Track,
+    routing::{MAX_SENDS, SendRoute, Tap},
+};
 
 pub(super) const MASTER: &str = "@master";
 
@@ -34,42 +37,76 @@ pub(crate) fn destinations<'a>(project: &'a Project, source: &Track) -> Vec<&'a 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Mode {
     Output,
+    Send,
 }
 
 impl Mode {
-    pub(super) const ALL: &'static [Self] = &[Self::Output];
+    pub(super) const ALL: &'static [Self] = &[Self::Output, Self::Send];
 
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Output => "Main output",
+            Self::Send => "Parallel send",
+        }
+    }
+
+    pub(super) fn short_label(self) -> &'static str {
+        match self {
+            Self::Output => "Main output",
+            Self::Send => "Send",
+        }
+    }
+
+    pub(super) fn includes(self, send: &SendRoute) -> bool {
+        match self {
+            Self::Output => false,
+            Self::Send => !send.target.contains(':'),
         }
     }
 
     pub(super) fn each_target(self, source: &Track, mut visit: impl FnMut(&str)) {
         match self {
             Self::Output => visit(output(source)),
+            Self::Send => {
+                for send in source.sends.iter().filter(|s| self.includes(s)) {
+                    visit(&send.target);
+                }
+            }
         }
     }
 
     /// Build once per drag. No notes, clips or plug-in state enter the payload.
     pub(super) fn choices(self, project: &Project, source: &Track) -> HashSet<String> {
+        if self != Self::Output && source.sends.len() >= MAX_SENDS {
+            return HashSet::new();
+        }
         let mut choices: HashSet<_> = destinations(project, source)
             .into_iter()
             .map(|track| track.id.clone())
             .collect();
-        match self {
-            Self::Output => {
-                choices.insert(MASTER.to_owned());
-                choices.remove(output(source));
-            }
+        if self == Self::Output {
+            choices.insert(MASTER.to_owned());
+            choices.remove(output(source));
         }
         choices
     }
 
     pub(super) fn command(self, doc: &Document, source: &Track, target: &str) -> Option<Value> {
+        if doc.error.is_some() {
+            return None;
+        }
+        let project = doc.project.as_ref()?;
+        let source = project.tracks.iter().find(|track| track.id == source.id)?;
+        if !self.choices(project, source).contains(target) {
+            return None;
+        }
         match self {
-            Self::Output => (target != output(source))
-                .then(|| panels::update(doc, source, "output", json!(target))),
+            Self::Output => Some(panels::update(doc, source, "output", json!(target))),
+            Self::Send => Some(json!({
+                "op":"edit_routing", "revision":doc.revision, "track":source.id,
+                "action":"add", "kind":"send", "target":target, "tap":Tap::Post,
+                "gain_db":0
+            })),
         }
     }
 }

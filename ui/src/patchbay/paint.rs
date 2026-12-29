@@ -1,6 +1,6 @@
 use super::*;
 
-fn wire(painter: &Painter, surface: Surface, from: Pos2, to: Pos2, color: Color32) {
+fn wire(painter: &Painter, surface: Surface, mode: Mode, from: Pos2, to: Pos2, color: Color32) {
     let [a, b] = match surface {
         Surface::Arrangement => {
             let mid = (from.x + to.x) * 0.5;
@@ -11,12 +11,35 @@ fn wire(painter: &Painter, surface: Surface, from: Pos2, to: Pos2, color: Color3
             [from - vec2(0., lift), to - vec2(0., lift)]
         }
     };
-    painter.add(epaint::CubicBezierShape::from_points_stroke(
+    let curve = epaint::CubicBezierShape::from_points_stroke(
         [from, a, b, to],
         false,
         Color32::TRANSPARENT,
         Stroke::new(2., color),
-    ));
+    );
+    match mode {
+        Mode::Output => {
+            painter.add(curve);
+        }
+        Mode::Send => painter.extend(Shape::dashed_line(
+            &curve.flatten(Some(0.5)),
+            (2., color),
+            6.,
+            4.,
+        )),
+    }
+}
+
+fn socket(p: &Painter, mode: Mode, at: Pos2, radius: f32, fill: Color32, stroke: Stroke) {
+    match mode {
+        Mode::Output => {
+            p.circle(at, radius, fill, stroke);
+        }
+        Mode::Send => {
+            let rect = Rect::from_center_size(at, Vec2::splat(radius * 2.));
+            p.rect(rect, 1., fill, stroke, StrokeKind::Middle);
+        }
+    }
 }
 
 impl View<'_> {
@@ -55,7 +78,7 @@ impl View<'_> {
         self.connections(mode, |id, from, to| {
             if let Some(at) = from.output {
                 let p = ui.painter_at(from.clip.union(to.clip));
-                wire(&p, self.surface, at, to.input, self.color(id, accent));
+                wire(&p, self.surface, mode, at, to.input, self.color(id, accent));
             }
         });
         if let Some(d) = drag
@@ -63,7 +86,7 @@ impl View<'_> {
             && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
         {
             let to = target.map_or(pointer, |id| self.ports[id].input);
-            wire(ui.painter(), self.surface, from, to, accent);
+            wire(ui.painter(), self.surface, mode, from, to, accent);
             ui.ctx().set_cursor_icon(if target.is_some() {
                 CursorIcon::Copy
             } else if self.ports.values().any(|p| p.over) {
@@ -80,11 +103,13 @@ impl View<'_> {
             if legal {
                 p.circle_stroke(port.input, 8., (if hot { 2.5 } else { 1. }, accent));
             }
-            p.circle(
+            socket(
+                &p,
+                mode,
                 port.input,
                 5.,
                 if hot { ink } else { background },
-                (1.8, ink),
+                Stroke::new(1.8, ink),
             );
             if let Some(at) = port.output {
                 let color = if port.enabled {
@@ -92,7 +117,7 @@ impl View<'_> {
                 } else {
                     weak
                 };
-                p.circle(at, 6., background, (1.5, color));
+                socket(&p, mode, at, 6., background, Stroke::new(1.5, color));
                 p.add(Shape::convex_polygon(
                     vec![
                         at + vec2(-2., -3.5),
