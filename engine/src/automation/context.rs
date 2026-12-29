@@ -123,7 +123,17 @@ fn graph(p: &Project) -> Value {
         }
     }
     order.push("master".into());
-    json!({"nodes":nodes,"edges":edges,"order":order,"latency_frames":plan.latency_frames})
+    let channel_levels: Vec<Vec<_>> = crate::audio::channel_levels(&plan)
+        .into_iter()
+        .map(|level| {
+            level
+                .into_iter()
+                .map(|i| format!("channel:{}", p.tracks[i].id))
+                .collect()
+        })
+        .collect();
+    json!({"nodes":nodes,"edges":edges,"order":order,"channel_levels":channel_levels,
+        "latency_frames":plan.latency_frames})
 }
 fn select(obj: &mut Value, fields: &[String]) -> Outcome<()> {
     if let Some(m) = obj.as_object_mut() {

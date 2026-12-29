@@ -151,7 +151,7 @@ impl Graph {
                 }
             }
         }
-        self.nodes.host_clock = Some(Box::new(Clock::new(plan.project, state, rate)));
+        self.nodes.host_clock = Some(std::sync::Arc::new(Clock::new(plan.project, state, rate)));
     }
 }
 

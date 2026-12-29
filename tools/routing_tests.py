@@ -55,7 +55,16 @@ def read_graph(cli, mcp, revision, selected):
     assert mcp("get_context", fields=fields) == context, context
     assert context["revision"] == revision, context
     assert context["selection"]["track"] == selected, context["selection"]
-    return context["graph"]["edges"]
+    graph = context["graph"]
+    levels = graph["channel_levels"]
+    by_channel = {node: level for level, group in enumerate(levels) for node in group}
+    required = [node for node in graph["order"] if node.startswith("channel:")]
+    assert len(required) == sum(map(len, levels)) and set(by_channel) == set(required)
+    for edge in graph["edges"]:
+        if edge.get("enabled") and edge["to"] != "master":
+            source, target = (f"channel:{edge[k].split(':')[1]}" for k in ("from", "to"))
+            assert by_channel[source] < by_channel[target], (levels, edge)
+    return graph["edges"]
 
 
 def check_bus_inputs(edges, sources):

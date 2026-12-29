@@ -153,6 +153,10 @@ finish"#,
         let route = p.routing().unwrap();
         assert_eq!(route.sources, [false, true, true, true]);
         assert_eq!(route.channels, route.sources);
+        assert_eq!(
+            super::super::channel_levels(&route),
+            [vec![0], vec![1, 2], vec![3]]
+        );
         assert!(route.required[0] && !route.edges[0][0].enabled);
         assert!(route.edges[0][1].enabled && route.edges[0][2].enabled);
         assert_eq!(route.required_inserts[0], 1);
@@ -189,6 +193,11 @@ finish"#,
             let mut stem = p.clone();
             let route = wav::isolate(&mut stem, "bass", through_master).unwrap();
             assert_eq!(route.sources, [false, true, false, false]);
+            let mut expected = vec![vec![0], vec![1]];
+            if through_master {
+                expected.push(vec![3]);
+            }
+            assert_eq!(super::super::channel_levels(&route), expected);
             assert_eq!(route.required, [true, true, false, through_master]);
             assert_eq!(route.required_inserts[0], 1);
             assert_eq!(route.timing[1].source_delay, 7);

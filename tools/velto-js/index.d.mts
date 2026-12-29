@@ -794,6 +794,8 @@ export interface Context {
       input_bus?: number; output_bus?: number;
     }[];
     order: string[];
+    /** Independent channel node IDs per dependency level. Older engines omit this field. */
+    channel_levels?: string[][];
     latency_frames: number;
   } | null;
   ui: (Fields & { grid?: number; snap_mode?: SnapMode; snap?: boolean; snap_bypassed?: boolean }) | null;

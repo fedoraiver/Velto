@@ -18,7 +18,7 @@ impl Dependencies {
         )
     }
 
-    fn from_targets<T: IntoIterator<Item = Option<usize>>>(
+    pub(super) fn from_targets<T: IntoIterator<Item = Option<usize>>>(
         targets: impl ExactSizeIterator<Item = T>,
     ) -> Self {
         let mut depth = vec![0; targets.len()];

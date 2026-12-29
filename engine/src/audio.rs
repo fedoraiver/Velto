@@ -9,6 +9,7 @@ mod graph_tests;
 pub(crate) mod live;
 pub(crate) mod media;
 pub(crate) mod wav;
+pub(crate) use graph::channel_levels;
 use graph::{BLOCK, Graph, Stereo};
 
 use crate::model::devices::StreamInfo;
@@ -184,6 +185,7 @@ impl Playback {
         }
         let latency = routing.latency_frames;
         let first = if state.looping { loop_start } else { frame };
+        let offline = matches!(sources, media::Input::Export(..));
         let media = if state.playing {
             sources.compile(p, &routing, rate, first..loop_end)?
         } else {
@@ -199,6 +201,7 @@ impl Playback {
             routing,
             media.tracks,
             hosted,
+            offline,
         )?;
         let mut plan = Self {
             graph,

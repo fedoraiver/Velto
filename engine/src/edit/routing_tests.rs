@@ -221,6 +221,10 @@ fn routing_transactions_expose_stable_parameters_and_restore_exact_source() {
     let graph = &ctx["graph"];
     assert_eq!(graph["latency_frames"], 7);
     assert_eq!(
+        graph["channel_levels"],
+        json!([["channel:keys"], ["channel:master"]])
+    );
+    assert_eq!(
         graph["order"],
         json!([
             "source:keys",

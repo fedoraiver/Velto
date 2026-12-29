@@ -1,6 +1,5 @@
-//! Resolve track connections on the control thread, then compile a serial
-//! schedule. Every node owns its state and destination indices remain stable
-//! until the entire playback plan is replaced.
+//! Compile dependency levels before publication. Each strip writes only its
+//! own result. Destinations then pull edges in the original stable order.
 use super::controls::{Compiler, Expression, Fader, Midi, NoteExpression, Receiver, StripClock};
 use super::{Click, MAX_VOICES, Note, Project, Status, live, media};
 use crate::model::{Routing, Track, routing::Tap};
@@ -8,11 +7,15 @@ use crate::plugins::host::{
     Plan,
     shared::{Bus, Endpoint},
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
+mod dependencies;
 mod hosted;
+mod lane;
 mod parts;
+mod schedule;
 use hosted::{Clock, Midi as HostMidi};
 use parts::NoteTarget;
+use schedule::Schedule;
 
 pub(super) const BLOCK: usize = 128;
 pub(super) type Stereo = [f32; 2];
@@ -26,15 +29,14 @@ struct ScheduledNote {
 #[derive(Default)]
 struct Voice {
     notes: Vec<ScheduledNote>,
-    next: usize,
-    loop_next: usize,
 }
 
 #[derive(Default)]
 struct Instrument {
     channel: Option<u8>,
     voices: Vec<Voice>,
-    controls: Receiver,
+    midi: Midi,
+    media: media::Timeline,
 }
 
 impl Instrument {
@@ -54,15 +56,18 @@ impl Instrument {
         });
     }
 
-    fn render(&mut self, start: u64, rate: f64, out: &mut [Stereo]) -> bool {
-        let controls = self.controls.block(self.channel.unwrap_or(1));
+    fn render(&self, start: u64, rate: f64, out: &mut [Stereo], receiver: &Receiver) -> bool {
+        let controls = receiver.block(self.channel.unwrap_or(1));
         let mut scratch = None;
         let end = start + out.len() as u64;
         let mut active = false;
-        for voice in &mut self.voices {
-            while let Some(ScheduledNote {
+        for voice in &self.voices {
+            // A helper may miss any number of blocks, seeks or loop wraps.
+            // Non-overlapping notes in each voice are sorted by end frame.
+            let first = voice.notes.partition_point(|n| n.note.end <= start);
+            for ScheduledNote {
                 note, expression, ..
-            }) = voice.notes.get(voice.next)
+            } in &voice.notes[first..]
             {
                 if note.start >= end {
                     break;
@@ -95,10 +100,6 @@ impl Instrument {
                     frame[0] += value;
                     frame[1] += value;
                 }
-                if note.end > end {
-                    break;
-                }
-                voice.next += 1;
             }
         }
         active
@@ -107,14 +108,15 @@ impl Instrument {
 
 pub(super) struct Channel {
     pub(super) note_target: Option<NoteTarget>,
-    instrument: Instrument,
+    instrument: Arc<Instrument>,
+    controls: Receiver,
     host_midi: Option<Box<HostMidi>>,
-    media: media::Timeline,
-    buffer: Box<[Stereo; BLOCK]>,
+    buffer: Box<Bus>,
+    post: Box<Bus>,
+    peak: Stereo,
     active: bool,
-    fader: Option<Fader>,
+    fader: Option<Arc<Fader>>,
     latency: usize,
-    midi: Midi,
     source_delay: Delay,
     inserts: Vec<Insert>,
     outputs: Vec<Output>,
@@ -238,19 +240,20 @@ impl Channel {
             .collect();
         Self {
             note_target,
-            media: media::Timeline::default(),
-            instrument: Instrument {
-                controls: midi.receiver(),
+            controls: midi.receiver(),
+            instrument: Arc::new(Instrument {
+                midi,
                 channel: t.midi_channel,
                 ..Default::default()
-            },
+            }),
             host_midi: None,
             buffer: Box::new([[0.; 2]; BLOCK]),
+            post: Box::new([[0.; 2]; BLOCK]),
+            peak: [0.; 2],
             active: false,
             // A processor retained only for other parts has no main strip to meter.
-            fader: (route.channels[track] || route.sources[track]).then_some(fader),
+            fader: (route.channels[track] || route.sources[track]).then(|| Arc::new(fader)),
             latency: timing.output_latency,
-            midi,
             source_delay: Delay::new(timing.source_delay),
             inserts,
             outputs,
@@ -274,25 +277,35 @@ impl Channel {
         channel: u8,
     ) -> (&mut [Stereo], Option<&[Expression; BLOCK]>) {
         self.input(frames);
-        (
-            &mut self.buffer[..frames],
-            self.instrument.controls.block(channel),
-        )
+        (&mut self.buffer[..frames], self.controls.block(channel))
     }
 
-    fn process(
-        &mut self,
-        index: usize,
-        rest: &mut [Channel],
-        master: &mut [Stereo],
-        peak: &mut Stereo,
-        clock: Option<StripClock>,
-        host_clock: Option<&Clock>,
-    ) {
+    fn source(&mut self, start: Option<u64>, rate: f64, frames: usize) {
+        self.controls.prepare(&self.instrument.midi, start, frames);
+        for insert in &mut self.inserts {
+            for bus in insert.keys.iter_mut().chain(insert.returns.iter_mut()) {
+                bus[..frames].fill([0.; 2]);
+            }
+        }
+        if let Some(midi) = &mut self.host_midi {
+            midi.begin(start, frames, &self.instrument);
+            if midi.instrument {
+                self.active = false;
+                return;
+            }
+        }
+        self.active = start.is_some_and(|start| {
+            let input = &mut self.buffer[..frames];
+            let active = self.instrument.render(start, rate, input, &self.controls);
+            self.instrument.media.mix(start, input, active)
+        });
+    }
+
+    fn process(&mut self, frames: usize, clock: Option<StripClock>, host_clock: Option<&Clock>) {
+        self.peak = [0.; 2];
         if !self.active && !self.buffered {
             return;
         }
-        let frames = master.len();
         self.input(frames);
         let main = &mut self.buffer[..frames];
         if let Some(midi) = &mut self.host_midi {
@@ -331,9 +344,9 @@ impl Channel {
             // Its reserved pipeline latency applies once, after the join.
             slot.latency.apply(main);
         }
-        let mut post = [[0.; 2]; BLOCK];
+        let peak = &mut self.peak;
         if let Some(fader) = &self.fader {
-            for (offset, (frame, input)) in post.iter_mut().zip(main.iter()).enumerate() {
+            for (offset, (frame, input)) in self.post.iter_mut().zip(main.iter()).enumerate() {
                 let gain = fader.at(clock.and_then(|c| c.at(offset, self.latency)));
                 for i in 0..2 {
                     // Long chains of boosted buses must remain finite, even
@@ -344,29 +357,32 @@ impl Channel {
                 }
             }
         }
-        for output in &mut self.outputs {
-            let input = match output.output_bus {
-                Some((slot, bus)) => &self.inserts[slot].returns[bus - 1][..frames],
-                None if output.pre => &*main,
-                None => &post[..frames],
-            };
-            let dest = match output.target {
-                None => &mut *master,
-                Some(target) => {
-                    let channel = &mut rest[target - index - 1];
-                    match output.sidechain {
-                        None => channel.input(frames),
-                        Some(slot) => {
-                            &mut channel.inserts[slot].keys[output.input_bus - 1][..frames]
-                        }
-                    }
-                }
-            };
-            for (frame, &input) in dest.iter_mut().zip(input) {
-                let sample = output.delay.push(input);
-                for i in 0..2 {
-                    frame[i] += (sample[i] * output.gain).clamp(-1e30, 1e30);
-                }
+    }
+
+    // Only the receiving strip advances its incoming edge delays. Inactive
+    // delayed strips were made active by process() to drain their tails.
+    fn route(&mut self, edge: usize, target: Option<&mut Channel>, master: &mut [Stereo]) {
+        if !self.active {
+            return;
+        }
+        let frames = master.len();
+        let output = &mut self.outputs[edge];
+        let input = match output.output_bus {
+            Some((slot, bus)) => &self.inserts[slot].returns[bus - 1][..frames],
+            None if output.pre => &self.buffer[..frames],
+            None => &self.post[..frames],
+        };
+        let dest = match target {
+            None => master,
+            Some(channel) => match output.sidechain {
+                None => channel.input(frames),
+                Some(slot) => &mut channel.inserts[slot].keys[output.input_bus - 1][..frames],
+            },
+        };
+        for (frame, &input) in dest.iter_mut().zip(input) {
+            let sample = output.delay.push(input);
+            for i in 0..2 {
+                frame[i] += (sample[i] * output.gain).clamp(-1e30, 1e30);
             }
         }
     }
@@ -393,105 +409,10 @@ impl Master {
     }
 }
 
-enum Job {
-    Instrument(usize),
-    Live,
-    Channel(usize),
-    Master,
-}
-
-/// No scheduling decisions are made in the callback. Every source can run
-/// independently, then each strip runs after all producers feeding its bus.
-#[derive(Default)]
-struct SerialSchedule {
-    jobs: Vec<Job>,
-}
-
-impl SerialSchedule {
-    fn compile(channels: &[Channel]) -> Self {
-        let mut jobs = Vec::with_capacity(2 * channels.len() + 2);
-        for i in 0..channels.len() {
-            jobs.push(Job::Instrument(i));
-        }
-        jobs.push(Job::Live);
-        for i in 0..channels.len() {
-            jobs.push(Job::Channel(i));
-        }
-        jobs.push(Job::Master);
-        Self { jobs }
-    }
-
-    fn run(
-        &self,
-        nodes: &mut Nodes,
-        start: Option<u64>,
-        rate: f64,
-        out: &mut [Stereo],
-        mut live: Option<&mut live::Voices>,
-    ) {
-        out.fill([0.; 2]);
-        for job in &self.jobs {
-            match *job {
-                Job::Instrument(i) => {
-                    let node = &mut nodes.channels[i];
-                    // Project curves never open or send to a physical port.
-                    node.instrument
-                        .controls
-                        .prepare(&node.midi, start, out.len());
-                    for insert in &mut node.inserts {
-                        for bus in insert.keys.iter_mut().chain(insert.returns.iter_mut()) {
-                            bus[..out.len()].fill([0.; 2]);
-                        }
-                    }
-                    if let Some(midi) = &mut node.host_midi {
-                        midi.begin(start, out.len(), &node.instrument);
-                        if midi.instrument {
-                            node.active = false;
-                            continue;
-                        }
-                    }
-                    node.active = start.is_some_and(|start| {
-                        let input = &mut node.buffer[..out.len()];
-                        let active = node.instrument.render(start, rate, input);
-                        node.media.mix(start, input, active)
-                    });
-                }
-                Job::Live => {
-                    if let Some(voices) = live.take() {
-                        voices.render(rate, out.len(), &mut nodes.channels);
-                    }
-                    for node in &mut nodes.channels {
-                        if !node.source_delay.frames.is_empty() {
-                            node.input(out.len());
-                            node.source_delay.apply(&mut node.buffer[..out.len()]);
-                        }
-                    }
-                }
-                Job::Channel(i) => {
-                    let (done, rest) = nodes.channels.split_at_mut(i + 1);
-                    let node = &mut done[i];
-                    node.process(
-                        i,
-                        rest,
-                        out,
-                        &mut nodes.peaks[node.track],
-                        nodes.clock,
-                        nodes.host_clock.as_deref(),
-                    );
-                }
-                Job::Master => nodes.master.render(start, rate, out),
-            }
-        }
-        if let Some(clock) = &mut nodes.clock {
-            clock.advance(out.len());
-        }
-    }
-}
-
 #[derive(Default)]
 struct Nodes {
     clock: Option<StripClock>,
-    host_clock: Option<Box<Clock>>,
+    host_clock: Option<Arc<Clock>>,
     channels: Vec<Channel>,
     master: Master,
     peaks: Vec<Stereo>,
@@ -500,8 +421,39 @@ struct Nodes {
 #[derive(Default)]
 pub(super) struct Graph {
     nodes: Nodes,
-    schedule: SerialSchedule,
+    schedule: Schedule,
     pub(super) routes: BTreeMap<live::TrackId, usize>,
+}
+
+fn channel_slots(routing: &Routing) -> (Vec<usize>, Vec<usize>) {
+    let mut slots = vec![0usize; routing.order.len()];
+    let order: Vec<_> = routing
+        .order
+        .iter()
+        .copied()
+        .filter(|&i| routing.required[i])
+        .collect();
+    for (slot, &index) in order.iter().enumerate() {
+        slots[index] = slot;
+    }
+    (order, slots)
+}
+
+/// Describe the same dependency levels without compiling samples or starting
+/// workers. Convert slot indices back to project track indices for clients.
+pub(crate) fn channel_levels(routing: &Routing) -> Vec<Vec<usize>> {
+    let (order, slots) = channel_slots(routing);
+    let mut levels = dependencies::Dependencies::from_targets(order.iter().map(|&track| {
+        routing.edges[track]
+            .iter()
+            .filter(|edge| edge.enabled)
+            .map(|edge| edge.target.map(|target| slots[target]))
+    }))
+    .levels;
+    for slot in levels.iter_mut().flatten() {
+        *slot = order[*slot];
+    }
+    levels
 }
 
 impl Graph {
@@ -515,17 +467,9 @@ impl Graph {
         routing: Routing,
         media: Vec<media::Timeline>,
         hosted: Option<&Plan>,
+        offline: bool,
     ) -> Result<Self, String> {
-        let mut slots = vec![0usize; p.tracks.len()];
-        let order: Vec<_> = routing
-            .order
-            .iter()
-            .copied()
-            .filter(|&i| routing.required[i])
-            .collect();
-        for (slot, &index) in order.iter().enumerate() {
-            slots[index] = slot;
-        }
+        let (order, slots) = channel_slots(&routing);
         let mut compiler = Compiler::new(p, rate)?;
         let owners = parts::owners(p, &routing, &slots, |i| {
             hosted
@@ -580,7 +524,7 @@ impl Graph {
                 controls.midi,
             );
             if let Some(timeline) = media.get(index) {
-                channel.media = timeline.clone();
+                Arc::get_mut(&mut channel.instrument).unwrap().media = timeline.clone();
             }
             channels.push(channel);
         }
@@ -596,13 +540,9 @@ impl Graph {
         for (_, _, note, slot, channel, expression) in notes {
             if let Some(free) = until.iter_mut().find(|u| **u <= note.start) {
                 *free = note.end;
-                channels[slot].instrument.push(note, channel, expression);
-            }
-        }
-        for channel in &mut channels {
-            for voice in &mut channel.instrument.voices {
-                voice.next = voice.notes.partition_point(|n| n.note.end <= frame);
-                voice.loop_next = voice.notes.partition_point(|n| n.note.end <= loop_start);
+                Arc::get_mut(&mut channels[slot].instrument)
+                    .unwrap()
+                    .push(note, channel, expression);
             }
         }
         let master = Master {
@@ -614,7 +554,7 @@ impl Graph {
                 0
             }),
         };
-        let schedule = SerialSchedule::compile(&channels);
+        let schedule = Schedule::compile(&channels, offline);
         Ok(Self {
             nodes: Nodes {
                 clock: (state.playing && frame < loop_end)
@@ -650,9 +590,6 @@ impl Graph {
         for node in &mut self.nodes.channels {
             if let Some(midi) = &mut node.host_midi {
                 midi.rewind = true
-            }
-            for voice in &mut node.instrument.voices {
-                voice.next = voice.loop_next;
             }
         }
     }

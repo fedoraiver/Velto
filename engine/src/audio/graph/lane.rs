@@ -76,10 +76,12 @@ impl<T: Send + 'static> Lane<T> {
         self.local.as_mut()
     }
 
-    pub(super) fn submit(&mut self) {
-        if let Some(value) = self.local.take() {
-            self.send(Request::Run(value));
-        }
+    pub(super) fn submit(&mut self) -> bool {
+        let Some(value) = self.local.take() else {
+            return false;
+        };
+        self.send(Request::Run(value));
+        self.local.is_none()
     }
 
     fn send(&mut self, request: Request<T>) {
@@ -147,8 +149,8 @@ mod tests {
         slow.submit();
         running.recv_timeout(TIMEOUT).unwrap();
         assert!(slow.ready().is_none());
-        slow.submit();
-        other.submit();
+        assert!(!slow.submit());
+        assert!(other.submit());
         assert_eq!(*other.wait(), 11);
         assert!(slow.ready().is_none());
         release.send(()).unwrap();

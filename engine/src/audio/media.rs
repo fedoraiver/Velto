@@ -421,6 +421,10 @@ impl Run {
 pub(super) struct Timeline(Arc<[Run]>);
 
 impl Timeline {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Absolute frame lookup needs no seek, loop or DSP-history reset. Runs
     /// never overlap, so at most one addition per output frame is possible.
     pub(super) fn mix(&self, at: u64, output: &mut [Stereo], mut active: bool) -> bool {
