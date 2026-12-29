@@ -3,6 +3,7 @@ pub mod conditions;
 pub mod curve_io;
 pub mod curves;
 pub mod devices;
+pub mod editor_surface;
 pub mod key_map;
 pub mod keyboard;
 pub mod live;

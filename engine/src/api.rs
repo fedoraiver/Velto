@@ -484,6 +484,15 @@ pub enum Command {
         action: PluginEditorAction,
     },
     #[schemars(
+        description = "Only the verified desktop can place an approved open editor. Supply a client rectangle in physical pixels, visibility and scale, or null to restore the separate window. A pending result acknowledges queuing only. No project edit."
+    )]
+    PlacePluginEditor {
+        revision: u64,
+        instance: String,
+        generation: u64,
+        surface: Option<velto_protocol::editor_surface::EditorSurface>,
+    },
+    #[schemars(
         description = "Edit one offline VST3, VST2 or CLAP device in a single undo step. Add, place, move, copy, replace, delete, bypass, recall a preset or annotate. New placements and replacements include a display comment when the catalog matches the pinned class. Use annotate to add or refresh that comment on an existing instance. No loading or GUI approval. Use a separate transaction for this operation."
     )]
     EditPluginDevice(PluginDeviceEdit),

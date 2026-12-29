@@ -565,6 +565,7 @@ impl Session {
                     | Command::ScanPlugin { .. }
                     | Command::ControlPluginHost { .. }
                     | Command::ControlPluginEditor { .. }
+                    | Command::PlacePluginEditor { .. }
                     | Command::PackProject { .. }
                     | Command::SetParticipant { .. }
                     | Command::ResolveProposal { .. }
@@ -1017,6 +1018,14 @@ impl Session {
                 return self.control_plugin_host(
                     client, revision, action, &instance, isolated, generation,
                 );
+            }
+            PlacePluginEditor {
+                revision,
+                instance,
+                generation,
+                surface,
+            } => {
+                return self.place_plugin_editor(revision, &instance, generation, surface);
             }
             ControlPluginEditor {
                 revision,
