@@ -485,6 +485,9 @@ impl Studio {
                 .show(ui, doc, zh, &mut self.desktop.piano_key_presets)
                 .or(command)
         } else {
+            if self.offline.is_some() {
+                main.disable();
+            }
             self.canvas.arrangement(
                 &mut main,
                 doc,
