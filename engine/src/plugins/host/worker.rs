@@ -252,7 +252,10 @@ impl Rack {
         _: u32,
         _: bool,
     ) -> Result<Self, String> {
-        if devices.iter().any(|d| d.path != "fixture") {
+        if devices
+            .iter()
+            .any(|d| !matches!(d.path.as_str(), "fixture" | "fixture-instrument"))
+        {
             return Err("Only silent fixtures are supported".into());
         }
         Ok(Self(
@@ -265,7 +268,10 @@ impl Rack {
                             && device.class_id == "org.example.editor",
                         plugin_version: (device.format == super::PluginFormat::Vst3)
                             .then(|| "1.2.3".into()),
-                        audio_inputs: if device.format == super::PluginFormat::Clap {
+                        instrument: device.path == "fixture-instrument",
+                        audio_inputs: if device.path == "fixture-instrument" {
+                            0
+                        } else if device.format == super::PluginFormat::Clap {
                             1
                         } else {
                             3

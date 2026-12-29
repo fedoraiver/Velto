@@ -351,7 +351,16 @@ impl Hosts {
                     class_id: device.class_id.clone(),
                     module_id: "fixture".into(),
                     fingerprint: device.fingerprint.clone().unwrap(),
-                    path: "fixture".into(),
+                    path: if project
+                        .instrument_parts
+                        .iter()
+                        .any(|p| p.instance == device.instance_id)
+                    {
+                        "fixture-instrument"
+                    } else {
+                        "fixture"
+                    }
+                    .into(),
                     slot: slot.id.clone(),
                     position,
                     state: index.get(&device.instance_id).cloned(),
