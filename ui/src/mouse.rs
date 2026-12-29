@@ -34,6 +34,7 @@ struct Window {
     previous: Option<(Id, bool)>,
     click: Option<Click>,
     queued: Option<Invocation>,
+    ruler_hint: String,
 }
 
 #[derive(Clone)]
@@ -69,6 +70,36 @@ fn available(ext: &Extensions, binding: &Binding, view: &Value) -> bool {
     }
 }
 
+// An embedded viewport shares the main window's input pass. The ruler still
+// belongs to Arrangement even if a docked editor has keyboard focus.
+fn ruler_view<'a>(desktop: &Desktop, view: &'a Value) -> std::borrow::Cow<'a, Value> {
+    if view["window"] == "main"
+        && desktop
+            .workspace
+            .windows
+            .iter()
+            .any(|w| w.panel == crate::layout::Panel::Arrangement)
+    {
+        let mut view = view.clone();
+        view["window"] = json!("detached:arrangement");
+        view["panel"] = json!("arrangement");
+        view["arrangementFocus"] = json!(true);
+        view["pianoRollFocus"] = json!(false);
+        return std::borrow::Cow::Owned(view);
+    }
+    std::borrow::Cow::Borrowed(view)
+}
+
+pub(crate) fn ruler_hint(ctx: &Context, keys: String) -> String {
+    let id = state(ctx);
+    let mouse = ctx.data_mut(|d| d.get_temp_mut_or_default::<Window>(id).ruler_hint.clone());
+    [mouse, keys]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
 /// A competing desktop or trusted action can own the same button and modifiers.
 pub(crate) fn local_hint(
     desktop: &Desktop,
@@ -79,7 +110,7 @@ pub(crate) fn local_hint(
     desktop
         .mouse_bindings
         .iter()
-        .filter(|b| mouse::local(&b.command) == Some(target))
+        .filter(|b| target.owns(&b.command))
         .filter_map(|binding| {
             let gesture = mouse::parse(&binding.key)?;
             let (winner, _) = mouse::resolve_button(
@@ -169,12 +200,22 @@ pub(crate) fn prepare(
     let mut view = view.clone();
     // Knobs and other focusable controls can own keyboard focus without editing text.
     view["textInputFocus"] = json!(false);
+    let ruler = ruler_view(desktop, &view);
+    if button == PointerButton::Secondary {
+        let hint = local_hint(desktop, ext, &ruler, Target::ArrangementRuler);
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Window>(id).ruler_hint = hint);
+    }
     let winners = mouse::CATALOG
         .iter()
         .filter_map(|&(target, ..)| {
+            let context = if target == Target::ArrangementRuler {
+                ruler.as_ref()
+            } else {
+                &view
+            };
             let (b, gesture) = mouse::resolve_button(
                 &desktop.mouse_bindings,
-                &view,
+                context,
                 target,
                 if button == PointerButton::Primary {
                     Button::Left
@@ -222,6 +263,7 @@ pub(crate) fn hit(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Dispatch {
     Unbound,
+    Pending,
     Consumed,
     Local,
     LegacyErase,
@@ -280,18 +322,19 @@ pub(crate) fn route(
     ctx.data_mut(|d| {
         d.get_temp_mut_or_default::<Window>(id).previous = Some((identity, previous.is_some()))
     });
-    if previous.is_some_and(|(_, completed)| completed)
-        || winner
-            .as_ref()
-            .is_some_and(|(_, _, gesture)| gesture.double)
-            != previous.is_some()
-    {
+    let double = winner
+        .as_ref()
+        .is_some_and(|(_, _, gesture)| gesture.double);
+    if double && previous.is_none() {
+        return Dispatch::Pending;
+    }
+    if previous.is_some_and(|(_, completed)| completed || !double) {
         return Dispatch::Consumed;
     }
     let Some((_, binding, _)) = winner else {
         return Dispatch::LegacyErase;
     };
-    let local = mouse::local(&binding.command).is_some();
+    let local = target.owns(&binding.command);
     if !local || matches!(target, Target::MidiClip | Target::MediaClip) {
         mouse["x"] = json!(pos.x);
         mouse["y"] = json!(pos.y);
@@ -333,7 +376,11 @@ impl Studio {
                 self.clip_editor.reveal = run.object["clip_uid"].as_str().map(str::to_owned);
             }
             _ => {
-                let mut view = view.clone();
+                let mut view = if run.target == Target::ArrangementRuler {
+                    ruler_view(&self.desktop, view).into_owned()
+                } else {
+                    view.clone()
+                };
                 view["textInputFocus"] = json!(false);
                 view["mouseTarget"] = json!(run.target.id());
                 view["mouse"] = run.object;
@@ -380,6 +427,7 @@ impl Studio {
                     tap_tempo::stamp(ctx, &view, &mut command, false);
                     command["input"]["source"] = json!("pointer");
                     // Keep press timing, but stamp the exact hit rather than last frame's hover.
+                    command["window"] = view["window"].clone();
                     command["ui"] = view;
                     self.extensions.pending = Some(command);
                 }

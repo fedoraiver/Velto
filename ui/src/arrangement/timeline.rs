@@ -1,9 +1,16 @@
 //! Shared beat coordinates, pinned headers and revision-bound gestures.
-use super::{Gestures, Theme};
+use super::{Canvas, Dispatch, Gestures, Theme, mouse};
 use egui::*;
 use serde_json::{Value, json};
 use velto_protocol::Status;
 use velto_protocol::time_snap::{SnapMode, TimeSnap};
+
+#[derive(Clone)]
+struct PendingSeek {
+    surface: Id,
+    deadline: f64,
+    beat: f64,
+}
 
 #[derive(Clone, Default)]
 pub(super) struct View {
@@ -17,6 +24,7 @@ pub(super) struct View {
     press: Option<(Pos2, u64)>,
     secondary_press: Option<(Pos2, u64)>,
     menu: Option<(Pos2, u64)>,
+    pending_seek: Option<PendingSeek>,
 }
 
 pub(super) struct Geometry {
@@ -177,6 +185,11 @@ impl View {
         if cancel || !response.enabled() || self.press.is_some_and(|(_, rev)| rev != revision) {
             self.press = None;
         }
+        if self.pending_seek.is_some()
+            && (cancel || !response.enabled() || ui.input(|i| i.pointer.any_pressed()))
+        {
+            self.pending_seek = None;
+        }
         if ui.input(|i| i.pointer.button_pressed(PointerButton::Secondary))
             && (response.is_pointer_button_down_on() || response.secondary_clicked())
         {
@@ -333,7 +346,80 @@ fn common_edits_zoom_uses_editor_beats_and_follows_focus() {
     assert!(canvas.roll.selection.is_none() && canvas.tracks.selection.is_none());
 }
 
+impl Canvas {
+    pub(super) fn arrangement_transport(
+        &mut self,
+        t: &Timeline,
+        revision: u64,
+        status: &Status,
+        theme: &Theme,
+    ) -> Option<Value> {
+        let transport = t.transport(0., status, theme);
+        let click = t
+            .gesture
+            .filter(|g| g.commit && !g.drag && t.on_ruler(g.origin));
+        if click.is_none() && self.tracks.pending_seek.is_none() {
+            return transport;
+        }
+        let ctx = &t.response.ctx;
+        let now = ctx.input(|i| i.time);
+        let surface =
+            t.response
+                .id
+                .with((ctx.viewport_id(), revision, &status.track, &status.clip));
+        if let Some(g) = click {
+            match t.ruler_click(g.origin, status) {
+                Dispatch::Unbound => return transport,
+                Dispatch::Local => return self.deselect_clip(status),
+                Dispatch::Pending => {
+                    // The first release can still be a seek. Wait only when
+                    // an eligible double-click binding owns this button.
+                    let delay = ctx.options(|o| o.input_options.max_double_click_delay);
+                    self.tracks.pending_seek = Some(PendingSeek {
+                        surface,
+                        deadline: now + delay,
+                        beat: t.beat(g.point.x),
+                    });
+                }
+                _ => return None,
+            }
+        }
+        if let Some(seek) = self
+            .tracks
+            .pending_seek
+            .take()
+            .filter(|s| s.surface == surface)
+        {
+            if now >= seek.deadline {
+                return Some(json!({"op":"seek","beat":seek.beat}));
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(seek.deadline - now));
+            self.tracks.pending_seek = Some(seek);
+            return None;
+        }
+        transport
+    }
+}
+
 impl Timeline {
+    pub fn ruler_top(&self) -> f32 {
+        self.body.top() - 22.
+    }
+
+    pub fn on_ruler(&self, pos: Pos2) -> bool {
+        self.body.x_range().contains(pos.x) && (self.ruler_top()..self.body.top()).contains(&pos.y)
+    }
+
+    pub fn ruler_click(&self, pos: Pos2, status: &Status) -> Dispatch {
+        mouse::route(
+            &self.response,
+            mouse::Target::ArrangementRuler,
+            (&status.track, &status.clip),
+            json!({"beat":self.beat(pos.x)}),
+            false,
+        )
+    }
+
     pub fn range_guides(&self, theme: &Theme, start: f64, end: f64) {
         if self.style.guides
             && let Some(g) = self.gesture.filter(|g| !g.commit)
@@ -425,7 +511,7 @@ impl Timeline {
     }
 
     fn loop_region(&self, first: f64, last: f64, color: Color32) {
-        let top = self.body.top() - 22.;
+        let top = self.ruler_top();
         let p = self.p.with_clip_rect(Rect::from_min_max(
             pos2(self.body.left(), top),
             self.body.max,
@@ -465,7 +551,7 @@ impl Timeline {
     }
 
     pub fn ruler(&self, theme: &Theme, project: &velto_protocol::Project, origin: f64) {
-        let top = self.body.top() - 22.;
+        let top = self.ruler_top();
         let p = self.p.with_clip_rect(Rect::from_min_max(
             pos2(self.body.left(), top),
             self.view.max,

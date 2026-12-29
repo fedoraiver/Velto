@@ -37,7 +37,15 @@ fn conflicts(rows: &Keymap) -> Vec<Conflict> {
             continue;
         };
         gesture.double = false;
-        let target = mouse::local(&row.command);
+        // Desktop actions can also be scoped to exactly one mouse target.
+        // Leave compound conditions conservative when comparing conflicts.
+        let target = mouse::local(&row.command).or_else(|| {
+            let id = row.when.trim().strip_prefix("mouseTarget == ")?;
+            mouse::CATALOG
+                .iter()
+                .find(|entry| entry.1 == id)
+                .map(|entry| entry.0)
+        });
         for &(other, first, owner) in &previous {
             if first != gesture || (target.is_some() && owner.is_some() && target != owner) {
                 continue;

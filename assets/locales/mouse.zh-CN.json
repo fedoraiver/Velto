@@ -7,6 +7,7 @@
   "Open MIDI clip in piano roll": "在钢琴卷帘中打开 MIDI 片段",
   "Open media clip editor": "打开素材片段编辑器",
   "Create clip at pointer": "在指针处创建片段",
+  "Deselect clip": "取消选择片段",
   "Create note at pointer": "在指针处创建音符",
   "Delete note at pointer": "删除指针处的音符",
   "Rename track": "重命名轨道",

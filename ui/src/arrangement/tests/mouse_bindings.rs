@@ -2,6 +2,8 @@
 use super::*;
 use PointerButton::{Primary, Secondary};
 
+mod ruler;
+
 fn editor(piano: bool, detached: bool) -> Harness {
     let mut h = Harness::in_window(piano, detached);
     h.desktop.mouse_bindings = serde_json::from_value(json!([

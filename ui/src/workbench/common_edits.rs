@@ -59,10 +59,10 @@ impl Studio {
                 "revision":doc.revision,"selection":selection}),
             );
         }
-        self.apply_workspace_action(action, &panel, Some(doc));
-        if action == Deselect && panel == "arrangement" && self.state.clip.is_some() {
-            return Some(json!({"op":"select","track":self.state.track.as_ref()?}));
+        if action == Deselect && panel == "arrangement" {
+            return self.canvas.deselect_clip(&self.state);
         }
+        self.apply_workspace_action(action, &panel, Some(doc));
         None
     }
 

@@ -13,6 +13,7 @@ pub enum Target {
     MidiClip,
     MediaClip,
     EmptyLane,
+    ArrangementRuler,
     EmptyRoll,
     Note,
     TrackName,
@@ -26,7 +27,8 @@ pub enum Target {
 
 use Target::*;
 
-/// The target owns the geometry, object identity and implementation of its local action.
+/// Each surface supplies hit geometry and object identity. Its suggested action
+/// may be a shared desktop command instead of a target-local operation.
 pub const CATALOG: &[(Target, &str, &str, &str)] = &[
     (
         MidiClip,
@@ -45,6 +47,12 @@ pub const CATALOG: &[(Target, &str, &str, &str)] = &[
         "empty_lane",
         "clip.create_at_pointer",
         "Create clip at pointer",
+    ),
+    (
+        ArrangementRuler,
+        "arrangement_ruler",
+        "velto.deselect",
+        "Deselect clip",
     ),
     (
         EmptyRoll,
@@ -91,10 +99,19 @@ impl Target {
     pub fn id(self) -> &'static str {
         CATALOG.iter().find(|row| row.0 == self).unwrap().1
     }
+
+    /// Whether this surface can handle the resolved action directly.
+    pub fn owns(self, command: &str) -> bool {
+        CATALOG.iter().any(|row| row.0 == self && row.2 == command)
+    }
 }
 
 pub fn local(command: &str) -> Option<Target> {
-    CATALOG.iter().find(|row| row.2 == command).map(|row| row.0)
+    // A desktop command suggested for the ruler can still be bound elsewhere.
+    CATALOG
+        .iter()
+        .find(|row| row.2 == command && row.0 != ArrangementRuler)
+        .map(|row| row.0)
 }
 
 pub fn defaults() -> Keymap {

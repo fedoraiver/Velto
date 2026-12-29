@@ -10,18 +10,55 @@ fn view() -> Value {
 fn every_factory_command_has_exactly_one_target_and_respects_clearing() {
     let keys = defaults();
     for key in &keys {
-        let target = local(&key.command).unwrap();
+        let target = CATALOG.iter().find(|row| row.2 == key.command).unwrap().0;
         assert_eq!(CATALOG.iter().filter(|row| row.2 == key.command).count(), 1);
-        let (row, gesture) =
-            resolve(&keys, &view(), target, Modifiers::default(), |_, _| false).unwrap();
+        let (row, gesture) = resolve(&keys, &view(), target, Modifiers::default(), |b, _| {
+            b.command == "velto.deselect"
+        })
+        .unwrap();
         assert_eq!(row, key);
         assert!(gesture.double);
         assert_eq!(gesture.button, Button::Left);
     }
     for &(target, _, command, _) in CATALOG {
-        assert_eq!(local(command), Some(target));
+        assert_eq!(
+            local(command),
+            (target != ArrangementRuler).then_some(target)
+        );
         assert!(resolve(&vec![], &view(), target, Modifiers::default(), |_, _| true).is_none());
     }
+}
+
+#[test]
+fn every_preset_binds_the_ruler_without_restricting_the_desktop_action() {
+    let mut maps = crate::keyboard::presets::Presets::default();
+    for preset in crate::keyboard::presets::builtins() {
+        let keys = maps.switch_mouse(&preset.id).unwrap();
+        let winner = |context: &Value, allowed: bool| {
+            resolve(
+                &keys,
+                context,
+                ArrangementRuler,
+                Modifiers::default(),
+                |b, _| allowed && b.command == "velto.deselect",
+            )
+        };
+        let context = view();
+        let (row, gesture) = winner(&context, true).unwrap();
+        assert_eq!(row.id, "arrangement-ruler", "{}", preset.id);
+        assert!(gesture.double);
+        assert!(winner(&context, false).is_none());
+        assert_eq!(row.when, "mouseTarget == arrangement_ruler");
+        assert!(
+            !maps
+                .preview_mouse(&preset.id)
+                .unwrap()
+                .conflicts
+                .iter()
+                .any(|c| { c.binding == row.id || c.other == row.id })
+        );
+    }
+    assert_eq!(local("velto.deselect"), None);
 }
 
 #[test]

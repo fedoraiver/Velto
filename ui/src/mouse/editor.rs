@@ -38,6 +38,7 @@ pub(crate) fn editor(ui: &mut Ui, bindings: &mut Keymap, ext: &Extensions, zh: b
     });
     let commands = mouse::CATALOG
         .iter()
+        .filter(|row| mouse::local(row.2).is_some())
         .map(|&(_, _, id, name)| (id.to_owned(), t(name)))
         .chain(ext.commands(zh))
         .collect::<Vec<_>>();

@@ -237,6 +237,12 @@
       "when": "mouseTarget == empty_lane && tool == select"
     },
     {
+      "id": "arrangement-ruler",
+      "key": "double_left",
+      "command": "velto.deselect",
+      "when": "mouseTarget == arrangement_ruler"
+    },
+    {
       "id": "empty-roll",
       "key": "double_left",
       "command": "note.create_at_pointer",

@@ -408,7 +408,7 @@ impl Canvas {
             self.mouse = json!({"beat":t.beat(pos.x),"track":track.map(|v|&v.id),"clip":clip.map(|v|&v.id),
                 "clip_uid":clip.map(|v|&v.uid),"x":pos.x,"y":pos.y});
         }
-        let mut result = t.transport(0., status, theme);
+        let mut result = self.arrangement_transport(&t, doc.revision, status, theme);
         if let Some(command) = headers::show(ui, &mut t, doc, status, theme, zh, &mut routes) {
             self.clear_note_selection();
             result = Some(command);
@@ -594,18 +594,23 @@ impl Canvas {
             if !previewing_selection || t.gesture.is_some_and(|g| g.commit) {
                 m.draw(&t, theme, false);
             }
-        } else if t.response.secondary_clicked() {
+        } else if t.response.secondary_clicked() && !t.menu.is_some_and(|pos| t.on_ruler(pos)) {
             self.clear_note_selection();
         }
         if let Some(pos) = t.menu {
             let target = hit(&t, project, pos);
-            let dispatch = if t.response.secondary_clicked() {
-                click_action(&t, target, pos, self.gestures.right_erase)
-            } else {
+            let dispatch = if !t.response.secondary_clicked() {
                 Dispatch::Unbound
+            } else if t.on_ruler(pos) {
+                t.ruler_click(pos, status)
+            } else {
+                click_action(&t, target, pos, self.gestures.right_erase)
             };
             if dispatch != Dispatch::Unbound {
                 match (dispatch, target) {
+                    (Dispatch::Local, Hit::None) if t.on_ruler(pos) => {
+                        result = self.deselect_clip(status);
+                    }
                     (Dispatch::LegacyErase, Hit::Clip(track, clip, _)) => {
                         result = Some(clip_request(doc.revision, "delete", track, clip));
                     }
@@ -674,6 +679,15 @@ impl Canvas {
                             }
                         }
                         Hit::None => {
+                            if t.on_ruler(pos) {
+                                let enabled = status.clip.is_some() || self.marquee.is_some();
+                                let keys = mouse::ruler_hint(ui.ctx(), hints.action(Action::Deselect));
+                                let item = Button::new(tr(zh, "Deselect clip")).shortcut_text(keys);
+                                if ui.add_enabled(enabled, item).clicked() {
+                                    ui.close();
+                                    result = self.deselect_clip(status);
+                                }
+                            }
                             if menu_item(ui,zh,"Add track", hints.action(Action::AddTrack)) {
                                 result = Some(json!({"op":"edit_track","revision":doc.revision,"action":"add"}));
                             }
@@ -806,7 +820,7 @@ fn draw_tracks(
     t.ruler(theme, project, 0.);
     let sections = t.p.with_clip_rect(Rect::from_min_max(
         pos2(t.body.left(), top),
-        pos2(t.view.right(), t.body.top() - 22.),
+        pos2(t.view.right(), t.ruler_top()),
     ));
     for (i, (bar, name)) in project.sections.iter().enumerate() {
         let x = t.x(project.bar_start(*bar));

@@ -18,6 +18,12 @@ impl Canvas {
         self.piano_focus = piano;
     }
 
+    pub(crate) fn deselect_clip(&mut self, status: &Status) -> Option<Value> {
+        self.deselect("arrangement");
+        status.clip.as_ref()?;
+        Some(json!({"op":"select","track":status.track.as_ref()?}))
+    }
+
     pub(crate) fn zoom_selection(&mut self, doc: &Document, s: &Status, panel: &str) {
         if !self.piano_target(panel) {
             let range = match &self.marquee {
