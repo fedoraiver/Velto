@@ -30,9 +30,13 @@ fn run() -> Result<Option<Value>, String> {
             .ok_or("--port must be an integer from 1 to 65535")?;
     }
     let op = args.next().unwrap_or_default();
+    if op == "--build-info" && args.len() == 0 {
+        println!("{}", velto_protocol::build_info());
+        return Ok(None);
+    }
     if matches!(op.as_str(), "" | "-h" | "--help") {
         return Ok(Some(json!({"ok":true, "result":{
-            "usage":"velto [--port N] <op> [JSON|-] | velto [--port N] mcp | velto [--port N] session",
+            "usage":"velto [--port N] <op> [JSON|-] | velto [--port N] mcp | velto [--port N] session | velto --build-info",
             "port":port,
             "help":"Run 'velto describe' to list all backend commands. Pass arguments as a JSON object or use - to read UTF-8 JSON from stdin.",
             "examples":["velto get","velto play",r#"velto seek '{"beat":4}'"#]

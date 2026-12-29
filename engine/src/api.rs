@@ -58,7 +58,7 @@ pub enum Command {
     )]
     Describe {},
     #[schemars(
-        description = "Get the document, revision, cursor, status, midi_ports, media_generation, backup_error, settings, settings_version, settings_file, and settings_error. The document includes source text, diagnostics and the last valid project."
+        description = "Get the document, revision, cursor, status, build (engine id, commit and UTC built_at), midi_ports, media_generation, backup_error, settings, settings_version, settings_file, and settings_error. The document includes source text, diagnostics and the last valid project."
     )]
     Get {},
     #[schemars(
@@ -116,7 +116,7 @@ pub enum Command {
     )]
     Status {},
     #[schemars(
-        description = "Always return revision, cursor, status, midi_ports, media_generation, backup_error, settings, settings_version, settings_file, and settings_error. If since matches revision, document is null. Otherwise it contains the full document. Passing view adds automation."
+        description = "Always return revision, cursor, status, build (engine id, commit and UTC built_at), midi_ports, media_generation, backup_error, settings, settings_version, settings_file, and settings_error. If since matches revision, document is null. Otherwise it contains the full document. Passing view adds automation."
     )]
     Sync {
         since: Option<u64>,

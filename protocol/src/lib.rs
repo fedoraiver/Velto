@@ -34,6 +34,15 @@ pub const TAP_TEMPO: &str = "velto.tap_tempo";
 pub const MAX_ID_BYTES: usize = 128;
 pub const MAX_COUNT_IN_BEATS: u8 = 32;
 
+/// The identity compiled into this binary, independent of any running engine.
+pub fn build_info() -> Value {
+    serde_json::json!({
+        "id": env!("VELTO_BUILD_ID"),
+        "commit": env!("VELTO_COMMIT"),
+        "built_at": env!("VELTO_BUILT_AT"),
+    })
+}
+
 /// Identifier tokens in Velto project text. Compound addresses have their own grammar.
 pub fn identifier(id: &str) -> bool {
     !id.is_empty()

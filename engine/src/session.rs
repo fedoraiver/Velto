@@ -861,6 +861,7 @@ impl Session {
             Get {} | Sync { .. } => {
                 let changed = !matches!(&command,Sync{since:Some(rev),..} if *rev==current);
                 let mut result = self.settings.describe();
+                result["build"] = velto_protocol::build_info();
                 if let Sync {
                     view: Some(view),
                     cursor,
@@ -1089,6 +1090,28 @@ mod identity_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn get_and_unchanged_sync_identify_the_engine_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.velto");
+        let source =
+            "velto 1\ntitle \"Test\"\ntempo 108\nmeter 4/4\nbars 1\ntrack t \"T\"\nend\nfinish";
+        std::fs::write(&path, source).unwrap();
+        let mut session = Session::open(path, dir.path().join("settings.json"));
+        let get = session.execute(Command::Get {}).unwrap();
+        assert_eq!(get["build"], velto_protocol::build_info());
+        let sync = session
+            .execute(Command::Sync {
+                since: Some(session.doc.revision),
+                view: None,
+                cursor: None,
+                catalog: None,
+            })
+            .unwrap();
+        assert_eq!(sync["build"], get["build"]);
+        assert!(sync["document"].is_null());
+    }
 
     #[test]
     fn play_restarts_at_rounded_end() {

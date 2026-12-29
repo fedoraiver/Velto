@@ -4,6 +4,7 @@ mod actions;
 mod arrangement;
 mod audio_recording;
 mod beat_grid;
+mod build_info;
 mod cursor;
 mod curves;
 mod custom_panels;
@@ -101,6 +102,10 @@ fn main() -> eframe::Result {
     let mut args = std::env::args().skip(1);
     let port = match args.next().as_deref() {
         None => DEFAULT_PORT,
+        Some("--build-info") if args.len() == 0 => {
+            println!("{}", velto_protocol::build_info());
+            return Ok(());
+        }
         Some("--port") => args
             .next()
             .and_then(|s| s.parse().ok())
@@ -110,13 +115,13 @@ fn main() -> eframe::Result {
                 std::process::exit(1)
             }),
         _ => {
-            println!("velto-ui [--port 47351]");
+            println!("velto-ui [--port 47351] | velto-ui --build-info");
             return Ok(());
         }
     };
     let options = eframe::NativeOptions {
         viewport: icon::viewport()
-            .with_title("Velto")
+            .with_title(build_info::title(false, None))
             .with_inner_size([1360., 850.])
             .with_min_inner_size([780., 540.]),
         ..Default::default()
@@ -150,6 +155,9 @@ impl eframe::App for Application {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let s = &mut self.studio;
         s.receive(&self.remote);
+        if let Some(title) = s.pending_title.take() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Title(title));
+        }
         if s.applied != Some(s.desktop.theme.base) {
             s.desktop.theme.apply(ui.ctx());
             ui.reset_style();
@@ -266,6 +274,7 @@ struct Studio {
     dock: Interaction,
     detached: detached::Windows,
     offline: Option<String>,
+    pending_title: Option<String>,
     notice: String,
     error: bool,
     file_action: Option<Action>,
@@ -293,6 +302,7 @@ impl Studio {
             match event {
                 Event::Preferences {
                     tools,
+                    build,
                     settings_version,
                     zh,
                     file,
@@ -302,6 +312,7 @@ impl Studio {
                     backup_error,
                     recent,
                 } => {
+                    self.pending_title = Some(build_info::title(zh, Some(&build)));
                     if let Some(tools) = tools {
                         self.preparation = media::Preparation::from_catalog(&tools);
                         self.palette.tools = tools;
@@ -350,6 +361,9 @@ impl Studio {
                 Event::MidiPorts(ports) => self.settings.ports.update(ports),
                 Event::MidiRead(at, reply) => self.controller.receive(at, reply),
                 Event::Offline(msg) => {
+                    if self.offline.is_none() || self.pending_title.is_some() {
+                        self.pending_title = Some(build_info::title(self.settings.zh, None));
+                    }
                     self.canvas.waveforms = Default::default();
                     self.collecting = false;
                     self.collection = None;

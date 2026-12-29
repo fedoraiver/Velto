@@ -14,6 +14,7 @@ use velto_protocol::{Client, Document, Status, media::PeakPage, midi_ports::Midi
 pub enum Event {
     Preferences {
         tools: Option<Vec<Value>>,
+        build: Value,
         zh: bool,
         desktop: Value,
         settings_version: String,
@@ -236,6 +237,7 @@ fn connected(
             if events
                 .send(Event::Preferences {
                     tools: catalog.take(),
+                    build: result["build"].take(),
                     settings_version,
                     zh,
                     desktop,

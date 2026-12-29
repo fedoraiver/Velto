@@ -160,6 +160,10 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>, id: u64) {
 
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
+    if env::args_os().skip(1).eq(["--build-info"]) {
+        println!("{}", model::build_info());
+        return Ok(());
+    }
     #[cfg(all(windows, target_arch = "x86_64"))]
     if args.len() == 1
         && env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--plugin-host"))
@@ -185,7 +189,7 @@ fn run() -> Result<(), String> {
     let mut adapter_plans = Vec::new();
     let mut host_adapters = Vec::new();
     let mut midi_ports = vec![];
-    const USAGE: &str = "velto-engine <project.velto> [--desktop] [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--media-dir directory]... [--vst3-dir directory]... [--clap-dir directory]... [--adapter-host store match.json sha256]... [--adapter-access store match.json sha256]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256 [--adapter-editor instance]]...\nvelto-engine --list-midi-ports";
+    const USAGE: &str = "velto-engine <project.velto> [--desktop] [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--media-dir directory]... [--vst3-dir directory]... [--clap-dir directory]... [--adapter-host store match.json sha256]... [--adapter-access store match.json sha256]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256 [--adapter-editor instance]]...\nvelto-engine --list-midi-ports\nvelto-engine --build-info";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
