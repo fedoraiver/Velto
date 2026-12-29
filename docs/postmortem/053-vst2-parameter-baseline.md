@@ -8,7 +8,7 @@ A V2P1 checkpoint reads the current program and parameters. The last host automa
 
 ## Correction
 
-[automation.rs](../../engine/src/plugins/host/vst2/automation.rs) records exact before and after values in preallocated slots. Substitute the baseline only while the readback still matches. External changes invalidate the record. Program changes and restoration clear it.
+[automation.rs](../../engine/src/plugins/host/vst2/automation.rs) retains the original baseline across consecutive verifiable writes and updates the latest exact readback in preallocated slots. Substitute only while the readback still matches. External changes invalidate the record. Program changes and restoration clear it.
 
 ## Regression and limits
 

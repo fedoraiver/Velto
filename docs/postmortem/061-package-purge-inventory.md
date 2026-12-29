@@ -8,7 +8,7 @@ Removing the last reference leaves an unlisted copied file or a link description
 
 ## Correction
 
-[Preview the purge](../../engine/src/session/resources/purge.rs) against the current inventory. Reject destructive candidates before changing text, history or files. Track actual protection and safe cleanup changes as dirty. Never delete a linked original.
+The [purge preview](../../engine/src/session/resources/purge.rs) lists candidates. Confirmation recomputes the plan and refuses media or retained pool candidates before writing or clearing history. Track actual protection and safe cleanup changes as dirty. Never delete a linked original.
 
 ## Regression and limits
 

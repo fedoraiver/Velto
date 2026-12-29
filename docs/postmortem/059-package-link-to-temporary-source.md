@@ -12,4 +12,4 @@ The automatic grant for a direct copy made its temporary `Media/` readable. A li
 
 ## Regression and limits
 
-The package session regression uses opaque bytes and rejects the second symlink preview. It checks the original bytes after reopening. It does not exercise a third-party media editor.
+The package session regression first creates a direct copy, then rejects a symlink package preview from that copy. It verifies the external `take.wav` bytes after reopening. Third-party editors remain untested.

@@ -8,7 +8,7 @@ A MIDI dispatcher can consume events and return zero. Requiring a positive resul
 
 ## Correction
 
-The [event packer](../../engine/src/plugins/host/vst2/midi.rs) checks the event bounds, sends once and ignores the nonportable acknowledgement. Configuration checks remain in the worker. Do not retry the event on a zero return.
+The worker validates event count, offsets, channels, keys and velocities. The [VST2 event packer](../../engine/src/plugins/host/vst2/midi.rs) checks note IDs, sends once and ignores the nonportable acknowledgement. Never retry on a zero return.
 
 ## Regression and limits
 

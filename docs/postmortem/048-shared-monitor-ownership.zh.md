@@ -8,7 +8,7 @@
 
 ## 修正
 
-[设备命令](../../engine/src/session/devices.rs)按会话授权计算 `monitoring_shared`。第二个连接可切换同轨监听，但不会取得录音权限。录音仍归准备输入的连接。
+[设备命令](../../engine/src/session/devices.rs)根据会话授权计算 `monitoring_shared`。切换同轨监听保留原有归属状态，包括 CLI 或脚本先准备共享监听时的无所有者状态，也不会授予录音权限。
 
 ## 回归与边界
 

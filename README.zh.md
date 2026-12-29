@@ -4,7 +4,7 @@
 
 [文档首页](docs/README.zh.md) · [界面导览](docs/studio.zh.md) · [用户手册](docs/guide.zh.md) · [脚本与自动化](docs/automation.zh.md) · [模块地图](docs/codebase/STRUCTURE.zh.md)
 
-Velto 是一个用 Rust 编写的数字音频工作站原型。你可以用文本编辑器修改编排，也可以在可定制的 egui 工作区里编辑，按需停靠或分离面板。桌面端、命令行和通过 MCP 接入的 AI 助手共享同一个[引擎会话](docs/codebase/ARCHITECTURE.zh.md)，共用选区、播放位置和撤销记录。
+Velto 是一个用 Rust 编写的数字音频工作站原型。你可以用文本编辑器修改编排，也可以在可定制的 egui 工作区里编辑，按需停靠或分离面板。在普通会话中，桌面端、命令行和通过 MCP 接入的 AI 助手共享同一个[引擎会话](docs/codebase/ARCHITECTURE.zh.md)，共用选区、播放位置和撤销记录。
 
 UTF-8 编码的 `.velto` 文件保存编排和资源引用。**迁移工程时，请一并保留同目录下的 `.velto-resources` 目录**，其中保存资源版本和离线插件状态。工程按路径引用媒体文件，包括录制的 WAV。请另行备份这些原件。详见[工程存储与恢复](docs/codebase/INTEGRATIONS.zh.md)。
 
@@ -21,11 +21,11 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
 
 脚本默认在 `target/debug` 增量构建工作区，核对引擎、界面和 CLI 的版本一致后，将它们发布到 `target/use`，再从这里启动 Velto。以后在原命令末尾加上 `-UseExisting` 就能校验并复用这套程序，无需 Cargo 或 VST3 SDK。
 
-同时使用多个工程时加上 `-Managed`，在**设置 → 会话**里让其他客户端加入工程。打开 `.veltopack` 会自动使用受管模式。参见[协作](docs/collaboration.zh.md)与[工程包](docs/project-packages.zh.md)。
+同时使用多个工程时加上 `-Managed`，在**设置 → 会话**里让其他客户端加入工程。打开 `.veltopack` 会自动使用受管模式。参见[协作](docs/collaboration.zh.md)与[工程包](docs/project-packages.zh.md)。 受管参与者默认独立选择。打开受管会话后启动脚本即返回。保存并断开各客户端后，通过**会话**或 `close_session` 关闭。
 
 标题栏显示 Git 提交号和 UTC 构建时间。用文本编辑器打开工程的临时副本，把 `tempo 108` 改为 `tempo 120`，保存后就能看到界面顶部的 BPM 更新。省略 `-Project` 会打开示例原件。
 
-关闭窗口后引擎仍会运行。在 Windows x64 上，可在第二个终端将 `$demo` 换成原临时目录的实际路径，只重跑最后一条启动命令，在匹配的会话中重新打开界面。回到原终端按 Ctrl+C 可停止引擎。
+以下固定端口步骤适用于普通会话。关闭窗口后引擎仍会运行。在 Windows x64 上，可在第二个终端将 `$demo` 换成原临时目录的实际路径，只重跑最后一条启动命令，在匹配的会话中重新打开界面。回到原终端按 Ctrl+C 可停止引擎。
 
 若默认端口 `47351` 上的会话不兼容或由其他程序占用，请改用空闲端口。例如，给启动脚本加上 `-Port 47352`，并在每个命令行操作名或 `mcp` 子命令前加上 `--port 47352`。
 

@@ -8,7 +8,7 @@ A plug-in can ask for the clock at each automation boundary. Advancing beats fro
 
 ## Correction
 
-In [time.rs](../../engine/src/plugins/host/vst2/time.rs), derive PPQ, tempo and bar start from the absolute frame. The control thread supplies bounded map segments for each input latency. Keep the stopped clock fixed. Update both ends of worker protocol 11 together.
+The control thread prepares timing ramps. Each submission selects the map interval for its input latency. [time.rs](../../engine/src/plugins/host/vst2/time.rs) derives PPQ, tempo and bar start from the absolute frame. Keep the stopped clock fixed and update both ends of worker protocol 11 together.
 
 ## Regression and limits
 

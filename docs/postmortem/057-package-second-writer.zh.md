@@ -12,4 +12,4 @@
 
 ## 回归与边界
 
-`explicit_open_is_exclusive_and_force_applies_only_once` 在临时目录检查两把锁。受管会话夹具尝试在包内创建 `side.velto`。未验证清理时移除存储设备。
+`explicit_open_is_exclusive_and_force_applies_only_once` 验证工作区互斥和内层工程锁。启动流程另取外层工程锁。受管会话测试尝试在工作区内创建 `side.velto`。未验证拔除存储设备。

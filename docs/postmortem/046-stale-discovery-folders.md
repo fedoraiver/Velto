@@ -8,7 +8,7 @@ Another settings writer can replace folder A with B after the desktop loads the 
 
 ## Correction
 
-The [folder form](../../ui/src/plugins/folders.rs) also sends `paths_version` on a clean discovery request. The engine checks it before queuing a search. On conflict, discard or reconcile the draft and read the current rows. Older callers can still omit the token.
+The [folder form](../../ui/src/plugins/folders.rs) sends `paths_version` even for an unchanged list. The engine checks it before queuing a search. On conflict, discard edits and reload, then reapply needed edits manually. Older callers may omit the token.
 
 ## Regression and limits
 

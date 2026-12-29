@@ -21,7 +21,7 @@ By default Velto looks in the user’s `VST3` and `CLAP` folders under `%LOCALAP
 | CLAP | `%CommonProgramFiles%\CLAP` |
 | VST2 | `%ProgramFiles(x86)%\VstPlugins`, `%CommonProgramFiles%\VST2`, `%ProgramFiles%\VstPlugins`, `%ProgramFiles%\Steinberg\VstPlugins` |
 
-Any explicit plug-in folder option replaces the entire default list for that launch. Use `-Vst2Dir`, `-Vst3Dir` or `-ClapDir` with the launcher, or repeat `--vst2-dir`, `--vst3-dir` or `--clap-dir` on the [engine command](guide.md). Specify each format separately for a shared folder. Relative paths start in the launch directory. Launch options authorize static discovery in those folders for the session. Saved choices for a launch list apply only when that list matches and stay separate from normal preferences.
+Any explicit plug-in folder option replaces the entire default list for that launch. Use `-Vst2Dir`, `-Vst3Dir` or `-ClapDir` with the launcher, or repeat `--vst2-dir`, `--vst3-dir` or `--clap-dir` on the [engine command](guide.md). Specify each format separately for a shared folder. Relative paths start in the launch directory. Launch options authorize static discovery in those folders for the session. Saved choices for a launch list apply only when that list matches and stay separate from normal preferences. Launch directory overrides apply to ordinary sessions. Managed participants cannot list or refresh the plug-in catalog. Use the verified desktop. A native scan can report `busy` in background or sleeping mode.
 
 ## Files and identity
 

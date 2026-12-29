@@ -4,7 +4,7 @@
 
 ## 症状与根因
 
-新建工程后仍能监听，但启动时已用 `--allow-audio-recording` 获权的客户端不能再录音。切换工程时重新构造了设备状态，只复制了输入权限。
+用引擎参数 `--allow-audio-recording` 授权的会话切换工程后仍能监听，却丢失录音权限。重新构建设备状态时只复制了输入权限。
 
 ## 修正
 
@@ -12,4 +12,4 @@
 
 ## 回归与边界
 
-`explicit_device_grants_survive_a_project_switch_without_arming` 对比 `new_project` 前后的两项权限，断言设备打开次数为零。模拟后端测试已通过，未验证驱动行为。
+`explicit_device_grants_survive_a_project_switch_without_arming` 先检查仅允许输入，再启用录音、切换工程并检查两项权限均保留。模拟后端未打开设备，未测驱动。

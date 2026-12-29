@@ -4,7 +4,7 @@ English | [中文](056-placeholder-menu-closes.zh.md)
 
 ## Symptom and cause
 
-The role or format choice dismissed the parent menu before the remaining class and identity fields could be completed. Adding VST2 exposed the problem in the multi-step placeholder test.
+Choosing a format dismissed the parent menu before the user could finish entering `class_id`. The VST2 placeholder test exposed the premature close while switching format, rejecting a zero ID and submitting a valid ID.
 
 ## Correction
 

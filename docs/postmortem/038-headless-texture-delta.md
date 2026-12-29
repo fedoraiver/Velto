@@ -8,7 +8,7 @@ A headless frame may produce valid geometry and still fail on disposal. The same
 
 ## Cause and fix
 
-The test discarded a nonempty `TexturesDelta` that a rendering backend would normally consume. In a headless fixture inspect the output first and explicitly clear unused texture updates. Do not discard them in the real renderer.
+A headless test owns the nonempty `TexturesDelta` normally consumed by the rendering backend. Clear unused texture changes immediately after receiving a frame, then inspect retained output. Otherwise an assertion can unwind through a second panic.
 
 ## Checks and limits
 

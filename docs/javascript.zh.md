@@ -23,14 +23,16 @@ node .\examples\javascript\preview.mjs 47352 96
 
 ## 连接与信任边界
 
-使用[受管协作](collaboration.zh.md)时，在仓库根目录运行下例，工作目录下应已有 `Sketch.velto`。每个连接绑定一个工程。新参与者可读取经过筛选的快照。在桌面授予提案或指定轨道写入权限。工作结束后分别关闭各客户端。
+使用[受管协作](collaboration.zh.md)前，先通过启动器部署 `target/use` 并打开受管会话。下例在仓库根目录运行，将 `SESSION` 替换成已核对的 ID。
 
 ```js
 import { connect, createManager } from "./tools/velto-js/index.mjs";
 import { resolve } from "node:path";
 
 const manager = createManager({ enginePath: resolve("target/use/velto-engine.exe") });
-const row = await manager.openSession({ project: resolve("Sketch.velto"), desktop: false });
+const { sessions } = await manager.listSessions();
+const row = sessions.find(s => s.session_id === "SESSION");
+if (!row) throw new Error("Session unavailable");
 const reader = await connect({ ...row, actor: "Arrangement review" });
 try {
   console.log(reader.binding, (await reader.get()).revision);
@@ -39,7 +41,7 @@ try {
 }
 ```
 
-用 `proposeTransaction(revision, edits, title)` 提交审核。已有写入权限时，调用 `mergeTransaction(revision, edits, { preview: true })`，再传 `{ base: preview.base }`，沿用相同修订和编辑。断线后应重新绑定并为新身份授权。下文普通连接使用固定端点。
+`reader.binding` 记录初始只读绑定。调用 `reader.listParticipants()` 并匹配 `actor_id` 查看当前授权。请在审核结束前保持连接。`reader.close()` 只断开该连接。用 `proposeTransaction(revision, edits, title)` 提交审核。已有写入权限时，调用 `mergeTransaction(revision, edits, { preview: true })`，再传 `{ base: preview.base }`，沿用相同修订和编辑。断线后应重新绑定并为新身份授权。下文普通连接使用固定端点。
 
 只运行可信的 Node.js 代码。它以你的账户独立运行，默认连接 `ws://127.0.0.1:47351/v1`。本地客户端可以访问共享会话，包括写入工程、撤销编辑和调用已安装的操作。引擎没有按客户端区分的登录机制。请仅在本机使用该端点。引擎会拒绝带有 `Origin` 请求头的浏览器连接。
 
@@ -61,7 +63,7 @@ try {
 }
 ```
 
-调用返回引擎的 `result`。操作被拒绝时会抛出 `VeltoError`，其中包含 `code`、`message`，以及引擎提供的 `revision`（如有）。并发调用在同一条连接上依次执行。建立连接和每个已发送的请求分别计时，默认超时时间均为 8 秒。连接空闲 30 秒后，引擎可能将其关闭。超时、断连或回复格式错误会停止队列。若写入结果未知，请重新连接并读取当前状态，再决定是否重试。客户端不会自动重试。
+调用返回引擎的 `result`。操作被拒绝时会抛出 `VeltoError`，其中包含 `code`、`message`，以及引擎提供的 `revision`（如有）。并发调用在同一条连接上依次执行。建立连接和每个已发送的请求分别计时，默认超时时间均为 8 秒。建立连接后，仅普通连接保留 30 秒空闲读取超时。超时、断连或回复格式错误会停止队列。若写入结果未知，请重新连接并读取当前状态，再决定是否重试。客户端不会自动重试。
 
 ## 查询、预览与撤销
 

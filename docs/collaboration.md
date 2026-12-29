@@ -53,7 +53,7 @@ Enter one JSON object per line in that process. Wait for each reply before conti
 
 For later CLI examples, put `op` in `name` and every other field, including `session_id`, in `arguments`. Tool discovery alone grants no access.
 
-**Direct WebSocket.** Connect to `ws://127.0.0.1:PORT` using the port from the verified row. Send the same `bind_session` request first on each socket. The engine allows `describe` and `status` probes before binding. Once bound, the socket stays with that project. Omit the routing field `session_id` on subsequent engine requests, for example `{"op":"list_participants"}`.
+**Direct WebSocket.** Connect to `ws://127.0.0.1:PORT/v1` using the port from the verified row. Send the same `bind_session` request first on each socket. The engine allows `describe` and `status` probes before binding. Once bound, the socket stays with that project. Omit the routing field `session_id` on subsequent engine requests, for example `{"op":"list_participants"}`.
 
 ## 3. Verify the participant and grant access
 
@@ -67,7 +67,7 @@ In **Sessions**, choose **Refresh participants** and match the ID. Choose **Edit
 | `propose` | Preview and submit supported edits for desktop review. An empty track list allows proposals across tracks. Submitting leaves the project unchanged. |
 | `write` | Commit supported edits on explicitly listed track IDs. At least one existing ID is required. An edit to a shared pattern must cover every track that uses it. |
 
-Only the desktop verified through the engine’s private pipe can issue a grant such as `{"op":"set_participant","actor_id":"ACTOR_ID","role":"write","tracks":["pad"]}`. An agent can check `result.participants` from `list_participants`. Even with write access, agents cannot grant access, switch the engine’s project, run scripts or plug-ins, open devices or read and write arbitrary files.
+Only the desktop verified through the engine’s private pipe can issue a grant such as `{"op":"set_participant","actor_id":"ACTOR_ID","role":"write","tracks":["pad"]}`. An agent can check `result.participants` from `list_participants`. Even with write access, agents cannot grant access, switch the engine’s project, run scripts or plug-ins, open devices or read and write arbitrary files. Removing a track revokes its grant immediately. Losing the last scoped track or changing project ID reduces access to `read`. Recreating an ID cannot revive a grant.
 
 Selection is independent by default. To inspect what the desktop user has selected, send `{"op":"follow_selection","session_id":"SESSION","follow":true}`. Send it again with `false` to resume independent selection. Following changes neither the revision nor the track grant.
 
@@ -82,7 +82,7 @@ In the reviewer’s `get` reply, check `result.document.file` and `result.docume
 
 Keep the author connected. On the verified desktop, open **Proposals**, refresh the list and choose **Review proposal**. Check that the diff changes only the gain on `keys` before choosing **Accept proposal** or **Reject proposal**.
 
-Clients can inspect the author, `proposal_id`, `diff` and `stale` in `result.proposals`. Only the verified desktop can resolve the proposal. Its command to accept is `{"op":"resolve_proposal","revision":7,"proposal_id":"PROPOSAL_ID","accept":true}`. Use the current revision. Rejection with `accept: false` removes the proposal without a project undo step.
+Clients can inspect the author, `proposal_id`, `diff` and `stale` in `result.proposals`. Only the verified desktop can resolve the proposal. Its command to accept is `{"op":"resolve_proposal","revision":7,"proposal_id":"PROPOSAL_ID","accept":true}`. Use the current revision. Rejection with `accept: false` removes the proposal without a project undo step. Check `can_accept` separately. A proposal can have `stale: false` but `can_accept: false` after the author disconnects or loses access. A new connection using the same name cannot reclaim that identity.
 
 Acceptance rechecks the author’s current access, project, revision, source and preview, then applies one transaction. If another edit has made the proposal stale, discard it, read the latest project and submit a fresh proposal. A saved review can survive a restart, but approval requires a proposal from the live session.
 
@@ -101,7 +101,7 @@ Review the first reply before sending the second line. Replace `BASE` with `resu
 
 Run `{"op":"list_changes","session_id":"SESSION"}`. In `result.changes`, find the `transaction_id`, `actor` and `revision`. Inspect `parameters`, `dependencies`, `blocked_by` and `can_undo`. For example, a later keys gain change can leave the earlier pad pan change reversible. Another edit to the same pan blocks it.
 
-On the desktop, open **Selective undo** and choose **Undo this change** for an eligible gain or pan change. The desktop sends `{"op":"undo_change","revision":10,"transaction_id":"TRANSACTION_ID","actor":"ACTOR_ID"}` with the **current** revision and both identifiers from the chosen row. Omitting `actor` defaults to the caller. Selective undo records a new edit and preserves independent work. If unavailable, review the current mix before making a correction. Global undo can reverse someone else’s latest edit.
+On the desktop, open **Selective undo** and choose **Undo this change** for an eligible gain or pan change. The desktop sends `{"op":"undo_change","revision":10,"transaction_id":"TRANSACTION_ID","actor":"ACTOR_ID"}` with the **current** revision and both identifiers from the chosen row. Omitting `actor` defaults to the caller. Selective undo records a new edit and preserves independent work. If unavailable, review the current mix before making a correction. Global undo can reverse someone else’s latest edit. `can_undo` reflects the current caller. Participants can undo only their own eligible changes within their current write scope.
 
 On a persistent CLI or MCP bridge, `unbind_session` with the chosen `session_id` releases just that connection. To return, bind again and request any required track grants. Other projects remain connected.
 

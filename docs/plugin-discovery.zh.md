@@ -21,7 +21,7 @@
 | CLAP | `%CommonProgramFiles%\CLAP` |
 | VST2 | `%ProgramFiles(x86)%\VstPlugins`、`%CommonProgramFiles%\VST2`、`%ProgramFiles%\VstPlugins`、`%ProgramFiles%\Steinberg\VstPlugins` |
 
-只要显式指定任一插件目录选项，就会替换本次启动的整份默认列表。启动脚本可用 `-Vst2Dir`、`-Vst3Dir` 或 `-ClapDir`，[引擎启动命令](guide.zh.md)可重复指定 `--vst2-dir`、`--vst3-dir` 或 `--clap-dir`。共用同一目录时，请为每种格式分别指定。相对路径以启动目录为基准。启动参数授权在本次会话中静态查找这些目录。为启动列表保存的选择仅在该列表匹配时生效，与常规偏好分开保存。
+只要显式指定任一插件目录选项，就会替换本次启动的整份默认列表。启动脚本可用 `-Vst2Dir`、`-Vst3Dir` 或 `-ClapDir`，[引擎启动命令](guide.zh.md)可重复指定 `--vst2-dir`、`--vst3-dir` 或 `--clap-dir`。共用同一目录时，请为每种格式分别指定。相对路径以启动目录为基准。启动参数授权在本次会话中静态查找这些目录。为启动列表保存的选择仅在该列表匹配时生效，与常规偏好分开保存。 启动目录参数仅限普通会话。受管参与者不能列出或刷新插件目录，请在经验证的桌面操作。后台或休眠模式下原生扫描可能返回 `busy`。
 
 ## 文件与标识
 

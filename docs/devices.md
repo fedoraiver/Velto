@@ -15,7 +15,7 @@ The engine opens output on demand for playback, live notes or monitoring. A miss
 
 ## Arm and monitor one track
 
-When the engine launches and verifies the desktop, you can use its controls to arm, monitor and record input without startup flags. Starting Velto, opening a project or restoring a layout never opens the microphone. Scripts, action calls and other clients, including remote clients, do not inherit this access.
+When the engine launches and verifies the desktop, you can use its controls to arm, monitor and record input without startup flags. Starting Velto, opening a project or restoring a layout never opens the microphone. Scripts, action calls and other clients, including remote clients, do not inherit this access. These sharing switches apply only to ordinary sessions. Managed participants have no device access, even with track write permission. An open `.veltopack` cannot start an audio take. Collect a direct copy, open its `project.velto` and record there.
 
 1. Apply an input selection, choose **Input track** and click **Arm input**. The operating system may also require permission. Arming opens one input stream. No audio is recorded or written to media.
 2. Use headphones to avoid feedback. Enable **Monitor through track** to hear the selected input through that track's gain, pan, mute, solo, buses and master. The monitor also works with the transport stopped. It requires matching input and output sample rates. Choose a common rate if the defaults differ. Independent device clocks can drift.

@@ -8,7 +8,7 @@ V2P1 检查点读取当前程序和参数。宿主最后一次自动化值会遮
 
 ## 修正
 
-[automation.rs](../../engine/src/plugins/host/vst2/automation.rs) 在预分配槽中记录写入前后的精确读数。只有回读仍匹配才代入底值。外部修改使记录失效，切换程序或恢复时清空记录。
+[automation.rs](../../engine/src/plugins/host/vst2/automation.rs) 在连续可验证写入期间保留原始底值，在预分配槽中更新最新精确读数。仅在回读仍匹配时代入底值。外部修改使记录失效，切换程序或恢复时清空记录。
 
 ## 回归与边界
 

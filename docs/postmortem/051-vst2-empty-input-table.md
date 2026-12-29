@@ -8,8 +8,8 @@ A zero-channel instrument can still construct a zero-length slice from the suppl
 
 ## Correction
 
-[The VST2 processor](../../engine/src/plugins/host/vst2/process.rs) always passes the address of the prepared input pointer table. Keep the instrument's declared input count at zero. Do not allocate a new table in the callback.
+[The VST2 processor](../../engine/src/plugins/host/vst2/process.rs) builds a two-pointer table on the stack for each call. Pass its address for both zero-input instruments and stereo effects. Preserve the declared input count and keep the table alive through the call.
 
 ## Regression and limits
 
-Check both branches in `Processor` and compile the non-test Windows target. The table lives across the foreign call. This is a source and build check only. No processor was run.
+Verify the common call site uses no extra heap allocation and compile the Windows target. This is a source and build check only. No processor was run.

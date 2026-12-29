@@ -53,7 +53,7 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
 
 将后续 CLI 示例改为 MCP 调用时，把 `op` 的值放入 `name`，把包括 `session_id` 在内的其余字段放入 `arguments`。工具出现在列表中并不代表已获授权。
 
-**直连 WebSocket。** 用已核对的会话行中的端口连接 `ws://127.0.0.1:PORT`。每个套接字都先发送上面的 `bind_session` 请求。引擎允许在绑定前用 `describe` 和 `status` 探测。绑定后，该套接字只能用于这个工程。随后直接发给引擎的请求省略路由字段 `session_id`，例如 `{"op":"list_participants"}`。
+**直连 WebSocket。** 用已核对的会话行中的端口连接 `ws://127.0.0.1:PORT/v1`。每个套接字都先发送上面的 `bind_session` 请求。引擎允许在绑定前用 `describe` 和 `status` 探测。绑定后，该套接字只能用于这个工程。随后直接发给引擎的请求省略路由字段 `session_id`，例如 `{"op":"list_participants"}`。
 
 ## 3. 核对参与者并授权
 
@@ -67,7 +67,7 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
 | `propose` | 预览支持的修改并提交给桌面端审核。轨道列表为空时，可对各轨道提出修改。提交提案不会改变工程。 |
 | `write` | 在明确列出的轨道 ID 范围内直接提交支持的修改。至少要指定一个现有轨道 ID。修改共享音型时，授权范围必须覆盖使用它的所有轨道。 |
 
-只有通过引擎私有管道验证的桌面端才能发出 `{"op":"set_participant","actor_id":"ACTOR_ID","role":"write","tracks":["pad"]}` 这样的授权命令。智能体可以查看 `list_participants` 返回的 `result.participants`。即使获得写入权限，智能体也不能自行授权、切换引擎中的工程、运行脚本或插件、打开设备或任意读写文件。
+只有通过引擎私有管道验证的桌面端才能发出 `{"op":"set_participant","actor_id":"ACTOR_ID","role":"write","tracks":["pad"]}` 这样的授权命令。智能体可以查看 `list_participants` 返回的 `result.participants`。即使获得写入权限，智能体也不能自行授权、切换引擎中的工程、运行脚本或插件、打开设备或任意读写文件。 删除轨道会立即撤回对应权限。最后一条限定轨道消失或工程 ID 改变时降为 `read`。重建同名 ID 不会恢复授权。
 
 各参与者默认独立选择。要查看桌面端用户的选择，发送 `{"op":"follow_selection","session_id":"SESSION","follow":true}`。将 `follow` 改为 `false` 再次发送，即可恢复独立选择。跟随选择不会改变修订号或轨道授权范围。
 
@@ -82,7 +82,7 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
 
 请让作者保持在线。在经过验证的桌面端打开**提案**，刷新列表并选择**审阅提案**。检查差异，确认只改动了 `keys` 的增益，再选择**接受提案**或**拒绝提案**。
 
-客户端可以在 `result.proposals` 中核对作者、`proposal_id`、差异 `diff` 和过期标记 `stale`。只有经过验证的桌面端才能处理提案。接受提案的命令为 `{"op":"resolve_proposal","revision":7,"proposal_id":"PROPOSAL_ID","accept":true}`，请使用当前修订号。用 `accept: false` 拒绝会移除提案，工程不会增加撤销步骤。
+客户端可以在 `result.proposals` 中核对作者、`proposal_id`、差异 `diff` 和过期标记 `stale`。只有经过验证的桌面端才能处理提案。接受提案的命令为 `{"op":"resolve_proposal","revision":7,"proposal_id":"PROPOSAL_ID","accept":true}`，请使用当前修订号。用 `accept: false` 拒绝会移除提案，工程不会增加撤销步骤。 另请查看 `can_accept`。作者断线或被撤权后，可能同时出现 `stale: false` 和 `can_accept: false`。同名新连接不能继承旧身份。
 
 接受时，引擎会重新检查作者当前的权限、工程、修订号、源文本和预览结果，再以一笔事务应用修改。如果其他修改已使提案过期，请丢弃旧提案，读取最新工程后重新提交。重启后仍可查看已保存的提案，但只能接受本次会话中提交的提案。
 
@@ -101,7 +101,7 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
 
 运行 `{"op":"list_changes","session_id":"SESSION"}`。在 `result.changes` 中找到 `transaction_id`、`actor` 和 `revision`，检查 `parameters`、`dependencies`、`blocked_by` 和 `can_undo`。例如，后来对键盘轨增益的修改可能不影响撤销先前对铺底轨声像的调整。若后来又修改了同一声像参数，就不能单独撤销先前的调整。
 
-在桌面端打开**选择性撤销**，找到可以单独撤销的增益或声像修改，选择**撤销这次修改**。桌面端会发送 `{"op":"undo_change","revision":10,"transaction_id":"TRANSACTION_ID","actor":"ACTOR_ID"}`，使用**当前**修订号和选中记录里的两个标识符。省略 `actor` 时默认为调用者。选择性撤销会记为一次新编辑，保留其他独立修改。若无法单独撤销，请先检查当前混音再做修正。全局撤销可能会撤销别人的最新修改。
+在桌面端打开**选择性撤销**，找到可以单独撤销的增益或声像修改，选择**撤销这次修改**。桌面端会发送 `{"op":"undo_change","revision":10,"transaction_id":"TRANSACTION_ID","actor":"ACTOR_ID"}`，使用**当前**修订号和选中记录里的两个标识符。省略 `actor` 时默认为调用者。选择性撤销会记为一次新编辑，保留其他独立修改。若无法单独撤销，请先检查当前混音再做修正。全局撤销可能会撤销别人的最新修改。 `can_undo` 随调用者而异。参与者只能撤销本人在当前写入范围内且满足条件的变更。
 
 使用常驻 CLI 或 MCP 桥时，向 `unbind_session` 传入选定的 `session_id`，仅释放该连接。重新加入时需再次绑定并申请所需的轨道权限，其他工程仍保持连接。
 

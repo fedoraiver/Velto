@@ -4,7 +4,7 @@ English | [中文](README.zh.md)
 
 [Documentation](docs/README.md) · [Studio tour](docs/studio.md) · [User guide](docs/guide.md) · [Automation](docs/automation.md) · [Module map](docs/codebase/STRUCTURE.md)
 
-Velto is a digital audio workstation prototype written in Rust. Edit the arrangement in a text editor or in a customizable egui workspace with dockable and detachable panels. The desktop, CLI, and AI assistants using MCP share one [engine session](docs/codebase/ARCHITECTURE.md), including its selection, playhead, and undo history.
+Velto is a digital audio workstation prototype written in Rust. Edit the arrangement in a text editor or in a customizable egui workspace with dockable and detachable panels. In an ordinary session the desktop, CLI, and AI assistants using MCP share one [engine session](docs/codebase/ARCHITECTURE.md), including its selection, playhead, and undo history.
 
 The UTF-8 `.velto` file holds the arrangement and references to resources. **When moving a project, keep the adjacent `.velto-resources` directory with it** for retained versions and offline plug-in state. Media references point to separate files, including recorded WAVs. Back up those originals separately. See [project storage and recovery](docs/codebase/INTEGRATIONS.md).
 
@@ -21,11 +21,11 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
 
 By default the launcher builds the workspace incrementally in `target/debug`, checks that the engine, GUI and CLI match, then publishes them to `target/use` and runs Velto from there. On later launches, add `-UseExisting` to the same command to verify and reuse that copy without Cargo or the VST3 SDK.
 
-For multiple projects, add `-Managed` and use **Settings → Sessions** to share a project with other clients. Opening a `.veltopack` selects managed mode automatically. See [Collaboration](docs/collaboration.md) and [Project packages](docs/project-packages.md).
+For multiple projects, add `-Managed` and use **Settings → Sessions** to share a project with other clients. Opening a `.veltopack` selects managed mode automatically. See [Collaboration](docs/collaboration.md) and [Project packages](docs/project-packages.md). Each managed participant starts with a private selection. The launcher returns after opening a managed session. Close it through **Sessions** or `close_session` after saving and disconnecting clients.
 
 The title bar shows the Git commit and UTC build time. Open the temporary project in a text editor, change `tempo 108` to `tempo 120`, and save. The BPM at the top of the GUI updates automatically. Omitting `-Project` opens the original example.
 
-Closing the window leaves the engine running. On Windows x64, reopen a matching session from a second terminal by repeating just the launcher command with the original paths in place of `$demo`. Press Ctrl+C in the original terminal to stop the engine.
+The following fixed-port steps apply to ordinary sessions. Closing the window leaves the engine running. On Windows x64, reopen a matching session from a second terminal by repeating just the launcher command with the original paths in place of `$demo`. Press Ctrl+C in the original terminal to stop the engine.
 
 For an incompatible session or another service on the default port `47351`, choose a free port. For example, add `-Port 47352` to the launcher command and put `--port 47352` before each CLI operation or the `mcp` subcommand.
 

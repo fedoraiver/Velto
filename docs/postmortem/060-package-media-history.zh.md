@@ -8,7 +8,7 @@
 
 ## 修正
 
-在写入资源版本前检查[工程包清单](../../engine/src/session/managed.rs)，事务预演也要检查。同内容用 `relink_media_link` 修复。不同内容先用直接复制的文件夹副本。
+写入资源版本前及事务预演时检查[工程包清单](../../engine/src/session/managed.rs)。`relink_media_link` 仅可修复链接清单内已有的路径，原件长度和指纹必须匹配。直接复制包或内容不同的情况请使用文件夹副本。
 
 ## 回归与边界
 

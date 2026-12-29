@@ -51,7 +51,7 @@ If saving fails because the package changed, was replaced or became inaccessible
 After an interruption Velto can reuse a verified, matching workspace. If reopening reports a workspace conflict, follow the path in the error.
 
 1. Check **Sessions** first. If an engine still owns the workspace, return to that session. Never move a live workspace.
-2. Once no session uses it, move the entire `Tour.veltopack.workspace` directory aside. Keep its contents together, including hidden files. Reopen `Tour.veltopack` to get the last saved version.
+2. Once no session uses it, move the entire `Tour.veltopack.workspace` directory aside. Keep its contents together, including hidden files. Reopen `Tour.veltopack` to get the last saved version. Use a name such as `Tour-recovered` without the `.veltopack.workspace` suffix. Velto reserves that suffix even if you move the folder to a different location.
 3. Review the recovered `files/project.velto` and its resources separately. Open that project with the appropriate media grants and collect the wanted changes into a new package. Verify the result before discarding any recovery files.
 
 ## API examples

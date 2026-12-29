@@ -14,7 +14,7 @@ Install a recent stable Rust toolchain with Cargo and support for the 2024 editi
 
 In Windows PowerShell 5.1 or PowerShell 7, `.\tools\Start-Velto.ps1` builds the current workspace incrementally with Cargo. The default output is `target/debug`, with a separate build cache in `target/integration-build`. The launcher checks that the engine, GUI and CLI reported by Cargo share a build ID, commit and timestamp. It verifies the copied files before publishing them to `target/use` and starts the engine there. A failed build or verification stops startup.
 
-For [managed sessions](collaboration.md), run `.\tools\Start-Velto.ps1 -Managed -Project .\examples\Sketch.velto` and configure MCP once with `.\target\use\velto.exe mcp --manager`. Close any ordinary session editing that file first. The manager assigns an endpoint for each project. Opening a [project package](project-packages.md) selects managed mode automatically.
+For [managed sessions](collaboration.md), run `.\tools\Start-Velto.ps1 -Managed -Project .\examples\Sketch.velto` and configure MCP once with `.\target\use\velto.exe mcp --manager`. Close any ordinary session editing that file first. The manager assigns an endpoint for each project. Opening a [project package](project-packages.md) selects managed mode automatically. The launcher returns after the managed open request. Use a persistent client, bind each session and route later CLI or MCP calls with `session_id`. Use **Sessions** to close it. The fixed-port options, sharing flags and Ctrl+C instructions below apply to ordinary sessions.
 
 To skip the build, add `-UseExisting` to your original command. The launcher checks `target/use/velto-launch.json`, file hashes and build information without Cargo or the VST3 SDK. It uses the launch arguments you supply each time. If the copy is missing or damaged, rerun without `-UseExisting`. If the manifest is invalid or the directory contains unexpected files, move the directory aside first.
 
@@ -173,7 +173,7 @@ For operations that share a connection, run `velto [--port N] session`. Send one
 
 ### Operation reference
 
-All three clients share the operation catalog. Run `describe` to get the name, description, and JSON Schema for each operation in `result.tools`. A `?` marks an optional argument in the table.
+Use `describe` to read the name, description and JSON Schema for each available operation in `result.tools`. The table covers the ordinary session. A managed participant sees a restricted catalog. Managed `get` and `sync` snapshots omit settings, the device catalog and package details. A `?` marks an optional argument.
 
 | Operation | Arguments | Successful `result` or effect |
 | --- | --- | --- |
@@ -213,9 +213,9 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `set_audio_input` | `armed, input?, track?, monitor?` | Arm the selected input on a track, change monitoring or disarm. |
 | `audio_recording` | `action, project_id?, revision?, input?, track?, beat?, count_in_beats?, punch?, take_id?` | [Record with an optional count-in and punch range](devices.md). Stop adds one media reference and clip in one undo step. |
 | `set_settings` | `language?, desktop?, backups?, settings_version?` | Set the language (`"en"` or `"zh"`), desktop preferences or backup policy. Include `settings_version` when replacing a desktop that contains or already has saved keymaps. Returns the same fields as `get_settings`. |
-| `new_project` | `revision, path` | Create and switch to a new 16-bar project. |
-| `open_project` | `revision, path` | Validate and open an existing project for all connected clients. |
-| `save_copy` | `revision, path` | Save a validated copy with a fresh project ID and keep the current project open. |
+| `new_project` | `revision, path` | Create and switch to a new 16-bar project in an ordinary session. In managed mode use `open_session` with `create: true`. |
+| `open_project` | `revision, path` | Switch an ordinary session to another project. For managed projects use `open_session` in a separate session. |
+| `save_copy` | `revision, path` | Save a fresh `.velto` copy without switching. For an open package use `collect_project` or `pack_project` instead. |
 | `collect_project` | `revision, path, media_mode?, preview_id?` | Preview a folder with copied or linked media. Repeat with the preview ID to publish it. |
 | `pack_project` | `revision, path, media_mode?, preview_id?` | Preview a new `.veltopack`. Confirm with the same inputs and preview ID. |
 | `save_package` | `revision` | Write changes to the original package after checking for external changes. |
@@ -235,7 +235,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `list_backups` | None | List local snapshots across projects, newest first. Each entry in `backups` has `id`, `file`, `project_id`, `id_persisted`, `revision` and `created_ms` (Unix milliseconds). |
 | `recover_backup` | `revision, id, path` | Write a verified copy with a new project ID. Returns the current revision and destination path. Keeps the active session and history unchanged. |
 | `persist_project_id` | `revision` | Save the current temporary ID in the header. Leave an existing ID unchanged. |
-| `save_template` | `revision, id` | Save the current project source under a new template name. |
+| `save_template` | `revision, id` | Save source under a new template name. Collect a permanent folder first if the package uses media. |
 | `list_templates` | None | Return the sorted array of template IDs in `templates`. |
 | `new_from_template` | `revision, id, path` | Create an independent `.velto` copy. Ordinary sessions switch to it. Managed sessions return its path for a separate open. |
 | `source` | None | Returns `source`, `revision`, and `error`. Use this before editing. |
@@ -715,12 +715,12 @@ Trusted scripts invoke one clipboard action at a time, separately from previews 
 The steps below use `media_mode: "copy"`, the default. To leave the bytes outside the folder or package, select **Symbolic links** (`symlink`). Each linked original must remain available and authorized. See [Project packages](project-packages.md) for repair, conversion to a direct copy and recovery.
 
 1. Start the engine with `--media-dir` for each folder containing original files, including earlier versions you have relinked or removed. Save any Source draft. Choose **File → Collect project** and enter a new folder under an existing local directory. Relative paths start in the open project's directory. Drive roots are excluded.
-2. Choose **Preview** to check the file list, destination names and total media bytes. Inspect unused and protected material before sharing. Velto copies each distinct source file once, numbers names to avoid collisions and keeps the original bytes. Collection accepts up to 4,096 WAV or AIFF files, 256 MiB each and 1 GiB in total. The separate resource copy limit is 256 MiB of distinct blobs. Missing files, unapproved locations, links, parent traversal and damaged resources block collection.
-3. Choose **Save portable copy**. Move the whole folder together and open `project.velto`. Keep `Media/` and any `.velto-resources/` directory beside it. Grant access to the new media location separately when needed. **Save copy** continues to reference the existing files.
+2. Choose **Preview** to check the file list, destination names and total media bytes. Inspect unused and protected material before sharing. Velto copies each distinct source file once, numbers names to avoid collisions and keeps the original bytes. Collection accepts up to 4,096 WAV or AIFF files, 256 MiB each and 1 GiB in total. The separate resource copy limit is 256 MiB of distinct blobs. Missing files, unapproved locations, unmanaged links, parent traversal and damaged resources block collection.
+3. Choose **Save portable copy**. Move the whole folder together and open `project.velto`. Keep `Media/` and any `.velto-resources/` directory beside it. Grant access to the new media location separately when needed. **Save copy** continues to reference the existing files. A verified managed link can supply a direct copy when the original is accessible.
 
 The new project keeps placements, declared bounds, retained pattern, curve and media versions, protection flags and referenced plug-in component and controller state. Media version keys reflect the new relative paths. Take markers follow the corresponding versions. Plug-in binaries, files referenced inside opaque state, unrelated blobs, backup snapshots, session undo and redo stacks, settings and permissions stay behind. The open project, originals, revision and history stay unchanged. Undo cannot remove the new folder.
 
-In CLI or MCP, call `collect_project` with the current `revision` and a folder `path`, for example `{"revision":7,"path":"Road copy"}`. A preview writes nothing and returns `created: false`, the project filename in `project`, `media_bytes`, `files` and `preview_id`. Each file includes `source`, relative `path`, `bytes` and a SHA-256 `fingerprint`. Repeat the request with that `preview_id` to publish. Success returns `created: true` and the new `project_id`. An existing destination is never replaced. On `conflict`, refresh the project and preview again.
+On a connection with collection access, use the following procedure. In CLI or MCP, call `collect_project` with the current `revision` and a folder `path`, for example `{"revision":7,"path":"Road copy"}`. A preview writes nothing and returns `created: false`, the project filename in `project`, `media_bytes`, `files` and `preview_id`. Each file includes `source`, relative `path`, `bytes` and a SHA-256 `fingerprint`. Repeat the request with that `preview_id` to publish. Success returns `created: true` and the new `project_id`. An existing destination is never replaced. On `conflict`, refresh the project and preview again.
 
 In a trusted script, invoke `ctx.actions.invoke("velto.collect_project", path="Road copy")` alone with `actions.invoke`, `project.read`, `media.read`, `plugins.read`, `files.read` and `files.write`. Read `collection` on the completed job. Pass the reviewed `preview_id` on a separate run. Both calls stay outside script previews and transactions. The [JavaScript client](javascript.md) uses the same two requests.
 
@@ -730,7 +730,7 @@ After building the CLI and engine, run `python tools/collect_project_tests.py` t
 
 1. Set up the tracks, sounds, routing and mix you want to reuse. Save any Source draft, then choose **File → Save as template**. The name is the stable template ID. Use letters, numbers, hyphens, underscores and internal spaces, up to 120 UTF-8 bytes. Saving leaves the current file, revision and undo history unchanged.
 2. Choose **File → New from template**, select the name and enter an unused path such as `first.velto`. Use an absolute path or a path relative to the current project directory without `..` components. Press Esc to cancel. **File → New project** still starts a blank project.
-3. Repeat with `second.velto`. Each file gets a fresh project ID and keeps the template's comments and internal object IDs. Edits in one file leave the other file, the template and the original project unchanged. Creating a project switches all clients and clears undo and redo. Undo cannot remove a template or a project file.
+3. Repeat with `second.velto`. Each file gets a fresh project ID and keeps the template's comments and internal object IDs. Edits in one file leave the other file, the template and the original project unchanged. Creating a project switches all clients and clears undo and redo. Undo cannot remove a template or a project file. Managed desktops open each result separately and keep the original session’s history.
 
 The engine stores `project-<id>.velto-template` files in the `templates` directory beside the active settings file. Choose another settings directory for a separate collection. The engine never overwrites a template. If a name or destination is taken, choose another. A stale revision, a missing or invalid template, or a failed write leaves the current project open. Template files contain project text. The engine copies referenced [state resources](plugin-history.md) separately. Templates cannot grant permissions or launch scripts. Run any [trusted initialization action](automation.md) separately after creation.
 
@@ -746,7 +746,7 @@ The settings path `settings.json` gives a sibling `settings.backups` directory. 
 
 ### Project files, MIDI, and audio
 
-Relative paths in engine commands start in the current project's directory. Use `.velto` for projects, `.mid` or `.midi` for MIDI, and `.wav`, `.aiff` or `.aif` for audio. New files, copies, and exports require unused paths. Opening or creating a project switches the shared session, stops playback, and resets selection and undo history. Check the new path with `get`.
+Relative paths in engine commands start in the current project's directory. Use `.velto` for projects, `.mid` or `.midi` for MIDI, and `.wav`, `.aiff` or `.aif` for audio. New files, copies, and exports require unused paths. Opening or creating a project switches the shared session, stops playback, and resets selection and undo history. Check the new path with `get`. For packages, relative output paths resolve beside the outer `.veltopack`.
 
 - **Add controls only** in **File → Import MIDI** inserts CC (including CC1 modulation, CC11 expression and CC64 sustain), pitch bend and channel pressure at the playhead on the selected track. `import_midi_controls` defaults to destination `beat` 0 and source `from_beat` 0. Optionally select a `channel` from 1 to 16. It combines file tracks by channel and target, carries the last earlier value to the start unless a message occurs there, aligns quarter notes and clips to the project end. Overlapping instances on the same target reject the whole edit.
 - **Replace arrangement** runs `import_midi` and requires at least one complete note. It creates a track and full-length clip per track/channel pair with notes or controls and returns to beat 0. Both imports accept format 0 or 1 with ticks per quarter note, tempo changes and bar-aligned meter changes. Limits include 4 MiB, 500,000 messages, 100,000 notes, 20,000 control events and 16,384 time map changes. Program changes and device messages are omitted.
@@ -833,7 +833,7 @@ Use `set_settings` to change the desktop language. Commands accept the arguments
 
 The CLI prints one JSON response per command. Success sets `ok` to `true` and puts the data in `result`. Failure sets `ok` to `false` and includes `code` and `error`. Only errors from the engine session include `revision`. Argument (`cli`), connection (`transport`), and request decoding (`bad_request`) errors omit it. The CLI exits with a nonzero code on failure.
 
-Start the engine first. Then configure an MCP client to launch `velto --port 47351 mcp` over stdio. This example assumes you ran `Start-Velto.ps1` in `D:\Velto`. Set `command` to the CLI beside your engine (`target/debug/velto.exe` for the manual build above) and the port in `args` to the one serving your project.
+For an ordinary session, use the fixed-port configuration below. Start the engine first. Then configure an MCP client to launch `velto --port 47351 mcp` over stdio. This example assumes you ran `Start-Velto.ps1` in `D:\Velto`. Set `command` to the CLI beside your engine (`target/debug/velto.exe` for the manual build above) and the port in `args` to the one serving your project.
 
 ```json
 {

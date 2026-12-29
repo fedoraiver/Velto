@@ -12,4 +12,4 @@ Locking the outer file alone leaves its `files/project.velto` available through 
 
 ## Regression and limits
 
-`explicit_open_is_exclusive_and_force_applies_only_once` checks both locks in a temporary directory. The managed session fixture tries to create `side.velto` inside the package. Hardware removal during cleanup remains untested.
+`explicit_open_is_exclusive_and_force_applies_only_once` verifies workspace exclusivity and the inner lock. Startup separately acquires the outer project lock. The managed session test attempts to create `side.velto` inside the workspace. Hardware removal remains untested.

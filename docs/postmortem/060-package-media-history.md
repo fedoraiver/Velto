@@ -8,7 +8,7 @@ A source edit can introduce a path that the container cannot represent. Undo res
 
 ## Correction
 
-Check the [package inventory](../../engine/src/session/managed.rs) before staging a resource version. Validate transaction previews too. Use `relink_media_link` for the same bytes. For different bytes, work on a direct folder copy.
+Check the [package inventory](../../engine/src/session/managed.rs) before staging a resource version and during transaction preview. `relink_media_link` only repairs an existing manifest entry with matching length and fingerprint. For a copied package or different bytes, work on a direct folder copy.
 
 ## Regression and limits
 

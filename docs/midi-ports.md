@@ -15,7 +15,7 @@ Monitoring and output-only routes do not open audio. A note targeting an interna
 
 ## Share selected ports with other clients
 
-By default, scripts, action calls and other clients, including remote clients, cannot use the desktop's ports or read their events. To share specific ports for this engine run, use the optional `-MidiPorts` switch. In PowerShell, start with a project copy and its own settings file.
+By default, scripts, action calls and other clients, including remote clients, cannot use the desktop's ports or read their events. To share specific ports for this engine run, use the optional `-MidiPorts` switch. In PowerShell, start with a project copy and its own settings file. These sharing switches apply only to ordinary sessions. Managed participants have no device access, even with track write permission.
 
 ```powershell
 $demo = Join-Path $env:TEMP "Velto-$([guid]::NewGuid())"

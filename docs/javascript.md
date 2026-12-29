@@ -23,14 +23,16 @@ node .\examples\javascript\preview.mjs 47352 96
 
 ## Connection and trust
 
-For [managed collaboration](collaboration.md), start from the repository root with an existing `Sketch.velto` in the working directory. Each connection binds to one project. A new participant can read a filtered snapshot. Grant proposal or track write access from the desktop. Close each client independently when finished.
+For [managed collaboration](collaboration.md), first deploy `target/use` with the launcher and open a managed session. Run the following from the repository root, replacing `SESSION` with the ID you verified.
 
 ```js
 import { connect, createManager } from "./tools/velto-js/index.mjs";
 import { resolve } from "node:path";
 
 const manager = createManager({ enginePath: resolve("target/use/velto-engine.exe") });
-const row = await manager.openSession({ project: resolve("Sketch.velto"), desktop: false });
+const { sessions } = await manager.listSessions();
+const row = sessions.find(s => s.session_id === "SESSION");
+if (!row) throw new Error("Session unavailable");
 const reader = await connect({ ...row, actor: "Arrangement review" });
 try {
   console.log(reader.binding, (await reader.get()).revision);
@@ -39,7 +41,7 @@ try {
 }
 ```
 
-Use `proposeTransaction(revision, edits, title)` for review. With write access, call `mergeTransaction(revision, edits, { preview: true })` and repeat with `{ base: preview.base }`, keeping the same revision and edits. Rebind after a disconnect. The new actor needs a fresh grant. The following ordinary connection uses a fixed endpoint.
+`reader.binding` records the original read-only binding. For current grants use `reader.listParticipants()` and match `actor_id`. Keep the connection open until review ends. `reader.close()` releases only that connection. Use `proposeTransaction(revision, edits, title)` for review. With write access, call `mergeTransaction(revision, edits, { preview: true })` and repeat with `{ base: preview.base }`, keeping the same revision and edits. Rebind after a disconnect. The new actor needs a fresh grant. The following ordinary connection uses a fixed endpoint.
 
 Run only trusted Node.js code. It runs independently under your account and connects to `ws://127.0.0.1:47351/v1` by default. A local client can access the shared session, including project writes, history and installed actions. The engine has no per-client login. Keep the endpoint local. It rejects browser connections with an `Origin` header.
 
@@ -61,7 +63,7 @@ try {
 }
 ```
 
-Calls return the engine's `result`. A rejected operation throws `VeltoError` with `code`, `message` and, when supplied, `revision`. Concurrent calls run in order on one socket. The default eight-second timeout covers opening and each in-flight request separately. The engine can close an idle socket after 30 seconds. A timeout, disconnect or malformed reply stops the queue. Reconnect and read the state before repeating a write whose outcome is unknown. The client never retries it automatically.
+Calls return the engine's `result`. A rejected operation throws `VeltoError` with `code`, `message` and, when supplied, `revision`. Concurrent calls run in order on one socket. The default eight-second timeout covers opening and each in-flight request separately. Only ordinary connections retain the 30-second idle read timeout after setup. A timeout, disconnect or malformed reply stops the queue. Reconnect and read the state before repeating a write whose outcome is unknown. The client never retries it automatically.
 
 ## Query, preview and undo
 

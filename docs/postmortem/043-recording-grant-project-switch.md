@@ -4,7 +4,7 @@ English | [中文](043-recording-grant-project-switch.zh.md)
 
 ## Symptom and cause
 
-Opening a new project left monitoring available, but a client launched with `--allow-audio-recording` lost recording access. The project swap rebuilt the device status and copied only the input grant.
+After switching projects, a session started with the engine’s `--allow-audio-recording` flag kept monitoring but lost recording. Rebuilding the device status copied only the input grant.
 
 ## Correction
 
@@ -12,4 +12,4 @@ Opening a new project left monitoring available, but a client launched with `--a
 
 ## Regression and limits
 
-`explicit_device_grants_survive_a_project_switch_without_arming` checks both flags before and after `new_project`, with zero device opens. It passed with a fake backend. Driver behavior remains untested.
+`explicit_device_grants_survive_a_project_switch_without_arming` first verifies input-only access, then enables recording, switches projects and checks that both grants remain. The fake backend opened no devices. Drivers remain untested.

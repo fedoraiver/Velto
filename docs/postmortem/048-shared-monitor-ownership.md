@@ -8,7 +8,7 @@ The desktop has recording controls even in a session that shares only monitoring
 
 ## Correction
 
-[Device commands](../../engine/src/session/devices.rs) derive `monitoring_shared` from the session grants. A second connection may change monitoring on the same track without taking ownership. Keep recording ownership with the opening connection.
+[Device commands](../../engine/src/session/devices.rs) derive `monitoring_shared` from session grants. Changing monitoring on the same track preserves existing ownership, including an empty owner when a CLI or script armed shared monitoring. It grants no recording rights.
 
 ## Regression and limits
 
