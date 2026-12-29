@@ -336,7 +336,10 @@ impl Ports {
 impl Session {
     pub(super) fn midi_port_status(&self) -> MidiPorts {
         let mut status = self.ports.status(self.trusted_device_request);
-        status.auto_connect = status.desktop && self.realtime.can_auto_connect();
+        if status.desktop {
+            status.auto_connect = self.realtime.can_auto_connect();
+            status.remembered = self.settings.midi_inputs().to_vec();
+        }
         status
     }
 
@@ -522,6 +525,34 @@ impl Session {
             return Err(invalid(
                 "Automatic connection requires a unique MIDI input name.",
             ));
+        }
+        if automatic {
+            use crate::model::midi_ports::performance_input;
+            let remembered = self.settings.midi_inputs();
+            let matches = if remembered.is_empty() {
+                performance_input(port)
+                    && self
+                        .ports
+                        .available
+                        .iter()
+                        .filter(|p| performance_input(p))
+                        .count()
+                        == 1
+                    && targets
+                        .as_ref()
+                        .is_some_and(|t| t.len() == 1 && t[0] == "selected_track")
+            } else {
+                remembered
+                    .iter()
+                    .find(|row| row.name == port.name)
+                    .is_some_and(|row| row.reconnect && targets.as_ref() == Some(&row.targets))
+            };
+            if !matches {
+                return Err((
+                    "conflict",
+                    "The automatic MIDI route changed. Refresh the inputs.".into(),
+                ));
+            }
         }
         if !self.ports.inputs.contains_key(&id)
             && !self.ports.outputs.contains_key(&id)

@@ -12,28 +12,7 @@ mod tests;
 
 const INTERVAL: Duration = Duration::from_secs(3);
 
-// A generic MIDI name can also describe a virtual cable or a control surface.
-// Match only known performance endpoints on first use. Once the user chooses
-// an input explicitly, its exact, unique name takes precedence.
-pub(super) fn performance_input(port: &MidiPort) -> bool {
-    if port.direction != Direction::Input {
-        return false;
-    }
-    let name = port.name.trim().to_ascii_lowercase();
-    let model = name.strip_prefix("arturia ").unwrap_or(&name);
-    let words: Vec<_> = model.split_whitespace().collect();
-    matches!(
-        words.as_slice(),
-        [
-            "kl" | "keylab",
-            "essential",
-            "49" | "61" | "88",
-            "mk3",
-            "midi"
-        ] | ["usb", "midi", "keyboard"]
-            | ["midi", "keyboard"]
-    )
-}
+pub(super) use velto_protocol::midi_ports::performance_input;
 
 pub(super) fn unique(catalog: &MidiPorts, port: &MidiPort) -> bool {
     port.direction == Direction::Input

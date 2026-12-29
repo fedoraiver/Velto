@@ -1,4 +1,4 @@
-//! Session-only MIDI devices and the bounded, pre-routing input stream.
+//! MIDI device snapshots, local input preferences and the bounded pre-routing stream.
 use crate::live::MidiAction;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -67,4 +67,27 @@ pub struct MidiPortEvent {
     pub action: MidiAction,
     /// One complete MIDI 1.0 channel message, including the status byte.
     pub bytes: Vec<u8>,
+}
+
+// A generic MIDI name can also describe a virtual cable or a control surface.
+// Match only known performance endpoints on first use. Once the user chooses
+// an input explicitly, its exact, unique name takes precedence.
+pub fn performance_input(port: &MidiPort) -> bool {
+    if port.direction != Direction::Input {
+        return false;
+    }
+    let name = port.name.trim().to_ascii_lowercase();
+    let model = name.strip_prefix("arturia ").unwrap_or(&name);
+    let words: Vec<_> = model.split_whitespace().collect();
+    matches!(
+        words.as_slice(),
+        [
+            "kl" | "keylab",
+            "essential",
+            "49" | "61" | "88",
+            "mk3",
+            "midi"
+        ] | ["usb", "midi", "keyboard"]
+            | ["midi", "keyboard"]
+    )
 }
