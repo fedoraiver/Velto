@@ -199,10 +199,10 @@ fn recreating_a_track_does_not_restore_write_proposal_or_undo_access() {
     assert!(grant.check_edits(&doc, &edits).is_err());
     let project = doc.project.as_ref().unwrap();
     let mut candidate = project.clone();
-    candidate.tracks[0].gain_db = -6.;
+    candidate.tracks[0].gain_db -= 1.;
     candidate.tracks[1].line += 1;
     grant.check_delta(project, &candidate).unwrap();
-    candidate.tracks[1].gain_db = -6.;
+    candidate.tracks[1].gain_db -= 1.;
     assert!(grant.check_delta(project, &candidate).is_err());
 }
 

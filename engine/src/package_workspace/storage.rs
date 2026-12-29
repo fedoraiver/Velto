@@ -52,6 +52,15 @@ fn identity(_: &File) -> io::Result<Id> {
     Err(unsafe_path())
 }
 
+pub(crate) fn creation_receipt(published: File, path: &Path) -> io::Result<File> {
+    let receipt = File::open(path)?;
+    if identity(&receipt)? != identity(&published)? {
+        return Err(unsafe_path());
+    }
+    crate::media::access::check_published(&receipt, path)?;
+    Ok(receipt)
+}
+
 fn open(path: &Path, dir: bool, writable: bool) -> io::Result<File> {
     let check = |meta: fs::Metadata| {
         if linked(&meta) || (dir && !meta.is_dir()) || (!dir && !meta.is_file()) {

@@ -201,9 +201,11 @@ fn denied_visibility_change_preserves_edits_and_recovery_marker() {
     })
     .unwrap();
     assert!(attempted);
-    let marker = fs::read(&owner).unwrap();
     let text = edit(&workspace);
     drop(workspace);
+    // The owner is byte-range locked while the workspace is live on Windows.
+    let marker = fs::read(&owner).unwrap();
+    assert!(marker.starts_with(b"velto-workspace-1 "));
 
     let error = Workspace::open_with_visibility(&path, |_| panic!("existing workspace"))
         .err()

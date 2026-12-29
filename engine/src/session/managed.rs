@@ -142,6 +142,10 @@ impl Session {
     pub(crate) fn create_managed(path: &Path) -> Result<Creation, String> {
         let source = identity::independent(files::EMPTY);
         let file = files::write_package(path, &source, None, || Ok(())).map_err(|e| e.1)?;
+        // The package reader denies write sharing on Windows. Retain a read-only
+        // receipt for this exact file before releasing the publishing handle.
+        let file =
+            crate::package_workspace::creation_receipt(file, path).map_err(|e| e.to_string())?;
         Ok(Creation { file, source })
     }
 

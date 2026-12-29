@@ -2,6 +2,7 @@
 //! survive an interrupted session, but never become the authority on reopen.
 mod freeze;
 mod storage;
+pub(crate) use storage::creation_receipt;
 
 use crate::{media::access::Directories, package, reload};
 use std::{

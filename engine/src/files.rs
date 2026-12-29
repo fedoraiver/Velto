@@ -31,16 +31,6 @@ pub(super) fn write_new(
         .map_err(|e| io_error(e.error))
 }
 
-pub(super) fn project_extension(path: &Path) -> Outcome<()> {
-    if !path
-        .extension()
-        .is_some_and(|v| v.eq_ignore_ascii_case("velto"))
-    {
-        return Err(invalid("Expected a .velto file"));
-    }
-    Ok(())
-}
-
 pub(super) fn package_extension(path: &Path) -> Outcome<()> {
     if path
         .extension()

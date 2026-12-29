@@ -375,7 +375,10 @@ fn one_batch_restores_notes_clips_track_curve_and_project_rows_byte_for_byte() {
 #[test]
 fn moving_clips_deleting_tracks_and_expanding_chords_keep_later_edits() {
     let source = ARRANGEMENT.replace("C4 1 id first", "C4+G4 1 id first");
-    let expanded = source.replace("C4+G4 1 id first", "D4 1 id first\r\n  G4 1 id first_c1");
+    let expanded = source.replace(
+        "C4+G4 1 id first",
+        "D4 1 id first\r\n  note 1:1 G4 1 id first_c1",
+    );
     replay(&source, expanded, |s| {
         s.replace("E4 1 id last", "F4 1 id last")
     });

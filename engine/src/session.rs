@@ -42,6 +42,8 @@ mod midi_memory;
 pub(crate) mod midi_ports;
 #[path = "session/pack.rs"]
 mod pack;
+#[path = "session/package_import.rs"]
+mod package_import;
 #[path = "session/participants.rs"]
 mod participants;
 #[path = "session/plugin_editor.rs"]
@@ -842,7 +844,7 @@ impl Session {
                 return self.automation.unsubscribe(subscription, client == "mcp");
             }
             EditTrack(e) => self.arrange(e.revision, |p, s| edit::track(p, s, e))?,
-            EditMedia(e) => self.arrange(e.revision, |p, s| edit::media(p, s, e))?,
+            EditMedia(e) => self.edit_media_with_import(e)?,
             ReadMediaPeaks(query) => return self.read_media_peaks(query),
             PrepareMedia {
                 revision,
