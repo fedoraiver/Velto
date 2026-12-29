@@ -89,7 +89,8 @@ pub(super) fn capabilities() -> Value {
     "midi":{"actions":["midi.play_note","midi.cancel"],"permission":"midi.write","clock":"time_us",
         "recording":{"action":"midi.recording","script_actions":["commit"],"overlap":["merge","replace"]},
         "max_notes":timed_midi::LIMIT,"max_delay_ms":timed_midi::MAX_MS,"max_duration_ms":timed_midi::MAX_MS},
-    "plugin_devices":{"formats":["vst3","clap"],"operations":["list_plugin_devices","edit_plugin_device"],
+    "plugin_devices":{"formats":["vst3","clap"],"operations":["list_plugin_devices","edit_plugin_device","set_instrument_parts"],
+        "instrument_parts":{"channels":16,"outputs":16,"owner_output":1,"mixer_insert":"annotation","external_audio_input":false},
         "read":["project.read","plugins.read"],"write":["project.write","plugins.write"],
         "native_load":false,"native_gui":false},
     "plugin_hosts":{"formats":{"vst3":{"editor":true,"auxiliary_buses":crate::model::routing::AUX_BUSES,"requires_bridge":true},
@@ -148,7 +149,8 @@ fn check_plugin_edits(session: &Session, info: &Value, edits: &[Value]) -> Outco
         return Ok(());
     }
     if edits.iter().any(|edit| {
-        edit["op"] == "edit_plugin_device"
+        edit["op"] == "set_instrument_parts"
+            || edit["op"] == "edit_plugin_device"
             || edit["op"] == "set_key_map" && !edit["instance"].is_null()
             || edit["op"] == "edit_plugin_parameter"
             || edit["op"] == "set_parameter"
@@ -265,6 +267,27 @@ fn plugin_permission_session(source: &str) -> (tempfile::TempDir, Session) {
     );
     assert_eq!(session.doc.error, None);
     (dir, session)
+}
+
+#[test]
+fn instrument_parts_require_explicit_plugin_write_in_scripts_and_macros() {
+    let (_dir, session) = plugin_permission_session(
+        "velto 1\ntitle \"Parts\"\ntempo 120\nmeter 4/4\nbars 1\ntrack a \"A\"\nend\nfinish",
+    );
+    let edit = json!({"op":"set_instrument_parts","instance":"rack","parts":[]});
+    let plain = json!({"permissions":["project.write"]});
+    let granted = json!({"permissions":["project.write","plugins.write"]});
+    assert_eq!(
+        check_plugin_edits(&session, &plain, std::slice::from_ref(&edit))
+            .unwrap_err()
+            .0,
+        "denied"
+    );
+    check_plugin_edits(&session, &granted, &[edit]).unwrap();
+    let actions = registry::builtin();
+    let action = &actions["velto.set_instrument_parts"].info;
+    assert_eq!(action["permissions"], granted["permissions"]);
+    assert_eq!(action["undo"], "single");
 }
 
 #[test]
@@ -675,6 +698,7 @@ impl Session {
             ctx["project"]["media"] = json!(p.media);
             let mut parameters: Vec<_> = context::parameters(p).collect();
             if has(&info, "plugins.read") {
+                ctx["project"]["instrument_parts"] = json!(p.instrument_parts);
                 ctx["project"]["plugin_devices"] = Value::Array(self.device_rows(p));
                 parameters.extend(self.plugin_parameters(None, has(&info, "windows.control"))?);
             } else if let Some(tracks) = ctx["project"]["tracks"].as_array_mut() {
@@ -1160,6 +1184,7 @@ impl Session {
                         | "edit_track"
                         | "edit_media"
                         | "edit_routing"
+                        | "set_instrument_parts"
                         | "edit_plugin_device"
                         | "edit_plugin_parameter"
                         | "edit_clip"

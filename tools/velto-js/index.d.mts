@@ -328,6 +328,10 @@ export type PluginParameter = {
   adapter_id: string | null; adapter_version: string | null; sha256: string | null;
   /** Mapped controller values belong to one approved worker generation. */
   generation?: number;
+  part_id?: string;
+  midi_channel?: number;
+  output?: number;
+  native_address?: PluginAddress;
   value_source?: "host_controller" | "editor_range";
   normalized_value?: number;
   fallback: string | null;
@@ -598,6 +602,7 @@ interface Arrangement {
 }
 
 export interface Project extends Arrangement {
+  instrument_parts?: InstrumentPart[];
   curves: { sources: CurveSource[]; instances: CurveInstance[]; presets?: CurvePreset[] };
   media?: MediaSource[];
   tracks: (Track & {
@@ -899,7 +904,21 @@ export interface PluginHosts {
   })[];
   failed: (HostGroup & { restartable: boolean; instances: string[]; fallback: "dry" | "silence" })[];
 }
+/** One linear track routed to an existing multitimbral instrument. */
+export interface InstrumentPart {
+  id: string;
+  instance: string;
+  track: string;
+  name: string;
+  /** One-based, independent of the stereo output. */
+  midi_channel: number;
+  /** One-based. The track with the device owns output 1. */
+  output: number;
+  /** Optional manual mixer assignment. */
+  mixer_insert?: number;
+}
 export interface PluginDevices {
+  parts: InstrumentPart[];
   project_id: string;
   revision: number;
   editors: Record<string, EditorStatus & {
@@ -936,6 +955,7 @@ export type Edit =
   | ({ op: "edit_media" } & MediaEdit)
   | ({ op: "edit_clip" } & ClipEdit)
   | PluginDeviceEdit
+  | { op: "set_instrument_parts"; instance: string; parts: readonly InstrumentPart[] }
   | ({ op: "edit_plugin_parameter" } & PluginParameterEdit)
   | { op: "edit_curves"; changes: CurveChange[] }
   | RoutingEdit
@@ -1181,6 +1201,7 @@ export interface VeltoClient {
   editPluginParameter(revision: number, edit: PluginParameterEdit): Promise<Commit>;
   listPlugins(): Promise<PluginCatalog>;
   listPluginDevices(): Promise<PluginDevices>;
+  setInstrumentParts(revision: number, instance: string, parts: readonly InstrumentPart[]): Promise<Session>;
   listPluginHosts(): Promise<PluginHosts>;
   editPluginDevice(revision: number, edit: PluginDeviceChange): Promise<Commit & { instance_id: string }>;
   previewTransaction(revision: number, edits: readonly Edit[]): Promise<Preview>;

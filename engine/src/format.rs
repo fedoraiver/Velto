@@ -654,6 +654,7 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
             initial_grouping,
             ..Default::default()
         },
+        instrument_parts: Vec::new(),
         curves: Default::default(),
         sections: Vec::new(),
         media: Vec::new(),
@@ -678,6 +679,26 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
                     .entry(id)
                     .or_insert_with(|| (r.at, Default::default()));
                 key_map::read(r, map)?;
+            }
+            Some("instrument_part") => {
+                if project.instrument_parts.len() >= 1024 {
+                    return Err("Use at most one instrument part per track.".into());
+                }
+                let part = crate::model::plugins::InstrumentPart {
+                    id: r.id()?,
+                    instance: r.id()?,
+                    track: r.id()?,
+                    midi_channel: r.number("MIDI channel", 1, 16)?,
+                    output: r.number("Stereo output", 1, 16)?,
+                    name: r.text()?,
+                    mixer_insert: if r.more() {
+                        Some(r.number("Mixer insert", 1, 500)?)
+                    } else {
+                        None
+                    },
+                };
+                part.validate()?;
+                project.instrument_parts.push(part);
             }
             Some("plugin_device") => {
                 let id = r.id()?;
@@ -934,6 +955,7 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
         r.at = line;
         return Err("A key map requires a placed instrument instance.".into());
     }
+    crate::edit::parts::validate(&project)?;
     curves.resolve(r, &mut project)?;
     if let Err((line, reason)) = crate::audio::validate_routing(&project) {
         // For a single destination, highlight its line. Otherwise identify the strip.

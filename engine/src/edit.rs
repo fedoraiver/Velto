@@ -5,6 +5,7 @@ mod key_map;
 mod media;
 mod notes;
 pub mod parameters;
+pub(crate) mod parts;
 pub(crate) use key_map::set as key_map;
 pub(crate) mod plugin_devices;
 mod regions;

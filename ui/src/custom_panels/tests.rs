@@ -27,6 +27,7 @@ fn studio() -> Studio {
             project: Some(Project {
                 media: vec![],
                 time_map: Default::default(),
+                instrument_parts: Vec::new(),
                 curves: Default::default(),
                 id: "example".into(),
                 id_persisted: false,

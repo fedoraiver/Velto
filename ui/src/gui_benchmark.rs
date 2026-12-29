@@ -70,6 +70,7 @@ fn document() -> Document {
             meter: (4, 4),
             bars: CLIPS as u32 * 4,
             time_map: Default::default(),
+            instrument_parts: Vec::new(),
             curves: Default::default(),
             sections: vec![],
             tracks,

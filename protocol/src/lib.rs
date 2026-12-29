@@ -323,6 +323,9 @@ pub struct Project {
     pub sections: Vec<(u32, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub media: Vec<media::Source>,
+    /// Logical instrument tracks share one physical processor and checkpoint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instrument_parts: Vec<plugins::InstrumentPart>,
     pub tracks: Vec<Track>,
 }
 

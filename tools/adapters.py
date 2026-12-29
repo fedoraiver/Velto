@@ -70,7 +70,7 @@ def validate_key_map(value):
 def validate_parameter(param):
     fields = {"id", "provider", "source", "type"} | FLAGS
     require(isinstance(param, dict) and fields <= param.keys()
-            and param.keys() <= fields | {"unit", "min", "max", "choices"},
+            and param.keys() <= fields | {"unit", "min", "max", "choices", "part"},
             "Invalid parameter fields")
     key = param["id"]
     require(isinstance(key, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,96}", key),
@@ -78,6 +78,15 @@ def validate_parameter(param):
     provider, source, kind = param["provider"], param["source"], param["type"]
     require(isinstance(provider, str) and provider in PROVIDERS
             and isinstance(kind, str) and kind in TYPES, f"Invalid provider or type for {key}")
+    if "part" in param:
+        part = param["part"]
+        require(provider == "vst3" and isinstance(part, dict)
+                and part.keys() == {"id", "midi_channel", "output"}
+                and isinstance(part["id"], str)
+                and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,122}", part["id"])
+                and all(type(part[k]) is int and 1 <= part[k] <= 16
+                        for k in ("midi_channel", "output")),
+                f"Invalid shared instrument route for {key}")
     if provider in ("vst3", "midi_cc", "macro"):
         require(kind in ("scalar", "integer", "boolean", "enum"),
                 f"Expected a scalar control for {key}")
@@ -147,6 +156,8 @@ def review(source):
     ids = set()
     for param in params:
         validate_parameter(param)
+        require("part" not in param or "path" not in manifest,
+                "Shared instrument controls require a declarative host adapter")
         require(param["id"] not in ids, f"Duplicate parameter ID {param['id']}")
         ids.add(param["id"])
         required.update(PROVIDERS[param["provider"]])

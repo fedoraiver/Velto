@@ -754,6 +754,11 @@ impl Session {
             }
             ListPlugins {} => return Ok(self.discovery.list()),
             ListPluginDevices {} => return self.list_plugin_devices(),
+            SetInstrumentParts {
+                revision,
+                instance,
+                parts,
+            } => self.arrange(revision, |p, s| edit::parts::set(p, s, &instance, &parts))?,
             ListPluginHosts {} => return Ok(self.host_status()),
             ControlPluginHost {
                 revision,

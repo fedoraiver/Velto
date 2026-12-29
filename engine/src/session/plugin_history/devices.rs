@@ -130,7 +130,7 @@ impl Session {
         let presets: Vec<_> = self.resource_pool()?.plugin_presets().collect();
         Ok(
             json!({"revision":self.doc.revision,"project_id":project.id,"devices":devices,
-            "unplaced":unplaced,"presets":presets,"editors":editors}),
+            "parts":project.instrument_parts,"unplaced":unplaced,"presets":presets,"editors":editors}),
         )
     }
 

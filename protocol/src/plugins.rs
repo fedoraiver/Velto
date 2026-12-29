@@ -104,6 +104,51 @@ impl PluginDevice {
     }
 }
 
+/// One linear instrument track. Numbering is one-based at the project boundary.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InstrumentPart {
+    pub id: String,
+    pub instance: String,
+    pub track: String,
+    pub name: String,
+    pub midi_channel: u8,
+    pub output: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mixer_insert: Option<u16>,
+}
+
+impl InstrumentPart {
+    pub fn send_id(&self) -> String {
+        format!("part_{}", self.id)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !crate::identifier(&self.send_id())
+            || !crate::identifier(&self.id)
+            || !crate::identifier(&self.instance)
+            || !crate::identifier(&self.track)
+        {
+            return Err("Use valid IDs and at most 123 bytes for the part ID.".into());
+        }
+        if self.name.trim().is_empty()
+            || self.name.len() > 256
+            || self.name.chars().any(char::is_control)
+        {
+            return Err("Supply a single-line part name up to 256 bytes.".into());
+        }
+        if !(1..=16).contains(&self.output)
+            || !(1..=16).contains(&self.midi_channel)
+            || self.mixer_insert.is_some_and(|i| !(1..=500).contains(&i))
+        {
+            return Err(
+                "Use MIDI channel and stereo output 1..16 and optional mixer insert 1..500.".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
 impl crate::Project {
     pub fn plugin_devices(
         &self,

@@ -32,6 +32,26 @@ pub(in crate::session::plugin_history) struct HostGrant {
     root: PathBuf,
     plan: Plan,
     fields: Vec<Definition>,
+    parts: BTreeMap<u32, PartRoute>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PartRoute {
+    id: String,
+    midi_channel: u8,
+    output: u8,
+}
+
+impl PartRoute {
+    fn matches(&self, project: &crate::model::Project, instance: &str) -> bool {
+        project.instrument_parts.iter().any(|p| {
+            p.instance == instance
+                && p.id == self.id
+                && p.midi_channel == self.midi_channel
+                && p.output == self.output
+        })
+    }
 }
 
 fn param_id(field: &Definition) -> u32 {
@@ -110,11 +130,32 @@ impl Session {
         let mut keys = BTreeSet::new();
         let mut fields = vec![];
         let mut window = false;
+        let mut parts = BTreeMap::new();
         for p in &m.parameters {
-            let f: Definition = serde_json::from_value(p.clone()).map_err(|_| BAD)?;
+            let mut descriptor = p.clone();
+            let part = descriptor.as_object_mut().ok_or(BAD)?.remove("part");
+            let f: Definition = serde_json::from_value(descriptor).map_err(|_| BAD)?;
             let (Some(min), Some(max)) = (f.min, f.max) else {
                 return Err(BAD.into());
             };
+            if let Some(part) = part {
+                let route: PartRoute = serde_json::from_value(part).map_err(|_| BAD)?;
+                if f.provider != Provider::Vst3
+                    || !self
+                        .doc
+                        .project
+                        .as_ref()
+                        .is_some_and(|p| route.matches(p, id))
+                {
+                    return Err("The declared instrument part, MIDI channel and stereo output must match the project.".into());
+                }
+                let param = f
+                    .source
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or(BAD)?;
+                parts.insert(param, route);
+            }
             match f.provider {
                 Provider::Vst3
                     if f.source.as_u64().is_some_and(|n| n < u32::MAX as u64)
@@ -146,9 +187,15 @@ impl Session {
         if window != allow_access {
             return Err(BAD.into());
         }
-        self.plugins
-            .hosted
-            .insert(id.clone(), HostGrant { root, plan, fields });
+        self.plugins.hosted.insert(
+            id.clone(),
+            HostGrant {
+                root,
+                plan,
+                fields,
+                parts,
+            },
+        );
         Ok(())
     }
 
@@ -158,6 +205,16 @@ impl Session {
         states: &Index,
     ) -> Outcome<(MappingTarget, Binding)> {
         let grant = self.plugins.hosted.get(instance).ok_or_else(denied)?;
+        // Only the pinned local adapter can name internal controls. An edit to
+        // a project can invalidate that choice but cannot authorize a new one.
+        let project = self.project()?;
+        if !grant
+            .parts
+            .values()
+            .all(|part| part.matches(project, instance))
+        {
+            return Err(denied());
+        }
         let plan = &grant.plan;
         let m = &plan.binding;
         let target = self
@@ -274,6 +331,18 @@ impl Session {
             row["generation"] = json!(target.generation);
             row["value_source"] = json!("host_controller");
             row["normalized_value"] = json!(value);
+            let id = param_id(field);
+            if let Some(part) = self
+                .plugins
+                .hosted
+                .get(instance)
+                .and_then(|g| g.parts.get(&id))
+            {
+                row["part_id"] = json!(part.id);
+                row["midi_channel"] = json!(part.midi_channel);
+                row["output"] = json!(part.output);
+                row["native_address"] = json!(format!("plugin:{instance}:vst3_{id}"));
+            }
             rows.push(row);
         }
         Ok(rows)

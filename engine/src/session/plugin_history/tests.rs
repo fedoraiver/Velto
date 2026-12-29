@@ -705,6 +705,140 @@ fn device(s: &mut Session, mut fields: Value) -> Value {
 }
 
 #[test]
+fn instrument_parts_share_one_state_and_undo_managed_returns() {
+    let (dir, mut s) = fixture();
+    let source = s.doc.source.replace(
+        "end\r\npattern",
+        "end\r\ntrack bass \"Bass\"\r\nend\r\ntrack lead \"Lead\"\r\nend\r\npattern",
+    );
+    request(&mut s, 1, json!({"op":"apply","source":source}));
+    device(
+        &mut s,
+        json!({"action":"place","instance":"rack_a","track":"keys","class_id":CLASS}),
+    );
+    let initial = s.doc.source.clone();
+    let state = s.plugins.index["rack_a"].clone();
+    let parts = json!([
+        {"id":"piano","instance":"rack_a","track":"keys","name":"Piano // main","output":1,"midi_channel":7},
+        {"id":"low","instance":"rack_a","track":"bass","name":"Bass","output":3,"midi_channel":1,"mixer_insert":8},
+        {"id":"high","instance":"rack_a","track":"lead","name":"Lead","output":2,"midi_channel":16}
+    ]);
+    let edit = json!({"op":"set_instrument_parts","instance":"rack_a","parts":parts});
+    let preview = request(
+        &mut s,
+        1,
+        json!({"op":"preview_transaction","edits":[edit]}),
+    );
+    assert_eq!(s.doc.source, initial);
+    assert_eq!(preview["project"]["instrument_parts"], parts);
+    let count = s.undo.len();
+    request(&mut s, 2, edit.clone());
+    assert_eq!(s.doc.source, preview["source"]);
+    let shared = s.doc.source.clone();
+    let list = s.list_plugin_devices().unwrap();
+    assert_eq!(list["parts"], parts);
+    assert_eq!(list["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(list["devices"][0]["load_authorized"], false);
+    assert!(shared.contains("send part_low rack_a:2 bass 0\r\n"));
+    assert_eq!(
+        s.project().unwrap().routing().unwrap().timing[0].inserts[0].output_mask,
+        6
+    );
+    request(&mut s, 2, edit.clone());
+    assert_eq!(s.undo.len(), count + 1);
+    request(&mut s, 1, json!({"op":"undo"}));
+    assert_eq!(s.doc.source, initial);
+    request(&mut s, 2, json!({"op":"redo"}));
+    assert_eq!(s.doc.source, shared);
+    let path = s.path.clone();
+    drop(s);
+    let mut s = Session::open(path, dir.path().join("prefs/settings.json"));
+    assert_eq!(s.list_plugin_devices().unwrap()["parts"], parts);
+    request(
+        &mut s,
+        1,
+        json!({"op":"set_parameter","address":"send:keys:part_low:gain","value":-3}),
+    );
+    let before = s.doc.source.clone();
+    let mut changed = edit;
+    changed["parts"].as_array_mut().unwrap().pop();
+    changed["parts"][1]["output"] = json!(2);
+    request(&mut s, 1, changed);
+    assert!(s.doc.source.contains("send part_low rack_a:1 bass -3"));
+    assert!(!s.doc.source.contains("part_high"));
+    assert_eq!(s.plugins.index["rack_a"], state);
+    assert!(s.doc.source.contains("Piano // main"));
+    request(&mut s, 2, json!({"op":"undo"}));
+    assert_eq!(s.doc.source, before);
+    request(
+        &mut s,
+        1,
+        json!({"op":"set_instrument_parts","instance":"rack_a","parts":[]}),
+    );
+    assert!(s.project().unwrap().instrument_parts.is_empty());
+    assert!(s.project().unwrap().tracks[0].sends.is_empty());
+    assert_eq!(s.plugins.index["rack_a"], state);
+    assert!(s.audio.is_none());
+}
+
+#[test]
+fn instrument_parts_reject_ambiguous_or_stale_edits_without_publishing() {
+    let (_dir, mut s) = fixture();
+    let source = s.doc.source.replace(
+        "end\r\npattern",
+        "end\r\ntrack bass \"Bass\"\r\nend\r\npattern",
+    );
+    request(&mut s, 1, json!({"op":"apply","source":source}));
+    device(
+        &mut s,
+        json!({"action":"place","instance":"rack_a","track":"keys","class_id":CLASS}),
+    );
+    let before = history(&s);
+    let edit = json!({"op":"set_instrument_parts","instance":"rack_a","revision":s.doc.revision,"parts":[
+        {"id":"a","instance":"rack_a","track":"keys","name":"Keys","midi_channel":1,"output":1},
+        {"id":"b","instance":"rack_a","track":"bass","name":"Bass","midi_channel":2,"output":2}
+    ]});
+    for (key, v) in [
+        ("track", json!("keys")),
+        ("track", json!("missing")),
+        ("id", json!("a")),
+        ("output", json!(1)),
+        ("output", json!(17)),
+        ("midi_channel", json!(0)),
+        ("midi_channel", json!(1)),
+        ("instance", json!("eq_b")),
+        ("name", json!("bad\nname")),
+        ("mixer_insert", json!(501)),
+    ] {
+        let mut bad = edit.clone();
+        bad["parts"][1][key] = v;
+        assert!(
+            s.execute(serde_json::from_value(bad).unwrap()).is_err(),
+            "{key}"
+        );
+        assert_eq!(history(&s), before);
+    }
+    let mut stale = edit.clone();
+    stale["revision"] = json!(0);
+    assert_eq!(
+        s.execute(serde_json::from_value(stale).unwrap())
+            .unwrap_err()
+            .0,
+        "conflict"
+    );
+    assert_eq!(history(&s), before);
+    request(&mut s, 1, edit);
+    let before = history(&s);
+    for bad in [
+        json!({"op":"edit_plugin_device","action":"delete","instance":"rack_a","revision":s.doc.revision}),
+        json!({"op":"edit_routing","kind":"send","track":"keys","id":"part_b","action":"delete","revision":s.doc.revision}),
+    ] {
+        assert!(s.execute(serde_json::from_value(bad).unwrap()).is_err());
+        assert_eq!(history(&s), before);
+    }
+}
+
+#[test]
 fn device_chain_and_sidechains_follow_one_global_history() {
     let (_dir, mut s) = fixture();
     let original = s.doc.source.replace("end\r\npattern", "  insert dry 13 // preserve\r\nend\r\ntrack bus \"Bus\"\r\n  insert rack_a 8\r\nend\r\ntrack key \"Key\"\r\nend\r\npattern");

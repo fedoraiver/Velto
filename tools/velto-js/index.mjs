@@ -121,6 +121,10 @@ class Client {
     return this.#request("list_plugin_devices");
   }
 
+  setInstrumentParts(revision, instance, parts) {
+    return this.#request("set_instrument_parts", { revision, instance, parts });
+  }
+
   listPluginHosts() {
     return this.#request("list_plugin_hosts");
   }

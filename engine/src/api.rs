@@ -421,6 +421,14 @@ pub enum Command {
     )]
     ListPluginDevices {},
     #[schemars(
+        description = "Replace the complete logical instrument track map for one first-slot VST3 instance. Specify the owner on output 1 and distinct tracks, MIDI channels and stereo outputs (1..16). Each secondary output creates a managed send. An empty list detaches all parts. Mixer insert is a manual routing annotation. No plugin is loaded or reconfigured."
+    )]
+    SetInstrumentParts {
+        revision: u64,
+        instance: String,
+        parts: Vec<velto_protocol::plugins::InstrumentPart>,
+    },
+    #[schemars(
         description = "Read VST3 and CLAP formats, audio_inputs and audio_outputs (including main), editor_supported, state_history, can_save_state, state_version, can_auto_save, auto_save and auto_save_error, native and pipeline latency, tail_frames (4294967295 means infinite), parameter IDs and startup values, misses and failed generations. No loading, file scan or editor access."
     )]
     ListPluginHosts {},
@@ -615,7 +623,7 @@ pub enum Command {
     )]
     PreviewTransaction { revision: u64, edits: Vec<Value> },
     #[schemars(
-        description = "Commit ordered edit_track, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_key_map, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. A separate batch accepts one edit_plugin_device or set_parameter and edit_plugin_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
+        description = "Commit ordered edit_track, edit_routing, edit_media, edit_clip, edit_note, edit_time_map, set_track, set_key_map, set_instrument_parts, set_tempo, set_parameter, edit_automation, edit_curves and persist_project_id commands in one undo step. A separate batch accepts one edit_plugin_device or set_parameter and edit_plugin_parameter edits for one bound instance. Supply op in each edit and revision once at the top level."
     )]
     Transaction { revision: u64, edits: Vec<Value> },
     #[schemars(

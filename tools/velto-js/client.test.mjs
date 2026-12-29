@@ -467,6 +467,26 @@ test("host status is read-only and needs no desktop identity", async t => {
   client.close();
 });
 
+test("instrument parts reuse the same revision, instance and transaction commands", async t => {
+  const { client, socket } = await socketFixture(t);
+  const parts = [
+    { id: "keys", instance: "rack", name: "Keys", track: "a", midi_channel: 4, output: 1 },
+    { id: "lead", instance: "rack", name: "Lead", track: "b", midi_channel: 1, output: 3 },
+  ];
+  const edit = { op: "set_instrument_parts", instance: "rack", parts };
+  const preview = client.previewTransaction(7, [edit]);
+  await Promise.resolve();
+  assert.deepEqual(socket.sent[0], { op: "preview_transaction", revision: 7, edits: [edit] });
+  socket.reply('{"ok":true,"result":{"revision":7}}');
+  const { revision } = await preview;
+  const save = client.setInstrumentParts(revision, "rack", parts);
+  await Promise.resolve();
+  assert.deepEqual(socket.sent[1], { ...edit, revision });
+  socket.reply('{"ok":true,"result":{"revision":8}}');
+  assert.equal((await save).revision, 8);
+  client.close();
+});
+
 test("offline devices use explicit commands and the caller revision", async t => {
   const { client, socket } = await socketFixture(t);
   const page = client.listPluginDevices();

@@ -68,6 +68,7 @@ fn map(
         tempo: bpm(tempos.remove(&0).unwrap_or(500_000)),
         meter: initial,
         time_map: Default::default(),
+        instrument_parts: Vec::new(),
         curves: Default::default(),
         media: Default::default(),
         sections: vec![],
