@@ -10,9 +10,11 @@ Write all Issue and PR titles, bodies, comments, reviews, and replies in English
 
 ## Postmortems
 
-When diagnosing a problem, you can search the [postmortem index](docs/postmortem/README.md) and the records in `docs/postmortem/` by symptom, error text or module. Check whether the evidence still applies to the current code.
+When diagnosing a problem, you can search `docs/postmortem/` directly by symptom, error text or module. Check whether the evidence still applies to the current code.
 
-After fixing a bug, correcting a design, code or architecture error, or resolving a performance bottleneck, **record the lesson for future agents** in `docs/postmortem/`. Use one bilingual record per independent problem. Name it with the next sequential number and a short description, such as `001-launcher-stale-executables.md`, without a date. Add later fixes and verification for the same problem to its existing record. Give related but independent problems separate records and link them to each other. Update the symptom index.
+After fixing a bug, correcting a design, code or architecture error, or resolving a performance bottleneck, **record the lesson for future agents** in `docs/postmortem/`. Use one bilingual record per independent problem. Add later fixes and verification for the same problem to its existing record. Link related but independent records directly using descriptive titles.
+
+Generate one random UUID v4 in lowercase for each new record. Use the same `<uuid>-<short-description>` stem for its `.md`, `.zh.md` and `.i18n.yaml` files. Keep the UUID stable. Use a descriptive heading without the ID. Omit dates and sequence numbers from filenames. Do not maintain a shared index.
 
 Include the trigger and symptoms, root cause, fix, verification method and results, and what remains unverified. Cite relevant source and regression checks. Label changes in user requirements separately from defects. Follow the bilingual documentation rules below.
 

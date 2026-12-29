@@ -1,0 +1,12 @@
+/a-late-startup-retains-an-unregistered-project-lock:
+  en: 3a94b9c05daa4837
+  zh: b3110be3a6d2ee23
+/a-late-startup-retains-an-unregistered-project-lock/symptom-and-cause:
+  en: b8dac7acd01d2118
+  zh: 5062c7568fa88f78
+/a-late-startup-retains-an-unregistered-project-lock/correction:
+  en: 416708d302b57caf
+  zh: df0975d0499f4ede
+/a-late-startup-retains-an-unregistered-project-lock/regression-and-limits:
+  en: 96a302dcb96a426f
+  zh: afd85dd891b53072

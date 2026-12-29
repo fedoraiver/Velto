@@ -1,0 +1,12 @@
+/a-reused-session-fails-equality-during-background-work:
+  en: dca6e82b5215b972
+  zh: 6f106a35975f853c
+/a-reused-session-fails-equality-during-background-work/symptom-and-cause:
+  en: d962476f08f374cf
+  zh: c1c717ff29f78f4c
+/a-reused-session-fails-equality-during-background-work/correction:
+  en: a1b9772a52789f5c
+  zh: cf0910b2504361ff
+/a-reused-session-fails-equality-during-background-work/regression-and-limits:
+  en: 5e4c08df73523461
+  zh: bce964bb23991b32

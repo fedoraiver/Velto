@@ -1,0 +1,12 @@
+/tests-compile-but-the-benchmark-example-cannot-dispatch:
+  en: 48a79af1c7d67cf6
+  zh: 552189cdc787e1b8
+/tests-compile-but-the-benchmark-example-cannot-dispatch/symptoms-and-reproduction:
+  en: fa75bbbed6f185dd
+  zh: c08121d4b9e8d70e
+/tests-compile-but-the-benchmark-example-cannot-dispatch/cause-and-fix:
+  en: 1aed38a358f774c7
+  zh: 68e5a51d3d3dea76
+/tests-compile-but-the-benchmark-example-cannot-dispatch/checks-and-limits:
+  en: 90a959d7fb59ae2f
+  zh: 5c5e55e728b4f999

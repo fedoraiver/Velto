@@ -1,0 +1,12 @@
+/isolated-cargo-builds-still-wait-on-the-same-directory:
+  en: c861ab6f23598a04
+  zh: 8e3993c17937551c
+/isolated-cargo-builds-still-wait-on-the-same-directory/symptoms-and-reproduction:
+  en: cd38a9536fa11bd5
+  zh: 9e12423df7b2c98f
+/isolated-cargo-builds-still-wait-on-the-same-directory/cause-and-fix:
+  en: d38e626001ebba95
+  zh: 209ce440addc9425
+/isolated-cargo-builds-still-wait-on-the-same-directory/checks-and-limits:
+  en: c6f8a743a406db9d
+  zh: eafd28097216954a

@@ -1,0 +1,12 @@
+/a-crlf-preservation-check-fails-before-the-edit:
+  en: 99b6fc501eabb0d8
+  zh: bdf9068289c2424b
+/a-crlf-preservation-check-fails-before-the-edit/symptom-and-cause:
+  en: 12fee97c44f3d6f1
+  zh: 0c3661e889ce2ade
+/a-crlf-preservation-check-fails-before-the-edit/correction:
+  en: ae846a83cc109d65
+  zh: 46aafa0397616d7e
+/a-crlf-preservation-check-fails-before-the-edit/regression-and-limits:
+  en: 23b8fbf635a00819
+  zh: ac355647ab5bc0c8

@@ -1,0 +1,12 @@
+/an-egui-input-test-aborts-after-its-assertions:
+  en: 1b3d9944bcfa7df0
+  zh: 194638a93cdd5613
+/an-egui-input-test-aborts-after-its-assertions/symptoms-and-reproduction:
+  en: 91c7098b3b02b49d
+  zh: 9baca290c7da9ce6
+/an-egui-input-test-aborts-after-its-assertions/cause-and-fix:
+  en: 62cc0797a9a061e7
+  zh: f6cd43d4598fb7cb
+/an-egui-input-test-aborts-after-its-assertions/checks-and-limits:
+  en: ed886bd1625376f4
+  zh: aeaa5090acbf468a

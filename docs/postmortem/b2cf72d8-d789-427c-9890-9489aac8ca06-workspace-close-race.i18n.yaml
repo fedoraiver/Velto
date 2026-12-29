@@ -1,0 +1,12 @@
+/temporary-package-cleanup-fails-with-windows-error-32:
+  en: faeddad00c89ee55
+  zh: b6cec7e2eacb3fd8
+/temporary-package-cleanup-fails-with-windows-error-32/symptom-and-cause:
+  en: 8ff366d6a844c338
+  zh: bb899b1687502d3a
+/temporary-package-cleanup-fails-with-windows-error-32/correction:
+  en: f2e4a768a70863bd
+  zh: 57b4f1662e123806
+/temporary-package-cleanup-fails-with-windows-error-32/regression-and-limits:
+  en: 4258b69a6c42847a
+  zh: 353739aef950c4a2

@@ -1,0 +1,12 @@
+/the-final-cc-value-changes-after-a-midi-round-trip:
+  en: f568a1fc289c63dd
+  zh: cc01ea6d6174e418
+/the-final-cc-value-changes-after-a-midi-round-trip/symptoms-and-reproduction:
+  en: 28d4018f38c7c4c2
+  zh: 6c54aa790942559c
+/the-final-cc-value-changes-after-a-midi-round-trip/cause-and-fix:
+  en: 5b71f45e8d8869ee
+  zh: 0da6a4c2f9208c39
+/the-final-cc-value-changes-after-a-midi-round-trip/checks-and-limits:
+  en: 02367a1bf25604d4
+  zh: 1a8cd8680a9a29ed
