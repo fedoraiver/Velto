@@ -1,13 +1,18 @@
 //! Only differences known to be independent are omitted from the comparison.
 //! Keep source rows in order, including plugin_state, unplaced patterns, routing,
 //! time maps, curves, media and placement options absent from expanded notes.
-use super::{Digest, Fingerprint, Outcome, Sha256, Value, conflict};
+use super::{Digest, Fingerprint, Outcome, Sha256, Value, conflict, objects::Evidence};
 use crate::model::{Project, parameters::Parameter};
 use std::collections::HashSet;
 
 pub(super) struct Dependencies {
-    input: Fingerprint,
+    input: Input,
     pub(super) new_patterns: Option<Fingerprint>,
+}
+
+enum Input {
+    Ordinary(Fingerprint),
+    Managed(Evidence),
 }
 
 impl Dependencies {
@@ -16,27 +21,34 @@ impl Dependencies {
         source: &str,
         edits: &[Value],
         preview: &Value,
+        managed: bool,
     ) -> Option<Self> {
-        let input = inputs(project, source, edits)?;
-        let names = pattern_names(preview)?;
+        let input = if managed {
+            Input::Managed(Evidence::read(project, source, edits)?)
+        } else {
+            Input::Ordinary(inputs(project, source, edits)?)
+        };
+        let staged = preview["source"].as_str()?;
         Some(Self {
             input,
-            new_patterns: (names != declarations(source)).then_some(names),
+            new_patterns: pattern_names(source, staged),
         })
     }
 
     pub(super) fn check(&self, project: &Project, source: &str, edits: &[Value]) -> Outcome<()> {
-        if inputs(project, source, edits) != Some(self.input) {
-            return Err(conflict(
-                "A target track, placement, shared pattern or project dependency changed.",
-            ));
+        match &self.input {
+            Input::Managed(expected) => expected.check(project, source, edits),
+            Input::Ordinary(input) if inputs(project, source, edits) != Some(*input) => {
+                Err(conflict(
+                    "A target track, placement, shared pattern or project dependency changed.",
+                ))
+            }
+            Input::Ordinary(_) => Ok(()),
         }
-        Ok(())
     }
 }
 
-// The transaction decoder already validated this exact batch. Classify only
-// known operations. A single unsupported operation makes the whole batch strict.
+// Keep the original, track-wide comparison in ordinary sessions.
 fn targets<'a>(project: &'a Project, edits: &'a [Value]) -> Option<HashSet<&'a str>> {
     let mut tracks = HashSet::new();
     let mut adding_notes = false;
@@ -146,20 +158,26 @@ fn inputs(project: &Project, source: &str, edits: &[Value]) -> Option<Fingerprin
     Some(hash.finalize().into())
 }
 
-fn declarations(source: &str) -> Fingerprint {
-    let mut hash = Sha256::new();
-    for line in source.lines() {
+fn declarations(source: &str) -> impl Iterator<Item = &str> {
+    source.lines().filter_map(|line| {
         let mut words = line.split_whitespace();
-        if words.next() == Some("pattern")
-            && let Some(name) = words.next()
-        {
-            hash.update(name);
-            hash.update(b"\n");
+        if words.next()? != "pattern" {
+            return None;
         }
-    }
-    hash.finalize().into()
+        words.next()
+    })
 }
 
-pub(super) fn pattern_names(preview: &Value) -> Option<Fingerprint> {
-    Some(declarations(preview["source"].as_str()?))
+pub(super) fn pattern_names(source: &str, staged: &str) -> Option<Fingerprint> {
+    let existing: HashSet<_> = declarations(source).collect();
+    let mut added = declarations(staged)
+        .filter(|id| !existing.contains(*id))
+        .peekable();
+    added.peek()?;
+    let mut hash = Sha256::new();
+    for id in added {
+        hash.update(id);
+        hash.update(b"\n");
+    }
+    Some(hash.finalize().into())
 }

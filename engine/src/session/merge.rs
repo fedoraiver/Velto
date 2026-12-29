@@ -6,6 +6,8 @@ use std::collections::VecDeque;
 
 #[path = "merge/dependencies.rs"]
 mod dependencies;
+#[path = "merge/objects.rs"]
+mod objects;
 use dependencies::Dependencies;
 
 type Fingerprint = [u8; 32];
@@ -16,11 +18,30 @@ pub(super) struct Merges(VecDeque<(String, Preview)>);
 
 struct Preview {
     revision: u64,
+    context: Context,
+    edits: Fingerprint,
+    dependencies: Option<Dependencies>,
+}
+
+#[derive(PartialEq)]
+struct Context {
+    // Both values come from dispatch. Display names and credentials never enter a base.
+    session_id: Option<String>,
+    actor_id: String,
     // This changes on project switches, even between copies with the same persisted ID.
     open_id: String,
     project_id: String,
-    edits: Fingerprint,
-    dependencies: Option<Dependencies>,
+}
+
+impl Context {
+    fn current(session: &Session) -> Outcome<Self> {
+        Ok(Self {
+            session_id: session.managed_id().map(str::to_owned),
+            actor_id: session.actor_id.clone(),
+            open_id: session.temporary_id.clone(),
+            project_id: session.project()?.id.clone(),
+        })
+    }
 }
 
 fn conflict(reason: &str) -> (&'static str, String) {
@@ -56,8 +77,7 @@ impl Merges {
         &self,
         base: &str,
         revision: u64,
-        open_id: &str,
-        project_id: &str,
+        context: &Context,
         edits: &[Value],
     ) -> Outcome<&Preview> {
         let (_, pending) = self
@@ -65,8 +85,10 @@ impl Merges {
             .iter()
             .find(|(key, _)| key == base)
             .ok_or_else(|| conflict("Unknown, expired or already committed merge base."))?;
-        if pending.open_id != open_id || pending.project_id != project_id {
-            return Err(conflict("This preview belongs to another project."));
+        if pending.context != *context {
+            return Err(conflict(
+                "This preview belongs to another actor, session or project.",
+            ));
         }
         if pending.revision != revision || pending.edits != fingerprint(edits)? {
             return Err(conflict("The revision or edits differ from the preview."));
@@ -90,13 +112,18 @@ impl Session {
             // Only a successful strict preview can mint a base. Never accept
             // a client-supplied project, dependency list or replacement text.
             let mut reply = self.transaction(revision, edits.clone(), true)?;
-            let project = self.project()?;
+            let context = Context::current(self)?;
             let pending = Preview {
                 revision,
-                open_id: self.temporary_id.clone(),
-                project_id: project.id.clone(),
+                dependencies: Dependencies::capture(
+                    self.project()?,
+                    &self.doc.source,
+                    &edits,
+                    &reply,
+                    context.session_id.is_some(),
+                ),
+                context,
                 edits: fingerprint(&edits)?,
-                dependencies: Dependencies::capture(project, &self.doc.source, &edits, &reply),
             };
             reply["base"] = self.merges.remember(pending).into();
             return Ok(reply);
@@ -108,25 +135,28 @@ impl Session {
         if self.doc.error.is_some() {
             return Err(conflict("Repair the project source before merging."));
         }
-        let project = self.project()?;
-        let pending =
-            self.merges
-                .lookup(base, revision, &self.temporary_id, &project.id, &edits)?;
+        let pending = self
+            .merges
+            .lookup(base, revision, &Context::current(self)?, &edits)?;
         if current != revision {
-            let expected = pending
-                .dependencies
-                .as_ref()
-                .ok_or_else(|| conflict("This batch requires its original revision."))?;
-            expected.check(project, &self.doc.source, &edits)?;
-            if let Some(names) = expected.new_patterns {
-                // A detached pattern also depends on IDs reserved outside the
-                // project text. Ask the real allocator again without saving.
-                let staged = self
-                    .transaction(current, edits.clone(), true)
-                    .map_err(replay_error)?;
-                if dependencies::pattern_names(&staged) != Some(names) {
-                    return Err(conflict("The allocated pattern IDs changed."));
-                }
+            let expected = pending.dependencies.as_ref().ok_or_else(|| {
+                conflict("This batch has no stable object dependencies and requires its original revision.")
+            })?;
+            expected.check(self.project()?, &self.doc.source, &edits)?;
+        }
+        if (current != revision || pending.context.session_id.is_some())
+            && let Some(names) = pending.dependencies.as_ref().and_then(|d| d.new_patterns)
+        {
+            // Resource reservations can change without a document revision.
+            // Compare only IDs allocated by this batch, in allocation order.
+            let staged = self
+                .transaction(current, edits.clone(), true)
+                .map_err(replay_error)?;
+            let source = staged["source"]
+                .as_str()
+                .ok_or_else(|| conflict("Missing staged source."))?;
+            if dependencies::pattern_names(&self.doc.source, source) != Some(names) {
+                return Err(conflict("The allocated pattern IDs changed."));
             }
         }
 
