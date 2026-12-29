@@ -43,6 +43,7 @@ fn placement_batch_checks_all_targets_before_touching_a_fixture_window() {
         desktop_pid: 42,
         surface: Some(area),
     };
+    let mut failures = [false; 2];
     for invalid in [
         update(0),
         update(2),
@@ -55,10 +56,12 @@ fn placement_batch_checks_all_targets_before_touching_a_fixture_window() {
             ..update(1)
         },
     ] {
-        assert!(apply_placements(&mut rack, vec![update(0), invalid], 2, false).is_err());
+        assert!(
+            apply_placements(&mut rack, vec![update(0), invalid], &mut failures, false).is_err()
+        );
         assert_eq!(rack.fixture_placement(0), None);
     }
-    assert!(apply_placements(&mut rack, vec![update(0)], 2, true).is_err());
+    assert!(apply_placements(&mut rack, vec![update(0)], &mut failures, true).is_err());
     assert_eq!(rack.fixture_placement(0), None);
 
     // The second view was dismissed. It cannot prevent the first view moving.
@@ -69,7 +72,8 @@ fn placement_batch_checks_all_targets_before_touching_a_fixture_window() {
     let Call::PlaceEditors(batch) = read_frame(&mut wire.as_slice()).unwrap() else {
         panic!()
     };
-    assert_eq!(apply_placements(&mut rack, batch, 2, false).unwrap(), [1]);
+    apply_placements(&mut rack, batch, &mut failures, false).unwrap();
+    assert_eq!(take_placement_failures(&mut failures), [1]);
     assert_eq!(rack.fixture_placement(0), Some((42, area)));
     assert_eq!(rack.fixture_placement(1), None);
     for surface in [
@@ -83,16 +87,60 @@ fn placement_batch_checks_all_targets_before_touching_a_fixture_window() {
             surface,
             ..update(0)
         };
-        assert!(
-            apply_placements(&mut rack, vec![change], 2, false)
-                .unwrap()
-                .is_empty()
-        );
+        apply_placements(&mut rack, vec![change], &mut failures, false).unwrap();
+        assert!(take_placement_failures(&mut failures).is_empty());
         assert_eq!(rack.fixture_placement(0), surface.map(|s| (42, s)));
         let infos = rack.inspect().unwrap();
         assert!(infos[0].editor_open && infos[0].editor_focused);
         assert!(!infos[1].editor_open);
     }
+}
+
+#[test]
+fn pump_fallback_survives_idle_ticks_and_unrelated_placements() {
+    use super::super::worker::Rack;
+    use velto_protocol::editor_surface::EditorSurface;
+    let mut rack = Rack::new(
+        &[device("fx"), device("other")],
+        vec![None, None],
+        48000,
+        false,
+    )
+    .unwrap();
+    let update = |index| Update {
+        index,
+        desktop_pid: 42,
+        surface: Some(EditorSurface {
+            x: 0,
+            y: 0,
+            width: 300,
+            height: 200,
+            visible: true,
+            scale: 1.0,
+        }),
+    };
+    let mut failures = [false; 2];
+    for index in 0..2 {
+        assert!(rack.editor(index, "open"));
+    }
+    apply_placements(&mut rack, vec![update(0), update(1)], &mut failures, false).unwrap();
+    rack.lose_surface(1);
+    rack.pump(&mut failures);
+    rack.pump(&mut failures);
+    assert_eq!(rack.fixture_placement(1), None);
+    assert!(rack.inspect().unwrap()[1].editor_open);
+    assert_eq!(take_placement_failures(&mut failures), [1]);
+    assert!(take_placement_failures(&mut failures).is_empty());
+
+    // Both frames fall back before the next call. Only the second recovers.
+    apply_placements(&mut rack, vec![update(1)], &mut failures, false).unwrap();
+    rack.lose_surface(1);
+    rack.pump(&mut failures);
+    rack.lose_surface(0);
+    rack.pump(&mut failures);
+    apply_placements(&mut rack, vec![update(1)], &mut failures, false).unwrap();
+    assert_eq!(take_placement_failures(&mut failures), [0]);
+    assert!(rack.fixture_placement(1).is_some());
 }
 
 fn start() -> (tempfile::TempDir, Worker) {

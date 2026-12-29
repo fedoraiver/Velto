@@ -193,13 +193,18 @@ impl Rack {
             .map_err(str::to_owned)
     }
 
-    pub(in super::super) fn pump(&mut self) {
+    pub(in super::super) fn pump(&mut self, placement_failures: &mut [bool]) {
         if let Some(bridge) = &self.bridge {
             bridge.pump();
         } else {
             clap::pump_messages();
         }
-        for (instance, placement) in self.instances.iter_mut().zip(&mut self.placements) {
+        for (index, (instance, placement)) in self
+            .instances
+            .iter_mut()
+            .zip(&mut self.placements)
+            .enumerate()
+        {
             match instance {
                 Instance::Vst2(i) => i.pump(),
                 Instance::Clap(i) => i.pump(),
@@ -207,7 +212,9 @@ impl Rack {
             }
             // Owner moves, minimize and native close can occur between IPC calls.
             // A lost surface only revokes placement, never the running processor.
-            let _ = placement.refresh(instance);
+            if placement.refresh(instance).is_err() {
+                placement_failures[index] = true;
+            }
         }
     }
 

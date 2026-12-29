@@ -240,6 +240,7 @@ pub(super) struct Rack(Vec<Fixture>);
 struct Fixture {
     info: Info,
     placement: Option<(u32, velto_protocol::editor_surface::EditorSurface)>,
+    lose_surface: bool,
     live: Snapshot,
     pending: bool,
     bad_restore: bool,
@@ -269,6 +270,7 @@ impl Rack {
                 .zip(devices)
                 .map(|(state, device)| Fixture {
                     placement: None,
+                    lose_surface: false,
                     info: Info {
                         editor_supported: !offline
                             && match device.format {
@@ -424,7 +426,16 @@ impl Rack {
     ) -> Option<(u32, velto_protocol::editor_surface::EditorSurface)> {
         self.0[index].placement
     }
-    pub(super) fn pump(&self) {}
+    pub(super) fn lose_surface(&mut self, index: usize) {
+        self.0[index].lose_surface = true;
+    }
+    pub(super) fn pump(&mut self, placement_failures: &mut [bool]) {
+        for (index, fixture) in self.0.iter_mut().enumerate() {
+            if std::mem::take(&mut fixture.lose_surface) && fixture.placement.take().is_some() {
+                placement_failures[index] = true;
+            }
+        }
+    }
     fn window_value(
         &self,
         index: usize,

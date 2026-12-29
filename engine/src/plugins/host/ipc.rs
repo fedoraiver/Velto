@@ -94,24 +94,30 @@ fn valid_placements(updates: &[Update], count: usize) -> bool {
 fn apply_placements(
     rack: &mut super::worker::Rack,
     updates: Vec<Update>,
-    count: usize,
+    failures: &mut [bool],
     offline: bool,
-) -> io::Result<Vec<usize>> {
-    if offline || !valid_placements(&updates, count) {
+) -> io::Result<()> {
+    if offline || !valid_placements(&updates, failures.len()) {
         return Err(io::Error::other("Invalid plugin editor placement"));
     }
     // Only the window thread touches native views. Position changes never
     // take the processor gate or stage state. A refusal affects one view.
-    let mut failures = Vec::new();
     for update in updates {
-        if rack
+        // A fresh placement supersedes an earlier pump failure only for
+        // this instance. Other editors still need their fallback reported.
+        failures[update.index] = rack
             .place_editor(update.index, update.desktop_pid, update.surface)
-            .is_err()
-        {
-            failures.push(update.index);
-        }
+            .is_err();
     }
-    Ok(failures)
+    Ok(())
+}
+
+fn take_placement_failures(failures: &mut [bool]) -> Vec<usize> {
+    failures
+        .iter_mut()
+        .enumerate()
+        .filter_map(|(index, failed)| std::mem::take(failed).then_some(index))
+        .collect()
 }
 
 fn check_transport(version: u32, mapping_bytes: u32) -> Result<(), String> {
@@ -437,16 +443,9 @@ impl Worker {
             accepted,
             gesture,
         } = result?;
-        let placing = self.placements.iter().any(|slot| slot.in_flight);
+        let placing = self.placements.iter().any(Slot::in_flight);
         if (placing && (!accepted || gesture.is_some()))
-            || placement_failures.len() > self.placements.len()
-            || !placement_failures.is_sorted_by(|a, b| a < b)
-            || placement_failures.iter().any(|&index| {
-                !self
-                    .placements
-                    .get(index)
-                    .is_some_and(|slot| slot.in_flight)
-            })
+            || !Slot::valid_failures(&self.placements, &placement_failures)
         {
             return Err("Unexpected plugin editor placement reply".into());
         }
@@ -960,7 +959,7 @@ fn serve() -> io::Result<()> {
         }
         let result = (|| {
             let mut accepted = true;
-            let mut placement_failures = Vec::new();
+            let mut placement_failures = vec![false; devices.len()];
             let mut observe = false;
             let mut capture: Option<(usize, SaveMode)> = None;
             let mut mapping: Option<super::mapped::Request> = None;
@@ -1010,7 +1009,7 @@ fn serve() -> io::Result<()> {
                         }
                     }
                     Ok(Response {
-                        placement_failures: std::mem::take(&mut placement_failures),
+                        placement_failures: take_placement_failures(&mut placement_failures),
                         mapped,
                         infos,
                         accepted,
@@ -1038,7 +1037,7 @@ fn serve() -> io::Result<()> {
                 }
                 token.seq += 1;
                 let ((request, call), state) = loop {
-                    rack.pump();
+                    rack.pump(&mut placement_failures);
                     match rx.recv_timeout(Duration::from_millis(5)) {
                         Ok(pair) => break pair,
                         Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
@@ -1091,8 +1090,7 @@ fn serve() -> io::Result<()> {
                     }
                     Call::Editor { index, action } => !offline && rack.editor(index, &action),
                     Call::PlaceEditors(updates) => {
-                        placement_failures =
-                            apply_placements(&mut rack, updates, devices.len(), offline)?;
+                        apply_placements(&mut rack, updates, &mut placement_failures, offline)?;
                         true
                     }
                     Call::Restore {
