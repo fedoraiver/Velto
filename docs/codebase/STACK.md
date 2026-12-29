@@ -11,7 +11,7 @@ The [workspace](../../Cargo.toml) uses Rust 2024 and Cargo resolver 3. All four 
 | Package | Output | Direct dependencies and their jobs |
 | --- | --- | --- |
 | [velto-protocol](../../protocol/Cargo.toml) | Shared Rust library | `serde` and `serde_json` encode requests and snapshots. `schemars` describes inputs such as curves, devices and MIDI. `tungstenite` provides the synchronous WebSocket client. |
-| [velto-engine](../../engine/Cargo.toml) | Project server | `tungstenite` accepts local connections. Serde decodes `Command` and `schemars` generates the catalog. `tempfile` stages writes, `sha2` checks scripts and resources, and `rand` supplies IDs. |
+| [velto-engine](../../engine/Cargo.toml) | Project server and local Manager | `tungstenite` accepts local connections. Serde decodes `Command` and `schemars` generates the catalog. `tempfile` stages writes, `sha2` checks scripts and resources, and `rand` supplies IDs. |
 | [velto-ui](../../ui/Cargo.toml) | Desktop client | egui and eframe 0.36.2 draw the workspace through wgpu. The client uses Serde and the protocol library. Windows builds use `rfd` for dialogs and `raw-window-handle` with `windows-sys` for window icons. |
 | [velto](../../cli/Cargo.toml) | CLI and MCP stdio bridge | Uses the protocol crate and `serde_json` for both modes. One executable handles both. |
 
@@ -25,22 +25,24 @@ The [UI build script](../../ui/build.rs) uses `image` to resize icons and `winre
 
 ## From the launcher to the first frame
 
-Run these commands at the repository root in PowerShell on Windows. The launcher expects `.exe` files. The last line opens the bundled example for editing. Use `-Project` with a copy to keep the original intact.
+Run the launcher from the repository root in PowerShell on Windows. It opens the editable Sketch package by default.
 
 ```powershell
-cargo build --workspace --locked
 .\tools\Start-Velto.ps1
 ```
 
-1. [Start-Velto.ps1](../../tools/Start-Velto.ps1) looks for three programs in `target/debug`. If any is missing, it builds the workspace. Build explicitly after source changes because the script checks for file existence.
-2. The [engine](../../engine/src/main.rs) requires an existing `.velto` file and a settings path ending in `.json`. It binds a loopback port and opens a session. The launcher starts the GUI only after a successful CLI `status` probe while the engine is still running. The probe can succeed with invalid project text or settings. Check `result.document.error` and `result.settings_error` in `get`.
-3. The [GUI](../../ui/src/main.rs) starts its network worker and draws the main window. Detached panels use native viewports in the same process. Editing works without an audio device. Playback, live notes routed to internal tracks and monitoring request the configured output on demand.
+1. [Start-Velto.ps1](../../tools/Start-Velto.ps1) uses [Velto-Build.ps1](../../tools/Velto-Build.ps1) to build the locked workspace, locate the three executables from Cargo’s output and deploy them together under `target/use`. `-UseExisting` skips the build and requires a verified deployment. Omit it after source changes.
+2. With no `-Project`, the launcher copies the [factory package](../../assets/templates/Sketch.veltopack) to `examples/Sketch.veltopack` if missing. It never replaces an existing copy. Use `-Project` to open another `.veltopack` or add `-Create` with an unused package path to create one.
+3. By default the [Manager](../../engine/src/manager.rs) handles `open_session` with `desktop: true`. It starts or reuses an engine for the package and returns the session ID and port. For creation it passes `--create` to the [engine](../../engine/src/manager/engine.rs). Only explicit headless creation with `claim_owner: true` also passes `--claim-owner`.
+4. The [GUI](../../ui/src/main.rs) starts its network worker and draws the main window. Detached panels use native viewports in the same process. Editing works without an audio device. Playback, live notes routed to internal tracks and monitoring request the configured output on demand.
 
 ## Configuration and development tools
 
-The launcher accepts `-Project`, `-Port`, and `-Settings`. Use `-Actions` for a trusted manifest. The desktop provides device controls by default. To share access with other clients, use `-MidiPorts` for specific ports, `-AllowAudioInput` for input monitoring or `-AllowAudioRecording` for input and recording. Use `-MediaDir` for media access and `-Vst2Dir`, `-Vst3Dir` or `-ClapDir` for search folders. Each grant has a separate scope. Relative arguments resolve from the caller's directory. The launcher locates the bundled example and binaries from its own path. Closing the GUI leaves the engine running. Ctrl+C in the launch terminal ends the launcher and stops its engine. See [client connections](INTEGRATIONS.md) for settings paths and timeouts. The terminal controls apply to ordinary launches. `-Managed` and `.veltopack` accept `-MediaDir` and `-Settings` but reject `-Port`, `-Actions`, device sharing flags and plug-in search directories.
+Relative arguments resolve from the caller’s directory. The launcher finds its own binaries and examples relative to the script. Both launch modes accept `-Settings` and `-MediaDir` for settings and approved external media folders. Generated media owned by the package needs no directory grant.
 
-[Python actions](../automation.md) run in separate Python 3.10+ processes. The [JavaScript SDK](../javascript.md) uses the built-in WebSocket in Node.js 22.13+ and includes TypeScript declarations. Both runtimes are optional for the desktop.
+An explicit `-Port` starts a direct session for an existing `.veltopack`. Direct options also include `-Actions` for a trusted manifest, `-MidiPorts`, `-AllowAudioInput` and `-AllowAudioRecording` for device sharing, and `-Vst2Dir`, `-Vst3Dir` and `-ClapDir` for plug-in search. Each grant has a separate scope. These options cannot be combined with `-Managed` or `-Create`. In direct mode Ctrl+C in the launch terminal stops the engine. See [client connections](INTEGRATIONS.md) for settings paths and timeouts.
+
+[Python actions](../automation.md) run in separate Python 3.10+ processes. The [JavaScript SDK](../javascript.md) uses the built-in WebSocket in Node.js 22.13+ and includes TypeScript declarations. Its [Manager client](../../tools/velto-js/manager.mjs) requires an absolute path to the chosen `velto-engine.exe`. Both runtimes are optional for the desktop.
 
 Cargo runs rustfmt and Rust tests. The end-to-end harness uses the Python 3.10+ standard library. Documentation checks require [markdown-it-py](../../tools/requirements-docs.txt). See [Testing](TESTING.md) for commands.
 

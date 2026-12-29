@@ -9,12 +9,13 @@ English | [中文](CONCERNS.zh.md)
 | Symptom | Likely cause | What to do |
 | --- | --- | --- |
 | **Save project** is disabled for a modified draft | The [draft](../../ui/src/editor.rs) is based on an older revision. Even a mute click can advance the project revision. | Copy your edits somewhere safe. Discard and reload the draft, merge the changes into the latest text, then validate and save. |
-| A command returns `conflict` | [Session](../../engine/src/session.rs) found a stale revision, a read failure, or different disk content before replacement. | Check the file. The watcher needs two matching reads to report an external save. Wait for `source` to show the expected text, then merge only your changes using its revision. Reusing old text with a new revision can overwrite other work. |
-| `source` reports a read error | The engine kept the last readable text, or an empty string on first load. Writes fail even with the current revision. | Restore a readable UTF-8 file of at most 4 MiB at the path in `get` → `result.document.file`. Wait for the read error to clear, then fetch `source` and `revision` together. |
-| The arrangement still shows the old notes | An external save failed to parse. The engine kept the previous valid project. Without one, the arrangement stays empty. | Check `document.error` and repair the indicated line in Source or the external editor. A valid `apply` or `replace` can repair the text. `set_tempo` and `set_track` require valid source. |
-| Undo became unavailable | An external update, project switch, or engine restart cleared the shared history. | Recover from the external editor's history or a saved copy. The engine keeps its undo history in memory. |
+| A project edit returns `conflict` | [Session](../../engine/src/session.rs) found a stale revision, a read failure or changed working text. | Fetch `source` and `revision` together. Wait for any pending workspace change to appear, then merge only your edits. Reusing old text with a new revision can overwrite other work. |
+| Package writeback fails | The package or workspace may have changed. | Keep the session open. Preserve both versions by using `pack_project` with a fresh destination outside the workspace. Follow [package recovery](../project-packages.md) before moving any files. |
+| `source` reports a read error | The engine keeps the last readable text, or an empty string on first load, and blocks writes. | Preserve drafts and check the workspace error. Never write UTF-8 text over the `.veltopack`. After recovery, fetch `source` and `revision` together. |
+| The arrangement still shows the old notes | An external save failed to parse. The engine kept the previous valid project. Without one, the arrangement stays empty. | Check `document.error` and repair the indicated line in Source. A valid `apply` or `replace` can repair the text. `set_tempo` and `set_track` require valid source. |
+| Undo became unavailable | An external change to the working text or an engine restart cleared the in-memory undo stack. | Check the session and your permissions. If needed, use `recover_backup` to restore a verified backup to a new `.veltopack`. |
 
-The final disk check and file replacement are separate operations. An external save can still land between them. When several people or agents edit at once, send changes through the same engine and merge on conflict.
+For working text, the final disk check and file replacement are separate operations. An external save can still land between them. When several people or agents edit at once, send changes through the same engine and merge on conflict.
 
 ## Find the source of silence
 
@@ -30,7 +31,7 @@ The final disk check and file replacement are separate operations. An external s
 
 ## Connections and local settings
 
-- **Waiting for engine or reconnecting.** From the repository root in PowerShell, run `.\target\debug\velto.exe --port 47351 status` with the actual port. Check `get` for the project path. After a disconnect, [the GUI worker](../../ui/src/remote.rs) discards queued commands. A command already sent may have succeeded. Check the state before resubmitting.
+- **Waiting for engine or reconnecting.** Check `velto manage list_sessions` for the package and session ID. For a direct session use `velto --port 47351 status` with the actual port. After a disconnect, [the GUI worker](../../ui/src/remote.rs) discards queued commands. A command already sent may have succeeded. Check the state before resubmitting.
 - **MCP connects but tools fail.** The bridge can answer initialization locally. Check `tools/list` to exercise the engine connection. Only trusted local programs should have access to this [write-capable endpoint](INTEGRATIONS.md).
 - **Language does not change.** Check `settings_file` and `settings_error` in `get_settings`. If the [settings file](../../engine/src/settings.rs) is invalid, repair it externally with `language` set to `"en"` or `"zh"`. Wait for the error to clear before retrying `set_settings`. The language setting affects the interface. Engine diagnostics and API descriptions stay in English.
 
@@ -38,8 +39,8 @@ The final disk check and file replacement are separate operations. An external s
 
 | Area | Current implementation | What to check when changing it |
 | --- | --- | --- |
-| Project size | [Parsing](../../engine/src/format.rs) limits a project to 4 MiB, 1,024 tracks, and 20,000 clips. Source and expanded notes each have a limit of 100,000. Repetition can exhaust the second limit first. | Test both short patterns with many placements and a single large pattern. Check memory and processing time before raising limits. |
-| File monitoring | The [watcher](../../engine/src/reload.rs) repeatedly reads the full file to detect edits even when size and timestamp match. | Measure disk and CPU cost with multiple projects. Retain same-size edit and replacement tests when changing polling. |
+| Project size | [Parsing](../../engine/src/format.rs) limits the internal project text to 4 MiB, 1,024 tracks, and 20,000 clips. Source and expanded notes each have a limit of 100,000. Repetition can exhaust the second limit first. | Test both short patterns with many placements and a single large pattern. Check memory and processing time before raising limits. |
+| File monitoring | The [watcher](../../engine/src/reload.rs) repeatedly reads the full working text to detect edits even when size and timestamp match. | Measure disk and CPU cost with multiple projects. Retain same-size edit and replacement tests when changing polling. |
 | Playback changes | The control thread rebuilds the [audio graph](../../engine/src/audio/graph.rs) and its dependency levels. The device switches plans at block boundaries. | Measure repeated seeks, long bus chains and short loops on dense projects. Check triple-buffer publication while the device still uses the previous plan. Delay a helper and verify that the callback can finish without allocation or waiting. Check stable summation at joins and rejection of late results. |
 
 The current [operation catalog](../../engine/src/api.rs) supports one output per track, built-in synthesis, and file exchange. Recording and [VST3 hosting](../plugin-host.md) require explicit permission. Sends participate in dependency checks. The engine rejects routing cycles.

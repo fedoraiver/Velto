@@ -4,7 +4,7 @@ English | [中文](README.zh.md)
 
 [Project home](../README.md)
 
-Each engine owns one open project. In an ordinary session clients share the selection. In a managed session each participant starts with an independent selection and can follow the desktop. Plain `.velto` projects can reference a resource pool and external media.
+Velto opens and creates only `.veltopack` projects. By default the Manager starts or reuses one engine session per package. [Participants](collaboration.md) have independent selections and can follow the desktop. Clients in a direct session share a selection.
 
 ## Start with a task
 
@@ -37,16 +37,18 @@ Each engine owns one open project. In an ordinary session clients share the sele
 
 ## How the parts fit together
 
+The launcher creates `examples/Sketch.veltopack` from the [factory package](../assets/templates/Sketch.veltopack) only if the editable copy is missing. The other examples are [Controls](../examples/Controls.veltopack), [Editor](../examples/Editor.veltopack), [Offline](../examples/Offline.veltopack) and [Media](../examples/Media.veltopack). `Media/voice.wav` is a placeholder. The [FL Studio example](../examples/FL-Studio/FL-Studio.veltopack) and its [parts.json](../examples/FL-Studio/parts.json) share a separate directory.
+
 ```text
-velto-ui ─────────────────────────┐                                   ┌── .velto + .velto-resources/
+velto-ui ─────────────────────────┐                                   ┌── .veltopack + workspace
 velto (CLI) ──────────────────────┤                                   ├── settings, templates, backups
 Node.js SDK ──────────────────────┼── WebSocket /v1 ── velto-engine ──┼── CPAL / midir
 AI client ── stdio ── velto mcp ──┘                                   └── trusted Python worker
 ```
 
-The [Cargo workspace](codebase/STACK.md) builds three programs and a shared library, `velto-protocol`. The desktop keeps unsaved drafts locally. Closing it leaves the engine available to other clients. The Node.js SDK connects directly. The engine starts a separate Python process for a locally approved script and checks its proposed changes.
+The [Cargo workspace](codebase/STACK.md) builds three programs and a shared library, `velto-protocol`. The desktop keeps drafts locally. Closing the window does not save the package. The Node.js SDK can use the Manager to find a session and WebSocket to connect. The engine checks edits proposed by approved scripts running in separate Python processes.
 
-Three kinds of state explain most behavior. Saving the tempo changes the **project file**. Moving the playhead changes the **running session**. Switching languages changes the **local settings file**. Only the first action participates in project undo when made through the engine.
+Changing the tempo updates the **project** in the working copy and adds an undo step. Use `save_package` to write the changes back to the package. Moving the playhead changes the **running session**. Switching languages changes the **local settings file**. Neither affects project history.
 
 ## When you are working on Velto
 

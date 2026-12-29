@@ -4,6 +4,8 @@ English | [中文](ARCHITECTURE.zh.md)
 
 [Documentation](../README.md) · [Module map](STRUCTURE.md) · [Client connections](INTEGRATIONS.md)
 
+The [Manager](../../engine/src/manager.rs) opens a `.veltopack` in a new session or reuses the matching session. An explicit port allows a direct connection to a package. In both modes the engine verifies the package and works in a private [workspace](../../engine/src/package_workspace.rs). Bare `.velto` files and directories cannot serve as project entry points.
+
 One `velto-engine` process owns one open project. [Connection threads](../../engine/src/main.rs) decode WebSocket requests and send them through a bounded queue. One control thread polls file watchers, devices and jobs and dispatches requests to a single `Session`. Every client sees the same edit order. The audio callback consumes prepared plans independently.
 
 The [desktop](../../ui/src/main.rs) runs in a separate process. A network worker polls `sync` while egui draws built-in and [custom panels](../../ui/src/custom_panels/editor.rs) from the latest snapshot. Detached panels share the same studio and connection. Users can dock, hide or pin panels and save layouts. Restoring a layout grants no script or device permissions.
@@ -14,10 +16,11 @@ The [command catalog](../../engine/src/api.rs) comes from the typed `Command` en
 
 | State | Owner and contents | When it changes |
 | --- | --- | --- |
-| Project text | The `.velto` file on disk. `Document.source` holds the latest text the engine could read. | An API save or a stable external save updates the document. |
-| [Resource pool](../../engine/src/resource_pool.rs) | `.velto-resources` holds retained versions and protection flags. Media entries describe external originals by path and bounds. | Removing a placement or expiring undo history leaves retained resources available. Changing protection advances `revision` without changing the text or undo stacks. |
+| Project package | `package.path` identifies the outer `.veltopack`. | After a source edit, `package.dirty` indicates changes awaiting [save_package](../../engine/src/session/managed.rs). Writing them back checks the workspace and original package and preserves the revision and undo history. |
+| Project text | The workspace holds `project.velto`. `Document.source` holds the latest text the engine could read. | An API save or a stable change to the working text updates the document. |
+| [Resource pool](../../engine/src/resource_pool.rs) | `.velto-resources` holds retained versions and protection flags. Media entries describe embedded or linked sources by path and bounds. | Removing a placement or expiring undo history leaves retained resources available. Changing protection advances `revision` without changing the text or undo stacks. |
 | Parsed arrangement | `Document.project` holds the last valid `Project`. `Document.error` reports a problem with the current file. | Successful parsing replaces the arrangement. A first load that fails leaves `project` null. |
-| Shared session | `Status` includes playback, loop bounds, metronome, master gain, meters, export progress, selection, and history availability. `Session` owns the undo and redo stacks. | Transport and selection can change without advancing the revision. Restarting the engine resets this state. |
+| Shared session | `Status` includes playback, loop bounds, metronome, master gain, meters, export progress, selection, and history availability. `Session` owns the undo and redo stacks. | Transport and selection can change without advancing the revision. Direct clients share a selection. Managed participants have independent selections and can follow the desktop. Restarting the engine resets this state. |
 | Local preferences | [SettingsStore](../../engine/src/settings.rs) manages the UI language, workspace, device choices, backup policy and recent paths in `settings.json`. | Windows using the same settings file receive changes independently of project history. |
 | Window state | `Studio` holds the active tab, command arguments, and a `Draft` with its base revision. | Editing the draft affects only that window until a save succeeds. |
 
@@ -26,19 +29,19 @@ The [command catalog](../../engine/src/api.rs) comes from the typed `Command` en
 1. In [the arrangement](../../ui/src/arrangement/headers.rs), clicking **M** on an unmuted `keys` track produces `set_parameter` with the address `track:keys:mute`, `value: true`, and the displayed `revision`. The visible track still reflects the latest engine snapshot.
 2. [Remote](../../ui/src/remote.rs) sends JSON through the [protocol client](../../protocol/src/lib.rs). The [connection handler](../../engine/src/main.rs) decodes `Command` and queues a `Call`. The control loop polls file changes between requests.
 3. [Session::execute_from](../../engine/src/session.rs) checks the revision and document error. The [parameter editor](../../engine/src/edit/parameters.rs) resolves the address and checks the value against the [shared definition](../../protocol/src/parameters.rs). [edit::property](../../engine/src/edit.rs) replaces the value in a copy of the text or inserts the missing property just below the track header. Other lines and comments stay in place.
-4. `Session::save` removes a leading UTF-8 BOM and parses the candidate. If unchanged, it verifies the original and returns without advancing the revision. Otherwise it writes and syncs a temporary file beside the project, checks the original, [preserves resource versions](../../engine/src/session/resources.rs) and rechecks the original just before replacement. A read failure or text mismatch returns `conflict`.
+4. `Session::save` removes a leading UTF-8 BOM and parses the candidate. If unchanged, it verifies the original and returns without advancing the revision. Otherwise it writes and syncs a temporary file beside the internal `project.velto`, checks the original, [preserves resource versions](../../engine/src/session/resources.rs) and rechecks the original just before replacement. A read failure or text mismatch returns `conflict`.
 5. For changed text, the session replaces the file, informs the watcher, clears redo, records the previous valid source for undo, and advances the revision. With an open stream, `refresh` converts the current playback position to beats using the old project. Then `install` applies the new project, clamps the beat to its length, reconciles the selection, and refreshes the audio plan if the stream is open.
 6. The immediate reply contains `revision` and `status`. The next `sync` with an older revision returns the updated document, so the GUI shows the new mute state. Other clients can read the same change with `get`.
 
-Undo and redo take a saved source string through the same validation and write path. A session retains up to 20 previous valid source texts. Any client can undo the most recent edit, including a change made by another client. Repairing invalid text leaves no undo step back to the broken version.
+Undo and redo take a saved source string through the same validation and write path. A session retains up to 20 previous valid source texts. Global undo can reverse another client’s most recent edit. In [managed sessions](../collaboration.md), check `list_changes` for permissions and dependencies before requesting `undo_change` on a specific transaction. Repairing invalid text leaves no undo step back to the broken version.
 
-## Editing and switching projects
+## Editing and opening another package
 
 The [project ID](../../engine/src/identity.rs) in the version line scopes all object IDs. For a file without one, the session supplies the same temporary ID to the parser during reload, staging, save and undo. `persist_project_id` saves it through the normal edit path. Blank projects, template instances and copies receive new IDs before validation and publication.
 
 A source can have many instances. A clip UID identifies one placement across track moves. A [note edit](../../engine/src/edit/notes.rs) can give a placement its own pattern. Editing a shared definition affects all placements that still use it.
 
-[Switching projects](../../engine/src/files.rs) affects every client. The engine changes watchers, advances the revision, stops playback, closes MIDI ports, disarms input and clears history. Queued exports retain their snapshots. `save_copy`, `collect_project` and `recover_backup` leave the current project open. See [storage and recovery](INTEGRATIONS.md).
+Opening another package with `open_session` leaves existing clients on their original session. For a blank project, supply an unused absolute `.veltopack` path, `desktop` and `create: true`. For an independent copy, use `pack_project`. A [directory export](../../engine/src/session/collect.rs) with `collect_project` is an archive only. See [storage and recovery](INTEGRATIONS.md) for templates and backups.
 
 An ordinary [transaction](../../engine/src/transaction.rs) stages edits in order against one revision. `preview_transaction` returns a proposal. `transaction` validates the batch again and saves a changed result as one undo step. [Resource cleanup](../../engine/src/session/resources/purge.rs) has a separate preview. Purging is permanent and requires explicit confirmation to discard affected history states.
 
@@ -50,7 +53,7 @@ The native scope covers basic recording and playback, non-destructive editing, g
 
 ## What an external save changes
 
-The session reads the project immediately at startup. For later changes the [watcher](../../engine/src/reload.rs) reopens the file about every 100 ms and waits for two matching reads, including matching errors. `Session::poll` skips duplicates and rechecks new results against disk. If the result is stale, it resets the watcher so the same text can be detected again. Every accepted external change clears both history stacks and advances the revision, even on error.
+The session reads the internal `project.velto` at startup. The watcher tracks that working text. Replacing the outer package separately can cause a conflict on writeback. For later changes the [watcher](../../engine/src/reload.rs) reopens the file about every 100 ms and waits for two matching reads, including matching errors. `Session::poll` skips duplicates and rechecks new results against disk. If the result is stale, it resets the watcher so the same text can be detected again. Every accepted external change clears both history stacks and advances the revision, even on error.
 
 A syntax error updates the source and diagnostic while leaving the previous arrangement available for playback. A read failure keeps the previous source as well and blocks revision-checked writes. The Source tab and piano roll can therefore describe different versions until the file is repaired. See [recovery steps](CONCERNS.md).
 
@@ -65,11 +68,11 @@ frame = round(project.seconds_at(project_beat) * sample_rate)
 
 The [time map](../../protocol/src/time_map.rs) resolves meter changes before placing clips. It counts beats in the current denominator and stores the cumulative quarter notes at each meter change. Tempo points store cumulative seconds. A linear ramp integrates 60 divided by BPM over quarter notes. The inverse maps a device frame back to the playhead beat. The control thread prepares note and metronome frames, including downbeats, before publishing a plan. Loop boundaries and WAV ranges use the same absolute rounding.
 
-In [Glass Tide](../../examples/Sketch.velto), `Coda` starts at bar 15 in 4/4, so `clip.start` is 56. Its first note starts at offset 0. At 108 BPM, that onset is about 31.11 seconds into the song. The piano roll subtracts the clip start to draw its local playhead. Seeking inside the clip adds it back.
+In [Glass Tide](../../assets/templates/Sketch.veltopack), `Coda` starts at bar 15 in 4/4, so `clip.start` is 56. Its first note starts at offset 0. At 108 BPM, that onset is about 31.11 seconds into the song. The piano roll subtracts the clip start to draw its local playhead. Seeking inside the clip adds it back.
 
 ## From media references to channel inputs
 
-[prepare_media](../../engine/src/session/media.rs) loads files for playback. [collect_project](../../engine/src/session/collect.rs) copies original bytes without decoding them. The [access checks](../../engine/src/media/access.rs) confine reads to directories approved at startup, check the opened file and verify its fingerprint. All placements of a prepared source share immutable decoded frames. The session discards its reference when the source changes. Each export retains only the sources its route and range require, keyed by job ID because the loaded contents can change without a project edit.
+[prepare_media](../../engine/src/session/media.rs) loads files for playback. [collect_project](../../engine/src/session/collect.rs) can archive original bytes without decoding them. The [access checks](../../engine/src/media/access.rs) verify the opened file and fingerprint. External originals require approved access. Managing generated media owned by the package requires no CLI directory grant. All placements of a prepared source share immutable decoded frames. The session discards its reference when the source changes. Each export retains only the sources its route and range require, keyed by job ID because the loaded contents can change without a project edit.
 
 The [media plan](../../engine/src/audio/media.rs) intersects half-open clip intervals with the scheduled range. Clip queries, preview and export share the same check for unavailable pitch, stretch and Warp processing. A track insert grants no clip processing capability. The [processor](../../engine/src/audio/media/process.rs) uses the region’s absolute source map for cuts and reverse, converts frame centers between sample rates, and applies local envelopes and shared curves before publication. The control thread or export worker sums overlaps into disjoint spans. The device reads these by absolute frame alongside the instrument, before live input, source delay and inserts.
 

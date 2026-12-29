@@ -10,7 +10,8 @@
 
 | 从哪里读起 | 关键符号 | 职责 |
 | --- | --- | --- |
-| [engine/src/main.rs](../../engine/src/main.rs) | `run`、`client` | 打开一份工程，接受本机 WebSocket 连接，解析请求并排队交给会话处理。 |
+| [engine/src/main.rs](../../engine/src/main.rs) | `run`、`client` | 打开一个 `.veltopack`，接受本机 WebSocket 连接，解析请求并排队交给会话处理。 |
+| [Manager](../../engine/src/manager.rs) · [启动引擎](../../engine/src/manager/engine.rs) | `open_session`、`list_sessions`、`show_session`、`close_session` | 按工程包和会话分发请求，检查能否复用，并为独占新建启动引擎。 |
 | [ui/src/main.rs](../../ui/src/main.rs) | `main`、`Application::ui`、`Studio::receive` | 启动 eframe，根据快照和命令响应更新界面，组织面板，在线时转发控件操作。 |
 | [cli/src/main.rs](../../cli/src/main.rs) | `run`、`forward` | 读取命令行参数或 UTF-8 标准输入。`session` 保持连接，`mcp` 启动桥接服务。 |
 | [cli/src/mcp.rs](../../cli/src/mcp.rs) | `serve`、`reply` | 通过标准输入输出处理 JSON-RPC，把工具发现与调用转成引擎请求，再封装返回结果。 |
@@ -35,7 +36,8 @@
 | MIDI | [端口](../../engine/src/session/midi_ports/mod.rs)、[实时输入](../../engine/src/session/midi_input.rs)、[录制](../../engine/src/session/recording.rs)、[文件](../../engine/src/midi.rs) | 为获准端口和实时触发事件设置路由，录制音符与控制消息，导入导出 MIDI 文件。 |
 | 混音和分轨 | [exports.rs](../../engine/src/exports.rs)、[wav.rs](../../engine/src/audio/wav.rs)、[export_format.rs](../../engine/src/audio/export_format.rs) | 将工程版本快照加入导出队列，由后台线程写入 WAV 或 AIFF。 |
 | 本机偏好 | [settings.rs](../../engine/src/settings.rs) · `SettingsStore` | 独立于工程加载、监听和保存语言、桌面、设备和备份偏好，提供当前配置路径和错误信息。 |
-| 工程文件 | [files.rs](../../engine/src/files.rs)、[templates.rs](../../engine/src/templates.rs)、[backups.rs](../../engine/src/session/backups.rs) | 切换工程、保存独立副本、从模板新建工程、从快照恢复。 |
+| 工程包 | [package_workspace.rs](../../engine/src/package_workspace.rs)、[managed.rs](../../engine/src/session/managed.rs)、[pack.rs](../../engine/src/session/pack.rs) | 校验工程包和私有工作副本，用 `save_package` 写回原包，或用 `pack_project` 另存为独立工程包。 |
+| 归档与恢复 | [collect.rs](../../engine/src/session/collect.rs)、[templates.rs](../../engine/src/templates.rs)、[backups.rs](../../engine/src/session/backups.rs) | 导出归档目录，或从模板或经校验的备份创建新工程包。 |
 | 资源管理器 | [resource_pool.rs](../../engine/src/resource_pool.rs)、[resources.rs](../../engine/src/session/resources.rs)、[purge.rs](../../engine/src/session/resources/purge.rs) | 保留版本，列出使用位置，复用或保护资源，校验清理预览。 |
 | 插件 | [discovery.rs](../../engine/src/plugins/discovery.rs)、[windows.rs](../../engine/src/plugins/windows.rs)、[CLAP 宿主](../../engine/src/plugins/host/clap/mod.rs)、[plugin_history.rs](../../engine/src/session/plugin_history.rs) | 将发现和离线历史与[宿主工作进程](../../engine/src/plugins/host/mod.rs)及[编辑器授权](../../engine/src/session/plugin_editor.rs)分开处理。 |
 
@@ -56,8 +58,8 @@
 
 ## 配套目录与脚本入口
 
-- [Start-Velto.ps1](../../tools/Start-Velto.ps1) 在 Windows 上启动会话。[Sketch.velto](../../examples/Sketch.velto) 是可编辑的示例工程。[assets](../../assets/) 保存出厂键位绑定、设计图片和翻译资源。
-- [velto_sdk](../../tools/velto_sdk/__init__.py) 及其[工作进程](../../tools/velto_sdk/worker.py)支持受信的 Python 动作。[velto-js](../../tools/velto-js/index.mjs) 供 Node.js 客户端连接引擎。
-- [e2e.py](../../tools/e2e.py) 启动隔离的程序来运行[跨客户端测试](TESTING.zh.md)。它与启动脚本都从 `target/debug` 查找程序。
+- [Start-Velto.ps1](../../tools/Start-Velto.ps1) 在 Windows 上启动会话。仅当 `examples/Sketch.veltopack` 缺失时，脚本才从[出厂包](../../assets/templates/Sketch.veltopack)创建副本。[assets](../../assets/) 还保存出厂键位绑定、设计图片和翻译资源。
+- [velto_sdk](../../tools/velto_sdk/__init__.py) 及其[工作进程](../../tools/velto_sdk/worker.py)支持受信的 Python 动作。[Node.js Manager 客户端](../../tools/velto-js/manager.mjs)负责打开和列出会话。[velto-js](../../tools/velto-js/index.mjs) 供 Node.js 客户端连接引擎。
+- [e2e.py](../../tools/e2e.py) 从 Cargo 调试输出目录（通常为 `target/debug`）启动隔离进程，运行[跨客户端测试](TESTING.zh.md)。[启动脚本](STACK.zh.md)使用 `target/use` 中的部署。
 - [doc_sync.py](../../tools/doc_sync.py) 检查 Markdown 文档对，[test_doc_sync.py](../../tools/test_doc_sync.py) 测试检查器，[GitHub 工作流](../../.github/workflows/docs.yml)运行这两项检查。文档命名和位置见[开发约定](../../AGENTS.zh.md)。
 - [review-docs](../../.agents/skills/review-docs/SKILL.zh.md) 负责组织事实核查、翻译和独立复审。它的 [PowerShell 入口](../../.agents/skills/review-docs/scripts/check-docs.ps1)运行本地链接检查并记录审查依据。

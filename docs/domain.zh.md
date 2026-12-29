@@ -5,7 +5,7 @@
 ## 当前阅读顺序
 
 1. 先读[开发约定](../AGENTS.zh.md)，再从[模块地图](codebase/STRUCTURE.zh.md)找到负责相应行为的代码和测试。
-2. 涉及工程状态、播放时序或多客户端联动时，读[运行架构](codebase/ARCHITECTURE.zh.md)，再到源码中核实执行顺序。修改语法或操作时，对照[用户手册](guide.zh.md)和[示例工程](../examples/Sketch.velto)。涉及界面控件时，参照[界面导览](studio.zh.md)。
+2. 涉及工程状态、播放时序或多客户端联动时，读[运行架构](codebase/ARCHITECTURE.zh.md)，再到源码中核实执行顺序。修改语法或操作时，对照[用户手册](guide.zh.md)和 [Sketch 出厂工程包](../assets/templates/Sketch.veltopack)内的 `project.velto`。涉及界面控件时，参照[界面导览](studio.zh.md)。
 3. 涉及目标、方案取舍或计划中的行为时，查阅[相关 Issue](issue-tracker.zh.md)及关联 PR 的实现和评审。区分当前行为、维护者已确认的决定和待定事项。单个示例工程不足以说明设计意图。
 4. 如果已有覆盖本次工作的上下文文档，沿用其中的术语并查阅相关决策。尚无这类文档时，继续以上述资料为依据。
 
@@ -13,11 +13,12 @@
 
 | 术语 | 示例 | 核对位置 |
 | --- | --- | --- |
-| 工程 | `set_tempo` 改变文本时，引擎写入 `.velto` 文件，递增版本号，并增加一步撤销记录。 | [会话实现](../engine/src/session.rs) |
+| 工程包 | 打开或新建工程时只接受 `.veltopack` 路径。`save_package` 将工作副本写回该包。 | [Manager](../engine/src/manager.rs) · [工作副本](../engine/src/package_workspace.rs) |
+| 工程原文 | `set_tempo` 改变内部 `project.velto` 文本时，引擎递增版本号，并增加一步撤销记录。 | [会话实现](../engine/src/session.rs) |
 | 会话 | `seek` 成功后，已连接的客户端能读到更新后的 `status.beat`，工程版本号和撤销历史保持不变。 | [通信协议](../protocol/src/lib.rs) |
 | 本机设置 | 切换界面语言会保存本机偏好，独立于工程历史。 | [设置实现](../engine/src/settings.rs) |
 
-外部保存后，`get` 的结果中可能同时出现两个版本。引擎读到新文本但解析失败时，`document.source` 是新文本，`document.error` 说明失败原因。`document.project` 保留最近一次解析成功的编曲，如果从未成功加载过工程，则为 `null`。修复文件时使用当前原文和版本号。
+工作副本中的原文有改动且解析失败时，`get` 可能同时显示两个版本。`document.source` 是引擎读到的文本，`document.error` 说明失败原因。`document.project` 保留最近一次解析成功的编曲，如果从未成功加载过工程，则为 `null`。修复时使用当前原文和版本号。工作文件、归档目录和恢复数据均为内部材料，不能作为工程打开。
 
 Issue、PR、重构方案、诊断假设和测试名称都沿用同一套术语。操作名和 JSON 字段保持原样。术语缺失时，先查现有用法，仍有歧义就标明需要澄清的地方。方案与已确认的决定冲突时，引用原决定，说明修改原因和影响范围。
 

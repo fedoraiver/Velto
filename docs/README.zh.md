@@ -4,7 +4,7 @@
 
 [项目首页](../README.zh.md)
 
-每个引擎负责一个打开的工程。普通会话共享选区。受管会话的参与者默认独立选择，也可跟随桌面选区。普通 `.velto` 工程可以引用资源池和外部素材。
+Velto 只打开和新建 `.veltopack` 工程。默认由 Manager 为每个工程包启动或复用一个引擎会话。[参与者](collaboration.zh.md)各有独立选区，也可以跟随桌面选区。直连会话的客户端共享选区。
 
 ## 从你想做的事开始
 
@@ -37,16 +37,18 @@
 
 ## 各部分如何协作
 
+启动器只在可编辑副本缺失时，用[出厂工程包](../assets/templates/Sketch.veltopack)创建 `examples/Sketch.veltopack`。其他示例包括 [Controls](../examples/Controls.veltopack)、[Editor](../examples/Editor.veltopack)、[Offline](../examples/Offline.veltopack) 和 [Media](../examples/Media.veltopack)。`Media/voice.wav` 是占位路径。[FL Studio 示例](../examples/FL-Studio/FL-Studio.veltopack)和对应的 [parts.json](../examples/FL-Studio/parts.json) 单独放在同一子目录中。
+
 ```text
-velto-ui ─────────────────────────┐                                   ┌── .velto + .velto-resources/
+velto-ui ─────────────────────────┐                                   ┌── .veltopack + workspace
 velto (CLI) ──────────────────────┤                                   ├── settings, templates, backups
 Node.js SDK ──────────────────────┼── WebSocket /v1 ── velto-engine ──┼── CPAL / midir
 AI client ── stdio ── velto mcp ──┘                                   └── trusted Python worker
 ```
 
-[Cargo 工作区](codebase/STACK.zh.md)构建三个程序和一个共享库 `velto-protocol`。桌面端在本地保留未保存的草稿。关闭界面后，其他客户端仍可连接引擎。Node.js SDK 直接连接引擎。引擎为本机批准的脚本启动独立的 Python 进程，并检查脚本提出的改动。
+[Cargo 工作区](codebase/STACK.zh.md)构建三个程序和一个共享库 `velto-protocol`。桌面端在本地保留草稿，关闭窗口不会保存工程包。Node.js SDK 可以通过 Manager 查找会话，再用 WebSocket 连接。引擎检查已批准的脚本在独立 Python 进程中提出的改动。
 
-区分三类状态，就能理解大部分操作。保存速度会改写**工程文件**，移动播放头只改变**运行中的会话**，切换语言会更新**本机设置文件**。这三种操作里，只有通过引擎保存速度会进入工程撤销历史。
+修改速度会更新工作副本中的**工程**，并增加一步撤销记录。用 `save_package` 将改动写回工程包。移动播放头只改变**运行中的会话**，切换语言会更新**本机设置文件**。后两者都不影响工程历史。
 
 ## 开发时按需查阅
 

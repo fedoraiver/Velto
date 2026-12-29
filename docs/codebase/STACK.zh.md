@@ -11,7 +11,7 @@
 | 包 | 产物 | 直接依赖及用途 |
 | --- | --- | --- |
 | [velto-protocol](../../protocol/Cargo.toml) | 共享 Rust 库 | `serde` 和 `serde_json` 处理请求与快照的序列化，`schemars` 描述曲线、设备和 MIDI 等输入，`tungstenite` 提供同步 WebSocket 客户端。 |
-| [velto-engine](../../engine/Cargo.toml) | 工程服务进程 | `tungstenite` 接受本机连接，Serde 解析 `Command`，`schemars` 生成操作清单。`tempfile` 暂存待写文件，`sha2` 校验脚本和资源，`rand` 用于生成 ID。 |
+| [velto-engine](../../engine/Cargo.toml) | 工程服务进程与本机 Manager | `tungstenite` 接受本机连接，Serde 解析 `Command`，`schemars` 生成操作清单。`tempfile` 暂存待写文件，`sha2` 校验脚本和资源，`rand` 用于生成 ID。 |
 | [velto-ui](../../ui/Cargo.toml) | 桌面客户端 | egui 和 eframe 0.36.2 通过 wgpu 绘制工作区。客户端使用 Serde 和协议库。Windows 版用 `rfd` 打开文件对话框，用 `raw-window-handle` 和 `windows-sys` 设置窗口图标。 |
 | [velto](../../cli/Cargo.toml) | 命令行与 MCP 标准输入输出桥接 | 两种模式共用协议库和 `serde_json`，由同一可执行文件提供。 |
 
@@ -25,22 +25,24 @@
 
 ## 从启动脚本到首帧
 
-在 Windows 上打开 PowerShell，从仓库根目录执行以下命令。启动脚本查找的是 `.exe` 文件。最后一行会打开随附示例供编辑，想保留原件可用 `-Project` 指向副本。
+在 Windows 上打开 PowerShell，从仓库根目录运行启动脚本。默认打开可编辑的 Sketch 工程包。
 
 ```powershell
-cargo build --workspace --locked
 .\tools\Start-Velto.ps1
 ```
 
-1. [Start-Velto.ps1](../../tools/Start-Velto.ps1) 在 `target/debug` 查找三个程序。缺少任何一个就构建工作区。脚本只检查文件是否存在，改过源码后要主动构建。
-2. [引擎](../../engine/src/main.rs)要求 `.velto` 文件已存在，设置路径以 `.json` 结尾。随后绑定本机回环端口并打开会话。启动脚本用命令行探测 `status`，确认探测成功且引擎仍在运行后才启动界面。即使工程原文或设置无效，探测仍可能成功。请查看 `get` 返回的 `result.document.error` 和 `result.settings_error`。
-3. [界面](../../ui/src/main.rs)启动网络线程并绘制主窗口。分离面板在同一进程中使用独立的原生视口。没有音频设备也能编辑。播放、发往内部轨道的实时音符和监听会按需请求打开配置的输出设备。
+1. [Start-Velto.ps1](../../tools/Start-Velto.ps1) 调用 [Velto-Build.ps1](../../tools/Velto-Build.ps1)，按锁定依赖构建工作区，从 Cargo 输出定位三个可执行文件，统一部署到 `target/use`。`-UseExisting` 跳过构建，要求已有通过校验的部署。改动源码后请省略该参数。
+2. 省略 `-Project` 时，启动脚本只在 `examples/Sketch.veltopack` 缺失时从[出厂包](../../assets/templates/Sketch.veltopack)复制，绝不覆盖已有副本。用 `-Project` 打开其他 `.veltopack`，或指定未使用的工程包路径并加上 `-Create` 新建。
+3. 默认由 [Manager](../../engine/src/manager.rs) 处理带有 `desktop: true` 的 `open_session`，为工程包启动或复用引擎，返回会话 ID 和端口。新建时向[引擎](../../engine/src/manager/engine.rs)传入 `--create`。只有无窗口新建时显式指定 `claim_owner: true`，才会再传入 `--claim-owner`。
+4. [界面](../../ui/src/main.rs)启动网络线程并绘制主窗口。分离面板在同一进程中使用独立的原生视口。没有音频设备也能编辑。播放、发往内部轨道的实时音符和监听会按需请求打开配置的输出设备。
 
 ## 配置与开发工具
 
-启动脚本接受 `-Project`、`-Port` 和 `-Settings`。`-Actions` 指定受信清单。桌面默认提供设备控制。若要向其他客户端共享权限，`-MidiPorts` 指定端口，`-AllowAudioInput` 允许监听输入，`-AllowAudioRecording` 则同时允许输入和录音。用 `-MediaDir` 授权素材访问，用 `-Vst2Dir`、`-Vst3Dir` 或 `-ClapDir` 指定插件搜索目录。各项授权范围独立。传入的相对路径从调用目录解析，脚本根据自身位置查找随附示例与程序。关闭窗口后引擎仍在运行。在启动终端按 Ctrl+C 可以退出脚本并停止它启动的引擎。配置路径和超时请看[客户端连接](INTEGRATIONS.zh.md)。上述终端控制适用于普通启动。`-Managed` 和 `.veltopack` 接受 `-MediaDir` 和 `-Settings`，但不接受 `-Port`、`-Actions`、设备共享参数或插件搜索目录。
+传入的相对路径从调用目录解析。启动脚本根据自身位置查找程序和示例。两种启动方式都接受 `-Settings` 和 `-MediaDir`，分别指定设置文件和获准访问的外部素材目录。管理工程包自有的生成素材无需授权目录。
 
-[Python 动作](../automation.zh.md)在独立的 Python 3.10 或更高版本进程中运行。[JavaScript SDK](../javascript.zh.md)使用 Node.js 22.13 及以上版本内置的 WebSocket，并附带 TypeScript 类型声明。桌面端本身无需这两种运行时。
+显式指定 `-Port` 可直连已有的 `.veltopack`。直连选项还包括指定受信清单的 `-Actions`，共享设备权限的 `-MidiPorts`、`-AllowAudioInput` 和 `-AllowAudioRecording`，以及指定插件搜索目录的 `-Vst2Dir`、`-Vst3Dir` 和 `-ClapDir`。各项授权范围独立。这些选项不能与 `-Managed` 或 `-Create` 合用。直连时在启动终端按 Ctrl+C 可停止引擎。设置路径和超时见[客户端连接](INTEGRATIONS.zh.md)。
+
+[Python 动作](../automation.zh.md)在独立的 Python 3.10 或更高版本进程中运行。[JavaScript SDK](../javascript.zh.md)使用 Node.js 22.13 及以上版本内置的 WebSocket，并附带 TypeScript 类型声明。其 [Manager 客户端](../../tools/velto-js/manager.mjs)需要指定所选 `velto-engine.exe` 的绝对路径。桌面端本身无需这两种运行时。
 
 通过 Cargo 运行 rustfmt 和 Rust 测试。端到端测试使用 Python 3.10 及以上版本的标准库。文档检查需要 [markdown-it-py](../../tools/requirements-docs.txt)。具体命令见[测试与验证](TESTING.zh.md)。
 

@@ -5,7 +5,7 @@ English | [中文](domain.zh.md)
 ## What to read first
 
 1. Start with the [development guidelines](../AGENTS.md). Use the [module map](codebase/STRUCTURE.md) to find the code and tests responsible for the behavior.
-2. For project state, playback timing, or changes across clients, read the [architecture](codebase/ARCHITECTURE.md) and verify the sequence in the source. For a syntax or operation change, compare the [guide](guide.md) with the [example project](../examples/Sketch.velto). For a control, follow the [studio tour](studio.md).
+2. For project state, playback timing, or changes across clients, read the [architecture](codebase/ARCHITECTURE.md) and verify the sequence in the source. For a syntax or operation change, compare the [guide](guide.md) with the `project.velto` inside the [factory Sketch package](../assets/templates/Sketch.veltopack). For a control, follow the [studio tour](studio.md).
 3. For goals, trade-offs, or planned behavior, read the [related Issues](issue-tracker.md) and the implementation and review in linked PRs. Distinguish what works today, what maintainers have accepted, and what remains open. A single example project cannot establish design intent.
 4. If a context document covers this work, follow its terminology and decision links. Otherwise continue with the sources above.
 
@@ -13,11 +13,12 @@ English | [中文](domain.zh.md)
 
 | Term | Example | Where to check |
 | --- | --- | --- |
-| Project | When `set_tempo` changes the text, the engine writes the `.velto` file, advances the revision, and adds an undo step. | [Session](../engine/src/session.rs) |
+| Project package | Only a `.veltopack` path identifies a project to open or create. `save_package` writes the working copy back to that package. | [Manager](../engine/src/manager.rs) · [Workspace](../engine/src/package_workspace.rs) |
+| Project source | When `set_tempo` changes the internal `project.velto` text, the engine advances the revision and adds an undo step. | [Session](../engine/src/session.rs) |
 | Session | A successful `seek` changes `status.beat` for connected clients without changing the project revision or undo history. | [Protocol](../protocol/src/lib.rs) |
 | Local settings | Switching the interface language persists a preference outside the project history. | [Settings](../engine/src/settings.rs) |
 
-After an external save, `get` can show two versions at once. If the engine reads the new text but cannot parse it, `document.source` contains that text and `document.error` explains the failure. `document.project` holds the last successfully parsed arrangement, or `null` if none has loaded. Use the current source and revision when repairing the file.
+If a change to the working copy fails to parse, `get` can show two versions. `document.source` contains the text the engine read and `document.error` explains the failure. `document.project` holds the last valid arrangement, or `null` if none has loaded. Repair the source using the current text and revision. Working files, archive directories and recovery data are internal materials. None can be opened as a project.
 
 Use the same terms in Issues, PRs, refactoring plans, diagnostic hypotheses, and test names. Keep operation names and JSON fields exact. When a term is missing, check existing usage and flag any unresolved ambiguity for clarification. If a proposal conflicts with a confirmed decision, cite that decision and explain why the change is needed and what it affects.
 

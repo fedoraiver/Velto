@@ -19,7 +19,8 @@ Use `set_tempo` as a small example. Its Rust variant is `SetTempo`, its argument
 
 | Change | Start here | Check the effect on |
 | --- | --- | --- |
-| A syntax rule or a new pattern property | [format.rs](../../engine/src/format.rs) | Check diagnostic line numbers, forward references, repeats, and limits after expansion. Update both editions of the guide. Check [the example](../../examples/Sketch.velto) and update it if it illustrates the rule. |
+| A syntax rule or a new pattern property | [format.rs](../../engine/src/format.rs) | Check diagnostic line numbers, forward references, repeats, and limits after expansion. Update both editions of the guide. Check the source inside the [factory Sketch package](../../assets/templates/Sketch.veltopack) and update the package if it illustrates the rule. Leave the user’s editable copy intact. |
+| Project paths and creation | [Manager](../../engine/src/manager.rs), [workspace](../../engine/src/package_workspace.rs) | Require `.veltopack` at every external entry point. Test rejection of bare source files, private workspace paths, directories and creation over existing files. |
 | A narrow text edit | [edit.rs](../../engine/src/edit.rs) | Preserve comments, unrelated tracks, and line endings. Check the final text through the parser. |
 | A new local preference | [settings.rs](../../engine/src/settings.rs) | Preserve unknown JSON fields and reject stale writes. Check loading, external edits, and the [settings window](../../ui/src/preferences.rs). Keep project undo independent. |
 | A different sound or mix behavior | [audio.rs](../../engine/src/audio.rs) | Check the [graph](../../engine/src/audio/graph.rs) in both playback and export. Allocate and sort on the control thread. Bound callback work and keep file I/O, network requests, heap allocation, and blocking waits out of it. |

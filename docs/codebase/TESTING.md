@@ -10,6 +10,7 @@ English | [中文](TESTING.zh.md)
 | --- | --- | --- |
 | Grammar and editing | [format.rs](../../engine/src/format.rs), [edit.rs](../../engine/src/edit.rs) | Parses forward references, validates ranges and line numbers, and preserves comments and CRLF during targeted edits. |
 | File changes and preferences | [reload.rs](../../engine/src/reload.rs), [settings.rs](../../engine/src/settings.rs) | Exercises replacement, recovery, same-size edits, invalid settings, and protection against stale writes using temporary files. |
+| Package entry and writeback | [Manager tests](../../engine/src/manager/tests.rs), [workspace tests](../../engine/src/package_workspace/tests.rs) | A mock launcher checks package-only paths, exclusive creation and owner claims. Temporary packages exercise stale replacements and preservation of unsaved work. |
 | Audio | [audio.rs](../../engine/src/audio.rs), [session.rs](../../engine/src/session.rs) | Steps through frames in memory to check seeking, silence, looping, the 64-voice limit, and handoff of the latest plan. At 44.1, 48, and 96 kHz, checks that `play` resumes on the last playable frame and restarts at the end. Graph tests check bus routing, cycle rejection, stable order and matching real-time and WAV samples. |
 | Operation catalog and bridge | [api.rs](../../engine/src/api.rs), [mcp.rs](../../cli/src/mcp.rs) | Checks English descriptions and decodes sample requests for every tool. Checks tool forwarding and verifies that the bridge ignores an initialization notification and rejects an `op` override without forwarding either. |
 | Local editor state | [editor.rs](../../ui/src/editor.rs) | Verifies that unsaved drafts keep their original revision and that the palette accepts parameters from the server catalog. |
@@ -67,7 +68,7 @@ python .\tools\e2e.py --gui
 ```
 
 1. Rust unit tests use `#[test]` and standard assertions. A normal workspace test run shows `live_gui_parity` as ignored because it needs a running private engine.
-2. The Python harness starts the engine, CLI, and MCP bridge from Cargo’s debug output directory (normally `target/debug`) with a temporary project, settings path, and port. It compares CLI and MCP catalogs and errors, checks that stale writes leave the file intact, and verifies edits, undo, redo, and transport state across clients. It also checks that the engine retains the last valid arrangement after a syntax error and clears the diagnostic after an external replacement with valid text. It also exercises file switching, routing, quantization, MIDI round trips and offline WAV export.
+2. The Python harness starts the engine, CLI, and MCP bridge from Cargo’s debug output directory (normally `target/debug`) with an isolated project, settings path and port. For package tests, pass a temporary `.veltopack` at startup and restrict simulated source changes to its working copy. Compare CLI and MCP catalogs and errors, check that stale writes leave the source intact, and verify edits, undo, redo and transport state across clients. A syntax error should preserve the last valid arrangement. Replacing the working text with valid source should clear the diagnostic. The full run also exercises routing, quantization, MIDI round trips and offline WAV export.
 3. With `--gui` it sets `VELTO_TEST_PORT` and invokes the ignored test. For every tool the test compares the GUI worker's reply to a direct WebSocket `bad_request` response for an extra argument. It renders egui in memory, switches to Chinese, and seeks to beat 1.5 from Actions. The harness reads both changes back through MCP.
 
 ## Check the documentation
@@ -84,4 +85,4 @@ python .\tools\doc_sync.py
 
 ## What still needs a manual check
 
-The [GUI test](../../ui/src/live_tests.rs) exercises in-memory controls. The harness sends `play` only with an unexpected argument, so it never opens an audio device. The [audio tests](../../engine/src/audio.rs) exercise deterministic playback data. To verify window sizing, system fonts, or audible output on a specific device, use a project copy, a separate port, and a temporary `-Settings` path with the launcher.
+The [GUI test](../../ui/src/live_tests.rs) exercises in-memory controls. The harness sends `play` only with an unexpected argument, so it never opens an audio device. The [audio tests](../../engine/src/audio.rs) exercise deterministic playback data. To verify window sizing, system fonts, or audible output on a specific device, use a separate `.veltopack` created with `pack_project`, a separate port, and a temporary `-Settings` path with the launcher.
