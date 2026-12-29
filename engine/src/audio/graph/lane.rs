@@ -100,21 +100,20 @@ impl<T: Send + 'static> Lane<T> {
         if self.ready().is_none() {
             self.send(Request::Notify);
             if self.notified.recv().is_err() {
-                self.join();
+                if let Err(payload) = self.join() {
+                    panic::resume_unwind(payload);
+                }
                 panic!("graph worker exited before completing its request");
             }
         }
         self.ready().expect("missing graph result")
     }
 
-    fn join(&mut self) {
+    fn join(&mut self) -> thread::Result<()> {
         let worker = self.worker.take().expect("graph worker already joined");
-        let payload = match worker.join() {
-            Ok(None) => return,
-            Ok(Some((_, payload))) | Err(payload) => payload,
-        };
-        if !thread::panicking() {
-            panic::resume_unwind(payload);
+        match worker.join()? {
+            None => Ok(()),
+            Some((_, payload)) => Err(payload),
         }
     }
 }
@@ -123,7 +122,10 @@ impl<T: Send + 'static> Drop for Lane<T> {
     fn drop(&mut self) {
         if self.worker.is_some() {
             self.send(Request::Stop);
-            self.join();
+            // The panic hook has reported a failed helper. A preview already
+            // ran its missing work locally. Retiring that plan must never
+            // unwind the control thread. Export propagates failures in wait.
+            let _ = self.join();
         }
     }
 }
@@ -185,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn worker_failure_reaches_wait_or_shutdown_without_hanging() {
+    fn worker_failure_reaches_export_but_preview_retirement_is_safe() {
         for wait in [true, false] {
             let (alive, exit) = mpsc::channel::<()>();
             let owner = thread::spawn(move || {
@@ -196,13 +198,24 @@ mod tests {
                     lane.wait();
                     panic!("wait returned a failed value");
                 }
+                assert_eq!(
+                    lane.notified.recv_timeout(TIMEOUT),
+                    Err(mpsc::RecvTimeoutError::Disconnected)
+                );
+                assert!(lane.ready().is_none());
+                assert!(!lane.submit());
+                drop(lane);
             });
             assert_eq!(
                 exit.recv_timeout(TIMEOUT),
                 Err(mpsc::RecvTimeoutError::Disconnected)
             );
-            let payload = owner.join().unwrap_err();
-            assert_eq!(payload.downcast_ref::<&str>(), Some(&"metadata failure"));
+            if wait {
+                let payload = owner.join().unwrap_err();
+                assert_eq!(payload.downcast_ref::<&str>(), Some(&"metadata failure"));
+            } else {
+                owner.join().unwrap();
+            }
         }
     }
 

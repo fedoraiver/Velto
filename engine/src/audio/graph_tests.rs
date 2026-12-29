@@ -265,10 +265,51 @@ fn voice_limit_is_independent_of_display_order() {
     assert_eq!(render(&p), first);
 }
 
+fn export_plan(p: &Project, helpers: usize) -> Playback {
+    let mut plan = Playback::routed(
+        p,
+        &Status {
+            playing: true,
+            ..Default::default()
+        },
+        RATE,
+        p.routing().unwrap(),
+        None,
+        media::Input::Export(&media::Snapshot::default(), &wav::Progress::default()),
+    )
+    .unwrap();
+    plan.graph.set_export_helpers_for_test(helpers);
+    plan
+}
+
+#[test]
+fn parallel_export_matches_serial_with_delayed_joins_and_short_fragments() {
+    let source = SOURCE
+        .replace("pan 1", "pan 1\ninsert slow 137")
+        .replace("pan -1", "pan -1\ninsert fast 5\nsend tap pre bus -9");
+    let project = crate::format::parse(&source).unwrap();
+    let mut serial = export_plan(&project, 0);
+    let mut parallel = export_plan(&project, 1);
+    let mut remaining = serial.length as usize;
+    for size in [BLOCK, 11, 32, 173, 3].into_iter().cycle() {
+        let count = size.min(remaining);
+        let mut expected = vec![[0.; 2]; count];
+        let mut actual = vec![[0.; 2]; count];
+        serial.render(RATE, &mut expected);
+        parallel.render(RATE, &mut actual);
+        assert_eq!(actual, expected);
+        assert_eq!(parallel.graph.peaks(), serial.graph.peaks());
+        remaining -= count;
+        if remaining == 0 {
+            break;
+        }
+    }
+}
+
 #[test]
 fn device_matches_wav_sample_for_sample_with_irregular_buffers() {
     let p = crate::format::parse(SOURCE).unwrap();
-    let mut offline = playback(&p);
+    let mut offline = export_plan(&p, 1);
     let mut bytes = Vec::new();
     wav::render(
         &mut offline,

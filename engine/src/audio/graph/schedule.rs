@@ -373,4 +373,15 @@ impl Schedule {
 }
 
 #[cfg(test)]
+impl super::Graph {
+    pub(in super::super) fn set_export_helpers_for_test(&mut self, count: usize) {
+        assert!(self.schedule.offline);
+        let channels = &self.nodes.channels;
+        self.schedule =
+            Schedule::with_helpers(channels, Dependencies::compile(channels), true, count);
+        assert_eq!(self.schedule.lanes.len(), count);
+    }
+}
+
+#[cfg(test)]
 mod tests;
