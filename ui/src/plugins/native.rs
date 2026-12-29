@@ -14,14 +14,14 @@ pub(super) fn buttons(
     let t = |s| tr(zh, s);
     let Some(generation) = view["generation"].as_u64() else {
         ui.add_enabled(false, Button::new(t("Open native editor…")).small())
-            .on_disabled_hover_text(t("Requires a running, approved plug-in host."));
+            .on_disabled_hover_text(t("Requires a running host with a supported editor."));
         return None;
     };
     let mut action = None;
     ui.horizontal_wrapped(|ui| {
         if view["pending"] == true {
             ui.spinner();
-            ui.label(t("Waiting for local approval"));
+            ui.label(t(if view["auto_save_pending"] == true { "Waiting for local approval" } else { "Opening plug-in editor…" }));
             if ui.small_button(t("Cancel")).clicked() {
                 action = Some(if view["auto_save_pending"] == true {
                     "disable_auto_save"
@@ -52,7 +52,7 @@ pub(super) fn buttons(
                 }
                 if ui.add_enabled(view["can_auto_save"] == true || enabled, Button::new(t(label)).small())
                     .on_hover_text(t("Save verified changes in project history when this editor loses focus or you close it from Velto."))
-                    .on_disabled_hover_text(t("Requires an approved editor with verified state."))
+                    .on_disabled_hover_text(t("Requires an open editor with verified state."))
                     .clicked()
                 {
                     action = Some(if enabled { "disable_auto_save" } else { "enable_auto_save" });

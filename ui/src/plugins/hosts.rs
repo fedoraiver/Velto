@@ -106,7 +106,7 @@ impl Hosts {
         if self.busy {
             ui.horizontal_wrapped(|ui| {
                 ui.spinner();
-                ui.label(tr(zh, "Waiting for local approval or host startup"));
+                ui.label(tr(zh, "Starting plug-in host…"));
             });
         }
         if let Some(message) = self.request_error.as_ref().or(self.error.as_ref()) {
@@ -201,18 +201,31 @@ impl Hosts {
             && self.error.is_none()
             && self.request_error.is_none()
         {
-            ui.weak(t("Starting this plug-in requires local approval."));
+            ui.weak(t("Ready to start"));
         }
         let enabled = available == Some(true) && !self.busy && row["bypassed"] == false;
         ui.push_id(("start", revision), |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (label, isolated, hint) in [
-                    ("Start chain…", false, "Request approval for this plug-in and adjacent enabled, unhosted plug-ins."),
-                    ("Start isolated…", true, "Request approval for this plug-in alone."),
+                    (
+                        "Start chain…",
+                        false,
+                        "Start this plug-in and adjacent enabled plug-ins that are not running.",
+                    ),
+                    (
+                        "Start isolated…",
+                        true,
+                        "Start only this plug-in in a separate process.",
+                    ),
                 ] {
-                    if ui.add_enabled(enabled, Button::new(t(label)).small())
+                    if ui
+                        .add_enabled(enabled, Button::new(t(label)).small())
                         .on_hover_text(t(hint))
-                        .on_disabled_hover_text(t(if available == Some(false) { diagnostic } else { "Enable the device and wait for an available host." }))
+                        .on_disabled_hover_text(t(if available == Some(false) {
+                            diagnostic
+                        } else {
+                            "Enable the device and wait for an available host."
+                        }))
                         .clicked()
                     {
                         self.busy = true;

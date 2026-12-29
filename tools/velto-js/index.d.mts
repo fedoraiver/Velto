@@ -893,6 +893,8 @@ export interface PluginCatalog {
 export interface PluginHosts {
   revision: number; available: boolean; busy: boolean; error: string | null;
   formats: Record<PluginFormat, boolean>;
+  format_diagnostics: Record<PluginFormat, string | null>;
+  error_kind: "approval_denied" | "startup_failed" | "host" | null;
   retired_misses: number;
   inactive: { instance: string; format: PluginFormat; track: string; diagnostic: string }[];
   hosts: (HostGroup & {

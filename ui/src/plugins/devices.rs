@@ -315,7 +315,7 @@ impl Manager {
                     _ if row["bound"] == true => Some("Bound offline"),
                     Some("missing") => Some("Missing processor"),
                     Some("unauthorized") if row["fingerprint"].is_string() => None,
-                    Some("unauthorized") => Some("Not authorized"),
+                    Some("unauthorized") => Some("Missing module fingerprint"),
                     Some("fingerprint_mismatch") => Some("Module changed"),
                     _ => Some("Offline placeholder"),
                 };
@@ -754,14 +754,7 @@ mod tests {
         let mut reply = status();
         reply["result"]["busy"] = true.into();
         manager.receive("control_plugin_host", &reply);
-        assert!(
-            find(
-                &ctx,
-                &mut manager,
-                "Waiting for local approval or host startup"
-            )
-            .is_some()
-        );
+        assert!(find(&ctx, &mut manager, "Starting plug-in host…").is_some());
         assert_eq!(click_label(&ctx, &mut manager, "Start isolated…"), None);
         manager.devices.refresh = Some(Instant::now());
         assert!(frame(&ctx, &mut manager, vec![]).1.is_none());
@@ -903,7 +896,7 @@ mod tests {
         manager.devices.page["devices"][0]["format"] = json!("vst3");
         manager.receive("list_plugin_hosts", &reply);
         assert!(find(&ctx, &mut manager, reason).is_some());
-        assert!(find(&ctx, &mut manager, "Not authorized").is_none());
+        assert!(find(&ctx, &mut manager, "Missing module fingerprint").is_none());
         assert_eq!(click_label(&ctx, &mut manager, "Start isolated…"), None);
         manager.devices.refresh = Some(Instant::now());
         assert!(frame(&ctx, &mut manager, vec![]).1.is_none());
@@ -915,14 +908,7 @@ mod tests {
         reply["result"]["format_diagnostics"]["vst3"] = Value::Null;
         manager.receive("list_plugin_hosts", &reply);
         assert!(find(&ctx, &mut manager, reason).is_none());
-        assert!(
-            find(
-                &ctx,
-                &mut manager,
-                "Starting this plug-in requires local approval."
-            )
-            .is_some()
-        );
+        assert!(find(&ctx, &mut manager, "Ready to start").is_some());
         assert_eq!(
             click_label(&ctx, &mut manager, "Start isolated…").unwrap()["action"],
             "start"
@@ -986,7 +972,7 @@ mod tests {
         page["editors"]["fx"] = json!({"generation":7,"editor_open":false,"pending":true});
         manager.receive("list_plugin_devices", &json!({"ok":true,"result":page}));
         manager.devices.refresh = Some(Instant::now());
-        assert!(find(&ctx, &mut manager, "Waiting for local approval").is_some());
+        assert!(find(&ctx, &mut manager, "Opening plug-in editor…").is_some());
         assert_eq!(
             manager.take_status_request(&[json!({"name":"list_plugin_hosts"})]),
             Some(json!({"op":"list_plugin_devices"}))
