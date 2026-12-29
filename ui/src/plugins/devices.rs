@@ -675,7 +675,7 @@ mod tests {
             "list_plugin_devices",
             &json!({"ok":true,"result":{
                 "project_id":"test","revision":42,"editors":{},
-                "devices":[{"instance_id":"fx","track":"keys","slot":"slot","position":0,
+                "devices":[{"instance_id":"fx","track":"keys","slot":"slot","position":0,"format":"vst3",
                     "status":"unauthorized","fingerprint":"digest","bypassed":false}],
                 "unplaced":[{"instance_id":"other","bound":false}]
             }}),
@@ -689,7 +689,30 @@ mod tests {
 
     fn status() -> Value {
         json!({"ok":true,"result":{"revision":42,"available":true,"busy":false,
+            "formats":{"vst3":true,"clap":true,"vst2":true},
             "hosts":[],"failed":[],"error":null}})
+    }
+
+    #[test]
+    fn host_launch_requires_the_exact_device_format_and_its_availability() {
+        let ctx = Context::default();
+        let mut manager = placed(&ctx);
+        for format in ["vst3", "clap", "vst2"] {
+            let mut reply = status();
+            reply["result"]["formats"]
+                .as_object_mut()
+                .unwrap()
+                .remove(format);
+            manager.devices.page["devices"][0]["format"] = format.into();
+            manager.receive("list_plugin_hosts", &reply);
+            assert_eq!(click_label(&ctx, &mut manager, "Start chain…"), None);
+        }
+        manager.devices.page["devices"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("format");
+        manager.receive("list_plugin_hosts", &status());
+        assert_eq!(click_label(&ctx, &mut manager, "Start isolated…"), None);
     }
 
     #[test]

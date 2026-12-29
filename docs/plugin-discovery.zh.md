@@ -49,7 +49,7 @@
 
 模块的 `id` 标识其规范路径，`fingerprint` 标识二进制文件内容。一个 VST3 或 CLAP 模块可提供多个处理器。VST3 处理器的 `cid` 是以 32 位大写十六进制数表示的 [Windows VST3 UID](https://github.com/steinbergmedia/vst3_public_sdk/blob/master/source/vst/utility/uid.h)。只列出 `Audio Module Class` 条目。对于 CLAP 1.x，`cid` 为区分大小写的原始[描述符 ID](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。Velto 接受最多 256 个 UTF-8 字节的非空白 ID，不允许控制字符。同一格式内的类 ID 重复时，优先采用本次扫描结果，其次为缓存结果，最后为元数据。同等优先级按查找目录的先后顺序及目录内的排序决定。其他副本仍列在 `duplicates` 中。
 
-每个类的 `role` 可帮助你选择插槽。VST2 扫描会检查处理器是否为无音频输入的 MIDI 乐器或具有一路立体声输入的效果器。VST3 子类别 `Instrument` 和 CLAP 特征 `instrument` 对应 `instrument`（乐器），VST3 的 `Fx` 和 CLAP 的 `audio-effect` 对应 `effect`（效果器）。VST3 子类别来自模块元数据或扩展工厂，CLAP 特征来自描述符。信息缺失或冲突时返回 `unknown`（未知），旧缓存没有分类时也一样。分类不能保证运行时兼容。类 ID 不能用来标识工程实例或状态版本。
+每个类的 `role` 可帮助你选择插槽。VST2 扫描会检查处理器是否为无音频输入的 MIDI 乐器或具有一路立体声输入的效果器。VST3 子类别 `Instrument` 和 CLAP 特征 `instrument` 对应 `instrument`（乐器），VST3 的 `Fx` 和 CLAP 的 `audio-effect` 对应 `effect`（效果器）。VST3 子类别来自模块元数据或扩展工厂，CLAP 特征来自描述符。分类信息缺失或冲突时，扫描器会记录 `unknown`（未知）。如果某个类缺少 `role` 字段，Velto 会忽略整个模块的扫描缓存。分类不能保证运行时兼容。类 ID 不能用来标识工程实例或状态版本。
 
 ## 公开操作
 

@@ -10,7 +10,7 @@ fn catalog() -> PluginCatalog {
         "discovered":true, "busy":false, "modules":[{
             "id":"offline", "format":"vst3", "path":"private", "source":"cache",
             "fingerprint":"a".repeat(64), "duplicates":[], "classes":[
-                {"cid":"1234567890ABCDEF1234567890ABCDEF", "name":"Echo", "vendor":"Wrong"},
+                {"cid":"1234567890ABCDEF1234567890ABCDEF", "name":"Echo", "vendor":"Wrong", "role":"unknown"},
                 {"cid":CID, "name":"Echo", "vendor":"Studio", "role":"effect"}
             ]
         }]

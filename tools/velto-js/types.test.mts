@@ -272,11 +272,17 @@ async function checkMediaPreparation(client: VeltoClient) {
 }
 
 async function reorder(client: VeltoClient) {
-  const { plugin_parameters, plugin_editor, plugin_hosts } = await client.listCapabilities();
+  const { plugin_parameters, plugin_editor, plugin_hosts, plugin_discovery } = await client.listCapabilities();
+  const editorFormats: PluginFormat[] = plugin_editor.formats;
+  const discoveryFormats: PluginFormat[] = plugin_discovery.formats;
+  // @ts-expect-error Editor capabilities describe all supported formats.
+  void plugin_editor.format;
+  // @ts-expect-error Discovery capabilities describe all supported formats.
+  void plugin_discovery.format;
   const readOnly: false = plugin_parameters.native_window.writable;
   const embedded: "win32_embedded" = plugin_hosts.formats.clap.editor_api;
   const captureFormat: "vst3" = plugin_editor.auto_save.formats[0];
-  void [readOnly, embedded, captureFormat];
+  void [readOnly, embedded, captureFormat, editorFormats, discoveryFormats];
   if (plugin_parameters.edit.version !== 1) return;
   const { revision, parameter: { edit, address } } = await client.getParameter("plugin:fx:modules.order");
   if (!edit?.actions.includes("move_item")) return;

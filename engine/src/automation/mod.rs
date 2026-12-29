@@ -106,12 +106,12 @@ pub(super) fn capabilities() -> Value {
         "auxiliary_inputs":crate::model::routing::AUX_INPUT_BUSES,"auxiliary_outputs":crate::model::routing::AUX_OUTPUT_BUSES,
         "input":"track:insert[:bus]","output":"insert:bus","write":["project.write","plugins.write"]},
         "isolation":["chain","instance"],"editor_grant":false,"script_control":false},
-    "plugin_editor":{"operation":"control_plugin_editor","format":"vst3","formats":["vst3","clap","vst2"],
+    "plugin_editor":{"operation":"control_plugin_editor","formats":["vst3","clap","vst2"],
         "clients":["gui","cli"],"trusted_desktop":["open"],"requires":["instance","generation","editor_supported"],
         "actions":["open","focus","close","enable_auto_save","disable_auto_save"],
         "auto_save":{"formats":["vst3"],"default":false,"approval":"local_confirmation","scope":"open_view",
             "requires":["instance","generation","can_auto_save"],"triggers":["focus_loss","explicit_close"]}},
-    "plugin_discovery":{"format":"vst3","formats":["vst3","clap","vst2"],"supported":cfg!(all(windows,target_arch="x86_64")),
+    "plugin_discovery":{"formats":["vst3","clap","vst2"],"supported":cfg!(all(windows,target_arch="x86_64")),
         "operations":["list_plugins","discover_plugins","scan_plugin","set_plugin_paths"],"native_scan":"local_confirmation",
         "trusted_desktop":["discover_plugins","scan_plugin","set_plugin_paths"],"desktop_only":["set_plugin_paths"]},
     "plugin_parameters":{"version":crate::model::parameters::Definition::VERSION,
@@ -131,6 +131,20 @@ pub(super) fn capabilities() -> Value {
     "limits":{"page":500,"edits":8192,"events":events::HISTORY,"event_reads":scripts::events::MAX_READS,
         "script_event_page":scripts::events::MAX_PAGE,"concurrent_jobs":4,"export_jobs":crate::model::MAX_EXPORT_JOBS,"concurrent_exports":1,"live_voices":crate::audio::live::POLYPHONY},"workers":["python"]})
 }
+
+#[test]
+fn plugin_capabilities_list_formats_without_a_single_format_hint() {
+    let caps = capabilities();
+    for key in ["plugin_editor", "plugin_discovery"] {
+        assert_eq!(caps[key]["formats"], json!(["vst3", "clap", "vst2"]));
+        assert!(caps[key].get("format").is_none());
+    }
+    assert_eq!(
+        caps["plugin_editor"]["auto_save"]["formats"],
+        json!(["vst3"])
+    );
+}
+
 fn denied() -> (&'static str, String) {
     ("denied", "Action unavailable or permission denied.".into())
 }

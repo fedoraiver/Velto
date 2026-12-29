@@ -30,7 +30,7 @@ impl Default for Browser {
                     "classes": [
                         {"cid": "org.fixture.organ", "name": "Fixture Organ", "vendor": "Fixture Lab", "role": "instrument"},
                         {"cid": "org.fixture.delay", "name": "Fixture Delay", "vendor": "Echo Lab", "role": "effect"},
-                        {"cid": "org.fixture.legacy", "name": "Fixture Processor", "vendor": "Fixture Lab"}
+                        {"cid": "org.fixture.legacy", "name": "Fixture Processor", "vendor": "Fixture Lab", "role": "unknown"}
                     ]
                 }]
             }))

@@ -7,7 +7,7 @@ fn document() -> Document {
         "project":{"id":"test","id_persisted":true,"title":"Mock","tempo":120.,"meter":[4,4],
             "bars":1,"sections":[],"tracks":[{"id":"keys","name":"Keys","sound":"sine","color":[0,0,0],"line":1,
             "gain_db":0,"pan":0,"mute":false,"solo":false,"clips":[],
-            "inserts":[{"id":"slot","latency_frames":0,"device":{"instance_id":"fx","class_id":"demo","bypassed":false}}]}]}
+            "inserts":[{"id":"slot","latency_frames":0,"device":{"instance_id":"fx","format":"vst3","class_id":"demo","bypassed":false}}]}]}
     })).unwrap()
 }
 

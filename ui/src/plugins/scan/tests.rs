@@ -169,7 +169,7 @@ fn ticketed_scans_publish_three_formats_without_an_open_panel() {
         let second = poll(&mut manager);
         let row = &mut catalog["result"]["modules"][index];
         row["source"] = json!("factory");
-        row["classes"] = json!([{"cid":cid,"name":"Found","vendor":"Fixture"}]);
+        row["classes"] = json!([{"cid":cid,"name":"Found","vendor":"Fixture","role":"unknown"}]);
         manager.scan_reply(first, "list_plugins", &catalog);
         assert!(manager.catalog.busy);
         manager.receive("list_plugins", &page((0..3).map(module).collect()));

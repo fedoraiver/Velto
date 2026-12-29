@@ -75,7 +75,6 @@ impl PluginFormat {
 /// Stable project identity is independent of the discovery path and current state.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PluginDevice {
-    #[serde(default)]
     pub format: PluginFormat,
     pub instance_id: String,
     pub class_id: String,
@@ -205,7 +204,6 @@ pub struct PluginCatalog {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PluginModule {
-    #[serde(default)]
     pub format: PluginFormat,
     pub id: String,
     pub path: String,
@@ -246,7 +244,6 @@ pub struct PluginClass {
     pub cid: String,
     pub name: String,
     pub vendor: String,
-    #[serde(default)]
     pub role: PluginRole,
 }
 
@@ -277,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn vst2_uses_dll_files_and_preserves_legacy_format_defaults() {
+    fn device_and_module_snapshots_require_an_explicit_format() {
         for (format, key, extension) in [
             (PluginFormat::Vst2, "vst2", "dll"),
             (PluginFormat::Vst3, "vst3", "vst3"),
@@ -289,33 +286,42 @@ mod tests {
             assert_eq!(serde_json::to_value(format).unwrap(), key);
         }
         assert_eq!(PluginFormat::from_key("dll"), None);
-        let device: PluginDevice = serde_json::from_value(serde_json::json!({
+        let mut row = serde_json::json!({
             "instance_id":"rack", "class_id":"1234567890ABCDEF1234567890ABCDEF", "bypassed":false
-        }))
-        .unwrap();
+        });
+        assert!(serde_json::from_value::<PluginDevice>(row.clone()).is_err());
+        row["format"] = "vst3".into();
+        let device: PluginDevice = serde_json::from_value(row).unwrap();
         assert_eq!(device.format, PluginFormat::Vst3);
         assert_eq!(device.plugin_id(), "vst3_1234567890ABCDEF1234567890ABCDEF");
+        let mut module = serde_json::json!({
+            "id":"fx", "path":"fx.clap", "source":"file", "classes":[], "duplicates":[]
+        });
+        assert!(serde_json::from_value::<PluginModule>(module.clone()).is_err());
+        module["format"] = "clap".into();
+        assert_eq!(
+            serde_json::from_value::<PluginModule>(module)
+                .unwrap()
+                .format,
+            PluginFormat::Clap
+        );
     }
 
     #[test]
-    fn plugin_class_defaults_legacy_roles_and_round_trips_catalog_hints() {
-        let mut class: PluginClass = serde_json::from_str(
-            r#"{"cid":"com.example.test","name":"Instrument","vendor":"Fixture"}"#,
-        )
-        .unwrap();
-        assert_eq!(class.role, PluginRole::Unknown);
+    fn plugin_class_requires_a_role_and_accepts_explicit_unknown() {
+        let mut row =
+            serde_json::json!({"cid":"com.example.test","name":"Instrument","vendor":"Fixture"});
+        assert!(serde_json::from_value::<PluginClass>(row.clone()).is_err());
         for (role, key) in [
             (PluginRole::Instrument, "instrument"),
             (PluginRole::Effect, "effect"),
             (PluginRole::Unknown, "unknown"),
         ] {
-            class.role = role;
+            row["role"] = key.into();
+            let class: PluginClass = serde_json::from_value(row.clone()).unwrap();
+            assert_eq!(class.role, role);
             let value = serde_json::to_value(&class).unwrap();
             assert_eq!(value["role"], key);
-            assert_eq!(
-                serde_json::from_value::<PluginClass>(value).unwrap().role,
-                role
-            );
         }
     }
 }

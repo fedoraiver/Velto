@@ -3,6 +3,7 @@ use crate::tr;
 use egui::{Button, Ui};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use velto_protocol::plugins::PluginFormat;
 
 mod signal;
 
@@ -238,21 +239,18 @@ impl Hosts {
         zh: bool,
     ) -> Option<Value> {
         let t = |key| tr(zh, key);
-        let format = row["format"].as_str().unwrap_or("vst3");
-        let available = self.available.map(|any| {
-            self.formats[format]
-                .as_bool()
-                .unwrap_or(any && format != "vst2")
-        });
-        let diagnostic = self.diagnostics[format].as_str().unwrap_or_else(|| {
-            if format == "vst3" {
-                "VST3 host unavailable. Check the Windows x64 bridge."
-            } else if format == "vst2" {
-                "VST2 host unavailable."
-            } else {
-                "Native plug-in hosting requires Windows x64."
-            }
-        });
+        let format = row["format"].as_str().and_then(PluginFormat::from_key);
+        let available = self
+            .available
+            .map(|any| any && format.is_some_and(|f| self.formats[f.key()] == true));
+        let diagnostic = format
+            .and_then(|f| self.diagnostics[f.key()].as_str())
+            .unwrap_or(match format {
+                Some(PluginFormat::Vst3) => "VST3 host unavailable. Check the Windows x64 bridge.",
+                Some(PluginFormat::Vst2) => "VST2 host unavailable.",
+                Some(PluginFormat::Clap) => "Native plug-in hosting requires Windows x64.",
+                None => "Enable the device and wait for an available host.",
+            });
         if let Some(&Group {
             generation,
             failure,

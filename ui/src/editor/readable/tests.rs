@@ -9,7 +9,7 @@ const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 fn module(format: &str, cid: &str, name: &str) -> Value {
     json!({"id":cid,"format":format,"source":"cache","path":"fixture","fingerprint":PIN,
-        "classes":[{"cid":cid,"name":name,"vendor":"Test"}],"duplicates":[]})
+        "classes":[{"cid":cid,"name":name,"vendor":"Test","role":"unknown"}],"duplicates":[]})
 }
 
 struct Panel {

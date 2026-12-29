@@ -717,7 +717,8 @@ export interface Capabilities {
     unit: "beats"; read: "ui.read"; magnet_points: number;
   };
   plugin_discovery: {
-    formats: PluginFormat[]; supported: boolean; operations: string[]; native_scan: "local_confirmation"; trusted_desktop: ("discover_plugins" | "scan_plugin")[];
+    formats: PluginFormat[]; supported: boolean; operations: string[]; native_scan: "local_confirmation";
+    trusted_desktop: ("discover_plugins" | "scan_plugin" | "set_plugin_paths")[]; desktop_only: "set_plugin_paths"[];
   };
   plugin_devices: {
     formats: PluginFormat[]; operations: string[]; read: string[]; write: string[];
@@ -736,7 +737,7 @@ export interface Capabilities {
   };
   plugin_editor: {
     trusted_desktop: "open"[];
-    operation: "control_plugin_editor"; format: "vst3"; formats: PluginFormat[];
+    operation: "control_plugin_editor"; formats: PluginFormat[];
     clients: ("gui" | "cli")[]; requires: string[];
     actions: ("open" | "focus" | "close" | "enable_auto_save" | "disable_auto_save")[];
     auto_save: {

@@ -678,7 +678,7 @@ fn plugin_picker_persists_the_exact_source_and_never_grants_writes() {
     let mut s = track_studio();
     let track = &mut s.doc.as_mut().unwrap().project.as_mut().unwrap().tracks[0];
     track.inserts.push(serde_json::from_value(json!({
-        "id":"slot","latency_frames":0,"device":{"instance_id":"fx","class_id":"demo","bypassed":false}
+        "id":"slot","latency_frames":0,"device":{"instance_id":"fx","format":"vst3","class_id":"demo","bypassed":false}
     })).unwrap());
     for label in [
         "View",
