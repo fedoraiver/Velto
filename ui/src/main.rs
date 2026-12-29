@@ -137,7 +137,7 @@ fn main() -> eframe::Result {
             icon::install_taskbar_icon(cc);
             style(&cc.egui_ctx);
             let mut studio = Studio::default();
-            studio.extensions.keyboard.connect(port);
+            studio.extensions.keyboard.connect(port, private);
             Ok(Box::new(Application {
                 studio,
                 editor_bindings: private.then(plugins::editor_keys::DesktopPipe::connect),

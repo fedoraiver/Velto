@@ -24,7 +24,28 @@ pub(super) struct Output {
 }
 
 impl Output {
-    pub fn start(port: u16) -> Self {
+    fn connect(port: u16, private: bool) -> Result<Client, String> {
+        if !private {
+            return Client::connect(port);
+        }
+        let (mut socket, challenge) = Client::connect_desktop(port)?;
+        if let Some(nonce) = challenge
+            && crate::plugins::editor_keys::identify_midi(nonce)
+        {
+            // Pipe and WebSocket messages arrive independently. Probe only
+            // on connection, never retry a note or a recording command.
+            let start = Instant::now();
+            while socket.request(serde_json::json!({"op":"status"}))?["result"]["desktop_midi"]
+                == false
+                && start.elapsed() < Duration::from_millis(50)
+            {
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+        Ok(socket)
+    }
+
+    pub fn start(port: u16, private: bool) -> Self {
         let (output, rx, replies) = Self::channel(64);
         let epoch = output.epoch.clone();
         thread::spawn(move || {
@@ -36,7 +57,7 @@ impl Output {
                 }
                 let result = (|| {
                     if socket.is_none() {
-                        socket = Some(Client::connect(port)?);
+                        socket = Some(Self::connect(port, private)?);
                     }
                     if id != epoch.load(Ordering::Acquire)
                         || queued.elapsed() > Duration::from_millis(250)
@@ -150,7 +171,7 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let mut sender = Sender {
-            output: Some(Output::start(port)),
+            output: Some(Output::start(port, false)),
             serial: 0,
         };
         let midi = Midi::default();
@@ -218,7 +239,7 @@ mod tests {
             }
         });
         let mut sender = Sender {
-            output: Some(Output::start(port)),
+            output: Some(Output::start(port, false)),
             serial: 0,
         };
         let read = || rx.recv_timeout(Duration::from_secs(5)).unwrap();

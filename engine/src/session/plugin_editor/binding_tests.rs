@@ -13,15 +13,7 @@ fn only_the_socket_identified_by_the_child_can_request_plugin_access() {
     )
     .unwrap();
     let mut session = Session::open(path, dir.path().join("settings.json"));
-    let (tx, _requests) = mpsc::sync_channel(1);
-    let (replies, rx) = mpsc::sync_channel(1);
-    session.editors.desktop = Some(Desktop {
-        tx,
-        rx,
-        challenge: None,
-        pending: None,
-        active: None,
-    });
+    let replies = session.simulated_desktop();
     let discover = Command::DiscoverPlugins {};
     assert!(!session.desktop_plugin_request(&discover, "gui", Some(1)));
     replies.send(Ok(DesktopReply::Connected(1))).unwrap();
@@ -136,6 +128,7 @@ impl Fixture {
             tx,
             rx,
             challenge: None,
+            midi_challenge: None,
             pending: None,
             active: None,
         });

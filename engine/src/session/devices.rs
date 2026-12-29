@@ -7,6 +7,19 @@ use crate::{audio::devices::Direction, model::devices::AudioSettings};
 mod tests;
 
 impl Session {
+    pub(super) fn release_desktop_devices(&mut self) {
+        if let Some(owner) = self.desktop_connection.take() {
+            if self.input_owner == Some(owner) && !self.state.devices.recording_allowed {
+                self.disarm();
+            }
+            self.close_desktop_ports();
+        }
+    }
+
+    pub(super) fn recording_allowed(&self) -> bool {
+        self.state.devices.recording_allowed || self.trusted_device_request
+    }
+
     pub(crate) fn allow_audio_input(&mut self, allowed: bool) {
         if !allowed {
             self.disarm();
@@ -132,10 +145,10 @@ impl Session {
             self.state.devices.input_error = None;
         } else {
             let state = &self.state.devices;
-            if !state.input_allowed {
+            if !state.input_allowed && !self.trusted_device_request {
                 return Err((
                     "denied",
-                    "Audio input requires --allow-audio-input at engine startup.".into(),
+                    "Audio input requires the verified desktop or local startup approval.".into(),
                 ));
             }
             if input.is_none() || input != state.settings.input {
@@ -156,7 +169,11 @@ impl Session {
                 ));
             }
             let opening = self.capture.is_none();
-            if state.recording_allowed && !opening && self.input_owner != self.connection {
+            if !opening
+                && self.input_owner != self.connection
+                && (self.recording_allowed()
+                    || self.input_owner.is_some() && self.input_owner == self.desktop_connection)
+            {
                 return Err(("busy", "Disarm the input before changing its owner.".into()));
             }
             let monitoring = monitor.unwrap_or(state.monitoring);
@@ -167,7 +184,7 @@ impl Session {
                 self.state.devices.input_error = Some(message.clone());
                 return Err((code, message));
             }
-            if opening && (client == "gui" || self.state.devices.recording_allowed) {
+            if opening && (client == "gui" || self.recording_allowed()) {
                 self.input_owner = self.connection;
             }
             if opening {

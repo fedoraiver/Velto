@@ -216,6 +216,119 @@ fn reopening_settings_and_layouts_never_authorizes_input() {
 }
 
 #[test]
+fn verified_desktop_devices_are_direct_only_and_arming_never_starts_a_take() {
+    use crate::model::keyboard::editor::DesktopReply;
+    let (_dir, mut s, count) = fixture();
+    let pipe = s.simulated_desktop();
+    let desktop = |s: &mut Session, cmd| s.socket_reply(7, "gui", Some(71), cmd);
+    let sync = json!({"op":"sync","view":{"window":"main"}});
+    assert_eq!(
+        desktop(&mut s, sync.clone())["result"]["status"]["devices"]["input_allowed"],
+        false
+    );
+    pipe.send(Ok(DesktopReply::Connected(71))).unwrap();
+    s.poll_editor_bindings();
+    for cmd in [
+        sync,
+        json!({"op":"status"}),
+        json!({"op":"get"}),
+        json!({"op":"get_context","fields":["transport"]}),
+    ] {
+        let result = desktop(&mut s, cmd);
+        let devices = result["result"]
+            .pointer("/status/devices")
+            .or_else(|| result["result"].pointer("/transport/devices"))
+            .unwrap();
+        assert_eq!(devices["input_allowed"], true);
+        assert_eq!(devices["recording_allowed"], true);
+        assert_eq!(devices["owns_input"], false);
+    }
+    let prefs = json!({"op":"configure_audio","settings":{"input":"mic"}});
+    assert_eq!(desktop(&mut s, prefs)["ok"], true);
+    assert_eq!(count.load(Relaxed), 0);
+    assert!(s.capture.is_none() && s.audio.is_none() && s.take.is_none());
+    for (label, nonce) in [
+        ("gui", None),
+        ("gui", Some(72)),
+        ("client", Some(71)),
+        ("mcp", Some(71)),
+        ("cli", Some(71)),
+    ] {
+        let reply = s.socket_reply(8, label, nonce, json!({"op":"status"}));
+        assert_eq!(reply["result"]["status"]["devices"]["input_allowed"], false);
+        assert_eq!(
+            reply["result"]["status"]["devices"]["recording_allowed"],
+            false
+        );
+        assert_eq!(
+            s.socket_reply(8, label, nonce, arm(false))["code"],
+            "denied"
+        );
+    }
+    let alias = json!({"op":"execute_action","origin":"gui","id":"velto.set_audio_input",
+        "arguments":{"armed":true,"input":"mic","track":"keys"}});
+    assert_eq!(desktop(&mut s, alias)["code"], "denied");
+    let status = json!({"op":"audio_recording","action":"status"});
+    let start = json!({"op":"audio_recording","action":"start","track":"keys","input":"mic",
+        "revision":s.doc.revision,"project_id":s.project().unwrap().id,"beat":0});
+    assert_eq!(desktop(&mut s, start.clone())["code"], "denied");
+    assert_eq!(desktop(&mut s, arm(false))["ok"], true);
+    assert_eq!(count.load(Relaxed), 1);
+    assert!(s.take.is_none() && s.audio.is_none() && !s.state.devices.monitoring);
+    let reply = desktop(&mut s, status.clone());
+    assert_eq!(reply["result"]["allowed"], true);
+    assert_eq!(reply["result"]["owns_input"], true);
+    let other = s.socket_reply(8, "gui", None, status);
+    assert_eq!(other["result"]["allowed"], false);
+    assert_eq!(other["result"]["owns_input"], false);
+    assert!(!s.state.devices.input_allowed && !s.state.devices.recording_allowed);
+    let mut arguments = start.clone();
+    arguments.as_object_mut().unwrap().remove("op");
+    let alias = json!({"op":"execute_action","origin":"gui","id":"velto.audio_recording","arguments":arguments});
+    assert_eq!(desktop(&mut s, alias)["code"], "denied");
+    // The simulated capture has no producer. Cancel with zero frames.
+    let take = desktop(&mut s, start);
+    assert_eq!(take["result"]["frames"], 0, "{take}");
+    let cancel =
+        json!({"op":"audio_recording","action":"cancel","take_id":take["result"]["take_id"]});
+    assert_eq!(
+        s.socket_reply(8, "gui", None, cancel.clone())["code"],
+        "denied"
+    );
+    assert_eq!(desktop(&mut s, cancel)["result"]["cancelled"], true);
+    pipe.send(Err(())).unwrap();
+    s.poll_editor_bindings();
+    assert!(s.capture.is_none() && s.input_owner.is_none() && s.take.is_none());
+    assert_eq!(desktop(&mut s, arm(false))["code"], "denied");
+    assert!(s.undo.is_empty() && s.redo.is_empty());
+}
+
+#[test]
+fn explicit_device_grants_survive_a_project_switch_without_arming() {
+    let (_dir, mut s, count) = fixture();
+    s.allow_audio_input(true);
+    let status = json!({"op":"status"});
+    let reply = call(&mut s, status.clone(), "client");
+    assert_eq!(reply["result"]["status"]["devices"]["input_allowed"], true);
+    assert_eq!(
+        reply["result"]["status"]["devices"]["recording_allowed"],
+        false
+    );
+    s.allow_audio_recording(true);
+    let new_project = json!({"op":"new_project","revision":s.doc.revision,"path":"second.velto"});
+    let result = call(&mut s, new_project, "cli");
+    assert_eq!(result["ok"], true, "{result}");
+    let result = call(&mut s, status, "mcp");
+    assert_eq!(result["result"]["status"]["devices"]["input_allowed"], true);
+    assert_eq!(
+        result["result"]["status"]["devices"]["recording_allowed"],
+        true
+    );
+    assert_eq!(count.load(Relaxed), 0);
+    assert!(s.capture.is_none() && s.take.is_none());
+}
+
+#[test]
 fn fake_arming_monitor_toggle_and_owner_disconnect_are_session_only() {
     let (_dir, mut s, count) = fixture();
     configure(&mut s);

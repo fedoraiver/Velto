@@ -13,6 +13,8 @@ pub const DESKTOP_CHALLENGE: &str = "velto-desktop-challenge";
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub enum DesktopReply {
     Connected(u128),
+    /// The keyboard's independent socket can only play or record MIDI.
+    MidiConnected(u128),
     Bindings(Vec<Shortcut>),
 }
 
@@ -86,11 +88,14 @@ mod tests {
     fn desktop_connection_and_binding_replies_have_distinct_frames() {
         let mut bytes = Vec::new();
         let connection = DesktopReply::Connected(u128::MAX);
+        let keyboard = DesktopReply::MidiConnected(u128::MAX - 1);
         let bindings = DesktopReply::Bindings(Vec::new());
         write(&mut bytes, &connection).unwrap();
+        write(&mut bytes, &keyboard).unwrap();
         write(&mut bytes, &bindings).unwrap();
         let mut frames = bytes.as_slice();
         assert_eq!(read::<DesktopReply>(&mut frames).unwrap(), connection);
+        assert_eq!(read::<DesktopReply>(&mut frames).unwrap(), keyboard);
         assert_eq!(read::<DesktopReply>(&mut frames).unwrap(), bindings);
         assert!(frames.is_empty());
     }

@@ -319,6 +319,138 @@ fn startup_only_approval_filters_discovery_and_rejects_impersonation() {
 }
 
 #[test]
+fn verified_desktop_midi_is_lazy_and_distinguishes_the_keyboard_pipe() {
+    use crate::model::keyboard::editor::DesktopReply;
+    let (_dir, mut s, fake) = fixture();
+    let pipe = s.simulated_desktop();
+    let desktop = |s: &mut Session, cmd| s.socket_reply(11, "gui", Some(71), cmd);
+    let keyboard = |s: &mut Session, cmd| s.socket_reply(12, "client", Some(72), cmd);
+    let list = json!({"op":"list_midi_ports"});
+    let sync = json!({"op":"sync","view":{"window":"main"}});
+    assert_eq!(desktop(&mut s, list.clone())["result"]["enabled"], false);
+    pipe.send(Ok(DesktopReply::Connected(71))).unwrap();
+    s.poll_editor_bindings();
+    let first = desktop(&mut s, sync.clone());
+    assert_eq!(first["result"]["midi_ports"]["enabled"], true);
+    assert_eq!(first["result"]["midi_ports"]["ports"], json!([]));
+    assert_eq!(fake.0.borrow().scans, 0);
+    let found = desktop(&mut s, list.clone());
+    assert_eq!(found["result"]["ports"].as_array().unwrap().len(), 5);
+    assert!(fake.0.borrow().sinks.is_empty() && fake.0.borrow().sent.is_empty());
+    for request in [
+        json!({"op":"connect_midi_port","port":OUT}),
+        json!({"op":"connect_midi_port","port":IN,"targets":[OUT]}),
+    ] {
+        assert_eq!(desktop(&mut s, request)["ok"], true);
+    }
+    fake.emit(IN, &[0xb1, 7, 31]);
+    s.poll_midi_ports();
+    assert_eq!(fake.take(OUT), vec![vec![0xb1, 7, 31]]);
+    let read = json!({"op":"read_midi_events","since":0});
+    let page = desktop(&mut s, read.clone());
+    assert_eq!(page["result"]["events"][0]["port"], IN);
+    assert_eq!(
+        page["result"]["events"][0]["stream"],
+        page["result"]["streams"][IN]
+    );
+    assert_eq!(page["result"]["head"], 1);
+    for request in [list.clone(), sync, json!({"op":"get"}), read.clone()] {
+        let reply = s.socket_reply(13, "gui", Some(73), request);
+        assert_eq!(reply["ok"], true);
+        assert!(!reply.to_string().contains(IN) && !reply.to_string().contains(OUT));
+    }
+    let page = ok(&mut s, 8, read);
+    assert_eq!(page["head"], 0);
+    assert_eq!(page["events"], json!([]));
+    assert_eq!(page["streams"], json!({}));
+    let record = arm(&s, IN);
+    for request in [
+        json!({"op":"disconnect_midi_port","port":IN}),
+        on(&[OUT]),
+        record.clone(),
+    ] {
+        assert_eq!(s.socket_reply(13, "gui", None, request)["code"], "denied");
+    }
+    let alias = json!({"op":"execute_action","id":"midi.note","origin":"gui","arguments":{
+        "source":"keys","window":"main","trigger_id":"p","channel":1,"velocity":100,"note":50,"target":OUT}});
+    assert_eq!(desktop(&mut s, alias)["code"], "denied");
+    assert_eq!(keyboard(&mut s, on(&[OUT]))["code"], "denied");
+    pipe.send(Ok(DesktopReply::MidiConnected(72))).unwrap();
+    s.poll_editor_bindings();
+    let probe = keyboard(&mut s, json!({"op":"status"}));
+    assert_eq!(probe["result"]["desktop_midi"], true);
+    assert_eq!(probe["result"]["status"]["devices"]["input_allowed"], false);
+    assert_eq!(keyboard(&mut s, list)["result"]["enabled"], false);
+    assert_eq!(keyboard(&mut s, on(&[OUT]))["ok"], true);
+    assert_eq!(keyboard(&mut s, off())["ok"], true);
+    assert_eq!(keyboard(&mut s, record)["result"]["active"], true);
+    assert_eq!(
+        s.socket_reply(12, "gui", Some(72), json!({"op":"get"}))["result"]["midi_ports"]["enabled"],
+        false
+    );
+    assert_eq!(
+        desktop(&mut s, json!({"op":"get"}))["result"]["midi_ports"]["enabled"],
+        true
+    );
+    s.disconnect(12);
+    assert!(s.ports.inputs.contains_key(IN));
+    s.disconnect(11);
+    assert!(s.ports.inputs.is_empty() && s.ports.outputs.is_empty());
+    assert!(s.audio.is_none() && s.undo.is_empty() && s.redo.is_empty());
+}
+
+#[test]
+fn verified_desktop_midi_keeps_explicit_ports_and_event_cursors_separate() {
+    use crate::model::keyboard::editor::DesktopReply;
+    let (_dir, mut s, fake) = fixture();
+    s.allow_midi_ports(vec![IN.into(), OUT.into()]).unwrap();
+    let pipe = s.simulated_desktop();
+    pipe.send(Ok(DesktopReply::Connected(71))).unwrap();
+    s.poll_editor_bindings();
+    let desktop = |s: &mut Session, cmd| s.socket_reply(11, "gui", Some(71), cmd);
+    connect(&mut s, OUT, &[]);
+    for request in [
+        json!({"op":"connect_midi_port","port":OTHER}),
+        json!({"op":"connect_midi_port","port":SECOND}),
+        json!({"op":"connect_midi_port","port":IN,"targets":[SECOND]}),
+    ] {
+        assert_eq!(desktop(&mut s, request)["ok"], true);
+    }
+    let list = ok(&mut s, 1, json!({"op":"list_midi_ports"}));
+    assert_eq!(list["ports"].as_array().unwrap().len(), 2);
+    assert!(!list.to_string().contains(OTHER) && !list.to_string().contains(SECOND));
+    assert_eq!(
+        send(
+            &mut s,
+            1,
+            json!({"op":"connect_midi_port","port":IN,"targets":[SECOND]})
+        )["code"],
+        "denied"
+    );
+    fake.emit(OTHER, &[0xb0, 7, 21]);
+    fake.emit(IN, &[0xb0, 7, 22]);
+    s.poll_midi_ports();
+    let read = json!({"op":"read_midi_events","since":0});
+    let shared = ok(&mut s, 1, read.clone());
+    assert_eq!(shared["head"], 1);
+    assert_eq!(shared["streams"][IN], 1);
+    assert_eq!(shared["events"][0]["stream"], 1);
+    assert!(!shared.to_string().contains(OTHER));
+    assert_eq!(desktop(&mut s, read)["result"]["head"], 2);
+    let record = arm(&s, IN);
+    let take = ok(&mut s, 1, record.clone());
+    assert_eq!(take["stream"], shared["streams"][IN]);
+    assert_eq!(desktop(&mut s, record)["code"], "busy");
+    pipe.send(Err(())).unwrap();
+    s.poll_editor_bindings();
+    assert!(s.ports.inputs.contains_key(IN) && s.ports.outputs.contains_key(OUT));
+    assert!(!s.ports.inputs.contains_key(OTHER) && !s.ports.outputs.contains_key(SECOND));
+    assert!(s.ports.inputs[IN].targets.is_empty());
+    assert_eq!(desktop(&mut s, on(&[SECOND]))["code"], "denied");
+    assert!(s.audio.is_none() && s.undo.is_empty());
+}
+
+#[test]
 fn multi_target_preflight_chord_repeat_release_and_isolated_disconnect() {
     let (_dir, mut s, fake) = fixture();
     allow(&mut s);
@@ -408,7 +540,7 @@ fn learn_reads_only_current_streams_and_persists_without_device_authority() {
     };
     let mut restored = open();
     assert_eq!(restored.settings.desktop(), Some(&desktop));
-    assert!(!restored.ports.status().enabled && restored.ports.inputs.is_empty());
+    assert!(!restored.ports.status(false).enabled && restored.ports.inputs.is_empty());
     assert_eq!(
         send(
             &mut restored,
@@ -478,7 +610,7 @@ fn mcp_cannot_install_a_hidden_action_via_controller_settings_or_an_alias() {
     ok(&mut s, 1, keep.clone());
     keep["desktop"]["midi_bindings"][0]["source"]["channel"] = json!(2);
     assert_eq!(send(&mut s, 1, keep)["code"], "denied");
-    assert!(!s.ports.status().enabled);
+    assert!(!s.ports.status(false).enabled);
 }
 
 #[test]
@@ -557,7 +689,7 @@ fn monitor_is_bounded_typed_and_independent_of_audio_or_routing() {
     fake.emit(IN, &[0x91, 60, 108]);
     fake.emit(IN, &[0x91, 60, 0]);
     s.poll_midi_ports();
-    let page = s.ports.events(0, 1).unwrap();
+    let page = s.ports.events(0, 1, false).unwrap();
     assert_eq!(page["cursor"], 1);
     assert_eq!(page["more"], true);
     assert_eq!(
@@ -568,12 +700,12 @@ fn monitor_is_bounded_typed_and_independent_of_audio_or_routing() {
     let next = ok(&mut s, 1, json!({"op":"read_midi_events","since":1}));
     assert_eq!(next["events"][0]["action"], "note_off");
     assert_eq!(next["more"], false);
-    assert!(s.ports.events(0, 0).is_err() && s.ports.events(0, 257).is_err());
+    assert!(s.ports.events(0, 0, false).is_err() && s.ports.events(0, 257, false).is_err());
     for _ in 0..HISTORY {
         fake.emit(IN, &[0xc1, 23]);
         s.poll_midi_ports();
     }
-    let gap = s.ports.events(0, 1).unwrap();
+    let gap = s.ports.events(0, 1, false).unwrap();
     assert_eq!(gap["truncated"], true);
     assert_eq!(gap["cursor"], 3);
     assert!(s.audio.is_none());
@@ -742,7 +874,7 @@ fn switching_project_closes_ports_and_forgets_input_history() {
         json!({"op":"new_project","path":"second.velto","revision":revision}),
     );
     assert!(s.ports.inputs.is_empty() && s.ports.outputs.is_empty());
-    assert!(s.ports.history.is_empty());
+    assert!(s.ports.history.events.is_empty() && s.ports.shared.events.is_empty());
     assert!(fake.0.borrow().sinks.is_empty());
     assert_eq!(fake.take(OUT), vec![vec![0x90, 44, 87], vec![0x80, 44, 0]]);
 }

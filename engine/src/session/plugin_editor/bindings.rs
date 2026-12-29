@@ -38,6 +38,7 @@ pub(super) struct Desktop {
     tx: mpsc::SyncSender<Query>,
     rx: mpsc::Receiver<Result<DesktopReply, ()>>,
     challenge: Option<u128>,
+    midi_challenge: Option<u128>,
     pending: Option<Pending>,
     active: Option<Active>,
 }
@@ -48,6 +49,30 @@ impl Session {
             .desktop
             .as_ref()
             .is_some_and(|pipe| pipe.challenge == Some(challenge))
+    }
+
+    pub(in crate::session) fn desktop_midi_matches(&self, challenge: u128) -> bool {
+        self.editors
+            .desktop
+            .as_ref()
+            .is_some_and(|pipe| pipe.midi_challenge == Some(challenge))
+    }
+
+    #[cfg(test)]
+    pub(in crate::session) fn simulated_desktop(
+        &mut self,
+    ) -> mpsc::SyncSender<Result<DesktopReply, ()>> {
+        let (tx, _) = mpsc::sync_channel(1);
+        let (replies, rx) = mpsc::sync_channel(1);
+        self.editors.desktop = Some(Desktop {
+            tx,
+            rx,
+            challenge: None,
+            midi_challenge: None,
+            pending: None,
+            active: None,
+        });
+        replies
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -134,6 +159,7 @@ impl Session {
             tx,
             rx,
             challenge: None,
+            midi_challenge: None,
             pending: None,
             active: None,
         });
@@ -170,11 +196,13 @@ impl Session {
         let Some(pipe) = &mut self.editors.desktop else {
             return;
         };
+        let previous = pipe.challenge;
         match pipe.poll(&mut self.hosts, query, Instant::now()) {
             Err(()) => {
                 pipe.revoke(&mut self.hosts);
                 self.editors.desktop = None;
                 self.editors.approved.clear();
+                self.release_desktop_devices();
             }
             Ok(Some((q, action))) => {
                 let revision = q.revision;
@@ -200,6 +228,7 @@ impl Session {
                     ));
                 }
             }
+            Ok(None) if pipe.challenge != previous => self.release_desktop_devices(),
             Ok(None) => {}
         }
     }
@@ -233,6 +262,10 @@ impl Desktop {
             Ok(Ok(DesktopReply::Bindings(map))) => Some(map),
             Ok(Ok(DesktopReply::Connected(challenge))) => {
                 self.challenge = Some(challenge);
+                None
+            }
+            Ok(Ok(DesktopReply::MidiConnected(challenge))) => {
+                self.midi_challenge = Some(challenge);
                 None
             }
             Err(mpsc::TryRecvError::Empty) => None,

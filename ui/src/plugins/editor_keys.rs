@@ -24,6 +24,14 @@ pub(crate) fn identify(challenge: u128) {
     );
 }
 
+pub(crate) fn identify_midi(challenge: u128) -> bool {
+    editor::write(
+        &mut io::stdout().lock(),
+        &DesktopReply::MidiConnected(challenge),
+    )
+    .is_ok()
+}
+
 impl DesktopPipe {
     pub(crate) fn connect() -> Self {
         let (tx, requests) = mpsc::sync_channel(1);

@@ -386,7 +386,7 @@ pub enum Command {
     )]
     MidiRecording(crate::model::live::MidiRecording),
     #[schemars(
-        description = "Refresh locally approved MIDI ports, connection status and input routes. Disabled by default. Cannot grant access."
+        description = "Refresh MIDI ports, connection status and input routes. The verified desktop sees all ports. Other clients see only IDs approved with --allow-midi. Does not open ports."
     )]
     ListMidiPorts {},
     #[schemars(
@@ -501,7 +501,7 @@ pub enum Command {
     )]
     ListAudioDevices {},
     #[schemars(
-        description = "Record an explicitly armed input to a new stereo float WAV. Requires --allow-audio-recording. Start on the arming connection with project_id, revision, input, track, beat and optional count_in_beats and punch. Status reads progress including count_in_remaining. Stop with take_id and the original revision to add one media source and clip in one undo step and return resource_id, resource_version, frames and sample_rate. Cancel with take_id or disconnect to discard."
+        description = "Record an explicitly armed input to a new stereo float WAV. Requires a direct verified desktop request or --allow-audio-recording. Start on the arming connection with project_id, revision, input, track, beat and optional count_in_beats and punch. Status reads progress including count_in_remaining. Stop with take_id and the original revision to add one media source and clip in one undo step and return resource_id, resource_version, frames and sample_rate. Cancel with take_id or disconnect to discard."
     )]
     AudioRecording(crate::model::devices::AudioRecording),
     #[schemars(
@@ -511,7 +511,7 @@ pub enum Command {
         settings: crate::model::devices::AudioSettings,
     },
     #[schemars(
-        description = "Arm one track for the selected input, optionally enabling monitoring through its mixer strip. Requires --allow-audio-input and the selected input ID and track ID when arming. Send armed=false alone to release input. No recording or project edit."
+        description = "Arm one track for the selected input, optionally enabling monitoring through its mixer strip. Supply the selected input ID and track ID. Requires a direct verified desktop request, --allow-audio-input or --allow-audio-recording. Send armed=false alone to release input. No recording or project edit."
     )]
     SetAudioInput {
         armed: bool,

@@ -153,6 +153,13 @@ impl Session {
         if let (Some(project), Some(revision)) = (&project_id, revision) {
             self.recording_base(project, revision)?;
         }
+        if let Some(port) = self
+            .connection
+            .and_then(|id| self.recordings.active.get(&id))
+            .and_then(|take| take.port.as_ref())
+        {
+            self.ports.approved(&port.id, self.trusted_device_request)?;
+        }
         match action {
             Status => match self.recordings.active.get(&connection?) {
                 Some(take) => Ok(take.status(self.project()?, now)),
@@ -225,7 +232,8 @@ impl Session {
                 }
                 let connection = connection?;
                 if let Some(id) = input_port {
-                    let stream = self.ports.input_stream(&id)?;
+                    let (stream, reported_stream) =
+                        self.ports.input_stream(&id, self.trusted_device_request)?;
                     if self
                         .recordings
                         .active
@@ -237,6 +245,7 @@ impl Session {
                     take.port = Some(take::Port {
                         id,
                         stream,
+                        reported_stream,
                         started: Instant::now(),
                         anchor: None,
                     });

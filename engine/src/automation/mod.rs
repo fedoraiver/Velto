@@ -78,6 +78,7 @@ pub(super) fn capabilities() -> Value {
     "key_maps":{"operation":"set_key_map","scopes":["track","instance"],"read":"project.read","write":"project.write",
         "instance_read":"plugins.read","instance_write":"plugins.write"},
     "devices":{"list":"devices.read","configure":"devices.write","arm_and_monitor":"audio.input","requires_engine_opt_in":true,
+        "trusted_desktop":["set_audio_input","audio_recording","list_midi_ports","connect_midi_port","disconnect_midi_port","read_midi_events","midi_input","midi_recording"],
         "recording":{"action":"velto.audio_recording","permission":"audio.record","requires_armed_connection":true}},
     "keyboard":{"actions":["keyboard.activate_layer","keyboard.create_layer","keyboard.bind","velto.set_keymap"],
         "presets":{"query":"get_keymaps","write":"set_keymap","schema":crate::model::keyboard::presets::SCHEMA},
@@ -497,6 +498,13 @@ impl Runtime {
 }
 
 impl Session {
+    fn script_input_owner(&self) -> Option<u64> {
+        // A private desktop arm alone never authorizes a script. Explicit
+        // input-only sessions retain status access but cannot write a take.
+        self.connection
+            .filter(|id| self.state.devices.input_allowed && Some(*id) == self.input_owner)
+    }
+
     pub(crate) fn trust_actions(&mut self, path: PathBuf) -> Result<(), String> {
         self.automation
             .load_manifest(path.canonicalize().map_err(|e| e.to_string())?)
@@ -787,7 +795,7 @@ impl Session {
         }
         self.automation.jobs.push_back(Task {
             targets,
-            armed_connection: self.connection.filter(|id| Some(*id) == self.input_owner),
+            armed_connection: self.script_input_owner(),
             worker: Some(worker),
             status: status.clone(),
             cause: cause.clone(),
@@ -975,7 +983,9 @@ impl Session {
                             }
                         }
                         "audio_recording" if target["kind"] == "builtin" => {
-                            if t.armed_connection.is_none()
+                            if (!self.state.devices.recording_allowed
+                                && arguments["action"] != "status")
+                                || t.armed_connection.is_none()
                                 || t.armed_connection != self.input_owner
                                 || !target["permissions"]
                                     .as_array()

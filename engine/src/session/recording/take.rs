@@ -44,6 +44,7 @@ type Trigger = (String, String, String);
 pub(super) struct Port {
     pub id: String,
     pub stream: u64,
+    pub reported_stream: u64,
     pub started: Instant,
     pub anchor: Option<(u64, u64)>,
 }
@@ -181,7 +182,7 @@ impl Take {
             "count_in_beats":self.count_in.remaining(0),"count_in_remaining":remaining,
             "current_beat":current,"waiting":waiting,"ready":ready,"follow_transport":self.follow.is_some(),
             "input_port":self.port.as_ref().map(|port|&port.id),
-            "stream":self.port.as_ref().map(|port|port.stream),
+            "stream":self.port.as_ref().map(|port|port.reported_stream),
             "started_us":self.origin,"notes":self.count,"controls":self.controls,
             "messages":self.messages,"error":self.failure})
     }

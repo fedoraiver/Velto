@@ -158,13 +158,13 @@ impl Session {
         if action == Status {
             return Ok(
                 json!({"take":devices.recording,"error":devices.recording_error,
-                "allowed":devices.recording_allowed,"owns_input":self.connection.is_some() && self.connection == self.input_owner}),
+                "allowed":self.recording_allowed(),"owns_input":self.connection.is_some() && self.connection == self.input_owner}),
             );
         }
-        if !devices.input_allowed || !devices.recording_allowed {
+        if !self.recording_allowed() || (!devices.input_allowed && !self.trusted_device_request) {
             return Err((
                 "denied",
-                "Audio recording requires --allow-audio-recording at startup.".into(),
+                "Audio recording requires the verified desktop or local startup approval.".into(),
             ));
         }
         if self.connection.is_none() || self.connection != self.input_owner {

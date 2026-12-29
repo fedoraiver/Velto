@@ -64,6 +64,9 @@ impl Session {
         Ok(())
     }
     pub(crate) fn disconnect(&mut self, connection: u64) {
+        if self.desktop_connection == Some(connection) {
+            self.release_desktop_devices();
+        }
         if self.input_owner == Some(connection) {
             self.disarm();
         }
@@ -78,7 +81,7 @@ impl Session {
         let connection = self
             .connection
             .ok_or_else(|| invalid("Live input requires a connection."))?;
-        self.route_midi(connection, input)
+        self.route_midi(connection, input, self.trusted_device_request)
     }
 
     fn lift_midi(&mut self, connection: u64, input: &MidiInput) -> Outcome<usize> {
@@ -93,7 +96,12 @@ impl Session {
         Ok(released + external)
     }
 
-    pub(super) fn route_midi(&mut self, connection: u64, mut input: MidiInput) -> Outcome<Value> {
+    pub(super) fn route_midi(
+        &mut self,
+        connection: u64,
+        mut input: MidiInput,
+        desktop: bool,
+    ) -> Outcome<Value> {
         input.validate().map_err(invalid)?;
         let now = self.midi_time_us();
         if input.action == MidiAction::Panic {
@@ -129,14 +137,14 @@ impl Session {
             .targets
             .as_deref_mut()
             .unwrap_or(input.target.as_mut_slice());
-        let targets = self.resolve_targets(ids)?;
+        let targets = self.resolve_targets(ids, desktop)?;
         let outputs: Vec<_> = ids
             .iter()
             .filter(|id| id.starts_with("midi:"))
             .cloned()
             .collect();
         for id in &outputs {
-            self.ports.check_output(id, connection, &input)?;
+            self.ports.check_output(id, connection, &input, desktop)?;
         }
         if !targets.is_empty() && input.action.is_note() {
             self.ensure_input()?;
@@ -159,11 +167,12 @@ impl Session {
     pub(super) fn resolve_targets(
         &self,
         ids: &mut [String],
+        desktop: bool,
     ) -> Outcome<Vec<(String, crate::model::Sound)>> {
         let mut tracks = vec![];
         for target in ids {
             if target.starts_with("midi:") {
-                self.ports.output_ready(target)?;
+                self.ports.output_ready(target, desktop)?;
                 continue;
             }
             if target == "selected_track" {

@@ -141,6 +141,32 @@ fn media_page_metadata_requires_all_read_grants_before_lookup() {
 }
 
 #[test]
+fn verified_desktop_input_cannot_pass_private_recording_authority_to_a_script_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.velto");
+    std::fs::write(
+        &path,
+        "velto 1\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 1\nfinish\n",
+    )
+    .unwrap();
+    let mut s = Session::open(path, dir.path().join("settings.json"));
+    s.input_owner = Some(7);
+    s.connection = Some(7);
+    s.trusted_device_request = true;
+    assert!(s.recording_allowed());
+    assert_eq!(s.script_input_owner(), None);
+    s.trusted_device_request = false;
+    assert_eq!(s.script_input_owner(), None);
+    s.allow_audio_input(true);
+    assert_eq!(s.script_input_owner(), Some(7));
+    assert!(!s.recording_allowed());
+    s.allow_audio_recording(true);
+    assert!(s.recording_allowed());
+    s.connection = Some(8);
+    assert_eq!(s.script_input_owner(), None);
+}
+
+#[test]
 fn take_actions_require_explicit_grants_an_armed_connection_and_no_preview() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("project.velto");

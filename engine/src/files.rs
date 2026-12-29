@@ -114,6 +114,7 @@ impl Session {
         self.state = Status {
             devices: crate::model::devices::DeviceStatus {
                 input_allowed: self.state.devices.input_allowed,
+                recording_allowed: self.state.devices.recording_allowed,
                 settings: self.settings.audio().cloned().unwrap_or_default(),
                 ..Default::default()
             },

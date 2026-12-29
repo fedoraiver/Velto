@@ -246,8 +246,8 @@ impl Window {
 }
 
 impl Keyboard {
-    pub fn connect(&mut self, port: u16) {
-        self.sender.output = Some(Output::start(port));
+    pub fn connect(&mut self, port: u16, private: bool) {
+        self.sender.output = Some(Output::start(port, private));
     }
     pub fn error(&self) -> Option<&String> {
         self.sender.output.as_ref()?.error.as_ref()

@@ -118,6 +118,8 @@ pub struct Session {
     recordings: recording::Recordings,
     connection: Option<u64>,
     trusted_plugin_request: bool,
+    desktop_connection: Option<u64>,
+    trusted_device_request: bool,
     undo: Vec<String>,
     redo: Vec<String>,
 }
@@ -165,6 +167,8 @@ impl Session {
             recordings: Default::default(),
             connection: None,
             trusted_plugin_request: false,
+            desktop_connection: None,
+            trusted_device_request: false,
             undo: vec![],
             redo: vec![],
         };
@@ -418,6 +422,18 @@ impl Session {
         Ok(())
     }
     #[cfg(test)]
+    fn socket_reply(
+        &mut self,
+        connection: u64,
+        source: &'static str,
+        nonce: Option<u128>,
+        request: Value,
+    ) -> Value {
+        let command = serde_json::from_value(request).unwrap();
+        serde_json::from_str(&self.dispatch_socket(connection, command, source, nonce)).unwrap()
+    }
+
+    #[cfg(test)]
     fn dispatch(&mut self, command: Command) -> String {
         self.dispatch_from(0, command, "client")
     }
@@ -472,10 +488,46 @@ impl Session {
         // Never lend the desktop's identity to nested actions, transactions,
         // adapter requests or later work dispatched on the control thread.
         self.trusted_plugin_request = self.desktop_plugin_request(&command, source, challenge);
-        let result = self.run_command(command, source);
+        let desktop = source == "gui" && challenge.is_some_and(|nonce| self.desktop_matches(nonce));
+        let keyboard =
+            source == "client" && challenge.is_some_and(|nonce| self.desktop_midi_matches(nonce));
+        if desktop {
+            self.desktop_connection = Some(connection);
+        }
+        self.trusted_device_request = match &command {
+            Command::MidiInput(_) | Command::MidiRecording(_) => desktop || keyboard,
+            Command::Get {}
+            | Command::Sync { .. }
+            | Command::ListMidiPorts {}
+            | Command::ConnectMidiPort { .. }
+            | Command::DisconnectMidiPort { .. }
+            | Command::ReadMidiEvents { .. }
+            | Command::SetAudioInput { .. }
+            | Command::AudioRecording(_) => desktop,
+            _ => false,
+        };
+        let keyboard_probe =
+            source == "client" && challenge.is_some() && matches!(command, Command::Status {});
+        let mut result = self.run_command(command, source);
         self.trusted_plugin_request = false;
+        self.trusted_device_request = false;
         self.state.devices.owns_input = false;
         self.connection = None;
+        if let Ok(reply) = &mut result {
+            if keyboard_probe {
+                reply["desktop_midi"] = json!(keyboard);
+            }
+            if desktop {
+                // Project writes can also return a status. Only modify the
+                // outgoing snapshot, never the grants seen by automation.
+                for path in ["/status/devices", "/transport/devices"] {
+                    if let Some(Value::Object(devices)) = reply.pointer_mut(path) {
+                        devices.insert("input_allowed".into(), json!(true));
+                        devices.insert("recording_allowed".into(), json!(true));
+                    }
+                }
+            }
+        }
         match result {
             Ok(result) => json!({"ok":true,"result":result}),
             Err((code, error)) => {
@@ -786,12 +838,14 @@ impl Session {
             MidiRecording(request) => return self.midi_recording(request),
             ListMidiPorts {} => {
                 self.refresh_midi_ports();
-                return Ok(json!(self.ports.status()));
+                return Ok(json!(self.ports.status(self.trusted_device_request)));
             }
             ConnectMidiPort { port, targets } => return self.connect_midi_port(port, targets),
             DisconnectMidiPort { port } => return self.disconnect_midi_port(&port),
             ReadMidiEvents { since, limit } => {
-                return self.ports.events(since, limit.unwrap_or(128));
+                return self
+                    .ports
+                    .events(since, limit.unwrap_or(128), self.trusted_device_request);
             }
             ListPlugins {} => {
                 return Ok(if self.trusted_desktop() {
@@ -956,7 +1010,7 @@ impl Session {
                     )?;
                 }
                 result["cursor"] = json!(self.automation.cursor);
-                result["midi_ports"] = json!(self.ports.status());
+                result["midi_ports"] = json!(self.ports.status(self.trusted_device_request));
                 result["media_generation"] = json!(self.media.generation());
                 result["revision"] = json!(current);
                 result["status"] = json!(self.state);
