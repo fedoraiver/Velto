@@ -33,10 +33,26 @@ pub struct MidiPort {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct MidiPorts {
     pub enabled: bool,
+    /// Direct access from the verified desktop, independent of shared port IDs.
+    #[serde(default)]
+    pub desktop: bool,
+    /// The desktop may request automatic connection. The engine rechecks ownership.
+    #[serde(default)]
+    pub auto_connect: bool,
+    /// Local input preferences, visible only to the verified desktop.
+    #[serde(default)]
+    pub remembered: Vec<RememberedInput>,
     pub os_virtual_ports: bool,
     pub create_virtual_port: bool,
     pub ports: Vec<MidiPort>,
     pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct RememberedInput {
+    pub name: String,
+    pub targets: Vec<String>,
+    pub reconnect: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

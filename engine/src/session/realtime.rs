@@ -17,12 +17,15 @@ mod system {
         ptr,
     };
     use windows_sys::Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
+        Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError},
         Security::{
             GetLengthSid, GetTokenInformation, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER,
             TokenUser,
         },
-        System::Threading::{CreateMutexW, GetCurrentProcess, OpenProcessToken},
+        System::Threading::{
+            CreateMutexW, GetCurrentProcess, OpenMutexW, OpenProcessToken,
+            SYNCHRONIZATION_SYNCHRONIZE,
+        },
     };
 
     pub(super) type Lease = OwnedHandle;
@@ -66,7 +69,7 @@ mod system {
         }
     }
 
-    pub(super) fn acquire() -> Outcome<Lease> {
+    fn lease_name() -> Outcome<Vec<u16>> {
         let name = name().map_err(super::super::io_error)?;
         // Unit tests share only their own thread's namespace, never a live engine's.
         #[cfg(test)]
@@ -75,7 +78,29 @@ mod system {
             std::process::id(),
             std::thread::current().id()
         );
-        let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
+        Ok(name.encode_utf16().chain([0]).collect())
+    }
+
+    // A status read must never create the mutex, even briefly. Treat access
+    // failures as busy and let acquire arbitrate races with another engine.
+    pub(super) fn available() -> bool {
+        let Ok(wide) = lease_name() else {
+            return false;
+        };
+        // SAFETY: the name is terminated and a successful open returns an
+        // owned, non-inheritable handle. Never wait on or modify the mutex.
+        unsafe {
+            let raw = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide.as_ptr());
+            if raw.is_null() {
+                return GetLastError() == ERROR_FILE_NOT_FOUND;
+            }
+            drop(OwnedHandle::from_raw_handle(raw));
+            false
+        }
+    }
+
+    pub(super) fn acquire() -> Outcome<Lease> {
+        let wide = lease_name()?;
         // SAFETY: the name is terminated. Null attributes make this handle
         // non-inheritable. Creation, not recursive thread ownership, elects
         // the owner. The kernel closes the last handle even on process death.
@@ -99,6 +124,9 @@ mod system {
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 mod system {
     pub(super) struct Lease;
+    pub(super) fn available() -> bool {
+        true
+    }
     pub(super) fn acquire() -> super::Outcome<Lease> {
         Ok(Lease)
     }
@@ -121,6 +149,11 @@ pub(super) struct Realtime {
 }
 
 impl Realtime {
+    pub(super) fn can_auto_connect(&self) -> bool {
+        matches!(self.mode, Mode::Foreground | Mode::Realtime)
+            && (self.lease.is_some() || system::available())
+    }
+
     pub(super) fn acquire(&mut self) -> Outcome<()> {
         if self.mode == Mode::Sleeping {
             return Err((

@@ -16,6 +16,7 @@ use backend::{Backend, Native};
 use output::Output;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    rc::Rc,
     sync::mpsc::{Receiver, TryRecvError},
     time::{Duration, Instant},
 };
@@ -38,6 +39,8 @@ struct Input {
     number: u64,
     shared_number: Option<u64>,
     targets: Vec<String>,
+    selection: Option<String>,
+    queued_selections: VecDeque<Option<Rc<str>>>,
     close: Option<Box<dyn FnOnce()>>,
 }
 
@@ -48,6 +51,45 @@ impl Drop for Input {
 }
 
 impl Input {
+    fn active(&self) -> bool {
+        !self.stream.disconnected() && !self.stream.overflowed()
+    }
+
+    fn sync_selection(&mut self, track: &Option<String>) {
+        if self.selection == *track || !self.targets.iter().any(|id| id == "selected_track") {
+            return;
+        }
+        // Only the control thread consumes packets. Pin the unmarked prefix
+        // already in the ring, leaving earlier selection boundaries intact.
+        let pending = self.stream.pending();
+        if pending > self.queued_selections.len() {
+            self.queued_selections
+                .resize(pending, self.selection.as_deref().map(Rc::from));
+        }
+        self.selection.clone_from(track);
+    }
+
+    fn message(&mut self, event: &MidiPortEvent) -> Outcome<Option<MidiInput>> {
+        let queued = self.queued_selections.pop_front();
+        if self.targets.is_empty() {
+            return Ok(None);
+        }
+        let mut message = events::message(event, &self.targets);
+        // Releases never consult a selection. They match the original hold
+        // by input, channel and trigger even when that track is no longer selected.
+        if let Some(selection) = queued
+            && let Some(targets) = &mut message.targets
+            && let Some(target) = targets
+                .iter_mut()
+                .find(|id| id.as_str() == "selected_track")
+        {
+            *target = selection
+                .ok_or_else(|| invalid("No selected track."))?
+                .to_string();
+        }
+        Ok(Some(message))
+    }
+
     fn visible_number(&self, desktop: bool) -> Option<u64> {
         if desktop {
             Some(self.number)
@@ -87,6 +129,7 @@ pub(super) struct Ports {
     available: Vec<MidiPort>,
     inputs: BTreeMap<String, Input>,
     outputs: BTreeMap<String, Output>,
+    scan_error: Option<String>,
     error: Option<String>,
     shared_error: Option<String>,
     last_scan: Instant,
@@ -103,6 +146,7 @@ impl Default for Ports {
             available: vec![],
             inputs: Default::default(),
             outputs: Default::default(),
+            scan_error: None,
             error: None,
             shared_error: None,
             last_scan: Instant::now(),
@@ -122,7 +166,7 @@ impl Ports {
         self.approved(id, desktop)?;
         self.inputs
             .get(id)
-            .filter(|i| !i.stream.disconnected() && !i.stream.overflowed())
+            .filter(|i| i.active())
             .and_then(|i| Some((i.number, i.visible_number(desktop)?)))
             .ok_or_else(|| invalid("Expected a connected MIDI input."))
     }
@@ -146,6 +190,9 @@ impl Ports {
     }
 
     fn error(&self, desktop: bool) -> Option<String> {
+        if (desktop || !self.allowed.is_empty()) && self.scan_error.is_some() {
+            return self.scan_error.clone();
+        }
         if desktop {
             self.error.clone()
         } else {
@@ -174,6 +221,9 @@ impl Ports {
         }
         MidiPorts {
             enabled: desktop || !self.allowed.is_empty(),
+            desktop,
+            auto_connect: false,
+            remembered: vec![],
             os_virtual_ports: true,
             create_virtual_port: false,
             ports,
@@ -284,6 +334,18 @@ impl Ports {
 }
 
 impl Session {
+    pub(super) fn midi_port_status(&self) -> MidiPorts {
+        let mut status = self.ports.status(self.trusted_device_request);
+        status.auto_connect = status.desktop && self.realtime.can_auto_connect();
+        status
+    }
+
+    pub(super) fn sync_midi_selection(&mut self) {
+        for input in self.ports.inputs.values_mut() {
+            input.sync_selection(&self.state.track);
+        }
+    }
+
     /// Replacing another preference may preserve a private action verbatim.
     /// Creating or retargeting a mapping must respect the caller's catalog.
     pub(super) fn check_controller_actions(&self, desktop: &Value) -> Outcome<()> {
@@ -366,12 +428,12 @@ impl Session {
     fn update_ports(&mut self, scan: backend::Scan) {
         self.ports.last_scan = Instant::now();
         let available = match scan {
-            Ok(list) => list,
+            Ok(list) => {
+                self.ports.scan_error = None;
+                list
+            }
             Err(error) => {
-                if !self.ports.allowed.is_empty() {
-                    self.ports.shared_error = Some(error.clone());
-                }
-                self.ports.error = Some(error);
+                self.ports.scan_error = Some(error);
                 vec![]
             }
         };
@@ -399,9 +461,35 @@ impl Session {
         &mut self,
         id: String,
         targets: Option<Vec<String>>,
+        automatic: bool,
     ) -> Outcome<Value> {
         let desktop = self.trusted_device_request;
         self.ports.approved(&id, desktop)?;
+        if automatic {
+            if !desktop || !id.starts_with("midi:in:") {
+                return Err((
+                    "denied",
+                    "Only the verified desktop can restore MIDI inputs.".into(),
+                ));
+            }
+            if !self.realtime.can_auto_connect() {
+                return Err((
+                    "busy",
+                    "Realtime devices are unavailable for automatic connection.".into(),
+                ));
+            }
+            // A delayed restore must never replace an explicit route or
+            // start a new stream on a port that has already reconnected.
+            if let Some(input) = self.ports.inputs.get(&id).filter(|input| input.active()) {
+                if input.targets.as_slice() != targets.as_deref().unwrap_or_default() {
+                    return Err((
+                        "busy",
+                        "The MIDI input already has a different route.".into(),
+                    ));
+                }
+                return Ok(json!(self.midi_port_status()));
+            }
+        }
         self.ports.error = None;
         if self.ports.allowed.contains(&id) {
             self.ports.shared_error = None;
@@ -419,6 +507,22 @@ impl Session {
                         .unwrap_or_else(|| "MIDI port unavailable.".into()),
                 )
             })?;
+        // A second device with the same name may have appeared since the
+        // desktop chose its candidate. Explicit connections still use the ID.
+        if automatic
+            && (port.direction != Direction::Input
+                || self
+                    .ports
+                    .available
+                    .iter()
+                    .filter(|p| p.direction == Direction::Input && p.name == port.name)
+                    .count()
+                    != 1)
+        {
+            return Err(invalid(
+                "Automatic connection requires a unique MIDI input name.",
+            ));
+        }
         if !self.ports.inputs.contains_key(&id)
             && !self.ports.outputs.contains_key(&id)
             && self.ports.inputs.len() + self.ports.outputs.len() >= MAX_PORTS
@@ -442,14 +546,19 @@ impl Session {
                     if !valid_targets(&targets) {
                         return Err(invalid("Expected up to 64 distinct MIDI targets."));
                     }
+                    // A controller can be discovered before there is a track
+                    // to play. Always validate fixed destinations up front.
                     let mut check = targets.clone();
+                    if self.state.track.is_none() {
+                        check.retain(|id| id != "selected_track");
+                    }
                     self.resolve_targets(&mut check, desktop)?;
                 }
                 if self
                     .ports
                     .inputs
                     .get(&id)
-                    .is_none_or(|input| input.targets != targets)
+                    .is_none_or(|input| !input.active() || input.targets != targets)
                 {
                     // Reopen on route changes so no earlier queued packets cross routes.
                     self.realtime.acquire()?;
@@ -468,20 +577,22 @@ impl Session {
                             number: self.ports.history.next_stream(),
                             shared_number,
                             targets,
+                            selection: self.state.track.clone(),
+                            queued_selections: VecDeque::new(),
                             close: Some(close),
                         },
                     );
                 }
             }
         }
-        Ok(json!(self.ports.status(desktop)))
+        Ok(json!(self.midi_port_status()))
     }
 
     pub(super) fn disconnect_midi_port(&mut self, id: &str) -> Outcome<Value> {
         self.ports.approved(id, self.trusted_device_request)?;
         self.close_input(id);
         self.ports.close_output(id);
-        Ok(json!(self.ports.status(self.trusted_device_request)))
+        Ok(json!(self.midi_port_status()))
     }
 
     pub(super) fn poll_midi_ports(&mut self) {
@@ -540,8 +651,7 @@ impl Session {
                 break;
             };
             self.recordings.port_input(&event, arrived);
-            let message =
-                (!input.targets.is_empty()).then(|| events::message(&event, &input.targets));
+            let message = input.message(&event);
             if let Some(stream) = input.shared_number {
                 self.ports.shared.push(MidiPortEvent {
                     stream,
@@ -552,8 +662,8 @@ impl Session {
             self.ports.history.push(event);
             // Routes were authorized at connect time. Closing a private
             // output removes it from every route before the next packet.
-            if let Some(message) = message
-                && let Err((_, error)) = self.route_midi(DRIVER, message, true)
+            if let Some(message) = message.transpose()
+                && let Err((_, error)) = message.and_then(|m| self.route_midi(DRIVER, m, true))
             {
                 self.ports.report_error(id, error);
             }
