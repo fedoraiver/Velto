@@ -1,24 +1,27 @@
 /midi-ports:
-  en: b8b494a23ba776b2
-  zh: b6a7cf7ddd5cc147
+  en: aa3e28499c9092ce
+  zh: f51af25b6f7a0d6b
 /midi-ports/connect-and-route:
-  en: 3f428264170b1713
-  zh: ff959daf7e490a6f
+  en: 551deaa4a47d4c03
+  zh: bd6b08a3283bc9cb
+/midi-ports/remember-and-reconnect-inputs:
+  en: 286c7997444f997a
+  zh: b0d91e4b706ed280
 /midi-ports/share-selected-ports-with-other-clients:
   en: ed5c1ca843781851
   zh: 6183760a94927cd0
 /midi-ports/shared-commands:
-  en: 712c53148329e775
-  zh: e526cd0cb3ffd513
+  en: f41c0434d64c8516
+  zh: 7421f54d462e2262
 /midi-ports/read-incoming-events:
   en: 309a056e0e6cc581
   zh: e5c63dff14803fc7
 /midi-ports/learn-a-controller:
-  en: 1c79d29106369933
-  zh: 68e040577a3ac3a8
+  en: b5a10fbfe556c400
+  zh: 94783f98e6095f57
 /midi-ports/learn-a-controller/use-the-same-mappings-from-a-client:
   en: 0123368d75963f24
   zh: a1fa0ca872e92911
 /midi-ports/release-and-recovery:
-  en: a62c5e7ecadb6547
-  zh: c2d42a700dc8dd43
+  en: 056a0f4c83c8057b
+  zh: 9910e614015cc8f0

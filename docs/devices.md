@@ -15,6 +15,8 @@ The engine opens output on demand for playback, live notes or monitoring. A miss
 
 ## Arm and monitor one track
 
+The verified desktop can automatically connect a [MIDI keyboard](midi-ports.md). Playing it can open audio output. Connecting or restoring a MIDI input never arms a microphone or starts a recording.
+
 When the engine launches and verifies the desktop, you can use its controls to arm, monitor and record input without startup flags. Starting Velto, opening a project or restoring a layout never opens the microphone. Scripts, action calls and other clients, including remote clients, do not inherit this access. These sharing switches apply only to ordinary sessions. Managed participants have no device access, even with track write permission. An open `.veltopack` cannot start an audio take. Collect a direct copy, open its `project.velto` and record there.
 
 1. Apply an input selection, choose **Input track** and click **Arm input**. The operating system may also require permission. Arming opens one input stream. No audio is recorded or written to media.
@@ -30,6 +32,8 @@ Changing the selected track does not move an armed input. Removing its track, sw
 3. Choose **Stop and save** to keep the frames received so far, or **Cancel** to discard them. Both leave input armed. **Disarm and discard** also closes the input. Saving creates a new stereo 32-bit float WAV beside the project, a media reference and a clip on the armed track. Overlapping clips stay intact. Undo removes both additions together and keeps the file. To use the recording in playback or export, [prepare the saved source](guide.md) from a directory approved at startup. Saving a take does not grant read permission.
 
 ## Grant access to other clients
+
+Audio permissions and [MIDI port sharing](midi-ports.md) are separate. Neither audio flag shares MIDI ports. Sharing a port with `-MidiPorts` or `--allow-midi ID` grants no microphone access and no control over the desktop's saved MIDI input preferences.
 
 Use these optional [launcher](../tools/Start-Velto.ps1) or engine flags only if you trust **all clients** connected to this engine. The grant lasts until the engine exits, even across project changes. Neither flag opens an input or starts a take.
 

@@ -2,16 +2,27 @@
 
 English | [中文](midi-ports.zh.md)
 
-Velto can route live input from a controller or a [keyboard layer](keyboard.md) to tracks, MIDI outputs, or both. The desktop launched and verified by the engine can connect ports and learn controls without startup flags. Velto starts with no ports connected, even when you have saved mappings.
+Velto can route live input from a controller or a [keyboard layer](keyboard.md) to tracks, MIDI outputs, or both. The desktop launched and verified by the engine discovers ports automatically and needs no startup flags to connect them or learn controls. Automatic connection pauses in background and sleeping sessions and while another project holds the real-time devices.
 
 ## Connect and route
 
-1. Open **Settings → MIDI ports** and click **Refresh** to find devices. Check the ID suffix if two names match. Before routing to an output, click **Connect** next to it.
-2. For an input, check tracks and connected outputs, then click **Connect**. Leave all boxes clear to monitor without forwarding. **Apply routes** releases the old input and opens a fresh stream. **Selected track** follows the selection on each press. Avoid selecting the same track twice.
-3. For computer keys, open **Settings → Input**, choose a layer and expand **Layer settings → Route to tracks and MIDI outputs**. Layer destinations are desktop preferences. Reconnect saved outputs each session.
-4. Click **Disconnect** before shutting down. Closing an input releases that source. Closing an output removes it from input routes. Reconnect and reselect it to resume. Switching projects closes all ports and clears input history. Connections, routes and incoming events leave project text, revision and undo history unchanged.
+With no saved inputs and no input connected, the desktop connects automatically only if it recognizes exactly one performance input by name, such as `KL Essential 61 mk3 MIDI` or `USB MIDI Keyboard`. Select a track and play. Each note goes to the track selected at key-down. Changing the selection leaves queued notes and their releases on the original track.
 
-Monitoring and output-only routes do not open audio. A note targeting an internal track can open the audio device. There is no arrangement playback to MIDI ports.
+1. Check **Settings → MIDI ports**. If needed, click **Refresh**. For notes, choose the keyboard's MIDI input. The same device may also list a control surface or DIN input. If input names match, use the ID suffix to connect manually each time.
+2. New inputs default to **Selected track**. Clear it to use a fixed track instead. You can check multiple tracks and outputs. Connect each output first and avoid targeting the same track twice. To monitor without forwarding, explicitly clear every destination, including **Selected track**. Click **Connect** or, for an open input, **Apply routes**. Changing routes releases the old input and opens a fresh stream.
+3. For computer keys, open **Settings → Input**, choose a layer and expand **Layer settings → Route to tracks and MIDI outputs**. Layer destinations are desktop preferences. Reconnect saved outputs each session.
+
+Monitoring and output-only routes do not open audio. A note targeting an internal track can open the audio device. There is no arrangement playback to MIDI ports. Connections, routes and incoming events leave project text, revision and undo history unchanged.
+
+## Remember and reconnect inputs
+
+After a successful connection or route change, the verified desktop saves the route in local settings if the input name is unique. **Reconnect automatically** is on by default for new entries. Once any entry exists, the desktop only reconnects saved inputs with this option enabled.
+
+After a restart or when you plug a device back in, the desktop looks for exactly one input with the saved name, even if its ID changed. It restores the full route, including a monitor-only choice. If a fixed track is missing or an output is disconnected, the input stays disconnected. Reconnect the output or edit the destinations and connect manually.
+
+Clear **Reconnect automatically** to keep the current connection and route without reopening the input later. **Disconnect** releases the input and turns off automatic reconnection while keeping the saved route. Connecting manually leaves that choice off until you check it again. If saving fails after a disconnect, the desktop still pauses reconnection for this session. Resolve the settings error and check the preference before restarting.
+
+Disconnecting an output removes it from live routes. Reconnect and reselect it to resume forwarding on an open input. Switching projects closes all ports and clears input history. Check the routes again when the desktop restores inputs in the new project.
 
 ## Share selected ports with other clients
 
@@ -42,10 +53,13 @@ Send each object separately over the [session API](guide.md). Replace the placeh
 {"op":"disconnect_midi_port","port":"<output-id>"}
 ```
 
-- `list_midi_ports` refreshes the ports available to this connection and returns `enabled`, virtual port capabilities, `ports` and `error`. Each port has `id`, `name`, `direction`, `connected` and `targets`. The same cached snapshot is in `get.midi_ports` and `sync.midi_ports`. An enabled connection may have no available devices.
-- For `connect_midi_port`, only inputs accept `targets`. Omit it or pass `[]` to monitor. Use up to 64 distinct track IDs, `selected_track` or connected output IDs. MIDI channels stay in the range 1–16 and pass through unchanged.
+- `list_midi_ports` refreshes the ports available to this connection. The snapshot includes virtual port capabilities, `ports` and `error`. Each port has `id`, `name`, `direction`, `connected` and `targets`. Read the cached snapshot in `get.midi_ports` or `sync.midi_ports`. Even with `enabled: true`, the list can be empty. Only direct requests from the verified desktop have `desktop: true` and can see saved inputs in `remembered` (`name`, `targets`, `reconnect`).
+- For a manual `connect_midi_port` request, only inputs accept `targets`. Omit it or pass `[]` to monitor. To follow the selection, pass `["selected_track"]` explicitly. You can connect before selecting a track. Select one before playing. Use up to 64 distinct track IDs, `selected_track` or connected output IDs. MIDI channels stay in the range 1–16 and pass through unchanged.
+- `connect_midi_port.automatic` defaults to `false`. Only the verified desktop can request `true` for an input when `auto_connect` is true. The engine rechecks the session mode (`foreground` or `realtime`) and device availability. It preserves an active stream with identical targets and returns `busy` for a different route or unavailable real-time devices. Opening an input automatically requires a unique name.
+- For an automatic connection, send `targets` explicitly. Use `["selected_track"]` for the sole recognized performance input on first use. For a saved input, match the enabled route exactly, including `[]` for monitoring. On `conflict`, refresh the inputs and check the current route.
+- Only the verified desktop can call `remember_midi_input`. Supply the ID of an available, uniquely named input in `port`, its current `targets` and a boolean `reconnect`. To enable reconnection while disconnected, supply the previously saved targets. Up to 128 input preferences can be saved. The command returns the updated port snapshot. A settings write failure returns `settings`. Calling `disconnect_midi_port` alone closes the port without changing this preference.
 - [Live messages](guide.md) and `midi.*` actions accept the same output IDs in `target` or `targets`. Hold and release on one persistent connection. Each press is limited to 64 pitch and destination combinations. Each output keeps up to 256 note and control entries.
-- `denied` means this request lacks access to the port. `invalid` covers malformed routes and disconnected outputs. `busy` indicates a capacity limit. The engine validates all destinations before sending. A driver failure can occur after delivery has begun. Check `midi_port` errors and the port snapshot. Messages already sent to hardware cannot be recalled.
+- `denied` means this request lacks permission. `invalid` covers malformed routes, disconnected outputs and ambiguous input names during automatic connection. Capacity limits can also return `busy`. The engine validates all destinations before sending. A driver failure can occur after delivery has begun. Check `midi_port` errors and the port snapshot. Messages already sent to hardware cannot be recalled.
 
 ## Read incoming events
 
@@ -59,10 +73,10 @@ Each event includes `sequence`, `port`, `stream`, `timestamp_us`, `channel`, `ac
 
 ## Learn a controller
 
-1. Connect an input in **Settings → MIDI ports**. Leave its targets empty for control only. Opening Settings pauses mappings. Normal input routes keep forwarding notes and controllers, including during learning.
+1. Check the connected input in **Settings → MIDI ports**. For control only, clear every destination and click **Apply routes** or **Connect**. Opening Settings pauses mappings. Normal input routes keep forwarding notes and controllers, including during learning.
 2. Click **Learn control**. Wait for the prompt and press a key or move a knob. Velto captures the first new Note On or CC on a connected input. Check the device, channel (1–16) and note (0–127) or CC (0–119).
 3. Choose an action and its arguments, or choose a **Track parameter** for a CC. Optionally select an active [keyboard layer](keyboard.md) and enter a [condition](studio.md). Click **Apply mapping** and close Settings.
-4. Return here to uncheck **Enabled**, **Edit** a target, **Relearn** the source while editing, or **Remove** the row. Canceling a draft leaves the saved mapping alone. Mappings survive restarts in local settings. Reconnect the device each session.
+4. Return here to uncheck **Enabled**, **Edit** a target, **Relearn** the source while editing, or **Remove** the row. Canceling a draft leaves the saved mapping alone. Mappings survive restarts in local settings and use the port ID. If the ID changes, relearn the source even if the input reconnects by name.
 
 **Action edges.** A note goes down at any positive velocity. A Note Off or zero-velocity Note On releases it. A CC goes down at or above its threshold (1–127, default 64) and releases below that value. Choose **Press** or **Release**. Repeated values on the same side do not retrigger. A release requires a matching eligible press. Each eligible mapping runs in list order. Use different layers or conditions to separate actions on one control. If one page would trigger more than 16 actions, Velto discards the batch and reports the overload.
 
@@ -97,4 +111,4 @@ For a CC action, set `target.threshold` and `target.edge` (`press` by default or
 
 A socket owns its presses by source, window and trigger. A device has a separate owner per input and channel. A release follows the original destinations. Shared output keys on the same channel are released after the last owner lifts. The last active control value is restored when possible. MIDI receivers share channel state, including sustain. Use different channels for independent controllers. Channel-mode CCs cannot be sent to outputs. Programs and arbitrary controllers have no universal reset value.
 
-When the verified desktop disconnects, the engine closes ports that were not shared at startup. The engine checks open ports about every two seconds. A missing port, failed send or overflow of the 256-message input queue closes the affected connection. Cleanup attempts individual releases. A disconnected receiver may still need a local reset. Refresh and reconnect explicitly. No device is reopened automatically.
+When the verified desktop disconnects, the engine closes ports that were not shared at startup. The engine checks open ports about every two seconds. A missing port, failed send or overflow of the 256-message input queue closes the affected connection. Cleanup attempts individual releases. A disconnected receiver may still need a local reset. With no open ports and automatic connection available, the desktop checks about every three seconds. If an input fails to reconnect, check the error and saved destinations, then click **Refresh** to retry.

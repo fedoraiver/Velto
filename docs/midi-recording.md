@@ -4,14 +4,14 @@ English | [中文](midi-recording.zh.md)
 
 ## Record from the desktop
 
-To record a controller, open **Settings → MIDI ports**, click **Refresh** and **Connect** the input first. The desktop launched and verified by the engine needs no startup flags. Connecting an input does not start a take. You can record the computer keyboard without a MIDI port.
+Check **Settings → MIDI ports** for your controller. The desktop launched and verified by the engine [discovers and reconnects inputs](midi-ports.md) without startup flags. If your input is still disconnected, check its ID and routes, then click **Connect**. Connecting an input never starts or resumes a take. You can record the computer keyboard without a MIDI port.
 
 1. Select a clip and open **Record MIDI** in the status bar. Check the track, clip and zero-based start beat. The start follows the playhead inside the selected clip. Otherwise it uses the clip start. This independent clock is the default.
-2. Arm one placement per track at that beat. For the internal [keyboard](guide.md), only messages routed to armed tracks are saved. Alternatively, pick one connected [MIDI input](midi-ports.md) to capture its messages before routing on every armed track. Connect with no routes for silent recording.
+2. Arm one placement per track at that beat. For the internal [keyboard](guide.md), only messages routed to armed tracks are saved. Alternatively, pick one connected MIDI input to capture its messages before routing on every armed track. Selecting a different track while playing leaves the recording destinations unchanged. For silent capture, clear all input destinations, including **Selected track**, and click **Apply routes** before starting.
 3. Set **Count-in (beats)** and optionally enable **Follow playback and loops** with the playhead inside every armed clip. Choose **Start and keep existing notes** or **Start and replace same-pitch overlaps**. In follow mode, start playback if stopped. Perform when the countdown ends. The engine records notes, chords, CC, pitch bend and channel pressure. Scheduled notes, program changes and keys already down at the start are excluded.
 4. **Stop and save** ends held notes and saves one transaction across all armed tracks. **Cancel** discards the take. Ordinary performance, empty takes and cancellation leave the file, revision and undo history unchanged.
 
-A focus loss sends a window panic that ends that window's held notes. Other windows on the same connection keep their own triggers. Disconnecting discards the open take. A project change invalidates it. Start again from a fresh snapshot.
+A focus loss sends a window panic that ends that window's held notes. Other windows on the same connection keep their own triggers. Losing the client connection discards the open take. A project change, loss of the recording input or a route change that reopens its stream invalidates the take. Even after automatic reconnection, cancel the invalid take, check the input and start again from a fresh snapshot.
 
 ## Choose the clock
 
