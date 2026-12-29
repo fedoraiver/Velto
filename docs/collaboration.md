@@ -42,7 +42,7 @@ Run `list_sessions` with `{}` in each client. Match the full path in `result.ses
 {"name":"list_participants","arguments":{"session_id":"SESSION"}}
 ```
 
-Check `session_id` and the canonical `project` path in each bind reply. Compare the returned IDs with `list_participants`. Its `client_id` identifies the caller and `participants` lists live connections, including the verified desktop.
+Check `session_id` and the canonical `project` path in each bind reply. Match both fields against the top level of the `list_participants` result and each row in `participants`. For packages, use the outer package path here too. The top-level `client_id` identifies the caller. Each row describes one live connection, including the verified desktop when connected.
 
 | Field | How to use it |
 | --- | --- |

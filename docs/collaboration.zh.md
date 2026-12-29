@@ -42,7 +42,7 @@
 {"name":"list_participants","arguments":{"session_id":"SESSION"}}
 ```
 
-核对两次绑定回复中的 `session_id` 和规范化的 `project` 路径，再用 `list_participants` 核对返回的 ID。顶层 `client_id` 标识调用方，`participants` 列出当前连接，包括已验证的桌面端。
+核对两次绑定回复中的 `session_id` 和规范化的 `project` 路径，确认这两个字段与 `list_participants` 结果顶层及 `participants` 各行中的值一致。对于工程包，这里也使用外层工程包路径。顶层 `client_id` 标识调用方。每行代表一条当前连接，已验证的桌面端连接后也会列在其中。
 
 | 字段 | 用法 |
 | --- | --- |
