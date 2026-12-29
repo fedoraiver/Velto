@@ -68,3 +68,6 @@
 - [065 · 启动迟到导致未登记的引擎仍占工程锁](065-late-engine-registration.zh.md)
 - [066 · 列出会话时报文件意外结束](066-empty-manager-pipe.zh.md)
 - [067 · 编辑前测试文件就已混用换行](067-mixed-fixture-endings.zh.md)
+- [068 · 管理命令已回包，调用方却超时](068-manager-stdio-inheritance.zh.md)
+- [069 · 清理临时工程包时报 Windows 错误 32](069-workspace-close-race.zh.md)
+- [070 · 后台工作期间，复用同一会话却判为不同](070-session-reuse-activity.zh.md)
