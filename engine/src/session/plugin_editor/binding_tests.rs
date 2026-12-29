@@ -2,11 +2,72 @@ use super::*;
 use crate::session::plugin_editor::Target;
 use std::fs;
 
+#[test]
+fn only_the_socket_identified_by_the_child_can_request_plugin_access() {
+    use serde_json::{Value, json};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty.velto");
+    fs::write(
+        &path,
+        "velto 1\ntitle \"Test\"\ntempo 120\nmeter 4/4\nbars 1\nfinish\n",
+    )
+    .unwrap();
+    let mut session = Session::open(path, dir.path().join("settings.json"));
+    let (tx, _requests) = mpsc::sync_channel(1);
+    let (replies, rx) = mpsc::sync_channel(1);
+    session.editors.desktop = Some(Desktop {
+        tx,
+        rx,
+        challenge: None,
+        pending: None,
+        active: None,
+    });
+    let discover = Command::DiscoverPlugins {};
+    assert!(!session.desktop_plugin_request(&discover, "gui", Some(1)));
+    replies.send(Ok(DesktopReply::Connected(1))).unwrap();
+    session.poll_editor_bindings();
+    assert!(session.desktop_plugin_request(&discover, "gui", Some(1)));
+    assert!(!session.desktop_plugin_request(&discover, "gui", None));
+    assert!(!session.desktop_plugin_request(&discover, "gui", Some(2)));
+    for label in ["client", "desktop", "cli", "mcp", "script"] {
+        assert!(!session.desktop_plugin_request(&discover, label, Some(1)));
+    }
+    let command = |request: Value| serde_json::from_value::<Command>(request).unwrap();
+    for request in [
+        json!({"op":"scan_plugin","id":"module","fingerprint":"test"}),
+        json!({"op":"control_plugin_host","action":"start","revision":1,"instance":"fx"}),
+        json!({"op":"control_plugin_editor","action":"open","revision":1,"instance":"fx","generation":1}),
+    ] {
+        assert!(session.desktop_plugin_request(&command(request), "gui", Some(1)));
+    }
+    for request in [
+        json!({"op":"execute_action","id":"velto.scan_plugin","origin":"gui"}),
+        json!({"op":"set_settings","desktop":{"plugins":{"trusted":true}}}),
+        json!({"op":"list_plugins"}),
+    ] {
+        assert!(!session.desktop_plugin_request(&command(request), "gui", Some(1)));
+    }
+    let scan = command(json!({"op":"scan_plugin","id":"unknown","fingerprint":"test"}));
+    let reply = session.dispatch_socket(1, scan, "gui", Some(1));
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply).unwrap()["code"],
+        "invalid"
+    );
+    assert!(!session.trusted_desktop());
+    replies.send(Ok(DesktopReply::Connected(2))).unwrap();
+    session.poll_editor_bindings();
+    assert!(!session.desktop_plugin_request(&discover, "gui", Some(1)));
+    assert!(session.desktop_plugin_request(&discover, "gui", Some(2)));
+    replies.send(Err(())).unwrap();
+    session.poll_editor_bindings();
+    assert!(!session.desktop_plugin_request(&discover, "gui", Some(2)));
+}
+
 struct Fixture {
     _dir: tempfile::TempDir,
     session: Session,
     requests: mpsc::Receiver<Query>,
-    replies: mpsc::SyncSender<Vec<Shortcut>>,
+    replies: mpsc::SyncSender<Result<DesktopReply, ()>>,
 }
 
 impl Fixture {
@@ -29,6 +90,7 @@ impl Fixture {
         session.editors.desktop = Some(Desktop {
             tx,
             rx,
+            challenge: None,
             pending: None,
             active: None,
         });
@@ -65,7 +127,9 @@ impl Fixture {
             })
             .into_iter()
             .collect();
-        self.replies.try_send(map).unwrap();
+        self.replies
+            .try_send(Ok(DesktopReply::Bindings(map)))
+            .unwrap();
         self.session.poll_editor_bindings();
     }
 

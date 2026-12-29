@@ -5,7 +5,7 @@ use crate::{
 };
 use egui::Context;
 use std::{io, sync::mpsc, thread};
-use velto_protocol::keyboard::editor::{self, History, Query, Shortcut};
+use velto_protocol::keyboard::editor::{self, DesktopReply, History, Query, Shortcut};
 
 #[cfg(test)]
 mod tests;
@@ -15,18 +15,27 @@ pub(crate) struct DesktopPipe {
     replies: mpsc::SyncSender<Vec<Shortcut>>,
 }
 
+pub(crate) fn identify(challenge: u128) {
+    // Hold stdout across the entire frame, including the length prefix. The
+    // editor worker may be returning a shortcut map during a reconnect.
+    let _ = editor::write(
+        &mut io::stdout().lock(),
+        &DesktopReply::Connected(challenge),
+    );
+}
+
 impl DesktopPipe {
     pub(crate) fn connect() -> Self {
         let (tx, requests) = mpsc::sync_channel(1);
         let (replies, rx) = mpsc::sync_channel(1);
         thread::spawn(move || {
-            let (mut input, mut output) = (io::stdin(), io::stdout());
+            let mut input = io::stdin();
             while let Ok(query) = editor::read(&mut input) {
                 if tx.send(query).is_err() {
                     break;
                 }
                 let Ok(map) = rx.recv() else { break };
-                if editor::write(&mut output, &map).is_err() {
+                if editor::write(&mut io::stdout().lock(), &DesktopReply::Bindings(map)).is_err() {
                     break;
                 }
             }

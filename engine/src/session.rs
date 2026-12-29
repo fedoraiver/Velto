@@ -117,6 +117,7 @@ pub struct Session {
     ports: midi_ports::Ports,
     recordings: recording::Recordings,
     connection: Option<u64>,
+    trusted_plugin_request: bool,
     undo: Vec<String>,
     redo: Vec<String>,
 }
@@ -163,6 +164,7 @@ impl Session {
             ports: Default::default(),
             recordings: Default::default(),
             connection: None,
+            trusted_plugin_request: false,
             undo: vec![],
             redo: vec![],
         };
@@ -419,11 +421,43 @@ impl Session {
     fn dispatch(&mut self, command: Command) -> String {
         self.dispatch_from(0, command, "client")
     }
+    #[cfg(test)]
     pub fn dispatch_from(
         &mut self,
         connection: u64,
         command: Command,
         source: &'static str,
+    ) -> String {
+        self.dispatch_socket(connection, command, source, None)
+    }
+
+    fn trusted_desktop(&self) -> bool {
+        self.trusted_plugin_request
+    }
+
+    fn desktop_plugin_request(
+        &self,
+        command: &Command,
+        source: &str,
+        challenge: Option<u128>,
+    ) -> bool {
+        source == "gui"
+            && matches!(
+                command,
+                Command::DiscoverPlugins {}
+                    | Command::ScanPlugin { .. }
+                    | Command::ControlPluginHost { .. }
+                    | Command::ControlPluginEditor { .. }
+            )
+            && challenge.is_some_and(|nonce| self.desktop_matches(nonce))
+    }
+
+    pub fn dispatch_socket(
+        &mut self,
+        connection: u64,
+        command: Command,
+        source: &'static str,
+        challenge: Option<u128>,
     ) -> String {
         self.poll_exports();
         self.refresh();
@@ -433,7 +467,11 @@ impl Session {
         // additionally check the original arm when their worker completes.
         self.connection = Some(connection);
         self.state.devices.owns_input = self.input_owner == Some(connection);
+        // Never lend the desktop's identity to nested actions, transactions,
+        // adapter requests or later work dispatched on the control thread.
+        self.trusted_plugin_request = self.desktop_plugin_request(&command, source, challenge);
         let result = self.run_command(command, source);
+        self.trusted_plugin_request = false;
         self.state.devices.owns_input = false;
         self.connection = None;
         match result {
@@ -781,11 +819,18 @@ impl Session {
                 return self.control_plugin_editor(revision, &instance, generation, action, client);
             }
             EditPluginDevice(edit) => return self.edit_plugin_device(edit, false),
-            DiscoverPlugins {} => return self.discovery.start(None, client, &self.settings),
-            ScanPlugin { id, fingerprint } => {
-                return self
-                    .discovery
-                    .start(Some((id, fingerprint)), client, &self.settings);
+            DiscoverPlugins {} | ScanPlugin { .. } => {
+                use crate::plugins::Requester;
+                let requester = if self.trusted_desktop() {
+                    Requester::Desktop
+                } else {
+                    Requester::Client(client)
+                };
+                let scan = match command {
+                    ScanPlugin { id, fingerprint } => Some((id, fingerprint)),
+                    _ => None,
+                };
+                return self.discovery.start(scan, requester, &self.settings);
             }
             ListAudioDevices {} => return self.list_audio_devices(),
             AudioRecording(request) => return self.audio_recording(request),

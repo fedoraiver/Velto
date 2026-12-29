@@ -126,11 +126,18 @@ fn install(module: &mut PluginModule, scan: Result<Scan, String>, source: Plugin
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Requester<'a> {
+    Desktop,
+    Client(&'a str),
+}
+
 #[derive(Default)]
 pub(crate) struct Manager {
     roots: Vec<Root>,
     catalog: PluginCatalog,
-    job: Option<JoinHandle<PluginCatalog>>,
+    default_folders_approved: bool,
+    job: Option<JoinHandle<(PluginCatalog, bool)>>,
 }
 
 impl Manager {
@@ -182,7 +189,10 @@ impl Manager {
     pub fn poll(&mut self) {
         if self.job.as_ref().is_some_and(|job| job.is_finished()) {
             match self.job.take().unwrap().join() {
-                Ok(catalog) => self.catalog = catalog,
+                Ok((catalog, approved_defaults)) => {
+                    self.default_folders_approved |= approved_defaults;
+                    self.catalog = catalog;
+                }
                 Err(_) => self.catalog.error = Some("Plug-in discovery worker failed".into()),
             }
         }
@@ -222,17 +232,44 @@ impl Manager {
     pub fn start(
         &mut self,
         request: Option<(String, String)>,
-        client: &str,
+        requester: Requester<'_>,
         settings: &SettingsStore,
     ) -> Result<Value, (&'static str, String)> {
-        self.start_with(request, client, settings, windows::confirm)
+        self.start_with(
+            request,
+            requester,
+            settings,
+            windows::default_roots,
+            windows::confirm,
+        )
+    }
+
+    fn needs_confirmation(
+        &self,
+        requester: Requester<'_>,
+        scan: bool,
+    ) -> Result<bool, (&'static str, String)> {
+        // The desktop authorizes only its own operation. A populated catalog
+        // cannot stand in for the separate session-wide default folder prompt.
+        if !scan && (!self.roots.is_empty() || self.default_folders_approved) {
+            return Ok(false);
+        }
+        match requester {
+            Requester::Desktop => Ok(false),
+            Requester::Client("gui" | "cli") => Ok(true),
+            Requester::Client(_) => Err((
+                "denied",
+                "Use the local plug-in manager to request permission".into(),
+            )),
+        }
     }
 
     fn start_with(
         &mut self,
         request: Option<(String, String)>,
-        client: &str,
+        requester: Requester<'_>,
         settings: &SettingsStore,
+        default_roots: impl FnOnce() -> Vec<Root> + Send + 'static,
         confirm: fn(Lang, Option<&PluginModule>) -> bool,
     ) -> Result<Value, (&'static str, String)> {
         if !cfg!(all(windows, target_arch = "x86_64")) {
@@ -244,14 +281,7 @@ impl Manager {
         if self.job.is_some() {
             return Err(("busy", "A plug-in discovery job is already running".into()));
         }
-        let consent = request.is_some() || (self.roots.is_empty() && !self.catalog.discovered);
-        // Client labels only suppress prompts. No label can stand in for local consent.
-        if consent && !matches!(client, "gui" | "cli") {
-            return Err((
-                "denied",
-                "Use the local plug-in manager to request permission".into(),
-            ));
-        }
+        let consent = self.needs_confirmation(requester, request.is_some())?;
         let target = if let Some((id, hash)) = request {
             let index = self
                 .catalog
@@ -281,6 +311,7 @@ impl Manager {
                 .name("plugin-discovery".into())
                 .spawn(move || {
                     catalog.error = None;
+                    let mut approved_defaults = false;
                     let selected = target.as_ref().map(|(index, _)| &catalog.modules[*index]);
                     if consent && !confirm(lang, selected) {
                         catalog.error = Some("Local permission was not granted".into());
@@ -309,13 +340,14 @@ impl Manager {
                         .err();
                     } else {
                         let roots = if roots.is_empty() {
-                            windows::default_roots()
+                            default_roots()
                         } else {
                             roots
                         };
                         catalog = discovery::discover(&roots, &cache);
+                        approved_defaults = consent && catalog.discovered;
                     }
-                    catalog
+                    (catalog, approved_defaults)
                 })
                 .map_err(|e| ("io", e.to_string()))?,
         );

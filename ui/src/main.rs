@@ -139,7 +139,7 @@ fn main() -> eframe::Result {
             Ok(Box::new(Application {
                 studio,
                 editor_bindings: private.then(plugins::editor_keys::DesktopPipe::connect),
-                remote: Remote::start(port),
+                remote: Remote::start_with_desktop(port, private),
                 last_save: Instant::now(),
             }))
         }),

@@ -37,6 +37,7 @@ use velto_protocol as model;
 enum Call {
     Request {
         connection: u64,
+        challenge: Option<u128>,
         source: &'static str,
         request: Box<api::Command>,
         response: mpsc::Sender<String>,
@@ -51,11 +52,13 @@ impl Call {
         match self {
             Call::Request {
                 connection,
+                challenge,
                 source,
                 request,
                 response,
             } => {
-                let _ = response.send(session.dispatch_from(connection, *request, source));
+                let _ =
+                    response.send(session.dispatch_socket(connection, *request, source, challenge));
             }
             Call::Disconnect(connection) => session.disconnect(connection),
             #[cfg(all(windows, target_arch = "x86_64"))]
@@ -83,7 +86,8 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>, id: u64) {
     let _ = stream.set_write_timeout(timeout);
     let _ = stream.set_nodelay(true);
     let mut source = "client";
-    let check = |req: &Request, response: Response| {
+    let mut challenge = None;
+    let check = |req: &Request, mut response: Response| {
         if req.uri().path() != ENDPOINT || req.headers().contains_key("origin") {
             let mut deny =
                 tungstenite::http::Response::new(Some("Local native clients only".into()));
@@ -97,6 +101,17 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>, id: u64) {
         {
             Some("cli") => "cli",
             Some("mcp") => "mcp",
+            Some("desktop") => {
+                // Never accept a challenge supplied by the peer. A label, a
+                // sync view and knowledge of this nonce confer no permissions.
+                let nonce = rand::random::<u128>();
+                response.headers_mut().insert(
+                    model::keyboard::editor::DESKTOP_CHALLENGE,
+                    format!("{nonce:032x}").parse().unwrap(),
+                );
+                challenge = Some(nonce);
+                "client"
+            }
             _ => "client",
         };
         Ok(response)
@@ -134,6 +149,7 @@ fn client(stream: TcpStream, tx: &mpsc::SyncSender<Call>, id: u64) {
                     if tx
                         .send(Call::Request {
                             connection: id,
+                            challenge,
                             request: Box::new(request),
                             source,
                             response,

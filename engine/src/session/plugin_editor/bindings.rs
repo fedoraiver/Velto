@@ -3,7 +3,7 @@
 use super::Session;
 use crate::{
     api::Command,
-    model::keyboard::editor::{self, History, Query, Shortcut},
+    model::keyboard::editor::{self, DesktopReply, History, Query, Shortcut},
     plugins::host::{Hosts, Key},
 };
 use std::{
@@ -36,12 +36,20 @@ struct Pending {
 
 pub(super) struct Desktop {
     tx: mpsc::SyncSender<Query>,
-    rx: mpsc::Receiver<Vec<Shortcut>>,
+    rx: mpsc::Receiver<Result<DesktopReply, ()>>,
+    challenge: Option<u128>,
     pending: Option<Pending>,
     active: Option<Active>,
 }
 
 impl Session {
+    pub(in crate::session) fn desktop_matches(&self, challenge: u128) -> bool {
+        self.editors
+            .desktop
+            .as_ref()
+            .is_some_and(|pipe| pipe.challenge == Some(challenge))
+    }
+
     #[cfg(all(windows, target_arch = "x86_64"))]
     pub(crate) fn reopen_desktop(
         &mut self,
@@ -82,9 +90,23 @@ impl Session {
         let mut output = child.stdout.take().unwrap();
         let (tx, requests) = mpsc::sync_channel(1);
         let (replies, rx) = mpsc::sync_channel(1);
+        let closed = replies.clone();
         // A broken binding pipe revokes grants, but the window may still be open.
         let process = Arc::new(());
         self.editors.desktop_process = Arc::downgrade(&process);
+        // A connection may arrive when no editor is open or while a map is
+        // outstanding. Keep reads independent of the query writer.
+        thread::Builder::new()
+            .name("desktop-replies".into())
+            .spawn(move || {
+                loop {
+                    let reply = editor::read(&mut output).map_err(|_| ());
+                    let failed = reply.is_err();
+                    if replies.send(reply).is_err() || failed {
+                        break;
+                    }
+                }
+            })?;
         thread::Builder::new()
             .name("desktop-bindings".into())
             .spawn(move || {
@@ -101,21 +123,17 @@ impl Session {
                     if editor::write(&mut input, &query).is_err() {
                         break;
                     }
-                    let Ok(map) = editor::read(&mut output) else {
-                        break;
-                    };
-                    if replies.send(map).is_err() {
-                        break;
-                    }
                 }
-                drop(replies);
                 drop(input);
+                // Either half of the inherited channel can revoke the grant.
+                let _ = closed.send(Err(()));
                 let _ = child.wait();
                 drop(process);
             })?;
         self.editors.desktop = Some(Desktop {
             tx,
             rx,
+            challenge: None,
             pending: None,
             active: None,
         });
@@ -212,9 +230,13 @@ impl Desktop {
             p.cancelled = true;
         }
         let map = match self.rx.try_recv() {
-            Ok(map) => Some(map),
+            Ok(Ok(DesktopReply::Bindings(map))) => Some(map),
+            Ok(Ok(DesktopReply::Connected(challenge))) => {
+                self.challenge = Some(challenge);
+                None
+            }
             Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => return Err(()),
+            Ok(Err(())) | Err(mpsc::TryRecvError::Disconnected) => return Err(()),
         };
         if let Some(map) = map {
             let p = self.pending.take().ok_or(())?;

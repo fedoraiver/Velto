@@ -1,4 +1,5 @@
 use super::*;
+use Requester::{Client, Desktop};
 use std::{
     fs,
     time::{Duration, Instant},
@@ -159,20 +160,149 @@ fn finish(m: &mut Manager) {
     }
 }
 
+#[test]
+fn desktop_discovery_and_scans_do_not_grant_access_to_other_clients() {
+    let mut manager = Manager::default();
+    for scan in [false, true] {
+        assert_eq!(manager.needs_confirmation(Desktop, scan), Ok(false));
+        for label in ["gui", "cli"] {
+            assert_eq!(manager.needs_confirmation(Client(label), scan), Ok(true));
+        }
+        for label in ["desktop", "client", "mcp", "script"] {
+            assert_eq!(
+                manager
+                    .needs_confirmation(Client(label), scan)
+                    .unwrap_err()
+                    .0,
+                "denied"
+            );
+        }
+    }
+    manager.catalog.discovered = true;
+    assert_eq!(manager.needs_confirmation(Client("gui"), false), Ok(true));
+    assert_eq!(
+        manager
+            .needs_confirmation(Client("mcp"), false)
+            .unwrap_err()
+            .0,
+        "denied"
+    );
+    manager.default_folders_approved = true;
+    assert_eq!(manager.needs_confirmation(Client("mcp"), false), Ok(false));
+    assert_eq!(manager.needs_confirmation(Client("cli"), true), Ok(true));
+    manager.default_folders_approved = false;
+    manager.set_roots(vec![(PathBuf::from("explicit"), PluginFormat::Clap)]);
+    assert_eq!(manager.needs_confirmation(Client("mcp"), false), Ok(false));
+    assert_eq!(
+        manager
+            .needs_confirmation(Client("mcp"), true)
+            .unwrap_err()
+            .0,
+        "denied"
+    );
+}
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
-fn only_local_confirmation_can_authorize_native_scans_even_after_cache_hits() {
+fn desktop_scan_skips_the_prompt_but_rechecks_a_replaced_module() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("modules");
+    let path = root.join("Mock.vst3");
+    stub(&path);
+    let settings = SettingsStore::open(dir.path().join("settings.json"));
+    let mut manager = Manager::default();
+    manager
+        .start_with(
+            None,
+            Desktop,
+            &settings,
+            move || vec![(root, PluginFormat::Vst3)],
+            |_, _| panic!("Unexpected prompt"),
+        )
+        .unwrap();
+    finish(&mut manager);
+    assert_eq!(
+        manager
+            .start_with(None, Client("mcp"), &settings, Vec::new, |_, _| false)
+            .unwrap_err()
+            .0,
+        "denied"
+    );
+    let module = &manager.catalog.modules[0];
+    let scan = Some((module.id.clone(), module.fingerprint.clone().unwrap()));
+    fs::remove_file(&path).unwrap();
+    manager
+        .start_with(scan, Desktop, &settings, Vec::new, |_, _| {
+            panic!("Unexpected prompt")
+        })
+        .unwrap();
+    finish(&mut manager);
+    let module = &manager.catalog.modules[0];
+    assert!(module.fingerprint.is_none());
+    assert!(module.error.as_deref().unwrap().contains("unavailable"));
+    assert!(!manager.default_folders_approved);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn only_explicit_local_approval_shares_default_folder_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = SettingsStore::open(dir.path().join("settings.json"));
+    let mut manager = Manager::default();
+    manager
+        .start_with(
+            None,
+            Client("gui"),
+            &settings,
+            || panic!("Denied search"),
+            |_, _| false,
+        )
+        .unwrap();
+    finish(&mut manager);
+    assert!(!manager.catalog.discovered);
+    assert_eq!(
+        manager.catalog.error.as_deref(),
+        Some("Local permission was not granted")
+    );
+    manager
+        .start_with(None, Client("cli"), &settings, Vec::new, |_, module| {
+            module.is_none()
+        })
+        .unwrap();
+    finish(&mut manager);
+    assert!(manager.default_folders_approved);
+    manager
+        .start_with(None, Client("mcp"), &settings, Vec::new, |_, _| {
+            panic!("Unexpected prompt")
+        })
+        .unwrap();
+    finish(&mut manager);
+    assert!(manager.catalog.discovered);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn client_labels_cannot_authorize_native_scans_even_after_cache_hits() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("modules");
     let settings = SettingsStore::open(dir.path().join("settings.json"));
     let mut m = Manager::default();
     for client in ["mcp", "script", "client"] {
-        assert_eq!(m.start(None, client, &settings).unwrap_err().0, "denied");
+        assert_eq!(
+            m.start(None, Client(client), &settings).unwrap_err().0,
+            "denied"
+        );
     }
     stub(&root.join("Mock.vst3"));
     m.set_roots(vec![(root, PluginFormat::Vst3)]);
-    assert_eq!(m.start(None, "cli", &settings).unwrap()["busy"], true);
-    assert_eq!(m.start(None, "cli", &settings).unwrap_err().0, "busy");
+    assert_eq!(
+        m.start(None, Client("cli"), &settings).unwrap()["busy"],
+        true
+    );
+    assert_eq!(
+        m.start(None, Client("cli"), &settings).unwrap_err().0,
+        "busy"
+    );
     finish(&mut m);
     let module = &mut m.catalog.modules[0];
     let hash = module.fingerprint.clone().unwrap();
@@ -185,16 +315,18 @@ fn only_local_confirmation_can_authorize_native_scans_even_after_cache_hits() {
         })
     })
     .unwrap();
-    m.start(None, "mcp", &settings).unwrap();
+    m.start(None, Client("mcp"), &settings).unwrap();
     finish(&mut m);
     assert_eq!(m.catalog.modules[0].source, PluginSource::Cache);
     for client in ["mcp", "script", "client"] {
         assert_eq!(
-            m.start(request.clone(), client, &settings).unwrap_err().0,
+            m.start(request.clone(), Client(client), &settings)
+                .unwrap_err()
+                .0,
             "denied"
         );
     }
-    m.start_with(request, "gui", &settings, |_, m| {
+    m.start_with(request, Client("gui"), &settings, Vec::new, |_, m| {
         assert!(m.is_some());
         false
     })
@@ -231,7 +363,7 @@ fn isolated_mock_factory_enumerates_processors_and_survives_crash_and_timeout() 
     let settings = SettingsStore::open(dir.path().join("settings.json"));
     let mut m = Manager::default();
     m.set_roots(vec![(root, PluginFormat::Vst3)]);
-    m.start(None, "cli", &settings).unwrap();
+    m.start(None, Client("cli"), &settings).unwrap();
     finish(&mut m);
     let module = |m: &Manager, name: &str| {
         m.catalog
@@ -249,8 +381,10 @@ fn isolated_mock_factory_enumerates_processors_and_survives_crash_and_timeout() 
         let index = module(&m, name);
         let item = &m.catalog.modules[index];
         let request = Some((item.id.clone(), item.fingerprint.clone().unwrap()));
-        m.start_with(request, "gui", &settings, |_, m| m.is_some())
-            .unwrap();
+        m.start_with(request, Client("gui"), &settings, Vec::new, |_, m| {
+            m.is_some()
+        })
+        .unwrap();
         finish(&mut m);
         let item = &m.catalog.modules[index];
         assert_eq!(item.source, PluginSource::Factory, "{item:?}");
@@ -264,7 +398,7 @@ fn isolated_mock_factory_enumerates_processors_and_survives_crash_and_timeout() 
             assert_eq!(item.classes[1].cid, "00112233445566778899AABBCCDDEEFD");
         }
     }
-    m.start(None, "cli", &settings).unwrap();
+    m.start(None, Client("cli"), &settings).unwrap();
     finish(&mut m);
     assert_eq!(
         m.catalog.modules[module(&m, "Volatile.vst3")].source,
@@ -283,6 +417,21 @@ fn command_schema_and_session_reject_trust_or_path_injection() {
         session::Session,
     };
     let catalog = api::describe();
+    for field in [
+        "origin",
+        "source",
+        "desktop",
+        "challenge",
+        "trusted_desktop",
+    ] {
+        for mut request in [
+            json!({"op":"discover_plugins"}),
+            json!({"op":"scan_plugin","id":"x","fingerprint":"x"}),
+        ] {
+            request[field] = json!("gui");
+            assert!(serde_json::from_value::<Command>(request).is_err());
+        }
+    }
     for op in ["discover_plugins", "list_plugins", "scan_plugin"] {
         let schema = catalog["tools"]
             .as_array()
@@ -445,11 +594,11 @@ fn isolated_clap_factory_preserves_ids_roots_and_native_grants() {
     let settings = SettingsStore::open(dir.path().join("settings.json"));
     let mut m = Manager::default();
     m.set_roots(vec![(root.clone(), PluginFormat::Vst3)]);
-    m.start(None, "mcp", &settings).unwrap();
+    m.start(None, Client("mcp"), &settings).unwrap();
     finish(&mut m);
     assert_eq!(m.catalog.modules.len(), 1);
     m.set_roots(vec![(root.clone(), PluginFormat::Clap)]);
-    m.start(None, "mcp", &settings).unwrap();
+    m.start(None, Client("mcp"), &settings).unwrap();
     finish(&mut m);
     assert_eq!(m.catalog.modules.len(), 1);
     let module = &m.catalog.modules[0];
@@ -459,12 +608,18 @@ fn isolated_clap_factory_preserves_ids_roots_and_native_grants() {
     let id = module.id.clone();
     let request = Some((id.clone(), hash.clone()));
     assert_eq!(
-        m.start(request.clone(), "mcp", &settings).unwrap_err().0,
+        m.start(request.clone(), Client("mcp"), &settings)
+            .unwrap_err()
+            .0,
         "denied"
     );
-    m.start_with(request.clone(), "cli", &settings, |_, m| {
-        m.unwrap().format == PluginFormat::Clap
-    })
+    m.start_with(
+        request.clone(),
+        Client("cli"),
+        &settings,
+        Vec::new,
+        |_, m| m.unwrap().format == PluginFormat::Clap,
+    )
     .unwrap();
     finish(&mut m);
     assert_eq!(m.catalog.modules[0].error, None);
@@ -473,7 +628,7 @@ fn isolated_clap_factory_preserves_ids_roots_and_native_grants() {
         (root.clone(), PluginFormat::Vst3),
         (root, PluginFormat::Clap),
     ]);
-    m.start(None, "mcp", &settings).unwrap();
+    m.start(None, Client("mcp"), &settings).unwrap();
     finish(&mut m);
     let view = m.list();
     let modules = view["modules"].as_array().unwrap();
@@ -500,7 +655,10 @@ fn isolated_clap_factory_preserves_ids_roots_and_native_grants() {
         m.processor_status(PluginFormat::Clap, "org.example.TEST", Some(&hash)),
         "missing"
     );
-    assert_eq!(m.start(request, "mcp", &settings).unwrap_err().0, "denied");
+    assert_eq!(
+        m.start(request, Client("mcp"), &settings).unwrap_err().0,
+        "denied"
+    );
 }
 
 #[test]

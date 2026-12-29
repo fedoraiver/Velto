@@ -1,4 +1,4 @@
-//! Window-local controls. Only the engine can ask for native scan permission.
+//! Window-local controls. The engine verifies the desktop and each scan target.
 mod devices;
 pub(crate) mod editor_keys;
 mod hosts;
@@ -79,12 +79,11 @@ impl Manager {
             }
             if busy {
                 ui.spinner();
-                ui.label(t("Waiting for approval or scan results"));
+                ui.label(t("Waiting for plug-in results"));
             }
         });
-        ui.weak(t(
-            "Discovery reads files only. Scanning a module runs its code after local confirmation.",
-        ));
+        ui.weak(t("Each search reads the user and system VST3 and CLAP folders and CLAP_PATH. Folders specified at launch replace these defaults."));
+        ui.weak(t("Connected clients can see results and file paths. Discovery only reads files. Scan runs the selected module in a separate process with your Windows privileges."));
         if let Some(error) = &self.catalog.error {
             ui.colored_label(ui.visuals().warn_fg_color, error);
         }
@@ -144,13 +143,14 @@ fn row(ui: &mut Ui, m: &PluginModule, busy: bool, zh: bool) -> bool {
         PluginSource::Cache => "Cached result",
     };
     let mut scan = false;
-    ui.push_id(&m.id, |ui| {
+    // A refresh between press and release must not authorize a replacement.
+    ui.push_id((&m.id, &m.fingerprint), |ui| {
         ui.horizontal_wrapped(|ui| {
             if m.fingerprint.is_some() {
                 let action = if matches!(m.source, PluginSource::Factory | PluginSource::Cache) {
-                    "Rescan…"
+                    "Rescan"
                 } else {
-                    "Scan…"
+                    "Scan"
                 };
                 scan = ui.add_enabled(!busy, Button::new(t(action))).clicked();
             }
@@ -229,7 +229,7 @@ mod tests {
             }}),
         );
         assert_eq!(
-            click(&ctx, &mut studio, 0, "Scan…"),
+            click(&ctx, &mut studio, 0, "Scan"),
             Some(json!({"op":"scan_plugin","id":"module","fingerprint":"digest"}))
         );
         assert_eq!(

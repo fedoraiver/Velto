@@ -111,6 +111,16 @@ impl Client {
     }
     /// Label requests for event attribution. This is not authentication.
     pub fn connect_as(port: u16, source: &'static str) -> Result<Self, String> {
+        Self::handshake(port, source).map(|(client, _)| client)
+    }
+
+    /// The challenge is public to this socket. Only a reply via the inherited
+    /// desktop pipe can associate the socket with the engine's child.
+    pub fn connect_desktop(port: u16) -> Result<(Self, Option<u128>), String> {
+        Self::handshake(port, "desktop")
+    }
+
+    fn handshake(port: u16, source: &'static str) -> Result<(Self, Option<u128>), String> {
         use tungstenite::client::IntoClientRequest;
         let addr = (Ipv4Addr::LOCALHOST, port);
         let s = TcpStream::connect_timeout(&addr.into(), Duration::from_secs(1))
@@ -125,9 +135,14 @@ impl Client {
             "velto-client",
             source.parse().map_err(|_| "Invalid client label")?,
         );
-        let (mut ws, _) = tungstenite::client(request, s).map_err(|e| e.to_string())?;
+        let (mut ws, response) = tungstenite::client(request, s).map_err(|e| e.to_string())?;
         ws.set_config(|cfg| cfg.max_frame_size = cfg.max_message_size);
-        Ok(Client(ws))
+        let challenge = response
+            .headers()
+            .get(keyboard::editor::DESKTOP_CHALLENGE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| u128::from_str_radix(value, 16).ok());
+        Ok((Client(ws), challenge))
     }
 
     pub fn request(&mut self, request: Value) -> Result<Value, String> {

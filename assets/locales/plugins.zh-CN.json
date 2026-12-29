@@ -17,8 +17,6 @@
   "Double-click to choose an instrument or effect slot.": "双击选择乐器或效果器插槽。",
   "Place as instrument": "放置为乐器",
   "Append as effect": "追加为效果器",
-  "Waiting for approval or scan results": "正在等待确认或扫描结果",
-  "Discovery reads files only. Scanning a module runs its code after local confirmation.": "查找时只读取文件。扫描单个模块会在本机确认后运行其代码。",
   "Find name, path or class ID": "搜索名称、路径或类 ID",
   "processors": "个处理器",
   "Problems": "异常项",
@@ -27,8 +25,6 @@
   "Metadata": "元数据",
   "Factory": "工厂枚举",
   "Cached result": "缓存结果",
-  "Scan…": "扫描…",
-  "Rescan…": "重新扫描…",
   "Details": "详情",
   "Duplicate class": "重复的类",
   "Trust this plug-in for one scan? Its code will run with your Windows account privileges in a separate process. This is not a sandbox.": "是否信任此插件并允许扫描一次？插件代码会在独立进程中以你的 Windows 账户权限运行。此进程没有沙箱保护。",
@@ -130,5 +126,10 @@
   "Requires a running, approved plug-in host.": "需要已授权且正在运行的插件宿主。",
   "Waiting for local approval": "正在等待本机确认",
   "Focus editor": "聚焦编辑器",
-  "Close editor": "关闭编辑器"
+  "Close editor": "关闭编辑器",
+  "Waiting for plug-in results": "正在等待插件查找或扫描结果",
+  "Each search reads the user and system VST3 and CLAP folders and CLAP_PATH. Folders specified at launch replace these defaults.": "每次点击“查找插件”都会读取用户和系统的 VST3、CLAP 目录及 CLAP_PATH 指定的目录。若启动时指定了目录，则只查找指定目录。",
+  "Connected clients can see results and file paths. Discovery only reads files. Scan runs the selected module in a separate process with your Windows privileges.": "已连接的客户端可查看结果和文件路径。查找时只读取文件。点击“扫描”会在独立进程中以你的 Windows 账户权限运行所选模块的代码。",
+  "Scan": "扫描",
+  "Rescan": "重新扫描"
 }

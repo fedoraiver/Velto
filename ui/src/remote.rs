@@ -63,13 +63,17 @@ pub struct Remote {
 }
 
 impl Remote {
+    #[cfg(test)]
     pub fn start(port: u16) -> Self {
+        Self::start_with_desktop(port, false)
+    }
+    pub fn start_with_desktop(port: u16, private: bool) -> Self {
         let (tx, requests) = mpsc::sync_channel(16);
         let (events, rx) = mpsc::sync_channel(16);
         let views = Arc::new(Mutex::new(json!({"window":"main"})));
         let shared = views.clone();
         thread::spawn(move || {
-            while let Err(e) = connected(port, &requests, &events, &shared) {
+            while let Err(e) = connected(port, private, &requests, &events, &shared) {
                 if events.send(Event::Offline(e)).is_err() {
                     break;
                 }
@@ -158,11 +162,21 @@ impl Remote {
 
 fn connected(
     port: u16,
+    private: bool,
     requests: &Receiver<(Value, Destination)>,
     events: &SyncSender<Event>,
     views: &Mutex<Value>,
 ) -> Result<(), String> {
-    let mut client = Client::connect(port)?;
+    let mut client = if private {
+        let (client, challenge) = Client::connect_desktop(port)?;
+        if let Some(challenge) = challenge {
+            // A broken pipe leaves the normal local confirmation rules in force.
+            crate::plugins::editor_keys::identify(challenge);
+        }
+        client
+    } else {
+        Client::connect(port)?
+    };
     let mut revision = None;
     let mut manifest = client.request(json!({"op":"describe"}))?;
     let mut catalog = Some(std::mem::take(
