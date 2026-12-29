@@ -1,6 +1,7 @@
 use super::*;
 
 const CID: &str = "0123456789ABCDEF0123456789ABCDEF";
+const VST2_CID: &str = "1234ABCD";
 
 fn document(revision: u64, id: &str) -> Document {
     serde_json::from_value(json!({
@@ -163,6 +164,53 @@ fn start_once_then_open_the_exact_ready_generation_and_never_reopen_on_close() {
 }
 
 #[test]
+fn vst2_placement_starts_and_opens_the_pinned_instance_without_a_vst3_bridge() {
+    let mut q = Launches::default();
+    let old = document(41, "old");
+    let mut request = edit();
+    request["format"] = json!("vst2");
+    request["class_id"] = json!("1234abcd");
+    q.panel_request(Some(Panel::Inspector), Some(&request));
+    let ticket = q.track(&request, &Desktop::default()).unwrap();
+    q.edited(ticket, Some(&old), &success());
+
+    let mut doc = document(42, "fx");
+    doc.project.as_mut().unwrap().tracks[0].inserts[0].device = Some(
+        PluginDevice::new(
+            PluginFormat::Vst2,
+            "fx".into(),
+            VST2_CID,
+            Some(&"a".repeat(64)),
+            false,
+        )
+        .unwrap(),
+    );
+    q.snapshot(&doc);
+    let (ticket, cmd) = take(&mut q, &doc);
+    assert_eq!(cmd, json!({"op":"list_plugin_hosts"}));
+    let mut status = hosts(false);
+    status["result"]["formats"] = json!({"vst3":false,"vst2":true});
+    status["result"]["format_diagnostics"] = json!({"vst3":"Bridge missing"});
+    q.receive(ticket, "list_plugin_hosts", &status, false)
+        .unwrap();
+    let (ticket, cmd) = take(&mut q, &doc);
+    assert_eq!(
+        cmd,
+        json!({"op":"control_plugin_host","action":"start","isolated":true,"instance":"fx","revision":42})
+    );
+    status["result"]["hosts"] = json!([{"generation":9,"instances":[
+        {"instance":"fx","format":"vst2","class_id":VST2_CID,"fingerprint":"a".repeat(64),
+            "editor_supported":true,"editor_open":false}
+    ]}]);
+    q.receive(ticket, "control_plugin_host", &status, false)
+        .unwrap();
+    assert_eq!(
+        take(&mut q, &doc).1,
+        json!({"op":"control_plugin_editor","action":"open","instance":"fx","revision":42,"generation":9})
+    );
+}
+
+#[test]
 fn double_click_is_consumed_once_and_focuses_an_existing_editor_with_auto_start_off() {
     let ctx = Context::default();
     let mut studio = Studio::default();
@@ -311,14 +359,24 @@ fn old_preferences_default_on_and_explicit_opt_outs_and_empty_bindings_survive()
 
 #[test]
 fn explicit_open_rebuilds_a_cold_catalog_once_and_checks_the_pinned_class() {
-    for (class, hash, matches) in [(CID, "a", true), (CID, "b", false), ("other", "a", false)] {
+    check_cold_catalog(PluginFormat::Vst3, CID, "FEDCBA9876543210FEDCBA9876543210");
+    check_cold_catalog(PluginFormat::Vst2, VST2_CID, "1234ABCE");
+}
+
+fn check_cold_catalog(format: PluginFormat, cid: &str, other: &str) {
+    for (class, hash, matches) in [(cid, "a", true), (cid, "b", false), (other, "a", false)] {
         let mut q = Launches::default();
-        let doc = document(42, "fx");
+        let mut doc = document(42, "fx");
+        doc.project.as_mut().unwrap().tracks[0].inserts[0].device = Some(
+            PluginDevice::new(format, "fx".into(), cid, Some(&"a".repeat(64)), false).unwrap(),
+        );
         q.snapshot(&doc);
         assert!(q.next(&doc, Instant::now()).is_none());
         q.enqueue(&doc, 42, device(&doc, "fx").unwrap().clone(), true);
         let (inspect, _) = take(&mut q, &doc);
-        q.receive(inspect, "list_plugin_hosts", &hosts(false), false)
+        let mut status = hosts(false);
+        status["result"]["formats"][format.key()] = json!(true);
+        q.receive(inspect, "list_plugin_hosts", &status, false)
             .unwrap();
         for (operation, busy) in [
             ("list_plugins", false),
@@ -338,7 +396,7 @@ fn explicit_open_rebuilds_a_cold_catalog_once_and_checks_the_pinned_class() {
         let (ticket, cmd) = take(&mut q, &doc);
         assert_eq!(cmd, json!({"op":"list_plugins"}));
         let page = json!({"ok":true,"result":{"discovered":true,"busy":false,"modules":[
-            {"format":"vst3","fingerprint":hash.repeat(64),"classes":[{"cid":class}]}]}});
+            {"format":format.key(),"fingerprint":hash.repeat(64),"classes":[{"cid":class}]}]}});
         let result = q.receive(ticket, "list_plugins", &page, false);
         if matches {
             assert!(result.unwrap());

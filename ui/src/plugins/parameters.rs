@@ -15,6 +15,7 @@ use std::{
 use velto_protocol::{
     Document, Project,
     parameters::{Definition, ParameterValue, Provider},
+    plugins::PluginFormat,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -320,8 +321,13 @@ impl Editor {
                 .and_then(|s| s.split_once(':'))
             && p.plugin_devices().any(|(_, _, _, d)| {
                 d.instance_id == id
-                    && (d.format == velto_protocol::plugins::PluginFormat::Clap)
-                        == (binding.provider == Provider::Clap)
+                    && match d.format {
+                        PluginFormat::Clap => binding.provider == Provider::Clap,
+                        PluginFormat::Vst2 => binding.provider == Provider::Vst2,
+                        PluginFormat::Vst3 => {
+                            !matches!(binding.provider, Provider::Clap | Provider::Vst2)
+                        }
+                    }
                     && d.class_id == binding.class_id
             })
             && let Some(field) = self

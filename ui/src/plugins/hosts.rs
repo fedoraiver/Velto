@@ -130,12 +130,16 @@ impl Hosts {
     ) -> Option<Value> {
         let t = |key| tr(zh, key);
         let format = row["format"].as_str().unwrap_or("vst3");
-        let available = self
-            .available
-            .map(|any| self.formats[format].as_bool().unwrap_or(any));
+        let available = self.available.map(|any| {
+            self.formats[format]
+                .as_bool()
+                .unwrap_or(any && format != "vst2")
+        });
         let diagnostic = self.diagnostics[format].as_str().unwrap_or_else(|| {
             if format == "vst3" {
                 "VST3 host unavailable. Check the Windows x64 bridge."
+            } else if format == "vst2" {
+                "VST2 host unavailable."
             } else {
                 "Native plug-in hosting requires Windows x64."
             }
@@ -242,6 +246,12 @@ impl Hosts {
 
     pub(super) fn contains(&self, instance: &str) -> bool {
         self.groups.contains_key(instance)
+    }
+
+    pub(super) fn running(&self, instance: &str) -> bool {
+        self.groups
+            .get(instance)
+            .is_some_and(|group| group.failure.is_none())
     }
 
     pub(super) fn buses(&self, instance: &str) -> Option<(usize, usize)> {

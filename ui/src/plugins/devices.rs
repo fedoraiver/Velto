@@ -4,7 +4,11 @@ use super::{Manager, hosts::Hosts, parts, placement, tr};
 use egui::{Button, Label, RichText, Sense, Ui};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
-use velto_protocol::{Document, Project, Track, plugins::PluginRole, routing::MAX_INSERTS};
+use velto_protocol::{
+    Document, Project, Track,
+    plugins::{PluginFormat, PluginRole},
+    routing::MAX_INSERTS,
+};
 
 #[derive(Default)]
 pub(super) struct Devices {
@@ -16,7 +20,7 @@ pub(super) struct Devices {
     poll: bool,
     hosts: Hosts,
     class_id: String,
-    format: velto_protocol::plugins::PluginFormat,
+    format: PluginFormat,
 }
 
 impl Devices {
@@ -64,7 +68,7 @@ fn choose(
     track: &Track,
     replace: Option<&str>,
     class_id: &mut String,
-    format: &mut velto_protocol::plugins::PluginFormat,
+    format: &mut PluginFormat,
     zh: bool,
 ) -> Option<Value> {
     let t = |key| tr(zh, key);
@@ -142,15 +146,15 @@ fn choose(
         return placement::place(ui, doc, track, target, payload, zh);
     }
     ui.separator();
-    use velto_protocol::plugins::PluginFormat;
     ui.horizontal(|ui| {
         ui.selectable_value(format, PluginFormat::Vst3, "VST3");
+        ui.selectable_value(format, PluginFormat::Vst2, "VST2");
         ui.selectable_value(format, PluginFormat::Clap, "CLAP");
     });
-    let hint = if *format == PluginFormat::Clap {
-        "CLAP descriptor ID"
-    } else {
-        "Offline class ID (32 hex digits)"
+    let hint = match format {
+        PluginFormat::Vst3 => "Offline class ID (32 hex digits)",
+        PluginFormat::Vst2 => "VST2 class ID (8 hex digits, nonzero)",
+        PluginFormat::Clap => "CLAP descriptor ID",
     };
     ui.add(egui::TextEdit::singleline(class_id).hint_text(t(hint)));
     let valid = format.valid_id(class_id);
@@ -274,9 +278,9 @@ impl Manager {
             if doc.error.is_none()
                 && !current
                 && state.requested != Some(rev)
-                && project.plugin_devices().any(|(_, i, _, d)| {
-                    i == 0 && d.format == velto_protocol::plugins::PluginFormat::Vst3
-                })
+                && project
+                    .plugin_devices()
+                    .any(|(_, i, _, d)| i == 0 && d.format.supports_instrument_parts())
             {
                 state.requested = Some(rev);
                 state.summary = true;
@@ -384,10 +388,19 @@ impl Manager {
                 if let Some(cmd) = state.hosts.buttons(ui, row, id, rev, zh) {
                     request = Some(cmd);
                 }
-                if row["format"] == "clap" && page["editors"][id].is_null() { ui.weak(t("CLAP native editor unavailable")); } else if let Some(cmd) = super::native::buttons(ui, &page["editors"][id], id, rev, zh) {
+                let view = &page["editors"][id];
+                let plugin_format = row["format"].as_str().and_then(PluginFormat::from_key);
+                let no_editor = match plugin_format {
+                    Some(PluginFormat::Clap) => Some("CLAP native editor unavailable"),
+                    Some(PluginFormat::Vst2) if state.hosts.running(id) => Some("VST2 native editor unavailable"),
+                    _ => None,
+                };
+                if view.is_null() && let Some(label) = no_editor {
+                    ui.weak(t(label));
+                } else if let Some(cmd) = super::native::buttons(ui, view, id, rev, zh) {
                     request = Some(cmd);
                 }
-                if row["format"] == "vst3" && row["position"] == 0
+                if plugin_format.is_some_and(PluginFormat::supports_instrument_parts) && row["position"] == 0
                     && let Some(parts) = &state.parts
                     && let Some(cmd) = parts::editor(ui, parts, project, track, id, rev, zh)
                 {
@@ -680,6 +693,32 @@ mod tests {
     }
 
     #[test]
+    fn vst2_placeholder_rejects_zero_and_writes_only_the_offline_device() {
+        let ctx = Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let mut manager = placed(&ctx);
+        assert_eq!(click_label(&ctx, &mut manager, "Add plug-in"), None);
+        assert_eq!(click_label(&ctx, &mut manager, "VST2"), None);
+        let id = find(&ctx, &mut manager, "VST2 class ID (8 hex digits, nonzero)").unwrap();
+        assert!(frame(&ctx, &mut manager, pointer(id, true)).1.is_none());
+        assert!(frame(&ctx, &mut manager, pointer(id, false)).1.is_none());
+        assert!(
+            frame(&ctx, &mut manager, vec![Event::Text("00000000".into())])
+                .1
+                .is_none()
+        );
+        assert_eq!(click_label(&ctx, &mut manager, "Use placeholder"), None);
+        manager.devices.class_id = "1234abcd".into();
+        assert_eq!(
+            click_label(&ctx, &mut manager, "Use placeholder"),
+            Some(
+                json!({"op":"edit_plugin_device","action":"add","revision":42,
+                "track":"keys","format":"vst2","class_id":"1234abcd"})
+            )
+        );
+    }
+
+    #[test]
     fn inspector_device_title_uses_the_effective_editor_binding_without_editing() {
         let defaults = crate::Desktop::default();
         let mut rebound = defaults.clone();
@@ -749,17 +788,17 @@ mod tests {
 
     #[test]
     fn instrument_parts_summary_requests_metadata_once_and_hides_stale_results() {
+        parts_summary(PluginFormat::Vst3, "0123456789ABCDEF0123456789ABCDEF");
+        parts_summary(PluginFormat::Vst2, "1234ABCD");
+    }
+
+    fn parts_summary(format: PluginFormat, class_id: &str) {
         let ctx = Context::default();
         let mut manager = Manager::default();
         let mut doc = document();
         doc.project.as_mut().unwrap().tracks[0].inserts[0].device = Some(
-            velto_protocol::plugins::PluginDevice::vst3(
-                "fx".into(),
-                "0123456789ABCDEF0123456789ABCDEF",
-                None,
-                false,
-            )
-            .unwrap(),
+            velto_protocol::plugins::PluginDevice::new(format, "fx".into(), class_id, None, false)
+                .unwrap(),
         );
         let frame = |manager: &mut Manager, doc: &Document| {
             let (view, request) = frame_for(&ctx, manager, doc, 0, vec![], vec2(310., 640.));
@@ -791,6 +830,11 @@ mod tests {
 
     #[test]
     fn instrument_parts_template_edits_and_removal_require_explicit_apply() {
+        parts_template("vst3");
+        parts_template("vst2");
+    }
+
+    fn parts_template(format: &str) {
         let ctx = Context::default();
         ctx.global_style_mut(|style| style.animation_time = 0.);
         let mut manager = placed(&ctx);
@@ -804,7 +848,7 @@ mod tests {
             tracks.push(track);
         }
         let mut page = manager.devices.page.clone();
-        page["devices"][0]["format"] = "vst3".into();
+        page["devices"][0]["format"] = format.into();
         page["parts"] = json!([{"id":"part_42_1","name":"Other","instance":"other","track":"taken","output":1,"midi_channel":1}]);
         manager.receive("list_plugin_devices", &json!({"ok":true,"result":page}));
         let size = vec2(310., 1600.);
@@ -927,16 +971,26 @@ mod tests {
     }
 
     #[test]
-    fn clap_inspector_keeps_parameters_when_native_views_are_unavailable() {
+    fn inspector_keeps_parameters_when_clap_and_vst2_native_views_are_unavailable() {
+        for (format, notice) in [
+            ("clap", "CLAP native editor unavailable"),
+            ("vst2", "VST2 native editor unavailable"),
+        ] {
+            unsupported_native_view(format, notice);
+        }
+    }
+
+    fn unsupported_native_view(format: &str, notice: &str) {
         let ctx = Context::default();
         let mut manager = placed(&ctx);
-        manager.devices.page["devices"][0]["format"] = json!("clap");
+        manager.devices.page["devices"][0]["format"] = json!(format);
         let mut reply = status();
         reply["result"]["hosts"] = json!([{"generation":7,"track":"keys","instances":[{
-            "instance":"fx","format":"clap","editor_supported":false,"editor_open":false
+            "instance":"fx","format":format,"editor_supported":false,"editor_open":false
         }]}]);
         manager.receive("list_plugin_hosts", &reply);
         assert!(find(&ctx, &mut manager, "Parameters").is_some());
+        assert!(find(&ctx, &mut manager, notice).is_some());
         assert!(find(&ctx, &mut manager, "Open native editor…").is_none());
         reply["result"]["hosts"][0]["instances"][0]["editor_supported"] = json!(true);
         manager.receive("list_plugin_hosts", &reply);
@@ -949,13 +1003,19 @@ mod tests {
     }
 
     #[test]
-    fn inspector_saves_only_the_current_verified_vst3_instance() {
+    fn inspector_saves_only_the_current_verified_generation() {
+        verified_save("vst3", "notified_gestures");
+        verified_save("vst2", "explicit_capture");
+    }
+
+    fn verified_save(format: &str, history: &str) {
         let ctx = Context::default();
         let mut manager = placed(&ctx);
+        manager.devices.page["devices"][0]["format"] = json!(format);
         let mut reply = status();
         reply["result"]["hosts"] = json!([{"generation":7,"track":"keys",
-            "instances":[{"instance":"fx","format":"vst3","editor_open":false,
-                "state_history":"notified_gestures","can_save_state":false}]}]);
+            "instances":[{"instance":"fx","format":format,"editor_open":false,
+                "state_history":history,"can_save_state":false}]}]);
         manager.receive("list_plugin_hosts", &reply);
         let label = "Save plug-in state";
         assert!(find(&ctx, &mut manager, label).is_none());
@@ -1013,12 +1073,12 @@ mod tests {
     }
 
     #[test]
-    fn inspector_refreshes_bridge_diagnostics_without_starting_or_blocking_clap() {
+    fn inspector_refreshes_bridge_diagnostics_without_blocking_clap_or_vst2() {
         let ctx = Context::default();
         let mut manager = placed(&ctx);
         let mut reply = status();
         let reason = "Missing velto_vst3.dll. Install the matching VST3 bridge beside the engine.";
-        reply["result"]["formats"] = json!({"vst3":false,"clap":true});
+        reply["result"]["formats"] = json!({"vst3":false,"clap":true,"vst2":true});
         reply["result"]["format_diagnostics"] = json!({"vst3":reason,"clap":null});
         manager.devices.page["devices"][0]["format"] = json!("vst3");
         manager.receive("list_plugin_hosts", &reply);
@@ -1041,15 +1101,21 @@ mod tests {
             "start"
         );
 
-        manager.devices.page["devices"][0]["format"] = json!("clap");
         reply["result"]["formats"]["vst3"] = json!(false);
         reply["result"]["format_diagnostics"]["vst3"] = json!(reason);
+        for format in ["clap", "vst2"] {
+            manager.devices.page["devices"][0]["format"] = json!(format);
+            manager.receive("list_plugin_hosts", &reply);
+            assert!(find(&ctx, &mut manager, reason).is_none());
+            assert_eq!(
+                click_label(&ctx, &mut manager, "Start isolated…").unwrap()["isolated"],
+                true
+            );
+        }
+        reply["result"]["formats"]["vst2"] = Value::Null;
         manager.receive("list_plugin_hosts", &reply);
-        assert!(find(&ctx, &mut manager, reason).is_none());
-        assert_eq!(
-            click_label(&ctx, &mut manager, "Start isolated…").unwrap()["isolated"],
-            true
-        );
+        assert!(find(&ctx, &mut manager, "VST2 host unavailable.").is_some());
+        assert_eq!(click_label(&ctx, &mut manager, "Start isolated…"), None);
     }
 
     #[test]

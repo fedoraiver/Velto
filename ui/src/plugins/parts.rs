@@ -133,7 +133,7 @@ fn row(ui: &mut Ui, part: &mut Part, owner: &Track, targets: &[&Track], zh: bool
 fn fl_setup(ui: &mut Ui, zh: bool) {
     let t = |s| tr(zh, s);
     ui.collapsing(t("Manual FL Studio Multi setup"), |ui| {
-        ui.label(t("Use an approved VST3 wrapper with FL Studio Multi. Load each instrument manually in FL Studio and match its MIDI channel to the part."));
+        ui.label(t("Use FL Studio VSTi Multi x64 directly as VST2 or through an approved VST3 wrapper. Load each instrument in FL Studio and match its MIDI channel to the part."));
         ui.label(t("Route each instrument to a separate Mixer insert. Set its OUT to FL 1, FL 2, etc. to match OUT here. Avoid also sending it through the Master."));
         ui.weak(t("Mixer insert numbers are notes only. Velto does not configure FL Studio."));
     });

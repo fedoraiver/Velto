@@ -3,7 +3,7 @@ use egui::*;
 use serde_json::{Value, json};
 use velto_protocol::{
     Document, Project, Track,
-    plugins::PluginFormat,
+    plugins::{PluginDevice, PluginFormat},
     routing::{AUX_INPUT_BUSES, AUX_OUTPUT_BUSES, MAX_INSERT_FRAMES, MAX_INSERTS, MAX_SENDS, Tap},
 };
 
@@ -27,6 +27,20 @@ pub(super) fn destinations<'a>(p: &'a Project, source: &Track) -> Vec<&'a Track>
 }
 
 type Layout<'a> = &'a dyn Fn(&str) -> Option<(usize, usize)>;
+
+fn bus_counts(device: &PluginDevice, layout: Layout<'_>) -> (usize, usize) {
+    match device.format {
+        PluginFormat::Clap => (1, 1),
+        PluginFormat::Vst2 => {
+            let (inputs, outputs) =
+                layout(&device.instance_id).unwrap_or((1, 1 + AUX_OUTPUT_BUSES));
+            (inputs.min(1), outputs)
+        }
+        PluginFormat::Vst3 => {
+            layout(&device.instance_id).unwrap_or((1 + AUX_INPUT_BUSES, 1 + AUX_OUTPUT_BUSES))
+        }
+    }
+}
 
 fn target(
     ui: &mut Ui,
@@ -54,11 +68,7 @@ fn target(
             for t in tracks {
                 let choices = std::iter::once((t.id.clone(), name(t))).chain(
                     t.inserts.iter().flat_map(|slot| {
-                        let inputs = match &slot.device {
-                            None => 2,
-                            Some(d) if d.format == PluginFormat::Clap => 1,
-                            Some(d) => layout(&d.instance_id).map_or(1 + AUX_INPUT_BUSES, |v| v.0),
-                        };
+                        let inputs = slot.device.as_ref().map_or(2, |d| bus_counts(d, layout).0);
                         (1..inputs.min(1 + AUX_INPUT_BUSES)).map(move |bus| {
                             let mut id = format!("{}:{}", t.id, slot.id);
                             if bus > 1 {
@@ -98,10 +108,7 @@ fn source(ui: &mut Ui, track: &Track, current: &Tap, zh: bool, layout: Layout<'_
                 .iter()
                 .filter_map(|slot| {
                     let d = slot.device.as_ref()?;
-                    if d.format == PluginFormat::Clap {
-                        return None;
-                    }
-                    let n = layout(&d.instance_id).map_or(1 + AUX_OUTPUT_BUSES, |v| v.1);
+                    let (_, n) = bus_counts(d, layout);
                     Some(
                         (1..n.min(1 + AUX_OUTPUT_BUSES)).map(move |bus| Tap::Output {
                             insert: slot.id.clone(),
@@ -319,6 +326,16 @@ fn editor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vst2_routing_offers_output_sixteen_offline_and_caps_inputs_at_the_main_bus() {
+        let device =
+            PluginDevice::new(PluginFormat::Vst2, "fx".into(), "1234ABCD", None, false).unwrap();
+        assert_eq!(bus_counts(&device, &|_| None), (1, 16));
+        assert_eq!(bus_counts(&device, &|_| Some((0, 16))), (0, 16));
+        assert_eq!(bus_counts(&device, &|_| Some((1, 3))), (1, 3));
+        assert_eq!(bus_counts(&device, &|_| Some((4, 16))), (1, 16));
+    }
 
     #[test]
     fn inspector_uses_public_edits_and_excludes_upstream_targets() {

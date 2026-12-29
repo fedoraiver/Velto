@@ -143,14 +143,37 @@ fn search_filters_the_shared_catalog_and_labels_unknown_types() {
 
 #[test]
 fn drag_captures_processor_and_project_identity_on_drag_start() {
+    check_drag(
+        Browser::default(),
+        INSTRUMENT,
+        PluginFormat::Clap,
+        "org.fixture.organ",
+    );
+
     let mut browser = Browser::default();
-    let start = browser.locate(INSTRUMENT);
+    let module = &mut browser.catalog.modules[0];
+    module.format = PluginFormat::Vst2;
+    module.path = "Fixture.dll".into();
+    module.classes.truncate(1);
+    let class = &mut module.classes[0];
+    class.cid = "1234ABCD".into();
+    class.plugin_id = module.format.plugin_id(&class.cid);
+    check_drag(
+        browser,
+        "Fixture Organ · VST2",
+        PluginFormat::Vst2,
+        "1234ABCD",
+    );
+}
+
+fn check_drag(mut browser: Browser, label: &str, format: PluginFormat, class_id: &str) {
+    let start = browser.locate(label);
     let end = start + vec2(72., 25.);
     assert!(browser.frame(pointer(start, true)).1.is_none());
     assert!(browser.frame(vec![Event::PointerMoved(end)]).1.is_none());
     let payload = DragAndDrop::payload::<Payload>(&browser.ctx).unwrap();
-    assert_eq!(payload.format, PluginFormat::Clap);
-    assert_eq!(payload.class_id, "org.fixture.organ");
+    assert_eq!(payload.format, format);
+    assert_eq!(payload.class_id, class_id);
     assert_eq!(payload.fingerprint, "ab".repeat(32));
     assert_eq!(payload.revision, browser.doc.revision);
     assert_eq!(payload.project_id, browser.doc.project.as_ref().unwrap().id);

@@ -308,10 +308,11 @@ impl Launches {
         {
             return;
         }
-        let format = match request["format"].as_str() {
-            Some("vst3") | None => PluginFormat::Vst3,
-            Some("clap") => PluginFormat::Clap,
-            _ => return,
+        let Some(format) = request["format"]
+            .as_str()
+            .map_or(Some(PluginFormat::default()), PluginFormat::from_key)
+        else {
+            return;
         };
         if let Ok(added) = PluginDevice::new(
             format,

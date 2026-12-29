@@ -100,7 +100,7 @@ impl Manager {
         let mut request = None;
         let busy = self.catalog.busy;
         ui.horizontal_wrapped(|ui| {
-            ui.strong("VST3 + CLAP  /  Windows x64");
+            ui.strong("VST2 + VST3 + CLAP  /  Windows x64");
             if ui
                 .add_enabled(!busy, Button::new(t("Discover plug-ins")))
                 .clicked()
@@ -115,7 +115,7 @@ impl Manager {
                 ui.label(t("Waiting for plug-in results"));
             }
         });
-        ui.weak(t("Each search reads the user and system VST3 and CLAP folders and CLAP_PATH. Folders specified at launch replace these defaults."));
+        ui.weak(t("Discovery searches VST2, VST3, and CLAP paths. Folders specified at launch replace the defaults."));
         ui.weak(t("Connected clients can see results and file paths. Discovery only reads files. Scan runs the selected module in a separate process with your Windows privileges."));
         if let Some(error) = &self.catalog.error {
             ui.colored_label(ui.visuals().warn_fg_color, error);
