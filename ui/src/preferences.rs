@@ -588,7 +588,7 @@ impl Preferences {
                     MIDI_PORTS=>{
                         self.learn.draw(ui,d,extensions,project,&self.ports,zh);
                         ui.separator();
-                        request=self.ports.draw(ui,project,zh);
+                        self.ports.picker(ui,project,zh);
                     }
                     10=>{if let Some(doc)=document.filter(|_|connected){request=self.collaboration.show(ui,doc,zh);}}
                     11=>{if let Some(doc)=document{request=self.packages.show(ui,doc,zh);}}

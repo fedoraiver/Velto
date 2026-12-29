@@ -27,6 +27,7 @@ pub enum Event {
     },
     Automation(Value),
     MidiPorts(MidiPorts),
+    MidiPortReply(Value),
     MidiRead(Instant, Value),
     ProjectSession(Option<String>, Value),
     Snapshot(Instant, Option<Box<Document>>, Box<Status>, Option<u64>),
@@ -57,6 +58,7 @@ enum Destination {
     PluginParameters(Instant),
     PluginStatus(Option<u64>),
     MidiRead(Instant),
+    MidiPort,
     CurveTransfer(Instant),
 }
 
@@ -155,6 +157,9 @@ impl Remote {
         self.tx
             .try_send((request, Destination::MidiRead(at)))
             .is_ok()
+    }
+    pub fn midi_port(&self, request: Value) -> bool {
+        self.tx.try_send((request, Destination::MidiPort)).is_ok()
     }
     pub fn save_desktop(
         &self,
@@ -258,14 +263,6 @@ fn run_connection(
             meta["tasks"] = status["result"]["tasks"].take();
         }
         let result = &mut reply["result"];
-        let ports: MidiPorts =
-            serde_json::from_value(result["midi_ports"].take()).unwrap_or_default();
-        if last_ports.as_ref() != Some(&ports) {
-            last_ports = Some(ports.clone());
-            if events.send(Event::MidiPorts(ports)).is_err() {
-                return Ok(());
-            }
-        }
         let zh = result["settings"]["language"] == "zh";
         let error = result["settings_error"].as_str().map(str::to_string);
         let desktop = result["settings"]["desktop"].take();
@@ -311,6 +308,16 @@ fn run_connection(
                 return Ok(());
             }
         }
+        // Publish a changed settings version before a MIDI save releases the
+        // desktop writer, even if the UI drains events midway through sync.
+        let ports: MidiPorts =
+            serde_json::from_value(result["midi_ports"].take()).unwrap_or_default();
+        if last_ports.as_ref() != Some(&ports) {
+            last_ports = Some(ports.clone());
+            if events.send(Event::MidiPorts(ports)).is_err() {
+                return Ok(());
+            }
+        }
         let status: Box<Status> =
             serde_json::from_value(result["status"].take()).map_err(|e| e.to_string())?;
         let state = (
@@ -350,6 +357,11 @@ fn run_connection(
             Ok((request, destination)) => {
                 let op = request["op"].as_str().unwrap_or_default().to_owned();
                 let mut response = exchange(request)?;
+                // Report even an unchanged empty catalog after discovery. Only
+                // sync carries the current desktop and foreground permissions.
+                if matches!(&destination, Destination::MidiPort) {
+                    last_ports = None;
+                }
                 let event = match destination {
                     Destination::Desktop => {
                         // The newer snapshot may already have arrived while the
@@ -375,6 +387,7 @@ fn run_connection(
                     }
                     Destination::PluginStatus(ticket) => Event::PluginStatus(ticket, op, response),
                     Destination::MidiRead(at) => Event::MidiRead(at, response),
+                    Destination::MidiPort => Event::MidiPortReply(response),
                 };
                 if events.send(event).is_err() {
                     return Ok(());
@@ -408,6 +421,50 @@ mod tests {
 
     fn snapshot() -> Value {
         json!({"ok":true,"result":{"revision":7,"status":Status::default()}})
+    }
+
+    #[test]
+    fn midi_picker_reply_resyncs_an_unchanged_catalog_after_preferences() {
+        let (tx, requests) = mpsc::sync_channel(1);
+        tx.try_send((json!({"op":"list_midi_ports"}), Destination::MidiPort))
+            .unwrap();
+        drop(tx);
+        let (events, rx) = mpsc::sync_channel(16);
+        let mut refreshed = false;
+        run_connection(
+            |packet| match packet["op"].as_str().unwrap() {
+                "sync" => {
+                    let mut reply = snapshot();
+                    reply["result"]["settings_version"] =
+                        json!(if refreshed { "v2" } else { "v1" });
+                    Ok(reply)
+                }
+                "describe" => Ok(json!({"ok":true,"result":{"tools":[]}})),
+                "list_midi_ports" => {
+                    refreshed = true;
+                    Ok(json!({"ok":true,"result":MidiPorts::default()}))
+                }
+                op => panic!("Unexpected operation {op}"),
+            },
+            false,
+            &requests,
+            &events,
+            &Mutex::new(json!({})),
+        )
+        .unwrap();
+        let sequence = rx
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Preferences {
+                    settings_version, ..
+                } => Some(settings_version),
+                Event::MidiPorts(_) => Some("sync".into()),
+                Event::MidiPortReply(_) => Some("reply".into()),
+                Event::Response(..) => panic!("Picker reply reached the command palette"),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(sequence, ["v1", "sync", "reply", "v2", "sync"]);
     }
 
     #[test]

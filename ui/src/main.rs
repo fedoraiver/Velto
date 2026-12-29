@@ -225,6 +225,12 @@ impl eframe::App for Application {
             {
                 s.settings.plugins.scan_send_failed(ticket, error);
             }
+            s.settings.ports.poll(
+                Instant::now(),
+                s.doc.as_ref().and_then(|doc| doc.project.as_ref()),
+                s.in_flight.is_some(),
+                |cmd| self.remote.midi_port(cmd),
+            );
             if let Some(cmd) = s.settings.plugins.take_status_request(&s.palette.tools)
                 && let Err(error) = self.remote.plugin_status(cmd, None)
             {
@@ -326,6 +332,7 @@ impl Studio {
     }
     fn can_save(&self) -> bool {
         self.settings.error.is_none()
+            && !self.settings.ports.saving()
             && self.in_flight.is_none()
             && self.saved.as_ref().is_some_and(|d| *d != self.desktop)
     }
@@ -391,6 +398,7 @@ impl Studio {
                 }
                 Event::Automation(meta) => self.automation(meta),
                 Event::MidiPorts(ports) => self.settings.ports.update(ports),
+                Event::MidiPortReply(reply) => self.settings.ports.port_reply(reply),
                 Event::MidiRead(at, reply) => self.controller.receive(at, reply),
                 Event::Offline(msg) => {
                     if self.offline.is_none() || self.pending_title.is_some() {
