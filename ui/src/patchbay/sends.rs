@@ -1,7 +1,7 @@
 use super::*;
 use crate::panels;
 use serde_json::json;
-use velto_protocol::routing::{MAX_SENDS, SendRoute, Tap};
+use velto_protocol::routing::{MAX_SENDS, Tap};
 
 fn tap_label(zh: bool, tap: &Tap) -> String {
     match tap {

@@ -165,7 +165,7 @@ fn mixer_routing_footer_stays_pinned_and_scrolls_with_its_channel() {
     let frame = harness.scroll(pos2(140., 260.), vec2(-600., 0.));
     let resized = master(&frame).expect("Missing master output after horizontal scroll");
     assert!(resized.x < harness.size.x);
-    let scroll = harness.ctx.style().spacing.scroll;
+    let scroll = harness.ctx.global_style().spacing.scroll;
     let scrollbar_height = scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin;
     assert!((resized.y - initial.y - (40. - scrollbar_height)).abs() < 6.);
 }

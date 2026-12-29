@@ -250,7 +250,7 @@ impl Mixer<'_> {
 
 fn strip_ui(
     ui: &mut Ui,
-    id: impl std::hash::Hash,
+    id: impl std::hash::Hash + std::fmt::Debug,
     left: f32,
     top: f32,
     width: f32,
