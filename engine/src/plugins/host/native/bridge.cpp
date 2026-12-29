@@ -520,6 +520,9 @@ void bindings(void* ptr, uint64_t epoch, const Shortcut* map, uint32_t count) no
 }
 }
 
+// The launcher and engine inspect this export without loading the bridge.
+extern "C" __declspec(dllexport) void velto_vst3_abi_6() {}
+
 extern "C" __declspec(dllexport) const Api* velto_vst3_api() {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     static const Api api{6, sizeof(Api), sizeof(Block), sizeof(Status), create, parameter, inspect, editor,
