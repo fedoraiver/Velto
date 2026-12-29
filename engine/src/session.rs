@@ -502,6 +502,7 @@ impl Session {
             | Command::ConnectMidiPort { .. }
             | Command::DisconnectMidiPort { .. }
             | Command::ReadMidiEvents { .. }
+            | Command::ConfigureAudio { .. }
             | Command::SetAudioInput { .. }
             | Command::AudioRecording(_) => desktop,
             _ => false,

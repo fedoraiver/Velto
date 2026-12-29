@@ -32,8 +32,22 @@ impl Session {
         Ok(json!(list))
     }
 
+    fn check_input_access(&self) -> Outcome<()> {
+        if self.state.devices.input_allowed || self.trusted_device_request {
+            return Ok(());
+        }
+        Err((
+            "denied",
+            "Audio input requires the verified desktop or local startup approval.".into(),
+        ))
+    }
+
     pub(super) fn configure_audio(&mut self, settings: AudioSettings) -> Outcome<Value> {
         settings.validate().map_err(invalid)?;
+        // Applying any changed preference releases both streams, including a private input.
+        if self.capture.is_some() && settings != self.state.devices.settings {
+            self.check_input_access()?;
+        }
         // Resetting to the system defaults must also work on a disconnected host.
         if settings != AudioSettings::default() {
             let list = self.provider.list().map_err(|e| ("audio", e))?;
@@ -100,6 +114,7 @@ impl Session {
         let state = &mut self.state.devices;
         state.input = None;
         state.armed_track = None;
+        state.monitoring_shared = false;
         state.monitoring = false;
         state.monitor_drops = 0;
         state.monitor_misses = 0;
@@ -135,6 +150,9 @@ impl Session {
         monitor: Option<bool>,
         client: &str,
     ) -> Outcome<Value> {
+        if armed || self.capture.is_some() {
+            self.check_input_access()?;
+        }
         if !armed {
             if input.is_some() || track.is_some() || monitor == Some(true) {
                 return Err(invalid(
@@ -145,12 +163,6 @@ impl Session {
             self.state.devices.input_error = None;
         } else {
             let state = &self.state.devices;
-            if !state.input_allowed && !self.trusted_device_request {
-                return Err((
-                    "denied",
-                    "Audio input requires the verified desktop or local startup approval.".into(),
-                ));
-            }
             if input.is_none() || input != state.settings.input {
                 return Err(invalid("Supply the currently selected audio input ID."));
             }
@@ -169,11 +181,9 @@ impl Session {
                 ));
             }
             let opening = self.capture.is_none();
-            if !opening
-                && self.input_owner != self.connection
-                && (self.recording_allowed()
-                    || self.input_owner.is_some() && self.input_owner == self.desktop_connection)
-            {
+            // Sharing follows the startup grants, independent of the desktop's right to record.
+            let shared = state.input_allowed && !state.recording_allowed;
+            if !opening && !shared && self.input_owner != self.connection {
                 return Err(("busy", "Disarm the input before changing its owner.".into()));
             }
             let monitoring = monitor.unwrap_or(state.monitoring);
@@ -191,6 +201,7 @@ impl Session {
                 self.state.devices.recording_error = None;
             }
             self.state.devices.armed_track = Some(track);
+            self.state.devices.monitoring_shared = shared;
             self.state.devices.monitoring = monitoring;
             self.state.devices.input_error = None;
             self.poll_devices();

@@ -2,7 +2,10 @@
 use super::*;
 use crate::{
     audio::{Audio, capture::Capture, devices::Provider},
-    model::devices::{DeviceList, Endpoint, Format},
+    model::{
+        devices::{DeviceList, Endpoint, Format},
+        keyboard::editor::DesktopReply,
+    },
 };
 use std::{
     fs,
@@ -215,12 +218,119 @@ fn reopening_settings_and_layouts_never_authorizes_input() {
     assert_eq!(count.load(Relaxed), 0);
 }
 
+fn connect_desktop(s: &mut Session) -> std::sync::mpsc::SyncSender<Result<DesktopReply, ()>> {
+    let pipe = s.simulated_desktop();
+    pipe.send(Ok(DesktopReply::Connected(71))).unwrap();
+    s.poll_editor_bindings();
+    pipe
+}
+
+fn desktop(s: &mut Session, request: Value) -> Value {
+    s.socket_reply(7, "gui", Some(71), request)
+}
+
+#[test]
+fn input_only_monitoring_is_shared_in_both_directions_without_transferring_ownership() {
+    for opener in ["desktop", "cli", "script"] {
+        let (_dir, mut s, count) = fixture();
+        configure(&mut s);
+        let _pipe = connect_desktop(&mut s);
+        s.allow_audio_input(true);
+        s.audio = Some(Audio::input_only());
+        let cli = |s: &mut Session, cmd| s.socket_reply(8, "cli", None, cmd);
+        // A deferred script reaches the command handler without a live connection.
+        let script = |s: &mut Session, enabled| {
+            s.execute_from(serde_json::from_value(arm(enabled)).unwrap(), "gui")
+                .unwrap()
+        };
+        let desktop_first = opener == "desktop";
+        if desktop_first {
+            assert_eq!(desktop(&mut s, arm(false))["ok"], true);
+            assert_eq!(cli(&mut s, arm(true))["result"]["monitoring"], true);
+        } else {
+            if opener == "cli" {
+                assert_eq!(cli(&mut s, arm(false))["ok"], true);
+            } else {
+                assert_eq!(script(&mut s, false)["armed_track"], "keys");
+            }
+            assert_eq!(desktop(&mut s, arm(true))["result"]["monitoring"], true);
+        }
+        assert_eq!(script(&mut s, false)["monitoring"], false);
+        let status = desktop(&mut s, json!({"op":"status"}));
+        let devices = &status["result"]["status"]["devices"];
+        assert_eq!(devices["recording_allowed"], true);
+        assert_eq!(devices["monitoring_shared"], true);
+        assert_eq!(devices["owns_input"], desktop_first);
+        assert_eq!(s.input_owner, desktop_first.then_some(7));
+        let start = json!({"op":"audio_recording","action":"start","track":"keys","input":"mic",
+            "revision":s.doc.revision,"project_id":s.project().unwrap().id,"beat":0});
+        assert_eq!(cli(&mut s, start.clone())["code"], "denied");
+        if !desktop_first {
+            assert_eq!(desktop(&mut s, start)["code"], "denied");
+        }
+        assert_eq!(count.load(Relaxed), 1);
+        assert!(s.take.is_none());
+        let disarm = json!({"op":"set_audio_input","armed":false});
+        assert_eq!(cli(&mut s, disarm)["ok"], true);
+        assert!(s.capture.is_none() && !s.state.devices.monitoring_shared);
+    }
+}
+
+#[test]
+fn recording_grant_keeps_monitoring_exclusive_to_the_arming_connection() {
+    let (_dir, mut s, _) = fixture();
+    configure(&mut s);
+    let _pipe = connect_desktop(&mut s);
+    s.allow_audio_input(true);
+    s.allow_audio_recording(true);
+    assert_eq!(s.socket_reply(8, "cli", None, arm(false))["ok"], true);
+    assert_eq!(desktop(&mut s, arm(true))["code"], "busy");
+    assert!(!s.state.devices.monitoring_shared);
+    assert_eq!(s.input_owner, Some(8));
+    let reset = json!({"op":"configure_audio","settings":{}});
+    assert_eq!(desktop(&mut s, reset)["ok"], true);
+    assert!(s.capture.is_none());
+}
+
+#[test]
+fn private_desktop_input_rejects_remote_disarm_and_reconfiguration() {
+    let (dir, mut s, count) = fixture();
+    configure(&mut s);
+    let _pipe = connect_desktop(&mut s);
+    assert_eq!(desktop(&mut s, arm(false))["ok"], true);
+    let path = dir.path().join("settings.json");
+    let saved = fs::read(&path).unwrap();
+    let reset = json!({"op":"configure_audio","settings":{}});
+    let disarm = json!({"op":"set_audio_input","armed":false});
+    for request in [
+        disarm.clone(),
+        reset.clone(),
+        json!({"op":"configure_audio","settings":{"input":"mic","output":"first"}}),
+        arm(true),
+    ] {
+        let reply = s.socket_reply(8, "gui", None, request.clone());
+        assert_eq!(reply["code"], "denied", "{reply}");
+        let mut args = request;
+        let op = args.as_object_mut().unwrap().remove("op").unwrap();
+        let alias = json!({"op":"execute_action","id":format!("velto.{}",op.as_str().unwrap()),
+            "arguments":args});
+        assert_eq!(desktop(&mut s, alias)["code"], "denied");
+    }
+    assert_eq!(fs::read(path).unwrap(), saved);
+    assert_eq!(s.input_owner, Some(7));
+    assert!(s.capture.is_some() && !s.state.devices.monitoring_shared);
+    assert_eq!(count.load(Relaxed), 1);
+    assert_eq!(desktop(&mut s, disarm)["ok"], true);
+    assert!(s.capture.is_none());
+    assert_eq!(desktop(&mut s, arm(false))["ok"], true);
+    assert_eq!(desktop(&mut s, reset)["ok"], true);
+    assert!(s.capture.is_none() && s.state.devices.settings.input.is_none());
+}
+
 #[test]
 fn verified_desktop_devices_are_direct_only_and_arming_never_starts_a_take() {
-    use crate::model::keyboard::editor::DesktopReply;
     let (_dir, mut s, count) = fixture();
     let pipe = s.simulated_desktop();
-    let desktop = |s: &mut Session, cmd| s.socket_reply(7, "gui", Some(71), cmd);
     let sync = json!({"op":"sync","view":{"window":"main"}});
     assert_eq!(
         desktop(&mut s, sync.clone())["result"]["status"]["devices"]["input_allowed"],

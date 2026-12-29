@@ -104,6 +104,28 @@ fn permitted_input_arms_without_recording_permission() {
 }
 
 #[test]
+fn desktop_can_monitor_shared_input_without_owning_the_recording() {
+    let mut editor = Editor::default();
+    let mut status = Status::default();
+    status.devices.input_allowed = true;
+    status.devices.recording_allowed = true;
+    status.devices.settings.input = Some("selected".into());
+    status.devices.armed_track = Some("keys".into());
+    let toggle =
+        |editor: &mut Editor, status: &Status| click(editor, status, None, "Monitor through track");
+    assert!(toggle(&mut editor, &status).is_null());
+    status.devices.monitoring_shared = true;
+    for enabled in [true, false] {
+        assert_eq!(
+            toggle(&mut editor, &status),
+            json!({"op":"set_audio_input","armed":true,"monitor":enabled,"input":"selected","track":"keys"})
+        );
+        status.devices.monitoring = enabled;
+    }
+    assert!(!status.devices.owns_input);
+}
+
+#[test]
 fn armed_controls_only_send_the_displayed_track_and_input() {
     let mut editor = Editor::default();
     let mut status = Status::default();

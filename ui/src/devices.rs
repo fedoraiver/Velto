@@ -312,7 +312,9 @@ impl Editor {
         if !state.input_allowed {
             ui.label(t("Audio input is unavailable for this connection."));
         } else if let Some(track) = state.armed_track.as_deref() {
-            if state.recording_allowed && !state.owns_input {
+            let can_monitor =
+                !state.recording_allowed || state.owns_input || state.monitoring_shared;
+            if !can_monitor {
                 ui.weak(t(
                     "Another client armed this input. Disarming discards any pending take.",
                 ));
@@ -325,7 +327,7 @@ impl Editor {
                 let mut monitor = state.monitoring;
                 if ui
                     .add_enabled(
-                        !state.recording_allowed || state.owns_input,
+                        can_monitor,
                         egui::Checkbox::new(&mut monitor, t("Monitor through track")),
                     )
                     .changed()

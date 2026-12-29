@@ -96,6 +96,8 @@ pub struct DeviceStatus {
     pub input_allowed: bool,
     pub recording_allowed: bool,
     pub owns_input: bool,
+    /// Other clients may change monitoring on the armed track without taking ownership.
+    pub monitoring_shared: bool,
     pub recording: Option<TakeStatus>,
     pub recording_error: Option<String>,
     pub output: Option<StreamInfo>,
