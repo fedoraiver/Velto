@@ -64,16 +64,16 @@ def resolve(store, instance_id):
 
 ## 编辑模拟实例
 
-完成注册后，可用[离线工程](../examples/adapters/offline/Offline.velto)和[已构建的可执行文件](guide.zh.md)试用参数读写。两个终端使用同一个空闲端口。复制整个示例目录，保留两个状态资源。启动时显式传入完整的 `match` 输出和私有存储目录。引擎仅接受随附的 `demo.state` 声明、插件版本 `3.1.0`、工程中的插件 ID `mock_state` 及状态版本 `1`。
+完成注册后，可用[离线工程](../examples/Offline.veltopack)和[已构建的可执行文件](guide.zh.md)试用参数读写。两个终端使用同一个空闲端口。将 `.veltopack` 文件复制到临时目录。包内已包含两个状态资源。启动时显式传入完整的 `match` 输出和私有存储目录。引擎仅接受随附的 `demo.state` 声明、插件版本 `3.1.0`、工程中的插件 ID `mock_state` 及状态版本 `1`。
 
 ```powershell
-$work = Join-Path $demo 'offline'
-Copy-Item -Recurse -Force -LiteralPath '.\examples\adapters\offline' -Destination $work
+$project = Join-Path $demo 'Offline.veltopack'
+Copy-Item -LiteralPath '.\examples\Offline.veltopack' -Destination $project
 $match = Join-Path $demo 'match.json'
 python -I -S $tool --root $store match --format vst3 --class-id $b.manifest.target.class_id --version 3.1.0 --instance-id fx |
     Set-Content -LiteralPath $match -Encoding utf8
 $port = 47832
-.\target\debug\velto-engine.exe (Join-Path $work 'Offline.velto') --port $port --settings (Join-Path $demo 'settings.json') --adapter-fixture $store $match
+.\target\debug\velto-engine.exe $project --port $port --settings (Join-Path $demo 'settings.json') --adapter-fixture $store $match
 ```
 
 在另一个终端查询可用字段，替换一条曲线，再撤销这次修改。GUI 命令面板、CLI 和 MCP 共用 `query`、`get_parameter`、`set_parameter`、`edit_plugin_parameter`、`preview_transaction` 和 `transaction`。请保持示例引擎运行，以便继续下一节。
@@ -92,7 +92,7 @@ $reply = $edit | ConvertTo-Json -Depth 6 | & $velto --port $port set_parameter -
 - **身份。** `instance_id` 选择工程实例。示例中的 `fx2` 与 `fx` 共用两份初始状态流，但仍未绑定。若要绑定两个实例，给 `fx2` 单独生成匹配结果并重复传入该启动选项。模拟插件类没有二进制文件，因此 `module_id` 和 `fingerprint` 为空。[发现的模块](plugin-discovery.zh.md)可以提供多个 Class ID。Class ID 和模块 ID 都不能授权访问实例。只有标准参数的 `param_id` 是数值型 VST3 ParamID。局部标识 `key`、`provider` 和 `source` 共同说明字段的访问方式。参数描述、插件、状态和适配器各自有独立版本。
 - **取值。** `mix` 是 0 到 1 的归一化数值（ParamID 42）。`voices` 模拟厂商接口，接受 1 到 16 的整数。`mode` 是宏，可选 `free` 或 `sync`。`enabled` 是布尔值。`label` 最多接受 1,024 个 UTF-8 字节。`model` 只读。`lfo.points` 接受 2 到 256 个对象，ID 必须唯一，由 1 到 96 个 ASCII 字母、数字、点、下划线或连字符组成。x 从 0 严格递增到 1，y 在 [0, 1] 范围内。`modules.order` 是包含 1 到 256 个唯一 ID 的数组，命名规则相同。替换时必须保留所有现有模块，每个模块恰好出现一次。
 - **能力。** 引擎逐字段优先选择可用的标准参数，其次是厂商 API、MIDI CC 或宏，最后是版本化状态。离线写入仅适用于可读且可撤销的字段。模拟实例不支持实时控制、自动化、MIDI 发送、文件提供方或窗口控制。不能仅凭清单判断字段可编辑，写入失败后也不应换来源重试。
-- **信任。** 匹配成功时返回 `format`、`class_id`、`plugin_version` 和已验证索引的摘要 `registry_sha256`。操作者在本机指定匹配文件和存储目录。连接到该会话的原生 API 客户端共享访问权限。[脚本](automation.zh.md)还需要额外权限。引擎每次调用都会复查存储目录。当注册表改变、忙碌或损坏时，只保留标准参数 `mix` 的只读访问，用 `fallback` 说明原因，直到原索引重新可用。若要改用新索引，请重新匹配并重启。启动时的匹配无效会在引擎开始处理请求前报错。打开或重新加载有效工程会清除绑定。
+- **信任。** 匹配成功时返回 `format`、`class_id`、`plugin_version` 和已验证索引的摘要 `registry_sha256`。操作者在本机指定匹配文件和存储目录。连接到该会话的原生 API 客户端共享访问权限。[脚本](automation.zh.md)还需要额外权限。引擎每次调用都会复查存储目录。当注册表改变、忙碌或损坏时，只保留标准参数 `mix` 的只读访问，用 `fallback` 说明原因，直到原索引重新可用。若要改用新索引，请重新匹配并重启。启动时的匹配无效会在引擎开始处理请求前报错。新会话不会继承绑定。重新加载有效工程会清除绑定。
 - **历史与错误。** 每次实际改变状态的单次写入或同实例批量操作都走[快照验证与统一撤销](plugin-history.zh.md)。预览不写资源，数值未变时保留重做历史。值无效或字段不支持返回 `invalid`，缺少授权或绑定返回 `denied`，修订号过期返回 `conflict`，状态资源不可用返回 `io`。请求格式有误时可能在解码阶段返回 `bad_request`。
 
 [适配器接口](../engine/src/session/plugin_history/parameters.rs)只接受已显式绑定到历史系统的适配器提供的字段访问能力。此处的模拟状态格式仅供本示例使用。[离线映射运行环境](adapter-runtime.zh.md)使用另一种模拟设备。两种格式都不授权运行原生模块、厂商程序或 GUI 自动化。
@@ -236,7 +236,7 @@ $pin = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant
 
 ### 读取并提交修改
 
-[重新构建 Windows x64 桥接库](plugin-host.zh.md)后，将 `$project` 设为工程副本的路径。副本中应已启用该设备并固定其指纹。选用空闲的回环端口。启动引擎和桌面端时，传入私有存储目录、匹配文件及其摘要。
+[重新构建 Windows x64 桥接库](plugin-host.zh.md)后，将 `$project` 设为 `.veltopack` 工程包副本的路径。副本中应已启用该设备并固定其指纹。选用空闲的回环端口。启动引擎和桌面端时，传入私有存储目录、匹配文件及其摘要。
 
 ```powershell
 $port = 47835
@@ -258,7 +258,7 @@ $read = @{address=$row.address} | ConvertTo-Json | & $velto --port $port get_par
 @{address=$row.address; value=6; revision=$read.result.revision} | ConvertTo-Json | & $velto --port $port set_parameter -
 ```
 
-- **身份。** 原样使用返回的地址，例如 `plugin:fx:host.7.trim`。重启后代次会变化。引擎会核对注册记录、模块、指纹、类、工厂版本、实例、状态版本和运行代次。版本缺失、旧桥接库缺少可选导出、注册记录不可用或映射不兼容时，只保留带有 `fallback: adapter_unavailable` 的标准参数行。过期写入不会改用其他地址。禁用或撤销注册即可收回权限。加载有效的外部修改或切换工程时会清除绑定。
+- **身份。** 原样使用返回的地址，例如 `plugin:fx:host.7.trim`。重启后代次会变化。引擎会核对注册记录、模块、指纹、类、工厂版本、实例、状态版本和运行代次。版本缺失、旧桥接库缺少可选导出、注册记录不可用或映射不兼容时，只保留带有 `fallback: adapter_unavailable` 的标准参数行。过期写入不会改用其他地址。禁用或撤销注册即可收回权限。加载有效的外部修改时会清除绑定。新会话需要另行指定启动参数。
 - **数值。** `value_source: host_controller` 表示读取当前控制器，`normalized_value` 表示底层归一化值。映射地址不接受按拍读取、自动化或录制。标准地址 `vst3_42` 保留原有的启动值和曲线语义。无法验证状态历史时，映射控件只读。
 - **历史。** 用 `preview_transaction` 和 `transaction` 在同一修订号下对单个实例最多提交 128 次标量编辑。工作进程核对当前状态后，用获批工厂创建独立实例，在零采样帧的处理调用中应用参数，再验证两条状态流和所有请求值。预览不改变运行实例或工程。提交时将候选状态恢复到运行设备，在替换工程文件前核对控制器读回值。一批生效的修改只增加一步撤销。恢复或最终读回失败时，引擎会停用该组工作进程，保留原工程和历史。若插件拒绝零采样帧调用、对参数取整或无法稳定还原状态，写入可能被拒绝。真实插件兼容性尚未验证。
 

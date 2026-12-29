@@ -20,7 +20,7 @@
 
 ## 输入和笔刷
 
-传入一个 `input` 对象。读取文件可用 `{"format":"csv","path":"stroke.csv"}`。粘贴时用 `text` 代替 `path`，由客户端操作剪贴板。对于程序生成的点列，传入 `{"format":"points","points":[[0,0],[1,1]]}`。
+传入一个 `input` 对象。读取包外文件时，请提供绝对路径，例如在 Windows 上可用 `{"format":"csv","path":"C:/Curves/stroke.csv"}`。粘贴时用 `text` 代替 `path`，由客户端操作剪贴板。对于程序生成的点列，传入 `{"format":"points","points":[[0,0],[1,1]]}`。
 
 | 格式 | 输入 |
 | --- | --- |
@@ -37,7 +37,7 @@
 下例提取不透明背景上最大深色图形的上沿。省略 `color` 即可只按不透明度筛选像素。
 
 ```json
-{"op":"preview_curve_import","input":{"format":"png","path":"outline.png"},
+{"op":"preview_curve_import","input":{"format":"png","path":"C:/Curves/outline.png"},
  "options":{"png":{"min_alpha":128,"color":[0,0,0],"tolerance":32,"largest_only":true},
             "fold":"upper","length":4},
  "targets":[{"path":0,"target":"track:keys:pan","from":1,"to":-1}]}
@@ -72,7 +72,7 @@
 
 调用 `export_curve`，把 `source` 设为曲线源 ID 或直接传入预览形状，`format` 可选 `svg`、`csv`、`txt`、`json` 或 `preset`。省略 `path` 即可读取 `result.text`。保存笔刷可用 `{"op":"export_curve","source":"rise","format":"preset","path":"rise.velto-curve"}`。其他格式默认采样非线性段并包含曲线源终点。要等间隔采样，将 `interval` 设为正的源拍数。
 
-相对路径从工程目录起算。请选择扩展名匹配的本地新文件。引擎拒绝向上遍历目录、文件流以及已存在的目标。文本须采用 UTF-8 编码，最大为 4 MiB。一次最多导入 64 条路径、含重复在内的 20,000 个采样点、128 项拟议修改，还须满足工程限制。SVG 解析或简化的计算量超限时会报错。
+导出时，相对路径从 `.veltopack` 文件所在的目录起算。请选择扩展名匹配的本地新文件。引擎拒绝向上遍历目录、文件流以及已存在的目标。文本须采用 UTF-8 编码，最大为 4 MiB。一次最多导入 64 条路径、含重复在内的 20,000 个采样点、128 项拟议修改，还须满足工程限制。SVG 解析或简化的计算量超限时会报错。
 
 ```python
 def run(ctx):

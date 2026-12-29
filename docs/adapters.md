@@ -64,16 +64,16 @@ def resolve(store, instance_id):
 
 ## Edit a simulated instance
 
-After registration, try the [offline project](../examples/adapters/offline/Offline.velto) with the [built executables](guide.md). Use an unused port in both terminals. Copy the whole example directory, including its two state resources. Pass the full `match` output and private store explicitly at launch. The engine only accepts the bundled `demo.state` declaration, plugin version `3.1.0`, project plugin ID `mock_state` and state version `1`.
+After registration, try the [offline project](../examples/Offline.veltopack) with the [built executables](guide.md). Use an unused port in both terminals. Copy the `.veltopack` file to a temporary directory. It contains both state resources. Pass the full `match` output and private store explicitly at launch. The engine only accepts the bundled `demo.state` declaration, plugin version `3.1.0`, project plugin ID `mock_state` and state version `1`.
 
 ```powershell
-$work = Join-Path $demo 'offline'
-Copy-Item -Recurse -Force -LiteralPath '.\examples\adapters\offline' -Destination $work
+$project = Join-Path $demo 'Offline.veltopack'
+Copy-Item -LiteralPath '.\examples\Offline.veltopack' -Destination $project
 $match = Join-Path $demo 'match.json'
 python -I -S $tool --root $store match --format vst3 --class-id $b.manifest.target.class_id --version 3.1.0 --instance-id fx |
     Set-Content -LiteralPath $match -Encoding utf8
 $port = 47832
-.\target\debug\velto-engine.exe (Join-Path $work 'Offline.velto') --port $port --settings (Join-Path $demo 'settings.json') --adapter-fixture $store $match
+.\target\debug\velto-engine.exe $project --port $port --settings (Join-Path $demo 'settings.json') --adapter-fixture $store $match
 ```
 
 In a second terminal, inspect the available fields, replace a curve and undo it. The GUI command palette, CLI and MCP share `query`, `get_parameter`, `set_parameter`, `edit_plugin_parameter`, `preview_transaction` and `transaction`. Keep the example engine running for the next section.
@@ -92,7 +92,7 @@ $reply = $edit | ConvertTo-Json -Depth 6 | & $velto --port $port set_parameter -
 - **Identity.** `instance_id` selects a project instance. The example leaves `fx2` unbound even though it shares both starting streams. Repeat the launch option with a separate match for `fx2` to bind both. The simulated class has no binary, so `module_id` and `fingerprint` are null. A [discovered module](plugin-discovery.md) can supply multiple Class IDs. Neither a Class ID nor a module ID grants instance access. `param_id` is a numeric VST3 ParamID only for a standard parameter. The local `key`, `provider` and `source` identify how a field is accessed. The descriptor, plugin, state and adapter have separate versions.
 - **Values.** `mix` is a normalized number from 0 to 1 (ParamID 42). `voices` is a simulated vendor integer from 1 to 16. `mode` is a macro with choices `free` and `sync`. `enabled` is Boolean. `label` accepts up to 1,024 UTF-8 bytes. `model` is read-only. `lfo.points` accepts 2–256 objects with unique IDs of 1–96 ASCII letters, digits, dots, underscores or hyphens. Start at x = 0, end at x = 1, increase x strictly and keep y in [0, 1]. `modules.order` is an array of 1–256 unique IDs under the same naming rules. A replacement must contain each existing module exactly once.
 - **Capabilities.** For each field the engine prefers an available standard parameter, then a vendor API, MIDI CC or macro, then versioned state. Only readable, reversible fields can be written offline. The mock supports no realtime control, automation, MIDI transmission, file provider or window control. Never infer editability from a manifest or retry a failed write through another provider.
-- **Trust.** A successful match includes `format`, `class_id`, `plugin_version` and a `registry_sha256` pin for the verified index. The operator supplies the match file and store locally. All connected native API clients share that session access. [Scripts](automation.md) require additional permissions. Every call rechecks the store. A changed, busy or damaged registry leaves only read-only standard `mix` with a `fallback` reason until the original index is available again. Rematch and restart for a new index. An invalid startup match fails before serving requests. Opening or reloading a valid project clears bindings.
+- **Trust.** A successful match includes `format`, `class_id`, `plugin_version` and a `registry_sha256` pin for the verified index. The operator supplies the match file and store locally. All connected native API clients share that session access. [Scripts](automation.md) require additional permissions. Every call rechecks the store. A changed, busy or damaged registry leaves only read-only standard `mix` with a `fallback` reason until the original index is available again. Rematch and restart for a new index. An invalid startup match fails before serving requests. A new session does not inherit bindings. A valid reload clears them.
 - **History and errors.** Each changed write or single-instance batch passes through [snapshot verification and shared undo](plugin-history.md). Previews write no blobs. Unchanged values preserve redo. Invalid values or unsupported fields return `invalid`, absent grants or bindings return `denied`, stale revisions return `conflict` and unavailable state resources return `io`. Malformed requests can fail decoding with `bad_request`.
 
 The [adapter boundary](../engine/src/session/plugin_history/parameters.rs) accepts field access from an explicitly bound history adapter. The fixture format applies only to this example. The [offline mapping runtime](adapter-runtime.md) uses a separate simulated device. Neither format authorizes a native module, vendor program or GUI automation.
@@ -236,7 +236,7 @@ $pin = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant
 
 ### Read and commit a change
 
-With the [rebuilt Windows x64 bridge](plugin-host.md), set `$project` to the path of your project copy containing the enabled, fingerprinted device. Use a free loopback port. Start the engine and desktop with the private store and pinned match.
+With the [rebuilt Windows x64 bridge](plugin-host.md), set `$project` to the path of the `.veltopack` copy containing the enabled, fingerprinted device. Use a free loopback port. Start the engine and desktop with the private store and pinned match.
 
 ```powershell
 $port = 47835
@@ -258,7 +258,7 @@ $read = @{address=$row.address} | ConvertTo-Json | & $velto --port $port get_par
 @{address=$row.address; value=6; revision=$read.result.revision} | ConvertTo-Json | & $velto --port $port set_parameter -
 ```
 
-- **Identity.** Use the exact address, for example `plugin:fx:host.7.trim`. The generation changes on restart. The engine checks the registration, module, fingerprint, class, factory version, instance, state version and running generation. A missing version, older bridge without the optional exports, unavailable registration or incompatible mapping leaves standard rows with `fallback: adapter_unavailable`. A stale write never switches to another address. Disable or revoke the registration to withdraw access. A valid external reload or project switch clears the binding.
+- **Identity.** Use the exact address, for example `plugin:fx:host.7.trim`. The generation changes on restart. The engine checks the registration, module, fingerprint, class, factory version, instance, state version and running generation. A missing version, older bridge without the optional exports, unavailable registration or incompatible mapping leaves standard rows with `fallback: adapter_unavailable`. A stale write never switches to another address. Disable or revoke the registration to withdraw access. A valid external reload clears the binding. A new session requires its own launch options.
 - **Values.** `value_source: host_controller` reads the current controller. `normalized_value` reports the underlying value. Mapped addresses reject beat reads, automation and recording. Standard `vst3_42` retains its startup and curve semantics. Without verified state history mapped controls are read-only.
 - **History.** Use `preview_transaction` and `transaction` for up to 128 scalar edits to one instance at one revision. The worker checks the live preimage, stages a zero-sample parameter flush on a separate instance from the approved factory and verifies both streams and all requested values. A preview leaves the live instance and project untouched. Commit restores the candidate to the running device and verifies controller values before replacing the project. A changed batch adds one undo step. A failed restore or final readback retires the group and preserves the previous project and history. Plugins that reject a flush, round values or fail deterministic state checks may reject writes. Real plugin compatibility remains unverified.
 

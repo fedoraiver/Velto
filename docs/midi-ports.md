@@ -22,16 +22,16 @@ After a restart or when you plug a device back in, the desktop looks for exactly
 
 Clear **Reconnect automatically** to keep the current connection and route without reopening the input later. **Disconnect** releases the input and turns off automatic reconnection while keeping the saved route. Connecting manually leaves that choice off until you check it again. If saving fails after a disconnect, the desktop still pauses reconnection for this session. Resolve the settings error and check the preference before restarting.
 
-Disconnecting an output removes it from live routes. Reconnect and reselect it to resume forwarding on an open input. Switching projects closes all ports and clears input history. Check the routes again when the desktop restores inputs in the new project.
+Disconnecting an output removes it from live routes. Reconnect and reselect it to resume forwarding on an open input. Each package session has its own port connections and input history. Check the routes again when the desktop restores inputs in the new project.
 
 ## Share selected ports with other clients
 
-By default, scripts, action calls and other clients, including remote clients, cannot use the desktop's ports or read their events. To share specific ports for this engine run, use the optional `-MidiPorts` switch. In PowerShell, start with a project copy and its own settings file. These sharing switches apply only to ordinary sessions. Managed participants have no device access, even with track write permission.
+By default, scripts, action calls and other clients, including remote clients, cannot use the desktop's ports or read their events. To share specific ports for this engine run, use the optional `-MidiPorts` switch. In PowerShell, copy the factory Sketch package and start a direct session with a free port and separate settings. These sharing switches apply only to ordinary sessions. Managed participants have no device access, even with track write permission.
 
 ```powershell
 $demo = Join-Path $env:TEMP "Velto-$([guid]::NewGuid())"
-Copy-Item -LiteralPath .\examples\Sketch.velto -Destination "$demo.velto"
-.\tools\Start-Velto.ps1 -Project "$demo.velto" -Settings "$demo.json" -MidiPorts
+Copy-Item -LiteralPath .\assets\templates\Sketch.veltopack -Destination "$demo.veltopack"
+.\tools\Start-Velto.ps1 -Project "$demo.veltopack" -Port 47353 -Settings "$demo.json" -MidiPorts
 ```
 
 The terminal lists each input and output separately. Enter up to 32 port numbers separated by spaces, or press Enter to share none. **All clients of this engine, including MCP, can connect the selected ports, read events from shared inputs and send to shared outputs.** This selection neither connects ports nor limits which ports the verified desktop can use. A project, layout, binding, script or API request cannot add shared ports.

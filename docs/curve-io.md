@@ -20,7 +20,7 @@ Review the preview and send its `revision` and `changes` to [`edit_curves`](guid
 
 ## Inputs and brushes
 
-Supply one `input` object. For a file use `{"format":"csv","path":"stroke.csv"}`. For clipboard text use `text` instead of `path`. Clients handle the clipboard. For generated points pass `{"format":"points","points":[[0,0],[1,1]]}`.
+Supply one `input` object. For a file outside the package, supply its absolute path, for example `{"format":"csv","path":"C:/Curves/stroke.csv"}` on Windows. For clipboard text use `text` instead of `path`. Clients handle the clipboard. For generated points pass `{"format":"points","points":[[0,0],[1,1]]}`.
 
 | Format | Input |
 | --- | --- |
@@ -37,7 +37,7 @@ For SVG choose `options.fold`. The default `split` separates runs at vertical ed
 This example follows the upper edge of the largest dark shape on an opaque background. Omit `color` to select by opacity alone.
 
 ```json
-{"op":"preview_curve_import","input":{"format":"png","path":"outline.png"},
+{"op":"preview_curve_import","input":{"format":"png","path":"C:/Curves/outline.png"},
  "options":{"png":{"min_alpha":128,"color":[0,0,0],"tolerance":32,"largest_only":true},
             "fold":"upper","length":4},
  "targets":[{"path":0,"target":"track:keys:pan","from":1,"to":-1}]}
@@ -72,7 +72,7 @@ The result includes `revision`, `points`, `generated_ids` and `interpolation`. B
 
 Call `export_curve` with `source` set to a source ID or an inline preview shape and `format` set to `svg`, `csv`, `txt`, `json` or `preset`. Omit `path` for `result.text`. Save a brush with `{"op":"export_curve","source":"rise","format":"preset","path":"rise.velto-curve"}`. For other formats the default samples nonlinear segments and includes the source end. Set a positive `interval` in source beats for uniform samples.
 
-Relative paths start in the project directory. Use a new local file with a matching extension. The engine rejects parent traversal, file streams and existing destinations. Use UTF-8 up to 4 MiB. Imports allow 64 paths, 20,000 samples including repetitions, and 128 proposed changes, subject to project limits. Excessive SVG and simplification work fails.
+Relative export paths start in the directory containing the `.veltopack` file. Choose a new local file with a matching extension. The engine rejects parent traversal, file streams and existing destinations. Use UTF-8 up to 4 MiB. Imports allow 64 paths, 20,000 samples including repetitions, and 128 proposed changes, subject to project limits. Excessive SVG and simplification work fails.
 
 ```python
 def run(ctx):

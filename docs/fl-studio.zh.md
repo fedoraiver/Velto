@@ -4,15 +4,15 @@
 
 ## 打开无声布局
 
-[FL-Studio.velto](../examples/fl-studio/FL-Studio.velto) 是一个文本工程，包含三条空白编排轨道和一个已旁通、未授权的 VST3 占位设备。它的虚构类 ID 只标识此占位设备。示例仅包含工程文本和[可复用的分轨映射](../examples/fl-studio/parts.json)。打开工程无需第三方插件，也不会启动插件宿主。
+[FL Studio 工程包](../examples/FL-Studio/FL-Studio.veltopack)包含三条空白编排轨道和一个已旁通、未授权的 VST3 占位设备。它的虚构类 ID 只标识此占位设备。[可复用的分轨映射](../examples/FL-Studio/parts.json)与工程包位于同一目录。打开工程无需第三方插件，也不会启动插件宿主。
 
-安装 Velto 的[前置依赖](../README.zh.md)后，用独立设置打开工程副本。以下命令从仓库根目录运行，端口有冲突时可改用其他空闲端口。脚本从 `target/use` 启动 Velto。要复用已校验的程序，在最后一条命令末尾加上 `-UseExisting`。
+安装 Velto 的[前置依赖](../README.zh.md)后，用独立设置打开工程副本。请从仓库根目录运行以下命令。显式指定 `-Port` 可直连引擎，端口有冲突时可改用其他空闲端口。脚本从 `target/use` 启动 Velto。要复用已校验的程序，在最后一条命令末尾加上 `-UseExisting`。
 
 ```powershell
 $demo = Join-Path $env:TEMP "Velto-FL-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $demo | Out-Null
-Copy-Item -LiteralPath .\examples\fl-studio\FL-Studio.velto -Destination $demo
-.\tools\Start-Velto.ps1 -Project "$demo\FL-Studio.velto" -Port 47352 -Settings "$demo\settings.json"
+Copy-Item -LiteralPath .\examples\FL-Studio\FL-Studio.veltopack -Destination $demo
+.\tools\Start-Velto.ps1 -Project "$demo\FL-Studio.veltopack" -Port 47352 -Settings "$demo\settings.json"
 ```
 
 保持启动终端打开。在第二个终端切换到仓库根目录，用相同端口执行 CLI 命令。对该副本调用 `list_plugin_devices`。应看到一个设备 `fl_placeholder`，位于 `keys` 的 `position: 0`，且 `bypassed: true`、`load_authorized: false`，以及 `parts` 下的三条记录。宿主加载兼容乐器后，设备所在轨道接收主立体声输出。另外两条轨道各有独立返回，`part_bass` 来自 `wrapper:1`，`part_lead` 来自 `wrapper:2`。示例没有片段或音符，因此保持无声。
@@ -46,7 +46,7 @@ Copy-Item -LiteralPath .\examples\fl-studio\FL-Studio.velto -Destination $demo
 ```powershell
 $velto = '.\target\use\velto.exe'
 $port = 47352
-$map = Get-Content -Raw -LiteralPath .\examples\fl-studio\parts.json | ConvertFrom-Json
+$map = Get-Content -Raw -LiteralPath .\examples\FL-Studio\parts.json | ConvertFrom-Json
 $map.instance = 'fl_synth'
 $map.parts | ForEach-Object { $_.instance = $map.instance }
 $devices = & $velto --port $port list_plugin_devices | ConvertFrom-Json

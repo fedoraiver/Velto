@@ -2,7 +2,7 @@
 
 English | [中文](adapter-runtime.zh.md)
 
-This [fictional device](../examples/adapters/controls/Controls.velto) lets you try a [user mapping](../examples/adapters/controls/handler.py) without a native module, a MIDI port or a vendor program. Only the local operator can run the handler. The engine consumes a fixed mapping through its existing [parameter and history operations](plugin-history.md).
+This [fictional device](../examples/Controls.veltopack) lets you try a [user mapping](../examples/adapters/controls/handler.py) without a native module, a MIDI port or a vendor program. Only the local operator can run the handler. The engine consumes a fixed mapping through its existing [parameter and history operations](plugin-history.md).
 
 ## Review and run
 
@@ -13,8 +13,9 @@ $demo = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP "Velto-$([guid]
 $tool = '.\tools\adapters.py'
 $store = Join-Path $demo 'store'
 $plan = Join-Path $demo 'plan.json'
-$work = Join-Path $demo 'controls'
-Copy-Item -Recurse -LiteralPath '.\examples\adapters\controls' -Destination $work
+$project = Join-Path $demo 'Controls.veltopack'
+Copy-Item -LiteralPath '.\examples\Controls.veltopack' -Destination $project
+$work = '.\examples\adapters\controls'
 $manifest = Join-Path $work 'adapter.json'
 $preset = Join-Path $work 'preset.json'
 $review = python -I -S $tool inspect $manifest | ConvertFrom-Json
@@ -31,7 +32,7 @@ $target = @('--format', 'vst3', '--class-id', $review.manifest.target.class_id, 
 $hash = (Get-FileHash -LiteralPath $preset -Algorithm SHA256).Hash.ToLowerInvariant()
 $run = python -I -S $tool --root $store run @target @grants --vendor voiceCount --preset $preset --preset-sha256 $hash --output $plan | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { throw 'Mapping failed' }
-.\target\debug\velto-engine.exe (Join-Path $work 'Controls.velto') --settings (Join-Path $demo 'settings.json') --port 47833 --adapter-runtime $store $plan $run.sha256
+.\target\debug\velto-engine.exe $project --settings (Join-Path $demo 'settings.json') --port 47833 --adapter-runtime $store $plan $run.sha256
 ```
 
 The last command binds one instance at startup. Take the digest directly from a successful local run. A digest supplied with a downloaded plan does not establish trust. Use a new output filename for every run. Never give a project, layout, script or MCP client control of these launch arguments.
@@ -54,14 +55,15 @@ $edit | ConvertTo-Json | & $velto --port 47833 set_parameter -
 
 ## Try an accessible slider
 
-The [offline editor](../examples/adapters/editor/Editor.velto) has a standard mix control and two normalized sliders. Velto owns the simulated accessibility tree in memory. It never opens a native editor or accesses system windows, input, screenshots or a shell. Use a fresh directory and review the source and field IDs before approving the example.
+The [offline editor](../examples/Editor.veltopack) has a standard mix control and two normalized sliders. Velto owns the simulated accessibility tree in memory. It never opens a native editor or accesses system windows, input, screenshots or a shell. Use a fresh directory and review the source and field IDs before approving the example.
 
 ```powershell
 $demo = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP "Velto-$([guid]::NewGuid())")).FullName
 $store = Join-Path $demo 'store'
 $plan = Join-Path $demo 'plan.json'
-$work = Join-Path $demo 'editor'
-Copy-Item -Recurse -LiteralPath '.\examples\adapters\editor' -Destination $work
+$project = Join-Path $demo 'Editor.veltopack'
+Copy-Item -LiteralPath '.\examples\Editor.veltopack' -Destination $project
+$work = '.\examples\adapters\editor'
 $tool = '.\tools\adapters.py'
 $manifest = Join-Path $work 'adapter.json'
 $review = python -I -S $tool inspect $manifest | ConvertFrom-Json
@@ -73,7 +75,7 @@ $target = @('--format', 'vst3', '--class-id', $review.manifest.target.class_id, 
 $run = python -I -S $tool --root $store run @target @grants --window depth read-write --window width read --output $plan | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { throw 'Mapping failed' }
 $run.windows
-.\target\debug\velto-engine.exe (Join-Path $work 'Editor.velto') --settings (Join-Path $demo 'settings.json') --port 47834 --adapter-runtime $store $plan $run.sha256 --adapter-editor fx
+.\target\debug\velto-engine.exe $project --settings (Join-Path $demo 'settings.json') --port 47834 --adapter-runtime $store $plan $run.sha256 --adapter-editor fx
 ```
 
 In a second terminal, query the approved instance. Use the returned address unchanged. A new editor has a new generation, so a saved window address expires.
@@ -119,4 +121,4 @@ The `offline_controls` state version is 1. Its component starts with a single JS
 
 Interrupt the local run with Ctrl+C or pass a cancellation event to `adapter_runtime.prepare`. The default worker timeout is 3000 ms. Set `--timeout-ms` from 1 to 30000. An unsupported expression, timeout, cancellation or changed registration rejects the run and leaves existing plans and projects untouched.
 
-Use `python -I -S $tool --root $store disable demo.controls` to disable the registration. For the slider example, replace `demo.controls` with `demo.editor`. The engine rechecks the pinned registry on access. A busy, missing or changed index leaves only read-only standard routes with a `fallback` reason and ends the editor approval. Restoring the index cannot reopen that generation. A plan that disagrees with its digest or registration fails startup. Opening another project or accepting a valid external reload clears the binding. Stop the example engine when finished.
+Use `python -I -S $tool --root $store disable demo.controls` to disable the registration. For the slider example, replace `demo.controls` with `demo.editor`. The engine rechecks the pinned registry on access. A busy, missing or changed index leaves only read-only standard routes with a `fallback` reason and ends the editor approval. Restoring the index cannot reopen that generation. A plan that disagrees with its digest or registration fails startup. A new session does not inherit the binding. Accepting a valid external reload clears it. Stop the example engine when finished.

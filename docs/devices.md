@@ -17,25 +17,25 @@ The engine opens output on demand for playback, live notes or monitoring. A miss
 
 The verified desktop can automatically connect a [MIDI keyboard](midi-ports.md). Playing it can open audio output. Connecting or restoring a MIDI input never arms a microphone or starts a recording.
 
-When the engine launches and verifies the desktop, you can use its controls to arm, monitor and record input without startup flags. Starting Velto, opening a project or restoring a layout never opens the microphone. Scripts, action calls and other clients, including remote clients, do not inherit this access. These sharing switches apply only to ordinary sessions. Managed participants have no device access, even with track write permission. An open `.veltopack` cannot start an audio take. Collect a direct copy, open its `project.velto` and record there.
+When the engine launches and verifies the desktop, you can use its controls to arm, monitor and record input without startup flags. Starting Velto, opening a project or restoring a layout never opens the microphone. Scripts, action calls and other clients, including remote clients, do not inherit this access. These sharing switches apply only to ordinary sessions. Managed participants have no device access, even with track write permission.
 
 1. Apply an input selection, choose **Input track** and click **Arm input**. The operating system may also require permission. Arming opens one input stream. No audio is recorded or written to media.
 2. Use headphones to avoid feedback. Enable **Monitor through track** to hear the selected input through that track's gain, pan, mute, solo, buses and master. The monitor also works with the transport stopped. It requires matching input and output sample rates. Choose a common rate if the defaults differ. Independent device clocks can drift.
 3. Clear the monitor checkbox to keep the input ready without hearing it. Click **Disarm** in settings or on the status bar to close the input. Disarm before changing the target track.
 
-Changing the selected track does not move an armed input. Removing its track, switching projects, changing device preferences or losing a stream disarms it. Disconnecting the desktop that armed it directly also disarms it. With monitoring permission alone, one-shot clients and scripts can leave the shared input armed after a request. Stopping playback leaves input armed.
+Changing the selected track does not move an armed input. Arming applies only to the current session. Removing its track, changing device preferences or losing a stream disarms it. Disconnecting the desktop that armed it directly also disarms it. With monitoring permission alone, one-shot clients and scripts can leave the shared input armed after a request. Stopping playback leaves input armed.
 
 ## Record a take or punch into a range
 
 1. Arm the input directly in **Settings → Audio devices**, then close Settings. Set the playhead and open **Record audio** on the status bar.
 2. Set **Count-in (beats)** and choose **Start at playhead**. For punch, first set **Inspector → Loop range**, seek to or before its start and choose **Punch in loop range**. Loop playback can stay off. Frames before punch-in are discarded. At punch-out or project end, the take waits for your decision.
-3. Choose **Stop and save** to keep the frames received so far, or **Cancel** to discard them. Both leave input armed. **Disarm and discard** also closes the input. Saving creates a new stereo 32-bit float WAV beside the project, a media reference and a clip on the armed track. Overlapping clips stay intact. Undo removes both additions together and keeps the file. To use the recording in playback or export, [prepare the saved source](guide.md) from a directory approved at startup. Saving a take does not grant read permission.
+3. Choose **Stop and save** to keep the frames received so far, or **Cancel** to discard them. Both leave input armed. **Disarm and discard** also closes the input. Saving adds a stereo 32-bit float WAV to the open `.veltopack`, creates a media reference and places a clip on the armed track. Overlapping clips stay intact. Undo removes both additions together and keeps the file. For playback or export, [prepare the saved source](guide.md). Recordings stored in the package need no `--media-dir` grant. External media still require separate approval.
 
 ## Grant access to other clients
 
 Audio permissions and [MIDI port sharing](midi-ports.md) are separate. Neither audio flag shares MIDI ports. Sharing a port with `-MidiPorts` or `--allow-midi ID` grants no microphone access and no control over the desktop's saved MIDI input preferences.
 
-Use these optional [launcher](../tools/Start-Velto.ps1) or engine flags only if you trust **all clients** connected to this engine. The grant lasts until the engine exits, even across project changes. Neither flag opens an input or starts a take.
+Use these optional [launcher](../tools/Start-Velto.ps1) or engine flags only if you trust **all clients** connected to this engine. The grant applies to this engine until it exits. Neither flag opens an input or starts a take.
 
 | Launcher | Engine | What other clients can request |
 | --- | --- | --- |
@@ -58,7 +58,7 @@ For the following requests, enable recording for the client and use one persiste
 - **Count-in.** Set `count_in_beats` on start to 0–32 whole beats (default 0). The status bar shows `count_in_remaining` while the engine discards input for the beats preceding `beat`. Before project beat zero it extends the initial tempo and meter. This visual countdown does not start playback. Cancel at any time to discard the take without an undo step.
 - **Clock.** The first frame after the count-in anchors `beat`. The engine rounds absolute positions through the project time map at the input rate and keeps the half-open punch range. Omitting `punch` uses the interval from `beat` to project end. The range must contain at least one frame and fit a classic WAV under 4 GiB. Recording follows the input clock independently of playback, seeking and looping. There is no output latency or drift compensation.
 - **Ownership.** Check `status.devices.recording_allowed`, `owns_input`, `recording` and `recording_error`. Any client can inspect progress. Disarming a private input requires the verified desktop. With an explicit input grant, clients can disarm for safety. Only the connection that directly armed the input can start, save or cancel the single take. Disconnecting it releases the input and discards the take. The `status` action reports `take` with the current beat, kept frame count, rate, range, `waiting` and `ready`, or null when idle.
-- **Failures.** Losing input, a stalled stream, dropped frames, driver overruns, a write error or a changed project invalidate the take. An empty take cannot be saved. Stop requires the original revision. An incorrect ID or revision cannot end a different take. A conflict before publication leaves no new media. If the final project save fails after file publication, use the path in the error with **Browser → Media** to recover the file. Existing files are never replaced.
+- **Failures.** Losing input, a stalled stream, dropped frames, driver overruns, a write error or a changed project invalidate the take. An empty take cannot be saved. Stop requires the original revision. An incorrect ID or revision cannot end a different take. A conflict before publication leaves no new media. If a failed save reports a recoverable WAV path, use **Browser → Media** to locate the file. Existing files are never replaced.
 
 ## Use the public operations
 

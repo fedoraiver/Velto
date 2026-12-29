@@ -4,15 +4,15 @@ English | [中文](fl-studio.zh.md)
 
 ## Open the silent layout
 
-[FL-Studio.velto](../examples/fl-studio/FL-Studio.velto) is a text project with three empty arrangement tracks and one bypassed, unauthorized VST3 placeholder. Its synthetic class ID identifies the placeholder only. The example contains only project text and a [reusable part map](../examples/fl-studio/parts.json). Opening the project needs no third-party plug-ins and starts no plug-in host.
+The [FL Studio project package](../examples/FL-Studio/FL-Studio.veltopack) contains three empty arrangement tracks and one bypassed, unauthorized VST3 placeholder. Its synthetic class ID identifies the placeholder only. The [reusable part map](../examples/FL-Studio/parts.json) sits beside the package. Opening the project needs no third-party plug-ins and starts no plug-in host.
 
-After installing Velto's [prerequisites](../README.md), open a project copy with separate settings. Run from the repository root and choose another free port if needed. The launcher starts Velto from `target/use`. To reuse a verified build, add `-UseExisting` to the last command.
+After installing Velto's [prerequisites](../README.md), open a project copy with separate settings. Run from the repository root. The explicit `-Port` connects directly to the engine. Choose another free port if needed. The launcher starts Velto from `target/use`. To reuse a verified build, add `-UseExisting` to the last command.
 
 ```powershell
 $demo = Join-Path $env:TEMP "Velto-FL-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $demo | Out-Null
-Copy-Item -LiteralPath .\examples\fl-studio\FL-Studio.velto -Destination $demo
-.\tools\Start-Velto.ps1 -Project "$demo\FL-Studio.velto" -Port 47352 -Settings "$demo\settings.json"
+Copy-Item -LiteralPath .\examples\FL-Studio\FL-Studio.veltopack -Destination $demo
+.\tools\Start-Velto.ps1 -Project "$demo\FL-Studio.veltopack" -Port 47352 -Settings "$demo\settings.json"
 ```
 
 Keep the launch terminal open. Run CLI commands in a second terminal from the repository root, using the same port. Call `list_plugin_devices` on the copy. Expect one device, `fl_placeholder`, on `keys` at `position: 0`, with `bypassed: true` and `load_authorized: false`, and three entries under `parts`. The owner track carries the main stereo output when a compatible instrument is hosted. The other two tracks have their own returns, `part_bass` from `wrapper:1` and `part_lead` from `wrapper:2`. The example has no clips or notes and is silent.
@@ -46,7 +46,7 @@ From the repository root, the following applies the map after replacement. Set `
 ```powershell
 $velto = '.\target\use\velto.exe'
 $port = 47352
-$map = Get-Content -Raw -LiteralPath .\examples\fl-studio\parts.json | ConvertFrom-Json
+$map = Get-Content -Raw -LiteralPath .\examples\FL-Studio\parts.json | ConvertFrom-Json
 $map.instance = 'fl_synth'
 $map.parts | ForEach-Object { $_.instance = $map.instance }
 $devices = & $velto --port $port list_plugin_devices | ConvertFrom-Json

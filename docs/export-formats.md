@@ -17,7 +17,7 @@ The dialog adds the extension if you omit it. Switching formats updates matching
 
 ## Queue a batch from a client
 
-Read the current revision with `get`. This example queues an AIFF mix and an aligned track from the [example project](../examples/Sketch.velto). Replace `17` with your revision. CLI and MCP callers pass the same arguments to `queue_exports` without the `op` field.
+With no project specified, the launcher opens `examples/Sketch.veltopack` through Manager by default. It copies the [factory Sketch package](../assets/templates/Sketch.veltopack) there only if the file is missing. Read the current revision with `get`. This example queues an AIFF mix and an aligned track from Sketch. The relative output paths place both files beside the package. Replace `17` with your revision. CLI and MCP callers pass the same arguments to `queue_exports` without the `op` field.
 
 ```json
 {

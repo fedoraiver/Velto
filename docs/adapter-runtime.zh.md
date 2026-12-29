@@ -2,7 +2,7 @@
 
 [English](adapter-runtime.md) | 中文
 
-可用这台[虚构设备](../examples/adapters/controls/Controls.velto)试用[用户编写的映射](../examples/adapters/controls/handler.py)，无需原生模块、MIDI 端口或厂商程序。只有本机操作者能运行处理器。引擎通过现有的[参数和历史操作](plugin-history.zh.md)使用固定映射。
+可用这台[虚构设备](../examples/Controls.veltopack)试用[用户编写的映射](../examples/adapters/controls/handler.py)，无需原生模块、MIDI 端口或厂商程序。只有本机操作者能运行处理器。引擎通过现有的[参数和历史操作](plugin-history.zh.md)使用固定映射。
 
 ## 检查并运行
 
@@ -13,8 +13,9 @@ $demo = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP "Velto-$([guid]
 $tool = '.\tools\adapters.py'
 $store = Join-Path $demo 'store'
 $plan = Join-Path $demo 'plan.json'
-$work = Join-Path $demo 'controls'
-Copy-Item -Recurse -LiteralPath '.\examples\adapters\controls' -Destination $work
+$project = Join-Path $demo 'Controls.veltopack'
+Copy-Item -LiteralPath '.\examples\Controls.veltopack' -Destination $project
+$work = '.\examples\adapters\controls'
 $manifest = Join-Path $work 'adapter.json'
 $preset = Join-Path $work 'preset.json'
 $review = python -I -S $tool inspect $manifest | ConvertFrom-Json
@@ -31,7 +32,7 @@ $target = @('--format', 'vst3', '--class-id', $review.manifest.target.class_id, 
 $hash = (Get-FileHash -LiteralPath $preset -Algorithm SHA256).Hash.ToLowerInvariant()
 $run = python -I -S $tool --root $store run @target @grants --vendor voiceCount --preset $preset --preset-sha256 $hash --output $plan | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { throw 'Mapping failed' }
-.\target\debug\velto-engine.exe (Join-Path $work 'Controls.velto') --settings (Join-Path $demo 'settings.json') --port 47833 --adapter-runtime $store $plan $run.sha256
+.\target\debug\velto-engine.exe $project --settings (Join-Path $demo 'settings.json') --port 47833 --adapter-runtime $store $plan $run.sha256
 ```
 
 最后一条命令在启动时绑定一个实例。请直接使用本机成功运行后返回的摘要。下载的映射文件随附的摘要不能证明其可信。每次运行都要使用新的输出文件名。切勿让工程、布局、脚本或 MCP 客户端控制这些启动参数。
@@ -54,14 +55,15 @@ $edit | ConvertTo-Json | & $velto --port 47833 set_parameter -
 
 ## 试用可访问的滑块
 
-[离线编辑器](../examples/adapters/editor/Editor.velto)有一个标准混合量控件和两个归一化滑块。Velto 在内存中管理模拟可访问性树，既不会打开原生编辑器，也不会访问系统窗口、输入、屏幕截图或命令行环境。请使用新目录，先检查源码和字段 ID，再批准示例。
+[离线编辑器](../examples/Editor.veltopack)有一个标准混合量控件和两个归一化滑块。Velto 在内存中管理模拟可访问性树，既不会打开原生编辑器，也不会访问系统窗口、输入、屏幕截图或命令行环境。请使用新目录，先检查源码和字段 ID，再批准示例。
 
 ```powershell
 $demo = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP "Velto-$([guid]::NewGuid())")).FullName
 $store = Join-Path $demo 'store'
 $plan = Join-Path $demo 'plan.json'
-$work = Join-Path $demo 'editor'
-Copy-Item -Recurse -LiteralPath '.\examples\adapters\editor' -Destination $work
+$project = Join-Path $demo 'Editor.veltopack'
+Copy-Item -LiteralPath '.\examples\Editor.veltopack' -Destination $project
+$work = '.\examples\adapters\editor'
 $tool = '.\tools\adapters.py'
 $manifest = Join-Path $work 'adapter.json'
 $review = python -I -S $tool inspect $manifest | ConvertFrom-Json
@@ -73,7 +75,7 @@ $target = @('--format', 'vst3', '--class-id', $review.manifest.target.class_id, 
 $run = python -I -S $tool --root $store run @target @grants --window depth read-write --window width read --output $plan | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { throw 'Mapping failed' }
 $run.windows
-.\target\debug\velto-engine.exe (Join-Path $work 'Editor.velto') --settings (Join-Path $demo 'settings.json') --port 47834 --adapter-runtime $store $plan $run.sha256 --adapter-editor fx
+.\target\debug\velto-engine.exe $project --settings (Join-Path $demo 'settings.json') --port 47834 --adapter-runtime $store $plan $run.sha256 --adapter-editor fx
 ```
 
 在另一个终端中查询已批准的实例，原样使用返回的地址。新编辑器使用新的代次，之前保存的窗口字段地址会失效。
@@ -119,4 +121,4 @@ $depth = $page.result.items | Where-Object source -eq 'depthSlider'
 
 用 Ctrl+C 中断本地运行，或向 `adapter_runtime.prepare` 传入取消事件。工作进程默认超时为 3000 毫秒，`--timeout-ms` 可设为 1 至 30000。不支持的表达式、超时、取消或注册信息变化都会导致运行失败，已有映射文件和工程保持原样。
 
-使用 `python -I -S $tool --root $store disable demo.controls` 禁用注册。滑块示例请将 `demo.controls` 替换为 `demo.editor`。引擎每次访问时都会复核注册表摘要。索引忙碌、缺失或变化时，编辑器授权随即终止，只保留只读的标准参数映射，并通过 `fallback` 说明原因。恢复索引无法重新打开该代次的编辑器。映射与其摘要或注册记录不符会导致启动失败。打开其他工程或接受有效的外部重载后，绑定会被清除。试用结束后请停止示例引擎。
+使用 `python -I -S $tool --root $store disable demo.controls` 禁用注册。滑块示例请将 `demo.controls` 替换为 `demo.editor`。引擎每次访问时都会复核注册表摘要。索引忙碌、缺失或变化时，编辑器授权随即终止，只保留只读的标准参数映射，并通过 `fallback` 说明原因。恢复索引无法重新打开该代次的编辑器。映射与其摘要或注册记录不符会导致启动失败。新会话不会继承绑定。接受有效的外部重载后，绑定会被清除。试用结束后请停止示例引擎。
