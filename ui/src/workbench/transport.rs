@@ -352,7 +352,7 @@ impl Studio {
                     }
                     ui.separator();
                     ui.label(t("Grid spacing (beats)"));
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         for (value, label) in GRID {
                             if ui
                                 .selectable_value(&mut self.desktop.grid, value, label)
@@ -365,8 +365,8 @@ impl Studio {
                     ui.weak(t("Grid visibility does not change snapping."));
                 };
                 if popup {
-                    ui.label(label);
-                    ui.vertical(choose);
+                    // Keep toolbar actions reachable below the grid in narrow windows.
+                    ui.menu_button(label, choose);
                 } else {
                     widgets::dropdown(
                         ui,

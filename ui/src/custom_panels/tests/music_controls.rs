@@ -247,6 +247,8 @@ fn editor_persists_styles_and_read_only_bindings_without_installing_shortcuts() 
     ] {
         assert!(click(&ctx, &mut s, label).is_none(), "{label}");
     }
+    // Match the keyboard editor's commit when clearing all bindings.
+    s.desktop.keymaps.capture(&s.desktop.keys).unwrap();
     let saved = serde_json::to_value(&s.desktop).unwrap();
     assert_eq!(saved["mixer"]["knob"], "minimal");
     assert_eq!(saved["mixer"]["slim"], true);
