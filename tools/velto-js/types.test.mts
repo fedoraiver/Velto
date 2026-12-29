@@ -43,13 +43,16 @@ async function checkManagedSessions(enginePath: string, project: string, setting
     await client.proposeTransaction(revision, edits);
     const submitted = await client.proposeTransaction(revision, edits, "Pan keys");
     const list = await client.listProposals();
-    list.proposals.find(p => !p.stale && p.proposal_id === submitted.proposal_id)?.diff.trim();
+    const proposal = list.proposals.find(p => p.proposal_id === submitted.proposal_id);
+    if (proposal?.can_reject && !proposal.can_accept) proposal.diff.trim();
   }
   if (me?.capabilities.includes("edit")) {
     const plan = await client.mergeTransaction(revision, edits, { preview: true });
     const committed = await client.mergeTransaction(revision, edits, { base: plan.base });
     const history = await client.listChanges();
     const change = history.changes.find(c => c.actor === me.actor_id && c.revision === committed.revision);
+    change?.objects.map(object => object.toUpperCase());
+    change?.blocked_reason?.trim();
     if (change?.can_undo && me.capabilities.includes("undo")) {
       await client.undoChange(history.revision, { transaction_id: change.transaction_id });
     }
@@ -76,6 +79,14 @@ async function checkManagedSessions(enginePath: string, project: string, setting
   await connect({ port: session.port, credential });
   client.close();
   await manager.closeSession(session.session_id);
+}
+
+async function checkDesktopCreation(enginePath: string) {
+  const manager = createManager({ enginePath });
+  const created = await manager.openSession({ project: "D:\\Projects\\New.veltopack", desktop: true, create: true });
+  const reused: false = created.reused;
+  // @ts-expect-error A desktop creation never returns an owner credential.
+  created.credential;
 }
 
 async function checkHeadlessCreation(enginePath: string, project: string, actorId: string) {
@@ -210,9 +221,15 @@ async function collectProject(client: VeltoClient, revision: number, path: strin
   const result = await client.collectProject(revision, { path, preview_id: plan.preview_id });
   if (result.created) result.project_id.toUpperCase();
   const link = await client.collectProject(revision, { path, media_mode: "symlink" });
-  const pack = await client.packProject(revision, { path, media_mode: "copy" });
-  await client.packProject(revision, { path, media_mode: pack.media_mode, preview_id: pack.preview_id });
-  await client.savePackage(revision);
+  const target = path + ".veltopack";
+  const pack = await client.packProject(revision, { path: target, media_mode: "copy" });
+  await client.packProject(revision, { path: target, media_mode: pack.media_mode, preview_id: pack.preview_id });
+  const saved = await client.savePackage(revision);
+  if (saved.saved) saved.package.path.toUpperCase();
+  const fromTemplate = await client.newFromTemplate(revision, "template", "Draft.veltopack");
+  if (fromTemplate.created) fromTemplate.project.toUpperCase();
+  const recovered = await client.recoverBackup(revision, "backup", "Recovered.veltopack");
+  recovered.path.toUpperCase();
   const file = link.files[0];
   const repaired = await client.relinkMediaLink(revision, file.path, file.source);
   repaired.file.fingerprint.toUpperCase();

@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import test from "node:test";
 import { inspect } from "node:util";
 import { connect, createManager } from "./index.mjs";
+import { createProject } from "../../examples/javascript/create.mjs";
 import { previewSplit, previewTrim, previewWarp } from "../../examples/javascript/media.mjs";
 
 // Control reply timing without opening a port or contacting an existing session.
@@ -32,7 +33,7 @@ async function socketFixture(t, options) {
 }
 
 const endpoint = {
-  session_id: "s1", project: "D:\\Projects\\One.velto", port: 51500, pid: 42,
+  session_id: "s1", project: "D:\\Projects\\One.veltopack", port: 51500, pid: 42,
   build: { id: "build", commit: "commit", built_at: "time" }, desktop: false,
 };
 const second = { ...endpoint, session_id: "s2", project: "D:\\Projects\\Two.veltopack", port: 51501, pid: 43 };
@@ -71,7 +72,7 @@ test("manager sends only lifecycle messages to stdin and preserves failure codes
     else process.env.VELTO_MANAGER_TOKEN = previous;
   });
   for (const [call, input, result] of [
-    [() => manager.openSession(first), { op: "open_session", ...first }, endpoint],
+    [() => manager.openSession(first), { op: "open_session", ...first }, { ...endpoint, reused: false }],
     [() => manager.openSession(next), { op: "open_session", ...next }, second],
     [() => manager.listSessions(), { op: "list_sessions" }, { sessions: [endpoint, second] }],
     [() => manager.showSession("s1"), { op: "show_session", session_id: "s1" }, { ...endpoint, desktop: true }],
@@ -144,11 +145,55 @@ async function bind(sockets, session, id) {
   return client;
 }
 
-test("headless creation requires an explicit owner claim and an exclusive new session", async t => {
+test("only absolute packages can be opened, created, discovered or bound", async t => {
+  const { manager, calls, replies } = mockManager(t);
+  const sockets = mockSockets(t);
+  for (const project of ["One.veltopack", "D:\\Projects\\One.velto", "D:\\Projects\\project.velto",
+    endpoint.project + ".workspace\\files\\Nested.veltopack", endpoint.project + "\\"]) {
+    for (const create of [false, true]) {
+      await assert.rejects(manager.openSession({ project, desktop: false, create }), TypeError);
+    }
+    await assert.rejects(connect({ ...endpoint, project, actor: "Agent" }), TypeError);
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(sockets, []);
+  const legacy = { ...endpoint, project: "D:\\Projects\\One.velto" };
+  replies.push(JSON.stringify({ ok: true, result: { sessions: [legacy] } }));
+  await assert.rejects(manager.listSessions(), { code: "protocol" });
+  const pending = connect({ port: endpoint.port, session_id: endpoint.session_id, actor: "Agent", credential: secret });
+  await probe(sockets[0], legacy);
+  await assert.rejects(pending, { code: "session_mismatch" });
+  assert.deepEqual(sockets[0].sent, []);
+});
+
+test("package creation never falls back to opening an existing project", async t => {
+  const { manager, calls, replies } = mockManager(t);
+  for (const desktop of [false, true]) {
+    const options = { project: "D:\\Projects\\New.VELTOPACK", desktop, create: true };
+    const created = { ...endpoint, project: options.project, desktop, reused: false };
+    replies.push(JSON.stringify({ ok: true, result: created }),
+      JSON.stringify({ ok: true, result: { ...created, reused: true } }),
+      JSON.stringify({ ok: false, code: "exists", error: "Package exists" }));
+    assert.deepEqual(await manager.openSession(options), created);
+    await assert.rejects(manager.openSession(options), { code: "protocol" });
+    await assert.rejects(manager.openSession(options), { code: "exists" });
+    assert.deepEqual(calls.splice(0), Array(3).fill({ op: "open_session", ...options }));
+  }
+});
+
+test("the desktop example creates a package without an owner claim or external directory grant", async t => {
+  const { calls, replies } = mockManager(t);
+  const created = { ...endpoint, desktop: true, reused: false };
+  replies.push(JSON.stringify({ ok: true, result: created }));
+  assert.deepEqual(await createProject(enginePath, endpoint.project), created);
+  assert.deepEqual(calls, [{ op: "open_session", project: endpoint.project, desktop: true, create: true }]);
+});
+
+test("headless ownership requires an explicit claim and an exclusive new session", async t => {
   const { manager, calls, replies } = mockManager(t);
   const options = { project: endpoint.project, desktop: false, create: true, claim_owner: true };
   for (const fields of [{ desktop: true }, { create: false }, { create: undefined },
-    { claim_owner: "true" }, { project: second.project }]) {
+    { claim_owner: "true" }, { project: "D:\\Projects\\One.velto" }]) {
     await assert.rejects(manager.openSession({ ...options, ...fields }), TypeError);
   }
   assert.deepEqual(calls, []);
@@ -408,6 +453,7 @@ test("bound clients cannot start actions, switch sessions or request file and de
     client.executeAction("velto.set_participant"), client.getContext({ session_id: "s2" }),
     client.realtimeStatus(), client.setRealtimeMode("realtime"), client.setAudioInput({ armed: true }),
     client.packProject(3, { path: "File.veltopack" }), client.savePackage(3), client.collectProject(3, {}),
+    client.newFromTemplate(3, "template", "Draft.veltopack"), client.recoverBackup(3, "backup", "Recovered.veltopack"),
     client.relinkMediaLink(3, "Media/a", "D:\\Other"), client.editPluginDevice(3, {}),
   ]) await assert.rejects(request, { code: "forbidden" });
   assert.deepEqual(socket.sent, []);
@@ -436,19 +482,57 @@ test("managed edits retain the original merge base, proposal and selective undo 
   assert.deepEqual(socket.sent, []);
   const title = "Adjust keys";
   const proposal = await exchange(socket, client.proposeTransaction(revision, edits, title),
-    { op: "propose_transaction", revision, edits, title }, { proposal_id: "p1", actor: "a", stale: false });
-  const listed = await exchange(socket, client.listProposals(), { op: "list_proposals" }, { revision, proposals: [proposal] });
+    { op: "propose_transaction", revision, edits, title },
+    { proposal_id: "p1", actor: "a", stale: false, can_accept: false, can_reject: false });
+  assert.equal(proposal.can_reject, false);
+  const listed = await exchange(socket, client.listProposals(), { op: "list_proposals" },
+    { revision, proposals: [{ ...proposal, stale: true, can_reject: true }] });
   assert.equal(listed.proposals[0].proposal_id, "p1");
+  assert.equal(listed.proposals[0].can_accept, false);
+  assert.equal(listed.proposals[0].can_reject, true);
   const { base } = await exchange(socket, client.mergeTransaction(revision, edits, { preview: true }),
     { op: "merge_transaction", revision, edits, preview: true }, { revision, base: "reviewed", preview: true });
   const committed = await exchange(socket, client.mergeTransaction(revision, edits, { base }),
     { op: "merge_transaction", revision, edits, base: "reviewed" }, { revision: 7, preview: false });
   const history = await exchange(socket, client.listChanges(), { op: "list_changes" },
-    { revision: committed.revision, changes: [{ transaction_id: "tx1", actor: "a", can_undo: true }] });
-  const { transaction_id, actor } = history.changes[0];
+    { revision: committed.revision, changes: [
+      { transaction_id: "tx0", actor: "a", can_undo: false, objects: ["track:keys"],
+        blocked_by: ["tx1"], blocked_reason: "A later edit depends on this track." },
+      { transaction_id: "tx1", actor: "a", can_undo: true, objects: ["track:keys"],
+        dependencies: ["tx0"], blocked_by: [], blocked_reason: null },
+    ] });
+  assert.deepEqual(history.changes[0].objects, ["track:keys"]);
+  assert.equal(history.changes[0].blocked_reason, "A later edit depends on this track.");
+  assert.equal(history.changes[1].blocked_reason, null);
+  const { transaction_id, actor } = history.changes[1];
   await exchange(socket, client.undoChange(history.revision, { transaction_id, actor }),
     { op: "undo_change", revision: 7, transaction_id, actor }, { revision: 8, undone: transaction_id });
   await exchange(socket, client.undoChange(8), { op: "undo_change", revision: 8 }, { revision: 9 });
+  client.close();
+});
+
+test("package copies, templates and recovery keep the current revision and distinct output paths", async t => {
+  const { client, socket } = await socketFixture(t);
+  const revision = 9;
+  const path = "Copy.veltopack";
+  await assert.rejects(client.packProject(revision, { path: "Archive" }), TypeError);
+  await assert.rejects(client.newFromTemplate(revision, "template", "Draft.velto"), TypeError);
+  await assert.rejects(client.recoverBackup(revision, "backup", "Recovered.velto"), TypeError);
+  assert.deepEqual(socket.sent, []);
+  const plan = { revision, path, project: "D:\\Projects\\Copy.veltopack", created: false, preview_id: "reviewed" };
+  const { preview_id } = await exchange(socket, client.packProject(revision, { path }),
+    { op: "pack_project", path, revision }, plan);
+  const copy = await exchange(socket, client.packProject(revision, { path, preview_id }),
+    { op: "pack_project", path, revision, preview_id }, { ...plan, created: true, project_id: "copy" });
+  assert.equal(copy.project_id, "copy");
+  const template = await exchange(socket, client.newFromTemplate(revision, "template", "Draft.veltopack"),
+    { op: "new_from_template", revision, id: "template", path: "Draft.veltopack" },
+    { revision, created: true, project: "D:\\Projects\\Draft.veltopack" });
+  assert.equal(template.project, "D:\\Projects\\Draft.veltopack");
+  const recovered = await exchange(socket, client.recoverBackup(revision, "backup", "Recovered.veltopack"),
+    { op: "recover_backup", revision, id: "backup", path: "Recovered.veltopack" },
+    { revision, path: "D:\\Projects\\Recovered.veltopack" });
+  assert.equal(recovered.path, "D:\\Projects\\Recovered.veltopack");
   client.close();
 });
 

@@ -26,6 +26,22 @@ class WrapperTests(unittest.TestCase):
 
 
 class CollectionTests(unittest.TestCase):
+    def test_package_actions_target_new_packages_without_queuing_project_edits(self):
+        for action, options in (
+            ("pack_project", {"media_mode": "copy"}),
+            ("pack_project", {"media_mode": "copy", "preview_id": "reviewed"}),
+            ("new_from_template", {"id": "template"}),
+            ("recover_backup", {"id": "backup"}),
+        ):
+            with self.subTest(action=action, options=options):
+                ctx = Context({"revision": 7})
+                target = r"D:\Projects\New.veltopack"
+                ctx.actions.invoke(f"velto.{action}", path=target, **options)
+                self.assertEqual(ctx._response(None), {
+                    "actions": [{"id": f"velto.{action}", "arguments": {"path": target, **options}}],
+                    "edits": [], "logs": [], "result": None,
+                })
+
     def test_collection_uses_the_existing_deferred_action(self):
         for options in ({}, {"media_mode": "copy"}, {"media_mode": "symlink"},
                         {"media_mode": "symlink", "preview_id": "reviewed"}):

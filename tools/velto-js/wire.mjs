@@ -1,3 +1,5 @@
+import { win32 } from "node:path";
+
 export class VeltoError extends Error {
   constructor(code, message, revision) {
     super(message);
@@ -34,6 +36,19 @@ export function validPort(port) {
 
 export function nonempty(value) {
   return typeof value === "string" && value.trim().length > 0;
+}
+
+export function absolute(path) {
+  return nonempty(path) && win32.isAbsolute(path) && win32.parse(path).root.length > 1;
+}
+
+export function packageTarget(path) {
+  return nonempty(path) && win32.extname(path).toLowerCase() === ".veltopack"
+    && !/[\\/]$/.test(path) && !/\.veltopack\.workspace[\\/]/i.test(path);
+}
+
+export function packagePath(path) {
+  return absolute(path) && packageTarget(path);
 }
 
 export function validCredential(value) {

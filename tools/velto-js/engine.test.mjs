@@ -50,9 +50,9 @@ async function installFixture(dir) {
   return manifest;
 }
 
-async function startEngine(t, { withWorker = false, example = "Sketch.velto" } = {}) {
+async function startEngine(t, { withWorker = false, example = "assets/templates/Sketch.veltopack" } = {}) {
   const dir = await mkdtemp(join(await realpath(tmpdir()), "velto-js-"));
-  const project = join(dir, "copy.velto");
+  const project = join(dir, "copy.veltopack");
   const settings = join(dir, "settings.json");
   let client, child, closed;
   async function stop() {
@@ -64,7 +64,7 @@ async function startEngine(t, { withWorker = false, example = "Sketch.velto" } =
     await stop();
     await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   });
-  await copyFile(join(root, "examples", example), project);
+  await copyFile(join(root, example), project);
   async function open() {
     const port = await unusedPort();
     const args = [project, "--settings", settings, "--port", String(port)];
@@ -77,20 +77,29 @@ async function startEngine(t, { withWorker = false, example = "Sketch.velto" } =
     assert.ok(banner.includes(`ws://127.0.0.1:${port}/v1`), banner);
     client = await connect({ port });
     const snapshot = await client.get();
-    assert.equal(toNamespacedPath(snapshot.document.file), toNamespacedPath(project));
+    assert.equal(toNamespacedPath(snapshot.package.path), toNamespacedPath(project));
     assert.equal(toNamespacedPath(snapshot.settings_file), toNamespacedPath(settings));
     assert.equal(snapshot.document.error, null);
-    return { client, port, dir, project, snapshot, reopen };
+    return { client, port, project, snapshot, readSource, reopen };
+  }
+  async function readSource() {
+    return (await client.get()).document.source;
   }
   async function reopen() {
+    const current = await client.get();
+    if (current.package.dirty) {
+      const saved = await client.savePackage(current.revision);
+      assert.equal(saved.saved, true);
+      assert.equal(saved.package.dirty, false);
+    }
     await stop();
     return open();
   }
   return open();
 }
 
-const mediaExample = { example: "javascript/Media.velto" };
-const placeholder = Buffer.from([0, 7, 255, 13, 10]);
+const mediaExample = { example: "examples/Media.veltopack" };
+const voicePath = "Media/voice.wav";
 
 test("keyboard presets keep custom edits, removals and layer choices across clients", async t => {
   const { client, port, project, snapshot, reopen } = await startEngine(t, mediaExample);
@@ -172,8 +181,8 @@ test("mouse presets keep edits independent of keyboard activation and project un
 });
 
 test("a MIDI event batch skips the count-in, wraps at the loop and undoes once", async t => {
-  const { client, snapshot, project } = await startEngine(t, mediaExample);
-  const before = await readFile(project);
+  const { client, snapshot, readSource } = await startEngine(t, mediaExample);
+  const before = await readSource();
   const base = { project_id: snapshot.document.project.id, revision: snapshot.revision,
     targets: [{ track: "lead", clip_uid: "lead:guide" }] };
   const cc = { source: "trace", window: "main", target: "lead", channel: 1, action: "cc", controller: 11 };
@@ -185,7 +194,7 @@ test("a MIDI event batch skips the count-in, wraps at the loop and undoes once",
       { ...cc, trigger_id: "second", time_us: 1100000, value: 80 },
     ] };
   await assert.rejects(client.midiRecording({ ...request, count_in_beats: 33 }), { code: "invalid" });
-  assert.deepEqual(await readFile(project), before);
+  assert.equal(await readSource(), before);
   const saved = await client.midiRecording(request);
   assert.equal(saved.active, false);
   assert.equal(saved.controls, 2);
@@ -193,7 +202,7 @@ test("a MIDI event batch skips the count-in, wraps at the loop and undoes once",
   assert.equal((await client.sampleCurve("midi:lead:1:cc:11", { beat: 0.25 })).value, 80);
   await assert.rejects(client.midiRecording(request), { code: "conflict" });
   await client.undo(saved.revision);
-  assert.deepEqual(await readFile(project), before);
+  assert.equal(await readSource(), before);
 });
 
 test("unprepared media returns only metadata and rejects a stale generation", async t => {
@@ -212,26 +221,25 @@ test("unprepared media returns only metadata and rejects a stale generation", as
 });
 
 test("media references, explicit checks and parameter edits share the live revision", async t => {
-  const { client, snapshot, dir, project, reopen } = await startEngine(t);
-  const before = await readFile(project);
-  const path = join(dir, "take.mock");
-  await writeFile(path, placeholder);
+  const { client, snapshot, readSource, reopen } = await startEngine(t, mediaExample);
+  const before = await readSource();
   const { tools } = await client.describe();
   assert.ok(tools.find(tool => tool.name === "edit_media").inputSchema.properties.duration_seconds);
   const action = await client.describeAction("velto.check_media");
   assert.deepEqual(action.permissions.sort(), ["actions.invoke", "media.read", "project.read"]);
-  const added = await client.editMedia(snapshot.revision, { action: "add", id: "take", path: "lost.mock" });
+  assert.equal(snapshot.document.project.media[0].path, voicePath);
+  const added = await client.editMedia(snapshot.revision, { action: "add", id: "take", path: voicePath });
   assert.equal(added.revision, snapshot.revision + 1);
-  assert.deepEqual((await client.checkMedia(added.revision)).items, [{ id: "take", state: "missing" }]);
+  assert.deepEqual((await client.checkMedia(added.revision, "take")).items, [{ id: "take", state: "available" }]);
   await assert.rejects(client.checkMedia(snapshot.revision, "take"), { code: "conflict" });
-  const address = "track:keys:gain";
+  const address = "track:lead:gain";
   const { value } = await client.getParameter(address);
   const edits = [
-    { op: "edit_media", action: "relink", id: "take", path: "take.mock", duration_seconds: 10 },
+    { op: "edit_media", action: "relink", id: "take", path: voicePath, duration_seconds: 10 },
     { op: "set_parameter", address, value: -9 },
   ];
   const preview = await client.previewTransaction(added.revision, edits);
-  assert.equal(preview.project.media[0].path, "take.mock");
+  assert.equal(preview.project.media.find(source => source.id === "take").path, voicePath);
   assert.equal((await client.getParameter(address)).value, value);
   await assert.rejects(client.previewTransaction(added.revision, [{ op: "check_media" }]), { code: "invalid" });
   const saved = await client.transaction(added.revision, edits);
@@ -249,14 +257,14 @@ test("media references, explicit checks and parameter edits share the live revis
   });
   const undone = await client.undo(saved.revision);
   assert.equal((await client.getParameter(address)).value, value);
-  assert.equal((await client.checkMedia(undone.revision)).items[0].state, "missing");
+  assert.equal((await client.checkMedia(undone.revision, "take")).items[0].state, "available");
   const removed = await client.undo(undone.revision);
-  assert.deepEqual(await readFile(project), before);
+  assert.equal(await readSource(), before);
   const recorded = await client.setParameter(removed.revision, address, -12, 0);
   assert.equal((await client.getParameter(address, 0)).value, -12);
   const clean = await client.undo(recorded.revision);
   await assert.rejects(client.editMedia(clean.revision,
-    { action: "add", id: "take", path: "take.mock" }), { code: "invalid" });
+    { action: "add", id: "take", path: voicePath }), { code: "invalid" });
   const [unused] = (await client.query("resources", { filter })).items;
   assert.ok(unused.unused && !unused.in_source && unused.versions.includes(retained.version));
   assert.ok(unused.media_versions.some(item => item.version === retained.version && item.duration_seconds === 10));
@@ -267,8 +275,7 @@ test("media references, explicit checks and parameter edits share the live revis
   assert.equal(next.snapshot.status.can_undo, false);
   assert.equal((await next.client.checkMedia(next.snapshot.revision, "take")).items[0].state, "available");
   await next.client.editMedia(next.snapshot.revision, { action: "delete", id: "take" });
-  assert.equal((await next.client.query("media")).total, 0);
-  assert.deepEqual(await readFile(path), placeholder);
+  assert.deepEqual((await next.client.query("media")).items.map(item => item.id), ["voice"]);
 });
 
 test("media queries distinguish sources, shared placements, MIDI and the selection", async t => {
@@ -293,20 +300,18 @@ test("media queries distinguish sources, shared placements, MIDI and the selecti
 });
 
 test("media creation and placement can be previewed together and undone once", async t => {
-  const { client, dir, project, snapshot } = await startEngine(t);
-  const path = join(dir, "new.mock");
-  await writeFile(path, placeholder);
-  const original = await readFile(project);
+  const { client, readSource, snapshot } = await startEngine(t, mediaExample);
+  const original = await readSource();
   const { tools } = await client.describe();
   assert.ok(tools.find(tool => tool.name === "edit_media").inputSchema.properties.frames);
   const edits = [
-    { op: "edit_media", action: "add", id: "new", path: "new.mock", sample_rate: 48000, frames: 144000 },
-    { op: "edit_clip", action: "add", track: "keys", media_id: "new", start: 1,
+    { op: "edit_media", action: "add", id: "new", path: voicePath, sample_rate: 48000, frames: 144000 },
+    { op: "edit_clip", action: "add", track: "lead", media_id: "new", start: 12,
       offset_frames: 48000, duration_frames: 96000 },
   ];
   const preview = await client.previewTransaction(snapshot.revision, edits);
-  assert.deepEqual(await readFile(project), original);
-  const clip = preview.project.tracks[0].clips.find(c => c.media?.source === "new");
+  assert.equal(await readSource(), original);
+  const clip = preview.project.tracks.find(track => track.id === "lead").clips.find(c => c.media?.source === "new");
   assert.equal(clip.media.offset_seconds, 1);
   const saved = await client.transaction(preview.revision, edits);
   const { items } = await client.query("clips", { filter: { media_id: "new" } });
@@ -317,18 +322,15 @@ test("media creation and placement can be previewed together and undone once", a
   assert.deepEqual(items[0].source_frames, { start: 48000, end: 144000 });
   const { events } = await client.getChanges({ since: snapshot.cursor, topics: ["media"] });
   assert.ok(events.length);
-  assert.ok(!JSON.stringify(events).includes("new.mock"));
+  assert.ok(!JSON.stringify(events).includes(voicePath));
   const undo = await client.undo(saved.revision);
   assert.equal(undo.status.can_undo, false);
-  assert.deepEqual(await readFile(project), original);
-  assert.deepEqual(await readFile(path), placeholder);
+  assert.equal(await readSource(), original);
 });
 
 test("media selection trim is atomic, emits clip IDs, undoes once and survives reopen", async t => {
-  const { client, dir, project, snapshot, reopen } = await startEngine(t, mediaExample);
-  const original = await readFile(project);
-  const path = join(dir, "voice.mock");
-  await writeFile(path, placeholder);
+  const { client, readSource, snapshot, reopen } = await startEngine(t, mediaExample);
+  const original = await readSource();
   const selection = { tracks: ["lead", "double"], range: { start: 1, end: 7 } };
   const { subscription } = await client.subscribeEvents({ topics: ["project", "clip"] });
   let saved, preview;
@@ -337,14 +339,14 @@ test("media selection trim is atomic, emits clip IDs, undoes once and survives r
     preview = plan.preview;
     assert.equal(preview.revision, snapshot.revision);
     assert.equal(preview.count, 2);
-    assert.deepEqual(await readFile(project), original);
+    assert.equal(await readSource(), original);
     assert.equal((await client.get()).status.can_undo, false);
     await assert.rejects(client.transaction(preview.revision, [...plan.edits,
       { op: "edit_media", action: "delete", id: "voice" }]), { code: "invalid" });
-    assert.deepEqual(await readFile(project), original);
+    assert.equal(await readSource(), original);
     assert.deepEqual((await client.getChanges({ subscription })).events, []);
     saved = await client.transaction(preview.revision, plan.edits);
-    assert.equal(await readFile(project, "utf8"), preview.source);
+    assert.equal(await readSource(), preview.source);
     const { events } = await client.getChanges({ subscription });
     assert.deepEqual(events.find(e => e.topic === "clip").data.ids, ["lead:take", "double:take"]);
     assert.equal(events.find(e => e.topic === "project").data.revision, saved.revision);
@@ -354,7 +356,7 @@ test("media selection trim is atomic, emits clip IDs, undoes once and survives r
   }
   const undone = await client.undo(saved.revision);
   assert.equal(undone.status.can_undo, false);
-  assert.deepEqual(await readFile(project), original);
+  assert.equal(await readSource(), original);
   await client.redo(undone.revision);
   const next = await reopen();
   assert.equal(next.snapshot.status.can_undo, false);
@@ -369,21 +371,18 @@ test("media selection trim is atomic, emits clip IDs, undoes once and survives r
   assert.deepEqual((await next.client.get()).document.project, snapshot.document.project);
   const back = await next.client.undo(restored.revision);
   assert.equal(back.status.can_undo, false);
-  assert.equal(await readFile(project, "utf8"), preview.source);
-  assert.deepEqual(await readFile(path), placeholder);
+  assert.equal(await readSource(), preview.source);
 });
 
 test("media split and duplicate share a source and keep independent UIDs", async t => {
-  const { client, port, project, dir } = await startEngine(t, mediaExample);
-  const original = await readFile(project);
-  const path = join(dir, "voice.mock");
-  await writeFile(path, placeholder);
+  const { client, port, readSource } = await startEngine(t, mediaExample);
+  const original = await readSource();
   const { stdout } = await promisify(execFile)(process.execPath, [
     join(root, "examples/javascript/media.mjs"), String(port), "split",
   ], { windowsHide: true });
   const { edits, preview } = await previewSplit(client, "lead:take", 4, 12);
   assert.deepEqual(JSON.parse(stdout).edits, edits);
-  assert.deepEqual(await readFile(project), original);
+  assert.equal(await readSource(), original);
   const saved = await client.transaction(preview.revision, edits);
   const { items } = await client.query("clips", { filter: { track: "lead", media_id: "voice" } });
   assert.equal(new Set(items.map(c => c.uid)).size, 3);
@@ -398,21 +397,18 @@ test("media split and duplicate share a source and keep independent UIDs", async
   const copy = await client.undo(changed.revision);
   const undo = await client.undo(copy.revision);
   assert.equal(undo.status.can_undo, false);
-  assert.deepEqual(await readFile(project), original);
-  assert.deepEqual(await readFile(path), placeholder);
+  assert.equal(await readSource(), original);
 });
 
 test("media selection fades and split copy gain match the preview and undo in one step", async t => {
-  const { client, dir, project } = await startEngine(t, mediaExample);
-  const path = join(dir, "voice.mock");
-  await writeFile(path, placeholder);
-  const original = await readFile(project);
+  const { client, readSource } = await startEngine(t, mediaExample);
+  const original = await readSource();
   const selection = { tracks: ["lead", "double"], range: { start: 1, end: 7 } };
   const trim = await previewTrim(client, selection, 0.05);
   assert.equal(trim.preview.count, 4);
-  assert.deepEqual(await readFile(project), original);
+  assert.equal(await readSource(), original);
   const trimmed = await client.transaction(trim.preview.revision, trim.edits);
-  assert.equal(await readFile(project, "utf8"), trim.preview.source);
+  assert.equal(await readSource(), trim.preview.source);
   const uses = await client.query("clips", { filter: { media_id: "voice" } });
   assert.deepEqual(uses.items.map(c => [c.uid, c.start, c.length]), [["lead:take", 1, 6], ["double:take", 2, 5]]);
   for (const { media } of uses.items) {
@@ -420,11 +416,11 @@ test("media selection fades and split copy gain match the preview and undo in on
     assert.equal(media.fade_out_seconds, 0.05);
   }
   assert.equal((await client.undo(trimmed.revision)).status.can_undo, false);
-  assert.deepEqual(await readFile(project), original);
+  assert.equal(await readSource(), original);
   const split = await previewSplit(client, "lead:take", 4, 12, -6);
-  assert.deepEqual(await readFile(project), original);
+  assert.equal(await readSource(), original);
   const saved = await client.transaction(split.preview.revision, split.edits);
-  assert.equal(await readFile(project, "utf8"), split.preview.source);
+  assert.equal(await readSource(), split.preview.source);
   const copies = await client.query("clips", { filter: { track: "lead", media_id: "voice" } });
   assert.deepEqual(copies.items.map(c => [c.start, c.media.gain_db]), [[0, 0], [4, 0], [12, -6]]);
   const copy = copies.items.find(c => c.start === 12);
@@ -442,31 +438,28 @@ test("media selection fades and split copy gain match the preview and undo in on
   assert.equal(points.items[0].seconds, 0.5);
   const restored = await client.undo(changed.revision);
   assert.equal((await client.undo(restored.revision)).status.can_undo, false);
-  assert.deepEqual(await readFile(project), original);
-  assert.deepEqual(await readFile(path), placeholder);
+  assert.equal(await readSource(), original);
 });
 
 test("media warp keeps hidden anchors across trim, reopen and pullback", async t => {
-  const { client, dir, project, snapshot, reopen } = await startEngine(t, mediaExample);
-  const path = join(dir, "voice.mock");
-  await writeFile(path, placeholder);
+  const { client, readSource, snapshot, reopen } = await startEngine(t, mediaExample);
   const clip = "lead:take";
   const target = { action: "trim", track: "lead", clip };
   const { edits, preview } = await previewWarp(client, clip, 5);
   assert.equal(preview.revision, snapshot.revision);
-  assert.equal(await readFile(project, "utf8"), snapshot.document.source);
+  assert.equal(await readSource(), snapshot.document.source);
   const saved = await client.transaction(preview.revision, edits);
-  assert.equal(await readFile(project, "utf8"), preview.source);
+  assert.equal(await readSource(), preview.source);
   const moved = await previewWarp(client, clip, 6);
   assert.equal(moved.edits[1].warp_edit.action, "update");
   const updated = await client.transaction(moved.preview.revision, moved.edits);
   assert.equal((await client.convertTime({ clip, source_seconds: 3 })).beat, 6);
   const undone = await client.undo(updated.revision);
-  assert.equal(await readFile(project, "utf8"), preview.source);
+  assert.equal(await readSource(), preview.source);
   await assert.rejects(client.transaction(saved.revision, moved.edits), { code: "conflict" });
   const cut = await client.editClip(undone.revision, { ...target, start: 6, end: 10 });
   assert.equal(cut.revision, undone.revision + 1);
-  const trimmed = await readFile(project);
+  const trimmed = await readSource();
   const next = await reopen();
   const { value } = await next.client.getParameter("clip:lead:take:warp");
   assert.ok(value.some(p => p.id === "midpoint" && p.seconds < 0 && p.source_seconds < 0));
@@ -480,13 +473,12 @@ test("media warp keeps hidden anchors across trim, reopen and pullback", async t
     assert.ok(Math.abs(inverse.beat - beat) < 1e-9);
   }
   assert.equal((await next.client.undo(restored.revision)).status.can_undo, false);
-  assert.deepEqual(await readFile(project), trimmed);
-  assert.deepEqual(await readFile(path), placeholder);
+  assert.equal(await readSource(), trimmed);
 });
 
 test("one time-map edit converts position and restores both curves on undo", async t => {
-  const { client, snapshot, project } = await startEngine(t);
-  const before = await readFile(project);
+  const { client, snapshot, readSource } = await startEngine(t);
+  const before = await readSource();
   assert.deepEqual(snapshot.midi_ports.ports, []);
   const edits = [{ op: "edit_time_map", changes: [
     { action: "add", id: "six", bar: 2, meter: [6, 8] },
@@ -494,7 +486,7 @@ test("one time-map edit converts position and restores both curves on undo", asy
   ] }];
   const preview = await client.previewTransaction(snapshot.revision, edits);
   assert.equal(preview.project.time_map.tempos[0].quarter, 7);
-  assert.deepEqual(await readFile(project), before);
+  assert.equal(await readSource(), before);
   const commit = await client.transaction(snapshot.revision, edits);
   const pos = await client.convertTime({ bar: 2, beat_in_bar: 3, sample_rate: 44100 });
   assert.equal(pos.revision, commit.revision);
@@ -504,30 +496,35 @@ test("one time-map edit converts position and restores both curves on undo", asy
   assert.ok(Math.abs(roundtrip.seconds - pos.seconds) <= 1 / pos.sample_rate);
   assert.deepEqual(roundtrip.meter, [6, 8]);
   await client.undo(commit.revision);
-  assert.deepEqual(await readFile(project), before);
+  assert.equal(await readSource(), before);
 });
 
 test("project ID is shared across context, preview, action and undo", async t => {
-  const { client, snapshot, project } = await startEngine(t);
-  const original = await readFile(project);
+  const { client, snapshot, readSource } = await startEngine(t);
+  const original = await readSource();
   const { revision, project: context } = await client.getContext({ fields: ["project"] });
   assert.equal(context.id, snapshot.document.project.id);
-  assert.equal(context.id_persisted, false);
+  assert.equal(context.id_persisted, snapshot.document.project.id_persisted);
   const preview = await client.previewTransaction(revision, [{ op: "persist_project_id" }]);
   assert.equal(preview.project.id, context.id);
   assert.equal(preview.project.id_persisted, true);
-  assert.deepEqual(await readFile(project), original);
+  assert.equal(await readSource(), original);
   const saved = await client.executeAction("velto.persist_project_id", { revision });
-  assert.equal(await readFile(project, "utf8"), preview.source);
-  await client.undo(saved.revision);
+  assert.equal(await readSource(), preview.source);
+  if (context.id_persisted) {
+    assert.equal(saved.revision, revision);
+    assert.equal((await client.get()).status.can_undo, false);
+  } else {
+    await client.undo(saved.revision);
+  }
   assert.deepEqual((await client.get()).document.project, snapshot.document.project);
-  assert.deepEqual(await readFile(project), original);
+  assert.equal(await readSource(), original);
 });
 
 test("headless preview, atomic edits, conflict, events and shared undo", async t => {
-  const { client, port, project, snapshot } = await startEngine(t);
+  const { client, port, readSource, snapshot } = await startEngine(t);
   const { revision, document } = snapshot;
-  const original = await readFile(project);
+  const original = await readSource();
   const { stdout } = await promisify(execFile)(process.execPath, [
     join(root, "examples/javascript/preview.mjs"), String(port), "100",
   ], { windowsHide: true });
@@ -540,19 +537,19 @@ test("headless preview, atomic edits, conflict, events and shared undo", async t
   assert.equal(preview.preview, true);
   assert.equal(preview.project.tempo, 125);
   assert.equal(preview.revision, revision);
-  assert.deepEqual(await readFile(project), original);
+  assert.equal(await readSource(), original);
   assert.equal((await client.get()).status.can_undo, false);
 
   const { subscription, cursor } = await client.subscribeEvents({ topics: ["project"] });
   try {
     await assert.rejects(client.transaction(revision, [...edits, { op: "set_tempo", tempo: -1 }]),
       { code: "invalid", revision });
-    assert.deepEqual(await readFile(project), original);
+    assert.equal(await readSource(), original);
     const commit = await client.transaction(revision, edits);
     assert.equal(commit.preview, false);
     assert.equal(commit.count, 2);
     assert.equal(commit.revision, revision + 1);
-    assert.equal(await readFile(project, "utf8"), preview.source);
+    assert.equal(await readSource(), preview.source);
     const page = await client.query("notes", { filter: { id: note.id }, fields: ["velocity"] });
     assert.deepEqual(page.items, [{ velocity }]);
     await assert.rejects(client.transaction(revision, edits), error =>
@@ -565,7 +562,7 @@ test("headless preview, atomic edits, conflict, events and shared undo", async t
     const undo = await client.undo(commit.revision);
     assert.equal(undo.status.can_undo, false);
     assert.equal(undo.status.can_redo, true);
-    assert.deepEqual(await readFile(project), original);
+    assert.equal(await readSource(), original);
     const redo = await client.redo(undo.revision);
     assert.equal((await client.get()).document.source, preview.source);
     await client.undo(redo.revision);
@@ -623,9 +620,9 @@ test("discover and invoke actions, inspect selected notes and cancel pending job
 });
 
 test("filter by occurrence and tap in an isolated client window", async t => {
-  const { client, snapshot, project } = await startEngine(t);
+  const { client, snapshot, readSource } = await startEngine(t);
   const { revision } = snapshot;
-  const original = await readFile(project);
+  const original = await readSource();
   const [first] = (await client.query("notes", { limit: 1 })).items;
   const selection = {
     tracks: [first.track], clip_uids: [first.clip_uid],
@@ -645,18 +642,18 @@ test("filter by occurrence and tap in an isolated client window", async t => {
   }
   assert.equal(estimate.bpm, 120);
   assert.equal(estimate.count, 5);
-  assert.deepEqual(await readFile(project), original);
+  assert.equal(await readSource(), original);
   const applied = await client.executeAction("velto.tap_tempo", {
     ...options, arguments: { mode: "apply", last_time_us: estimate.last_time_us },
   });
   assert.equal(applied.revision, revision + 1);
   await client.undo(applied.revision);
-  assert.deepEqual(await readFile(project), original);
+  assert.equal(await readSource(), original);
 });
 
 test("curve import with a transform previews, commits and undoes in one step", async t => {
-  const { client, project, snapshot } = await startEngine(t);
-  const original = await readFile(project);
+  const { client, readSource, snapshot } = await startEngine(t);
+  const original = await readSource();
   const target = "midi:keys:1:cc:11";
   const preview = await client.previewCurveImport({
     input: { format: "points", points: [[0, 0], [1, 1]] },
@@ -680,11 +677,11 @@ test("curve import with a transform previews, commits and undoes in one step", a
   );
   const edits = [{ op: "edit_curves", changes }];
   await client.previewTransaction(revision, edits);
-  assert.deepEqual(await readFile(project), original);
+  assert.equal(await readSource(), original);
   const saved = await client.transaction(revision, edits);
   assert.equal((await client.sampleCurve(target, { beat: 1 })).value, 120);
   assert.equal((await client.query("curve_presets")).items[0].id, "mirror");
   await assert.rejects(client.transaction(revision, edits), { code: "conflict" });
   await client.undo(saved.revision);
-  assert.deepEqual(await readFile(project), original);
+  assert.equal(await readSource(), original);
 });

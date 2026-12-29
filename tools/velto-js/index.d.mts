@@ -11,7 +11,7 @@ export class VeltoError extends Error {
 export type MediaMode = "copy" | "symlink";
 
 export interface CollectionOptions {
-  /** New folder or .veltopack file, absolute or relative to the current project. */
+  /** A new .veltopack for packProject or an archive directory for collectProject. */
   path: string;
   /** Defaults to copy. Repeat the same mode when confirming the preview. */
   media_mode?: MediaMode;
@@ -29,6 +29,7 @@ export interface CollectionFile {
 export type CollectionResult = {
   revision: number;
   path: string;
+  /** Package path for packProject. A directory export reports its internal project.velto. */
   project: string;
   preview_id: string;
   media_mode: MediaMode;
@@ -1043,6 +1044,7 @@ export interface ManagedSession {
   /** Present on the result of open_session. */
   reused?: boolean;
   session_id: string;
+  /** Absolute path of the open .veltopack. */
   project: string;
   port: number;
   pid: number;
@@ -1054,8 +1056,10 @@ export interface ManagedSession {
 }
 
 interface OpenOptions {
+  /** Absolute .veltopack path. Use create: true for a new file, never to overwrite. */
   project: string;
   settings?: string;
+  /** Optional external media directories. Package-owned media needs no extra grant. */
   media_dirs?: readonly string[];
 }
 
@@ -1064,7 +1068,9 @@ export interface SessionManager {
   /** Only for exclusive creation. Pass the non-enumerable credential explicitly to connect. */
   openSession(options: OpenOptions & { desktop: false; create: true; claim_owner: true }):
     Promise<ManagedSession & { desktop: false; reused: false; readonly credential: string }>;
-  /** All paths must be absolute. Omitting media_dirs grants no media directories. */
+  /** All paths must be absolute. Creation fails if the package already exists. */
+  openSession(options: OpenOptions & { desktop: boolean; create: true; claim_owner?: false }):
+    Promise<ManagedSession & { reused: false }>;
   openSession(options: OpenOptions & { desktop: boolean; create?: boolean; claim_owner?: false }): Promise<ManagedSession>;
   showSession(sessionId: string): Promise<ManagedSession>;
   closeSession(sessionId: string): Promise<{ session_id: string; closing: true }>;
@@ -1117,6 +1123,8 @@ export interface Proposal {
   diff: string;
   stale: boolean;
   can_accept: boolean;
+  /** Managed sessions check dismissal separately, including for stale proposals. */
+  can_reject?: boolean;
 }
 
 export interface TransactionChange {
@@ -1141,12 +1149,18 @@ export interface RealtimeStatus {
   sleep_blocked_by: string | null;
 }
 
+export interface PackageInfo {
+  path: string;
+  media_mode: MediaMode;
+  dirty: boolean;
+  error?: string | null;
+  links?: Json;
+}
+
 export interface Snapshot extends Session {
   build: BuildInfo;
   session_id?: string | null;
-  package?: {
-    path: string; media_mode: MediaMode; dirty: boolean; error?: string | null; links?: Json;
-  } | null;
+  package?: PackageInfo | null;
   media_generation: number;
   midi_ports: {
     desktop: boolean; auto_connect: boolean;
@@ -1349,15 +1363,23 @@ export interface VeltoClient {
   }>;
   /** Load with the exact project path and optional lowercase SHA-256, or unload by ID. */
   prepareMedia(revision: number, options: MediaPreparation): Promise<MediaPreparationResult>;
+  /** Export an archive directory. Its internal text cannot be opened as a project. */
   collectProject(revision: number, options: CollectionOptions): Promise<CollectionResult>;
+  /** Preview or confirm a new .veltopack copy without switching sessions. */
   packProject(revision: number, options: CollectionOptions): Promise<CollectionResult>;
-  savePackage(revision: number): Promise<Fields>;
+  /** Create a new .veltopack and return its absolute path without switching sessions. */
+  newFromTemplate(revision: number, id: string, path: string): Promise<{
+    revision: number; created: true; project: string;
+  }>;
+  /** Recover into a new .veltopack without replacing the open package. */
+  recoverBackup(revision: number, id: string, path: string): Promise<{ revision: number; path: string }>;
+  savePackage(revision: number): Promise<{ revision: number; path: string; package: PackageInfo; saved: true }>;
   relinkMediaLink(revision: number, path: string, source: string): Promise<{
     revision: number; file: CollectionFile;
   }>;
   editMedia(revision: number, options: MediaEdit): Promise<Session>;
   consolidate(revision: number, options: ConsolidateOptions): Promise<Session & { jobs: [number] }>;
-  /** Omit path in a package. A standalone project requires a new WAV path. */
+  /** Omit path to keep the generated media inside the package. */
   freezeTrack(revision: number, options: {
     track: string; path?: string; sample_rate?: 44100 | 48000 | 96000;
   }): Promise<Session & { jobs: [number] }>;
@@ -1454,6 +1476,7 @@ interface ParticipantOptions {
   port: number;
   session_id: string;
   actor: string;
+  /** If supplied, must match the absolute .veltopack path advertised by the session. */
   project?: string;
   timeoutMs?: number;
 }

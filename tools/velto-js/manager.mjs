@@ -1,21 +1,17 @@
 import childProcess from "node:child_process";
 import { win32 } from "node:path";
-import { decodeReply, hideCredential, nonempty, validCredential, validPort, VeltoError } from "./wire.mjs";
-
-function absolute(path) {
-  return nonempty(path) && win32.isAbsolute(path) && win32.parse(path).root.length > 1;
-}
+import { absolute, decodeReply, hideCredential, nonempty, packagePath, validCredential, validPort, VeltoError } from "./wire.mjs";
 
 function session(row, expectedId, claimOwner = false) {
   if (!nonempty(row?.session_id) || (expectedId !== undefined && row.session_id !== expectedId)
-      || !absolute(row.project) || !validPort(row.port) || !Number.isInteger(row.pid)
+      || !packagePath(row.project) || !validPort(row.port) || !Number.isInteger(row.pid)
       || row.pid <= 0 || row.pid > 0xffffffff || typeof row.desktop !== "boolean"
       || !nonempty(row.build?.id) || typeof row.build.commit !== "string"
       || typeof row.build.built_at !== "string") {
     throw new VeltoError("protocol", "Invalid managed session");
   }
   if (claimOwner) {
-    if (row.reused !== false || row.desktop || !validCredential(row.credential)) {
+    if (row.desktop || !validCredential(row.credential)) {
       throw new VeltoError("protocol", "Invalid new owner session");
     }
     hideCredential(row);
@@ -68,17 +64,21 @@ export function createManager({ enginePath }) {
       return result;
     },
     async openSession({ project, desktop, create, claim_owner, settings, media_dirs }) {
-      if (!absolute(project) || typeof desktop !== "boolean"
+      if (!packagePath(project)) throw new TypeError("Expected an absolute .veltopack project path");
+      if (typeof desktop !== "boolean"
           || (create !== undefined && typeof create !== "boolean")
           || (settings !== undefined && !absolute(settings))
           || (media_dirs !== undefined && (!Array.isArray(media_dirs) || !media_dirs.every(absolute)))) {
         throw new TypeError("Expected absolute paths and boolean desktop and optional create flags");
       }
       if (claim_owner !== undefined && (typeof claim_owner !== "boolean"
-          || (claim_owner && (!create || desktop || win32.extname(project).toLowerCase() !== ".velto")))) {
-        throw new TypeError("Claim ownership only when creating a new headless .velto project");
+          || (claim_owner && (!create || desktop)))) {
+        throw new TypeError("Claim ownership only when creating a new headless .veltopack project");
       }
       const row = await request({ op: "open_session", project, desktop, create, claim_owner, settings, media_dirs });
+      if (create && row?.reused !== false) {
+        throw new VeltoError("protocol", "Expected an exclusively created package");
+      }
       return session(row, undefined, claim_owner);
     },
     async showSession(session_id) {

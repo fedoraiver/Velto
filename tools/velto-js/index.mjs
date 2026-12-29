@@ -1,5 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { decodeReply, hideCredential, nonempty, validCredential, validPort, VeltoError } from "./wire.mjs";
+import {
+  decodeReply, hideCredential, nonempty, packagePath, packageTarget, validCredential, validPort, VeltoError,
+} from "./wire.mjs";
 
 export { VeltoError };
 export { createManager } from "./manager.mjs";
@@ -51,8 +53,8 @@ export async function connect(options = {}) {
     throw new RangeError("Expected a positive 32-bit timeout in milliseconds");
   }
   if (managed && (!nonempty(session_id) || !nonempty(actor) || /\p{Cc}/u.test(actor.trim())
-      || Buffer.byteLength(actor.trim()) > 256 || (project !== undefined && !nonempty(project)))) {
-    throw new TypeError("Expected a session ID, actor display name and optional project path");
+      || Buffer.byteLength(actor.trim()) > 256 || (project !== undefined && !packagePath(project)))) {
+    throw new TypeError("Expected a session ID, actor display name and optional absolute .veltopack path");
   }
   if (credential !== undefined && !validCredential(credential)) {
     throw new TypeError("Expected a 64-character lowercase hexadecimal credential");
@@ -83,7 +85,7 @@ class Client {
       try {
         // A manager port may have been reused. Probe this socket before sending any secret.
         const info = await client.describe();
-        if (info?.session_id !== session_id || !nonempty(info.project)
+        if (info?.session_id !== session_id || !packagePath(info.project)
             || (project !== undefined && info.project !== project) || Object.hasOwn(info, "credential")) {
           throw new VeltoError("session_mismatch", "Unexpected session or project");
         }
@@ -170,6 +172,10 @@ class Client {
     }
     if (this.#binding && (!participantOperations.has(op) || "session_id" in args)) {
       throw new VeltoError("forbidden", "Unavailable on a bound participant connection");
+    }
+    if ((op === "pack_project" || op === "new_from_template" || op === "recover_backup")
+        && !packageTarget(args.path)) {
+      throw new TypeError("Expected a new .veltopack destination");
     }
     if (!this.#binding && (op === "set_participant" || op === "resolve_proposal" || op === "follow_selection"
         || op === "list_participants")) {
@@ -363,6 +369,14 @@ class Client {
 
   packProject(revision, options) {
     return this.#request("pack_project", { ...options, revision });
+  }
+
+  newFromTemplate(revision, id, path) {
+    return this.#request("new_from_template", { revision, id, path });
+  }
+
+  recoverBackup(revision, id, path) {
+    return this.#request("recover_backup", { revision, id, path });
   }
 
   savePackage(revision) {
