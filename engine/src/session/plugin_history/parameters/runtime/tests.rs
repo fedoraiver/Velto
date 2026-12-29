@@ -1,5 +1,6 @@
 //! The only child is the local mapping tool running a synthetic adapter.
 use super::*;
+use crate::package::examples;
 use sha2::{Digest, Sha256};
 use std::{fs, process::Command};
 use tempfile::TempDir;
@@ -39,30 +40,12 @@ fn tool(store: &Path, args: &[&str]) -> Value {
 }
 
 impl Demo {
-    fn copy_example(temp: &TempDir, name: &str, file: &str) -> (PathBuf, PathBuf) {
-        let example = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join("examples/adapters")
-            .join(name);
-        let project = temp.path().join(file);
-        fs::copy(example.join(file), &project).unwrap();
-        let blobs = temp.path().join(".velto-resources");
-        fs::create_dir(&blobs).unwrap();
-        for item in fs::read_dir(example.join(".velto-resources")).unwrap() {
-            let item = item.unwrap();
-            fs::copy(item.path(), blobs.join(item.file_name())).unwrap();
-        }
-        (example, project)
-    }
-
     fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
-        let (example, project) = Self::copy_example(&temp, "controls", "Controls.velto");
+        let (temp, project) = examples::unpack(examples::CONTROLS);
         let store = temp.path().join("store");
         let path = temp.path().join("plan.json");
-        let manifest = example.join("adapter.json");
-        let preset = example.join("preset.json");
+        let manifest = examples::path(examples::CONTROLS).with_file_name("adapter.json");
+        let preset = manifest.with_file_name("preset.json");
         let sha = hash(&manifest);
         let grants = [
             "--approve",

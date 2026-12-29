@@ -335,16 +335,42 @@ fn declared_sizes_are_bounded_before_any_allocation_or_extraction() {
 }
 
 #[test]
+fn adapter_packages_unpack_with_their_referenced_state_blobs() {
+    for (name, expected) in [
+        (examples::CONTROLS, 1),
+        (examples::EDITOR, 1),
+        (examples::OFFLINE, 2),
+    ] {
+        let (dir, project) = examples::unpack(name);
+        assert_eq!(project, dir.path().join(PROJECT));
+        let source = fs::read_to_string(project).unwrap();
+        let mut count = 0;
+        for entry in fs::read_dir(dir.path().join(RESOURCES)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "blob") {
+                let key = Resource::of(&fs::read(path).unwrap()).unwrap().to_string();
+                assert!(
+                    source.split_whitespace().any(|word| word == key),
+                    "{name}: {key}"
+                );
+                count += 1;
+            }
+        }
+        assert_eq!(count, expected, "{name}");
+    }
+}
+
+#[test]
 fn bundled_examples_round_trip_with_exact_bytes_and_resource_indices() {
     for name in [
         "assets/templates/Sketch.veltopack",
-        "examples/FL-Studio/FL-Studio.veltopack",
+        "examples/FL-Studio.veltopack",
         "examples/Media.veltopack",
-        "examples/Editor.veltopack",
-        "examples/Controls.veltopack",
-        "examples/Offline.veltopack",
+        examples::EDITOR,
+        examples::CONTROLS,
+        examples::OFFLINE,
     ] {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(name);
+        let source = examples::path(name);
         let root = tempdir().unwrap();
         let (mode, index) = unpack_indexed(&source, root.path()).unwrap();
         let mut out = tempfile::NamedTempFile::new().unwrap();

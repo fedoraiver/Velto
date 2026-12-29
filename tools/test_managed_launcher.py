@@ -65,9 +65,12 @@ class Stub
 DRIVER = r"""
 $ErrorActionPreference = 'Stop'
 $root = $env:VELTO_MANAGED_LAUNCH_FIXTURE
-$values = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText((Join-Path $root 'args.json')))
+function Start-Process { throw 'Unexpected process launch in the simulated session.' }
+$fixture = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText((Join-Path $root 'args.json')))
+# Apply malformed test values only after PowerShell has started in the sandbox.
+$env:LOCALAPPDATA = $fixture.local_data
 $arguments = @{}
-foreach ($property in $values.PSObject.Properties) { $arguments[$property.Name] = $property.Value }
+foreach ($property in $fixture.arguments.PSObject.Properties) { $arguments[$property.Name] = $property.Value }
 try {
     & (Join-Path $root 'tools\Start-Velto.ps1') @arguments
 } catch {
@@ -138,8 +141,12 @@ class ManagedLauncherTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="velto managed launch ")
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name).resolve()
-        self.sketch = self.root / "examples" / "Sketch.veltopack"
+        sandbox = Path(temp.name).resolve()
+        self.root = sandbox / "Velto"
+        self.local_data = sandbox / "Local AppData [test]"
+        self.sketch = self.local_data / "Velto" / "Projects" / "Sketch.veltopack"
+        self.workspace = self.sketch.with_suffix(".veltopack.workspace")
+        self.legacy = self.root / "examples" / "Sketch.veltopack"
         self.caller = self.root / "caller with spaces"
         self.commands = self.root / "mock commands"
         self.artifacts = self.root / "target" / "debug"
@@ -179,10 +186,19 @@ class ManagedLauncherTests(unittest.TestCase):
         (self.root / "reply").write_text(json.dumps(response) + "\n", encoding="ascii")
         (self.root / "exit-code").write_text(str(exit_code), encoding="ascii")
 
-    def launch(self, **arguments):
-        self.write_json("args.json", arguments)
+    def install_template(self):
+        template = self.root / SKETCH
+        template.parent.mkdir(parents=True)
+        shutil.copyfile(TOOLS.parent / SKETCH, template)
+        return template
+
+    def launch(self, *, local_data=None, **arguments):
+        self.write_json("args.json", {"arguments": arguments,
+                                     "local_data": str(self.local_data if local_data is None else local_data)})
         (self.root / "calls.jsonl").unlink(missing_ok=True)
         env = dict(os.environ, PATH=str(self.commands), VELTO_MANAGED_LAUNCH_FIXTURE=str(self.root),
+                   LOCALAPPDATA=str(self.local_data), APPDATA=str(self.root.parent / "Roaming"),
+                   USERPROFILE=str(self.root.parent),
                    CARGO_TARGET_DIR=str(self.artifacts.parent),
                    CARGO_BUILD_BUILD_DIR=str(self.root / "isolated build"))
         return subprocess.run(
@@ -207,13 +223,11 @@ class ManagedLauncherTests(unittest.TestCase):
         self.assertFalse((self.root / "reopen.json").exists())
 
     def test_default_launch_installs_only_the_bundled_sketch(self):
-        template = self.root / SKETCH
-        template.parent.mkdir(parents=True)
-        shutil.copyfile(TOOLS.parent / SKETCH, template)
-        self.sketch.parent.mkdir()
-        editable = self.sketch.with_suffix(".velto")
+        template = self.install_template()
+        self.legacy.parent.mkdir()
+        editable = self.legacy.with_suffix(".velto")
         editable.write_bytes(b"local edits")
-        pool = self.sketch.parent / ".velto-resources"
+        pool = self.legacy.parent / ".velto-resources"
         pool.mkdir()
         (pool / "local.blob").write_bytes(b"private")
         result = self.launch()
@@ -222,10 +236,64 @@ class ManagedLauncherTests(unittest.TestCase):
         self.assertEqual(self.sketch.read_bytes(), template.read_bytes())
         self.assertEqual(editable.read_bytes(), b"local edits")
         self.assertEqual((pool / "local.blob").read_bytes(), b"private")
-        self.assertCountEqual(self.sketch.parent.iterdir(), [self.sketch, editable, pool])
+        self.assertCountEqual(self.legacy.parent.iterdir(), [editable, pool])
+        self.assertCountEqual(self.sketch.parent.iterdir(), [self.sketch])
+
+    def test_default_launch_ignores_checkout_package_and_workspace(self):
+        template = self.install_template()
+        recovery = self.legacy.with_suffix(".veltopack.workspace") / "files" / "project.velto"
+        recovery.parent.mkdir(parents=True)
+        recovery.write_bytes(b"unsaved work")
+        self.legacy.write_bytes(b"existing checkout package")
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_open(self.calls(), {"project": str(self.sketch)})
+        self.assertEqual(self.sketch.read_bytes(), template.read_bytes())
+        self.assertEqual(self.legacy.read_bytes(), b"existing checkout package")
+        self.assertEqual(recovery.read_bytes(), b"unsaved work")
+
+    def test_orphaned_workspace_blocks_default_creation(self):
+        self.install_template()
+        self.workspace.mkdir(parents=True)
+        recovery = self.workspace / "unsaved"
+        recovery.write_bytes(b"recover me")
+        result = self.launch()
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Sketch.veltopack.workspace", result.stderr)
+        self.assertIn("recovery", result.stderr)
+        self.assertNotIn(["--manage"], [call["args"] for call in self.calls()])
+        self.assertCountEqual(self.sketch.parent.iterdir(), [self.workspace])
+        self.assertEqual(recovery.read_bytes(), b"recover me")
+        self.assertFalse(self.legacy.parent.exists())
+
+    def test_default_launch_rejects_unsafe_local_app_data(self):
+        self.install_template()
+        for path in ("", "   ", "relative", self.root.drive + "relative", str(self.root)[2:],
+                     self.root, self.root.parent, self.root / "escape" / "..",
+                     self.local_data / "old.veltopack.workspace" / "files"):
+            with self.subTest(path=path):
+                result = self.launch(local_data=path)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("LOCALAPPDATA", result.stderr)
+                self.assertNotIn(["--manage"], [call["args"] for call in self.calls()])
+                self.assertFalse(self.legacy.parent.exists())
+                self.assertFalse(self.sketch.exists())
+                self.assertFalse(any(self.root.rglob("Projects")))
+
+    def test_default_launch_rejects_redirected_parent(self):
+        import _winapi
+
+        self.install_template()
+        self.local_data.mkdir()
+        _winapi.CreateJunction(str(self.root), str(self.local_data / "Velto"))
+        result = self.launch()
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("reparse point", result.stderr)
+        self.assertNotIn(["--manage"], [call["args"] for call in self.calls()])
+        self.assertFalse((self.root / "Projects").exists())
 
     def test_default_launch_preserves_local_package_without_template(self):
-        self.sketch.parent.mkdir()
+        self.workspace.mkdir(parents=True)
         self.sketch.write_bytes(b"local package")
         result = self.launch()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -240,9 +308,7 @@ class ManagedLauncherTests(unittest.TestCase):
         self.assertEqual(self.sketch.read_bytes(), b"local package")
 
     def test_default_creation_requires_verified_build_and_intact_template(self):
-        template = self.root / SKETCH
-        template.parent.mkdir(parents=True)
-        shutil.copyfile(TOOLS.parent / SKETCH, template)
+        template = self.install_template()
         result = self.launch(UseExisting=True)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("Missing or damaged Velto deployment", result.stderr)
@@ -260,6 +326,7 @@ class ManagedLauncherTests(unittest.TestCase):
         self.assertEqual(self.sketch.read_bytes(), template.read_bytes())
 
     def test_explicit_missing_package_is_never_seeded(self):
+        self.install_template()
         result = self.launch(Project=str(self.sketch))
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.calls(), [])
@@ -277,6 +344,7 @@ class ManagedLauncherTests(unittest.TestCase):
         self.assertEqual(source.read_bytes(), b"internal source")
 
     def test_create_delegates_new_package_to_manager(self):
+        self.install_template()
         target = self.caller / "new \u96ea [song].veltopack"
         result = self.launch(Project=target.name, Create=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -310,7 +378,7 @@ class ManagedLauncherTests(unittest.TestCase):
                                  "media_dirs": list(map(str, media))})
 
     def test_package_selects_managed_launch_and_can_reuse_deployment(self):
-        result = self.launch(Project=self.package.name)
+        result = self.launch(Project=self.package.name, local_data="")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_open(self.calls(), {"project": str(self.package)})
         result = self.launch(Project=self.package.name, UseExisting=True)
@@ -318,6 +386,8 @@ class ManagedLauncherTests(unittest.TestCase):
         calls = self.calls()
         self.assertEqual([call["args"] for call in calls[:-1]], [["--build-info"]] * 3)
         self.assert_open(calls, {"project": str(self.package)})
+        self.assertFalse(self.sketch.parent.exists())
+        self.assertFalse(self.legacy.parent.exists())
 
     def test_explicit_managed_rejects_desktop_options_before_build_or_launch(self):
         result = self.launch(Project=self.package.name, Managed=True, Port=47351, Actions="actions.json",
@@ -345,22 +415,24 @@ class ManagedLauncherTests(unittest.TestCase):
         self.assert_open(self.calls(), {"project": str(self.package)})
 
     def test_package_reopens_at_the_requested_port(self):
+        self.install_template()
         result = self.launch(Project=self.package.name, Port=48216)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.sketch.parent.exists())
+        self.assertFalse(self.legacy.parent.exists())
         self.assertNotIn(["--manage"], [call["args"] for call in self.calls()])
         reopen = json.loads((self.root / "reopen.json").read_text(encoding="utf-8"))
         self.assertEqual(reopen, {"engine": str(self.deployed), "engine_id": 123, "port": 48216,
                                   "args": [f'"{self.package}"', "--port", "48216", "--desktop"]})
 
     def test_desktop_option_alone_uses_the_bundled_sketch(self):
-        template = self.root / SKETCH
-        template.parent.mkdir(parents=True)
-        shutil.copyfile(TOOLS.parent / SKETCH, template)
+        template = self.install_template()
         (self.caller / "actions.json").touch()
         result = self.launch(Actions="actions.json")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn(["--manage"], [call["args"] for call in self.calls()])
         self.assertEqual(self.sketch.read_bytes(), template.read_bytes())
+        self.assertFalse(self.legacy.parent.exists())
         reopen = json.loads((self.root / "reopen.json").read_text(encoding="utf-8"))
         self.assertEqual(reopen["args"], [f'"{self.sketch}"', "--port", "47351", "--desktop",
                                          "--actions", f'"{self.caller / "actions.json"}"'])

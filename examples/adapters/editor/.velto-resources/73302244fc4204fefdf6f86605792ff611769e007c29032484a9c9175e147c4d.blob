@@ -1,4 +1,0 @@
-{"format":"velto.offline/1","class_id":"731EDCC112AB46CB9C983EAE210807F2","plugin_version":"1.0.0","slots":[[{"provider":"vst3","source":42,"readable":true,"writable":true}],[{"provider":"window","source":"depthSlider","readable":true,"writable":true}],[{"provider":"window","source":"widthSlider","readable":true,"writable":true}]]}
-0.5
-0.25
-0.75

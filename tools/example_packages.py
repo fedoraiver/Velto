@@ -26,8 +26,8 @@ SOURCES = {
 def package_path(name):
     if name == "Sketch":
         return ROOT / "assets/templates/Sketch.veltopack"
-    if name == "FL-Studio":
-        return EXAMPLES / "FL-Studio/FL-Studio.veltopack"
+    if name in {"Controls", "Editor", "Offline"}:
+        return EXAMPLES / "adapters" / name.lower() / f"{name}.veltopack"
     return EXAMPLES / f"{name}.veltopack"
 
 
@@ -82,8 +82,6 @@ class ExamplePackages(unittest.TestCase):
                         blob = files[member]
                         self.assertEqual(len(blob), int(length))
                         self.assertEqual(sha256(blob).hexdigest(), digest)
-                        fixture = EXAMPLES / "adapters" / name.lower() / member
-                        self.assertEqual(blob, fixture.read_bytes())
                 self.assertEqual(set(files), expected)
 
     def test_media_placeholder(self):
@@ -97,13 +95,13 @@ class ExamplePackages(unittest.TestCase):
 
     def test_fl_studio_parts(self):
         path = package_path("FL-Studio")
-        self.assertIn("FL-Studio", [entry.name for entry in EXAMPLES.iterdir()])
-        parts = json.loads(path.with_name("parts.json").read_text(encoding="utf-8"))
+        self.assertIn("FL-Studio.veltopack", [entry.name for entry in EXAMPLES.iterdir()])
         source = read_package(path.read_bytes())[PROJECT].decode("utf-8")
         lines = [line for line in source.splitlines() if line.startswith("instrument_part ")]
         self.assertEqual(lines, [
-            'instrument_part {id} {instance} {track} {midi_channel} {output} "{name}" {mixer_insert}'
-            .format(**part) for part in parts["parts"]
+            'instrument_part keys fl_placeholder keys 1 1 "Keys" 1',
+            'instrument_part bass fl_placeholder bass 2 2 "Bass" 2',
+            'instrument_part lead fl_placeholder lead 3 3 "Lead" 3',
         ])
 
     def test_reject_corruption(self):

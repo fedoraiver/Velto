@@ -752,6 +752,70 @@ fn device(s: &mut Session, mut fields: Value) -> Value {
     request(s, 1, fields)
 }
 
+#[test]
+fn fl_studio_package_transfers_its_own_parts_to_a_replacement_device() {
+    let (dir, path) = crate::package::examples::unpack("examples/FL-Studio.veltopack");
+    let mut s = Session::open(path, dir.path().join("settings.json"));
+    let mut dispatch = |client: &'static str, fields: Value| {
+        let cmd = serde_json::from_value(fields).unwrap();
+        let reply: Value = serde_json::from_str(&s.dispatch_from(
+            if client == "cli" { 1 } else { 2 },
+            cmd,
+            client,
+        ))
+        .unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["result"].clone()
+    };
+    let original = dispatch("cli", json!({"op":"list_plugin_devices"}));
+    let mut parts = original["parts"].clone();
+    assert_eq!(parts.as_array().unwrap().len(), 3);
+    let cleared = dispatch(
+        "cli",
+        json!({
+            "op":"set_instrument_parts", "revision":original["revision"],
+            "instance":"fl_placeholder", "parts":[]
+        }),
+    );
+    assert_eq!(
+        dispatch("mcp", json!({"op":"list_plugin_devices"}))["parts"],
+        json!([])
+    );
+    let placed = dispatch(
+        "cli",
+        json!({
+            "op":"edit_plugin_device", "revision":cleared["revision"], "action":"replace",
+            "instance":"fl_placeholder", "new_instance":"fl_synth", "format":"vst2",
+            "class_id":"F1030001", "fingerprint":"ab".repeat(32)
+        }),
+    );
+    assert_eq!(placed["instance_id"], "fl_synth");
+    for row in parts.as_array_mut().unwrap() {
+        assert_eq!(row["instance"], "fl_placeholder");
+        row["instance"] = placed["instance_id"].clone();
+    }
+    let saved = dispatch(
+        "mcp",
+        json!({
+            "op":"set_instrument_parts", "revision":placed["revision"],
+            "instance":placed["instance_id"], "parts":parts
+        }),
+    );
+    let page = dispatch("cli", json!({"op":"list_plugin_devices"}));
+    assert_eq!(page["revision"], saved["revision"]);
+    assert_eq!(page["parts"], parts);
+    assert_eq!(page["devices"][0]["load_authorized"], false);
+    let doc = dispatch("mcp", json!({"op":"get"}));
+    let sends = &doc["document"]["project"]["tracks"][0]["sends"];
+    assert_eq!(
+        sends,
+        &json!([
+            {"id":"part_bass","tap":"wrapper:1","target":"bass","gain_db":0.0},
+            {"id":"part_lead","tap":"wrapper:2","target":"lead","gain_db":0.0}
+        ])
+    );
+}
+
 fn parts_fixture() -> (TempDir, Session) {
     let (dir, mut s) = fixture();
     let source = s.doc.source.replace(

@@ -1,6 +1,4 @@
+*.veltopack binary
 examples/actions/*.py text eol=lf
-examples/adapters/offline/.velto-resources/*.blob text eol=lf
 examples/adapters/controls/*.py text eol=lf
-examples/adapters/controls/.velto-resources/*.blob text eol=lf
 examples/adapters/editor/*.py text eol=lf
-examples/adapters/editor/.velto-resources/*.blob text eol=lf

@@ -230,26 +230,65 @@ def check_history(path, cli, mcp, snapshots):
             assert status["can_redo"] == (op == "undo" or index < len(snapshots) - 2), status
 
 
+def expected_fl_parts(instance):
+    return [
+        dict(id="keys", instance=instance, track="keys", name="Keys",
+             midi_channel=1, output=1, mixer_insert=1),
+        dict(id="bass", instance=instance, track="bass", name="Bass",
+             midi_channel=2, output=2, mixer_insert=2),
+        dict(id="lead", instance=instance, track="lead", name="Lead",
+             midi_channel=3, output=3, mixer_insert=3),
+    ]
+
+
 def verify_example(root):
-    example = Path(__file__).resolve().parents[1] / "examples" / "FL-Studio"
+    example = Path(__file__).resolve().parents[1] / "examples" / "FL-Studio.veltopack"
     path = root / "layout.veltopack"
-    contents = (example / "FL-Studio.veltopack").read_bytes()
+    contents = example.read_bytes()
     with path.open("xb") as copy:
         copy.write(contents)
-    expected = json.loads((example / "parts.json").read_text(encoding="utf-8"))
     with session(path) as (_, cli, mcp):
         assert not cli("get")["document"]["error"]
-        devices = mcp("list_plugin_devices")
-        assert devices["parts"] == expected["parts"]
+        devices = cli("list_plugin_devices")
+        parts = devices["parts"]
+        assert parts == expected_fl_parts("fl_placeholder"), parts
         device, = devices["devices"]
-        assert device["instance_id"] == expected["instance"]
+        assert device["instance_id"] == "fl_placeholder", device
         assert device["bypassed"] and not device["load_authorized"]
         assert not cli("list_plugin_hosts")["hosts"]
         hosts = mcp("list_capabilities")["plugin_hosts"]
         for layout in [hosts["formats"]["vst3"], hosts["routing"]]:
             assert (layout["auxiliary_inputs"], layout["auxiliary_outputs"]) == (3, 15)
+
+        cleared = cli("set_instrument_parts", revision=devices["revision"],
+                      instance=device["instance_id"], parts=[])
+        assert mcp("list_plugin_devices")["parts"] == []
+        # Use a synthetic VST2 identity to exercise replacement without loading a plug-in.
+        target = "fl_synth"
+        identity = dict(format="vst2", class_id="F1030001", fingerprint="ab" * 32)
+        replaced = cli("edit_plugin_device", revision=cleared["revision"], action="replace",
+                       instance=device["instance_id"], new_instance=target, **identity)
+        assert replaced["instance_id"] == target, replaced
+        mapped = [dict(part, instance=target) for part in parts]
+        saved = mcp("set_instrument_parts", revision=replaced["revision"],
+                    instance=target, parts=mapped)
+        listing = cli("list_plugin_devices")
+        assert listing["revision"] == saved["revision"], listing
+        assert listing["parts"] == expected_fl_parts(target), listing
+        placed, = listing["devices"]
+        expected = dict(instance_id=target, track="keys", slot="wrapper", position=0,
+                        bypassed=False, load_authorized=False, **identity)
+        assert {key: placed[key] for key in expected} == expected, placed
+        project = mcp("get")["document"]["project"]
+        assert project["instrument_parts"] == expected_fl_parts(target), project
+        owner, = (track for track in project["tracks"] if track["id"] == "keys")
+        assert owner["sends"] == [
+            dict(id="part_bass", tap="wrapper:1", target="bass", gain_db=0),
+            dict(id="part_lead", tap="wrapper:2", target="lead", gain_db=0),
+        ], owner
+        assert not cli("list_plugin_hosts")["hosts"]
     assert path.read_bytes() == contents
-    print("PASS: silent example and directional bus capabilities")
+    print("PASS: silent FL Studio example, directional buses and part transfer to a replacement")
 
 
 def verify(root):

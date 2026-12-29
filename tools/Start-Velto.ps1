@@ -29,18 +29,49 @@ function Resolve-VeltoMediaDirectories {
     }
 }
 
+function Assert-VeltoSketchDirectory {
+    param([string] $Directory, [string] $Root, [switch] $Optional)
+
+    # Check parents first so a junction cannot redirect the copy into the checkout.
+    $path = [IO.Path]::GetPathRoot($Directory)
+    foreach ($name in $Directory.Substring($path.Length).Split('\')) {
+        $path = [IO.Path]::Combine($path, $name)
+        if ($path -eq $Root -or $name.EndsWith('.veltopack.workspace', [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Choose a LOCALAPPDATA directory outside the Velto checkout and package workspaces.'
+        }
+        Assert-VeltoPlainPath $path -Directory -Optional:$Optional
+    }
+}
+
+function Test-VeltoSketchPackage {
+    param([string] $Package)
+
+    Assert-VeltoPlainPath $Package -Optional
+    if ([IO.File]::Exists($Package)) { return $true }
+
+    # Any entry here, even a dangling link, may represent an interrupted session.
+    $workspace = "$Package.workspace"
+    try { [void][IO.File]::GetAttributes($workspace) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return $false }
+    throw "Cannot create '$Package'. Preserve '$workspace' for recovery. Restore the original package or open another package with -Project."
+}
+
 function Get-VeltoSketchPackage {
     param([string] $Root)
 
     . (Join-Path $PSScriptRoot 'Velto-Deploy.ps1')
-    $examples = Join-Path $Root 'examples'
-    $package = Join-Path $examples 'Sketch.veltopack'
-    Assert-VeltoPlainPath $examples -Directory -Optional
-    Assert-VeltoPlainPath $package -Optional
-    if ([IO.File]::Exists($package)) { return $package }
+    # IsPathRooted also accepts drive-relative and current-drive paths on Windows.
+    $local = $env:LOCALAPPDATA
+    if (!$local -or $local -notmatch '^[a-z]:[\\/][^\\/]' -or
+        $local.Substring(2) -match '[<>:"|?*\x00-\x1f]|[ .]([\\/]|$)') {
+        throw 'Set LOCALAPPDATA to an absolute local directory or specify a package with -Project.'
+    }
+    $projects = [IO.Path]::GetFullPath([IO.Path]::Combine($local, 'Velto', 'Projects'))
+    Assert-VeltoSketchDirectory $projects $Root -Optional
+    $package = Join-Path $projects 'Sketch.veltopack'
+    if (Test-VeltoSketchPackage $package) { return $package }
 
-    # The single member is exactly 5bbf961:examples/Sketch.velto. Never collect
-    # the editable example or its resource pool during a launch.
+    # Only the verified factory package may seed a new editable copy.
     $assets = Join-Path $Root 'assets'
     $templates = Join-Path $assets 'templates'
     $template = Join-Path $templates 'Sketch.veltopack'
@@ -56,13 +87,14 @@ function Get-VeltoSketchPackage {
     }
 
     # Publish only complete bytes. Another launch may create the file first.
-    [void][IO.Directory]::CreateDirectory($examples)
-    Assert-VeltoPlainPath $examples -Directory
-    $stage = Join-Path $examples ([IO.Path]::GetRandomFileName())
+    [void][IO.Directory]::CreateDirectory($projects)
+    Assert-VeltoSketchDirectory $projects $Root
+    $stage = Join-Path $projects ([IO.Path]::GetRandomFileName())
     $stream = [IO.File]::Open($stage, 'CreateNew', 'Write', 'None')
     try {
         try { $stream.Write($bytes, 0, $bytes.Length) }
         finally { $stream.Dispose() }
+        if (Test-VeltoSketchPackage $package) { return $package }
         try {
             [IO.File]::Move($stage, $package)
             $stage = $null

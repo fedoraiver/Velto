@@ -12,7 +12,7 @@ use std::{
     rc::Rc,
 };
 
-const MANIFEST: &str = include_str!("../../../../../examples/adapters/mock-state.json");
+const MANIFEST: &str = include_str!("../../../../../examples/adapters/offline/adapter.json");
 const PLUGIN: &str = "mock_state";
 const VERSION: u32 = 1;
 const BAD_MATCH: &str = "Expected a current, complete demo.state match from adapters.py.";

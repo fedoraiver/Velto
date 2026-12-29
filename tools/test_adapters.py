@@ -17,7 +17,7 @@ import adapters
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples" / "adapters"
 MACROS = EXAMPLES / "mock-macros.json"
-STATE = EXAMPLES / "mock-state.json"
+STATE = EXAMPLES / "offline" / "adapter.json"
 PARTS = EXAMPLES / "host-parts.json"
 INSTANCE = {
     "format": "vst3", "class_id": "0123456789abcdef0123456789abcdef",

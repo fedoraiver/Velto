@@ -2,11 +2,10 @@
 use super::*;
 
 fn fixture() -> Demo {
-    let temp = tempfile::tempdir().unwrap();
-    let (example, project) = Demo::copy_example(&temp, "editor", "Editor.velto");
+    let (temp, project) = examples::unpack(examples::EDITOR);
     let store = temp.path().join("store");
     let path = temp.path().join("plan.json");
-    let manifest = example.join("adapter.json");
+    let manifest = examples::path(examples::EDITOR).with_file_name("adapter.json");
     let digest = hash(&manifest);
     let grants = [
         "--approve",

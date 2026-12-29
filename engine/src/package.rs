@@ -200,11 +200,32 @@ pub(crate) fn check_freeze(root: &Path, mode: &str, path: &str, bytes: u64) -> i
 }
 
 #[cfg(test)]
-pub(crate) fn example_source(name: &str) -> String {
-    let dest = tempfile::tempdir().unwrap();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(name);
-    unpack(&path, dest.path()).unwrap();
-    fs::read_to_string(dest.path().join("project.velto")).unwrap()
+pub(crate) mod examples {
+    use super::{PROJECT, Path, PathBuf};
+
+    pub const CONTROLS: &str = "examples/adapters/controls/Controls.veltopack";
+    pub const EDITOR: &str = "examples/adapters/editor/Editor.veltopack";
+    pub const OFFLINE: &str = "examples/adapters/offline/Offline.veltopack";
+
+    pub fn path(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join(name)
+    }
+
+    pub fn unpack(name: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        super::unpack(&path(name), dir.path()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let project = dir.path().join(PROJECT);
+        (dir, project)
+    }
+}
+
+#[cfg(test)]
+fn example_source(name: &str) -> String {
+    let (_dir, project) = examples::unpack(name);
+    fs::read_to_string(project).unwrap()
 }
 
 #[cfg(test)]

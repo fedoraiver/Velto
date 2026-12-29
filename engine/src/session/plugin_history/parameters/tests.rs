@@ -1,5 +1,6 @@
 //! No native modules, devices or audio are involved in these control tests.
 use super::*;
+use crate::package::examples;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -47,19 +48,7 @@ impl Demo {
     }
 
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join("examples/adapters/offline");
-        let path = dir.path().join("Offline.velto");
-        fs::copy(root.join("Offline.velto"), &path).unwrap();
-        let blobs = dir.path().join(".velto-resources");
-        fs::create_dir(&blobs).unwrap();
-        for item in fs::read_dir(root.join(".velto-resources")).unwrap() {
-            let file = item.unwrap();
-            fs::copy(file.path(), blobs.join(file.file_name())).unwrap();
-        }
+        let (dir, path) = examples::unpack(examples::OFFLINE);
         Self::register(dir, path)
     }
 
@@ -75,12 +64,12 @@ impl Demo {
         let hash = format!(
             "{:x}",
             Sha256::digest(include_bytes!(
-                "../../../../../examples/adapters/mock-state.json"
+                "../../../../../examples/adapters/offline/adapter.json"
             ))
         );
         demo.tool(&[
             "register",
-            "examples/adapters/mock-state.json",
+            "examples/adapters/offline/adapter.json",
             "--approve",
             &hash,
             "--allow",

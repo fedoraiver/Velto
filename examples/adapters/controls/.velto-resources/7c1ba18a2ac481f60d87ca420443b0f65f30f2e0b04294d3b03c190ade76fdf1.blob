@@ -1,5 +1,0 @@
-{"format":"velto.offline/1","class_id":"ABCDEF1234567890ABCDEF1234567890","plugin_version":"2.0.0","slots":[[{"provider":"vst3","source":42,"readable":true,"writable":false},{"provider":"macro","source":"macro.level","readable":true,"writable":true}],[{"provider":"macro","source":"macro.brightness","readable":true,"writable":true}],[{"provider":"midi_cc","source":11,"readable":true,"writable":true}],[{"provider":"vendor_api","source":"voiceCount","readable":true,"writable":true}]]}
-0.5
-0.25
-17
-8
