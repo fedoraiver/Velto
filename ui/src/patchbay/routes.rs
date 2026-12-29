@@ -1,3 +1,4 @@
+use super::sidechains::Inputs;
 use crate::panels;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -38,15 +39,17 @@ pub(crate) fn destinations<'a>(project: &'a Project, source: &Track) -> Vec<&'a 
 pub(super) enum Mode {
     Output,
     Send,
+    Sidechain,
 }
 
 impl Mode {
-    pub(super) const ALL: &'static [Self] = &[Self::Output, Self::Send];
+    pub(super) const ALL: &'static [Self] = &[Self::Output, Self::Send, Self::Sidechain];
 
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Output => "Main output",
             Self::Send => "Parallel send",
+            Self::Sidechain => "Sidechain",
         }
     }
 
@@ -54,6 +57,7 @@ impl Mode {
         match self {
             Self::Output => "Main output",
             Self::Send => "Send",
+            Self::Sidechain => "SC",
         }
     }
 
@@ -61,15 +65,20 @@ impl Mode {
         match self {
             Self::Output => false,
             Self::Send => !send.target.contains(':'),
+            Self::Sidechain => send.target.contains(':'),
         }
     }
 
     pub(super) fn each_target(self, source: &Track, mut visit: impl FnMut(&str)) {
         match self {
             Self::Output => visit(output(source)),
-            Self::Send => {
+            Self::Send | Self::Sidechain => {
                 for send in source.sends.iter().filter(|s| self.includes(s)) {
-                    visit(&send.target);
+                    visit(
+                        send.target
+                            .split_once(':')
+                            .map_or(send.target.as_str(), |(id, _)| id),
+                    );
                 }
             }
         }
@@ -92,17 +101,31 @@ impl Mode {
     }
 
     pub(super) fn command(self, doc: &Document, source: &Track, target: &str) -> Option<Value> {
+        self.connect(doc, source, target, &Inputs::default())
+    }
+
+    pub(super) fn connect(
+        self,
+        doc: &Document,
+        source: &Track,
+        target: &str,
+        inputs: &Inputs,
+    ) -> Option<Value> {
         if doc.error.is_some() {
             return None;
         }
         let project = doc.project.as_ref()?;
         let source = project.tracks.iter().find(|track| track.id == source.id)?;
-        if !self.choices(project, source).contains(target) {
+        let track = match self {
+            Self::Sidechain => inputs.resolve(target)?,
+            Self::Output | Self::Send => target,
+        };
+        if !self.choices(project, source).contains(track) {
             return None;
         }
         match self {
             Self::Output => Some(panels::update(doc, source, "output", json!(target))),
-            Self::Send => Some(json!({
+            Self::Send | Self::Sidechain => Some(json!({
                 "op":"edit_routing", "revision":doc.revision, "track":source.id,
                 "action":"add", "kind":"send", "target":target, "tap":Tap::Post,
                 "gain_db":0

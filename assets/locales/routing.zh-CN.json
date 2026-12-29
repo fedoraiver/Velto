@@ -8,5 +8,9 @@
   "Send": "发送",
   "Click to add or adjust sends, or drag to an input.": "点击可添加或调整发送，也可拖到输入端。",
   "This track has no free sends.": "这条轨道的发送数量已达上限。",
-  "No available destinations": "没有可用的目标"
+  "No available destinations": "没有可用的目标",
+  "SC": "侧链",
+  "Empty insert": "空插槽",
+  "Offline input": "离线输入",
+  "No sidechain inputs": "没有可用的侧链输入"
 }

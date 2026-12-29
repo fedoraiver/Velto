@@ -28,6 +28,15 @@ impl View<'_> {
             track.name,
             track.id
         ));
+        if mode == Mode::Sidechain {
+            let inputs = self.inputs.on(&track.id);
+            if inputs.is_empty() {
+                ui.weak(tr(self.zh, "No sidechain inputs"));
+            }
+            for inlet in inputs {
+                ui.small(inlet.label(self.zh));
+            }
+        }
         if mode != Mode::Output
             && let Some(project) = &self.doc.project
         {
@@ -103,7 +112,7 @@ impl View<'_> {
                     }
                     ui.separator();
                     ui.label(tr(self.zh, "Add send"));
-                    let choices = mode.choices(project, source);
+                    let choices = self.choices(mode, project, source);
                     if choices.is_empty() {
                         ui.weak(tr(
                             self.zh,
@@ -115,7 +124,11 @@ impl View<'_> {
                         ));
                     }
                     for track in project.tracks.iter().filter(|t| choices.contains(&t.id)) {
-                        if ui
+                        if mode == Mode::Sidechain {
+                            if let Some(edit) = self.input_buttons(ui, source, track) {
+                                self.request = Some(edit);
+                            }
+                        } else if ui
                             .button(format!("{} · {}", track.name, track.id))
                             .clicked()
                         {

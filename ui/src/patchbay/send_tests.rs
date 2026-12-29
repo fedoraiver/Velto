@@ -1,6 +1,9 @@
 use super::*;
 use serde_json::json;
-use velto_protocol::routing::{MAX_SENDS, SendRoute, Tap};
+use velto_protocol::{
+    plugins::{PluginCatalog, PluginDevice, PluginFormat},
+    routing::{Insert, MAX_SENDS, SendRoute, Tap},
+};
 
 fn fixture() -> Document {
     let track = |id: &str| {
@@ -66,8 +69,11 @@ impl Panel {
                     track: Some("room".into()),
                     ..Default::default()
                 };
+                let owner =
+                    ui.id()
+                        .with(("patchbay", ui.ctx().viewport_id(), Surface::Arrangement));
+                ui.data_mut(|d| d.insert_temp(owner, self.mode));
                 let mut view = View::new(ui, &self.doc, &status, false, Surface::Arrangement);
-                view.mode = Some(self.mode);
                 for (i, track) in self.doc.project.as_ref().unwrap().tracks.iter().enumerate() {
                     let rect = Rect::from_min_size(pos2(40., 40. + i as f32 * 50.), vec2(42., 50.));
                     view.ports(ui, Some(track), rect);
@@ -199,4 +205,140 @@ fn parallel_routes_match_both_directions_and_reject_cycles_capacity_and_stale_dr
     let project = panel.doc.project.as_ref().unwrap();
     assert!(project.routing().is_ok());
     assert!(Mode::Send.choices(project, &project.tracks[0]).is_empty());
+}
+
+fn device(id: &str, format: PluginFormat) -> Insert {
+    let class = match format {
+        PluginFormat::Vst3 => "ABCDEF00112233445566778899ABCDEF",
+        PluginFormat::Vst2 => "DEADBEEF",
+        PluginFormat::Clap => "org.example.FX",
+    };
+    Insert {
+        id: id.into(),
+        latency_frames: 0,
+        device: Some(PluginDevice::new(format, format!("dev_{id}"), class, None, false).unwrap()),
+    }
+}
+
+#[test]
+fn sidechain_targets_only_the_requested_supported_inlet() {
+    let mut doc = fixture();
+    let project = doc.project.as_mut().unwrap();
+    project.tracks[2].inserts.extend([
+        device("fx", PluginFormat::Vst3),
+        device("stereo", PluginFormat::Vst3),
+        device("legacy", PluginFormat::Vst2),
+        device("clap", PluginFormat::Clap),
+    ]);
+    project.tracks[0]
+        .inserts
+        .push(device("rack", PluginFormat::Vst3));
+    project.instrument_parts = serde_json::from_value(json!([
+        {"id":"part","instance":"dev_rack","track":"keys","name":"Keys","midi_channel":1,"output":1}
+    ]))
+    .unwrap();
+    let counts = HashMap::from([("dev_fx".into(), 3), ("dev_stereo".into(), 1)]);
+    let inputs = sidechains::Inputs::collect(project, &PluginCatalog::default(), &counts);
+    assert!(inputs.on("keys").is_empty());
+    assert_eq!(inputs.on("room").len(), 3);
+    let project = doc.project.as_ref().unwrap();
+    let keys = &project.tracks[0];
+    let add = |target| Mode::Sidechain.connect(&doc, keys, target, &inputs);
+    for invalid in [
+        "room",
+        "room:legacy",
+        "room:clap",
+        "room:stereo",
+        "room:duck:2",
+        "room:fx:0",
+        "room:fx:3",
+        "room:missing",
+        "room:fx:02",
+        "keys:rack",
+    ] {
+        assert!(add(invalid).is_none(), "{invalid}");
+    }
+    for valid in ["room:duck", "room:fx", "room:fx:2"] {
+        assert_eq!(
+            add(valid),
+            Some(json!({
+                "op":"edit_routing","revision":7,"track":"keys","kind":"send",
+                "action":"add","tap":"post","target":valid,"gain_db":0
+            }))
+        );
+    }
+    assert!(
+        Mode::Sidechain
+            .connect(&doc, &project.tracks[3], "room:fx", &inputs)
+            .is_none()
+    );
+}
+
+fn report(panel: &Panel, count: usize) {
+    let mut plugins = crate::plugins::Manager::default();
+    plugins.receive(
+        "list_plugin_devices",
+        &json!({"ok":true,"result":{"revision":7}}),
+    );
+    plugins.receive("list_plugin_hosts", &json!({"ok":true,"result":{"revision":7,"available":true,
+        "hosts":[{"generation":3,"instances":[{"instance":"dev_gate","audio_inputs":count,"audio_outputs":1}]}]
+    }}));
+    publish_inputs(&panel.ctx, &panel.doc, &plugins);
+}
+
+#[test]
+fn sidechain_menu_and_drop_pick_a_specific_effect_and_cancel_on_layout_change() {
+    let mut panel = Panel::new(Mode::Sidechain);
+    let to = pos2(50.5, 165.);
+    panel.drag(to);
+    let edit = panel.frame(pointer(to, false)).1.unwrap();
+    assert_eq!(edit["target"], "room:duck");
+    panel.doc.project.as_mut().unwrap().tracks[2]
+        .inserts
+        .push(device("gate", PluginFormat::Vst3));
+    report(&panel, 3);
+    panel.idle(vec![]);
+    panel.drag(to);
+    panel.idle(pointer(to, false));
+    let label = "room:gate:2 · dev_gate · Input 2";
+    let edit = panel.click(panel.label(label)).unwrap();
+    assert_eq!(edit["target"], "room:gate:2");
+    panel.idle(vec![]);
+    assert_eq!(panel.click(pos2(71.5, 65.)), None);
+    assert_eq!(panel.click(panel.label(label)), Some(edit));
+    panel.idle(vec![]);
+    panel.drag(to);
+    panel.idle(pointer(to, false));
+    let stale = panel.label(label);
+    report(&panel, 1);
+    assert_eq!(panel.click(stale), None);
+    panel.idle(vec![]);
+    panel.drag(to);
+    report(&panel, 3);
+    panel.idle(pointer(to, false));
+    assert!(!Popup::is_any_open(&panel.ctx));
+}
+
+#[test]
+fn selected_sidechain_track_shows_incoming_and_outgoing_dotted_cables() {
+    let mut panel = Panel::new(Mode::Sidechain);
+    let tracks = &mut panel.doc.project.as_mut().unwrap().tracks;
+    tracks[0].sends[0].target = "room:duck".into();
+    tracks[2].sends[0].target = "hall:key:1".into();
+    tracks[3].inserts.push(Insert {
+        id: "key".into(),
+        latency_frames: 0,
+        device: None,
+    });
+    let dots: Vec<_> = panel
+        .idle(vec![])
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Circle(c) if c.radius == 1.5 => Some(c.center),
+            _ => None,
+        })
+        .collect();
+    assert!(dots.iter().any(|p| p.y > 65. && p.y < 165.));
+    assert!(dots.iter().any(|p| p.y > 165. && p.y < 215.));
 }

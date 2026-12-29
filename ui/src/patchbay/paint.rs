@@ -27,6 +27,12 @@ fn wire(painter: &Painter, surface: Surface, mode: Mode, from: Pos2, to: Pos2, c
             6.,
             4.,
         )),
+        Mode::Sidechain => painter.extend(Shape::dotted_line(
+            &curve.flatten(Some(0.5)),
+            color,
+            5.,
+            1.5,
+        )),
     }
 }
 
@@ -38,6 +44,15 @@ fn socket(p: &Painter, mode: Mode, at: Pos2, radius: f32, fill: Color32, stroke:
         Mode::Send => {
             let rect = Rect::from_center_size(at, Vec2::splat(radius * 2.));
             p.rect(rect, 1., fill, stroke, StrokeKind::Middle);
+        }
+        Mode::Sidechain => {
+            let x = vec2(radius + 1., 0.);
+            let y = vec2(0., radius + 1.);
+            p.add(Shape::convex_polygon(
+                vec![at - y, at + x, at + y, at - x],
+                fill,
+                stroke,
+            ));
         }
     }
 }
@@ -103,14 +118,21 @@ impl View<'_> {
             if legal {
                 p.circle_stroke(port.input, 8., (if hot { 2.5 } else { 1. }, accent));
             }
-            socket(
-                &p,
-                mode,
-                port.input,
-                5.,
-                if hot { ink } else { background },
-                Stroke::new(1.8, ink),
-            );
+            if mode != Mode::Sidechain || !self.inputs.on(id).is_empty() {
+                socket(
+                    &p,
+                    mode,
+                    port.input,
+                    5.,
+                    if hot { ink } else { background },
+                    Stroke::new(1.8, ink),
+                );
+            } else {
+                p.line_segment(
+                    [port.input - vec2(4., 0.), port.input + vec2(4., 0.)],
+                    (1., weak),
+                );
+            }
             if let Some(at) = port.output {
                 let color = if port.enabled {
                     self.color(id, accent)

@@ -5,8 +5,11 @@ pub(crate) mod routes;
 #[cfg(test)]
 mod send_tests;
 mod sends;
+mod sidechains;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use sidechains::publish_inputs;
 
 use crate::{tr, widgets};
 use egui::*;
@@ -47,6 +50,7 @@ pub(crate) struct View<'a> {
     mode: Option<Mode>,
     writable: bool,
     tracks: HashMap<&'a str, &'a Track>,
+    inputs: sidechains::Inputs,
     ports: HashMap<&'a str, Ports>,
     request: Option<Value>,
 }
@@ -62,7 +66,7 @@ impl<'a> View<'a> {
         let owner = ui.id().with(("patchbay", ui.ctx().viewport_id(), surface));
         let project = doc.project.as_ref();
         let snapshot = owner.with((&doc.file, project.map(|p| &p.id), doc.revision));
-        Self {
+        let mut view = Self {
             doc,
             status,
             zh,
@@ -76,9 +80,14 @@ impl<'a> View<'a> {
                 .flat_map(|p| &p.tracks)
                 .map(|t| (t.id.as_str(), t))
                 .collect(),
+            inputs: sidechains::Inputs::default(),
             ports: HashMap::new(),
             request: None,
+        };
+        if view.mode == Some(Mode::Sidechain) {
+            view.load_inputs(ui.ctx());
         }
+        view
     }
 
     pub(crate) fn active(&self) -> bool {
@@ -121,6 +130,9 @@ impl<'a> View<'a> {
             });
         }
         if self.mode != previous {
+            if self.mode == Some(Mode::Sidechain) {
+                self.load_inputs(ui.ctx());
+            }
             ui.data_mut(|d| match self.mode {
                 Some(mode) => {
                     d.insert_temp(self.owner, mode);
@@ -260,7 +272,7 @@ impl<'a> View<'a> {
                             snapshot: self.snapshot,
                             mode,
                             source: key.to_owned(),
-                            choices: mode.choices(project, track),
+                            choices: self.choices(mode, project, track),
                         },
                     );
                 }
@@ -317,8 +329,15 @@ impl<'a> View<'a> {
             if let Some(target) = target
                 && let Some(&source) = self.tracks.get(d.source.as_str())
             {
-                self.request = d.mode.command(self.doc, source, target);
+                if d.mode == Mode::Sidechain {
+                    self.drop_sidechain(ctx, source, target);
+                } else {
+                    self.request = d.mode.command(self.doc, source, target);
+                }
             }
+        }
+        if self.mode == Some(Mode::Sidechain) {
+            self.choose_inlet(ui);
         }
         self.request
             .filter(|_| self.writable && ui.is_enabled() && !ui.input(widgets::pointer_cancelled))
