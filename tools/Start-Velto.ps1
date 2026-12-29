@@ -11,18 +11,92 @@ param(
     [string[]] $Vst3Dir = @(),
     [string[]] $ClapDir = @(),
     [switch] $UseExisting,
-    [string[]] $Vst2Dir = @()
+    [string[]] $Vst2Dir = @(),
+    [switch] $Managed
 )
+
+function Resolve-VeltoMediaDirectories {
+    param([string[]] $Directories)
+
+    foreach ($directory in $Directories) {
+        $mediaPath = (Resolve-Path -LiteralPath $directory).ProviderPath
+        if (!(Test-Path -LiteralPath $mediaPath -PathType Container) -or $mediaPath.Contains('"') -or
+            [IO.Path]::GetPathRoot($mediaPath) -eq $mediaPath) {
+            throw 'Expected a local media directory.'
+        }
+        $mediaPath.TrimEnd('\')
+    }
+}
+
+function Invoke-VeltoManagedOpen {
+    param([string] $Engine, [hashtable] $Request)
+
+    $PSNativeCommandUseErrorActionPreference = $false
+    $previousEncoding = [Console]::OutputEncoding
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    try {
+        [Console]::OutputEncoding = $OutputEncoding
+        $lines = @((ConvertTo-Json -InputObject $Request -Compress) | & $Engine --manage)
+        $exitCode = $LASTEXITCODE
+    } finally {
+        [Console]::OutputEncoding = $previousEncoding
+    }
+
+    $response = $null
+    if ($lines.Count -eq 1 -and $lines[0] -match '^\s*\{') {
+        try { $response = ConvertFrom-Json -InputObject $lines[0] }
+        catch { throw 'Velto Manager returned invalid JSON.' }
+    }
+    if ($response.ok -is [bool] -and !$response.ok) {
+        throw "Velto Manager could not open the project ($($response.code)). $($response.error)"
+    }
+    if ($exitCode -ne 0) { throw "Velto Manager exited with code $exitCode." }
+    if ($response.ok -isnot [bool] -or !$response.result.session_id -or !$response.result.port) {
+        throw 'Velto Manager returned an invalid open_session response.'
+    }
+    return $response.result
+}
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if (!$Project) { $Project = Join-Path $root 'examples\Sketch.velto' }
 $projectPath = (Resolve-Path -LiteralPath $Project).ProviderPath
+$useManagedSession = $Managed -or [IO.Path]::GetExtension($projectPath) -eq '.veltopack'
+if ($useManagedSession) {
+    $unsupported = @(
+        if ($PSBoundParameters.ContainsKey('Port')) { '-Port' }
+        if ($Actions) { '-Actions' }
+        if ($MidiPorts) { '-MidiPorts' }
+        if ($AllowAudioInput) { '-AllowAudioInput' }
+        if ($AllowAudioRecording) { '-AllowAudioRecording' }
+        if ($Vst2Dir.Count) { '-Vst2Dir' }
+        if ($Vst3Dir.Count) { '-Vst3Dir' }
+        if ($ClapDir.Count) { '-ClapDir' }
+    )
+    if ($unsupported.Count) {
+        throw "Managed sessions do not support these options. Remove $($unsupported -join ', ') and retry."
+    }
+}
 . (Join-Path $PSScriptRoot 'Velto-Build.ps1')
 $lease = $null
 try {
     $resolvedBuild = Resolve-VeltoLaunch -Root $root -UseExisting:$UseExisting -Lease ([ref]$lease)
     $engine = $resolvedBuild.Engine
+
+    if ($Settings) {
+        $settingsPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Settings)
+    }
+    if ($useManagedSession) {
+        $request = @{ op = 'open_session'; project = $projectPath; desktop = $true }
+        if ($Settings) { $request.settings = $settingsPath }
+        if ($MediaDir.Count) {
+            $request.media_dirs = @(Resolve-VeltoMediaDirectories -Directories $MediaDir)
+        }
+        $session = Invoke-VeltoManagedOpen -Engine $engine -Request $request
+        Write-Host "Open project $projectPath"
+        Write-Host "Velto session $($session.session_id) is listening on port $($session.port)."
+        return
+    }
 
     $engineArgs = @(('"' + $projectPath + '"'), '--port', "$Port", '--desktop')
     . (Join-Path $PSScriptRoot 'Velto-Session.ps1')
@@ -55,18 +129,12 @@ try {
         }
     }
     if ($Settings) {
-        $settingsPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Settings)
         $engineArgs += @('--settings', ('"' + $settingsPath + '"'))
     }
     if ($AllowAudioInput) { $engineArgs += '--allow-audio-input' }
     if ($AllowAudioRecording) { $engineArgs += '--allow-audio-recording' }
-    foreach ($directory in $MediaDir) {
-        $mediaPath = (Resolve-Path -LiteralPath $directory).ProviderPath
-        if (!(Test-Path -LiteralPath $mediaPath -PathType Container) -or $mediaPath.Contains('"') -or
-            [IO.Path]::GetPathRoot($mediaPath) -eq $mediaPath) {
-            throw 'Expected a local media directory.'
-        }
-        $engineArgs += @('--media-dir', ('"' + $mediaPath.TrimEnd('\') + '"'))
+    foreach ($mediaPath in (Resolve-VeltoMediaDirectories -Directories $MediaDir)) {
+        $engineArgs += @('--media-dir', ('"' + $mediaPath + '"'))
     }
     foreach ($scope in @(
         @{ Flag = '--vst3-dir'; Directories = $Vst3Dir }
