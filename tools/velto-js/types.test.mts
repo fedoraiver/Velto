@@ -195,7 +195,8 @@ async function checkMediaPreparation(client: VeltoClient) {
   if (!(await client.describe()).tools.some(tool => tool.name === "prepare_media")) return;
   const { revision, items: [source] } = await client.query("media", { fields: ["id", "path", "prepared"] });
   const { id, path } = source;
-  if (source.prepared === false) {
+  const prepared: boolean = source.prepared;
+  if (!prepared) {
     const result = await client.prepareMedia(revision, { action: "load", id, path });
     if (result.prepared) {
       result.frames.toFixed();
@@ -206,7 +207,7 @@ async function checkMediaPreparation(client: VeltoClient) {
   }
   const page = await client.query("clips", { fields: ["uid", "unsupported_processing"] });
   for (const clip of page.items) {
-    const missing: ProcessingCapability[] | null | undefined = clip.unsupported_processing;
+    const missing: ProcessingCapability[] | null = clip.unsupported_processing;
     if (missing?.includes("warp")) return;
   }
   // @ts-expect-error Loading requires the declared path.
@@ -333,13 +334,13 @@ async function checkMedia(client: VeltoClient) {
 
 async function checkPlugins(client: VeltoClient) {
   const status = await client.listPluginHosts();
-  const available: boolean | undefined = status.formats.vst2;
-  const diagnostic: string | null | undefined = status.format_diagnostics.vst2;
+  const available: boolean = status.formats.vst2;
+  const diagnostic: string | null = status.format_diagnostics.vst2;
   const capabilities = await client.listCapabilities();
   const ports = capabilities.plugin_hosts.formats.vst2;
-  const sidechains: 0 | undefined = ports?.auxiliary_inputs;
-  const bridge: false | undefined = ports?.requires_bridge;
-  const automation: string | undefined = capabilities.plugin_parameters.vst2_automation?.address;
+  const sidechains: 0 = ports.auxiliary_inputs;
+  const bridge: false = ports.requires_bridge;
+  const automation: string = capabilities.plugin_parameters.vst2_automation.address;
   const catalog = await client.listPlugins();
   const formats: PluginFormat[] = catalog.modules.map(module => module.format);
   const provider: PluginParameter["provider"] = "vst2";
@@ -396,6 +397,13 @@ async function checkPlugins(client: VeltoClient) {
 }
 
 async function checkClient(client: VeltoClient) {
+  const snapshot = await client.get();
+  const build: string = snapshot.build.id;
+  const desktop: boolean = snapshot.midi_ports.desktop;
+  const automatic: boolean = snapshot.midi_ports.auto_connect;
+  const inputs: number = snapshot.midi_ports.remembered.length;
+  const tails: number[] = snapshot.status.exports.map(job => job.tail_frames);
+  void [build, desktop, automatic, inputs, tails];
   const page = await client.query("notes", { fields: ["track", "id", "clip"], limit: 1 });
   const [note] = page.items;
   // @ts-expect-error Projected rows omit unrequested fields.
@@ -443,6 +451,10 @@ async function checkClient(client: VeltoClient) {
   }
   const { project } = await client.getContext({ fields: ["project"] });
   const { graph } = await client.getContext({ fields: ["graph"] });
+  if (graph) {
+    const levels: string[][] = graph.channel_levels;
+    void levels;
+  }
   graph?.edges.filter(e => e.kind === "send" && e.tap === "pre");
   edits.push({ op: "edit_routing", track: "keys", kind: "insert",
     action: "add", id: "key", position: 0, latency_frames: 64 });

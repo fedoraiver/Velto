@@ -61,6 +61,7 @@ export interface ExportJob {
   format: "wav" | "aiff";
   bit_depth: 16 | 24 | 32;
   first_frame: number;
+  tail_frames: number;
   frames: number;
   written: number;
   path: string;
@@ -654,8 +655,8 @@ type QueryPage<T, K extends keyof T> = {
 };
 
 export interface Rows {
-  /** Session state is absent on older engines and never part of the project. */
-  media: MediaSource & { prepared?: boolean };
+  /** Preparation belongs to the session and is absent from project declarations. */
+  media: MediaSource & { prepared: boolean };
   resources: {
     id: string; kind: string; name: string; version: string; versions: string[];
     size_bytes: number; protected: boolean; unused: boolean; users: number;
@@ -683,11 +684,11 @@ export interface Rows {
   clips: Placement & {
     track: string; notes: number; pattern: string | null;
     media_id: string | null; media: MediaRegion | null;
-    /** Half-open source frame interval. Older engines omit this column. */
-    source_frames?: { start: number; end: number } | null;
-    output_seconds?: number | null;
-    /** Empty for supported media, null for MIDI. Older engines omit this column. */
-    unsupported_processing?: ProcessingCapability[] | null;
+    /** Half-open source frame interval, null without source frame bounds. */
+    source_frames: { start: number; end: number } | null;
+    output_seconds: number | null;
+    /** Empty for supported media, null for MIDI. */
+    unsupported_processing: ProcessingCapability[] | null;
   };
   patterns: { id: string; line: number };
   notes: Note & { track: string; clip: string; clip_uid: string; pattern: string; project_start: number };
@@ -706,8 +707,7 @@ export type Topic = "project" | "track" | "note" | "media" | "clip" | "selection
 interface PluginAutomation {
   address: string; operation: "edit_curves"; unit: "normalized"; base: "host_start";
 }
-// Earlier engines omit the VST2 entries in format maps.
-type PluginFormatMap<T> = Record<Exclude<PluginFormat, "vst2">, T> & { vst2?: T };
+type PluginFormatMap<T> = Record<PluginFormat, T>;
 export type SnapMode = "grid" | "relative" | "magnetic" | "continuous";
 
 export interface Capabilities {
@@ -727,7 +727,7 @@ export interface Capabilities {
     formats: PluginFormatMap<{ editor: boolean; auxiliary_buses: number; requires_bridge: boolean }> & {
       vst3: { auxiliary_inputs: number; auxiliary_outputs: number };
       clap: { api: string; editor_api: "win32_embedded"; main: string; notes: string; offline: string; state: string; event_output: boolean };
-      vst2?: { auxiliary_inputs: 0; auxiliary_outputs: number; requires_bridge: false };
+      vst2: { auxiliary_inputs: 0; auxiliary_outputs: number; requires_bridge: false };
     };
     routing: { operation: "edit_routing"; auxiliary_buses: number; auxiliary_inputs: number; auxiliary_outputs: number;
       input: string; output: string; write: string[] };
@@ -749,7 +749,7 @@ export interface Capabilities {
       binding: "--adapter-access"; selector: "AutomationId"; pattern: "RangeValue";
       max_fields: 1; writable: false; realtime: false;
     };
-    clap_automation: PluginAutomation; vst3_automation: PluginAutomation; vst2_automation?: PluginAutomation;
+    clap_automation: PluginAutomation; vst3_automation: PluginAutomation; vst2_automation: PluginAutomation;
     version: number; binding: string; address: string; types: string[]; max_edits: number;
     read: string[]; write: string[];
     edit: { operation: "edit_plugin_parameter"; version: 1 };
@@ -794,8 +794,8 @@ export interface Context {
       input_bus?: number; output_bus?: number;
     }[];
     order: string[];
-    /** Independent channel node IDs per dependency level. Older engines omit this field. */
-    channel_levels?: string[][];
+    /** Independent channel node IDs per dependency level. */
+    channel_levels: string[][];
     latency_frames: number;
   } | null;
   ui: (Fields & { grid?: number; snap_mode?: SnapMode; snap?: boolean; snap_bypassed?: boolean }) | null;
@@ -1116,16 +1116,15 @@ export interface RealtimeStatus {
 }
 
 export interface Snapshot extends Session {
-  /** Absent on earlier engines. */
-  build?: BuildInfo;
+  build: BuildInfo;
   session_id?: string | null;
   package?: {
     path: string; media_mode: MediaMode; dirty: boolean; error?: string | null; links?: Json;
   } | null;
   media_generation: number;
   midi_ports: {
-    desktop?: boolean; auto_connect?: boolean;
-    remembered?: { name: string; targets: string[]; reconnect: boolean }[];
+    desktop: boolean; auto_connect: boolean;
+    remembered: { name: string; targets: string[]; reconnect: boolean }[];
     enabled: boolean; os_virtual_ports: boolean; create_virtual_port: boolean; error: string | null;
     ports: { id: string; name: string; direction: "input" | "output";
              connected: boolean; targets: string[] }[];

@@ -2,13 +2,20 @@
 use super::*;
 
 #[test]
-fn legacy_port_snapshots_never_enable_automatic_connections() {
-    let ports: MidiPorts = serde_json::from_value(json!({
-        "enabled":true, "os_virtual_ports":true, "create_virtual_port":false, "ports":[], "error":null
-    }))
-    .unwrap();
-    assert!(ports.enabled && !ports.desktop && !ports.auto_connect);
+fn port_snapshots_require_explicit_desktop_and_reconnect_state() {
+    let ports = MidiPorts::default();
+    assert!(!ports.desktop && !ports.auto_connect);
     assert!(ports.remembered.is_empty());
+    let snapshot = json!(ports);
+    assert_eq!(
+        serde_json::from_value::<MidiPorts>(snapshot.clone()).unwrap(),
+        ports
+    );
+    for field in ["desktop", "auto_connect", "remembered"] {
+        let mut incomplete = snapshot.clone();
+        incomplete.as_object_mut().unwrap().remove(field);
+        assert!(serde_json::from_value::<MidiPorts>(incomplete).is_err());
+    }
 }
 
 #[test]

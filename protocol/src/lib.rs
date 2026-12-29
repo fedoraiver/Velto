@@ -309,12 +309,9 @@ pub struct ExportJob {
     pub start: f64,
     pub end: f64,
     pub sample_rate: u32,
-    #[serde(default)]
     pub format: ExportFormat,
-    #[serde(default = "default_export_bit_depth")]
     pub bit_depth: u8,
     pub first_frame: u64,
-    #[serde(default)]
     pub tail_frames: u32,
     pub frames: u64,
     pub written: u64,

@@ -252,18 +252,22 @@ fn invalid_formats_and_mismatched_paths_reject_the_entire_batch() {
         s.state.exports.is_empty() && s.export.active.is_none() && s.export.snapshots.is_empty()
     );
     assert_eq!(s.export.next, 0);
-    let reply = s.export_wav("legacy.wav".into()).unwrap();
-    let mut legacy = reply["status"]["exports"][0].clone();
-    assert_eq!(legacy["format"], "wav");
-    assert_eq!(legacy["bit_depth"], 16);
-    assert_eq!(legacy["sample_rate"], 48000);
-    legacy.as_object_mut().unwrap().remove("format");
-    legacy.as_object_mut().unwrap().remove("bit_depth");
-    let restored = serde_json::from_value::<ExportJob>(legacy).unwrap();
-    assert_eq!(
-        (restored.format, restored.bit_depth),
-        (ExportFormat::Wav, 16)
-    );
+}
+
+#[test]
+fn export_job_snapshots_require_the_resolved_format_and_tail() {
+    let (_dir, mut s) = fixture();
+    let reply = s.export_wav("default.wav".into()).unwrap();
+    let snapshot = &reply["status"]["exports"][0];
+    let job = serde_json::from_value::<ExportJob>(snapshot.clone()).unwrap();
+    assert_eq!(job.format, ExportFormat::Wav);
+    assert_eq!(job.bit_depth, 16);
+    assert_eq!(job.sample_rate, 48000);
+    for field in ["format", "bit_depth", "tail_frames"] {
+        let mut incomplete = snapshot.clone();
+        incomplete.as_object_mut().unwrap().remove(field);
+        assert!(serde_json::from_value::<ExportJob>(incomplete).is_err());
+    }
     wait_for(&mut s, |jobs| jobs[0].state == Completed);
 }
 

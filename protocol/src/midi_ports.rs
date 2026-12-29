@@ -34,13 +34,10 @@ pub struct MidiPort {
 pub struct MidiPorts {
     pub enabled: bool,
     /// Direct access from the verified desktop, independent of shared port IDs.
-    #[serde(default)]
     pub desktop: bool,
     /// The desktop may request automatic connection. The engine rechecks ownership.
-    #[serde(default)]
     pub auto_connect: bool,
     /// Local input preferences, visible only to the verified desktop.
-    #[serde(default)]
     pub remembered: Vec<RememberedInput>,
     pub os_virtual_ports: bool,
     pub create_virtual_port: bool,
