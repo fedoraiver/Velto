@@ -88,7 +88,7 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 可在 `capabilities.time_snap` 中查看模式和上下文字段。具有 `ui.read` 权限的脚本可读取 `ctx.ui.grid`、`ctx.ui.snap_mode`、`ctx.ui.snap`（当前面板的时间吸附是否生效）和 `ctx.ui.snap_bypassed`（是否临时绕过吸附）。这些字段也能用于 `when` 条件，例如 `snap && snap_mode == relative`。客户端可调用 `get_context` 并传入 `fields: ["ui"]`。没有可用窗口时，界面上下文可能为 null。
 
-有序列表 `desktop.mouse_bindings` 与键盘绑定共用 `key`、`command`、`when`、`enabled`、`priority` 和可选的 `args` 字段。例如，`{"key":"alt+double_left","command":"clip.open_piano","when":"mouseTarget == midi_clip && tool == select"}` 要求使用选择工具，按住 Alt 双击 MIDI 片段。冲突规则见[鼠标动作](studio.zh.md)，目标名称见[出厂绑定](../assets/mouse.json)。省略列表会加载默认设置。显式写入 `[]` 后，重启仍为空。
+有序列表 `desktop.mouse_bindings` 与键盘绑定共用 `key`、`command`、`when`、`enabled`、`priority` 和可选的 `args` 字段。例如，`{"key":"alt+double_left","command":"clip.open_piano","when":"mouseTarget == midi_clip && tool == select"}` 要求使用选择工具，按住 Alt 双击 MIDI 片段。冲突规则见[鼠标动作](studio.zh.md)，目标名称见[出厂绑定](../assets/mouse.json)。缺少列表时，Velto 可从当前鼠标预设恢复或迁移旧设置。旧客户端省略此字段时，已有列表也可能原样保留。只有没有保存过配置时才使用默认值。显式写入 `[]` 后，重启仍为空。
 
 要配置[钢琴卷帘](studio.zh.md)，请在读出的桌面对象上修改 `desktop.piano_scale`。例如，`{"root":2,"mode":"natural_minor","outside":"dim","labels":"roots","spelling":"flats","snap":false}` 会突出显示 D 自然小调，并保留自由音高输入。根音编号从 0（C）到 11（B）。调式可选[键盘音阶名称](keyboard.zh.md)或 `custom`。自定义调式的 `intervals` 包含 12 个布尔值，从根音开始逐个半音排列，根音始终启用。`outside` 可选 `normal`、`dim` 或 `fold`，`labels` 可选 `all`、`roots`、`white` 或 `hidden`。`spelling` 可选 `sharps`、`flats`、`numbered` 或 `custom`。自定义音名 `names` 包含从 C 到 B 的 12 个字符串，空值沿用升号写法。桌面音高吸附不会改变 API 命令中明确指定的 MIDI 音高。
 
@@ -198,7 +198,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `set_keymap` | `settings_version, change` | 保存、克隆、重命名键鼠预设，切换时可指定 `scope`。用 `replace` 或 `replace_mouse` 分别替换绑定，用 `reset` 还原本地修改 |
 | `list_plugins` | 无 | 读取 [VST3 和 CLAP 插件查找](plugin-discovery.zh.md)结果和任务状态 |
 | `discover_plugins` | 无 | 刷新 Windows x64 VST3 和 CLAP 文件元数据和缓存结果。使用 `--vst3-dir` 和 `--clap-dir` 可将查找范围限制在显式指定的目录。经验证的桌面可直接查找默认目录。其他客户端仍受各自权限限制 |
-| `scan_plugin` | `id, fingerprint` | 请求重新枚举单个模块的工厂。经验证的桌面免去 Velto 确认框，其他调用方仍需本机确认 |
+| `scan_plugin` | `id, fingerprint` | 请求重新枚举单个模块的工厂。经验证的桌面免去 Velto 确认框，其他 GUI 和 CLI 请求需本机确认，MCP 和普通客户端会收到 `denied` |
 | `list_plugin_devices` | 无 | 列出已放置的离线设备、未放置的快照和保留的预设。 |
 | `list_plugin_hosts` | 无 | 查看 [VST3 和 CLAP 工作进程](plugin-host.zh.md)、各格式的可用性及 `format_diagnostics`、启动状态、以帧计的延迟、`error_kind` 及各实例的[手势历史支持情况](plugin-history.zh.md)（`state_history`）、`can_save_state` 和 `state_version`。 |
 | `control_plugin_host` | `revision`、`instance`、`action` | 仅限本机 GUI 或 CLI。用 `start` 启动（可选 `isolated: true`）、`stop` 停止（可选 `generation` 核对代次），或用 `restart` 加上故障代次 `generation` 重新启动。只有经验证的桌面可免去启动时的本机确认。若 VST3 或 CLAP 实例报告 `can_save_state: true`，可用 `save_state` 并传入当前 `generation`。新增或更改快照只记一步撤销。 |
@@ -450,15 +450,15 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 ```
 
 - 声部 ID 在工程内唯一，最长 123 字节。每条轨道只能分配一次。同一实例内的 MIDI 通道互不重复，立体声输出也互不重复，取值均为 1–16。主轨道使用输出 1。选填的 `mixer_insert`（1–500）记录在内部混音器手动选择的插入轨。修改这个数字不会改动内部混音器。
-- 输出 3 对应辅助总线 2。引擎在主轨道创建 0 dB 的 `part_low` 发送，电平可按普通发送调节。要更换目标或移除发送，请编辑声部列表。注意避免主输出与各路返回重复传回同一份声音。更改总线布局后需重新批准启动。
+- 输出 3 对应辅助总线 2。引擎在主轨道创建 0 dB 的 `part_low` 发送，电平可按普通发送调节。要更换目标或移除发送，请编辑声部列表。注意避免主输出与各路返回重复传回同一份声音。更改总线布局后请重新启动受影响的分组。经验证的桌面无需再确认。
 - 省略一个次级声部即可解除其关联，传入 `[]` 可清空整张映射。工程会保留轨道、片段和共享设备。替换或删除主设备前需解除声部关联。每笔事务共用一步撤销。插件状态和原生编辑器归实际设备所有。
 - Node 客户端使用 `client.setInstrumentParts(revision, instance, parts)`，受信 Python 动作使用 `tx.set_instrument_parts(instance, parts)`。读取 `ctx.project.instrument_parts` 需要 `project.read` 和 `plugins.read`，写入需要 `project.write` 和 `plugins.write`。该操作只修改路由配置。
 
 ### 映射 VST3 参数
 
-按[宿主适配器示例](adapters.zh.md)注册自编的范围映射，在启动引擎时传入 `--adapter-host store match.json sha256`。另行批准启动对应的 VST3 实例后，查询 `parameters`，选用 `value_source` 为 `host_controller` 的行。将含当前代次的地址原样传给 `get_parameter` 或 `set_parameter`。映射值使用清单声明的单位。每批修改只涉及一个实例并共用一步撤销。重新启动宿主后请重新查询地址。
+按[宿主适配器示例](adapters.zh.md)注册自编的范围映射，在启动引擎时传入 `--adapter-host store match.json sha256`。启动对应的 VST3 实例后，查询 `parameters`，选用 `value_source` 为 `host_controller` 的行。将含当前代次的地址原样传给 `get_parameter` 或 `set_parameter`。映射值使用清单声明的单位。每批修改只涉及一个实例并共用一步撤销。重新启动宿主后请重新查询地址。
 
-若要从单独获批的 Windows VST3 编辑器中读取一个数值字段，请按[无障碍映射](adapters.zh.md)的说明使用 `--adapter-access store match.json sha256`。`editor_range` 行只读。脚本还需要 `windows.control`。
+打开 Windows VST3 编辑器不会授予控件读取权限。若要单独授权读取一个数值字段，请按[无障碍映射](adapters.zh.md)的说明使用 `--adapter-access store match.json sha256`。`editor_range` 行只读。脚本还需要 `windows.control`。
 
 ### 离线插件参数
 
@@ -830,7 +830,7 @@ MCP 桥接程序通过标准输入输出逐行收发 JSON-RPC 消息。工具请
 
 ## 当前限制
 
-- **音频**默认使用内置合成器。使用 [Windows x64 宿主](plugin-host.zh.md)（内置 CLAP 或可选的 VST3 桥接库）时，可在**检查器 → 插件设备**中对已放置的设备选择**启动插件链…**或**单独启动…**。每次启动都需要本机确认。请将已加载的素材与宿主乐器分轨放置。录音需要独立授权。播放、内部轨道的现场演奏和监听会按需打开所选输出设备。可通过 `status.devices` 和 `status.audio_error` 查看流的详情和错误。
+- **音频**默认使用内置合成器。使用 [Windows x64 宿主](plugin-host.zh.md)（内置 CLAP 或可选的 VST3 桥接库）时，可在**检查器 → 插件设备**中对已放置的设备选择**启动插件链…**或**单独启动…**。经验证的桌面启动或重启本机插件时不弹出 Velto 确认框。其他 GUI 和 CLI 的启动请求需本机确认。请将已加载的素材与宿主乐器分轨放置。录音需要独立授权。播放、内部轨道的现场演奏和监听会按需打开所选输出设备。可通过 `status.devices` 和 `status.audio_error` 查看流的详情和错误。
 - **[MIDI 端口](midi-ports.zh.md)**为可选功能。用 `-MidiPorts` 在本机授权后，可以使用 `list_midi_ports`、`connect_midi_port`、`read_midi_events` 和 `disconnect_midi_port`。
 - **[MIDI 学习](midi-ports.zh.md)**位于**设置 → MIDI 端口**，可将音符和 CC 映射到动作，也可将 CC 映射到轨道增益和声像。使用 `get_settings` 和 `set_settings` 读取和替换 `desktop.midi_bindings`。映射不会授予设备访问权限。
 - **工程大小**上限为单文件 4 MiB，单行 16 KiB。工程最多包含 1,024 条轨道、20,000 个片段。音型中的源音符和编排展开后的音符各自最多 100,000 个。

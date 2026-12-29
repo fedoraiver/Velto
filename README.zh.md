@@ -40,7 +40,7 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
 
 你可以在钢琴卷帘或步进编辑器里编排音符，链接[自动化曲线](docs/curve-links.zh.md)、[录制 MIDI](docs/midi-recording.zh.md)，以及[分轨导出 WAV 或 AIFF](docs/export-formats.zh.md)。使用 [MIDI 端口](docs/midi-ports.zh.md)和[录音](docs/devices.zh.md)功能需要在本机授权。
 
-你可以裁剪、拆分媒体片段，编辑淡入淡出、音高、拉伸和 Warp 锚点。工程会保存这些设置，原件保持不变。基础播放和导出前，请从授权目录[加载素材](docs/guide.zh.md)。预览会跳过不支持的处理并提示受影响的片段，导出会拒绝相关任务。Velto 支持在 Windows x64 上[发现 VST3 模块](docs/plugin-discovery.zh.md)，也能保存[离线插件状态](docs/plugin-history.zh.md)。可选的 [VST3 宿主](docs/plugin-host.zh.md)需要 SDK 桥接程序，每次启动都需单独授权。兼容性取决于具体插件。
+你可以裁剪、拆分媒体片段，编辑淡入淡出、音高、拉伸和 Warp 锚点。工程会保存这些设置，原件保持不变。基础播放和导出前，请从授权目录[加载素材](docs/guide.zh.md)。预览会跳过不支持的处理并提示受影响的片段，导出会拒绝相关任务。Velto 支持在 Windows x64 上[发现 VST3 模块](docs/plugin-discovery.zh.md)，也能保存[离线插件状态](docs/plugin-history.zh.md)。可选的 [VST3 宿主](docs/plugin-host.zh.md)需要匹配的桥接库。引擎启动的桌面默认信任本机插件。其他 GUI 或 CLI 的启动请求仍需本机确认。兼容性取决于具体插件。
 
 ## 开发与验证
 

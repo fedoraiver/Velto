@@ -272,7 +272,7 @@ console.log(byKey.preview.keys, byCommand.preview.keys, plan.preview, plan.unava
 
 确认设置版本为字符串后，调用 `client.setKeymap(plan.settings_version, { action: "save", preset })` 保存已检查的预设定义。下次写入时使用返回的版本。`switch` 接受目标预设的 `id`。预览和切换时使用相同的 `keep_switches` 选项。`clone` 接受源预设的 `id`、新的 `new_id` 和 `name`。`rename` 接受预设的 `id` 和新的 `name`。
 
-`replace` 接受当前基础键位表的完整有序 `keys` 列表。先读取未经筛选的列表，并保留未修改绑定的 `id`、`key`、`command` 和 `when`。传入 `{ action: "replace", keys: [] }` 可显式清空列表，并在重启后保留空列表。用 `{ action: "reset", binding: id }` 按 ID 撤销一项本地覆盖，或省略 `binding` 来重置当前预设的全部本地修改。
+`replace` 接受当前基础键位表的完整有序 `keys` 列表。先读取未经筛选的列表，并保留未修改绑定的 `id`、`key`、`command` 和 `when`。传入 `{ action: "replace", keys: [] }` 可显式清空列表，并在重启后保留空列表。用 `{ action: "reset", binding: id }` 按 ID 撤销一项本地键盘覆盖。省略 `binding` 默认只重置键盘修改。用 `{ action: "reset", scope: "both" }` 同时重置键盘和鼠标修改。
 
 `active` 是键盘预设 ID，`active_mouse` 是鼠标预设 ID。应用前可查看 `mouse_preview.keys`、`mouse_preview.conflicts`、`mouse_preview.sources` 和 `mouse_unavailable`。在 schema 1 的定义中，省略 `mouse` 可继承手势，没有基础预设时保留原有手势。显式传入 `mouse: []` 会清空手势。导入预设不会授予脚本权限。
 

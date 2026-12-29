@@ -5,8 +5,8 @@
   en: 9411c68d12ab47e5
   zh: c5bac686e1b15c6a
 /velto/local-settings:
-  en: 68a3d9004caa7bdf
-  zh: c495c0764cef9744
+  en: 7b8ff72ee6ab95c1
+  zh: b8edea75cdff92f6
 /velto/a-complete-velto-1-project:
   en: 6e796c09c81fc9e5
   zh: 4d14a102496e017d
@@ -14,8 +14,8 @@
   en: 0d1342f6683cbc22
   zh: dcf9ecbebd08fa7f
 /velto/one-operation-across-three-clients/operation-reference:
-  en: ab88efb5e141ccd5
-  zh: 0730a52c71fcb1a6
+  en: 7d0d1e0d0bbaac7b
+  zh: d8ed4ce64dbc0315
 /velto/one-operation-across-three-clients/project-identity:
   en: adc384b6d6767974
   zh: d01de3666d83f569
@@ -44,11 +44,11 @@
   en: 3db818f946aecc83
   zh: 4ead69d2ae716984
 /velto/one-operation-across-three-clients/share-one-instrument-across-tracks:
-  en: 830da36bb111bf88
-  zh: 8a235480bf5f8cc1
+  en: 899c1ef165ce6c8e
+  zh: da47d879095814ad
 /velto/one-operation-across-three-clients/mapped-vst3-parameters:
-  en: cb663c2ebf0acac0
-  zh: cda0ba69ceee258f
+  en: 0666de198b4dd5ec
+  zh: d51d6ce3fa49c89e
 /velto/one-operation-across-three-clients/offline-plugin-parameters:
   en: 818873908fac1247
   zh: 089f2dcd3a18f658
@@ -110,8 +110,8 @@
   en: 3107c9636fcca2df
   zh: 670a558225f25e7a
 /velto/current-limits:
-  en: 198d213e6f8b03d8
-  zh: 8c480e9d078cd986
+  en: f70a518b66541a17
+  zh: df07db4cfb959646
 /velto/tests:
   en: 28f18980ec99b825
   zh: 0b2922a8d9a53d7e
