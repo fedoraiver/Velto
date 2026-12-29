@@ -149,6 +149,11 @@ fn main() -> eframe::Result {
             icon::install_taskbar_icon(cc);
             style(&cc.egui_ctx);
             let mut studio = Studio::default();
+            #[cfg(windows)]
+            studio
+                .settings
+                .packages
+                .desktop_started(&cc.egui_ctx, private);
             studio.extensions.keyboard.connect(port, private);
             Ok(Box::new(Application {
                 studio,

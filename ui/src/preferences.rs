@@ -162,7 +162,7 @@ pub struct Preferences {
     pub plugins: crate::plugins::Manager,
     sessions: crate::sessions::Sessions,
     collaboration: crate::collaboration::Collaboration,
-    packages: crate::package_controls::PackageControls,
+    pub(crate) packages: crate::package_controls::PackageControls,
     pub open: bool,
     pub zh: bool,
     pub file: String,
@@ -591,7 +591,7 @@ impl Preferences {
                         self.ports.picker(ui,project,zh);
                     }
                     10=>{if let Some(doc)=document.filter(|_|connected){request=self.collaboration.show(ui,doc,zh);}}
-                    11=>{if let Some(doc)=document{request=self.packages.show(ui,doc,zh);}}
+                    11=>{request=self.packages.show(ui,document,zh);}
                     9=>{if let Some(doc)=document{request=self.sessions.show(ui,doc,zh);}}
                     7=>{
                         ui.checkbox(&mut d.auto_start_plugins,t("Automatically start plug-ins after adding or replacing them"));
