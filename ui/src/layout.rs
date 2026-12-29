@@ -224,10 +224,10 @@ impl Node {
                     let r = ui.interact(divider, id, Sense::drag());
                     if *vertical {
                         crate::cursor::horizontal_divider(ui, &r);
-                    } else if r.hovered() || r.dragged() {
-                        ui.set_cursor_icon(CursorIcon::ResizeHorizontal);
+                    } else {
+                        crate::cursor::drag_control(ui, &r, crate::cursor::Kind::Stretch);
                     }
-                    if *vertical && r.dragged() && ui.input(widgets::pointer_cancelled) {
+                    if r.dragged() && ui.input(widgets::pointer_cancelled) {
                         ui.ctx().stop_dragging();
                     } else if r.dragged()
                         && let Some(p) = r.interact_pointer_pos()
@@ -864,11 +864,12 @@ mod tests {
         workspace: Workspace,
         interaction: Interaction,
         library: Library,
+        theme: Appearance,
+        arrangement_cursor: Option<crate::cursor::Kind>,
     }
 
     impl Dock {
         fn frame(&mut self, events: Vec<Event>) -> FullOutput {
-            let theme = Appearance::default();
             let viewport = Rect::from_min_size(Pos2::ZERO, vec2(1320., 840.));
             let mut output = self.ctx.run_ui(
                 RawInput {
@@ -877,16 +878,21 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    self.workspace.draw(
+                    let jobs = self.workspace.draw(
                         ui,
                         viewport.shrink2(vec2(0., 30.)),
-                        &theme,
+                        &self.theme,
                         false,
                         &self.library,
                         &mut self.interaction,
                     );
-                    self.interaction.overlay(ui, &theme);
-                    crate::cursor::finish(ui.ctx(), &theme.cursor);
+                    if let Some(kind) = self.arrangement_cursor
+                        && let Some((_, body)) = jobs.into_iter().find(|(p, _)| *p == Arrangement)
+                    {
+                        crate::cursor::mark(ui, body, kind);
+                    }
+                    self.interaction.overlay(ui, &self.theme);
+                    crate::cursor::finish(ui.ctx(), &self.theme.cursor);
                     if let Some(op) = self.interaction.op.take() {
                         self.workspace.apply(op);
                     }
@@ -918,7 +924,7 @@ mod tests {
             self.group(panel).tabs.iter().map(|(p, _)| *p).collect()
         }
 
-        fn pointer(&mut self, pos: Pos2, button: PointerButton, pressed: bool) {
+        fn pointer(&mut self, pos: Pos2, button: PointerButton, pressed: bool) -> PlatformOutput {
             self.frame(vec![
                 Event::PointerMoved(pos),
                 Event::PointerButton {
@@ -927,7 +933,8 @@ mod tests {
                     pressed,
                     modifiers: Modifiers::NONE,
                 },
-            ]);
+            ])
+            .platform_output
         }
 
         fn drag(&mut self, panel: Panel, end: Pos2) {
@@ -947,15 +954,15 @@ mod tests {
         let gap = dock.group(Curves).strip.right_center() - vec2(4., 0.);
         let divider = dock.group(Arrangement).body.center_bottom() + vec2(0., 2.);
         let side = dock.group(Arrangement).body.left_center() - vec2(2., 0.);
-        for (pos, icon, custom) in [
-            (divider, CursorIcon::ResizeVertical, true),
-            (side, CursorIcon::ResizeHorizontal, false),
-            (gap, CursorIcon::Default, true),
-            (tab, CursorIcon::Grab, true),
+        for (pos, icon) in [
+            (divider, CursorIcon::ResizeVertical),
+            (side, CursorIcon::ResizeHorizontal),
+            (gap, CursorIcon::Default),
+            (tab, CursorIcon::Grab),
         ] {
             let out = dock.frame(vec![Event::PointerMoved(pos)]).platform_output;
             assert_eq!(out.cursor_icon, icon, "At {pos:?}");
-            assert_eq!(out.cursor_image.is_some(), custom, "At {pos:?}");
+            assert!(out.cursor_image.is_some(), "At {pos:?}");
         }
         dock.pointer(tab, PointerButton::Primary, true);
         let body = dock.group(Arrangement).body.center();
@@ -972,6 +979,107 @@ mod tests {
             .platform_output;
         assert_eq!(out.cursor_icon, CursorIcon::Default);
         assert!(out.cursor_image.is_some());
+    }
+
+    #[test]
+    fn vertical_dock_divider_keeps_stretch_over_canvas_until_release() {
+        let mut dock = Dock {
+            arrangement_cursor: Some(crate::cursor::Kind::Pencil),
+            ..Default::default()
+        };
+        dock.theme.cursor = serde_json::from_value(serde_json::json!({
+            "size": 24,
+            "assets": {
+                "stretch": {"hotspot": [4, 6], "lines": [[0, 6, 24, 6]]},
+                "velocity": {"hotspot": [8, 10]}
+            }
+        }))
+        .unwrap();
+        dock.frame(vec![]);
+        let side = dock.group(Arrangement).body.left_center() - vec2(2., 0.);
+        let adjacent = side + vec2(3., 0.);
+        let canvas = dock
+            .frame(vec![Event::PointerMoved(adjacent)])
+            .platform_output;
+        assert_eq!(canvas.cursor_icon, CursorIcon::Crosshair);
+        let hover = dock.frame(vec![Event::PointerMoved(side)]).platform_output;
+        assert_eq!(hover.cursor_icon, CursorIcon::ResizeHorizontal);
+        let stretch = hover.cursor_image.unwrap();
+        assert_eq!(stretch.hotspot, [4, 6]);
+        let press = dock.pointer(side, PointerButton::Primary, true);
+        assert_eq!(press.cursor_image.unwrap(), stretch);
+        let end = pos2(1280., side.y);
+        let drag = dock.frame(vec![Event::PointerMoved(end)]).platform_output;
+        assert_eq!(drag.cursor_icon, CursorIcon::ResizeHorizontal);
+        assert_eq!(drag.cursor_image.unwrap(), stretch);
+        let release = dock.pointer(end, PointerButton::Primary, false);
+        assert_eq!(release.cursor_icon, CursorIcon::Crosshair);
+        assert_eq!(release.cursor_image, canvas.cursor_image);
+        let body = dock.group(Arrangement).body;
+        assert!(body.left() > adjacent.x && body.contains(end));
+        let horizontal = body.center_bottom() + vec2(0., 2.);
+        let hover = dock
+            .frame(vec![Event::PointerMoved(horizontal)])
+            .platform_output;
+        assert_eq!(hover.cursor_icon, CursorIcon::ResizeVertical);
+        assert_eq!(hover.cursor_image.unwrap().hotspot, [8, 10]);
+
+        dock.theme.cursor = serde_json::from_value(serde_json::json!({"enabled": false})).unwrap();
+        let side = body.left_center() - vec2(2., 0.);
+        let native = dock.frame(vec![Event::PointerMoved(side)]).platform_output;
+        assert_eq!(native.cursor_icon, CursorIcon::ResizeHorizontal);
+        assert!(native.cursor_image.is_none());
+    }
+
+    #[test]
+    fn dock_dividers_stop_resizing_on_escape_or_focus_loss() {
+        let escape = Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        for cancel in [escape, Event::WindowFocused(false)] {
+            for axis in [CursorIcon::ResizeHorizontal, CursorIcon::ResizeVertical] {
+                let mut dock = Dock {
+                    arrangement_cursor: Some(crate::cursor::Kind::Pencil),
+                    ..Default::default()
+                };
+                dock.frame(vec![]);
+                let body = dock.group(Arrangement).body;
+                let start = if axis == CursorIcon::ResizeHorizontal {
+                    body.left_center() - vec2(2., 0.)
+                } else {
+                    body.center_bottom() + vec2(0., 2.)
+                };
+                dock.pointer(start, PointerButton::Primary, true);
+                let drag = dock
+                    .frame(vec![Event::PointerMoved(body.center())])
+                    .platform_output;
+                assert_eq!(drag.cursor_icon, axis);
+                let resized = dock.workspace.clone();
+                let end = body.right_top() + vec2(-40., 40.);
+                let out = dock
+                    .frame(vec![Event::PointerMoved(end), cancel.clone()])
+                    .platform_output;
+                if matches!(cancel, Event::WindowFocused(false)) {
+                    assert_eq!(out.cursor_icon, CursorIcon::Default);
+                    assert!(out.cursor_image.is_none());
+                } else {
+                    assert_eq!(out.cursor_icon, CursorIcon::Crosshair);
+                }
+                assert!(dock.ctx.dragged_id().is_none());
+                assert!(dock.workspace == resized);
+                let pos = end + vec2(-10., 10.);
+                let next = dock
+                    .frame(vec![Event::WindowFocused(true), Event::PointerMoved(pos)])
+                    .platform_output;
+                assert_eq!(next.cursor_icon, CursorIcon::Crosshair);
+                dock.pointer(pos, PointerButton::Primary, false);
+                assert!(dock.workspace == resized);
+            }
+        }
     }
 
     #[test]
