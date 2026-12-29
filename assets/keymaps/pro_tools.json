@@ -276,5 +276,67 @@
       "command": "velto.zoom_in",
       "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && arrangementFocus"
     }
+  ],
+  "mouse": [
+    {
+      "id": "midi-clip",
+      "key": "double_left",
+      "command": "clip.open_piano",
+      "when": "mouseTarget == midi_clip && tool == select"
+    },
+    {
+      "id": "media-clip",
+      "key": "double_left",
+      "command": "clip.open_media",
+      "when": "mouseTarget == media_clip && tool == select"
+    },
+    {
+      "id": "empty-lane",
+      "key": "double_left",
+      "command": "clip.create_at_pointer",
+      "when": "mouseTarget == empty_lane && tool == select"
+    },
+    {
+      "id": "empty-roll",
+      "key": "double_left",
+      "command": "note.create_at_pointer",
+      "when": "mouseTarget == empty_roll && tool == select"
+    },
+    {
+      "id": "track-name",
+      "key": "double_left",
+      "command": "track.rename",
+      "when": "mouseTarget == track_name"
+    },
+    {
+      "id": "parameter",
+      "key": "double_left",
+      "command": "parameter.reset",
+      "when": "mouseTarget == parameter"
+    },
+    {
+      "id": "divider",
+      "key": "double_left",
+      "command": "divider.reset",
+      "when": "mouseTarget == divider"
+    },
+    {
+      "id": "automation",
+      "key": "double_left",
+      "command": "automation.add_point",
+      "when": "mouseTarget == automation"
+    },
+    {
+      "id": "piano-key",
+      "key": "double_left",
+      "command": "piano.select_pitch",
+      "when": "mouseTarget == piano_key"
+    },
+    {
+      "id": "pro_tools.mouse.delete_note_pencil",
+      "key": "alt+left",
+      "command": "note.delete_at_pointer",
+      "when": "mouseTarget == note && tool == draw"
+    }
   ]
 }
