@@ -194,18 +194,23 @@ impl Session {
         let mut jobs = Vec::new();
         let mut media = Vec::new();
         for mut output in batch.outputs {
-            if consolidation.is_some() {
+            if let Some(selection) = &consolidation {
                 output.source = Some(p.tracks[0].id.clone());
+                if let Some(workspace) = &self.workspace {
+                    workspace
+                        .check_freeze(&selection.media_path, spec.file_bytes())
+                        .map_err(|e| ("conflict", e))?;
+                    self.media
+                        .check_capacity(frames as usize)
+                        .map_err(invalid)?;
+                } else if selection.freeze_track.is_some() {
+                    return Err(invalid("Freezing a track requires an open package."));
+                }
             }
             let path = if consolidation
                 .as_ref()
                 .is_some_and(|c| c.freeze_track.is_some())
             {
-                self.workspace
-                    .as_ref()
-                    .ok_or_else(|| invalid("Freezing a track requires an open package."))?
-                    .check_freeze(&output.path, spec.file_bytes())
-                    .map_err(|e| ("conflict", e))?;
                 output.path
             } else {
                 destination(
@@ -274,12 +279,7 @@ impl Session {
             });
         }
 
-        if let Some(selection) = &jobs[0].consolidation {
-            if selection.freeze_track.is_some() {
-                self.media
-                    .check_capacity(frames as usize)
-                    .map_err(invalid)?;
-            }
+        if jobs[0].consolidation.is_some() {
             self.preview_consolidation(&jobs[0])?;
         } else {
             let mut required = std::collections::BTreeSet::new();
@@ -503,7 +503,7 @@ impl Session {
                 .handle
                 .join()
                 .unwrap_or_else(|_| Err("The export worker stopped unexpectedly.".into()));
-            let mut freeze = None;
+            let mut publication = None;
             if job.state == Cancelling {
                 job.state = Cancelled;
             } else {
@@ -513,7 +513,7 @@ impl Session {
                         job.error = Some(error);
                     }
                     Ok(output) => {
-                        freeze = output;
+                        publication = output;
                         job.written = job.frames;
                         job.state = Completed;
                     }
@@ -521,8 +521,7 @@ impl Session {
             }
             if job.state == Completed && job.consolidation.is_some() {
                 let finished = job.clone();
-                let packaged = self.workspace.is_some();
-                let result = self.commit_consolidation(&finished, freeze.as_ref());
+                let result = self.commit_consolidation(&finished, publication);
                 let job = &mut self.state.exports[index];
                 let selection = job.consolidation.as_mut().unwrap();
                 match result {
@@ -530,7 +529,7 @@ impl Session {
                         selection.committed_revision = Some(revision);
                         selection.clip_uid = Some(uid);
                     }
-                    Err((_, error)) if packaged => {
+                    Err((_, error)) if selection.freeze_track.is_some() => {
                         // No standalone file was published for this job.
                         job.state = Failed;
                         job.error = Some(error);

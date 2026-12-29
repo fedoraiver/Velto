@@ -1,8 +1,8 @@
-//! Freeze publishes the generated member together with the project edit.
-//! A standalone consolidation file is independent of project history.
+//! Consolidation publishes a standalone WAV before attempting the project edit.
+//! Only the independent package member participates in the edit and history.
 use super::*;
 use crate::media;
-use crate::session::transaction::Publication;
+use crate::session::{conflict, transaction::Publication};
 
 enum Replacement {
     Consolidate { path: String },
@@ -68,20 +68,11 @@ impl Session {
             Replacement::Freeze { track } => {
                 (format!("Media/freeze_{nonce}.wav"), Some(track), "frozen")
             }
-            Replacement::Consolidate { path } => {
-                if self.workspace.is_some() {
-                    return Err(invalid(
-                        "Collect a direct copy into a folder before creating new media.",
-                    ));
-                }
-                (path, None, "consolidated")
-            }
+            Replacement::Consolidate { path } => (path, None, "consolidated"),
         };
         media::validate_path(&path).map_err(invalid)?;
         let path = path.replace('\\', "/");
-        let target =
-            media::resolve(&self.path, &path).ok_or_else(|| invalid("Use a local WAV path."))?;
-        if target
+        if Path::new(&path)
             .components()
             .any(|c| c == std::path::Component::ParentDir)
         {
@@ -89,20 +80,33 @@ impl Session {
                 "Choose a destination without parent directory components.",
             ));
         }
-        let key = path_key(&media::anchored(&self.path, &path).map_err(invalid)?);
+        if freeze_track.is_none() {
+            let target = media::resolve(self.output_base(), &path)
+                .ok_or_else(|| invalid("Use a local WAV path."))?;
+            crate::package_workspace::check_destination(&target).map_err(invalid)?;
+            if target.try_exists().map_err(io_error)? {
+                return Err(invalid("Choose a new WAV path unused by existing media."));
+            }
+        }
+        let media_id = format!("{prefix}_{nonce}");
+        let media_path = if freeze_track.is_none() && self.workspace.is_some() {
+            format!("Media/{media_id}.wav")
+        } else {
+            path.clone()
+        };
+        let key = path_key(&media::anchored(&self.path, &media_path).map_err(invalid)?);
         if self
             .resource_pool()?
             .media_paths()
             .any(|p| media::anchored(&self.path, p).is_ok_and(|p| path_key(&p) == key))
-            || (freeze_track.is_none() && target.try_exists().map_err(io_error)?)
         {
             return Err(invalid("Choose a new WAV path unused by existing media."));
         }
         let selection = Consolidation {
             freeze_track,
             clips,
-            media_path: path.clone(),
-            media_id: format!("{prefix}_{nonce}"),
+            media_path,
+            media_id,
             clip_uid: None,
             committed_revision: None,
             error: None,
@@ -130,6 +134,9 @@ impl Session {
 
     fn replacement(&self, job: &ExportJob) -> Outcome<Vec<Value>> {
         self.check(job.revision)?;
+        if Path::new(&job.project) != self.output_base() {
+            return Err(conflict());
+        }
         let p = self.project()?;
         let selection = job.consolidation.as_ref().unwrap();
         let track = job.source.as_ref().unwrap();
@@ -153,20 +160,33 @@ impl Session {
         Ok(edits)
     }
 
+    fn publication<'a>(
+        &self,
+        selection: &'a Consolidation,
+        output: Option<&'a wav::FreezeOutput>,
+    ) -> Option<Publication<'a>> {
+        let media_id = &selection.media_id;
+        if let Some(track) = &selection.freeze_track {
+            Some(Publication::Freeze {
+                track,
+                media_id,
+                output,
+            })
+        } else {
+            self.workspace.as_ref().map(|_| Publication::Embedded {
+                media_id,
+                output,
+                recording: false,
+            })
+        }
+    }
+
     pub(super) fn preview_consolidation(&mut self, job: &ExportJob) -> Outcome<()> {
-        let selection = job.consolidation.as_ref().unwrap();
         self.transaction_with_publication(
             job.revision,
             self.replacement(job)?,
             true,
-            selection
-                .freeze_track
-                .as_deref()
-                .map(|track| Publication::Freeze {
-                    track,
-                    media_id: &selection.media_id,
-                    output: None,
-                }),
+            self.publication(job.consolidation.as_ref().unwrap(), None),
         )?;
         Ok(())
     }
@@ -174,42 +194,55 @@ impl Session {
     pub(super) fn commit_consolidation(
         &mut self,
         job: &ExportJob,
-        output: Option<&wav::FreezeOutput>,
+        output: Option<wav::FreezeOutput>,
     ) -> Outcome<(u64, String)> {
         let edits = self.replacement(job)?;
         let selection = job.consolidation.as_ref().unwrap();
-        let freeze = if let Some(track) = selection.freeze_track.as_deref() {
-            let output = output.ok_or_else(|| invalid("Missing freeze result."))?;
-            if !output.loaded.matches(&wav::freeze_source(job).unwrap()) {
+        let output = if let Some(workspace) = &self.workspace {
+            let output = output.ok_or_else(|| invalid("Missing package export result."))?;
+            let source =
+                wav::freeze_source(job).ok_or_else(|| invalid("Expected package media."))?;
+            if !output.loaded.matches(&source) {
                 return Err(invalid(
-                    "The freeze result does not match the submitted track.",
+                    "The export result does not match the submitted media.",
                 ));
             }
-            match (&self.workspace, &output.target) {
-                (Some(workspace), wav::FreezeTarget::Package(bytes))
+            let bytes = match (selection.freeze_track.as_ref(), output.target) {
+                (Some(_), wav::FreezeTarget::Package(bytes))
                     if job.path == selection.media_path =>
                 {
-                    workspace
-                        .check_freeze(&job.path, bytes.len() as u64)
-                        .map_err(|e| ("conflict", e))?;
+                    bytes
                 }
-                _ => return Err(invalid("The freeze destination changed.")),
-            }
+                (None, wav::FreezeTarget::Consolidated { file, bytes })
+                    if selection.media_path == format!("Media/{}.wav", selection.media_id) =>
+                {
+                    media::access::check_published(&file, Path::new(&job.path))
+                        .map_err(io_error)?;
+                    bytes
+                }
+                _ => return Err(invalid("The package export destination changed.")),
+            };
+            workspace
+                .check_freeze(&selection.media_path, bytes.len() as u64)
+                .map_err(|e| ("conflict", e))?;
             self.media
                 .check_capacity(job.frames as usize)
                 .map_err(invalid)?;
-            Some(Publication::Freeze {
-                track,
-                media_id: &selection.media_id,
-                output: Some(output),
+            Some(wav::FreezeOutput {
+                target: wav::FreezeTarget::Package(bytes),
+                loaded: output.loaded,
             })
         } else {
+            if selection.freeze_track.is_some() || output.is_some() {
+                return Err(invalid("The package export destination changed."));
+            }
             if !Path::new(&job.path).is_file() {
                 return Err(invalid("The published WAV is no longer available."));
             }
             None
         };
-        let clip = self.commit_export_edits(job.id, job.revision, edits, freeze)?;
+        let publication = self.publication(selection, output.as_ref());
+        let clip = self.commit_export_edits(job.id, job.revision, edits, publication)?;
         let uid = format!("{}:{clip}", job.source.as_deref().unwrap());
         Ok((self.doc.revision, uid))
     }

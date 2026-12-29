@@ -5,6 +5,8 @@ use crate::{api::Command, format};
 mod consolidation;
 #[path = "freeze_tests.rs"]
 mod freeze;
+#[path = "tests/package_consolidation.rs"]
+mod package_consolidation;
 use std::{
     fs, thread,
     time::{Duration, Instant},

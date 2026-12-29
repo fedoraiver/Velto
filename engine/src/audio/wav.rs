@@ -14,11 +14,11 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-/// A package job never opens its relative path. The session publishes the
-/// bytes alongside the replacement after rechecking the document and package.
+/// The worker never opens a package member. Keep the exact bytes written to
+/// the external WAV and its handle until the session verifies publication.
 pub(crate) enum FreezeTarget {
     Package(Vec<u8>),
-    File(File),
+    Consolidated { file: File, bytes: Vec<u8> },
 }
 
 pub(crate) struct FreezeOutput {
@@ -30,7 +30,14 @@ pub(crate) type Output = Result<Option<FreezeOutput>, String>;
 
 pub(crate) fn freeze_source(job: &ExportJob) -> Option<Source> {
     let selection = job.consolidation.as_ref()?;
-    selection.freeze_track.as_ref()?;
+    // Use the submitted project, even if the active project has changed.
+    if selection.freeze_track.is_none()
+        && !Path::new(&job.project)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("veltopack"))
+    {
+        return None;
+    }
     Some(Source {
         id: selection.media_id.clone(),
         path: selection.media_path.clone(),
@@ -197,12 +204,12 @@ pub(crate) fn write_hosted(
     if let Some(hosted) = hosted {
         plan.graph.attach(hosted, &state, job.sample_rate.into());
     }
-    let freeze = freeze_source(job);
+    let member = freeze_source(job);
     let mut bytes = Vec::new();
-    let output: &mut dyn Write = if freeze.is_some() {
+    let output: &mut dyn Write = if member.is_some() {
         let size = FileSpec::new(job.format, job.bit_depth, job.frames)?.file_bytes();
         if size > crate::media::access::MAX_BYTES {
-            return Err("Frozen WAV exceeds the 256 MiB media preparation limit.".into());
+            return Err("Package WAV exceeds the 256 MiB media preparation limit.".into());
         }
         bytes
             .try_reserve_exact(size as usize)
@@ -222,24 +229,46 @@ pub(crate) fn write_hosted(
         &mut workers,
     )
     .map_err(|e| e.to_string())?;
-    let loaded = if let Some(source) = freeze {
-        if let Some(temp) = &mut temp {
+    let loaded = member
+        .map(|source| Loaded::from_freeze(source, &bytes))
+        .transpose()?;
+    publish(job, progress, temp, bytes, loaded, || {
+        workers.verify_export(true)
+    })
+}
+
+pub(crate) fn publish(
+    job: &ExportJob,
+    progress: &Progress,
+    mut temp: Option<NamedTempFile>,
+    bytes: Vec<u8>,
+    loaded: Option<Arc<Loaded>>,
+    verify: impl FnOnce() -> Result<(), String>,
+) -> Output {
+    if let Some(temp) = &mut temp {
+        // Ordinary exports have already streamed directly into the file.
+        if loaded.is_some() {
             temp.write_all(&bytes).map_err(|e| e.to_string())?;
         }
-        Some(Loaded::from_freeze(source, &bytes)?)
-    } else {
-        None
-    };
-    if let Some(temp) = &temp {
         temp.as_file().sync_all().map_err(|e| e.to_string())?;
     }
-    workers.verify_export(true)?;
+    verify()?;
     progress.begin_publication()?;
     let target = match temp {
-        Some(temp) => FreezeTarget::File(
-            temp.persist_noclobber(path)
-                .map_err(|e| e.error.to_string())?,
-        ),
+        Some(temp) => {
+            let path = Path::new(&job.path);
+            let file = temp
+                .persist_noclobber(path)
+                .map_err(|e| e.error.to_string())?;
+            if loaded.is_none() {
+                if job.consolidation.is_some() {
+                    crate::media::access::check_published(&file, path)
+                        .map_err(|e| e.to_string())?;
+                }
+                return Ok(None);
+            }
+            FreezeTarget::Consolidated { file, bytes }
+        }
         None => FreezeTarget::Package(bytes),
     };
     Ok(loaded.map(|loaded| FreezeOutput { target, loaded }))
