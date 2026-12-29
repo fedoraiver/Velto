@@ -595,6 +595,7 @@ impl Studio {
             });
             return None;
         };
+        patchbay::publish_inputs(ui.ctx(), &doc, &self.settings.plugins);
         self.observe_messages(&doc);
         let main_origin = Origin::capture(ui.ctx());
         let mut action_origin = main_origin;
