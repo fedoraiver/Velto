@@ -14,7 +14,7 @@ Velto 是一个用 Rust 编写的 DAW 原型。一个 UTF-8 文本文件保存�
 
 在 Windows PowerShell 5.1 或 PowerShell 7 中运行 `.\tools\Start-Velto.ps1`，脚本会调用 Cargo 增量构建当前工作区。程序默认输出到 `target/debug`，构建缓存另存于 `target/integration-build`。脚本按 Cargo 返回的路径核对引擎、GUI 和 CLI 的构建 ID、提交号和构建时间，确认一致后再复制。副本校验通过后，脚本将这套程序发布到 `target/use`，并从这里启动引擎。构建或校验失败时停止启动。
 
-使用[受管会话](collaboration.zh.md)时运行 `.\tools\Start-Velto.ps1 -Managed -Project .\examples\Sketch.velto`，将 MCP 一次配置为 `.\target\use\velto.exe mcp --manager`。如普通会话正在编辑同一文件，请先自行关闭它。管理器为每个工程分配端点。打开[工程包](project-packages.zh.md)自动使用受管模式。 受管打开请求完成后脚本即返回。使用常驻客户端，逐一绑定会话，后续 CLI 或 MCP 调用用 `session_id` 路由。通过**会话**关闭。下文固定端口、共享授权参数和 Ctrl+C 操作适用于普通会话。
+使用[受管会话](collaboration.zh.md)时运行 `.\tools\Start-Velto.ps1 -Managed -Project .\examples\Sketch.velto`，将 MCP 一次配置为 `.\target\use\velto.exe mcp --manager`。如普通会话正在编辑同一文件，请先自行关闭它。管理器为每个工程分配端点。打开[工程包](project-packages.zh.md)自动使用受管模式。受管打开请求完成后脚本即返回。使用常驻客户端，逐一绑定会话，后续 CLI 或 MCP 调用用 `session_id` 路由。通过**会话**关闭。受管启动接受 `-MediaDir` 和 `-Settings`。下文固定端口、`-Actions`、设备共享参数、插件搜索目录和 Ctrl+C 操作适用于普通会话。
 
 要跳过构建，在原命令末尾加上 `-UseExisting`。脚本会核对 `target/use/velto-launch.json`、文件哈希和构建信息，无需 Cargo 或 VST3 SDK。启动参数以本次传入的值为准。若副本缺失或损坏，去掉 `-UseExisting` 后重试。若清单无效或目录中有清单以外的文件，先将该目录移到别处。
 

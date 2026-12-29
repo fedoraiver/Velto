@@ -38,7 +38,7 @@ cargo build --workspace --locked
 
 ## 配置与开发工具
 
-启动脚本接受 `-Project`、`-Port` 和 `-Settings`。`-Actions` 指定受信清单。桌面默认提供设备控制。若要向其他客户端共享权限，`-MidiPorts` 指定端口，`-AllowAudioInput` 允许监听输入，`-AllowAudioRecording` 则同时允许输入和录音。用 `-MediaDir` 授权素材访问，用 `-Vst2Dir`、`-Vst3Dir` 或 `-ClapDir` 指定插件搜索目录。各项授权范围独立。传入的相对路径从调用目录解析，脚本根据自身位置查找随附示例与程序。关闭窗口后引擎仍在运行。在启动终端按 Ctrl+C 可以退出脚本并停止它启动的引擎。配置路径和超时请看[客户端连接](INTEGRATIONS.zh.md)。 上述固定端口、设备共享、目录及终端控制适用于普通启动。`-Managed` 和 `.veltopack` 通过会话管理器打开，拒绝这些启动覆盖参数。
+启动脚本接受 `-Project`、`-Port` 和 `-Settings`。`-Actions` 指定受信清单。桌面默认提供设备控制。若要向其他客户端共享权限，`-MidiPorts` 指定端口，`-AllowAudioInput` 允许监听输入，`-AllowAudioRecording` 则同时允许输入和录音。用 `-MediaDir` 授权素材访问，用 `-Vst2Dir`、`-Vst3Dir` 或 `-ClapDir` 指定插件搜索目录。各项授权范围独立。传入的相对路径从调用目录解析，脚本根据自身位置查找随附示例与程序。关闭窗口后引擎仍在运行。在启动终端按 Ctrl+C 可以退出脚本并停止它启动的引擎。配置路径和超时请看[客户端连接](INTEGRATIONS.zh.md)。上述终端控制适用于普通启动。`-Managed` 和 `.veltopack` 接受 `-MediaDir` 和 `-Settings`，但不接受 `-Port`、`-Actions`、设备共享参数或插件搜索目录。
 
 [Python 动作](../automation.zh.md)在独立的 Python 3.10 或更高版本进程中运行。[JavaScript SDK](../javascript.zh.md)使用 Node.js 22.13 及以上版本内置的 WebSocket，并附带 TypeScript 类型声明。桌面端本身无需这两种运行时。
 

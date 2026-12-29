@@ -41,7 +41,7 @@ try {
 }
 ```
 
-`reader.binding` 记录初始只读绑定。调用 `reader.listParticipants()` 并匹配 `actor_id` 查看当前授权。请在审核结束前保持连接。`reader.close()` 只断开该连接。用 `proposeTransaction(revision, edits, title)` 提交审核。已有写入权限时，调用 `mergeTransaction(revision, edits, { preview: true })`，再传 `{ base: preview.base }`，沿用相同修订和编辑。断线后应重新绑定并为新身份授权。下文普通连接使用固定端点。
+`reader.binding` 记录初始只读绑定。调用 `reader.listParticipants()` 并匹配 `actor_id` 查看当前授权。请在审核结束前保持连接。`reader.close()` 只断开该连接。桌面授予覆盖目标轨道的 `propose` 或 `write` 权限后，用 `proposeTransaction(revision, edits, title)` 提交审核。已有写入权限时，调用 `mergeTransaction(revision, edits, { preview: true })`，再传 `{ base: preview.base }`，沿用相同修订和编辑。断线后应重新绑定并为新身份授权。下文普通连接使用固定端点。
 
 只运行可信的 Node.js 代码。它以你的账户独立运行，默认连接 `ws://127.0.0.1:47351/v1`。本地客户端可以访问共享会话，包括写入工程、撤销编辑和调用已安装的操作。引擎没有按客户端区分的登录机制。请仅在本机使用该端点。引擎会拒绝带有 `Origin` 请求头的浏览器连接。
 

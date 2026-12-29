@@ -41,7 +41,7 @@ try {
 }
 ```
 
-`reader.binding` records the original read-only binding. For current grants use `reader.listParticipants()` and match `actor_id`. Keep the connection open until review ends. `reader.close()` releases only that connection. Use `proposeTransaction(revision, edits, title)` for review. With write access, call `mergeTransaction(revision, edits, { preview: true })` and repeat with `{ base: preview.base }`, keeping the same revision and edits. Rebind after a disconnect. The new actor needs a fresh grant. The following ordinary connection uses a fixed endpoint.
+`reader.binding` records the original read-only binding. For current grants use `reader.listParticipants()` and match `actor_id`. Keep the connection open until review ends. `reader.close()` releases only that connection. Once the desktop grants `propose` or `write` access covering the target tracks, submit edits for review with `proposeTransaction(revision, edits, title)`. With write access, call `mergeTransaction(revision, edits, { preview: true })` and repeat with `{ base: preview.base }`, keeping the same revision and edits. Rebind after a disconnect. The new actor needs a fresh grant. The following ordinary connection uses a fixed endpoint.
 
 Run only trusted Node.js code. It runs independently under your account and connects to `ws://127.0.0.1:47351/v1` by default. A local client can access the shared session, including project writes, history and installed actions. The engine has no per-client login. Keep the endpoint local. It rejects browser connections with an `Origin` header.
 
