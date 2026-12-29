@@ -21,6 +21,9 @@ PROGRAMS = {"Engine": "velto-engine", "Gui": "velto-ui", "Cli": "velto"}
 CARGO_PACKAGES = {"Engine": ("engine", "velto-engine"), "Gui": ("ui", "velto-ui"),
                   "Cli": ("cli", "velto-cli")}
 BRIDGE_FILES = ("velto_vst3.dll", "VST3-SDK-LICENSE.txt")
+MIDI_INPUT = "midi:in:" + "a" * 64
+MIDI_OTHER_INPUT = "midi:in:" + "b" * 64
+MIDI_OUTPUT = "midi:out:" + "c" * 64
 # U10 added customizable tool cursors at this commit. These identities model a
 # build at that commit and one at its parent.
 CURSOR_BUILD = {
@@ -61,6 +64,14 @@ class LauncherStub
             // The identity travels with the executable, even in a staging directory.
             string info = Path.Combine(fixture, "build-info", "BUILD_ID", name + ".exe.json");
             Console.WriteLine(File.ReadAllText(info));
+            return 0;
+        }
+        if (name == "velto-engine" && args.Length == 1 && args[0] == "--list-midi-ports")
+        {
+            string ports = Path.Combine(fixture, "midi-ports.json");
+            if (!File.Exists(ports))
+                return 1;
+            Console.WriteLine(File.ReadAllText(ports));
             return 0;
         }
         if (name == "velto-ui" && Array.IndexOf(args, "--editor-bindings") >= 0)
@@ -130,6 +141,13 @@ try {
         "VELTO_TEST_KIND $($state.Kind)"
         Assert-VeltoPortState -State $state -Port $port -BuildId 'current'
     } elseif ($Mode -eq 'launch') {
+        function Read-Host {
+            param([string] $Prompt)
+            if ($Prompt -notlike 'Allow port numbers for this run,*') {
+                throw "Unexpected launcher prompt: $Prompt"
+            }
+            [IO.File]::ReadAllText((Join-Path $root 'midi-choice'))
+        }
         $values = Get-Content -LiteralPath (Join-Path $root 'arguments.json') -Raw |
             ConvertFrom-Json
         $arguments = @{}
@@ -433,7 +451,7 @@ class LauncherTests(WindowsFixture):
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.cargo_calls(1)
 
-    def write_launcher_arguments(self, use_existing=False):
+    def write_launcher_arguments(self, use_existing=False, **switches):
         # Keep every launcher invocation away from real services on the host.
         (self.root / "tools" / "Velto-Session.ps1").write_text(r"""
 function Get-VeltoPortState {
@@ -454,9 +472,8 @@ function Assert-VeltoPortState { param($State, $Port, $BuildId) }
             "MediaDir": ["media one", "media two"],
             "Vst3Dir": ["vst scope"],
             "ClapDir": ["clap scope"],
-            "AllowAudioInput": True,
-            "AllowAudioRecording": True,
             "Port": port,
+            **switches,
         }
         if use_existing:
             arguments["UseExisting"] = True
@@ -468,15 +485,22 @@ function Assert-VeltoPortState { param($State, $Port, $BuildId) }
         write_json(self.root / "arguments.json", arguments)
         return arguments
 
-    def assert_launcher_refused(self, diagnostic):
-        self.write_launcher_arguments()
+    def assert_launcher_refused(self, diagnostic, **switches):
+        self.write_launcher_arguments(**switches)
         result = self.run_powershell("launch")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertRegex(result.stdout + result.stderr, diagnostic)
         self.cargo_calls(1)
-        self.assert_only_selected_binaries_were_used()
-        self.assertFalse([(exe, args) for exe, args in self.calls()
-                          if exe != self.cargo and args != ["--build-info"]], self.calls())
+        calls = self.calls()
+        launches = [(exe, args) for exe, args in calls
+                    if exe != self.cargo and args != ["--build-info"]]
+        expected = []
+        if switches.get("MidiPorts"):
+            expected.append((self.use / "velto-engine.exe", ["--list-midi-ports"]))
+        else:
+            self.assert_only_selected_binaries_were_used()
+        self.assertEqual(launches, expected)
+        self.assertFalse((self.root / "readiness-receipt").exists())
 
     def test_launcher_refuses_mixed_binary_identities(self):
         shutil.copy2(self.stale / "velto-ui.exe", self.selected)
@@ -491,6 +515,37 @@ function Assert-VeltoPortState { param($State, $Port, $BuildId) }
     def test_launcher_passes_arguments_with_spaces_to_deployed_engine(self):
         self.assert_launcher_started(use_existing=False)
 
+    def mock_midi_selection(self, choice):
+        ports = [
+            {"id": MIDI_INPUT, "name": "Test Keyboard", "direction": "input"},
+            {"id": MIDI_OTHER_INPUT, "name": "Other Keyboard", "direction": "input"},
+            {"id": MIDI_OUTPUT, "name": "Test Output", "direction": "output"},
+        ]
+        write_json(self.root / "midi-ports.json", ports)
+        (self.root / "midi-choice").write_text(choice, encoding="ascii")
+
+    def test_launcher_forwards_explicit_legacy_device_grants(self):
+        self.mock_midi_selection("1 3")
+        result = self.assert_launcher_started(
+            midi_ids=(MIDI_INPUT, MIDI_OUTPUT),
+            MidiPorts=True, AllowAudioInput=True,
+        )
+        self.assertIn("available to all local session clients, including MCP", result.stdout)
+
+    def test_launcher_forwards_legacy_recording_grant_on_its_own(self):
+        self.assert_launcher_started(AllowAudioRecording=True)
+
+    def test_launcher_starts_without_midi_grants_when_prompt_is_declined(self):
+        self.mock_midi_selection("")
+        self.assert_launcher_started(MidiPorts=True)
+
+    def test_launcher_refuses_invalid_midi_selection_without_starting_desktop(self):
+        self.mock_midi_selection("1 4")
+        self.assert_launcher_refused("Invalid MIDI port number", MidiPorts=True)
+
+    def test_launcher_refuses_failed_midi_enumeration_without_starting_desktop(self):
+        self.assert_launcher_refused("Unable to list MIDI ports", MidiPorts=True)
+
     def test_use_existing_starts_without_cargo_or_build_outputs(self):
         self.resolve("deploy")
         self.cargo_calls(1)
@@ -502,8 +557,8 @@ function Assert-VeltoPortState { param($State, $Port, $BuildId) }
         for name in PROGRAMS.values():
             self.assertIn((self.use / f"{name}.exe", ["--build-info"]), self.calls())
 
-    def assert_launcher_started(self, use_existing):
-        args = self.write_launcher_arguments(use_existing)
+    def assert_launcher_started(self, use_existing=False, midi_ids=(), **switches):
+        args = self.write_launcher_arguments(use_existing, **switches)
         result = self.run_powershell("launch")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.cargo_calls(0 if use_existing else 1)
@@ -513,17 +568,28 @@ function Assert-VeltoPortState { param($State, $Port, $BuildId) }
             self.assertNotEqual(exe.parent, self.stale)
         launch = [(exe, argv) for exe, argv in calls
                   if exe != self.cargo and argv != ["--build-info"]]
-        self.assertEqual(launch, [(self.use / "velto-engine.exe", [
+        engine = self.use / "velto-engine.exe"
+        expected = []
+        if switches.get("MidiPorts"):
+            expected.append((engine, ["--list-midi-ports"]))
+        audio_flags = [flag for switch, flag in (
+            ("AllowAudioInput", "--allow-audio-input"),
+            ("AllowAudioRecording", "--allow-audio-recording"),
+        ) if switches.get(switch)]
+        expected.append((engine, [
             str(self.caller / args["Project"]), "--port", str(args["Port"]), "--desktop",
+            *[arg for port_id in midi_ids for arg in ("--allow-midi", port_id)],
             "--settings", str(self.caller / args["Settings"]),
-            "--allow-audio-input", "--allow-audio-recording",
+            *audio_flags,
             "--media-dir", str(self.caller / args["MediaDir"][0]),
             "--media-dir", str(self.caller / args["MediaDir"][1]),
             "--vst3-dir", str(self.caller / args["Vst3Dir"][0]),
             "--clap-dir", str(self.caller / args["ClapDir"][0]),
             "--actions", str(self.caller / args["Actions"]),
-        ])])
+        ]))
+        self.assertCountEqual(launch, expected)
         self.assertTrue((self.root / "readiness-receipt").exists())
+        return result
 
 
 if __name__ == "__main__":
