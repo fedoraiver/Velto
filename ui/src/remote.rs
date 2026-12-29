@@ -1,4 +1,4 @@
-//! Each connection reads the server catalog before the first snapshot.
+//! Each connection syncs its view before discovering the desktop catalog.
 //! No file handles, optimistic mutations or command replay in the view.
 use crate::notifications::Origin;
 use serde_json::{Value, json};
@@ -180,39 +180,70 @@ fn connected(
     events: &SyncSender<Event>,
     views: &Mutex<Value>,
 ) -> Result<(), String> {
-    let mut client = if private {
-        let (client, challenge) = Client::connect_desktop(port)?;
-        if let Some(challenge) = challenge {
-            // A broken pipe leaves the normal local confirmation rules in force.
-            crate::plugins::editor_keys::identify(challenge);
-        }
-        client
+    let (mut client, challenge) = if private {
+        Client::connect_desktop(port)?
     } else {
-        Client::connect(port)?
+        (Client::connect(port)?, None)
     };
+    if let Some(challenge) = challenge {
+        crate::plugins::editor_keys::identify(challenge);
+    }
+    run_connection(
+        |packet| client.request(packet),
+        challenge.is_some(),
+        requests,
+        events,
+        views,
+    )
+}
+
+const IDENTIFY_RETRIES: usize = 5;
+
+fn run_connection(
+    mut exchange: impl FnMut(Value) -> Result<Value, String>,
+    challenged: bool,
+    requests: &Receiver<(Value, Destination)>,
+    events: &SyncSender<Event>,
+    views: &Mutex<Value>,
+) -> Result<(), String> {
     let mut revision = None;
     let mut workspace = None;
-    let mut manifest = client.request(json!({"op":"describe"}))?;
-    let mut catalog = Some(std::mem::take(
-        manifest["result"]["tools"]
-            .as_array_mut()
-            .ok_or("Missing operation catalog")?,
-    ));
+    let mut first_sync = true;
+    let mut retries = if challenged { IDENTIFY_RETRIES } else { 0 };
     let mut last_preferences = None;
     let mut last_ports = None;
     let (mut cursor, mut generation) = (None::<u64>, None::<u64>);
     loop {
         let view = views.lock().unwrap().clone();
-        let mut reply = client.request(
+        let mut reply = exchange(
             json!({"op":"sync","since":revision,"view":view,"cursor":cursor,"catalog":generation}),
         )?;
         let received = Instant::now();
         if reply["ok"] != true {
+            // The private pipe can lag behind the socket. A managed engine
+            // denies view publication until it has matched this challenge.
+            if first_sync && retries > 0 && reply["code"] == "denied" {
+                retries -= 1;
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            }
             return Err(reply["error"]
                 .as_str()
                 .unwrap_or("Invalid sync response")
                 .into());
         }
+        // An earlier describe can succeed with only the participant tools.
+        let tools = if first_sync {
+            first_sync = false;
+            let mut manifest = exchange(json!({"op":"describe"}))?;
+            Some(std::mem::take(
+                manifest["result"]["tools"]
+                    .as_array_mut()
+                    .ok_or("Missing operation catalog")?,
+            ))
+        } else {
+            None
+        };
         let mut meta = reply["result"]["automation"].take();
         let changed = meta["events"].as_array().is_some_and(|v| !v.is_empty());
         let initial = generation != meta["catalog"].as_u64();
@@ -222,7 +253,7 @@ fn connected(
             || meta["actions"]
                 .as_array()
                 .is_some_and(|v| v.iter().any(|a| a["kind"] == "script")))
-            && let Ok(mut status) = client.request(json!({"op":"get_actions_status"}))
+            && let Ok(mut status) = exchange(json!({"op":"get_actions_status"}))
         {
             meta["tasks"] = status["result"]["tasks"].take();
         }
@@ -264,7 +295,7 @@ fn connected(
             last_preferences = Some(prefs);
             if events
                 .send(Event::Preferences {
-                    tools: catalog.take(),
+                    tools,
                     build: result["build"].take(),
                     settings_version,
                     zh,
@@ -318,7 +349,7 @@ fn connected(
         match requests.recv_timeout(Duration::from_millis(delay)) {
             Ok((request, destination)) => {
                 let op = request["op"].as_str().unwrap_or_default().to_owned();
-                let mut response = client.request(request)?;
+                let mut response = exchange(request)?;
                 let event = match destination {
                     Destination::Desktop => {
                         // The newer snapshot may already have arrived while the
@@ -352,5 +383,95 @@ fn connected(
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
             Err(RecvTimeoutError::Timeout) => (),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn simulate(
+        challenged: bool,
+        queued: Option<Value>,
+        exchange: impl FnMut(Value) -> Result<Value, String>,
+    ) -> (Result<(), String>, Vec<Event>) {
+        let (tx, requests) = mpsc::sync_channel(1);
+        if let Some(packet) = queued {
+            tx.try_send((packet, Destination::Desktop)).unwrap();
+        }
+        drop(tx);
+        let (events, rx) = mpsc::sync_channel(16);
+        let views = Mutex::new(json!({"window":"main"}));
+        let result = run_connection(exchange, challenged, &requests, &events, &views);
+        (result, rx.try_iter().collect())
+    }
+
+    fn snapshot() -> Value {
+        json!({"ok":true,"result":{"revision":7,"status":Status::default()}})
+    }
+
+    #[test]
+    fn delayed_identity_precedes_catalog_and_never_replays_a_write() {
+        let mut packets = Vec::new();
+        let write = json!({"op":"set_settings","desktop":{},"settings_version":"v1"});
+        let (result, events) = simulate(true, Some(write.clone()), |packet| {
+            packets.push(packet.clone());
+            match packets.len() {
+                1 => Ok(json!({"ok":false,"code":"denied","error":"Pending identity"})),
+                2 => Ok(snapshot()),
+                3 => Ok(json!({"ok":true,"result":{"tools":[{"name":"list_resources"}]}})),
+                4 => Err("Connection lost".into()),
+                _ => panic!("Unexpected packet: {packet}"),
+            }
+        });
+        assert_eq!(result.unwrap_err(), "Connection lost");
+        let sync = json!({"op":"sync","view":{"window":"main"},"since":null,
+            "cursor":null,"catalog":null});
+        assert_eq!(
+            packets,
+            [sync.clone(), sync, json!({"op":"describe"}), write]
+        );
+        let tools = events.iter().find_map(|event| match event {
+            Event::Preferences { tools, .. } => tools.as_ref(),
+            _ => None,
+        });
+        assert_eq!(tools.unwrap()[0]["name"], "list_resources");
+        assert!(events.iter().any(|e| matches!(e, Event::Snapshot(..))));
+    }
+
+    #[test]
+    fn only_pending_identity_retries_and_no_write_is_sent_on_failure() {
+        for (challenged, code, attempts) in [
+            (true, "denied", IDENTIFY_RETRIES + 1),
+            (false, "denied", 1),
+            (true, "closing", 1),
+        ] {
+            let mut calls = 0;
+            let (result, events) = simulate(challenged, Some(json!({"op":"set_settings"})), |p| {
+                calls += 1;
+                assert!(calls <= attempts);
+                assert_eq!(p["op"], "sync");
+                assert_eq!(p["view"]["window"], "main");
+                Ok(json!({"ok":false,"code":code,"error":"Unavailable"}))
+            });
+            assert_eq!(calls, attempts);
+            assert_eq!(result.unwrap_err(), "Unavailable");
+            assert!(events.is_empty());
+        }
+    }
+
+    #[test]
+    fn unchallenged_engine_needs_no_identity_or_session_fields() {
+        let mut calls = Vec::new();
+        let (result, _) = simulate(false, None, |packet| {
+            calls.push(packet["op"].clone());
+            match packet["op"].as_str() {
+                Some("sync") => Ok(snapshot()),
+                Some("describe") => Ok(json!({"ok":true,"result":{"tools":[]}})),
+                _ => panic!("Unexpected packet: {packet}"),
+            }
+        });
+        result.unwrap();
+        assert_eq!(calls, ["sync", "describe"]);
     }
 }
