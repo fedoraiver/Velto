@@ -153,9 +153,13 @@ pub(crate) fn mark(ui: &Ui, rect: Rect, kind: Kind) {
     if !ui.rect_contains_pointer(rect) || !ui.is_enabled() {
         return;
     }
+    let [r, g, b, _] = ui.visuals().text_color().to_srgba_unmultiplied();
+    request(ui, kind, [r, g, b]);
+}
+
+fn request(ui: &Ui, kind: Kind, color: [u8; 3]) {
     let id = request_id(ui.ctx());
-    let text = ui.visuals().text_color().to_srgba_unmultiplied();
-    ui.data_mut(|d| d.insert_temp(id, (kind, [text[0], text[1], text[2]])));
+    ui.data_mut(|d| d.insert_temp(id, (kind, color)));
 }
 
 pub(crate) fn finish(ctx: &Context, settings: &Settings) {

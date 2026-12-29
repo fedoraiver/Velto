@@ -8,8 +8,21 @@ fn frame(
     viewport: ViewportId,
     dpi: f32,
     event: Event,
-    mut content: impl FnMut(&mut Ui),
+    content: impl FnMut(&mut Ui),
 ) -> PlatformOutput {
+    let mut out = frame_output(ctx, settings, viewport, dpi, event, content);
+    out.textures_delta.clear();
+    out.platform_output
+}
+
+fn frame_output(
+    ctx: &Context,
+    settings: &Settings,
+    viewport: ViewportId,
+    dpi: f32,
+    event: Event,
+    mut content: impl FnMut(&mut Ui),
+) -> FullOutput {
     let mut input = RawInput {
         viewport_id: viewport,
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400., 300.))),
@@ -21,12 +34,10 @@ fn frame(
         .entry(viewport)
         .or_default()
         .native_pixels_per_point = Some(dpi);
-    let mut out = ctx.run_ui(input, |ui| {
+    ctx.run_ui(input, |ui| {
         content(ui);
         finish(ui.ctx(), settings);
-    });
-    out.textures_delta.clear();
-    out.platform_output
+    })
 }
 
 const CANVAS: Rect = Rect::from_min_max(pos2(10., 10.), pos2(200., 200.));
@@ -268,8 +279,13 @@ fn piano_hover_uses_the_existing_note_edges_and_velocity_lane() {
         let out = hover(tool, pos);
         assert_eq!(out.cursor_icon, icon, "Target at {pos:?}");
         let image = out.cursor_image.unwrap();
-        let expected = kind.builtin().image(None, 23, [0; 3], 100);
-        assert_eq!(image.hotspot, expected.hotspot, "Target at {pos:?}");
+        let [r, g, b, _] = ctx
+            .global_style()
+            .visuals
+            .text_color()
+            .to_srgba_unmultiplied();
+        let expected = theme.cursor.sprite(&ctx, kind, [r, g, b]);
+        assert_eq!(image, expected.image, "Target at {pos:?}");
     }
     let margin = hover(Tool::Draw, pos2(396., 250.));
     assert_eq!(margin.cursor_icon, CursorIcon::Default);
@@ -295,13 +311,15 @@ fn all_tools_scale_with_dpi_and_reuse_the_native_bitmap() {
         (Kind::Forbidden, [9., 9.]),
     ];
     assert_eq!(targets.map(|t| t.0), editor::KINDS.map(|t| t.0));
+    for (kind, target) in targets {
+        assert_eq!(kind.builtin().hotspot, target);
+        assert!((1..glyph::LIMIT).contains(&kind.builtin().grid_lines().len()));
+    }
     for size in [16, 18, 20] {
         settings.size = size;
         for dpi in [1., 1.25, 1.5, 2.] {
             let mut seen = Vec::new();
             for (kind, target) in targets {
-                assert_eq!(kind.builtin().hotspot, target);
-                assert!((1..glyph::LIMIT).contains(&kind.builtin().grid_lines().len()));
                 let cursor = || {
                     frame(
                         &ctx,
@@ -328,6 +346,7 @@ fn all_tools_scale_with_dpi_and_reuse_the_native_bitmap() {
                         "{kind:?} at {side}"
                     );
                 }
+                // At the smallest sizes a thin stroke can straddle two pixel centers.
                 assert!(image.rgba.chunks_exact(4).any(|px| px[3] >= 220));
                 assert!(image.rgba.chunks_exact(4).any(|px| px[3] == 0));
                 assert!(Arc::ptr_eq(&image.rgba, &cursor().rgba));
@@ -336,6 +355,87 @@ fn all_tools_scale_with_dpi_and_reuse_the_native_bitmap() {
             }
         }
     }
+}
+
+#[test]
+fn detached_cursors_match_native_pixels_and_land_on_the_pointer_in_both_themes() {
+    let settings = Settings::default();
+    let pos = pos2(103.2, 71.6);
+    for theme in [Theme::Dark, Theme::Light] {
+        let ctx = Context::default();
+        ctx.set_theme(theme);
+        let viewport = ViewportId::from_hash_of("detached");
+        for (kind, _) in editor::KINDS {
+            let hover = Event::PointerMoved(pos);
+            let show = |ui: &mut Ui| mark(ui, CANVAS, kind);
+            let native = frame(&ctx, &settings, ViewportId::ROOT, 1.25, hover.clone(), show)
+                .cursor_image
+                .unwrap();
+            let mut out = frame_output(&ctx, &settings, viewport, 1.25, hover, show);
+            let textures = std::mem::take(&mut out.textures_delta.set);
+            out.textures_delta.clear();
+            assert!(out.platform_output.cursor_image.is_none());
+            assert_eq!(out.platform_output.cursor_icon, CursorIcon::None);
+            let mesh = out
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Mesh(mesh) => Some(mesh),
+                    _ => None,
+                })
+                .unwrap();
+            let ImageData::Color(pixels) = &textures[&mesh.texture_id][0].image;
+            let expected =
+                ColorImage::from_rgba_unmultiplied(native.size.map(usize::from), &native.rgba);
+            assert!(pixels.as_ref() == &expected, "{theme:?} {kind:?}");
+            let rect = mesh.calc_bounds();
+            let [x, y] = native.hotspot.map(f32::from);
+            let landed = rect.min + vec2(x, y) / out.pixels_per_point;
+            assert!(
+                landed.distance(pos) < 0.001,
+                "{kind:?} landed at {landed:?}"
+            );
+            assert!((rect.width() * out.pixels_per_point - 23.).abs() < 0.001);
+        }
+    }
+}
+
+#[test]
+fn thin_strokes_keep_contrast_without_filling_holes_or_darkening_crossings() {
+    let pixel = |image: &CustomCursorImage, x: usize, y: usize| -> [u8; 4] {
+        let at = (y * usize::from(image.size[0]) + x) * 4;
+        image.rgba[at..at + 4].try_into().unwrap()
+    };
+    for (ink, edge) in [(232, 0), (28, 255)] {
+        let stretch = Kind::Stretch.builtin().image(None, 72, [ink; 3], 100);
+        assert_eq!(pixel(&stretch, 36, 27), [ink, ink, ink, 255]);
+        assert_eq!(pixel(&stretch, 39, 27), [edge, edge, edge, 184]);
+        assert_eq!(pixel(&stretch, 41, 27)[3], 0);
+        let scissors = Kind::Scissors.builtin().image(None, 72, [ink; 3], 60);
+        assert_eq!(pixel(&scissors, 36, 33), [ink, ink, ink, 153]);
+        assert_eq!(pixel(&scissors, 18, 55)[3], 0);
+        assert_eq!(pixel(&scissors, 53, 55)[3], 0);
+    }
+}
+
+#[test]
+fn explicit_legacy_size_and_hotspot_only_edits_survive_theme_reopen() {
+    let saved = json!({
+        "size": 24, "opacity": 80, "enabled": true, "color": [47, 82, 135],
+        "assets": {
+            "scissors": {"hotspot": [5, 6]},
+            "select": {"hotspot": [3, 3], "lines": [[3, 3, 5, 19], [5, 19, 9, 14]]}
+        }
+    });
+    let theme = Appearance::from_json(&json!({"cursor": saved}).to_string()).unwrap();
+    let restored = Appearance::from_json(&serde_json::to_string(&theme).unwrap()).unwrap();
+    assert_eq!(serde_json::to_value(&restored.cursor).unwrap(), saved);
+    let ctx = Context::default();
+    let sprite = restored.cursor.sprite(&ctx, Kind::Scissors, [0; 3]);
+    let factory = Kind::Scissors.builtin().image(None, 24, [47, 82, 135], 80);
+    assert_eq!(sprite.image.size, [24; 2]);
+    assert_eq!(sprite.image.hotspot, [5, 6]);
+    assert_eq!(sprite.image.rgba, factory.rgba);
 }
 
 #[test]

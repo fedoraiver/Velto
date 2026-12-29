@@ -72,12 +72,7 @@ impl Editor {
                     .changed();
             }
             if changed {
-                asset
-                    .get_or_insert(Glyph {
-                        hotspot,
-                        lines: None,
-                    })
-                    .hotspot = hotspot;
+                builtin.edit(&mut asset).hotspot = hotspot;
             }
             if ui.button(t("Reset this cursor")).clicked() {
                 asset = None;
@@ -87,27 +82,22 @@ impl Editor {
         });
         ui.collapsing(t("Edit cursor shape"), |ui| {
             ui.weak(t("Click to set the hotspot. Drag to add a line."));
-            let mut lines = asset
+            let mut count = asset
                 .as_ref()
-                .and_then(|g| g.lines.clone())
-                .unwrap_or_else(|| builtin.grid_lines());
-            let before = lines.len();
+                .and_then(|g| g.lines.as_deref())
+                .unwrap_or_else(|| builtin.grid_lines())
+                .len();
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut self.replace, t("Replace shape on next drag"));
                 if ui
-                    .add_enabled(lines.len() > 1, Button::new(t("Undo line")))
+                    .add_enabled(count > 1, Button::new(t("Undo line")))
                     .clicked()
                 {
-                    lines.pop();
+                    builtin.edit_lines(&mut asset).pop();
+                    count -= 1;
                 }
-                ui.weak(format!("{} / {LIMIT}", lines.len()));
+                ui.weak(format!("{count} / {LIMIT}"));
             });
-            if before != lines.len() {
-                asset = Some(Glyph {
-                    hotspot,
-                    lines: Some(lines),
-                });
-            }
             self.grid(ui, &mut asset);
         });
         if let Some(glyph) = asset {
@@ -170,7 +160,7 @@ impl Editor {
                 let offset = sprite.rect(Pos2::ZERO, scale).center().to_vec2();
                 sprite.paint(&ui.painter_at(rect), rect.center() - offset);
                 if response.hovered() {
-                    super::mark(ui, rect, kind);
+                    super::request(ui, kind, color);
                 }
                 response.on_hover_text(label);
             }
@@ -215,13 +205,7 @@ impl Editor {
                 self.start = Some(units(pos));
             }
             if response.clicked() {
-                let hotspot = units(pos);
-                asset
-                    .get_or_insert(Glyph {
-                        hotspot,
-                        lines: None,
-                    })
-                    .hotspot = hotspot;
+                builtin.edit(asset).hotspot = units(pos);
             } else if (self.replace
                 || asset
                     .as_ref()
@@ -237,17 +221,10 @@ impl Editor {
                     (step, ui.visuals().selection.stroke.color),
                 );
                 if response.drag_stopped() && [x, y] != [u, v] {
-                    let glyph = asset.get_or_insert_with(|| Glyph {
-                        hotspot: builtin.hotspot.map(|v| (v * GRID / SIDE).round() as u8),
-                        lines: None,
-                    });
                     if std::mem::take(&mut self.replace) {
-                        glyph.lines = Some(Vec::new());
+                        builtin.edit(asset).lines = Some(Vec::new());
                     }
-                    glyph
-                        .lines
-                        .get_or_insert_with(|| builtin.grid_lines())
-                        .push([x, y, u, v]);
+                    builtin.edit_lines(asset).push([x, y, u, v]);
                 }
             }
         }
@@ -263,13 +240,95 @@ impl Editor {
 
 #[cfg(test)]
 #[test]
+fn cursor_picker_only_highlights_active_samples_and_keeps_focus_and_hit_padding() {
+    let ctx = Context::default();
+    let mut editor = Editor::default();
+    let color = [30, 60, 90];
+    let settings = Settings::default();
+    let mut frame = |events| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(340., 100.))),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            editor.toolbar(ui, &settings, color, false);
+            super::finish(ui.ctx(), &settings);
+        });
+        out.textures_delta.clear();
+        (out, editor.kind)
+    };
+    let (idle, _) = frame(vec![]);
+    let samples: Vec<_> = idle
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Mesh(mesh) => Some((mesh.calc_bounds(), mesh.texture_id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(samples.len(), KINDS.len());
+    let backgrounds = |out: &FullOutput| {
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Rect(r) if r.rect.size() == Vec2::splat(26.) => Some((r.rect, r.stroke)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let resting = backgrounds(&idle);
+    assert_eq!(resting.len(), 1);
+    assert_eq!(resting[0].1, Stroke::NONE);
+    assert_eq!(resting[0].0.center(), samples[0].0.center());
+    for ((rect, texture), (kind, _)) in samples.into_iter().zip(KINDS) {
+        assert_eq!(rect.size(), Vec2::splat(18.));
+        assert_eq!(rect.center().y, resting[0].0.center().y);
+        let sprite = settings.sprite(&ctx, kind, color);
+        assert_eq!(texture, sprite.texture.get().unwrap().id());
+        let pos = rect.left_center() - vec2(2., 0.);
+        let (hover, _) = frame(vec![Event::PointerMoved(pos)]);
+        assert_eq!(
+            backgrounds(&hover).len(),
+            if kind == Kind::Select { 1 } else { 2 }
+        );
+        let image = hover.platform_output.cursor_image.unwrap();
+        assert!(std::sync::Arc::ptr_eq(&image.rgba, &sprite.image.rgba));
+        assert_eq!(image.hotspot, sprite.image.hotspot);
+    }
+    let hovered = ctx.interaction_snapshot(|s| s.hovered.clone());
+    let last = hovered
+        .iter()
+        .filter_map(|&id| ctx.read_response(id))
+        .find(|r| r.sense.senses_click())
+        .unwrap();
+    last.request_focus();
+    let (focused, _) = frame(vec![Event::PointerGone]);
+    assert!(
+        backgrounds(&focused)
+            .iter()
+            .any(|(rect, stroke)| { rect.center() == last.rect.center() && stroke.width > 0. })
+    );
+    let button = |pressed| Event::PointerButton {
+        pos: last.rect.center(),
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(vec![Event::PointerMoved(last.rect.center()), button(true)]);
+    assert_eq!(frame(vec![button(false)]).1, Kind::Forbidden);
+}
+
+#[cfg(test)]
+#[test]
 fn cursor_grid_replaces_one_shape_on_release_and_moves_its_hotspot() {
     let ctx = Context::default();
     let mut editor = Editor {
+        kind: Kind::Copy,
         replace: true,
         ..Default::default()
     };
-    editor.kind = Kind::Copy;
     let mut glyph = None;
     let mut frame = |events| {
         let input = RawInput {

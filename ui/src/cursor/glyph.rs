@@ -2,7 +2,10 @@
 use super::Kind;
 use egui::{CustomCursorImage, Pos2, pos2};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{
+    collections::BTreeMap,
+    sync::{LazyLock, OnceLock},
+};
 
 pub(super) const SIDE: f32 = 18.;
 pub(super) const GRID: f32 = 24.;
@@ -42,6 +45,8 @@ pub(super) struct Artwork {
     rings: Vec<[f32; 3]>,
     #[serde(default)]
     dots: Vec<[f32; 3]>,
+    #[serde(skip)]
+    grid: OnceLock<Vec<Line>>,
 }
 
 impl Kind {
@@ -83,6 +88,18 @@ impl Artwork {
 
     pub fn strokes(&self, asset: Option<&Glyph>) -> impl Iterator<Item = Stroke> {
         let custom = asset.and_then(|g| g.lines.as_deref());
+        let builtin = custom
+            .is_none()
+            .then_some(self)
+            .into_iter()
+            .flat_map(Self::factory_strokes);
+        builtin.chain(custom.into_iter().flatten().map(|line| {
+            let [x, y, u, v] = line.map(|v| f32::from(v) * SIDE / GRID);
+            Stroke::line([x, y], [u, v], WIDTH)
+        }))
+    }
+
+    fn factory_strokes(&self) -> impl Iterator<Item = Stroke> {
         let paths = self
             .paths
             .iter()
@@ -97,19 +114,30 @@ impl Artwork {
             .dots
             .iter()
             .map(|&[x, y, r]| Stroke::line([x, y], [x, y], 2. * r));
-        let builtin = paths.chain(thin).chain(rings).chain(dots);
-        builtin
-            .take(if custom.is_some() { 0 } else { usize::MAX })
-            .chain(custom.into_iter().flatten().map(|line| {
-                let [x, y, u, v] = line.map(|v| f32::from(v) * SIDE / GRID);
-                Stroke::line([x, y], [u, v], WIDTH)
-            }))
+        paths.chain(thin).chain(rings).chain(dots)
     }
 
-    // Only an explicit line edit converts a factory shape to the editable grid.
-    pub fn grid_lines(&self) -> Vec<Line> {
+    pub fn edit<'a>(&self, asset: &'a mut Option<Glyph>) -> &'a mut Glyph {
+        asset.get_or_insert_with(|| Glyph {
+            hotspot: self.hotspot.map(|v| (v * GRID / SIDE).round() as u8),
+            lines: None,
+        })
+    }
+
+    // Only an explicit line edit copies the grid approximation into the user's theme.
+    pub fn grid_lines(&self) -> &[Line] {
+        self.grid.get_or_init(|| self.quantize())
+    }
+
+    pub fn edit_lines<'a>(&self, asset: &'a mut Option<Glyph>) -> &'a mut Vec<Line> {
+        self.edit(asset)
+            .lines
+            .get_or_insert_with(|| self.grid_lines().to_vec())
+    }
+
+    fn quantize(&self) -> Vec<Line> {
         let mut lines = Vec::new();
-        for s in self.strokes(None) {
+        for s in self.factory_strokes() {
             let mut add = |a: Pos2, b: Pos2| {
                 let line = [a.x, a.y, b.x, b.y].map(|v| (v * GRID / SIDE).round() as u8);
                 if line[..2] != line[2..] {
@@ -172,14 +200,14 @@ impl Artwork {
             let alpha = ink + (outer - ink) * OUTLINE_ALPHA;
             let mix = ink / alpha.max(f32::EPSILON);
             rgba.extend(rgb.map(|c| (edge + (f32::from(c) - edge) * mix).round() as u8));
-            rgba.push((alpha * f32::from(opacity) * 2.55).round() as u8);
+            rgba.push((alpha * f32::from(opacity) / 100. * 255.).round() as u8);
         }
         CustomCursorImage {
             rgba: rgba.into(),
             size: [side; 2],
             hotspot: self
                 .hotspot(asset)
-                .map(|v| ((v * scale).round() as u16).min(side - 1)),
+                .map(|v| ((v * f32::from(side) / SIDE).round() as u16).min(side - 1)),
         }
     }
 }
