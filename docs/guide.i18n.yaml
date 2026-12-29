@@ -1,27 +1,27 @@
 /velto:
-  en: 1009862c986f9cc9
-  zh: 49ad2622c61e991f
+  en: f8335a8105394dbc
+  zh: 4e2ffd93edde0f93
 /velto/start-velto-in-powershell:
-  en: 9b13c17cf82b46b4
-  zh: 7841515595c4bddd
+  en: c42592e2b57f3d87
+  zh: 711231823da00d7d
 /velto/local-settings:
-  en: ad560fc522f528f3
-  zh: 519e8dc8e67be65f
+  en: a53f1ecac145061d
+  zh: 1c6e42d439ebc281
 /velto/a-complete-velto-1-project:
-  en: 53dbdc16ffa3ac2b
-  zh: 6a41b9453a3f6273
+  en: 68c28368a76ad94b
+  zh: 8eda2cc88edb52b4
 /velto/one-operation-across-three-clients:
   en: 0d1342f6683cbc22
   zh: dcf9ecbebd08fa7f
 /velto/one-operation-across-three-clients/operation-reference:
-  en: 7e294bf0052d9cb9
-  zh: 526fa66760222134
+  en: d611bb74155075b9
+  zh: 74946a19489c7071
 /velto/one-operation-across-three-clients/project-identity:
-  en: 28e2434c1dabc310
-  zh: 0d3fcf89aafbc972
+  en: 6b9f7a4e81d1cfb3
+  zh: 22aa15e2572ef61d
 /velto/one-operation-across-three-clients/project-resources:
-  en: af0f9ff28d37e610
-  zh: 9872ab776c20fced
+  en: d85581dfd8ab0f4b
+  zh: a5a870d0c426e7f0
 /velto/one-operation-across-three-clients/purge-unused-data:
   en: 4de7577411374865
   zh: 63766bd594c2ccb1
@@ -59,8 +59,8 @@
   en: 751896961f511d60
   zh: b46c40b485f41da4
 /velto/one-operation-across-three-clients/media-references-and-clips:
-  en: 5b4451dacb75a711
-  zh: e9a6979fe32331dd
+  en: 3177e029b66a55d6
+  zh: ad8c98ed06e0d8da
 /velto/one-operation-across-three-clients/preparing-media-for-playback-and-export:
   en: 054fc18dd1731694
   zh: 95736591370bd4d6
@@ -68,8 +68,8 @@
   en: bc2285d9a5a46ae1
   zh: e301fd388f41ca1a
 /velto/one-operation-across-three-clients/non-destructive-media-edits:
-  en: f109199fc8f19515
-  zh: 4d14cdf44ef4a7ba
+  en: 8f75037c9413e889
+  zh: 47351d2f1aa24104
 /velto/one-operation-across-three-clients/pitch-stretch-and-warp:
   en: 35adff114eba9e5b
   zh: 663bd6adbda8ecf6
@@ -83,23 +83,23 @@
   en: d1ed3e39d0f9c89f
   zh: 9fad65c4f04ad280
 /velto/one-operation-across-three-clients/collect-a-portable-project:
-  en: 2dcfa78dd620f2e6
-  zh: e8346421b3cdfbdd
+  en: d662d66daaf12613
+  zh: b10d1d024fc35f16
 /velto/one-operation-across-three-clients/project-templates:
-  en: d04428e3d04992b7
-  zh: 482378b443da31b5
+  en: aaf0f3775bd1e731
+  zh: 671054a92ab9f772
 /velto/one-operation-across-three-clients/automatic-backups-and-crash-recovery:
-  en: ea0728ffe4bcd8f5
-  zh: e5aa2ffdcfa576ce
+  en: f56a4bf67b9436e7
+  zh: 88d1f3c600e4d0ca
 /velto/one-operation-across-three-clients/project-files-midi-and-audio:
-  en: b5050b4ac52d502f
-  zh: ef6da3690f1562dc
+  en: 000e7fd2f290b14c
+  zh: 29cf81bbc6788f1f
 /velto/one-operation-across-three-clients/consolidate-media-clips:
-  en: 310865b12f1f464d
-  zh: 42dbb29f2f63c6c0
+  en: 35b6e08a272d7e52
+  zh: b1c46dfdc1557f7e
 /velto/one-operation-across-three-clients/freeze-and-thaw-an-instrument-track:
-  en: fe03623f18eed9b4
-  zh: 507d61e36bc4ee12
+  en: 5a5548dfc0276c72
+  zh: 5e63788b147a06f6
 /velto/one-operation-across-three-clients/export-aligned-stems-and-manage-the-queue:
   en: 220d3e8666cf2bc9
   zh: d398ceab29051c55

@@ -4,17 +4,17 @@ English | [中文](guide.zh.md)
 
 [Documentation](README.md) · [Studio tour](studio.md) · [Project home](../README.md)
 
-Velto is a digital audio workstation prototype written in Rust. A single UTF-8 `.velto` file holds the tempo, meter, sections, notes, arrangement, sounds, and mix settings. Save the file in a text editor and the running engine reloads it. The GUI updates automatically.
+Velto is a digital audio workstation prototype written in Rust. Each `.veltopack` contains UTF-8 project text, the resource index and any embedded files. Edit tempo, meter, sections, notes, arrangement, sounds and mix settings in **Source** or the graphical panels. Apply the draft to update the working copy, then save the package.
 
 **The GUI, CLI, and MCP share one live session.** Each `velto-engine` process manages one project at a time. It handles file access, validation, undo, playback, and selection. The native egui desktop app runs in eframe. It sends the same engine commands as the CLI and MCP bridge. You can edit and preview a project from the CLI or an AI assistant with the GUI closed.
 
 ## Start Velto in PowerShell
 
-Install a recent stable Rust toolchain with Cargo and support for the 2024 edition. On Windows, follow the [quick start](../README.md) to launch a copy of the [example project](../examples/Sketch.velto). Edits write directly to the open file.
+Install a recent stable Rust toolchain with Cargo and support for the 2024 edition. On Windows, follow the [quick start](../README.md) to open a copy of the [factory example](../assets/templates/Sketch.veltopack). The launcher creates `examples/Sketch.veltopack` only when it is missing.
 
 In Windows PowerShell 5.1 or PowerShell 7, `.\tools\Start-Velto.ps1` builds the current workspace incrementally with Cargo. The default output is `target/debug`, with a separate build cache in `target/integration-build`. The launcher checks that the engine, GUI and CLI reported by Cargo share a build ID, commit and timestamp. It verifies the copied files before publishing them to `target/use` and starts the engine there. A failed build or verification stops startup.
 
-For [managed sessions](collaboration.md), run `.\tools\Start-Velto.ps1 -Managed -Project .\examples\Sketch.velto` and configure MCP once with `.\target\use\velto.exe mcp --manager`. Close any ordinary session editing that file first. The manager assigns an endpoint for each project. Opening a [project package](project-packages.md) selects managed mode automatically. The launcher returns after the managed open request. Use a persistent client, bind each session and route later CLI or MCP calls with `session_id`. Use **Sessions** to close it. Managed launches accept `-MediaDir` and `-Settings`. The fixed port, `-Actions`, device sharing flags, plug-in search directories and Ctrl+C instructions below apply to ordinary sessions.
+The launcher normally opens a [managed session](collaboration.md) for a [project package](project-packages.md). Use `-Create -Project .\New.veltopack` to create a new package. Opening an existing file focuses its session. To work across projects, configure `.\target\use\velto.exe mcp --manager` once, bind each session and include `session_id` in subsequent requests. Use **Settings → Sessions** to manage open projects.
 
 To skip the build, add `-UseExisting` to your original command. The launcher checks `target/use/velto-launch.json`, file hashes and build information without Cargo or the VST3 SDK. It uses the launch arguments you supply each time. If the copy is missing or damaged, rerun without `-UseExisting`. If the manifest is invalid or the directory contains unexpected files, move the directory aside first.
 
@@ -24,11 +24,11 @@ To skip the build, add `-UseExisting` to your original command. The launcher che
 
 Keep the launch terminal open. In a second terminal at the repository root, use `.\target\use\velto.exe` for both CLI and MCP on the engine's port.
 
-The main title shows the GUI commit and UTC build time, flags unknown engines and shows both versions on mismatch. Run any executable with `--build-info` alone to print its `id`, `commit` and `built_at` without opening a window or a project. Compare the ID with `result.build.id` from `status`, `get` or `sync`. Git metadata may be unavailable in an unpacked source tree.
+Click the Velto logo to compare the GUI and engine commits and UTC build times. The title bar flags unknown or mismatched builds. Run any executable with `--build-info` alone to print its `id`, `commit` and `built_at` without opening a window or a project. Compare the ID with `result.build.id` from `status`, `get` or `sync`. Git metadata may be unavailable in an unpacked source tree.
 
 On Windows x64, repeat the launch command with the original arguments in a second terminal to reopen a closed desktop. Use the actual paths if the first terminal used local variables. The running engine checks the executable path, Windows logon, build, current project, settings path, actions manifest and launch permissions through a private channel. A matching open window stays open. The original terminal still controls the engine. A headless engine, an engine with manual adapter grants, an older build or an unrelated service cannot be reused. If verification fails, check the original terminal before choosing another port. Avoid editing the same file in two sessions.
 
-The launcher accepts these options. Use `-Project` for an existing `.velto` file, `-Port` for a free port, and `-Settings` for a `.json` settings path. Relative paths resolve from the directory where you run the command. Choose folders in **Settings → Plug-ins** for [plug-in discovery](plugin-discovery.md). The optional `-Vst2Dir`, `-Vst3Dir` and `-ClapDir` arrays replace the default list with the supplied folders. The engine-launched desktop trusts local plug-ins for discovery, native scans, host launches and editor opening. A separate client cannot claim that trust. Without `-Project`, the launcher opens the original example. The engine keeps running when you close the GUI. Press Ctrl+C in the launch terminal to stop it.
+Use `-Project` to open an existing `.veltopack`, `-Settings` for a settings JSON file and `-MediaDir` for authorized media folders. Relative paths start in the caller’s directory. Choose [plug-in search folders](plugin-discovery.md) in Settings. A fixed `-Port`, an action manifest or explicit device or plug-in overrides select direct launch. Omit `-Managed` and `-Create` when using these options. Save the package before stopping a direct engine.
 
 The launcher passes `--desktop` to the engine. This starts the matching GUI beside the engine executable and gives it a private pipe for [native editor shortcuts](plugin-history.md). To use these shortcuts when starting manually, append `--desktop` to the engine command below and skip the separate GUI command. A separately started GUI retains its own shortcuts.
 
@@ -37,8 +37,8 @@ For a manual launch, run all three programs from the same Cargo output directory
 ```powershell
 cargo build --workspace --locked
 $demo = Join-Path $env:TEMP "Velto-$([guid]::NewGuid())"
-Copy-Item -LiteralPath .\examples\Sketch.velto -Destination "$demo.velto"
-.\target\debug\velto-engine.exe "$demo.velto" --port 47351 --settings "$demo.json"
+Copy-Item -LiteralPath .\assets\templates\Sketch.veltopack -Destination "$demo.veltopack"
+.\target\debug\velto-engine.exe "$demo.veltopack" --port 47351 --settings "$demo.json"
 ```
 
 In a second terminal, start the GUI.
@@ -90,7 +90,7 @@ Set `desktop.snap_mode` to `grid`, `relative`, `magnetic` or `continuous`. The g
 
 Discover the modes and context keys in `capabilities.time_snap`. With `ui.read`, scripts can read `ctx.ui.grid`, `ctx.ui.snap_mode`, `ctx.ui.snap` (time snapping active in this panel) and `ctx.ui.snap_bypassed` (temporary bypass). The same keys work in `when` conditions such as `snap && snap_mode == relative`. Clients can request `get_context` with `fields: ["ui"]`. The UI context can be null when no window is available.
 
-The ordered list `desktop.mouse_bindings` uses the same `key`, `command`, `when`, `enabled`, `priority` and optional `args` fields as keyboard bindings. For example, `{"key":"alt+double_left","command":"clip.open_piano","when":"mouseTarget == midi_clip && tool == select"}` requires Alt and a double-click on a MIDI clip with Select. See [Mouse actions](studio.md) for the conflict rules and [factory bindings](../assets/mouse.json) for target names. If the list is missing, Velto can recover the active mouse preset or migrate previous settings. An older client omitting the field can leave an existing list intact. Defaults apply only when there is no saved configuration. An explicit `[]` stays empty across restarts.
+The ordered list `desktop.mouse_bindings` uses the same `key`, `command`, `when`, `enabled`, `priority` and optional `args` fields as keyboard bindings. For example, `{"key":"alt+double_left","command":"clip.open_piano","when":"mouseTarget == midi_clip && tool == select"}` requires Alt and a double-click on a MIDI clip with Select. See [Mouse actions](studio.md) for the conflict rules and [factory bindings](../assets/mouse.json) for target names. If the list is missing, Velto resolves the active mouse preset. Defaults apply only when there is no saved configuration. An explicit `[]` stays empty across restarts.
 
 For the [piano roll](studio.md), set `desktop.piano_scale` on the desktop object you read. For example, `{"root":2,"mode":"natural_minor","outside":"dim","labels":"roots","spelling":"flats","snap":false}` emphasizes D minor while keeping pitch input free. The root runs from 0 (C) to 11 (B). The mode accepts the [keyboard scale names](keyboard.md) and `custom`. For a custom mode, `intervals` is an array of 12 booleans in semitones from the root, which stays enabled. Choose `normal`, `dim` or `fold` for `outside`, and `all`, `roots`, `white` or `hidden` for `labels`. For `spelling`, choose `sharps`, `flats`, `numbered` or `custom`. Custom `names` holds 12 strings from C through B. Empty names use the sharp spelling. Desktop pitch snapping leaves explicit MIDI values in API commands unchanged.
 
@@ -99,12 +99,12 @@ If the settings file becomes invalid or is deleted while the engine is running, 
 To reuse a settings file across sessions, you can specify a fixed path with `--settings`. For example, replace the engine command in the first terminal with this one.
 
 ```powershell
-.\target\debug\velto-engine.exe "$demo.velto" --settings .\local-settings.json
+.\target\debug\velto-engine.exe "$demo.veltopack" --settings .\local-settings.json
 ```
 
 ## A complete Velto 1 project
 
-Save this text as `Test.velto` and open it with the engine. The clip starts at bar 1 and plays the one-note pattern twice. Editing the note in `pattern test` changes both repetitions.
+Create a package. In **Source**, keep its first `velto 1 id …` line and replace everything below it with the lines after `velto 1` in this example. Apply the draft. The clip starts at bar 1 and plays the one-note pattern twice. Editing the note in `pattern test` changes both repetitions.
 
 ```text
 velto 1
@@ -146,7 +146,7 @@ Write one command per line. Blank lines, indentation, and `//` comments outside 
 | Sends | `send room pre bus -9` adds a parallel route named `room` to track `bus` at −9 dB. Use `pre` before gain and pan or `post` after both. `send key post bus:input 0` feeds only the sidechain of insert `input` on `bus`. |
 | Inserts | `insert input 64` reserves 64 frames of latency at a named position before the fader. Inserts run in text order before both send taps. Empty slots load no effects. |
 | Clip | Inside a track, write `clip id bar:beat pattern_id [repeat count] [transpose semitones] [uid origin_track:origin_clip]`. The count ranges from 1 to 256 and includes the first play. Transposition ranges from −127 to 127 semitones. The full clip must fit within the project and all transposed pitches must stay within the MIDI range. |
-| Offline plugin state | A top-level `plugin_state instance plugin version component [controller]` preserves [opaque state references](plugin-history.md). Keep the adjacent `.velto-resources` directory with the project. No plugin runs. |
+| Offline plugin state | A top-level `plugin_state instance plugin version component [controller]` preserves [opaque state references](plugin-history.md). The package keeps the corresponding blobs. No plugin runs. |
 | Media | Declare `media id "path" [duration_seconds]` or `media id "path" frames count sample_rate` at project level. Inside a track use `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip] [options]`. Forward references are valid. |
 | Offline device | `plugin_device instance track slot format class_id fingerprint on` places a [device](plugin-history.md) on an insert. Choose `vst2` (nonzero unique ID, 8 hex digits), `vst3` (32 hex digits) or `clap` (case-sensitive descriptor ID in double quotes). Use `-` for an unpinned module and `bypass` instead of `on` to bypass it. A `// velto-plugin` comment immediately above the device can carry its display name, vendor and role. Velto checks the instance, format, class and fingerprint before displaying this name. Loading still uses the device identity. |
 | Shared instrument | `instrument_part id instance track midi_channel output "name" [mixer_insert]` links a linear MIDI track to a placed instrument. Keep the matching auxiliary send for secondary outputs. |
@@ -213,23 +213,20 @@ Use `describe` to read the name, description and JSON Schema for each available 
 | `set_audio_input` | `armed, input?, track?, monitor?` | Arm the selected input on a track, change monitoring or disarm. |
 | `audio_recording` | `action, project_id?, revision?, input?, track?, beat?, count_in_beats?, punch?, take_id?` | [Record with an optional count-in and punch range](devices.md). Stop adds one media reference and clip in one undo step. |
 | `set_settings` | `language?, desktop?, backups?, settings_version?` | Set the language (`"en"` or `"zh"`), desktop preferences or backup policy. Include `settings_version` when replacing a desktop that contains or already has saved keymaps. Returns the same fields as `get_settings`. |
-| `new_project` | `revision, path` | Create and switch to a new 16-bar project in an ordinary session. In managed mode use `open_session` with `create: true`. |
-| `open_project` | `revision, path` | Switch an ordinary session to another project. For managed projects use `open_session` in a separate session. |
-| `save_copy` | `revision, path` | Save a fresh `.velto` copy without switching. For an open package use `collect_project` or `pack_project` instead. |
 | `collect_project` | `revision, path, media_mode?, preview_id?` | Preview a folder with copied or linked media. Repeat with the preview ID to publish it. |
-| `pack_project` | `revision, path, media_mode?, preview_id?` | Preview a new `.veltopack`. Confirm with the same inputs and preview ID. |
+| `pack_project` | `revision, path, media_mode?, preview_id?` | Preview a new `.veltopack`. A private desktop copying external media may first receive `package_access`. Review each file and exchange that token for the actual preview. Confirm the preview with identical inputs. |
 | `save_package` | `revision` | Write changes to the original package after checking for external changes. |
 | `relink_media_link` | `revision, path, source` | Repair a managed link to an authorized original with the same bytes. |
-| `bind_session` | `session_id, actor` | Bind a connection as a reader. The engine assigns the actor ID. |
+| `bind_session` | `session_id, actor, credential?` | Bind as a new Viewer or present a credential to resume an Actor with current grants. See [collaboration](collaboration.md). |
 | `list_participants` | — | Read connected participants and their grants. |
-| `set_participant` | `actor_id, role, tracks?` | The verified desktop grants read, proposal or scoped write access. |
-| `follow_selection` | `follow` | Follow the desktop selection or use an independent selection. |
+| `set_participant` | `actor_id, role, tracks?, capabilities?` | Manage a grant or revoke access. A Contributor must have at least one track. An explicit empty capability list removes all capabilities. |
+| `follow_selection` | `follow, client_id?` | Follow a connected client, defaulting to the desktop, or return to an independent selection. |
 | `merge_transaction` | `revision, edits, preview?, base?` | Preview for a dependency token. Commit the same edits and original revision with that token. |
 | `propose_transaction` | `revision, edits, title` | Save a proposed change and its diff without editing the project. |
 | `list_proposals` | — | Inspect pending proposals and freshness. |
-| `resolve_proposal` | `revision, proposal_id, accept` | The verified desktop rejects a proposal or rechecks and applies it atomically. |
-| `list_changes` | — | Inspect recent transaction IDs, actors and dependencies. |
-| `undo_change` | `revision, transaction_id?, actor?` | Undo an eligible independent gain or pan change. |
+| `resolve_proposal` | `revision, proposal_id, accept` | A reviewer may reject a proposal or approve it after checking both scopes, the version and the preview. |
+| `list_changes` | — | Inspect authors, transactions, affected objects, dependencies and reasons that prevent undo. |
+| `undo_change` | `revision, transaction_id?, actor?` | Reverse one eligible transaction while preserving unrelated edits. Defaults to the current Actor. |
 | `realtime_status` | — | Inspect device ownership and sleep blockers. |
 | `set_realtime_mode` | `mode` | Select `foreground`, `background`, `realtime` or `sleeping`. |
 | `list_backups` | None | List local snapshots across projects, newest first. Each entry in `backups` has `id`, `file`, `project_id`, `id_persisted`, `revision` and `created_ms` (Unix milliseconds). |
@@ -237,7 +234,7 @@ Use `describe` to read the name, description and JSON Schema for each available 
 | `persist_project_id` | `revision` | Save the current temporary ID in the header. Leave an existing ID unchanged. |
 | `save_template` | `revision, id` | Save source under a new template name. Collect a permanent folder first if the package uses media. |
 | `list_templates` | None | Return the sorted array of template IDs in `templates`. |
-| `new_from_template` | `revision, id, path` | Create an independent `.velto` copy. Ordinary sessions switch to it. Managed sessions return its path for a separate open. |
+| `new_from_template` | `revision, id, path` | Create a new `.veltopack` and return its absolute path without switching sessions. |
 | `source` | None | Returns `source`, `revision`, and `error`. Use this before editing. |
 | `status` | None | Returns `revision` and `status`. |
 | `sync` | `since?, view?, cursor?, catalog?` | Returns the same fields as `get`. When `since` matches the current revision, `document` is `null`. The response still includes `revision`, `cursor`, `status`, `midi_ports`, `media_generation`, `backup_error`, `settings`, `settings_version`, `settings_file`, and `settings_error`. Passing `view` adds `automation`. Omit `since` or supply a different revision to get the full document. |
@@ -260,12 +257,12 @@ Use `describe` to read the name, description and JSON Schema for each available 
 | `export_curve` | `source, format, path?, interval?` | Export a source ID or inline shape as text, a new file or a reusable brush. |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | Add, update, duplicate, or delete a track. The final track position is zero-based. Use `@master` to restore direct master output. |
 | `edit_routing` | `revision, track, kind, action, id?, target?, tap?, gain_db?, position?, latency_frames?` | Add, update or delete a send or insert. Each change supports preview in a transaction and undo. |
-| `edit_media` | `revision, action, id, path?, duration_seconds?, frames?, sample_rate?` | Add or relink a file reference, or delete an unused reference. |
+| `edit_media` | `revision, action, id, path?, duration_seconds?, frames?, sample_rate?, placement?` | Add, relink or remove an unused reference. A direct external add accepts `placement` with `track` and zero-based `start` in beats. |
 | `check_media` | `revision, id?` | Check file metadata for one reference or all references. Returns `revision` and `items` with `id` and `state`. |
 | `prepare_media` | `revision, id, action, path?, fingerprint?` | Load or unload one read-only source for this session. Load requires its exact path inside a startup media directory. Returns `revision`, `id`, `prepared` and, on load, `frames`, `sample_rate` and `fingerprint`. |
 | `read_media_peaks` | `revision, clip_uid, start, end, columns, offset?, limit?, media_generation?` | Read one page of signed source extrema for a media placement in project beats. Uses only the prepared session copy. |
 | `consolidate` | `revision, clips, start, end, path, sample_rate?` | Queue selected media clip UIDs as one WAV. Returns one ID in `jobs`. Check `status.exports[].consolidation` for the replacement result. |
-| `freeze_track` | `revision, track, path, sample_rate?` | Queue one built-in instrument track as a new WAV. Return a job ID in `jobs` and retain the original placements on commit. |
+| `freeze_track` | `revision, track, sample_rate?` | Freeze a built-in instrument into the current package. Returns one job ID in `jobs`. |
 | `thaw_track` | `revision, track` | Restore the original placements in one undo step. Keep the WAV and media resource. |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?, media_id?, offset_seconds?, duration_seconds?, offset_frames?, duration_frames?, gain_db?, fade_in_seconds?, fade_out_seconds?, fade_in_shape?, fade_out_shape?, reverse?, envelope?, pitch_semitones?, stretch_ratio?, warp?, warp_edit?, other_clip?, shape?` | Add, update, duplicate, delete, trim or split a clip. Slip or crossfade media. Move or copy across tracks with `target_track`. Transpose MIDI clips in semitones. |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?, range?` | Add, update, duplicate, delete or quantize notes in a placement or shared pattern. Split selected note instances. |
@@ -287,7 +284,8 @@ Use `describe` to read the name, description and JSON Schema for each available 
 | `midi_input` | `action, source, window?, trigger_id?, target?, targets?, channel?, note?, notes?, velocity?, controller?, value?, release_value?, program?, time_us?` | Send live notes and controls on this connection. Required fields depend on the action. |
 | `midi_recording` | `action, project_id?, revision?, targets?, input_port?, beat?, count_in_beats?, follow_transport?, loop_range?, overlap?, take_id?, time_us?, events?` | [Record MIDI](midi-recording.md) independently or follow playback and loops. Stop or commit saves the take in one undo step. |
 | `list_midi_ports` | — | Refresh [MIDI ports](midi-ports.md) and routes available to the caller. Other clients only see ports explicitly shared at startup. |
-| `connect_midi_port` | `port, targets?` | Connect an available port. Set input targets or use an empty array to monitor only. |
+| `connect_midi_port` | `port, targets?, automatic?` | Connect a port. Omitted input targets or `[]` monitor only. Only the verified desktop may use `automatic` to recheck eligibility and restore a route. |
+| `remember_midi_input` | `port, targets, reconnect` | The verified desktop saves a uniquely named input and its route. Set `reconnect` to `false` to retain the route and disable reconnection. |
 | `disconnect_midi_port` | `port` | Release held messages, close the port and remove its output routes. |
 | `read_midi_events` | `since, limit?` | Read up to 256 input events before routing. Resume at `cursor` or start at `head` for new input only. Check `streams` for current connections. Each stream measures time in microseconds. |
 
@@ -303,7 +301,7 @@ Read `project.id` and `project.id_persisted` from `get_context` or the same fiel
 
 With plain `velto 1`, the engine assigns a temporary ID for this open document. Reads, previews and ordinary edits leave the ID out of the file. The ID stays the same across edits and reloads, but reopening after a switch or restart generates another one. To keep it, choose **File → Save project ID** or call `persist_project_id` with the current revision. Undo removes the added ID and redo restores it. Repeating the operation still checks for conflicts and adds no undo step.
 
-`new_project`, `new_from_template`, `save_copy`, `collect_project` and `pack_project` each write a fresh project ID. A copy keeps the original track IDs, media IDs, clip UIDs and note IDs. Store `(project.id, media.id)` for a source and `(project.id, clip.uid)` for a placement. Relinking changes the source path and keeps both identities. Deleting references, undoing edits, clearing history or dropping old revisions leaves the files in place. Copying a file outside Velto preserves any ID in its text. IDs do not grant permissions.
+`open_session` (`create: true`), `new_from_template`, `collect_project` and `pack_project` each write a fresh project ID. A copy keeps the original track IDs, media IDs, clip UIDs and note IDs. Store `(project.id, media.id)` for a source and `(project.id, clip.uid)` for a placement. Relinking changes the source path and keeps both identities. Deleting references, undoing edits, clearing history or dropping old revisions leaves the files in place. Copying a file outside Velto preserves any ID in its text. IDs do not grant permissions.
 
 
 ### Project resources
@@ -322,7 +320,7 @@ Call `list_resources` with `{"filter":{"unused":true}}` to find resources with z
 - Call `protect_resource` with the current revision, resource ID and `protected: true` to keep a resource protected even while unused. Pass `false` to clear the mark. A change advances the revision and leaves the source and both history stacks intact. Repeating the same setting has no effect. Velto refuses to clear protection when another file shares the project ID in the same directory.
 - A trusted Python action with `project.read` can call `ctx.list_resources(filter={"unused": True})`. Invoke `velto.reuse_resource` or `velto.protect_resource` through `ctx.actions.invoke` in a separate non-preview action with `project.read`, `project.write` and `actions.invoke`. The engine checks the original revision. No operation accepts a resource path or raw plugin bytes.
 
-Removing the last placement, replacing content, undoing an import or creation, and clearing or truncating history all leave resources available. Undo and redo restore the exact source at that step. The engine keeps retained versions and protection beside the project in `.velto-resources`. It never automatically deletes stored resources or external originals. The pool follows the saved project ID within a directory. A project without a saved ID uses its filename until you save its ID. Save the ID before renaming and use `save_copy` to create an independent copy, including unused resources. Keep the resource directory with the project when moving it manually.
+Removing the last placement, undoing an import or clearing history leaves the resources available. The package stores retained versions and protection flags in its `.velto-resources` index. Use `pack_project` to create an independent copy with a new project ID and the retained resources. Purging a reference never deletes the external original.
 
 ### Purge unused data
 
@@ -551,19 +549,16 @@ For example, preview these edits together on the example project. The first send
 
 ### Media references and clips
 
-Place a top-level `media voice "takes/voice.mock" 12` after the four header fields. Inside a track, `media_clip intro 2:1 voice 1.5 3` places source seconds [1.5, 4.5) at bar 2. The optional source duration (12 seconds here) bounds every use. Each reference has a project-local ID. Each placement shares the clip ID and optional `uid` rules with MIDI clips. A project can have up to 4,096 references and 20,000 clips in total. References start offline. Editing a placement always leaves the original file untouched.
+In [Media.veltopack](../examples/Media.veltopack), `media voice "Media/voice.wav" 12` declares a 12-second source. Inside a track, `media_clip intro 2:1 voice 1.5 3` places seconds [1.5, 4.5) at bar 2. The optional source duration bounds every use. Each reference has a project-local ID. Placements follow the same clip ID and optional `uid` rules as MIDI clips. A project allows 4,096 references and 20,000 clips. Editing placements leaves the original untouched.
 
-In **Browser → Media**, enter a path or use the Windows file picker. **Add at playhead** creates the reference and places it on the selected track in one undo step. To specify the interval when adding a clip, send a `transaction` with the current revision and these `edits` on a project with a `keys` track and room for three seconds.
+In **Browser → Media**, choose a WAV or AIFF in an authorized folder. **Add at playhead** imports a copy and places it on the selected track in one undo step. The following direct request starts at beat 4 on `keys` and trims the end if necessary. Use the actual revision and an unused source ID.
 
 ```json
-[
-  {"op":"edit_media","action":"add","id":"voice","path":"takes/voice.mock","duration_seconds":12},
-  {"op":"edit_clip","action":"add","track":"keys","media_id":"voice","start":4,"offset_seconds":1.5,"duration_seconds":3}
-]
+{"op":"edit_media","revision":7,"action":"add","id":"voice","path":"takes/voice.wav","placement":{"track":"keys","start":4}}
 ```
 
 - **Time.** Start positions, split points and trim ranges use project beats. Media offsets default to zero. Add, update and duplicate accept a positive `duration_seconds` or a beat length or bar count. Add defaults to the remaining declared duration, or one bar limited by the project end if unknown. A move or time map edit preserves source seconds and recalculates the beat span. Trim and split use elapsed time through ramps and meter changes. Regions must fit the project and any declared source bound.
-- **Paths.** Use local absolute paths or paths relative to the project directory. Forward slashes work in project text. Escape literal backslashes and quotes. Copies and templates saved in another directory convert relative references to absolute paths, including missing files. Opening, previewing and editing a project leave file availability unchecked.
+- **Paths.** For a direct `edit_media` add or relink, use a local absolute path or one relative to the outer package. External imports require read access, verify the content and save a prepared copy with all pending package edits. `Media/` is reserved for known package members. Transactions, proposals and Source edits can refer to existing members. They cannot import external files.
 - **Recovery.** Use **Check files** or `check_media` to refresh `available`, `missing`, `not_file` or `inaccessible` without changing history. Availability means a regular file exists. Select a reference and change its path with **Relink all uses** or `edit_media` with `action: "relink"`. This preserves every placement and the declared bound unless supplied again. Check the new path explicitly. Undo restores the previous path. Only unused references accept `delete`.
 - **Automation.** Query `media` for references and `clips` with `filter.media_id` for placements. Each media clip carries `media.source`, `media.offset_seconds` and `media.duration_seconds`. Scripts read `ctx.project.media` with `project.read` and use `project.write` for edits. Invoke `velto.check_media` separately with `media.read`, `project.read` and `actions.invoke`. The completed job contains `media.items`. File checks cannot run in previews or transactions.
 
@@ -600,7 +595,7 @@ Use **Actions** or the API to edit a placement without opening the original file
 ]
 ```
 
-- **Bounds.** To declare an exact frame count, write `media voice "voice.mock" frames 480000 48000` or give `edit_media` both `frames` and `sample_rate` (frames per second) instead of `duration_seconds`. Use `offset_frames` or `duration_frames` in place of the corresponding seconds. `query` on `clips` returns `source_frames` as a half-open range with `start` and `end`, or null without frame metadata. Each absolute endpoint rounds to the nearest frame. Empty or out-of-bounds intervals fail.
+- **Bounds.** To declare an exact frame count, write `media voice "Media/voice.wav" frames 576000 48000` or give `edit_media` both `frames` and `sample_rate` (frames per second) instead of `duration_seconds`. Use `offset_frames` or `duration_frames` in place of the corresponding seconds. `query` on `clips` returns `source_frames` as a half-open range with `start` and `end`, or null without frame metadata. Each absolute endpoint rounds to the nearest frame. Empty or out-of-bounds intervals fail.
 - **Edges.** `trim` takes overlapping project beats [start, end). You can extend either edge again after reopening, up to the source and project bounds. `slip` sets the absolute source offset without moving or resizing the clip. `reverse` changes which edge maps to the start of the source interval. The left piece keeps the UID on split. Both pieces and duplicates have independent settings and envelope points, and share the original source ID. New cut edges start without a fade.
 - **Fades.** On add, update or duplicate, use nonnegative `fade_in_seconds` and `fade_out_seconds`. Each edge has a `fade_in_shape` or `fade_out_shape` of `linear` (default), `equal_power` or `s_curve`. To match both fades, use `action:"crossfade"` with the left `clip`, the right `other_clip` and optional `shape` (default `equal_power`). The two clips must partially overlap on the same track. The operation sets both edges to the elapsed overlap in seconds in one undo step. Later edits to either edge are independent.
 - **Gain.** Set `gain_db` from −90 to +12 dB (default 0). Supply `envelope` as an array of points with distinct IDs, increasing local seconds and gain in dB. Use `linear` or `hold` for the outgoing segment. An empty array clears the envelope. Project text uses options such as `gain_db -3 reverse true envelope a:0:-12:linear,b:1:-3:hold` after the duration. Options starting with `x_` retain a single unquoted value. Trimming shifts local times and retains hidden points. Their `beat` is null in `query` on `automation`.
@@ -717,7 +712,7 @@ The steps below use `media_mode: "copy"`, the default. To leave the bytes outsid
 
 1. Start the engine with `--media-dir` for each folder containing original files, including earlier versions you have relinked or removed. Save any Source draft. Choose **File → Collect project** and enter a new folder under an existing local directory. Relative paths start in the open project's directory. Drive roots are excluded.
 2. Choose **Preview** to check the file list, destination names and total media bytes. Inspect unused and protected material before sharing. Velto copies each distinct source file once, numbers names to avoid collisions and keeps the original bytes. Collection accepts up to 4,096 WAV or AIFF files, 256 MiB each and 1 GiB in total. The separate resource copy limit is 256 MiB of distinct blobs. Missing files, unapproved locations, unmanaged links, parent traversal and damaged resources block collection.
-3. Choose **Save portable copy**. Move the whole folder together and open `project.velto`. Keep `Media/` and any `.velto-resources/` directory beside it. Grant access to the new media location separately when needed. **Save copy** continues to reference the existing files. A verified managed link can supply a direct copy when the original is accessible.
+3. Choose **Export portable folder** to export an archive directory. Keep `project.velto`, `Media/`, the resource index and any link manifest together. To create a project you can open, use **File → Save copy** and choose a new `.veltopack`.
 
 The new project keeps placements, declared bounds, retained pattern, curve and media versions, protection flags and referenced plug-in component and controller state. Media version keys reflect the new relative paths. Take markers follow the corresponding versions. Plug-in binaries, files referenced inside opaque state, unrelated blobs, backup snapshots, session undo and redo stacks, settings and permissions stay behind. The open project, originals, revision and history stay unchanged. Undo cannot remove the new folder.
 
@@ -730,24 +725,24 @@ After building the CLI and engine, run `python tools/collect_project_tests.py` t
 ### Project templates
 
 1. Set up the tracks, sounds, routing and mix you want to reuse. Save any Source draft, then choose **File → Save as template**. The name is the stable template ID. Use letters, numbers, hyphens, underscores and internal spaces, up to 120 UTF-8 bytes. Saving leaves the current file, revision and undo history unchanged.
-2. Choose **File → New from template**, select the name and enter an unused path such as `first.velto`. Use an absolute path or a path relative to the current project directory without `..` components. Press Esc to cancel. **File → New project** still starts a blank project.
-3. Repeat with `second.velto`. Each file gets a fresh project ID and keeps the template's comments and internal object IDs. Edits in one file leave the other file, the template and the original project unchanged. Creating a project switches all clients and clears undo and redo. Undo cannot remove a template or a project file. Managed desktops open each result separately and keep the original session’s history.
+2. Choose **File → New from template**, select the name and enter an unused path such as `first.veltopack`. Use an absolute path or a path relative to the current project directory without `..` components. Press Esc to cancel. **File → New project** still starts a blank project.
+3. Repeat with `second.veltopack`. Each package has a fresh project ID and retains the template’s comments and internal object IDs. The desktop opens the new project in a separate session. The original session keeps its undo history.
 
-The engine stores `project-<id>.velto-template` files in the `templates` directory beside the active settings file. Choose another settings directory for a separate collection. The engine never overwrites a template. If a name or destination is taken, choose another. A stale revision, a missing or invalid template, or a failed write leaves the current project open. Template files contain project text. The engine copies referenced [state resources](plugin-history.md) separately. Templates cannot grant permissions or launch scripts. Run any [trusted initialization action](automation.md) separately after creation.
+The engine stores `project-<id>.velto-template` files in the `templates` directory beside the active settings file. Choose another settings directory for a separate collection. The engine never overwrites a template. If a name or destination is taken, choose another. A stale revision, a missing or invalid template, or a failed write leaves the current project open. Template files contain project text. The engine copies referenced [state resources](plugin-history.md) separately. Templates cannot grant permissions or launch scripts. Run any [trusted initialization action](automation.md) separately after creation. Templates do not store media bytes. Use `pack_project` for projects with current or retained media.
 
 ### Automatic backups and crash recovery
 
-1. After a crash, open any project with the same settings file. Even a project with a syntax error can show **File → Recover backup**. Select a saved version by file, age and revision, enter an unused path such as `recovered.velto` and choose **Save recovered copy**. Open the copy separately when ready. Recovery leaves the current project, Source draft, selection and undo history in place.
+1. After a crash, open any project with the same settings file. Even a project with a syntax error can show **File → Recover backup**. Select a saved version by file, age and revision, enter an unused path such as `recovered.veltopack` and choose **Save recovered copy**. Open the copy separately when ready. Recovery leaves the current project, Source draft, selection and undo history in place.
 2. In the API, use the backup `id` from `list_backups` and the **current session revision** from `get`. The backup revision identifies the saved version. Relative paths start in the active project folder. Choose an existing directory outside the backup store. Original paths, existing files, parent traversal, links and file streams are refused. Stale revisions return `conflict`. A damaged source or missing or corrupt resource prevents publication.
 3. **Settings → General → Automatic backups** controls the interval and number of copies. Select **Apply backup settings** to save. The equivalent `set_settings` argument is `{"backups":{"enabled":true,"interval_seconds":300,"keep":10}}`. These defaults apply when omitted. The interval accepts 1–86400 seconds and the count accepts 1–100. Disabling automatic backups leaves existing copies available.
 
 The engine schedules the first valid saved version on opening, then takes the latest changed version at each eligible interval. A change to the resource pool, including an unused version or protection flag, counts even if the project text is unchanged. Rapid edits can fall between snapshots. Unsaved drafts, session state and trust decisions are excluded. An invalid project or settings file suspends new snapshots. Check `backup_error` in `get`, `sync` or `list_backups` after a failed attempt. The engine retries without adding an undo step.
 
-The settings path `settings.json` gives a sibling `settings.backups` directory. Keep this entire directory together. Each published copy includes the saved text, a separate resource manifest, unused versions, protection flags and verified [plugin state resources](plugin-history.md), including unknown component and controller bytes. The engine publishes metadata last and ignores incomplete records. Retention applies to each original path and persisted project ID. Older projects without a saved ID use the path across restarts. Rotation removes old records and source files after a successful backup and leaves all shared blobs intact. Recovery loads no plugin or script. See [script permissions](automation.md).
+The settings path `settings.json` gives a sibling `settings.backups` directory. Keep this entire directory together. Each published copy includes the saved text, a separate resource manifest, unused versions, protection flags and verified [plugin state resources](plugin-history.md), including unknown component and controller bytes. The engine publishes metadata last and ignores incomplete records. Retention applies to each original path and persisted project ID. Projects without a saved ID use the path across restarts. Rotation removes old records and source files after a successful backup and leaves all shared blobs intact. Recovery loads no plugin or script. See [script permissions](automation.md). Text backups exclude media bytes. Recovery refuses to publish a package if even a retained version needs missing media. Keep a separate full package copy for such projects.
 
 ### Project files, MIDI, and audio
 
-Relative paths in engine commands start in the current project's directory. Use `.velto` for projects, `.mid` or `.midi` for MIDI, and `.wav`, `.aiff` or `.aif` for audio. New files, copies, and exports require unused paths. Opening or creating a project switches the shared session, stops playback, and resets selection and undo history. Check the new path with `get`. For packages, relative output paths resolve beside the outer `.veltopack`.
+Open `.veltopack` files through the Manager. Each project has its own session, selection and undo history. Relative output paths resolve beside the outer package. Use `.mid` or `.midi` for MIDI and `.wav`, `.aiff` or `.aif` for audio. Choose unused destinations.
 
 - **Add controls only** in **File → Import MIDI** inserts CC (including CC1 modulation, CC11 expression and CC64 sustain), pitch bend and channel pressure at the playhead on the selected track. `import_midi_controls` defaults to destination `beat` 0 and source `from_beat` 0. Optionally select a `channel` from 1 to 16. It combines file tracks by channel and target, carries the last earlier value to the start unless a message occurs there, aligns quarter notes and clips to the project end. Overlapping instances on the same target reject the whole edit.
 - **Replace arrangement** runs `import_midi` and requires at least one complete note. It creates a track and full-length clip per track/channel pair with notes or controls and returns to beat 0. Both imports accept format 0 or 1 with ticks per quarter note, tempo changes and bar-aligned meter changes. Limits include 4 MiB, 500,000 messages, 100,000 notes, 20,000 control events and 16,384 time map changes. Program changes and device messages are omitted.
@@ -757,29 +752,29 @@ Relative paths in engine commands start in the current project's directory. Use 
 
 ### Consolidate media clips
 
-Prepare each source, then select complete media placements on one track. In **Inspector → Media clip → Consolidate**, check the start and end beats, enter an unused WAV path and click **Queue consolidation**. Follow the job in **File → Export audio**. Choose an approved folder if you want to prepare the new file in this session.
+Prepare each source, then select complete media placements on one track. In **Inspector → Media clip → Consolidate**, check the start and end beats, enter an unused WAV path and click **Queue consolidation**. Follow the job in **File → Export audio**. A successful replacement prepares an embedded copy in addition to the exported file.
 
 ```json
 {"op":"consolidate","revision":7,"clips":["voice:a","voice:b"],"start":0,"end":8,"path":"takes/joined.wav"}
 ```
 
 - **Selection.** Use distinct placement UIDs and an enclosing half-open beat range. The file includes gaps, overlaps and local clip edits. It excludes other placements, track processing, routing, mute, solo and master gain. Partial clips, offline sources, unsupported processing, unknown clip extensions and shared curve bindings on selected clips prevent submission. Normal transaction limits apply.
-- **Output.** Choose 44100, 48000 (default) or 96000 Hz. The new stereo 32-bit float WAV must fit the 256 MiB preparation limit. Use a new path without `..`. The engine keeps the original files and references. It never prepares the output automatically.
-- **Result.** Match the returned ID to `status.exports[].id`. Only `completed` confirms publication. A successful replacement sets `consolidation.committed_revision`, `media_id` and `clip_uid`. Load that new source explicitly with `prepare_media` before playback or export. One global undo restores all selected placements and leaves both versions on disk. If the revision or project file changed, the published WAV remains separate and `consolidation.error` explains why. Failed and cancelled jobs leave the edit intact. Use `cancel_export` before publication and submit a fresh selection to try again.
+- **Output.** Choose 44100, 48000 (default) or 96000 Hz. The new stereo 32-bit float WAV must fit the 256 MiB preparation limit. Use a new path without `..`. The engine keeps the original files and references.
+- **Result.** Match the job ID in `status.exports`. `completed` confirms the external WAV. Check `consolidation.committed_revision`, `media_id` and `clip_uid` for a successful package replacement. The engine saves pending changes, prepares an embedded copy and keeps the original sources. One undo restores the placements. On a conflict the WAV can survive without an edit. Read `consolidation.error`, refresh the selection and use a fresh destination. Cancel with `cancel_export` before publication.
 - **Trusted scripts.** Invoke `velto.consolidate` alone, outside previews and transactions. It requires `actions.invoke`, `project.read`, `project.write`, `media.read`, `files.read`, `files.write` and `exports.write`. The script task returns `export_jobs`. The [JavaScript client](javascript.md) exposes the same operation.
 
 ### Freeze and thaw an instrument track
 
-Select a track with built-in instrument notes. In **Inspector → Freeze track…**, enter a new WAV path in a folder approved with `--media-dir` and click **Queue freeze**. Follow the job in **File → Export audio**. After the edit commits, click **Prepare** in the Inspector to load the WAV. Opening the project and freezing a track grant no file or plug-in access.
+Choose **Inspector → Freeze track** on a built-in instrument track. Follow the job in **File → Export audio**. Success saves the package, including other pending edits, and prepares the generated WAV automatically. The WAV travels inside the package even in symbolic link mode. This requires no media directory grant for the generated file. Reading other external media still requires permission.
 
 ```json
-{"op":"freeze_track","revision":7,"track":"keys","path":"takes/keys.wav"}
+{"op":"freeze_track","revision":7,"track":"keys"}
 ```
 
 - **Scope.** The stereo 32-bit float WAV spans the whole project, with no extra tail. Choose 44100, 48000 (default) or 96000 Hz, up to 256 MiB. Gain, pan, their automation, mute and solo remain on the track. Use a direct master output. Media placements, sends, incoming routes, inserts (including bypassed devices) and instrument or MIDI curves prevent freezing. Freeze never launches a plug-in.
-- **Commit.** Match the job ID in `status.exports`. The `consolidation` object reports `freeze_track`, the retained clip UIDs in `clips` and, on success, `committed_revision`, `media_id` and `clip_uid`. A completed file can have a separate edit error in `consolidation.error` if the project changed. Cancellation and failure leave the track intact. Undo restores the instrument in one step.
+- **Commit.** Find the job ID in `status.exports`. On success, `consolidation` reports `freeze_track`, the original `clips`, `committed_revision`, `media_id` and `clip_uid`. A failed or cancelled job leaves the track intact. Undo restores the instrument in one step.
 - **Restore.** Each original `clip` becomes a `frozen_clip` with the same arguments and UID. These placements appear in `track.frozen_clips` and keep their patterns in use. Only the single `media_clip` in `track.clips` is active. Query `tracks` with `{"frozen":true}` to find frozen tracks. Choose **Thaw track** or call `thaw_track` with the current revision and track ID, even if the WAV is missing. This removes only the frozen placement, keeps current mix settings and restores the pattern references in one undo step. Explicit edits to a shared pattern also affect the restored clips.
-- **Trusted scripts.** Invoke `velto.freeze_track` or `velto.thaw_track` separately, outside previews and transactions. Both require `actions.invoke`, `project.read` and `project.write`. Freeze also requires `files.read`, `files.write`, `media.read` and `exports.write` and returns `export_jobs`. Use `prepare_media` separately with the exact source path.
+- **Trusted scripts.** Invoke `velto.freeze_track` or `velto.thaw_track` separately, outside previews and transactions. Both require `actions.invoke`, `project.read` and `project.write`. Freeze also requires `files.read`, `files.write`, `media.read` and `exports.write` and returns `export_jobs`.
 
 ### Export aligned stems and manage the queue
 

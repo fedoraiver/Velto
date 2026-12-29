@@ -76,4 +76,4 @@ def run(ctx):
 
 可选的 `mouse` 数组使用相同的行格式，拥有独立的绑定 ID、`mouse_removed`、`mouse_clear` 和 `mouse_order`。可以用 `left`、`double_left`、`right` 或 `double_right` 等按下手势，配合修饰键和 `when` 条件。由目标本身处理的命令（如 `note.create_at_pointer`）不接受参数。物理键和轻点长按只适用于键盘绑定。
 
-省略 `mouse` 会继承基版的手势。如果整条继承链都没有鼠标定义，切换时会保留当前鼠标选择。显式指定 `"mouse":[]` 会清空继承的手势。Velto 使用[出厂鼠标列表](../assets/mouse.json)。迁移时优先保留已有的 `desktop.mouse_bindings`，包括空列表。若缺少该列表，且旧设置中的 `desktop.gestures.double_click_draw` 为 false，迁移时会移除在空白处创建片段和音符的绑定。
+省略 `mouse` 会继承基版的手势。如果整条继承链都没有鼠标定义，切换时会保留当前鼠标选择。显式指定 `"mouse":[]` 会清空继承的手势。Velto 使用[出厂鼠标列表](../assets/mouse.json)。Velto 会保留已保存的 `desktop.mouse_bindings`，包括空列表。若当前选用的预设将失去鼠标定义，请先切换鼠标预设再保存。

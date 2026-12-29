@@ -283,13 +283,13 @@ try {
 }
 ```
 
-`editMedia(revision, options)`, `editClip(revision, options)` and `setParameter(revision, address, value, recordAt?)` write immediately. For a single undo step, put `edit_media`, `edit_clip` and `set_parameter` in the same `edits` array. A batch can add a source and place it by `media_id`. Discover addresses with `query("parameters")` and read them with `getParameter`. For clip gain, use `clip:<uid>:gain_db`. Check `writable` and `automatable` before writing. Use `record_at` or `edit_automation` for gain points in project beats.
+`editMedia(revision, options)`, `editClip(revision, options)` and `setParameter(revision, address, value, recordAt?)` write immediately. For a single undo step, put `edit_media`, `edit_clip` and `set_parameter` in the same `edits` array. A batch can add a source and place it by `media_id`. Discover addresses with `query("parameters")` and read them with `getParameter`. For clip gain, use `clip:<uid>:gain_db`. Check `writable` and `automatable` before writing. Use `record_at` or `edit_automation` for gain points in project beats. To import an authorized external file, use direct `editMedia` with `action: "add"` and optionally `placement: { track: "keys", start: 4 }`. Batches only reference existing package members.
 
 Filter `parameters` or `automation` by `{ clip: uid }`. For a fade shape, pass one of the parameter’s `choices` to `setParameter`. For `envelope`, pass the ordered array of points or `[]` to clear it. A point outside the trimmed span keeps its local `seconds` and has a null project `beat`. See the [operation guide](guide.md) for crossfades and shared curve targets.
 
 Direct calls use the local session’s authority. A registered Python worker needs `project.read` for sources, `selection.read` for selection and `project.write` for edits. Invoking `velto.check_media` requires `media.read`, `project.read` and `actions.invoke`. Read the completed job’s `media.items`. Neither the SDK nor MCP accepts JavaScript to run in the engine.
 
-For a [consolidation](guide.md), first prepare the sources and check that each selected media clip fits entirely inside the beat range on one track. Submit the job separately. Use the returned ID to find the job in a later `(await client.get()).status.exports`. Check both `state` and `consolidation.committed_revision` before reading `consolidation.clip_uid`. A completed WAV can have a replacement error in `consolidation.error` if another client saved an edit.
+For a [consolidation](guide.md), first prepare the sources and check that each selected media clip fits entirely inside the beat range on one track. Submit the job separately. Use the returned ID to find the job in a later `(await client.get()).status.exports`. Check both `state` and `consolidation.committed_revision` before reading `consolidation.clip_uid`. A completed WAV can have a replacement error in `consolidation.error` if another client saved an edit. A successful replacement saves the prepared copy inside the package.
 
 ```js
 const { jobs: [jobId] } = await client.consolidate(revision, {
@@ -297,7 +297,7 @@ const { jobs: [jobId] } = await client.consolidate(revision, {
 });
 ```
 
-Use `client.freezeTrack(revision, { track: "keys", path: "takes/keys.wav" })` for a [built-in instrument](guide.md). Follow the same job fields as consolidation. After the edit commits, prepare the new media separately. To restore the instrument, pass the latest revision to `client.thawTrack(revision, "keys")`. This keeps the media resource and file.
+Use `client.freezeTrack(revision, { track: "keys" })` for a [built-in instrument](guide.md). Follow the same job fields as consolidation. A successful freeze saves pending package edits and the generated WAV together and prepares the new media. To restore the instrument, pass the latest revision to `client.thawTrack(revision, "keys")`. This keeps the media resource and file. Save the package after thawing.
 
 ## Save a portable package
 

@@ -1,0 +1,19 @@
+# The Settings window moves or resizes when switching tabs
+
+English | [中文](fb66c53e-6751-40ce-98d9-cfd7041743b3-settings-frame-jumps.zh.md)
+
+## Symptoms and reproduction
+
+Open a short page in Settings, drag the title bar, select a longer page and scroll. Compare the outer rectangle and the top navigation before and after each change.
+
+## Cause and fix
+
+A fixed center anchor kept reapplying the position. The selected page also participated in sizing the window. In `Preferences`, center the initial rectangle once, constrain it to the available screen and let the user move it. Keep navigation outside the page scroll area and disable automatic shrinking on both axes.
+
+## Checks and limits
+
+`settings_pages_keep_the_navigation_and_dragged_frame_in_place` passed with simulated input across the pages. It checks the dragged frame and navigation. Native display scaling and monitor changes were not exercised.
+
+Source · [preferences.rs](../../ui/src/preferences.rs) · `b269dff`
+
+Related cases · [The timecode border fills a tall Transport panel](fbb47d36-171f-4e42-8c67-fe41c611dee2-timecode-stretched-frame.md)

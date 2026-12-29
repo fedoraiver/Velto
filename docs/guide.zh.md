@@ -4,17 +4,17 @@
 
 [文档首页](README.zh.md) · [界面导览](studio.zh.md) · [项目首页](../README.zh.md)
 
-Velto 是一个用 Rust 编写的 DAW 原型。一个 UTF-8 文本文件保存整份工程，包括速度、拍号、段落、音符、编排、音色和混音参数。用编辑器修改 `.velto` 并保存，运行中的引擎会重新加载，GUI 随之更新。
+Velto 是用 Rust 编写的数字音频工作站原型。`.veltopack` 内含 UTF-8 工程文本、资源索引及内嵌文件。可在**源码**或图形面板中编辑速度、拍号、段落、音符、编排、音色和混音设置。应用草稿会更新工作副本，之后请保存工程包。
 
 **GUI、CLI 和 MCP 共享同一套工程操作和同一个会话。** 每个 `velto-engine` 进程一次管理一份工程，负责文件读写、校验、撤销、播放和选择。原生 egui 桌面应用通过 eframe 运行，与命令行和 MCP 桥接程序向引擎发送相同的命令。即使关闭桌面窗口，也可以用命令行或 AI 编辑和试听。
 
 ## 在 PowerShell 中启动
 
-安装包含 Cargo 且支持 Rust 2024 Edition 的近期稳定版 Rust 工具链。在 Windows 上，可按[快速上手](../README.zh.md)打开[示例工程](../examples/Sketch.velto)的副本。编辑会直接写回打开的文件。
+安装支持 2024 版且带 Cargo 的近期稳定版 Rust 工具链。Windows 用户可按[快速上手](../README.zh.md)打开[出厂示例](../assets/templates/Sketch.veltopack)的副本。启动器仅在 `examples/Sketch.veltopack` 不存在时创建它。
 
 在 Windows PowerShell 5.1 或 PowerShell 7 中运行 `.\tools\Start-Velto.ps1`，脚本会调用 Cargo 增量构建当前工作区。程序默认输出到 `target/debug`，构建缓存另存于 `target/integration-build`。脚本按 Cargo 返回的路径核对引擎、GUI 和 CLI 的构建 ID、提交号和构建时间，确认一致后再复制。副本校验通过后，脚本将这套程序发布到 `target/use`，并从这里启动引擎。构建或校验失败时停止启动。
 
-使用[受管会话](collaboration.zh.md)时运行 `.\tools\Start-Velto.ps1 -Managed -Project .\examples\Sketch.velto`，将 MCP 一次配置为 `.\target\use\velto.exe mcp --manager`。如普通会话正在编辑同一文件，请先自行关闭它。管理器为每个工程分配端点。打开[工程包](project-packages.zh.md)自动使用受管模式。受管打开请求完成后脚本即返回。使用常驻客户端，逐一绑定会话，后续 CLI 或 MCP 调用用 `session_id` 路由。通过**会话**关闭。受管启动接受 `-MediaDir` 和 `-Settings`。下文固定端口、`-Actions`、设备共享参数、插件搜索目录和 Ctrl+C 操作适用于普通会话。
+启动器默认在[受管会话](collaboration.zh.md)中打开[工程包](project-packages.zh.md)。用 `-Create -Project .\New.veltopack` 新建工程包。再次打开已打开的文件会聚焦其会话。需要跨工程操作时，配置一次 `.\target\use\velto.exe mcp --manager`，逐个绑定会话，后续请求携带 `session_id`。在**设置 → 会话**中管理已打开的工程。
 
 要跳过构建，在原命令末尾加上 `-UseExisting`。脚本会核对 `target/use/velto-launch.json`、文件哈希和构建信息，无需 Cargo 或 VST3 SDK。启动参数以本次传入的值为准。若副本缺失或损坏，去掉 `-UseExisting` 后重试。若清单无效或目录中有清单以外的文件，先将该目录移到别处。
 
@@ -24,11 +24,11 @@ Velto 是一个用 Rust 编写的 DAW 原型。一个 UTF-8 文本文件保存�
 
 保持启动终端打开。在第二个终端进入仓库根目录，CLI 和 MCP 都使用 `.\target\use\velto.exe`，端口与引擎一致。
 
-主窗口标题栏显示界面的提交号和 UTC 构建时间，引擎版本未知时会提示，版本不匹配时分别显示两端版本。单独用 `--build-info` 运行任一程序，可打印 `id`、`commit` 和 `built_at`，不会打开窗口或工程。用 `status`、`get` 或 `sync` 返回的 `result.build.id` 对照本机构建 ID。从压缩包解出的源码可能没有 Git 信息。
+点击 Velto 标志可对照界面和引擎的提交号与 UTC 构建时间。版本未知或不一致时，标题栏会显示提示。单独用 `--build-info` 运行任一程序，可打印 `id`、`commit` 和 `built_at`，不会打开窗口或工程。用 `status`、`get` 或 `sync` 返回的 `result.build.id` 对照本机构建 ID。从压缩包解出的源码可能没有 Git 信息。
 
 在 Windows x64 上，在第二个终端用原参数重跑启动命令可重新打开已关闭的界面。若第一个终端用了局部变量，请换成实际路径。正在运行的引擎通过专用通道核对程序路径、Windows 登录会话、构建版本、当前工程、设置路径、动作清单和启动权限。已打开的匹配窗口会保留，引擎仍由原终端控制。无界面引擎、手动授予适配器权限的引擎、旧版本或无关服务无法复用。若核验失败，请先查看原终端再选择其他端口。避免同时在两个会话编辑同一文件。
 
-启动脚本支持以下选项。用 `-Project` 指定已有的 `.velto` 文件，`-Port` 指定空闲端口，`-Settings` 指定 `.json` 设置文件路径。相对路径从运行命令时所在的目录解析。在**设置 → 插件**中选择[插件查找](plugin-discovery.zh.md)目录。可选的 `-Vst2Dir`、`-Vst3Dir` 和 `-ClapDir` 数组会用传入的目录替换整个默认列表。引擎启动的桌面默认信任本机插件，可直接查找、执行原生扫描、启动宿主和打开编辑器。其他客户端不能借用该身份。省略 `-Project` 会打开示例原件。关闭 GUI 后引擎仍可接受命令，在启动脚本的终端按 Ctrl+C 停止引擎。
+用 `-Project` 打开已有 `.veltopack`，用 `-Settings` 指定设置 JSON 文件，用 `-MediaDir` 指定授权素材目录。相对路径以调用目录为基准。在设置中选择[插件搜索目录](plugin-discovery.zh.md)。指定固定 `-Port`、动作清单或显式设备及插件选项会启用直连启动。使用这些选项时省略 `-Managed` 和 `-Create`。停止直连引擎前请先保存工程包。
 
 启动脚本向引擎传入 `--desktop`。引擎会启动同目录的配套 GUI，并为[原生编辑器快捷键](plugin-history.zh.md)建立专用管道。手动启动时，如需使用这些快捷键，请在下方引擎命令末尾加上 `--desktop`，跳过单独启动 GUI 的命令。单独启动的 GUI 仍可使用自身的快捷键。
 
@@ -37,8 +37,8 @@ Velto 是一个用 Rust 编写的 DAW 原型。一个 UTF-8 文本文件保存�
 ```powershell
 cargo build --workspace --locked
 $demo = Join-Path $env:TEMP "Velto-$([guid]::NewGuid())"
-Copy-Item -LiteralPath .\examples\Sketch.velto -Destination "$demo.velto"
-.\target\debug\velto-engine.exe "$demo.velto" --port 47351 --settings "$demo.json"
+Copy-Item -LiteralPath .\assets\templates\Sketch.veltopack -Destination "$demo.veltopack"
+.\target\debug\velto-engine.exe "$demo.veltopack" --port 47351 --settings "$demo.json"
 ```
 
 在第二个终端打开 GUI。
@@ -90,7 +90,7 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 
 可在 `capabilities.time_snap` 中查看模式和上下文字段。具有 `ui.read` 权限的脚本可读取 `ctx.ui.grid`、`ctx.ui.snap_mode`、`ctx.ui.snap`（当前面板的时间吸附是否生效）和 `ctx.ui.snap_bypassed`（是否临时绕过吸附）。这些字段也能用于 `when` 条件，例如 `snap && snap_mode == relative`。客户端可调用 `get_context` 并传入 `fields: ["ui"]`。没有可用窗口时，界面上下文可能为 null。
 
-有序列表 `desktop.mouse_bindings` 与键盘绑定共用 `key`、`command`、`when`、`enabled`、`priority` 和可选的 `args` 字段。例如，`{"key":"alt+double_left","command":"clip.open_piano","when":"mouseTarget == midi_clip && tool == select"}` 要求使用选择工具，按住 Alt 双击 MIDI 片段。冲突规则见[鼠标动作](studio.zh.md)，目标名称见[出厂绑定](../assets/mouse.json)。缺少列表时，Velto 可从当前鼠标预设恢复或迁移旧设置。旧客户端省略此字段时，已有列表也可能原样保留。只有没有保存过配置时才使用默认值。显式写入 `[]` 后，重启仍为空。
+有序列表 `desktop.mouse_bindings` 与键盘绑定共用 `key`、`command`、`when`、`enabled`、`priority` 和可选的 `args` 字段。例如，`{"key":"alt+double_left","command":"clip.open_piano","when":"mouseTarget == midi_clip && tool == select"}` 要求使用选择工具，按住 Alt 双击 MIDI 片段。冲突规则见[鼠标动作](studio.zh.md)，目标名称见[出厂绑定](../assets/mouse.json)。缺少列表时，Velto 会解析当前鼠标预设。只有没有保存过配置时才使用默认值。显式写入 `[]` 后，重启仍为空。
 
 要配置[钢琴卷帘](studio.zh.md)，请在读出的桌面对象上修改 `desktop.piano_scale`。例如，`{"root":2,"mode":"natural_minor","outside":"dim","labels":"roots","spelling":"flats","snap":false}` 会突出显示 D 自然小调，并保留自由音高输入。根音编号从 0（C）到 11（B）。调式可选[键盘音阶名称](keyboard.zh.md)或 `custom`。自定义调式的 `intervals` 包含 12 个布尔值，从根音开始逐个半音排列，根音始终启用。`outside` 可选 `normal`、`dim` 或 `fold`，`labels` 可选 `all`、`roots`、`white` 或 `hidden`。`spelling` 可选 `sharps`、`flats`、`numbered` 或 `custom`。自定义音名 `names` 包含从 C 到 B 的 12 个字符串，空值沿用升号写法。桌面音高吸附不会改变 API 命令中明确指定的 MIDI 音高。
 
@@ -99,12 +99,12 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 若要在不同会话中沿用同一份设置，可用 `--settings` 指定固定路径。例如，将第一个终端中的引擎启动命令换成下面这条。
 
 ```powershell
-.\target\debug\velto-engine.exe "$demo.velto" --settings .\local-settings.json
+.\target\debug\velto-engine.exe "$demo.veltopack" --settings .\local-settings.json
 ```
 
 ## 一份完整的 Velto 1 文件
 
-将下面的文本保存为 `Test.velto` 即可用引擎打开。片段从第 1 小节开始，将只含一个音符的音型连续播放两次。修改 `pattern test` 中的音符会同时更新两次播放的内容。
+新建工程包。在**源码**中保留原有的 `velto 1 id …` 首行，用下例 `velto 1` 之后的各行替换其余内容并应用草稿。片段从第 1 小节开始，将单音符音型重复两遍。编辑 `pattern test` 中的音符会同时改变两次重复。
 
 ```text
 velto 1
@@ -146,7 +146,7 @@ finish
 | 发送 | `send room pre bus -9` 增加一条名为 `room` 的并行路由，以 −9 dB 发送到轨道 `bus`。`pre` 在增益和声像之前取信号，`post` 在两者之后取信号。`send key post bus:input 0` 只送到 `bus` 上插入位 `input` 的侧链。 |
 | 插入位 | `insert input 64` 在推子前名为 `input` 的位置预留 64 帧延迟。插入位按文本顺序执行，先于两种发送取信号的位置。空插入位不加载效果器。 |
 | 片段 | 在轨道内写 `clip ID 小节:拍 音型ID [repeat 次数] [transpose 半音数] [uid 原轨道ID:原片段ID]`。次数为 1–256，包含首次播放。移调为 −127 至 127 半音。片段不能超过工程末尾，移调后音高必须仍在 MIDI 范围内。 |
-| 离线插件状态 | 顶层命令 `plugin_state instance plugin version component [controller]` 保存[不透明状态引用](plugin-history.zh.md)。移动工程时请保留同级的 `.velto-resources` 目录。引擎不会运行插件。 |
+| 离线插件状态 | 顶层 `plugin_state instance plugin version component [controller]` 保留[不透明状态引用](plugin-history.zh.md)。工程包保存相应的二进制数据。此操作不会运行插件。 |
 | 媒体素材 | 在工程顶层声明 `media id "path" [duration_seconds]` 或 `media id "path" frames count sample_rate`，在轨道内写 `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip] [options]`。可先引用后声明。 |
 | 离线设备 | `plugin_device instance track slot format class_id fingerprint on` 在插入位上放置[设备](plugin-history.zh.md)。格式选择 `vst2`（非零唯一 ID，8 个十六进制字符）、`vst3`（32 个十六进制字符）或 `clap`（区分大小写的描述符 ID，用双引号括起）。指纹填 `-` 表示不固定模块，将 `on` 换为 `bypass` 可旁通设备。声明正上方的 `// velto-plugin` 注释可携带显示名称、厂商和用途。Velto 在实例、格式、类和指纹均匹配时才显示该名称。加载仍按原设备身份进行。 |
 | 共享乐器 | `instrument_part id instance track midi_channel output "name" [mixer_insert]` 将线性 MIDI 轨道关联到已放置的乐器。次级输出需保留对应的辅助发送。 |
@@ -213,23 +213,20 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `set_audio_input` | `armed, input?, track?, monitor?` | 为音轨准备所选输入、更改监听或解除准备 |
 | `audio_recording` | `action, project_id?, revision?, input?, track?, beat?, count_in_beats?, punch?, take_id?` | [可设置预备拍和切入范围的录音](devices.zh.md)。停止并保存时添加一条媒体引用和一个片段，可一次撤销。 |
 | `set_settings` | `language?, desktop?, backups?, settings_version?` | 设置语言（`"en"` 或 `"zh"`）、桌面偏好或备份策略。替换桌面偏好时，若新旧任一配置包含键位预设，请传入 `settings_version`。返回与 `get_settings` 相同的字段 |
-| `new_project` | `revision, path` | 普通会话中新建并切换到 16 小节的工程。受管模式使用 `open_session` 并传 `create: true`。 |
-| `open_project` | `revision, path` | 普通会话切换工程。受管工程用 `open_session` 单独打开。 |
-| `save_copy` | `revision, path` | 保存新 `.velto` 副本并留在原工程。已打开工程包时使用 `collect_project` 或 `pack_project`。 |
 | `collect_project` | `revision, path, media_mode?, preview_id?` | 预览包含直接复制或软链接素材的文件夹，用预览 ID 确认生成。 |
-| `pack_project` | `revision, path, media_mode?, preview_id?` | 预览新建 `.veltopack`，用相同输入和预览 ID 确认。 |
+| `pack_project` | `revision, path, media_mode?, preview_id?` | 预览新建 `.veltopack`。私有桌面复制外部素材时可能先收到 `package_access`。逐项核对后用该令牌换取实际预览，再以相同输入确认预览。 |
 | `save_package` | `revision` | 复核外部变更后回存原包。 |
 | `relink_media_link` | `revision, path, source` | 将托管链接修复为已授权的同内容原件。 |
-| `bind_session` | `session_id, actor` | 连接以只读身份绑定，引擎分配参与者 ID。 |
+| `bind_session` | `session_id, actor, credential?` | 创建新的 Viewer 身份并绑定，或出示凭据恢复 Actor 及其当前授权。详见[协作](collaboration.zh.md)。 |
 | `list_participants` | — | 读取在线参与者及授权范围。 |
-| `set_participant` | `actor_id, role, tracks?` | 经验证的桌面可授予读取、提案或限定轨道写入权限。 |
-| `follow_selection` | `follow` | 跟随桌面选区或独立选择。 |
+| `set_participant` | `actor_id, role, tracks?, capabilities?` | 管理授权或撤权。Contributor 至少要指定一条轨道。显式传入空能力列表会移除全部能力。 |
+| `follow_selection` | `follow, client_id?` | 跟随指定的在线客户端，省略目标时跟随桌面，也可恢复独立选区。 |
 | `merge_transaction` | `revision, edits, preview?, base?` | 预演取得依赖令牌。提交时沿用原编辑、原修订和令牌。 |
 | `propose_transaction` | `revision, edits, title` | 保存提案与差异，工程保持不变。 |
 | `list_proposals` | — | 查看待审提案及是否过期。 |
-| `resolve_proposal` | `revision, proposal_id, accept` | 经验证的桌面可拒绝提案，或复核后一次性应用。 |
-| `list_changes` | — | 查看最近的事务 ID、参与者及依赖。 |
-| `undo_change` | `revision, transaction_id?, actor?` | 撤销满足条件的独立增益或声像变更。 |
+| `resolve_proposal` | `revision, proposal_id, accept` | 审核者可以驳回提案，也可在核验双方授权范围、版本和预演结果后批准提案。 |
+| `list_changes` | — | 查看作者、事务、受影响对象、依赖关系及阻止撤销的原因。 |
+| `undo_change` | `revision, transaction_id?, actor?` | 撤销一项符合条件的事务，保留其他无关编辑。默认选择当前 Actor。 |
 | `realtime_status` | — | 查看设备占用及阻止休眠的原因。 |
 | `set_realtime_mode` | `mode` | 选择 `foreground`、`background`、`realtime` 或 `sleeping`。 |
 | `list_backups` | 无 | 按从新到旧的顺序列出本机各工程的快照。`backups` 中每项包含 `id`、`file`、`project_id`、`id_persisted`、`revision` 和 `created_ms`（Unix 毫秒时间戳） |
@@ -237,7 +234,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `persist_project_id` | `revision` | 将当前临时 ID 写入文件头，已有 ID 保持不变 |
 | `save_template` | `revision, id` | 用新模板名保存源码。含素材的工程包需先收集成持久目录。 |
 | `list_templates` | 无 | 在 `templates` 中返回排好序的模板 ID 数组 |
-| `new_from_template` | `revision, id, path` | 创建独立 `.velto` 副本。普通会话切换到副本，受管会话返回路径供单独打开。 |
+| `new_from_template` | `revision, id, path` | 新建 `.veltopack`，返回绝对路径，当前会话保持不变。 |
 | `source` | 无 | 读取 `source`、`revision` 和 `error`，适合编辑前获取原文 |
 | `status` | 无 | `revision` 和 `status` |
 | `sync` | `since?, view?, cursor?, catalog?` | 返回与 `get` 相同的字段。`since` 与当前版本号相同时，`document` 为 `null`，仍返回 `revision`、`cursor`、`status`、`midi_ports`、`media_generation`、`backup_error`、`settings`、`settings_version`、`settings_file` 和 `settings_error`。传入 `view` 时还会返回 `automation`。省略 `since` 或传入不同的版本号时返回完整文档 |
@@ -260,12 +257,12 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `export_curve` | `source, format, path?, interval?` | 用曲线源 ID 或直接传入的形状导出文本、新文件或可复用的笔刷。 |
 | `edit_track` | `revision, action, track?, name?, color?, sound?, position?, output?` | 新增、修改、复制或删除轨道。调整后的轨道位置从 0 起算。将输出设为 `@master` 可恢复直连主总线 |
 | `edit_routing` | `revision, track, kind, action, id?, target?, tap?, gain_db?, position?, latency_frames?` | 新增、修改或删除发送或插入位。每项修改都可以在事务中预览，也可以撤销。 |
-| `edit_media` | `revision, action, id, path?, duration_seconds?, frames?, sample_rate?` | 新增或重新链接文件引用，也可删除未使用的引用。 |
+| `edit_media` | `revision, action, id, path?, duration_seconds?, frames?, sample_rate?, placement?` | 新增、重链或删除无引用的素材。直接导入外部文件时，`placement` 可指定 `track` 和从零开始的起始拍 `start`。 |
 | `check_media` | `revision, id?` | 检查单个或全部引用的文件元数据。返回 `revision` 以及包含 `id` 和 `state` 的 `items`。 |
 | `prepare_media` | `revision, id, action, path?, fingerprint?` | 为本次会话加载或卸载一份只读素材。加载时需传入启动时授权目录内的准确路径。返回 `revision`、`id`、`prepared`，加载成功还会返回 `frames`、`sample_rate` 和 `fingerprint`。 |
 | `read_media_peaks` | `revision, clip_uid, start, end, columns, offset?, limit?, media_generation?` | 按工程拍位读取媒体片段的一页素材峰值，保留正负号。仅读取本次会话已准备的副本。 |
 | `consolidate` | `revision, clips, start, end, path, sample_rate?` | 按所选媒体片段的 UID 排队生成一个 WAV 文件。`jobs` 返回一个任务 ID。在 `status.exports[].consolidation` 中查看替换结果。 |
-| `freeze_track` | `revision, track, path, sample_rate?` | 将一条内置乐器轨道加入队列，生成新的 WAV 文件。`jobs` 返回一个任务 ID，提交时保留原片段实例。 |
+| `freeze_track` | `revision, track, sample_rate?` | 将内置乐器轨道冻结到当前工程包，`jobs` 返回一个任务 ID。 |
 | `thaw_track` | `revision, track` | 一步恢复原片段实例，可撤销。保留 WAV 文件和媒体资源。 |
 | `edit_clip` | `revision, action, track, clip?, start?, end?, at?, length?, bars?, target_track?, transpose?, media_id?, offset_seconds?, duration_seconds?, offset_frames?, duration_frames?, gain_db?, fade_in_seconds?, fade_out_seconds?, fade_in_shape?, fade_out_shape?, reverse?, envelope?, pitch_semitones?, stretch_ratio?, warp?, warp_edit?, other_clip?, shape?` | 新增、修改、复制、删除、裁剪或切分片段。媒体片段支持滑移和交叉淡化。通过 `target_track` 跨轨移动或复制。MIDI 片段以半音为单位移调。 |
 | `edit_note` | `revision, action, track, clip, note_id?, note_ids?, index?, indices?, scope?, start?, midi?, length?, velocity?, grid?, range?` | 在片段实例或共享音型中新增、修改、复制、删除或量化音符。切分所选音符实例。 |
@@ -287,7 +284,8 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `midi_input` | `action, source, window?, trigger_id?, target?, targets?, channel?, note?, notes?, velocity?, controller?, value?, release_value?, program?, time_us?` | 在当前连接上发送实时音符和控制消息，必填字段取决于操作类型 |
 | `midi_recording` | `action, project_id?, revision?, targets?, input_port?, beat?, count_in_beats?, follow_transport?, loop_range?, overlap?, take_id?, time_us?, events?` | 独立[录制 MIDI](midi-recording.zh.md)，或跟随播放和循环。停止录制或提交时一次保存，撤销一步即可还原。 |
 | `list_midi_ports` | — | 刷新调用方可访问的 [MIDI 端口](midi-ports.zh.md)和路由。其他客户端只能看到启动时明确共享的端口。 |
-| `connect_midi_port` | `port, targets?` | 连接可用的端口。可指定输入目标，传空数组时仅监视输入。 |
+| `connect_midi_port` | `port, targets?, automatic?` | 连接端口。输入目标省略或为 `[]` 时仅监看。只有经验证的桌面可使用 `automatic`，在复核条件后自动连接。 |
+| `remember_midi_input` | `port, targets, reconnect` | 经验证的桌面保存名称唯一的输入端口和路由。将 `reconnect` 设为 `false` 可保留路由并关闭自动重连。 |
 | `disconnect_midi_port` | `port` | 释放保持中的消息，关闭端口并移除指向该输出的路由。 |
 | `read_midi_events` | `since, limit?` | 读取路由前的输入事件，最多 256 条。从 `cursor` 继续，或从 `head` 开始只接收新输入。用 `streams` 核对当前连接。每个流独立计时，单位为微秒。 |
 
@@ -303,7 +301,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 
 如果文件头只有 `velto 1`，引擎会为本次打开的工程分配临时 ID。读取、预览和常规编辑都不会把 ID 写入文件。编辑和热重载期间临时 ID 保持不变，切换到其他工程或重启后再打开则会重新分配。要保留它，请选择**文件 → 保存工程 ID**，或用当前版本号调用 `persist_project_id`。撤销会移除新增的 ID，重做会恢复它。重复执行仍会检查冲突，且不会增加撤销记录。
 
-`new_project`、`new_from_template`、`save_copy`、`collect_project` 和 `pack_project` 都会写入新的工程 ID。副本会保留原有的轨道 ID、素材 ID、片段 UID 和音符 ID。保存素材引用时记录 `(project.id, media.id)`，保存片段实例引用时记录 `(project.id, clip.uid)`。重新链接会改变素材路径，两种身份均保持不变。删除引用、撤销编辑、清空历史或淘汰旧版本都会保留原文件。在 Velto 外部复制文件会保留文本中已有的 ID。ID 不会授予权限。
+`open_session` (`create: true`)、`new_from_template`、`collect_project` 和 `pack_project` 都会写入新的工程 ID。副本会保留原有的轨道 ID、素材 ID、片段 UID 和音符 ID。保存素材引用时记录 `(project.id, media.id)`，保存片段实例引用时记录 `(project.id, clip.uid)`。重新链接会改变素材路径，两种身份均保持不变。删除引用、撤销编辑、清空历史或淘汰旧版本都会保留原文件。在 Velto 外部复制文件会保留文本中已有的 ID。ID 不会授予权限。
 
 
 ### 工程资源
@@ -322,7 +320,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 - 调用 `protect_resource`，传入当前版本号、资源 ID 和 `protected: true`，即可在资源闲置时继续保护它。用 `false` 取消保护。更改保护标记会推进版本号，保留正文和撤销、重做栈。重复设置相同的值没有影响。如果同一目录下的其他文件共用该工程 ID，Velto 会拒绝解除保护。
 - 获得 `project.read` 权限的受信任 Python 动作可以调用 `ctx.list_resources(filter={"unused": True})`。要通过 `ctx.actions.invoke` 调用 `velto.reuse_resource` 或 `velto.protect_resource`，请在单独的非预览动作中执行，并授予 `project.read`、`project.write` 和 `actions.invoke`。引擎会核对调用开始时的版本号。这些操作都不接受资源路径或插件原始字节。
 
-移除最后一个实例、替换内容、撤销导入或创建、清空或截断历史后，资源仍可复用。撤销和重做会精确还原对应步骤的正文。引擎将保留的版本和保护标记存放在工程旁的 `.velto-resources` 中。引擎不会自动删除持久资源或外部原件。同一目录中的资源池按已保存的工程 ID 区分。未保存 ID 的工程暂按文件名区分。重命名前请先保存 ID。使用 `save_copy` 可以创建包含闲置资源的独立副本。手动移动工程时，请同时保留资源目录。
+移除最后一个实例、撤销导入或清空历史后仍可使用资源。工程包的 `.velto-resources` 索引记录保留版本和保护标记。使用 `pack_project` 可创建工程 ID 不同、包含保留资源的独立副本。清除引用不会删除外部原件。
 
 ### 清理闲置数据
 
@@ -551,19 +549,16 @@ if (-not $bus.ok) { throw $bus.error }
 
 ### 素材引用与媒体片段
 
-在四个文件头字段之后添加顶层声明 `media voice "takes/voice.mock" 12`。在轨道内写入 `media_clip intro 2:1 voice 1.5 3`，即可从第 2 小节开始放置素材的 [1.5, 4.5) 秒区间。可选的素材总时长（此处为 12 秒）约束所有实例。每条引用都有工程内唯一的 ID。各实例沿用 MIDI 片段的 ID 和可选 `uid` 规则。一个工程最多可有 4,096 条引用，各类片段合计最多 20,000 个。引用初始为离线状态。编辑片段始终保留原文件。
+在 [Media.veltopack](../examples/Media.veltopack) 中，`media voice "Media/voice.wav" 12` 声明一个 12 秒的素材。在轨道里，`media_clip intro 2:1 voice 1.5 3` 将素材的 [1.5, 4.5) 秒放在第 2 小节。可选的素材时长限制每次使用的范围。各引用有工程内的 ID，实例遵循与 MIDI 片段相同的片段 ID 和可选 `uid` 规则。每个工程最多有 4,096 个引用和 20,000 个片段。编辑实例不会更改原件。
 
-在**浏览器 → 媒体素材**中输入路径，或使用 Windows 文件选择器。**在播放头位置添加**会创建引用并将片段放到所选轨道上，这两项修改可一次撤销。如需在添加时指定素材区间，可在含有 `keys` 轨道且留有三秒空间的工程中，用当前版本号和以下 `edits` 提交 `transaction`。
+在**浏览器 → 素材**中选择授权文件夹里的 WAV 或 AIFF。**在播放头处添加**会导入副本并放到选中轨道上，一次即可撤销。以下直接请求在 `keys` 轨道的第 4 拍处开始放置，必要时会按工程终点裁短。请换用当前修订号和未使用的素材 ID。
 
 ```json
-[
-  {"op":"edit_media","action":"add","id":"voice","path":"takes/voice.mock","duration_seconds":12},
-  {"op":"edit_clip","action":"add","track":"keys","media_id":"voice","start":4,"offset_seconds":1.5,"duration_seconds":3}
-]
+{"op":"edit_media","revision":7,"action":"add","id":"voice","path":"takes/voice.wav","placement":{"track":"keys","start":4}}
 ```
 
 - **时间。** 起点、切分点和裁剪范围按工程拍位指定。素材起点默认为零。新增、更新和复制时可指定正数 `duration_seconds`、拍数或小节数，三者选一。新增默认使用素材声明的剩余时长，未知时取一小节，最长到工程末尾。移动片段或编辑时间映射会保持素材秒数，重新计算片段占用的拍数。裁剪和切分按跨越速度渐变和拍号变化时实际经过的时间计算。片段必须位于工程内，且不能超出已声明的素材总时长。
-- **路径。** 使用本地绝对路径或相对于工程目录的路径。工程文本中可用正斜杠，反斜杠和引号需要转义。将副本或模板保存到其他目录时，相对引用会转换为绝对路径，失联文件也会保留引用。打开、预览和编辑工程时不会检查文件是否可用。
+- **路径。** 直接调用 `edit_media` 新增或重链时，可使用本地绝对路径或相对于外层工程包的路径。导入外部素材需要读取权限，引擎会核验内容、准备包内副本，并一并保存待写入的工程修改。`Media/` 仅用于已知包成员。事务、提案和源码编辑可以引用已有包成员，不能导入外部文件。
 - **恢复。** 点击**检查文件**或调用 `check_media` 刷新 `available`、`missing`、`not_file` 或 `inaccessible` 状态，不改变历史。可用表示常规文件存在。选中引用并修改路径，再点击**重新链接全部实例**，或调用 `edit_media` 并指定 `action: "relink"`。所有实例都会保留，未重新指定总时长时也会保留原值。请主动检查新路径。撤销可恢复原路径。只有未使用的引用才允许 `delete`。
 - **自动化。** 查询 `media` 获取素材引用，查询 `clips` 时按 `filter.media_id` 筛选实例。每个媒体片段都有 `media.source`、`media.offset_seconds` 和 `media.duration_seconds`。脚本需要 `project.read` 才能读取 `ctx.project.media`，编辑需要 `project.write`。单独调用 `velto.check_media` 需要 `media.read`、`project.read` 和 `actions.invoke`。已完成的任务包含 `media.items`。预览和事务中不能检查文件。
 
@@ -600,7 +595,7 @@ if (-not $bus.ok) { throw $bus.error }
 ]
 ```
 
-- **范围。** 如需精确声明帧数，可写 `media voice "voice.mock" frames 480000 48000`，也可在 `edit_media` 中同时提供 `frames` 和 `sample_rate`（每秒帧数），省略 `duration_seconds`。对应的秒数可分别改用 `offset_frames` 或 `duration_frames`。用 `query` 查询 `clips` 时，`source_frames` 是由 `start` 和 `end` 表示的左闭右开区间，未声明帧信息时为 null。两个绝对端点分别四舍五入到最近一帧。空区间和越界区间会被拒绝。
+- **范围。** 如需精确声明帧数，可写 `media voice "Media/voice.wav" frames 576000 48000`，也可在 `edit_media` 中同时提供 `frames` 和 `sample_rate`（每秒帧数），省略 `duration_seconds`。对应的秒数可分别改用 `offset_frames` 或 `duration_frames`。用 `query` 查询 `clips` 时，`source_frames` 是由 `start` 和 `end` 表示的左闭右开区间，未声明帧信息时为 null。两个绝对端点分别四舍五入到最近一帧。空区间和越界区间会被拒绝。
 - **边界。** `trim` 接受与片段交叠的工程拍位区间 [start, end)。保存重开后仍可向外拉回任一边界，最远到素材和工程边界。`slip` 设置素材的绝对偏移，片段位置和长度不变。`reverse` 改变片段哪一端对应素材区间的起点。切分后左段保留原 UID。左右两段及副本都有独立的设置和包络点，共用原素材 ID。新切口默认没有淡化。
 - **淡化。** 新增、更新或复制时，用非负的 `fade_in_seconds` 和 `fade_out_seconds` 指定时长。两端的 `fade_in_shape` 和 `fade_out_shape` 可选 `linear`（默认）、`equal_power` 或 `s_curve`。如需匹配两端，使用 `action:"crossfade"`，传入左侧 `clip`、右侧 `other_clip` 和可选的 `shape`（默认 `equal_power`）。两个片段必须在同一轨道上部分重叠。引擎将两端的淡化时长同时设为重叠部分的实际秒数，整次操作可一步撤销。此后两端可独立编辑。
 - **增益。** `gain_db` 的范围为 −90 到 +12 dB，默认为 0。`envelope` 是包络点数组，各点 ID 互异，按片段内秒数递增排列，增益单位为 dB。到下一点的区段可选 `linear` 或 `hold`。空数组会清空包络。工程文本在时长后追加选项，例如 `gain_db -3 reverse true envelope a:0:-12:linear,b:1:-3:hold`。以 `x_` 开头的选项保留一个不带引号的单词值。裁剪时会平移局部时间并保留隐藏点。用 `query` 查询 `automation` 时，隐藏点的 `beat` 为 null。
@@ -717,7 +712,7 @@ $preview.result.source
 
 1. 启动引擎时，用 `--media-dir` 逐个授权原文件所在的目录，包括重新链接或移除引用前的旧版本所在目录。保存源码草稿，选择**文件 → 收集工程**，在已有的本地目录下指定新文件夹。相对路径从当前工程目录算起。不能选择驱动器根目录。
 2. 点击**预览**，核对文件列表、目标文件名和素材总字节数。分享前请检查闲置和受保护的内容。Velto 对同一源文件只复制一次，用编号区分同名文件，并保留原始字节。一次最多收集 4,096 个 WAV 或 AIFF 文件，单个文件不超过 256 MiB，总计不超过 1 GiB。另行复制的二进制资源去重后总计不超过 256 MiB。文件缺失、路径未授权、非托管链接、上级目录跳转和资源损坏都会阻止收集。
-3. 点击**保存便携副本**。移动整个文件夹后打开 `project.velto`，保留同级的 `Media/` 和可能存在的 `.velto-resources/` 目录。需要访问新位置的素材时另行授权。**保存副本**仍引用已有的文件。 可访问原件时，已核验的托管软链接可用于生成直接复制的副本。
+3. 选择**导出便携文件夹**导出归档目录。请将 `project.velto`、`Media/`、资源索引以及可能存在的链接清单保存在一起。若需要可直接打开的工程，请用**文件 → 保存副本**并选择新的 `.veltopack`。
 
 新工程保留片段实例、声明的时间范围、音型、曲线和素材的保留版本、保护标记，以及引用的插件组件和控制器状态。素材版本标识随新的相对路径更新，录音标记跟随对应版本。副本不包含插件程序、插件不透明状态内部引用的文件、无关二进制资源、备份快照、会话的撤销与重做栈、设置或权限。当前打开的工程、原件、修订号和历史均保持不变。撤销无法删除新文件夹。
 
@@ -730,24 +725,24 @@ $preview.result.source
 ### 工程模板
 
 1. 设置要复用的轨道、音色、路由和混音参数。保存源码草稿，再选择**文件 → 另存为模板**。模板名称就是稳定的模板 ID，可用字母、数字、连字符、下划线和非首尾空格，最长 120 个 UTF-8 字节。保存后，当前文件、版本号和撤销历史均保持不变。
-2. 选择**文件 → 从模板新建**，选中模板名称，输入尚未占用的路径，例如 `first.velto`。可以使用绝对路径，也可以使用相对于当前工程目录的路径，路径中不能含有 `..` 分量。按 Esc 取消。**文件 → 新建工程**仍可创建空白工程。
-3. 用同一模板再创建 `second.velto`。每个文件都有新的工程 ID，并保留模板中的注释和内部对象 ID。修改其中一个文件，另一个文件、模板和原工程均保持不变。新建工程会切换所有客户端的当前工程，并清空撤销和重做历史。撤销不能删除模板或工程文件。 受管桌面单独打开每个副本，并保留原会话的历史。
+2. 选择**文件 → 从模板新建**，选中模板名称，输入尚未占用的路径，例如 `first.veltopack`。可以使用绝对路径，也可以使用相对于当前工程目录的路径，路径中不能含有 `..` 分量。按 Esc 取消。**文件 → 新建工程**仍可创建空白工程。
+3. 再用 `second.veltopack` 重复操作。每个工程包都有新的工程 ID，保留模板中的注释和内部对象 ID。桌面在独立会话中打开新工程，原会话保留撤销历史。
 
-引擎把 `project-<id>.velto-template` 文件存放在当前设置文件旁的 `templates` 目录中。使用不同的设置目录即可隔离模板集合。引擎不会覆盖模板。若名称或目标路径已被占用，请换一个。版本过期、模板缺失或无效、写入失败时，当前工程保持打开。模板文件包含工程文本，引擎另行复制引用的[状态资源](plugin-history.zh.md)。模板不能授予权限或启动脚本。如需初始化，请在创建后另行运行[受信任的初始化动作](automation.zh.md)。
+引擎把 `project-<id>.velto-template` 文件存放在当前设置文件旁的 `templates` 目录中。使用不同的设置目录即可隔离模板集合。引擎不会覆盖模板。若名称或目标路径已被占用，请换一个。版本过期、模板缺失或无效、写入失败时，当前工程保持打开。模板文件包含工程文本，引擎另行复制引用的[状态资源](plugin-history.zh.md)。模板不能授予权限或启动脚本。如需初始化，请在创建后另行运行[受信任的初始化动作](automation.zh.md)。 模板不保存素材字节。含在用素材或历史保留素材的工程请用 `pack_project`。
 
 ### 自动备份与崩溃恢复
 
-1. 崩溃后，用同一份设置文件打开任意工程。即使工程有语法错误，也能使用**文件 → 从备份恢复**。根据文件名、备份时间和版本号选择一份备份，输入尚未使用的路径（如 `recovered.velto`），点击**保存恢复副本**。需要使用时再单独打开副本。恢复会保留当前工程、源码草稿、选区和撤销历史。
+1. 崩溃后，用同一份设置文件打开任意工程。即使工程有语法错误，也能使用**文件 → 从备份恢复**。根据文件名、备份时间和版本号选择一份备份，输入尚未使用的路径（如 `recovered.veltopack`），点击**保存恢复副本**。需要使用时再单独打开副本。恢复会保留当前工程、源码草稿、选区和撤销历史。
 2. 调用 API 时，使用 `list_backups` 返回的备份 `id` 和 `get` 返回的**当前会话版本号**。备份中的版本号用来识别保存的版本。相对路径从当前工程目录算起。请选择备份库以外的已有目录。引擎会拒绝原件路径、已存在的文件、上级目录跳转、链接和文件流。版本过期时返回 `conflict`。源码损坏或资源丢失、损坏时不会发布副本。
 3. 在**设置 → 常规 → 自动备份**中调整间隔与保留份数，点击**应用备份设置**保存。等效的 `set_settings` 参数为 `{"backups":{"enabled":true,"interval_seconds":300,"keep":10}}`。省略的字段采用这些默认值。间隔范围为 1–86400 秒，份数范围为 1–100。关闭自动备份后，已有备份仍可使用。
 
 打开工程时，引擎会安排备份首个已保存的有效版本。之后若有改动，间隔到期时备份最新版本。即使工程正文未变，资源池中的闲置版本或保护标记等变化也会触发备份。连续快速编辑产生的中间版本可能没有快照。备份不包含未保存的草稿、会话状态和信任决定。工程或设置文件无效时暂停新增快照。备份失败后，可查看 `get`、`sync` 或 `list_backups` 中的 `backup_error`。引擎会重试，且不会增加撤销步骤。
 
-设置文件为 `settings.json` 时，备份保存在同级的 `settings.backups` 目录中。请完整保留这个目录。每份已发布的备份都包含保存的文本、独立资源清单、闲置版本、保护标记和通过校验的[插件状态资源](plugin-history.zh.md)，包括未知的组件和控制器字节。引擎最后发布元数据，忽略不完整的记录。保留份数按原件路径和已持久化的工程 ID 分别计算。未保存 ID 的旧工程重启后按路径识别。轮替只在备份成功后移除旧记录和源码文件，保留全部共享资源。恢复不会加载插件或脚本。详见[脚本权限](automation.zh.md)。
+设置文件为 `settings.json` 时，备份保存在同级的 `settings.backups` 目录中。请完整保留这个目录。每份已发布的备份都包含保存的文本、独立资源清单、闲置版本、保护标记和通过校验的[插件状态资源](plugin-history.zh.md)，包括未知的组件和控制器字节。引擎最后发布元数据，忽略不完整的记录。保留份数按原件路径和已持久化的工程 ID 分别计算。未保存 ID 的工程重启后按路径识别。轮替只在备份成功后移除旧记录和源码文件，保留全部共享资源。恢复不会加载插件或脚本。详见[脚本权限](automation.zh.md)。 文本备份不包含素材字节。即使只有历史保留版本需要缺失的素材，恢复也会拒绝生成不完整的包。请为这类工程另存完整包副本。
 
 ### 工程文件、MIDI 与音频
 
-引擎命令中的相对路径从当前工程所在目录算起。工程文件使用 `.velto`，MIDI 文件使用 `.mid` 或 `.midi`，音频文件使用 `.wav`、`.aiff` 或 `.aif`。新建文件、保存副本和导出都要求目标路径尚未被占用。打开或新建工程会切换共享会话、停止播放，并重置选区和撤销历史。可以通过 `get` 查看新路径。 对工程包而言，相对输出路径以外层 `.veltopack` 所在目录为基准。
+通过管理器打开 `.veltopack`。每个工程有自己的会话、选区和撤销历史。相对输出路径以外层工程包所在目录为基准。MIDI 文件使用 `.mid` 或 `.midi`，音频文件使用 `.wav`、`.aiff` 或 `.aif`。请选择未占用的目标路径。
 
 - **仅添加控制事件**位于**文件 → 导入 MIDI**，可在选中轨道的播放头处插入 CC（包括 CC1 调制、CC11 表情和 CC64 延音）、弯音和通道压力。`import_midi_controls` 的目标拍 `beat` 和源文件起始拍 `from_beat` 默认为 0。可用 `channel` 选定 1–16 中的一个通道。引擎按通道和目标合并文件中的各轨，起始拍没有消息时沿用此前最后一个值，按四分音符对齐并截去工程终点以后的部分。同一目标的实例重叠时会拒绝整次编辑。
 - **替换编排**调用 `import_midi`，要求至少一个完整音符。每个含音符或控制事件的轨道与通道组合生成独立轨道及覆盖全曲的片段，播放头回到第 0 拍。两种导入都支持按四分音符划分时钟的格式 0 或 1 文件，支持变速和小节边界上的变拍。上限包括 4 MiB、500,000 条消息、100,000 个音符、20,000 个控制事件和 16,384 个时间图变化点。忽略音色切换和设备消息。
@@ -757,29 +752,29 @@ $preview.result.source
 
 ### 合并媒体片段
 
-先准备好各个素材，再选择同一轨道上的完整片段。在**检查器 → 媒体片段 → 合并片段**中核对起止拍，填写尚未使用的 WAV 路径，点击**加入合并队列**。在**文件 → 导出音频**中查看进度。若要在本次会话中准备新文件，请选择已授权的文件夹。
+先准备好各个素材，再选择同一轨道上的完整片段。在**检查器 → 媒体片段 → 合并片段**中核对起止拍，填写尚未使用的 WAV 路径，点击**加入合并队列**。在**文件 → 导出音频**中查看进度。成功替换后，除导出文件外，还会自动准备一份包内副本。
 
 ```json
 {"op":"consolidate","revision":7,"clips":["voice:a","voice:b"],"start":0,"end":8,"path":"takes/joined.wav"}
 ```
 
 - **选择范围。** 传入不重复的实例 UID 和覆盖所有所选片段的左闭右开拍区间。文件包含间隙、重叠及片段自身的编辑，不包含其他实例、轨道处理、路由、静音、独奏或主增益。片段越过边界、素材离线、处理能力不足、存在未知片段扩展或所选片段绑定了共享曲线时，无法提交。常规事务限制仍然适用。
-- **输出。** 采样率可选 44100、48000（默认）或 96000 Hz。新文件为立体声 32 位浮点 WAV，须符合素材准备的 256 MiB 上限。请使用不含 `..` 的新路径。引擎保留原文件及其引用，不会自动准备新文件。
-- **结果。** 将返回的 ID 与 `status.exports[].id` 匹配。只有 `completed` 表示文件已生成。替换成功后，`consolidation.committed_revision`、`media_id` 和 `clip_uid` 会给出提交版本和新标识。播放或导出前，需用 `prepare_media` 显式加载新素材。一次全局撤销即可恢复所有所选实例，两版文件都会保留在磁盘上。如果版本或磁盘工程文件发生了变化，新 WAV 会单独保留，`consolidation.error` 会说明原因。任务失败或取消时保留原编辑。可在文件发布前调用 `cancel_export`，重试时请重新提交选择。
+- **输出。** 采样率可选 44100、48000（默认）或 96000 Hz。新文件为立体声 32 位浮点 WAV，须符合素材准备的 256 MiB 上限。请使用不含 `..` 的新路径。引擎保留原文件及其引用。
+- **结果。** 在 `status.exports` 中匹配任务 ID。`completed` 表示已导出外部 WAV。请核对 `consolidation.committed_revision`、`media_id` 和 `clip_uid`，确认包内替换成功。引擎会保存待写入的改动、准备内嵌副本并保留原素材。一次撤销可恢复原放置项。冲突时 WAV 可能已生成，但工程没有改变。请查看 `consolidation.error`，刷新选择并换用新路径。文件发布前可通过 `cancel_export` 取消。
 - **受信脚本。** 单独调用 `velto.consolidate`，不能放入预览或事务。需要 `actions.invoke`、`project.read`、`project.write`、`media.read`、`files.read`、`files.write` 和 `exports.write`。脚本任务通过 `export_jobs` 返回任务 ID。[JavaScript 客户端](javascript.zh.md)提供相同操作。
 
 ### 冻结和解冻乐器轨道
 
-选择含内置乐器音符的轨道。在**检查器 → 冻结轨道…**中，填写通过 `--media-dir` 授权的文件夹内的新 WAV 路径，点击**加入冻结队列**。在**文件 → 导出音频**中查看进度。编辑提交后，在检查器中点击**准备素材**来加载 WAV。打开工程和冻结轨道都不会授予文件或插件访问权限。
+在内置乐器轨道上选择**检查器 → 冻结轨道**。可在**文件 → 导出音频**查看任务。成功后会保存工程包及其中其他待保存的编辑，并自动准备生成的 WAV。即使在符号链接模式下，WAV 也会随包保存。生成的文件无需另行授权目录，读取其他外部素材仍需授权。
 
 ```json
-{"op":"freeze_track","revision":7,"track":"keys","path":"takes/keys.wav"}
+{"op":"freeze_track","revision":7,"track":"keys"}
 ```
 
 - **范围。** 立体声 32 位浮点 WAV 覆盖整个工程，不额外延长尾音。采样率可选 44100、48000（默认）或 96000 Hz，文件上限为 256 MiB。轨道保留增益、声像及其自动化，以及静音和独奏设置。轨道须直接输出到主总线。含有媒体片段、发送、传入路由、插入槽（含已旁通的设备）、乐器或 MIDI 曲线时，无法冻结。冻结不会启动插件。
-- **提交。** 在 `status.exports` 中按任务 ID 查找。`consolidation` 对象用 `freeze_track` 标明轨道，用 `clips` 列出保留的片段 UID。成功后还会返回 `committed_revision`、`media_id` 和 `clip_uid`。如果工程有变，即使文件已生成，`consolidation.error` 也可能报告编辑错误。任务取消或失败时轨道保持原样。一次撤销即可恢复乐器。
+- **提交。** 在 `status.exports` 中查找任务 ID。成功时，`consolidation` 返回 `freeze_track`、原 `clips`、`committed_revision`、`media_id` 和 `clip_uid`。失败或取消会保留原轨道。一次撤销即可恢复乐器。
 - **恢复。** 原 `clip` 变为 `frozen_clip`，参数和 UID 均不变。这些实例列在 `track.frozen_clips` 中，引用的音型仍算在用。只有 `track.clips` 中唯一的 `media_clip` 生效。用 `{"frozen":true}` 过滤 `tracks` 查询即可查找已冻结的轨道。即使 WAV 丢失，仍可点击**解冻轨道**，或用当前版本号和轨道 ID 调用 `thaw_track`。此操作只移除冻结时生成的媒体实例，保留当前混音设置，一步恢复音型引用，可撤销。对共享音型的显式编辑也会影响恢复后的片段。
-- **受信脚本。** 单独调用 `velto.freeze_track` 或 `velto.thaw_track`，不能放入预览或事务。两者都需要 `actions.invoke`、`project.read` 和 `project.write`。冻结还需要 `files.read`、`files.write`、`media.read` 和 `exports.write`，任务 ID 通过 `export_jobs` 返回。准备素材时须单独调用 `prepare_media` 并传入准确的素材路径。
+- **受信脚本。** 单独调用 `velto.freeze_track` 或 `velto.thaw_track`，不能放入预览或事务。两者都需要 `actions.invoke`、`project.read` 和 `project.write`。
 
 ### 导出对齐的分轨并管理队列
 

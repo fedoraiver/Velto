@@ -24,7 +24,7 @@ The **Native** and **External** buttons can request an editor locally if needed.
 
 **Layout** (or **…** in a narrow panel) lets you float inside the workspace or dock left, right or bottom. Drag a floating title to move it and a corner to resize it. **Always on top** keeps it above ordinary workspace panels, below dialogs. Instances docked on the same edge share tabs. The desktop remembers placement and zoom by instance. The limit is 128 open wrappers.
 
-The percentage menu selects 50–200% in 25-point steps. Zoom is a separate request from display DPI. The worker uses the monitor DPI and the requested pixel dimensions to fit or clip the view. It does not apply the zoom factor as a second DPI multiplier. VST3 and CLAP views can constrain resizing and VST2 controls its own size. The percentage cannot guarantee that vendor controls will scale. Use **External** for a clipped fixed-size editor.
+The percentage menu offers 50–200% in 25-point steps. Embedded native editors require 100%. At other zoom levels Velto restores the separate editor and explains the fallback. Monitor DPI still applies. VST3 and CLAP views may constrain resizing and VST2 controls its own size. Choose **External** if a fixed-size view is clipped.
 
 The desktop can temporarily hide native windows during drags, pop-ups, modal dialogs or minimization. An inactive tab or an overlapping higher panel can also hide a view. This leaves the editor and host running. Only the main studio client area supports native placement.
 

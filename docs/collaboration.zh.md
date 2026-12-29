@@ -160,4 +160,4 @@
 
 **本机会话管理器。** 使用 `velto manage open_session`，或向同一构建版本的 `velto-engine.exe --manage` 发送一行 JSON。请将 `project` 设为 `.veltopack` 绝对路径，并提供布尔值 `desktop`。默认 `create: false` 打开已有工程包，`create: true` 只新建工程包。在 `settings` 和 `media_dirs` 中使用本机设置文件和获准访问的媒体目录的绝对路径。媒体目录列表不同或明确指定不同的设置文件时，无法复用会话。用 `show_session` 返回正在运行的窗口。
 
-**直连 WebSocket。** 使用已核对的会话行中的端口连接 `ws://127.0.0.1:PORT/v1`。发送凭据前，在同一个套接字上发送 `{"op":"describe"}`，核对 `result.session_id` 和 `result.project` 是否均与会话行一致。如有不符，请停止。受管 CLI 和 MCP 桥在带凭据绑定时会执行这项检查。发送 `bind_session` 时带上会话 ID，随后直发引擎的请求省略路由字段 `session_id`。
+**直连 WebSocket。** 使用已核对的会话行中的端口连接 `ws://127.0.0.1:PORT/v1`。发送凭据前，在同一个套接字上发送 `{"op":"describe"}`，核对 `result.session_id` 和 `result.project` 是否均与会话行一致。如有不符，请停止。受管 CLI 和 MCP 桥在带凭据绑定时会执行这项检查。发送 `bind_session` 时带上会话 ID，随后直发引擎的请求省略路由字段 `session_id`。 在 Windows 上，CLI 和 MCP 桥还会在每次受管绑定前核对已建立的回环连接两端及管理器所列的服务端进程 ID。

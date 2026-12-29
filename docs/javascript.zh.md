@@ -283,13 +283,13 @@ try {
 }
 ```
 
-`editMedia(revision, options)`、`editClip(revision, options)` 和 `setParameter(revision, address, value, recordAt?)` 会立即写入。要一步撤销，请把 `edit_media`、`edit_clip` 和 `set_parameter` 放在同一个 `edits` 数组中。可以在同一批次里添加素材源并用 `media_id` 放置它。用 `query("parameters")` 查找地址，用 `getParameter` 读取参数。片段增益的地址为 `clip:<uid>:gain_db`。写入前检查 `writable` 和 `automatable`。使用 `record_at` 或 `edit_automation` 按工程拍位写入增益自动化点。
+`editMedia(revision, options)`、`editClip(revision, options)` 和 `setParameter(revision, address, value, recordAt?)` 会立即写入。要一步撤销，请把 `edit_media`、`edit_clip` 和 `set_parameter` 放在同一个 `edits` 数组中。可以在同一批次里添加素材源并用 `media_id` 放置它。用 `query("parameters")` 查找地址，用 `getParameter` 读取参数。片段增益的地址为 `clip:<uid>:gain_db`。写入前检查 `writable` 和 `automatable`。使用 `record_at` 或 `edit_automation` 按工程拍位写入增益自动化点。 要导入授权的外部文件，可直接调用 `editMedia`，指定 `action: "add"`，还可传入 `placement: { track: "keys", start: 4 }`。批处理只能引用已有包成员。
 
 可用 `{ clip: uid }` 筛选 `parameters` 或 `automation`。设置淡化形状时，从参数的 `choices` 中选一个值传给 `setParameter`。设置 `envelope` 时传入按时间排列的点数组，传入 `[]` 可清空包络。落在裁剪范围之外的点会保留相对时间 `seconds`，工程拍位 `beat` 为 null。交叉淡化和共享曲线目标见[操作指南](guide.zh.md)。
 
 直接调用使用本机会话的权限。已注册的 Python 工作进程需要 `project.read` 读取素材源、`selection.read` 读取选区、`project.write` 提交编辑。调用 `velto.check_media` 需要 `media.read`、`project.read` 和 `actions.invoke` 三项权限。检查结果见已完成任务的 `media.items`。SDK 和 MCP 都不接受提交到引擎执行的 JavaScript 代码。
 
-要[合并片段](guide.zh.md)，先准备好素材，确认所选媒体片段都在同一轨道上且完整落在指定拍区间内。单独提交任务。稍后用返回的 ID 在 `(await client.get()).status.exports` 中查找该任务。读取 `consolidation.clip_uid` 前，请同时检查 `state` 和 `consolidation.committed_revision`。如果其他客户端保存了编辑，即使 WAV 已生成，`consolidation.error` 也可能报告替换错误。
+要[合并片段](guide.zh.md)，先准备好素材，确认所选媒体片段都在同一轨道上且完整落在指定拍区间内。单独提交任务。稍后用返回的 ID 在 `(await client.get()).status.exports` 中查找该任务。读取 `consolidation.clip_uid` 前，请同时检查 `state` 和 `consolidation.committed_revision`。如果其他客户端保存了编辑，即使 WAV 已生成，`consolidation.error` 也可能报告替换错误。 成功替换后，准备好的副本会随工程包保存。
 
 ```js
 const { jobs: [jobId] } = await client.consolidate(revision, {
@@ -297,7 +297,7 @@ const { jobs: [jobId] } = await client.consolidate(revision, {
 });
 ```
 
-用 `client.freezeTrack(revision, { track: "keys", path: "takes/keys.wav" })` 冻结[内置乐器轨道](guide.zh.md)。查看任务时使用与合并片段相同的字段。编辑提交后，单独准备新素材。要恢复乐器，请用最新版本号调用 `client.thawTrack(revision, "keys")`。此操作会保留媒体资源和文件。
+对[内置乐器](guide.zh.md)调用 `client.freezeTrack(revision, { track: "keys" })`。按合并片段时的任务字段跟踪进度。成功后会将待保存改动和生成的 WAV 一并写入工程包并准备新素材。将最新修订号传给 `client.thawTrack(revision, "keys")` 可恢复乐器。素材资源及文件会保留。解冻后请保存工程包。
 
 ## 保存便携工程包
 
