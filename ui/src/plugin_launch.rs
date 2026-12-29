@@ -68,14 +68,14 @@ enum Step {
 impl Studio {
     pub(super) fn send_ui_command(&mut self, remote: &Remote, cmd: Value) -> Result<(), String> {
         let launches = &mut self.plugin_launches;
-        if let Some(ticket) = launches.track(&cmd, &self.desktop) {
-            if let Err(error) = remote.plugin_status(cmd, Some(ticket)) {
-                launches.edits.remove(&ticket);
-                return Err(error);
-            }
-            return Ok(());
+        let placement = launches.track(&cmd, &self.desktop);
+        let sent = remote.send_from(cmd, Some(self.notifications.command_origin), placement);
+        if sent.is_err()
+            && let Some(ticket) = placement
+        {
+            launches.edits.remove(&ticket);
         }
-        remote.send(cmd)
+        sent
     }
 
     pub(super) fn open_plugin_from_panel(&mut self, ctx: &Context, doc: &Document) {

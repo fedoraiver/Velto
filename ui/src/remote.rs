@@ -1,5 +1,6 @@
 //! Each connection reads the server catalog before the first snapshot.
 //! No file handles, optimistic mutations or command replay in the view.
+use crate::notifications::Origin;
 use serde_json::{Value, json};
 use std::{
     sync::{
@@ -28,7 +29,7 @@ pub enum Event {
     MidiPorts(MidiPorts),
     MidiRead(Instant, Value),
     Snapshot(Instant, Option<Box<Document>>, Box<Status>, Option<u64>),
-    Response(String, Value),
+    Response(String, Value, Option<Origin>, Option<u64>),
     CurveTransfer(Instant, Value),
     MediaPreview(u64, Value),
     MediaQuery(Value),
@@ -43,7 +44,10 @@ pub enum Event {
 // Keep local routing out of the wire protocol. The Actions editor can issue
 // the same operation while the Resource Manager is waiting for a reply.
 enum Destination {
-    Command,
+    Command {
+        origin: Option<Origin>,
+        placement: Option<u64>,
+    },
     Desktop,
     MediaPreview(u64),
     MediaQuery,
@@ -97,8 +101,16 @@ impl Remote {
         }
     }
     pub fn send(&self, request: Value) -> Result<(), String> {
+        self.send_from(request, None, None)
+    }
+    pub fn send_from(
+        &self,
+        request: Value,
+        origin: Option<Origin>,
+        placement: Option<u64>,
+    ) -> Result<(), String> {
         self.tx
-            .try_send((request, Destination::Command))
+            .try_send((request, Destination::Command { origin, placement }))
             .map_err(|_| "Request queue unavailable".to_string())
     }
     pub fn resources(&self, ticket: u64, request: Value) -> Result<(), String> {
@@ -302,7 +314,9 @@ fn connected(
                         Event::DeskSaved(response)
                     }
                     Destination::CurveTransfer(ticket) => Event::CurveTransfer(ticket, response),
-                    Destination::Command => Event::Response(op, response),
+                    Destination::Command { origin, placement } => {
+                        Event::Response(op, response, origin, placement)
+                    }
                     Destination::MediaPreview(ticket) => Event::MediaPreview(ticket, response),
                     Destination::MediaQuery => Event::MediaQuery(response),
                     Destination::MediaPeaks(ticket) => Event::MediaPeaks(

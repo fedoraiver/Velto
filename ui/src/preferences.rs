@@ -15,6 +15,8 @@ use std::collections::BTreeMap;
 use velto_protocol::BackupSettings;
 use velto_protocol::time_snap::SnapMode;
 
+const NOTIFICATION_SECONDS: std::ops::RangeInclusive<f32> = 0.5..=30.;
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Desktop {
@@ -39,6 +41,7 @@ pub struct Desktop {
     pub snap_mode: SnapMode,
     pub gestures: Gestures,
     pub sensitivity: f32,
+    pub notification_seconds: f32,
     // set_settings replaces desktop as a whole. Preserve other clients' fields.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -67,6 +70,7 @@ impl Default for Desktop {
             snap_mode: SnapMode::Grid,
             gestures: Default::default(),
             sensitivity: 1.,
+            notification_seconds: 2.,
             extra: BTreeMap::new(),
         }
     }
@@ -123,6 +127,9 @@ impl Desktop {
         result.piano_scale.normalize();
         velto_protocol::key_map::validate_presets(&result.piano_key_presets)?;
         result.sensitivity = result.sensitivity.clamp(0.1, 4.);
+        result.notification_seconds = result
+            .notification_seconds
+            .clamp(*NOTIFICATION_SECONDS.start(), *NOTIFICATION_SECONDS.end());
         Ok(result)
     }
 }
@@ -440,6 +447,12 @@ impl Preferences {
                                     request=Some(json!({"op":"set_settings","language":if select{"zh"}else{"en"}}));
                                 }
                             }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(t("Notification duration (seconds)"));
+                            ui.add(DragValue::new(&mut d.notification_seconds)
+                                .speed(0.1)
+                                .range(NOTIFICATION_SECONDS));
                         });
                         ui.separator();
                         ui.label(t("Local settings file"));

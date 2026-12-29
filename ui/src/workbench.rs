@@ -739,54 +739,21 @@ impl Studio {
         self.extensions
             .keyboard
             .recording_ui(ui, doc, &self.state, &self.settings.ports, zh);
-        let error = self
-            .offline
-            .as_ref()
-            .or(self.extensions.keyboard.error())
-            .or(doc.error.as_ref())
-            .or(self.settings.error.as_ref())
-            .or(self.state.devices.input_error.as_ref())
-            .or(self.state.devices.recording_error.as_ref())
-            .or(self.settings.backup_error.as_ref())
-            .or(self.state.audio_error.as_ref());
-        let mut warning = error.is_some() || self.error;
+        self.notifications.history(ui, &t, zh);
+        let warning = self.offline.is_some();
         let message = if let Some(label) = self.extensions.pending_label("main", zh) {
             label
-        } else if let Some(e) = error
-            && !self.notice.is_empty()
-        {
-            // Recovery can succeed while the open document remains invalid.
-            format!("{}  ·  {e}", self.notice)
-        } else if let Some(e) = error {
+        } else if let Some(e) = &self.offline {
             e.clone()
-        } else if !self.notice.is_empty() {
-            self.notice.clone()
-        } else if let Some(status) = &self.state.export {
-            let failed = self
-                .state
-                .exports
-                .iter()
-                .filter(|j| j.state == velto_protocol::ExportState::Failed)
-                .count();
-            if status.done && failed > 0 && self.state.exports.len() > 1 {
-                warning = true;
-                format!(
-                    "{}  ·  {}  {failed}",
-                    tr(zh, "Export queue"),
-                    tr(zh, "Failed")
-                )
-            } else if let Some(e) = &status.error {
-                warning = true;
-                e.clone()
-            } else if status.done {
-                format!("{}  ·  {}", tr(zh, "Exported"), status.path)
-            } else {
-                format!(
-                    "{}  {:.0}%",
-                    tr(zh, "Export audio"),
-                    100. * status.written as f64 / status.frames.max(1) as f64
-                )
-            }
+        } else if let Some(status) = &self.state.export
+            && !status.done
+            && status.error.is_none()
+        {
+            format!(
+                "{}  {:.0}%",
+                tr(zh, "Export audio"),
+                100. * status.written as f64 / status.frames.max(1) as f64
+            )
         } else {
             doc.file
                 .rsplit(['\\', '/'])

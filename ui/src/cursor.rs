@@ -73,6 +73,10 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn clearance(&self) -> f32 {
+        f32::from(self.size).max(20.) + 4.
+    }
+
     pub fn normalize(&mut self) {
         self.size = self.size.clamp(16, 48);
         self.opacity = self.opacity.clamp(20, 100);

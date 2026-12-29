@@ -24,6 +24,7 @@ mod midi_learn;
 mod midi_ports;
 mod mouse;
 mod music_controls;
+mod notifications;
 mod panels;
 mod playhead;
 mod plugin_launch;
@@ -43,6 +44,7 @@ use arrangement::Canvas;
 use editor::{Draft, Palette};
 use egui::*;
 use layout::{Interaction, Op, Panel, Side};
+use notifications::Origin;
 use preferences::{Desktop, Preferences};
 use remote::{Event, Remote};
 use serde_json::{Value, json};
@@ -80,6 +82,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/midi-recording.zh-CN.json"),
             include_str!("../../assets/locales/midi-learn.zh-CN.json"),
             include_str!("../../assets/locales/mouse.zh-CN.json"),
+            include_str!("../../assets/locales/notifications.zh-CN.json"),
         ] {
             table.extend(
                 serde_json::from_str::<HashMap<String, String>>(text)
@@ -189,7 +192,7 @@ impl eframe::App for Application {
                 let saving_paths = cmd["op"] == "set_plugin_paths";
                 if let Err(e) = s.send_ui_command(&self.remote, cmd) {
                     s.resources.cancel_review();
-                    s.fail(e);
+                    s.fail_from(e, Some(s.notifications.command_origin));
                 } else if preparing {
                     s.preparation.busy = true;
                 } else if collecting {
@@ -282,6 +285,7 @@ struct Studio {
     detached: detached::Windows,
     offline: Option<String>,
     pending_title: Option<String>,
+    notifications: notifications::Notifications,
     notice: String,
     error: bool,
     file_action: Option<Action>,
@@ -296,6 +300,10 @@ struct Studio {
 }
 impl Studio {
     fn fail(&mut self, s: String) {
+        self.fail_from(s, None);
+    }
+    fn fail_from(&mut self, s: String, origin: Option<Origin>) {
+        self.notifications.post(&s, true, origin);
         self.notice = s;
         self.error = true;
     }
@@ -306,14 +314,6 @@ impl Studio {
     }
     fn receive(&mut self, remote: &Remote) {
         while let Some(event) = remote.receive() {
-            let event = match event {
-                Event::PluginStatus(Some(ticket), op, reply) if op == "edit_plugin_device" => {
-                    self.plugin_launches
-                        .edited(ticket, self.doc.as_deref(), &reply);
-                    Event::Response(op, reply)
-                }
-                other => other,
-            };
             match event {
                 Event::Preferences {
                     tools,
@@ -469,7 +469,11 @@ impl Studio {
                 Event::MediaPreview(ticket, reply) => self.clip_editor.receive(ticket, reply),
                 Event::MediaQuery(reply) => self.preparation.receive(&reply),
                 Event::MediaPeaks(ticket, page) => self.canvas.waveforms.receive(ticket, page),
-                Event::Response(op, reply) => {
+                Event::Response(op, reply, origin, placement) => {
+                    if let Some(ticket) = placement {
+                        self.plugin_launches
+                            .edited(ticket, self.doc.as_deref(), &reply);
+                    }
                     if op == "collect_project" {
                         self.collecting = false;
                     }
@@ -567,6 +571,7 @@ impl Studio {
                     } else {
                         String::new()
                     };
+                    self.notifications.post(&self.notice, self.error, origin);
                     self.palette.output = serde_json::to_string_pretty(&reply).unwrap_or_default();
                 }
             }
@@ -588,6 +593,10 @@ impl Studio {
             });
             return None;
         };
+        self.observe_messages(&doc);
+        let main_origin = Origin::capture(ui.ctx());
+        let mut action_origin = main_origin;
+        let mut extension_origin = main_origin;
         self.views.clear();
         self.canvas.can_paste_notes = self.note_clipboard.is_some();
         self.settings.plugins.parameters.sync(&doc);
@@ -679,11 +688,11 @@ impl Studio {
             );
             if let Some(cmd) = self.panel(&mut space, panel, &doc, &mut action) {
                 source_panel = Some(panel);
-                out = Some(cmd);
+                out = Some((cmd, main_origin));
             }
         }
         if let Some(cmd) = plugins::placement::dialog(ui.ctx(), &doc, zh) {
-            out = Some(cmd);
+            out = Some((cmd, main_origin));
         }
         self.stamp_pending(ui.ctx(), "main");
         self.dock.overlay(ui, &t);
@@ -709,6 +718,7 @@ impl Studio {
             ui.ctx()
                 .show_viewport_immediate(p.viewport(), build, |child, class| {
                     let window = format!("detached:{}", p.id());
+                    let origin = Origin::capture(child.ctx());
                     if class != ViewportClass::EmbeddedWindow {
                         if child.ctx().input(|i| i.viewport().close_requested()) {
                             self.dock.op = Some(Op::Return(p));
@@ -722,6 +732,7 @@ impl Studio {
                             self.detached.update(w, child.ctx());
                         }
                         if let Some(a) = self.shortcut(child.ctx(), &doc, p, &window) {
+                            action_origin = origin;
                             action = Some(a);
                         }
                     }
@@ -829,18 +840,34 @@ impl Studio {
                                 }
                             });
                             ui.separator();
+                            let before = action;
                             if let Some(cmd) = self.panel(ui, p, &doc, &mut action) {
                                 source_panel = Some(p);
-                                out = Some(cmd);
+                                out = Some((cmd, origin));
+                            }
+                            if before != action {
+                                action_origin = origin;
                             }
                         });
                     if class != ViewportClass::EmbeddedWindow {
                         if let Some(cmd) = plugins::placement::dialog(child.ctx(), &doc, zh) {
-                            out = Some(cmd);
+                            out = Some((cmd, origin));
                         }
+                        self.notifications.paint(
+                            child.ctx(),
+                            origin,
+                            &window_theme,
+                            self.desktop.notification_seconds,
+                            self.desktop.theme.cursor.clearance(),
+                        );
                         cursor::finish(child.ctx(), &self.desktop.theme.cursor);
                     }
                     self.stamp_pending(child.ctx(), &window);
+                    if let Some(cmd) = &self.extensions.pending
+                        && cmd["window"] == window
+                    {
+                        extension_origin = origin;
+                    }
                     if needs_timer
                         && class == ViewportClass::Immediate
                         && child.input(|i| i.viewport().visible() != Some(false))
@@ -858,7 +885,7 @@ impl Studio {
         self.extensions.hints = main_hints;
         // Only panel responses and the shared placement dialog have run so far.
         self.plugin_launches
-            .panel_request(source_panel, out.as_ref());
+            .panel_request(source_panel, out.as_ref().map(|(cmd, _)| cmd));
         if let Some(op) = self.dock.op.take() {
             if let Op::Show(p) | Op::Return(p) | Op::Move(p, _, _) | Op::Maximize(p) = &op {
                 self.focus = Some(*p);
@@ -868,13 +895,13 @@ impl Studio {
         if let Some(a) = action
             && let Some(cmd) = self.execute(a, &doc, ui.ctx())
         {
-            out = Some(cmd);
+            out = Some((cmd, action_origin));
         }
         if let Some(cmd) = self.file_dialog(ui.ctx(), &doc) {
-            out = Some(cmd);
+            out = Some((cmd, main_origin));
         }
         if let Some(cmd) = self.time_map_dialog(ui.ctx(), &doc) {
-            out = Some(cmd);
+            out = Some((cmd, main_origin));
         }
         if self.settings.open
             && let Some(cmd) = self.settings.draw(
@@ -886,11 +913,11 @@ impl Studio {
                 self.offline.is_none(),
             )
         {
-            out = Some(cmd);
+            out = Some((cmd, main_origin));
         }
         self.stamp_pending(ui.ctx(), "main");
         if let Some(run) = self.extension_request() {
-            out = Some(run);
+            out = Some((run, extension_origin));
         }
         let piano = self.canvas.piano_input.take().filter(|_| {
             self.offline.is_none()
@@ -925,18 +952,28 @@ impl Studio {
                 .small_button(devices::disarm_label(&self.state, zh))
                 .clicked()
             {
-                out = Some(devices::disarm());
+                out = Some((devices::disarm(), main_origin));
             }
             if let Some(request) = audio_recording::controls(&mut bar, &doc, &self.state, zh) {
-                out = Some(request);
+                out = Some((request, main_origin));
             }
         }
         self.open_plugin_from_panel(ui.ctx(), &doc);
         self.status_bar(&mut bar, &doc, port);
+        self.notifications.paint(
+            ui.ctx(),
+            main_origin,
+            &t,
+            self.desktop.notification_seconds,
+            self.desktop.theme.cursor.clearance(),
+        );
         cursor::finish(ui.ctx(), &self.desktop.theme.cursor);
         self.curves.finish_frame();
         self.doc = Some(doc);
-        out
+        out.map(|(cmd, origin)| {
+            self.notifications.command_origin = origin;
+            cmd
+        })
     }
     fn panel(
         &mut self,

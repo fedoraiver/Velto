@@ -1,0 +1,246 @@
+use super::*;
+use crate::{Desktop, Panel};
+use serde_json::json;
+
+const DEFAULT: Duration = Duration::from_secs(2);
+
+fn invalid_document() -> Document {
+    Document {
+        file: "first.velto".into(),
+        revision: 1,
+        project: None,
+        source: String::new(),
+        error: Some("Line 4: The time signature denominator must be 1, 2, 4, 8 or 16.".into()),
+    }
+}
+
+#[test]
+fn old_preferences_default_to_two_seconds_and_custom_duration_reopens() {
+    assert_eq!(
+        Desktop::default().notification_seconds,
+        DEFAULT.as_secs_f32()
+    );
+    let mut studio = Studio::default();
+    studio.desktop = Desktop::load(json!({"future": 7, "keys": []})).unwrap();
+    assert_eq!(studio.desktop.notification_seconds, 2.);
+    studio.saved = Some(studio.desktop.clone());
+    assert!(!studio.can_save());
+    studio.desktop.notification_seconds = 6.25;
+    assert!(studio.can_save());
+    let wire = serde_json::to_value(&studio.desktop).unwrap();
+    assert_eq!(wire["notification_seconds"], 6.25);
+    assert_eq!(wire["future"], 7);
+    assert_eq!(wire["keys"], json!([]));
+    assert_eq!(Desktop::load(wire).unwrap().notification_seconds, 6.25);
+    for (input, expected) in [(-2., 0.5), (0.5, 0.5), (30., 30.), (80., 30.)] {
+        let d = Desktop::load(json!({"notification_seconds":input})).unwrap();
+        assert_eq!(d.notification_seconds, expected);
+    }
+}
+
+#[test]
+fn project_diagnostics_survive_expiry_without_restarting_on_revisions_or_other_errors() {
+    let mut studio = Studio::default();
+    let mut doc = invalid_document();
+    let root = Origin::default();
+    let now = Instant::now();
+    studio.observe_messages(&doc);
+    studio.notifications.advance(root, true, now, DEFAULT);
+    doc.revision += 1;
+    studio.observe_messages(&doc);
+    let n = &mut studio.notifications;
+    n.advance(
+        root,
+        true,
+        now + DEFAULT - Duration::from_millis(1),
+        DEFAULT,
+    );
+    assert_eq!(
+        n.visible[&root.viewport].message.text,
+        doc.error.as_deref().unwrap()
+    );
+    n.advance(root, true, now + DEFAULT, DEFAULT);
+    assert!(n.visible.is_empty());
+    assert_eq!(n.history.len(), 1);
+    studio.settings.backup_error = Some("Backup failed".into());
+    studio.observe_messages(&doc);
+    studio.settings.backup_error = None;
+    studio.observe_messages(&doc);
+    assert_eq!(studio.notifications.history.len(), 2);
+    for _ in 0..HISTORY {
+        studio.notifications.post("Template saved", false, None);
+    }
+    assert_eq!(studio.notifications.history.len(), HISTORY);
+    assert_eq!(
+        studio.notifications.current[&Diagnostic::Project],
+        doc.error.as_deref().unwrap()
+    );
+    let error = doc.error.take();
+    studio.observe_messages(&doc);
+    assert!(studio.notifications.current.is_empty());
+    doc.error = error;
+    studio.observe_messages(&doc);
+    assert!(studio.notifications.history[0].warning);
+    doc.error = Some("Line 8: Invalid tempo".into());
+    studio.observe_messages(&doc);
+    assert_eq!(
+        studio.notifications.history[0].text,
+        "Line 8: Invalid tempo"
+    );
+    studio
+        .notifications
+        .advance(root, true, now + DEFAULT, DEFAULT);
+    doc.file = "second.velto".into();
+    studio.observe_messages(&doc);
+    assert_eq!(studio.notifications.pending.len(), 1);
+}
+
+#[test]
+fn detached_replies_keep_the_trigger_position_across_focus_changes_and_expire_independently() {
+    let mut n = Notifications::default();
+    let now = Instant::now();
+    let root = Origin::default();
+    let detached = Origin {
+        viewport: Panel::Source.viewport(),
+        pointer: Some(pos2(85., 60.)),
+    };
+    let moved = Origin {
+        pointer: Some(pos2(220., 180.)),
+        ..detached
+    };
+    let custom = Duration::from_millis(6250);
+    n.post("Invalid source", true, Some(detached));
+    n.post("Template saved", false, Some(root));
+    n.advance(moved, false, now, custom);
+    n.advance(root, true, now, DEFAULT);
+    assert_eq!(n.visible[&root.viewport].message.text, "Template saved");
+    n.advance(moved, true, now + DEFAULT, custom);
+    assert_eq!(n.visible.len(), 1);
+    assert_eq!(n.visible[&detached.viewport].pointer, detached.pointer);
+    n.advance(moved, true, now + custom, custom);
+    assert!(n.visible.is_empty());
+    n.post("Invalid source", true, Some(detached));
+    n.advance(root, true, now + custom, DEFAULT);
+    assert_eq!(n.visible[&root.viewport].pointer, None);
+    assert_eq!(n.visible[&root.viewport].message.text, "Invalid source");
+}
+
+#[test]
+fn unprompted_diagnostics_use_the_focused_window_even_without_a_pointer() {
+    let mut n = Notifications::default();
+    let child = Origin {
+        viewport: Panel::Piano.viewport(),
+        pointer: None,
+    };
+    let now = Instant::now();
+    n.post("Invalid source", true, None);
+    n.advance(child, true, now, DEFAULT);
+    n.advance(Origin::default(), false, now, DEFAULT);
+    assert_eq!(n.visible.len(), 1);
+    assert_eq!(n.visible[&child.viewport].pointer, None);
+    let bounds = Rect::from_min_size(pos2(5., 5.), vec2(390., 250.));
+    let rect = position(bounds, None, vec2(150., 35.));
+    assert_eq!(rect.center_top(), bounds.center_top());
+}
+
+#[test]
+fn bubble_is_fixed_and_passes_clicks_to_the_underlying_control() {
+    let ctx = Context::default();
+    let mut n = Notifications::default();
+    let start = pos2(70., 40.);
+    let click = pos2(90., 78.);
+    let mut clicked = false;
+    n.post("Template saved", false, None);
+    for event in [
+        Event::PointerMoved(start),
+        Event::PointerMoved(click),
+        Event::PointerButton {
+            pos: click,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+        Event::PointerButton {
+            pos: click,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+    ] {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400., 250.))),
+            events: vec![event],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let rect = Rect::from_center_size(click, vec2(100., 28.));
+            clicked |= ui.put(rect, Button::new("Target")).clicked();
+            n.paint(
+                ui.ctx(),
+                Origin::capture(ui.ctx()),
+                &theme::Theme::default(),
+                30.,
+                24.,
+            );
+        });
+        out.textures_delta.clear();
+        assert_eq!(n.visible[&ViewportId::ROOT].pointer, Some(start));
+        assert!(out.shapes.iter().any(|shape| {
+            matches!(&shape.shape, Shape::Text(text) if text.galley.text() == "Template saved"
+                && shape.clip_rect.contains(click))
+        }));
+    }
+    assert!(clicked);
+}
+
+#[test]
+fn long_messages_flip_at_edges_and_clear_the_cursor_in_short_windows() {
+    for size in [vec2(780., 540.), vec2(245., 86.), vec2(245., 168.)] {
+        let bounds = Rect::from_min_size(Pos2::ZERO, size).shrink(5.);
+        for p in [
+            bounds.left_top(),
+            bounds.right_top(),
+            bounds.left_bottom(),
+            bounds.right_bottom(),
+            bounds.center(),
+        ] {
+            for gap in [24., 52.] {
+                let area = available(bounds, Some(p), gap, 51.);
+                let rect = position(area, Some(p), vec2(380., 90.));
+                assert!(bounds.contains_rect(rect));
+                assert!(rect.is_positive());
+                assert!(!rect.expand(gap - 1.).contains(p));
+                if p == bounds.right_bottom() {
+                    assert!(rect.max.y <= p.y - gap || rect.max.x <= p.x - gap);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn progress_is_quiet_and_each_completion_is_reported_once() {
+    let mut n = Notifications::default();
+    let mut state = Status {
+        export: Some(velto_protocol::ExportStatus {
+            path: "example.wav".into(),
+            frames: 200,
+            written: 100,
+            done: false,
+            error: None,
+        }),
+        ..Default::default()
+    };
+    n.export(&state, false);
+    assert!(n.history.is_empty());
+    state.export.as_mut().unwrap().done = true;
+    n.export(&state, false);
+    n.export(&state, false);
+    assert_eq!(n.history.len(), 1);
+    assert!(!n.history[0].warning);
+    state.export.as_mut().unwrap().error = Some("Write failed".into());
+    n.export(&state, false);
+    n.export(&state, false);
+    assert_eq!(n.history.len(), 2);
+    assert!(n.history[0].warning);
+}
