@@ -56,7 +56,7 @@ impl Rig {
     fn frame(&mut self, events: Vec<Event>) -> Option<Intent> {
         let mut result = None;
         self.parameters.sync(&self.doc);
-        let out = self.ctx.run_ui(
+        let mut out = self.ctx.run_ui(
             RawInput {
                 focused: true,
                 events,
@@ -78,6 +78,7 @@ impl Rig {
                 self.remaining = ui.available_rect_before_wrap().height();
             },
         );
+        out.textures_delta.clear();
         self.labels = out
             .shapes
             .iter()

@@ -22,11 +22,12 @@ impl Page {
     fn frame(&mut self) -> Option<Value> {
         let mut request = None;
         let doc = crate::arrangement::tests::document().0;
-        let _ = self.ctx.run_ui(Default::default(), |ui| {
+        let mut output = self.ctx.run_ui(Default::default(), |ui| {
             if let Some(command) = self.page.show(ui, &doc, false) {
                 assert!(request.replace(command).is_none());
             }
         });
+        output.textures_delta.clear();
         request
     }
 

@@ -29,7 +29,7 @@ impl Rig {
     }
 
     fn frame(&mut self, events: Vec<Event>) -> FullOutput {
-        let output = self.ctx.run_ui(
+        let mut output = self.ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.))),
                 focused: true,
@@ -58,6 +58,7 @@ impl Rig {
                 }
             },
         );
+        output.textures_delta.clear();
         assert_eq!(output.viewport_output.len(), 1);
         output
     }

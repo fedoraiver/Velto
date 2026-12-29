@@ -484,7 +484,7 @@ impl Preferences {
     }
     pub(crate) fn session_response(&mut self, op: &str, reply: &Value) {
         self.collaboration.response(op, reply);
-        if matches!(op, "list_participants" | "set_participant") {
+        if matches!(op, "list_participants" | "set_participant" | "follow_selection") {
             self.sessions.response(op, reply);
         }
     }

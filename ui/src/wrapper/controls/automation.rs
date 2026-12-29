@@ -33,7 +33,7 @@ pub(super) fn button(
         match create(doc, address, value) {
             Ok(cmd) => return Some(cmd),
             Err(error) => ui.data_mut(|d| d.insert_temp(key, error)),
-        }
+        };
     }
     if let Some(error) = ui.data(|d| d.get_temp::<String>(key)) {
         ui.colored_label(ui.visuals().warn_fg_color, "!")
