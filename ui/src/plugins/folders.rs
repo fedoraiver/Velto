@@ -1,0 +1,370 @@
+//! Search folders are local settings supplied only to a verified desktop.
+use crate::tr;
+use egui::{Button, Label, ScrollArea, Ui};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Clone, Copy, Deserialize, Serialize, Hash, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Format {
+    Vst2,
+    Clap,
+    Vst3,
+}
+
+impl Format {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Vst2 => "VST (VST2)",
+            Self::Clap => "CLAP",
+            Self::Vst3 => "VST3",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Source {
+    Default,
+    Launch,
+    Custom,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+struct Folder {
+    format: Format,
+    path: String,
+    enabled: bool,
+    #[serde(skip_serializing)]
+    source: Source,
+}
+
+impl Folder {
+    fn draw(&mut self, ui: &mut Ui, zh: bool) -> bool {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.enabled, self.format.label());
+            let remove = match self.source {
+                Source::Custom => ui.small_button(tr(zh, "Remove")).clicked(),
+                source => {
+                    let label = if source == Source::Launch {
+                        "At launch"
+                    } else {
+                        "Default"
+                    };
+                    ui.weak(tr(zh, label));
+                    false
+                }
+            };
+            ui.add(Label::new(&self.path).truncate())
+                .on_hover_text(&self.path);
+            remove
+        })
+        .inner
+    }
+}
+
+#[derive(Deserialize)]
+struct Snapshot {
+    paths_version: String,
+    search_paths: Vec<Folder>,
+}
+
+#[derive(Default)]
+pub(super) struct Folders {
+    saved: Option<Snapshot>,
+    draft: Vec<Folder>,
+    pub(super) stale: bool,
+}
+
+impl Folders {
+    pub(super) fn available(&self) -> bool {
+        self.saved.is_some()
+    }
+
+    fn changed(&self) -> bool {
+        self.saved
+            .as_ref()
+            .is_some_and(|saved| self.draft != saved.search_paths)
+    }
+
+    pub(super) fn receive(&mut self, op: &str, reply: &Value) {
+        let write = op == "set_plugin_paths";
+        if reply["ok"] != true {
+            if write
+                && self.available()
+                && matches!(reply["code"].as_str(), Some("conflict" | "stale"))
+            {
+                self.stale = true;
+            }
+            return;
+        }
+        let Ok(snapshot) = Snapshot::deserialize(&reply["result"]) else {
+            if write || op == "list_plugins" {
+                *self = Self::default();
+            }
+            return;
+        };
+        // A poll must never rebase unsaved edits onto another desktop's version.
+        if !write && self.changed() {
+            self.stale |= self
+                .saved
+                .as_ref()
+                .is_some_and(|saved| saved.paths_version != snapshot.paths_version);
+            return;
+        }
+        self.draft.clone_from(&snapshot.search_paths);
+        self.saved = Some(snapshot);
+        self.stale = false;
+    }
+
+    #[cfg(any(windows, test))]
+    fn add(&mut self, format: Format, path: String) {
+        if let Some(row) = self
+            .draft
+            .iter_mut()
+            .find(|row| row.format == format && row.path.eq_ignore_ascii_case(&path))
+        {
+            row.enabled = true;
+        } else {
+            self.draft.push(Folder {
+                format,
+                path,
+                enabled: true,
+                source: Source::Custom,
+            });
+        }
+    }
+
+    fn save(&self, reset: bool) -> Option<Value> {
+        let saved = self.saved.as_ref().filter(|_| !self.stale)?;
+        let mut command = json!({"op": "set_plugin_paths", "paths_version": saved.paths_version});
+        if reset {
+            command["paths"] = json!([]);
+            command["reset"] = true.into();
+        } else {
+            command["paths"] = json!(self.draft);
+        }
+        Some(command)
+    }
+
+    pub(super) fn discover(&self) -> Option<Value> {
+        if self.stale {
+            return None;
+        }
+        if self.changed() {
+            let mut request = self.save(false)?;
+            request["discover"] = true.into();
+            Some(request)
+        } else {
+            Some(json!({"op": "discover_plugins"}))
+        }
+    }
+
+    pub(super) fn draw(&mut self, ui: &mut Ui, busy: bool, zh: bool) -> Option<Value> {
+        self.saved.as_ref()?;
+        let t = |s: &str| tr(zh, s);
+        let mut request = None;
+        ui.strong(t("Plug-in search folders"));
+        ui.add_enabled_ui(!busy && !self.stale, |ui| {
+            let mut remove = None;
+            ScrollArea::vertical()
+                .id_salt("plugin-search-folders")
+                .max_height(160.)
+                .show(ui, |ui| {
+                    for (index, row) in self.draft.iter_mut().enumerate() {
+                        let id = ui.id().with((row.format, &row.path));
+                        if ui.push_id(id, |ui| row.draw(ui, zh)).inner {
+                            remove = Some(index);
+                        }
+                    }
+                });
+            if let Some(index) = remove {
+                self.draft.remove(index);
+            }
+            if !self.draft.iter().any(|row| row.enabled) {
+                ui.weak(t("No search folders selected."));
+            }
+            ui.horizontal_wrapped(|ui| {
+                #[cfg(windows)]
+                ui.menu_button(t("Add folder"), |ui| {
+                    for format in [Format::Vst2, Format::Clap, Format::Vst3] {
+                        if ui.button(format.label()).clicked() {
+                            ui.close();
+                            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                self.add(format, folder.to_string_lossy().into_owned());
+                            }
+                        }
+                    }
+                });
+                if ui
+                    .add_enabled(self.changed(), Button::new(t("Save folders")))
+                    .clicked()
+                {
+                    request = self.save(false);
+                }
+                if ui.button(t("Restore defaults")).clicked() {
+                    request = self.save(true);
+                }
+            });
+        });
+        if self.stale {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                t("Search folders changed elsewhere. Reload before editing."),
+            );
+            if ui
+                .add_enabled(!busy, Button::new(t("Discard edits and reload")))
+                .clicked()
+            {
+                self.draft.clone_from(&self.saved.as_ref()?.search_paths);
+                request = Some(json!({"op": "list_plugins"}));
+            }
+        } else if self.changed() {
+            ui.weak(t("Discover plug-ins will save your folder changes first."));
+        }
+        ui.separator();
+        request
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Document, Studio, editor::live_tests::click, plugins::Manager};
+    use egui::Context;
+
+    fn catalog(version: &str, paths: Value) -> Value {
+        json!({"ok":true,"result":{
+            "busy":false,"discovered":false,"error":null,"modules":[],
+            "paths_version":version,"search_paths":paths
+        }})
+    }
+
+    #[test]
+    fn discovery_saves_checked_formats_and_respects_the_returned_catalog() {
+        let ctx = Context::default();
+        let mut studio = Studio {
+            doc: Some(Box::new(Document {
+                file: "mock.velto".into(),
+                revision: 1,
+                project: None,
+                source: String::new(),
+                error: None,
+            })),
+            ..Default::default()
+        };
+        studio.settings.open = true;
+        let original = catalog(
+            "v1",
+            json!([
+                {"format":"vst2","path":"D:/VST","enabled":true,"source":"default"},
+                {"format":"clap","path":"D:/CLAP","enabled":false,"source":"launch"},
+                {"format":"vst3","path":"D:/Extra","enabled":true,"source":"custom"}
+            ]),
+        );
+        studio.settings.plugins.receive("list_plugins", &original);
+        assert_eq!(click(&ctx, &mut studio, 0, "Plug-ins"), None);
+        assert_eq!(click(&ctx, &mut studio, 0, "VST (VST2)"), None);
+        assert_eq!(click(&ctx, &mut studio, 0, "Remove"), None);
+        studio.settings.plugins.receive("list_plugins", &original);
+        assert_eq!(
+            click(&ctx, &mut studio, 0, "Discover plug-ins"),
+            Some(
+                json!({"op":"set_plugin_paths","paths_version":"v1","discover":true,"paths":[
+                    {"format":"vst2","path":"D:/VST","enabled":false},
+                    {"format":"clap","path":"D:/CLAP","enabled":false}
+                ]})
+            )
+        );
+        studio.settings.plugins.saving_paths = true;
+        assert_eq!(click(&ctx, &mut studio, 0, "Save folders"), None);
+        let mut accepted = catalog("v2", json!([]));
+        accepted["result"]["busy"] = true.into();
+        studio
+            .settings
+            .plugins
+            .receive("set_plugin_paths", &accepted);
+        assert!(!studio.settings.plugins.saving_paths);
+        assert_eq!(click(&ctx, &mut studio, 0, "Discover plug-ins"), None);
+        accepted["result"]["busy"] = false.into();
+        studio.settings.plugins.receive("list_plugins", &accepted);
+        assert_eq!(
+            click(&ctx, &mut studio, 0, "Discover plug-ins"),
+            Some(json!({"op":"discover_plugins"}))
+        );
+        assert_eq!(
+            click(&ctx, &mut studio, 0, "Restore defaults"),
+            Some(json!({"op":"set_plugin_paths","paths_version":"v2","paths":[],"reset":true}))
+        );
+        studio
+            .settings
+            .plugins
+            .folders
+            .add(Format::Clap, "D:/Extra".into());
+        assert_eq!(
+            click(&ctx, &mut studio, 0, "Save folders"),
+            Some(
+                json!({"op":"set_plugin_paths","paths_version":"v2","paths":[
+                    {"format":"clap","path":"D:/Extra","enabled":true}
+                ]})
+            )
+        );
+        studio.settings.plugins.receive(
+            "set_plugin_paths",
+            &json!({"ok":false,"code":"conflict","error":"Folders changed"}),
+        );
+        assert_eq!(click(&ctx, &mut studio, 0, "Discover plug-ins"), None);
+        assert_eq!(
+            click(&ctx, &mut studio, 0, "Discard edits and reload"),
+            Some(json!({"op":"list_plugins"}))
+        );
+        studio.settings.plugins.receive("list_plugins", &original);
+        assert_eq!(
+            click(&ctx, &mut studio, 0, "Discover plug-ins"),
+            Some(json!({"op":"discover_plugins"}))
+        );
+    }
+
+    #[test]
+    fn empty_drafts_and_reused_folders_are_distinct_from_reset() {
+        let mut folders = Folders::default();
+        let rows = json!([
+            {"format":"vst2","path":"D:/Shared","enabled":false,"source":"custom"}
+        ]);
+        folders.receive("list_plugins", &catalog("v1", rows));
+        folders.draft.clear();
+        assert_eq!(
+            folders.save(false),
+            Some(json!({"op":"set_plugin_paths","paths_version":"v1","paths":[]}))
+        );
+        folders.add(Format::Vst2, "D:/Shared".into());
+        folders.add(Format::Vst2, "d:/shared".into());
+        folders.add(Format::Vst3, "D:/Shared".into());
+        assert_eq!(
+            folders.save(false).unwrap()["paths"],
+            json!([
+                {"format":"vst2","path":"D:/Shared","enabled":true},
+                {"format":"vst3","path":"D:/Shared","enabled":true}
+            ])
+        );
+    }
+
+    #[test]
+    fn busy_replies_keep_edits_and_new_versions_never_rebase_them() {
+        let mut manager = Manager::default();
+        let original = catalog("before", json!([]));
+        manager.receive("list_plugins", &original);
+        manager.folders.add(Format::Clap, "D:/New".into());
+        let draft = manager.folders.save(false).unwrap();
+        manager.receive("set_plugin_paths", &json!({"ok":false,"code":"busy"}));
+        assert!(manager.catalog.busy);
+        assert!(manager.next_poll.is_some());
+        manager.receive("list_plugins", &original);
+        assert_eq!(manager.folders.save(false), Some(draft));
+        manager.receive("list_plugins", &catalog("after", json!([])));
+        assert!(manager.folders.stale);
+        assert_eq!(manager.folders.draft[0].path, "D:/New");
+        assert_eq!(manager.folders.discover(), None);
+        assert_eq!(manager.folders.save(false), None);
+    }
+}

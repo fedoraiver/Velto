@@ -1,6 +1,7 @@
 //! Window-local controls. The engine verifies the desktop and each scan target.
 mod devices;
 pub(crate) mod editor_keys;
+mod folders;
 mod hosts;
 mod native;
 pub(crate) mod parameters;
@@ -19,6 +20,8 @@ use velto_protocol::plugins::{PluginCatalog, PluginModule, PluginSource};
 pub struct Manager {
     catalog: Arc<PluginCatalog>,
     requested_catalog: bool,
+    folders: folders::Folders,
+    pub(crate) saving_paths: bool,
     devices: devices::Devices,
     pub(crate) parameters: parameters::Editor,
     query: String,
@@ -61,9 +64,16 @@ impl Manager {
             self.devices.receive(reply);
             return;
         }
-        if !matches!(op, "list_plugins" | "discover_plugins" | "scan_plugin") {
+        if !matches!(
+            op,
+            "list_plugins" | "discover_plugins" | "scan_plugin" | "set_plugin_paths"
+        ) {
             return;
         }
+        if op == "set_plugin_paths" {
+            self.saving_paths = false;
+        }
+        self.folders.receive(op, reply);
         self.requested_catalog = true;
         if reply["ok"] == true {
             if let Ok(catalog) = serde_json::from_value::<PluginCatalog>(reply["result"].clone()) {
@@ -97,15 +107,18 @@ impl Manager {
 
     pub fn draw(&mut self, ui: &mut Ui, zh: bool) -> Option<Value> {
         let t = |s: &str| tr(zh, s);
-        let mut request = None;
-        let busy = self.catalog.busy;
+        let busy = self.catalog.busy || self.saving_paths;
+        let mut request = self.folders.draw(ui, busy, zh);
         ui.horizontal_wrapped(|ui| {
             ui.strong("VST2 + VST3 + CLAP  /  Windows x64");
             if ui
-                .add_enabled(!busy, Button::new(t("Discover plug-ins")))
+                .add_enabled(
+                    !busy && !self.folders.stale,
+                    Button::new(t("Discover plug-ins")),
+                )
                 .clicked()
             {
-                request = Some(json!({"op":"discover_plugins"}));
+                request = self.folders.discover();
             }
             if ui.button(t("Refresh list")).clicked() {
                 request = Some(json!({"op":"list_plugins"}));
@@ -115,7 +128,9 @@ impl Manager {
                 ui.label(t("Waiting for plug-in results"));
             }
         });
-        ui.weak(t("Discovery searches VST2, VST3, and CLAP paths. Folders specified at launch replace the defaults."));
+        if !self.folders.available() {
+            ui.weak(t("Discovery searches VST2, VST3, and CLAP paths. Folders specified at launch replace the defaults."));
+        }
         ui.weak(t("Connected clients can see results and file paths. Discovery only reads files. Scan runs the selected module in a separate process with your Windows privileges."));
         if let Some(error) = &self.catalog.error {
             ui.colored_label(ui.visuals().warn_fg_color, error);

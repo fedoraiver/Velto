@@ -186,6 +186,7 @@ impl eframe::App for Application {
             if let Some(cmd) = request {
                 let preparing = cmd["op"] == "prepare_media";
                 let collecting = cmd["op"] == "collect_project";
+                let saving_paths = cmd["op"] == "set_plugin_paths";
                 if let Err(e) = s.send_ui_command(&self.remote, cmd) {
                     s.resources.cancel_review();
                     s.fail(e);
@@ -193,6 +194,8 @@ impl eframe::App for Application {
                     s.preparation.busy = true;
                 } else if collecting {
                     s.collecting = true;
+                } else if saving_paths {
+                    s.settings.plugins.saving_paths = true;
                 }
             }
             s.poll_plugin_launches(&self.remote);
