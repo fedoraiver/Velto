@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 from instrument_parts_tests import check_history, read_project
-from isolated_session import session
+from isolated_session import package_fixture, session, working_source
 
 
 INSTANCE = "fl_multi"
@@ -30,16 +30,12 @@ ADDRESSES = [f"plugin:{INSTANCE}:vst2_7", "plugin:legacy_vst3:vst3_7", "plugin:l
 
 
 def make_project(root):
-    store = root / ".velto-resources"
-    store.mkdir()
     blobs = {}
 
     def stream(label):
         data = label.encode("utf-8")
         digest = hashlib.sha256(data).hexdigest()
-        blob = store / f"{digest}.blob"
-        blob.write_bytes(data)
-        blobs[blob] = data
+        blobs[f".velto-resources/{digest}.blob"] = data
         return f"sha256:{len(data)}:{digest}"
 
     tracks = [f'track {part["track"]} "{part["name"]}"\nend' for part in PARTS]
@@ -56,12 +52,11 @@ def make_project(root):
         "curve_source shape 2", "curve_point shape a 0 0 linear", "curve_point shape b 2 1 hold",
         "finish", "",
     ]
-    path = root / "FL Multi.velto"
     # Track declarations span several lines. Apply the fixture's line ending
     # once, across both the embedded lines and the outer declaration joins.
-    path.write_bytes("\n".join(source).replace("\n", "\r\n").encode("utf-8"))
-    assert b"\n" not in path.read_bytes().replace(b"\r\n", b"")
-    return path, blobs
+    data = "\n".join(source).replace("\n", "\r\n").encode("utf-8")
+    assert b"\n" not in data.replace(b"\r\n", b"")
+    return package_fixture(root / "FL Multi.veltopack", data, members=blobs), blobs
 
 
 def inspect_clients(cli, mcp):
@@ -137,11 +132,12 @@ def inspect_curves(cli, mcp):
 
 
 def verify(root):
-    path, blobs = make_project(root)
+    package, blobs = make_project(root)
+    path = working_source(package)
     empty_plugins = root / "empty-plugins"
     empty_plugins.mkdir()
     # An explicit empty root replaces default plug-in search folders.
-    with session(path, vst3_dirs=[empty_plugins]) as (_, cli, mcp):
+    with session(package, vst3_dirs=[empty_plugins]) as (_, cli, mcp):
         initial = read_project(path, cli)
         inspect_clients(cli, mcp)
         unplaced = inspect_devices(cli, mcp, placed=False, parts=[])
@@ -199,10 +195,11 @@ def verify(root):
         check_history(path, cli, mcp, [initial, placement, arranged])
         inspect_clients(cli, mcp)
         saved = path.read_bytes()
+        cli("save_package", revision=cli("source")["revision"])
         assert b"\r\n" in saved and b"\n" not in saved.replace(b"\r\n", b"")
         assert b"// offline state\r\n" in saved
 
-    with session(path, vst3_dirs=[empty_plugins]) as (_, cli, mcp):
+    with session(package, vst3_dirs=[empty_plugins]) as (_, cli, mcp):
         restored = read_project(path, mcp)
         assert path.read_bytes() == saved
         assert not restored["status"]["can_undo"] and not restored["status"]["can_redo"]
@@ -210,8 +207,8 @@ def verify(root):
         inspect_routing(cli, mcp)
         inspect_curves(cli, mcp)
         inspect_clients(cli, mcp)
-    for blob, data in blobs.items():
-        assert blob.read_bytes() == data, blob
+        for blob, data in blobs.items():
+            assert (path.parent / blob).read_bytes() == data, blob
     print("PASS: offline VST2 placement, all 16 outputs, CLI/MCP history, and VST3/CLAP compatibility")
 
 

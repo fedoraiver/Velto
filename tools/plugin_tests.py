@@ -6,7 +6,7 @@ import sys
 import tempfile
 import time
 
-from isolated_session import session
+from isolated_session import package_fixture, session, working_source
 
 
 SOURCE = (
@@ -29,12 +29,12 @@ def fixtures(folder):
 
 
 def verify(root):
-    project = root / "state.velto"
-    project.write_bytes(SOURCE)
+    package = package_fixture(root / "state.veltopack", SOURCE)
+    project = working_source(package)
     folders = {"vst3": root / "VST [one]", "clap": root / "CLAP [two]"}
     for folder in folders.values():
         fixtures(folder)
-    with session(project, vst3_dirs=[folders["vst3"]], clap_dirs=[folders["clap"]]) as (_, cli, mcp):
+    with session(package, vst3_dirs=[folders["vst3"]], clap_dirs=[folders["clap"]]) as (_, cli, mcp):
         initial = cli("get")["revision"]
         mcp("discover_plugins")
         deadline = time.monotonic() + 15
@@ -62,8 +62,9 @@ def verify(root):
         assert project.read_bytes() == SOURCE
         mcp("redo", revision=mcp("get")["revision"])
         assert project.read_bytes() == snapshot
+        cli("save_package", revision=cli("source")["revision"])
 
-    with session(project) as (_, cli, mcp):
+    with session(package) as (_, cli, mcp):
         device, = mcp("list_plugin_devices")["devices"]
         assert device["format"] == "clap" and device["class_id"] == CLASS_ID, device
         assert device["plugin_id"] == expected and not device["load_authorized"]

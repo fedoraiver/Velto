@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
 
-from isolated_session import session
+from isolated_session import package_fixture, session, working_source
 
 
 PROJECT = b"""velto 1 id keymap_test
@@ -79,11 +79,11 @@ def checked_session(project, actions=None):
         settings = project.parent / "prefs" / "settings.json"
         assert project.samefile(before["document"]["file"]) and not before["document"]["error"]
         assert settings.samefile(before["settings_file"]) and not before["settings_error"]
-        assert before["document"]["source"].encode() == project.read_bytes() == PROJECT
+        assert before["document"]["source"].encode() == working_source(project).read_bytes() == PROJECT
         yield cli, mcp, settings
         after = mcp("get")
         assert after["revision"] == before["revision"] and after["document"] == before["document"]
-        assert project.read_bytes() == PROJECT
+        assert working_source(project).read_bytes() == PROJECT
         for state in (before, after):
             assert not state["status"]["can_undo"] and not state["status"]["can_redo"]
 
@@ -162,8 +162,7 @@ def edit(cli, mcp, settings, first, second):
 
 
 def main(folder):
-    project = folder / "shortcuts.velto"
-    project.write_bytes(PROJECT)
+    project = package_fixture(folder / "shortcuts.veltopack", PROJECT)
     with checked_session(project, manifest(folder)) as (cli, mcp, settings):
         rows = install(cli, mcp, settings)
         changed = edit(cli, mcp, settings, *rows)

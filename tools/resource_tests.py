@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
 
-from isolated_session import session
+from isolated_session import package_fixture, package_members, session, working_source
 
 
 SOURCE = """velto 1 id fixture
@@ -11,7 +11,7 @@ title "Resource lifecycle"
 tempo 120
 meter 4/4
 bars 4
-media take "original.dat" 5
+media take "Media/original.wav" 5
 track keys "Keys"
 end
 finish
@@ -43,13 +43,14 @@ def snapshot(client, revision):
 
 
 def verify(folder):
-    project = folder / "original.velto"
-    original = folder / "original.dat"
+    package = package_fixture(folder / "original.veltopack", SOURCE.encode(),
+                              members={"Media/original.wav": b"embedded data"})
+    project = working_source(package)
+    original = folder / "original.wav"
     restored = folder / "restored"
     restored.mkdir()
-    project.write_bytes(SOURCE.encode())
     original.write_bytes(b"untouched external data")
-    with session(project) as (_, cli, mcp):
+    with session(package) as (_, cli, mcp):
         cli("set_settings", backups={"enabled": True, "interval_seconds": 1, "keep": 10})
         revision = cli("get")["revision"]
         created = SOURCE.replace("finish", PATTERN + "finish").replace(
@@ -76,11 +77,11 @@ def verify(folder):
         assert saved[True] != saved[False]
         for protected, backup in saved.items():
             mcp("recover_backup", id=backup, revision=revision,
-                path=f"restored/copy-{protected}.velto")
+                path=str(restored / f"copy-{protected}.veltopack"))
         assert cli("get")["revision"] == revision
 
     for protected in (True, False):
-        copy = restored / f"copy-{protected}.velto"
+        copy = restored / f"copy-{protected}.veltopack"
         with session(copy) as (_, cli, mcp):
             row = entry(mcp)
             assert row["protected"] == protected and row["unused"]
@@ -90,15 +91,15 @@ def verify(folder):
             revision = current["revision"]
             media = mcp("check_media", id="take", revision=revision)
             assert media["items"] == [{"id": "take", "state": "available"}]
-            before = copy.read_bytes()
+            before = working_source(copy).read_bytes()
             cli("reuse_resource", revision=revision, id=RESOURCE, track="keys", start=4)
             assert entry(mcp)["users"] == 1
             assert cli("reuse_resource", success=False, revision=revision, id=RESOURCE,
                        track="keys", start=8)["code"] == "conflict"
             mcp("undo", revision=cli("get")["revision"])
-            assert copy.read_bytes() == before and entry(cli)["unused"]
+            assert working_source(copy).read_bytes() == before and entry(cli)["unused"]
     assert original.read_bytes() == b"untouched external data"
-    assert project.read_bytes() == SOURCE.encode()
+    assert package_members(package)["project.velto"] == SOURCE.encode()
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 
-from isolated_session import session
+from isolated_session import package_fixture, session, working_source
 from plugin_tests import fixtures
 
 
@@ -65,22 +65,18 @@ def make_project(root):
                              "Category": "Audio Module Class"}]}
     (bundle / "Contents" / "moduleinfo.json").write_text(json.dumps(metadata), encoding="utf-8")
 
-    store = root / ".velto-resources"
-    store.mkdir()
     blobs = {}
     references = []
     for data in (b"offline component state", b"offline controller state"):
         digest = hashlib.sha256(data).hexdigest()
-        blob = store / f"{digest}.blob"
-        blob.write_bytes(data)
-        blobs[blob] = data
+        blobs[f".velto-resources/{digest}.blob"] = data
         references.append(f"sha256:{len(data)}:{digest}")
     declarations = (
         f"plugin_device {INSTANCE} keys synth vst3 {CLASS_ID} {fingerprint} on\n"
         f"plugin_state {INSTANCE} {PLUGIN_ID} 1 {' '.join(references)} // shared state\n"
     )
-    project = root / "parts.velto"
-    project.write_bytes((SOURCE + declarations + "finish\n").replace("\n", "\r\n").encode())
+    source = (SOURCE + declarations + "finish\n").replace("\n", "\r\n").encode()
+    project = package_fixture(root / "parts.veltopack", source, members=blobs)
     return project, bundle, fingerprint, blobs, declarations.replace("\n", "\r\n")
 
 
@@ -235,10 +231,11 @@ def check_history(path, cli, mcp, snapshots):
 
 
 def verify_example(root):
-    example = Path(__file__).resolve().parents[1] / "examples" / "fl-studio"
-    path = root / "layout.velto"
-    contents = (example / "FL-Studio.velto").read_bytes()
-    path.write_bytes(contents)
+    example = Path(__file__).resolve().parents[1] / "examples" / "FL-Studio"
+    path = root / "layout.veltopack"
+    contents = (example / "FL-Studio.veltopack").read_bytes()
+    with path.open("xb") as copy:
+        copy.write(contents)
     expected = json.loads((example / "parts.json").read_text(encoding="utf-8"))
     with session(path) as (_, cli, mcp):
         assert not cli("get")["document"]["error"]
@@ -256,8 +253,9 @@ def verify_example(root):
 
 
 def verify(root):
-    path, bundle, fingerprint, blobs, declarations = make_project(root)
-    with session(path, vst3_dirs=[bundle.parent]) as (_, cli, mcp):
+    package, bundle, fingerprint, blobs, declarations = make_project(root)
+    path = working_source(package)
+    with session(package, vst3_dirs=[bundle.parent]) as (_, cli, mcp):
         baseline = read_project(path, cli)
         discover(bundle, fingerprint, cli, mcp)
         assert read_project(path, mcp) == baseline
@@ -283,10 +281,11 @@ def verify(root):
         check_history(path, cli, mcp, snapshots)
         assert check_shared_device(cli, PARTS, fingerprint, "unauthorized") == device
         saved_source = path.read_bytes()
+        cli("save_package", revision=cli("source")["revision"])
     print("PASS: CLI and MCP preserve output 16 and reject output 17 without publishing edits")
     print("PASS: separate MIDI edits and the instrument mapping each undo and redo in one step")
 
-    with session(path) as (_, cli, mcp):
+    with session(package) as (_, cli, mcp):
         reopened = read_project(path, mcp)
         assert path.read_bytes() == saved_source
         assert not reopened["status"]["can_undo"] and not reopened["status"]["can_redo"]
@@ -310,7 +309,7 @@ def verify(root):
             for track in ("bass", "lead"):
                 assert note(current["project"], track) == note(project, track)
             for blob, content in blobs.items():
-                assert blob.read_bytes() == content, blob
+                assert (path.parent / blob).read_bytes() == content, blob
     print("PASS: reopening and detaching parts preserve offline state and independent routing")
 
 

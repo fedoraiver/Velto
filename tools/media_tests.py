@@ -9,7 +9,8 @@ import sys
 import tempfile
 import time
 
-from isolated_session import ROOT, run_case, session, test_programs
+from isolated_session import (ROOT, package_fixture, package_members, run_case, session,
+                              test_programs, working_source)
 
 
 EXAMPLES = ROOT / "examples" / "javascript"
@@ -82,15 +83,16 @@ def verify_capabilities(call, expected):
     assert needs == {CLIP: expected, "double:take": [], "lead:guide": None}, needs
 
 
-def verify_warp(project, port, cli, mcp, placeholder):
+def verify_warp(package, port, cli, mcp, placeholder):
+    project = working_source(package)
     before = project.read_bytes()
     plan, preview = example(port, "warp", cli, mcp)
     revision = plan["revision"]
     verify_capabilities(mcp, [])
-    # Echoing the project path cannot grant access to the inert fixture.
+    # A same-named external file cannot replace the exact package media path.
     denied = cli("prepare_media", id="voice", revision=revision, action="load",
-                 path=placeholder.name, success=False)
-    assert denied["code"] == "denied", denied
+                 path=str(package.parent / placeholder.name), success=False)
+    assert denied["code"] == "invalid", denied
     verify_capabilities(cli, [])
     assert mcp("describe_action", id="velto.edit_clip")["permissions"] == ["project.write"]
     assert mcp("execute_action", id="user.readonly", success=False)["code"] == "denied"
@@ -119,7 +121,7 @@ def verify_warp(project, port, cli, mcp, placeholder):
     assert cli("execute_action", id="user.align", revision=revision, success=False)["code"] == "conflict"
     document = mcp("get")["document"]
     assert document["project"] == preview["project"]
-    assert project.samefile(document["file"])
+    assert package.samefile(document["file"])
 
     # TypeScript verifies both directions and commits a reversed placement.
     subprocess.run(["node", "--experimental-strip-types", ROOT / "tools/velto-js/media.mts",
@@ -140,14 +142,18 @@ def verify_warp(project, port, cli, mcp, placeholder):
 
 
 def verify(directory, gui):
-    project = directory / "copy.velto"
-    original = (EXAMPLES / "Media.velto").read_bytes().replace(
-        b'"voice.mock" 12', b'"voice.wav" frames 576000 48000')
-    project.write_bytes(original)
-    placeholder = directory / "voice.wav"
-    placeholder.write_bytes(PLACEHOLDER)
-    with session(project, actions=install_actions(directory)) as (port, cli, mcp):
-        assert project.samefile(cli("get")["document"]["file"])
+    members = package_members(ROOT / "examples/Media.veltopack")
+    original = members.pop("project.velto").replace(
+        b'"Media/voice.wav" 12', b'"Media/voice.wav" frames 576000 48000')
+    assert b'"Media/voice.wav" frames 576000 48000' in original
+    members["Media/voice.wav"] = PLACEHOLDER
+    package = package_fixture(directory / "copy.veltopack", original, members=members)
+    project = working_source(package)
+    placeholder = project.parent / "Media/voice.wav"
+    external = directory / "voice.wav"
+    external.write_bytes(PLACEHOLDER)
+    with session(package, actions=install_actions(directory)) as (port, cli, mcp):
+        assert package.samefile(cli("get")["document"]["file"])
         for mode, commit, read in [("trim-fade", mcp, cli), ("split-gain", cli, mcp)]:
             plan, preview = example(port, mode, cli, mcp)
             assert project.read_bytes() == original
@@ -159,11 +165,11 @@ def verify(directory, gui):
             assert not read("undo", revision=saved["revision"])["status"]["can_undo"]
             assert project.read_bytes() == original
             print(f"PASS: {mode} example, CLI and MCP preview, commit and undo")
-        verify_warp(project, port, cli, mcp, placeholder)
+        verify_warp(package, port, cli, mcp, placeholder)
         assert placeholder.read_bytes() == PLACEHOLDER
         if gui:
             document = cli("get")["document"]
-            assert project.samefile(document["file"])
+            assert package.samefile(document["file"])
             revision = document["revision"]
             edits = [dict(op="edit_clip", track=track, clip=track + ":take", action="update",
                           fade_in_shape="equal_power", fade_in_seconds=0.125)
@@ -177,7 +183,8 @@ def verify(directory, gui):
             assert not cli("undo", revision=revision + 1)["status"]["can_undo"]
             assert project.read_bytes() == original
             print("PASS: egui Inspector preview, apply, MCP parity and CLI undo")
-    assert placeholder.read_bytes() == PLACEHOLDER
+    assert external.read_bytes() == PLACEHOLDER
+    assert package_members(package)["Media/voice.wav"] == PLACEHOLDER
 
 
 if __name__ == "__main__":

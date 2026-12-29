@@ -7,7 +7,8 @@ import sys
 import tempfile
 import time
 
-from isolated_session import run_case, session, test_programs
+from isolated_session import (package_fixture, package_members, run_case, session, test_programs,
+                              working_source)
 
 
 SOURCE = b"""velto 1
@@ -39,7 +40,7 @@ PROBE = b"""def run(ctx, mode):
             tx.edit("persist_project_id")
     elif mode == "new":
         assert "Script" in ctx.templates
-        ctx.actions.invoke("velto.new_from_template", id="Script", path="script.velto")
+        ctx.actions.invoke("velto.new_from_template", id="Script", path="script.veltopack")
     elif mode == "init":
         with ctx.transaction("Initialize") as tx:
             tx.set_track("keys", gain=-4)
@@ -87,8 +88,9 @@ def action(cli, name, error=None, mode=None, **fields):
         time.sleep(0.05)
 
 
-def verify_identity(original):
-    with session(original, actions="trusted.json") as (_, cli, mcp):
+def verify_identity(package):
+    original = working_source(package)
+    with session(package, actions="trusted.json") as (_, cli, mcp):
         document = cli("get")["document"]
         project = mcp("get_context", fields=["project"])["project"]
         key = project["id"]
@@ -114,8 +116,12 @@ def verify_identity(original):
             assert cli("get_context", fields=["project"])["project"] == dict(project, id_persisted=True)
             mcp("undo", revision=result["revision"])
             assert original.read_bytes() == SOURCE
-        cli("save_copy", path="copy.velto", revision=cli("source")["revision"])
-        copy = (original.parent / "copy.velto").read_bytes()
+        target = package.with_name("copy.veltopack")
+        fields = dict(path=str(target), revision=cli("source")["revision"], media_mode="copy")
+        plan = cli("pack_project", **fields)
+        assert not plan["created"] and not target.exists()
+        assert mcp("pack_project", preview_id=plan["preview_id"], **fields)["created"]
+        copy = package_members(target)["project.velto"]
         assert copy.startswith(b"velto 1 id ") and copy != expected
         assert copy.split(b"\r\n", 1)[1] == SOURCE.split(b"\r\n", 1)[1]
         assert original.read_bytes() == SOURCE
@@ -123,11 +129,10 @@ def verify_identity(original):
 
 
 def verify(directory):
-    original = directory / "original.velto"
-    original.write_bytes(SOURCE)
+    original = package_fixture(directory / "original.veltopack", SOURCE)
     trust(directory)
     verify_identity(original)
-    with session(original, actions="trusted.json") as (port, cli, mcp):
+    with session(original, actions="trusted.json") as (_, cli, mcp):
         initial = cli("get")
         revision = initial["revision"]
         assert cli("list_templates") == {"templates": []}
@@ -139,28 +144,38 @@ def verify(directory):
         assert template.read_bytes() == SOURCE
         (templates / "startup.py").write_text("raise RuntimeError()", encoding="utf-8")
         (templates / "trusted.json").write_text("{}", encoding="utf-8")
-        first = mcp("new_from_template", revision=revision, id="Band", path="first.velto")
-        first_id = cli("get")["document"]["project"]["id"]
-        first_bytes = SOURCE.replace(b"velto 1", b"velto 1 id " + first_id.encode(), 1)
-        second = cli("new_from_template", revision=first["revision"], id="Band", path="second.velto")
-        second_id = mcp("get_context", fields=["project"])["project"]["id"]
-        assert len({initial["document"]["project"]["id"], first_id, second_id}) == 3
-        assert second["revision"] == revision + 2 and not second["status"]["can_undo"]
-        edit = mcp("set_tempo", revision=second["revision"], tempo=142)
-        cli("save_template", revision=edit["revision"], id="Band", success=False)
-        cli("new_from_template", revision=edit["revision"], id="Band", path="first.velto", success=False)
-        assert mcp("get")["document"]["file"].endswith("second.velto")
-        assert cli("get_actions_status")["tasks"] == []
-        assert (directory / "second.velto").read_bytes() != SOURCE
-        assert (directory / "first.velto").read_bytes() == first_bytes
-        assert template.read_bytes() == original.read_bytes() == SOURCE
+        first = directory / "first.veltopack"
+        second = directory / "second.veltopack"
+        for call, destination in ((mcp, first), (cli, second)):
+            made = call("new_from_template", revision=revision, id="Band", path=str(destination))
+            assert made["created"] and made["revision"] == revision
+            assert Path(made["project"]).is_absolute() and destination.samefile(made["project"])
+            assert cli("get")["document"] == initial["document"]
+        first_bytes = package_members(first)["project.velto"]
+        first_id = first_bytes.splitlines()[0].split()[-1].decode()
+        assert first_bytes == SOURCE.replace(b"velto 1", b"velto 1 id " + first_id.encode(), 1)
+        assert template.read_bytes() == working_source(original).read_bytes() == SOURCE
 
-    with session(directory / "second.velto", actions="trusted.json") as (port, cli, mcp):
+    with session(second) as (_, cli, mcp):
+        state = cli("get")
+        second_id = state["document"]["project"]["id"]
+        assert len({initial["document"]["project"]["id"], first_id, second_id}) == 3
+        assert not state["status"]["can_undo"]
+        edit = mcp("set_tempo", revision=state["revision"], tempo=142)
+        cli("save_template", revision=edit["revision"], id="Band", success=False)
+        cli("new_from_template", revision=edit["revision"], id="Band", path=str(first), success=False)
+        assert second.samefile(mcp("get")["document"]["file"])
+        assert cli("get_actions_status")["tasks"] == []
+        cli("save_package", revision=edit["revision"])
+        assert package_members(first)["project.velto"] == first_bytes
+        assert template.read_bytes() == package_members(original)["project.velto"] == SOURCE
+
+    with session(second, actions="trusted.json") as (_, cli, mcp):
         project = mcp("get")["document"]["project"]
         assert project["tempo"] == 142 and project["id"] == second_id and project["id_persisted"]
         assert cli("list_templates") == {"templates": ["Band"]}
-        assert (directory / "first.velto").read_bytes() == first_bytes
-        assert template.read_bytes() == original.read_bytes() == SOURCE
+        assert package_members(first)["project.velto"] == first_bytes
+        assert template.read_bytes() == package_members(original)["project.velto"] == SOURCE
         print("CLI, MCP, two independent projects and restart passed")
 
         cancel = cli("execute_action", id="user.save", arguments={"mode": "cancel"})
@@ -171,24 +186,30 @@ def verify(directory):
         assert cli("list_templates") == {"templates": ["Band"]}
         action(cli, "save")
         action(cli, "new", "invalid", preview=True)
-        assert not (directory / "script.velto").exists()
+        instance = directory / "script.veltopack"
+        assert not instance.exists()
         action(cli, "new")
-        instance = directory / "script.velto"
-        snapshot = instance.read_bytes()
+        assert second.samefile(cli("get")["document"]["file"])
+        snapshot = package_members(instance)["project.velto"]
+
+    with session(instance, actions="trusted.json") as (port, cli, mcp):
         instance_id = cli("get")["document"]["project"]["id"]
         assert instance_id != second_id
-        assert snapshot == (directory / "second.velto").read_bytes().replace(second_id.encode(), instance_id.encode(), 1)
+        expected = package_members(second)["project.velto"].replace(second_id.encode(), instance_id.encode(), 1)
+        assert snapshot == expected
         action(cli, "init")
-        assert instance.read_bytes() != snapshot
+        assert working_source(instance).read_bytes() != snapshot
         cli("undo", revision=cli("source")["revision"])
-        assert instance.read_bytes() == snapshot
+        assert working_source(instance).read_bytes() == snapshot
         print("Trusted script permissions, separate initialization and undo passed")
         if "--gui" in sys.argv:
             run_case("velto-ui", "editor::live_tests::live_template_menu", "--ignored",
                      env={**os.environ, "VELTO_TEMPLATE_PORT": port})
-            menu_id = cli("get")["document"]["project"]["id"]
-            assert menu_id != instance_id
-            assert (directory / "menu.velto").read_bytes() == snapshot.replace(instance_id.encode(), menu_id.encode(), 1)
+            assert instance.samefile(cli("get")["document"]["file"])
+            menu = package_members(directory / "menu.veltopack")["project.velto"]
+            menu_id = menu.splitlines()[0].split()[-1]
+            assert menu_id != instance_id.encode()
+            assert menu == snapshot.replace(instance_id.encode(), menu_id, 1)
             print("Headless File menu passed")
 
 

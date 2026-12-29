@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
 
-from isolated_session import session
+from isolated_session import package_fixture, session, working_source
 from transaction_tests import verify_curve_routing
 
 
@@ -251,11 +251,11 @@ def midi_round_trip(path, cli, mcp, bound):
 
 
 def main(folder):
-    path = folder / "curves.velto"
-    path.write_bytes(PROJECT.encode())
-    with session(path, actions=manifest(folder)) as (_, cli, mcp):
+    package = package_fixture(folder / "curves.veltopack", PROJECT.encode())
+    path = working_source(package)
+    with session(package, actions=manifest(folder)) as (_, cli, mcp):
         state = cli("get")
-        assert path.samefile(state["document"]["file"]) and not state["document"]["error"], state
+        assert package.samefile(state["document"]["file"]) and not state["document"]["error"], state
         verify_curve_routing(path, cli, mcp)
         quantization(path, cli, mcp)
         print("PASS: shared SVG, independent X/Y grids, collisions and time conversion")
@@ -263,7 +263,8 @@ def main(folder):
         print("PASS: stroke, ranges, permission checks, linked axes and script undo")
         bound = bind_notes(path, cli, mcp)
         saved = path.read_bytes()
-    with session(path) as (_, cli, mcp):
+        cli("save_package", revision=cli("source")["revision"])
+    with session(package) as (_, cli, mcp):
         assert path.read_bytes() == saved
         midi_round_trip(path, cli, mcp, bound)
         print("PASS: chains, note occurrences, reopen, MIDI files and exact undo")

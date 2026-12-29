@@ -61,7 +61,7 @@ def prepare_manifest(directory):
     return manifest
 
 
-def verify_automation(path, cli, mcp, rpc, *, include_transport=True):
+def verify_automation(path, cli, mcp, rpc, *, actions_dir, include_transport=True):
     def poll(read, ready, timeout=10):
         deadline = time.monotonic() + timeout
         while True:
@@ -172,11 +172,11 @@ def verify_automation(path, cli, mcp, rpc, *, include_transport=True):
     # Revoke approval while a worker is running. Restore only the supplied
     # example for the later GUI checks and leave the repository untouched.
     sleeping = probe("sleep")
-    path.with_name("probe.py").write_bytes((PROBE + "\n# Changed after approval.\n").encode())
+    (actions_dir / "probe.py").write_bytes((PROBE + "\n# Changed after approval.\n").encode())
     revoked = poll(lambda: cli("list_actions"), lambda catalog: bool(catalog["error"]))
     assert not any(a["id"].startswith("user.") for a in revoked["actions"])
     assert "approval" in finish(sleeping, "failed")["error"].lower()
-    path.with_name("trusted.json").write_bytes((EXAMPLES / "trusted.json").read_bytes())
+    (actions_dir / "trusted.json").write_bytes((EXAMPLES / "trusted.json").read_bytes())
     poll(lambda: cli("list_actions"), lambda catalog: not catalog["error"])
     assert mcp("describe_action", id=EXAMPLE)["id"] == EXAMPLE
     assert path.read_bytes() == original

@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 
-from isolated_session import ROOT, session
+from isolated_session import ROOT, package_fixture, session, working_source
 
 
 PROJECT = b"""velto 1 id input_presets_test
@@ -29,10 +29,9 @@ UNREGISTERED_ACTION = "user.unregistered_input_preset"
 HISTORY = ("can_undo", "can_redo")
 
 
-def fixture(folder):
+def fixture(folder, source=PROJECT):
     folder.mkdir()
-    project = folder / "presets.velto"
-    project.write_bytes(PROJECT)
+    project = package_fixture(folder / "presets.veltopack", source)
     return project, folder / "prefs" / "settings.json"
 
 
@@ -49,22 +48,23 @@ def checked_session(project, settings, *, actions=None, seed_history=False):
             cli("undo", revision=second["revision"])
 
         before = cli("get")
-        source = project.read_bytes()
+        source = working_source(project).read_bytes()
         assert before["document"]["source"].encode("utf-8") == source
         assert all(before["status"][field] == seed_history for field in HISTORY), before["status"]
         yield cli, mcp
 
         after = mcp("get")
         assert after["revision"] == before["revision"] and after["document"] == before["document"], after
-        assert project.read_bytes() == source
+        assert working_source(project).read_bytes() == source
         assert all(after["status"][field] == seed_history for field in HISTORY), after["status"]
         if seed_history:
             undone = cli("undo", revision=after["revision"])
-            assert project.read_bytes() == PROJECT
+            assert working_source(project).read_bytes() == PROJECT
             redone = mcp("redo", revision=undone["revision"])
-            assert project.read_bytes() == source
+            assert working_source(project).read_bytes() == source
             mcp("redo", revision=redone["revision"])
             assert mcp("get")["document"]["project"]["tempo"] == 127
+            cli("save_package", revision=cli("source")["revision"])
 
 
 def read(cli, mcp, **query):
@@ -258,17 +258,16 @@ def check_mouse_defaults(folder, *, cleared):
 
 def check_roll_undo(folder):
     """Replay the two edit requests emitted by the FL Studio roll gesture tests."""
-    project, _ = fixture(folder)
-    project.write_bytes(PROJECT.replace(b'end\nfinish', b'    clip a 1:1 phrase\nend\n'
-                                        b'pattern phrase 1\n    note 1:1 60 0.5 96 id existing\nend\nfinish'))
-    initial = project.read_bytes()
+    initial = PROJECT.replace(b'end\nfinish', b'    clip a 1:1 phrase\nend\n'
+                                              b'pattern phrase 1\n    note 1:1 60 0.5 96 id existing\nend\nfinish')
+    project, _ = fixture(folder, initial)
     with session(project) as (_, cli, mcp):
         write(cli, "switch", id=FL, scope="both")
         revision = cli("get")["revision"]
         target = dict(track="keys", clip="a")
         add = cli("edit_note", revision=revision, action="add", start=2, midi=60,
                   length=0.5, velocity=100, **target)
-        added = project.read_bytes()
+        added = working_source(project).read_bytes()
         assert added != initial
         original, hit = cli("get")["document"]["project"]["tracks"][0]["clips"][0]["notes"]
         assert original["start"] == 0 and hit["start"] == 2
@@ -276,9 +275,9 @@ def check_roll_undo(folder):
         remaining = cli("get")["document"]["project"]["tracks"][0]["clips"][0]["notes"]
         assert remaining == [original], remaining
         undo = cli("undo", revision=remove["revision"])
-        assert project.read_bytes() == added
+        assert working_source(project).read_bytes() == added
         mcp("undo", revision=undo["revision"])
-        assert project.read_bytes() == initial
+        assert working_source(project).read_bytes() == initial
         assert not cli("get")["status"]["can_undo"]
 
 

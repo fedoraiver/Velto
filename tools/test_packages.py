@@ -344,8 +344,9 @@ class PackageTests(unittest.TestCase):
         relative = self.manifest.relative_to(self.cwd)
         review = command("inspect", relative)
         command("install", "notes", "1.0.0", relative, "--approve", review["sha256"], *GRANTS)
-        project = self.cwd / "test.velto"
-        shutil.copyfile(ROOT / "examples" / "Sketch.velto", project)
+        project = self.cwd / "test.veltopack"
+        with project.open("xb") as copy:
+            copy.write((ROOT / "assets/templates/Sketch.veltopack").read_bytes())
         original = project.read_bytes()
         settings = self.cwd / "settings.json"
         with socket.socket() as probe:

@@ -12,7 +12,8 @@ import time
 
 from automation_tests import prepare_manifest, verify_automation
 from event_tests import verify_events
-from isolated_session import BIN, EXE, run_case, session, test_programs
+from isolated_session import (BIN, EXE, package_fixture, package_members, run_case, session,
+                              test_programs, working_source)
 from transaction_tests import verify_curve_routing, verify_transactions
 
 
@@ -31,7 +32,9 @@ finish
 """
 
 
-def verify(path, server, args, bridge, options):
+def verify(package, server, args, bridge, options):
+    path = working_source(package)
+
     def cli(op, *, success=True, starting=False, **params):
         # Exercise defaults, an argv object, and JSON via stdin.
         stdin = json.dumps(params) if "source" in params else None
@@ -84,6 +87,7 @@ def verify(path, server, args, bridge, options):
         return msg["result"] if success else msg
 
     initial = wait_for(SOURCE)
+    assert package.samefile(initial["file"])
     assert initial["project"]["tempo"] == 110
     rpc("initialize", protocolVersion="2025-11-25", capabilities={},
         clientInfo={"name": "velto-test", "version": "1"})
@@ -93,7 +97,7 @@ def verify(path, server, args, bridge, options):
         return
     manifest = cli("describe")
     assert manifest["tools"] + manifest["extensions"] == rpc("tools/list")["tools"]
-    config = path.with_name("settings.json")
+    config = package.with_name("settings.json")
     assert json.loads(config.read_text("utf-8")) == {"language": "en"}
     assert cli("get_settings") == mcp("get_settings")
     assert not cli("get_settings")["settings_error"]
@@ -142,7 +146,7 @@ def verify(path, server, args, bridge, options):
         # This path deliberately excludes transport, audio scheduling and rendering.
         cli("select", track="keys", clip="a")
         verify_midi_controls(cli, mcp)
-        verify_automation(path, cli, mcp, rpc, include_transport=False)
+        verify_automation(path, cli, mcp, rpc, actions_dir=package.parent, include_transport=False)
         verify_transactions(path, cli, mcp)
         verify_curve_routing(path, cli, mcp)
         assert path.read_bytes() == SOURCE.encode()
@@ -235,7 +239,7 @@ def verify(path, server, args, bridge, options):
         extra = {"unexpected_arg": True}
         assert cli(op, success=False, **extra) == mcp(op, success=False, **extra)
     verify_events(path, cli, mcp, wait_for)
-    verify_automation(path, cli, mcp, rpc)
+    verify_automation(path, cli, mcp, rpc, actions_dir=package.parent)
     assert cli("source")["source"] == now["source"]
     if options.gui:
         # Render the actual egui views without a physical display, then click the controls.
@@ -244,17 +248,35 @@ def verify(path, server, args, bridge, options):
         assert mcp("status")["status"]["beat"] == 1.5
         assert cli("source")["source"] == now["source"]
         assert cli("get")["document"]["project"]["tempo"] == 110
-    # Run the graph and file workflows on an isolated project, without using a device.
+    verify_transactions(path, cli, mcp)
+    backup = package.with_name("backup.veltopack")
+    request = dict(path=str(backup), revision=cli("source")["revision"], media_mode="copy")
+    plan = cli("pack_project", **request)
+    assert not plan["created"] and not backup.exists()
+    made = mcp("pack_project", **request, preview_id=plan["preview_id"])
+    assert made["created"] and backup.samefile(made["project"])
+    copy = package_members(backup)["project.velto"]
+    copy_id = made["project_id"].encode()
+    assert copy == path.read_bytes().replace(b"velto 1", b"velto 1 id " + copy_id, 1)
+    mcp("pack_project", **request, success=False)
+    assert package_members(backup)["project.velto"] == copy
+    blank = SOURCE.replace("clip a ", "clip first ").replace("  note 1:1 60 1\n", "")
+    graph = package_fixture(package.with_name("graph.veltopack"), blank.encode())
+    with session(graph) as (_, graph_cli, graph_mcp):
+        verify_graph(graph.parent, graph_cli, graph_mcp)
+    with session(backup) as (_, reader, peer):
+        reopened = peer("get")["document"]
+        assert reopened["source"].encode() == copy
+        assert reopened["project"]["id"].encode() == copy_id
+        peer("set_settings", desktop={"grid": 0.5})
+        assert reader("get_settings")["settings"]["desktop"]["grid"] == 0.5
+    print(f"PASS: {len(manifest['tools'])} CLI/MCP tools, hot reload, recovery, edits, conflicts, history, transport")
+
+
+def verify_graph(directory, cli, mcp):
     def revision():
         return cli("source")["revision"]
 
-    verify_transactions(path, cli, mcp)
-    cli("save_copy", path="backup.velto", revision=revision())
-    copy = path.with_name("backup.velto").read_bytes()
-    copy_id = copy.splitlines()[0].split()[-1]
-    assert copy == path.read_bytes().replace(b"velto 1", b"velto 1 id " + copy_id, 1)
-    assert mcp("save_copy", path="backup.velto", revision=revision(), success=False)["code"] == "io"
-    mcp("new_project", path="empty.velto", revision=revision())
     empty = cli("get")["document"]
     assert not empty["error"] and not empty["project"]["tracks"][0]["clips"][0]["notes"]
     mcp("edit_track", revision=revision(), action="add", name="Bus")
@@ -271,7 +293,8 @@ def verify(path, server, args, bridge, options):
     assert keys["clips"][0]["notes"][0]["start"] == 0.25
     cli("set_transport", master_gain=-3, metronome=True, loop_start=1, loop_end=3)
     assert mcp("status")["status"]["loop_end"] == 3
-    cli("export_wav", path="mix.wav")
+    wav = directory / "mix.wav"
+    cli("export_wav", path=str(wav))
     until = time.monotonic() + 15
     while True:
         job = mcp("status")["status"]["export"]
@@ -281,20 +304,14 @@ def verify(path, server, args, bridge, options):
         assert time.monotonic() < until, job
         time.sleep(0.05)
     import wave
-    with wave.open(str(path.with_name("mix.wav")), "rb") as audio:
+    with wave.open(str(wav), "rb") as audio:
         assert audio.getnchannels() == 2 and audio.getframerate() == 48000
         assert any(audio.readframes(48000))
-    mcp("export_midi", path="notes.mid")
-    assert path.with_name("notes.mid").read_bytes().startswith(b"MThd")
-    cli("import_midi", revision=revision(), path="notes.mid")
+    midi = directory / "notes.mid"
+    mcp("export_midi", path=str(midi))
+    assert midi.read_bytes().startswith(b"MThd")
+    cli("import_midi", revision=revision(), path=str(midi))
     assert mcp("get")["document"]["project"]["tracks"][0]["clips"][0]["notes"]
-    cli("open_project", revision=revision(), path="backup.velto")
-    reopened = mcp("get")["document"]
-    assert reopened["source"].encode() == copy
-    assert reopened["project"]["id"].encode() == copy_id
-    mcp("set_settings", desktop={"grid": 0.5})
-    assert cli("get_settings")["settings"]["desktop"]["grid"] == 0.5
-    print(f"PASS: {len(manifest['tools'])} CLI/MCP tools, hot reload, recovery, edits, conflicts, history, transport")
 
 
 def verify_midi_controls(cli, mcp):
@@ -312,8 +329,7 @@ def verify_midi_controls(cli, mcp):
 def saved_desktops():
     """Reopen the same local preferences twice, without granting any extension access."""
     with tempfile.TemporaryDirectory() as temp:
-        project = Path(temp) / "bindings.velto"
-        project.write_bytes(SOURCE.encode())
+        project = package_fixture(Path(temp) / "bindings.veltopack", SOURCE.encode())
         custom = {
             "keys": [
                 {"key": "f10 f11", "command": "velto.mixer", "when": "notesSelected"},
@@ -334,7 +350,7 @@ def saved_desktops():
         with session(project) as (_, cli, _):
             empty = cli("get_settings")["settings"]["desktop"]
             assert empty == cleared
-        assert project.read_bytes() == SOURCE.encode()
+        assert package_members(project)["project.velto"] == SOURCE.encode()
         return json.dumps([saved, empty])
 
 
@@ -373,8 +389,7 @@ def main():
         probe.bind(("127.0.0.1", 0))
         port = ["--port", str(probe.getsockname()[1])]
     with tempfile.TemporaryDirectory() as temp:
-        path = Path(temp) / "test.velto"
-        path.write_bytes(SOURCE.encode())
+        path = package_fixture(Path(temp).resolve() / "test.veltopack", SOURCE.encode())
         args = [BIN / ("velto" + EXE), *port]
         actions = prepare_manifest(path.parent)
         with subprocess.Popen([BIN / ("velto-engine" + EXE), path, *port,

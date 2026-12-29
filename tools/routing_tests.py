@@ -3,7 +3,7 @@
 from pathlib import Path
 import tempfile
 
-from isolated_session import session
+from isolated_session import package_fixture, session, working_source
 
 
 SOURCE = """velto 1 id routing_acceptance
@@ -155,8 +155,9 @@ def check_secondary_routes(path, cli, mcp, cleared):
     check_placeholder(cli, mcp)
 
 
-def verify(path):
-    with session(path) as (_, cli, mcp):
+def verify(package):
+    path = working_source(package)
+    with session(package) as (_, cli, mcp):
         original = read_state(path, cli, mcp)
         check_outputs(original)
 
@@ -173,8 +174,9 @@ def verify(path):
         check_bus_inputs(read_graph(cli, mcp, connected["revision"], "bus"), ["low_kick", "soft_hats"])
         check_rejected_outputs(path, cli, mcp, connected, first["revision"])
         restored = check_history(path, cli, mcp, original, first, connected)
+        cli("save_package", revision=restored["revision"])
 
-    with session(path) as (_, cli, mcp):
+    with session(package) as (_, cli, mcp):
         reopened = read_state(path, cli, mcp)
         assert reopened["document"] == dict(restored["document"], revision=reopened["revision"])
         assert not reopened["status"]["can_undo"] and not reopened["status"]["can_redo"]
@@ -194,6 +196,6 @@ def verify(path):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="Velto routing ") as directory:
-        path = Path(directory).resolve() / "routing.velto"
-        path.write_bytes(SOURCE.replace("\n", "\r\n").encode("utf-8"))
+        path = Path(directory).resolve() / "routing.veltopack"
+        package_fixture(path, SOURCE.replace("\n", "\r\n").encode("utf-8"))
         verify(path)

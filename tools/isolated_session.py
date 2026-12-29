@@ -1,6 +1,7 @@
 """Start an isolated engine on a loopback port for command-line integration tests."""
 from contextlib import contextmanager
 from functools import cache
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,65 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def require_package(package):
+    if package.suffix.lower() != ".veltopack":
+        raise ValueError("Expected a .veltopack project")
+
+
+def working_source(package):
+    """Return the engine's private text path for file-watcher and edit assertions."""
+    require_package(package)
+    return package.with_name(package.name + ".workspace") / "files" / "project.velto"
+
+
+def package_fixture(path, source, *, members=None):
+    """Create a disposable copy-mode v1 package (engine/src/package.rs), exclusively."""
+    require_package(path)
+    files = {"project.velto": source}
+    if members:
+        if "project.velto" in members:
+            raise ValueError("Duplicate project source")
+        files.update(members)
+    ordered = sorted(files.items())
+    header = json.dumps({
+        "version": 1, "media_mode": "copy",
+        "files": [{"path": name, "bytes": len(data)} for name, data in ordered],
+    }, ensure_ascii=False, separators=(",", ":")).encode()
+    prefix = b"VELTOPK\0" + len(header).to_bytes(4, "little") + header
+    digest = sha256(prefix)
+    with path.open("xb") as output:
+        output.write(prefix)
+        for _, data in ordered:
+            output.write(data)
+            digest.update(sha256(data).digest())
+        output.write(digest.digest())
+    return path
+
+
+def package_members(path):
+    """Read small test archives in memory, without extracting untrusted paths."""
+    require_package(path)
+    data = path.read_bytes()
+    if data[:8] != b"VELTOPK\0":
+        raise ValueError("Expected a Velto package")
+    offset = 12 + int.from_bytes(data[8:12], "little")
+    header = json.loads(data[12:offset])
+    if header["version"] != 1 or header["media_mode"] != "copy":
+        raise ValueError("Expected a v1 copy-mode package")
+    digest = sha256(data[:offset])
+    files = {}
+    for item in header["files"]:
+        name, size = item["path"], item["bytes"]
+        if name in files or type(size) is not int or size < 0 or offset + size > len(data) - 32:
+            raise ValueError("Invalid package member")
+        files[name] = data[offset:offset + size]
+        digest.update(sha256(files[name]).digest())
+        offset += size
+    if data[offset:] != digest.digest() or "project.velto" not in files or list(files) != sorted(files):
+        raise ValueError("Invalid package contents or checksum")
+    return files
 
 
 def debug_directory():
@@ -68,6 +128,8 @@ def run_case(package, name, *args, env=None, programs=None):
 
 @contextmanager
 def session(path, *, actions=None, vst3_dirs=(), clap_dirs=(), vst2_dirs=(), media_dirs=()):
+    path = Path(path).absolute()
+    require_package(path)
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = str(probe.getsockname()[1])
@@ -112,6 +174,8 @@ def session(path, *, actions=None, vst3_dirs=(), clap_dirs=(), vst2_dirs=(), med
                     time.sleep(0.05)
             manifest = cli("describe")
             assert manifest["tools"] + manifest["extensions"] == rpc("tools/list")["tools"]
+            if not path.samefile(cli("get")["package"]["path"]):
+                raise RuntimeError("The isolated engine opened a different package")
             yield port, cli, mcp
         finally:
             server.kill()
