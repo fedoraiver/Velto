@@ -200,9 +200,6 @@ impl Session {
                     workspace
                         .check_freeze(&selection.media_path, spec.file_bytes())
                         .map_err(|e| ("conflict", e))?;
-                    self.media
-                        .check_capacity(frames as usize)
-                        .map_err(invalid)?;
                 } else if selection.freeze_track.is_some() {
                     return Err(invalid("Freezing a track requires an open package."));
                 }
@@ -280,6 +277,11 @@ impl Session {
         }
 
         if jobs[0].consolidation.is_some() {
+            if self.workspace.is_some() {
+                self.media
+                    .check_capacity(frames as usize)
+                    .map_err(invalid)?;
+            }
             self.preview_consolidation(&jobs[0])?;
         } else {
             let mut required = std::collections::BTreeSet::new();

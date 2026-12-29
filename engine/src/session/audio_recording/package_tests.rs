@@ -150,7 +150,7 @@ fn package_take_saves_prepares_and_retains_recording_version_across_reopen() {
         let saved = s.doc.source.clone();
         drop(s);
 
-        let mut s = open(&path);
+        let s = open(&path);
         assert_eq!(s.doc.source, saved);
         assert!(s.media.prepared(&id));
         assert_eq!(s.read_project_media(&member, None).unwrap().0, MARKER);
