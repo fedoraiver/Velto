@@ -6,7 +6,7 @@ English | [中文](fl-studio.zh.md)
 
 [FL-Studio.velto](../examples/fl-studio/FL-Studio.velto) is a text project with three empty arrangement tracks and one bypassed, unauthorized VST3 placeholder. Its synthetic class ID identifies the placeholder only. The example contains only project text and a [reusable part map](../examples/fl-studio/parts.json). Opening the project needs no third-party plug-ins and starts no plug-in host.
 
-After installing Velto's [prerequisites](../README.md), open a project copy with separate settings. Run from the repository root and choose another free port if needed.
+After installing Velto's [prerequisites](../README.md), open a project copy with separate settings. Run from the repository root and choose another free port if needed. The launcher starts Velto from `target/use`. To reuse a verified build, add `-UseExisting` to the last command.
 
 ```powershell
 $demo = Join-Path $env:TEMP "Velto-FL-$([guid]::NewGuid())"
@@ -39,7 +39,7 @@ Use `parts.json` as the arguments for `set_instrument_parts`. Add the current `r
 From the repository root, the following applies the map after replacement. Set `$port` to the port of your copy. If a write fails, check the reported error and fetch the current revision before retrying.
 
 ```powershell
-$velto = '.\target\debug\velto.exe'
+$velto = '.\target\use\velto.exe'
 $port = 47352
 $map = Get-Content -Raw -LiteralPath .\examples\fl-studio\parts.json | ConvertFrom-Json
 $map.instance = 'fl_synth'

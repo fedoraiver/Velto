@@ -12,17 +12,25 @@ Velto 是一个用 Rust 编写的 DAW 原型。一个 UTF-8 文本文件保存�
 
 安装包含 Cargo 且支持 Rust 2024 Edition 的近期稳定版 Rust 工具链。在 Windows 上，可按[快速上手](../README.zh.md)打开[示例工程](../examples/Sketch.velto)的副本。编辑会直接写回打开的文件。
 
-`.\tools\Start-Velto.ps1` 每次启动都会调用 Cargo 构建当前工作区。Cargo 会复用未变化的产物。脚本按 Cargo 返回的路径核对三个程序的构建 ID，构建失败或 ID 不一致时停止启动。如果其他进程锁定了程序，请先保存工作，再从原终端停止那个会话，或分别指定独立的 `CARGO_TARGET_DIR` 和 `CARGO_BUILD_BUILD_DIR` 目录。验证时在终端保留相同设置。下文手动命令以默认的 `target/debug` 为例。
+在 Windows PowerShell 5.1 或 PowerShell 7 中运行 `.\tools\Start-Velto.ps1`，脚本会调用 Cargo 增量构建当前工作区。程序默认输出到 `target/debug`，构建缓存另存于 `target/integration-build`。脚本按 Cargo 返回的路径核对引擎、GUI 和 CLI 的构建 ID、提交号和构建时间，确认一致后再复制。副本校验通过后，脚本将这套程序发布到 `target/use`，并从这里启动引擎。构建或校验失败时停止启动。
+
+要跳过构建，在原命令末尾加上 `-UseExisting`。脚本会核对 `target/use/velto-launch.json`、文件哈希和构建信息，无需 Cargo 或 VST3 SDK。启动参数以本次传入的值为准。若副本缺失或损坏，去掉 `-UseExisting` 后重试。若清单无效或目录中有清单以外的文件，先将该目录移到别处。
+
+- 若另一个启动脚本持有锁，等它准备好文件后再试。
+- 若会话占用 `target/use` 导致无法更新，可用 `-UseExisting` 复用现有副本，或保存工作并在原终端停止会话后再更新。换端口无法解除文件锁。
+- 若 Cargo 输出文件被锁定，先保存工作并停止占用文件的进程，或在 `target/use` 之外为 `CARGO_TARGET_DIR` 和 `CARGO_BUILD_BUILD_DIR` 分别指定独立目录。验证时保留这些设置。启动目录保持不变。
+
+保持启动终端打开。在第二个终端进入仓库根目录，CLI 和 MCP 都使用 `.\target\use\velto.exe`，端口与引擎一致。
 
 主窗口标题栏显示界面的提交号和 UTC 构建时间，引擎版本未知时会提示，版本不匹配时分别显示两端版本。单独用 `--build-info` 运行任一程序，可打印 `id`、`commit` 和 `built_at`，不会打开窗口或工程。用 `status`、`get` 或 `sync` 返回的 `result.build.id` 对照本机构建 ID。从压缩包解出的源码可能没有 Git 信息。
 
-在 Windows x64 上，重跑相同的启动命令可重新打开已关闭的界面。正在运行的引擎通过专用通道核对程序路径、Windows 登录会话、构建版本、当前工程、设置路径、动作清单和启动权限。已打开的匹配窗口会保留。无界面引擎、手动授予适配器权限的引擎、旧版本或无关服务无法复用。若核验失败，请先查看原终端再选择其他端口。避免同时在两个会话编辑同一文件。
+在 Windows x64 上，在第二个终端用原参数重跑启动命令可重新打开已关闭的界面。若第一个终端用了局部变量，请换成实际路径。正在运行的引擎通过专用通道核对程序路径、Windows 登录会话、构建版本、当前工程、设置路径、动作清单和启动权限。已打开的匹配窗口会保留，引擎仍由原终端控制。无界面引擎、手动授予适配器权限的引擎、旧版本或无关服务无法复用。若核验失败，请先查看原终端再选择其他端口。避免同时在两个会话编辑同一文件。
 
 启动脚本支持以下选项。用 `-Project` 指定已有的 `.velto` 文件，`-Port` 指定空闲端口，`-Settings` 指定 `.json` 设置文件路径。相对路径从运行命令时所在的目录解析。用 `-Vst3Dir` 和 `-ClapDir` 可将[插件查找](plugin-discovery.zh.md)限制在各格式指定的目录内。两者均可传入数组。只要指定其中一项，就会替换全部默认搜索目录。扫描插件工厂或启动宿主仍需单独授权。省略 `-Project` 会打开示例原件。关闭 GUI 后引擎仍可接受命令，在启动脚本的终端按 Ctrl+C 停止引擎。
 
 启动脚本向引擎传入 `--desktop`。引擎会启动同目录的配套 GUI，并为[原生编辑器快捷键](plugin-history.zh.md)建立专用管道。手动启动时，如需使用这些快捷键，请在下方引擎命令末尾加上 `--desktop`，跳过单独启动 GUI 的命令。单独启动的 GUI 仍可使用自身的快捷键。
 
-如需手动启动，请在仓库根目录执行以下命令。在第一个终端构建工作区，用独立的设置文件打开工程的临时副本。
+手动启动时，三个程序都从同一个 Cargo 输出目录运行，默认为 `target/debug`。在第一个终端进入仓库根目录，构建工作区，用独立的设置文件打开工程的临时副本。
 
 ```powershell
 cargo build --workspace --locked
@@ -39,10 +47,9 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination "$demo.velto"
 
 GUI 默认使用英文。打开 **Settings → General → Language**（中文界面为 **设置 → 常规 → 语言**）即可在简体中文和英文之间切换。共用同一份设置文件的窗口会同步切换语言。桌面界面的译文来自 [assets/locales](../assets/locales/) 中的资源文件。API 参数说明和引擎诊断使用英文。
 
-在第三个终端查看状态并移动播放头。`47351` 是默认端口，三个程序都可省略 `--port 47351`。同时打开其他工程时，给每个引擎分配不同端口，并让对应客户端连接相同端口。
+手动构建时，在第三个终端设置 `$velto = '.\target\debug\velto.exe'`。若用脚本启动，则在第二个终端设置 `$velto = '.\target\use\velto.exe'`。接着查看工程并移动播放头。`47351` 是默认端口，三个程序都可省略 `--port 47351`。同时打开其他工程时，给每个引擎分配不同端口，并让对应客户端连接相同端口。
 
 ```powershell
-$velto = '.\target\debug\velto.exe'
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 & $velto --help
 & $velto describe
@@ -806,13 +813,13 @@ if ($read.result.error) { throw $read.result.error }
 
 CLI 每次输出一行 JSON。成功时 `ok` 为 `true`，数据在 `result`。失败时 `ok` 为 `false`，包含 `code` 和 `error`。只有引擎会话返回的错误带 `revision`。参数错误（`cli`）、连接错误（`transport`）和请求解码错误（`bad_request`）都不带这个字段。CLI 失败时退出码非零。
 
-先启动引擎，再让支持 MCP stdio 的客户端运行 `velto --port 47351 mcp`。以下配置以 `D:\Velto` 为仓库根目录。若使用其他目录，请修改 `command`。请将 `args` 中的端口设为目标工程的端口。
+先启动引擎，再让支持 MCP stdio 的客户端运行 `velto --port 47351 mcp`。以下配置假定你在 `D:\Velto` 运行了 `Start-Velto.ps1`。请将 `command` 指向引擎同目录的 CLI（上文手动构建时为 `target/debug/velto.exe`），将 `args` 中的端口设为目标工程的端口。
 
 ```json
 {
   "mcpServers": {
     "velto": {
-      "command": "D:/Velto/target/debug/velto.exe",
+      "command": "D:/Velto/target/use/velto.exe",
       "args": ["--port", "47351", "mcp"]
     }
   }

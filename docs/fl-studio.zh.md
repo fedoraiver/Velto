@@ -6,7 +6,7 @@
 
 [FL-Studio.velto](../examples/fl-studio/FL-Studio.velto) 是一个文本工程，包含三条空白编排轨道和一个已旁通、未授权的 VST3 占位设备。它的虚构类 ID 只标识此占位设备。示例仅包含工程文本和[可复用的分轨映射](../examples/fl-studio/parts.json)。打开工程无需第三方插件，也不会启动插件宿主。
 
-安装 Velto 的[前置依赖](../README.zh.md)后，用独立设置打开工程副本。以下命令从仓库根目录运行，端口有冲突时可改用其他空闲端口。
+安装 Velto 的[前置依赖](../README.zh.md)后，用独立设置打开工程副本。以下命令从仓库根目录运行，端口有冲突时可改用其他空闲端口。脚本从 `target/use` 启动 Velto。要复用已校验的程序，在最后一条命令末尾加上 `-UseExisting`。
 
 ```powershell
 $demo = Join-Path $env:TEMP "Velto-FL-$([guid]::NewGuid())"
@@ -39,7 +39,7 @@ Steinberg 的 FAQ 说明了 VST3 SDK 的 MIT 条款，以及独立的旧版 VST2
 从仓库根目录执行以下命令，在替换设备后应用映射。将 `$port` 设为打开副本所用的端口。如写入失败，先检查报错并取得当前修订号，再重试。
 
 ```powershell
-$velto = '.\target\debug\velto.exe'
+$velto = '.\target\use\velto.exe'
 $port = 47352
 $map = Get-Content -Raw -LiteralPath .\examples\fl-studio\parts.json | ConvertFrom-Json
 $map.instance = 'fl_synth'

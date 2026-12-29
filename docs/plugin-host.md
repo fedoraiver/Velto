@@ -51,7 +51,11 @@ Use **Inspector → Sends and inserts** on the sending track. Each send has one 
 
 ## Build the optional bridge
 
-Use MSVC x64 and CMake 3.25 or newer. Run from the repository root with an unused build directory. The [CMake project](../engine/src/plugins/host/native/CMakeLists.txt) checks the SDK and four required submodule commits. Only the worker loads the DLL. Install it and the SDK license beside the matching engine. Ordinary Cargo builds require no SDK.
+Ordinary Cargo builds require no SDK. By default, `Start-Velto.ps1` checks for a matching `velto_vst3.dll` and `VST3-SDK-LICENSE.txt` beside the Cargo-built engine. It checks the x64 image and required exports without loading the DLL. Only the worker loads it. The launcher can reuse a valid pair without the SDK. If it needs to build the bridge, it looks for the SDK in `$env:VST3_SDK` or, if unset, `target/vst3sdk`.
+
+The launcher packages the pair with the matching programs and any supported local MSVC runtime DLLs in `target/use`. If it cannot prepare the bridge, it warns and publishes without the pair. CLAP remains available. `-UseExisting` verifies the existing package and skips bridge setup. To add or update the bridge, rerun the original command without that switch.
+
+To build from source, use MSVC x64 and CMake 3.25 or newer. From the repository root, run the first two commands to fetch the SDK and four required submodules. The [CMake project](../engine/src/plugins/host/native/CMakeLists.txt) checks their commits. The launcher can now build the bridge automatically. For a manual build, run the remaining commands with an unused build directory and install beside the matching engine in `target/debug`.
 
 ```powershell
 git clone --depth 1 --branch v3.8.1_build_84 https://github.com/steinbergmedia/vst3sdk.git target/vst3sdk

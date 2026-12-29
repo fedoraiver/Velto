@@ -10,7 +10,7 @@ UTF-8 编码的 `.velto` 文件保存编排和资源引用。**迁移工程时�
 
 ## 在 Windows 上试用
 
-首次构建需要近期稳定版 Rust 和 Cargo。编辑会直接写回打开的文件。在仓库根目录打开 PowerShell，运行以下命令，用 [Glass Tide](examples/Sketch.velto) 的临时副本和独立设置试用 Velto。
+首次构建需要近期稳定版 Rust 和 Cargo。编辑会直接写回打开的文件。在仓库根目录打开 Windows PowerShell 5.1 或 PowerShell 7，运行以下命令，用 [Glass Tide](examples/Sketch.velto) 的临时副本和独立设置试用 Velto。
 
 ```powershell
 $demo = Join-Path $env:TEMP "Velto-$([guid]::NewGuid())"
@@ -19,15 +19,19 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
 .\tools\Start-Velto.ps1 -Project "$demo\Sketch.velto" -Settings "$demo\settings.json"
 ```
 
-脚本会通过 Cargo 增量构建，核对引擎、界面与 CLI 的版本一致后打开工程。标题栏显示 Git 提交号和 UTC 构建时间。用文本编辑器打开这个副本，把 `tempo 108` 改为 `tempo 120`，保存后就能看到界面顶部的 BPM 更新。省略 `-Project` 会打开示例原件。
+脚本默认在 `target/debug` 增量构建工作区，核对引擎、界面和 CLI 的版本一致后，将它们发布到 `target/use`，再从这里启动 Velto。以后在原命令末尾加上 `-UseExisting` 就能校验并复用这套程序，无需 Cargo 或 VST3 SDK。
 
-在 Windows x64 上，关闭窗口后可重跑相同命令，在匹配的会话中重新打开界面。若默认端口 `47351` 上的会话不兼容或由其他程序占用，请改用空闲端口。例如，给启动脚本加上 `-Port 47352`，并在每个命令行操作名或 `mcp` 子命令前加上 `--port 47352`。关闭窗口后引擎仍会运行，回到启动终端按 Ctrl+C 可停止它。
+标题栏显示 Git 提交号和 UTC 构建时间。用文本编辑器打开工程的临时副本，把 `tempo 108` 改为 `tempo 120`，保存后就能看到界面顶部的 BPM 更新。省略 `-Project` 会打开示例原件。
 
-在另一个终端进入仓库根目录，试试用命令行把播放头移到第二小节。
+关闭窗口后引擎仍会运行。在 Windows x64 上，可在第二个终端将 `$demo` 换成原临时目录的实际路径，只重跑最后一条启动命令，在匹配的会话中重新打开界面。回到原终端按 Ctrl+C 可停止引擎。
+
+若默认端口 `47351` 上的会话不兼容或由其他程序占用，请改用空闲端口。例如，给启动脚本加上 `-Port 47352`，并在每个命令行操作名或 `mcp` 子命令前加上 `--port 47352`。
+
+在第二个 PowerShell 终端进入仓库根目录，用同一版本的 CLI 把播放头移到第二小节。
 
 ```powershell
-'{"beat":4}' | .\target\debug\velto.exe seek -
-.\target\debug\velto.exe status
+'{"beat":4}' | .\target\use\velto.exe seek -
+.\target\use\velto.exe status
 ```
 
 默认界面语言为英文。在 **Settings → General → Language** 切换简体中文。未指定 `-Settings` 时，语言偏好默认保存在本机的 `%APPDATA%\Velto\settings.json`。

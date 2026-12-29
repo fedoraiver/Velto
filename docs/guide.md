@@ -12,17 +12,25 @@ Velto is a digital audio workstation prototype written in Rust. A single UTF-8 `
 
 Install a recent stable Rust toolchain with Cargo and support for the 2024 edition. On Windows, follow the [quick start](../README.md) to launch a copy of the [example project](../examples/Sketch.velto). Edits write directly to the open file.
 
-`.\tools\Start-Velto.ps1` asks Cargo to build the current workspace on every launch. Cargo reuses unchanged artifacts. The launcher uses the three executable paths Cargo reports and checks their build IDs. A failed build or mismatched ID stops startup. If another process locks an executable, save your work and stop that session from its original terminal, or use separate `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` directories. Keep these settings in the terminal used for verification. The manual commands below assume the default `target/debug` directory.
+In Windows PowerShell 5.1 or PowerShell 7, `.\tools\Start-Velto.ps1` builds the current workspace incrementally with Cargo. The default output is `target/debug`, with a separate build cache in `target/integration-build`. The launcher checks that the engine, GUI and CLI reported by Cargo share a build ID, commit and timestamp. It verifies the copied files before publishing them to `target/use` and starts the engine there. A failed build or verification stops startup.
+
+To skip the build, add `-UseExisting` to your original command. The launcher checks `target/use/velto-launch.json`, file hashes and build information without Cargo or the VST3 SDK. It uses the launch arguments you supply each time. If the copy is missing or damaged, rerun without `-UseExisting`. If the manifest is invalid or the directory contains unexpected files, move the directory aside first.
+
+- If another launch holds the lock, wait for it to finish preparing the files and retry.
+- If a session blocks replacement of `target/use`, reuse that copy with `-UseExisting` or save your work and stop the session from its original terminal before updating. Changing ports cannot release a file lock.
+- If Cargo output is locked, stop the process holding it after saving, or set separate `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` paths outside `target/use`. Keep those settings for verification. The launch directory stays the same.
+
+Keep the launch terminal open. In a second terminal at the repository root, use `.\target\use\velto.exe` for both CLI and MCP on the engine's port.
 
 The main title shows the GUI commit and UTC build time, flags unknown engines and shows both versions on mismatch. Run any executable with `--build-info` alone to print its `id`, `commit` and `built_at` without opening a window or a project. Compare the ID with `result.build.id` from `status`, `get` or `sync`. Git metadata may be unavailable in an unpacked source tree.
 
-On Windows x64, repeat the same launch command to reopen a closed desktop. The running engine checks the executable path, Windows logon, build, current project, settings path, manifest and launch permissions through a private channel. A matching open window stays open. A headless engine, an engine with manual adapter grants, an older build or an unrelated service cannot be reused. If verification fails, check the original terminal before choosing another port. Avoid editing the same file in two sessions.
+On Windows x64, repeat the launch command with the original arguments in a second terminal to reopen a closed desktop. Use the actual paths if the first terminal used local variables. The running engine checks the executable path, Windows logon, build, current project, settings path, actions manifest and launch permissions through a private channel. A matching open window stays open. The original terminal still controls the engine. A headless engine, an engine with manual adapter grants, an older build or an unrelated service cannot be reused. If verification fails, check the original terminal before choosing another port. Avoid editing the same file in two sessions.
 
 The launcher accepts these options. Use `-Project` for an existing `.velto` file, `-Port` for a free port, and `-Settings` for a `.json` settings path. Relative paths resolve from the directory where you run the command. Use `-Vst3Dir` and `-ClapDir` to limit [plug-in discovery](plugin-discovery.md) to the listed folders for each format. Both accept arrays. Supplying either option replaces all default search folders. A factory scan or host launch still needs separate approval. Without `-Project`, the launcher opens the original example. The engine keeps running when you close the GUI. Press Ctrl+C in the launch terminal to stop it.
 
 The launcher passes `--desktop` to the engine. This starts the matching GUI beside the engine executable and gives it a private pipe for [native editor shortcuts](plugin-history.md). To use these shortcuts when starting manually, append `--desktop` to the engine command below and skip the separate GUI command. A separately started GUI retains its own shortcuts.
 
-To start the programs manually, run the following commands from the repository root. In the first terminal, build the workspace and open a temporary copy with its own settings.
+For a manual launch, run all three programs from the same Cargo output directory, normally `target/debug`. From the repository root in the first terminal, build the workspace and open a temporary copy with its own settings.
 
 ```powershell
 cargo build --workspace --locked
@@ -39,10 +47,9 @@ In a second terminal, start the GUI.
 
 The GUI defaults to English. Use **Settings → General → Language** to switch between English and Simplified Chinese. Windows that share a settings file follow the same preference. The desktop reads translations from the resources in [assets/locales](../assets/locales/). The API schema and engine diagnostics use English.
 
-In a third terminal, inspect the project and move the playhead. All three programs default to port `47351`, so you can omit `--port 47351`. For multiple projects, use a different port for each engine and connect each client to the port of its project.
+For the manual build, set `$velto = '.\target\debug\velto.exe'` in a third terminal. If you used the launcher, set `$velto = '.\target\use\velto.exe'` in the second terminal instead. Then inspect the project and move the playhead. All three programs default to port `47351`, so you can omit `--port 47351`. For multiple projects, use a different port for each engine and connect each client to the port of its project.
 
 ```powershell
-$velto = '.\target\debug\velto.exe'
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 & $velto --help
 & $velto describe
@@ -806,13 +813,13 @@ Use `set_settings` to change the desktop language. Commands accept the arguments
 
 The CLI prints one JSON response per command. Success sets `ok` to `true` and puts the data in `result`. Failure sets `ok` to `false` and includes `code` and `error`. Only errors from the engine session include `revision`. Argument (`cli`), connection (`transport`), and request decoding (`bad_request`) errors omit it. The CLI exits with a nonzero code on failure.
 
-Start the engine first. Then configure an MCP client to launch `velto --port 47351 mcp` over stdio. This example assumes the repository is in `D:\Velto`. Update `command` if you use another directory. Set the port in `args` to the one serving your project.
+Start the engine first. Then configure an MCP client to launch `velto --port 47351 mcp` over stdio. This example assumes you ran `Start-Velto.ps1` in `D:\Velto`. Set `command` to the CLI beside your engine (`target/debug/velto.exe` for the manual build above) and the port in `args` to the one serving your project.
 
 ```json
 {
   "mcpServers": {
     "velto": {
-      "command": "D:/Velto/target/debug/velto.exe",
+      "command": "D:/Velto/target/use/velto.exe",
       "args": ["--port", "47351", "mcp"]
     }
   }

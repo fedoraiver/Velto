@@ -51,7 +51,11 @@ Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinbe
 
 ## 构建可选桥接库
 
-使用 MSVC x64 和 CMake 3.25 或更高版本。在仓库根目录中执行以下命令，使用未占用的构建目录。[CMake 工程](../engine/src/plugins/host/native/CMakeLists.txt)会核对 SDK 和四个必需子模块的提交。只有工作进程会加载 DLL。将它和 SDK 许可证安装在匹配的引擎旁。常规 Cargo 构建无需 SDK。
+常规 Cargo 构建无需 SDK。`Start-Velto.ps1` 默认在 Cargo 构建的引擎旁查找配套的 `velto_vst3.dll` 和 `VST3-SDK-LICENSE.txt`。脚本会检查 DLL 的 x64 格式和必需的导出函数，只有工作进程会加载 DLL。两份文件通过检查后，即使没有 SDK 也能复用。需要构建桥接库时，脚本会到 `$env:VST3_SDK` 指定的目录查找 SDK，未设置时使用 `target/vst3sdk`。
+
+脚本将这两个文件、版本一致的程序和同目录中受支持的 MSVC 运行库 DLL 一起打包到 `target/use`。若无法准备桥接库，脚本会发出警告，发布时略过这两个文件。CLAP 仍可用。`-UseExisting` 会校验已发布的文件，跳过桥接库准备步骤。要添加或更新桥接库，请去掉这个选项后重跑原命令。
+
+从源码构建需要 MSVC x64 和 CMake 3.25 或更高版本。在仓库根目录运行前两条命令，获取 SDK 和四个必需的子模块。[CMake 工程](../engine/src/plugins/host/native/CMakeLists.txt)会核对它们的提交。此后启动脚本即可自动构建桥接库。若要手动构建，请使用未占用的构建目录执行余下命令，将桥接库和许可证安装到 `target/debug` 中匹配的引擎旁。
 
 ```powershell
 git clone --depth 1 --branch v3.8.1_build_84 https://github.com/steinbergmedia/vst3sdk.git target/vst3sdk

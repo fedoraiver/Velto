@@ -10,7 +10,7 @@ The UTF-8 `.velto` file holds the arrangement and references to resources. **Whe
 
 ## Try Velto on Windows
 
-Install a recent stable version of Rust and Cargo. Edits write directly to the open file. To try [Glass Tide](examples/Sketch.velto) with a temporary project copy and separate settings, open PowerShell at the repository root and run these commands.
+Install a recent stable version of Rust and Cargo for the first build. Edits write directly to the open file. To try [Glass Tide](examples/Sketch.velto) with a temporary project copy and separate settings, open Windows PowerShell 5.1 or PowerShell 7 at the repository root.
 
 ```powershell
 $demo = Join-Path $env:TEMP "Velto-$([guid]::NewGuid())"
@@ -19,15 +19,19 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
 .\tools\Start-Velto.ps1 -Project "$demo\Sketch.velto" -Settings "$demo\settings.json"
 ```
 
-The launcher runs an incremental Cargo build, verifies that the engine, GUI and CLI match, and opens the project. The title bar shows the Git commit and UTC build time. Open that copy in a text editor, change `tempo 108` to `tempo 120`, and save. The BPM at the top of the GUI updates automatically. Omitting `-Project` opens the original example.
+By default the launcher builds the workspace incrementally in `target/debug`, checks that the engine, GUI and CLI match, then publishes them to `target/use` and runs Velto from there. On later launches, add `-UseExisting` to the same command to verify and reuse that copy without Cargo or the VST3 SDK.
 
-On Windows x64, rerun the same command to reopen a closed window on a matching session. For an incompatible session or another service on the default port `47351`, choose a free port. For example, add `-Port 47352` to the launcher command and put `--port 47352` before each CLI operation or the `mcp` subcommand. The engine keeps running after the window closes. Press Ctrl+C in the launch terminal to stop it.
+The title bar shows the Git commit and UTC build time. Open the temporary project in a text editor, change `tempo 108` to `tempo 120`, and save. The BPM at the top of the GUI updates automatically. Omitting `-Project` opens the original example.
 
-In a second terminal, switch to the repository root and move the playhead to bar 2 from the command line.
+Closing the window leaves the engine running. On Windows x64, reopen a matching session from a second terminal by repeating just the launcher command with the original paths in place of `$demo`. Press Ctrl+C in the original terminal to stop the engine.
+
+For an incompatible session or another service on the default port `47351`, choose a free port. For example, add `-Port 47352` to the launcher command and put `--port 47352` before each CLI operation or the `mcp` subcommand.
+
+In a second PowerShell terminal at the repository root, use the matching CLI to move the playhead to bar 2.
 
 ```powershell
-'{"beat":4}' | .\target\debug\velto.exe seek -
-.\target\debug\velto.exe status
+'{"beat":4}' | .\target\use\velto.exe seek -
+.\target\use\velto.exe status
 ```
 
 The interface defaults to English. Choose **Settings → General → Language** to switch to Simplified Chinese. Without `-Settings`, Velto stores the preference in `%APPDATA%\Velto\settings.json` by default.
