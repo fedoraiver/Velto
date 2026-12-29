@@ -122,7 +122,6 @@ function Get-VeltoBridgeInputs {
     }
     [pscustomobject]@{
         Fingerprint = $hashes -join "`n"
-        Latest = ($files | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).LastWriteTimeUtc
     }
 }
 
@@ -208,7 +207,8 @@ function Install-VeltoBridge {
                 if ([IO.File]::Exists($receipt)) {
                     $current = [IO.File]::ReadAllText($receipt) -ceq $inputs.Fingerprint
                 } elseif ($hasSdk) {
-                    $current = $inputs.Latest -le [IO.File]::GetLastWriteTimeUtc($dll)
+                    # A newer timestamp cannot establish which checkout built this binary.
+                    $current = $false
                 }
                 if ($current -and $hasSdk) {
                     $current = [IO.File]::Exists($sdkLicense) -and

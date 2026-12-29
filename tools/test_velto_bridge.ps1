@@ -136,7 +136,10 @@ try {
     [IO.File]::WriteAllText($project, 'first')
     $null = [IO.Directory]::CreateDirectory($sdkRoot)
     [IO.File]::WriteAllText((Join-Path $sdkRoot 'LICENSE.txt'), 'first license')
-    [IO.File]::WriteAllBytes($installed, $original[0..0x40])
+    # The previous target may contain a newer image built from another checkout.
+    [IO.File]::WriteAllBytes($installed, $original)
+    [IO.File]::WriteAllText($notice, 'first license')
+    [IO.File]::SetLastWriteTimeUtc($installed, [DateTime]::UtcNow.AddDays(1))
     Test-BridgeResult $true
     $buildDir = Join-Path $repo 'target/velto-vst3'
     Assert-BridgeTest ($calls.Count -eq 3 -and $calls[0][1] -eq $sourceRoot -and
