@@ -25,6 +25,163 @@ fn preset() -> Value {
     ]})
 }
 
+fn combined() -> Value {
+    let mut p = preset();
+    p["mouse"] = json!([
+        {"id":"draw","command":"note.create_at_pointer","key":"Ctrl+double_left","when":"mouseTarget == empty_roll"},
+        {"id":"macro","command":"user.pick","key":"ctrl+left","when":"mouseTarget == empty_roll","args":{"x":3}}
+    ]);
+    p
+}
+
+#[test]
+fn independent_mouse_switch_lookup_edit_clone_and_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let initial = s.settings.describe();
+    let preview = call(&mut s, json!({"op":"get_keymaps","preset":combined()})).unwrap();
+    assert_eq!(preview["mouse_unavailable"], json!(["macro"]));
+    assert_eq!(
+        preview["mouse_preview"]["conflicts"][0]["reason"],
+        "last_row"
+    );
+    assert_eq!(s.settings.describe(), initial);
+    change(&mut s, json!({"action":"save","preset":combined()})).unwrap();
+    let state = change(
+        &mut s,
+        json!({"action":"switch","id":"mine","scope":"mouse"}),
+    )
+    .unwrap();
+    assert_eq!(state["active"], "velto");
+    assert_eq!(state["active_mouse"], "mine");
+    let view = call(
+        &mut s,
+        json!({"op":"get_keymaps","key":"CONTROL+Double_Left","command":"note.create_at_pointer"}),
+    )
+    .unwrap();
+    assert_eq!(view["mouse_preview"]["keys"].as_array().unwrap().len(), 1);
+    assert_eq!(view["mouse_preview"]["sources"]["draw"], "mine");
+    assert_eq!(view["preview"]["keys"], json!([]));
+    let keys = call(&mut s, json!({"op":"get_keymaps","key":"F9"})).unwrap();
+    assert_eq!(keys["mouse_preview"]["keys"], json!([]));
+    let mut rows = preview["mouse_preview"]["keys"].clone();
+    rows[1]["key"] = json!("shift+left");
+    change(&mut s, json!({"action":"replace_mouse","mouse":rows})).unwrap();
+    change(&mut s, json!({"action":"replace","keys":[]})).unwrap();
+    change(&mut s, json!({"action":"reset"})).unwrap();
+    change(
+        &mut s,
+        json!({"action":"clone","id":"velto","new_id":"pair","name":"Pair"}),
+    )
+    .unwrap();
+    let state = change(
+        &mut s,
+        json!({"action":"switch","id":"pair","scope":"keyboard"}),
+    )
+    .unwrap();
+    assert_eq!(state["active_mouse"], "mine");
+    let current = call(&mut s, json!({"op":"get_keymaps"})).unwrap();
+    assert_eq!(current["mouse_preview"]["sources"]["macro"], "user");
+    assert_eq!(current["preset"]["mouse"], rows);
+    change(&mut s, json!({"action":"replace_mouse","mouse":[]})).unwrap();
+    drop(s);
+    let mut s = session(&dir);
+    assert_eq!(s.settings.desktop().unwrap()["mouse_bindings"], json!([]));
+    let state = change(&mut s, json!({"action":"switch","id":"pair"})).unwrap();
+    assert_eq!(state["active_mouse"], "pair");
+    assert_eq!(s.settings.desktop().unwrap()["mouse_bindings"], rows);
+    change(&mut s, json!({"action":"switch","id":"mine"})).unwrap();
+    assert_eq!(s.settings.desktop().unwrap()["mouse_bindings"], json!([]));
+    change(
+        &mut s,
+        json!({"action":"reset","scope":"mouse","binding":"draw"}),
+    )
+    .unwrap();
+    assert_eq!(
+        s.settings.desktop().unwrap()["mouse_bindings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    change(&mut s, json!({"action":"reset","scope":"both"})).unwrap();
+    assert_eq!(
+        s.settings.desktop().unwrap()["mouse_bindings"],
+        preview["mouse_preview"]["keys"]
+    );
+    assert!(s.undo.is_empty() && s.redo.is_empty() && s.automation.jobs.is_empty());
+}
+
+#[test]
+fn legacy_mouse_settings_survive_keyboard_only_writes_and_restart() {
+    for legacy in [
+        json!({"gestures":{"double_click_draw":false}}),
+        json!({"mouse_bindings":[]}),
+        json!({"mouse_bindings":[{"key":"alt+left","command":"clip.open_piano"}]}),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(&dir);
+        call(&mut s, json!({"op":"set_settings","desktop":legacy})).unwrap();
+        let view = call(&mut s, json!({"op":"get_keymaps"})).unwrap();
+        let rows = &view["mouse_preview"]["keys"];
+        if let Some(old) = legacy.get("mouse_bindings") {
+            assert_eq!(
+                rows.as_array().unwrap().len(),
+                old.as_array().unwrap().len()
+            );
+            assert_eq!(rows[0]["key"], old[0]["key"]);
+        } else {
+            assert!(!rows.as_array().unwrap().is_empty());
+            assert!(rows.as_array().unwrap().iter().all(|b| !matches!(
+                b["command"].as_str(),
+                Some("clip.create_at_pointer" | "note.create_at_pointer")
+            )));
+        }
+        change(&mut s, json!({"action":"save","preset":preset()})).unwrap();
+        change(&mut s, json!({"action":"switch","id":"mine"})).unwrap();
+        let version = s.settings.version().unwrap().to_owned();
+        call(
+            &mut s,
+            json!({"op":"set_settings","settings_version":version,"desktop":{"keys":[]}}),
+        )
+        .unwrap();
+        drop(s);
+        let s = session(&dir);
+        assert_eq!(&s.settings.desktop().unwrap()["mouse_bindings"], rows);
+    }
+}
+
+#[test]
+fn private_mouse_bindings_require_mcp_visibility_on_save_and_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let mut action = s.automation.registry.remove("velto.get_settings").unwrap();
+    action.info["expose_to_mcp"] = json!(false);
+    s.automation.registry.insert("user.pick".into(), action);
+    let mut p = combined();
+    p["keys"] = json!([]);
+    let denied = |s: &mut Session, edit: Value| {
+        let before = s.settings.describe();
+        let request =
+            json!({"op":"set_keymap","settings_version":s.settings.version(),"change":edit});
+        assert_eq!(
+            s.run_command(serde_json::from_value(request).unwrap(), "mcp")
+                .unwrap_err()
+                .0,
+            "denied"
+        );
+        assert_eq!(s.settings.describe(), before);
+    };
+    denied(&mut s, json!({"action":"save","preset":p}));
+    denied(&mut s, json!({"action":"replace_mouse","mouse":p["mouse"]}));
+    change(&mut s, json!({"action":"save","preset":p})).unwrap();
+    denied(
+        &mut s,
+        json!({"action":"switch","id":"mine","scope":"mouse"}),
+    );
+    assert!(s.automation.jobs.is_empty());
+}
+
 #[test]
 fn preview_switch_query_and_restart_preserve_the_desktop() {
     let dir = tempfile::tempdir().unwrap();

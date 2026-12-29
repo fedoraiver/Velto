@@ -2,7 +2,11 @@
 use crate::model::devices::AudioSettings;
 use crate::{
     i18n::Lang,
-    model::BackupSettings,
+    model::{
+        BackupSettings,
+        keyboard::{actions::Keymap, presets::Presets},
+        mouse,
+    },
     reload::{self, Watcher},
 };
 use serde::{Deserialize, Serialize};
@@ -45,6 +49,8 @@ struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     keymap_snapshot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    mouse_snapshot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     audio: Option<AudioSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     backups: Option<BackupSettings>,
@@ -54,6 +60,45 @@ struct Settings {
 
 fn keymap_snapshot(keys: &Value) -> String {
     format!("{:x}", Sha256::digest(keys.to_string().as_bytes()))
+}
+
+// Match the desktop's migration before a first keyboard-only save.
+pub(crate) fn legacy_mouse(desktop: &Value) -> Option<Keymap> {
+    if desktop.get("mouse_bindings").is_some()
+        || desktop["keymaps"].get("active_mouse").is_some()
+        || desktop["gestures"]["double_click_draw"] != false
+    {
+        return None;
+    }
+    let mut rows = mouse::defaults();
+    rows.retain(|b| {
+        !matches!(
+            mouse::local(&b.command),
+            Some(mouse::Target::EmptyLane | mouse::Target::EmptyRoll)
+        )
+    });
+    Some(rows)
+}
+
+// Upgrade each materialized list independently. A missing snapshot indicates a
+// legacy list, whose exact order and removals take precedence over the defaults.
+pub(crate) fn capture_desktop_mouse(
+    maps: &mut Presets,
+    desktop: &Value,
+    snapshot: Option<&String>,
+) -> Result<(), String> {
+    if let Some(rows) = desktop.get("mouse_bindings") {
+        if rows.as_array().is_some_and(Vec::is_empty)
+            || snapshot.is_none_or(|s| *s != keymap_snapshot(rows))
+        {
+            let bindings = serde_json::from_value(rows.clone())
+                .map_err(|e| format!("Invalid mouse bindings: {e}"))?;
+            maps.capture_mouse(&bindings)?;
+        }
+    } else if let Some(rows) = legacy_mouse(desktop) {
+        maps.capture_mouse(&rows)?;
+    }
+    Ok(())
 }
 
 fn decode(text: &str) -> Result<Settings, String> {
@@ -68,9 +113,8 @@ fn decode(text: &str) -> Result<Settings, String> {
     if let Some(desktop) = settings.other.get_mut("desktop") {
         check_desktop(desktop)?;
         if let Some(value) = desktop.get("keymaps") {
-            let mut maps: crate::model::keyboard::presets::Presets =
-                serde_json::from_value(value.clone())
-                    .map_err(|e| format!("Invalid keymaps: {e}"))?;
+            let mut maps: Presets = serde_json::from_value(value.clone())
+                .map_err(|e| format!("Invalid keymaps: {e}"))?;
             maps.validate()?;
             // Re-evaluate unmodified defaults on upgrade. Explicitly empty
             // lists and external edits always take precedence over defaults.
@@ -81,10 +125,13 @@ fn decode(text: &str) -> Result<Settings, String> {
                 let rows = serde_json::from_value(keys.clone())
                     .map_err(|e| format!("Invalid desktop.keys: {e}"))?;
                 maps.capture(&rows)?;
-                desktop["keymaps"] = json!(maps);
             }
+            capture_desktop_mouse(&mut maps, desktop, settings.mouse_snapshot.as_ref())?;
+            desktop["keymaps"] = json!(maps);
             desktop["keys"] = json!(maps.current()?);
+            desktop["mouse_bindings"] = json!(maps.current_mouse()?);
             settings.keymap_snapshot = Some(keymap_snapshot(&desktop["keys"]));
+            settings.mouse_snapshot = Some(keymap_snapshot(&desktop["mouse_bindings"]));
         }
     }
     Ok(settings)
@@ -332,6 +379,9 @@ impl SettingsStore {
             settings.keymap_snapshot = desktop
                 .get("keymaps")
                 .map(|_| keymap_snapshot(&desktop["keys"]));
+            settings.mouse_snapshot = desktop
+                .get("keymaps")
+                .map(|_| keymap_snapshot(&desktop["mouse_bindings"]));
             settings.other.insert("desktop".into(), desktop);
         }
         if let Some(paths) = paths {

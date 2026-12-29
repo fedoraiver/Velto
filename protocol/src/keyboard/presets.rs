@@ -1,6 +1,6 @@
-//! Portable base keymaps. Named layers, gestures and trust belong to the desktop.
-//! Definitions are immutable while editing. Each installation stores its changes
-//! by binding ID and keeps desktop.keys as the ordered input to dispatch.
+//! Portable keyboard and mouse presets. Named layers and trust belong to the desktop.
+//! Each installation stores its edits by binding ID and materializes both lists
+//! for dispatch, independently of the selected preset for the other input.
 use super::{
     actions::{Binding, Keymap, Trigger},
     check_binding, identify, normalize,
@@ -25,6 +25,7 @@ const BUNDLED: &[&str] = &[
     include_str!("../../../assets/keymaps/bitwig.json"),
 ];
 
+mod gestures;
 #[cfg(test)]
 mod tests;
 
@@ -57,9 +58,30 @@ pub struct Preset {
     /// Only needed when the user changed precedence by reordering rows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub order: Vec<String>,
+    /// Missing inherits the base. An empty array explicitly clears it.
+    #[serde(
+        default,
+        deserialize_with = "read_mouse",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mouse: Option<Keymap>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mouse_removed: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mouse_clear: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mouse_order: Vec<String>,
 }
 
 fn read_keys<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Keymap, D::Error> {
+    read_rows(d, "keys")
+}
+
+fn read_mouse<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Keymap>, D::Error> {
+    read_rows(d, "mouse").map(Some)
+}
+
+fn read_rows<'de, D: serde::Deserializer<'de>>(d: D, field: &str) -> Result<Keymap, D::Error> {
     use serde::de::Error;
     Vec::<serde_json::Value>::deserialize(d)?
         .into_iter()
@@ -67,7 +89,7 @@ fn read_keys<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Keymap, D::Error>
         .map(|(i, row)| {
             let id = row["id"].as_str().unwrap_or("?");
             serde_json::from_value(row.clone())
-                .map_err(|e| D::Error::custom(format!("keys[{i}] ({id}): {e}")))
+                .map_err(|e| D::Error::custom(format!("{field}[{i}] ({id}): {e}")))
         })
         .collect()
 }
@@ -79,10 +101,20 @@ fn check_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn check_rows(keys: &Keymap, removed: &[String], order: &[String]) -> Result<(), String> {
+fn check_rows(keys: &[Binding], removed: &[String], order: &[String]) -> Result<(), String> {
+    validate_rows("keys", keys, removed, order, check_binding)
+}
+
+fn validate_rows(
+    field: &str,
+    keys: &[Binding],
+    removed: &[String],
+    order: &[String],
+    check: fn(&Binding) -> Result<(), String>,
+) -> Result<(), String> {
     let mut ids = HashSet::new();
     for (i, b) in keys.iter().enumerate() {
-        let location = || format!("keys[{i}] ({})", b.id);
+        let location = || format!("{field}[{i}] ({})", b.id);
         check_id(&b.id).map_err(|e| format!("{}: {e}", location()))?;
         if !ids.insert(&b.id) {
             return Err(format!("{}: duplicate binding ID", location()));
@@ -90,7 +122,7 @@ fn check_rows(keys: &Keymap, removed: &[String], order: &[String]) -> Result<(),
         if b.command.trim().is_empty() {
             return Err(format!("{}: missing command", location()));
         }
-        check_binding(b).map_err(|e| format!("{} (when {:?}): {e}", location(), b.when))?;
+        check(b).map_err(|e| format!("{} (when {:?}): {e}", location(), b.when))?;
     }
     for id in removed {
         check_id(id)?;
@@ -122,6 +154,10 @@ impl Preset {
             removed: vec![],
             clear: false,
             order: vec![],
+            mouse: None,
+            mouse_removed: vec![],
+            mouse_clear: false,
+            mouse_order: vec![],
         }
     }
 
@@ -140,6 +176,13 @@ impl Preset {
             }
         }
         check_rows(&self.keys, &self.removed, &self.order)
+            .and_then(|()| {
+                gestures::check_rows(
+                    self.mouse.as_deref().unwrap_or_default(),
+                    &self.mouse_removed,
+                    &self.mouse_order,
+                )
+            })
             .map_err(|e| format!("Preset '{}': {e}", self.id))
     }
 
@@ -161,6 +204,7 @@ pub fn builtins() -> &'static [Preset] {
     static ALL: LazyLock<Vec<Preset>> = LazyLock::new(|| {
         let mut factory = Preset::new(FACTORY_ID, "Velto");
         factory.keys = super::keys();
+        factory.mouse = Some(crate::mouse::defaults());
         let data = serde_json::to_string(&factory).unwrap();
         std::iter::once(data.as_str())
             .chain(BUNDLED.iter().copied())
@@ -183,8 +227,10 @@ struct Changes {
 #[serde(default, deny_unknown_fields)]
 pub struct Presets {
     pub active: String,
+    active_mouse: String,
     pub custom: Vec<Preset>,
     edits: BTreeMap<String, Changes>,
+    mouse_edits: BTreeMap<String, Changes>,
     // Switches, performance and extension bindings from the previous map.
     // Keep them separate from the destination's own overrides.
     retained: Keymap,
@@ -195,8 +241,10 @@ impl Default for Presets {
     fn default() -> Self {
         Self {
             active: FACTORY_ID.into(),
+            active_mouse: FACTORY_ID.into(),
             custom: vec![],
             edits: BTreeMap::new(),
+            mouse_edits: BTreeMap::new(),
             retained: vec![],
             keep_switches: false,
         }
@@ -265,6 +313,45 @@ impl Changes {
     }
 }
 
+fn record(edits: &mut BTreeMap<String, Changes>, id: &str, before: &Keymap, current: &Keymap) {
+    let prior = edits.get(id);
+    let clear = current.is_empty() || prior.is_some_and(|d| d.clear);
+    let mut diff = Changes::between(before, current, clear);
+    if !clear && let Some(prior) = prior {
+        // Keep removals across versions where the upstream row disappeared.
+        for row in &prior.removed {
+            if !diff.removed.contains(row) && !current.iter().any(|b| &b.id == row) {
+                diff.removed.push(row.clone());
+            }
+        }
+    }
+    if diff == Changes::default() {
+        edits.remove(id);
+    } else {
+        edits.insert(id.to_owned(), diff);
+    }
+}
+
+fn reset_row(keys: &mut Keymap, defaults: &Keymap, id: &str) -> Result<(), String> {
+    let original = defaults.iter().position(|b| b.id == id);
+    let existing = keys.iter().position(|b| b.id == id);
+    if original.is_none() && existing.is_none() {
+        return Err(format!("Unknown binding '{id}'"));
+    }
+    if let Some(i) = existing {
+        keys.remove(i);
+    }
+    if let Some(i) = original {
+        let after: HashSet<_> = defaults[i + 1..].iter().map(|b| &b.id).collect();
+        let pos = keys
+            .iter()
+            .position(|b| after.contains(&b.id))
+            .unwrap_or(keys.len());
+        keys.insert(pos, defaults[i].clone());
+    }
+    Ok(())
+}
+
 impl Preview {
     /// Recompute the comparison when a preview also edits the active definition.
     pub fn compare(&mut self, current: &Keymap) {
@@ -288,7 +375,7 @@ impl Preview {
     fn apply(
         &mut self,
         source: &str,
-        keys: &Keymap,
+        keys: &[Binding],
         removed: &[String],
         clear: bool,
         order: &[String],
@@ -428,6 +515,7 @@ impl Presets {
             self.chain(&p.id)?;
         }
         self.chain(&self.active)?;
+        self.validate_mouse()?;
         for (id, edit) in &self.edits {
             self.definition(id)?;
             check_rows(&edit.keys, &edit.removed, &edit.order)?;
@@ -494,22 +582,7 @@ impl Presets {
             return Ok(());
         }
         let before = self.effective(&self.active, false)?.keys;
-        let prior = self.edits.get(&self.active);
-        let clear = current.is_empty() || prior.is_some_and(|d| d.clear);
-        let mut diff = Changes::between(&before, &current, clear);
-        if !clear && let Some(prior) = prior {
-            // Keep removals across versions where the upstream row disappeared.
-            for id in &prior.removed {
-                if !diff.removed.contains(id) && !current.iter().any(|b| &b.id == id) {
-                    diff.removed.push(id.clone());
-                }
-            }
-        }
-        if diff == Changes::default() {
-            self.edits.remove(&self.active);
-        } else {
-            self.edits.insert(self.active.clone(), diff);
-        }
+        record(&mut self.edits, &self.active, &before, &current);
         Ok(())
     }
 
@@ -564,22 +637,7 @@ impl Presets {
         if let Some(id) = binding {
             let mut keys = self.current()?;
             let defaults = self.effective(&self.active, false)?.keys;
-            let original = defaults.iter().position(|b| b.id == id);
-            let existing = keys.iter().position(|b| b.id == id);
-            if original.is_none() && existing.is_none() {
-                return Err(format!("Unknown binding '{id}'"));
-            }
-            if let Some(i) = existing {
-                keys.remove(i);
-            }
-            if let Some(i) = original {
-                let after: HashSet<_> = defaults[i + 1..].iter().map(|b| &b.id).collect();
-                let pos = keys
-                    .iter()
-                    .position(|b| after.contains(&b.id))
-                    .unwrap_or(keys.len());
-                keys.insert(pos, defaults[i].clone());
-            }
+            reset_row(&mut keys, &defaults, id)?;
             self.capture(&keys)?;
         } else {
             self.edits.remove(&self.active);
@@ -588,11 +646,18 @@ impl Presets {
     }
 
     /// Replace a user definition without overwriting its local edits or descendants.
-    pub fn save(&mut self, preset: Preset) -> Result<(), String> {
+    pub fn save(&mut self, mut preset: Preset) -> Result<(), String> {
         let mut next = self.clone();
         if let Some(old) = next.custom.iter_mut().find(|p| p.id == preset.id) {
             if preset.version < old.version {
                 return Err(format!("Cannot downgrade keymap '{}'", preset.id));
+            }
+            // Older clients write only the keyboard portion of a definition.
+            if !preset.defines_mouse() {
+                preset.mouse = old.mouse.take();
+                preset.mouse_removed = std::mem::take(&mut old.mouse_removed);
+                preset.mouse_order = std::mem::take(&mut old.mouse_order);
+                preset.mouse_clear = old.mouse_clear;
             }
             *old = preset;
         } else {
@@ -619,7 +684,7 @@ impl Presets {
         if self.definition(new_id).is_ok() {
             return Err(format!("Duplicate keymap ID '{new_id}'"));
         }
-        let mut p = self.export(id, true)?;
+        let mut p = self.export_named(id, true)?;
         if inherit {
             let base = self.definition(id)?;
             p.base = Some(base.as_base());
@@ -627,7 +692,9 @@ impl Presets {
             let diff = Changes::between(&self.original(id)?.keys, &self.own_keys(id)?, clear);
             diff.write(&mut p);
             self.preserve_precedence(id, &mut p)?;
+            self.export_mouse(id, &mut p)?;
         }
+        self.include_active_mouse(id, &mut p)?;
         p.id = new_id.into();
         p.name = name.into();
         p.version = 1;
@@ -652,6 +719,13 @@ impl Presets {
     }
 
     pub fn export(&self, id: &str, flatten: bool) -> Result<Preset, String> {
+        let mut p = self.export_named(id, flatten)?;
+        self.include_active_mouse(id, &mut p)?;
+        Ok(p)
+    }
+
+    /// Export both sides of a named definition, even when only one is active.
+    pub fn export_named(&self, id: &str, flatten: bool) -> Result<Preset, String> {
         let mut p = self.definition(id)?.clone();
         let keys = if flatten {
             self.effective(id, true)?.keys
@@ -680,6 +754,7 @@ impl Presets {
             p.removed.clear();
             p.order.clear();
         }
+        self.export_mouse(id, &mut p)?;
         Ok(p)
     }
 }

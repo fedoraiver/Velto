@@ -477,11 +477,11 @@ pub enum Command {
     #[schemars(description = "Get the current app settings.")]
     GetSettings {},
     #[schemars(
-        description = "List keyboard presets and preview effective bindings, sources, unavailable commands and conflicts. Filter by binding ID, normalized key or command. Supply a preset to validate without saving. Returns the settings_version for writes."
+        description = "List keyboard and mouse presets. Preview both active lists or a named or supplied preset, including sources, conflicts and unavailable commands. Filter by binding ID, key, gesture or command. Returns settings_version for writes."
     )]
     GetKeymaps(KeymapQuery),
     #[schemars(
-        description = "Save, clone, rename, edit, switch or reset a local keyboard preset at settings_version. Requires keyboard.write for scripts. Changes neither the project nor its undo history and never invokes a binding."
+        description = "Save, clone, rename, edit, switch or reset local keyboard and mouse presets at settings_version. Returns active, active_mouse and settings_version. Requires keyboard.write for scripts. Leaves project history and script permissions unchanged."
     )]
     SetKeymap(KeymapWrite),
     #[schemars(
@@ -1120,6 +1120,9 @@ pub struct KeymapQuery {
     pub flatten: Option<bool>,
     pub binding: Option<String>,
     pub command: Option<String>,
+    #[schemars(
+        description = "A keyboard shortcut, full chord or mouse gesture. Filters each list independently."
+    )]
     pub key: Option<String>,
 }
 
@@ -1128,6 +1131,14 @@ pub struct KeymapQuery {
 pub struct KeymapWrite {
     pub settings_version: String,
     pub change: KeymapChange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KeymapScope {
+    Both,
+    Keyboard,
+    Mouse,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1149,8 +1160,12 @@ pub enum KeymapChange {
         id: String,
         name: String,
     },
+    #[schemars(
+        description = "Switch both inputs by default. A keyboard-only preset without a mouse base leaves mouse bindings unchanged."
+    )]
     Switch {
         id: String,
+        scope: Option<KeymapScope>,
         keep_switches: Option<bool>,
     },
     #[schemars(
@@ -1160,10 +1175,17 @@ pub enum KeymapChange {
         keys: Vec<Value>,
     },
     #[schemars(
-        description = "Revert one local binding override or omit binding to revert all edits to the active preset."
+        description = "Replace the active mouse bindings by ID. An empty array explicitly clears gestures across restarts."
+    )]
+    ReplaceMouse {
+        mouse: Vec<Value>,
+    },
+    #[schemars(
+        description = "Revert one binding ID or all edits for the selected inputs. Defaults to keyboard."
     )]
     Reset {
         binding: Option<String>,
+        scope: Option<KeymapScope>,
     },
 }
 

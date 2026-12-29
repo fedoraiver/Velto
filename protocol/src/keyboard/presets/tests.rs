@@ -164,3 +164,126 @@ fn diagnostics_identify_invalid_rows_and_cycles_roll_back() {
     assert!(s.rename(FACTORY_ID, "User").is_err());
     assert_eq!(s, before);
 }
+
+fn combined() -> Preset {
+    let mut p = example();
+    p.mouse = Some(crate::mouse::defaults());
+    p
+}
+
+#[test]
+fn keyboard_only_inherited_and_explicitly_empty_mouse_definitions_are_distinct() {
+    let mut maps: Presets = serde_json::from_value(json!({"active":"velto","edits":{}})).unwrap();
+    let mut custom = maps.current_mouse().unwrap();
+    custom[0].key = "alt+left".into();
+    maps.capture_mouse(&custom).unwrap();
+    maps.save(example()).unwrap();
+    maps.switch("fl_fixture", false).unwrap();
+    assert_eq!(maps.switch_mouse("fl_fixture").unwrap(), custom);
+    assert_eq!(maps.active_mouse(), FACTORY_ID);
+    assert_eq!(
+        maps.preview_mouse("fl_fixture").unwrap().sources[&custom[0].id],
+        "user"
+    );
+    maps.clone_as("fl_fixture", "mixed", "Mixed", true).unwrap();
+    let mut inherited = Preset::new("derived", "Derived");
+    inherited.base = Some(maps.definition(FACTORY_ID).unwrap().as_base());
+    maps.save(inherited.clone()).unwrap();
+    assert_eq!(
+        maps.switch_mouse("derived").unwrap(),
+        crate::mouse::defaults()
+    );
+    assert_eq!(maps.active, "fl_fixture");
+    inherited.mouse = Some(vec![]);
+    maps.save(inherited).unwrap();
+    assert!(maps.current_mouse().unwrap().is_empty());
+    assert_eq!(reload(&maps).switch_mouse("mixed").unwrap(), custom);
+    let shared = maps.export("derived", false).unwrap();
+    assert!(shared.mouse_clear);
+    let flat = maps.export("derived", true).unwrap();
+    assert_eq!(flat.mouse, Some(vec![]));
+    assert!(flat.base.is_none());
+}
+
+#[test]
+fn mouse_deltas_preserve_order_sources_and_removals_after_updates() {
+    let mut maps = Presets::default();
+    maps.save(combined()).unwrap();
+    let mut rows = maps.switch_mouse("fl_fixture").unwrap();
+    let removed = rows.remove(1);
+    rows.reverse();
+    maps.capture_mouse(&rows).unwrap();
+    maps.clone_as("fl_fixture", "mine", "My mouse", true)
+        .unwrap();
+    let patch = maps.export("mine", false).unwrap();
+    assert!(patch.mouse.is_none());
+    assert_eq!(patch.mouse_removed, [removed.id.clone()]);
+    assert_eq!(patch.mouse_order.len(), rows.len());
+    let mut peer = Presets::default();
+    peer.save(combined()).unwrap();
+    peer.save(parse(&serde_json::to_string(&patch).unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(peer.switch_mouse("mine").unwrap(), rows);
+    rows[0].key = "Shift+Left".into();
+    rows[1].enabled = false;
+    peer.capture_mouse(&rows).unwrap();
+    peer.rename("mine", "My setup").unwrap();
+    let view = peer.preview_mouse("mine").unwrap();
+    assert_eq!(view.sources[&rows[0].id], "user");
+    assert_eq!(view.sources[&rows[2].id], "fl_fixture");
+    let mut newer = combined();
+    newer.version += 1;
+    let mut extra = removed.clone();
+    extra.id = "extra".into();
+    newer.mouse.as_mut().unwrap().push(extra.clone());
+    peer.save(newer).unwrap();
+    rows.push(extra);
+    assert_eq!(reload(&peer).current_mouse().unwrap(), rows);
+    let share = peer.export("mine", false).unwrap();
+    assert_eq!(share.mouse.unwrap(), rows[..2]);
+    assert_eq!(share.mouse_removed, [removed.id]);
+    peer.capture_mouse(&vec![]).unwrap();
+    let mut peer = reload(&peer);
+    assert!(peer.export("mine", false).unwrap().mouse_clear);
+    assert_eq!(peer.reset_mouse(Some(&rows[0].id)).unwrap().len(), 1);
+    assert_eq!(peer.reset_mouse(None).unwrap().len(), rows.len());
+}
+
+#[test]
+fn mouse_conflicts_follow_first_click_and_reject_invalid_imports_atomically() {
+    let mut p = combined();
+    let rows = p.mouse.as_mut().unwrap();
+    rows.truncate(2);
+    let mut alt = rows[0].clone();
+    alt.id = "other".into();
+    alt.key = "left".into();
+    alt.priority = 1;
+    rows.push(alt);
+    let mut maps = Presets::default();
+    maps.save(p.clone()).unwrap();
+    let view = maps.preview_mouse(&p.id).unwrap();
+    assert_eq!(view.conflicts.len(), 1);
+    assert_eq!(view.conflicts[0].reason, "priority");
+    p.mouse.as_mut().unwrap()[2].enabled = false;
+    maps.save(p.clone()).unwrap();
+    assert!(maps.preview_mouse(&p.id).unwrap().conflicts.is_empty());
+    let before = maps.clone();
+    for (field, bad) in [
+        ("key", json!("left+left")),
+        ("when", json!("badContext")),
+        ("id", json!("")),
+        ("physical", json!(true)),
+        ("trigger", json!("hold")),
+        ("args", json!({"unsupported":1})),
+        ("priority", json!("bad")),
+    ] {
+        let mut value = json!(p);
+        value["mouse"][2][field] = bad;
+        let error = parse(&value.to_string()).unwrap_err();
+        assert!(error.contains("mouse[2]"), "{error}");
+    }
+    let rows = p.mouse.as_mut().unwrap();
+    rows.push(rows[0].clone());
+    assert!(maps.save(p).is_err());
+    assert_eq!(maps, before);
+}
