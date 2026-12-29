@@ -7,8 +7,10 @@ use std::{
 };
 
 pub(super) const ABI: u32 = 6;
-const API: &[u8] = b"velto_vst3_api\0";
-const MARKER: &[u8] = b"velto_vst3_abi_6\0";
+// The worker resolves the same NUL-terminated names after loading the DLL.
+pub(super) const API: &[u8] = b"velto_vst3_api\0";
+pub(super) const MARKER: &[u8] = b"velto_vst3_abi_6\0";
+pub(super) const EDITOR_WINDOW: &[u8] = b"velto_vst3_editor_window_v1\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Problem {
@@ -105,17 +107,19 @@ fn inspect(file: &mut (impl Read + Seek)) -> Result<(), Problem> {
         .map(|i| read::<40>(file, table + u64::from(i) * 40))
         .collect::<Result<Vec<_>, _>>()?;
     // Translate only ranges backed by section data, never zero-filled tails.
-    let offset = |rva: u32, len: u32| {
+    let raw_offset = |rva: u32, len: u32, code: bool| {
         sections
             .iter()
             .find_map(|s| {
                 let delta = rva.checked_sub(dword(s, 12))?;
                 let raw = dword(s, 20);
-                (raw != 0 && delta.checked_add(len)? <= dword(s, 16))
+                let executable = dword(s, 36) & 0x2000_0000 != 0;
+                (raw != 0 && (!code || executable) && delta.checked_add(len)? <= dword(s, 16))
                     .then(|| u64::from(raw) + u64::from(delta))
             })
             .ok_or(Invalid)
     };
+    let offset = |rva, len| raw_offset(rva, len, false);
     let dir = read::<40>(file, offset(exports, 40)?)?;
     let functions = dword(&dir, 20);
     let count = dword(&dir, 24);
@@ -126,7 +130,7 @@ fn inspect(file: &mut (impl Read + Seek)) -> Result<(), Problem> {
     let addresses = offset(dword(&dir, 28), functions * 4)?;
     let names = offset(dword(&dir, 32), count * 4)?;
     let ordinals = offset(dword(&dir, 36), count * 2)?;
-    let (mut api, mut abi) = (false, false);
+    let (mut api, mut abi, mut window) = (false, false, false);
     for i in 0..u64::from(count) {
         let rva = u32::from_le_bytes(read(file, names + 4 * i)?);
         let name = read::<{ API.len() }>(file, offset(rva, API.len() as u32)?)?;
@@ -136,6 +140,11 @@ fn inspect(file: &mut (impl Read + Seek)) -> Result<(), Problem> {
             && read::<{ MARKER.len() }>(file, offset(rva, MARKER.len() as u32)?)? == MARKER
         {
             &mut abi
+        } else if EDITOR_WINDOW.starts_with(&name)
+            && read::<{ EDITOR_WINDOW.len() }>(file, offset(rva, EDITOR_WINDOW.len() as u32)?)?
+                == EDITOR_WINDOW
+        {
+            &mut window
         } else {
             continue;
         };
@@ -147,9 +156,9 @@ fn inspect(file: &mut (impl Read + Seek)) -> Result<(), Problem> {
         if target == 0 || (exports..export_end).contains(&target) {
             return Err(Invalid);
         }
-        read::<1>(file, offset(target, 1)?)?;
+        read::<1>(file, raw_offset(target, 1, true)?)?;
         *found = true;
-        if api && abi {
+        if api && abi && window {
             return Ok(());
         }
     }
@@ -185,18 +194,23 @@ pub(super) mod tests {
             put(&mut bytes, section + 16, 0x200);
             put(&mut bytes, section + 20, raw);
         }
-        put(&mut bytes, 0x414, 2);
-        put(&mut bytes, 0x418, 2);
+        put(&mut bytes, 0x188 + 36, 0x2000_0000);
+        put(&mut bytes, 0x414, 3);
+        put(&mut bytes, 0x418, 3);
         put(&mut bytes, 0x41c, 0x2040);
         put(&mut bytes, 0x420, 0x2050);
         put(&mut bytes, 0x424, 0x2060);
         put(&mut bytes, 0x440, 0x1000);
         put(&mut bytes, 0x444, 0x1010);
+        put(&mut bytes, 0x448, 0x1020);
         put(&mut bytes, 0x450, 0x2080);
         put(&mut bytes, 0x454, 0x20a0);
+        put(&mut bytes, 0x458, 0x20c0);
         bytes[0x462] = 1;
+        bytes[0x464] = 2;
         bytes[0x480..0x480 + MARKER.len()].copy_from_slice(MARKER);
         bytes[0x4a0..0x4a0 + API.len()].copy_from_slice(API);
+        bytes[0x4c0..0x4c0 + EDITOR_WINDOW.len()].copy_from_slice(EDITOR_WINDOW);
         bytes
     }
 
@@ -214,13 +228,30 @@ pub(super) mod tests {
         bytes[0x48f] = b'6';
         bytes[0x490] = b'0';
         assert_eq!(probe(&bytes), Err(Incompatible));
-        // Both strings are still in the file, but only the API is exported.
+        // The marker string is still in the file but has no export.
         let mut bytes = fixture();
         put(&mut bytes, 0x450, 0x20a0);
         assert_eq!(probe(&bytes), Err(Incompatible));
         put(&mut bytes, 0x450, 0x2080);
         bytes[0x4a0] = b'X';
         assert_eq!(probe(&bytes), Err(Invalid));
+    }
+
+    #[test]
+    fn abi_6_requires_the_exact_editor_window_export() {
+        let mut bytes = fixture();
+        // The original ABI 6 table and marker alone cannot provide a frame.
+        put(&mut bytes, 0x414, 2);
+        put(&mut bytes, 0x418, 2);
+        assert_eq!(probe(&bytes), Err(Incompatible));
+        for (index, replacement) in [
+            (EDITOR_WINDOW.len() - 2, b'2'),
+            (EDITOR_WINDOW.len() - 1, b'0'),
+        ] {
+            let mut bytes = fixture();
+            bytes[0x4c0 + index] = replacement;
+            assert_eq!(probe(&bytes), Err(Incompatible));
+        }
     }
 
     #[test]
@@ -234,16 +265,20 @@ pub(super) mod tests {
             (0x418, u32::MAX, Invalid),
             (0x420, u32::MAX, Invalid),
             (0x450, 0x21ff, Invalid),
-            (0x460, 2, Invalid),
+            (0x460, 3, Invalid),
             (0x440, 0, Invalid),
             (0x440, 0x2080, Invalid),
+            (0x464, 3, Invalid),
+            (0x448, 0, Invalid),
+            (0x448, 0x20c0, Invalid),
+            (0x448, 0x2100, Invalid),
         ] {
             let mut bytes = fixture();
             put(&mut bytes, at, value);
             assert_eq!(probe(&bytes), Err(expected), "offset {at:x}");
         }
         let bytes = fixture();
-        for end in 0..0x4a0 + API.len() {
+        for end in 0..0x4c0 + EDITOR_WINDOW.len() {
             assert_eq!(probe(&bytes[..end]), Err(Invalid), "length {end}");
         }
     }

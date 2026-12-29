@@ -125,7 +125,7 @@ pub(super) struct Bridge(
     &'static Api,
     Option<(Version, Stage)>,
     Option<ReadRange>,
-    Option<EditorWindow>,
+    EditorWindow,
 );
 
 impl Bridge {
@@ -152,8 +152,11 @@ impl Bridge {
                         .unwrap_or_default()
                 ));
             }
-            let symbol =
-                GetProcAddress(dll, c"velto_vst3_api".as_ptr().cast()).ok_or("Missing VST3 ABI")?;
+            let incompatible = bridge::Problem::Incompatible.message();
+            let _marker = GetProcAddress(dll, bridge::MARKER.as_ptr()).ok_or(incompatible)?;
+            let symbol = GetProcAddress(dll, bridge::API.as_ptr()).ok_or(incompatible)?;
+            let window = GetProcAddress(dll, bridge::EDITOR_WINDOW.as_ptr()).ok_or(incompatible)?;
+            let window = std::mem::transmute::<_, EditorWindow>(window);
             let get: unsafe extern "C" fn() -> *const Api = std::mem::transmute(symbol);
             let ptr = get();
             if ptr.is_null()
@@ -178,8 +181,6 @@ impl Bridge {
                 });
             let range = GetProcAddress(dll, c"velto_vst3_read_range_v1".as_ptr().cast())
                 .map(|f| std::mem::transmute::<_, ReadRange>(f));
-            let window = GetProcAddress(dll, c"velto_vst3_editor_window_v1".as_ptr().cast())
-                .map(|f| std::mem::transmute::<_, EditorWindow>(f));
             Ok(Self(&*ptr, mapping, range, window))
         }
     }
@@ -302,7 +303,7 @@ pub(super) struct Instance {
     parameters: Vec<Param>,
     mapping: Option<(String, Stage)>,
     range: Option<ReadRange>,
-    window: Option<EditorWindow>,
+    window: EditorWindow,
     indices: std::collections::BTreeMap<u32, i32>,
 }
 impl Instance {
@@ -313,9 +314,7 @@ impl Instance {
     ) -> windows_sys::Win32::Foundation::HWND {
         // SAFETY: this synchronous query/resize runs on the frame owner. No
         // native handle enters the public protocol or crosses the worker pipe.
-        self.window.map_or(null_mut(), |window| unsafe {
-            window(self.ptr, width, height)
-        })
+        unsafe { (self.window)(self.ptr, width, height) }
     }
 
     pub(super) fn window_value(

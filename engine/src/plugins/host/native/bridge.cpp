@@ -531,13 +531,14 @@ extern "C" __declspec(dllexport) const Api* velto_vst3_api() {
     return &api;
 }
 
-// Optional exports alongside ABI 6.
+// Required alongside the unchanged ABI 6 table.
 // Borrow only our own frame on its UI thread. Zero dimensions query without resizing.
 extern "C" __declspec(dllexport) HWND velto_vst3_editor_window_v1(
     void* ptr, uint32_t width, uint32_t height) try {
     return ptr ? static_cast<Device*>(ptr)->editor->window(width, height) : nullptr;
 } catch (...) { return nullptr; }
 
+// Optional exports alongside ABI 6.
 extern "C" __declspec(dllexport) int32_t velto_vst3_version_v1(void* ptr, char* out, uint32_t size) try {
     const auto& version = static_cast<Device*>(ptr)->provider->getClassInfo().version();
     if (version.empty() || version.size() > size) return -1;
