@@ -1,0 +1,20 @@
+{
+  "Title bar": "标题栏",
+  "Window button width": "窗口按钮宽度",
+  "Show Velto wordmark": "显示 Velto 字样",
+  "Always collapse menus": "始终折叠菜单",
+  "Place Settings beside the menus": "将设置按钮放在菜单旁",
+  "Reset title bar": "重置标题栏",
+  "Version details": "版本详情",
+  "Engine disconnected": "引擎未连接",
+  "Commit": "提交号",
+  "Built at": "构建时间",
+  "Build ID": "构建标识",
+  "Minimize": "最小化",
+  "Maximize": "最大化",
+  "Close": "关闭",
+  "Close without saving?": "不保存就关闭吗？",
+  "Save the draft in Source before closing to keep your edits.": "要保留草稿中的修改，请在关闭前到“工程源码”面板保存草稿。",
+  "Use File > Save current package before closing to keep package changes.": "要保留工程包中的修改，请在关闭前选择“文件 > 保存当前工程包”。",
+  "Close without saving": "不保存并关闭"
+}

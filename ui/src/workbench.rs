@@ -83,7 +83,8 @@ impl Studio {
         let panel = self.curves.context_panel(ctx, panel);
         let mut view = self.view_context(ctx, doc, panel, window);
         tap_tempo::remember_press(ctx, &view);
-        let blocked = self.settings.open
+        let blocked = titlebar::confirming_close(ctx)
+            || self.settings.open
             || self.file_action.is_some()
             || self.offline.is_some()
             || self.panel_editor.open;
@@ -304,76 +305,44 @@ impl Studio {
     }
     pub(super) fn header(&mut self, ui: &mut Ui, doc: &Document) -> Option<Action> {
         self.poll_project_open();
-        let zh = self.settings.zh;
-        let t = |k: &str| tr(zh, k);
-        let theme = self.desktop.theme.base;
-        let mut pending = None;
-        let gap = ui.spacing().item_spacing.x;
-        let width = |label: &str| Control::new(&theme, &t(label)).size(ui).x + gap;
-        let menus = ["File", "Edit", "Tools", "View", "Scripts", "Layout"]
-            .iter()
-            .map(|name| width(name))
-            .sum::<f32>();
-        let settings = width("Settings") + gap + 12.;
-        let compact = ui.available_width() < menus + settings + 125.;
-        crate::icon::image(ui, 23.).on_hover_text("Velto");
-        if compact {
-            widgets::menu(ui, Control::new(&theme, &t("Menu")).quiet(), |ui| {
-                pending = self.main_menus(ui, doc);
+        let path = self.collection.project_path(doc);
+        self.confirm_close(ui.ctx(), path, doc.revision);
+        let caption = titlebar::Caption::new(
+            doc,
+            path,
+            self.draft.dirty || self.collection.package["dirty"] == true,
+        );
+        let bar = self.titlebar(ui, Some(caption));
+        let mut menus = layout::child(
+            ui,
+            bar.menus,
+            Id::new("main_menus"),
+            Layout::left_to_right(Align::Center),
+        );
+        let mut pending = bar.settings.then_some(Settings);
+        if bar.compact {
+            let title = tr(self.settings.zh, "Menu");
+            widgets::menu(&mut menus, Control::new(&bar.theme, &title).quiet(), |ui| {
+                pending = self
+                    .main_menus(ui, doc, self.desktop.theme.base)
+                    .or(pending);
             });
         } else {
-            ui.label(
-                RichText::new("Velto")
-                    .font(theme.font_id(theme::TextRole::Title))
-                    .strong(),
-            );
-            pending = self.main_menus(ui, doc);
+            pending = self.main_menus(&mut menus, doc, bar.theme).or(pending);
         }
-        let title_width = ui.available_width() - settings - 2. * gap;
-        if title_width > 20. {
-            widgets::divider(ui, &theme);
-            let title = doc.project.as_ref().map_or("Velto", |p| p.title.as_str());
-            let modified = if self.draft.dirty || self.collection.package["dirty"] == true {
-                " *"
-            } else {
-                ""
-            };
-            ui.add_sized(
-                [title_width, ui.available_height()],
-                Label::new(RichText::new(format!("{title}{modified}")).strong()).truncate(),
-            )
-            .on_hover_text(self.collection.project_path(doc));
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let response = ui.add(Control::new(&theme, &t("Settings")));
-            if widgets::hint(
-                response,
-                self.extensions
-                    .hints
-                    .tooltip(Settings.id(), t(Settings.name())),
-            )
-            .clicked()
-            {
-                pending = Some(Settings);
-            }
-            let (r, _) = ui.allocate_exact_size(vec2(10., 12.), Sense::hover());
-            ui.painter().circle_filled(
-                r.center(),
-                3.,
-                if self.offline.is_some() {
-                    theme.warning
-                } else {
-                    theme.success
-                },
-            );
-        });
         pending
     }
 
-    fn main_menus(&mut self, ui: &mut Ui, doc: &Document) -> Option<Action> {
+    pub(super) fn has_script_menu(&self) -> bool {
+        self.extensions
+            .registry
+            .iter()
+            .any(|a| a["kind"] != "builtin")
+    }
+
+    fn main_menus(&mut self, ui: &mut Ui, doc: &Document, theme: theme::Theme) -> Option<Action> {
         let zh = self.settings.zh;
         let t = |k: &str| tr(zh, k);
-        let theme = self.desktop.theme.base;
         let mut pending = None;
         for (name, items) in [
             (
@@ -400,6 +369,7 @@ impl Studio {
                     OctaveUp, OctaveDown, ToggleMute, ToggleSolo,
                 ][..],
             ),
+            ("View", &[][..]),
             (
                 "Tools",
                 &[
@@ -419,6 +389,10 @@ impl Studio {
                 ][..],
             ),
         ] {
+            if name == "View" {
+                self.view_menu(ui, theme);
+                continue;
+            }
             widgets::menu(ui, Control::new(&theme, &t(name)).quiet(), |ui| {
                 for &a in items {
                     let hint = self.extensions.hints.action(a);
@@ -462,7 +436,23 @@ impl Studio {
                 }
             });
         }
+        if self.has_script_menu() {
+            widgets::menu(ui, Control::new(&theme, &t("Scripts")).quiet(), |ui| {
+                self.extensions.menu(ui, &self.desktop, zh)
+            });
+        }
+        widgets::menu(ui, Control::new(&theme, &t("Layout")).quiet(), |ui| {
+            self.settings
+                .layouts(ui, &mut self.desktop, &mut self.detached)
+        });
+        pending
+    }
+
+    fn view_menu(&mut self, ui: &mut Ui, theme: theme::Theme) {
+        let zh = self.settings.zh;
+        let t = |k: &str| tr(zh, k);
         widgets::menu(ui, Control::new(&theme, &t("View")).quiet(), |ui| {
+            let theme = self.desktop.theme.base;
             if ui.button(t("Manage panels")).clicked() {
                 self.panel_editor.open = true;
                 ui.close();
@@ -514,21 +504,6 @@ impl Studio {
                     }
                 });
         });
-        if self
-            .extensions
-            .registry
-            .iter()
-            .any(|a| a["kind"] != "builtin")
-        {
-            widgets::menu(ui, Control::new(&theme, &t("Scripts")).quiet(), |ui| {
-                self.extensions.menu(ui, &self.desktop, zh)
-            });
-        }
-        widgets::menu(ui, Control::new(&theme, &t("Layout")).quiet(), |ui| {
-            self.settings
-                .layouts(ui, &mut self.desktop, &mut self.detached)
-        });
-        pending
     }
 
     pub(super) fn file_dialog(&mut self, ctx: &Context, doc: &Document) -> Option<Value> {
