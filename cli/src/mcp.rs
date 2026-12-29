@@ -252,7 +252,7 @@ mod tests {
     fn managed_creation_cannot_be_enabled_by_a_tool_call() {
         let mut sessions = Sessions::default();
         let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name":"open_session","arguments":{"project":"new.velto","desktop":false,
+            "params":{"name":"open_session","arguments":{"project":"new.veltopack","desktop":false,
                 "create":true,"claim_owner":true,"allow_create_in":["."]}}});
         let response = reply(call.to_string().as_bytes(), true, |request| {
             sessions.request(request.command(), "mcp")

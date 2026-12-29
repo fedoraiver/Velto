@@ -146,11 +146,8 @@ impl Sessions {
     }
 
     pub(crate) fn request(&mut self, request: Value, source: &'static str) -> Value {
-        if source == "mcp"
-            && request["op"] == "open_session"
-            && (request["create"] == true || request["claim_owner"] == true)
-        {
-            return self.roots.create(request, manage);
+        if source == "mcp" && request["op"] == "open_session" {
+            return self.roots.open(request, manage);
         }
         self.route(request, manage, |port| {
             let mut client = Client::connect_as(port, source)?;
@@ -269,8 +266,14 @@ impl Sessions {
         else {
             return error("manager", "Invalid session port.");
         };
-        let Some(project) = row["project"].as_str().filter(|s| !s.is_empty()) else {
-            return error("manager", "Missing session project.");
+        let Some(project) = row["project"]
+            .as_str()
+            .filter(|s| manager::is_package_path(s))
+        else {
+            return error(
+                "session_mismatch",
+                "Expected an absolute session package path.",
+            );
         };
         let mut socket = match connect(port) {
             Ok(socket) => socket,
@@ -382,12 +385,10 @@ impl Sessions {
             ),
             tool(
                 "open_session",
-                "Open or reuse an absolute project path. Creation requires local approval, desktop:false, create:true and claim_owner:true. Bind with the returned private credential.",
+                "Open or reuse a .veltopack session.",
                 json!({
-                    "project":{"type":"string","description":"Absolute project or package path."},
-                    "desktop":{"type":"boolean"},
-                    "settings":{"type":"string","description":"Absolute settings path."},
-                    "media_dirs":{"type":"array","items":{"type":"string"},"description":"Absolute media directories. Omit for no grants."}
+                    "project":{"type":"string","description":"Absolute path to the outer .veltopack file."},
+                    "desktop":{"type":"boolean"}
                 }),
                 &["project", "desktop"],
             ),
@@ -414,6 +415,9 @@ impl Sessions {
             ),
         ];
         if self.roots.enabled() {
+            tools[1]["description"] = json!(
+                "Open or reuse a .veltopack session. To create a new package in a locally approved directory, use desktop:false, create:true and claim_owner:true. Bind with the returned private credential."
+            );
             let fields = &mut tools[1]["inputSchema"]["properties"];
             fields["create"] = json!({"type":"boolean","default":false});
             fields["claim_owner"] = json!({"type":"boolean","default":false});
@@ -492,11 +496,22 @@ mod tests {
     use super::*;
     use std::{cell::Cell, rc::Rc};
 
+    const PROJECT_A: &str = if cfg!(windows) {
+        r"C:\Music\A.veltopack"
+    } else {
+        "/music/A.veltopack"
+    };
+    const PROJECT_B: &str = if cfg!(windows) {
+        r"C:\Music\B.veltopack"
+    } else {
+        "/music/B.veltopack"
+    };
+
     fn listing(request: Value) -> Value {
         assert_eq!(request, json!({"op":"list_sessions"}));
         json!({"ok":true,"result":{"sessions":[
-            {"session_id":"a","project":"A.velto","port":41,"build":build_info()},
-            {"session_id":"b","project":"B.velto","port":42,"build":build_info()}
+            {"session_id":"a","project":PROJECT_A,"port":41,"build":build_info()},
+            {"session_id":"b","project":PROJECT_B,"port":42,"build":build_info()}
         ]}})
     }
 
@@ -522,7 +537,7 @@ mod tests {
     fn routes_only_to_the_explicit_binding_and_never_replays_after_timeout() {
         let mut sessions = Sessions::default();
         let writes = Rc::new(Cell::new(0));
-        for (id, project, port) in [("a", "A.velto", 41), ("b", "B.velto", 42)] {
+        for (id, project, port) in [("a", PROJECT_A, 41), ("b", PROJECT_B, 42)] {
             let count = writes.clone();
             let reply = sessions.route(bind(id), listing, |actual| {
                 assert_eq!(actual, port);
@@ -589,8 +604,8 @@ mod tests {
         let mut other = Sessions::default();
         let connect = |port| -> Result<Socket, String> {
             let (id, project) = match port {
-                41 => ("a", "A.velto"),
-                42 => ("b", "B.velto"),
+                41 => ("a", PROJECT_A),
+                42 => ("b", PROJECT_B),
                 _ => panic!("unexpected port"),
             };
             Ok(Box::new(move |request| {
@@ -643,7 +658,7 @@ mod tests {
         ] {
             assert_eq!(local(&mut sessions, request)["code"], "bad_request");
         }
-        for reply in [participant("b", "A.velto"), participant("a", "B.velto")] {
+        for reply in [participant("b", PROJECT_A), participant("a", PROJECT_B)] {
             let result = sessions.route(bind("a"), listing, |_| {
                 Ok(Box::new(move |_| Ok(reply.clone())))
             });
@@ -663,6 +678,28 @@ mod tests {
     }
 
     #[test]
+    fn rejects_internal_or_relative_projects_before_connecting_with_a_credential() {
+        let mut sessions = Sessions::default();
+        let mut resume = bind("a");
+        resume["credential"] = json!("b".repeat(64));
+        for project in [
+            PROJECT_A.replace("A.veltopack", "project.velto"),
+            "A.veltopack".into(),
+        ] {
+            let reply = sessions.route(
+                resume.clone(),
+                |request| {
+                    let mut response = listing(request);
+                    response["result"]["sessions"][0]["project"] = json!(project);
+                    response
+                },
+                |_| panic!("unexpected connection"),
+            );
+            assert_eq!(reply["code"], "session_mismatch");
+        }
+    }
+
+    #[test]
     fn verifies_the_endpoint_before_disclosing_credentials_and_checks_the_identity() {
         let mut sessions = Sessions::default();
         let mut resume = bind("a");
@@ -676,7 +713,7 @@ mod tests {
             assert_eq!(local(&mut sessions, resume.clone())["code"], "bad_request");
         }
         resume["credential"] = json!("b".repeat(64));
-        for (id, project) in [("b", "A.velto"), ("a", "B.velto")] {
+        for (id, project) in [("b", PROJECT_A), ("a", PROJECT_B)] {
             let result = sessions.route(resume.clone(), listing, |_| {
                 Ok(Box::new(move |request| {
                     assert_eq!(request, json!({"op":"describe"}));
@@ -693,7 +730,7 @@ mod tests {
             ("capabilities", json!(["edit"])),
             ("credential", json!("bad")),
         ] {
-            let mut response = participant("a", "A.velto");
+            let mut response = participant("a", PROJECT_A);
             response["result"][key] = value;
             let failure = sessions.route(bind("a"), listing, |_| {
                 Ok(Box::new(move |_| Ok(response.clone())))
@@ -716,11 +753,11 @@ mod tests {
                     step += 1;
                     if step == 1 {
                         assert_eq!(request, json!({"op":"describe"}));
-                        return Ok(json!({"ok":true,"result":{"session_id":"a","project":"A.velto"}}));
+                        return Ok(json!({"ok":true,"result":{"session_id":"a","project":PROJECT_A}}));
                     }
                     if step == 2 {
                         assert_eq!(request, expected);
-                        return Ok(json!({"ok":true,"result":{"session_id":"a","project":"A.velto",
+                        return Ok(json!({"ok":true,"result":{"session_id":"a","project":PROJECT_A,
                             "actor":"Reviewer","actor_id":"owner","client_id":client,"role":"owner",
                             "capabilities":["edit","structure","manage"],"tracks":[],"following":false}}));
                     }
@@ -765,7 +802,7 @@ mod tests {
     fn discovery_unions_bound_catalogs_without_changing_the_routing_target() {
         let mut sessions = Sessions::default();
         for id in ["a", "b"] {
-            let project = if id == "a" { "A.velto" } else { "B.velto" };
+            let project = if id == "a" { PROJECT_A } else { PROJECT_B };
             let reply = sessions.route(bind(id), listing, |_| {
                 Ok(Box::new(move |request| {
                     if request == bind(id) {
@@ -797,12 +834,23 @@ mod tests {
         let initial = sessions.catalog();
         let initial = initial["result"]["tools"].as_array().unwrap();
         assert_eq!(initial.len(), 5);
-        assert!(initial.iter().any(|t| t["name"] == "open_session"
-            && t["inputSchema"]["properties"]["media_dirs"]["type"] == "array"));
+        let open = initial
+            .iter()
+            .find(|t| t["name"] == "open_session")
+            .unwrap();
+        let fields = &open["inputSchema"]["properties"];
+        assert_eq!(fields.as_object().unwrap().len(), 2);
+        assert_eq!(fields["desktop"]["type"], "boolean");
+        assert!(
+            fields["project"]["description"]
+                .as_str()
+                .unwrap()
+                .contains(".veltopack")
+        );
         sessions.sockets.insert(
             "a".into(),
             Binding {
-                project: "A.velto".into(),
+                project: PROJECT_A.into(),
                 actor_id: "actor-a".into(),
                 client_id: "client-a".into(),
                 socket: Box::new(|request| {

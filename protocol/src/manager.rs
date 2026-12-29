@@ -17,6 +17,20 @@ pub fn is_operation(op: &str) -> bool {
     )
 }
 
+/// Only the outer package identifies a managed project, including during bind.
+pub fn is_package_path(project: &str) -> bool {
+    let path = Path::new(project);
+    path.is_absolute()
+        && !project.contains('\0')
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("veltopack"))
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| !name.contains(':') && project.ends_with(name))
+}
+
 /// Validate the wire format only. The engine authenticates the bearer on every bind.
 pub fn valid_credential(value: &Value) -> bool {
     value.as_str().is_some_and(|s| {
@@ -43,7 +57,7 @@ pub fn request(value: Value) -> Result<Value, String> {
 
 /// Preserve manager error codes (for example, busy) for CLI and MCP callers.
 pub fn request_envelope(mut value: Value) -> Result<Value, String> {
-    if value["claim_owner"] == true {
+    if value["create"] == true {
         validate(&value)?;
         let path = Path::new(value["project"].as_str().unwrap());
         // The leaf must not exist. Resolve only its parent, as the manager does.
@@ -77,7 +91,9 @@ fn dispatch(
     if build != crate::build_info() {
         return Err("The adjacent velto-engine belongs to a different build.".into());
     }
-    let claim = (value["claim_owner"] == true).then(|| value["project"].clone());
+    let open = value["op"] == "open_session";
+    let created = (value["create"] == true).then(|| value["project"].clone());
+    let claim = value["claim_owner"] == true;
     let reply = envelope(invoke("--manage", Some(value), Duration::from_secs(30))?)?;
     let result = &reply["result"];
     if reply.get("credential").is_some()
@@ -87,20 +103,19 @@ fn dispatch(
     {
         return Err("Unexpected credential in manager reply.".into());
     }
-    if let Some(project) = claim
-        && reply["ok"] == true
-    {
-        if result["reused"] != false
-            || result["build"] != crate::build_info()
-            || result["project"] != project
+    if open && reply["ok"] == true {
+        if result["build"] != crate::build_info()
+            || !result["project"].as_str().is_some_and(is_package_path)
             || !result["session_id"]
                 .as_str()
                 .is_some_and(|s| !s.trim().is_empty())
-            || !valid_credential(&result["credential"])
+            || !result["reused"].is_boolean()
+            || created
+                .is_some_and(|project| result["reused"] != false || result["project"] != project)
+            || claim != result.get("credential").is_some()
+            || (claim && !valid_credential(&result["credential"]))
         {
-            return Err(
-                "Invalid new project owner reply. Check list_sessions before retrying.".into(),
-            );
+            return Err("Invalid open_session reply. Check list_sessions before retrying.".into());
         }
     } else if result.get("credential").is_some() {
         return Err("Unexpected credential in manager reply.".into());
@@ -127,7 +142,7 @@ fn validate(value: &Value) -> Result<(), String> {
         "list_sessions" => &[],
         "open_session" => {
             let absolute = |v: &Value| v.as_str().is_some_and(|s| Path::new(s).is_absolute());
-            if !absolute(&value["project"])
+            if !value["project"].as_str().is_some_and(is_package_path)
                 || !value["desktop"].is_boolean()
                 || value.get("create").is_some_and(|v| !v.is_boolean())
                 || value.get("settings").is_some_and(|v| !absolute(v))
@@ -135,17 +150,13 @@ fn validate(value: &Value) -> Result<(), String> {
                     .get("media_dirs")
                     .is_some_and(|v| !v.as_array().is_some_and(|dirs| dirs.iter().all(absolute)))
             {
-                return Err("open_session expects absolute project, settings and media_dirs paths, a desktop boolean and an optional create boolean.".into());
+                return Err("open_session expects an absolute .veltopack path, a desktop boolean, optional create boolean and absolute settings and media_dirs paths if supplied.".into());
             }
             if value.get("claim_owner").is_some_and(|v| !v.is_boolean())
                 || (value["claim_owner"] == true
-                    && (value["create"] != true
-                        || value["desktop"] != false
-                        || !Path::new(value["project"].as_str().unwrap())
-                            .extension()
-                            .is_some_and(|e| e.eq_ignore_ascii_case("velto"))))
+                    && (value["create"] != true || value["desktop"] != false))
             {
-                return Err("claim_owner must be a boolean and requires create:true, desktop:false and a new .velto project when enabled.".into());
+                return Err("claim_owner must be a boolean and requires create:true, desktop:false and a new .veltopack when enabled.".into());
             }
             &[
                 "project",
@@ -281,14 +292,57 @@ mod tests {
     }
 
     #[test]
+    fn opening_and_creating_require_outer_packages_and_preserve_local_grants() {
+        let directory = env::current_dir().unwrap();
+        let package = directory.join("Mix.VELTOPACK");
+        for create in [false, true] {
+            for desktop in [false, true] {
+                let request = json!({"op":"open_session","project":package,"desktop":desktop,
+                    "create":create,"settings":directory.join("local.json"),"media_dirs":[directory]});
+                for name in [
+                    "project.velto",
+                    "Mix.veltopack/.",
+                    "Mix.veltopack/",
+                    "x:stream.veltopack",
+                ] {
+                    let mut invalid = request.clone();
+                    invalid["project"] = json!(directory.join(name));
+                    assert!(
+                        dispatch(invalid, |_, _, _| panic!("invalid project forwarded")).is_err()
+                    );
+                }
+                let check = |reused: bool, project: &Path, session_id: &str| {
+                    dispatch(request.clone(), |flag, input, _| {
+                        if flag == "--build-info" {
+                            return Ok(crate::build_info());
+                        }
+                        assert_eq!(input.as_ref(), Some(&request));
+                        Ok(
+                            json!({"ok":true,"result":{"project":project,"session_id":session_id,
+                            "build":crate::build_info(),"reused":reused}}),
+                        )
+                    })
+                };
+                assert!(check(false, &package, "s").is_ok());
+                assert_eq!(check(true, &package, "s").is_ok(), !create);
+                assert!(check(false, &package, " ").is_err());
+                assert!(check(false, &directory.join("project.velto"), "s").is_err());
+                if create {
+                    assert!(check(false, &directory.join("Other.veltopack"), "s").is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn owner_claims_require_exclusive_headless_creation_and_a_private_reply() {
-        let path = env::current_dir().unwrap().join("new.velto");
+        let path = env::current_dir().unwrap().join("new.veltopack");
         let claim = json!({"op":"open_session","project":path,"desktop":false,"create":true,"claim_owner":true});
         for (field, value) in [
             ("desktop", json!(true)),
             ("create", json!(false)),
             ("claim_owner", json!(1)),
-            ("project", json!(path.with_extension("veltopack"))),
+            ("project", json!(path.with_extension("velto"))),
         ] {
             let mut bad = claim.clone();
             bad[field] = value;
@@ -308,6 +362,9 @@ mod tests {
         let secret = json!("b".repeat(64));
         assert!(check(claim.clone(), false, secret.clone()).is_ok());
         assert!(check(claim.clone(), true, secret.clone()).is_err());
+        let mut unclaimed = claim.clone();
+        unclaimed["claim_owner"] = json!(false);
+        assert!(check(unclaimed, false, secret.clone()).is_err());
         assert!(check(claim, false, json!("G".repeat(64))).is_err());
         assert!(check(json!({"op":"list_sessions"}), false, secret).is_err());
     }
@@ -320,11 +377,11 @@ mod tests {
             json!({"op":"list_sessions","token":"x"}),
             json!({"op":"close_session","session_id":"s","force":true}),
             json!({"op":"show_session","session_id":"  "}),
-            json!({"op":"open_session","project":"relative.velto","desktop":false}),
+            json!({"op":"open_session","project":"relative.veltopack","desktop":false}),
         ] {
             assert!(validate(&invalid).is_err());
         }
-        let path = env::current_dir().unwrap().join("test.velto");
+        let path = env::current_dir().unwrap().join("test.veltopack");
         assert!(validate(&json!({"op":"open_session","project":path,"desktop":true,"media_dirs":["relative"]})).is_err());
         for valid in [
             json!({"op":"list_sessions"}),

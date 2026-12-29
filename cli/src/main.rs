@@ -42,8 +42,8 @@ fn run() -> Result<Option<Value>, String> {
             "port":port,
             "help":"Run 'velto describe' to list all backend commands. Pass arguments as a JSON object or use - to read UTF-8 JSON from stdin.",
             "examples":["velto get","velto play",r#"velto seek '{"beat":4}'"#,"velto manage list_sessions"],
-            "manage":"Use list_sessions, open_session, show_session or close_session. open_session requires an absolute project path and desktop boolean. Optional create, settings and media_dirs accept a boolean, absolute path and list of explicitly authorized absolute directories respectively.",
-            "claim_owner":"For a new .velto file use open_session with create:true, desktop:false and claim_owner:true. Keep the returned credential private. MCP creation requires a local --allow-create-in grant.",
+            "manage":"Use list_sessions, open_session, show_session or close_session. Pass an absolute .veltopack path in project and a desktop boolean. Set create:true to create a new package without overwriting. Only local CLI management accepts an absolute settings path and explicit external media_dirs. Generated package media needs no directory grant.",
+            "claim_owner":"To claim a new headless package, pass create:true, desktop:false and claim_owner:true to open_session. Keep the returned credential private. MCP creation requires a local --allow-create-in grant.",
             "session --manager":"Send one JSON command per line until EOF. Bind each session with actor and optionally credential. Without a credential you get a new viewer identity and private credential. Include session_id on every command. Use another process for a second client of the same session. After disconnect, bind again with your credential and check state before retrying.",
             "lines":[{"op":"bind_session","session_id":"ID","actor":"Reviewer"},{"op":"list_participants","session_id":"ID"},{"op":"follow_selection","session_id":"ID","follow":true}]
         }})));

@@ -23,7 +23,16 @@ impl CreationRoots {
         !self.0.is_empty()
     }
 
-    pub(super) fn create(&self, request: Value, manage: impl FnOnce(Value) -> Value) -> Value {
+    pub(super) fn open(&self, request: Value, manage: impl FnOnce(Value) -> Value) -> Value {
+        if request.get("settings").is_some() || request.get("media_dirs").is_some() {
+            return error(
+                "forbidden",
+                "Only local management can specify settings or media_dirs.",
+            );
+        }
+        if request["create"] != true && request["claim_owner"] != true {
+            return manage(request);
+        }
         self.create_with(request, |request| {
             #[cfg(windows)]
             let Ok(_guards) = pin_directories(Path::new(request["project"].as_str().unwrap())) else {
@@ -62,7 +71,7 @@ impl CreationRoots {
         let Some((parent, name)) = destination(path) else {
             return error(
                 "bad_request",
-                "Expected an absolute path to a new .velto file.",
+                "Expected an absolute path to a new .veltopack file.",
             );
         };
         // Resolve junctions before the component-wise check. Pass the resolved
@@ -75,7 +84,7 @@ impl CreationRoots {
         }
         let target = parent.join(name);
         if !missing(&target) {
-            return error("already_exists", "Creation requires a new project file.");
+            return error("already_exists", "Creation requires a new package.");
         }
         let Some(target) = target.to_str() else {
             return error("bad_request", "Expected a UTF-8 project path.");
@@ -126,9 +135,7 @@ fn pin_directories(file: &Path) -> io::Result<Vec<fs::File>> {
 
 fn destination(path: &Path) -> Option<(&Path, &str)> {
     let name = path.file_name()?.to_str()?;
-    if !path.is_absolute()
-        || !path.extension()?.eq_ignore_ascii_case("velto")
-        || !path.to_str()?.ends_with(name)
+    if !velto_protocol::manager::is_package_path(path.to_str()?)
         || path.components().any(|c| match c {
             Component::Normal(s) => s
                 .to_str()
@@ -183,39 +190,81 @@ mod tests {
     }
 
     #[test]
+    fn local_creation_roots_expose_only_creation_and_claim_flags() {
+        let mut sessions = super::super::Sessions::for_mcp(CreationRoots(vec![root()]));
+        let catalog = sessions.catalog();
+        let open = catalog["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "open_session")
+            .unwrap();
+        let schema = &open["inputSchema"];
+        let fields = schema["properties"].as_object().unwrap();
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(fields.len(), 4);
+        for key in ["project", "desktop", "create", "claim_owner"] {
+            assert!(fields.contains_key(key));
+        }
+    }
+
+    #[test]
+    fn mcp_open_and_create_never_accept_local_settings_or_media_grants() {
+        let existing =
+            json!({"op":"open_session","project":root().join("Mix.veltopack"),"desktop":true});
+        for roots in [CreationRoots::default(), CreationRoots(vec![root()])] {
+            let response = roots.open(existing.clone(), |sent| {
+                assert_eq!(sent, existing);
+                json!({"ok":true})
+            });
+            assert_eq!(response["ok"], true);
+            for request in [existing.clone(), claim(&root().join("New.veltopack"))] {
+                for (key, value) in [
+                    ("settings", json!(root().join("settings.json"))),
+                    ("media_dirs", json!([root()])),
+                    ("media_dirs", json!([])),
+                    ("settings", Value::Null),
+                ] {
+                    let mut invalid = request.clone();
+                    invalid[key] = value;
+                    assert_eq!(roots.open(invalid, |_| panic!())["code"], "forbidden");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn creation_requires_local_roots_and_cannot_smuggle_more_grants() {
-        let request = claim(&root().join("new.velto"));
-        let denied = CreationRoots::default().create(request.clone(), |_| panic!());
+        let request = claim(&root().join("new.veltopack"));
+        let denied = CreationRoots::default().open(request.clone(), |_| panic!());
         assert_eq!(denied["code"], "forbidden");
         let roots = CreationRoots(vec![root()]);
         for (field, value) in [
             ("desktop", json!(true)),
             ("claim_owner", json!(false)),
             ("create", json!(false)),
-            ("media_dirs", json!([root()])),
-            ("settings", json!(root().join("settings.json"))),
             ("allow_create_in", json!(root())),
             ("credential", json!("a".repeat(64))),
         ] {
             let mut invalid = request.clone();
             invalid[field] = value;
-            assert_eq!(roots.create(invalid, |_| panic!())["code"], "bad_request");
+            assert_eq!(roots.open(invalid, |_| panic!())["code"], "bad_request");
         }
         for path in [
-            PathBuf::from("relative.velto"),
-            root().join("../outside.velto"),
-            root().join("x:stream.velto"),
-            root().join("bad. /x.velto"),
-            root().join("a.veltopack"),
-            root().join("new.velto/"),
+            PathBuf::from("relative.veltopack"),
+            root().join("../outside.veltopack"),
+            root().join("x:stream.veltopack"),
+            root().join("bad. /x.veltopack"),
+            root().join("project.velto"),
+            root().join("new.veltopack/"),
         ] {
             assert!(destination(&path).is_none());
         }
         #[cfg(windows)]
         for name in [
-            r"C:\approved\NUL.velto",
-            r"\\?\C:\approved\x.velto",
-            r"\\host\share\x.velto",
+            r"C:\approved\NUL.veltopack",
+            r"\\?\C:\approved\x.veltopack",
+            r"\\host\share\x.veltopack",
         ] {
             assert!(destination(Path::new(name)).is_none());
         }
@@ -224,7 +273,7 @@ mod tests {
     #[test]
     fn resolved_parent_must_stay_inside_a_root_and_the_leaf_must_be_new() {
         let roots = CreationRoots(vec![root().with_file_name("other"), root()]);
-        let request = claim(&root().join("alias/new.velto"));
+        let request = claim(&root().join("alias/new.veltopack"));
         let outside = roots.create_with(
             request.clone(),
             |_| panic!(),
@@ -235,10 +284,11 @@ mod tests {
         let existing = roots.create_with(request.clone(), |_| panic!(), |_| Ok(root()), |_| false);
         assert_eq!(existing["code"], "already_exists");
         for reused in [true, false] {
-            let path = root().join("real/new.velto");
+            let path = root().join("real/new.veltopack");
             let reply = roots.create_with(request.clone(), |sent| {
                 assert_eq!(sent, claim(&path));
-                json!({"ok":true,"result":{"project":path,"reused":reused,"credential":"a".repeat(64)}})
+                json!({"ok":true,"result":{"project":path,"session_id":"s","build":velto_protocol::build_info(),
+                    "reused":reused,"credential":"a".repeat(64)}})
             }, |_| Ok(root().join("real")), |file| file == path);
             assert_eq!(reply["ok"], !reused);
             assert_eq!(reply["result"].get("credential").is_some(), !reused);
