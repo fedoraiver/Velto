@@ -560,18 +560,6 @@ pub enum Command {
         backups: Option<crate::model::BackupSettings>,
     },
     #[schemars(
-        description = "Open an existing .velto project in this session. Stops playback and clears selection and history. Relative paths use the current project directory."
-    )]
-    OpenProject { revision: u64, path: String },
-    #[schemars(
-        description = "Create and open a new .velto project with a fresh ID. Never overwrites an existing file."
-    )]
-    NewProject { revision: u64, path: String },
-    #[schemars(
-        description = "Save a validated copy with a fresh project ID to a new .velto path without switching projects or overwriting files."
-    )]
-    SaveCopy { revision: u64, path: String },
-    #[schemars(
         description = "Choose media_mode copy (default) or symlink. Preview a portable copy in a new local folder (relative to the project or absolute). Check all current and retained WAV/AIFF files under --media-dir and return files, media_bytes and preview_id without writing. Repeat with the same revision, path and preview_id to create project.velto with a fresh ID, Media and the resource pool. Never overwrite, switch projects or change undo history."
     )]
     CollectProject {
@@ -591,24 +579,34 @@ pub enum Command {
         action: String,
     },
     #[schemars(
-        description = "Bind this connection to one managed project as a new reader. The actor label grants no rights."
+        description = "Bind one client to this session. Supply a private actor credential to reconnect, or omit it to register a new viewer. A display name grants no rights."
     )]
-    BindSession { session_id: String, actor: String },
-    #[schemars(description = "List connected actors and their track grants for the bound project.")]
+    BindSession {
+        session_id: String,
+        actor: String,
+        credential: Option<String>,
+    },
+    #[schemars(
+        description = "List session clients, their actor identities, effective capabilities, track scope and selection targets."
+    )]
     ListParticipants {},
     #[schemars(
-        description = "Verified desktop only. Set read, propose or write permission for one connected actor. Write requires explicit track IDs."
+        description = "Manage a project actor. Roles are owner, editor, contributor, reviewer, viewer or revoked. Omit capabilities for role defaults or supply a subset. Empty capabilities remove all grants. A contributor requires explicit track IDs."
     )]
     SetParticipant {
         actor_id: String,
         role: String,
         #[serde(default)]
         tracks: Vec<String>,
+        capabilities: Option<Vec<String>>,
     },
     #[schemars(
-        description = "Follow the desktop selection on this bound socket or return to independent selection."
+        description = "Follow another connected client by client_id, defaulting to the verified desktop. Set follow to false to resume independent selection."
     )]
-    FollowSelection { follow: bool },
+    FollowSelection {
+        follow: bool,
+        client_id: Option<String>,
+    },
     #[schemars(
         description = "Preview a transaction with a dependency token. Commit the same edits with the original revision and base to allow unrelated changes. Conflicts leave the project unchanged."
     )]
@@ -632,7 +630,7 @@ pub enum Command {
     )]
     ListProposals {},
     #[schemars(
-        description = "Verified desktop only. Reject a proposal or recheck its author, source and revision before accepting it in a single transaction."
+        description = "Review within the authorized track scope, or use a verified desktop outside managed sessions. Acceptance rechecks the author, source, revision and preview before a single commit."
     )]
     ResolveProposal {
         revision: u64,
@@ -680,7 +678,7 @@ pub enum Command {
     },
 
     #[schemars(
-        description = "Recover a backup from list_backups to an unused .velto path with a fresh project ID. Supply the current session revision. Relative paths start in the current project folder. Keeps the current project and history open."
+        description = "Recover a backup from list_backups to an unused .veltopack path with a fresh project ID. Supply the current session revision. Relative paths start in the current project folder. Keeps the current project and history open."
     )]
     RecoverBackup {
         revision: u64,
@@ -698,7 +696,7 @@ pub enum Command {
     )]
     SaveTemplate { revision: u64, id: String },
     #[schemars(
-        description = "Copy a template from list_templates to an unused .velto path with a fresh project ID and switch ordinary sessions to it with a fresh history. Managed sessions create the file and return its project path without switching. Relative paths start beside the project or package."
+        description = "Copy a template from list_templates to an unused .veltopack path with a fresh project ID. Return the new package path without switching sessions. Relative paths start beside the current package."
     )]
     NewFromTemplate {
         revision: u64,

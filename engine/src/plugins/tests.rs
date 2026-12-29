@@ -670,7 +670,7 @@ fn command_schema_and_session_reject_trust_or_path_injection() {
     }
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("test.velto");
-    fs::write(&project, include_str!("../../../examples/Sketch.velto")).unwrap();
+    fs::write(&project, crate::package::sketch_source()).unwrap();
     let mut s = Session::open(project, dir.path().join("settings.json"));
     let mut call = |req: Value| -> Value {
         serde_json::from_str(&s.dispatch_from(1, serde_json::from_value(req).unwrap(), "mcp"))
@@ -704,7 +704,7 @@ fn discovery_keeps_the_project_redo_step_and_never_restores_trust() {
     let project = dir.path().join("history.velto");
     let root = dir.path().join("modules");
     stub(&root.join("Mock.vst3"));
-    fs::write(&project, include_str!("../../../examples/Sketch.velto")).unwrap();
+    fs::write(&project, crate::package::sketch_source()).unwrap();
     let mut s = Session::open(project, dir.path().join("settings.json"));
     s.discovery.set_roots(vec![(root, PluginFormat::Vst3)]);
     let call = |s: &mut Session, req: Value| -> Value {

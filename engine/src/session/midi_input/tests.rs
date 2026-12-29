@@ -5,7 +5,7 @@ use crate::audio::live::POLYPHONY;
 fn fixture() -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.velto");
-    std::fs::write(&path, include_str!("../../../../examples/Sketch.velto")).unwrap();
+    std::fs::write(&path, crate::package::sketch_source()).unwrap();
     let mut s = Session::open(path, dir.path().join("settings.json"));
     s.audio = Some(Audio::input_only());
     (dir, s)

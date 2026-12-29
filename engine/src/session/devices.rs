@@ -8,7 +8,10 @@ mod tests;
 
 impl Session {
     pub(super) fn release_desktop_devices(&mut self) {
-        if let Some(owner) = self.desktop_connection.take() {
+        if let Some(owner) = self.desktop_connection {
+            self.forget_client_context(owner);
+            self.drop_participant(owner);
+            self.desktop_connection = None;
             if self.input_owner == Some(owner) && !self.state.devices.recording_allowed {
                 self.disarm();
             }

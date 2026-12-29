@@ -186,6 +186,14 @@ impl Hosts {
         }
     }
 
+    pub(crate) fn placement_pending(&self, instance: &str, generation: u64) -> bool {
+        self.editor_slot(instance, generation)
+            .is_some_and(|(group, index)| {
+                let slot = &self.groups[group].worker.placements[index];
+                slot.pending.is_some() || slot.in_flight
+            })
+    }
+
     pub(crate) fn placement_error(&self, instance: &str, generation: u64) -> Option<&'static str> {
         let (group, index) = self.editor_slot(instance, generation)?;
         self.groups[group].worker.placements[index].error

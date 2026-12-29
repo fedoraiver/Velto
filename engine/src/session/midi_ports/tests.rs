@@ -82,7 +82,7 @@ impl Fake {
 fn fixture() -> (tempfile::TempDir, Session, Fake) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("copy.velto");
-    std::fs::write(&path, include_str!("../../../../examples/Sketch.velto")).unwrap();
+    std::fs::write(&path, crate::package::sketch_source()).unwrap();
     let mut s = Session::open(path, dir.path().join("settings.json"));
     let fake = Fake::default();
     for id in [IN, OTHER, OUT, SECOND, BLOCKED] {

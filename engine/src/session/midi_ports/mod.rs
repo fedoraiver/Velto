@@ -395,13 +395,6 @@ impl Session {
         }
     }
 
-    pub(super) fn close_midi_ports(&mut self) {
-        self.ports.inputs.clear();
-        self.ports.outputs.clear();
-        self.ports.history.events.clear();
-        self.ports.shared.events.clear();
-    }
-
     pub(super) fn close_desktop_ports(&mut self) {
         let private: Vec<_> = self
             .ports

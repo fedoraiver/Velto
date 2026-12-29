@@ -121,9 +121,6 @@ pub(in crate::session) fn builtin() -> Catalog {
                 | "cancel_export"
                 | "retry_export"
                 | "export_midi"
-                | "open_project"
-                | "new_project"
-                | "save_copy"
                 | "collect_project"
                 | "pack_project"
                 | "list_backups"
@@ -194,8 +191,9 @@ pub(in crate::session) fn builtin() -> Catalog {
             "export_wav" | "queue_exports" | "cancel_export" | "retry_export" => {
                 ("File", "exports.write", "external")
             }
-            "new_project" | "open_project" | "save_copy" | "collect_project" | "pack_project"
-            | "export_midi" | "export_curve" => ("File", "files.write", "external"),
+            "collect_project" | "pack_project" | "export_midi" | "export_curve" => {
+                ("File", "files.write", "external")
+            }
             "set_settings" => ("Settings", "settings.write", "external"),
             "get_keymaps" => ("Keyboard", "ui.read", "none"),
             "set_keymap" => ("Keyboard", "keyboard.write", "external"),

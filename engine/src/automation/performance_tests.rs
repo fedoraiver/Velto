@@ -7,7 +7,7 @@ use std::{fs, time::Duration};
 fn fixture() -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("copy.velto");
-    fs::write(&file, include_str!("../../../examples/Sketch.velto")).unwrap();
+    fs::write(&file, crate::package::sketch_source()).unwrap();
     let mut session = Session::open(file, dir.path().join("settings.json"));
     session.audio = Some(Audio::input_only());
     (dir, session)

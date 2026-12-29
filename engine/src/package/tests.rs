@@ -333,3 +333,27 @@ fn declared_sizes_are_bounded_before_any_allocation_or_extraction() {
     let unknown = br#"{"version":1,"media_mode":"copy","files":[{"path":"project.velto","bytes":0,"symlink":"outside"}]}"#;
     assert!(serde_json::from_slice::<Header>(unknown).is_err());
 }
+
+#[test]
+fn bundled_examples_round_trip_with_exact_bytes_and_resource_indices() {
+    for name in [
+        "assets/templates/Sketch.veltopack",
+        "examples/FL-Studio/FL-Studio.veltopack",
+        "examples/Media.veltopack",
+        "examples/Editor.veltopack",
+        "examples/Controls.veltopack",
+        "examples/Offline.veltopack",
+    ] {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(name);
+        let root = tempdir().unwrap();
+        let (mode, index) = unpack_indexed(&source, root.path()).unwrap();
+        let mut out = tempfile::NamedTempFile::new().unwrap();
+        let actual = write_indexed(root.path(), out.as_file_mut(), &mode).unwrap();
+        assert_eq!(actual, index, "{name}");
+        assert_eq!(
+            fs::read(out.path()).unwrap(),
+            fs::read(&source).unwrap(),
+            "{name}"
+        );
+    }
+}

@@ -1,4 +1,4 @@
-//! Local media references. Opening, editing and save_copy never stat media.
+//! Local media references. Parsing project source never opens media files.
 use crate::model::Project;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};

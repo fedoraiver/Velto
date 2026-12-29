@@ -24,12 +24,20 @@ fn fixture() -> (TempDir, Session, String) {
         Some(("test".into(), "private".into())),
         54001,
     );
+    s.actor_desktop().unwrap();
     let bound = s.bind_session(1, "test", "Agent", None).unwrap();
     let actor = bound["actor_id"].as_str().unwrap().to_owned();
-    s.set_participant(&actor, "contributor", &[], Some(&["propose".into()]))
-        .unwrap();
+    admin_grant(
+        &mut s,
+        &actor,
+        "contributor",
+        &["t".into(), "b".into()],
+        Some(&["propose".into()]),
+    )
+    .unwrap();
     let reviewer = s.bind_session(2, "test", "Reviewer", None).unwrap();
-    s.set_participant(
+    admin_grant(
+        &mut s,
         reviewer["actor_id"].as_str().unwrap(),
         "reviewer",
         &[],
@@ -137,8 +145,7 @@ fn review_rechecks_the_entire_scope_and_capability_before_either_decision() {
             s.list_proposals().unwrap()["proposals"][0]["can_accept"],
             true
         );
-        s.set_participant(&reviewer, "reviewer", &tracks, caps)
-            .unwrap();
+        admin_grant(&mut s, &reviewer, "reviewer", &tracks, caps).unwrap();
         let list = s.list_proposals().unwrap();
         assert_eq!(list["proposals"][0]["can_accept"], false);
         assert_eq!(list["proposals"][0]["can_reject"], false);
@@ -146,8 +153,7 @@ fn review_rechecks_the_entire_scope_and_capability_before_either_decision() {
             assert_eq!(s.resolve_proposal(rev, id, accept).unwrap_err().0, "denied");
         }
         unchanged(&s, rev);
-        s.set_participant(&reviewer, "reviewer", &[], Some(&["review".into()]))
-            .unwrap();
+        admin_grant(&mut s, &reviewer, "reviewer", &[], Some(&["review".into()])).unwrap();
     }
     s.resolve_proposal(rev, id, false).unwrap();
     unchanged(&s, rev);
@@ -220,20 +226,18 @@ fn denied_and_invalid_edits_never_create_an_inbox_and_revocation_is_immediate() 
     );
     assert!(!s.settings.path().with_file_name("proposals").exists());
     let id = submit(&mut s, &actor);
-    s.set_participant(&actor, "viewer", &[], None).unwrap();
+    admin_grant(&mut s, &actor, "viewer", &[], None).unwrap();
     let list = s.list_proposals().unwrap();
     assert_eq!(list["proposals"][0]["stale"], false);
     assert_eq!(list["proposals"][0]["can_accept"], false);
     assert_eq!(list["proposals"][0]["can_reject"], true);
     assert_eq!(s.resolve_proposal(rev, &id, true).unwrap_err().0, "denied");
-    s.set_participant(&actor, "contributor", &["t".into()], None)
-        .unwrap();
+    admin_grant(&mut s, &actor, "contributor", &["t".into()], None).unwrap();
     assert_eq!(
         s.list_proposals().unwrap()["proposals"][0]["can_accept"],
         true
     );
-    s.set_participant(&actor, "contributor", &["b".into()], None)
-        .unwrap();
+    admin_grant(&mut s, &actor, "contributor", &["b".into()], None).unwrap();
     assert_eq!(s.resolve_proposal(rev, &id, true).unwrap_err().0, "denied");
     assert_eq!(
         s.resolve_proposal(rev, &id, false).unwrap()["accepted"],
@@ -247,14 +251,15 @@ fn an_offline_authors_grant_is_independent_of_a_new_client_with_the_same_name() 
     let (_dir, mut s, actor) = fixture();
     let rev = s.doc.revision;
     let id = submit(&mut s, &actor);
-    s.set_participant(&actor, "viewer", &[], None).unwrap();
+    admin_grant(&mut s, &actor, "viewer", &[], None).unwrap();
     s.drop_participant(1);
     let fresh = s.bind_session(1, "test", "Agent", None).unwrap();
     assert_ne!(fresh["actor_id"], actor);
-    s.set_participant(
+    admin_grant(
+        &mut s,
         fresh["actor_id"].as_str().unwrap(),
         "contributor",
-        &[],
+        &["t".into(), "b".into()],
         None,
     )
     .unwrap();
@@ -443,4 +448,17 @@ fn diff_preserves_changed_lines_and_excludes_common_edges() {
         "@@ -1,0 +2,1 @@\n+b\n"
     );
     assert!(difference("a", &"b".repeat(MAX_DIFF_BYTES)).is_err());
+}
+
+fn admin_grant(
+    s: &mut Session,
+    actor: &str,
+    role: &str,
+    tracks: &[String],
+    caps: Option<&[String]>,
+) -> Outcome<Value> {
+    let connection = s.connection.take();
+    let result = s.set_participant(actor, role, tracks, caps);
+    s.connection = connection;
+    result
 }

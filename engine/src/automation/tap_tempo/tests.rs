@@ -5,7 +5,7 @@ use std::fs;
 fn project() -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("copy.velto");
-    fs::write(&path, include_str!("../../../../examples/Sketch.velto")).unwrap();
+    fs::write(&path, crate::package::sketch_source()).unwrap();
     let session = Session::open(path, dir.path().join("settings.json"));
     (dir, session)
 }

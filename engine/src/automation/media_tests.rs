@@ -75,7 +75,7 @@ fn media_page_metadata_requires_all_read_grants_before_lookup() {
     use scripts::events::{ReadQuery, Request};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("permissions.velto");
-    std::fs::write(&path, include_str!("../../../examples/Sketch.velto")).unwrap();
+    std::fs::write(&path, crate::package::sketch_source()).unwrap();
     let mut session = Session::open(path, dir.path().join("settings.json"));
     let revision = session.doc.revision;
     let args = json!({"revision":revision,"clip_uid":"unknown","start":0,"end":1,"columns":32});

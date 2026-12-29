@@ -1,3 +1,5 @@
+#[path = "session/actors.rs"]
+mod actors;
 #[path = "session/audio_recording.rs"]
 mod audio_recording;
 #[path = "automation/mod.rs"]
@@ -343,8 +345,8 @@ impl Session {
         }
         self.automation
             .compare_project(self.doc.project.as_ref(), &p);
-        self.contexts.reconcile(&p);
-        self.participants.reconcile(&p);
+        self.reconcile_client_contexts(&p);
+        self.reconcile_participants(&p);
         self.doc.project = Some(p);
         self.update_audio();
         self.poll_timed(self.midi_time_us());
@@ -470,7 +472,8 @@ impl Session {
             project: Some(project),
             error: None,
         };
-        self.changes.record(&self.actor_id, &self.doc, &next);
+        self.changes
+            .record(&self.actor_id, &self.doc, &next, self.managed.is_some());
         let previous = std::mem::replace(&mut self.doc.source, next.source);
         match change {
             Change::Edit | Change::Device | Change::Plugin { .. } | Change::ReusePlugin { .. } => {
@@ -569,6 +572,7 @@ impl Session {
                     | Command::PackProject { .. }
                     | Command::SetParticipant { .. }
                     | Command::ResolveProposal { .. }
+                    | Command::ListChanges {}
                     | Command::UndoChange { .. }
                     | Command::SetRealtimeMode { .. }
             )
@@ -596,7 +600,11 @@ impl Session {
         let desktop = source == "gui" && challenge.is_some_and(|nonce| self.desktop_matches(nonce));
         let keyboard =
             source == "client" && challenge.is_some_and(|nonce| self.desktop_midi_matches(nonce));
-        if desktop {
+        if desktop && self.desktop_connection != Some(connection) {
+            if let Some(previous) = self.desktop_connection {
+                self.forget_client_context(previous);
+                self.drop_participant(previous);
+            }
             self.desktop_connection = Some(connection);
         }
         self.trusted_device_request = match &command {
@@ -634,7 +642,7 @@ impl Session {
             if keyboard_probe {
                 reply["desktop_midi"] = json!(keyboard);
             }
-            if desktop {
+            if desktop && (self.managed.is_none() || self.has_capability(connection, "devices")) {
                 // Project writes can also return a status. Only modify the
                 // outgoing snapshot, never the grants seen by automation.
                 for path in ["/status/devices", "/transport/devices"] {
@@ -1076,15 +1084,6 @@ impl Session {
             GetSettings {} => return Ok(self.settings.describe()),
             GetKeymaps(query) => return self.get_keymaps(query, client == "mcp"),
             SetKeymap(write) => return self.set_keymap(write, client == "mcp"),
-            OpenProject { revision, path } => {
-                self.project_file(revision, path, files::Action::Open)?
-            }
-            NewProject { revision, path } => {
-                self.project_file(revision, path, files::Action::New)?
-            }
-            SaveCopy { revision, path } => {
-                self.project_file(revision, path, files::Action::Copy)?
-            }
             ManageSession { .. }
             | BindSession { .. }
             | ListParticipants {}
@@ -1175,17 +1174,14 @@ impl Session {
             ListTemplates {} => return Ok(json!({"templates":self.template_ids()?})),
             SaveTemplate { revision, id } => self.save_template(revision, &id)?,
             NewFromTemplate { revision, id, path } => {
-                if self.managed.is_some() || self.workspace.is_some() {
-                    let path = std::path::Path::new(path.trim());
-                    templates::check_destination(path)?;
-                    let destination = self.output_base().with_file_name(path);
-                    files::project_extension(&destination)?;
-                    self.instantiate_template(revision, &id, &destination)?;
-                    return Ok(
-                        json!({"revision":self.doc.revision,"created":true,"project":destination}),
-                    );
-                }
-                self.project_file(revision, path, files::Action::Template(id))?
+                let path = std::path::Path::new(path.trim());
+                templates::check_destination(path)?;
+                let destination = self.output_base().with_file_name(path);
+                files::package_extension(&destination)?;
+                self.instantiate_template(revision, &id, &destination)?;
+                return Ok(
+                    json!({"revision":self.doc.revision,"created":true,"project":destination}),
+                );
             }
             SetSettings {
                 settings_version,
@@ -1249,6 +1245,9 @@ impl Session {
                 result["status"] = json!(self.state);
                 result["backup_error"] = json!(self.backups.error);
                 result["document"] = json!(changed.then_some(&self.doc));
+                if changed && let Some(path) = &self.package_path {
+                    result["document"]["file"] = json!(path);
+                }
                 return Ok(result);
             }
             Status {} => (),
@@ -1508,7 +1507,7 @@ mod tests {
 
     #[test]
     fn bundled_project() {
-        let p = crate::format::parse(include_str!("../../examples/Sketch.velto")).unwrap();
+        let p = crate::format::parse(crate::package::sketch_source()).unwrap();
         assert_eq!((p.tracks.len(), p.bars), (5, 16));
     }
 }

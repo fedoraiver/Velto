@@ -62,7 +62,7 @@ impl Provider for Fake {
 fn fixture() -> (tempfile::TempDir, Session, Arc<AtomicUsize>) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.velto");
-    fs::write(&path, include_str!("../../../../examples/Sketch.velto")).unwrap();
+    fs::write(&path, crate::package::sketch_source()).unwrap();
     let mut s = Session::open(path, dir.path().join("settings.json"));
     let fake = Fake::default();
     let count = fake.opens.clone();

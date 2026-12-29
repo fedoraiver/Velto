@@ -1,9 +1,14 @@
-//! A managed engine owns exactly one project. A socket holds one temporary grant.
+//! A managed engine owns exactly one project. Permissions belong to verified actors. Selection belongs to each socket.
 use super::*;
 use std::{
     path::Path,
     time::{Duration, Instant},
 };
+
+pub(crate) struct Creation {
+    file: std::fs::File,
+    source: String,
+}
 
 pub(super) struct Managed {
     id: String,
@@ -12,6 +17,7 @@ pub(super) struct Managed {
     port: u16,
     idle_since: Instant,
     closing: Option<Instant>,
+    creation: Option<Creation>,
 }
 
 /// The worker never publishes into a private workspace. Keep the previous
@@ -129,10 +135,37 @@ impl Session {
         Ok(())
     }
 
-    pub(crate) fn create_managed(path: &Path) -> Result<(), String> {
-        files::project_extension(path).map_err(|e| e.1)?;
-        files::write_new(path, &identity::independent(files::EMPTY), None, || Ok(()))
-            .map_err(|e| e.1)
+    pub(crate) fn create_managed(path: &Path) -> Result<Creation, String> {
+        let source = identity::independent(files::EMPTY);
+        let file = files::write_package(path, &source, None, || Ok(())).map_err(|e| e.1)?;
+        Ok(Creation { file, source })
+    }
+
+    fn matches_creation(&self, creation: &Creation) -> bool {
+        self.doc.error.is_none()
+            && self.doc.source == creation.source
+            && self
+                .workspace
+                .as_ref()
+                .is_some_and(|w| w.verify_original().is_ok())
+            && crate::media::access::check_handle(&creation.file, self.output_base()).is_ok()
+    }
+
+    pub(crate) fn verify_creation(
+        &mut self,
+        creation: Creation,
+        claim: bool,
+    ) -> Result<(), String> {
+        if !self.matches_creation(&creation) {
+            return Err("The new package changed before the session opened.".into());
+        }
+        if claim {
+            self.managed
+                .as_mut()
+                .ok_or("An owner claim requires a managed session.")?
+                .creation = Some(creation);
+        }
+        Ok(())
     }
 
     pub(crate) fn attach_project(
@@ -155,7 +188,9 @@ impl Session {
             port,
             idle_since: Instant::now(),
             closing: None,
+            creation: None,
         });
+        self.reconcile_attached_participants();
     }
 
     pub(super) fn refresh_links(&mut self) {
@@ -270,6 +305,22 @@ impl Session {
         }
         match action {
             "status" => {}
+            "claim_owner" => {
+                // Consume the exclusive publication receipt even on failure. A path,
+                // an empty actor store or a repeated management call cannot recreate it.
+                let creation = self
+                    .managed
+                    .as_mut()
+                    .unwrap()
+                    .creation
+                    .take()
+                    .ok_or_else(denied)?;
+                if !self.matches_creation(&creation) {
+                    return Err(conflict());
+                }
+                let owner = self.actor_login("Creator", None, true)?;
+                return Ok(json!({"credential":owner.credential.ok_or_else(denied)?}));
+            }
             "validate_package" => {
                 self.workspace
                     .as_ref()
@@ -313,40 +364,19 @@ impl Session {
         if m.closing.is_some() {
             return Err(("closing", "This project session is closing.".into()));
         }
-        let bound = self.participant_actor(connection).is_some();
-        match &command {
-            ManageSession {
-                session_id,
-                token,
-                action,
-            } => return self.control_managed(session_id, token, action),
-            BindSession { session_id, actor } if !desktop && !keyboard => {
-                if session_id != &m.id {
-                    return Err(("stale_session", "Select the intended session again.".into()));
-                }
-                let project = m.project.clone();
-                let mut reply = self.bind_session(connection, session_id, actor)?;
-                reply["project"] = json!(project);
-                return Ok(reply);
-            }
-            ListParticipants {} if desktop || bound => return self.participants_view(&m.id),
-            SetParticipant {
-                actor_id,
-                role,
-                tracks,
-            } if desktop => return self.set_participant(actor_id, role, tracks),
-            FollowSelection { follow } if bound => {
-                let reply = self.follow_selection(connection, *follow)?;
-                self.set_participant_following(connection, *follow)?;
-                return Ok(reply);
-            }
-            _ => {}
+        if let ManageSession {
+            session_id,
+            token,
+            action,
+        } = &command
+        {
+            return self.control_managed(session_id, token, action);
         }
-        if desktop || (keyboard && matches!(command, MidiInput(_) | MidiRecording(_))) {
-            return self.run_command(command, source);
-        }
-        if matches!(command, Describe {}) {
+        let id = m.id.clone();
+        if matches!(&command, Describe {}) && !desktop {
             let mut value = api::describe();
+            value["session_id"] = json!(id);
+            value["project"] = json!(m.project);
             value["tools"].as_array_mut().unwrap().retain(|tool| {
                 matches!(
                     tool["name"].as_str(),
@@ -366,6 +396,7 @@ impl Session {
                             | "undo_change"
                             | "list_proposals"
                             | "list_participants"
+                            | "set_participant"
                             | "follow_selection"
                             | "propose_transaction"
                             | "preview_transaction"
@@ -375,28 +406,118 @@ impl Session {
                             | "edit_track"
                             | "set_track"
                             | "set_parameter"
+                            | "resolve_proposal"
+                            | "edit_clip"
+                            | "edit_routing"
+                            | "edit_automation"
+                            | "edit_curves"
+                            | "sample_curve"
+                            | "preview_curve_transform"
+                            | "set_tempo"
+                            | "edit_time_map"
+                            | "set_key_map"
+                            | "validate"
+                            | "undo"
+                            | "redo"
+                            | "apply"
+                            | "replace"
+                            | "realtime_status"
+                            | "save_package"
+                            | "seek"
+                            | "loop"
+                            | "set_transport"
+                            | "pause"
+                            | "stop"
                     )
                 )
             });
             return Ok(value);
         }
-        self.check_participant(connection, &command)?;
-        if !bound {
+        if m.creation.is_some() {
+            return Err((
+                "busy",
+                "The creator has not finished opening this project.".into(),
+            ));
+        }
+        if let BindSession {
+            session_id,
+            actor,
+            credential,
+        } = &command
+        {
+            if desktop || keyboard {
+                return Err(denied());
+            }
+            if session_id != &id {
+                return Err(("stale_session", "Select the intended session again.".into()));
+            }
+            return self.bind_session(connection, session_id, actor, credential.as_deref());
+        }
+        if desktop {
+            // Reading the catalog proves no ongoing right to act as this desktop.
+            if matches!(command, Describe {}) {
+                return self.run_command(command, source);
+            }
+            self.register_desktop(connection, &id)?;
+            if !self.has_capability(connection, "devices") {
+                self.trusted_device_request = false;
+            }
+        }
+        if keyboard && matches!(&command, MidiInput(_) | MidiRecording(_)) {
+            // A keyboard pipe is a separate socket of the verified desktop.
+            let owner = self.desktop_connection.ok_or_else(denied)?;
+            self.check_participant(owner, &command)?;
+            let actor = self.participant_actor(owner).ok_or_else(denied)?.to_owned();
+            let previous = std::mem::replace(&mut self.actor_id, actor);
+            let result = self.run_command(command, source);
+            self.actor_id = previous;
+            return result;
+        }
+        if matches!(command, Status {}) && self.participant_actor(connection).is_none() {
             return self.run_command(command, source);
         }
-        let selected = matches!(command, Select { .. });
-        let snapshot = matches!(command, Get {} | Sync { .. });
-        self.actor_id = self
+        let actor = self
             .participant_actor(connection)
             .ok_or_else(denied)?
             .to_owned();
-        let original = self.enter_client_context(connection);
-        let result = self.run_command(command, source);
-        self.leave_client_context(connection, original);
-        self.actor_id = "local".into();
-        if selected && result.is_ok() {
-            self.set_participant_following(connection, false)?;
+        if self.desktop_connection == Some(connection) && !desktop {
+            return Err(denied());
         }
+        self.check_participant(connection, &command)?;
+        match &command {
+            ListParticipants {} => return self.participants_view(&id),
+            SetParticipant {
+                actor_id,
+                role,
+                tracks,
+                capabilities,
+            } => {
+                return self.set_participant(actor_id, role, tracks, capabilities.as_deref());
+            }
+            FollowSelection { follow, client_id } => {
+                let target = if !follow {
+                    None
+                } else if let Some(client_id) = client_id {
+                    Some(self.participant_connection(client_id)?)
+                } else {
+                    Some(
+                        self.desktop_connection
+                            .ok_or_else(|| invalid("No desktop is connected."))?,
+                    )
+                };
+                return self.follow_client(connection, target);
+            }
+            _ => {}
+        }
+        let snapshot = !desktop && matches!(command, Get {} | Sync { .. });
+        let previous = std::mem::replace(&mut self.actor_id, actor);
+        let context = (!desktop || self.is_following(connection).is_some())
+            .then(|| self.enter_client_context(connection));
+        let result = self.run_command(command, source);
+        if let Some(context) = context {
+            self.leave_client_context(connection, context);
+        }
+        self.actor_id = previous;
         let mut result = result?;
         if snapshot {
             // Per-user preferences and script registrations are not part of a project grant.
@@ -458,7 +579,8 @@ mod tests {
         let bind = json!({"op":"bind_session","session_id":"test","actor":"Agent"});
         let actor = request(&mut s, 2, bind.clone())["result"]["actor_id"].clone();
         assert!(actor.is_string());
-        let grant = json!({"op":"set_participant","actor_id":actor,"role":"write","tracks":["a"]});
+        let grant =
+            json!({"op":"set_participant","actor_id":actor,"role":"contributor","tracks":["a"]});
         assert_eq!(request(&mut s, 2, grant.clone())["code"], "denied");
         let r = request(&mut s, 1, grant.clone());
         assert_eq!(r["ok"], true, "{r}");
@@ -489,7 +611,7 @@ mod tests {
             request(
                 &mut s,
                 1,
-                json!({"op":"set_participant","actor_id":actor,"role":"write","tracks":["b"]})
+                json!({"op":"set_participant","actor_id":actor,"role":"contributor","tracks":["b"]})
             )["ok"],
             true
         );
@@ -502,7 +624,7 @@ mod tests {
         s.disconnect(2);
         let fresh = request(&mut s, 2, bind);
         assert_ne!(fresh["result"]["actor_id"], actor);
-        assert_eq!(fresh["result"]["role"], "read");
+        assert_eq!(fresh["result"]["role"], "viewer");
     }
 
     #[test]
@@ -536,6 +658,113 @@ mod tests {
                 json!({"op":"bind_session","session_id":"test","actor":"Agent"})
             )["code"],
             "closing"
+        );
+    }
+
+    fn open_managed_package(path: &Path, id: &str) -> Session {
+        let path = path.canonicalize().unwrap();
+        let lease = crate::project_lock::ProjectLock::acquire(&path).unwrap();
+        let workspace = crate::package_workspace::Workspace::open(&path).unwrap();
+        let mut s = Session::open(
+            workspace.project().to_owned(),
+            path.with_extension("settings.json"),
+        );
+        s.attach_project(
+            path,
+            lease,
+            Some(workspace),
+            Some((id.into(), "private".into())),
+            54001,
+        );
+        s
+    }
+
+    fn mcp(s: &mut Session, connection: u64, mut body: Value) -> Value {
+        if body.get("revision") == Some(&Value::Null) {
+            body["revision"] = json!(s.doc.revision);
+        }
+        serde_json::from_str(&s.dispatch_socket(
+            connection,
+            serde_json::from_value(body).unwrap(),
+            "mcp",
+            None,
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn creator_claim_is_private_once_and_survives_a_package_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("New.veltopack");
+        let created = Session::create_managed(&path).unwrap();
+        assert!(Session::create_managed(&path).is_err());
+        let mut s = open_managed_package(&path, "first");
+        s.verify_creation(created, true).unwrap();
+        let claim = json!({"op":"manage_session","session_id":"first","token":"private","action":"claim_owner"});
+        let bind = json!({"op":"bind_session","session_id":"first","actor":"Creator"});
+        assert_eq!(mcp(&mut s, 2, bind.clone())["code"], "busy");
+        let claim_reply = request(&mut s, 1, claim.clone());
+        let key = claim_reply["result"]["credential"].as_str().unwrap();
+        assert_eq!(key.len(), 64);
+        assert_eq!(request(&mut s, 1, claim)["code"], "denied");
+        let endpoint = mcp(&mut s, 2, json!({"op":"describe"}));
+        assert_eq!(endpoint["result"]["session_id"], "first");
+        assert_eq!(
+            endpoint["result"]["project"],
+            json!(path.canonicalize().unwrap())
+        );
+        let mut resume = bind.clone();
+        resume["credential"] = json!(key);
+        let owner = mcp(&mut s, 2, resume.clone());
+        assert_eq!(owner["result"]["role"], "owner");
+        assert!(owner["result"].get("credential").is_none());
+        let guest = mcp(&mut s, 3, bind);
+        assert_eq!(guest["result"]["role"], "viewer");
+        assert_ne!(owner["result"]["actor_id"], guest["result"]["actor_id"]);
+        let edit = json!({"op":"transaction","revision":null,"edits":[
+            {"op":"edit_track","action":"add","name":"New Track"},
+            {"op":"edit_clip","action":"add","track":"track1","start":0,"bars":1},
+            {"op":"edit_note","action":"add","track":"track1","clip":"clip1","start":0,"midi":64,"velocity":88,"length":1}
+        ]});
+        assert_eq!(mcp(&mut s, 3, edit.clone())["code"], "denied");
+        let result = mcp(&mut s, 2, edit);
+        assert_eq!(result["ok"], true, "{result}");
+        let save = json!({"op":"save_package","revision":null});
+        assert_eq!(mcp(&mut s, 3, save.clone())["code"], "denied");
+        let saved = mcp(&mut s, 2, save);
+        assert_eq!(saved["result"]["saved"], true, "{saved}");
+        let doc = mcp(&mut s, 3, json!({"op":"get"}));
+        assert_eq!(
+            doc["result"]["document"]["file"],
+            endpoint["result"]["project"]
+        );
+        let text = s.doc.source.clone();
+        assert!(text.contains("New Track"));
+        assert!(!text.contains(key));
+        assert!(!s.managed_row().unwrap().to_string().contains(key));
+        drop(s);
+        let mut s = open_managed_package(&path, "again");
+        assert_eq!(text, s.doc.source);
+        resume["session_id"] = json!("again");
+        let rebound = mcp(&mut s, 4, resume);
+        assert_eq!(rebound["result"]["actor_id"], owner["result"]["actor_id"]);
+        assert_eq!(rebound["result"]["role"], "owner");
+        assert_ne!(rebound["result"]["client_id"], owner["result"]["client_id"]);
+    }
+
+    #[test]
+    fn moving_another_package_over_a_new_path_invalidates_the_creation_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("New.veltopack");
+        let created = Session::create_managed(&path).unwrap();
+        let moved = path.with_extension("old");
+        std::fs::rename(&path, &moved).unwrap();
+        std::fs::copy(&moved, &path).unwrap();
+        let mut s = open_managed_package(&path, "first");
+        assert!(s.verify_creation(created, true).is_err());
+        assert!(
+            s.control_managed("first", "private", "claim_owner")
+                .is_err()
         );
     }
 }

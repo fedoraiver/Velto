@@ -189,3 +189,17 @@ pub(crate) fn check_freeze(root: &Path, mode: &str, path: &str, bytes: u64) -> i
     prefix(&serde_json::to_vec(&header)?)?;
     Ok(())
 }
+
+#[cfg(test)]
+pub(crate) fn example_source(name: &str) -> String {
+    let dest = tempfile::tempdir().unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(name);
+    unpack(&path, dest.path()).unwrap();
+    fs::read_to_string(dest.path().join("project.velto")).unwrap()
+}
+
+#[cfg(test)]
+pub(crate) fn sketch_source() -> &'static str {
+    static SOURCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SOURCE.get_or_init(|| example_source("assets/templates/Sketch.veltopack"))
+}

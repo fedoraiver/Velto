@@ -48,7 +48,7 @@ fn replay_keyboard_layer_trace() {
         serde_json::from_str(&std::env::var("VELTO_KEYBOARD_TRACE").unwrap()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.velto");
-    std::fs::write(&path, include_str!("../../../../examples/Sketch.velto")).unwrap();
+    std::fs::write(&path, crate::package::sketch_source()).unwrap();
     let mut session = Session::open(path, dir.path().join("settings.json"));
     session.audio = Some(Audio::input_only());
     let revision = session.doc.revision;
@@ -134,7 +134,7 @@ fn loopback_recording_owns_its_controls_until_disconnect() {
 fn close_eof_and_reconnect_release_only_the_owning_socket() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.velto");
-    std::fs::write(&path, include_str!("../../../../examples/Sketch.velto")).unwrap();
+    std::fs::write(&path, crate::package::sketch_source()).unwrap();
     let mut session = Session::open(path, dir.path().join("settings.json"));
     session.audio = Some(Audio::input_only());
     let held = |s: &Session| s.audio.as_ref().unwrap().live.len();
@@ -188,7 +188,7 @@ fn replay_keyboard_control_trace() {
         serde_json::from_str(&std::env::var("VELTO_CONTROL_TRACE").unwrap()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.velto");
-    std::fs::write(&path, include_str!("../../../../examples/Sketch.velto")).unwrap();
+    std::fs::write(&path, crate::package::sketch_source()).unwrap();
     let mut session = Session::open(path, dir.path().join("settings.json"));
     session.audio = Some(Audio::input_only());
     let revision = session.doc.revision;

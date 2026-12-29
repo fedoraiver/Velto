@@ -4,7 +4,7 @@ use crate::model::{ExportJob, ExportState};
 fn session() -> (tempfile::TempDir, Session) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("events.velto");
-    std::fs::write(&path, include_str!("../../../../examples/Sketch.velto")).unwrap();
+    std::fs::write(&path, crate::package::sketch_source()).unwrap();
     let session = Session::open(path, directory.path().join("settings.json"));
     (directory, session)
 }

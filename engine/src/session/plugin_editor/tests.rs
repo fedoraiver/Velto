@@ -172,7 +172,7 @@ fn trusted_desktop_opens_once_per_request_and_never_enables_auto_save() {
 fn public_editor_command_is_not_a_grant_or_an_input_channel() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("silent.velto");
-    let source = include_str!("../../../../examples/adapters/offline/Offline.velto");
+    let source = &crate::package::example_source("examples/Offline.veltopack");
     fs::write(&path, source).unwrap();
     let mut session = Session::open(path.clone(), dir.path().join("settings.json"));
     let revision = session.doc.revision;

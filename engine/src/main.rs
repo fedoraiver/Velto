@@ -211,6 +211,7 @@ fn run() -> Result<(), String> {
     }
     let mut managed = None;
     let mut create = false;
+    let mut claim_owner = false;
     let mut args = env::args().skip(1);
     if env::args_os().skip(1).eq(["--build-info"]) {
         println!("{}", model::build_info());
@@ -243,7 +244,7 @@ fn run() -> Result<(), String> {
     let mut adapter_plans = Vec::new();
     let mut host_adapters = Vec::new();
     let mut midi_ports = vec![];
-    const USAGE: &str = "velto-engine <project.velto> [--desktop] [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--media-dir directory]... [--vst3-dir directory]... [--clap-dir directory]... [--vst2-dir directory]... [--adapter-host store match.json sha256]... [--adapter-access store match.json sha256]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256 [--adapter-editor instance]]...\nvelto-engine --list-midi-ports\nvelto-engine --build-info";
+    const USAGE: &str = "velto-engine <project.veltopack> [--desktop] [--port 47351] [--settings path/to/settings.json] [--actions trusted.json] [--allow-audio-input | --allow-audio-recording] [--allow-midi ID]... [--media-dir directory]... [--vst3-dir directory]... [--clap-dir directory]... [--vst2-dir directory]... [--adapter-host store match.json sha256]... [--adapter-access store match.json sha256]... [--adapter-fixture store match.json]... [--adapter-runtime store plan.json sha256 [--adapter-editor instance]]...\nvelto-engine --list-midi-ports\nvelto-engine --build-info";
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -252,6 +253,7 @@ fn run() -> Result<(), String> {
             }
             "--managed" if managed.is_none() => managed = Some(args.next().ok_or(USAGE)?),
             "--create" => create = true,
+            "--claim-owner" if !claim_owner => claim_owner = true,
             "--port" => port = args.next().and_then(|s| s.parse().ok()).ok_or(USAGE)?,
             "--actions" => actions = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
             "--adapter-host" | "--adapter-access" => host_adapters.push((
@@ -339,9 +341,12 @@ fn run() -> Result<(), String> {
             );
         }
     };
-    if create {
-        session::Session::create_managed(&file)?;
+    if claim_owner && (!create || credentials.is_none()) {
+        return Err("Ownership requires a new managed project.".into());
     }
+    let created = create
+        .then(|| session::Session::create_managed(&file))
+        .transpose()?;
     let path = file
         .canonicalize()
         .map_err(|e| format!("Unable to open project · {e}"))?;
@@ -351,13 +356,8 @@ fn run() -> Result<(), String> {
     let package = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("veltopack"));
-    if !path.is_file()
-        || (!package
-            && !path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("velto")))
-    {
-        return Err("Expected a .velto or .veltopack project file".into());
+    if !path.is_file() || !package {
+        return Err("Expected a .veltopack project file".into());
     }
     #[cfg(all(windows, target_arch = "x86_64"))]
     let launch = {
@@ -395,9 +395,7 @@ fn run() -> Result<(), String> {
         .map_err(|e| format!("Unable to bind port {port} · {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let lease = project_lock::ProjectLock::acquire(&path)?;
-    let workspace = package
-        .then(|| package_workspace::Workspace::open(&path))
-        .transpose()?;
+    let workspace = package_workspace::Workspace::open(&path)?;
     let (tx, rx) = mpsc::sync_channel::<Call>(32);
     #[cfg(all(windows, target_arch = "x86_64"))]
     if let Some(launch) = launch {
@@ -408,17 +406,20 @@ fn run() -> Result<(), String> {
         "Velto  ·  ws://127.0.0.1:{port}{ENDPOINT}  ·  {}",
         path.display()
     );
-    let project = workspace.as_ref().map_or(path.as_path(), |w| w.project());
+    let project = workspace.project();
     let mut session = session::Session::open(project.to_owned(), config);
     session.allow_midi_ports(midi_ports)?;
-    if workspace.as_ref().is_some_and(|w| w.mode() == "copy") {
+    if workspace.mode() == "copy" {
         let media = project.with_file_name("Media");
         if media.is_dir() {
             media_dirs.push(media);
         }
     }
     session.allow_media_dirs(media_dirs)?;
-    session.attach_project(path, lease, workspace, credentials, port);
+    session.attach_project(path, lease, Some(workspace), credentials, port);
+    if let Some(created) = created {
+        session.verify_creation(created, claim_owner)?;
+    }
     session.discovery.set_roots(plugin_dirs);
     session.allow_audio_input(allow_audio_input || allow_audio_recording);
     session.allow_audio_recording(allow_audio_recording);
