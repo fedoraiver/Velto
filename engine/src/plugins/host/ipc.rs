@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u32 = 10;
+const VERSION: u32 = 11;
 const LIMIT: usize = 1024 * 1024;
 // Module initialization and construction of the native view can each start
 // an entire sampler. Keep the normal control deadline for a responsive rack.
@@ -871,11 +871,12 @@ fn serve() -> io::Result<()> {
             scope.spawn(move || {
                 while running.healthy() {
                     if !gate.try_lock().is_ok_and(|_guard| {
-                        running.consume(generation, &mut packet, |b| {
+                        running.consume(generation, &mut packet, |packet| {
+                            let b = &packet.block;
                             b.changes[..b.points as usize]
                                 .iter()
                                 .all(|p| usize::from(p.stage) < processors.len())
-                                && processors.iter_mut().all(|p| p.process(b))
+                                && processors.iter_mut().all(|p| p.process(packet))
                         })
                     }) {
                         thread::sleep(Duration::from_micros(150));

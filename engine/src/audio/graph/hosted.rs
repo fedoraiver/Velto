@@ -1,17 +1,18 @@
 //! Compile project identity and event admission on the owner thread. Each
 //! fragment reuses the same note storage, including live releases at offset 0.
-use super::{Block, Channel, Graph, Instrument, MAX_VOICES, Note, Plan, Project, Status, live};
 use super::{Bus, Delay, Endpoint, Stereo, StripClock};
+use super::{Channel, Graph, Instrument, MAX_VOICES, Note, Plan, Project, Status, live};
+use crate::model::time_map::Ramp;
 use crate::plugins::host::{
     Schedule,
-    shared::{Context, NOTES, Note as Event},
+    shared::{Context, NOTES, Note as Event, Packet},
 };
 
 pub(super) struct Clock {
     project: Project,
     rate: f64,
     stopped: u64,
-    cuts: Vec<u64>,
+    cuts: Vec<(u64, Ramp)>,
     cycle: Option<(f64, f64)>,
 }
 impl Clock {
@@ -34,13 +35,14 @@ impl Clock {
 
     fn fragment(
         &self,
-        b: &mut Block,
+        packet: &mut Packet,
         schedule: &Schedule,
         clock: Option<StripClock>,
         arrival: usize,
         offset: usize,
         mut frames: usize,
     ) -> usize {
+        let b = &mut packet.block;
         if let Some((begin, end)) = self.cycle {
             b.cycling = 1;
             b.cycle_start = begin;
@@ -51,9 +53,14 @@ impl Clock {
                 c.span(offset, arrival + delay, frames)
             });
             frames = n;
-            if playing && let Some(&cut) = self.cuts.get(self.cuts.partition_point(|&f| f <= frame))
-            {
-                frames = frames.min((cut - frame) as usize);
+            if playing {
+                // Frame zero always starts a segment. Each delayed input can
+                // be on a different side of the same tempo or meter change.
+                let next = self.cuts.partition_point(|&(f, _)| f <= frame);
+                packet.ramps[stage] = self.cuts[next - 1].1;
+                if let Some(&(cut, _)) = self.cuts.get(next) {
+                    frames = frames.min((cut - frame) as usize);
+                }
             }
             b.contexts[stage] = self.context(frame, playing);
         }
@@ -80,13 +87,20 @@ impl Clock {
         let mut offset = 0;
         let mut events = notes.iter().peekable();
         while offset < main.len() {
-            let (block, schedule) = worker.begin();
-            let frames =
-                self.fragment(block, schedule, clock, arrival, offset, main.len() - offset);
+            let (packet, schedule) = worker.begin();
+            let frames = self.fragment(
+                packet,
+                schedule,
+                clock,
+                arrival,
+                offset,
+                main.len() - offset,
+            );
             if frames == 0 {
                 worker.fail();
                 return;
             }
+            let block = &mut packet.block;
             let end = offset + frames;
             while let Some(event) = events.next_if(|e| (e.offset as usize) < end) {
                 let frame = clock
@@ -161,9 +175,14 @@ impl Clock {
             .map(|t| t.beat)
             .chain(project.time_map.meters.iter().map(|m| m.beat))
             .map(|beat| project.frame_at(beat, rate))
+            .chain([0])
             .collect();
         cuts.sort_unstable();
         cuts.dedup();
+        let cuts = cuts
+            .into_iter()
+            .map(|frame| (frame, project.ramp_at_frame(frame, rate)))
+            .collect();
         Self {
             stopped: project.frame_at(state.beat, rate),
             project,
@@ -244,29 +263,38 @@ mod tests {
         let stages = Schedule::metadata(&[0, 17]);
         let mut strip = StripClock::new(edge - 64, step + 1, Some(edge - 64));
         strip.advance(61);
-        let mut b = Block::default();
+        let mut b = Packet::allocate();
         assert_eq!(host.fragment(&mut b, &stages, Some(strip), 5, 0, 128), 8);
-        assert_eq!(b.contexts[0].denominator, 8);
-        assert!(b.contexts[0].tempo < 180.);
-        assert_eq!((b.cycle_start, b.cycle_end), (1., 5.));
+        assert_eq!(b.block.contexts[0].denominator, 8);
+        assert!(b.block.contexts[0].tempo < 180.);
+        assert_eq!((b.block.cycle_start, b.block.cycle_end), (1., 5.));
         assert_eq!(host.fragment(&mut b, &stages, Some(strip), 5, 8, 120), 17);
-        let t = b.contexts[0];
+        let t = b.block.contexts[0];
         assert_eq!(
             (t.project, t.quarter, t.bar, t.tempo),
             (edge as i64, 3., 3., 180.)
         );
         assert_eq!((t.numerator, t.denominator), (3, 4));
-        assert_eq!(b.contexts[1].denominator, 8);
-        assert_eq!(b.contexts[1].project, edge as i64 - 17);
+        assert_eq!(b.block.contexts[1].denominator, 8);
+        assert_eq!(b.block.contexts[1].project, edge as i64 - 17);
+        for stage in 0..2 {
+            let ctx = b.block.contexts[stage];
+            let frame = ctx.project as u64 + 1;
+            let beat = host.project.beat_at_frame(frame, host.rate);
+            let ramp = &b.ramps[stage];
+            let quarter = ramp.quarter_at_frame(frame, host.rate, ctx.bar, ctx.denominator);
+            assert!((quarter - host.project.quarter_at(beat)).abs() < 1e-12);
+            assert!((ramp.tempo_at_quarter(quarter) - host.project.tempo_at(beat)).abs() < 1e-10);
+        }
         let strip = StripClock::new(step - 2, step + 1, Some(edge));
         assert_eq!(host.fragment(&mut b, &stages, Some(strip), 0, 0, 128), 2);
         assert_eq!(host.fragment(&mut b, &stages, Some(strip), 0, 2, 126), 1);
-        assert_eq!(b.contexts[0].tempo, 96.);
-        assert_eq!(b.contexts[1].playing, 0);
+        assert_eq!(b.block.contexts[0].tempo, 96.);
+        assert_eq!(b.block.contexts[1].playing, 0);
         host.fragment(&mut b, &stages, Some(strip), 0, 3, 125);
-        assert_eq!(b.contexts[0].project, edge as i64);
+        assert_eq!(b.block.contexts[0].project, edge as i64);
         host.fragment(&mut b, &stages, None, 0, 0, 32);
-        assert_eq!(b.contexts[0].playing, 0);
+        assert_eq!(b.block.contexts[0].playing, 0);
     }
 }
 const _: () = assert!(VOICES <= NOTES / 2);

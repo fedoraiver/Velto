@@ -5,61 +5,12 @@ use super::{
     abi::*,
     callback,
     midi::MidiBuffer,
-    shared::{Block, FRAMES, POINTS, Point},
+    shared::{Block, FRAMES, POINTS, Packet, Point},
 };
 use crate::model::routing::AUX_OUTPUT_BUSES;
 use std::{ptr::null_mut, sync::Arc};
 
 const CHANNELS: usize = 2 * (1 + AUX_OUTPUT_BUSES);
-
-impl Time {
-    fn at(block: &Block, stage: usize, rate: u32, first: usize, changed: bool) -> Option<Self> {
-        let ctx = block.contexts[stage];
-        if ctx.project < 0
-            || ctx.playing > 1
-            || block.cycling > 1
-            || !ctx.quarter.is_finite()
-            || !ctx.bar.is_finite()
-            || !ctx.tempo.is_finite()
-            || ctx.tempo <= 0.
-            || !(1..=i32::MAX as u32).contains(&ctx.numerator)
-            || !(1..=i32::MAX as u32).contains(&ctx.denominator)
-            || (block.cycling != 0
-                && !(block.cycle_start >= 0.
-                    && block.cycle_end.is_finite()
-                    && block.cycle_end > block.cycle_start))
-        {
-            return None;
-        }
-        let offset = if ctx.playing == 1 { first as f64 } else { 0. };
-        let rate = f64::from(rate);
-        let quarter = ctx.quarter + offset * ctx.tempo / (60. * rate);
-        let length = 4. * f64::from(ctx.numerator) / f64::from(ctx.denominator);
-        let bar = ctx.bar + ((quarter - ctx.bar) / length).floor().max(0.) * length;
-        // Transport changed, playing, cycling. Valid PPQ, tempo, bar, optional
-        // cycle and meter. No wall clock, SMPTE or external MIDI clock.
-        let flags = i32::from(changed)
-            | ((ctx.playing as i32) << 1)
-            | if block.cycling != 0 { 4 | (1 << 12) } else { 0 }
-            | (1 << 9)
-            | (1 << 10)
-            | (1 << 11)
-            | (1 << 13);
-        Some(Self {
-            sample: ctx.project as f64 + offset,
-            rate,
-            quarter,
-            tempo: ctx.tempo,
-            bar,
-            cycle_start: block.cycle_start,
-            cycle_end: block.cycle_end,
-            numerator: ctx.numerator as i32,
-            denominator: ctx.denominator as i32,
-            flags,
-            ..Default::default()
-        })
-    }
-}
 
 pub(in super::super) struct Processor {
     handle: Handle,
@@ -141,8 +92,9 @@ impl Processor {
         true
     }
 
-    pub(in super::super) fn process(&mut self, block: &mut Block) -> bool {
+    pub(in super::super) fn process(&mut self, packet: &mut Packet) -> bool {
         // Mapping::consume validates all counts, offsets and normalized values.
+        let block = &packet.block;
         let notes = &block.notes[..block.count as usize];
         if !self.configured() || !self.prepare(block) || !notes.is_sorted_by_key(|n| n.offset) {
             return false;
@@ -158,7 +110,7 @@ impl Processor {
         let frames = block.frames as usize;
         while first < frames {
             let Some(time) = Time::at(
-                block,
+                packet,
                 self.stage,
                 self.host.rate,
                 first,
@@ -231,6 +183,7 @@ impl Processor {
         if !self.configured() {
             return false;
         }
+        let block = &mut packet.block;
         for (bus, dest) in std::iter::once(&mut block.samples)
             .chain(&mut block.aux)
             .enumerate()

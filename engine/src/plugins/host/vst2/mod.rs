@@ -12,6 +12,7 @@ mod midi;
 mod process;
 #[cfg(not(test))]
 mod state;
+mod time;
 
 use super::shared;
 use abi::*;

@@ -6,7 +6,7 @@ use super::{Click, MAX_VOICES, Note, Project, Status, live, media};
 use crate::model::{Routing, Track, routing::Tap};
 use crate::plugins::host::{
     Plan,
-    shared::{Block, Bus, Endpoint},
+    shared::{Bus, Endpoint},
 };
 use std::collections::BTreeMap;
 mod hosted;

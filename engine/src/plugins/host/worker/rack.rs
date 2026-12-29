@@ -5,7 +5,7 @@ use crate::{
     plugins::{
         clap::Module,
         discovery,
-        host::{Bindings, Device, Info, PluginFormat, clap, native, shared::Block, vst2},
+        host::{Bindings, Device, Info, PluginFormat, clap, native, shared::Packet, vst2},
     },
 };
 use std::{
@@ -26,11 +26,11 @@ pub(in super::super) enum Processor {
     Clap(clap::Processor),
 }
 impl Processor {
-    pub(in super::super) fn process(&mut self, block: &mut Block) -> bool {
+    pub(in super::super) fn process(&mut self, packet: &mut Packet) -> bool {
         match self {
-            Self::Vst2(p) => p.process(block),
-            Self::Vst3(p) => p.process(block),
-            Self::Clap(p) => p.process(block),
+            Self::Vst2(p) => p.process(packet),
+            Self::Vst3(p) => p.process(&mut packet.block),
+            Self::Clap(p) => p.process(&mut packet.block),
         }
     }
 

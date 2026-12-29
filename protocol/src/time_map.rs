@@ -120,7 +120,11 @@ pub struct TempoPoint {
     pub seconds: f64,
 }
 
-struct Ramp {
+/// A single tempo segment, anchored in absolute seconds and quarter notes.
+/// Keep this numeric so a worker can use it without the rest of the project.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Ramp {
     quarter: f64,
     seconds: f64,
     tempo: f64,
@@ -128,6 +132,37 @@ struct Ramp {
 }
 
 impl Ramp {
+    pub fn is_valid(&self) -> bool {
+        self.quarter.is_finite()
+            && self.quarter >= 0.
+            && self.seconds.is_finite()
+            && self.seconds >= 0.
+            && (20. ..=400.).contains(&self.tempo)
+            && self.slope.is_finite()
+    }
+
+    pub fn tempo_at_quarter(&self, quarter: f64) -> f64 {
+        self.tempo + self.slope * (quarter - self.quarter)
+    }
+
+    /// For frames strictly inside the same tempo and meter segment. Snap
+    /// whole denominator beats at their rounded onsets just like beat_at_frame.
+    pub fn quarter_at_frame(&self, frame: u64, rate: f64, bar: f64, denominator: u32) -> f64 {
+        let quarter = self.quarter_at(frame as f64 / rate);
+        let unit = 4. / f64::from(denominator);
+        let grid = bar + ((quarter - bar) / unit).round() * unit;
+        // Only probe the forward integral within one frame at maximum BPM.
+        // Most automation offsets are nowhere near a beat boundary.
+        if grid >= self.quarter
+            && (grid - quarter).abs() <= 400. / (60. * rate)
+            && (self.seconds_at(grid) * rate).round() == frame as f64
+        {
+            grid
+        } else {
+            quarter
+        }
+    }
+
     // Integrate 60 / BPM over quarter notes. ln_1p and exp_m1 keep very
     // shallow ramps accurate without approximating them by a staircase.
     fn seconds_at(&self, quarter: f64) -> f64 {
@@ -319,9 +354,20 @@ impl Project {
         self.ramp(points[..i].last(), points.get(i))
     }
 
+    /// Select the last tempo point already active at this rounded boundary.
+    pub fn ramp_at_frame(&self, frame: u64, sample_rate: f64) -> Ramp {
+        self.segment(self.tempos_through_frame(frame, sample_rate))
+    }
+
+    fn tempos_through_frame(&self, frame: u64, sample_rate: f64) -> usize {
+        self.time_map
+            .tempos
+            .partition_point(|p| (p.seconds * sample_rate).round() as u64 <= frame)
+    }
+
     pub fn tempo_at(&self, beat: f64) -> f64 {
         let ramp = self.segment(self.time_map.tempos.partition_point(|p| p.beat <= beat));
-        ramp.tempo + ramp.slope * (self.quarter_at(beat) - ramp.quarter)
+        ramp.tempo_at_quarter(self.quarter_at(beat))
     }
 
     pub fn seconds_at(&self, beat: f64) -> f64 {
@@ -362,7 +408,7 @@ impl Project {
         let on_grid = self.frame_at(whole, sample_rate) == frame;
         let points = &self.time_map.tempos;
         let tick = |p: &TempoPoint| (p.seconds * sample_rate).round() as u64;
-        let next = points.partition_point(|p| tick(p) <= frame);
+        let next = self.tempos_through_frame(frame, sample_rate);
         if let Some(point) = points[..next].last()
             && tick(point) == frame
             && (!on_grid || point.beat > whole)

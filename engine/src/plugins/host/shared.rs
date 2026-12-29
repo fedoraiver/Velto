@@ -1,6 +1,9 @@
 //! Two single-producer/single-consumer rings. Only the device callback and
 //! its worker exchange frames. Control threads allocate and retire the mapping.
-use crate::model::routing::{AUX_INPUT_BUSES, AUX_OUTPUT_BUSES};
+use crate::model::{
+    routing::{AUX_INPUT_BUSES, AUX_OUTPUT_BUSES},
+    time_map::Ramp,
+};
 use std::{
     cell::UnsafeCell,
     mem::{MaybeUninit, offset_of},
@@ -91,14 +94,17 @@ impl Default for Block {
 }
 
 #[repr(C)]
-pub(super) struct Packet {
+pub(crate) struct Packet {
     generation: u64,
     plan: u64,
-    block: Block,
+    // Rust-only timing for VST2 automation splits. The native bridge still
+    // receives just the ABI 6 Block, including the original stage contexts.
+    pub(crate) ramps: [Ramp; STAGES],
+    pub(crate) block: Block,
 }
 
 impl Packet {
-    pub(super) fn allocate() -> Box<Self> {
+    pub(crate) fn allocate() -> Box<Self> {
         // SAFETY: all fields are numeric. Allocate directly on the heap so
         // engine and worker stacks never need a packet-sized temporary.
         unsafe { Box::<Self>::new_zeroed().assume_init() }
@@ -133,7 +139,12 @@ impl Packet {
 // needs all fifteen returns. Both sizes are local constants, never wire data.
 const INPUT_BYTES: usize = offset_of!(Packet, block.aux) + AUX_INPUT_BUSES * size_of::<Bus>();
 const OUTPUT_BYTES: usize = size_of::<Packet>();
-const _: () = assert!(INPUT_BYTES == 15160 && OUTPUT_BYTES == 27448);
+const _: () = assert!(
+    size_of::<Ramp>() == 32
+        && offset_of!(Packet, block) == 528
+        && INPUT_BYTES == 15672
+        && OUTPUT_BYTES == 27960
+);
 
 #[repr(C, align(64))]
 struct Ring<const BYTES: usize> {
@@ -305,7 +316,7 @@ impl Mapping {
         &self,
         generation: u64,
         packet: &mut Packet,
-        mut run: impl FnMut(&mut Block) -> bool,
+        mut run: impl FnMut(&mut Packet) -> bool,
     ) -> bool {
         if !self.data().inputs.pop(packet) {
             return false;
@@ -313,8 +324,7 @@ impl Mapping {
         if packet.plan != self.data().plan.load(Acquire) {
             return true;
         }
-        if !packet.valid(generation) || !run(&mut packet.block) || !self.data().outputs.push(packet)
-        {
+        if !packet.valid(generation) || !run(packet) || !self.data().outputs.push(packet) {
             self.fail();
         }
         true
@@ -353,18 +363,14 @@ impl Endpoint {
         self.map.fail()
     }
 
-    pub(crate) fn begin(&mut self) -> (&mut Block, &super::Schedule) {
-        let block = &mut self.request.block;
+    pub(crate) fn begin(&mut self) -> (&mut Packet, &super::Schedule) {
+        let packet = self.request.as_mut();
         // SAFETY: numeric fields accept all-zero bits. The request's output-only
         // suffix is never transmitted and remains zero for the endpoint lifetime.
         unsafe {
-            std::ptr::write_bytes(
-                std::ptr::from_mut(block).cast::<u8>(),
-                0,
-                INPUT_BYTES - offset_of!(Packet, block),
-            );
+            std::ptr::write_bytes(std::ptr::from_mut(packet).cast::<u8>(), 0, INPUT_BYTES);
         }
-        (block, &self.schedule)
+        (packet, &self.schedule)
     }
 
     /// The caller has already supplied aligned dry frames or silence. Read
