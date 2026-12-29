@@ -182,13 +182,6 @@ impl Harness {
         };
         let mut input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 330.))),
-            modifiers: events
-                .iter()
-                .find_map(|e| match e {
-                    Event::PointerButton { modifiers, .. } => Some(*modifiers),
-                    _ => None,
-                })
-                .unwrap_or_default(),
             events,
             ..Default::default()
         };

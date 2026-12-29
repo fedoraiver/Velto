@@ -140,7 +140,7 @@ fn draw_catalog(
                     json!({"track":track.id,"module_id":module.id,"class_id":class.cid}),
                 );
                 let target = match role {
-                    PluginRole::Unknown => unknown_target(ui, &row, &track.id, zh, place),
+                    PluginRole::Unknown => unknown_target(&row, &track.id, zh, place),
                     PluginRole::Instrument => place.then_some(Target::Instrument),
                     PluginRole::Effect => place.then_some(Target::Effect(None)),
                 };
@@ -219,7 +219,6 @@ fn row(
 }
 
 fn unknown_target(
-    ui: &Ui,
     row: &Response,
     track_id: &str,
     zh: bool,
