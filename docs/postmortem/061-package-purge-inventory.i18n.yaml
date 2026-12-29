@@ -1,0 +1,12 @@
+/061-purging-unused-media-invalidates-package-inventory:
+  en: 306d4c994d851eb8
+  zh: 4315e077cf0be5b1
+/061-purging-unused-media-invalidates-package-inventory/symptom-and-cause:
+  en: 308b3c61a891a360
+  zh: 76eb41c8b7eafc1f
+/061-purging-unused-media-invalidates-package-inventory/correction:
+  en: 91a55155f45c27cf
+  zh: 96e39f7e13ab5503
+/061-purging-unused-media-invalidates-package-inventory/regression-and-limits:
+  en: 765b717c25bf07cf
+  zh: 881f877b14e725c2

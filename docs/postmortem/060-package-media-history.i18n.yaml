@@ -1,0 +1,12 @@
+/060-undo-cannot-recover-a-package-after-an-external-media-substitution:
+  en: 94dc693ff500d10b
+  zh: 14057f215ec75a86
+/060-undo-cannot-recover-a-package-after-an-external-media-substitution/symptom-and-cause:
+  en: b592d8805c601f5b
+  zh: 48b83cec92624328
+/060-undo-cannot-recover-a-package-after-an-external-media-substitution/correction:
+  en: 24badec77623e045
+  zh: eb0b47e2b4041654
+/060-undo-cannot-recover-a-package-after-an-external-media-substitution/regression-and-limits:
+  en: 3d82226084262b23
+  zh: 12fab48355a375a9
