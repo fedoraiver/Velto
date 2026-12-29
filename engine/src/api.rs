@@ -433,7 +433,7 @@ pub enum Command {
     )]
     ListPluginHosts {},
     #[schemars(
-        description = "Start a Windows x64 VST3 or CLAP chain, restart a failed generation with its original devices and verified state, or stop a group. Each launch needs fresh local confirmation. Poll list_plugin_hosts until busy is false. Only save_state edits the project. Supply the current generation of a running instance with can_save_state to store its verified state in one undo step if changed. Local GUI and CLI requests only."
+        description = "Start a Windows x64 VST3 or CLAP chain, restart a failed generation with its original devices and verified state, or stop a group. Only direct requests from the authenticated desktop can start or restart without local confirmation. Poll list_plugin_hosts until busy is false. Only save_state edits the project. Supply the current generation of a running instance with can_save_state to store its verified state in one undo step if changed. Local GUI and CLI requests only."
     )]
     ControlPluginHost {
         revision: u64,
@@ -449,7 +449,7 @@ pub enum Command {
         generation: Option<u64>,
     },
     #[schemars(
-        description = "Local GUI or CLI only. Request open, focus or close on a running VST3 or CLAP instance with editor_supported using its current revision and generation. Opening and VST3 enable_auto_save each need separate local confirmation. Automatic saving is off by default and requires an approved open view with can_auto_save. On observed focus loss or before explicit close, a verified change adds one project undo step. Use disable_auto_save to cancel or turn it off. Closing ends consent."
+        description = "Local GUI or CLI only. Request open, focus or close on a running VST3 or CLAP instance with editor_supported using its current revision and generation. Only direct requests from the authenticated desktop can open without local confirmation. VST3 enable_auto_save always requires separate local confirmation. Automatic saving is off by default and requires an approved open view with can_auto_save. On observed focus loss or before explicit close, a verified change adds one project undo step. Use disable_auto_save to cancel or turn it off. Closing ends consent."
     )]
     ControlPluginEditor {
         revision: u64,

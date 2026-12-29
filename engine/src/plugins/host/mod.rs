@@ -289,13 +289,52 @@ impl Group {
     }
 }
 
+// An authenticated desktop request is ready immediately. Both paths still
+// consume one decision and revalidate the target on the control thread.
+pub(crate) enum LocalDecision<T> {
+    TrustedDesktop(T),
+    Prompt(JoinHandle<T>),
+}
+
+impl<T> LocalDecision<T> {
+    pub(crate) fn is_finished(&self) -> bool {
+        match self {
+            Self::TrustedDesktop(_) => true,
+            Self::Prompt(handle) => handle.is_finished(),
+        }
+    }
+
+    pub(crate) fn resolve(self) -> std::thread::Result<T> {
+        match self {
+            Self::TrustedDesktop(value) => Ok(value),
+            Self::Prompt(handle) => handle.join(),
+        }
+    }
+}
+
+fn launch_decision(
+    trusted_desktop: bool,
+    devices: &[Device],
+    prompt: impl FnOnce(&[Device]) -> bool + Send + 'static,
+) -> Result<LocalDecision<bool>, String> {
+    if trusted_desktop {
+        return Ok(LocalDecision::TrustedDesktop(true));
+    }
+    let devices = devices.to_vec();
+    std::thread::Builder::new()
+        .name("plugin-permission".into())
+        .spawn(move || prompt(&devices))
+        .map(LocalDecision::Prompt)
+        .map_err(|e| e.to_string())
+}
+
 struct Approval {
     restart: Option<u64>,
     revision: u64,
     chain: Chain,
     isolated: bool,
     instance: String,
-    decision: JoinHandle<bool>,
+    decision: LocalDecision<bool>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -682,6 +721,7 @@ impl Hosts {
         restart: Option<u64>,
         store: &Store,
         lang: Lang,
+        trusted_desktop: bool,
     ) -> Result<(), String> {
         let chain = self.requested_chain(p, states, manager, id, isolated, restart)?;
         chain.check_available()?;
@@ -692,11 +732,9 @@ impl Hosts {
                     .map_err(|e| format!("Cannot verify the saved plugin checkpoint: {e}"))?;
             }
         }
-        let devices = chain.devices.clone();
-        let decision = std::thread::Builder::new()
-            .name("plugin-permission".into())
-            .spawn(move || confirm(lang, &devices, None))
-            .map_err(|e| e.to_string())?;
+        let decision = launch_decision(trusted_desktop, &chain.devices, move |devices| {
+            confirm(lang, devices, None)
+        })?;
         self.approval = Some(Approval {
             restart,
             revision,
@@ -726,7 +764,7 @@ impl Hosts {
         let Some(a) = self.approval.take() else {
             return;
         };
-        if !a.decision.join().unwrap_or(false) {
+        if !a.decision.resolve().unwrap_or(false) {
             self.error = Some(HostError::ApprovalDenied);
             return;
         }
@@ -735,7 +773,7 @@ impl Hosts {
                 || self.requested_chain(p, states, manager, &a.instance, a.isolated, a.restart)?
                     != a.chain
             {
-                return Err("Plugin request changed while awaiting approval".into());
+                return Err("Plugin request changed before launch".into());
             }
             let generation = loop {
                 let value = rand::random_range(1..1u64 << 53);

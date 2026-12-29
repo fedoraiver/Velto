@@ -47,6 +47,7 @@ impl Session {
                 self.update_audio();
             }
             PluginHostAction::Start | PluginHostAction::Restart => {
+                let trusted_desktop = client == "gui" && self.trusted_desktop();
                 match action {
                     PluginHostAction::Restart if generation.is_none() || isolated => {
                         return Err(invalid(
@@ -81,6 +82,7 @@ impl Session {
                         generation,
                         &Store::beside(&self.path),
                         self.settings.language(),
+                        trusted_desktop,
                     )
                     .map_err(|e| ("denied", e))?;
             }
@@ -224,11 +226,11 @@ mod tests {
         }
         restart["isolated"] = json!(true);
         assert_eq!(call("cli", &mut session, restart)["code"], "invalid");
-        assert!(
-            serde_json::from_value::<Command>(json!({"op":"control_plugin_host","action":"start",
-            "revision":revision,"instance":"fx","approved":true}))
-            .is_err()
-        );
+        for field in ["approved", "trusted_desktop"] {
+            let mut forged = request.clone();
+            forged[field] = json!(true);
+            assert!(serde_json::from_value::<Command>(forged).is_err());
+        }
         let mut stale = request.clone();
         stale["revision"] = json!(revision - 1);
         assert_eq!(call("cli", &mut session, stale)["code"], "conflict");

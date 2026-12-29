@@ -1,5 +1,5 @@
 //! A failed generation retains identities, timing and verified checkpoints.
-//! A new process earns admission after a separate prompt and handshake.
+//! A new process needs its own launch authorization and handshake.
 use super::{Chain, Fallback, Group, Hosts, Index, Manager, Project};
 
 impl Fallback {

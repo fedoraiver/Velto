@@ -225,6 +225,76 @@ fn catalog_and_layout_cannot_approve_a_chain_or_replace_an_instance() {
 }
 
 #[test]
+fn trusted_desktop_start_and_restart_still_require_current_devices_and_generation() {
+    let (mut p, mut catalog) = fixture();
+    let mut clap = catalog.catalog.modules[0].clone();
+    clap.format = PluginFormat::Clap;
+    clap.id = "clap".into();
+    p.tracks[0].inserts[1].device.as_mut().unwrap().format = clap.format;
+    catalog.catalog.modules.push(clap);
+    let index = Index::new();
+    let mut hosts = Hosts::default();
+    let chain = hosts
+        .requested_chain(&p, &index, &catalog, "two", false, None)
+        .unwrap();
+    let no_prompt = |_: &[Device]| -> bool { panic!("Unexpected desktop confirmation") };
+    let start = launch_decision(true, &chain.devices, no_prompt).unwrap();
+    assert!(matches!(start, LocalDecision::TrustedDesktop(true)));
+    assert!(start.is_finished() && start.resolve().unwrap());
+
+    let initial = chain
+        .devices
+        .iter()
+        .map(|d| {
+            let state = Snapshot {
+                component: vec![1],
+                controller: None,
+            };
+            Some(Checkpoint {
+                reference: StateRef::capture(&d.plugin_id(), 1, &state).unwrap(),
+                bytes: Some(std::sync::Arc::new(state)),
+            })
+        })
+        .collect();
+    hosts.failed.push(Fallback {
+        generation: 7,
+        chain,
+        latency: 0,
+        instrument: false,
+        initial,
+        tail_frames: 0,
+        layouts: vec![(1, 1); 3],
+    });
+    let restart =
+        |generation| hosts.requested_chain(&p, &index, &catalog, "two", false, Some(generation));
+    assert!(restart(6).is_err());
+    let chain = restart(7).unwrap();
+    let decision = launch_decision(true, &chain.devices, no_prompt).unwrap();
+    assert!(matches!(decision, LocalDecision::TrustedDesktop(true)));
+    let other = launch_decision(false, &chain.devices, |_| false).unwrap();
+    assert!(matches!(other, LocalDecision::Prompt(_)));
+    assert!(!other.resolve().unwrap());
+
+    hosts.approval = Some(Approval {
+        restart: Some(7),
+        revision: 5,
+        instance: "two".into(),
+        isolated: false,
+        chain,
+        decision,
+    });
+    assert!(hosts.decided());
+    catalog.catalog.modules[1].fingerprint = Some("b".repeat(64));
+    assert!(
+        hosts
+            .requested_chain(&p, &index, &catalog, "two", false, Some(7))
+            .is_err()
+    );
+    hosts.stop("two", Some(7)).unwrap();
+    assert!(!hosts.decided() && !hosts.busy() && hosts.groups.is_empty());
+}
+
+#[test]
 fn denied_or_outdated_prompt_never_creates_a_worker() {
     let (p, mut catalog) = fixture();
     let dir = tempfile::tempdir().unwrap();
@@ -238,7 +308,7 @@ fn denied_or_outdated_prompt_never_creates_a_worker() {
             instance: "one".into(),
             isolated: false,
             chain,
-            decision: std::thread::spawn(move || approved),
+            decision: LocalDecision::Prompt(std::thread::spawn(move || approved)),
         });
         if approved {
             catalog.catalog.modules[0].path = "replaced".into()
@@ -278,7 +348,7 @@ fn silent_host() -> (Hosts, Project, Index, tempfile::TempDir) {
         instance: "one".into(),
         isolated: false,
         chain,
-        decision: std::thread::spawn(|| true),
+        decision: LocalDecision::Prompt(std::thread::spawn(|| true)),
     });
     hosts.launch(
         true,
@@ -485,7 +555,7 @@ mod recovery {
             instance: "two".into(),
             isolated: false,
             chain,
-            decision: std::thread::spawn(move || allow),
+            decision: LocalDecision::Prompt(std::thread::spawn(move || allow)),
         });
         hosts.launch(
             true,

@@ -77,14 +77,15 @@ fn local_grants_are_one_shot_and_scoped_to_the_running_identity() {
     let yes = |_: Lang, _: &Target, _: PluginEditorAction, desktop: bool| {
         Some(Grant::Open { shortcuts: desktop })
     };
-    assert!(editors.request(&t, open, Focus, Lang::En, yes).is_err());
+    editors.prompt = Some(yes);
+    assert!(editors.request(&t, open, Focus, Lang::En, false).is_err());
     assert_eq!(
-        editors.request(&t, open, Open, Lang::En, yes).unwrap(),
+        editors.request(&t, open, Open, Lang::En, false).unwrap(),
         None
     );
     assert_eq!(
         editors
-            .request(&t, open, Open, Lang::En, yes)
+            .request(&t, open, Open, Lang::En, false)
             .unwrap_err()
             .0,
         "busy"
@@ -95,26 +96,66 @@ fn local_grants_are_one_shot_and_scoped_to_the_running_identity() {
     );
     assert_eq!(wait(&mut editors), None);
     assert_eq!(
-        editors.request(&t, true, Focus, Lang::En, yes).unwrap(),
+        editors.request(&t, true, Focus, Lang::En, false).unwrap(),
         Some("focus")
     );
     assert_eq!(
-        editors.request(&t, true, Close, Lang::En, yes).unwrap(),
+        editors.request(&t, true, Close, Lang::En, false).unwrap(),
         Some("close")
     );
-    editors
-        .request(&t, false, Open, Lang::En, |_, _, _, _| None)
-        .unwrap();
+    editors.prompt = Some(|_, _, _, _| None);
+    editors.request(&t, false, Open, Lang::En, false).unwrap();
     assert_eq!(wait(&mut editors), None);
     assert!(editors.failure.is_some());
-    editors.request(&t, false, Open, Lang::En, yes).unwrap();
-    editors.request(&t, false, Close, Lang::En, yes).unwrap();
+    editors.prompt = Some(yes);
+    editors.request(&t, false, Open, Lang::En, false).unwrap();
+    editors.request(&t, false, Close, Lang::En, false).unwrap();
     assert_eq!(wait(&mut editors), None);
     assert!(!editors.pending(&t));
     list["hosts"][0]["instances"][0]["fingerprint"] = json!("changed");
     assert_ne!(target(&list, "fx", 3).unwrap().0, t);
     list["available"] = false.into();
     assert!(target(&list, "fx", 3).is_none());
+}
+
+#[test]
+fn trusted_desktop_opens_once_per_request_and_never_enables_auto_save() {
+    let mut editors = Editors {
+        prompt: Some(|_, _, _, _| None),
+        ..Default::default()
+    };
+    let (mut t, _) = target(&fixture(), "fx", 3).unwrap();
+    for format in [PluginFormat::Vst3, PluginFormat::Clap] {
+        t.format = format;
+        for generation in [3, 4] {
+            t.generation = generation;
+            editors.request(&t, false, Open, Lang::En, true).unwrap();
+            assert_eq!(
+                editors.finish(),
+                Some((t.clone(), Grant::Open { shortcuts: false }))
+            );
+            assert_eq!(editors.finish(), None);
+            assert!(editors.failure.is_none());
+
+            // A second client still needs its own local decision.
+            editors.request(&t, false, Open, Lang::En, false).unwrap();
+            assert_eq!(wait(&mut editors), None);
+            assert!(editors.failure.is_some());
+        }
+    }
+    t.format = PluginFormat::Vst3;
+    editors.request(&t, false, Open, Lang::En, true).unwrap();
+    editors.request(&t, false, Close, Lang::En, true).unwrap();
+    assert_eq!(editors.finish(), None);
+    editors
+        .request(&t, true, EnableAutoSave, Lang::En, true)
+        .unwrap();
+    assert!(matches!(
+        editors.pending.as_ref().map(|p| &p.result),
+        Some(LocalDecision::Prompt(_))
+    ));
+    assert_eq!(wait(&mut editors), None);
+    assert!(editors.failure.is_some());
 }
 
 #[test]
@@ -132,10 +173,23 @@ fn public_editor_command_is_not_a_grant_or_an_input_channel() {
         assert_eq!(reply["code"], "denied");
     }
     for key in [
-        "hwnd", "approved", "keys", "parent", "path", "bindings", "epoch", "hit", "shortcut",
+        "hwnd",
+        "approved",
+        "trusted_desktop",
+        "keys",
+        "parent",
+        "path",
+        "bindings",
+        "epoch",
+        "hit",
+        "shortcut",
     ] {
         let mut bad = request.clone();
-        bad[key] = json!(1);
+        bad[key] = if key == "trusted_desktop" {
+            json!(true)
+        } else {
+            json!(1)
+        };
         assert!(serde_json::from_value::<Command>(bad).is_err());
     }
     assert_eq!(

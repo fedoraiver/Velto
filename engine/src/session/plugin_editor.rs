@@ -2,9 +2,13 @@
 //! a fresh local decision for the same running instance, never a persisted grant.
 use super::{Outcome, Session, invalid};
 use crate::model::plugins::PluginFormat;
-use crate::{api::PluginEditorAction, i18n::Lang, plugins::host::SaveMode};
+use crate::{
+    api::PluginEditorAction,
+    i18n::Lang,
+    plugins::host::{LocalDecision, SaveMode},
+};
 use serde_json::{Value, json};
-use std::thread::{self, JoinHandle};
+use std::thread;
 #[path = "plugin_editor/bindings.rs"]
 mod bindings;
 
@@ -15,7 +19,7 @@ mod tests;
 fn denied() -> (&'static str, String) {
     (
         "denied",
-        "A running instance and separate local editor approval are required.".into(),
+        "A running instance and an authorized local editor request are required.".into(),
     )
 }
 
@@ -84,7 +88,7 @@ fn target(list: &Value, instance: &str, generation: u64) -> Option<(Target, bool
 struct Approval {
     target: Target,
     action: PluginEditorAction,
-    result: JoinHandle<Option<Grant>>,
+    result: LocalDecision<Option<Grant>>,
     cancelled: bool,
 }
 
@@ -117,19 +121,27 @@ impl Editors {
         target: Target,
         action: PluginEditorAction,
         lang: Lang,
-        prompt: Prompt,
+        trusted_desktop: bool,
     ) -> Outcome<()> {
         if self.pending.is_some() {
-            return Err(("busy", "An editor confirmation is already pending.".into()));
+            return Err(("busy", "An editor request is already pending.".into()));
         }
-        let display = target.clone();
         let desktop = self.desktop.is_some();
-        #[cfg(test)]
-        let prompt = self.prompt.unwrap_or(prompt);
-        let result = thread::Builder::new()
-            .name("plugin-editor-approval".into())
-            .spawn(move || prompt(lang, &display, action, desktop))
-            .map_err(super::io_error)?;
+        let result = if trusted_desktop && action == PluginEditorAction::Open {
+            LocalDecision::TrustedDesktop(Some(Grant::Open {
+                shortcuts: desktop && target.format == PluginFormat::Vst3,
+            }))
+        } else {
+            let display = target.clone();
+            let prompt: Prompt = confirm;
+            #[cfg(test)]
+            let prompt = self.prompt.unwrap_or(prompt);
+            let handle = thread::Builder::new()
+                .name("plugin-editor-approval".into())
+                .spawn(move || prompt(lang, &display, action, desktop))
+                .map_err(super::io_error)?;
+            LocalDecision::Prompt(handle)
+        };
         self.failure = None;
         self.pending = Some(Approval {
             target,
@@ -146,13 +158,13 @@ impl Editors {
         open: bool,
         action: PluginEditorAction,
         lang: Lang,
-        prompt: Prompt,
+        trusted_desktop: bool,
     ) -> Outcome<Option<&'static str>> {
         use PluginEditorAction::*;
         match action {
-            Open if !open => self.begin(identity.clone(), action, lang, prompt)?,
+            Open if !open => self.begin(identity.clone(), action, lang, trusted_desktop)?,
             EnableAutoSave | Focus if !open => return Err(invalid("The plugin editor is closed.")),
-            EnableAutoSave => self.begin(identity.clone(), action, lang, prompt)?,
+            EnableAutoSave => self.begin(identity.clone(), action, lang, trusted_desktop)?,
             Close | DisableAutoSave => {
                 if let Some(p) = &mut self.pending
                     && p.target == *identity
@@ -175,7 +187,7 @@ impl Editors {
             return None;
         }
         let p = self.pending.take()?;
-        let approved = p.result.join().ok().flatten();
+        let approved = p.result.resolve().ok().flatten();
         if p.cancelled {
             return None;
         }
@@ -231,6 +243,7 @@ impl Session {
         if !matches!(client, "gui" | "cli") {
             return Err(denied());
         }
+        let trusted_desktop = client == "gui" && self.trusted_desktop();
         let (identity, open) = self.editor_target(revision, instance, generation)?;
         if !matches!(action, Close | DisableAutoSave) {
             self.verify_source()?;
@@ -247,10 +260,13 @@ impl Session {
                 .set_auto_save(instance, generation, false)
                 .map_err(invalid)?;
         }
-        if let Some(command) =
-            self.editors
-                .request(&identity, open, action, self.settings.language(), confirm)?
-        {
+        if let Some(command) = self.editors.request(
+            &identity,
+            open,
+            action,
+            self.settings.language(),
+            trusted_desktop,
+        )? {
             if action == Close && self.hosts.auto_save_enabled(instance, generation) {
                 self.save_host_state(instance, generation, SaveMode::Close)?;
             }
