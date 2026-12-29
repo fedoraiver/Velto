@@ -1028,6 +1028,15 @@ impl Studio {
                                 &mut self.preparation,
                                 sp,
                                 &mut self.settings.plugins,
+                                |ui| {
+                                    self.curves.automation_links(
+                                        ui,
+                                        zh,
+                                        &self.desktop,
+                                        &self.extensions.hints,
+                                        action,
+                                    )
+                                },
                             );
                             if self.desktop.gestures.audition_edits
                                 && let Some(request) =

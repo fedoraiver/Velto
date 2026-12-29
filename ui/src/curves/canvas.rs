@@ -13,24 +13,24 @@ impl Tool {
 }
 
 #[derive(Clone, Copy)]
-struct Plot {
-    rect: Rect,
-    visible: BeatRange,
+pub(super) struct Plot {
+    pub rect: Rect,
+    pub visible: BeatRange,
 }
 impl Plot {
     fn width(self) -> f64 {
         self.visible.end - self.visible.start
     }
-    fn x(self, beat: f64) -> f32 {
+    pub(super) fn x(self, beat: f64) -> f32 {
         self.rect.left() + ((beat - self.visible.start) / self.width()) as f32 * self.rect.width()
     }
-    fn pos(self, beat: f64, value: f64) -> Pos2 {
+    pub(super) fn pos(self, beat: f64, value: f64) -> Pos2 {
         pos2(
             self.x(beat),
             self.rect.bottom() - self.rect.height() * value as f32,
         )
     }
-    fn sample(self, p: Pos2) -> Sample {
+    pub(super) fn sample(self, p: Pos2) -> Sample {
         Sample {
             beat: self.visible.start
                 + self.width()

@@ -2,6 +2,8 @@
 use super::*;
 use crate::{actions::Binding, layout::Op, preferences::Desktop};
 
+mod track_automation;
+
 fn instance(id: &str, source: &str, target: &str) -> CurveInstance {
     let domain = Target::parse(target).unwrap().domain();
     CurveInstance {

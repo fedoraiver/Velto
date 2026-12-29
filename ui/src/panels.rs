@@ -1,4 +1,3 @@
-mod automation;
 mod mixer;
 mod mixer_effects;
 mod plugin_browser;
@@ -89,6 +88,7 @@ pub fn inspector(
     preparation: &mut crate::media::Preparation,
     sensitivity: f32,
     plugins: &mut crate::plugins::Manager,
+    automation_links: impl FnOnce(&mut Ui),
 ) -> Option<Value> {
     let text = |k: &str| tr(zh, k);
     let project = doc.project.as_ref()?;
@@ -115,7 +115,6 @@ pub fn inspector(
     };
     let clip = track.clips.iter().find(|a| Some(&a.id) == s.clip.as_ref());
     let sp = sensitivity as f64;
-    let automation_id = ui.id().with(("automation", &doc.file, &track.id));
     ScrollArea::vertical().id_salt(("inspector",doc.revision,&track.id,&s.clip,note)).show(ui,|ui|{
         ui.set_width(ui.available_width());
         ui.horizontal(|ui|{
@@ -159,7 +158,7 @@ pub fn inspector(
                 ui.label(text(label));
             });
         }
-        if let Some(cmd)=automation::inspector(ui,automation_id,doc,track,s.beat,zh){out=Some(cmd);}
+        automation_links(ui);
         ui.colored_label(t.muted,text("Output"));
         if let Some(v)=route(ui,doc,project,track,zh){out=Some(v);}
         if let Some(v)=routing::inspector(ui,doc,project,track,zh,plugins){out=Some(v);}

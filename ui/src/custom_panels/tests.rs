@@ -832,13 +832,14 @@ fn track_parameter_bindings_survive_reload_and_never_fall_back_to_selection() {
 }
 
 #[test]
-fn inspector_point_commands_use_the_selected_address_and_project_beat() {
+fn inspector_opens_track_automation_in_curves_at_the_selected_address_and_project_beat() {
     let ctx = Context::default();
     let mut s = track_studio();
     s.desktop.workspace.apply(Op::Show(Panel::Inspector));
     s.state.beat = 3.25;
-    assert!(click(&ctx, &mut s, "Automation").is_none());
-    assert!(click(&ctx, &mut s, "Pan").is_none());
+    assert!(click(&ctx, &mut s, "Pan curve").is_none());
+    assert_eq!(s.focus, Some(Panel::Curves));
+    assert!(s.desktop.workspace.active(Panel::Curves));
     let edit = click(&ctx, &mut s, "Add point at playhead").unwrap();
     assert_eq!(
         edit,

@@ -1,4 +1,5 @@
-//! Shared desktop editor for normalized sources and their project-time instances.
+//! Track automation and shared curves in the desktop curve editor.
+mod automation;
 mod bind;
 mod canvas;
 mod chain;
@@ -135,6 +136,7 @@ struct Preview {
 #[derive(Default)]
 pub(crate) struct Editor {
     revision: Option<u64>,
+    automation: Option<automation::TrackPoints>,
     touched: bool,
     lanes: Vec<String>,
     pending_lane: Option<(u64, String)>,
@@ -193,8 +195,14 @@ impl Editor {
             self.cancel();
         }
         let Some(project) = &doc.project else { return };
+        if self.revision.is_none() && project.curves.instances.is_empty() {
+            self.automation = automation::TrackPoints::initial(project, status);
+        }
         if self.revision.replace(doc.revision) == Some(doc.revision) {
             return;
+        }
+        if let Some(points) = &mut self.automation {
+            points.cancel();
         }
         let c = &project.curves;
         if let Some((revision, id)) = &self.pending_lane
@@ -239,18 +247,27 @@ impl Editor {
     }
 
     pub fn cancel(&mut self) {
+        if let Some(points) = &mut self.automation {
+            points.cancel();
+        }
         self.drag = None;
         self.preview = None;
         self.message.clear();
     }
 
     pub fn finish_frame(&mut self) {
+        if let Some(points) = &mut self.automation {
+            points.finish_frame();
+        }
         if self.drag.is_some() && !self.touched {
             self.cancel();
         }
     }
 
     pub fn context_panel(&mut self, ctx: &Context, panel: Panel) -> Panel {
+        if panel == Panel::Curves && ctx.input(|i| i.focused) {
+            self.embedded = None;
+        }
         if let Some((host, view, rect)) = self.embedded
             && view == ctx.viewport_id()
         {
@@ -367,11 +384,16 @@ impl Editor {
         }
         if action == CurveTransfer && self.drag.is_none() {
             self.cancel();
+            self.automation = None;
             self.transfer.open = true;
             return None;
         }
         if action == CurveCancel {
             self.cancel();
+            return None;
+        }
+        // A shortcut in Track points must never edit a hidden shared source.
+        if self.automation.is_some() && self.embedded.is_none() {
             return None;
         }
         if self.drag.is_some() {
@@ -535,15 +557,14 @@ impl Studio {
             ui.id().with("curves"),
             Layout::top_down(Align::Min),
         );
-        self.curve_panel(&mut child, doc, self.canvas.curve_ruler)
-            .or(cmd)
+        self.curve_panel(&mut child, doc, Some(host)).or(cmd)
     }
 
     pub(crate) fn curve_panel(
         &mut self,
         ui: &mut Ui,
         doc: &Document,
-        ruler: Option<Ruler>,
+        host: Option<Panel>,
     ) -> Option<Value> {
         let project = doc.project.as_ref()?;
         if doc.error.is_some() || self.offline.is_some() {
@@ -552,12 +573,27 @@ impl Studio {
         let zh = self.settings.zh;
         let t = &self.desktop.theme.for_panel(Panel::Curves);
         let ed = &mut self.curves;
-        let settings = &mut self.desktop.curves;
+        let ruler = host.and(self.canvas.curve_ruler);
         if ed.transfer.open {
             return ed
                 .transfer
                 .show(ui, doc, &self.state, &self.extensions.hints, zh);
         }
+        if host.is_none() {
+            ed.automation_tabs(ui, project, &self.state, zh);
+            if let Some(points) = &mut ed.automation {
+                return points.show(
+                    ui,
+                    doc,
+                    &self.state,
+                    &self.desktop,
+                    &self.extensions,
+                    self.views.last(),
+                    zh,
+                );
+            }
+        }
+        let settings = &mut self.desktop.curves;
         let request = ed.toolbar(
             ui,
             doc,
@@ -565,7 +601,7 @@ impl Studio {
             settings,
             &self.extensions.hints,
             zh,
-            ruler.is_none(),
+            host.is_none(),
         );
         if !ed.message.is_empty() {
             ui.colored_label(t.warning, tr(zh, &ed.message));

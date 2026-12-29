@@ -69,6 +69,33 @@ fn available(ext: &Extensions, binding: &Binding, view: &Value) -> bool {
     }
 }
 
+/// A competing desktop or trusted action can own the same button and modifiers.
+pub(crate) fn local_hint(
+    desktop: &Desktop,
+    ext: &Extensions,
+    view: &Value,
+    target: Target,
+) -> String {
+    desktop
+        .mouse_bindings
+        .iter()
+        .filter(|b| mouse::local(&b.command) == Some(target))
+        .filter_map(|binding| {
+            let gesture = mouse::parse(&binding.key)?;
+            let (winner, _) = mouse::resolve_button(
+                &desktop.mouse_bindings,
+                view,
+                target,
+                gesture.button,
+                gesture.modifiers,
+                |b, context| available(ext, b, context),
+            )?;
+            std::ptr::eq(winner, binding).then_some(binding.key.as_str())
+        })
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
 pub(crate) fn prepare(
     ctx: &Context,
     desktop: &Desktop,
