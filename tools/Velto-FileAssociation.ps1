@@ -1,9 +1,28 @@
 [CmdletBinding()]
-param([ValidateSet('Install', 'Remove', 'Status')] [string] $Action = 'Status')
+param(
+    [ValidateSet('Ensure', 'Install', 'Remove', 'Status')] [string] $Action = 'Status',
+    [string] $BuildId
+)
 
+. (Join-Path $PSScriptRoot 'Velto-Deploy.ps1')
 $script:VeltoPackProgId = 'Velto.ProjectPack'
 $script:VeltoPackClass = "Software\Classes\$script:VeltoPackProgId"
 $script:VeltoPackExtension = 'Software\Classes\.veltopack'
+# Keep the account's decision outside the ProgID that removal deletes.
+$script:VeltoPackOptOut = @{ Path = 'Software\Velto'; Name = 'DisableAutomaticPackAssociation'; Value = '1' }
+
+function Assert-VeltoAssociationDeployment {
+    param([string] $Target, [string] $BuildId)
+    $root = Split-Path -Parent $Target
+    # Linked Git worktrees have a .git file, not a directory.
+    Assert-VeltoPlainPath (Join-Path $root '.git') -Directory -Optional
+    Assert-VeltoPlainPath $Target -Directory
+    $use = Join-Path $Target 'use'
+    $deployment = Read-VeltoDeployment $use
+    if (!$deployment -or !$BuildId -or $deployment.id -cne $BuildId -or !(Test-VeltoDeployment $use $deployment)) {
+        throw 'The deployed Velto files do not match the running desktop. Redeploy Velto and retry.'
+    }
+}
 
 function Get-VeltoAssociationEntries {
     param([string] $Helper)
@@ -95,7 +114,16 @@ function Get-VeltoAssociationState {
     param($User, $Machine, $Entries)
     $owner = $Entries[0]
     $owned = Test-VeltoAssociationEntry (Get-VeltoRegistryValue $User $owner.Path $owner.Name) $owner
-    $result = [ordered]@{ state = 'conflict'; prog_id = $script:VeltoPackProgId; owned = $owned; error = $null }
+    $optOut = $script:VeltoPackOptOut
+    $disabled = Get-VeltoRegistryValue $User $optOut.Path $optOut.Name
+    $result = [ordered]@{
+        state = 'conflict'; prog_id = $script:VeltoPackProgId; owned = $owned
+        opted_out = $null -ne $disabled; error = $null
+    }
+    if ($result.opted_out -and !(Test-VeltoAssociationEntry $disabled $optOut)) {
+        $result.error = 'The Velto file association preference has an unexpected value.'
+        return $result
+    }
     if ((Test-VeltoRegistryKey $Machine $owner.Path) -or
         (!$owned -and (Test-VeltoRegistryKey $User $owner.Path))) {
         $result.error = "The registry already has a '$script:VeltoPackProgId' registration outside this installation."
@@ -107,7 +135,8 @@ function Get-VeltoAssociationState {
         $path = "$choices\$name"
         if (!(Test-VeltoRegistryKey $User $path)) { continue }
         $choice = Get-VeltoRegistryValue $User $path 'ProgId'
-        if (!$owned -or $null -eq $choice -or $choice.Kind -ne 'String' -or $choice.Value -ine $script:VeltoPackProgId) {
+        # Removal leaves Windows choices intact. An explicit reinstall can restore that same ProgID.
+        if ((!$owned -and !$result.opted_out) -or $null -eq $choice -or $choice.Kind -ne 'String' -or $choice.Value -ine $script:VeltoPackProgId) {
             $result.error = 'Windows already has a user choice for .veltopack files. Manage that choice in Windows Default apps.'
             return $result
         }
@@ -115,6 +144,12 @@ function Get-VeltoAssociationState {
 
     if ($null -ne (Get-VeltoRegistryValue $Machine $script:VeltoPackExtension)) {
         $result.error = 'Windows already has a machine-wide default for .veltopack files.'
+        return $result
+    }
+    # A direct shell verb can handle the extension even without a default ProgID.
+    $shell = "$script:VeltoPackExtension\shell"
+    if ((Test-VeltoRegistryKey $Machine $shell) -or (Test-VeltoRegistryKey $User $shell)) {
+        $result.error = 'Windows already has shell commands for .veltopack files.'
         return $result
     }
 
@@ -132,10 +167,12 @@ function Get-VeltoAssociationState {
 }
 
 function Update-VeltoAssociation {
-    param($User, $Machine, $Entries, [string] $Operation)
+    param($User, $Machine, $Entries, [ValidateSet('Install', 'Remove', 'Ensure')] [string] $Operation)
     $state = Get-VeltoAssociationState $User $Machine $Entries
     if ($Operation -eq 'Remove') {
         if (!$state.owned) { return $false }
+        # Persist the opt-out before deleting anything, including on a partial removal.
+        if (!$state.opted_out) { Set-VeltoRegistryValue $User $script:VeltoPackOptOut }
         # Take the fallback default out first. Recheck every value before removing it.
         for ($index = $Entries.Count - 1; $index -ge 0; $index--) {
             Remove-VeltoRegistryValue $User $Entries[$index]
@@ -144,6 +181,7 @@ function Update-VeltoAssociation {
         return $true
     }
 
+    if ($Operation -eq 'Ensure' -and $state.opted_out) { return $false }
     if ($state.error) { throw [InvalidOperationException]::new($state.error) }
     $added = @()
     try {
@@ -151,6 +189,9 @@ function Update-VeltoAssociation {
             if ($entry.Path -eq $script:VeltoPackExtension) {
                 $latest = Get-VeltoAssociationState $User $Machine $Entries
                 if ($latest.error) { throw $latest.error }
+                if ($Operation -eq 'Ensure' -and $latest.opted_out) {
+                    throw 'Automatic registration was disabled during installation.'
+                }
             }
             $current = Get-VeltoRegistryValue $User $entry.Path $entry.Name
             if ($null -eq $current) {
@@ -159,6 +200,11 @@ function Update-VeltoAssociation {
             } elseif (!(Test-VeltoAssociationEntry $current $entry)) {
                 throw 'The .veltopack association changed during installation. Retry after reviewing Windows Default apps.'
             }
+        }
+        if ($Operation -eq 'Install' -and $state.opted_out) {
+            $latest = Get-VeltoAssociationState $User $Machine $Entries
+            if ($latest.state -ne 'installed') { throw 'Could not verify the restored file association.' }
+            Remove-VeltoRegistryValue $User $script:VeltoPackOptOut
         }
     } catch {
         for ($index = $added.Count - 1; $index -ge 0; $index--) {
@@ -179,12 +225,11 @@ function Build-VeltoPackHelper {
     $source = Join-Path $PSScriptRoot 'VeltoOpenPack.cs'
     $icon = Join-Path (Split-Path -Parent $PSScriptRoot) 'assets\veltopack.ico'
     $directory = Split-Path -Parent $Helper
-    foreach ($path in $Target, $directory, $Helper) {
-        if (([IO.Directory]::Exists($path) -or [IO.File]::Exists($path)) -and
-            ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint)) {
-            throw "Refusing to install the Velto open helper through a reparse point at '$path'."
-        }
-    }
+    Assert-VeltoPlainPath $source
+    Assert-VeltoPlainPath $icon
+    Assert-VeltoPlainPath $Target -Directory
+    Assert-VeltoPlainPath $directory -Directory -Optional
+    Assert-VeltoPlainPath $Helper -Optional
     [void][IO.Directory]::CreateDirectory($directory)
 
     $staged = Join-Path $directory ('.velto-open-' + [Guid]::NewGuid().ToString('N') + '.exe')
@@ -208,6 +253,46 @@ public static extern void SHChangeNotify(int eventId, uint flags, System.IntPtr 
     [Velto.FileAssociationNotification]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
 }
 
+function Test-VeltoPackReady {
+    param([string] $Target, [string] $Helper)
+    if (![IO.File]::Exists($Helper) -or ![IO.File]::Exists((Join-Path $Target 'use\velto-engine.exe'))) { return $false }
+    try {
+        Assert-VeltoPlainPath (Split-Path -Parent $Helper) -Directory
+        Assert-VeltoPlainPath $Helper
+        return $true
+    } catch { return $false }
+}
+
+function Invoke-VeltoAssociation {
+    param($User, $Machine, [string] $Target, [string] $Operation)
+    $helper = Join-Path $Target 'velto-file-association\VeltoOpenPack.exe'
+    if ($helper.Contains('%')) { throw 'The Velto installation path contains a percent sign. Use a different installation path for the Explorer association.' }
+    $entries = @(Get-VeltoAssociationEntries $helper)
+    $state = Get-VeltoAssociationState $User $Machine $entries
+    $ready = Test-VeltoPackReady $Target $helper
+    $rebuilt = $false
+    if ($Operation -eq 'Ensure' -and ($state.opted_out -or $state.error -or ($state.state -eq 'installed' -and $ready))) {
+        $Operation = 'Status'
+    }
+    if ($Operation -in 'Ensure', 'Install') {
+        if ($state.error) { throw [InvalidOperationException]::new($state.error) }
+        if (!$state.owned -or !$ready) {
+            Build-VeltoPackHelper $Target $helper
+            $ready = Test-VeltoPackReady $Target $helper
+            if (!$ready) { throw 'The Velto open helper is missing after installation.' }
+            $rebuilt = $true
+        }
+    }
+    if ($Operation -ne 'Status') {
+        $changed = Update-VeltoAssociation $User $Machine $entries $Operation
+        if ($changed -or $rebuilt) { Send-VeltoAssociationChanged }
+        $state = Get-VeltoAssociationState $User $Machine $entries
+    }
+    $state.helper = $helper
+    $state.ready = $ready
+    return $state
+}
+
 if ($MyInvocation.InvocationName -eq '.') { return }
 
 $ErrorActionPreference = 'Stop'
@@ -225,30 +310,21 @@ try {
         if (!$locked) { throw 'Another Velto association operation is in progress. Retry after it finishes.' }
 
         $target = Join-Path (Split-Path -Parent $PSScriptRoot) 'target'
-        $helper = Join-Path $target 'velto-file-association\VeltoOpenPack.exe'
-        if ($helper.Contains('%')) { throw 'The Velto installation path contains a percent sign. Use a different installation path for the Explorer association.' }
-        $entries = @(Get-VeltoAssociationEntries $helper)
+        if ($Action -eq 'Ensure') { Assert-VeltoAssociationDeployment $target $BuildId }
         $user = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', 'Registry64')
         try {
             $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
             try {
-                $state = Get-VeltoAssociationState $user $machine $entries
-                if ($Action -eq 'Install') {
-                    if ($state.error) { $code = 'association_conflict'; throw $state.error }
-                    Build-VeltoPackHelper $target $helper
-                }
-                if ($Action -ne 'Status') {
-                    if (Update-VeltoAssociation $user $machine $entries $Action) { Send-VeltoAssociationChanged }
-                    $state = Get-VeltoAssociationState $user $machine $entries
-                }
+                $state = Invoke-VeltoAssociation $user $machine $target $Action
+            } catch [InvalidOperationException] {
+                $code = 'association_conflict'
+                throw
             } finally { $machine.Dispose() }
         } finally { $user.Dispose() }
     } finally {
         if ($locked) { $mutex.ReleaseMutex() }
         $mutex.Dispose()
     }
-    $state.helper = $helper
-    $state.ready = [IO.File]::Exists($helper) -and [IO.File]::Exists((Join-Path $target 'use\velto-engine.exe'))
     @{ ok = $true; result = $state } | ConvertTo-Json -Compress -Depth 4
 } catch {
     @{ ok = $false; code = $code; error = $_.Exception.Message } | ConvertTo-Json -Compress

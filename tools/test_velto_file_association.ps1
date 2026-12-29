@@ -1,3 +1,5 @@
+param([switch] $RegistryOnly)
+
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Velto-FileAssociation.ps1')
 
@@ -13,15 +15,20 @@ class MemoryRegistryKey {
     [object] GetValue([string] $Name, [object] $Default, [string] $Flags) { return $this.Values[$Name].Value }
     [void] SetValue([string] $Name, [object] $Value, [string] $Kind) {
         if ($this.Path -eq $this.Root.FailPath) { throw 'Simulated registry write failure.' }
+        $this.Root.Writes++
         $this.Values[$Name] = @{ Kind = $Kind; Value = $Value }
     }
-    [void] DeleteValue([string] $Name, [bool] $ThrowOnMissing) { $this.Values.Remove($Name) }
+    [void] DeleteValue([string] $Name, [bool] $ThrowOnMissing) {
+        $this.Root.Writes++
+        $this.Values.Remove($Name)
+    }
     [void] Dispose() {}
 }
 
 class MemoryRegistry {
     [hashtable] $Keys = @{}
     [string] $FailPath
+    [int] $Writes
 
     [object] OpenSubKey([string] $Path) {
         if (!$this.Keys.ContainsKey($Path)) { return $null }
@@ -50,6 +57,15 @@ class MemoryRegistry {
 
 function Assert-Equal($Expected, $Actual) {
     if ($Expected -cne $Actual) { throw "Expected '$Expected'; received '$Actual'." }
+}
+
+function Assert-Refused([scriptblock] $Attempt, [string] $Message) {
+    try { & $Attempt }
+    catch {
+        if (!$_.Exception.Message.Contains($Message)) { throw }
+        return
+    }
+    throw "Expected a failure containing '$Message'."
 }
 
 $user = [MemoryRegistry]::new()
@@ -99,6 +115,135 @@ try {
     if ($_.Exception.Message -notmatch 'Simulated registry write failure\.') { throw }
 }
 Assert-Equal 'absent' (Get-VeltoAssociationState $user $machine $entries).state
+
+function Test-AssociationStartup {
+    # Replace every non-registry side effect before exercising the desktop operation.
+    $target = 'C:\Velto & Co\target'
+    $fixture = @{ Ready = $false; Builds = 0; Notifications = 0; FailBuild = $false }
+    function Test-VeltoPackReady { return $fixture.Ready }
+    function Build-VeltoPackHelper {
+        if ($fixture.FailBuild) { throw 'Simulated helper failure.' }
+        $fixture.Builds++
+        $fixture.Ready = $true
+    }
+    function Send-VeltoAssociationChanged { $fixture.Notifications++ }
+    function Invoke-Operation([string] $Operation = 'Ensure') {
+        Invoke-VeltoAssociation $user $machine $target $Operation
+    }
+
+    $user = [MemoryRegistry]::new()
+    $machine = [MemoryRegistry]::new()
+    Assert-Equal 'absent' (Invoke-Operation 'Status').state
+    Assert-Equal 0 $fixture.Builds
+    Assert-Equal 0 $user.Writes
+    $first = Invoke-Operation
+    Assert-Equal 'installed' $first.state
+    Assert-Equal $true $first.ready
+    Assert-Equal $false $first.opted_out
+    Assert-Equal $entries.Count $user.Writes
+    Assert-Equal 'installed' (Invoke-Operation).state
+    Assert-Equal 1 $fixture.Builds
+    Assert-Equal 1 $fixture.Notifications
+    Assert-Equal $entries.Count $user.Writes
+
+    $fixture.Ready = $false
+    Assert-Equal $true (Invoke-Operation).ready
+    Assert-Equal 2 $fixture.Builds
+    Assert-Equal 2 $fixture.Notifications
+    Assert-Equal $entries.Count $user.Writes
+    $user.FailPath = $script:VeltoPackOptOut.Path
+    Assert-Refused { Invoke-Operation 'Remove' } 'Simulated registry write failure.'
+    Assert-Equal 'installed' (Invoke-Operation 'Status').state
+    $user.FailPath = ''
+    $user.CreateSubKey($choice).SetValue('ProgId', $script:VeltoPackProgId, 'String')
+    $removed = Invoke-Operation 'Remove'
+    Assert-Equal 'absent' $removed.state
+    Assert-Equal $true $removed.opted_out
+    $writes = $user.Writes
+    $fixture.Ready = $false
+    Assert-Equal 'absent' (Invoke-Operation).state
+    Assert-Equal $true (Invoke-Operation 'Status').opted_out
+    Assert-Equal $writes $user.Writes
+    Assert-Equal 2 $fixture.Builds
+    Assert-Equal 3 $fixture.Notifications
+
+    $user.FailPath = $extension
+    Assert-Refused { Invoke-Operation 'Install' } 'Simulated registry write failure.'
+    Assert-Equal $true (Invoke-Operation).opted_out
+    Assert-Equal $null (Get-VeltoRegistryValue $user $extension)
+    $user.FailPath = ''
+    $restored = Invoke-Operation 'Install'
+    Assert-Equal $false $restored.opted_out
+    Assert-Equal 'installed' (Invoke-Operation).state
+    Assert-Equal $script:VeltoPackProgId (Get-VeltoRegistryValue $user $choice 'ProgId').Value
+    Assert-Equal 0 $machine.Writes
+
+    foreach ($conflict in 'user', 'machine', 'choice', 'latest', 'shell', 'other installation', 'preference') {
+        $user = [MemoryRegistry]::new()
+        $machine = [MemoryRegistry]::new()
+        switch ($conflict) {
+            'user' { $user.CreateSubKey($extension).SetValue('', 'Other.App', 'String') }
+            'machine' { $machine.CreateSubKey($extension).SetValue('', 'Other.App', 'String') }
+            'choice' { $user.CreateSubKey($choice).SetValue('ProgId', 'Other.App', 'String') }
+            'latest' { $null = $user.CreateSubKey($choice + 'Latest') }
+            'shell' { $machine.CreateSubKey("$extension\shell\open\command").SetValue('', 'other.exe', 'String') }
+            'other installation' { $user.CreateSubKey($class).SetValue('VeltoAssociationOwner', 'C:\other.exe', 'String') }
+            'preference' { $user.CreateSubKey($script:VeltoPackOptOut.Path).SetValue($script:VeltoPackOptOut.Name, 7, 'DWord') }
+        }
+        $writes = $user.Writes + $machine.Writes
+        $builds = $fixture.Builds
+        $notifications = $fixture.Notifications
+        Assert-Equal 'conflict' (Invoke-Operation).state
+        Assert-Equal $writes ($user.Writes + $machine.Writes)
+        Assert-Equal $builds $fixture.Builds
+        Assert-Equal $notifications $fixture.Notifications
+    }
+
+    $user = [MemoryRegistry]::new()
+    $machine = [MemoryRegistry]::new()
+    $fixture.FailBuild = $true
+    Assert-Refused { Invoke-Operation } 'Simulated helper failure.'
+    Assert-Equal 0 $user.Writes
+    $fixture.FailBuild = $false
+    $user.FailPath = $extension
+    Assert-Refused { Invoke-Operation } 'Simulated registry write failure.'
+    Assert-Equal 'absent' (Invoke-Operation 'Status').state
+    Assert-Equal $false (Test-VeltoRegistryKey $user $class)
+    Assert-Equal $notifications $fixture.Notifications
+    $user.FailPath = ''
+    Assert-Equal 'installed' (Invoke-Operation).state
+}
+
+function Test-AssociationDeploymentGuard {
+    $target = 'C:\Velto & Co\target'
+    $fixture = @{ Valid = $true; Worktree = $false; Manifest = @{ id = 'desktop' } }
+    function Assert-VeltoPlainPath([string] $Path, [switch] $Directory, [switch] $Optional) {
+        if ($Path -eq 'C:\Velto & Co\.git' -and $Directory -and $fixture.Worktree) { throw 'Linked worktree.' }
+    }
+    function Read-VeltoDeployment([string] $Directory) {
+        Assert-Equal 'C:\Velto & Co\target\use' $Directory
+        return $fixture.Manifest
+    }
+    function Test-VeltoDeployment { return $fixture.Valid }
+    Assert-VeltoAssociationDeployment $target 'desktop'
+    Assert-Refused { Assert-VeltoAssociationDeployment $target '' } 'do not match'
+    Assert-Refused { Assert-VeltoAssociationDeployment $target 'other' } 'do not match'
+    $fixture.Worktree = $true
+    Assert-Refused { Assert-VeltoAssociationDeployment $target 'desktop' } 'Linked worktree.'
+    $fixture.Worktree = $false
+    $fixture.Valid = $false
+    Assert-Refused { Assert-VeltoAssociationDeployment $target 'desktop' } 'do not match'
+    $fixture.Valid = $true
+    $fixture.Manifest = $null
+    Assert-Refused { Assert-VeltoAssociationDeployment $target 'desktop' } 'do not match'
+}
+
+Test-AssociationStartup
+Test-AssociationDeploymentGuard
+if ($RegistryOnly) {
+    Write-Output 'In-memory Velto file association checks passed.'
+    return
+}
 
 $compiler = Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $base = Join-Path (Split-Path -Parent $PSScriptRoot) 'target'
