@@ -1379,9 +1379,9 @@ export interface VeltoClient {
   }>;
   editMedia(revision: number, options: MediaEdit): Promise<Session>;
   consolidate(revision: number, options: ConsolidateOptions): Promise<Session & { jobs: [number] }>;
-  /** Omit path to keep the generated media inside the package. */
+  /** The engine saves the generated media inside the current package. */
   freezeTrack(revision: number, options: {
-    track: string; path?: string; sample_rate?: 44100 | 48000 | 96000;
+    track: string; sample_rate?: 44100 | 48000 | 96000;
   }): Promise<Session & { jobs: [number] }>;
   thawTrack(revision: number, track: string): Promise<Session>;
   editClip(revision: number, options: ClipEdit): Promise<Session>;

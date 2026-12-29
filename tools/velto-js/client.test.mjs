@@ -822,7 +822,7 @@ test("media commands keep the outer revision, frame units and parameter timestam
   const calls = [
     client.editMedia(1, { ...source, revision: 99 }),
     client.consolidate(2, { clips: ["lead:take"], start: 1, end: 5, path: "joined.wav", revision: 99 }),
-    client.freezeTrack(2, { track: "keys", path: "keys.wav", sample_rate: 44100, revision: 99 }),
+    client.freezeTrack(2, { track: "keys", sample_rate: 44100, revision: 99 }),
     client.thawTrack(3, "keys"),
     client.editClip(2, { ...placement, revision: 99 }),
     client.setParameter(3, address, -3, 0),
@@ -836,7 +836,7 @@ test("media commands keep the outer revision, frame units and parameter timestam
   assert.deepEqual(socket.sent, [
     { op: "edit_media", ...source, revision: 1 },
     { op: "consolidate", clips: ["lead:take"], start: 1, end: 5, path: "joined.wav", revision: 2 },
-    { op: "freeze_track", track: "keys", path: "keys.wav", sample_rate: 44100, revision: 2 },
+    { op: "freeze_track", track: "keys", sample_rate: 44100, revision: 2 },
     { op: "thaw_track", revision: 3, track: "keys" },
     { op: "edit_clip", ...placement, revision: 2 },
     { op: "set_parameter", revision: 3, address, value: -3, record_at: 0 },

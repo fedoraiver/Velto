@@ -95,6 +95,7 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/titlebar.zh-CN.json"),
             include_str!("../../assets/locales/hover.zh-CN.json"),
             include_str!("../../assets/locales/wrapper-frame.zh-CN.json"),
+            include_str!("../../assets/locales/wrapper-zoom.zh-CN.json"),
             include_str!("../../assets/locales/plugin-placement.zh-CN.json"),
             include_str!("../../assets/locales/devices.zh-CN.json"),
             include_str!("../../assets/locales/midi-recording.zh-CN.json"),

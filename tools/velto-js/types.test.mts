@@ -360,12 +360,14 @@ async function checkMedia(client: VeltoClient) {
     clips: ["keys:take"], start: 0, end: 4, path: "joined.wav", sample_rate: 48000,
   });
   queued.status.exports.find(job => job.id === queued.jobs[0])?.consolidation?.committed_revision;
-  const frozen = await client.freezeTrack(revision, { track: "keys", path: "keys.wav" });
+  const frozen = await client.freezeTrack(revision, { track: "keys" });
+  // @ts-expect-error Frozen media belongs to the package.
+  await client.freezeTrack(revision, { track: "keys", path: "keys.wav" });
   frozen.status.exports.find(job => job.id === frozen.jobs[0])?.consolidation?.freeze_track;
   const tracks = await client.query("tracks", { filter: { frozen: true } });
   if (tracks.items.length) await client.thawTrack(tracks.revision, tracks.items[0].id);
   // @ts-expect-error Freeze cannot request plug-in execution.
-  await client.freezeTrack(revision, { track: "keys", path: "x.wav", request_plugin_hosts: true });
+  await client.freezeTrack(revision, { track: "keys", request_plugin_hosts: true });
   // @ts-expect-error Consolidation is a separate export, never a transaction edit.
   edits.push({ op: "consolidate", clips: ["keys:take"], start: 0, end: 4, path: "joined.wav" });
   await client.editClip(revision, { action: "crossfade", ...target, other_clip: "keys:next", shape: "equal_power" });
