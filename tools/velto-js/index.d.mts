@@ -908,7 +908,26 @@ export interface PluginCatalog {
     duplicates: string[]; error: string | null;
   }[];
 }
+/** A control-thread snapshot. Queue counters do not establish audibility. */
+export interface InstrumentSignal {
+  selected_track: string | null; selected_target: boolean;
+  beat: number; playing: boolean; looping: boolean; loop_start: number; loop_end: number;
+  insert_enabled: boolean; any_solo: boolean;
+  master_gain_db: number; master_peaks: [number, number];
+  output_channels: number[] | null; audio_error: string | null;
+  sources: {
+    track: string; midi_channel: number; live_channel_override: number | null; output_pair: number;
+    source_enabled: boolean; audible: boolean; mute: boolean; solo: boolean;
+    gain_db: number; pan: number; output: string; main_enabled: boolean;
+    sends: { id: string; tap: string; target: string; gain_db: number; enabled: boolean }[];
+    track_peaks: [number, number] | null;
+    note_count: number; notes_at_beat: number; notes_in_loop: number | null;
+    first_note_beat: number | null; previous_note_end_beat: number | null;
+    next_note_beat: number | null; last_note_end_beat: number | null;
+  }[];
+}
 export interface PluginHosts {
+  routing_error?: string;
   revision: number; available: boolean; busy: boolean; error: string | null;
   formats: PluginFormatMap<boolean>;
   format_diagnostics: PluginFormatMap<string | null>;
@@ -917,12 +936,13 @@ export interface PluginHosts {
   inactive: { instance: string; format: PluginFormat; track: string; diagnostic: string }[];
   hosts: (HostGroup & {
     sample_rate: number; pipeline_frames: number; misses: number;
+    queued_arrangement_note_ons: number; queued_live_note_ons: number; late_output_frames: number;
     instances: (EditorStatus & {
       format: PluginFormat; plugin_id: string; editor_supported: boolean;
       plugin_version: string | null;
       audio_inputs: number; audio_outputs: number;
       instance: string; class_id: string; module_id: string; fingerprint: string;
-      latency_frames: number; instrument: boolean;
+      latency_frames: number; instrument: boolean; signal?: InstrumentSignal;
       /** The infinite tail marker is 4294967295. */
       tail_frames: number;
       parameters: { id: number; title: string; steps: number; value: number; automatable: boolean; declared_automatable: boolean }[];
@@ -1020,6 +1040,8 @@ export interface BuildInfo {
 }
 
 export interface ManagedSession {
+  /** Present on the result of open_session. */
+  reused?: boolean;
   session_id: string;
   project: string;
   port: number;
@@ -1312,8 +1334,9 @@ export interface VeltoClient {
   }>;
   editMedia(revision: number, options: MediaEdit): Promise<Session>;
   consolidate(revision: number, options: ConsolidateOptions): Promise<Session & { jobs: [number] }>;
+  /** Omit path in a package. A standalone project requires a new WAV path. */
   freezeTrack(revision: number, options: {
-    track: string; path: string; sample_rate?: 44100 | 48000 | 96000;
+    track: string; path?: string; sample_rate?: 44100 | 48000 | 96000;
   }): Promise<Session & { jobs: [number] }>;
   thawTrack(revision: number, track: string): Promise<Session>;
   editClip(revision: number, options: ClipEdit): Promise<Session>;
