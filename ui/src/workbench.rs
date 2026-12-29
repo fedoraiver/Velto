@@ -3,7 +3,7 @@ use actions::Action::*;
 use arrangement::Tool;
 use widgets::{Control, Icon};
 
-mod collection;
+pub(crate) mod collection;
 mod common_edits;
 mod note_clipboard;
 mod project_open;

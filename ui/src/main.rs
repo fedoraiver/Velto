@@ -69,6 +69,8 @@ fn tr(zh: bool, key: &str) -> String {
             include_str!("../../assets/locales/collaboration.zh-CN.json"),
             include_str!("../../assets/locales/managed-new.zh-CN.json"),
             include_str!("../../assets/locales/package-controls.zh-CN.json"),
+            include_str!("../../assets/locales/package-access.zh-CN.json"),
+            include_str!("../../assets/locales/freeze.zh-CN.json"),
             include_str!("../../assets/locales/theme.zh-CN.json"),
             include_str!("../../assets/locales/editor.zh-CN.json"),
             include_str!("../../assets/locales/canvas.zh-CN.json"),
@@ -229,6 +231,7 @@ impl eframe::App for Application {
                 }
             }
             s.poll_plugin_launches(&self.remote);
+            s.poll_freeze(&self.remote);
             if let Some(cmd) = s.preparation.take_request()
                 && let Err(e) = self.remote.media_query(cmd)
             {
@@ -480,6 +483,7 @@ impl Studio {
                     if let Some(project) = self.doc.as_ref().and_then(|d| d.project.as_ref()) {
                         self.playhead.observe(received, project, &self.state);
                     }
+                    self.freeze_snapshot();
                 }
                 Event::DeskSaved(reply) => {
                     let sent = self.in_flight.take();
@@ -518,6 +522,7 @@ impl Studio {
                 }
                 Event::CurveTransfer(ticket, reply) => self.curves.transfer_response(ticket, reply),
                 Event::MediaPreview(ticket, reply) => self.clip_editor.receive(ticket, reply),
+                Event::FreezePack(ticket, reply) => self.collection.freeze.receive(ticket, reply),
                 Event::MediaQuery(reply) => self.preparation.receive(&reply),
                 Event::MediaPeaks(ticket, page) => self.canvas.waveforms.receive(ticket, page),
                 Event::Response(op, reply, origin, placement) => {
@@ -836,6 +841,7 @@ impl Studio {
         {
             out = Some((cmd, main_origin));
         }
+        self.freeze_dialog(ui.ctx());
         if let Some(cmd) = self.file_dialog(ui.ctx(), &doc) {
             out = Some((cmd, main_origin));
         }
@@ -963,6 +969,8 @@ impl Studio {
                                 &self.canvas,
                                 &mut self.clip_editor,
                                 &mut self.preparation,
+                                &mut self.collection,
+                                self.draft.dirty || self.offline.is_some(),
                                 sp,
                                 &mut self.settings.plugins,
                                 |ui| {

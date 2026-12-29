@@ -149,6 +149,7 @@ pub struct Session {
     package_error: Option<String>,
     package_links: Vec<String>,
     package_dirty: bool,
+    package_access: collect::package_access::Approvals,
     lease: Option<crate::project_lock::ProjectLock>,
     contexts: client_context::Contexts,
     participants: participants::Participants,
@@ -212,6 +213,7 @@ impl Session {
             package_error: Default::default(),
             package_links: Vec::new(),
             package_dirty: Default::default(),
+            package_access: Default::default(),
             lease: Default::default(),
             contexts: Default::default(),
             participants: Default::default(),
@@ -563,6 +565,7 @@ impl Session {
                     | Command::ScanPlugin { .. }
                     | Command::ControlPluginHost { .. }
                     | Command::ControlPluginEditor { .. }
+                    | Command::PackProject { .. }
                     | Command::SetParticipant { .. }
                     | Command::ResolveProposal { .. }
                     | Command::UndoChange { .. }

@@ -1,3 +1,5 @@
+#[path = "collection/package_access.rs"]
+pub(crate) mod package_access;
 use super::project_open::OpenProject;
 use crate::{Document, Studio, actions::Action, tr, widgets};
 use egui::{Button, ScrollArea, TextEdit, Ui};
@@ -305,6 +307,18 @@ impl Studio {
             }
             if let Some(plan) = &state.preview {
                 ui.separator();
+                if package_access::requested(plan) {
+                    let enabled = !state.pending
+                        && doc.revision == self.file_revision
+                        && !self.draft.dirty
+                        && self.offline.is_none()
+                        && state.matches(plan, doc.revision, &self.file_path);
+                    return ui
+                        .add_enabled_ui(enabled, |ui| package_access::confirm(ui, zh, plan))
+                        .inner
+                        .then(|| state.request(doc.revision, &self.file_path))
+                        .flatten();
+                }
                 if folder && let Some(project) = plan["project"].as_str() {
                     ui.label(project);
                 }

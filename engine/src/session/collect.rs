@@ -16,6 +16,8 @@ use std::{
 
 #[path = "collect/links.rs"]
 mod links;
+#[path = "package_access.rs"]
+pub(super) mod package_access;
 #[cfg(test)]
 #[path = "collect/tests.rs"]
 mod tests;
@@ -151,16 +153,34 @@ impl Plan {
             }
             let original = link.map_or(source, |file| file.source.as_str());
             let frozen = package::freeze_path(source);
+            let mut approved = None;
             let canonical = if frozen && session.workspace.is_some() {
                 session.path.with_file_name(source)
             } else {
-                session
-                    .media_dirs
-                    .checked_path(&session.path, original)
-                    .map_err(|e| {
+                match session.media_dirs.checked_path(&session.path, original) {
+                    Ok(path) => path,
+                    Err(e) => {
+                        let denied = e.kind() == io::ErrorKind::PermissionDenied;
                         let (code, reason) = failure(e);
-                        (code, format!("Cannot collect '{source}'. {reason}"))
-                    })?
+                        if !symlink
+                            && denied
+                            && let Some((path, bytes, hash)) =
+                                session.read_package_source(original)?
+                        {
+                            if let Some(link) = link {
+                                if links::absolute_name(&path).map_err(failure)? != original {
+                                    return Err(stale());
+                                }
+                                links::check_content(link, bytes.len() as u64, &hash)
+                                    .map_err(failure)?;
+                            }
+                            approved = Some((bytes, hash));
+                            path
+                        } else {
+                            return Err((code, format!("Cannot collect '{source}'. {reason}")));
+                        }
+                    }
+                }
             };
             if symlink && !frozen && crate::package_workspace::internal(&canonical) {
                 return Err(invalid(
@@ -179,9 +199,12 @@ impl Plan {
             if index >= package::MAX_MEDIA {
                 return Err(invalid("Collect at most 4096 distinct media files."));
             }
-            let (bytes, fingerprint) = session
-                .read_original(original, link, None)
-                .map_err(failure)?;
+            let (bytes, fingerprint) = match approved {
+                Some(data) => data,
+                None => session
+                    .read_original(original, link, None)
+                    .map_err(failure)?,
+            };
             let bytes = bytes.len() as u64;
             result.bytes += bytes;
             if result.bytes > package::MAX_MEDIA_BYTES {
@@ -384,9 +407,18 @@ impl Session {
         pool.collect_resources(&self.path, &copy, &target, |name| plan.mapped(name))
             .map_err(failure)?;
         for item in &plan.files {
-            let (bytes, _) = self
-                .read_original(&item.source, None, Some(&item.fingerprint))
-                .map_err(|_| stale())?;
+            let bytes = match self.read_original(&item.source, None, Some(&item.fingerprint)) {
+                Ok((bytes, _)) => bytes,
+                Err(e) if !symlink && e.kind() == io::ErrorKind::PermissionDenied => {
+                    let (_, bytes, hash) =
+                        self.read_package_source(&item.source)?.ok_or_else(stale)?;
+                    if hash != item.fingerprint || bytes.len() as u64 != item.bytes {
+                        return Err(stale());
+                    }
+                    bytes
+                }
+                Err(_) => return Err(stale()),
+            };
             if symlink && !package::freeze_path(&item.path) {
                 links::create_link(&copy, item).map_err(failure)?;
             } else {

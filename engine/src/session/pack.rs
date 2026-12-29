@@ -45,66 +45,68 @@ impl Session {
         }
         let target = collect::destination(self.output_base(), path)?;
         let name = local_name(&target)?;
-        // The collector previews a nonexistent destination without creating it.
-        // Its internal token binds the inputs, independent of temporary names
-        // and the new project ID. Bind the reviewed public token to the output.
-        let mut result = self.collect_for_pack(revision, name, None, media_mode)?;
-        let inner = result["preview_id"]
-            .as_str()
-            .ok_or_else(|| invalid("Missing collection preview."))?;
-        let mut digest = Sha256::new();
-        serde_json::to_writer(&mut digest, &("pack_project", name, media_mode, inner))
-            .map_err(|e| invalid(e.to_string()))?;
-        let token = format!("{:x}", digest.finalize());
-        if let Some(reviewed) = preview_id {
-            if reviewed != token {
-                return Err(stale());
-            }
-            let parent = target.parent().unwrap();
-            let mut output = NamedTempFile::new_in(parent).map_err(io_error)?;
-            let stage = tempfile::tempdir().map_err(io_error)?;
-            let root = stage.path().join("collection");
-            let manifest = self.resource_pool()?.manifest_stamp();
-            result =
-                self.collect_for_pack(revision, local_name(&root)?, Some(inner), media_mode)?;
-            let index = package::write_indexed(&root, output.as_file_mut(), media_mode)
-                .map_err(|e| ("io", e))?;
-            let mut embedded = 0;
-            for item in result["files"].as_array().ok_or_else(stale)? {
-                let path = item["path"].as_str().ok_or_else(stale)?;
-                if media_mode == "symlink" && !package::freeze_path(path) {
-                    continue;
-                }
-                embedded += 1;
-                let hash = sha2::digest::Output::<Sha256>::from(
-                    *index.get(Path::new(path)).ok_or_else(stale)?,
-                );
-                if item["fingerprint"] != format!("{hash:x}") {
+        self.with_package_access(&target, path, preview_id, media_mode, |preview_id| {
+            // The collector previews a nonexistent destination without creating it.
+            // Its internal token binds the inputs, independent of temporary names
+            // and the new project ID. Bind the reviewed public token to the output.
+            let mut result = self.collect_for_pack(revision, name, None, media_mode)?;
+            let inner = result["preview_id"]
+                .as_str()
+                .ok_or_else(|| invalid("Missing collection preview."))?;
+            let mut digest = Sha256::new();
+            serde_json::to_writer(&mut digest, &("pack_project", name, media_mode, inner))
+                .map_err(|e| invalid(e.to_string()))?;
+            let token = format!("{:x}", digest.finalize());
+            if let Some(reviewed) = preview_id {
+                if reviewed != token {
                     return Err(stale());
                 }
+                let parent = target.parent().unwrap();
+                let mut output = NamedTempFile::new_in(parent).map_err(io_error)?;
+                let stage = tempfile::tempdir().map_err(io_error)?;
+                let root = stage.path().join("collection");
+                let manifest = self.resource_pool()?.manifest_stamp();
+                result =
+                    self.collect_for_pack(revision, local_name(&root)?, Some(inner), media_mode)?;
+                let index = package::write_indexed(&root, output.as_file_mut(), media_mode)
+                    .map_err(|e| ("io", e))?;
+                let mut embedded = 0;
+                for item in result["files"].as_array().ok_or_else(stale)? {
+                    let path = item["path"].as_str().ok_or_else(stale)?;
+                    if media_mode == "symlink" && !package::freeze_path(path) {
+                        continue;
+                    }
+                    embedded += 1;
+                    let hash = sha2::digest::Output::<Sha256>::from(
+                        *index.get(Path::new(path)).ok_or_else(stale)?,
+                    );
+                    if item["fingerprint"] != format!("{hash:x}") {
+                        return Err(stale());
+                    }
+                }
+                if index
+                    .keys()
+                    .filter(|path| path.starts_with("Media"))
+                    .count()
+                    != embedded
+                {
+                    return Err(stale());
+                }
+                output.as_file().sync_all().map_err(io_error)?;
+                self.verify_source()?;
+                if self.resource_pool()?.manifest_stamp() != manifest
+                    || collect::destination(self.output_base(), path)? != target
+                {
+                    return Err(conflict());
+                }
+                output
+                    .persist_noclobber(&target)
+                    .map_err(|e| io_error(e.error))?;
             }
-            if index
-                .keys()
-                .filter(|path| path.starts_with("Media"))
-                .count()
-                != embedded
-            {
-                return Err(stale());
-            }
-            output.as_file().sync_all().map_err(io_error)?;
-            self.verify_source()?;
-            if self.resource_pool()?.manifest_stamp() != manifest
-                || collect::destination(self.output_base(), path)? != target
-            {
-                return Err(conflict());
-            }
-            output
-                .persist_noclobber(&target)
-                .map_err(|e| io_error(e.error))?;
-        }
-        result["preview_id"] = json!(token);
-        result["path"] = json!(path);
-        result["project"] = json!(name);
-        Ok(result)
+            result["preview_id"] = json!(token);
+            result["path"] = json!(path);
+            result["project"] = json!(name);
+            Ok(result)
+        })
     }
 }
