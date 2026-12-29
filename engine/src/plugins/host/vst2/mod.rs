@@ -1,0 +1,353 @@
+//! Native VST2 in the x64 probe and approved worker only. The caller verifies
+//! and locks the binary. Each open owns a Windows loader reference through close.
+// Test workers use the scanner and ABI layout checks only.
+#[cfg_attr(test, allow(dead_code))]
+mod abi;
+mod callback;
+#[cfg(not(test))]
+mod gui;
+#[cfg(not(test))]
+mod process;
+#[cfg(not(test))]
+mod state;
+
+use super::shared;
+use abi::*;
+use callback::Host;
+use std::{
+    os::windows::ffi::OsStrExt,
+    path::Path,
+    ptr::null_mut,
+    sync::{Arc, atomic::Ordering},
+};
+use velto_protocol::plugins::{PluginClass, PluginFormat, PluginRole};
+use windows_sys::Win32::{
+    Foundation::{FreeLibrary, HMODULE},
+    System::LibraryLoader::*,
+};
+
+#[cfg(not(test))]
+use super::{Device, Info, Param};
+#[cfg(not(test))]
+use crate::plugin_state::Snapshot;
+#[cfg(not(test))]
+pub(super) use process::Processor;
+
+struct Library(HMODULE);
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        // SAFETY: this balances one successful LoadLibraryExW.
+        unsafe { FreeLibrary(self.0) };
+    }
+}
+
+struct Component {
+    handle: Handle,
+    _library: Library,
+    host: Arc<Host>,
+}
+
+impl Drop for Component {
+    fn drop(&mut self) {
+        self.handle.command(Op::Close, 0, 0);
+    }
+}
+
+impl Component {
+    fn open(path: &Path, rate: u32, outputs: u32, offline: bool) -> Result<Self, String> {
+        let mut wide: Vec<_> = path.as_os_str().encode_wide().collect();
+        if !path.is_absolute()
+            || wide.contains(&0)
+            || !path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(PluginFormat::Vst2.extension()))
+        {
+            return Err("Expected an absolute VST2 DLL path".into());
+        }
+        wide.push(0);
+        let host = Arc::new(Host {
+            rate,
+            outputs: outputs | 1,
+            offline,
+            ..Default::default()
+        });
+        // SAFETY: the probe or rack holds the verified x64 DLL open. Its PE
+        // check requires direct code exports, including the legacy spelling.
+        unsafe {
+            let dll = LoadLibraryExW(
+                wide.as_ptr(),
+                null_mut(),
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            );
+            if dll.is_null() {
+                return Err(format!(
+                    "Cannot load VST2 module: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let library = Library(dll);
+            let symbol = GetProcAddress(dll, c"VSTPluginMain".as_ptr().cast())
+                .or_else(|| GetProcAddress(dll, c"main".as_ptr().cast()))
+                .ok_or("Missing VST2 entry point")?;
+            let raw = host.create(std::mem::transmute::<_, Entry>(symbol));
+            if raw.is_null() || !raw.is_aligned() || (*raw).magic != i32::from_be_bytes(*b"VstP") {
+                return Err("Invalid VST2 effect".into());
+            }
+            let handle = Handle {
+                raw,
+                dispatch: (*raw).dispatch.ok_or("Missing VST2 dispatcher")?,
+            };
+            (*raw).host = Arc::as_ptr(&host);
+            let component = Self {
+                handle,
+                _library: library,
+                host,
+            };
+            handle.command(Op::Open, 0, 0);
+            handle.send(Op::SampleRate, 0, 0, null_mut(), rate as f32);
+            handle.command(Op::BlockSize, 0, shared::FRAMES as isize);
+            if (*raw).id == 0 || handle.command(Op::Category, 0, 0) == 10 {
+                return Err(
+                    "VST2 requires a nonzero uniqueID and a single non-shell effect".into(),
+                );
+            }
+            Ok(component)
+        }
+    }
+
+    fn text(&self, op: Op, index: i32) -> String {
+        let mut bytes = [0_u8; 256];
+        // SAFETY: name requests write a short terminated byte string. Limit
+        // even unterminated replies to the storage supplied here.
+        unsafe {
+            self.handle
+                .send(op, index, 0, bytes.as_mut_ptr().cast(), 0.)
+        };
+        let text = bytes.split(|&b| b == 0).next().unwrap();
+        String::from_utf8_lossy(text).trim().to_owned()
+    }
+
+    fn id(&self) -> String {
+        // SAFETY: the open component retains its effect.
+        format!("{:08X}", unsafe { (*self.handle.raw).id })
+    }
+
+    fn role(&self) -> Result<PluginRole, String> {
+        let raw = self.handle.raw;
+        // SAFETY: queried before activation. CanDo borrows a terminated name.
+        let (inputs, outputs, flags) = unsafe { ((*raw).inputs, (*raw).outputs, (*raw).flags) };
+        if !matches!(inputs, 0 | 2)
+            || outputs < 2
+            || outputs % 2 != 0
+            || outputs as usize > 2 * (crate::model::routing::AUX_OUTPUT_BUSES + 1)
+        {
+            return Err("VST2 needs zero or one stereo input and 1 to 16 stereo outputs".into());
+        }
+        let synth = flags & SYNTH != 0 || self.handle.command(Op::Category, 0, 0) == 2;
+        if inputs == 2 {
+            if synth {
+                return Err("VST2 instruments with audio inputs are unsupported".into());
+            }
+            return Ok(PluginRole::Effect);
+        }
+        let midi = unsafe {
+            self.handle.send(
+                Op::CanDo,
+                0,
+                0,
+                c"receiveVstMidiEvent".as_ptr().cast_mut().cast(),
+                0.,
+            )
+        };
+        if midi < 0 || (midi == 0 && !synth && !self.host.midi.load(Ordering::Acquire)) {
+            return Err("VST2 instruments must accept MIDI input".into());
+        }
+        Ok(PluginRole::Instrument)
+    }
+}
+
+pub(crate) fn scan(path: &Path) -> Result<Vec<PluginClass>, String> {
+    let plugin = Component::open(path, 48_000, 0, true)?;
+    let mut name = plugin.text(Op::Name, 0);
+    if name.is_empty() {
+        name = plugin.text(Op::Product, 0);
+    }
+    if name.is_empty() {
+        name = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+    }
+    let class = PluginClass {
+        plugin_id: String::new(),
+        cid: plugin.id(),
+        name,
+        vendor: plugin.text(Op::Vendor, 0),
+        role: plugin.role()?,
+    };
+    if !crate::plugins::valid(PluginFormat::Vst2, &class) {
+        return Err("Invalid VST2 class metadata".into());
+    }
+    Ok(vec![class])
+}
+
+#[cfg(not(test))]
+pub(super) struct Instance {
+    plugin: Component,
+    stage: usize,
+    info: Info,
+    automatable: Vec<bool>,
+    frame: Option<gui::Frame>,
+    active: bool,
+}
+
+#[cfg(not(test))]
+impl Drop for Instance {
+    fn drop(&mut self) {
+        // The rack joins the sole processor before dropping its instances.
+        self.frame.take();
+        if self.active {
+            self.plugin.handle.command(Op::Mains, 0, 0);
+        }
+    }
+}
+
+#[cfg(not(test))]
+impl Instance {
+    pub(super) fn create(
+        path: &Path,
+        device: &Device,
+        rate: u32,
+        stage: usize,
+        offline: bool,
+        state: Option<&Snapshot>,
+    ) -> Result<Self, String> {
+        if device.format != PluginFormat::Vst2
+            || stage >= shared::STAGES
+            || rate == 0
+            || device.buses.inputs != 0
+        {
+            return Err("Invalid VST2 setup or unsupported sidechain".into());
+        }
+        let plugin = Component::open(path, rate, device.buses.outputs, offline)?;
+        if !plugin.id().eq_ignore_ascii_case(&device.class_id) {
+            return Err("VST2 uniqueID differs from the approved class".into());
+        }
+        let mut instance = Self {
+            plugin,
+            stage,
+            info: Info::default(),
+            automatable: vec![],
+            frame: None,
+            active: false,
+        };
+        let handle = instance.plugin.handle;
+        let raw = handle.raw;
+        if let Some(snapshot) = state {
+            instance.restore(snapshot)?;
+        }
+        let instrument = instance.plugin.role()? == PluginRole::Instrument;
+        if instrument && stage != 0 {
+            return Err("A VST2 instrument must be the first processor".into());
+        }
+        // SAFETY: the instance is still inactive. Bind only the approved
+        // pairs, but supply buffers for every declared channel during process.
+        let (inputs, outputs, flags) = unsafe { ((*raw).inputs, (*raw).outputs, (*raw).flags) };
+        if flags & REPLACING == 0 || unsafe { (*raw).replace.is_none() } {
+            return Err("VST2 requires single-precision replacing processing".into());
+        }
+        let info = &mut instance.info;
+        info.instrument = instrument;
+        info.audio_inputs = inputs as u32 / 2;
+        info.audio_outputs = outputs as u32 / 2;
+        info.editor_supported = !offline && flags & EDITOR != 0;
+        device
+            .buses
+            .check(&device.instance, info.audio_inputs, info.audio_outputs)?;
+        for channel in 0..inputs {
+            handle.command(Op::ConnectInput, channel, 1);
+        }
+        for channel in 0..outputs {
+            let enabled = instance.plugin.host.outputs & (1 << (channel / 2)) != 0;
+            handle.command(Op::ConnectOutput, channel, isize::from(enabled));
+        }
+        let count = instance.plugin.parameter_count()?;
+        for index in 0..count {
+            let declared = handle.command(Op::Automatable, index, 0) > 0;
+            let automatable = declared && unsafe { (*raw).set.is_some() };
+            let mut title = instance.plugin.text(Op::ParameterName, index);
+            if title.is_empty() {
+                title = format!("Parameter {index}");
+            }
+            info.parameters.push(Param {
+                id: index as u32,
+                title,
+                value: f64::from(instance.plugin.value(index)?),
+                declared_automatable: declared,
+                automatable,
+                steps: 0,
+            });
+            instance.automatable.push(automatable);
+        }
+        handle.command(Op::Mains, 0, 1);
+        instance.active = true;
+        // SAFETY: activation can update delay. A later layout change retires
+        // this worker instead of resizing storage on the processor thread.
+        info.latency_frames =
+            usize::try_from(unsafe { (*raw).latency }).map_err(|_| "Invalid VST2 latency")?;
+        info.tail_frames = match handle.command(Op::Tail, 0, 0) {
+            0 | 1 => 0,
+            frames => u32::try_from(frames).unwrap_or(u32::MAX),
+        };
+        instance.plugin.host.changed.store(false, Ordering::Release);
+        if !instance.plugin.id().eq_ignore_ascii_case(&device.class_id)
+            || unsafe {
+                (*raw).inputs != inputs
+                    || (*raw).outputs != outputs
+                    || (*raw).params != count
+                    || (*raw).replace.is_none()
+            }
+        {
+            return Err("VST2 configuration changed during activation".into());
+        }
+        Ok(instance)
+    }
+
+    pub(super) fn inspect(&mut self) -> Result<Info, String> {
+        if self.plugin.host.changed.load(Ordering::Acquire) {
+            return Err("VST2 configuration changed. Request a new launch.".into());
+        }
+        self.info.editor_open = self.frame.is_some();
+        self.info.editor_focused = self.frame.as_ref().is_some_and(gui::Frame::focused);
+        self.info.text_input = self.info.editor_focused;
+        let parameters = std::mem::take(&mut self.info.parameters);
+        Ok(Info {
+            parameters,
+            ..self.info.clone()
+        })
+    }
+
+    pub(super) fn processor(&self) -> Processor {
+        Processor::new(self)
+    }
+
+    pub(super) fn editor(&mut self, action: &str) -> bool {
+        match action {
+            "open" if self.frame.is_none() && self.info.editor_supported => {
+                self.frame = gui::Frame::open(&self.plugin);
+                self.frame.is_some()
+            }
+            "open" | "focus" => self.frame.as_ref().is_some_and(gui::Frame::focus),
+            "close" => self.frame.take().is_some(),
+            _ => false,
+        }
+    }
+
+    pub(super) fn pump(&mut self) {
+        if self.frame.as_ref().is_some_and(|frame| !frame.refresh()) {
+            self.frame.take();
+        }
+    }
+}
