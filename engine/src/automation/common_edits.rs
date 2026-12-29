@@ -7,6 +7,7 @@ use crate::model::{
 use std::collections::HashSet;
 
 pub(super) mod clipboard;
+mod wrapper;
 
 const EDIT_GRANTS: &[&str] = &["actions.invoke", "selection.read", "project.write"];
 
@@ -18,6 +19,9 @@ pub(super) fn needs_targets(info: &Value) -> bool {
 
 pub(super) fn descriptors() -> impl Iterator<Item = Value> {
     WORKSPACE_ACTIONS.iter().chain(SELECTION_EDITS).map(|&a| {
+        if a.is_wrapper() {
+            return wrapper::descriptor(a);
+        }
         let edit = SELECTION_EDITS.contains(&a);
         let grants: &[&str] = if edit {
             EDIT_GRANTS
@@ -220,9 +224,15 @@ impl Session {
         &self,
         action: Action,
         window: Option<&str>,
+        arguments: &Value,
     ) -> Outcome<(Value, Option<Command>)> {
         let view = self.require_window(window)?;
         check_input(view)?;
+        let arguments = if action.is_wrapper() {
+            self.wrapper_target(action, arguments, view["track"].as_str())?
+        } else {
+            json!({})
+        };
         let select = if action == Action::Deselect
             && view["panel"] == "arrangement"
             && self.state.clip.is_some()
@@ -238,7 +248,7 @@ impl Session {
         };
         Ok((
             json!({"id":action.id(),"revision":self.doc.revision,
-            "window":view["window"],"panel":view["panel"],"arguments":{}}),
+            "window":view["window"],"panel":view["panel"],"arguments":arguments}),
             select,
         ))
     }

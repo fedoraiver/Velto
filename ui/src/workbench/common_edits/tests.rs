@@ -2,6 +2,41 @@ use super::*;
 use crate::arrangement::tests::document;
 
 #[test]
+fn wrapper_commands_wait_for_an_engine_target_in_the_focused_window() {
+    let (doc, state) = document();
+    let mut studio = Studio {
+        state,
+        views: vec![json!({"window":"detached:mixer","panel":"mixer","windowFocus":true})],
+        ..Default::default()
+    };
+    for action in [
+        WrapperParameters,
+        WrapperNative,
+        WrapperStandalone,
+        WrapperClose,
+    ] {
+        let request = studio.execute(action, &doc, &Context::default()).unwrap();
+        assert_eq!(
+            request,
+            json!({"op":"execute_action","id":action.id(),"origin":"gui",
+            "revision":doc.revision,"window":"detached:mixer","arguments":{}})
+        );
+    }
+    assert_eq!(
+        wrapper_target(&json!({"instance":"fx","generation":9})),
+        Some(("fx", 9))
+    );
+    for args in [
+        json!({"instance":"fx"}),
+        json!({"instance":"fx","generation":0}),
+        json!({"instance":"fx","generation":9,"hwnd":1}),
+        json!({"instance":"bad id","generation":9}),
+    ] {
+        assert!(wrapper_target(&args).is_none());
+    }
+}
+
+#[test]
 fn bindings_dispatch_only_with_focus_and_keep_the_old_show_commands() {
     let (doc, state) = document();
     let mut studio = Studio {

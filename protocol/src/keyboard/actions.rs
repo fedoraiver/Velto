@@ -86,6 +86,10 @@ pub enum Action {
     ToggleSolo,
     OctaveUp,
     OctaveDown,
+    WrapperParameters,
+    WrapperNative,
+    WrapperStandalone,
+    WrapperClose,
 }
 use Action::*;
 /// Only these commands may be delivered to a desktop via a UI event.
@@ -100,6 +104,10 @@ pub const WORKSPACE_ACTIONS: &[Action] = &[
     ToggleDraw,
     ToggleSnap,
     ZoomSelection,
+    WrapperParameters,
+    WrapperNative,
+    WrapperStandalone,
+    WrapperClose,
 ];
 pub const SELECTION_EDITS: &[Action] = &[ToggleMute, ToggleSolo, OctaveUp, OctaveDown];
 pub const NOTE_CLIPBOARD: &[Action] = &[CopyNotes, CutNotes, PasteNotes];
@@ -203,9 +211,36 @@ pub const CATALOG: &[(Action, &str, &str)] = &[
     (ToggleSolo, "Toggle track solo", "velto.toggle_solo"),
     (OctaveUp, "Transpose up one octave", "velto.octave_up"),
     (OctaveDown, "Transpose down one octave", "velto.octave_down"),
+    (
+        WrapperParameters,
+        "Show plug-in parameters",
+        "plugin.wrapper_parameters",
+    ),
+    (
+        WrapperNative,
+        "Show native editor in wrapper",
+        "plugin.wrapper_native",
+    ),
+    (
+        WrapperStandalone,
+        "Show native editor in separate window",
+        "plugin.wrapper_standalone",
+    ),
+    (
+        WrapperClose,
+        "Close plug-in wrapper",
+        "plugin.wrapper_close",
+    ),
 ];
 
 impl Action {
+    pub fn is_wrapper(self) -> bool {
+        matches!(
+            self,
+            WrapperParameters | WrapperNative | WrapperStandalone | WrapperClose
+        )
+    }
+
     pub fn name(self) -> &'static str {
         CATALOG.iter().find(|entry| entry.0 == self).unwrap().1
     }
@@ -220,6 +255,24 @@ pub fn resolve(command: &str) -> Option<Action> {
         .iter()
         .find(|entry| entry.2 == command)
         .map(|entry| entry.0)
+}
+
+/// Callers may select a project instance. Only the engine supplies its host generation.
+pub fn wrapper_instance(arguments: &Value) -> Result<Option<&str>, &'static str> {
+    let Some(fields) = arguments.as_object() else {
+        return Err("Expected wrapper arguments to be an object.");
+    };
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    if fields.len() == 1
+        && let Some(id) = arguments["instance"]
+            .as_str()
+            .filter(|id| crate::identifier(id))
+    {
+        return Ok(Some(id));
+    }
+    Err("Supply only a valid plug-in instance ID or omit the instance.")
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

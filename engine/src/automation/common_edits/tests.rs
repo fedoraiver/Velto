@@ -80,6 +80,94 @@ fn discover_all_actions_and_address_only_current_desktop_views() {
 }
 
 #[test]
+fn wrapper_binding_preview_keeps_valid_instance_targets() {
+    let (_dir, mut s) = project();
+    let id = Action::WrapperParameters.id();
+    let preset = json!({"schema":1,"id":"wrapper","name":"Wrapper","version":1,
+    "keys":[{"id":"keys","key":"ctrl+k ctrl+j","command":id,"when":"hasProject","args":{"instance":"fx"}}],
+    "mouse":[
+        {"id":"slot","key":"left","command":id,"when":"mouseTarget == plugin_device","args":{"instance":"fx"}},
+        {"id":"private","key":"right","command":id,"args":{"hwnd":1}}
+    ]});
+    let preview = run(
+        &mut s,
+        json!({"op":"get_keymaps","preset":preset,"command":id}),
+    )
+    .unwrap();
+    assert_eq!(preview["unavailable"], json!([]));
+    assert_eq!(preview["mouse_unavailable"], json!(["private"]));
+    assert_eq!(
+        preview["preview"]["keys"][0]["args"],
+        json!({"instance":"fx"})
+    );
+}
+
+#[test]
+fn wrapper_actions_check_script_grants_and_reject_private_arguments() {
+    let (_dir, mut s) = project();
+    let rev = s.doc.revision;
+    let view =
+        json!({"window":"main","windowFocus":true,"panel":"mixer","track":"keys","revision":rev});
+    s.automation.sync(view, None, None, rev, None).unwrap();
+    let permissions = ["actions.invoke", "ui.write", "windows.control"];
+    for action in WORKSPACE_ACTIONS.iter().filter(|a| a.is_wrapper()) {
+        let info = s.automation.describe(action.id(), true).unwrap();
+        assert_eq!(info["permissions"], json!(permissions));
+        assert_eq!(info["undo"], "session");
+        let request = |args: Value| {
+            json!({"op":"execute_action","origin":"mcp",
+            "id":action.id(),"arguments":args,"window":"main","revision":rev})
+        };
+        for args in [
+            json!({"instance":""}),
+            json!({"instance":"fx","generation":7}),
+            json!({"hwnd":12}),
+            json!({"command":"open"}),
+        ] {
+            assert_eq!(run(&mut s, request(args)).unwrap_err().0, "invalid");
+        }
+        let args = json!({"instance":"fx"});
+        assert_eq!(
+            run(&mut s, request(args.clone())).unwrap_err().0,
+            "unavailable"
+        );
+        for omitted in 0..=permissions.len() {
+            let mut grants = permissions.to_vec();
+            if omitted < grants.len() {
+                grants.remove(omitted);
+            }
+            let info = json!({"id":"user.wrapper","kind":"script","permissions":grants});
+            let mut task = Task {
+                targets: None,
+                worker: None,
+                armed_connection: None,
+                catalog: 1,
+                stop_epoch: 0,
+                cause: s.automation.action_cause("cli", &info).unwrap(),
+                status: json!({"base_revision":rev}),
+                trigger: Trigger {
+                    window: Some("main".into()),
+                    sample: None,
+                },
+                info,
+            };
+            let mut reply = json!({"edits":[],"actions":[{"id":action.id(),"arguments":args}]});
+            let error = s.complete(&mut task, &mut reply).unwrap_err();
+            assert_eq!(
+                error.0,
+                if omitted < permissions.len() {
+                    "denied"
+                } else {
+                    "unavailable"
+                }
+            );
+        }
+    }
+    assert_eq!(s.doc.revision, rev);
+    assert!(s.undo.is_empty());
+}
+
+#[test]
 fn desktop_selection_follows_the_editor_unless_a_caller_supplies_targets() {
     let (_dir, s) = project();
     let p = s.project().unwrap();

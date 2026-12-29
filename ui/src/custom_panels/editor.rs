@@ -469,7 +469,7 @@ impl Editor {
                             choice(
                                 ui,
                                 a["id"].as_str().unwrap(),
-                                a["name"].as_str().unwrap_or_default().to_string(),
+                                descriptor_name(a, zh),
                                 Some(a),
                             );
                         }

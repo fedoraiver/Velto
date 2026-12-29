@@ -6,6 +6,13 @@ pub(super) fn handles(action: Action) -> bool {
     WORKSPACE_ACTIONS.contains(&action) || SELECTION_EDITS.contains(&action)
 }
 
+fn wrapper_target(arguments: &Value) -> Option<(&str, u64)> {
+    let id = arguments["instance"].as_str()?;
+    let generation = arguments["generation"].as_u64()?;
+    (arguments.as_object()?.len() == 2 && velto_protocol::identifier(id) && generation > 0)
+        .then_some((id, generation))
+}
+
 impl Desktop {
     pub(crate) fn toggle_snap(&mut self) {
         use velto_protocol::time_snap::SnapMode;
@@ -32,10 +39,15 @@ impl Studio {
         target: Option<&Status>,
     ) -> Option<Value> {
         // Detached shortcuts are collected before execute runs in the main viewport.
-        let panel = self
-            .views
-            .iter()
-            .find(|v| v["windowFocus"] == true)
+        let focused = self.views.iter().find(|v| v["windowFocus"] == true);
+        if action.is_wrapper() {
+            return Some(
+                json!({"op":"execute_action","origin":"gui","id":action.id(),
+                "revision":doc.revision,"window":focused.and_then(|v| v["window"].as_str()),
+                "arguments":{}}),
+            );
+        }
+        let panel = focused
             .and_then(|v| v["panel"].as_str())
             .map(str::to_owned)
             .or_else(|| self.focus.map(Panel::id))
@@ -83,7 +95,19 @@ impl Studio {
             && view["textInputFocus"] != true
             && view["terminalFocus"] != true
         {
-            self.apply_workspace_action(action, data["panel"].as_str().unwrap_or_default(), None);
+            if action.is_wrapper() {
+                if view["revision"] == data["revision"]
+                    && let Some((instance, generation)) = wrapper_target(&data["arguments"])
+                {
+                    self.apply_wrapper_action(action, instance, generation);
+                }
+            } else {
+                self.apply_workspace_action(
+                    action,
+                    data["panel"].as_str().unwrap_or_default(),
+                    None,
+                );
+            }
         }
         true
     }

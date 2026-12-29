@@ -24,7 +24,25 @@ impl Invocation<'_> {
 
 pub(super) fn registered(a: &Value) -> bool {
     crate::extensions::registered(a)
-        && (a["kind"] != "builtin" || a["id"].as_str().is_some_and(|id| id.starts_with("velto.")))
+        && (a["kind"] != "builtin"
+            || a["id"].as_str().is_some_and(|id| {
+                id.starts_with("velto.") || actions::resolve(id).is_some_and(Action::is_wrapper)
+            }))
+}
+
+pub(super) fn descriptor_name(a: &Value, zh: bool) -> String {
+    if let Some(action) = a["id"]
+        .as_str()
+        .and_then(actions::resolve)
+        .filter(|a| a.is_wrapper())
+    {
+        return tr(zh, action.name());
+    }
+    a["name"]
+        .as_str()
+        .or_else(|| a["id"].as_str())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 pub(super) fn required(schema: &Value, key: &str) -> bool {
@@ -72,6 +90,15 @@ pub(crate) fn valid_arguments(a: &Value, args: &Value) -> bool {
     };
     let schema = &a["inputSchema"];
     let builtin = a["kind"] == "builtin";
+    if builtin
+        && a["id"]
+            .as_str()
+            .and_then(actions::resolve)
+            .is_some_and(Action::is_wrapper)
+        && velto_protocol::keyboard::actions::wrapper_instance(args).is_err()
+    {
+        return false;
+    }
     if !builtin && schema["type"] != "object" {
         return false;
     }
@@ -89,10 +116,9 @@ pub(crate) fn valid_arguments(a: &Value, args: &Value) -> bool {
         })
 }
 
-// The toolbar shortcut for Tap Tempo has a local alias, but a panel must
-// send the actual registered action with the current viewport and press.
-pub(super) fn local_action(id: &str) -> Option<Action> {
-    actions::resolve(id).filter(|action| *action != Action::TapTempo)
+// Keep the original arguments and window for commands routed through the engine.
+pub(crate) fn local_action(id: &str) -> Option<Action> {
+    actions::resolve(id).filter(|action| *action != Action::TapTempo && !action.is_wrapper())
 }
 
 impl Control {

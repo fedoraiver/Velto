@@ -592,7 +592,8 @@ impl Session {
             registry::check_args(&info["inputSchema"], &arguments)?;
             let action = crate::model::keyboard::actions::resolve(&id).ok_or_else(denied)?;
             if info["handler"] == "workspace" {
-                let (event, select) = self.workspace_request(action, trigger.window.as_deref())?;
+                let (event, select) =
+                    self.workspace_request(action, trigger.window.as_deref(), &arguments)?;
                 if let Some(cmd) = select {
                     self.command_events(cmd, cause)?;
                 }
@@ -981,8 +982,11 @@ impl Session {
                                 let targets = t.targets.as_ref().ok_or_else(denied)?;
                                 edits.extend(targets.edits(self.project()?, action)?);
                             } else {
-                                let (event, select) =
-                                    self.workspace_request(action, t.trigger.window.as_deref())?;
+                                let (event, select) = self.workspace_request(
+                                    action,
+                                    t.trigger.window.as_deref(),
+                                    arguments,
+                                )?;
                                 if select.is_some() {
                                     if effect.is_some() {
                                         return Err(invalid(

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use velto_protocol::parameters::Parameter;
 
-pub(crate) use buttons::valid_arguments;
+pub(crate) use buttons::{local_action, valid_arguments};
 pub use editor::Editor;
 pub(crate) use editor::{argument_fields, track_choice};
 
@@ -238,9 +238,8 @@ impl Control {
                 registry
                     .iter()
                     .find(|a| a["id"] == binding.command)
-                    .and_then(|a| a["name"].as_str())
-                    .unwrap_or(&binding.command)
-                    .to_owned()
+                    .map(|a| buttons::descriptor_name(a, zh))
+                    .unwrap_or_else(|| binding.command.clone())
             }
             Kind::Number(Number::Track(address))
             | Kind::Knob(Number::Track(address))

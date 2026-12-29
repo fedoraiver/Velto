@@ -638,9 +638,13 @@ impl Hosts {
         }
     }
     pub(crate) fn running(&self, id: &str) -> bool {
+        self.running_generation(id).is_some()
+    }
+    pub(crate) fn running_generation(&self, id: &str) -> Option<u64> {
         self.groups
             .iter()
-            .any(|g| g.ready() && g.chain.contains(id))
+            .find(|g| g.ready() && g.chain.contains(id))
+            .map(|g| g.generation)
     }
     // The separate editor controller verifies local UI consent before these calls.
     #[allow(dead_code)]

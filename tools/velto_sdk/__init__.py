@@ -266,6 +266,17 @@ class UI(Snapshot):
     def set_tool(self, tool):
         self._actions.invoke("ui.set_tool", tool=tool)
 
+    def wrapper(self, view, *, instance=None):
+        """Queue a view change for a running plug-in or close its wrapper.
+
+        Requires actions.invoke, ui.write and windows.control. Native and
+        standalone views require an editor already opened locally.
+        """
+        if view not in ("parameters", "native", "standalone", "close"):
+            raise ValueError("Expected parameters, native, standalone or close.")
+        arguments = {} if instance is None else {"instance": instance}
+        self._actions.invoke(f"plugin.wrapper_{view}", **arguments)
+
 
 class Transaction:
     """An edit builder that is valid only inside its with block."""

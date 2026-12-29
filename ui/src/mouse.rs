@@ -63,7 +63,7 @@ fn available(ext: &Extensions, binding: &Binding, view: &Value) -> bool {
     if !ext.available(&binding.command, view) {
         return false;
     }
-    if actions::resolve(&binding.command).is_some_and(|a| a != Action::TapTempo) {
+    if custom_panels::local_action(&binding.command).is_some() {
         binding.args.is_null() || binding.args.as_object().is_some_and(|o| o.is_empty())
     } else {
         arguments(ext, binding).is_some()
@@ -387,9 +387,7 @@ impl Studio {
                 if !available(&self.extensions, &run.binding, &view) {
                     return None;
                 }
-                if let Some(local) =
-                    actions::resolve(&run.binding.command).filter(|&a| a != Action::TapTempo)
-                {
+                if let Some(local) = custom_panels::local_action(&run.binding.command) {
                     // A rebound single click may arrive before the engine has selected
                     // this placement. Never apply an edit to the previously focused clip.
                     if matches!(
@@ -422,7 +420,13 @@ impl Studio {
                     }
                     *action = Some(local);
                 } else {
-                    let args = arguments(&self.extensions, &run.binding)?;
+                    let mut args = arguments(&self.extensions, &run.binding)?;
+                    if run.target == Target::PluginDevice
+                        && actions::resolve(&run.binding.command).is_some_and(Action::is_wrapper)
+                        && args.get("instance").is_none()
+                    {
+                        args["instance"] = view["mouse"]["instance"].clone();
+                    }
                     let mut command = json!({"id":run.binding.command,"arguments":args});
                     tap_tempo::stamp(ctx, &view, &mut command, false);
                     command["input"]["source"] = json!("pointer");

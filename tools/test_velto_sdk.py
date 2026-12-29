@@ -5,6 +5,26 @@ import unittest
 from velto_sdk import Context
 
 
+class WrapperTests(unittest.TestCase):
+    def test_wrapper_queues_only_public_view_actions(self):
+        ctx = Context({"revision": 7})
+        ctx.ui.wrapper("parameters")
+        for view in ("native", "standalone", "close"):
+            ctx.ui.wrapper(view, instance="fx")
+        with self.assertRaises(ValueError):
+            ctx.ui.wrapper("open")
+        with self.assertRaises(TypeError):
+            ctx.ui.wrapper("native", hwnd=42)
+        reply = ctx._response(None)
+        self.assertEqual(reply["edits"], [])
+        self.assertEqual(reply["actions"], [
+            {"id": "plugin.wrapper_parameters", "arguments": {}},
+            {"id": "plugin.wrapper_native", "arguments": {"instance": "fx"}},
+            {"id": "plugin.wrapper_standalone", "arguments": {"instance": "fx"}},
+            {"id": "plugin.wrapper_close", "arguments": {"instance": "fx"}},
+        ])
+
+
 class CollectionTests(unittest.TestCase):
     def test_collection_uses_the_existing_deferred_action(self):
         for options in ({}, {"media_mode": "copy"}, {"media_mode": "symlink"},

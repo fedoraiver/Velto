@@ -356,6 +356,11 @@ pub fn check_args(b: &Binding) -> Result<(), String> {
             .input(action, a, "main", "check")
             .map(|_| ());
     }
+    if !a.is_null() && actions::resolve(&b.command).is_some_and(actions::Action::is_wrapper) {
+        return actions::wrapper_instance(a)
+            .map(|_| ())
+            .map_err(str::to_owned);
+    }
     let number = |field: &str, min, max| {
         if a[field].as_i64().is_some_and(|n| (min..=max).contains(&n)) {
             Ok(())

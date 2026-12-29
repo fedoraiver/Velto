@@ -174,6 +174,39 @@ fn double_click_requires_the_same_object_and_honors_disabled_rows() {
 }
 
 #[test]
+fn wrapper_mouse_binding_uses_the_hit_instance_unless_explicitly_targeted() {
+    let mut studio = Studio::default();
+    let action = Action::WrapperParameters;
+    studio
+        .views
+        .push(json!({"window":"main","revision":3,"hasProject":true}));
+    studio.extensions.registry.push(
+        json!({"id":action.id(),"kind":"builtin","when":"hasProject",
+        "inputSchema":{"type":"object","properties":{"instance":{"type":"string"}}}}),
+    );
+    let (doc, _) = crate::arrangement::tests::document();
+    let ctx = Context::default();
+    for (args, expected) in [(Value::Null, "hit"), (json!({"instance":"other"}), "other")] {
+        let run = Invocation {
+            window: "main".into(),
+            target: Target::PluginDevice,
+            binding: Binding {
+                command: action.id().into(),
+                args,
+                ..Default::default()
+            },
+            object: json!({"track":"keys","instance":"hit"}),
+        };
+        let id = state(&ctx);
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Window>(id).queued = Some(run));
+        studio.finish_mouse(&ctx, &doc, &mut None, None);
+        let cmd = studio.extension_request().unwrap();
+        assert_eq!(cmd["id"], action.id());
+        assert_eq!(cmd["arguments"], json!({"instance":expected}));
+    }
+}
+
+#[test]
 fn single_click_edit_uses_the_hit_placement_and_leaves_session_selection_alone() {
     let mut studio = Studio::default();
     studio.state.track = Some("other".into());

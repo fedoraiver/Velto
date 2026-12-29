@@ -518,6 +518,38 @@ fn live_catalog_controls_clicks_shortcuts_and_restored_permissions() {
 }
 
 #[test]
+fn wrapper_buttons_require_the_live_catalog_and_keep_instance_arguments() {
+    let mut s = studio();
+    let panel = sample(&mut s);
+    let action = Action::WrapperParameters;
+    let view = json!({"window":"main","panel":panel.id(),"hasProject":true});
+    let control = &mut s.desktop.panels.items.get_mut(&1).unwrap().controls[3];
+    control.kind = button(action.id(), "ctrl+k ctrl+j", json!({"instance":"fx"}));
+    assert!(control.invoke(&s.extensions.registry, &view).is_err());
+    s.extensions.registry.push(json!({"kind":"builtin","id":action.id(),"name":action.name(),
+        "when":"hasProject","inputSchema":{"type":"object","properties":{"instance":{"type":"string"}}}}));
+    assert_eq!(
+        control.title(&s.extensions.registry, true),
+        tr(true, action.name())
+    );
+    let buttons = s.desktop.panel_shortcuts(&s.extensions.registry, &view);
+    let [(key, invoke)] = buttons.as_slice() else {
+        panic!("Expected one panel shortcut")
+    };
+    assert_eq!(key.key, "ctrl+k ctrl+j");
+    assert!(invoke.dispatch(&mut s.extensions, &view).is_none());
+    let request = s.extension_request().unwrap();
+    assert_eq!(request["id"], action.id());
+    assert_eq!(request["arguments"], json!({"instance":"fx"}));
+    s.extensions.registry.last_mut().unwrap()["enabled"] = json!(false);
+    assert!(
+        s.desktop
+            .panel_shortcuts(&s.extensions.registry, &view)
+            .is_empty()
+    );
+}
+
+#[test]
 fn layout_conditions_only_narrow_the_live_descriptor() {
     let mut s = studio();
     sample(&mut s);

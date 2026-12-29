@@ -297,7 +297,9 @@ impl Extensions {
                         action = button.dispatch(self, context);
                     } else if !self.allowed(&b, context) {
                         return false;
-                    } else if let Some(local) = actions::resolve(&b.command) {
+                    } else if let Some(local) = actions::resolve(&b.command)
+                        && (!local.is_wrapper() || b.args.is_null())
+                    {
                         action = Some(local);
                     } else if b.args.is_null() {
                         self.queue(&b.command);
@@ -596,6 +598,38 @@ mod tests {
             ..Default::default()
         });
         (e, d)
+    }
+
+    #[test]
+    fn wrapper_chords_preserve_instance_arguments_and_drop_invalid_hints() {
+        let mut e = Extensions::default();
+        let mut d = Desktop::default();
+        let a = Action::WrapperParameters;
+        e.registry
+            .push(json!({"id":a.id(),"kind":"builtin","when":"hasProject"}));
+        d.keys = vec![Binding {
+            key: "ctrl+k ctrl+j".into(),
+            command: a.id().into(),
+            when: "pianoRollFocus".into(),
+            args: json!({"instance":"fx"}),
+            ..Default::default()
+        }];
+        let chord = || {
+            vec![
+                key(Key::K, true, true, false),
+                key(Key::J, true, true, false),
+            ]
+        };
+        assert_eq!(dispatch(&mut e, &d, &input(), chord()), None);
+        assert_eq!(
+            e.pending.take().unwrap(),
+            json!({"id":a.id(),"arguments":{"instance":"fx"}})
+        );
+        assert_eq!(e.hints.action(a), "ctrl+k ctrl+j");
+        d.keys[0].args["hwnd"] = json!(1);
+        assert!(dispatch(&mut e, &d, &input(), chord()).is_none());
+        assert!(e.pending.is_none());
+        assert_eq!(e.hints.action(a), "");
     }
 
     #[test]

@@ -134,8 +134,12 @@ impl Session {
                 let command = b.command.as_str();
                 if mouse::local(command).is_some() {
                     false
-                } else if actions::resolve(command).is_some() {
-                    !b.args.is_null() && !b.args.as_object().is_some_and(|args| args.is_empty())
+                } else if let Some(action) = actions::resolve(command) {
+                    if action.is_wrapper() {
+                        keyboard::check_args(b).is_err()
+                    } else {
+                        !b.args.is_null() && !b.args.as_object().is_some_and(|args| args.is_empty())
+                    }
                 } else {
                     !self.registered_binding_available(b, mcp, false)
                 }
