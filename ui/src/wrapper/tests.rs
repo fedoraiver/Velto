@@ -262,11 +262,12 @@ fn reactivation_selects_the_original_docked_tab() {
             wrappers.focus("fx", 7, 10);
         }
         let mut selected = String::new();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             wrappers.frames.show(ui, &mut layout, false, |_, id, _| {
                 id.clone_into(&mut selected);
             });
         });
+        output.textures_delta.clear();
         assert_eq!(selected, expected);
     }
 }

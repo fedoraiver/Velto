@@ -11,7 +11,7 @@ fn click(
     let ctx = Context::default();
     let mut command = None;
     let mut frame = |events| {
-        let output = ctx.run_ui(
+        let mut output = ctx.run_ui(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(340., 240.))),
                 events,
@@ -22,6 +22,7 @@ fn click(
                 command = inspector(ui, doc, track, false, collection, blocked);
             },
         );
+        output.textures_delta.clear();
         output.shapes.into_iter().find_map(|s| match s.shape {
             Shape::Text(t) if t.galley.text() == label => {
                 Some(t.pos + t.galley.rect.center().to_vec2())
