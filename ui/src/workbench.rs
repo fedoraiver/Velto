@@ -4,6 +4,7 @@ use arrangement::Tool;
 use widgets::{Control, Icon};
 
 mod common_edits;
+mod note_clipboard;
 mod transport;
 
 impl Studio {
@@ -254,6 +255,7 @@ impl Studio {
                 }
             }
             DeleteNotes => return self.canvas.delete_notes(doc, s),
+            CopyNotes | CutNotes | PasteNotes => return self.note_request(action, doc),
             DeleteClip => return self.canvas.delete_clip(doc, s),
             SplitClip => return self.canvas.split_clip(doc, s),
             SplitNotes => return self.canvas.split_notes(doc, s, self.desktop.grid),
@@ -365,9 +367,9 @@ impl Studio {
             (
                 "Edit",
                 &[
-                    Undo, Redo, AddTrack, AddClip, Duplicate, Delete, SplitClip, SplitNotes,
-                    SelectAll, Deselect, Quantize, Up, Down, OctaveUp, OctaveDown, ToggleMute,
-                    ToggleSolo,
+                    Undo, Redo, CutNotes, CopyNotes, PasteNotes, AddTrack, AddClip, Duplicate,
+                    Delete, SplitClip, SplitNotes, SelectAll, Deselect, Quantize, Up, Down,
+                    OctaveUp, OctaveDown, ToggleMute, ToggleSolo,
                 ][..],
             ),
             (
@@ -395,6 +397,7 @@ impl Studio {
                     let enabled = match a {
                         Undo => self.state.can_undo,
                         Redo => self.state.can_redo,
+                        CopyNotes | CutNotes | PasteNotes => self.note_view(a, doc).is_some(),
                         PersistProjectId => self.can_persist_project_id(doc),
                         _ => true,
                     };

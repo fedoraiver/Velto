@@ -38,6 +38,7 @@ pub struct Extensions {
     pub tasks: Vec<Value>,
     arguments: BTreeMap<String, String>,
     chords: Chords,
+    clipboard_keys: actions::ClipboardKeys,
     pub hints: Hints,
     pub keyboard: Keyboard,
     search: String,
@@ -108,6 +109,7 @@ impl Extensions {
     }
     pub fn clear_pending(&mut self) {
         self.chords.clear();
+        self.clipboard_keys = Default::default();
         self.hints = Hints::default();
     }
     pub(crate) fn arguments_for(&self, a: &Value) -> Option<Value> {
@@ -227,6 +229,7 @@ impl Extensions {
         {
             self.chords.cancel(window);
             self.keyboard.cancel(window);
+            self.clipboard_keys.cancel(window);
             return None;
         }
         let buttons = d.panel_shortcuts(&self.registry, context);
@@ -234,6 +237,8 @@ impl Extensions {
         self.keyboard.advance_holds(d, context, time, false);
         let mut action = None;
         ctx.input_mut(|input| {
+            self.clipboard_keys
+                .translate(input, window, context["pianoRollFocus"] == true);
             input.events.retain(|event| {
                 let Event::Key {
                     key,

@@ -6,10 +6,14 @@ use crate::model::{
 };
 use std::collections::HashSet;
 
+pub(super) mod clipboard;
+
 const EDIT_GRANTS: &[&str] = &["actions.invoke", "selection.read", "project.write"];
 
-pub(super) fn can_edit(info: &Value) -> bool {
-    EDIT_GRANTS.iter().all(|p| has(info, p))
+pub(super) fn needs_targets(info: &Value) -> bool {
+    has(info, "selection.read")
+        && has(info, "actions.invoke")
+        && (has(info, "project.write") || has(info, "project.read"))
 }
 
 pub(super) fn descriptors() -> impl Iterator<Item = Value> {
@@ -47,12 +51,14 @@ pub(super) fn descriptors() -> impl Iterator<Item = Value> {
 
 pub(super) struct Scope {
     explicit_notes: Option<bool>,
+    piano: Option<clipboard::Piano>,
 }
 
 impl Scope {
     pub(super) fn new(selection: Option<&Value>) -> Self {
         Self {
             explicit_notes: selection.map(|s| s["note_ids"].is_array() || !s["range"].is_null()),
+            piano: selection.and_then(clipboard::Piano::single_clip),
         }
     }
 
@@ -69,6 +75,7 @@ impl Scope {
                     .collect(),
                 clips: HashSet::new(),
                 notes: None,
+                piano: None,
             };
         }
         let notes = self
@@ -95,6 +102,11 @@ impl Scope {
             tracks: ids("tracks"),
             clips: ids("clip_uids"),
             notes: notes.then(|| ids("note_ids")),
+            piano: if self.explicit_notes.is_some() {
+                self.piano
+            } else {
+                clipboard::Piano::focused(view)
+            },
         }
     }
 }
@@ -103,6 +115,7 @@ pub(super) struct Targets {
     tracks: HashSet<String>,
     clips: HashSet<String>,
     notes: Option<HashSet<String>>,
+    piano: Option<clipboard::Piano>,
 }
 
 impl Targets {

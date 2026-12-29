@@ -37,7 +37,7 @@ KEY = re.compile(
     r"pageup|pagedown|delete|backspace|equals|openbracket|closebracket|period)"
 )
 SYMBOLS = {"equals": "=", "openbracket": "[", "closebracket": "]", "period": "."}
-ACTIONS = {"clip.delete", "note.delete", "curve.select_all", "midi.panic"} | {
+ACTIONS = {"clip.delete", "note.copy", "note.cut", "note.paste", "note.delete", "curve.select_all", "midi.panic"} | {
     f"velto.{name}" for name in (
         "new open settings export import_midi undo redo play stop loop click add_track duplicate "
         "select_all deselect split_clip split_notes quantize up down octave_up octave_down piano "
@@ -107,7 +107,10 @@ class KeymapTests(unittest.TestCase):
                         self.assertIn(set(scopes), (
                             {"Selected clip", "Selected notes"}, {"Piano roll with clip", "Curves"},
                         ), key)
-                self.assertTrue({"ctrl+s", "ctrl+c", "ctrl+v", "ctrl+x"}.isdisjoint(bindings))
+                self.assertNotIn("ctrl+s", bindings)
+                self.assertEqual(bindings["ctrl+c"], {"Selected notes": "note.copy"})
+                self.assertEqual(bindings["ctrl+x"], {"Selected notes": "note.cut"})
+                self.assertEqual(bindings["ctrl+v"], {"Piano roll with clip": "note.paste"})
 
     def test_tables_match_every_binding(self):
         translations = {}

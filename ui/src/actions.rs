@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 use velto_protocol::{Document, Status, conditions};
 
 use Action::*;
+mod clipboard_keys;
+pub use clipboard_keys::ClipboardKeys;
 pub use velto_protocol::keyboard::actions::{
     Action, Binding, CATALOG, Keymap, TapHold, Trigger, resolve,
 };

@@ -36,7 +36,7 @@ SCOPES = {
 CONDITIONS = {label: f"{GUARD} && {suffix}" if suffix else GUARD
               for label, suffix in SCOPES.items()}
 COMMANDS = {
-    "note.delete", "clip.delete", "curve.select_all", "curve.delete",
+    "note.copy", "note.cut", "note.paste", "note.delete", "clip.delete", "curve.select_all", "curve.delete",
     "curve.select", "curve.pencil", "curve.erase",
 } | {f"velto.{action}" for action in (
     "new open copy export export_midi import_midi play stop loop click undo redo settings "
@@ -89,13 +89,18 @@ class WindowsKeymaps(unittest.TestCase):
                     self.assertIn(row["command"], COMMANDS)
                     self.assertRegex(row["id"], rf"^{name}\.[a-z][a-z0-9_]*$")
                     self.assertRegex(row["key"], KEY)
-                    self.assertNotIn(row["key"], {"ctrl+c", "ctrl+x", "ctrl+v", "ctrl+s"})
+                    self.assertNotEqual(row["key"], "ctrl+s")
                     self.assertEqual(set(row) - {"physical"}, {"id", "command", "key", "when"})
                     self.assertIs(row.get("physical", False), row["key"] in {
                         "shift+4", "shift+5", "shift+equals",
                     })
                     if row["command"] == "velto.copy":
                         self.assertEqual(row["key"], "ctrl+shift+s")
+                for key, action, scope in [("c", "copy", "Notes"), ("x", "cut", "Notes"),
+                                           ("v", "paste", "Piano clip")]:
+                    self.assertEqual([(r["command"], r["when"]) for r in rows
+                                      if r["key"] == f"ctrl+{key}"],
+                                     [(f"note.{action}", CONDITIONS[scope])])
 
     def test_key_reuse_is_limited_to_disjoint_contexts(self):
         allowed = [

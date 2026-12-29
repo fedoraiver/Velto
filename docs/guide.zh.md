@@ -639,6 +639,22 @@ $preview.result.source
 - **工作区** — `velto.toggle_arrangement`、`velto.toggle_piano`、`velto.toggle_mixer`、`velto.toggle_steps`、`velto.toggle_browser` 和 `velto.toggle_inspector` 会把后台标签页切到前台，或隐藏已显示的面板，包括分离窗口。已禁用的面板保持禁用。`velto.toggle_draw` 在绘制和选择工具之间切换。`velto.toggle_snap` 重新开启吸附时恢复之前的网格。`velto.zoom_selection` 缩放至所选范围、音符或片段。这些动作需要桌面窗口和 `ui.write`。`velto.deselect` 清除选区，在钢琴卷帘中保持片段打开，在编曲中取消片段选择，还需要 `transport.write`。这些动作均不改变工程历史。
 - **工程** — `velto.toggle_mute` 和 `velto.toggle_solo` 分别反转每条选中音轨的静音或独奏状态。`velto.octave_up` 和 `velto.octave_down` 将所选音符或 MIDI 片段升降 12 个半音。音符选区为空时不会改动整个片段。每批编辑只需撤销一次，任一音高超出 0–127 时整批失败。脚本需要 `selection.read` 和 `project.write`。未打开桌面时，在 `execute_action` 顶层提供 `revision` 和 `selection`，例如 `{"op":"execute_action","id":"velto.toggle_mute","revision":3,"selection":{"tracks":["keys","pad"]}}`。
 
+### 复制、剪切和粘贴 MIDI 音符
+
+将焦点移到钢琴卷帘后，选择**编辑 → 复制音符**、**剪切音符**或**粘贴音符**。工作区的各窗口共享内存中的音符剪贴板，切换工程时保留，退出工作区后清空。这些动作不会改动系统剪贴板或脚本授权。文本框仍使用原有快捷键。**保存副本**（`velto.copy`）仍用于保存工程文件。
+
+通过 `execute_action` 操作当前聚焦的钢琴卷帘，也可以传入当前 `revision`，用 `selection.track` 和 `selection.clip`（ID 或 UID）指定一个 MIDI 片段实例。调用 `note.copy` 或 `note.cut` 时，在 `selection.note_ids` 中提供 1 至 8,192 个不重复的音符实例 ID。仅指定时间范围无法剪切音符。请求成功后才会返回 `result.clipboard`。复制不改变修订号或历史记录。剪切后请使用新的修订号。
+
+调用 `note.paste` 时，将该对象传给 `arguments.clipboard`。第 1 版仅含 `version` 和 `notes`。每个音符包含相对最早起音的非负偏移 `offset`、正时长 `length`（两者均以拍为单位）、卷帘显示的音高 `midi`（0 至 127）和力度 `velocity`（1 至 127）。至少一个偏移须为零。ID、链接和自动化不会随音符复制。以下示例将两个音符粘贴到已有片段中。使用时请替换修订号、轨道、片段和工程绝对拍位置。
+
+```json
+{"op":"execute_action","id":"note.paste","revision":3,"selection":{"track":"keys","clip":"Ripple"},"arguments":{"beat":2,"clipboard":{"version":1,"notes":[{"offset":0,"length":0.5,"midi":60,"velocity":96},{"offset":0.75,"length":0.25,"midi":67,"velocity":84}]}}}
+```
+
+最早起音的位置依次取 `arguments.beat`、时间选区起点、播放头位置。粘贴会创建新的音符实例，允许与已有音符重叠并保留原音符。选区只决定起点，所有音符都必须完整落在片段内。剪切和粘贴各自提交一次实例级事务，各可一次撤销。其他片段实例中的音符保持不变。数据无效、修订号过期或磁盘编辑冲突时，整个请求失败。剪切失败会保留工作区剪贴板的原内容。
+
+受信任脚本每次只能调用一个剪贴板动作，须与预览和其他编辑分开执行。三个动作都需要 `actions.invoke`、`selection.read` 和 `project.read`。剪切和粘贴还需要 `project.write`。粘贴回退到播放头位置时还需要 `transport.read`。复制和剪切会在已完成任务的 `clipboard` 字段中返回数据。脚本和 API 客户端显式交换数据，无法读取或替换工作区的音符剪贴板。
+
 ### 收集便携工程
 
 1. 启动引擎时，用 `--media-dir` 逐个授权原文件所在的目录，包括重新链接或移除引用前的旧版本所在目录。保存源码草稿，选择**文件 → 收集工程**，在已有的本地目录下指定新文件夹。相对路径从当前工程目录算起。不能选择驱动器根目录。

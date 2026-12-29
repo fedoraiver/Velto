@@ -237,6 +237,24 @@
       "when": "windowFocus && !textInputFocus && !terminalFocus"
     },
     {
+      "id": "fl_studio.copy_notes",
+      "key": "ctrl+c",
+      "command": "note.copy",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "fl_studio.cut_notes",
+      "key": "ctrl+x",
+      "command": "note.cut",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "fl_studio.paste_notes",
+      "key": "ctrl+v",
+      "command": "note.paste",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && clipSelected"
+    },
+    {
       "id": "fl_studio.select_all",
       "key": "ctrl+a",
       "command": "velto.select_all",

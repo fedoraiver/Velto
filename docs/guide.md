@@ -639,6 +639,22 @@ These built-in actions take no arguments. Assign them to shortcuts or custom but
 - **Workspace** — `velto.toggle_arrangement`, `velto.toggle_piano`, `velto.toggle_mixer`, `velto.toggle_steps`, `velto.toggle_browser` and `velto.toggle_inspector` bring background tabs forward and hide visible panels, including detached windows. Disabled panels stay disabled. `velto.toggle_draw` switches between Draw and Select. `velto.toggle_snap` restores the previous grid when re-enabled. `velto.zoom_selection` fits the selected range, notes or clip. These actions require a desktop window and `ui.write`. `velto.deselect` clears the selection, keeping the clip open in Piano roll and releasing it in Arrangement. It also requires `transport.write`. None changes project history.
 - **Project** — `velto.toggle_mute` and `velto.toggle_solo` invert each selected track's switch. `velto.octave_up` and `velto.octave_down` shift selected notes or MIDI clips by 12 semitones. An empty note selection leaves the clip untouched. Each batch takes one undo step and fails as a whole if any pitch would exceed 0–127. Scripts need `selection.read` and `project.write`. Without a desktop, supply `revision` and `selection` on `execute_action`, for example `{"op":"execute_action","id":"velto.toggle_mute","revision":3,"selection":{"tracks":["keys","pad"]}}`.
 
+### Copy, cut and paste MIDI notes
+
+In the focused piano roll, use **Edit → Copy notes**, **Cut notes** or **Paste notes**. The studio keeps one in-memory note clipboard across its windows and project changes. Closing the studio clears it. These actions leave the system clipboard and script approvals untouched. Text fields keep their normal shortcuts. **Save copy** (`velto.copy`) still saves a project file.
+
+Use `execute_action` with the focused piano roll or provide the current `revision` and a single MIDI placement in `selection.track` and `selection.clip` (ID or UID). For `note.copy` and `note.cut`, include 1–8,192 distinct occurrence IDs in `selection.note_ids`. A time range alone cannot cut notes. Only a successful request returns `result.clipboard`. Copy leaves the revision and history unchanged. After a cut, use the new revision.
+
+Pass that object as `arguments.clipboard` to `note.paste`. Version 1 contains only `version` and `notes`. Each note has a nonnegative `offset` from the first onset, positive `length` (both in beats), displayed `midi` pitch (0–127) and `velocity` (1–127). At least one offset must be zero. IDs, links and automation stay behind. This example places two notes in an existing clip. Replace the revision, track, clip and absolute project beat with your target.
+
+```json
+{"op":"execute_action","id":"note.paste","revision":3,"selection":{"track":"keys","clip":"Ripple"},"arguments":{"beat":2,"clipboard":{"version":1,"notes":[{"offset":0,"length":0.5,"midi":60,"velocity":96},{"offset":0.75,"length":0.25,"midi":67,"velocity":84}]}}}
+```
+
+The first onset uses `arguments.beat`, then the start of the time selection, then the playhead. Paste creates fresh occurrences alongside existing notes, including overlaps. The range sets the start only. Every note must fit in the clip. Cut and paste each commit one instance-scoped transaction and take one undo. Other placements keep their notes. Invalid data, a stale revision or a conflicting disk edit aborts the whole request. A failed cut preserves the previous desktop clipboard.
+
+Trusted scripts invoke one clipboard action at a time, separately from previews and other edits. All three require `actions.invoke`, `selection.read` and `project.read`. Cut and paste also need `project.write`. Paste needs `transport.read` to fall back to the playhead. Copy and cut return `clipboard` on the completed job. Scripts and API clients exchange the data explicitly and cannot read or replace the studio's clipboard.
+
 ### Collect a portable project
 
 1. Start the engine with `--media-dir` for each folder containing original files, including earlier versions you have relinked or removed. Save any Source draft. Choose **File → Collect project** and enter a new folder under an existing local directory. Relative paths start in the open project's directory. Drive roots are excluded.

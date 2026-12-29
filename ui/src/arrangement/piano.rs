@@ -527,6 +527,24 @@ impl Canvas {
                         }
                         _ => (),
                     }
+                    for &action in velto_protocol::keyboard::actions::NOTE_CLIPBOARD {
+                        let enabled = if action == Action::PasteNotes {
+                            self.can_paste_notes
+                        } else {
+                            !self.selection.indices(doc, status).is_empty()
+                        };
+                        if ui
+                            .add_enabled(
+                                enabled,
+                                Button::new(tr(zh, action.name()))
+                                    .shortcut_text(hints.action(action)),
+                            )
+                            .clicked()
+                        {
+                            self.note_action = Some(action);
+                            ui.close();
+                        }
+                    }
                     if menu_item(ui, zh, "Select all notes", hints.action(Action::SelectAll)) {
                         self.select_all(doc, status);
                     }
