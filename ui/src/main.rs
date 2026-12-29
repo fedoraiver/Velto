@@ -964,6 +964,7 @@ impl Studio {
                             &t,
                             &mut self.media,
                             &mut self.preparation,
+                            self.offline.is_none(),
                         ),
                         Panel::Resources => {
                             if self.offline.is_none() {

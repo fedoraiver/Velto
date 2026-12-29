@@ -1,0 +1,170 @@
+use super::*;
+use egui::{Context, DragAndDrop, Event, FullOutput, Modifiers, Pos2, RawInput, Rect, Shape, vec2};
+use velto_protocol::plugins::PluginFormat;
+
+const INSTRUMENT: &str = "Fixture Organ · CLAP";
+const EFFECT: &str = "Fixture Delay · CLAP";
+const UNKNOWN: &str = "Fixture Processor · CLAP";
+
+struct Browser {
+    ctx: Context,
+    doc: Document,
+    status: Status,
+    catalog: PluginCatalog,
+    online: bool,
+}
+
+impl Default for Browser {
+    fn default() -> Self {
+        let (doc, mut status) = crate::arrangement::tests::document();
+        status.track = Some("keys".into());
+        Self {
+            ctx: Context::default(),
+            doc,
+            status,
+            catalog: serde_json::from_value(json!({
+                "discovered": true, "busy": false, "modules": [{
+                    "id": "fixture", "format": "clap", "path": "Fixture.clap",
+                    "source": "cache", "fingerprint": "ab".repeat(32), "duplicates": [],
+                    "classes": [
+                        {"cid": "org.fixture.organ", "name": "Fixture Organ", "vendor": "Fixture Lab", "role": "instrument"},
+                        {"cid": "org.fixture.delay", "name": "Fixture Delay", "vendor": "Echo Lab", "role": "effect"},
+                        {"cid": "org.fixture.legacy", "name": "Fixture Processor", "vendor": "Fixture Lab"}
+                    ]
+                }]
+            }))
+            .unwrap(),
+            online: true,
+        }
+    }
+}
+
+impl Browser {
+    fn frame(&self, events: Vec<Event>) -> (FullOutput, Option<Value>) {
+        let mut request = None;
+        let mut output = self.ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640., 480.))),
+                focused: true,
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                request = draw_catalog(
+                    ui,
+                    &self.doc,
+                    &self.status,
+                    false,
+                    &Theme::default(),
+                    self.online,
+                    &self.catalog,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        (output, request)
+    }
+
+    fn locate(&self, label: &str) -> Pos2 {
+        let (output, request) = self.frame(vec![]);
+        assert!(request.is_none());
+        locate(&output, label).unwrap_or_else(|| panic!("Missing {label:?}"))
+    }
+
+    fn click(&self, pos: Pos2) -> (FullOutput, Option<Value>) {
+        assert!(self.frame(pointer(pos, true)).1.is_none());
+        self.frame(pointer(pos, false))
+    }
+}
+
+fn locate(output: &FullOutput, label: &str) -> Option<Pos2> {
+    output.shapes.iter().find_map(|shape| match &shape.shape {
+        Shape::Text(text) if text.galley.text() == label => {
+            Some(text.pos + text.galley.rect.center().to_vec2())
+        }
+        _ => None,
+    })
+}
+
+fn pointer(pos: Pos2, pressed: bool) -> Vec<Event> {
+    vec![
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        },
+    ]
+}
+
+#[test]
+fn refresh_reads_only_and_is_disabled_offline_or_for_invalid_projects() {
+    let mut browser = Browser::default();
+    let refresh = browser.locate("Refresh list");
+    assert_eq!(browser.click(refresh).1, Some(json!({"op":"list_plugins"})));
+    browser.online = false;
+    let refresh = browser.locate("Refresh list");
+    assert!(browser.click(refresh).1.is_none());
+    browser.online = true;
+    browser.doc.error = Some("Invalid source".into());
+    let refresh = browser.locate("Refresh list");
+    assert!(browser.click(refresh).1.is_none());
+}
+
+#[test]
+fn search_filters_the_shared_catalog_and_labels_unknown_types() {
+    let browser = Browser::default();
+    let (output, request) = browser.frame(vec![]);
+    assert!(request.is_none());
+    for label in [
+        "Instruments",
+        INSTRUMENT,
+        "Effects",
+        EFFECT,
+        "Unknown plug-in type",
+        UNKNOWN,
+    ] {
+        assert!(locate(&output, label).is_some(), "Missing {label}");
+    }
+    let search = browser.locate("Find name, path or class ID");
+    assert!(browser.click(search).1.is_none());
+    let (output, request) = browser.frame(vec![Event::Text(" eChO lAb ".into())]);
+    assert!(request.is_none());
+    assert!(locate(&output, EFFECT).is_some());
+    assert!(locate(&output, INSTRUMENT).is_none());
+    assert!(locate(&output, UNKNOWN).is_none());
+}
+
+#[test]
+fn drag_captures_processor_and_project_identity_on_drag_start() {
+    let mut browser = Browser::default();
+    let start = browser.locate(INSTRUMENT);
+    let end = start + vec2(72., 25.);
+    assert!(browser.frame(pointer(start, true)).1.is_none());
+    assert!(browser.frame(vec![Event::PointerMoved(end)]).1.is_none());
+    let payload = DragAndDrop::payload::<Payload>(&browser.ctx).unwrap();
+    assert_eq!(payload.format, PluginFormat::Clap);
+    assert_eq!(payload.class_id, "org.fixture.organ");
+    assert_eq!(payload.fingerprint, "ab".repeat(32));
+    assert_eq!(payload.revision, browser.doc.revision);
+    assert_eq!(payload.project_id, browser.doc.project.as_ref().unwrap().id);
+    browser.doc.revision += 1;
+    assert!(browser.frame(vec![]).1.is_none());
+    let payload = DragAndDrop::payload::<Payload>(&browser.ctx).unwrap();
+    assert_ne!(payload.revision, browser.doc.revision);
+    assert!(browser.frame(pointer(end, false)).1.is_none());
+    assert!(!DragAndDrop::has_payload_of_type::<Payload>(&browser.ctx));
+}
+
+#[test]
+fn unknown_type_prompts_for_the_slot_without_placing_on_double_click() {
+    let browser = Browser::default();
+    let unknown = browser.locate(UNKNOWN);
+    assert!(browser.click(unknown).1.is_none());
+    assert!(browser.click(unknown).1.is_none());
+    let (output, request) = browser.frame(vec![]);
+    assert!(request.is_none());
+    assert!(locate(&output, "Place as instrument").is_some());
+    assert!(locate(&output, "Append as effect").is_some());
+}

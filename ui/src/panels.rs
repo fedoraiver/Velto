@@ -1,5 +1,6 @@
 mod automation;
 mod mixer_effects;
+mod plugin_browser;
 mod routing;
 
 use crate::{
@@ -417,13 +418,19 @@ pub fn browser(
     t: &Theme,
     media: &mut crate::media::Browser,
     preparation: &mut crate::media::Preparation,
+    online: bool,
 ) -> Option<Value> {
-    let project = doc.project.as_ref()?;
     let mut out = None;
     ScrollArea::vertical().show(ui, |ui| {
         if let Some(request) = media.draw(ui, doc, s, zh, preparation) {
             out = Some(request);
         }
+        if let Some(request) = plugin_browser::draw(ui, doc, s, zh, t, online) {
+            out = Some(request);
+        }
+        let Some(project) = doc.project.as_ref() else {
+            return;
+        };
         if ui
             .add_enabled(
                 doc.error.is_none(),
