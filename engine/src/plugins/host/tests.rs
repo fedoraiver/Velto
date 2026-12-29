@@ -4,13 +4,13 @@ use velto_protocol::plugins::{PluginClass, PluginDevice, PluginModule, PluginSou
 const CID: &str = "0123456789ABCDEF0123456789ABCDEF";
 
 #[test]
-fn bridge_status_refreshes_without_loading_or_affecting_clap() {
+fn bridge_status_refreshes_without_loading_or_affecting_clap_or_vst2() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("synthetic-pe.bin");
     let hosts = Hosts::default();
     let list = || {
         hosts.list_with_formats(42, |format| match format {
-            PluginFormat::Clap => Ok(()),
+            PluginFormat::Vst2 | PluginFormat::Clap => Ok(()),
             PluginFormat::Vst3 => bridge::check(&file).map_err(bridge::Problem::message),
         })
     };
@@ -23,9 +23,13 @@ fn bridge_status_refreshes_without_loading_or_affecting_clap() {
     let unavailable = |problem: bridge::Problem| {
         let status = list();
         assert_eq!(status["available"], true);
-        assert_eq!(status["formats"], json!({"clap":true,"vst3":false}));
+        assert_eq!(
+            status["formats"],
+            json!({"clap":true,"vst3":false,"vst2":true})
+        );
         assert_eq!(status["format_diagnostics"]["vst3"], problem.message());
         assert!(status["format_diagnostics"]["clap"].is_null());
+        assert!(status["format_diagnostics"]["vst2"].is_null());
         assert!(status["error"].is_null() && status["error_kind"].is_null());
         assert_eq!(status["busy"], false);
         assert_eq!(status["hosts"], json!([]));
@@ -43,7 +47,10 @@ fn bridge_status_refreshes_without_loading_or_affecting_clap() {
     unavailable(bridge::Problem::Incompatible);
     std::fs::write(&file, bridge::tests::fixture()).unwrap();
     let status = list();
-    assert_eq!(status["formats"], json!({"clap":true,"vst3":true}));
+    assert_eq!(
+        status["formats"],
+        json!({"clap":true,"vst3":true,"vst2":true})
+    );
     assert!(status["format_diagnostics"]["vst3"].is_null());
     assert_eq!(status["revision"], 42);
     std::fs::remove_file(&file).unwrap();
@@ -51,6 +58,10 @@ fn bridge_status_refreshes_without_loading_or_affecting_clap() {
 }
 
 fn automated() -> Project {
+    automated_for("vst3", CID)
+}
+
+fn automated_for(format: &str, class_id: &str) -> Project {
     crate::format::parse(&format!(
         "velto 1
 title \"Parameters\"
@@ -63,19 +74,46 @@ insert b 0
 insert c 0
 end
 plugin_device one keys a vst3 {CID} {} on
-plugin_device two keys b vst3 {CID} {} on
+plugin_device two keys b {format} {class_id} {} on
 plugin_device three keys c vst3 {CID} {} on
 curve_source shape 2
 curve_point shape a 0 0 hold
 curve_point shape b 1 1 linear
 curve_point shape c 2 0 linear
-curve_instance lane shape 0 2 plugin:two:vst3_42 range 0.25 0.75
+curve_instance lane shape 0 2 plugin:two:{format}_42 range 0.25 0.75
 finish",
         "f".repeat(64),
         "f".repeat(64),
         "f".repeat(64)
     ))
     .unwrap()
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn vst2_automation_sends_each_offset_only_to_the_matching_stage() {
+    let p = automated_for("vst2", "FEED0042");
+    let mut hosts = Hosts::default();
+    let dir = tempfile::tempdir().unwrap();
+    hosts.silent_chain(&p, &Index::new(), &dir.path().join("silent.velto"));
+    let plan = hosts.prepare(&p, 48000).unwrap().unwrap();
+    let schedule = &plan.endpoints[&(0, 0)].schedule;
+    let mut block = shared::Block::default();
+    block.contexts[1].playing = 1;
+    block.contexts[1].project = 36000;
+    assert!(schedule.fill(&mut block, 8));
+    assert_eq!(block.points, 8);
+    for (offset, point) in block.changes[..8].iter().enumerate() {
+        assert_eq!(
+            (point.stage, point.id, point.offset),
+            (1, 42, offset as u16)
+        );
+        let expected = 0.5 - offset as f64 / 48000.;
+        assert!((point.value - expected).abs() < 1e-6);
+    }
+    let info = &mut hosts.groups[0].worker.infos[1];
+    info.parameters[0].automatable = false;
+    assert!(hosts.prepare(&p, 48000).is_err());
 }
 
 #[test]
@@ -191,6 +229,51 @@ finish"
         }],
     });
     (p, manager)
+}
+
+pub(super) fn place_vst2(p: &mut Project, manager: &mut Manager, position: usize) {
+    let device = p.tracks[0].inserts[position].device.as_mut().unwrap();
+    device.format = PluginFormat::Vst2;
+    device.class_id = "FEED0042".into();
+    let mut module = manager.catalog.modules[0].clone();
+    module.id = "vst2-module".into();
+    module.format = device.format;
+    module.classes[0].cid.clone_from(&device.class_id);
+    module.classes[0].plugin_id = device.plugin_id();
+    manager.catalog.modules.push(module);
+}
+
+#[test]
+fn vst2_output_sixteen_is_isolated_and_rejects_sidechains_and_foreign_state() {
+    let mut p = routed_project();
+    let (_, mut manager) = fixture();
+    place_vst2(&mut p, &mut manager, 1);
+    let hosts = Hosts::default();
+    let resolve =
+        |project: &Project, states: &Index| hosts.resolve(project, states, &manager, "two", false);
+    assert!(resolve(&p, &Index::new()).is_err());
+    p.tracks[1].sends.clear();
+    p.tracks[0].sends[0].tap = crate::model::routing::Tap::parse("b:15").unwrap();
+    let chain = resolve(&p, &Index::new()).unwrap();
+    assert_eq!(chain.devices.len(), 1);
+    let device = &chain.devices[0];
+    assert_eq!(device.buses.outputs, 1 << 15);
+    assert_eq!(device.buses.inputs, 0);
+    assert_eq!(device.plugin_id(), "vst2_FEED0042");
+    assert_eq!(device.module_id, "vst2-module");
+    let state = |id: &str, controller| {
+        let snapshot = Snapshot {
+            component: vec![1, 2],
+            controller,
+        };
+        Index::from([("two".into(), StateRef::capture(id, 1, &snapshot).unwrap())])
+    };
+    assert!(resolve(&p, &state("vst2_FEED0042", None)).is_ok());
+    assert!(resolve(&p, &state("vst2_FEED0042", Some(vec![]))).is_err());
+    assert!(resolve(&p, &state("vst2_FEED0043", None)).is_err());
+    assert!(resolve(&p, &state(&format!("vst3_{CID}"), None)).is_err());
+    p.tracks[0].inserts[1].device.as_mut().unwrap().fingerprint = Some("e".repeat(64));
+    assert!(resolve(&p, &Index::new()).is_err());
 }
 
 #[test]
@@ -698,6 +781,7 @@ mod recovery {
         module.id = "clap".into();
         p.tracks[0].inserts[1].device.as_mut().unwrap().format = module.format;
         manager.catalog.modules.push(module);
+        place_vst2(&mut p, &mut manager, 2);
         let dir = tempfile::tempdir().unwrap();
         let index = Index::new();
         let mut hosts = Hosts::default();
@@ -718,6 +802,18 @@ mod recovery {
             "plugin:two:clap_42"
         );
         assert!(hosts.editor("two", generation, "open").is_err());
+        assert_eq!(
+            hosts.parameters(Some("three"))[0]["address"],
+            "plugin:three:vst2_42"
+        );
+        assert!(
+            hosts
+                .mapping_target("three", &p, &index, &manager, [42].into_iter())
+                .is_none()
+        );
+        hosts.editor("three", generation, "open").unwrap();
+        assert!(!hosts.can_auto_save("three", generation));
+        assert!(hosts.set_auto_save("three", generation, true).is_err());
         hosts.groups[0].worker.map.fail();
         assert!(hosts.poll(&p));
         assert_eq!(hosts.list(5)["failed"][0]["restartable"], true);
@@ -747,6 +843,8 @@ mod recovery {
         assert!(hosts.failed.is_empty());
         assert_ne!(hosts.groups[0].generation, generation);
         assert!(hosts.running("two"));
+        assert!(hosts.running("three"));
+        assert_eq!(hosts.editor_info("three", hosts.groups[0].generation), None);
     }
 
     #[test]

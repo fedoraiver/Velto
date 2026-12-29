@@ -1,7 +1,7 @@
 //! Native instances never exist in the engine. Tests replace the entire
 //! loader with metadata, including in the spawned test executable.
 #[cfg(test)]
-use super::{Bindings, Info};
+use super::{Bindings, Info, PluginFormat};
 use super::{CaptureResult, Checkpoint, Device, Gesture, SaveMode};
 use crate::plugin_state::{Snapshot, StateRef};
 
@@ -24,8 +24,7 @@ impl Binding {
                 let plugin = device.plugin_id();
                 let initial = rack.capture(index, 0).ok().flatten();
                 if let Some(saved) = &device.state {
-                    if saved.plugin != plugin
-                        || saved.version != 1
+                    if !device.state_matches(saved)
                         || !initial
                             .as_ref()
                             .is_some_and(|s| StateRef::capture(&plugin, 1, s).as_ref() == Ok(saved))
@@ -250,7 +249,7 @@ impl Rack {
         devices: &[Device],
         states: Vec<Option<Snapshot>>,
         _: u32,
-        _: bool,
+        offline: bool,
     ) -> Result<Self, String> {
         if devices
             .iter()
@@ -264,27 +263,32 @@ impl Rack {
                 .zip(devices)
                 .map(|(state, device)| Fixture {
                     info: Info {
-                        clap_editor: device.format == super::PluginFormat::Clap
-                            && device.class_id == "org.example.editor",
-                        plugin_version: (device.format == super::PluginFormat::Vst3)
+                        editor_supported: !offline
+                            && match device.format {
+                                PluginFormat::Vst2 => device.class_id == "FEED0042",
+                                PluginFormat::Clap => device.class_id == "org.example.editor",
+                                PluginFormat::Vst3 => true,
+                            },
+                        plugin_version: (device.format == PluginFormat::Vst3)
                             .then(|| "1.2.3".into()),
                         instrument: device.path == "fixture-instrument",
                         audio_inputs: if device.path == "fixture-instrument" {
                             0
-                        } else if device.format == super::PluginFormat::Clap {
-                            1
-                        } else {
+                        } else if device.format == PluginFormat::Vst3 {
                             3
-                        },
-                        audio_outputs: if device.format == super::PluginFormat::Clap {
-                            1
                         } else {
-                            2
+                            1
+                        },
+                        audio_outputs: match device.format {
+                            PluginFormat::Vst2 => 16,
+                            PluginFormat::Clap => 1,
+                            PluginFormat::Vst3 => 2,
                         },
                         latency_frames: 17,
-                        parameters: if state
-                            .as_ref()
-                            .is_some_and(|s| s.component.starts_with(b"MAP1"))
+                        parameters: if device.format == PluginFormat::Vst3
+                            && state
+                                .as_ref()
+                                .is_some_and(|s| s.component.starts_with(b"MAP1"))
                         {
                             [42, 43]
                                 .map(|id| super::Param {
@@ -297,7 +301,7 @@ impl Rack {
                                 })
                                 .to_vec()
                         } else {
-                            (device.format == super::PluginFormat::Clap
+                            (device.format != PluginFormat::Vst3
                                 || state
                                     .as_ref()
                                     .is_some_and(|s| s.component.starts_with(b"LFO")))
@@ -316,7 +320,7 @@ impl Rack {
                     },
                     live: state.unwrap_or(Snapshot {
                         component: vec![0, 255, 17],
-                        controller: (device.format == super::PluginFormat::Vst3).then(Vec::new),
+                        controller: (device.format == PluginFormat::Vst3).then(Vec::new),
                     }),
                     pending: false,
                     bad_restore: false,

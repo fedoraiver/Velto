@@ -338,7 +338,7 @@ impl Instance {
             let tail = frames(c"clap.tail");
             let focused = self.frame.as_ref().is_some_and(gui::Frame::focused);
             Ok(Info {
-                clap_editor: self.gui.is_some(),
+                editor_supported: self.gui.is_some(),
                 editor_open: self.frame.is_some(),
                 editor_focused: focused,
                 // No CLAP frame key forwarding. The plug-in owns its text input.

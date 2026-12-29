@@ -125,7 +125,7 @@ fn trusted_desktop_opens_once_per_request_and_never_enables_auto_save() {
         ..Default::default()
     };
     let (mut t, _) = target(&fixture(), "fx", 3).unwrap();
-    for format in [PluginFormat::Vst3, PluginFormat::Clap] {
+    for format in [PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Vst2] {
         t.format = format;
         for generation in [3, 4] {
             t.generation = generation;

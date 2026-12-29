@@ -40,7 +40,9 @@ impl Target {
             && device.instance_id == self.instance
             && match self.format {
                 PluginFormat::Clap => device.class_id == self.class_id,
-                PluginFormat::Vst3 => device.class_id.eq_ignore_ascii_case(&self.class_id),
+                PluginFormat::Vst2 | PluginFormat::Vst3 => {
+                    device.class_id.eq_ignore_ascii_case(&self.class_id)
+                }
             }
             && device
                 .fingerprint

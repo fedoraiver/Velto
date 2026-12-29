@@ -234,6 +234,7 @@ mod tests {
         module.format = super::super::PluginFormat::Clap;
         p.tracks[0].inserts[1].device.as_mut().unwrap().format = module.format;
         manager.catalog.modules.push(module);
+        super::super::tests::place_vst2(&mut p, &mut manager, 2);
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("original.velto");
         let state = Snapshot {
@@ -293,6 +294,8 @@ mod tests {
             let permit = frozen.authorize(&p, &index, &job, &cancelled, |_, devices, job| {
                 assert_eq!(devices.len(), 3);
                 assert_eq!(devices[1].format, super::super::PluginFormat::Clap);
+                assert_eq!(devices[2].format, super::super::PluginFormat::Vst2);
+                assert_eq!(devices[2].plugin_id(), "vst2_FEED0042");
                 prompted.push(job.unwrap().attempt);
                 attempt == 1
             });

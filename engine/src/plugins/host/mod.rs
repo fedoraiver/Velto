@@ -38,6 +38,8 @@ mod clap;
 #[cfg(all(windows, target_arch = "x86_64", not(test)))]
 mod native;
 #[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) mod vst2;
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod worker;
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 mod ipc {
@@ -97,7 +99,7 @@ fn check_format(format: PluginFormat) -> Result<(), &'static str> {
     #[cfg(all(windows, target_arch = "x86_64", not(test)))]
     {
         match format {
-            PluginFormat::Clap => Ok(()),
+            PluginFormat::Vst2 | PluginFormat::Clap => Ok(()),
             PluginFormat::Vst3 => bridge::path()
                 .and_then(|path| bridge::check(&path))
                 .map_err(bridge::Problem::message),
@@ -144,7 +146,7 @@ impl Device {
     fn state_matches(&self, state: &StateRef) -> bool {
         state.plugin == self.plugin_id()
             && state.version == 1
-            && (self.format != PluginFormat::Clap || state.controller.is_none())
+            && (self.format == PluginFormat::Vst3 || state.controller.is_none())
     }
 }
 
@@ -208,7 +210,7 @@ struct Info {
     tail_frames: u32,
     parameters: Vec<Param>,
     instrument: bool,
-    clap_editor: bool,
+    editor_supported: bool,
     editor_open: bool,
     editor_focused: bool,
     text_input: bool,
@@ -235,7 +237,7 @@ struct Chain {
 
 impl Chain {
     fn check_available(&self) -> Result<(), String> {
-        for format in [PluginFormat::Vst3, PluginFormat::Clap] {
+        for format in [PluginFormat::Vst3, PluginFormat::Clap, PluginFormat::Vst2] {
             if self.devices.iter().any(|d| d.format == format) {
                 check_format(format)?;
             }
@@ -423,7 +425,7 @@ pub(crate) struct Hosts {
 }
 
 impl Hosts {
-    /// Automation metadata is a snapshot of the approved controller after
+    /// Automation metadata is a snapshot of the approved instance after
     /// state restore. It never turns transient edits into saved base values.
     pub(crate) fn parameters(&self, instance: Option<&str>) -> Vec<Value> {
         use crate::model::parameters::{Definition, Kind, Provider};
@@ -439,6 +441,7 @@ impl Hosts {
                     let field = Definition {
                         key,
                         provider: match device.format {
+                            PluginFormat::Vst2 => Provider::Vst2,
                             PluginFormat::Vst3 => Provider::Vst3,
                             PluginFormat::Clap => Provider::Clap,
                         },
@@ -475,6 +478,32 @@ impl Hosts {
         rows
     }
 
+    pub(crate) fn has_native_parameter(&self, address: &str) -> bool {
+        let Some(crate::model::curves::Target::Plugin {
+            format,
+            instance,
+            param_id,
+            ..
+        }) = crate::model::curves::Target::parse(address)
+        else {
+            return false;
+        };
+        self.groups.iter().filter(|g| g.ready()).any(|g| {
+            g.chain
+                .devices
+                .iter()
+                .zip(&g.worker.infos)
+                .any(|(d, info)| {
+                    d.format == format
+                        && d.instance == instance
+                        && info
+                            .parameters
+                            .binary_search_by_key(&param_id, |p| p.id)
+                            .is_ok()
+                })
+        })
+    }
+
     pub(crate) fn list(&self, revision: u64) -> Value {
         self.list_with_formats(revision, check_format)
     }
@@ -486,6 +515,7 @@ impl Hosts {
     ) -> Value {
         let vst3 = check(PluginFormat::Vst3).err();
         let clap = check(PluginFormat::Clap).err();
+        let vst2 = check(PluginFormat::Vst2).err();
         let (error_kind, error) = match &self.error {
             Some(HostError::ApprovalDenied) => (
                 Some("approval_denied"),
@@ -497,11 +527,11 @@ impl Hosts {
         };
         let hosts:Vec<_>=self.groups.iter().filter(|g|g.ready()).map(|g|{
             let instances:Vec<_>=g.chain.devices.iter().zip(&g.worker.infos).enumerate().map(|(index,(d,i))|json!({
-                "instance":d.instance,"format":d.format,"plugin_id":d.plugin_id(),"editor_supported":d.format == PluginFormat::Vst3 || i.clap_editor,"module_id":d.module_id,"class_id":d.class_id,"fingerprint":d.fingerprint,
+                "instance":d.instance,"format":d.format,"plugin_id":d.plugin_id(),"editor_supported":i.editor_supported,"module_id":d.module_id,"class_id":d.class_id,"fingerprint":d.fingerprint,
                 "plugin_version":i.plugin_version,"audio_inputs":i.audio_inputs,"audio_outputs":i.audio_outputs,
                 "latency_frames":i.latency_frames,"tail_frames":i.tail_frames,"parameters":i.parameters,"instrument":i.instrument,"editor_open":i.editor_open,
                 "editor_focused":i.editor_focused,"text_input":i.text_input,
-                "state_history":if !i.history {"unavailable"} else if d.format == PluginFormat::Clap {"explicit_capture"} else {"notified_gestures"},
+                "state_history":if !i.history {"unavailable"} else if d.format == PluginFormat::Vst3 {"notified_gestures"} else {"explicit_capture"},
                 "can_save_state":i.history,
                 "can_auto_save":g.can_auto_save(index),"auto_save":g.worker.auto_save[index].enabled,
                 "auto_save_error":g.worker.auto_save[index].error,
@@ -522,9 +552,9 @@ impl Hosts {
                 })
             })
             .collect();
-        json!({"revision":revision,"available":!hosts.is_empty() || vst3.is_none() || clap.is_none(),
-            "formats":{"vst3":vst3.is_none(), "clap":clap.is_none()},
-            "format_diagnostics":{"vst3":vst3, "clap":clap},
+        json!({"revision":revision,"available":!hosts.is_empty() || vst3.is_none() || clap.is_none() || vst2.is_none(),
+            "formats":{"vst3":vst3.is_none(), "clap":clap.is_none(), "vst2":vst2.is_none()},
+            "format_diagnostics":{"vst3":vst3, "clap":clap, "vst2":vst2},
             "hosts":hosts,"error":error,"error_kind":error_kind,"failed":failed,
             "retired_misses":self.missed,"busy":self.busy()})
     }
@@ -598,17 +628,8 @@ impl Hosts {
             .any(|g| g.generation == generation && g.ready() && g.chain.contains(instance))
     }
     pub(crate) fn editor_supported(&self, instance: &str, generation: u64) -> Option<bool> {
-        let group = self
-            .groups
-            .iter()
-            .find(|g| g.generation == generation && g.ready())?;
-        let (device, info) = group
-            .chain
-            .devices
-            .iter()
-            .zip(&group.worker.infos)
-            .find(|(d, _)| d.instance == instance)?;
-        Some(device.format == PluginFormat::Vst3 || info.clap_editor)
+        let (group, index) = self.editor_slot(instance, generation)?;
+        Some(self.groups[group].worker.infos[index].editor_supported)
     }
     pub(crate) fn editor_info(&self, instance: &str, generation: u64) -> Option<bool> {
         let (group, index) = self.editor_slot(instance, generation)?;
@@ -643,7 +664,11 @@ impl Hosts {
         for g in &mut self.groups {
             if g.generation == generation
                 && g.ready()
-                && let Some(index) = g.chain.devices.iter().position(|d| d.instance == instance)
+                && let Some(index) = g
+                    .chain
+                    .devices
+                    .iter()
+                    .position(|d| d.instance == instance && d.format == PluginFormat::Vst3)
             {
                 g.worker.bindings = (!sequences.is_empty()).then_some(Bindings {
                     index,
@@ -675,10 +700,8 @@ impl Hosts {
             .iter()
             .position(|d| d.instance == instance)
             .ok_or("Unknown plugin instance")?;
-        if group.chain.devices[index].format == PluginFormat::Clap
-            && !group.worker.infos[index].clap_editor
-        {
-            return Err("CLAP native editors are unavailable".into());
+        if !group.worker.infos[index].editor_supported {
+            return Err("Plugin editor unavailable".into());
         }
         match group.worker.editor(index, action) {
             Ok(true) => Ok(()),
@@ -731,30 +754,20 @@ impl Hosts {
         for position in start..end {
             let slot = &track.inserts[position];
             let d = slot.device.as_ref().unwrap();
-            if d.format == PluginFormat::Clap && buses.contains_key(d.instance_id.as_str()) {
-                return Err("CLAP auxiliary buses are unsupported".into());
-            }
+            let requested = buses
+                .get(d.instance_id.as_str())
+                .copied()
+                .unwrap_or_default();
+            requested.check_format(d.format)?;
             let hash = d
                 .fingerprint
                 .as_ref()
                 .ok_or("Pin the exact plugin binary fingerprint first")?;
             let module = pinned_module(manager, d.format, &d.class_id, hash)
                 .ok_or("Discover the pinned plugin processor first")?;
-            let state = states.get(&d.instance_id).cloned();
-            if let Some(s) = &state {
-                if s.plugin != d.plugin_id()
-                    || s.version != 1
-                    || (d.format == PluginFormat::Clap && s.controller.is_some())
-                {
-                    return Err("Unsupported plugin state identity or version".into());
-                }
-            }
-            devices.push(Device {
+            let device = Device {
                 format: d.format,
-                buses: buses
-                    .get(d.instance_id.as_str())
-                    .copied()
-                    .unwrap_or_default(),
+                buses: requested,
                 instance: d.instance_id.clone(),
                 class_id: d.class_id.clone(),
                 module_id: module.id.clone(),
@@ -762,8 +775,16 @@ impl Hosts {
                 path: module.path.clone(),
                 slot: slot.id.clone(),
                 position,
-                state,
-            });
+                state: states.get(&d.instance_id).cloned(),
+            };
+            if device
+                .state
+                .as_ref()
+                .is_some_and(|s| !device.state_matches(s))
+            {
+                return Err("Unsupported plugin state identity or version".into());
+            }
+            devices.push(device);
         }
         let chain = Chain {
             track: track.id.clone(),

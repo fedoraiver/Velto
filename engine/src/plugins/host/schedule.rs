@@ -149,7 +149,7 @@ impl Lane {
             block.points += 1;
             true
         };
-        // CLAP value events have no interpolation contract. Submit the
+        // VST2 and CLAP values have no interpolation contract. Submit the
         // prepared lane at each offset within the existing packet budget.
         if discrete {
             return (0..frames).all(|offset| emit(offset, self.value(first + offset as u64)));
@@ -229,7 +229,10 @@ impl Schedule {
                 automation.push(Lane::compile(p, group.rate.into(), lane, param, budget)?);
             }
             stages.push(Stage {
-                discrete: device.format == super::PluginFormat::Clap,
+                discrete: matches!(
+                    device.format,
+                    super::PluginFormat::Vst2 | super::PluginFormat::Clap
+                ),
                 latency,
                 lanes: automation,
             });

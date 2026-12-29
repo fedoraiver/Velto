@@ -237,6 +237,7 @@ impl Bridge {
         }
         let mut instance = Instance {
             ptr,
+            offline,
             api: self.0,
             parameters: vec![],
             range: self.2,
@@ -287,6 +288,7 @@ impl Bridge {
 
 pub(super) struct Instance {
     ptr: Handle,
+    offline: bool,
     api: &'static Api,
     parameters: Vec<Param>,
     mapping: Option<(String, Stage)>,
@@ -404,7 +406,7 @@ impl Instance {
             tail_frames: s.tail,
             parameters: std::mem::take(&mut self.parameters),
             instrument: s.instrument != 0,
-            clap_editor: false,
+            editor_supported: !self.offline,
             editor_open: s.open != 0,
             editor_focused: s.focused != 0,
             text_input: s.text != 0,

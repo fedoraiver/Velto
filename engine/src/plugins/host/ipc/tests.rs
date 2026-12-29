@@ -57,7 +57,7 @@ impl Hosts {
 #[test]
 fn stereo_bus_metadata_rejects_old_or_mismatched_transport() {
     assert!(check_transport(VERSION, Mapping::BYTES).is_ok());
-    assert!(check_transport(8, Mapping::BYTES).is_err());
+    assert!(check_transport(VERSION - 1, Mapping::BYTES).is_err());
     assert!(check_transport(VERSION, Mapping::BYTES - 1).is_err());
     assert!(check_transport(VERSION, u32::MAX).is_err());
 }
@@ -111,6 +111,24 @@ fn stereo_bus_metadata_validates_each_direction_and_format() {
     layout.audio_inputs = 0;
     layout.instrument = true;
     assert!(layout.check_layout(&vst).is_ok());
+    let mut multi = device("multi");
+    multi.format = PluginFormat::Vst2;
+    multi.class_id = "FEED0042".into();
+    multi.buses.outputs = 1 << 15;
+    assert!(multi.buses.check_format(multi.format).is_ok());
+    assert!(layout.check_layout(&multi).is_ok());
+    layout.audio_outputs = 15;
+    assert!(layout.check_layout(&multi).is_err());
+    layout.audio_outputs = 16;
+    layout.instrument = false;
+    layout.audio_inputs = 1;
+    assert!(layout.check_layout(&multi).is_ok());
+    layout.audio_inputs = 2;
+    assert!(layout.check_layout(&multi).is_err());
+    multi.buses.inputs = 2;
+    assert!(multi.buses.check_format(multi.format).is_err());
+    layout.audio_inputs = 0;
+    layout.instrument = true;
     let mut clap = device("clap");
     clap.format = super::super::PluginFormat::Clap;
     assert!(layout.check_layout(&clap).is_err());
@@ -244,15 +262,24 @@ fn reject_invalid_frame_lengths_and_snapshot_bytes_before_loading() {
 }
 
 #[test]
-fn clap_view_approval_only_accepts_the_requested_open_and_ends_at_close() {
+fn explicit_capture_views_require_approval_for_each_open() {
+    for (format, class_id) in [
+        (PluginFormat::Clap, "org.example.editor"),
+        (PluginFormat::Vst2, "FEED0042"),
+    ] {
+        check_view_approval(format, class_id);
+    }
+}
+
+fn check_view_approval(format: PluginFormat, class_id: &str) {
     let dir = tempfile::tempdir().unwrap();
     let mut d = device("fx");
-    d.format = crate::model::plugins::PluginFormat::Clap;
-    d.class_id = "org.example.editor".into();
+    d.format = format;
+    d.class_id = class_id.into();
     let store = Store::beside(&dir.path().join("silent.velto"));
     let mut worker = Worker::start(7, 48000, &[d], store).unwrap();
     assert!(worker.wait().unwrap());
-    assert!(worker.infos[0].clap_editor);
+    assert!(worker.infos[0].editor_supported);
     assert_eq!(worker.approved_views, [false]);
     assert!(worker.editor(0, "open").unwrap());
     assert_eq!(worker.approved_views, [true]);
@@ -271,7 +298,7 @@ fn clap_view_approval_only_accepts_the_requested_open_and_ends_at_close() {
     let mut injected = info.clone();
     injected.keys.push(super::super::Key { epoch: 1, index: 0 });
     let mut changed = info.clone();
-    changed.clap_editor = false;
+    changed.editor_supported = false;
     let mut stray = info;
     stray.editor_focused = true;
     for invalid in [opened, injected, changed, stray] {
@@ -314,6 +341,25 @@ fn clap_rejects_foreign_checkpoints_editors_and_extra_ports() {
     }
     assert!(worker.infos.is_empty());
     assert_eq!(worker.approved_views, [false]);
+}
+
+#[test]
+fn vst2_offline_worker_has_no_editor_or_project_state_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::beside(&dir.path().join("offline.velto"));
+    let mut d = device("fx");
+    d.format = PluginFormat::Vst2;
+    d.class_id = "FEED0042".into();
+    d.buses.outputs = 1 << 15;
+    let mut worker =
+        Worker::launch(7, 48000, std::slice::from_ref(&d), store, true, vec![]).unwrap();
+    assert!(worker.wait().unwrap());
+    assert_eq!(worker.infos[0].audio_outputs, 16);
+    assert!(!worker.infos[0].editor_supported);
+    assert!(worker.infos[0].initial.is_none());
+    assert!(!worker.editor(0, "open").unwrap());
+    assert!(worker.restore(0, &d, None).is_err());
+    assert!(worker.capture(0, SaveMode::Manual).is_err());
 }
 
 #[test]

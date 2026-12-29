@@ -1,7 +1,7 @@
 //! Private, length-delimited control pipe. One outstanding call per endpoint.
 //! The bounded reply deadline covers writes as well as reads.
 use super::{
-    AutoSave, Bindings, CaptureResult, Checkpoint, Device, Gesture, Info, SaveMode,
+    AutoSave, Bindings, CaptureResult, Checkpoint, Device, Gesture, Info, PluginFormat, SaveMode,
     shared::Mapping, worker::Binding,
 };
 use crate::plugin_state::{Snapshot, StateRef, resources::Store};
@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 const LIMIT: usize = 1024 * 1024;
 const START: Duration = Duration::from_secs(12);
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -93,8 +93,10 @@ impl Info {
                 device.instance
             ));
         }
-        if device.format == super::PluginFormat::Clap
-            && (self.audio_inputs > 1 || self.audio_outputs != 1)
+        if device.format == PluginFormat::Vst2 && self.audio_inputs > 1 {
+            return Err("VST2 requires a single stereo input or no input".into());
+        }
+        if device.format == PluginFormat::Clap && (self.audio_inputs > 1 || self.audio_outputs != 1)
         {
             return Err("CLAP requires a single stereo output and no auxiliary inputs".into());
         }
@@ -387,10 +389,15 @@ impl Worker {
             || infos.len() != self.devices.len()
             || infos.iter().enumerate().any(|(i, s)| {
                 let device = &self.devices[i];
-                (s.clap_editor && (self.offline || device.format != super::PluginFormat::Clap))
-                    || (device.format == super::PluginFormat::Clap
+                (self.offline
+                    && (s.editor_supported
+                        || s.editor_open
+                        || s.editor_focused
+                        || s.text_input
+                        || !s.keys.is_empty()))
+                    || (device.format != PluginFormat::Vst3
                         && ((s.editor_open
-                            && (!s.clap_editor
+                            && (!s.editor_supported
                                 || !(self.approved_views[i] || (opening == Some(i) && accepted))))
                             || (!s.editor_open && (s.editor_focused || s.text_input))
                             || !s.keys.is_empty()))
@@ -408,7 +415,7 @@ impl Worker {
                     || s.keys.len() > 1
                     || self.infos.get(i).is_some_and(|old| {
                         old.plugin_version != s.plugin_version
-                            || old.clap_editor != s.clap_editor
+                            || old.editor_supported != s.editor_supported
                             || old.latency_frames != s.latency_frames
                             || old.audio_inputs != s.audio_inputs
                             || old.audio_outputs != s.audio_outputs
@@ -442,7 +449,7 @@ impl Worker {
                 || self
                     .devices
                     .get(g.index)
-                    .is_none_or(|d| d.format != super::PluginFormat::Vst3)
+                    .is_none_or(|d| d.format != PluginFormat::Vst3)
                 || g.state.is_none()
                 || self.approved_views.get(g.index) != Some(&true)
                 || !self
@@ -494,6 +501,9 @@ impl Worker {
         index: usize,
         mode: SaveMode,
     ) -> Result<CaptureResult, String> {
+        if self.offline {
+            return Err("Offline workers cannot save plugin state".into());
+        }
         // Consume only the response to this exact request. Never relax the
         // editor approval checks for unsolicited changes on ordinary polls.
         let call = match mode {
@@ -537,6 +547,13 @@ impl Worker {
         &mut self,
         request: super::mapped::Request,
     ) -> Result<super::mapped::Reply, String> {
+        if self
+            .devices
+            .get(request.index)
+            .is_none_or(|d| d.format != PluginFormat::Vst3)
+        {
+            return Err("Invalid VST3 mapping target".into());
+        }
         if self.offline || !self.ready_to_capture()? {
             return Err("VST3 mapping unavailable during a pending gesture".into());
         }
@@ -620,6 +637,9 @@ impl Worker {
         device: &Device,
         after: Option<&StateRef>,
     ) -> Result<(), String> {
+        if self.offline || after.is_some_and(|s| !device.state_matches(s)) {
+            return Err("Invalid plugin restore target".into());
+        }
         if self.deadline.is_some() {
             self.wait()?;
         }
@@ -710,7 +730,7 @@ fn serve() -> io::Result<()> {
             !d.buses.valid(devices.len())
                 || !d.format.valid_id(&d.class_id)
                 || d.state.as_ref().is_some_and(|s| !d.state_matches(s))
-                || (d.format == super::PluginFormat::Clap && d.buses != Default::default())
+                || d.buses.check_format(d.format).is_err()
         })
         || (!initial.is_empty() && (offline || initial.len() != devices.len()))
         || !(1..=768000).contains(&rate)
@@ -859,6 +879,9 @@ fn serve() -> io::Result<()> {
                     } else if observe {
                         let _guard = exclusive.lock().map_err(|_| "Plugin processor failed")?;
                         for (index, binding) in bindings.iter_mut().enumerate() {
+                            if devices[index].format != PluginFormat::Vst3 {
+                                continue;
+                            }
                             if let CaptureResult::Changed(g) =
                                 binding.gesture(&mut rack, index, None)?
                             {
@@ -909,13 +932,13 @@ fn serve() -> io::Result<()> {
                 if request != token {
                     return Err(io::Error::other("Invalid plugin control sequence"));
                 }
-                observe = !matches!(call, Call::Restore { .. });
+                observe = !offline && !matches!(call, Call::Restore { .. });
                 accepted = match call {
                     Call::Mapped(request) => {
                         if offline
                             || !devices
                                 .get(request.index)
-                                .is_some_and(|d| d.format == super::PluginFormat::Vst3)
+                                .is_some_and(|d| d.format == PluginFormat::Vst3)
                         {
                             return Err(io::Error::other("Invalid VST3 mapping target"));
                         }
@@ -928,7 +951,7 @@ fn serve() -> io::Result<()> {
                         }
                         let mode = match call {
                             Call::CheckEditor { on_blur, .. } => {
-                                if devices[index].format != super::PluginFormat::Vst3 {
+                                if devices[index].format != PluginFormat::Vst3 {
                                     return Err(io::Error::other("Invalid editor capture request"));
                                 }
                                 if on_blur {
@@ -953,6 +976,13 @@ fn serve() -> io::Result<()> {
                         before,
                         after,
                     } => {
+                        if offline
+                            || devices.get(index).is_none_or(|device| {
+                                after.as_ref().is_some_and(|s| !device.state_matches(s))
+                            })
+                        {
+                            return Err(io::Error::other("Invalid plugin restore target"));
+                        }
                         let _guard = exclusive
                             .lock()
                             .map_err(|_| io::Error::other("Plugin processor failed"))?;

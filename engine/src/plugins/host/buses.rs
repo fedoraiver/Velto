@@ -1,6 +1,6 @@
 //! Native activation is fixed for a worker lifetime. A project can describe
 //! wiring offline, but only an approved worker can report real bus counts.
-use super::{Chain, Hosts, Project};
+use super::{Chain, Hosts, PluginFormat, Project};
 use crate::model::routing::{AUX_INPUT_BUSES, AUX_OUTPUT_BUSES};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -17,6 +17,16 @@ pub(super) struct Buses {
 }
 
 impl Buses {
+    pub(super) fn check_format(self, format: PluginFormat) -> Result<(), &'static str> {
+        match format {
+            PluginFormat::Vst2 if self.inputs != 0 => Err("VST2 sidechain inputs are unsupported"),
+            PluginFormat::Clap if self != Self::default() => {
+                Err("CLAP auxiliary buses are unsupported")
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub(super) fn resolve(p: &Project) -> Result<BTreeMap<&str, Self>, String> {
         let mut result = BTreeMap::<&str, Self>::new();
         let route = p.routing().map_err(|(_, e)| e)?;

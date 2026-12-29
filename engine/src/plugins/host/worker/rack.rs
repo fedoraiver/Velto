@@ -5,7 +5,7 @@ use crate::{
     plugins::{
         clap::Module,
         discovery,
-        host::{Bindings, Device, Info, PluginFormat, clap, native, shared::Block},
+        host::{Bindings, Device, Info, PluginFormat, clap, native, shared::Block, vst2},
     },
 };
 use std::{
@@ -15,17 +15,20 @@ use std::{
 };
 
 enum Instance {
+    Vst2(vst2::Instance),
     Vst3(native::Instance),
     Clap(clap::Instance),
 }
 
 pub(in super::super) enum Processor {
+    Vst2(vst2::Processor),
     Vst3(native::Processor),
     Clap(clap::Processor),
 }
 impl Processor {
     pub(in super::super) fn process(&mut self, block: &mut Block) -> bool {
         match self {
+            Self::Vst2(p) => p.process(block),
             Self::Vst3(p) => p.process(block),
             Self::Clap(p) => p.process(block),
         }
@@ -33,6 +36,7 @@ impl Processor {
 
     pub(in super::super) fn stop(&mut self) {
         match self {
+            Self::Vst2(p) => p.stop(),
             Self::Vst3(p) => p.stop(),
             Self::Clap(p) => p.stop(),
         }
@@ -61,7 +65,7 @@ impl Rack {
             if !path.is_absolute()
                 || !path
                     .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case(device.format.key()))
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(device.format.extension()))
             {
                 return Err("Invalid module path or format".into());
             }
@@ -86,6 +90,10 @@ impl Rack {
         for ((device, file), state) in devices.iter().zip(paths).zip(states) {
             let stage = rack.instances.len();
             let instance = match device.format {
+                PluginFormat::Vst2 => Instance::Vst2(
+                    vst2::Instance::create(&file, device, rate, stage, offline, state.as_ref())
+                        .map_err(|e| format!("{}: {e}", device.instance))?,
+                ),
                 PluginFormat::Vst3 => Instance::Vst3(rack.bridge.as_ref().unwrap().create(
                     &file,
                     device,
@@ -125,6 +133,7 @@ impl Rack {
         self.instances
             .iter_mut()
             .map(|i| match i {
+                Instance::Vst2(v) => v.inspect(),
                 Instance::Vst3(v) => v.inspect(),
                 Instance::Clap(v) => v.inspect(),
             })
@@ -135,6 +144,7 @@ impl Rack {
         self.instances
             .iter()
             .map(|i| match i {
+                Instance::Vst2(v) => Processor::Vst2(v.processor()),
                 Instance::Vst3(v) => Processor::Vst3(v.processor()),
                 Instance::Clap(v) => Processor::Clap(v.processor()),
             })
@@ -143,6 +153,7 @@ impl Rack {
 
     pub(in super::super) fn editor(&mut self, index: usize, action: &str) -> bool {
         match self.instances.get_mut(index) {
+            Some(Instance::Vst2(i)) => i.editor(action),
             Some(Instance::Vst3(i)) => i.editor(action),
             Some(Instance::Clap(i)) => i.editor(action),
             None => false,
@@ -156,14 +167,17 @@ impl Rack {
             clap::pump_messages();
         }
         for instance in &mut self.instances {
-            if let Instance::Clap(i) = instance {
-                i.pump();
+            match instance {
+                Instance::Vst2(i) => i.pump(),
+                Instance::Clap(i) => i.pump(),
+                Instance::Vst3(_) => {}
             }
         }
     }
 
     pub(super) fn capture(&self, index: usize, mode: u32) -> Result<Option<Snapshot>, String> {
         match &self.instances[index] {
+            Instance::Vst2(v) => v.capture(mode),
             Instance::Vst3(v) => v.capture(mode),
             Instance::Clap(v) => v.capture(mode),
         }
@@ -171,6 +185,7 @@ impl Rack {
 
     pub(super) fn restore(&self, index: usize, state: &Snapshot) -> Result<(), String> {
         match &self.instances[index] {
+            Instance::Vst2(v) => v.restore(state),
             Instance::Vst3(v) => v.restore(state),
             Instance::Clap(v) => v.restore(state),
         }

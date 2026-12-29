@@ -312,7 +312,6 @@ impl Session {
         allow_window: bool,
     ) -> Outcome<Vec<Value>> {
         let mut rows = self.hosts.parameters(instance);
-        let hosted = !rows.is_empty();
         let ids: Vec<_> = self
             .plugins
             .hosted
@@ -324,7 +323,10 @@ impl Session {
             match self.mapped_rows(&id, None, allow_window) {
                 Ok(mapped) => rows.extend(mapped),
                 Err(_) => {
-                    for row in rows.iter_mut().filter(|r| r["instance_id"] == id) {
+                    for row in rows
+                        .iter_mut()
+                        .filter(|r| r["instance_id"] == id && r["format"] == "vst3")
+                    {
                         row["fallback"] = json!("adapter_unavailable");
                     }
                 }
@@ -342,7 +344,7 @@ impl Session {
             Ok(())
         };
         if let Some(id) = instance {
-            if !hosted
+            if !self.hosts.running(id)
                 || self
                     .plugins
                     .active
@@ -363,6 +365,11 @@ impl Session {
 
     pub(in crate::session) fn check_script_parameter(&self, address: &str) -> Outcome<()> {
         let (id, key) = split(address)?;
+        // The host-start value is public parameter metadata. It never reads
+        // an editor control or authorizes a write through a mapped adapter.
+        if !self.plugins.active.contains_key(id) && self.hosts.has_native_parameter(address) {
+            return Ok(());
+        }
         if self.plugins.hosted.contains_key(id) {
             if self
                 .host_binding(id, &self.plugins.index)?
