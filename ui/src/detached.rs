@@ -180,7 +180,8 @@ impl Windows {
             // new rect, so don't constrain it a second time using the old size.
             frame = frame
                 .constrain(false)
-                .current_pos(rect.min)
+                // A movable title bar restores its cached pivot after positioning.
+                .fixed_pos(rect.min)
                 .min_size(rect.size())
                 .max_size(rect.size());
         }

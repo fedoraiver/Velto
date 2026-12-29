@@ -290,7 +290,8 @@ fn floating(
         // Override stale area state for one pass only, then allow edge resizing.
         window = window
             .constrain(false)
-            .current_pos(rect.min)
+            // A movable title bar restores its cached pivot after positioning.
+            .fixed_pos(rect.min)
             .min_size(rect.size())
             .max_size(rect.size());
     }
