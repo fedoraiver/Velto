@@ -1,3 +1,5 @@
+mod readable;
+
 use super::{theme::Theme, tr};
 use egui::*;
 use serde_json::{Value, json};
@@ -8,9 +10,14 @@ pub struct Draft {
     text: String,
     base: u64,
     pub dirty: bool,
+    raw: bool,
+    readable: readable::View,
+    jump: Option<(&'static str, String)>,
+    missing_declaration: bool,
 }
 impl Draft {
     pub fn update(&mut self, doc: &Document) {
+        self.readable.update(doc);
         if !self.dirty || self.text == doc.source {
             self.reset(doc);
         }
@@ -19,12 +26,49 @@ impl Draft {
         self.text.clone_from(&doc.source);
         self.base = doc.revision;
         self.dirty = false;
+        self.missing_declaration = false;
     }
     pub fn draw(&mut self, ui: &mut Ui, doc: &Document, zh: bool, theme: &Theme) -> Option<Value> {
         let t = |key: &str| tr(zh, key);
-        let mut request = None;
         let conflict = self.base != doc.revision;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.raw, false, t("Readable view"));
+            ui.selectable_value(&mut self.raw, true, t("Raw source"));
+            if !self.raw && doc.project.is_some() {
+                ui.weak(t("Last valid project"));
+                if self.dirty {
+                    ui.colored_label(theme.warning, t("Unsaved draft excluded"));
+                }
+            }
+        });
+        if conflict {
+            ui.colored_label(
+                theme.warning,
+                t("Project changed. Copy your edits before reloading and merging."),
+            );
+        }
+        if let Some(error) = &doc.error {
+            ui.colored_label(theme.warning, error);
+        }
+        if !self.raw {
+            self.missing_declaration = false;
+            let clean = !self.dirty && !conflict && doc.error.is_none();
+            match self.readable.show(ui, doc, zh, theme, clean) {
+                Some(readable::Action::Jump(kind, id)) => {
+                    self.raw = true;
+                    self.jump = Some((kind, id));
+                    ui.ctx().request_repaint();
+                }
+                Some(readable::Action::Annotate(instance)) => {
+                    return Some(json!({"op":"edit_plugin_device","revision":doc.revision,
+                        "action":"annotate","instance":instance}));
+                }
+                None => {}
+            }
+            return None;
+        }
+        let mut request = None;
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
                     self.dirty && !conflict,
@@ -43,12 +87,7 @@ impl Draft {
             {
                 self.reset(doc);
             }
-            if conflict {
-                ui.colored_label(
-                    theme.warning,
-                    t("Project changed. Copy your edits before reloading and merging."),
-                );
-            } else {
+            if !conflict {
                 ui.colored_label(
                     theme.muted,
                     format!(
@@ -60,14 +99,40 @@ impl Draft {
                 );
             }
         });
-        ScrollArea::both().id_salt("source").show(ui, |ui| {
-            let r = ui.add(
-                TextEdit::multiline(&mut self.text)
-                    .code_editor()
-                    .desired_width(ui.available_width())
-                    .desired_rows(8),
+        let target = self.jump.take().and_then(|(kind, id)| {
+            let range = declaration(&self.text, kind, &id);
+            self.missing_declaration = range.is_none();
+            range
+        });
+        if self.missing_declaration {
+            ui.colored_label(
+                theme.warning,
+                t("No unique declaration in the current text."),
             );
-            if r.changed() {
+        }
+        ScrollArea::both().id_salt("source").show(ui, |ui| {
+            let id = ui.make_persistent_id("raw-source");
+            if let Some(range) = target {
+                let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                state.cursor.set_char_range(Some(range));
+                state.store(ui.ctx(), id);
+                ui.ctx().memory_mut(|m| m.request_focus(id));
+            }
+            let output = TextEdit::multiline(&mut self.text)
+                .id(id)
+                .code_editor()
+                .desired_width(ui.available_width())
+                .desired_rows(8)
+                .show(ui);
+            if let Some(range) = target {
+                let rect = output.galley.pos_from_cursor(range.secondary);
+                ui.scroll_to_rect(
+                    rect.translate(output.galley_pos.to_vec2()),
+                    Some(Align::Center),
+                );
+            }
+            if output.response.changed() {
+                self.missing_declaration = false;
                 self.dirty = self.text != doc.source;
                 if !self.dirty {
                     self.base = doc.revision;
@@ -76,6 +141,28 @@ impl Draft {
         });
         request
     }
+}
+
+// Resolve by identity in the actual draft. A stale line number could select unrelated text.
+fn declaration(source: &str, kind: &str, id: &str) -> Option<text::CCursorRange> {
+    let mut offset = 0;
+    let mut found = None;
+    for line in source.split_inclusive('\n') {
+        let mut fields = line.split_whitespace();
+        if fields.next() == Some(kind) && fields.next() == Some(id) {
+            if found.is_some() {
+                return None;
+            }
+            let start = source[..offset].chars().count();
+            let end = start + line.trim_end_matches(['\r', '\n']).chars().count();
+            found = Some(text::CCursorRange::two(
+                text::CCursor::new(start),
+                text::CCursor::new(end),
+            ));
+        }
+        offset += line.len();
+    }
+    found
 }
 
 #[derive(Default)]
@@ -277,6 +364,7 @@ mod tests {
             base: 2,
             text: "local edit".into(),
             dirty: true,
+            ..Default::default()
         };
         let mut doc = Document {
             file: "x".into(),

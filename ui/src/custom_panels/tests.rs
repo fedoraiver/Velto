@@ -210,6 +210,7 @@ fn cursor_crosses_from_project_source_to_a_custom_control_and_back() {
     let doc = s.doc.as_mut().unwrap();
     doc.source = "Cursor probe".into();
     s.draft.update(doc);
+    assert_eq!(click(&ctx, &mut s, "Raw source"), None);
     let field = locate(&ctx, &mut s, "Cursor probe");
     let control = locate(&ctx, &mut s, "TAP");
     for pressed in [true, false] {
