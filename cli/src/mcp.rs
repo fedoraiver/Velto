@@ -4,8 +4,8 @@ use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use velto_protocol::Client;
 
-const LEGACY: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const MODERN: &str = "2026-07-28";
+const INITIALIZE_VERSION: &str = "2025-11-25";
+const DISCOVERY_VERSION: &str = "2026-07-28";
 
 enum ToolRequest {
     List,
@@ -107,11 +107,11 @@ fn reply(line: &[u8], managed: bool, send: impl FnOnce(ToolRequest) -> Value) ->
     }
     let version = params["_meta"].get("io.modelcontextprotocol/protocolVersion");
     if let Some(v) = version
-        && v != MODERN
+        && v != DISCOVERY_VERSION
     {
         return Some(json!({"jsonrpc":"2.0","id":id,"error":{
             "code":-32022,"message":"Unsupported protocol version",
-            "data":{"requested":v,"supported":[MODERN]}
+            "data":{"requested":v,"supported":[DISCOVERY_VERSION]}
         }}));
     }
     let info = json!({"name":"velto","version":env!("CARGO_PKG_VERSION")});
@@ -121,17 +121,11 @@ fn reply(line: &[u8], managed: bool, send: impl FnOnce(ToolRequest) -> Value) ->
         json!({})
     };
     let mut result = match method {
-        "initialize" => {
-            let offered = params["protocolVersion"].as_str().unwrap_or_default();
-            let chosen = if LEGACY.contains(&offered) {
-                offered
-            } else {
-                LEGACY[0]
-            };
-            json!({"protocolVersion":chosen,"serverInfo":info,"capabilities":{"tools":tools}})
-        }
+        "initialize" => json!({
+            "protocolVersion":INITIALIZE_VERSION,"serverInfo":info,"capabilities":{"tools":tools}
+        }),
         "server/discover" => json!({
-            "supportedVersions":[MODERN],"capabilities":{"tools":tools},
+            "supportedVersions":[DISCOVERY_VERSION],"capabilities":{"tools":tools},
             "_meta":{"io.modelcontextprotocol/serverInfo":info}
         }),
         "ping" => json!({}),
@@ -197,8 +191,25 @@ fn reply(line: &[u8], managed: bool, send: impl FnOnce(ToolRequest) -> Value) ->
 mod tests {
     use super::*;
 
-    fn legacy_reply(line: &[u8], send: impl FnOnce(Value) -> Value) -> Option<Value> {
+    fn direct_reply(line: &[u8], send: impl FnOnce(Value) -> Value) -> Option<Value> {
         reply(line, false, |request| send(request.command()))
+    }
+
+    #[test]
+    fn handshake_versions_do_not_downgrade_to_the_offer() {
+        let request = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#;
+        let init = direct_reply(request, |_| panic!()).unwrap();
+        assert_eq!(init["result"]["protocolVersion"], INITIALIZE_VERSION);
+
+        let discover = br#"{"jsonrpc":"2.0","id":2,"method":"server/discover"}"#;
+        let result = direct_reply(discover, |_| panic!()).unwrap();
+        assert_eq!(
+            result["result"]["supportedVersions"],
+            json!([DISCOVERY_VERSION])
+        );
+        let call = br#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-03-26"}}}"#;
+        let denied = direct_reply(call, |_| panic!()).unwrap();
+        assert_eq!(denied["error"]["code"], -32022);
     }
 
     #[test]
@@ -276,7 +287,7 @@ mod tests {
         ] {
             let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
                 "params":{"name":name,"arguments":{}}});
-            let response = legacy_reply(call.to_string().as_bytes(), |request| {
+            let response = direct_reply(call.to_string().as_bytes(), |request| {
                 assert_eq!(uses_live_connection(&request), name != "status");
                 json!({"ok":true})
             })
@@ -289,7 +300,7 @@ mod tests {
     fn lists_only_engine_descriptors() {
         let request = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
         let tools = json!([{"name":"future","description":"test","inputSchema":{"type":"object"}}]);
-        let response = legacy_reply(request, |command| {
+        let response = direct_reply(request, |command| {
             assert_eq!(command, json!({"op":"describe"}));
             json!({"ok":true,"result":{"tools":tools}})
         })
@@ -300,7 +311,7 @@ mod tests {
     #[test]
     fn notifications_and_op_overrides_never_reach_backend() {
         assert!(
-            legacy_reply(
+            direct_reply(
                 br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
                 |_| panic!()
             )
@@ -308,7 +319,7 @@ mod tests {
         );
         let injection = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x","arguments":{"op":"y"}}}"#;
         assert_eq!(
-            legacy_reply(injection, |_| panic!()).unwrap()["error"]["code"],
+            direct_reply(injection, |_| panic!()).unwrap()["error"]["code"],
             -32602
         );
     }
@@ -317,7 +328,7 @@ mod tests {
     fn routes_future_tools_and_preserves_errors() {
         let request = br#"{"jsonrpc":"2.0","id":"x","method":"tools/call","params":{"name":"future","arguments":{"beat":2}}}"#;
         let envelope = json!({"ok":false,"code":"bad_beat","error":"Out of range"});
-        let response = legacy_reply(request, |command| {
+        let response = direct_reply(request, |command| {
             assert_eq!(command, json!({"op":"future","beat":2}));
             envelope.clone()
         })
