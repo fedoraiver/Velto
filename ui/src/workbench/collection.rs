@@ -48,7 +48,7 @@ pub(super) fn resolve(project: &str, path: &str) -> String {
 pub(crate) struct Collection {
     pub(crate) pending: bool,
     pub(crate) managed: bool,
-    pub(super) package: Value,
+    pub(crate) package: Value,
     pub(super) output: Output,
     pub(super) open: OpenProject,
     symlink: bool,

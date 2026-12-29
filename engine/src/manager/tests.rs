@@ -104,6 +104,8 @@ fn serial_open_reuses_one_engine_and_never_publishes_secrets() {
         )
         .unwrap();
     assert_eq!(first["session_id"], again["session_id"]);
+    assert_eq!(first["reused"], false);
+    assert_eq!(again["reused"], true);
     assert_eq!(again["desktop"], true);
     assert_ne!(first["port"], other["port"]);
     assert_eq!(manager.backend.launches.get(), 2);

@@ -14,6 +14,7 @@ mod devices;
 mod editor;
 mod exports;
 mod extensions;
+mod freeze_handoff;
 #[cfg(test)]
 mod gui_benchmark;
 mod icon;
@@ -157,6 +158,7 @@ fn main() -> eframe::Result {
             studio.extensions.keyboard.connect(port, private);
             Ok(Box::new(Application {
                 studio,
+                freeze: private.then(freeze_handoff::Receiver::default),
                 editor_bindings: private.then(plugins::editor_keys::DesktopPipe::connect),
                 remote: Remote::start_with_desktop(port, private),
                 last_save: Instant::now(),
@@ -166,6 +168,7 @@ fn main() -> eframe::Result {
 }
 struct Application {
     studio: Studio,
+    freeze: Option<freeze_handoff::Receiver>,
     editor_bindings: Option<plugins::editor_keys::DesktopPipe>,
     remote: Remote,
     last_save: Instant,
@@ -200,6 +203,13 @@ impl eframe::App for Application {
         self.remote
             .publish(&s.views[..s.views.len().min(MAX_SYNC_VIEWS)]);
         if s.offline.is_none() {
+            if let Some(receiver) = &mut self.freeze
+                && let Some(doc) = s.doc.as_deref()
+                && let Some(command) = receiver.poll(ui.ctx(), &s.collection.package, doc)
+                && let Err(error) = s.send_ui_command(&self.remote, command)
+            {
+                s.fail(error);
+            }
             if let Some(cmd) = request {
                 let preparing = cmd["op"] == "prepare_media";
                 let collection = workbench::Collection::handles(&cmd);

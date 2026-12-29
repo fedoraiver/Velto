@@ -27,6 +27,7 @@ impl Intent {
     fn engine_pid(&self, status: &Value) -> Option<u32> {
         let pid = u32::try_from(status["pid"].as_u64()?).ok()?;
         (pid != 0
+            && status["reused"] == false
             && status["desktop"] == true
             && status["build"] == velto_protocol::build_info()
             && package_path(status["project"].as_str()?)? == package_path(&self.path)?)

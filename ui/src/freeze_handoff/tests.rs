@@ -70,11 +70,12 @@ fn manager_only_opens_the_expected_package_desktop() {
         intent.request(),
         json!({"op":"open_session","project":PATH,"desktop":true})
     );
-    let status =
-        json!({"pid":42,"project":CANONICAL,"build":velto_protocol::build_info(),"desktop":true});
+    let status = json!({"pid":42,"project":CANONICAL,"build":velto_protocol::build_info(),"desktop":true,"reused":false});
     assert_eq!(intent.engine_pid(&status), Some(42));
     for (key, bad) in [
         ("pid", json!(0)),
+        ("reused", json!(true)),
+        ("reused", Value::Null),
         ("pid", json!(u64::MAX)),
         ("desktop", json!(false)),
         ("project", json!(PATH.replace("New", "Old"))),

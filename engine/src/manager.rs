@@ -363,11 +363,13 @@ impl<B: Backend> Directory<B> {
         settings: Option<PathBuf>,
         media_dirs: Vec<PathBuf>,
     ) -> Result<Value> {
+        let mut reused = false;
         let entry = if let Some(entry) = self
             .entries
             .iter()
             .find(|entry| self.backend.same_project(&entry.endpoint.project, &project))
         {
+            reused = true;
             if entry.media_dirs != media_dirs {
                 return Err(Error::new(
                     "permissions_mismatch",
@@ -403,10 +405,12 @@ impl<B: Backend> Directory<B> {
             self.persist()?;
             self.entries.last().unwrap()
         };
-        if desktop {
-            self.show(entry)
+        let mut result = if desktop {
+            self.show(entry)?
         } else {
-            Ok(json!(self.status(entry, Action::Status)?))
-        }
+            json!(self.status(entry, Action::Status)?)
+        };
+        result["reused"] = json!(reused);
+        Ok(result)
     }
 }
