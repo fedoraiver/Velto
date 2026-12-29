@@ -1,24 +1,27 @@
 /collaborate-on-a-managed-project:
-  en: ab5f0110c7852584
-  zh: cecd6fcdf9df88b1
-/collaborate-on-a-managed-project/1-open-a-project-in-managed-mode:
-  en: 744f2ce96494b4e5
-  zh: 9a5112cf59c415be
-/collaborate-on-a-managed-project/2-connect-one-client-per-agent:
-  en: ca59858542a4803d
-  zh: 714abe87e08d2249
-/collaborate-on-a-managed-project/3-verify-the-participant-and-grant-access:
-  en: aebd6ec91f4836dd
-  zh: ea6ccb73b3818c78
-/collaborate-on-a-managed-project/4-propose-and-review-a-change:
-  en: 183f38c2b5b293f9
-  zh: e7591f5170307a43
-/collaborate-on-a-managed-project/5-commit-an-independent-edit:
-  en: a04542713b289035
-  zh: f5f015461acad6a3
-/collaborate-on-a-managed-project/6-check-history-before-undoing:
-  en: 15d6727e3b7e4526
-  zh: ea8172e7c160a6cb
-/collaborate-on-a-managed-project/7-find-reopen-or-close-a-session:
-  en: 5ecdb432d91acf26
-  zh: aa5cc1a7376267bd
+  en: c34494ca40f5cadd
+  zh: 6638cc2e02ec59fd
+/collaborate-on-a-managed-project/1-authorize-creation-or-choose-an-existing-project:
+  en: 9897980123e23863
+  zh: 0ac733af5189ec4d
+/collaborate-on-a-managed-project/2-bind-both-clients-and-open-the-desktop:
+  en: a3005e0e8b252f28
+  zh: 7a39f5eb31f716e5
+/collaborate-on-a-managed-project/3-grant-access-and-follow-a-selection:
+  en: 43d4182ae3990808
+  zh: 0f6d664ebd7ec3bd
+/collaborate-on-a-managed-project/4-preview-in-a-and-review-b-s-proposal:
+  en: d1867258bd2462da
+  zh: bf9e4cd2093e0dd2
+/collaborate-on-a-managed-project/5-merge-a-s-independent-change:
+  en: 8268e2f6439ca6f6
+  zh: 0a0d22423b5b4e29
+/collaborate-on-a-managed-project/6-undo-b-s-change-without-losing-a-s-work:
+  en: 003a45eb97fe69cf
+  zh: 196bb019229461fd
+/collaborate-on-a-managed-project/7-save-reconnect-and-close:
+  en: 43bd2199b3e8dcdc
+  zh: 789d1a6920e6ff99
+/collaborate-on-a-managed-project/other-ways-to-connect:
+  en: 4493499265084b8d
+  zh: 8bb1bd1f76acdcaa

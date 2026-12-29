@@ -2,130 +2,157 @@
 
 English | [中文](collaboration.zh.md)
 
-On Windows x64, you can keep two projects open and invite several local agents to work on one of them. The Manager finds sessions for your Windows account. Each project has its own engine, revision and undo history. Clients send edits directly to that engine. Within a project, everyone sees the same saved changes.
+On Windows x64, two local MCP clients and the desktop can work in one managed session. The Manager finds sessions for your Windows account. Each project has its own engine, revision and history. The [ordinary fixed-port workflow](guide.md) keeps its own access and selection rules.
 
-In this walkthrough, a reviewer proposes lowering the keys by 2 dB. A second agent can adjust the pad while you review the mix. Use a copy because accepted changes write to the open file.
+Here, client A creates a project and previews a gain change. Client B proposes a pan change on the same track. You review it on the desktop, then A commits the gain change and B checks whether the pan change can still be undone.
 
-## 1. Open a project in managed mode
+## 1. Authorize creation or choose an existing project
 
-From the repository root, run the [Windows launcher](../tools/Start-Velto.ps1) in PowerShell with `-Managed` explicitly. The system assigns a port. Leave out `-Port` and `--port`. The [user guide](guide.md) covers the separate fixed-port workflow.
+Configure two persistent stdio processes in your MCP host. Use the absolute path to the same build of `velto.exe` for both. The [Windows launcher](../tools/Start-Velto.ps1) installs it under `target\use`. Give only A permission to create files in an existing local folder you choose.
 
-```powershell
-$demo = Join-Path $env:TEMP "Velto-$([guid]::NewGuid())"
-New-Item -ItemType Directory -Path $demo | Out-Null
-Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
-.\tools\Start-Velto.ps1 -Managed -Project "$demo\Sketch.velto" -Settings "$demo\settings.json"
+| Client | Startup arguments |
+| --- | --- |
+| A | `["mcp","--manager","--allow-create-in","C:\\Music\\Drafts"]` |
+| B | `["mcp","--manager"]` |
+
+You can repeat `--allow-create-in` for additional absolute directories. MCP calls cannot add roots. Use a host that can keep credentials private and exclude them from request and response logs, transcripts and broadcasts. Never put a credential in a project, display name, proposal or shared example.
+
+The JSON lines below are `tools/call` parameters. Send one at a time. Read the Velto JSON reply in the tool's text content. Check `ok` before using `result`. On failure inspect `code` and `error`.
+
+**New project.** In A, choose an unused absolute `.velto` path whose parent resolves inside the approved directory. Send exactly these four arguments, omitting `settings` and `media_dirs`.
+
+```json
+{"name":"open_session","arguments":{"project":"C:\\Music\\Drafts\\Duo.velto","desktop":false,"create":true,"claim_owner":true}}
 ```
 
-In **Sessions**, check the full path and choose **Copy session ID**. You can also list sessions from another terminal at the repository root. Use the matching executables in the same directory.
+Check `result.project`, `result.session_id` and `reused: false`. Only successful exclusive creation with this explicit claim returns a one-time copy of the Owner's persistent `result.credential`. The Manager passes `--claim-owner` to the new engine. Ordinary creation, opening an existing file and reusing a session never issue an Owner credential. If the response is lost, check `list_sessions` and use the desktop to grant access. Retrying cannot recover the secret.
 
-```powershell
-.\target\use\velto.exe manage list_sessions
-```
+**Existing project.** Skip creation. Use a disposable copy and close any ordinary session editing the copy first. Open it with `.\tools\Start-Velto.ps1 -Managed -Project "C:\Music\Drafts\Duo.velto"` or find the running session with `list_sessions`. Managed mode assigns the port. In **Settings → Sessions**, check the full path and choose **Copy session ID**. For a package, match the outer `.veltopack` path.
 
-Find your copy in `result.sessions`. Each row includes `session_id`, the absolute `project` path, `port`, `pid`, `build` and `desktop`. Use the exact `session_id` wherever you see `SESSION` below. Always check the path, especially when two copies have the same filename.
+## 2. Bind both clients and open the desktop
 
-## 2. Connect one client per agent
+Run `list_sessions` with `{}` in each client. Match the full path in `result.sessions` and replace `SESSION` with that row's `session_id`. Keep each bridge running. It holds one socket per bound session. Include `session_id` on every routed project call, even when only one project is open.
 
-Choose one connection method for each agent. Keep it open through review. A client can bind to several projects using a separate socket for each. To add a second agent to the same project, start another client process.
-
-**CLI.** Run `velto session --manager` with the executable installed by the launcher.
-
-```powershell
-.\target\use\velto.exe session --manager
-```
-
-Enter one JSON object per line in that process. Wait for each reply before continuing. Include `session_id` on every project command, even with only one project open.
+1. In A, call `bind_session` with `session_id`, a nonempty `actor` such as `Producer` and the private `credential` from creation. Check for `role: "owner"`. Opening a session alone does not bind A. For an existing project, use A's saved credential or omit it to join as a new Viewer and ask the desktop for access.
+2. In B, bind without a credential. Save the newly issued credential privately. Refresh `tools/list` after binding or changing access. Use `show_session` to open or focus the desktop.
 
 ```jsonl
-{"op":"bind_session","session_id":"SESSION","actor":"Keys reviewer"}
-{"op":"get","session_id":"SESSION"}
-{"op":"list_participants","session_id":"SESSION"}
-```
-
-**MCP.** Configure the host to run `velto mcp --manager` over stdio. Use the absolute path to `target\use\velto.exe` and the arguments `["mcp","--manager"]`. Keep the same bridge process alive across calls. Before binding, `tools/list` offers the four management tools and `bind_session`. After binding, refresh `tools/list` before calling `get`. Use these `tools/call` parameters for the same sequence.
-
-```jsonl
-{"name":"bind_session","arguments":{"session_id":"SESSION","actor":"Keys reviewer"}}
-{"name":"get","arguments":{"session_id":"SESSION"}}
+{"name":"bind_session","arguments":{"session_id":"SESSION","actor":"Keys arranger"}}
+{"name":"show_session","arguments":{"session_id":"SESSION"}}
 {"name":"list_participants","arguments":{"session_id":"SESSION"}}
 ```
 
-For later CLI examples, put `op` in `name` and every other field, including `session_id`, in `arguments`. Tool discovery alone grants no access.
+Check `session_id` and the canonical `project` path in each bind reply. Compare the returned IDs with `list_participants`. Its `client_id` identifies the caller and `participants` lists live connections, including the verified desktop.
 
-**Direct WebSocket.** Connect to `ws://127.0.0.1:PORT/v1` using the port from the verified row. Send the same `bind_session` request first on each socket. The engine allows `describe` and `status` probes before binding. Once bound, the socket stays with that project. Omit the routing field `session_id` on subsequent engine requests, for example `{"op":"list_participants"}`.
-
-## 3. Verify the participant and grant access
-
-Check `session_id` and `project` in the binding result. The engine assigns a unique `actor_id`. The nonempty `actor` name is for display and can repeat. Each connection starts with `role: "read"`, `tracks: []` and `following: false`. Share the returned `actor_id` with the desktop user.
-
-In **Sessions**, choose **Refresh participants** and match the ID. Choose **Edit access**, select **Propose edits** for the reviewer and click **Apply access**. For a second agent, check its own ID, select **Write selected tracks**, check only `pad` and apply.
-
-| Role | What the participant can do |
+| Field | How to use it |
 | --- | --- |
-| `read` | Inspect the project, proposals and recent changes. Return to this role to revoke editing access. |
-| `propose` | Preview and submit supported edits for desktop review. An empty track list allows proposals across tracks. Submitting leaves the project unchanged. |
-| `write` | Commit supported edits on explicitly listed track IDs. At least one existing ID is required. An edit to a shared pattern must cover every track that uses it. |
+| `actor` | Display name. Names can repeat or change on reconnect. |
+| `actor_id` | Stable identity for grants, authorship and undo. Share this ID to request access. |
+| `client_id` | Identifies one connection for following. Two connections using the same credential share the actor and grants but have different client IDs. |
+| `role`, `tracks`, `capabilities` | Current effective access. Check it again before editing. |
+| `following`, `following_client_id` | Whether the connection follows another and, if so, its target. |
 
-Only the desktop verified through the engine’s private pipe can issue a grant such as `{"op":"set_participant","actor_id":"ACTOR_ID","role":"write","tracks":["pad"]}`. An agent can check `result.participants` from `list_participants`. Even with write access, agents cannot grant access, switch the engine’s project, run scripts or plug-ins, open devices or read and write arbitrary files. Removing a track revokes its grant immediately. Losing the last scoped track or changing project ID reduces access to `read`. Recreating an ID cannot revive a grant.
+Without a credential, every bind creates a new Viewer and returns a random credential of 64 lowercase hexadecimal characters. Supplying one requires verification and restores the actor's **current** grant without returning the secret again. An invalid or revoked credential fails. Neither a display name nor either public ID proves identity.
 
-Selection is independent by default. To inspect what the desktop user has selected, send `{"op":"follow_selection","session_id":"SESSION","follow":true}`. Send it again with `false` to resume independent selection. Following changes neither the revision nor the track grant.
+## 3. Grant access and follow a selection
 
-## 4. Propose and review a change
+In **Settings → Sessions**, refresh participants and match B's `actor_id`. Choose **Edit access → Contributor → Selected tracks**, select only `keys` and apply. On an existing project grant A the required access too. Use actual track IDs from `get` if they differ. If A has project-wide `manage` and the capabilities being granted, it can make the same change for B.
 
-In the reviewer’s `get` reply, check `result.document.file` and `result.document.error`. If there is an error, wait for a repair and read again. Use `result.revision` in place of `7`. In the [example](../examples/Sketch.velto), `keys` starts at −6 dB. The gain below is an absolute value.
+```json
+{"name":"set_participant","arguments":{"session_id":"SESSION","actor_id":"B_ACTOR_ID","role":"contributor","tracks":["keys"]}}
+```
+
+| Role | Default capabilities |
+| --- | --- |
+| `owner` | `edit`, `structure`, `propose`, `review`, `manage`, `files`, `plugins`, `devices`, `transport`, `undo` |
+| `editor` | `edit`, `structure`, `propose`, `review`, `undo` |
+| `contributor` | `edit`, `propose`, `undo` |
+| `reviewer` | `propose`, `review` |
+| `viewer` | Read access without any of the listed capabilities. |
+| `revoked` | No project access. Existing connections lose access and the credential cannot bind while revoked. |
+
+Each grant replaces the previous one for all connections of that actor. Omit `capabilities` for the role defaults. An explicit list can only narrow them. For example, adding `"capabilities":["propose"]` to B's grant permits proposals but removes direct edits and undo. `"capabilities":[]` removes every capability. Restore the defaults for this walkthrough.
+
+**A Contributor needs at least one explicit track ID.** For other roles, omitting `tracks` or sending `[]` gives project-wide scope. Use unique existing track IDs to limit operations. Participants can still read the rest of the project. Direct commands and edits inside batches are checked. A shared pattern change must cover every track using it. Removing the last authorized track reduces the actor to Viewer. Recreating the track does not restore the grant.
+
+Adding a track requires project-wide scope and `structure` in addition to `edit`. Granting access requires project-wide `manage`, and you can only grant capabilities you hold. To withdraw access, call `set_participant` with the same `actor_id` and `role: "revoked"`. The desktop authenticates through a private pipe with `actor_id` set to `desktop` and starts as an Owner. You can restrict or revoke it too. Keep at least one project-wide Owner with `manage`.
+
+Even an Owner must meet the separate local requirements for files, plug-ins, devices and transport. Directory grants, approvals, device ownership and desktop-only operations still apply.
+
+Each connection starts with its own selection. In B, use A's `client_id` to follow A, or omit `client_id` to follow the verified desktop. Use the last call to stop.
 
 ```jsonl
-{"op":"propose_transaction","session_id":"SESSION","revision":7,"title":"Lower keys to -8 dB","edits":[{"op":"set_track","track":"keys","gain":-8}]}
-{"op":"list_proposals","session_id":"SESSION"}
+{"name":"follow_selection","arguments":{"session_id":"SESSION","follow":true,"client_id":"A_CLIENT_ID"}}
+{"name":"follow_selection","arguments":{"session_id":"SESSION","follow":true}}
+{"name":"follow_selection","arguments":{"session_id":"SESSION","follow":false}}
 ```
 
-Keep the author connected. On the verified desktop, open **Proposals**, refresh the list and choose **Review proposal**. Check that the diff changes only the gain on `keys` before choosing **Accept proposal** or **Reject proposal**.
+Following shares the target's selection and focus for inspection. It grants no control of their windows or additional permissions and leaves the revision unchanged. Following ends when you successfully call `select`, the target disconnects or its access is revoked. Self-following and cycles are rejected.
 
-Clients can inspect the author, `proposal_id`, `diff` and `stale` in `result.proposals`. Only the verified desktop can resolve the proposal. Its command to accept is `{"op":"resolve_proposal","revision":7,"proposal_id":"PROPOSAL_ID","accept":true}`. Use the current revision. Rejection with `accept: false` removes the proposal without a project undo step. Check `can_accept` separately. A proposal can have `stale: false` but `can_accept: false` after the author disconnects or loses access. A new connection using the same name cannot reclaim that identity.
+## 4. Preview in A and review B's proposal
 
-Acceptance rechecks the author’s current access, project, revision, source and preview, then applies one transaction. If another edit has made the proposal stale, discard it, read the latest project and submit a fresh proposal. A saved review can survive a restart, but approval requires a proposal from the live session.
+Both clients should call `get` and check `result.document.file` and `result.document.error`. If there is an error, wait for a repair and read again. Use the same current `result.revision` in place of `7` below. The new project's `keys` track starts at −9 dB. Gain values are absolute dB and pan runs from −1 to 1.
 
-## 5. Commit an independent edit
+**A** previews a gain change and saves `result.base`. Leave the commit until after review.
 
-The second agent can use `transaction` with the current revision for a strict write. If another change lands first, read again and review the batch. To allow unrelated changes between preview and commit, use `merge_transaction` instead. Start with the pad agent’s current revision in place of `8`.
+```json
+{"name":"merge_transaction","arguments":{"session_id":"SESSION","revision":7,"preview":true,"edits":[{"op":"set_track","track":"keys","gain":-8}]}}
+```
+
+**B** proposes moving the pan slightly right. Neither preview nor submission edits the project.
+
+```json
+{"name":"propose_transaction","arguments":{"session_id":"SESSION","revision":7,"title":"Pan keys slightly right","edits":[{"op":"set_track","track":"keys","pan":0.2}]}}
+```
+
+**On the desktop**, open **Proposals**, refresh and choose **Review proposal**. Check the author and confirm that the diff changes only the pan. Choose **Accept proposal** to continue. An authorized reviewer can also use these calls with the actual proposal ID and current revision.
 
 ```jsonl
-{"op":"merge_transaction","session_id":"SESSION","revision":8,"preview":true,"edits":[{"op":"set_track","track":"pad","pan":0.2}]}
-{"op":"merge_transaction","session_id":"SESSION","revision":8,"base":"BASE","edits":[{"op":"set_track","track":"pad","pan":0.2}]}
+{"name":"list_proposals","arguments":{"session_id":"SESSION"}}
+{"name":"resolve_proposal","arguments":{"session_id":"SESSION","revision":7,"proposal_id":"PROPOSAL_ID","accept":true}}
 ```
 
-Review the first reply before sending the second line. Replace `BASE` with `result.base`. Keep the **original revision and identical ordered edits**. A gain change on `keys` can be independent of this pan change on `pad`. If a dependency changes or the engine cannot establish independence, `conflict` leaves the batch unapplied. Read again and preview afresh. A successful commit consumes the base.
+Check `stale`, `can_accept` and `can_reject` separately in `result.proposals`. The reviewer needs `review` and scope for the edits. Acceptance rechecks the author's `propose` permission and scope, the project, revision, source, preview and diff. The engine can verify an offline author by `actor_id`. Revoking access can block acceptance even when `stale` is false.
 
-## 6. Check history before undoing
+Acceptance commits one transaction credited to B. Rejection (`accept: false`) removes a proposal without a project undo step. A saved proposal can remain visible after restart, but acceptance requires a current proposal from the live session. If stale, reject it where allowed, read the latest project and submit again.
 
-Run `{"op":"list_changes","session_id":"SESSION"}`. In `result.changes`, find the `transaction_id`, `actor` and `revision`. Inspect `parameters`, `dependencies`, `blocked_by` and `can_undo`. For example, a later keys gain change can leave the earlier pad pan change reversible. Another edit to the same pan blocks it.
+## 5. Merge A's independent change
 
-On the desktop, open **Selective undo** and choose **Undo this change** for an eligible gain or pan change. The desktop sends `{"op":"undo_change","revision":10,"transaction_id":"TRANSACTION_ID","actor":"ACTOR_ID"}` with the **current** revision and both identifiers from the chosen row. Omitting `actor` defaults to the caller. Selective undo records a new edit and preserves independent work. If unavailable, review the current mix before making a correction. Global undo can reverse someone else’s latest edit. `can_undo` reflects the current caller. Participants can undo only their own eligible changes within their current write scope.
+In A, replace `BASE` with the preview's `result.base`. Keep the **original revision** and **identical ordered edits**, even though accepting B's proposal advanced the revision.
 
-On a persistent CLI or MCP bridge, `unbind_session` with the chosen `session_id` releases just that connection. To return, bind again and request any required track grants. Other projects remain connected.
-
-## 7. Find, reopen or close a session
-
-For management calls, use `velto manage` or send one JSON line on stdin to the matching `velto-engine.exe --manage`. It returns one line on stdout with `ok` and `result` on success, or `ok: false`, `code` and `error` on failure. For example, to list sessions directly from PowerShell, run the following command.
-
-```powershell
-'{"op":"list_sessions"}' | .\target\use\velto-engine.exe --manage
+```json
+{"name":"merge_transaction","arguments":{"session_id":"SESSION","revision":7,"base":"BASE","edits":[{"op":"set_track","track":"keys","gain":-8}]}}
 ```
 
-| Management request | When to use it |
-| --- | --- |
-| `{"op":"list_sessions"}` | Find the current IDs and paths, including after a timeout. |
-| `{"op":"open_session","project":"C:\\Music\\Mix.velto","desktop":false,"media_dirs":[]}` | Open another project or reuse the same resolved file. The result is one session row. Set `desktop` to `true` to show its window. |
-| `{"op":"show_session","session_id":"SESSION"}` | Open or focus the desktop for an existing session without joining as a participant. |
-| `{"op":"close_session","session_id":"SESSION"}` | Request shutdown for everyone. Save drafts, finish active work, close the desktop and disconnect participants first. A busy session refuses to close. |
+Read back the track. If only the pan changed since preview, expect −8 dB gain with pan still at 0.2. A plain `transaction` requires the current revision.
 
-`open_session` requires an absolute project path and a `desktop` Boolean. Optional `create` defaults to `false`. Use `true` to create a missing `.velto` file in an existing directory. Optional `settings` takes an absolute `.json` path. `media_dirs` defaults to `[]`. Supply only absolute directories the user has approved. A different media directory list or an explicitly different settings file prevents reuse. Use `show_session` to return to an existing session with its current settings.
+The merge `base` belongs to one actor, session and open project. Successful commit consumes it. For supported edits, the engine can distinguish individual parameters, clips, notes and curve objects by stable identity. Shared sources, linked objects, routing or timing can still connect changes. An unsupported or ambiguous batch may require its original revision. If the `base` expires or any dependency conflicts, `conflict` leaves the whole batch unapplied. Read again and make a fresh preview.
 
-If a connection drops, check `list_sessions` and bind again. The new `actor_id` starts read-only even with the same display name. Verify the project and history before retrying a write whose outcome is unknown. Have the desktop user confirm the new ID and restore only the access still needed.
+## 6. Undo B's change without losing A's work
 
-When finished, end the CLI input or stop the MCP bridge to release its connections. From a separate terminal, replace `SESSION` below and request closure. If you get `busy`, check `desktop`, `participants` and `active` in the session list. There is no force-close option.
+In B, call `list_changes`. Find the pan transaction in `result.changes` by `actor` (B's stable `actor_id`), `objects` and `parameters`. Check `dependencies` for earlier related transactions and `blocked_by` for later ones. Use `can_undo` and `blocked_reason` for this caller. An empty `blocked_by` alone does not establish permission.
 
-```powershell
-'{"session_id":"SESSION"}' | .\target\use\velto.exe manage close_session -
+If eligible, use the row's `transaction_id` and the **current** `result.revision` from the list in place of `9`. Omit `actor` to target your own work.
+
+```json
+{"name":"undo_change","arguments":{"session_id":"SESSION","revision":9,"transaction_id":"PAN_TRANSACTION_ID"}}
 ```
+
+Check that the pan returned to its previous value and the gain stayed at −8 dB. Selective undo adds a new edit. On the desktop, **Selective undo → Undo this change** targets the selected row. To target another author through the API, include that row's `actor`. This also requires `manage`. The engine rechecks `undo`, `edit`, current scope and any permissions needed to restore the affected objects.
+
+Recent history can include notes, clip placements and curve points as well as mix parameters. The engine can refuse to undo the whole transaction if someone changed the pan again, an object is ambiguous or undoing would leave an invalid project. Restoring plug-in or media declarations requires the verified desktop and corresponding permissions. Older entries can expire and an external save can break the history. Review the latest project before making a correction. Global undo can reverse someone else's latest edit.
+
+## 7. Save, reconnect and close
+
+- **Text projects.** Successful edits write directly to the open `.velto` file. Save any uncommitted Source draft separately.
+- **[Project packages](project-packages.md).** Edits update the working copy. On the authorized desktop choose **File → Save current package** and confirm before sharing or closing. Closing the window does not write back the package. Unsaved changes block session closure.
+- **Reconnect.** Use `unbind_session` with `session_id` to release one bridge connection. Other projects stay bound. After a disconnect, find the current session with `list_sessions` and verify the path. Bind with the saved credential and use the new `client_id`. Grants are local to the project path and identity. A temporary project ID cannot carry them across restarts. Check the project and history before retrying a write with an unknown outcome.
+- **Close for everyone.** Finish active work, close the desktop, release the clients and call `close_session` with `session_id`. On `busy` check `desktop`, `participants` and `active` in the session list. There is no force-close option.
+
+## Other ways to connect
+
+**CLI.** Use `velto manage list_sessions` to inspect `result.sessions`. Each row includes `session_id`, `project`, `port`, `pid`, `build` and `desktop`. For a persistent client run `velto session --manager` and send one JSON object per line. Use the tool name as `op` and put the arguments beside it. For example, after binding, send `{"op":"list_participants","session_id":"SESSION"}`.
+
+**Local Manager.** Use `velto manage open_session` or send one JSON line to the matching `velto-engine.exe --manage`. An existing project needs an absolute `project` and a Boolean `desktop`. Optional `create` defaults to `false`. Local settings and approved media directories use absolute paths in `settings` and `media_dirs`. A different media directory list or explicitly different settings file prevents reuse. Use `show_session` to return to the running window.
+
+**Direct WebSocket.** Connect to `ws://127.0.0.1:PORT/v1` using the verified session row. Before sending a credential, send `{"op":"describe"}` on that same socket and match both `result.session_id` and `result.project` to the row. Stop on mismatch. The managed CLI and MCP bridge perform this check for credential binds. Send `bind_session` with the session ID. Subsequent direct engine requests omit the routing field `session_id`.
