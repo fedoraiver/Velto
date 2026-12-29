@@ -555,7 +555,7 @@ impl Canvas {
                             let latest = clip.media.as_ref().map_or(
                                 project.beats() - clip.length,
                                 |region| {
-                                    let elapsed = crate::media::output_seconds(region);
+                                    let elapsed = region.output_seconds();
                                     project.beat_at_seconds(
                                         (project.seconds_at(project.beats()) - elapsed).max(0.),
                                     )
@@ -904,7 +904,7 @@ fn draw_tracks(
                     || clip.id.clone(),
                     |m| {
                         let direction = if m.edits.reverse { "← " } else { "" };
-                        let duration = crate::media::output_seconds(m);
+                        let duration = m.output_seconds();
                         format!(
                             "{direction}{} · {} s · {:.1} dB",
                             m.source,
@@ -927,7 +927,7 @@ fn draw_tracks(
                 }
                 waveforms.draw(t, &p, inner, clip, color, zh);
                 let start = project.seconds_at(clip.start);
-                let end = start + crate::media::output_seconds(region);
+                let end = start + region.output_seconds();
                 let x = |time: f64| t.x(project.beat_at_seconds(time.clamp(start, end)));
                 let e = &region.edits;
                 for (edge, seconds, at) in [

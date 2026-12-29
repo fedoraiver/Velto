@@ -2,23 +2,8 @@
 use serde_json::{Value, json};
 use velto_protocol::{
     BeatRange, Clip, Project, Track,
-    media::{ClipParameter, EnvelopePoint, FadeShape, Region, Source},
+    media::{EnvelopePoint, FadeShape, Region, Source},
 };
-
-fn parameter(region: &Region, key: &str) -> Option<Value> {
-    ClipParameter::ALL
-        .into_iter()
-        .find(|p| p.key() == key)
-        .map(|p| p.value(region))
-}
-
-// Protocol versions before stretch support only native speed.
-pub(crate) fn output_seconds(region: &Region) -> f64 {
-    region.duration_seconds
-        * parameter(region, "stretch_ratio")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(1.)
-}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Target<'a> {
@@ -72,11 +57,6 @@ impl<'a> Target<'a> {
 
     fn edit(self, action: &str) -> Value {
         json!({"op":"edit_clip","track":self.track.id,"clip":self.clip.uid,"action":action})
-    }
-
-    // Discover optional controls from the linked protocol, including older schemas.
-    pub fn parameter(self, key: &str) -> Option<Value> {
-        parameter(self.region, key)
     }
 }
 

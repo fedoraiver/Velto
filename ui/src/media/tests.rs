@@ -270,18 +270,12 @@ fn trimmed_warp_keeps_internal_edge_ids_and_hides_outside_points_on_both_clocks(
         {"id":"right","seconds":4.,"source_seconds":2.},
         {"id":"after","seconds":5.,"source_seconds":2.5}
     ]);
-    let visible = super::inspector::visible_anchors(&points, 4., 2.).collect::<Vec<_>>();
-    assert_eq!(visible, vec![("warp_edge3", 3., 1.5)]);
     let region: Region = serde_json::from_value(json!({"source":"voice","offset_seconds":1.,
-        "duration_seconds":2.,"stretch_ratio":2.}))
+        "duration_seconds":2.,"stretch_ratio":2.,"warp":points}))
     .unwrap();
-    let has_stretch = velto_protocol::media::ClipParameter::ALL
-        .into_iter()
-        .any(|p| p.key() == "stretch_ratio");
-    assert_eq!(
-        super::output_seconds(&region),
-        if has_stretch { 4. } else { 2. }
-    );
+    assert_eq!(region.output_seconds(), 4.);
+    let visible = super::inspector::visible_anchors(&region).collect::<Vec<_>>();
+    assert_eq!(visible, [&region.edits.warp[2]]);
 }
 
 #[test]

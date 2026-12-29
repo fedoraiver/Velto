@@ -5,7 +5,7 @@ mod inspector;
 mod preparation;
 #[cfg(test)]
 pub(crate) mod tests;
-pub(crate) use edit::{Editor, Target, output_seconds};
+pub(crate) use edit::{Editor, Target};
 pub(crate) use preparation::Preparation;
 
 use crate::tr;

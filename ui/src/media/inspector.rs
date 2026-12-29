@@ -1,11 +1,11 @@
 //! Edit a local draft, then send one command. A batch must pass engine preview first.
-use super::edit::{Change, Editor, Preview, Target, output_seconds};
+use super::edit::{Change, Editor, Preview, Target};
 use crate::{theme::Theme, tr};
 use egui::*;
 use serde_json::Value;
 use velto_protocol::{
     Document, Project,
-    media::{EnvelopePoint, FadeShape},
+    media::{EnvelopePoint, FadeShape, Region, WarpPoint},
     parameters::Curve,
 };
 
@@ -70,7 +70,7 @@ impl Editor {
                     first.clip.start,
                     first.span().end,
                     text("Beats"),
-                    output_seconds(r),
+                    r.output_seconds(),
                     r.edits.gain_db
                 ),
             );
@@ -279,14 +279,10 @@ impl Change {
                     choice(Trim(first.span()));
                     choice(Split(clip.start + clip.length * 0.5));
                 }
-                if let Some(n) = first.parameter("pitch_semitones").and_then(|v| v.as_f64()) {
-                    choice(Pitch(n));
-                }
-                if let Some(n) = first.parameter("stretch_ratio").and_then(|v| v.as_f64()) {
-                    choice(Stretch(n));
-                }
-                if single && let Some(points) = first.parameter("warp") {
-                    choice(new_anchor(first, &points));
+                choice(Pitch(e.pitch_semitones));
+                choice(Stretch(e.stretch_ratio));
+                if single {
+                    choice(new_anchor(r));
                 }
             });
     }
@@ -342,7 +338,7 @@ impl Change {
                     let delta = target.clip.start - first.clip.start;
                     min = min.max(-delta);
                     max = max.min(
-                        p.beat_at_seconds((last - output_seconds(target.region)).max(0.)) - delta,
+                        p.beat_at_seconds((last - target.region.output_seconds()).max(0.)) - delta,
                     );
                 }
                 number(ui, start, min, max, "Start (beats)");
@@ -401,10 +397,7 @@ impl Change {
                     .iter()
                     .map(|t| {
                         let remaining = p.seconds_at(p.beats()) - p.seconds_at(t.clip.start);
-                        let ratio = t
-                            .parameter("stretch_ratio")
-                            .and_then(|v| v.as_f64())
-                            .unwrap_or(1.);
+                        let ratio = t.region.edits.stretch_ratio;
                         let source = t
                             .source(p)
                             .and_then(|s| s.duration_seconds)
@@ -458,7 +451,7 @@ impl Change {
             Envelope(points) => envelope(
                 ui,
                 points,
-                output_seconds(first.region),
+                first.region.output_seconds(),
                 first.region.edits.gain_db,
                 zh,
                 speed,
@@ -503,11 +496,8 @@ impl Change {
             ),
             Slip(n) => format!("{:.4} → {n:.4} s", r.offset_seconds),
             Duration(n) => format!("{:.4} → {n:.4} s", r.duration_seconds),
-            Pitch(n) => format!(
-                "{} → {n}",
-                t.parameter("pitch_semitones").unwrap_or_default()
-            ),
-            Stretch(n) => format!("{} → {n}", t.parameter("stretch_ratio").unwrap_or_default()),
+            Pitch(n) => format!("{} → {n}", e.pitch_semitones),
+            Stretch(n) => format!("{} → {n}", e.stretch_ratio),
             _ => r.source.clone(),
         }
     }
@@ -617,46 +607,29 @@ fn envelope(
     });
 }
 
-pub(super) fn visible_anchors(
-    points: &Value,
-    output: f64,
-    source: f64,
-) -> impl Iterator<Item = (&str, f64, f64)> {
+pub(super) fn visible_anchors(region: &Region) -> impl Iterator<Item = &WarpPoint> {
     let inside = |n, limit| {
         n > 0.
             && n < limit
             && !velto_protocol::BeatRange::same_beat(n, 0.)
             && !velto_protocol::BeatRange::same_beat(n, limit)
     };
-    points
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(move |point| {
-            let seconds = point["seconds"].as_f64()?;
-            let distance = point["source_seconds"].as_f64()?;
-            (inside(seconds, output) && inside(distance, source)).then_some((
-                point["id"].as_str()?,
-                seconds,
-                distance,
-            ))
-        })
+    let output = region.output_seconds();
+    region.edits.warp.iter().filter(move |point| {
+        inside(point.seconds, output) && inside(point.source_seconds, region.duration_seconds)
+    })
 }
 
-fn new_anchor(t: Target<'_>, points: &Value) -> Change {
-    let id = new_id("w", |id| {
-        points
-            .as_array()
-            .is_some_and(|items| items.iter().any(|p| p["id"] == id))
-    });
+fn new_anchor(region: &Region) -> Change {
+    let id = new_id("w", |id| region.edits.warp.iter().any(|p| p.id == id));
     // Split the longest visible segment without changing its slope. Hidden IDs stay reserved.
-    let output = output_seconds(t.region);
-    let source = t.region.duration_seconds;
+    let output = region.output_seconds();
+    let source = region.duration_seconds;
     let mut start = (0., 0.);
     let mut gap = 0.;
     let mut middle = (0., 0.);
-    for end in visible_anchors(points, output, source)
-        .map(|(_, x, y)| (x, y))
+    for end in visible_anchors(region)
+        .map(|p| (p.seconds, p.source_seconds))
         .chain([(output, source)])
     {
         if end.0 - start.0 > gap {
@@ -676,9 +649,6 @@ fn new_anchor(t: Target<'_>, points: &Value) -> Change {
 }
 
 fn warp(ui: &mut Ui, change: &mut Change, t: Target<'_>, p: &Project, zh: bool, speed: f64) {
-    let Some(points) = t.parameter("warp") else {
-        return;
-    };
     let Change::Warp { id, .. } = change else {
         return;
     };
@@ -687,17 +657,18 @@ fn warp(ui: &mut Ui, change: &mut Change, t: Target<'_>, p: &Project, zh: bool, 
         .selected_text(&selected)
         .show_ui(ui, |ui| {
             if ui.selectable_label(false, tr(zh, "New anchor")).clicked() {
-                *change = new_anchor(t, &points);
+                *change = new_anchor(t.region);
             }
-            for (id, seconds, source_seconds) in
-                visible_anchors(&points, output_seconds(t.region), t.region.duration_seconds)
-            {
-                if ui.selectable_label(selected == id, id).clicked() {
+            for point in visible_anchors(t.region) {
+                if ui
+                    .selectable_label(selected == point.id, &point.id)
+                    .clicked()
+                {
                     *change = Change::Warp {
                         action: "update",
-                        id: id.into(),
-                        seconds,
-                        source_seconds,
+                        id: point.id.clone(),
+                        seconds: point.seconds,
+                        source_seconds: point.source_seconds,
                         beat: None,
                         source_frame: None,
                     };
@@ -745,7 +716,7 @@ fn warp(ui: &mut Ui, change: &mut Change, t: Target<'_>, p: &Project, zh: bool, 
             local_time(
                 ui,
                 seconds,
-                output_seconds(t.region),
+                t.region.output_seconds(),
                 speed,
                 tr(zh, "Local time (s)"),
             );
