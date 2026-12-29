@@ -185,6 +185,9 @@ impl Editor {
             Section::Cursors => self.cursors.draw(ui, &mut appearance.cursor, v.text, zh),
             Section::States => {
                 inherit_hint(ui, zh);
+                ui.weak(t(
+                    "Hover follows the accent color. Pressed defaults to a darker shade of Hover.",
+                ));
                 let parent = *v;
                 for (key, value, state) in [
                     ("Hover", &mut v.semantic.hover, State::Hover),

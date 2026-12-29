@@ -1,5 +1,5 @@
 //! Painted controls keep egui in charge of hit testing, focus and activation.
-use crate::theme::{Component, State, TextRole, Theme};
+use crate::theme::{Component, State, TextRole, Theme, pointer_state};
 use egui::*;
 
 #[derive(Clone, Copy)]
@@ -61,6 +61,54 @@ impl Icon {
             }
         }
     }
+}
+
+pub(super) fn close(ui: &Ui, id: Id, rect: Rect, name: &str) -> Response {
+    // Capture drags too so a press that leaves the button cannot move the
+    // title bar underneath it. Cancel only this button's own capture.
+    let mut r = ui.interact(rect, id, Sense::click_and_drag());
+    if r.dragged() && ui.input(super::pointer_cancelled) {
+        ui.ctx().stop_dragging();
+    }
+    // A short release just outside the button can still count as an egui
+    // click. Keep keyboard and accessibility activation independent of it.
+    if r.clicked() && !ui.input(|i| i.focused) {
+        r.flags
+            .remove(egui::response::Flags::CLICKED | egui::response::Flags::FAKE_PRIMARY_CLICKED);
+    } else if r.clicked_by(PointerButton::Primary)
+        && !r
+            .interact_pointer_pos()
+            .is_some_and(|pos| r.interact_rect.contains(pos))
+    {
+        r.flags.remove(egui::response::Flags::CLICKED);
+    }
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, r.enabled(), name));
+    if r.gained_focus() {
+        r.scroll_to_me(None);
+    }
+    if ui.is_rect_visible(rect) {
+        let v = ui.visuals();
+        let (fill, ink) = match pointer_state(&r) {
+            Some(State::Pressed) => (Color32::from_rgb(165, 14, 30), Color32::WHITE),
+            Some(State::Hover) => (Color32::from_rgb(209, 25, 43), Color32::WHITE),
+            _ => (Color32::TRANSPARENT, v.text_color()),
+        };
+        let focus = if r.enabled() && r.has_focus() {
+            v.text_cursor.stroke
+        } else {
+            Stroke::NONE
+        };
+        let p = ui.painter_at(rect);
+        p.rect(
+            rect,
+            v.widgets.inactive.corner_radius,
+            fill,
+            focus,
+            StrokeKind::Inside,
+        );
+        Icon::Close.paint(&p, rect, ui.spacing().icon_width, ink);
+    }
+    r.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 pub struct Control<'a> {
@@ -156,6 +204,9 @@ impl<'a> Control<'a> {
 
     /// Also used inside pinned headers, with the exact same rect for input and paint.
     pub fn at(self, ui: &Ui, id: Id, rect: Rect) -> Response {
+        if matches!(self.icon, Some(Icon::Close)) {
+            return close(ui, id, rect, self.name);
+        }
         let sense = if self.draggable {
             Sense::click_and_drag()
         } else {
@@ -186,19 +237,25 @@ impl<'a> Control<'a> {
                 Component::Controls
             });
             let selected = self.selected == Some(true);
-            let fill = if r.enabled() && r.is_pointer_button_down_on() {
-                t.color(State::Pressed)
-            } else if r.hovered() {
-                t.color(State::Hover)
-            } else if selected {
+            let pointer = pointer_state(&r);
+            let fill = if selected {
                 t.color(State::Selected)
+            } else if let Some(state) = pointer {
+                t.color(state)
             } else if self.quiet {
                 Color32::TRANSPARENT
             } else {
                 style.fill
             };
-            let stroke = if r.has_focus() {
+            let stroke = if r.enabled() && r.has_focus() {
                 Stroke::new(style.stroke.width.max(1.5), t.color(State::Focus))
+            } else if let Some(state) = pointer {
+                let edge = if selected {
+                    t.color(state).lerp_to_gamma(t.accent, 0.65)
+                } else {
+                    t.accent
+                };
+                Stroke::new(style.stroke.width.max(1.), edge)
             } else if self.quiet {
                 Stroke::NONE
             } else {
@@ -210,7 +267,9 @@ impl<'a> Control<'a> {
                 let y = rect.bottom() - stroke.width - 1.5;
                 painter.hline(rect.shrink(4.).x_range(), y, (2., t.accent));
             }
-            let ink = if self.tab && !selected && !r.hovered() {
+            let ink = if pointer.is_some() || selected {
+                t.interaction_text(fill, style.text)
+            } else if self.tab {
                 t.muted
             } else {
                 style.text

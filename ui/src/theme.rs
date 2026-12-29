@@ -2,6 +2,9 @@
 //! Only the base theme sets global zoom. Panel overrides never mutate the context.
 mod canvas;
 mod editor;
+mod hover;
+#[cfg(test)]
+mod hover_tests;
 #[cfg(test)]
 mod input_tests;
 mod style;
@@ -10,6 +13,7 @@ use crate::layout::Panel;
 pub use canvas::{CanvasStyle, GridDetail, KeyStyle};
 pub use editor::Editor;
 use egui::*;
+pub(crate) use hover::pointer_state;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub use style::{State, TextRole, install_fonts};

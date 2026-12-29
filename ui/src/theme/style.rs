@@ -128,11 +128,11 @@ impl Theme {
             State::Hover => s.hover.unwrap_or_else(|| {
                 self.component(Component::Controls)
                     .fill
-                    .lerp_to_gamma(self.text, 0.12)
+                    .lerp_to_gamma(self.accent, if self.dark() { 0.34 } else { 0.22 })
             }),
             State::Pressed => s
                 .pressed
-                .unwrap_or_else(|| self.panel.lerp_to_gamma(self.accent, 0.38)),
+                .unwrap_or_else(|| self.color(State::Hover).lerp_to_gamma(Color32::BLACK, 0.18)),
             State::Selected => s
                 .selected
                 .unwrap_or_else(|| self.panel.lerp_to_gamma(self.accent, 0.22)),
@@ -144,6 +144,7 @@ impl Theme {
     }
 
     pub fn apply(&self, ctx: &Context) {
+        ctx.add_plugin(super::hover::ClearLostPointer);
         // Unbound keys must not fall through to egui's global zoom shortcuts.
         ctx.options_mut(|options| options.zoom_with_keyboard = false);
         ctx.set_zoom_factor(f32::from(self.zoom_percent) / 100.);
@@ -178,7 +179,10 @@ impl Theme {
         v.disabled_alpha = self.disabled_alpha;
         v.window_stroke = Stroke::new(self.stroke, self.line);
         v.selection.bg_fill = self.color(State::Selected);
-        v.selection.stroke = Stroke::new(self.stroke.max(1.), self.accent);
+        v.selection.stroke = Stroke::new(
+            self.stroke.max(1.),
+            self.interaction_text(v.selection.bg_fill, self.accent),
+        );
         v.hyperlink_color = self.accent;
         v.text_cursor.stroke = focus;
         v.text_cursor.blink = !self.reduced_motion;
@@ -210,7 +214,19 @@ impl Theme {
             w.corner_radius = CornerRadius::same(controls.radius);
             w.expansion = 0.;
         }
-        v.widgets.active.bg_stroke = focus;
+        for w in [
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            w.fg_stroke.color = self.interaction_text(w.bg_fill, controls.text);
+        }
+        // egui removes the frame of an idle selectable label *after* deducting
+        // its stroke from the padding. Reserve the same space in every state.
+        v.widgets.inactive.bg_stroke = Stroke::NONE;
+        let width = controls.stroke.width.round().max(1.);
+        v.widgets.hovered.bg_stroke = Stroke::new(width, self.accent);
+        v.widgets.active.bg_stroke = Stroke::new(width, focus.color);
         v.widgets.noninteractive.fg_stroke.color = self.text;
         v.widgets.noninteractive.bg_stroke = v.window_stroke;
         v.widgets.noninteractive.corner_radius = v.window_corner_radius;
