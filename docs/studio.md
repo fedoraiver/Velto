@@ -16,7 +16,7 @@ Use **View** to show a panel or focus its detached window. The default layout pu
 - **Move and resize.** Drag the window’s title bar to move it between displays. Drag a border to resize it. Once the window settles, Velto remembers its normal size and, where supported, its position. On Windows, when Velto creates a detached window or restores a saved layout, it brings any unreachable title bar into a connected display’s work area. To dock a missing panel, open **View → Manage panels** in the main window, select the panel and choose **Dock**.
 - **Save a layout.** Open **Layout**, enter a name and click **Save layout**. Choose a saved name or try **Compose**, **Mix** or **Code**. Use **Settings → General → Reset workspace** to recover the default arrangement of panels.
 
-In a narrow window, open **Menu** for the main menus. Transport keeps playback and **TAP** near the left edge. Open **More controls** (the three horizontal dots) for any controls that no longer fit, including toolbar actions. Widening the panel brings them back in your saved order.
+In a narrow window, open **Menu** for the main menus. Transport keeps playback and **TAP** near the left edge. The timecode frame fits one line of text and stays vertically centered as you resize the panel. Open **More controls** (the three horizontal dots) for any controls that no longer fit, including toolbar actions. Widening the panel brings them back in your saved order.
 
 Tap **TAP** at least twice to estimate the tempo. If the estimate is in **More controls**, the dots gain an underline. **Apply** writes the displayed tempo as one undoable edit. **Restart tapping** clears the estimate. To enter a tempo directly, click the BPM value and type, or drag the value and release.
 
@@ -101,6 +101,21 @@ Right-click the piano roll and open **Piano roll scale**, or go to **Settings �
 With **Select**, drag from empty space in Arrangement across lanes or Alt-drag from inside a clip. The rectangle selects notes that overlap the highlighted beats on those tracks. Delete and transpose affect the complete notes, including sustained notes that cross an edge. Duplication shifts them by the range width within each original clip. A change that would exceed any clip boundary fails for the entire selection. Each edit takes one undo step. The arrangement range clears on a new project revision.
 
 In the arrangement or piano roll, **Ctrl+D** duplicates the selection, **Delete** removes it and the up and down arrows transpose by semitones. The piano roll follows selected notes by ID when edits change their order. Deleted notes drop out of the selection.
+
+## Add or replace an instrument or effect
+
+Use **Settings → Plug-ins** to [discover processors](plugin-discovery.md). Expand **Browser → Plug-ins** and search by name, vendor, path or class ID. **Refresh list** reads the current catalog. If the project or list changes during placement, check the track and choose the plug-in again.
+
+- **Instrument.** Choose a source track with no media clips or incoming audio. In the Arrangement track header, click **Instrument** beside **M** and **S** and choose a plug-in, or drag an instrument from Browser onto that button. It goes before the effects. To replace an instrument, click its name or drop another instrument on it.
+- **Effect.** In Mixer, choose a plug-in under **Add effect** on the track’s channel or drop an effect there to append it. Click an effect’s name or drop another effect on it to replace it. Open the numbered menu for **Bypass** or **Remove effect…**. Removal also deletes the insert. Disconnect its sidechains and auxiliary sends in Inspector first.
+- **Double-click in Browser** to place an instrument or append an effect on the selected track. You cannot drag entries under **Unknown plug-in type**. Double-click one, choose **Place as instrument** or **Append as effect** and confirm the choice. You can also choose an unknown type from either slot menu.
+- **Check the first insert** if its type is unknown. To keep it as an effect, choose **Insert instrument before it** when adding an instrument. To manage it in Mixer, open **1?** and choose **Treat as effect**.
+
+Before confirming a replacement from Browser, a track header or Mixer, check the track and instance ID. The new instance keeps the slot and routing but starts without the old state or key map. Each placement takes one [undo step](plugin-history.md). With the factory mouse bindings, double-clicking an occupied instrument or effect button requests the editor for that instance. This gesture follows the active `plugin.open_editor` binding.
+
+**Inspector → Plug-in devices** also offers **Add plug-in** to append a device and **Replace plug-in** on each device. Use **Earlier** and **Later** to change the order. For a shared instrument, the part tracks refer to one instance. Before replacing it, select the device track, expand **Instrument parts**, choose **Clear parts** and then **Remove all parts**.
+
+Check Inspector for a missing or changed module, a startup error or a failed [host group](plugin-host.md). A missing or incompatible `velto_vst3.dll` affects VST3 hosting only. If a running group fails, Velto keeps its delay, passes dry audio through effects and silences instruments and auxiliary outputs. Use **Restart group…** when a verified checkpoint is available or **Stop group** to clear the fallback.
 
 ## Arrange media and reconnect files
 
