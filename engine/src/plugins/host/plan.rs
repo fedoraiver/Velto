@@ -22,7 +22,9 @@ impl Hosts {
             false
         });
         if self.groups.len() != old {
-            self.error = Some("Plugin sample rate changed. Request another launch.".into());
+            self.error = Some(super::HostError::Other(
+                "Plugin sample rate changed. Request another launch.".into(),
+            ));
         }
     }
 

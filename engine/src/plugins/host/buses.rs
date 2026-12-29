@@ -107,8 +107,9 @@ impl Hosts {
         self.groups.retain(|g| g.chain.wired(&buses));
         self.failed.retain(|f| f.chain.wired(&buses));
         if before != self.groups.len() + self.failed.len() {
-            self.error =
-                Some("Plugin bus connections changed. Start the affected devices again.".into());
+            self.error = Some(super::HostError::Other(
+                "Plugin bus connections changed. Start the affected devices again.".into(),
+            ));
         }
     }
 }

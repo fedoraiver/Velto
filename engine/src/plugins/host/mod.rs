@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{sync::atomic::Ordering, thread::JoinHandle};
 
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+mod bridge;
 mod buses;
 mod mapped;
 pub(crate) use mapped::{MappingTarget, WindowField, same_normalized};
@@ -84,16 +86,23 @@ mod ipc {
     }
 }
 
-const UNAVAILABLE: &str = "Install the matching Windows x64 Velto VST3 bridge beside the engine";
-fn available(format: PluginFormat) -> bool {
+#[cfg(not(all(windows, target_arch = "x86_64", not(test))))]
+const UNAVAILABLE: &str = "Native plug-in hosting requires Windows x64.";
+
+fn check_format(format: PluginFormat) -> Result<(), &'static str> {
     #[cfg(all(windows, target_arch = "x86_64", not(test)))]
     {
-        format == PluginFormat::Clap || native::path().is_ok_and(|p| p.is_file())
+        match format {
+            PluginFormat::Clap => Ok(()),
+            PluginFormat::Vst3 => bridge::path()
+                .and_then(|path| bridge::check(&path))
+                .map_err(bridge::Problem::message),
+        }
     }
     #[cfg(not(all(windows, target_arch = "x86_64", not(test))))]
     {
         let _ = format;
-        false
+        Err(UNAVAILABLE)
     }
 }
 
@@ -193,13 +202,9 @@ struct Chain {
 
 impl Chain {
     fn check_available(&self) -> Result<(), String> {
-        for d in &self.devices {
-            if !available(d.format) {
-                return Err(match d.format {
-                    PluginFormat::Vst3 => UNAVAILABLE,
-                    PluginFormat::Clap => "CLAP hosting requires Windows x64",
-                }
-                .into());
+        for format in [PluginFormat::Vst3, PluginFormat::Clap] {
+            if self.devices.iter().any(|d| d.format == format) {
+                check_format(format)?;
             }
         }
         Ok(())
@@ -293,12 +298,19 @@ struct Approval {
     decision: JoinHandle<bool>,
 }
 
+#[derive(Debug, PartialEq)]
+enum HostError {
+    ApprovalDenied,
+    Startup(String),
+    Other(String),
+}
+
 #[derive(Default)]
 pub(crate) struct Hosts {
     groups: Vec<Group>,
     failed: Vec<Fallback>,
     approval: Option<Approval>,
-    error: Option<String>,
+    error: Option<HostError>,
     missed: u64,
     offline: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
@@ -357,6 +369,25 @@ impl Hosts {
     }
 
     pub(crate) fn list(&self, revision: u64) -> Value {
+        self.list_with_formats(revision, check_format)
+    }
+
+    fn list_with_formats(
+        &self,
+        revision: u64,
+        check: impl Fn(PluginFormat) -> Result<(), &'static str>,
+    ) -> Value {
+        let vst3 = check(PluginFormat::Vst3).err();
+        let clap = check(PluginFormat::Clap).err();
+        let (error_kind, error) = match &self.error {
+            Some(HostError::ApprovalDenied) => (
+                Some("approval_denied"),
+                Some("Local plugin permission was not granted"),
+            ),
+            Some(HostError::Startup(e)) => (Some("startup_failed"), Some(e.as_str())),
+            Some(HostError::Other(e)) => (Some("host"), Some(e.as_str())),
+            None => (None, None),
+        };
         let hosts:Vec<_>=self.groups.iter().filter(|g|g.ready()).map(|g|{
             let instances:Vec<_>=g.chain.devices.iter().zip(&g.worker.infos).enumerate().map(|(index,(d,i))|json!({
                 "instance":d.instance,"format":d.format,"plugin_id":d.plugin_id(),"editor_supported":d.format == PluginFormat::Vst3 || i.clap_editor,"module_id":d.module_id,"class_id":d.class_id,"fingerprint":d.fingerprint,
@@ -384,8 +415,10 @@ impl Hosts {
                 })
             })
             .collect();
-        json!({"revision":revision,"available":!hosts.is_empty() || available(PluginFormat::Vst3) || available(PluginFormat::Clap),
-            "formats":{"vst3":available(PluginFormat::Vst3), "clap":available(PluginFormat::Clap)},"hosts":hosts,"error":self.error,"failed":failed,
+        json!({"revision":revision,"available":!hosts.is_empty() || vst3.is_none() || clap.is_none(),
+            "formats":{"vst3":vst3.is_none(), "clap":clap.is_none()},
+            "format_diagnostics":{"vst3":vst3, "clap":clap},
+            "hosts":hosts,"error":error,"error_kind":error_kind,"failed":failed,
             "retired_misses":self.missed,"busy":self.busy()})
     }
     pub(crate) fn busy(&self) -> bool {
@@ -424,13 +457,15 @@ impl Hosts {
             for failed in &mut self.failed {
                 failed.latency = 0;
             }
-            self.error = Some("Routing changed. Retired plugin latency was reset.".into());
+            self.error = Some(HostError::Other(
+                "Routing changed. Retired plugin latency was reset.".into(),
+            ));
         }
         for group in groups {
             self.groups.push(group);
             if let Err(e) = self.plan(p) {
                 self.groups.pop();
-                self.error = Some(e);
+                self.error = Some(HostError::Other(e));
             }
         }
     }
@@ -691,10 +726,11 @@ impl Hosts {
         let Some(a) = self.approval.take() else {
             return;
         };
+        if !a.decision.join().unwrap_or(false) {
+            self.error = Some(HostError::ApprovalDenied);
+            return;
+        }
         let start = || -> Result<Group, String> {
-            if !a.decision.join().unwrap_or(false) {
-                return Err("Local plugin permission was not granted".into());
-            }
             if !valid
                 || self.requested_chain(p, states, manager, &a.instance, a.isolated, a.restart)?
                     != a.chain
@@ -726,7 +762,7 @@ impl Hosts {
         };
         match start() {
             Ok(g) => self.groups.push(g),
-            Err(e) => self.error = Some(e),
+            Err(e) => self.error = Some(HostError::Startup(e)),
         }
     }
 
@@ -747,7 +783,11 @@ impl Hosts {
                     if let Some(fallback) = g.fallback() {
                         self.failed.push(fallback);
                     }
-                    self.error = Some(e);
+                    self.error = Some(if starting {
+                        HostError::Startup(e)
+                    } else {
+                        HostError::Other(e)
+                    });
                     self.missed = self
                         .missed
                         .saturating_add(g.worker.map.misses.load(Ordering::Relaxed));

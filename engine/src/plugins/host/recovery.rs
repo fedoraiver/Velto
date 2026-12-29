@@ -104,7 +104,7 @@ impl Hosts {
             if let Some(failed) = previous {
                 self.failed.push(failed);
             }
-            self.error = Some(e);
+            self.error = Some(super::HostError::Startup(e));
         }
     }
 }

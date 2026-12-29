@@ -307,7 +307,7 @@ impl Hosts {
     }
 
     pub(crate) fn retire_states(&mut self, touched: &[u64], original: &Index, error: String) {
-        self.error = Some(error);
+        self.error = Some(super::HostError::Other(error));
         self.groups.retain_mut(|g| {
             if !touched.contains(&g.generation) {
                 return true;

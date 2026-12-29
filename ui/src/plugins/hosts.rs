@@ -17,8 +17,10 @@ struct Group {
 pub(super) struct Hosts {
     available: Option<bool>,
     formats: Value,
+    diagnostics: Value,
     busy: bool,
     error: Option<String>,
+    startup_failed: bool,
     groups: HashMap<String, Group>,
     request_error: Option<String>,
 }
@@ -59,8 +61,10 @@ impl Hosts {
         }
         self.available = result["available"].as_bool();
         self.formats = result["formats"].clone();
+        self.diagnostics = result["format_diagnostics"].clone();
         self.busy = result["busy"] != false;
         self.error = result["error"].as_str().map(str::to_owned);
+        self.startup_failed = result["error_kind"] == "startup_failed";
         self.groups.clear();
         for key in ["failed", "hosts"] {
             for host in result[key].as_array().into_iter().flatten() {
@@ -104,14 +108,15 @@ impl Hosts {
                 ui.spinner();
                 ui.label(tr(zh, "Waiting for local approval or host startup"));
             });
-        } else if self.available == Some(false) {
-            ui.weak(tr(
-                zh,
-                "VST3 host unavailable. Check the Windows x64 bridge.",
-            ));
         }
         if let Some(message) = self.request_error.as_ref().or(self.error.as_ref()) {
-            ui.colored_label(ui.visuals().warn_fg_color, message);
+            if self.request_error.is_none() && self.startup_failed {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    tr(zh, "Plug-in host failed to start."),
+                );
+            }
+            ui.colored_label(ui.visuals().warn_fg_color, tr(zh, message));
         }
     }
 
@@ -124,6 +129,17 @@ impl Hosts {
         zh: bool,
     ) -> Option<Value> {
         let t = |key| tr(zh, key);
+        let format = row["format"].as_str().unwrap_or("vst3");
+        let available = self
+            .available
+            .map(|any| self.formats[format].as_bool().unwrap_or(any));
+        let diagnostic = self.diagnostics[format].as_str().unwrap_or_else(|| {
+            if format == "vst3" {
+                "VST3 host unavailable. Check the Windows x64 bridge."
+            } else {
+                "Native plug-in hosting requires Windows x64."
+            }
+        });
         if let Some(&Group {
             generation,
             failure,
@@ -138,7 +154,10 @@ impl Hosts {
                     if let Some(label) = failure {
                         ui.colored_label(ui.visuals().warn_fg_color, t(label));
                         if restartable {
-                            if ui.add_enabled(!self.busy && self.available == Some(true), Button::new(t("Restart group…")).small()).clicked() {
+                            if available == Some(false) {
+                                ui.colored_label(ui.visuals().warn_fg_color, t(diagnostic));
+                            }
+                            if ui.add_enabled(!self.busy && available == Some(true), Button::new(t("Restart group…")).small()).clicked() {
                                 self.busy = true;
                                 return Some(json!({"op":"control_plugin_host","action":"restart",
                                     "revision":revision,"instance":instance,"generation":generation}));
@@ -173,10 +192,16 @@ impl Hosts {
             return None;
         }
         let mut request = None;
-        let format = row["format"].as_str().unwrap_or("vst3");
-        let available = self.formats[format].as_bool().or(self.available);
-        if self.available == Some(true) && available == Some(false) && format == "vst3" {
-            ui.weak(t("VST3 host unavailable. Check the Windows x64 bridge."));
+        if available == Some(false) {
+            ui.colored_label(ui.visuals().warn_fg_color, t(diagnostic));
+        } else if available == Some(true) && !self.busy && row["bypassed"] == true {
+            ui.weak(t("Turn off bypass to start this plug-in."));
+        } else if available == Some(true)
+            && !self.busy
+            && self.error.is_none()
+            && self.request_error.is_none()
+        {
+            ui.weak(t("Starting this plug-in requires local approval."));
         }
         let enabled = available == Some(true) && !self.busy && row["bypassed"] == false;
         ui.push_id(("start", revision), |ui| {
@@ -187,7 +212,7 @@ impl Hosts {
                 ] {
                     if ui.add_enabled(enabled, Button::new(t(label)).small())
                         .on_hover_text(t(hint))
-                        .on_disabled_hover_text(t("Enable the device and wait for an available host."))
+                        .on_disabled_hover_text(t(if available == Some(false) { diagnostic } else { "Enable the device and wait for an available host." }))
                         .clicked()
                     {
                         self.busy = true;

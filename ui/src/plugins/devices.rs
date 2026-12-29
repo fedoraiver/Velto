@@ -306,14 +306,17 @@ impl Manager {
                 let fingerprint = row["fingerprint"].as_str().unwrap_or("-");
                 ui.strong(format!("{}. {name} · {}", i + 1, row["format"].as_str().unwrap_or_default().to_ascii_uppercase()))
                     .on_hover_text(format!("{id}\n{cid}\n{fingerprint}"));
+                // A pinned discovery match says nothing about why a host has
+                // not started. Show its current preflight or approval status below.
                 let label = match row["status"].as_str() {
-                    _ if row["bound"] == true => "Bound offline",
-                    Some("missing") => "Missing processor",
-                    Some("unauthorized") => "Not authorized",
-                    Some("fingerprint_mismatch") => "Module changed",
-                    _ => "Offline placeholder",
+                    _ if row["bound"] == true => Some("Bound offline"),
+                    Some("missing") => Some("Missing processor"),
+                    Some("unauthorized") if row["fingerprint"].is_string() => None,
+                    Some("unauthorized") => Some("Not authorized"),
+                    Some("fingerprint_mismatch") => Some("Module changed"),
+                    _ => Some("Offline placeholder"),
                 };
-                if !state.hosts.contains(id) {
+                if !state.hosts.contains(id) && let Some(label) = label {
                     ui.weak(t(label));
                 }
                 if let Some(cmd) = state.hosts.buttons(ui, row, id, rev, zh) {
@@ -884,6 +887,73 @@ mod tests {
         reply["result"]["revision"] = 41.into();
         manager.receive("list_plugin_hosts", &reply);
         assert!(find(&ctx, &mut manager, "Stop group · #9").is_none());
+    }
+
+    #[test]
+    fn inspector_refreshes_bridge_diagnostics_without_starting_or_blocking_clap() {
+        let ctx = Context::default();
+        let mut manager = placed(&ctx);
+        let mut reply = status();
+        let reason = "Missing velto_vst3.dll. Install the matching VST3 bridge beside the engine.";
+        reply["result"]["formats"] = json!({"vst3":false,"clap":true});
+        reply["result"]["format_diagnostics"] = json!({"vst3":reason,"clap":null});
+        manager.devices.page["devices"][0]["format"] = json!("vst3");
+        manager.receive("list_plugin_hosts", &reply);
+        assert!(find(&ctx, &mut manager, reason).is_some());
+        assert!(find(&ctx, &mut manager, "Not authorized").is_none());
+        assert_eq!(click_label(&ctx, &mut manager, "Start isolated…"), None);
+        manager.devices.refresh = Some(Instant::now());
+        assert!(frame(&ctx, &mut manager, vec![]).1.is_none());
+        assert_eq!(
+            manager.take_status_request(&[json!({"name":"list_plugin_hosts"})]),
+            Some(json!({"op":"list_plugin_hosts"}))
+        );
+        reply["result"]["formats"]["vst3"] = json!(true);
+        reply["result"]["format_diagnostics"]["vst3"] = Value::Null;
+        manager.receive("list_plugin_hosts", &reply);
+        assert!(find(&ctx, &mut manager, reason).is_none());
+        assert!(
+            find(
+                &ctx,
+                &mut manager,
+                "Starting this plug-in requires local approval."
+            )
+            .is_some()
+        );
+        assert_eq!(
+            click_label(&ctx, &mut manager, "Start isolated…").unwrap()["action"],
+            "start"
+        );
+
+        manager.devices.page["devices"][0]["format"] = json!("clap");
+        reply["result"]["formats"]["vst3"] = json!(false);
+        reply["result"]["format_diagnostics"]["vst3"] = json!(reason);
+        manager.receive("list_plugin_hosts", &reply);
+        assert!(find(&ctx, &mut manager, reason).is_none());
+        assert_eq!(
+            click_label(&ctx, &mut manager, "Start isolated…").unwrap()["isolated"],
+            true
+        );
+    }
+
+    #[test]
+    fn inspector_distinguishes_refused_approval_from_a_failed_start() {
+        let ctx = Context::default();
+        let mut manager = placed(&ctx);
+        let mut reply = status();
+        let refusal = "Local plugin permission was not granted";
+        let failure = "Plug-in host failed to start.";
+        reply["result"]["error"] = json!(refusal);
+        reply["result"]["error_kind"] = json!("approval_denied");
+        manager.receive("list_plugin_hosts", &reply);
+        assert!(find(&ctx, &mut manager, refusal).is_some());
+        assert!(find(&ctx, &mut manager, failure).is_none());
+        reply["result"]["error"] = json!("Handshake timed out");
+        reply["result"]["error_kind"] = json!("startup_failed");
+        manager.receive("list_plugin_hosts", &reply);
+        assert!(find(&ctx, &mut manager, refusal).is_none());
+        assert!(find(&ctx, &mut manager, failure).is_some());
+        assert!(find(&ctx, &mut manager, "Handshake timed out").is_some());
     }
 
     #[test]

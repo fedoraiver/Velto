@@ -1,23 +1,14 @@
 //! Worker-only bindings. No SDK object crosses the pipe. The processing
 //! thread borrows handles until it joins, then the owner detaches the views.
-use super::{Bindings, Device, Info, Key, Param, shared::Block};
+use super::{Bindings, Device, Info, Key, Param, bridge, shared::Block};
 use crate::plugin_state::Snapshot;
 use std::{
     ffi::{CString, c_char, c_void},
     os::windows::ffi::OsStrExt,
-    path::{Path, PathBuf},
+    path::Path,
     ptr::null_mut,
 };
 use windows_sys::Win32::System::LibraryLoader::*;
-
-// Independent of the private engine-worker protocol. Matches native/bridge.h.
-const BRIDGE_VERSION: u32 = 6;
-
-pub(super) fn path() -> Result<PathBuf, String> {
-    Ok(std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .with_file_name("velto_vst3.dll"))
-}
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -133,7 +124,12 @@ pub(super) struct Bridge(&'static Api, Option<(Version, Stage)>, Option<ReadRang
 
 impl Bridge {
     pub(super) fn load() -> Result<Self, String> {
-        let path: Vec<_> = path()?.as_os_str().encode_wide().chain([0]).collect();
+        let path: Vec<_> = bridge::path()
+            .map_err(bridge::Problem::message)?
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect();
         // SAFETY: resolve only the packaged, trusted bridge in this worker.
         // Its module stays mapped until this single-purpose process exits.
         unsafe {
@@ -143,20 +139,26 @@ impl Bridge {
                 LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
             );
             if dll.is_null() {
-                return Err("Cannot load the Velto VST3 bridge".into());
+                return Err(format!(
+                    "Cannot load velto_vst3.dll or its dependencies (Windows error {}).",
+                    std::io::Error::last_os_error()
+                        .raw_os_error()
+                        .unwrap_or_default()
+                ));
             }
             let symbol =
                 GetProcAddress(dll, c"velto_vst3_api".as_ptr().cast()).ok_or("Missing VST3 ABI")?;
             let get: unsafe extern "C" fn() -> *const Api = std::mem::transmute(symbol);
             let ptr = get();
             if ptr.is_null()
-                || (*ptr).version != BRIDGE_VERSION
+                || (*ptr).version != bridge::ABI
                 || (*ptr).size as usize != size_of::<Api>()
                 || (*ptr).block_size as usize != size_of::<Block>()
                 || (*ptr).status_size as usize != size_of::<Status>()
             {
                 return Err(format!(
-                    "Incompatible VST3 bridge. Expected ABI {BRIDGE_VERSION} and a {}-byte block. Install the matching velto_vst3.dll.",
+                    "Incompatible VST3 bridge. Expected ABI {} and a {}-byte block. Install the matching velto_vst3.dll.",
+                    bridge::ABI,
                     size_of::<Block>()
                 ));
             }

@@ -3,6 +3,53 @@ use velto_protocol::plugins::{PluginClass, PluginModule, PluginSource};
 
 const CID: &str = "0123456789ABCDEF0123456789ABCDEF";
 
+#[test]
+fn bridge_status_refreshes_without_loading_or_affecting_clap() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("synthetic-pe.bin");
+    let hosts = Hosts::default();
+    let list = || {
+        hosts.list_with_formats(42, |format| match format {
+            PluginFormat::Clap => Ok(()),
+            PluginFormat::Vst3 => bridge::check(&file).map_err(bridge::Problem::message),
+        })
+    };
+    assert_eq!(
+        bridge::path().unwrap(),
+        std::env::current_exe()
+            .unwrap()
+            .with_file_name("velto_vst3.dll")
+    );
+    let unavailable = |problem: bridge::Problem| {
+        let status = list();
+        assert_eq!(status["available"], true);
+        assert_eq!(status["formats"], json!({"clap":true,"vst3":false}));
+        assert_eq!(status["format_diagnostics"]["vst3"], problem.message());
+        assert!(status["format_diagnostics"]["clap"].is_null());
+        assert!(status["error"].is_null() && status["error_kind"].is_null());
+        assert_eq!(status["busy"], false);
+        assert_eq!(status["hosts"], json!([]));
+    };
+    unavailable(bridge::Problem::Missing);
+    std::fs::write(&file, b"truncated").unwrap();
+    unavailable(bridge::Problem::Invalid);
+    let mut bytes = bridge::tests::fixture();
+    bytes[0x84] = 0x4c;
+    std::fs::write(&file, &bytes).unwrap();
+    unavailable(bridge::Problem::Architecture);
+    bytes[0x84] = 0x64;
+    bytes[0x48f] = b'5';
+    std::fs::write(&file, &bytes).unwrap();
+    unavailable(bridge::Problem::Incompatible);
+    std::fs::write(&file, bridge::tests::fixture()).unwrap();
+    let status = list();
+    assert_eq!(status["formats"], json!({"clap":true,"vst3":true}));
+    assert!(status["format_diagnostics"]["vst3"].is_null());
+    assert_eq!(status["revision"], 42);
+    std::fs::remove_file(&file).unwrap();
+    unavailable(bridge::Problem::Missing);
+}
+
 fn automated() -> Project {
     crate::format::parse(&format!(
         "velto 1
@@ -204,6 +251,16 @@ fn denied_or_outdated_prompt_never_creates_a_worker() {
             Store::beside(&dir.path().join("silent.velto")),
         );
         assert!(!hosts.busy() && hosts.groups.is_empty() && hosts.error.is_some());
+        let status = hosts.list(5);
+        assert_eq!(
+            status["error_kind"],
+            if approved {
+                "startup_failed"
+            } else {
+                "approval_denied"
+            }
+        );
+        assert!(status["error"].is_string());
     }
 }
 
