@@ -12,4 +12,4 @@ Windows 冷启动时，`--manage` 只用 0.14 秒就返回 JSON。其他请求�
 
 ## 回归与边界
 
-在此构建没有活动管理器时运行 `python -B tools/managed_session_tests.py -v`。首次捕获列表必须在 15 秒内完成，早于 30 秒空闲退出。分别计时首行和 EOF。只测已有管理器无法发现此缺陷。
+在当前 Windows 用户没有活动 Velto 管理器时运行 `python -B tools/managed_session_tests.py -v`。管道名包含用户 SID，其他构建也可能已占用它。自动回归将整次 `list_sessions` 调用限于 15 秒，短于 30 秒空闲超时。另用 Windows 冷启动探针计时，修正后约 0.19 秒即可读到 JSON 行和 EOF。此前近 46 秒的等待包含其他请求延长管理器存活的时间。两组耗时均为单次记录。只测已有管理器无法发现此缺陷。

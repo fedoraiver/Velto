@@ -12,4 +12,4 @@ Before spawning descendants, `isolate_standard_pipes` in `engine/src/manager.rs`
 
 ## Regression and limits
 
-Run `python -B tools/managed_session_tests.py -v` with no active manager from this build. The first captured list must finish in 15 seconds, before the 30-second idle exit. Measure the first line and EOF separately. A warm manager alone misses this defect.
+Run `python -B tools/managed_session_tests.py -v` with no active Velto manager for the current Windows user. The pipe name includes the user SID, so another build can already own it. The automated check gives the whole `list_sessions` call 15 seconds, less than the 30-second idle timeout. In a separate cold-start probe on Windows, the JSON line and EOF were both available after 0.19 s with the fix. The earlier 46 s included other requests that kept the manager alive. These timings describe single runs. A warm manager alone misses the defect.
