@@ -262,6 +262,7 @@ impl Session {
                         "A recording is active here or the session already has eight takes.".into(),
                     ));
                 }
+                self.realtime.acquire()?;
                 self.recordings.next += 1;
                 take.id = self.recordings.next;
                 let status = take.status(self.project()?, now);

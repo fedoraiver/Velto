@@ -48,6 +48,12 @@ impl Session {
         if self.capture.is_some() && settings != self.state.devices.settings {
             self.check_input_access()?;
         }
+        if settings != self.state.devices.settings && self.recording_active() {
+            return Err((
+                "busy",
+                "Finish recording before changing audio devices.".into(),
+            ));
+        }
         // Resetting to the system defaults must also work on a disconnected host.
         if settings != AudioSettings::default() {
             let list = self.provider.list().map_err(|e| ("audio", e))?;
@@ -69,11 +75,19 @@ impl Session {
         self.settings
             .configure_audio(settings)
             .map_err(|e| ("settings", e))?;
-        self.apply_audio_settings();
+        self.replace_audio_settings();
         Ok(json!({"settings":self.state.devices.settings}))
     }
 
     pub(super) fn apply_audio_settings(&mut self) {
+        // A different engine may share the settings file. A watcher update
+        // cannot revoke a live stream or move a recording to another device.
+        if !self.realtime_active() {
+            self.replace_audio_settings();
+        }
+    }
+
+    fn replace_audio_settings(&mut self) {
         let current = &self.state.devices.settings;
         if self
             .settings
@@ -224,6 +238,7 @@ impl Session {
 
     fn arm(&mut self, track: &str, monitor: bool) -> Outcome<()> {
         if self.capture.is_none() {
+            self.realtime.acquire()?;
             self.capture = Some(
                 self.provider
                     .input(&self.state.devices.settings)

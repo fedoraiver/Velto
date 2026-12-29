@@ -1,0 +1,286 @@
+//! Device ownership lives on the control thread. Only an explicit reservation
+//! or an admitted live operation can acquire it. Reading status never probes a device.
+use super::{Command, Outcome, Session, Value, invalid, json};
+use crate::{
+    api::{PluginEditorAction, PluginHostAction},
+    audio::{Audio, devices::Provider, live::Input},
+    model::Status,
+};
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod system {
+    use super::Outcome;
+    use std::{
+        fmt::Write,
+        io,
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        ptr,
+    };
+    use windows_sys::Win32::{
+        Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
+        Security::{
+            GetLengthSid, GetTokenInformation, SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER,
+            TokenUser,
+        },
+        System::Threading::{CreateMutexW, GetCurrentProcess, OpenProcessToken},
+    };
+
+    pub(super) type Lease = OwnedHandle;
+
+    fn name() -> io::Result<String> {
+        // Use the account SID, independent of the logon session, environment,
+        // executable location, selected settings file and project.
+        #[repr(C)]
+        #[derive(Default)]
+        struct User {
+            token: TOKEN_USER,
+            sid: [u32; SECURITY_MAX_SID_SIZE as usize / 4],
+        }
+        let mut user = User::default();
+        let mut token = ptr::null_mut();
+        let mut size = 0;
+        // SAFETY: the token handle is owned on success. TokenUser points into
+        // the aligned buffer, which stays live while we copy the SID bytes.
+        unsafe {
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let token = OwnedHandle::from_raw_handle(token);
+            if GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                ptr::from_mut(&mut user).cast(),
+                size_of::<User>() as u32,
+                &mut size,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let sid = user.token.User.Sid;
+            let bytes = std::slice::from_raw_parts(sid.cast::<u8>(), GetLengthSid(sid) as usize);
+            let mut name = String::from(r"Global\Velto.Realtime.v1.");
+            for byte in bytes {
+                write!(name, "{byte:02x}").unwrap();
+            }
+            Ok(name)
+        }
+    }
+
+    pub(super) fn acquire() -> Outcome<Lease> {
+        let name = name().map_err(super::super::io_error)?;
+        // Unit tests share only their own thread's namespace, never a live engine's.
+        #[cfg(test)]
+        let name = format!(
+            "{name}.test.{}.{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        );
+        let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: the name is terminated. Null attributes make this handle
+        // non-inheritable. Creation, not recursive thread ownership, elects
+        // the owner. The kernel closes the last handle even on process death.
+        unsafe {
+            let raw = CreateMutexW(ptr::null(), 0, wide.as_ptr());
+            if raw.is_null() {
+                return Err(super::super::io_error(io::Error::last_os_error()));
+            }
+            let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+            let handle = OwnedHandle::from_raw_handle(raw);
+            if exists {
+                return Err(("busy", "Another engine owns the realtime devices.".into()));
+            }
+            Ok(handle)
+        }
+    }
+}
+
+// Managed multi-project operation is Windows x64 only. Keep the standalone
+// engine's original device access on other targets.
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+mod system {
+    pub(super) struct Lease;
+    pub(super) fn acquire() -> super::Outcome<Lease> {
+        Ok(Lease)
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Mode {
+    #[default]
+    Foreground,
+    Background,
+    Realtime,
+    Sleeping,
+}
+
+#[derive(Default)]
+pub(super) struct Realtime {
+    mode: Mode,
+    lease: Option<system::Lease>,
+}
+
+impl Realtime {
+    pub(super) fn acquire(&mut self) -> Outcome<()> {
+        if self.mode == Mode::Sleeping {
+            return Err((
+                "busy",
+                "Wake this session before using realtime devices.".into(),
+            ));
+        }
+        if self.lease.is_none() {
+            self.lease = Some(system::acquire()?);
+        }
+        Ok(())
+    }
+
+    pub(super) fn output<'a>(
+        &mut self,
+        output: &'a mut Option<Audio>,
+        provider: &dyn Provider,
+        state: &mut Status,
+        pending: &mut Input,
+    ) -> Outcome<&'a mut Audio> {
+        if let Some(audio) = output {
+            return Ok(audio);
+        }
+        self.acquire()?;
+        let mut audio = provider.output(&state.devices.settings).map_err(|e| {
+            state.audio_error = Some(e.clone());
+            ("audio", e)
+        })?;
+        audio.live.attach(pending);
+        state.devices.output = audio.stream_info();
+        Ok(output.insert(audio))
+    }
+}
+
+impl Session {
+    pub(super) fn recording_active(&self) -> bool {
+        self.take.is_some() || self.recordings.is_recording()
+    }
+
+    pub(super) fn realtime_active(&self) -> bool {
+        self.state.playing
+            || self.capture.is_some()
+            || self.recording_active()
+            || self.ports.has_connections()
+            || self.audio.as_ref().is_some_and(|a| a.live.has_notes())
+    }
+
+    pub(super) fn realtime_status(&self) -> Value {
+        let blocked = self.managed_work_busy();
+        json!({
+            "mode": self.realtime.mode,
+            "owns_devices": self.realtime.lease.is_some(),
+            "active": self.realtime_active(),
+            "recording": self.recording_active(),
+            "can_sleep": blocked.is_none(),
+            "sleep_blocked_by": blocked,
+        })
+    }
+
+    pub(super) fn set_realtime_mode(&mut self, mode: &str) -> Outcome<Value> {
+        let mode = match mode {
+            "foreground" => Mode::Foreground,
+            "background" => Mode::Background,
+            "realtime" => Mode::Realtime,
+            "sleeping" => Mode::Sleeping,
+            _ => {
+                return Err(invalid(
+                    "Expected foreground, background, realtime or sleeping.",
+                ));
+            }
+        };
+        if mode == Mode::Sleeping
+            && let Some(reason) = self.managed_work_busy()
+        {
+            return Err(("busy", reason));
+        }
+        if mode == Mode::Background && self.hosts.busy() {
+            return Err(("busy", "A plugin start is pending.".into()));
+        }
+        if mode == Mode::Realtime && self.realtime.lease.is_none() {
+            // Explicit preparation reserves the slot without opening streams.
+            // A failed reservation must leave the old mode intact, even on wake.
+            self.realtime.lease = Some(system::acquire()?);
+        }
+        self.realtime.mode = mode;
+        self.release_idle_realtime();
+        Ok(self.realtime_status())
+    }
+
+    pub(super) fn release_idle_realtime(&mut self) {
+        if self.realtime.lease.is_none() || self.realtime.mode == Mode::Realtime {
+            return;
+        }
+        // A headless engine may receive no requests after Play. Observe its
+        // final report before deciding whether the output is still in use.
+        if self.state.playing {
+            self.refresh();
+        }
+        if self.realtime_active() {
+            return;
+        }
+        // Only a negotiated output owns a stream. A standalone live input
+        // queue without an endpoint has no device to close.
+        if self.state.devices.output.is_some()
+            && let Some(mut audio) = self.audio.take()
+        {
+            audio.live.detach(&mut self.pending_midi);
+            self.state.devices.output = None;
+            self.state.peaks = [0.; 2];
+            self.state.track_peaks.clear();
+        }
+        self.realtime.lease = None;
+    }
+
+    pub(super) fn check_realtime_command(&self, command: &Command) -> Outcome<()> {
+        use Command::*;
+        if !matches!(self.realtime.mode, Mode::Sleeping | Mode::Background) {
+            return Ok(());
+        }
+        let starts_plugin = match command {
+            ControlPluginHost {
+                action: PluginHostAction::Start | PluginHostAction::Restart,
+                ..
+            }
+            | ControlPluginEditor {
+                action: PluginEditorAction::Open,
+                ..
+            }
+            | ScanPlugin { .. } => true,
+            QueueExports(batch) => batch.request_plugin_hosts,
+            RetryExport { job, .. } => self.export.needs_hosts(*job),
+            _ => false,
+        };
+        if starts_plugin {
+            return Err((
+                "busy",
+                "Bring this session to the foreground before starting plugins.".into(),
+            ));
+        }
+        if self.realtime.mode == Mode::Sleeping
+            && matches!(
+                command,
+                Play {}
+                    | SetAudioInput { armed: true, .. }
+                    | ConnectMidiPort { .. }
+                    | ListAudioDevices {}
+                    | ConfigureAudio { .. }
+                    | ListMidiPorts {}
+                    | DiscoverPlugins { .. }
+                    | ExecuteAction { .. }
+                    | PrepareMedia { .. }
+                    | ExportWav { .. }
+                    | QueueExports(_)
+                    | RetryExport { .. }
+                    | Consolidate { .. }
+                    | FreezeTrack { .. }
+            )
+        {
+            return Err(("busy", "Wake this session before starting work.".into()));
+        }
+        Ok(())
+    }
+}

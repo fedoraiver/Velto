@@ -91,6 +91,94 @@ fn arm(monitor: bool) -> Value {
 }
 
 #[test]
+fn realtime_modes_are_lazy_and_preserve_recovery_state() {
+    let (_dir, mut s, opens) = fixture();
+    let revision = s.doc.revision;
+    let source = s.doc.source.clone();
+    s.undo.push("previous".into());
+    s.redo.push("next".into());
+    s.state.beat = 3.25;
+    let original = s.realtime_status();
+    assert_eq!(original["mode"], "foreground");
+    assert_eq!(original["owns_devices"], false);
+    assert_eq!(s.set_realtime_mode("unknown").unwrap_err().0, "invalid");
+    assert_eq!(s.realtime_status(), original);
+    for mode in ["background", "sleeping", "foreground"] {
+        let status = s.set_realtime_mode(mode).unwrap();
+        assert_eq!(status["mode"], mode);
+        assert_eq!(status["owns_devices"], false);
+        assert!(s.audio.is_none() && s.capture.is_none());
+        assert_eq!(call(&mut s, json!({"op":"status"}), "cli")["ok"], true);
+        if mode == "sleeping" {
+            assert_eq!(s.realtime.acquire().unwrap_err().0, "busy");
+            assert_eq!(s.realtime_status(), status);
+        }
+    }
+    assert_eq!(s.doc.source, source);
+    assert_eq!(s.doc.revision, revision);
+    assert_eq!(s.state.beat, 3.25);
+    assert_eq!(s.undo, ["previous"]);
+    assert_eq!(s.redo, ["next"]);
+    assert_eq!(opens.load(Relaxed), 0);
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn realtime_reservation_rejects_a_peer_before_open_and_releases_on_drop() {
+    let (_dir, mut owner, first) = fixture();
+    let (_other, mut peer, second) = fixture();
+    configure(&mut peer);
+    peer.allow_audio_input(true);
+    for _ in 0..2 {
+        let status = owner.set_realtime_mode("realtime").unwrap();
+        assert_eq!(status["owns_devices"], true);
+        assert_eq!(status["active"], false);
+    }
+    assert_eq!(call(&mut peer, arm(false), "cli")["code"], "busy");
+    assert_eq!(second.load(Relaxed), 0);
+    let asleep = peer.set_realtime_mode("sleeping").unwrap();
+    assert_eq!(peer.set_realtime_mode("realtime").unwrap_err().0, "busy");
+    assert_eq!(peer.realtime_status(), asleep);
+    assert_eq!(owner.realtime_status()["owns_devices"], true);
+    assert_eq!(first.load(Relaxed), 0);
+    drop(owner);
+    let awake = peer.set_realtime_mode("realtime").unwrap();
+    assert_eq!(awake["owns_devices"], true);
+    assert_eq!(
+        peer.set_realtime_mode("sleeping").unwrap()["owns_devices"],
+        false
+    );
+    assert_eq!(second.load(Relaxed), 0);
+}
+
+#[test]
+fn realtime_arm_blocks_sleep_and_defers_shared_device_preferences() {
+    let (_dir, mut s, count) = fixture();
+    configure(&mut s);
+    s.allow_audio_input(true);
+    assert_eq!(call(&mut s, arm(false), "cli")["ok"], true);
+    let status = s.set_realtime_mode("background").unwrap();
+    assert_eq!(status["owns_devices"], true);
+    assert_eq!(status["can_sleep"], false);
+    assert_eq!(s.set_realtime_mode("sleeping").unwrap_err().0, "busy");
+    assert_eq!(s.realtime_status(), status);
+    s.settings
+        .configure_audio(AudioSettings::default())
+        .unwrap();
+    s.apply_audio_settings();
+    assert_eq!(s.state.devices.settings.input.as_deref(), Some("mic"));
+    assert!(s.capture.is_some());
+    assert_eq!(count.load(Relaxed), 1);
+    let disarm = json!({"op":"set_audio_input","armed":false});
+    assert_eq!(call(&mut s, disarm, "cli")["ok"], true);
+    assert_eq!(s.realtime_status()["owns_devices"], false);
+    s.apply_audio_settings();
+    assert_eq!(s.state.devices.settings, AudioSettings::default());
+    assert!(s.capture.is_none());
+    assert_eq!(count.load(Relaxed), 1);
+}
+
+#[test]
 fn routes_use_ids_one_based_channels_and_joint_format_limits() {
     let mut list = Fake::default().list().unwrap();
     let mut settings = AudioSettings::default();

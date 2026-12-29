@@ -431,6 +431,7 @@ impl Session {
                     return Err(invalid("Only an input can have targets."));
                 }
                 if !self.ports.outputs.contains_key(&id) {
+                    self.realtime.acquire()?;
                     let device = self.ports.backend.output(&id).map_err(driver_error)?;
                     self.ports.outputs.insert(id, Output::new(device));
                 }
@@ -451,6 +452,7 @@ impl Session {
                     .is_none_or(|input| input.targets != targets)
                 {
                     // Reopen on route changes so no earlier queued packets cross routes.
+                    self.realtime.acquire()?;
                     self.close_input(&id);
                     let (sink, stream) = events::queue();
                     let close = self.ports.backend.input(&id, sink).map_err(driver_error)?;

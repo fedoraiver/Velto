@@ -37,6 +37,7 @@ impl Session {
                 .project
                 .as_ref()
                 .ok_or_else(|| invalid("Fix the source before using this project."))?;
+            self.realtime.acquire()?;
             let opened =
                 self.provider
                     .output(&self.state.devices.settings)
@@ -75,6 +76,7 @@ impl Session {
         self.live_input()
             .release(|h| h.connection == connection && !h.input.source.starts_with('\0'));
         let _ = self.ports.release(|owner, _| owner == connection);
+        self.release_idle_realtime();
     }
 
     pub(super) fn midi_input(&mut self, input: MidiInput) -> Outcome<Value> {

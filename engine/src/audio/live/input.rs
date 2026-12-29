@@ -339,6 +339,13 @@ impl Input {
             });
         }
     }
+
+    // An idle stream can close between notes. Keep latched and momentary
+    // controls on their original routes until the next attach or release.
+    pub(crate) fn detach(&mut self, pending: &mut Self) {
+        debug_assert!(self.slots() == 0 && self.reserved == 0 && pending.events.is_none());
+        pending.held.append(&mut self.held);
+    }
 }
 
 #[cfg(test)]
