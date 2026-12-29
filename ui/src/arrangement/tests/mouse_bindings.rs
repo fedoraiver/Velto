@@ -1,0 +1,203 @@
+//! Real timeline surfaces and context menus with in-memory pointer events.
+use super::*;
+use PointerButton::{Primary, Secondary};
+
+fn editor(piano: bool, detached: bool) -> Harness {
+    let mut h = Harness::in_window(piano, detached);
+    h.desktop.mouse_bindings = serde_json::from_value(json!([
+        {"id":"create","key":"left","command":"note.create_at_pointer",
+         "when":"mouseTarget == empty_roll && tool == select"},
+        {"id":"erase","key":"right","command":"note.delete_at_pointer",
+         "when":"mouseTarget == note && (tool == select || tool == draw)"}
+    ]))
+    .unwrap();
+    h
+}
+
+fn button(pos: Pos2, button: PointerButton, pressed: bool, modifiers: Modifiers) -> Vec<Event> {
+    vec![
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers,
+        },
+    ]
+}
+
+impl Harness {
+    fn click(&mut self, pos: Pos2, which: PointerButton, modifiers: Modifiers) -> Option<Value> {
+        assert!(self.frame(button(pos, which, true, modifiers)).is_none());
+        self.frame(button(pos, which, false, modifiers))
+    }
+
+    fn choose(&mut self, label: &str) -> Value {
+        assert!(self.menu_open);
+        self.frame(vec![]);
+        self.frame(vec![]);
+        let (_, point) = self
+            .labels
+            .iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("Missing menu item {label} in {:?}", self.labels));
+        let point = *point;
+        self.frame(vec![Event::PointerMoved(point)]);
+        self.click(point, Primary, Modifiers::NONE)
+            .expect("The menu item should submit an edit")
+    }
+}
+
+#[test]
+fn roll_clicks_create_select_and_delete_only_the_hit_occurrence_in_both_windows() {
+    for detached in [false, true] {
+        for tool in [Tool::Select, Tool::Draw] {
+            let mut h = editor(true, detached);
+            assert!(!h.canvas.gestures.right_erase);
+            assert_eq!(h.canvas.tool, Tool::Select);
+            h.canvas.tool = tool;
+            let empty = h.point(2.1, h.middle_c());
+            let note = h.point(1.2, h.middle_c());
+            let add = h.click(empty, Primary, Modifiers::NONE).unwrap();
+            assert_eq!(add["op"], "edit_note");
+            assert_eq!(add["action"], "add");
+            assert_eq!(add["midi"], 60);
+            assert_eq!(add["start"], 2.);
+            assert!(h.frame(vec![]).is_none());
+            assert!(h.click(note, Primary, Modifiers::NONE).is_none());
+            assert_eq!(h.canvas.selected_note(&h.doc, &h.status), Some(1));
+            h.canvas.select_all(&h.doc, &h.status);
+            let remove = h.click(note, Secondary, Modifiers::NONE).unwrap();
+            assert_eq!(
+                remove,
+                json!({"op":"edit_note","revision":3,"action":"delete",
+                "track":"keys","clip":"a","note_id":"note-1"})
+            );
+            assert!(!h.menu_open);
+            assert!(h.frame(vec![]).is_none());
+            assert!(h.click(note, Secondary, Modifiers::NONE).is_none());
+            assert!(!h.menu_open);
+            let other = h.point(0.2, h.middle_c());
+            assert_eq!(
+                h.click(other, Secondary, Modifiers::NONE).unwrap()["note_id"],
+                "note-0"
+            );
+        }
+    }
+}
+
+#[test]
+fn unbound_secondary_clicks_open_usable_menus_in_both_windows() {
+    for detached in [false, true] {
+        let mut h = editor(true, detached);
+        let empty = h.point(2.2, h.middle_c());
+        assert!(h.click(empty, Secondary, Modifiers::NONE).is_none());
+        assert_eq!(h.choose("Add note")["action"], "add");
+
+        let mut h = editor(true, detached);
+        let note = h.point(0.2, h.middle_c());
+        assert!(h.click(note, Secondary, Modifiers::SHIFT).is_none());
+        assert_eq!(h.choose("Duplicate notes")["note_id"], "note-0");
+
+        let mut h = editor(true, detached);
+        h.desktop.mouse_bindings.clear();
+        assert_eq!(
+            h.click(empty, Primary, Modifiers::NONE).unwrap()["op"],
+            "seek"
+        );
+        assert!(h.click(note, Secondary, Modifiers::NONE).is_none());
+        assert_eq!(h.choose("Delete notes")["note_id"], "note-0");
+    }
+}
+
+#[test]
+fn rebound_double_right_waits_for_the_same_note_and_window() {
+    for detached in [false, true] {
+        let mut h = editor(true, detached);
+        let row = &mut h.desktop.mouse_bindings[1];
+        row.key = "alt+double_right".into();
+        row.when = "mouseTarget == note && window == detached:piano".into();
+        let note = h.point(0.2, h.middle_c());
+        assert!(h.click(note, Secondary, Modifiers::ALT).is_none());
+        assert_eq!(h.menu_open, !detached);
+        if detached {
+            assert_eq!(
+                h.click(note, Secondary, Modifiers::ALT).unwrap()["note_id"],
+                "note-0"
+            );
+            assert!(!h.menu_open);
+        }
+    }
+}
+
+#[test]
+fn roll_click_bindings_leave_drags_cancellation_keys_and_velocity_alone() {
+    let mut h = editor(true, false);
+    let note = h.point(0.2, h.middle_c());
+    let empty = h.point(2.1, h.middle_c());
+    let end = h.point(2.95, h.middle_c());
+    assert!(h.button(empty, true).is_none());
+    h.frame(vec![Event::PointerMoved(end)]);
+    assert!(h.button(end, false).is_none());
+    h.canvas.tool = Tool::Draw;
+    assert_eq!(h.drag(empty, end)["length"], 1.);
+    assert_eq!(h.drag(note, h.point(0.7, h.middle_c()))["action"], "update");
+    for event in [
+        Event::PointerMoved(empty),
+        Event::PointerGone,
+        Event::WindowFocused(false),
+    ] {
+        assert!(
+            h.frame(button(note, Secondary, true, Modifiers::NONE))
+                .is_none()
+        );
+        assert!(h.frame(vec![event]).is_none());
+        assert!(
+            h.frame(button(note, Secondary, false, Modifiers::NONE))
+                .is_none()
+        );
+        assert!(!h.menu_open);
+    }
+    h.frame(button(note, Secondary, true, Modifiers::NONE));
+    h.doc.revision += 1;
+    assert!(
+        h.frame(button(note, Secondary, false, Modifiers::NONE))
+            .is_none()
+    );
+    for p in [
+        h.point(1., h.viewport.height() - 32.),
+        h.viewport.min + vec2(12., h.middle_c()),
+    ] {
+        let mut h = editor(true, false);
+        h.canvas.gestures.right_erase = true;
+        assert!(h.click(p, Secondary, Modifiers::NONE).is_none());
+        assert!(h.menu_open);
+        assert!(h.canvas.piano_input.is_none());
+    }
+}
+
+#[test]
+fn arrangement_secondary_clicks_are_independent_of_roll_bindings() {
+    let mut h = editor(false, false);
+    let clip = h.point(4.5, 53.);
+    assert!(h.click(clip, Secondary, Modifiers::NONE).is_none());
+    assert_eq!(h.choose("Duplicate clip")["action"], "duplicate");
+
+    let mut h = editor(false, false);
+    h.canvas.gestures.right_erase = true;
+    assert_eq!(
+        h.click(clip, Secondary, Modifiers::NONE).unwrap()["action"],
+        "delete"
+    );
+    h.desktop.mouse_bindings.push(crate::actions::Binding {
+        key: "right".into(),
+        command: "clip.open_piano".into(),
+        when: "mouseTarget == midi_clip".into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        h.click(clip, Secondary, Modifiers::NONE).unwrap()["op"],
+        "select"
+    );
+    assert!(!h.menu_open);
+}

@@ -2,6 +2,8 @@
 use super::*;
 use velto_protocol::{Note, Sound};
 
+mod mouse_bindings;
+
 pub(crate) fn document() -> (Document, Status) {
     let track = Track {
         key_maps: Default::default(),
@@ -89,9 +91,11 @@ struct Harness {
     desktop: crate::Desktop,
     canvas: Canvas,
     piano: bool,
+    detached: bool,
+    menu_open: bool,
     viewport: Rect,
     rectangles: Vec<(Rect, Color32)>,
-    labels: Vec<String>,
+    labels: Vec<(String, Pos2)>,
     theme: Theme,
 }
 
@@ -143,6 +147,9 @@ fn time_snap_context_reflects_bypass_without_changing_local_settings() {
 
 impl Harness {
     fn new(piano: bool) -> Self {
+        Self::in_window(piano, false)
+    }
+    fn in_window(piano: bool, detached: bool) -> Self {
         let (doc, status) = document();
         let mut h = Self {
             doc,
@@ -151,6 +158,8 @@ impl Harness {
             desktop: Default::default(),
             canvas: Canvas::default(),
             piano,
+            detached,
+            menu_open: false,
             viewport: Rect::NOTHING,
             rectangles: Vec::new(),
             labels: Vec::new(),
@@ -161,24 +170,49 @@ impl Harness {
         h
     }
     fn frame(&mut self, events: Vec<Event>) -> Option<Value> {
-        let input = RawInput {
+        let panel = if self.piano {
+            crate::layout::Panel::Piano
+        } else {
+            crate::layout::Panel::Arrangement
+        };
+        let window = if self.detached {
+            format!("detached:{}", panel.id())
+        } else {
+            "main".into()
+        };
+        let mut input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 330.))),
+            modifiers: events
+                .iter()
+                .find_map(|e| match e {
+                    Event::PointerButton { modifiers, .. } => Some(*modifiers),
+                    _ => None,
+                })
+                .unwrap_or_default(),
             events,
             ..Default::default()
         };
+        if self.detached {
+            input.viewport_id = panel.viewport();
+            input
+                .viewports
+                .insert(input.viewport_id, Default::default());
+        }
         let mut command = None;
         let mut output = self.ctx.run_ui(input, |ui| {
-            crate::mouse::prepare(
+            let mut view = crate::actions::context(
                 ui.ctx(),
+                &self.doc,
+                &self.status,
+                &panel.id(),
+                &window,
+                &self.canvas,
                 &self.desktop,
-                &Default::default(),
-                &json!({
-                    "window":"main", "windowFocus":true, "terminalFocus":false,
-                    "textInputFocus":false, "revision":self.doc.revision,
-                    "panel": if self.piano {"piano"} else {"arrangement"}, "tool":"select"
-                }),
-                false,
             );
+            view["revision"] = json!(self.doc.revision);
+            view["track"] = json!(self.status.track);
+            view["clip"] = json!(self.status.clip);
+            crate::mouse::prepare(ui.ctx(), &self.desktop, &Default::default(), &view, false);
             self.viewport = ui.available_rect_before_wrap();
             command = if self.piano {
                 self.canvas.piano(
@@ -202,13 +236,14 @@ impl Harness {
                     &Hints::default(),
                 )
             };
+            self.menu_open = Popup::is_any_open(ui.ctx());
         });
         output.textures_delta.clear();
         self.labels = output
             .shapes
             .iter()
             .filter_map(|s| match &s.shape {
-                Shape::Text(t) => Some(t.galley.text().to_owned()),
+                Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5)),
                 _ => None,
             })
             .collect();
@@ -272,13 +307,13 @@ fn hidden_grid_keeps_clip_snapping_and_themed_preview_cancels_on_blur() {
                 && (rect.height() - 48.).abs() < 0.1
                 && rect.contains(to))
     );
-    assert!(h.labels.iter().any(|s| s == "6.000 … 10.000"));
+    assert!(h.labels.iter().any(|(s, _)| s == "6.000 … 10.000"));
     assert!(h.frame(vec![Event::WindowFocused(false)]).is_none());
     assert!(h.button(to, false).is_none());
     h.theme.canvas.guides = false;
     assert!(h.button(from, true).is_none());
     assert!(h.frame(vec![Event::PointerMoved(to)]).is_none());
-    assert!(!h.labels.iter().any(|s| s.contains('…')));
+    assert!(!h.labels.iter().any(|(s, _)| s.contains('…')));
     assert_eq!(h.button(to, false).unwrap()["start"], 6.);
 }
 
@@ -373,7 +408,7 @@ fn velocity_marquee_selects_tips_and_edits_the_group_once() {
     let to = h.point(0.25, bottom - 65.);
     assert!(h.button(from, true).is_none());
     assert!(h.frame(vec![Event::PointerMoved(to)]).is_none());
-    assert!(h.labels.iter().any(|s| s == "2 ×"));
+    assert!(h.labels.iter().any(|(s, _)| s == "2 ×"));
     assert!(h.button(to, false).is_none());
     let view = h.canvas.context(&h.doc, &h.status);
     assert_eq!(view["note_ids"], json!(["note-0", "note-1"]));

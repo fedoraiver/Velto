@@ -7,15 +7,22 @@ pub(crate) fn editor(ui: &mut Ui, bindings: &mut Keymap, ext: &Extensions, zh: b
     let t = |key: &str| tr(zh, key);
     ui.separator();
     ui.strong(t("Mouse actions"));
-    ui.label(t("Use left or double_left with optional ctrl+, alt+ and shift+. The highest priority wins for each target and modifier combination. Later rows win ties."));
+    ui.label(t("Use left, double_left, right or double_right with optional ctrl+, alt+ and shift+. The highest priority wins for each target, button and modifier combination. Later rows win ties."));
     ui.horizontal_wrapped(|ui| {
         ui.menu_button(t("Add binding"), |ui| {
-            for mut row in mouse::defaults() {
-                let Some((_, _, _, label)) = mouse::CATALOG.iter().find(|r| r.2 == row.command)
-                else {
-                    continue;
-                };
+            let defaults = mouse::defaults();
+            for &(target, _, command, label) in mouse::CATALOG {
                 if ui.button(t(label)).clicked() {
+                    let mut row = defaults
+                        .iter()
+                        .find(|b| b.command == command)
+                        .cloned()
+                        .unwrap_or_else(|| Binding {
+                            key: String::new(),
+                            command: command.to_owned(),
+                            when: format!("mouseTarget == {}", target.id()),
+                            ..Default::default()
+                        });
                     row.id = keyboard::next_id(bindings);
                     bindings.push(row);
                     ui.close();

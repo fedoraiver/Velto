@@ -1,6 +1,6 @@
 {
   "Mouse actions": "鼠标动作",
-  "Use left or double_left with optional ctrl+, alt+ and shift+. The highest priority wins for each target and modifier combination. Later rows win ties.": "左键单击用 left，双击用 double_left，可加 ctrl+、alt+ 和 shift+。同一目标和修饰键组合只执行优先级最高的动作，同级时下方的绑定优先。",
+  "Use left, double_left, right or double_right with optional ctrl+, alt+ and shift+. The highest priority wins for each target, button and modifier combination. Later rows win ties.": "左键单击用 left，双击用 double_left，右键单击用 right，双击用 double_right。可加 ctrl+、alt+ 和 shift+。目标、鼠标按键和修饰键相同时，只执行优先级最高的动作，同级时下方的绑定优先。",
   "Clear mouse bindings": "清空鼠标绑定",
   "Reset mouse bindings": "重置鼠标绑定",
   "Invalid mouse gesture": "鼠标手势无效",
@@ -8,6 +8,7 @@
   "Open media clip editor": "打开素材片段编辑器",
   "Create clip at pointer": "在指针处创建片段",
   "Create note at pointer": "在指针处创建音符",
+  "Delete note at pointer": "删除指针处的音符",
   "Rename track": "重命名轨道",
   "Reset parameter": "重置参数",
   "Reset divider": "重置分隔线",

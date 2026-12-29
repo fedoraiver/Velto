@@ -14,6 +14,7 @@ pub enum Target {
     MediaClip,
     EmptyLane,
     EmptyRoll,
+    Note,
     TrackName,
     Parameter,
     Divider,
@@ -48,6 +49,12 @@ pub const CATALOG: &[(Target, &str, &str, &str)] = &[
         "empty_roll",
         "note.create_at_pointer",
         "Create note at pointer",
+    ),
+    (
+        Note,
+        "note",
+        "note.delete_at_pointer",
+        "Delete note at pointer",
     ),
     (TrackName, "track_name", "track.rename", "Rename track"),
     (Parameter, "parameter", "parameter.reset", "Reset parameter"),
@@ -87,37 +94,60 @@ pub struct Modifiers {
     pub shift: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Button {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct Gesture {
+    pub button: Button,
     pub modifiers: Modifiers,
     pub double: bool,
 }
 
 pub fn parse(key: &str) -> Option<Gesture> {
     let mut modifiers = Modifiers::default();
-    let mut double = None;
+    let mut click = None;
     for part in key.trim().split('+') {
         match part.to_ascii_lowercase().as_str() {
             "ctrl" | "cmd" | "control" if !modifiers.ctrl => modifiers.ctrl = true,
             "shift" if !modifiers.shift => modifiers.shift = true,
             "alt" if !modifiers.alt => modifiers.alt = true,
-            "left" if double.is_none() => double = Some(false),
-            "double_left" if double.is_none() => double = Some(true),
+            "left" if click.is_none() => click = Some((Button::Left, false)),
+            "double_left" if click.is_none() => click = Some((Button::Left, true)),
+            "right" if click.is_none() => click = Some((Button::Right, false)),
+            "double_right" if click.is_none() => click = Some((Button::Right, true)),
             _ => return None,
         }
     }
+    let (button, double) = click?;
     Some(Gesture {
+        button,
         modifiers,
-        double: double?,
+        double,
     })
 }
 
-/// Single and double clicks compete for the same first click. Resolve the winner
-/// before counting clicks, so a double cannot perform two different edits.
+/// Resolve a primary click.
 pub fn resolve<'a>(
     bindings: &'a Keymap,
     view: &Value,
     target: Target,
+    modifiers: Modifiers,
+    available: impl FnMut(&Binding, &Value) -> bool,
+) -> Option<(&'a Binding, Gesture)> {
+    resolve_button(bindings, view, target, Button::Left, modifiers, available)
+}
+
+/// Single and double clicks compete for the same first click on each button.
+/// Resolve the winner before counting clicks so a double cannot perform two edits.
+pub fn resolve_button<'a>(
+    bindings: &'a Keymap,
+    view: &Value,
+    target: Target,
+    button: Button,
     modifiers: Modifiers,
     mut available: impl FnMut(&Binding, &Value) -> bool,
 ) -> Option<(&'a Binding, Gesture)> {
@@ -142,6 +172,7 @@ pub fn resolve<'a>(
                 || b.trigger != Trigger::Press
                 || b.physical
                 || b.tap_hold.is_some()
+                || gesture.button != button
                 || gesture.modifiers != modifiers
                 || conditions::evaluate(&b.when, &context) != Ok(true)
             {

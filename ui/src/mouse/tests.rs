@@ -31,9 +31,23 @@ fn settings_preserve_empty_lists_and_migrate_only_missing_rows() {
 // A bare input region is enough to exercise egui click counting without a
 // native window, rendering backend, live session or audio device.
 fn clicks(studio: &mut Studio, target: Target, objects: &[&str]) -> Vec<(bool, Option<Action>)> {
+    button_clicks(studio, target, objects, PointerButton::Primary)
+}
+
+fn button_clicks(
+    studio: &mut Studio,
+    target: Target,
+    objects: &[&str],
+    button: PointerButton,
+) -> Vec<(bool, Option<Action>)> {
     let ctx = Context::default();
     let (doc, _) = crate::arrangement::tests::document();
-    let view = json!({"window":"detached:arrangement","panel":"arrangement","revision":3,
+    let panel = if target == Target::Note {
+        "piano"
+    } else {
+        "arrangement"
+    };
+    let view = json!({"window":format!("detached:{panel}"),"panel":panel,"revision":3,
         "windowFocus":true,"textInputFocus":false,"terminalFocus":false,"tool":"select"});
     studio.views = vec![view.clone()];
     let mut results = vec![];
@@ -47,7 +61,7 @@ fn clicks(studio: &mut Studio, target: Target, objects: &[&str]) -> Vec<(bool, O
         if let Some(pressed) = pressed {
             input.events.push(Event::PointerButton {
                 pos,
-                button: PointerButton::Primary,
+                button,
                 pressed,
                 modifiers: egui::Modifiers::NONE,
             });
@@ -63,7 +77,11 @@ fn clicks(studio: &mut Studio, target: Target, objects: &[&str]) -> Vec<(bool, O
                 &r,
                 target,
                 object,
-                json!({"clip_uid":object,"track":"keys"}),
+                if target == Target::Note {
+                    json!({"clip_uid":"a","track":"keys","note_id":object})
+                } else {
+                    json!({"clip_uid":object,"track":"keys"})
+                },
             );
             let mut action = None;
             studio.finish_mouse(&ctx, &doc, &mut action, None);
@@ -79,6 +97,62 @@ fn clicks(studio: &mut Studio, target: Target, objects: &[&str]) -> Vec<(bool, O
         frame(object, Some(false));
     }
     results
+}
+
+#[test]
+fn right_click_counting_is_scoped_to_the_note_and_the_effective_binding() {
+    let mut s = Studio::default();
+    s.desktop.mouse_bindings = vec![Binding {
+        key: "right".into(),
+        command: "note.delete_at_pointer".into(),
+        when: "mouseTarget == note".into(),
+        ..Default::default()
+    }];
+    let secondary = |s: &mut Studio, ids: &[&str]| {
+        button_clicks(s, Target::Note, ids, PointerButton::Secondary)
+    };
+    assert_eq!(
+        secondary(&mut s, &["a", "a"]),
+        [(true, None), (false, None)]
+    );
+    assert_eq!(secondary(&mut s, &["a", "b", "c"]), [(true, None); 3]);
+    assert_eq!(clicks(&mut s, Target::Note, &["a"]), [(false, None)]);
+    s.desktop.mouse_bindings[0].key = "double_right".into();
+    assert_eq!(secondary(&mut s, &["a", "b"]), [(false, None); 2]);
+    assert_eq!(
+        secondary(&mut s, &["a", "b", "b"]),
+        [(false, None), (false, None), (true, None)]
+    );
+    assert_eq!(
+        secondary(&mut s, &["a", "a"]),
+        [(false, None), (true, None)]
+    );
+    s.desktop.mouse_bindings[0].enabled = false;
+    assert_eq!(secondary(&mut s, &["a", "a"]), [(false, None); 2]);
+}
+
+#[test]
+fn right_click_scripts_receive_the_hit_note_only_while_trusted() {
+    let mut s = Studio::default();
+    s.desktop.mouse_bindings = vec![Binding {
+        key: "right".into(),
+        command: "user.pick".into(),
+        when: "mouseTarget == note".into(),
+        args: json!({"n":2}),
+        ..Default::default()
+    }];
+    s.extensions.registry = vec![json!({"kind":"script","id":"user.pick","trusted":true,
+        "when":"window == detached:piano && mouseTarget == note","inputSchema":{"type":"object",
+        "properties":{"n":{"type":"integer"}},"required":["n"]}})];
+    button_clicks(&mut s, Target::Note, &["n1"], PointerButton::Secondary);
+    let cmd = s.extension_request().unwrap();
+    assert_eq!(cmd["window"], "detached:piano");
+    assert_eq!(cmd["ui"]["mouseTarget"], "note");
+    assert_eq!(cmd["ui"]["mouse"]["note_id"], "n1");
+    assert_eq!(cmd["input"]["source"], "pointer");
+    s.extensions.registry[0]["trusted"] = json!(false);
+    button_clicks(&mut s, Target::Note, &["n2"], PointerButton::Secondary);
+    assert!(s.extension_request().is_none());
 }
 
 #[test]

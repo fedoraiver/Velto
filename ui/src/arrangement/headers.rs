@@ -67,16 +67,22 @@ pub(super) fn show(
         let mut unit = theme.font_id(TextRole::Unit);
         unit.size = unit.size.min(mute.height() - 3.);
         let edit = id.with(("rename", &doc.file, doc.revision));
-        let begin = doc.error.is_none()
+        let dispatch = if doc.error.is_none()
             && response
                 .interact_pointer_pos()
                 .is_some_and(|p| title.contains(p))
-            && crate::mouse::hit(
+        {
+            mouse::route(
                 &response,
-                crate::mouse::Target::TrackName,
+                mouse::Target::TrackName,
                 &track.id,
                 json!({"track":track.id}),
-            );
+                false,
+            )
+        } else {
+            Dispatch::Unbound
+        };
+        let begin = dispatch == Dispatch::Local;
         let draft = ui.data_mut(|d| d.remove_temp::<String>(edit));
         if begin || draft.is_some() {
             let mut name = draft.unwrap_or_else(|| track.name.clone());
@@ -170,7 +176,8 @@ pub(super) fn show(
                 menu = r;
             }
         }
-        if menu.secondary_clicked() || menu.context_menu_opened() {
+        if dispatch == Dispatch::Unbound && (menu.secondary_clicked() || menu.context_menu_opened())
+        {
             t.menu = Some(menu.rect.center());
             t.response = menu;
         }

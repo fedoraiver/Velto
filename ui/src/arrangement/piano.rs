@@ -254,15 +254,7 @@ impl Canvas {
         if let Some(pos) = t.hover {
             self.hovered_panel = "piano";
             self.zoom_factor = t.scale * t.length as f32 / t.body.width();
-            let target = hit(&t, clip, pos);
-            let note_id = if let Target::Note(i, _) = target {
-                Some(&clip.notes[i].id)
-            } else {
-                None
-            };
-            self.mouse = json!({"beat":clip.start+t.beat(pos.x),"clip_beat":t.beat(pos.x),"track":track.id,"clip":clip.id,
-                "clip_uid":clip.uid,"note_id":note_id,"midi":keys::hit(&t, pos).or_else(||(t.body.contains(pos) && t.row_at(pos.y) < t.pitches.rows.len()).then(||midi_at(&t,pos.y))),
-                "x":pos.x,"y":pos.y});
+            self.mouse = mouse_at(&t, track, clip, pos, hit(&t, clip, pos));
         }
         let ids = self.selection.indices(doc, status);
         let overlay = self
@@ -299,6 +291,39 @@ impl Canvas {
                 cursor::mark(ui, t.view, kind);
             }
         }
+        let click = t
+            .gesture
+            .filter(|g| g.commit && !g.drag)
+            .map(|g| g.origin)
+            .or_else(|| t.menu.filter(|_| t.response.secondary_clicked()));
+        let dispatch = click.map_or(Dispatch::Unbound, |pos| {
+            let target = hit(&t, clip, pos);
+            let data = mouse_at(&t, track, clip, pos, target);
+            match target {
+                Target::Note(i, Part::Move | Part::Length) => mouse::route(
+                    &t.response,
+                    mouse::Target::Note,
+                    (&clip.uid, &clip.notes[i].id),
+                    data,
+                    self.gestures.right_erase,
+                ),
+                Target::Space => mouse::route(
+                    &t.response,
+                    mouse::Target::EmptyRoll,
+                    &clip.uid,
+                    data,
+                    false,
+                ),
+                Target::Key(midi) => mouse::route(
+                    &t.response,
+                    mouse::Target::PianoKey,
+                    (&clip.uid, midi),
+                    data,
+                    false,
+                ),
+                _ => Dispatch::Unbound,
+            }
+        });
         if let Some(g) = t.gesture {
             self.piano_focus = true;
             let target = hit(&t, clip, g.origin);
@@ -308,7 +333,11 @@ impl Canvas {
             match target {
                 Target::Note(index, part) => {
                     let mut indices = ids.to_vec();
-                    if self.tool == Tool::Erase && part != Part::Velocity {
+                    if dispatch == Dispatch::Local
+                        || (dispatch == Dispatch::Unbound
+                            && self.tool == Tool::Erase
+                            && part != Part::Velocity)
+                    {
                         if g.commit {
                             result =
                                 Some(note_request(doc.revision, "delete", track, clip, &[index]));
@@ -354,16 +383,8 @@ impl Canvas {
                     }
                 }
                 Target::Space
-                    if self.tool == Tool::Draw
-                        || (self.tool == Tool::Select
-                            && !g.drag
-                            && g.commit
-                            && crate::mouse::hit(
-                                &t.response,
-                                crate::mouse::Target::EmptyRoll,
-                                &clip.uid,
-                                self.mouse.clone(),
-                            )) =>
+                    if dispatch == Dispatch::Local
+                        || (dispatch == Dispatch::Unbound && self.tool == Tool::Draw) =>
                 {
                     let note = create_note(&t, g.origin, g.point);
                     if self.gestures.audition_edits && self.tool != Tool::Draw {
@@ -438,15 +459,9 @@ impl Canvas {
         if piano_input.is_some() {
             self.piano_input = piano_input;
         }
-        if let Some(pos) = t.hover
+        if dispatch == Dispatch::Local
+            && let Some(pos) = click
             && let Target::Key(midi) = hit(&t, clip, pos)
-            && t.response.clicked()
-            && crate::mouse::hit(
-                &t.response,
-                crate::mouse::Target::PianoKey,
-                (&clip.uid, midi),
-                json!({"track":track.id, "clip":clip.id, "clip_uid":clip.uid, "midi":midi}),
-            )
         {
             self.piano_focus = true;
             self.marquee = None;
@@ -463,11 +478,22 @@ impl Canvas {
             if t.response.secondary_clicked() {
                 self.piano_focus = true;
             }
-            if let Target::Note(index, _) = target
-                && self.gestures.right_erase
-            {
-                if t.response.secondary_clicked() {
-                    result = Some(note_request(doc.revision, "delete", track, clip, &[index]));
+            if t.response.secondary_clicked() && dispatch != Dispatch::Unbound {
+                match (dispatch, target) {
+                    (Dispatch::Local | Dispatch::LegacyErase, Target::Note(index, _)) => {
+                        result = Some(note_request(doc.revision, "delete", track, clip, &[index]));
+                    }
+                    (Dispatch::Local, Target::Space) => {
+                        self.marquee = None;
+                        self.selection = Selection::default();
+                        result = Some(add_note(
+                            doc.revision,
+                            track,
+                            clip,
+                            create_note(&t, pos, pos),
+                        ));
+                    }
+                    _ => (),
                 }
             } else {
                 t.response.context_menu(|ui| {
@@ -625,12 +651,25 @@ enum Part {
     Velocity,
 }
 
+#[derive(Clone, Copy)]
 enum Target {
     Note(usize, Part),
     VelocityLane,
     Key(u8),
     Space,
     None,
+}
+
+fn mouse_at(t: &Timeline, track: &Track, clip: &Clip, pos: Pos2, target: Target) -> Value {
+    let note_id = match target {
+        Target::Note(i, _) => Some(&clip.notes[i].id),
+        _ => None,
+    };
+    let midi = keys::hit(t, pos).or_else(|| {
+        (t.body.contains(pos) && t.row_at(pos.y) < t.pitches.rows.len()).then(|| midi_at(t, pos.y))
+    });
+    json!({"beat":clip.start+t.beat(pos.x),"clip_beat":t.beat(pos.x),"track":track.id,
+        "clip":clip.id,"clip_uid":clip.uid,"note_id":note_id,"midi":midi,"x":pos.x,"y":pos.y})
 }
 
 fn hit(t: &Timeline, clip: &Clip, pos: Pos2) -> Target {

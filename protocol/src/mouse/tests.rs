@@ -9,12 +9,16 @@ fn view() -> Value {
 #[test]
 fn every_factory_command_has_exactly_one_target_and_respects_clearing() {
     let keys = defaults();
-    assert_eq!(keys.len(), CATALOG.len());
-    for &(target, _, command, _) in CATALOG {
+    for key in &keys {
+        let target = local(&key.command).unwrap();
+        assert_eq!(CATALOG.iter().filter(|row| row.2 == key.command).count(), 1);
         let (row, gesture) =
             resolve(&keys, &view(), target, Modifiers::default(), |_, _| false).unwrap();
-        assert_eq!(row.command, command);
+        assert_eq!(row, key);
         assert!(gesture.double);
+        assert_eq!(gesture.button, Button::Left);
+    }
+    for &(target, _, command, _) in CATALOG {
         assert_eq!(local(command), Some(target));
         assert!(resolve(&vec![], &view(), target, Modifiers::default(), |_, _| true).is_none());
     }
@@ -54,7 +58,73 @@ fn a_single_winner_owns_both_click_counts_and_each_modifier_set() {
     keys.last_mut().unwrap().when = "!unknownCondition".into();
     assert!(winner(&keys, alt, true).is_none());
     assert!(parse("alt+alt+left").is_none());
-    assert!(parse("ctrl+right").is_none());
+    assert!(parse("ctrl+right+left").is_none());
+    assert!(parse("right+double_right").is_none());
+    assert!(parse("ctrl+cmd+right").is_none());
+    assert_eq!(
+        parse("cmd+ALT+Shift+Double_Right"),
+        Some(Gesture {
+            button: Button::Right,
+            modifiers: Modifiers {
+                ctrl: true,
+                alt: true,
+                shift: true
+            },
+            double: true,
+        })
+    );
+}
+
+#[test]
+fn note_clicks_respect_button_tool_window_and_local_ownership() {
+    let mut view = view();
+    view["window"] = json!("detached:piano");
+    view["panel"] = json!("piano");
+    let rows: Keymap = serde_json::from_value(json!([
+        {"key":"right","command":"note.delete_at_pointer",
+         "when":"mouseTarget == note && (tool == select || tool == draw)"},
+        {"key":"double_left","command":"user.pick","priority":3},
+        {"key":"shift+right","command":"note.delete_at_pointer","when":"window == detached:piano"},
+        {"key":"double_right","command":"user.pick","when":"tool == draw"}
+    ]))
+    .unwrap();
+    let resolve_at = |v: &Value, target, button, shift, trusted| {
+        resolve_button(
+            &rows,
+            v,
+            target,
+            button,
+            Modifiers {
+                shift,
+                ..Default::default()
+            },
+            |b, context| trusted && b.command == "user.pick" && context["mouseTarget"] == "note",
+        )
+        .map(|(b, g)| (b.command.as_str(), g.double))
+    };
+    let delete = Some(("note.delete_at_pointer", false));
+    assert_eq!(resolve_at(&view, Note, Button::Right, false, true), delete);
+    assert_eq!(resolve_at(&view, Note, Button::Right, true, true), delete);
+    assert_eq!(
+        resolve_at(&view, Note, Button::Left, false, true),
+        Some(("user.pick", true))
+    );
+    for target in [MidiClip, EmptyRoll, PianoKey] {
+        assert_eq!(resolve_at(&view, target, Button::Right, true, true), None);
+    }
+    view["window"] = json!("main");
+    assert_eq!(resolve_at(&view, Note, Button::Right, true, true), None);
+    view["tool"] = json!("draw");
+    assert_eq!(
+        resolve_at(&view, Note, Button::Right, false, true),
+        Some(("user.pick", true))
+    );
+    assert_eq!(resolve_at(&view, Note, Button::Right, false, false), delete);
+    view["tool"] = json!("erase");
+    assert_eq!(resolve_at(&view, Note, Button::Right, false, true), None);
+    view["tool"] = json!("select");
+    view["textInputFocus"] = json!(true);
+    assert_eq!(resolve_at(&view, Note, Button::Right, false, true), None);
 }
 
 #[test]

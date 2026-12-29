@@ -16,20 +16,22 @@ use crate::{
 use egui::{Context, Id, PointerButton, Response};
 use serde_json::{Value, json};
 use std::{fmt::Debug, hash::Hash};
-use velto_protocol::mouse::{self, Gesture, Modifiers};
+use velto_protocol::mouse::{self, Button, Gesture, Modifiers};
 
 #[derive(Clone)]
 struct Click {
     window: String,
     revision: u64,
-    previous: Option<Id>,
+    button: PointerButton,
+    modifiers: Modifiers,
+    previous: Option<(Id, bool)>,
     winners: Vec<(Target, Binding, Gesture)>,
 }
 
 #[derive(Clone, Default)]
 struct Window {
-    press: Option<u64>,
-    previous: Option<Id>,
+    press: Option<Id>,
+    previous: Option<(Id, bool)>,
     click: Option<Click>,
     queued: Option<Invocation>,
 }
@@ -74,40 +76,68 @@ pub(crate) fn prepare(
     view: &Value,
     blocked: bool,
 ) {
-    let (clicked, released, pressed, modifiers) = ctx.input(|i| {
+    let (pressed, clicked, cancelled, modifiers) = ctx.input(|i| {
+        let buttons = [PointerButton::Primary, PointerButton::Secondary];
+        let pressed = buttons.into_iter().find(|&b| i.pointer.button_pressed(b));
+        let clicked = buttons.into_iter().find(|&b| i.pointer.button_clicked(b));
+        let modifiers = i
+            .events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                egui::Event::PointerButton { modifiers, .. } => Some(*modifiers),
+                _ => None,
+            })
+            .unwrap_or(i.modifiers);
         (
-            i.pointer.button_clicked(PointerButton::Primary),
-            i.pointer.any_released(),
-            i.pointer.primary_pressed(),
-            i.modifiers,
+            pressed,
+            clicked,
+            crate::widgets::pointer_cancelled(i)
+                || (i.pointer.any_released() && clicked.is_none())
+                || (i.pointer.any_pressed() && pressed.is_none())
+                || (i.pointer.primary_down() && i.pointer.secondary_down()),
+            Modifiers {
+                ctrl: modifiers.ctrl || modifiers.command,
+                shift: modifiers.shift,
+                alt: modifiers.alt,
+            },
         )
     });
     let id = state(ctx);
-    let blocked = blocked || view["windowFocus"] != true || ctx.text_edit_focused();
+    let blocked = blocked
+        || cancelled
+        || view["windowFocus"] != true
+        || view["terminalFocus"] != false
+        || ctx.text_edit_focused()
+        || (view["textInputFocus"] == true && !ctx.egui_wants_keyboard_input());
     let revision = view["revision"].as_u64().unwrap_or_default();
-    let Some(previous) = ctx.data_mut(|d| {
+    let identity = |button: PointerButton| {
+        Id::new((
+            button as u8,
+            modifiers,
+            revision,
+            view["window"].as_str(),
+            view["tool"].as_str(),
+            view["track"].as_str(),
+            view["clip"].as_str(),
+        ))
+    };
+    let Some((button, previous)) = ctx.data_mut(|d| {
         let state = d.get_temp_mut_or_default::<Window>(id);
         state.click = None;
         state.queued = None;
-        if blocked || (released && !clicked) {
+        if blocked {
             *state = Window::default();
             return None;
         }
-        if pressed {
-            state.press = Some(revision);
+        if let Some(button) = pressed {
+            state.press = Some(identity(button));
         }
-        if !clicked {
-            return None;
-        }
+        let button = clicked?;
         let previous = state.previous.take();
-        (state.press.take() == Some(revision)).then_some(previous)
+        (state.press.take() == Some(identity(button))).then_some((button, previous))
     }) else {
         return;
-    };
-    let modifiers = Modifiers {
-        ctrl: modifiers.ctrl || modifiers.command,
-        shift: modifiers.shift,
-        alt: modifiers.alt,
     };
     let mut view = view.clone();
     // Knobs and other focusable controls can own keyboard focus without editing text.
@@ -115,10 +145,15 @@ pub(crate) fn prepare(
     let winners = mouse::CATALOG
         .iter()
         .filter_map(|&(target, ..)| {
-            let (b, gesture) = mouse::resolve(
+            let (b, gesture) = mouse::resolve_button(
                 &desktop.mouse_bindings,
                 &view,
                 target,
+                if button == PointerButton::Primary {
+                    Button::Left
+                } else {
+                    Button::Right
+                },
                 modifiers,
                 |binding, context| available(ext, binding, context),
             )?;
@@ -128,6 +163,8 @@ pub(crate) fn prepare(
     let click = Click {
         window: view["window"].as_str().unwrap_or_default().to_owned(),
         revision,
+        button,
+        modifiers,
         previous,
         winners,
     };
@@ -148,42 +185,85 @@ pub(crate) fn hit(
     response: &Response,
     target: Target,
     object: impl Hash + Debug,
-    mut mouse: Value,
+    mouse: Value,
 ) -> bool {
+    route(response, target, object, mouse, false) == Dispatch::Local
+}
+
+/// A pending double click and a queued action both own the release. Neither
+/// should open a context menu or run the old right-click erase preference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Dispatch {
+    Unbound,
+    Consumed,
+    Local,
+    LegacyErase,
+}
+
+pub(crate) fn route(
+    response: &Response,
+    target: Target,
+    object: impl Hash + Debug,
+    mut mouse: Value,
+    right_erase: bool,
+) -> Dispatch {
     if !response.enabled()
-        || !response.clicked_by(PointerButton::Primary)
+        || !(response.clicked_by(PointerButton::Primary)
+            || response.clicked_by(PointerButton::Secondary))
         || response.dragged()
         || response.drag_stopped()
         || response.ctx.text_edit_focused()
     {
-        return false;
+        return Dispatch::Unbound;
     }
     let Some(pos) = response.interact_pointer_pos() else {
-        return false;
+        return Dispatch::Unbound;
     };
     let ctx = &response.ctx;
     let id = state(ctx);
     let Some(click) = ctx.data_mut(|d| d.get_temp_mut_or_default::<Window>(id).click.take()) else {
-        return false;
+        return Dispatch::Unbound;
     };
-    let Some((_, binding, gesture)) = click.winners.into_iter().find(|w| w.0 == target) else {
-        return false;
-    };
+    let winner = click.winners.into_iter().find(|w| w.0 == target);
+    let erase = right_erase
+        && click.button == PointerButton::Secondary
+        && click.modifiers == Modifiers::default();
+    if winner.is_none() && !erase {
+        return Dispatch::Unbound;
+    }
+    if click.button == PointerButton::Secondary {
+        egui::Popup::close_id(ctx, egui::Popup::default_response_id(response));
+    }
     let identity = response.id.with((
         click.revision,
+        &click.window,
         target,
         object,
-        &binding.id,
-        &binding.command,
-        gesture.modifiers,
+        winner
+            .as_ref()
+            .map(|(_, b, gesture)| (&b.id, &b.command, gesture)),
     ));
-    let double = response.double_clicked() && click.previous == Some(identity);
-    if !double {
-        ctx.data_mut(|d| d.get_temp_mut_or_default::<Window>(id).previous = Some(identity));
+    // Egui counts clicks across buttons and objects. A global triple may
+    // actually be the second click on this note, or the first on another.
+    let previous = click.previous.filter(|(last, _)| {
+        *last == identity
+            && (response.double_clicked_by(click.button)
+                || response.triple_clicked_by(click.button))
+    });
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Window>(id).previous = Some((identity, previous.is_some()))
+    });
+    if previous.is_some_and(|(_, completed)| completed)
+        || winner
+            .as_ref()
+            .is_some_and(|(_, _, gesture)| gesture.double)
+            != previous.is_some()
+    {
+        return Dispatch::Consumed;
     }
-    if gesture.double != double || response.triple_clicked() {
-        return false;
-    }
+    let Some((_, binding, _)) = winner else {
+        return Dispatch::LegacyErase;
+    };
     let local = mouse::local(&binding.command).is_some();
     if !local || matches!(target, Target::MidiClip | Target::MediaClip) {
         mouse["x"] = json!(pos.x);
@@ -196,7 +276,11 @@ pub(crate) fn hit(
         };
         ctx.data_mut(|d| d.get_temp_mut_or_default::<Window>(id).queued = Some(run));
     }
-    local
+    if local {
+        Dispatch::Local
+    } else {
+        Dispatch::Consumed
+    }
 }
 
 impl Studio {
@@ -265,6 +349,7 @@ impl Studio {
                     let args = arguments(&self.extensions, &run.binding)?;
                     let mut command = json!({"id":run.binding.command,"arguments":args});
                     tap_tempo::stamp(ctx, &view, &mut command, false);
+                    command["input"]["source"] = json!("pointer");
                     // Keep press timing, but stamp the exact hit rather than last frame's hover.
                     command["ui"] = view;
                     self.extensions.pending = Some(command);

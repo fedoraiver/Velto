@@ -15,6 +15,7 @@ pub(super) struct View {
     zoom: Option<f32>,
     selection: Option<(u64, velto_protocol::BeatRange)>,
     press: Option<(Pos2, u64)>,
+    secondary_press: Option<(Pos2, u64)>,
     menu: Option<(Pos2, u64)>,
 }
 
@@ -109,6 +110,7 @@ impl View {
         }
         // Stored pointer positions refer to the old rows.
         self.press = None;
+        self.secondary_press = None;
         self.menu = None;
     }
 
@@ -171,8 +173,29 @@ impl View {
         if cancel || !response.enabled() || self.press.is_some_and(|(_, rev)| rev != revision) {
             self.press = None;
         }
+        if ui.input(|i| i.pointer.button_pressed(PointerButton::Secondary))
+            && (response.is_pointer_button_down_on() || response.secondary_clicked())
+        {
+            self.secondary_press = ui
+                .input(|i| i.pointer.press_origin())
+                .or(point)
+                .map(|p| (p, revision));
+        }
+        if cancel
+            || !response.enabled()
+            || self.secondary_press.is_some_and(|(_, rev)| rev != revision)
+        {
+            self.secondary_press = None;
+        }
         if response.secondary_clicked() {
-            self.menu = point.map(|p| (p, revision));
+            self.menu = if response.long_touched() {
+                point.map(|p| (p, revision))
+            } else {
+                self.secondary_press.take()
+            };
+        }
+        if !ui.input(|i| i.pointer.secondary_down()) {
+            self.secondary_press = None;
         }
         let gesture = self.press.and_then(|(origin, rev)| {
             let drag = response.dragged_by(PointerButton::Primary)

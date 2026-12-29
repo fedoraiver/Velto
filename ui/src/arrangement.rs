@@ -14,6 +14,7 @@ use crate::{
     Action,
     actions::Hints,
     cursor::{self, Kind},
+    mouse::{self, Dispatch},
     theme::Theme,
     tr,
 };
@@ -424,35 +425,10 @@ impl Canvas {
             if !selecting && g.origin.y >= t.body.top() {
                 self.clear_note_selection();
             }
-            let create = if !g.drag && g.commit && self.tool == Tool::Select {
-                use crate::mouse::{Target, hit};
-                match target {
-                    Hit::Clip(track, clip, _) => {
-                        let kind = if clip.media.is_some() {
-                            Target::MediaClip
-                        } else {
-                            Target::MidiClip
-                        };
-                        hit(
-                            &t.response,
-                            kind,
-                            &clip.uid,
-                            json!({"track":track.id, "clip":clip.id, "clip_uid":clip.uid,
-                                "beat":t.beat(g.origin.x)}),
-                        );
-                        false
-                    }
-                    Hit::Space(track) => hit(
-                        &t.response,
-                        Target::EmptyLane,
-                        &track.id,
-                        json!({"track":track.id,"beat":t.beat(g.origin.x)}),
-                    ),
-                    _ => false,
-                }
-            } else {
-                false
-            };
+            let create = !g.drag
+                && g.commit
+                && self.tool == Tool::Select
+                && click_action(&t, target, g.origin, false) == Dispatch::Local;
             match target {
                 _ if selecting => {
                     preview_cursor(Kind::Select);
@@ -608,11 +584,27 @@ impl Canvas {
         }
         if let Some(pos) = t.menu {
             let target = hit(&t, project, pos);
-            if let Hit::Clip(track, clip, _) = target
-                && self.gestures.right_erase
-            {
-                if t.response.secondary_clicked() {
-                    result = Some(clip_request(doc.revision, "delete", track, clip));
+            let dispatch = if t.response.secondary_clicked() {
+                click_action(&t, target, pos, self.gestures.right_erase)
+            } else {
+                Dispatch::Unbound
+            };
+            if dispatch != Dispatch::Unbound {
+                match (dispatch, target) {
+                    (Dispatch::LegacyErase, Hit::Clip(track, clip, _)) => {
+                        result = Some(clip_request(doc.revision, "delete", track, clip));
+                    }
+                    (Dispatch::Local, Hit::Clip(track, clip, _)) => {
+                        result = Some(json!({"op":"select","track":track.id,"clip":clip.id}));
+                    }
+                    (Dispatch::Local, Hit::Space(track)) => {
+                        let (start, length) = new_clip(&t, project, pos.x, pos.x);
+                        result = Some(
+                            json!({"op":"edit_clip","revision":doc.revision,"action":"add",
+                            "track":track.id,"start":start,"length":length}),
+                        );
+                    }
+                    _ => (),
                 }
             } else {
                 t.response.context_menu(|ui| {
@@ -723,6 +715,33 @@ enum Hit<'a> {
     Toggle(&'a Track),
     Space(&'a Track),
     Clip(&'a Track, &'a Clip, Option<Edge>),
+}
+
+fn click_action(t: &Timeline, target: Hit<'_>, pos: Pos2, right_erase: bool) -> Dispatch {
+    match target {
+        Hit::Clip(track, clip, _) => {
+            let kind = if clip.media.is_some() {
+                mouse::Target::MediaClip
+            } else {
+                mouse::Target::MidiClip
+            };
+            mouse::route(
+                &t.response,
+                kind,
+                &clip.uid,
+                json!({"track":track.id,"clip":clip.id,"clip_uid":clip.uid,"beat":t.beat(pos.x)}),
+                right_erase,
+            )
+        }
+        Hit::Space(track) => mouse::route(
+            &t.response,
+            mouse::Target::EmptyLane,
+            &track.id,
+            json!({"track":track.id,"beat":t.beat(pos.x)}),
+            false,
+        ),
+        _ => Dispatch::Unbound,
+    }
 }
 
 fn hit<'a>(t: &Timeline, project: &'a Project, pos: Pos2) -> Hit<'a> {
