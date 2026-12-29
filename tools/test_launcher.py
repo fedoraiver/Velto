@@ -466,7 +466,7 @@ function Assert-VeltoPortState { param($State, $Port, $BuildId) }
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
         arguments = {
-            "Project": "demo project.velto",
+            "Project": "demo project.veltopack",
             "Settings": "test settings.json",
             "Actions": "trusted actions.json",
             "MediaDir": ["media one", "media two"],

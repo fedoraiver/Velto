@@ -12,7 +12,8 @@ param(
     [string[]] $ClapDir = @(),
     [switch] $UseExisting,
     [string[]] $Vst2Dir = @(),
-    [switch] $Managed
+    [switch] $Managed,
+    [switch] $Create
 )
 
 function Resolve-VeltoMediaDirectories {
@@ -107,22 +108,35 @@ function Invoke-VeltoManagedOpen {
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $defaultPackage = !$PSBoundParameters.ContainsKey('Project')
-if (!$defaultPackage) { $projectPath = (Resolve-Path -LiteralPath $Project).ProviderPath }
-$useManagedSession = $defaultPackage -or $Managed -or [IO.Path]::GetExtension($projectPath) -eq '.veltopack'
-if ($useManagedSession) {
-    $unsupported = @(
-        if ($PSBoundParameters.ContainsKey('Port')) { '-Port' }
-        if ($Actions) { '-Actions' }
-        if ($MidiPorts) { '-MidiPorts' }
-        if ($AllowAudioInput) { '-AllowAudioInput' }
-        if ($AllowAudioRecording) { '-AllowAudioRecording' }
-        if ($Vst2Dir.Count) { '-Vst2Dir' }
-        if ($Vst3Dir.Count) { '-Vst3Dir' }
-        if ($ClapDir.Count) { '-ClapDir' }
-    )
-    if ($unsupported.Count) {
-        throw "Managed sessions do not support these options. Remove $($unsupported -join ', ') and retry."
+if ($defaultPackage) {
+    if ($Create) { throw 'Specify a new .veltopack path with -Project when using -Create.' }
+} else {
+    $provider = $drive = $null
+    $projectPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+        $Project, [ref]$provider, [ref]$drive)
+    if ($provider.Name -ne 'FileSystem' -or [IO.Path]::GetExtension($projectPath) -ne '.veltopack') {
+        throw 'Expected a .veltopack project package.'
     }
+    if ($Create) {
+        if (Test-Path -LiteralPath $Project) { throw 'The project path already exists. Choose a new .veltopack path.' }
+    } elseif (![IO.File]::Exists($projectPath)) {
+        throw 'Expected an existing .veltopack project file. Use -Create to create a new package.'
+    }
+}
+
+$desktopOptions = @(
+    if ($PSBoundParameters.ContainsKey('Port')) { '-Port' }
+    if ($Actions) { '-Actions' }
+    if ($MidiPorts) { '-MidiPorts' }
+    if ($AllowAudioInput) { '-AllowAudioInput' }
+    if ($AllowAudioRecording) { '-AllowAudioRecording' }
+    if ($Vst2Dir.Count) { '-Vst2Dir' }
+    if ($Vst3Dir.Count) { '-Vst3Dir' }
+    if ($ClapDir.Count) { '-ClapDir' }
+)
+$useManagedSession = $desktopOptions.Count -eq 0
+if (!$useManagedSession -and ($Managed -or $Create)) {
+    throw "Managed sessions do not support these options. Remove $($desktopOptions -join ', ') and retry."
 }
 . (Join-Path $PSScriptRoot 'Velto-Build.ps1')
 $lease = $null
@@ -133,14 +147,13 @@ try {
     if ($Settings) {
         $settingsPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Settings)
     }
+    $mediaPaths = @(Resolve-VeltoMediaDirectories -Directories $MediaDir)
+    if ($defaultPackage) { $projectPath = Get-VeltoSketchPackage -Root $root }
     if ($useManagedSession) {
-        $request = @{ op = 'open_session'; desktop = $true }
+        $request = @{ op = 'open_session'; desktop = $true; project = $projectPath }
+        if ($Create) { $request.create = $true }
         if ($Settings) { $request.settings = $settingsPath }
-        if ($MediaDir.Count) {
-            $request.media_dirs = @(Resolve-VeltoMediaDirectories -Directories $MediaDir)
-        }
-        if ($defaultPackage) { $projectPath = Get-VeltoSketchPackage -Root $root }
-        $request.project = $projectPath
+        if ($mediaPaths.Count) { $request.media_dirs = $mediaPaths }
         $session = Invoke-VeltoManagedOpen -Engine $engine -Request $request
         Write-Host "Open project $projectPath"
         Write-Host "Velto session $($session.session_id) is listening on port $($session.port)."
@@ -182,7 +195,7 @@ try {
     }
     if ($AllowAudioInput) { $engineArgs += '--allow-audio-input' }
     if ($AllowAudioRecording) { $engineArgs += '--allow-audio-recording' }
-    foreach ($mediaPath in (Resolve-VeltoMediaDirectories -Directories $MediaDir)) {
+    foreach ($mediaPath in $mediaPaths) {
         $engineArgs += @('--media-dir', ('"' + $mediaPath + '"'))
     }
     foreach ($scope in @(

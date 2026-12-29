@@ -76,14 +76,14 @@ try {
 }
 """
 
-LEGACY_SESSION = r"""
+DESKTOP_SESSION = r"""
 function Get-VeltoPortState {
     param($Port)
     [pscustomobject]@{ Kind = 'Velto'; EngineId = 123; Port = $Port }
 }
 function Assert-VeltoPortState {
     param($State, $Port, $BuildId)
-    if ($BuildId -cne 'mock-build' -or $State.Port -ne $Port) { throw 'Invalid legacy port check.' }
+    if ($BuildId -cne 'mock-build' -or $State.Port -ne $Port) { throw 'Invalid desktop port check.' }
 }
 function Invoke-VeltoDesktopReopen {
     param($Engine, $EngineArgs, $Port, $EngineId)
@@ -154,7 +154,7 @@ class ManagedLauncherTests(unittest.TestCase):
             "    [pscustomobject]@{ Available = $false; Reason = 'Simulation' }\n}\n",
             encoding="ascii",
         )
-        (scripts / "Velto-Session.ps1").write_text(LEGACY_SESSION, encoding="ascii")
+        (scripts / "Velto-Session.ps1").write_text(DESKTOP_SESSION, encoding="ascii")
         (self.root / "driver.ps1").write_text(DRIVER, encoding="ascii")
         shutil.copy2(self.stub, self.commands / "cargo.exe")
         events = []
@@ -167,11 +167,9 @@ class ManagedLauncherTests(unittest.TestCase):
         events.append({"reason": "build-finished", "success": True})
         (self.root / "cargo.jsonl").write_text("\n".join(map(json.dumps, events)) + "\n",
                                              encoding="ascii")
-        self.project = self.caller / "song \u96ea [demo].velto"
-        self.package = self.project.with_suffix(".VELTOPACK")
-        self.project.touch()
+        self.package = self.caller / "song \u96ea [demo].VELTOPACK"
         self.package.touch()
-        self.reply({"ok": True, "result": {"session_id": "test-session", "project": str(self.project),
+        self.reply({"ok": True, "result": {"session_id": "test-session", "project": str(self.package),
                                           "port": 49160, "pid": 123, "build": BUILD, "desktop": True}})
 
     def write_json(self, name, value):
@@ -267,19 +265,48 @@ class ManagedLauncherTests(unittest.TestCase):
         self.assertEqual(self.calls(), [])
         self.assertFalse(self.sketch.parent.exists())
 
+    def test_rejects_text_projects_before_any_launch(self):
+        source = self.caller / "project.velto"
+        source.write_bytes(b"internal source")
+        for options in ({}, {"Managed": True}, {"Port": 48216}, {"Create": True}):
+            with self.subTest(options=options):
+                result = self.launch(Project=source.name, **options)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(".veltopack", result.stderr)
+                self.assertEqual(self.calls(), [])
+        self.assertEqual(source.read_bytes(), b"internal source")
+
+    def test_create_delegates_new_package_to_manager(self):
+        target = self.caller / "new \u96ea [song].veltopack"
+        result = self.launch(Project=target.name, Create=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_open(self.calls(), {"project": str(target), "create": True})
+        self.assertFalse(target.exists(), "Only the manager may create the package")
+        self.assertFalse(self.sketch.parent.exists())
+
+    def test_create_requires_an_unused_explicit_managed_path(self):
+        self.package.write_bytes(b"existing package")
+        for options in ({}, {"Project": self.package.name}, {"Project": "new.veltopack", "Port": 48216}):
+            with self.subTest(options=options):
+                result = self.launch(Create=True, **options)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(self.calls(), [])
+        self.assertEqual(self.package.read_bytes(), b"existing package")
+        self.assertFalse(self.sketch.parent.exists())
+
     def test_managed_launch_uses_verified_deployment_and_resolves_options(self):
         media = [self.caller / "takes [a]", self.caller / "media \u96ea"]
         for path in media:
             path.mkdir()
         settings = "new settings \u96ea.json"
-        result = self.launch(Project=self.project.name, Managed=True, Settings=settings,
+        result = self.launch(Project=self.package.name, Managed=True, Settings=settings,
                              MediaDir=[path.name for path in media])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Velto session test-session is listening on port 49160.", result.stdout)
         calls = self.calls()
         self.assertEqual(Path(calls[0]["exe"]), self.commands / "cargo.exe")
         self.assertTrue(any(call["args"] == ["--build-info"] for call in calls))
-        self.assert_open(calls, {"project": str(self.project), "settings": str(self.caller / settings),
+        self.assert_open(calls, {"project": str(self.package), "settings": str(self.caller / settings),
                                  "media_dirs": list(map(str, media))})
 
     def test_package_selects_managed_launch_and_can_reuse_deployment(self):
@@ -292,8 +319,8 @@ class ManagedLauncherTests(unittest.TestCase):
         self.assertEqual([call["args"] for call in calls[:-1]], [["--build-info"]] * 3)
         self.assert_open(calls, {"project": str(self.package)})
 
-    def test_rejects_unsupported_options_before_build_or_launch(self):
-        result = self.launch(Project=self.package.name, Port=47351, Actions="actions.json",
+    def test_explicit_managed_rejects_desktop_options_before_build_or_launch(self):
+        result = self.launch(Project=self.package.name, Managed=True, Port=47351, Actions="actions.json",
                              MidiPorts=True, AllowAudioInput=True, AllowAudioRecording=True,
                              Vst2Dir=["vst2"], Vst3Dir=["vst3"], ClapDir=["clap"])
         self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -309,7 +336,7 @@ class ManagedLauncherTests(unittest.TestCase):
         self.assertIn("Velto build mismatch", result.stderr)
         self.assertNotIn(["--manage"], [call["args"] for call in self.calls()])
 
-    def test_manager_failure_is_reported_without_legacy_fallback(self):
+    def test_manager_failure_is_reported_without_desktop_fallback(self):
         self.reply({"ok": False, "code": "permissions_mismatch", "error": "Media directories differ."}, 1)
         result = self.launch(Project=self.package.name)
         self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -317,14 +344,26 @@ class ManagedLauncherTests(unittest.TestCase):
         self.assertIn("Media directories differ.", result.stderr)
         self.assert_open(self.calls(), {"project": str(self.package)})
 
-    def test_regular_project_reopens_at_the_requested_port(self):
-        result = self.launch(Project=self.project.name, Port=48216, AllowAudioInput=True)
+    def test_package_reopens_at_the_requested_port(self):
+        result = self.launch(Project=self.package.name, Port=48216)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn(["--manage"], [call["args"] for call in self.calls()])
         reopen = json.loads((self.root / "reopen.json").read_text(encoding="utf-8"))
         self.assertEqual(reopen, {"engine": str(self.deployed), "engine_id": 123, "port": 48216,
-                                  "args": [f'"{self.project}"', "--port", "48216", "--desktop",
-                                           "--allow-audio-input"]})
+                                  "args": [f'"{self.package}"', "--port", "48216", "--desktop"]})
+
+    def test_desktop_option_alone_uses_the_bundled_sketch(self):
+        template = self.root / SKETCH
+        template.parent.mkdir(parents=True)
+        shutil.copyfile(TOOLS.parent / SKETCH, template)
+        (self.caller / "actions.json").touch()
+        result = self.launch(Actions="actions.json")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn(["--manage"], [call["args"] for call in self.calls()])
+        self.assertEqual(self.sketch.read_bytes(), template.read_bytes())
+        reopen = json.loads((self.root / "reopen.json").read_text(encoding="utf-8"))
+        self.assertEqual(reopen["args"], [f'"{self.sketch}"', "--port", "47351", "--desktop",
+                                         "--actions", f'"{self.caller / "actions.json"}"'])
 
 
 if __name__ == "__main__":
