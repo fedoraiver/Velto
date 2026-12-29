@@ -259,13 +259,10 @@ impl<'a> Target<'a> {
         let target = match (kind, key) {
             ("plugin", _) => {
                 let (prefix, id) = key.split_once('_')?;
-                let format = match prefix {
-                    "vst3" => crate::plugins::PluginFormat::Vst3,
-                    "clap" => crate::plugins::PluginFormat::Clap,
-                    _ => return None,
-                };
+                let format = crate::plugins::PluginFormat::from_key(prefix)?;
                 let param_id = id.parse::<u32>().ok()?;
                 if param_id == u32::MAX
+                    || (format == crate::plugins::PluginFormat::Vst2 && param_id >= i32::MAX as u32)
                     || id.starts_with('+')
                     || id.len() > 1 && id.starts_with('0')
                 {

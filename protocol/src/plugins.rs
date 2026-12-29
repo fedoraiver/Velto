@@ -9,23 +9,47 @@ pub enum PluginFormat {
     #[default]
     Vst3,
     Clap,
+    Vst2,
 }
 
 impl PluginFormat {
-    pub fn key(self) -> &'static str {
+    pub const fn key(self) -> &'static str {
         match self {
             Self::Vst3 => "vst3",
             Self::Clap => "clap",
+            Self::Vst2 => "vst2",
         }
     }
 
-    pub fn valid_id(self, id: &str) -> bool {
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "vst3" => Some(Self::Vst3),
+            "clap" => Some(Self::Clap),
+            "vst2" => Some(Self::Vst2),
+            _ => None,
+        }
+    }
+
+    pub const fn extension(self) -> &'static str {
         match self {
-            Self::Vst3 => {
-                id.len() == 32
-                    && id.bytes().all(|c| c.is_ascii_hexdigit())
-                    && id.bytes().any(|c| c != b'0')
-            }
+            Self::Vst2 => "dll",
+            Self::Vst3 | Self::Clap => self.key(),
+        }
+    }
+
+    pub fn supports_instrument_parts(self) -> bool {
+        matches!(self, Self::Vst3 | Self::Vst2)
+    }
+
+    pub fn valid_id(self, id: &str) -> bool {
+        let nonzero_hex = |digits| {
+            id.len() == digits
+                && id.bytes().all(|c| c.is_ascii_hexdigit())
+                && id.bytes().any(|c| c != b'0')
+        };
+        match self {
+            Self::Vst3 => nonzero_hex(32),
+            Self::Vst2 => nonzero_hex(8),
             Self::Clap => {
                 !id.trim().is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
             }
@@ -37,7 +61,7 @@ impl PluginFormat {
     pub fn plugin_id(self, id: &str) -> String {
         use sha2::{Digest, Sha256};
         match self {
-            Self::Vst3 => format!("vst3_{}", id.to_ascii_uppercase()),
+            Self::Vst3 | Self::Vst2 => format!("{}_{}", self.key(), id.to_ascii_uppercase()),
             Self::Clap => format!("clap_{:x}", Sha256::digest(id.as_bytes())),
         }
     }
@@ -84,6 +108,7 @@ impl PluginDevice {
         {
             return Err(match format {
                 PluginFormat::Vst3 => "Expected an instance ID, nonzero VST3 class ID (32 hex digits) and optional SHA-256 fingerprint.",
+                PluginFormat::Vst2 => "Expected an instance ID, nonzero VST2 uniqueID (8 hex digits) and optional SHA-256 fingerprint.",
                 PluginFormat::Clap => "Expected an instance ID, nonblank CLAP ID (up to 256 UTF-8 bytes without control characters) and optional SHA-256 fingerprint.",
             }.into());
         }
@@ -91,7 +116,7 @@ impl PluginDevice {
             instance_id,
             format,
             class_id: match format {
-                PluginFormat::Vst3 => class_id.to_ascii_uppercase(),
+                PluginFormat::Vst3 | PluginFormat::Vst2 => class_id.to_ascii_uppercase(),
                 PluginFormat::Clap => class_id.to_owned(),
             },
             fingerprint: fingerprint.map(str::to_ascii_lowercase),
@@ -223,6 +248,49 @@ pub struct PluginClass {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vst2_identity_keeps_the_unsigned_id_separate_from_the_module() {
+        let format = PluginFormat::Vst2;
+        let new =
+            |id: &str, pin: Option<&str>| PluginDevice::new(format, "rack".into(), id, pin, false);
+        let device = new("deadBeef", Some(&"A".repeat(64))).unwrap();
+        assert_eq!(device.class_id, "DEADBEEF");
+        assert_eq!(device.fingerprint, Some("a".repeat(64)));
+        assert_eq!(device.plugin_id(), "vst2_DEADBEEF");
+        assert_eq!(format.plugin_id("deadbeef"), device.plugin_id());
+        assert_eq!(
+            new("DEADBEEF", None).unwrap().plugin_id(),
+            device.plugin_id()
+        );
+        assert!(new("FFFFFFFF", None).is_ok());
+        assert!(new("00000001", None).is_ok());
+        assert!(new("DEADBEEF", Some("1234")).is_err());
+        for id in ["00000000", "abcdefg0", "1234567", "012345678", "+0000001"] {
+            assert!(new(id, None).is_err(), "{id}");
+        }
+    }
+
+    #[test]
+    fn vst2_uses_dll_files_and_preserves_legacy_format_defaults() {
+        for (format, key, extension) in [
+            (PluginFormat::Vst2, "vst2", "dll"),
+            (PluginFormat::Vst3, "vst3", "vst3"),
+            (PluginFormat::Clap, "clap", "clap"),
+        ] {
+            assert_eq!(PluginFormat::from_key(key), Some(format));
+            assert_eq!(format.key(), key);
+            assert_eq!(format.extension(), extension);
+            assert_eq!(serde_json::to_value(format).unwrap(), key);
+        }
+        assert_eq!(PluginFormat::from_key("dll"), None);
+        let device: PluginDevice = serde_json::from_value(serde_json::json!({
+            "instance_id":"rack", "class_id":"1234567890ABCDEF1234567890ABCDEF", "bypassed":false
+        }))
+        .unwrap();
+        assert_eq!(device.format, PluginFormat::Vst3);
+        assert_eq!(device.plugin_id(), "vst3_1234567890ABCDEF1234567890ABCDEF");
+    }
 
     #[test]
     fn plugin_class_defaults_legacy_roles_and_round_trips_catalog_hints() {

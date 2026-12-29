@@ -1,6 +1,30 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn vst2_curve_keys_use_canonical_zero_based_decimal_indices() {
+    use crate::plugins::PluginFormat;
+
+    for index in [0, 1, 42, i32::MAX as u32 - 1] {
+        let address = format!("plugin:rack:vst2_{index}");
+        let target = Target::parse(&address).unwrap();
+        assert!(matches!(target, Target::Plugin {
+            instance: "rack", format: PluginFormat::Vst2, param_id, ..
+        } if param_id == index));
+        let domain = target.domain();
+        assert_eq!(
+            (domain.unit, domain.min, domain.max),
+            ("normalized", 0., 1.)
+        );
+    }
+    for id in ["", "01", "+1", "-1", "a", "1:2", "2147483647", "4294967295"] {
+        assert!(Target::parse(&format!("plugin:rack:vst2_{id}")).is_none());
+    }
+    for prefix in ["vst3", "clap"] {
+        assert!(Target::parse(&format!("plugin:rack:{prefix}_4294967294")).is_some());
+    }
+}
+
 fn source() -> CurveSource {
     serde_json::from_value(json!({"id":"rise","length":8,
         "points":[{"id":"a","beat":0,"value":0.2,"curve":"bezier","handles":[[0,1],[2,0]]},
