@@ -8,10 +8,7 @@ use super::{
     shared::{Block, FRAMES, POINTS, Point},
 };
 use crate::model::routing::AUX_OUTPUT_BUSES;
-use std::{
-    ptr::null_mut,
-    sync::{Arc, atomic::Ordering},
-};
+use std::{ptr::null_mut, sync::Arc};
 
 const CHANNELS: usize = 2 * (1 + AUX_OUTPUT_BUSES);
 
@@ -74,7 +71,6 @@ pub(in super::super) struct Processor {
     changes: Vec<(usize, Point)>,
     midi: Option<Box<MidiBuffer>>,
     planes: Vec<[f32; FRAMES]>,
-    latency: usize,
     running: bool,
     next: i64,
     project: i64,
@@ -101,7 +97,6 @@ impl Processor {
             changes: Vec::with_capacity(POINTS),
             midi: instance.info.instrument.then(MidiBuffer::new),
             planes: vec![[0.; FRAMES]; 2 + 2 * instance.info.audio_outputs as usize],
-            latency: instance.info.latency_frames,
             running: false,
             next: 0,
             project: 0,
@@ -111,16 +106,9 @@ impl Processor {
     }
 
     fn configured(&self) -> bool {
-        let raw = self.handle.raw;
-        // SAFETY: checked on the sole processing thread, outside dispatcher
-        // calls. Never expose stale plane counts after a configuration change.
-        !self.host.changed.load(Ordering::Acquire)
-            && unsafe {
-                (*raw).inputs == if self.midi.is_some() { 0 } else { 2 }
-                    && (*raw).outputs == self.planes.len() as i32 - 2
-                    && (*raw).params == self.automatable.len() as i32
-                    && (*raw).latency as usize == self.latency
-            }
+        // SAFETY: the rack retains the effect. Check even without IOChanged
+        // before lending any of the planes prepared for the approved layout.
+        unsafe { self.host.configured(self.handle.raw) }
     }
 
     fn prepare(&mut self, block: &Block) -> bool {

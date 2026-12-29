@@ -5,8 +5,47 @@ use std::{
     cell::Cell,
     ffi::c_void,
     ptr::null,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
+
+// Only activation may establish the layout. IOChanged can arrive much later,
+// including from an editor thread that never runs the processor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Configuration {
+    id: u32,
+    pub inputs: i32,
+    pub outputs: i32,
+    pub params: i32,
+    programs: i32,
+    pub flags: i32,
+    pub latency: i32,
+    set: Option<usize>,
+    get: Option<usize>,
+    pub replace: Option<usize>,
+}
+
+impl Configuration {
+    // SAFETY: the effect is live and its ABI header is stable for this read.
+    pub unsafe fn read(raw: *mut Effect) -> Self {
+        unsafe {
+            Self {
+                id: (*raw).id,
+                inputs: (*raw).inputs,
+                outputs: (*raw).outputs,
+                params: (*raw).params,
+                programs: (*raw).programs,
+                flags: (*raw).flags & (REPLACING | SYNTH | CHUNKS | EDITOR),
+                latency: (*raw).latency,
+                set: (*raw).set.map(|f| f as usize),
+                get: (*raw).get.map(|f| f as usize),
+                replace: (*raw).replace.map(|f| f as usize),
+            }
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Host {
@@ -14,6 +53,7 @@ pub(super) struct Host {
     pub outputs: u32,
     pub offline: bool,
     pub midi: AtomicBool,
+    pub approved: OnceLock<Configuration>,
     pub changed: AtomicBool,
     pub editing: AtomicBool,
     pub size: AtomicU64,
@@ -25,6 +65,18 @@ thread_local! {
 }
 
 impl Host {
+    // SAFETY: the caller supplies this host's live effect.
+    pub unsafe fn configured(&self, raw: *mut Effect) -> bool {
+        let Some(approved) = self.approved.get() else {
+            return false;
+        };
+        if raw.is_null() || unsafe { Configuration::read(raw) } != *approved {
+            self.changed.store(true, Ordering::Release);
+            return false;
+        }
+        !self.changed.load(Ordering::Acquire)
+    }
+
     // SAFETY: the caller retains this stable allocation through effect close.
     pub unsafe fn create(&self, entry: Entry) -> *mut Effect {
         let previous = OPENING.replace(self);
@@ -91,11 +143,8 @@ unsafe extern "C" fn callback(
             1
         }
         7 if in_process => time as isize,
-        13 => {
-            // Changing a running graph requires a new approved launch.
-            host.changed.store(true, Ordering::Release);
-            0
-        }
+        // SAFETY: the notifying effect lends its header for this call.
+        13 => isize::from(unsafe { host.configured(effect) }),
         15 if host.editing.load(Ordering::Acquire)
             && (1..=8192).contains(&index)
             && (1..=8192).contains(&value) =>
@@ -127,5 +176,55 @@ unsafe extern "C" fn callback(
         }
         // No MIDI output, host transport control or implicit history writes.
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vst2_repeated_io_notifications_only_retire_changed_configurations() {
+        fn notify(effect: &mut Effect) -> isize {
+            // SAFETY: only the host callback sees this local metadata.
+            unsafe { callback(effect, 13, 0, 0, std::ptr::null_mut(), 0.) }
+        }
+
+        let changes: [fn(&mut Effect); 8] = [
+            |e| e.inputs = 2,
+            |e| e.outputs = 4,
+            |e| e.params += 1,
+            |e| e.programs += 1,
+            |e| e.latency += 1,
+            |e| e.id += 1,
+            |e| e.flags &= !REPLACING,
+            |e| e.flags |= CHUNKS,
+        ];
+        for change in changes {
+            let host = Host::default();
+            // SAFETY: the ABI header contains only integers, raw pointers
+            // and nullable function pointers. No plug-in code is installed.
+            let mut effect: Effect = unsafe { std::mem::zeroed() };
+            effect.host = &host;
+            effect.outputs = 2;
+            effect.id = 42;
+            effect.flags = REPLACING;
+            assert_eq!(notify(&mut effect), 0);
+            let approved = unsafe { Configuration::read(&mut effect) };
+            assert!(host.approved.set(approved).is_ok());
+            assert_eq!(notify(&mut effect), 1);
+            assert_eq!(notify(&mut effect), 1);
+            change(&mut effect);
+            assert_eq!(notify(&mut effect), 0);
+            assert!(host.changed.load(Ordering::Acquire));
+            effect.inputs = 0;
+            effect.outputs = 2;
+            effect.params = 0;
+            effect.programs = 0;
+            effect.latency = 0;
+            effect.id = 42;
+            effect.flags = REPLACING;
+            assert_eq!(notify(&mut effect), 0);
+        }
     }
 }

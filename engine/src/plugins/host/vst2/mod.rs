@@ -134,10 +134,11 @@ impl Component {
         format!("{:08X}", unsafe { (*self.handle.raw).id })
     }
 
-    fn role(&self) -> Result<PluginRole, String> {
+    fn role(&self) -> Result<(PluginRole, callback::Configuration), String> {
         let raw = self.handle.raw;
         // SAFETY: queried before activation. CanDo borrows a terminated name.
-        let (inputs, outputs, flags) = unsafe { ((*raw).inputs, (*raw).outputs, (*raw).flags) };
+        let layout = unsafe { callback::Configuration::read(raw) };
+        let (inputs, outputs, flags) = (layout.inputs, layout.outputs, layout.flags);
         if !matches!(inputs, 0 | 2)
             || outputs < 2
             || outputs % 2 != 0
@@ -150,7 +151,7 @@ impl Component {
             if synth {
                 return Err("VST2 instruments with audio inputs are unsupported".into());
             }
-            return Ok(PluginRole::Effect);
+            return Ok((PluginRole::Effect, layout));
         }
         let midi = unsafe {
             self.handle.send(
@@ -164,7 +165,7 @@ impl Component {
         if midi < 0 || (midi == 0 && !synth && !self.host.midi.load(Ordering::Acquire)) {
             return Err("VST2 instruments must accept MIDI input".into());
         }
-        Ok(PluginRole::Instrument)
+        Ok((PluginRole::Instrument, layout))
     }
 }
 
@@ -186,7 +187,7 @@ pub(crate) fn scan(path: &Path) -> Result<Vec<PluginClass>, String> {
         cid: plugin.id(),
         name,
         vendor: plugin.text(Op::Vendor, 0),
-        role: plugin.role()?,
+        role: plugin.role()?.0,
     };
     if !crate::plugins::valid(PluginFormat::Vst2, &class) {
         return Err("Invalid VST2 class metadata".into());
@@ -249,14 +250,15 @@ impl Instance {
         if let Some(snapshot) = state {
             instance.restore(snapshot)?;
         }
-        let instrument = instance.plugin.role()? == PluginRole::Instrument;
+        let (role, mut approved) = instance.plugin.role()?;
+        let instrument = role == PluginRole::Instrument;
         if instrument && stage != 0 {
             return Err("A VST2 instrument must be the first processor".into());
         }
         // SAFETY: the instance is still inactive. Bind only the approved
         // pairs, but supply buffers for every declared channel during process.
-        let (inputs, outputs, flags) = unsafe { ((*raw).inputs, (*raw).outputs, (*raw).flags) };
-        if flags & REPLACING == 0 || unsafe { (*raw).replace.is_none() } {
+        let (inputs, outputs, flags) = (approved.inputs, approved.outputs, approved.flags);
+        if flags & REPLACING == 0 || approved.replace.is_none() {
             return Err("VST2 requires single-precision replacing processing".into());
         }
         let info = &mut instance.info;
@@ -296,20 +298,20 @@ impl Instance {
         instance.active = true;
         // SAFETY: activation can update delay. A later layout change retires
         // this worker instead of resizing storage on the processor thread.
+        approved.latency = unsafe { (*raw).latency };
         info.latency_frames =
-            usize::try_from(unsafe { (*raw).latency }).map_err(|_| "Invalid VST2 latency")?;
+            usize::try_from(approved.latency).map_err(|_| "Invalid VST2 latency")?;
         info.tail_frames = match handle.command(Op::Tail, 0, 0) {
             0 | 1 => 0,
             frames => u32::try_from(frames).unwrap_or(u32::MAX),
         };
-        instance.plugin.host.changed.store(false, Ordering::Release);
-        if !instance.plugin.id().eq_ignore_ascii_case(&device.class_id)
-            || unsafe {
-                (*raw).inputs != inputs
-                    || (*raw).outputs != outputs
-                    || (*raw).params != count
-                    || (*raw).replace.is_none()
-            }
+        let host = &instance.plugin.host;
+        if count != approved.params
+            || !instance.plugin.id().eq_ignore_ascii_case(&device.class_id)
+            || host.approved.set(approved).is_err()
+            // SAFETY: recheck after publishing so a racing notification
+            // cannot be cleared by the end of activation.
+            || !unsafe { host.configured(raw) }
         {
             return Err("VST2 configuration changed during activation".into());
         }
