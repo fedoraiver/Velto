@@ -62,14 +62,18 @@ function cmake {
     if ($args[0] -eq $fail) {
         Set-Variable -Name LASTEXITCODE -Scope 1 -Value 12
     } elseif ($args[0] -eq '-S') {
+        $script:configuredSdk = $args[6].Substring('-DVST3_SDK='.Length)
         $null = [IO.Directory]::CreateDirectory($args[3])
     } elseif ($args[0] -eq '--install') {
         $prefix = $args[-1]
         $image = Join-Path $prefix 'velto_vst3.dll'
         New-BridgeFixture $image $version
         if ($fail -eq 'image') { [IO.File]::WriteAllText($image, 'invalid') }
-        if ($fail -ne 'license') {
-            [IO.File]::Copy((Join-Path $sdkRoot 'LICENSE.txt'), (Join-Path $prefix 'VST3-SDK-LICENSE.txt'))
+        $stagedNotice = Join-Path $prefix 'VST3-SDK-LICENSE.txt'
+        if ($fail -eq 'wrong license') {
+            [IO.File]::WriteAllText($stagedNotice, 'unrelated license')
+        } elseif ($fail -ne 'license') {
+            [IO.File]::Copy((Join-Path $configuredSdk 'LICENSE.txt'), $stagedNotice)
         }
         if ($fail -eq 'lock') {
             $script:lock = [IO.File]::Open($installed, 'Open', 'Read', 'Read')
@@ -93,13 +97,37 @@ function Test-BridgeResult([bool] $Expected) {
     }
 }
 
+function Test-SharedBridgeSdk {
+    $repo = Join-Path $sandbox 'second work tree'
+    $dest = Join-Path $repo 'target/debug'
+    $installed = Join-Path $dest 'velto_vst3.dll'
+    $notice = Join-Path $dest 'VST3-SDK-LICENSE.txt'
+    $sourceRoot = Join-Path $repo 'engine/src/plugins/host/native'
+    $buildDir = Join-Path $repo 'target/velto-vst3'
+    $null = [IO.Directory]::CreateDirectory($sourceRoot)
+    [IO.File]::WriteAllText((Join-Path $sourceRoot 'CMakeLists.txt'), 'independent checkout')
+    $calls = [Collections.Generic.List[object]]::new()
+    $version = 3
+    Test-BridgeResult $true
+    Assert-BridgeTest ($calls.Count -eq 3 -and $calls[0][1] -eq $sourceRoot -and
+        $calls[0][3] -eq $buildDir -and $calls[0][6] -eq "-DVST3_SDK=$($sdkRoot.Replace('\','/'))" -and
+        $calls[1][1] -eq $buildDir -and $calls[2][1] -eq $buildDir -and
+        [IO.Path]::GetDirectoryName($calls[2][-1]) -eq $dest -and
+        [IO.File]::ReadAllBytes($installed)[0x500] -eq 3 -and
+        [IO.File]::ReadAllText($notice) -eq 'first license') 'Expected independent worktree outputs.'
+    Test-BridgeResult $true
+    Assert-BridgeTest ($calls.Count -eq 3) 'Second worktree did not reuse its build.'
+}
+
 $savedSdk = $env:VST3_SDK
+$savedLocalAppData = $env:LOCALAPPDATA
 $sandbox = Join-Path ([IO.Path]::GetTempPath()) ("Velto bridge " + [guid]::NewGuid().ToString('N'))
 $repo = Join-Path $sandbox 'work tree'
 $dest = Join-Path $repo 'target/debug'
 $installed = Join-Path $dest 'velto_vst3.dll'
 $notice = Join-Path $dest 'VST3-SDK-LICENSE.txt'
-$sdkRoot = Join-Path $repo 'target/vst3sdk'
+$localAppData = Join-Path $sandbox 'Local AppData'
+$sdkRoot = Join-Path $localAppData 'Velto/SDKs/vst3sdk-3.8.1-build-84'
 $sourceRoot = Join-Path $repo 'engine/src/plugins/host/native'
 $calls = [Collections.Generic.List[object]]::new()
 $fail = ''
@@ -107,6 +135,7 @@ $version = 1
 $lock = $null
 try {
     $env:VST3_SDK = $null
+    $env:LOCALAPPDATA = $localAppData
     $null = [IO.Directory]::CreateDirectory($dest)
     Test-BridgeResult $false
     New-BridgeFixture $installed
@@ -138,11 +167,33 @@ try {
     $null = [IO.Directory]::CreateDirectory($sourceRoot)
     $project = Join-Path $sourceRoot 'CMakeLists.txt'
     [IO.File]::WriteAllText($project, 'first')
+    # Neither a legacy checkout nor a relative default may supply an implicit SDK.
+    foreach ($decoy in (Join-Path $repo 'target/vst3sdk'), (Join-Path $repo 'Velto/SDKs/vst3sdk-3.8.1-build-84')) {
+        $null = [IO.Directory]::CreateDirectory($decoy)
+        [IO.File]::WriteAllText((Join-Path $decoy 'LICENSE.txt'), 'decoy')
+    }
+    Test-BridgeResult $false
+    Push-Location -LiteralPath $repo
+    try {
+        $env:LOCALAPPDATA = $null
+        Test-BridgeResult $false
+        [IO.File]::WriteAllBytes($installed, $original)
+        Test-BridgeResult $true
+        $env:LOCALAPPDATA = '   '
+        Test-BridgeResult $true
+    } finally {
+        Pop-Location
+        $env:LOCALAPPDATA = $localAppData
+    }
+    Assert-BridgeTest (!$calls.Count) 'Unexpected SDK fallback.'
+    $env:VST3_SDK = '   '
     $null = [IO.Directory]::CreateDirectory($sdkRoot)
+    Test-BridgeResult $false
+    [IO.File]::WriteAllText((Join-Path $sdkRoot 'LICENSE.txt'), '')
+    Test-BridgeResult $false
+    Assert-BridgeTest (!$calls.Count) 'CMake ran without a nonempty SDK license.'
     [IO.File]::WriteAllText((Join-Path $sdkRoot 'LICENSE.txt'), 'first license')
     # The previous target may contain a newer image built from another checkout.
-    [IO.File]::WriteAllBytes($installed, $original)
-    [IO.File]::WriteAllText($notice, 'first license')
     [IO.File]::SetLastWriteTimeUtc($installed, [DateTime]::UtcNow.AddDays(1))
     Test-BridgeResult $true
     $buildDir = Join-Path $repo 'target/velto-vst3'
@@ -152,7 +203,15 @@ try {
         ($calls[1] -join ' ') -eq "--build $buildDir --config Release --target velto_vst3 -j 1" -and
         $calls[2][-1] -ne $dest) 'Expected a staged MSVC x64 build.'
     $stamp = [IO.File]::GetLastWriteTimeUtc($installed)
+    $env:VST3_SDK = $null
+    $lock = [IO.File]::Open((Join-Path $buildDir 'build.lock'), 'Open', 'ReadWrite', 'None')
+    try { Test-SharedBridgeSdk } finally { $lock.Dispose(); $lock = $null }
+    Assert-BridgeTest ([IO.Directory]::GetFileSystemEntries($sdkRoot).Length -eq 1 -and
+        [IO.File]::ReadAllText((Join-Path $sdkRoot 'LICENSE.txt')) -eq 'first license') 'Shared SDK changed.'
     Test-BridgeResult $true
+    $env:LOCALAPPDATA = $null
+    Test-BridgeResult $true
+    $env:LOCALAPPDATA = $localAppData
     Assert-BridgeTest ($calls.Count -eq 3 -and [IO.File]::GetLastWriteTimeUtc($installed) -eq $stamp) 'Expected a no-op.'
 
     $version = 2
@@ -172,7 +231,7 @@ try {
     $env:VST3_SDK = $sdkRoot
     $null = [IO.Directory]::CreateDirectory($sdkRoot)
     [IO.File]::WriteAllText((Join-Path $sdkRoot 'LICENSE.txt'), 'second license')
-    foreach ($fail in '-S', '--build', '--install', 'image', 'license', 'lock') {
+    foreach ($fail in '-S', '--build', '--install', 'image', 'license', 'wrong license', 'lock') {
         try { Test-BridgeResult $false } finally {
             if ($lock) { $lock.Dispose(); $lock = $null }
         }
@@ -199,6 +258,7 @@ try {
     "Bridge tests passed on PowerShell $($PSVersionTable.PSVersion)."
 } finally {
     $env:VST3_SDK = $savedSdk
+    $env:LOCALAPPDATA = $savedLocalAppData
     if ($lock) { $lock.Dispose() }
     if ([IO.Directory]::Exists($sandbox) -and
         [IO.Path]::GetDirectoryName($sandbox) -eq [IO.Path]::GetTempPath().TrimEnd('\', '/')) {

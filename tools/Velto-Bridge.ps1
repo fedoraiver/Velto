@@ -171,13 +171,15 @@ function Install-VeltoBridge {
         $license = Join-Path $Destination 'VST3-SDK-LICENSE.txt'
         $source = Join-Path $Root 'engine/src/plugins/host/native'
         $build = Join-Path $Root 'target/velto-vst3'
-        $sdk = Join-Path $Root 'target/vst3sdk'
+        $sdk = $null
         if (![string]::IsNullOrWhiteSpace($env:VST3_SDK)) {
             $sdk = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:VST3_SDK)
+        } elseif (![string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            $sdk = Join-Path $env:LOCALAPPDATA 'Velto/SDKs/vst3sdk-3.8.1-build-84'
         }
-        $sdkLicense = Join-Path $sdk 'LICENSE.txt'
         $hasSource = [IO.File]::Exists((Join-Path $source 'CMakeLists.txt'))
         $hasSdk = [IO.Directory]::Exists($sdk)
+        if ($hasSdk) { $sdkLicense = Join-Path $sdk 'LICENSE.txt' }
         $current = $false
         $problem = 'No bridge installed.'
         if ([IO.File]::Exists($dll)) {
@@ -219,7 +221,8 @@ function Install-VeltoBridge {
         }
         if (!$current) {
             if (!$hasSource -or !$hasSdk) {
-                throw "$problem Install a matching bridge and license or provide the native sources and VST3_SDK (checked '$sdk')."
+                $detail = if ($sdk) { "Checked '$sdk'." } else { 'LOCALAPPDATA is unset.' }
+                throw "$problem Install a matching bridge and license or provide the native sources and VST3_SDK. $detail"
             }
             if (![IO.File]::Exists($sdkLicense) -or ![IO.FileInfo]::new($sdkLicense).Length) {
                 throw "Missing or empty SDK license at '$sdkLicense'."
