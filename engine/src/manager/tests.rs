@@ -19,7 +19,7 @@ struct Mock {
 
 impl Backend for Mock {
     fn same_project(&self, a: &Path, b: &Path) -> bool {
-        a == b || (a == score() && b == Path::new(r"C:\Music\Hardlink.velto"))
+        a == b || (a == score() && b == Path::new(r"C:\Music\Hardlink.veltopack"))
     }
 
     fn gone(&self, entry: &Registration) -> bool {
@@ -96,7 +96,7 @@ fn directory() -> Directory<Mock> {
 }
 
 fn score() -> PathBuf {
-    r"C:\Music\Score.velto".into()
+    r"C:\Music\Score.veltopack".into()
 }
 
 fn claim_score(manager: &mut Directory<Mock>) -> Result<Value> {
@@ -107,7 +107,7 @@ fn claim_score(manager: &mut Directory<Mock>) -> Result<Value> {
 fn serial_open_reuses_one_engine_and_never_publishes_secrets() {
     let mut manager = directory();
     let first = manager.open(score(), false, Create, None, vec![]).unwrap();
-    let again = manager.open(score(), true, Create, None, vec![]).unwrap();
+    let again = manager.open(score(), true, Open, None, vec![]).unwrap();
     let other = manager
         .open(
             r"C:\Music\Other.veltopack".into(),
@@ -123,6 +123,16 @@ fn serial_open_reuses_one_engine_and_never_publishes_secrets() {
     assert_eq!(again["desktop"], true);
     assert_ne!(first["port"], other["port"]);
     assert_eq!(*manager.backend.launches.borrow(), [Create, Open]);
+    assert_eq!(
+        *manager.backend.calls.borrow(),
+        [
+            Action::Status,
+            Action::ValidatePackage,
+            Action::Status,
+            Action::Show,
+            Action::Status
+        ]
+    );
     let list = manager.handle(Request::ListSessions {}).unwrap();
     assert_eq!(list["sessions"].as_array().unwrap().len(), 2);
     for value in [first, again, other, list] {
@@ -151,12 +161,7 @@ fn claim_owner_requires_explicit_headless_creation() {
             ..
         }
     ));
-    for (field, value) in [
-        ("create", json!(false)),
-        ("desktop", json!(true)),
-        ("project", json!(r"C:\Music\Score.veltopack")),
-        ("project", json!(r"C:\Music\Other:Score.velto")),
-    ] {
+    for (field, value) in [("create", json!(false)), ("desktop", json!(true))] {
         let mut invalid = request.clone();
         invalid[field] = value;
         let parsed = serde_json::from_value(invalid).unwrap();
@@ -190,7 +195,7 @@ fn only_the_creator_reply_receives_the_owner_credential() {
 
     let saved: Value = serde_json::from_slice(&manager.backend.saved.borrow()).unwrap();
     let list = manager.handle(Request::ListSessions {}).unwrap();
-    let reused = manager.open(score(), false, Create, None, vec![]).unwrap();
+    let reused = manager.open(score(), false, Open, None, vec![]).unwrap();
     assert_eq!(reused["reused"], true);
     let shown = manager
         .handle(Request::ShowSession {
@@ -201,31 +206,92 @@ fn only_the_creator_reply_receives_the_owner_credential() {
         let text = value.to_string();
         assert!(!text.contains("credential") && !text.contains(&credential));
     }
-    for target in [
-        score(),
-        r"C:\Music\Hardlink.velto".into(),
-        r"C:\Music\SCORE.velto".into(),
-    ] {
-        assert_eq!(
-            manager
-                .open(target, false, ClaimOwner, None, vec![])
-                .unwrap_err()
-                .code,
-            "already_exists"
-        );
-    }
     assert_eq!(*manager.backend.launches.borrow(), [ClaimOwner]);
 }
 
 #[test]
-fn owner_claim_requires_exclusive_creation_registration_and_verified_status() {
+fn all_open_modes_require_an_external_package_path() {
+    check_package_path(&score()).unwrap();
+    check_package_path(Path::new(r"\\?\C:\Music\Score.VELTOPACK")).unwrap();
     let mut manager = directory();
-    manager.backend.create_collision.set(true);
-    assert_eq!(claim_score(&mut manager).unwrap_err().code, "open_failed");
-    assert!(manager.entries.is_empty());
-    assert!(manager.backend.saved.borrow().is_empty());
+    for project in [
+        "relative.veltopack",
+        r"C:\Music\Score.velto",
+        r"C:\Music\Other.txt",
+        r"C:\Music\Other:Score.veltopack",
+        r"C:\Music\..\Score.veltopack",
+        r"C:\Music\Score.veltopack.workspace\files\project.velto",
+        r"C:\Music\Score.VELTOPACK.WORKSPACE\files\Nested.veltopack",
+    ] {
+        for (create, claim_owner) in [(false, false), (true, false), (true, true)] {
+            let request = serde_json::from_value(json!({
+                "op":"open_session", "project":project, "desktop":false,
+                "create":create, "claim_owner":claim_owner
+            }))
+            .unwrap();
+            assert_eq!(manager.handle(request).unwrap_err().code, "bad_request");
+        }
+    }
+    assert!(manager.backend.launches.borrow().is_empty());
     assert!(manager.backend.calls.borrow().is_empty());
+}
 
+#[test]
+fn desktop_creation_shows_the_new_package_without_claiming_ownership() {
+    let mut manager = directory();
+    let mode = OpenMode::from_flags(true, true, false).unwrap();
+    let created = manager.open(score(), true, mode, None, vec![]).unwrap();
+    assert_eq!(created["project"], json!(score()));
+    assert_eq!(created["desktop"], true);
+    assert_eq!(created["reused"], false);
+    assert!(created.get("credential").is_none());
+    assert_eq!(*manager.backend.launches.borrow(), [Create]);
+    assert_eq!(
+        *manager.backend.calls.borrow(),
+        [Action::Status, Action::Show]
+    );
+}
+
+#[test]
+fn package_creation_never_reuses_a_live_registration_or_retries_a_collision() {
+    for (desktop, mode) in [(true, Create), (false, Create), (false, ClaimOwner)] {
+        let mut manager = directory();
+        manager.open(score(), false, Open, None, vec![]).unwrap();
+        manager.backend.calls.borrow_mut().clear();
+        for target in [
+            score(),
+            r"C:\Music\Hardlink.veltopack".into(),
+            r"C:\Music\SCORE.veltopack".into(),
+        ] {
+            assert_eq!(
+                manager
+                    .open(target, desktop, mode, None, vec![])
+                    .unwrap_err()
+                    .code,
+                "already_exists"
+            );
+        }
+        assert_eq!(*manager.backend.launches.borrow(), [Open]);
+        assert!(manager.backend.calls.borrow().is_empty());
+
+        let mut manager = directory();
+        manager.backend.create_collision.set(true);
+        assert_eq!(
+            manager
+                .open(score(), desktop, mode, None, vec![])
+                .unwrap_err()
+                .code,
+            "open_failed"
+        );
+        assert_eq!(*manager.backend.launches.borrow(), [mode]);
+        assert!(manager.entries.is_empty());
+        assert!(manager.backend.saved.borrow().is_empty());
+        assert!(manager.backend.calls.borrow().is_empty());
+    }
+}
+
+#[test]
+fn owner_claim_requires_exclusive_creation_registration_and_verified_status() {
     let mut manager = directory();
     manager.backend.fail_save.set(true);
     assert_eq!(claim_score(&mut manager).unwrap_err().code, "manager_io");
@@ -264,7 +330,12 @@ fn invalid_or_lost_owner_replies_are_private_and_never_retried() {
         assert!(again.get("credential").is_none());
         assert_eq!(
             *manager.backend.calls.borrow(),
-            [Action::Status, Action::ClaimOwner, Action::Status]
+            [
+                Action::Status,
+                Action::ClaimOwner,
+                Action::ValidatePackage,
+                Action::Status
+            ]
         );
     }
 }
@@ -272,7 +343,7 @@ fn invalid_or_lost_owner_replies_are_private_and_never_retried() {
 #[test]
 fn hard_links_reuse_only_with_identical_media_approvals() {
     let mut manager = directory();
-    let alias = PathBuf::from(r"C:\Music\Hardlink.velto");
+    let alias = PathBuf::from(r"C:\Music\Hardlink.veltopack");
     let roots = vec![PathBuf::from(r"D:\Recordings")];
     let first = manager
         .open(score(), false, Open, None, roots.clone())
@@ -296,6 +367,33 @@ fn hard_links_reuse_only_with_identical_media_approvals() {
     assert_eq!(*manager.backend.launches.borrow(), [Open]);
     assert!(!manager.backend.calls.borrow().contains(&Action::Show));
     assert!(media_roots(vec!["relative".into()]).is_err());
+}
+
+#[test]
+fn private_or_source_registrations_are_never_listed_or_shown() {
+    for project in [
+        r"C:\Music\Score.velto",
+        r"C:\Music\Score.veltopack.workspace\files\Other.veltopack",
+    ] {
+        let mut manager = directory();
+        let mut entry = manager.backend.launch(&score(), None, Open, &[]).unwrap();
+        entry.endpoint.project = project.into();
+        manager.entries.push(entry);
+        assert_eq!(
+            manager.handle(Request::ListSessions {}).unwrap()["sessions"],
+            json!([])
+        );
+        assert_eq!(
+            manager
+                .handle(Request::ShowSession {
+                    session_id: "s_1".into()
+                })
+                .unwrap_err()
+                .code,
+            "stale_session"
+        );
+        assert!(manager.backend.calls.borrow().is_empty());
+    }
 }
 
 #[test]
@@ -357,7 +455,10 @@ fn mismatched_identity_never_triggers_show_close_or_replacement() {
         json!([])
     );
     assert_eq!(*manager.backend.launches.borrow(), [Open]);
-    assert_eq!(*manager.backend.calls.borrow(), [Action::Status; 3]);
+    assert_eq!(
+        *manager.backend.calls.borrow(),
+        [Action::ValidatePackage, Action::Status, Action::Status]
+    );
     manager.entries[0].endpoint.build["built_at"] = json!("different");
     manager.backend.stale.set(false);
     assert_eq!(
@@ -417,9 +518,6 @@ fn public_requests_cannot_supply_launch_permissions_endpoints_or_force() {
         json!({"op":"list_sessions","token":"x"}),
     ] {
         assert!(serde_json::from_value::<Request>(request).is_err());
-    }
-    for path in ["relative.velto", r"C:\Music\Other.txt"] {
-        assert!(project_path(Path::new(path), Create).is_err());
     }
     let mut manager = directory();
     let request: Request = serde_json::from_value(json!({

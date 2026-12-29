@@ -300,7 +300,7 @@ mod tests {
     #[test]
     fn queued_ready_reply_transfers_ownership_even_at_the_deadline() {
         let (tx, rx) = mpsc::channel();
-        let project = Path::new(r"C:\Music\Score.velto");
+        let project = Path::new(r"C:\Music\Score.veltopack");
         let row = json!({"project":project,"pid":13,"session_id":"s_test","port":54500,
             "build":crate::model::build_info()});
         tx.send(Ok(row)).unwrap();
@@ -312,7 +312,7 @@ mod tests {
 
     #[test]
     fn startup_requires_a_matching_live_child_and_allocated_port() {
-        let project = Path::new(r"C:\Music\Score.velto");
+        let project = Path::new(r"C:\Music\Score.veltopack");
         let row = json!({"project":project,"pid":13,"session_id":"s_test","port":54500,
             "build":crate::model::build_info(),"desktop":false});
         let matches = |actual: &Path| actual == project;
@@ -326,7 +326,7 @@ mod tests {
             ("port", json!(0)),
             ("port", json!(65536)),
             ("build", json!({"id":"older"})),
-            ("project", json!("other.velto")),
+            ("project", json!("other.veltopack")),
         ] {
             let mut altered = row.clone();
             altered[field] = value;

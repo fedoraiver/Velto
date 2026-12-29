@@ -15,7 +15,7 @@ use std::{
     env,
     io::{self, BufRead, Write},
     os::windows::process::CommandExt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Command, Stdio},
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
@@ -54,7 +54,7 @@ impl Error {
     fn exists() -> Self {
         Self::new(
             "already_exists",
-            "An owner claim requires a new project with no existing session.",
+            "Creation requires a new .veltopack path with no existing session.",
         )
     }
 
@@ -218,58 +218,50 @@ impl OpenMode {
     }
 }
 
-fn project_path(path: &Path, mode: OpenMode) -> Result<PathBuf> {
-    fn check(path: &Path) -> Result<()> {
-        if !path.is_absolute()
-            || !path.extension().is_some_and(|e| {
-                e.eq_ignore_ascii_case("velto") || e.eq_ignore_ascii_case("veltopack")
-            })
-        {
-            return Err(Error::new(
-                "bad_request",
-                "Expected an absolute .velto or .veltopack path.",
-            ));
-        }
-        Ok(())
+fn check_package_path(path: &Path) -> Result<()> {
+    if !path.is_absolute()
+        || !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("veltopack"))
+        || path.components().any(|part| {
+            matches!(part, Component::ParentDir)
+                || matches!(part, Component::Normal(name) if name.as_encoded_bytes().contains(&b':'))
+        })
+        || crate::package_workspace::internal(path)
+    {
+        return Err(Error::new(
+            "bad_request",
+            "Expected an absolute .veltopack path outside private workspaces without traversal or streams.",
+        ));
     }
-    fn destination(path: &Path) -> Result<PathBuf> {
+    Ok(())
+}
+
+fn project_path(path: &Path, mode: OpenMode) -> Result<PathBuf> {
+    check_package_path(path)?;
+    let resolved = if mode == OpenMode::Open {
+        let file = path.canonicalize()?;
+        if !file.is_file() {
+            return Err(Error::new("bad_request", "Expected a project file."));
+        }
+        file
+    } else {
+        // Reject even dangling links. Only the engine's exclusive create can
+        // decide a race after this check. Never follow a new leaf to open it.
+        match path.symlink_metadata() {
+            Ok(_) => return Err(Error::exists()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
         let parent = path
             .parent()
             .ok_or_else(|| Error::new("bad_request", "Missing project directory."))?;
         let file = path
             .file_name()
             .ok_or_else(|| Error::new("bad_request", "Missing project name."))?;
-        Ok(parent.canonicalize()?.join(file))
-    }
-    check(path)?;
-    let resolved = if mode == OpenMode::ClaimOwner {
-        if !path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("velto"))
-            || path
-                .file_name()
-                .is_some_and(|name| name.as_encoded_bytes().contains(&b':'))
-        {
-            return Err(Error::new("bad_request", "Expected a new .velto file."));
-        }
-        // Reject even dangling links. Only the engine's exclusive create can
-        // decide a race after this check. Never follow a new leaf to open it.
-        match path.symlink_metadata() {
-            Ok(_) => return Err(Error::exists()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => destination(path)?,
-            Err(e) => return Err(e.into()),
-        }
-    } else {
-        match path.canonicalize() {
-            Ok(file) if file.is_file() => file,
-            Ok(_) => return Err(Error::new("bad_request", "Expected a project file.")),
-            Err(e) if mode == OpenMode::Create && e.kind() == io::ErrorKind::NotFound => {
-                destination(path)?
-            }
-            Err(e) => return Err(e.into()),
-        }
+        parent.canonicalize()?.join(file)
     };
-    check(&resolved)?;
+    check_package_path(&resolved)?;
     crate::package_workspace::check_destination(&resolved)
         .map_err(|e| Error::new("bad_request", &e))?;
     Ok(resolved)
@@ -399,6 +391,7 @@ impl<B: Backend> Directory<B> {
         if entry.endpoint.build != crate::model::build_info() {
             return Err(Error::build());
         }
+        check_package_path(&entry.endpoint.project).map_err(|_| Error::stale())?;
         let result = self.backend.control(entry, action)?;
         let status: Status = serde_json::from_value(result).map_err(|_| Error::stale())?;
         if status.endpoint != entry.endpoint {
@@ -444,13 +437,13 @@ impl<B: Backend> Directory<B> {
         let entry = if let Some(entry) = self.entries.iter().find(|entry| {
             // A live registration can outlast a deleted project file.
             let registered = &entry.endpoint.project;
-            (mode == OpenMode::ClaimOwner
+            (mode != OpenMode::Open
                 && registered
                     .as_os_str()
                     .eq_ignore_ascii_case(project.as_os_str()))
                 || self.backend.same_project(registered, &project)
         }) {
-            if mode == OpenMode::ClaimOwner {
+            if mode != OpenMode::Open {
                 return Err(Error::exists());
             }
             reused = true;
@@ -472,12 +465,7 @@ impl<B: Backend> Directory<B> {
                     "This project uses a different settings file.",
                 ));
             }
-            if project
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("veltopack"))
-            {
-                self.status(entry, Action::ValidatePackage)?;
-            }
+            self.status(entry, Action::ValidatePackage)?;
             entry
         } else {
             let entry = self
