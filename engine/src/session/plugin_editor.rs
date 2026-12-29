@@ -101,6 +101,7 @@ pub(super) struct Editors {
     pending: Option<Approval>,
     failure: Option<(Target, String)>,
     desktop: Option<bindings::Desktop>,
+    desktop_process: std::sync::Weak<()>,
     approved: Vec<Target>,
 }
 

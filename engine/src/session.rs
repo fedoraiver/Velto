@@ -451,6 +451,7 @@ impl Session {
     fn execute_from(&mut self, command: Command, client: &'static str) -> Outcome<Value> {
         use Command::*;
         let current = self.doc.revision;
+        let status_request = matches!(&command, Status {});
         if client == "mcp"
             && matches!(
                 &command,
@@ -1075,7 +1076,12 @@ impl Session {
         }
         self.state.can_undo = !self.undo.is_empty();
         self.state.can_redo = !self.redo.is_empty();
-        Ok(json!({"revision":self.doc.revision,"status":self.state}))
+        let mut result = json!({"revision":self.doc.revision,"status":self.state});
+        if status_request {
+            result["build"] = crate::model::build_info();
+            result["engine_pid"] = json!(std::process::id());
+        }
+        Ok(result)
     }
 }
 

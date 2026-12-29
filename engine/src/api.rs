@@ -112,7 +112,7 @@ pub enum Command {
         confirm_history: bool,
     },
     #[schemars(
-        description = "Get the playhead position, loop setting, selection, audio status, and current revision."
+        description = "Get the playhead position, loop setting, selection, audio status, current revision, build and engine_pid."
     )]
     Status {},
     #[schemars(

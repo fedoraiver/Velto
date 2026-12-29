@@ -23,6 +23,9 @@ $gui = $resolvedBuild.Gui
 $cli = $resolvedBuild.Cli
 
 $engineArgs = @(('"' + $projectPath + '"'), '--port', "$Port", '--desktop')
+. (Join-Path $PSScriptRoot 'Velto-Session.ps1')
+$state = Get-VeltoPortState -Port $Port
+Assert-VeltoPortState -State $state -Port $Port -BuildId $resolvedBuild.Build.id
 if ($MidiPorts) {
     $previousEncoding = [Console]::OutputEncoding
     try {
@@ -83,19 +86,25 @@ if ($Actions) {
     $manifest = (Resolve-Path -LiteralPath $Actions).ProviderPath
     $engineArgs += @('--actions', ('"' + $manifest + '"'))
 }
+if ($state.Kind -eq 'Velto') {
+    Invoke-VeltoDesktopReopen -Engine $engine -EngineArgs $engineArgs -Port $Port -EngineId $state.EngineId
+    return
+}
 $server = Start-Process -FilePath $engine -ArgumentList $engineArgs -WindowStyle Hidden -PassThru
 try {
-    $ready = $false
-    for ($i = 0; $i -lt 25; $i++) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
         Start-Sleep -Milliseconds 120
-        if ($server.HasExited) { break }
-        & $cli --port $Port status | Out-Null
-        if ($LASTEXITCODE -eq 0 -and !$server.HasExited) { $ready = $true; break }
+        $state = Get-VeltoPortState -Port $Port
+        if ($server.HasExited -or $state.Kind -eq 'Velto') { break }
+    } while ($timer.Elapsed.TotalSeconds -lt 6)
+    Assert-VeltoPortState -State $state -Port $Port -BuildId $resolvedBuild.Build.id
+    if ($server.HasExited -or $state.Kind -ne 'Velto' -or $state.EngineId -ne $server.Id) {
+        throw "Could not verify the new Velto engine on port $Port. Check the project, settings and launch options, or retry with a free -Port."
     }
-    if (!$ready) { throw "Could not start Velto. Check the project, settings path and port $Port." }
     Write-Host "Open project $projectPath"
     Write-Host "Velto is listening on port $Port. Press Ctrl+C in this terminal to stop the engine."
     while (!$server.WaitForExit(500)) {}
 } finally {
-    if (!$server.HasExited) { Stop-Process -Id $server.Id }
+    if (!$server.HasExited) { $server.Kill() }
 }

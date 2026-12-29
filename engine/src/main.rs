@@ -1,5 +1,7 @@
 mod api;
 mod audio;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod desktop;
 mod edit;
 mod format;
 mod i18n;
@@ -40,6 +42,8 @@ enum Call {
         response: mpsc::Sender<String>,
     },
     Disconnect(u64),
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    Reopen(desktop::Request),
 }
 
 impl Call {
@@ -54,6 +58,8 @@ impl Call {
                 let _ = response.send(session.dispatch_from(connection, *request, source));
             }
             Call::Disconnect(connection) => session.disconnect(connection),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Call::Reopen(request) => request.handle(session),
         }
     }
 }
@@ -181,6 +187,8 @@ fn run() -> Result<(), String> {
     let mut config = settings::default_path();
     let mut actions = None;
     let mut desktop = false;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let mut reopen = None;
     let mut allow_audio_input = false;
     let mut allow_audio_recording = false;
     let mut plugin_dirs = Vec::new();
@@ -217,6 +225,14 @@ fn run() -> Result<(), String> {
                 None,
             )),
             "--desktop" => desktop = true,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            "--reopen-desktop" => {
+                reopen = Some(
+                    args.next()
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .ok_or(USAGE)?,
+                )
+            }
             "--adapter-editor" => {
                 let (_, _, _, editor) = adapter_plans.last_mut().ok_or(USAGE)?;
                 if editor.replace(args.next().ok_or(USAGE)?).is_some() {
@@ -269,8 +285,46 @@ fn run() -> Result<(), String> {
     {
         return Err("Expected a .velto project file".into());
     }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let launch = {
+        // The launcher cannot attest to manually supplied adapter privileges.
+        let eligible = desktop
+            && adapter_fixtures.is_empty()
+            && adapter_plans.is_empty()
+            && host_adapters.is_empty();
+        let mut launch = None;
+        if eligible {
+            if let Some(manifest) = &mut actions {
+                *manifest = manifest.canonicalize().map_err(|e| e.to_string())?;
+            }
+            let permissions = json!([
+                actions,
+                allow_audio_input,
+                allow_audio_recording,
+                midi_ports,
+                media_dirs,
+                plugin_dirs
+            ]);
+            launch = Some(desktop::Launch::new(&path, &config, &permissions)?);
+        }
+        if let Some(pid) = reopen {
+            let mut request = launch.ok_or("Unsupported desktop launch options.")?;
+            request.manifest = actions
+                .as_deref()
+                .map(session::Session::desktop_manifest_stamp)
+                .transpose()?;
+            return desktop::reopen(port, pid, request);
+        }
+        launch
+    };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .map_err(|e| format!("Unable to bind port {port} · {e}"))?;
+    let (tx, rx) = mpsc::sync_channel::<Call>(32);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let Some(launch) = launch {
+        desktop::listen(port, launch, tx.clone())
+            .map_err(|e| format!("Could not establish the private desktop channel: {e}"))?;
+    }
     eprintln!(
         "Velto  ·  ws://127.0.0.1:{port}{ENDPOINT}  ·  {}",
         path.display()
@@ -298,7 +352,6 @@ fn run() -> Result<(), String> {
             .launch_desktop(port)
             .map_err(|e| format!("Could not launch the desktop: {e}"))?;
     }
-    let (tx, rx) = mpsc::sync_channel::<Call>(32);
     thread::spawn(move || {
         let tx = Arc::new(tx);
         for (id, stream) in (1u64..).zip(listener.incoming().flatten()) {

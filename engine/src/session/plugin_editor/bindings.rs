@@ -9,7 +9,7 @@ use crate::{
 use std::{
     io,
     process::{Command as Process, Stdio},
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -42,6 +42,28 @@ pub(super) struct Desktop {
 }
 
 impl Session {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn reopen_desktop(
+        &mut self,
+        port: u16,
+        project: &[u8; 32],
+        manifest: Option<&str>,
+    ) -> Result<bool, String> {
+        // Check the live document here, in the same queue as Open and New.
+        if crate::desktop::path_key(&self.path) != *project {
+            return Err("The running engine has a different project open.".into());
+        }
+        if !self.desktop_manifest_matches(manifest) {
+            return Err("The trusted action manifest changed or its approval was revoked.".into());
+        }
+        if self.editors.desktop.is_some() || self.editors.desktop_process.upgrade().is_some() {
+            return Ok(false);
+        }
+        self.launch_desktop(port)
+            .map_err(|e| format!("Could not reopen the desktop: {e}"))?;
+        Ok(true)
+    }
+
     pub(crate) fn launch_desktop(&mut self, port: u16) -> io::Result<()> {
         let exe = std::env::current_exe()?
             .with_file_name(format!("velto-ui{}", std::env::consts::EXE_SUFFIX));
@@ -60,6 +82,9 @@ impl Session {
         let mut output = child.stdout.take().unwrap();
         let (tx, requests) = mpsc::sync_channel(1);
         let (replies, rx) = mpsc::sync_channel(1);
+        // A broken binding pipe revokes grants, but the window may still be open.
+        let process = Arc::new(());
+        self.editors.desktop_process = Arc::downgrade(&process);
         thread::Builder::new()
             .name("desktop-bindings".into())
             .spawn(move || {
@@ -86,6 +111,7 @@ impl Session {
                 drop(replies);
                 drop(input);
                 let _ = child.wait();
+                drop(process);
             })?;
         self.editors.desktop = Some(Desktop {
             tx,

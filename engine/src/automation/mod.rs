@@ -496,6 +496,22 @@ impl Session {
         self.automation
             .load_manifest(path.canonicalize().map_err(|e| e.to_string())?)
     }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn desktop_manifest_stamp(path: &std::path::Path) -> Result<String, String> {
+        // Validate the current manifest and its pinned scripts in the helper.
+        // Never reload or grant permissions as a side effect of reopening.
+        registry::load(path).map(|(_, stamp)| stamp)
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) fn desktop_manifest_matches(&self, requested: Option<&str>) -> bool {
+        self.automation.registry_error.is_none()
+            && self
+                .automation
+                .path
+                .as_ref()
+                .map(|_| self.automation.stamp.as_str())
+                == requested
+    }
     pub(super) fn invoke(&mut self, input: Invocation) -> Outcome<Value> {
         let info = self.automation.describe(&input.id, input.origin == "mcp")?;
         let cause = self.automation.action_cause(&input.origin, &info)?;
