@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 mod preview;
+#[cfg(test)]
+mod preview_tests;
 use preview::{Motion, Preview, tab_id};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]

@@ -602,12 +602,13 @@ mod tests {
         let zone = zone();
         let r = zone.body;
         for (corner, dx, dy, horizontal, vertical) in [
-            (r.left_top(), 1., 1., Side::Left, Side::Above),
+            (r.left_top(), 1.0_f32, 1.0_f32, Side::Left, Side::Above),
             (r.right_top(), -1., 1., Side::Right, Side::Above),
             (r.left_bottom(), 1., -1., Side::Left, Side::Below),
             (r.right_bottom(), -1., -1., Side::Right, Side::Below),
         ] {
-            let edge = |x, y, prior| zone.closest_edge(corner + vec2(dx * x, dy * y), prior);
+            let edge =
+                |x: f32, y: f32, prior| zone.closest_edge(corner + vec2(dx * x, dy * y), prior);
             assert_eq!(edge(20., 8., None), vertical);
             assert_eq!(edge(20., 16., None), horizontal);
             assert_eq!(edge(20., 16., Some(vertical)), vertical);

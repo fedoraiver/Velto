@@ -28,6 +28,7 @@ pub enum Event {
     Automation(Value),
     MidiPorts(MidiPorts),
     MidiRead(Instant, Value),
+    ProjectSession(Option<String>, Value),
     Snapshot(Instant, Option<Box<Document>>, Box<Status>, Option<u64>),
     Response(String, Value, Option<Origin>, Option<u64>),
     CurveTransfer(Instant, Value),
@@ -190,6 +191,7 @@ fn connected(
         Client::connect(port)?
     };
     let mut revision = None;
+    let mut workspace = None;
     let mut manifest = client.request(json!({"op":"describe"}))?;
     let mut catalog = Some(std::mem::take(
         manifest["result"]["tools"]
@@ -280,6 +282,19 @@ fn connected(
         }
         let status: Box<Status> =
             serde_json::from_value(result["status"].take()).map_err(|e| e.to_string())?;
+        let state = (
+            result["session_id"].as_str().map(str::to_owned),
+            result["package"].take(),
+        );
+        if workspace.as_ref() != Some(&state) {
+            if events
+                .send(Event::ProjectSession(state.0.clone(), state.1.clone()))
+                .is_err()
+            {
+                return Ok(());
+            }
+            workspace = Some(state);
+        }
         let document: Option<Box<Document>> =
             serde_json::from_value(result["document"].take()).map_err(|e| e.to_string())?;
         revision = result["revision"].as_u64();

@@ -5,6 +5,7 @@ mod arrangement;
 mod audio_recording;
 mod beat_grid;
 mod build_info;
+mod collaboration;
 mod cursor;
 mod curves;
 mod custom_panels;
@@ -25,6 +26,7 @@ mod midi_ports;
 mod mouse;
 mod music_controls;
 mod notifications;
+mod package_controls;
 mod panels;
 mod patchbay;
 mod playhead;
@@ -33,6 +35,7 @@ mod plugins;
 mod preferences;
 mod remote;
 mod resources;
+mod sessions;
 mod steps;
 mod tap_tempo;
 mod theme;
@@ -61,6 +64,9 @@ fn tr(zh: bool, key: &str) -> String {
         let mut table = HashMap::new();
         for text in [
             include_str!("../../assets/locales/zh-CN.json"),
+            include_str!("../../assets/locales/sessions.zh-CN.json"),
+            include_str!("../../assets/locales/collaboration.zh-CN.json"),
+            include_str!("../../assets/locales/package-controls.zh-CN.json"),
             include_str!("../../assets/locales/theme.zh-CN.json"),
             include_str!("../../assets/locales/editor.zh-CN.json"),
             include_str!("../../assets/locales/canvas.zh-CN.json"),
@@ -190,15 +196,18 @@ impl eframe::App for Application {
         if s.offline.is_none() {
             if let Some(cmd) = request {
                 let preparing = cmd["op"] == "prepare_media";
-                let collecting = cmd["op"] == "collect_project";
+                let collection = workbench::Collection::handles(&cmd);
+                let operation = cmd["op"].as_str().unwrap_or_default().to_owned();
                 let saving_paths = cmd["op"] == "set_plugin_paths";
                 if let Err(e) = s.send_ui_command(&self.remote, cmd) {
+                    s.settings
+                        .session_response(&operation, &json!({"ok":false,"error":e}));
                     s.resources.cancel_review();
                     s.fail_from(e, Some(s.notifications.command_origin));
                 } else if preparing {
                     s.preparation.busy = true;
-                } else if collecting {
-                    s.collecting = true;
+                } else if collection {
+                    s.collection.pending = true;
                 } else if saving_paths {
                     s.settings.plugins.saving_paths = true;
                 }
@@ -293,8 +302,7 @@ struct Studio {
     error: bool,
     file_action: Option<Action>,
     file_path: String,
-    collection: Option<Value>,
-    collecting: bool,
+    collection: workbench::Collection,
     exports: exports::Dialog,
     template_ids: Option<Vec<String>>,
     backups: Option<Vec<velto_protocol::BackupInfo>>,
@@ -383,8 +391,8 @@ impl Studio {
                         self.pending_title = Some(build_info::title(self.settings.zh, None));
                     }
                     self.canvas.waveforms = Default::default();
-                    self.collecting = false;
-                    self.collection = None;
+                    self.collection.disconnect();
+                    self.settings.sync_session(None, &Value::Null);
                     self.playhead = Default::default();
                     self.settings.plugins = Default::default();
                     self.plugin_launches.clear();
@@ -403,6 +411,11 @@ impl Studio {
                     self.curves.abort_transfer();
                     self.offline = Some(msg);
                     self.in_flight = None;
+                }
+                Event::ProjectSession(id, package) => {
+                    self.settings.sync_session(id.as_deref(), &package);
+                    self.collection.managed = id.is_some();
+                    self.collection.set_package(package);
                 }
                 Event::Snapshot(received, doc, status, generation) => {
                     self.offline = None;
@@ -477,24 +490,8 @@ impl Studio {
                         self.plugin_launches
                             .edited(ticket, self.doc.as_deref(), &reply);
                     }
-                    if op == "collect_project" {
-                        self.collecting = false;
-                    }
-                    if op == "collect_project" && self.file_action == Some(Action::Collect) {
-                        let result = &reply["result"];
-                        if reply["ok"] != true {
-                            self.collection = None;
-                        } else if result["revision"] == self.file_revision
-                            && result["path"] == self.file_path.trim()
-                        {
-                            if result["created"] == true {
-                                self.file_action = None;
-                                self.collection = None;
-                            } else if result["preview_id"].is_string() {
-                                self.collection = Some(result.clone());
-                            }
-                        }
-                    }
+                    self.collection_reply(&op, &reply);
+                    self.settings.session_response(&op, &reply);
                     if op == "prepare_media" {
                         self.preparation.completed(&reply);
                         if reply["ok"] == true {
@@ -559,12 +556,8 @@ impl Studio {
                         tr(self.settings.zh, "Valid project")
                     } else if op == "save_template" {
                         tr(self.settings.zh, "Template saved")
-                    } else if op == "collect_project" && reply["result"]["created"] == true {
-                        format!(
-                            "{}  {}",
-                            tr(self.settings.zh, "Portable project saved"),
-                            reply["result"]["project"].as_str().unwrap_or_default()
-                        )
+                    } else if let Some(message) = self.collection_notice(&op, &reply) {
+                        message
                     } else if op == "recover_backup" {
                         format!(
                             "{}  {}",
@@ -938,7 +931,7 @@ impl Studio {
                 &mut self.desktop,
                 &mut self.extensions,
                 &self.state,
-                doc.project.as_ref(),
+                Some(&doc),
                 self.offline.is_none(),
             )
         {

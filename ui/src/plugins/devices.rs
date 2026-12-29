@@ -317,7 +317,7 @@ impl Manager {
             request = Some(cmd);
         }
         ui.add_enabled_ui(track.inserts.len() < MAX_INSERTS, |ui| {
-            ui.menu_button(t("Add plug-in"), |ui| {
+            egui::containers::menu::MenuButton::new(t("Add plug-in")).config(egui::containers::menu::MenuConfig::default().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)).ui(ui, |ui| {
                 for row in page["unplaced"].as_array().into_iter().flatten() {
                     if let (Some(id), Some(cid)) = (row["instance_id"].as_str(),row["class_id"].as_str())
                         && ui.button(format!("{} · {id}",t("Place state"))).clicked()
@@ -452,7 +452,7 @@ impl Manager {
                     {
                         request = Some(action("copy", json!({})));
                     }
-                    ui.menu_button(t("Replace plug-in"), |ui| {
+                    egui::containers::menu::MenuButton::new(t("Replace plug-in")).config(egui::containers::menu::MenuConfig::default().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)).ui(ui, |ui| {
                         if let Some(cmd) = choose(ui, doc, track, Some(id), &mut state.class_id, &mut state.format, zh) {
                             request = Some(cmd);
                         }

@@ -148,12 +148,18 @@ const PAGES: &[(usize, &str)] = &[
     (5, "Extensions"),
     (MIDI_PORTS, "MIDI ports"),
     (7, "Plug-ins"),
+    (9, "Sessions"),
+    (10, "Collaboration"),
+    (11, "Project packages"),
     (AUDIO_DEVICES, "Audio devices"),
 ];
 
 #[derive(Default)]
 pub struct Preferences {
     pub plugins: crate::plugins::Manager,
+    sessions: crate::sessions::Sessions,
+    collaboration: crate::collaboration::Collaboration,
+    packages: crate::package_controls::PackageControls,
     pub open: bool,
     pub zh: bool,
     pub file: String,
@@ -401,15 +407,27 @@ impl Preferences {
             ui.close();
         }
     }
+    pub(crate) fn session_response(&mut self, op: &str, reply: &Value) {
+        self.collaboration.response(op, reply);
+        if matches!(op, "list_participants" | "set_participant") {
+            self.sessions.response(op, reply);
+        }
+    }
+    pub(crate) fn sync_session(&mut self, id: Option<&str>, package: &Value) {
+        self.sessions.sync(id);
+        self.collaboration.sync(id);
+        self.packages.sync(package);
+    }
     pub fn draw(
         &mut self,
         ctx: &Context,
         d: &mut Desktop,
         extensions: &mut Extensions,
         state: &velto_protocol::Status,
-        project: Option<&velto_protocol::Project>,
+        document: Option<&velto_protocol::Document>,
         connected: bool,
     ) -> Option<Value> {
+        let project = document.and_then(|d| d.project.as_ref());
         let mut open = self.open;
         let zh = self.zh;
         let t = |s: &str| tr(zh, s);
@@ -480,6 +498,9 @@ impl Preferences {
                         ui.separator();
                         request=self.ports.draw(ui,project,zh);
                     }
+                    10=>{if let Some(doc)=document.filter(|_|connected){request=self.collaboration.show(ui,doc,zh);}}
+                    11=>{if let Some(doc)=document{request=self.packages.show(ui,doc,zh);}}
+                    9=>{if let Some(doc)=document{request=self.sessions.show(ui,doc,zh);}}
                     7=>{
                         ui.checkbox(&mut d.auto_start_plugins,t("Automatically start plug-ins after adding or replacing them"));
                         ui.add_enabled_ui(d.auto_start_plugins,|ui|{
