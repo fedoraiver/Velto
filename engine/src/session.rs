@@ -445,6 +445,8 @@ impl Session {
             && matches!(
                 command,
                 Command::DiscoverPlugins {}
+                    | Command::ListPlugins {}
+                    | Command::SetPluginPaths { .. }
                     | Command::ScanPlugin { .. }
                     | Command::ControlPluginHost { .. }
                     | Command::ControlPluginEditor { .. }
@@ -791,7 +793,33 @@ impl Session {
             ReadMidiEvents { since, limit } => {
                 return self.ports.events(since, limit.unwrap_or(128));
             }
-            ListPlugins {} => return Ok(self.discovery.list()),
+            ListPlugins {} => {
+                return Ok(if self.trusted_desktop() {
+                    self.discovery.desktop_list(&self.settings)
+                } else {
+                    self.discovery.list()
+                });
+            }
+            SetPluginPaths {
+                paths_version,
+                paths,
+                reset,
+                discover,
+            } => {
+                if !self.trusted_desktop() {
+                    return Err((
+                        "denied",
+                        "Choose plug-in folders in the engine-launched desktop.".into(),
+                    ));
+                }
+                return self.discovery.set_paths(
+                    &mut self.settings,
+                    &paths_version,
+                    paths,
+                    reset,
+                    discover,
+                );
+            }
             ListPluginDevices {} => return self.list_plugin_devices(),
             SetInstrumentParts {
                 revision,

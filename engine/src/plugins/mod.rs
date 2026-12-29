@@ -2,6 +2,7 @@
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod clap;
 mod discovery;
+pub(crate) mod folders;
 pub(crate) mod host;
 mod vst2_exports;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -307,6 +308,8 @@ impl Manager {
             None
         };
         let roots = self.roots.clone();
+        let selection = settings.plugin_folders().for_roots(&roots).cloned();
+        let desktop = matches!(requester, Requester::Desktop);
         let mut catalog = if target.is_some() {
             self.catalog.clone()
         } else {
@@ -347,14 +350,14 @@ impl Manager {
                         )
                         .err();
                     } else {
-                        let roots = if roots.is_empty() {
-                            default_roots()
-                                .into_iter()
-                                .filter(|(path, _)| path.exists())
-                                .collect()
-                        } else {
-                            roots
-                        };
+                        let defaults = roots.is_empty();
+                        let mut roots = if defaults { default_roots() } else { roots };
+                        if let Some(selection) = selection {
+                            selection.apply(&mut roots, desktop);
+                        }
+                        if defaults {
+                            roots.retain(|(path, _)| path.exists());
+                        }
                         catalog = discovery::discover(&roots, &cache);
                         approved_defaults = consent && catalog.discovered;
                     }

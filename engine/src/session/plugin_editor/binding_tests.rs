@@ -34,6 +34,8 @@ fn only_the_socket_identified_by_the_child_can_request_plugin_access() {
     }
     let command = |request: Value| serde_json::from_value::<Command>(request).unwrap();
     for request in [
+        json!({"op":"list_plugins"}),
+        json!({"op":"set_plugin_paths","paths_version":"v","paths":[]}),
         json!({"op":"scan_plugin","id":"module","fingerprint":"test"}),
         json!({"op":"control_plugin_host","action":"start","revision":1,"instance":"fx"}),
         json!({"op":"control_plugin_editor","action":"open","revision":1,"instance":"fx","generation":1}),
@@ -43,9 +45,52 @@ fn only_the_socket_identified_by_the_child_can_request_plugin_access() {
     for request in [
         json!({"op":"execute_action","id":"velto.scan_plugin","origin":"gui"}),
         json!({"op":"set_settings","desktop":{"plugins":{"trusted":true}}}),
-        json!({"op":"list_plugins"}),
     ] {
         assert!(!session.desktop_plugin_request(&command(request), "gui", Some(1)));
+    }
+    let list = command(json!({"op":"list_plugins"}));
+    let page: Value =
+        serde_json::from_str(&session.dispatch_socket(1, list, "gui", Some(1))).unwrap();
+    let version = page["result"]["paths_version"].as_str().unwrap();
+    let write = json!({"op":"set_plugin_paths","paths_version":version,"paths":[]});
+    for (client, nonce) in [
+        ("mcp", Some(1)),
+        ("cli", Some(1)),
+        ("gui", None),
+        ("gui", Some(3)),
+    ] {
+        let denied: Value = serde_json::from_str(&session.dispatch_socket(
+            1,
+            command(write.clone()),
+            client,
+            nonce,
+        ))
+        .unwrap();
+        assert_eq!(denied["code"], "denied");
+        let page: Value = serde_json::from_str(&session.dispatch_socket(
+            1,
+            command(json!({"op":"list_plugins"})),
+            client,
+            nonce,
+        ))
+        .unwrap();
+        assert!(page["result"].get("search_paths").is_none());
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        let before = session.doc.revision;
+        let saved: Value =
+            serde_json::from_str(&session.dispatch_socket(1, command(write), "gui", Some(1)))
+                .unwrap();
+        assert_eq!(saved["ok"], true);
+        assert!(
+            saved["result"]["search_paths"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["enabled"] == false)
+        );
+        assert_eq!(before, session.doc.revision);
     }
     let scan = command(json!({"op":"scan_plugin","id":"unknown","fingerprint":"test"}));
     let reply = session.dispatch_socket(1, scan, "gui", Some(1));

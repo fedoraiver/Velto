@@ -318,7 +318,7 @@ fn cache_cannot_select_a_path_or_authorize_replaced_deleted_or_volatile_code() {
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn finish(m: &mut Manager) {
+pub(super) fn finish(m: &mut Manager) {
     let deadline = Instant::now() + Duration::from_secs(25);
     while m.job.is_some() {
         m.poll();

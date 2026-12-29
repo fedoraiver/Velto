@@ -45,6 +45,11 @@ pub fn default_path() -> PathBuf {
 #[derive(Default, Serialize, Deserialize)]
 struct Settings {
     language: Lang,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::plugins::folders::Preferences::is_empty"
+    )]
+    plugin_folders: crate::plugins::folders::Preferences,
     // Distinguish the last materialized list from a manual edit to desktop.keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     keymap_snapshot: Option<String>,
@@ -280,6 +285,17 @@ impl SettingsStore {
         self.current.other.get("desktop")
     }
 
+    pub(crate) fn plugin_folders(&self) -> &crate::plugins::folders::Preferences {
+        &self.current.plugin_folders
+    }
+
+    pub(crate) fn set_plugin_folders(
+        &mut self,
+        folders: crate::plugins::folders::Preferences,
+    ) -> Result<(), String> {
+        self.save(None, None, None, None, None, Some(folders))
+    }
+
     pub fn version(&self) -> Option<&str> {
         self.version.as_deref()
     }
@@ -339,12 +355,12 @@ impl SettingsStore {
         backups: Option<BackupSettings>,
         paths: Option<[String; 2]>,
     ) -> Result<(), String> {
-        self.save(language, desktop, backups, paths, None)
+        self.save(language, desktop, backups, paths, None, None)
     }
 
     pub fn configure_audio(&mut self, settings: AudioSettings) -> Result<(), String> {
         settings.validate()?;
-        self.save(None, None, None, None, Some(settings))
+        self.save(None, None, None, None, Some(settings), None)
     }
 
     fn save(
@@ -354,6 +370,7 @@ impl SettingsStore {
         backups: Option<BackupSettings>,
         paths: Option<[String; 2]>,
         audio: Option<AudioSettings>,
+        plugin_folders: Option<crate::plugins::folders::Preferences>,
     ) -> Result<(), String> {
         let conflict = || "Settings changed on disk. Reload them and try again.".to_owned();
         let disk = read(&self.path)?;
@@ -363,6 +380,9 @@ impl SettingsStore {
         }
         if let Some(language) = language {
             settings.language = language;
+        }
+        if let Some(folders) = plugin_folders {
+            settings.plugin_folders = folders;
         }
         if let Some(audio) = audio {
             settings.audio = Some(audio);

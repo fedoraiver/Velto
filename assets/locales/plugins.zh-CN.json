@@ -30,7 +30,7 @@
   "Details": "详情",
   "Duplicate class": "重复的类",
   "Trust this plug-in for one scan? Its code will run with your Windows account privileges in a separate process. This is not a sandbox.": "是否信任此插件并允许扫描一次？插件代码会在独立进程中以你的 Windows 账户权限运行。此进程没有沙箱保护。",
-  "Allow Velto to read the user and system VST3 and CLAP folders and CLAP_PATH and share discovery results with connected clients for this session? This will not run plug-in code.": "是否允许 Velto 在本次会话中读取用户和系统的 VST3、CLAP 目录及 CLAP_PATH 指定的目录，并与已连接的客户端共享查找结果？此操作不会运行插件代码。",
+  "Allow Velto to read the user and system VST2, VST3 and CLAP folders and CLAP_PATH and share discovery results with connected clients for this session? This will not run plug-in code.": "是否允许 Velto 在本次会话中读取用户和系统的 VST2、VST3、CLAP 目录及 CLAP_PATH 指定的目录，并与已连接的客户端共享查找结果？此操作不会运行插件代码。",
   "Plug-in devices": "插件设备",
   "Shared instrument": "共享乐器",
   "Device track": "设备所在轨道",

@@ -417,6 +417,18 @@ pub enum Command {
     )]
     ListPlugins {},
     #[schemars(
+        description = "Replace the verified desktop's local plug-in folders using paths_version from list_plugins. An empty list disables every folder. Use reset with an empty list to restore defaults. Optionally start static discovery. No project history or permission grant to other clients."
+    )]
+    SetPluginPaths {
+        paths_version: String,
+        #[schemars(length(max = 256))]
+        paths: Vec<crate::plugins::folders::Folder>,
+        #[serde(default)]
+        reset: bool,
+        #[serde(default)]
+        discover: bool,
+    },
+    #[schemars(
         description = "List ordered offline VST3 and CLAP devices and unplaced states with preset and preset_version, plus retained preset resource rows with current users, slot references and protection. Never scans, grants access or runs plugin code."
     )]
     ListPluginDevices {},

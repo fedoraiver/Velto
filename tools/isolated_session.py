@@ -67,7 +67,7 @@ def run_case(package, name, *args, env=None, programs=None):
 
 
 @contextmanager
-def session(path, *, actions=None, vst3_dirs=(), clap_dirs=(), media_dirs=()):
+def session(path, *, actions=None, vst3_dirs=(), clap_dirs=(), vst2_dirs=(), media_dirs=()):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = str(probe.getsockname()[1])
@@ -95,6 +95,7 @@ def session(path, *, actions=None, vst3_dirs=(), clap_dirs=(), media_dirs=()):
 
     grants = ["--actions", str(actions)] if actions is not None else []
     for option, folders in (("--vst3-dir", vst3_dirs), ("--clap-dir", clap_dirs),
+                            ("--vst2-dir", vst2_dirs),
                             ("--media-dir", media_dirs)):
         for folder in folders:
             grants.extend((option, str(folder)))

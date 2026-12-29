@@ -171,7 +171,10 @@ fn auto_save_requires_a_fresh_local_decision_for_an_approved_view() {
     assert_eq!(editor(&mut s, "gui", "fx", 7, action)["code"], "invalid");
     assert_eq!(s.doc.revision, revision + 1);
     let caps = s.execute(Command::ListCapabilities {}).unwrap();
-    assert_eq!(caps["plugin_editor"]["formats"], json!(["vst3", "clap"]));
+    assert_eq!(
+        caps["plugin_editor"]["formats"],
+        json!(["vst3", "clap", "vst2"])
+    );
     assert_eq!(
         caps["plugin_editor"]["auto_save"]["formats"],
         json!(["vst3"])
