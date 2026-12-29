@@ -57,9 +57,12 @@ struct Change {
     revision: u64,
     #[serde(default)]
     parameters: Vec<String>,
+    #[serde(default)]
+    objects: Vec<String>,
     dependencies: Vec<String>,
     #[serde(default)]
     blocked_by: Vec<String>,
+    blocked_reason: Option<String>,
     can_undo: bool,
 }
 
@@ -291,6 +294,7 @@ fn changes(ui: &mut Ui, doc: &Document, zh: bool, rows: &[Change]) -> Option<Val
             ui.strong(format!("{} · r{}", row.actor, row.revision));
             ui.monospace(&row.transaction_id);
             for (label, values) in [
+                ("Changed objects", &row.objects),
                 ("Changed parameters", &row.parameters),
                 ("Depends on", &row.dependencies),
                 ("Blocked by", &row.blocked_by),
@@ -299,7 +303,11 @@ fn changes(ui: &mut Ui, doc: &Document, zh: bool, rows: &[Change]) -> Option<Val
                     ui.label(format!("{} · {}", t(label), values.join(", ")));
                 }
             }
+            if let Some(reason) = &row.blocked_reason {
+                ui.colored_label(ui.visuals().warn_fg_color, t(reason));
+            }
             let enabled = row.can_undo
+                && row.blocked_reason.is_none()
                 && row.blocked_by.is_empty()
                 && !row.actor.is_empty()
                 && !row.transaction_id.is_empty()
@@ -490,6 +498,27 @@ mod tests {
         assert!(!contains_credential(
             &json!([{"edits":[{"op":"set_track"}]}])
         ));
+    }
+
+    #[test]
+    fn selective_undo_shows_object_addresses_and_the_reason_without_a_blocking_transaction() {
+        let mut test = Page::new();
+        assert_eq!(
+            test.click("Selective undo"),
+            Some(json!({"op":"list_changes"}))
+        );
+        let reason = "Both insertion anchors are missing.";
+        test.reply(
+            "list_changes",
+            json!({"revision":test.doc.revision,"changes":[{
+                "actor":"agent-2","transaction_id":"tx3","revision":1,"dependencies":[],
+                "parameters":[],"objects":["note:riff:first"],"blocked_by":[],
+                "blocked_reason":reason,"can_undo":false
+            }]}),
+        );
+        assert_eq!(test.click("Changed objects · note:riff:first"), None);
+        assert_eq!(test.click(reason), None);
+        assert_eq!(test.click("Undo this change"), None);
     }
 
     #[test]
