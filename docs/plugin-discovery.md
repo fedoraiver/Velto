@@ -4,12 +4,22 @@ English | [中文](plugin-discovery.zh.md)
 
 ## Find a processor
 
-**Scan and Rescan run native code with your Windows account privileges.** When the engine launches the desktop and verifies its connection, clicking **Discover plug-ins**, **Scan** or **Rescan** proceeds without another prompt. Check the module before clicking. The separate scan process limits the impact of crashes and timeouts but can access files and the network. A VST2 scan creates and closes one instance to identify the processor. VST3 and CLAP scans enumerate factories. None of these scans starts audio processing.
+**Every native scan runs code with your Windows account privileges.** On the verified desktop launched by the engine, discovery and scans proceed without another prompt. Check every module before starting a batch. Each scan runs in a separate process that limits the impact of crashes and timeouts but can access files and the network. A VST2 scan creates and closes one instance to identify the processor. VST3 and CLAP scans enumerate factories. None of these scans starts audio processing.
 
 1. Open **Settings → Plug-ins** on the desktop launched by the engine. Check the enabled folders. You can add a folder for a specific format, disable a row, remove a custom folder or restore the starting list. **Discover plug-ins** saves pending folder edits, then reads files and matching cache entries without running plug-in code. Connected clients can see results including local paths. Opening a project or the manager starts no search.
 2. Search by name, vendor, path or class ID. Expand a module to check its full path, SHA-256 fingerprint and processor class IDs. **Refresh list** reads the current results without touching plug-in files.
-3. For a VST2 DLL, a CLAP file or a VST3 module without metadata, choose **Scan** only if you trust the module. **Rescan** repeats the native scan. Check **Problems** for failed entries. After replacing or removing files, choose **Discover plug-ins** again.
+3. For a trusted VST2 DLL, CLAP file or VST3 module without metadata, choose **Scan**. Use **Rescan** to repeat a native scan, including a cached failure. To scan several modules, filter the list and review the pending modules first. After replacing or removing files, choose **Discover plug-ins** again.
 4. Open **Browser → Plug-ins** to [add an instrument or effect](studio.md). Double-click a processor to target the selected track. For an unknown type, choose how to use it.
+
+## Scan pending modules
+
+In **Settings → Plug-ins**, choose **Pending scan** to see files with a module ID and fingerprint but no processor classes or duplicates from static discovery (`file` or `module_info`). A metadata error can leave a module pending. Results from a previous scan (`factory` or `cache`) never enter the batch.
+
+On the verified desktop, narrow the list by path and check the count on **Scan visible pending modules**. Clicking it fixes the batch to all pending matches, including rows outside the viewport. Changing the filter or closing Settings leaves the batch running. The desktop sends one `scan_plugin` request at a time and polls `list_plugins` while the engine is busy. **Cancel scan** prevents further requests to scan modules and lets the current scan finish.
+
+- Expand **Scan failures** to see paths and errors. A module error or **No processors found** counts as a failure and the batch continues. **Scan complete** can include failures.
+- **Scan stopped** means the desktop could not continue, for example because the engine rejected a request or the next module changed. Check the reason, refresh the list and review the remaining targets before starting another batch.
+- Choose **Problems** to see errors, **Cannot scan** entries missing an ID or fingerprint, and scans that returned neither processors nor duplicates. A module can appear under both **Problems** and **Pending scan**.
 
 ## Choose search folders
 
@@ -27,7 +37,9 @@ Any explicit plug-in folder option replaces the entire default list for that lau
 
 In VST2 folders, Velto checks standalone `.dll` files for a direct x64 code export named `VSTPluginMain` or `main`. It skips x86 images and DLLs without a matching entry point, even in `VstPlugins`. A match only identifies a candidate. A successful scan reports one non-shell processor with a nonzero `uniqueID`. Its `cid` is the unsigned 32-bit value in eight uppercase hexadecimal digits. For example, `ABCD0001` gives `plugin_id` `vst2_ABCD0001`. Check the path and fingerprint separately. For standalone `.clap` files, a [factory scan](https://github.com/free-audio/clap/blob/main/include/clap/factory/plugin-factory.h) enumerates descriptors.
 
-The engine walks subfolders, skips reparse points and treats each `.vst3` directory as one package. It checks the x64 DLL header of a standalone file or `Name.vst3\Contents\x86_64-win\Name.vst3`. For packages it reads [moduleinfo.json](https://steinbergmedia.github.io/vst3_dev_portal/pages/Technical+Documentation/VST+Module+Architecture/ModuleInfo-JSON.html) from `Contents\Resources`, falling back to `Contents` when absent. Missing metadata leaves a file available for scanning. Invalid metadata produces an entry diagnostic.
+When walking folders, the engine skips reparse points such as directory junctions. A linked search root or a linked entry ending in `.dll`, `.vst3` or `.clap` appears under **Problems** with `Linked paths are not scanned` and no fingerprint. Other links, such as junctions to support folders, are omitted. To search a linked folder's contents, add the actual folder directly.
+
+The engine treats each `.vst3` directory as one package. It checks the x64 DLL header of a standalone file or `Name.vst3\Contents\x86_64-win\Name.vst3`. For packages it reads [moduleinfo.json](https://steinbergmedia.github.io/vst3_dev_portal/pages/Technical+Documentation/VST+Module+Architecture/ModuleInfo-JSON.html) from `Contents\Resources`, falling back to `Contents` when absent. Missing metadata leaves a file available for scanning. Invalid metadata produces an entry diagnostic.
 
 A module's `id` identifies its canonical path. Its `fingerprint` identifies the binary contents. A VST3 or CLAP module can supply several processors. For VST3, each processor's `cid` is a 32-digit uppercase hexadecimal [Windows VST3 UID](https://github.com/steinbergmedia/vst3_public_sdk/blob/master/source/vst/utility/uid.h). Only `Audio Module Class` entries appear. For CLAP 1.x, `cid` is the exact case-sensitive [descriptor ID](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h). Velto accepts nonblank IDs of up to 256 UTF-8 bytes without control characters. For duplicate IDs within a format, fresh scan results take precedence over cached results, then metadata. Ties follow folder order and sorted directory traversal. Other copies remain visible under `duplicates`.
 

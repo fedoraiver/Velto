@@ -31,6 +31,24 @@ From the CLI, send each request separately. Replace the sample revision, instanc
 - Each worker adds 1024 frames to native latency in the live graph. The plan replaces the occupied insert reservations and passes through the existing routing limits. Missing output uses aligned dry signal or instrument silence. Input overflow, persistent misses, worker failure or a reported configuration change retire the worker. Check `failed` for the retained delay and `fallback` (`dry` or `silence`). Retry the same group or stop it to clear the fallback. Offline exports require separate approval. Hosting a processor grants no Warp or pitch-preservation capability.
 - For VST3, install the matching `velto_vst3.dll` beside the engine. The worker rejects older bridges and incompatible block sizes. The worker restores version 1 component and optional controller streams and checks their bytes. Each instance reports `state_version` (null until saved) and `state_history`. With `notified_gestures`, an approved editor can commit [verified edits](plugin-history.md). With `unavailable`, editor changes are transient. For edits the plug-in does not report, check `can_save_state` and [save a snapshot](plugin-history.md) before closing the host.
 
+## Check an instrument's signal
+
+In **Inspector → Plug-in devices**, expand **Instrument signal** on a running instrument. In `list_plugin_hosts`, look for `signal` on the matching instrument in `hosts[].instances[]`. This read-only snapshot combines the current arrangement and the latest transport report. If routing cannot be resolved, check the top-level `routing_error`.
+
+1. **Check the note source.** Under `signal.sources[]`, find the instrument track or the relevant part. Check `playing` and `beat` on `signal`. Each source's `notes_at_beat` counts written notes spanning the playhead, including their start and excluding their end. A zero can mean a gap. Check `next_note_beat` and, while looping, `notes_in_loop` for notes overlapping the loop. These counts ignore sustain, voice limits and processing delay.
+2. **Check live input separately.** If input follows the selected track and `selected_target` is false, select an enabled source for this instrument. Selection does not affect arrangement playback. Check the part's MIDI channel and stereo output pair. A part's `live_channel_override` applies to live input.
+3. **Trace the output.** Check mute, solo, gain, the main route and enabled sends through downstream tracks to the master. Compare track and master peaks, then check the device output channels and `audio_error`. The `audible` flag describes routing. Even a master peak can come from another source.
+
+Compare the following totals on the same `hosts[]` group across two reports with the same `generation`. A replacement worker starts new counters.
+
+| Group field | What an increase means |
+| --- | --- |
+| `queued_arrangement_note_ons`, `queued_live_note_ons` | The worker's input queue accepted note-ons from the arrangement or live input, respectively. This does not confirm that the plug-in processed them or produced audible output. |
+| `misses` | An input submission failed or a due output range was incomplete. One miss can affect many frames. |
+| `late_output_frames` | These output frames were unavailable at their deadline. The graph substitutes silence for missing instrument output. The group's `latency_frames` is the sum of native delays plus `pipeline_frames` (1,024 frames). Late frames do not add to that delay. |
+
+For a short live tap released normally before its first processing fragment, Velto keeps the note-on for that fragment and schedules the release in the next one, even with transport stopped. Explicit cancellation can discard a pending attack. After the last key release, an idle foreground stream waits for the callback to consume pending events and drain the tail before closing. An explicit device handoff still releases the stream.
+
 ## Use a VST2 device
 
 [Discover and scan](plugin-discovery.md) the Windows x64 `.dll`. The worker checks the approved path and fingerprint, opens `VSTPluginMain` or the legacy `main` entry point and checks the instance’s `uniqueID` against the selected class. A mismatch fails the group. A successful scan alone does not establish that the device can run.
