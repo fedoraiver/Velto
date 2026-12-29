@@ -1,0 +1,235 @@
+//! A lane moves one preallocated value between its owner and a persistent worker.
+//! Only export waits for a reply. The control thread joins the worker on drop.
+use ringbuf::{
+    HeapCons, HeapProd, HeapRb,
+    traits::{Consumer, Producer, Split},
+};
+use std::{
+    any::Any,
+    io,
+    panic::{self, AssertUnwindSafe},
+    sync::mpsc,
+    thread::{self, JoinHandle},
+};
+
+enum Request<T> {
+    Run(T),
+    Notify,
+    Stop,
+}
+
+// Keep a failed value out of the completed queue and reclaim it at join.
+type Failure<T> = (T, Box<dyn Any + Send>);
+
+pub(super) struct Lane<T: Send + 'static> {
+    local: Option<T>,
+    requests: HeapProd<Request<T>>,
+    completed: HeapCons<T>,
+    notified: mpsc::Receiver<()>,
+    worker: Option<JoinHandle<Option<Failure<T>>>>,
+}
+
+impl<T: Send + 'static> Lane<T> {
+    pub(super) fn new(value: T, mut work: impl FnMut(&mut T) + Send + 'static) -> io::Result<Self> {
+        // At most one Run can be outstanding. A waiting export or shutdown
+        // can queue one more request, never both at the same time.
+        let (requests, mut incoming) = HeapRb::new(2).split();
+        let (mut outgoing, completed) = HeapRb::new(1).split();
+        let (notify, notified) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new()
+            .name("velto-graph".into())
+            .spawn(move || {
+                loop {
+                    match incoming.try_pop() {
+                        Some(Request::Run(mut value)) => {
+                            // Never reuse the closure or publish its partial result after a panic.
+                            if let Err(payload) =
+                                panic::catch_unwind(AssertUnwindSafe(|| work(&mut value)))
+                            {
+                                return Some((value, payload));
+                            }
+                            assert!(outgoing.try_push(value).is_ok());
+                        }
+                        Some(Request::Notify) => {
+                            if notify.send(()).is_err() {
+                                return None;
+                            }
+                        }
+                        Some(Request::Stop) => return None,
+                        None => thread::park(),
+                    }
+                }
+            })?;
+        Ok(Self {
+            local: Some(value),
+            requests,
+            completed,
+            notified,
+            worker: Some(worker),
+        })
+    }
+
+    pub(super) fn ready(&mut self) -> Option<&mut T> {
+        if self.local.is_none() {
+            self.local = self.completed.try_pop();
+        }
+        self.local.as_mut()
+    }
+
+    pub(super) fn submit(&mut self) {
+        if let Some(value) = self.local.take() {
+            self.send(Request::Run(value));
+        }
+    }
+
+    fn send(&mut self, request: Request<T>) {
+        let worker = self.worker.as_ref().expect("graph worker already joined");
+        match self.requests.try_push(request) {
+            Ok(()) => worker.thread().unpark(),
+            // Even a rejected submission must not free the value in the callback.
+            Err(Request::Run(value)) => self.local = Some(value),
+            Err(_) => unreachable!("missing reserved graph control slot"),
+        }
+    }
+
+    /// Export only. FIFO order covers completion between the poll and Notify.
+    /// A failed worker disconnects the channel even if Notify is still queued.
+    pub(super) fn wait(&mut self) -> &mut T {
+        if self.ready().is_none() {
+            self.send(Request::Notify);
+            if self.notified.recv().is_err() {
+                self.join();
+                panic!("graph worker exited before completing its request");
+            }
+        }
+        self.ready().expect("missing graph result")
+    }
+
+    fn join(&mut self) {
+        let worker = self.worker.take().expect("graph worker already joined");
+        let payload = match worker.join() {
+            Ok(None) => return,
+            Ok(Some((_, payload))) | Err(payload) => payload,
+        };
+        if !thread::panicking() {
+            panic::resume_unwind(payload);
+        }
+    }
+}
+
+impl<T: Send + 'static> Drop for Lane<T> {
+    fn drop(&mut self) {
+        if self.worker.is_some() {
+            self.send(Request::Stop);
+            self.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn a_busy_lane_does_not_block_polling_or_other_lanes() {
+        let (started, running) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let mut slow = Lane::new(0, move |value| {
+            started.send(()).unwrap();
+            gate.recv_timeout(TIMEOUT).unwrap();
+            *value += 1;
+        })
+        .unwrap();
+        let mut other = Lane::new(10, |value| *value += 1).unwrap();
+        slow.submit();
+        running.recv_timeout(TIMEOUT).unwrap();
+        assert!(slow.ready().is_none());
+        slow.submit();
+        other.submit();
+        assert_eq!(*other.wait(), 11);
+        assert!(slow.ready().is_none());
+        release.send(()).unwrap();
+        assert_eq!(*slow.wait(), 1);
+    }
+
+    #[test]
+    fn repeated_handoffs_reuse_the_value_and_worker() {
+        let value = Box::new(0);
+        let original = std::ptr::from_ref(value.as_ref());
+        let mut worker = None;
+        let mut lane = Lane::new(value, move |value| {
+            let current = thread::current().id();
+            assert_eq!(*worker.get_or_insert(current), current);
+            **value += 1;
+        })
+        .unwrap();
+        for round in 1..=32 {
+            assert_eq!(**lane.ready().unwrap(), round - 1);
+            lane.submit();
+            let result = if round % 2 == 0 {
+                lane.wait()
+            } else {
+                // Synchronize after publication without letting wait reclaim the value.
+                lane.send(Request::Notify);
+                lane.notified.recv_timeout(TIMEOUT).unwrap();
+                lane.ready().unwrap()
+            };
+            assert_eq!(std::ptr::from_ref(result.as_ref()), original);
+            assert_eq!(**result, round);
+        }
+    }
+
+    #[test]
+    fn worker_failure_reaches_wait_or_shutdown_without_hanging() {
+        for wait in [true, false] {
+            let (alive, exit) = mpsc::channel::<()>();
+            let owner = thread::spawn(move || {
+                let _alive = alive;
+                let mut lane = Lane::new(0, |_| panic!("metadata failure")).unwrap();
+                lane.submit();
+                if wait {
+                    lane.wait();
+                    panic!("wait returned a failed value");
+                }
+            });
+            assert_eq!(
+                exit.recv_timeout(TIMEOUT),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            );
+            let payload = owner.join().unwrap_err();
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"metadata failure"));
+        }
+    }
+
+    #[test]
+    fn shutdown_drains_submitted_work_and_reclaims_the_value_on_the_owner() {
+        struct Record {
+            finished: bool,
+            dropped: mpsc::Sender<(bool, thread::ThreadId)>,
+        }
+        impl Drop for Record {
+            fn drop(&mut self) {
+                self.dropped
+                    .send((self.finished, thread::current().id()))
+                    .unwrap();
+            }
+        }
+
+        let (dropped, events) = mpsc::channel();
+        let mut lane = Lane::new(
+            Record {
+                finished: false,
+                dropped,
+            },
+            |record| record.finished = true,
+        )
+        .unwrap();
+        lane.submit();
+        drop(lane);
+        assert_eq!(events.try_recv().unwrap(), (true, thread::current().id()));
+        assert_eq!(events.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    }
+}
