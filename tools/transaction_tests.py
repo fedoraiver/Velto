@@ -87,12 +87,46 @@ def verify_transactions(path, cli, mcp):
         assert new["velocity"] == 99
     reverted = mcp("undo", revision=result["revision"])
     assert path.read_bytes() == _REPEATED.encode()
-    cli("undo", revision=reverted["revision"])
+    revision = verify_note_clipboard(path, cli, mcp, reverted["revision"], a, b)
+    cli("undo", revision=revision)
     assert path.read_bytes() == original_bytes
     assert mcp("get")["document"]["project"] == original["document"]["project"]
     status = original["status"]
     if status["track"] is not None:
         cli("select", track=status["track"], clip=status["clip"])
+
+
+def verify_note_clipboard(path, cli, mcp, revision, source, target):
+    """Exchange notes between clients without sharing a system clipboard."""
+    original = path.read_bytes()
+    selected = dict(track="keys", clip=source["uid"], note_ids=[source["notes"][1]["id"]])
+    data = cli("execute_action", id="note.copy", revision=revision, selection=selected)
+    note = dict(offset=0, length=1, midi=72, velocity=80)
+    assert data == dict(revision=revision, clipboard=dict(version=1, notes=[note]))
+    cut = mcp("execute_action", id="note.cut", revision=revision, selection=selected)
+    assert cut["clipboard"] == data["clipboard"] and cut["revision"] == revision + 1
+    after_cut = path.read_bytes()
+    assert after_cut != original
+
+    paste = dict(id="note.paste", selection=dict(track="keys", clip=target["uid"]))
+    args = dict(clipboard=cut["clipboard"], beat=1.5)
+    assert cli("execute_action", success=False, revision=revision,
+               arguments=args, **paste)["code"] == "conflict"
+    too_long = dict(version=1, notes=[note, dict(note, offset=2)])
+    assert mcp("execute_action", success=False, revision=cut["revision"], **paste,
+               arguments=dict(args, clipboard=too_long))["code"] == "invalid"
+    assert path.read_bytes() == after_cut
+
+    result = cli("execute_action", revision=cut["revision"], arguments=args, **paste)
+    left, right = mcp("get")["document"]["project"]["tracks"][0]["clips"]
+    assert len(left["notes"]) == 1 and len(right["notes"]) == 2
+    added = right["notes"][1]
+    assert (added["start"], added["midi"], added["velocity"]) == (1.5, 72, 80)
+    undone = mcp("undo", revision=result["revision"])
+    assert path.read_bytes() == after_cut
+    restored = cli("undo", revision=undone["revision"])
+    assert path.read_bytes() == original
+    return restored["revision"]
 
 
 def verify_curve_routing(path, cli, mcp):
