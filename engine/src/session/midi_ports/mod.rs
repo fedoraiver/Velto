@@ -481,17 +481,6 @@ impl Session {
                     "Realtime devices are unavailable for automatic connection.".into(),
                 ));
             }
-            // A delayed restore must never replace an explicit route or
-            // start a new stream on a port that has already reconnected.
-            if let Some(input) = self.ports.inputs.get(&id).filter(|input| input.active()) {
-                if input.targets.as_slice() != targets.as_deref().unwrap_or_default() {
-                    return Err((
-                        "busy",
-                        "The MIDI input already has a different route.".into(),
-                    ));
-                }
-                return Ok(json!(self.midi_port_status()));
-            }
         }
         self.ports.error = None;
         if self.ports.allowed.contains(&id) {
@@ -512,19 +501,31 @@ impl Session {
             })?;
         // A second device with the same name may have appeared since the
         // desktop chose its candidate. Explicit connections still use the ID.
-        if automatic
-            && (port.direction != Direction::Input
+        if automatic {
+            if port.direction != Direction::Input
                 || self
                     .ports
                     .available
                     .iter()
                     .filter(|p| p.direction == Direction::Input && p.name == port.name)
                     .count()
-                    != 1)
-        {
-            return Err(invalid(
-                "Automatic connection requires a unique MIDI input name.",
-            ));
+                    != 1
+            {
+                return Err(invalid(
+                    "Automatic connection requires a unique MIDI input name.",
+                ));
+            }
+            // A delayed restore must never replace an explicit route or
+            // start a new stream on a port that has already reconnected.
+            if let Some(input) = self.ports.inputs.get(&id).filter(|input| input.active()) {
+                if input.targets.as_slice() != targets.as_deref().unwrap_or_default() {
+                    return Err((
+                        "busy",
+                        "The MIDI input already has a different route.".into(),
+                    ));
+                }
+                return Ok(json!(self.midi_port_status()));
+            }
         }
         if automatic {
             use crate::model::midi_ports::performance_input;
