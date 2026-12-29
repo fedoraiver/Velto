@@ -4,6 +4,7 @@ pub(crate) mod editor_keys;
 mod hosts;
 mod native;
 pub(crate) mod parameters;
+mod parts;
 use crate::tr;
 use egui::{Button, CollapsingHeader, TextEdit, Ui};
 use serde_json::{Value, json};

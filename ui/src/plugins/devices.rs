@@ -1,6 +1,6 @@
 //! Inspector controls share the discovery view. Opening the section requests
 //! project metadata only. Native discovery and scanning remain explicit.
-use super::{Manager, hosts::Hosts, tr};
+use super::{Manager, hosts::Hosts, parts, tr};
 use egui::{Button, Ui};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -9,6 +9,8 @@ use velto_protocol::{Document, Project, Track, plugins::PluginCatalog, routing::
 #[derive(Default)]
 pub(super) struct Devices {
     requested: Option<u64>,
+    summary: bool,
+    parts: Option<Vec<parts::Part>>,
     page: Value,
     refresh: Option<Instant>,
     poll: bool,
@@ -20,6 +22,7 @@ pub(super) struct Devices {
 impl Devices {
     pub(super) fn receive(&mut self, reply: &Value) {
         self.page = reply["result"].clone();
+        self.parts = serde_json::from_value(self.page["parts"].clone()).ok();
         self.hosts = Hosts::from_editors(&self.page["editors"]);
         self.poll = self.page["devices"]
             .as_array()
@@ -36,6 +39,8 @@ impl Devices {
 
     pub(super) fn changed(&mut self) {
         self.requested = None;
+        self.summary = false;
+        self.parts = None;
         self.page = Value::Null;
         self.refresh = None;
         self.poll = false;
@@ -113,9 +118,11 @@ impl Manager {
             .then(|| self.devices.hosts.buses(instance))
             .flatten()
     }
-    // Keep background reads out of the command palette. Only a pending local
-    // decision needs the full device page. Host polls carry no input events.
+    // Keep Inspector metadata reads and host polls out of the command palette.
     pub(crate) fn take_status_request(&mut self, tools: &[Value]) -> Option<Value> {
+        if std::mem::take(&mut self.devices.summary) {
+            return Some(json!({"op":"list_plugin_devices"}));
+        }
         if !std::mem::take(&mut self.devices.poll) {
             return None;
         }
@@ -195,7 +202,25 @@ impl Manager {
         if ui.toggle_value(&mut open, t("Plug-in devices")).changed() {
             ui.data_mut(|d| d.insert_temp(key, open));
         }
+        let current = state.page["revision"] == rev && state.page["project_id"] == project.id;
+        if doc.error.is_none()
+            && current
+            && let Some(parts) = &state.parts
+        {
+            parts::summary(ui, parts, project, track, zh);
+        }
         if !open {
+            // Show the part on its own track even if its device lives elsewhere.
+            if doc.error.is_none()
+                && !current
+                && state.requested != Some(rev)
+                && project.plugin_devices().any(|(_, i, _, d)| {
+                    i == 0 && d.format == velto_protocol::plugins::PluginFormat::Vst3
+                })
+            {
+                state.requested = Some(rev);
+                state.summary = true;
+            }
             return None;
         }
         ui.weak(t("Parameter controls never start a plug-in."));
@@ -207,10 +232,26 @@ impl Manager {
             return Some(json!({"op":"list_plugin_devices"}));
         }
         let page = &state.page;
-        if page["revision"] != rev || page["project_id"] != project.id {
+        if !current {
             return None;
         }
         state.hosts.notice(ui, zh);
+        if let Some(part) = state
+            .parts
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|p| p.track == track.id && p.output != 1)
+            && let Some(cmd) = super::native::buttons(
+                ui,
+                &page["editors"][&part.instance],
+                &part.instance,
+                rev,
+                zh,
+            )
+        {
+            request = Some(cmd);
+        }
         ui.add_enabled_ui(track.inserts.len() < MAX_INSERTS, |ui| {
             ui.menu_button(t("Add plug-in"), |ui| {
                 for row in page["unplaced"].as_array().into_iter().flatten() {
@@ -279,6 +320,12 @@ impl Manager {
                     request = Some(cmd);
                 }
                 if row["format"] == "clap" && page["editors"][id].is_null() { ui.weak(t("CLAP native editor unavailable")); } else if let Some(cmd) = super::native::buttons(ui, &page["editors"][id], id, rev, zh) {
+                    request = Some(cmd);
+                }
+                if row["format"] == "vst3" && row["position"] == 0
+                    && let Some(parts) = &state.parts
+                    && let Some(cmd) = parts::editor(ui, parts, project, track, id, rev, zh)
+                {
                     request = Some(cmd);
                 }
                 if row["bound"] == true || state.hosts.contains(id) || page["editors"][id]["generation"].is_u64() {
@@ -481,17 +528,27 @@ mod tests {
         manager: &mut Manager,
         events: Vec<Event>,
     ) -> (egui::FullOutput, Option<Value>) {
-        let doc = document();
+        frame_for(ctx, manager, &document(), 0, events, vec2(410., 640.))
+    }
+
+    fn frame_for(
+        ctx: &Context,
+        manager: &mut Manager,
+        doc: &Document,
+        selected: usize,
+        events: Vec<Event>,
+        size: egui::Vec2,
+    ) -> (egui::FullOutput, Option<Value>) {
         let p = doc.project.as_ref().unwrap();
         let mut request = None;
         let mut output = ctx.run_ui(
             RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(410., 640.))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
                 focused: true,
                 events,
                 ..Default::default()
             },
-            |ui| request = manager.inspector(ui, &doc, p, &p.tracks[0], false),
+            |ui| request = manager.inspector(ui, doc, p, &p.tracks[selected], false),
         );
         output.textures_delta.clear();
         (output, request)
@@ -500,6 +557,10 @@ mod tests {
     fn find(ctx: &Context, manager: &mut Manager, label: &str) -> Option<Pos2> {
         let (view, command) = frame(ctx, manager, vec![]);
         assert_eq!(command, None);
+        locate(&view, label)
+    }
+
+    fn locate(view: &egui::FullOutput, label: &str) -> Option<Pos2> {
         view.shapes.iter().find_map(|s| match &s.shape {
             Shape::Text(t) if t.galley.text() == label => {
                 Some(t.pos + t.galley.rect.center().to_vec2())
@@ -551,6 +612,125 @@ mod tests {
     fn status() -> Value {
         json!({"ok":true,"result":{"revision":42,"available":true,"busy":false,
             "hosts":[],"failed":[],"error":null}})
+    }
+
+    #[test]
+    fn instrument_parts_summary_requests_metadata_once_and_hides_stale_results() {
+        let ctx = Context::default();
+        let mut manager = Manager::default();
+        let mut doc = document();
+        doc.project.as_mut().unwrap().tracks[0].inserts[0].device = Some(
+            velto_protocol::plugins::PluginDevice::vst3(
+                "fx".into(),
+                "0123456789ABCDEF0123456789ABCDEF",
+                None,
+                false,
+            )
+            .unwrap(),
+        );
+        let frame = |manager: &mut Manager, doc: &Document| {
+            let (view, request) = frame_for(&ctx, manager, doc, 0, vec![], vec2(310., 640.));
+            assert_eq!(request, None);
+            locate(&view, "Shared instrument · Strings").is_some()
+        };
+        assert!(!frame(&mut manager, &doc));
+        assert_eq!(
+            manager.take_status_request(&[]),
+            Some(json!({"op":"list_plugin_devices"}))
+        );
+        assert!(!frame(&mut manager, &doc));
+        assert_eq!(manager.take_status_request(&[]), None);
+        manager.receive(
+            "list_plugin_devices",
+            &json!({"ok":true,"result":{
+                "project_id":"test","revision":42,"parts":[{"id":"strings","name":"Strings",
+                "instance":"fx","track":"keys","output":1,"midi_channel":4}]
+            }}),
+        );
+        assert!(frame(&mut manager, &doc));
+        doc.revision += 1;
+        assert!(!frame(&mut manager, &doc));
+        assert_eq!(
+            manager.take_status_request(&[]),
+            Some(json!({"op":"list_plugin_devices"}))
+        );
+    }
+
+    #[test]
+    fn instrument_parts_template_edits_and_removal_require_explicit_apply() {
+        let ctx = Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let mut manager = placed(&ctx);
+        let mut doc = document();
+        let tracks = &mut doc.project.as_mut().unwrap().tracks;
+        for id in ["bass", "lead", "taken"] {
+            let mut track = tracks[0].clone();
+            track.id = id.into();
+            track.name = id.into();
+            track.inserts.clear();
+            tracks.push(track);
+        }
+        let mut page = manager.devices.page.clone();
+        page["devices"][0]["format"] = "vst3".into();
+        page["parts"] = json!([{"id":"part_42_1","name":"Other","instance":"other","track":"taken","output":1,"midi_channel":1}]);
+        manager.receive("list_plugin_devices", &json!({"ok":true,"result":page}));
+        let size = vec2(310., 1600.);
+        let click = |manager: &mut Manager, doc: &Document, label: &str| {
+            let frame =
+                |manager: &mut Manager, events| frame_for(&ctx, manager, doc, 0, events, size);
+            let (view, request) = frame(manager, vec![]);
+            assert_eq!(request, None);
+            let pos = locate(&view, label).unwrap_or_else(|| panic!("Missing {label}"));
+            assert_eq!(frame(manager, pointer(pos, true)).1, None);
+            frame(manager, pointer(pos, false)).1
+        };
+        assert_eq!(click(&mut manager, &doc, "Instrument parts"), None);
+        assert_eq!(click(&mut manager, &doc, "Add part"), None);
+        assert_eq!(click(&mut manager, &doc, "Add part"), None);
+        assert_eq!(
+            click(&mut manager, &doc, "Apply parts").unwrap()["parts"],
+            json!([
+                {"id":"part_42_2","name":"Keys","instance":"fx","track":"keys","output":1,"midi_channel":1},
+                {"id":"part_42_3","name":"bass","instance":"fx","track":"bass","output":2,"midi_channel":2}
+            ])
+        );
+        assert_eq!(click(&mut manager, &doc, "Cancel"), None);
+        assert_eq!(
+            click(&mut manager, &doc, "FLEX · Sytrus · Harmor template"),
+            None
+        );
+        let request = click(&mut manager, &doc, "Apply parts").unwrap();
+        assert_eq!(
+            request,
+            json!({"op":"set_instrument_parts","revision":42,"instance":"fx","parts":[
+                {"id":"part_42_2","name":"FLEX","instance":"fx","track":"keys","output":1,"midi_channel":1,"mixer_insert":1},
+                {"id":"part_42_3","name":"Sytrus","instance":"fx","track":"bass","output":2,"midi_channel":2,"mixer_insert":2},
+                {"id":"part_42_4","name":"Harmor","instance":"fx","track":"lead","output":3,"midi_channel":3,"mixer_insert":3}
+            ]})
+        );
+        doc.revision = 43;
+        let (stale, refresh) = frame_for(&ctx, &mut manager, &doc, 0, vec![], size);
+        assert_eq!(refresh, Some(json!({"op":"list_plugin_devices"})));
+        assert!(locate(&stale, "Apply parts").is_none());
+        page["revision"] = 43.into();
+        page["parts"] = request["parts"].clone();
+        manager.receive("list_plugin_devices", &json!({"ok":true,"result":page}));
+        let (view, cmd) = frame_for(&ctx, &mut manager, &doc, 1, vec![], size);
+        assert!(cmd.is_none());
+        assert!(locate(&view, "Shared instrument · Sytrus").is_some());
+        assert!(locate(&view, "MIDI 2 → OUT 2 · fx · Mixer insert note 2").is_some());
+        assert_eq!(click(&mut manager, &doc, "Remove"), None);
+        let edited = click(&mut manager, &doc, "Apply parts").unwrap();
+        assert_eq!(edited["revision"], 43);
+        assert_eq!(
+            edited["parts"],
+            json!([request["parts"][0], request["parts"][2]])
+        );
+        assert_eq!(click(&mut manager, &doc, "Clear parts"), None);
+        assert_eq!(
+            click(&mut manager, &doc, "Remove all parts"),
+            Some(json!({"op":"set_instrument_parts","revision":43,"instance":"fx","parts":[]}))
+        );
     }
 
     #[test]
