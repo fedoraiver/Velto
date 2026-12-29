@@ -13,9 +13,9 @@ One Velto engine manages one open project. Select a clip in the studio and the C
 | Open a project for the first time | [Quick start](../README.md) | Start the engine and GUI, change the tempo, and check the playhead. |
 | Find a control or understand what it changes | [Studio tour](studio.md) | Follow a clip through the arrangement, piano roll, source editor, and Actions panel. |
 | Play notes with the computer keyboard | [Keyboard and layers](keyboard.md) | Switch layers, map physical keys and adjust MIDI defaults. |
-| Monitor or record an input | [Audio devices](devices.md) | Select channels, grant input or recording access, and save a WAV take. |
-| Connect a controller | [MIDI ports](midi-ports.md) | Approve local ports, check input events and choose output routes. |
-| Record notes and controls | [MIDI recording](midi-recording.md) | Arm placements and save a take from the keyboard or an approved port. |
+| Monitor or record an input | [Audio devices](devices.md) | Select channels, arm input on a track and save a WAV take. |
+| Connect a controller | [MIDI ports](midi-ports.md) | Find and connect ports, choose routes and use MIDI Learn. |
+| Record notes and controls | [MIDI recording](midi-recording.md) | Arm placements and save a take from the keyboard or a connected input. |
 | Export a mix or stems | [Export formats](export-formats.md) | Choose WAV or AIFF and review the bit depth and alignment of each output. |
 | Reuse a curve across parameters | [Curve links](curve-links.md) · [Curve import and export](curve-io.md) | Share a source, transform individual instances and exchange shapes. |
 | Preview changes to curve points | [Quantization](quantize.md) | Use the protocol to snap time and values independently and inspect collisions. |

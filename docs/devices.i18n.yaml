@@ -5,14 +5,20 @@
   en: c303a864150c2bea
   zh: 73d8646d790b8fd4
 /audio-devices-and-input-monitoring/arm-and-monitor-one-track:
-  en: a52a7cf2708c3e30
-  zh: 94dd5e282248f65e
+  en: 98738cd8dbe15471
+  zh: 4f3139771d102ccf
 /audio-devices-and-input-monitoring/record-a-take-or-punch-into-a-range:
-  en: eea5512cf93ea0c0
-  zh: 396b624de448d325
+  en: 38096a65db7e23a7
+  zh: 403de85724b565b8
+/audio-devices-and-input-monitoring/grant-access-to-other-clients:
+  en: 4465fc813d3285a3
+  zh: c4ce840ba4a3c148
+/audio-devices-and-input-monitoring/grant-access-to-other-clients/record-through-the-api:
+  en: d1002ae648947f7d
+  zh: 399636ca69e3f78b
 /audio-devices-and-input-monitoring/use-the-public-operations:
-  en: b39df095ef32b98a
-  zh: 19dc472c5d98c771
+  en: 3653410dae1fbddf
+  zh: 1947957581f5f90d
 /audio-devices-and-input-monitoring/use-the-public-operations/scripts-and-diagnostics:
   en: 0e90e22f02122f57
   zh: 96a89918a461555b

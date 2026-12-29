@@ -15,7 +15,7 @@ The engine opens output on demand for playback, live notes or monitoring. A miss
 
 ## Arm and monitor one track
 
-Input is locked by default. To permit arming for this session, pass `-AllowAudioInput` to [Start-Velto.ps1](../tools/Start-Velto.ps1) or `--allow-audio-input` to the engine. The flag permits **any local API client** to request input. Use it only in a trusted session. The engine does not authenticate client labels. A project, layout or preferences file cannot grant this permission.
+When the engine launches and verifies the desktop, you can use its controls to arm, monitor and record input without startup flags. Starting Velto, opening a project or restoring a layout never opens the microphone. Scripts, action calls and other clients, including remote clients, do not inherit this access.
 
 1. Apply an input selection, choose **Input track** and click **Arm input**. The operating system may also require permission. Arming opens one input stream. No audio is recorded or written to media.
 2. Use headphones to avoid feedback. Enable **Monitor through track** to hear the selected input through that track's gain, pan, mute, solo, buses and master. The monitor also works with the transport stopped. It requires matching input and output sample rates. Choose a common rate if the defaults differ. Independent device clocks can drift.
@@ -25,11 +25,24 @@ Changing the selected track does not move an armed input. Removing its track, sw
 
 ## Record a take or punch into a range
 
-1. Launch with `-AllowAudioRecording` or start the engine with `--allow-audio-recording`. This allows any local client to arm, monitor and explicitly request recording for this run. Use it only with trusted clients. Selecting a device, arming, opening a project or restoring a layout never starts a take.
-2. Arm the input directly in **Settings → Audio devices**, then close Settings. Set the playhead and open **Record audio** on the status bar. Set **Count-in (beats)** and choose **Start at playhead**. For punch, first set **Inspector → Loop range**, seek to or before its start and choose **Punch in loop range**. Loop playback can stay off. Frames before punch-in are discarded. At punch-out or project end, the take waits for your decision.
+1. Arm the input directly in **Settings → Audio devices**, then close Settings. Set the playhead and open **Record audio** on the status bar.
+2. Set **Count-in (beats)** and choose **Start at playhead**. For punch, first set **Inspector → Loop range**, seek to or before its start and choose **Punch in loop range**. Loop playback can stay off. Frames before punch-in are discarded. At punch-out or project end, the take waits for your decision.
 3. Choose **Stop and save** to keep the frames received so far, or **Cancel** to discard them. Both leave input armed. **Disarm and discard** also closes the input. Saving creates a new stereo 32-bit float WAV beside the project, a media reference and a clip on the armed track. Overlapping clips stay intact. Undo removes both additions together and keeps the file. To use the recording in playback or export, [prepare the saved source](guide.md) from a directory approved at startup. Saving a take does not grant read permission.
 
-Use one persistent connection for arming and the take. The desktop, MCP bridge and `velto session` each keep one. Substitute the configured input, track, `document.project.id` and revision from `get`, then use the returned `take_id`. To discard instead of saving, send `cancel` with only the take ID.
+## Grant access to other clients
+
+Use these optional [launcher](../tools/Start-Velto.ps1) or engine flags only if you trust **all clients** connected to this engine. The grant lasts until the engine exits, even across project changes. Neither flag opens an input or starts a take.
+
+| Launcher | Engine | What other clients can request |
+| --- | --- | --- |
+| `-AllowAudioInput` | `--allow-audio-input` | Arm and monitor input without recording. |
+| `-AllowAudioRecording` | `--allow-audio-recording` | Arm, monitor and record input. |
+
+Check `status.devices.input_allowed` and `recording_allowed` on the connection making the request. A client label, project, layout or preferences file cannot grant access. Scripts also need the permissions listed below.
+
+### Record through the API
+
+For the following requests, enable recording for the client and use one persistent connection for arming and the take. The desktop, MCP bridge and `velto session` each keep one. Substitute the configured input, track, `document.project.id` and revision from `get`, then use the returned `take_id`. To discard instead of saving, send `cancel` with only the take ID.
 
 ```json
 {"op":"set_audio_input","armed":true,"input":"IN_ID","track":"keys"}
@@ -45,7 +58,7 @@ Use one persistent connection for arming and the take. The desktop, MCP bridge a
 
 ## Use the public operations
 
-The [CLI and MCP](guide.md) accept the same operations. Send these requests individually, substituting IDs from the first response and a valid track ID. The fourth request enables monitoring.
+The [CLI and MCP](guide.md) accept the same operations. Listing and configuring devices require no input grant. To arm and monitor with the third and fourth requests, use either audio flag above. Send these requests individually, substituting IDs from the first response and a valid track ID.
 
 ```json
 {"op":"list_audio_devices"}

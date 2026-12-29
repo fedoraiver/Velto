@@ -4,6 +4,8 @@ English | [中文](midi-recording.zh.md)
 
 ## Record from the desktop
 
+To record a controller, open **Settings → MIDI ports**, click **Refresh** and **Connect** the input first. The desktop launched and verified by the engine needs no startup flags. Connecting an input does not start a take. You can record the computer keyboard without a MIDI port.
+
 1. Select a clip and open **Record MIDI** in the status bar. Check the track, clip and zero-based start beat. The start follows the playhead inside the selected clip. Otherwise it uses the clip start. This independent clock is the default.
 2. Arm one placement per track at that beat. For the internal [keyboard](guide.md), only messages routed to armed tracks are saved. Alternatively, pick one connected [MIDI input](midi-ports.md) to capture its messages before routing on every armed track. Connect with no routes for silent recording.
 3. Set **Count-in (beats)** and optionally enable **Follow playback and loops** with the playhead inside every armed clip. Choose **Start and keep existing notes** or **Start and replace same-pitch overlaps**. In follow mode, start playback if stopped. Perform when the countdown ends. The engine records notes, chords, CC, pitch bend and channel pressure. Scheduled notes, program changes and keys already down at the start are excluded.
@@ -32,7 +34,9 @@ Discover `midi_recording` through `describe` or `midi.recording` through `descri
 
 With `follow_transport: true`, omit `beat` and every `time_us`, including on input and stop. For independent keyboard takes omit `time_us` throughout to use the engine clock, or send monotonic microseconds on start, every input and stop. The desktop timestamps independent inputs before queueing. Elapsed time starts after the count-in. The engine converts each endpoint separately with `Project.beat_at_seconds(Project.seconds_at(beat) + elapsed_seconds)`. It clips notes at the destination end and drops empty intervals. A repeated press on a held trigger is ignored. Separate triggers can overlap at the same pitch.
 
-Only `start` accepts `input_port`. Supply the exact locally approved, connected input ID. It belongs to one take until stop, cancellation or connection loss. Other sockets, typed source names and queued messages from before the start cannot join it. In independent mode the engine aligns the first callback to elapsed recording time and uses the original microsecond intervals thereafter. Alternatively supply start and stop `time_us` on that input stream’s clock. Disconnection, rerouting, overflow or reversed timestamps invalidate the entire take.
+Only `start` accepts `input_port`. Use the exact ID of a connected input from `list_midi_ports`. For clients outside the verified desktop, [share that input at startup](midi-ports.md) with `-MidiPorts` or `--allow-midi ID`. Audio recording permission does not grant MIDI access.
+
+The input stream belongs to one take until stop, cancellation or connection loss. Other sockets, typed source names and queued messages from before the start cannot join it. In independent mode the engine aligns the first callback to elapsed recording time and uses the original microsecond intervals thereafter. Alternatively supply start and stop `time_us` on that input stream’s clock. Disconnection, rerouting, overflow or reversed timestamps invalidate the entire take.
 
 Controls create separate [shared curves](guide.md) per track, channel and target, starting with the first value. Keyboard `sustain` writes CC64 at 127 and releases at 0. Held CC uses its `release_value`, and held bend and pressure return to zero. External input retains raw values. CC11 expression never changes written note velocity. Existing curve overlaps reject the take, including when replacing notes.
 
