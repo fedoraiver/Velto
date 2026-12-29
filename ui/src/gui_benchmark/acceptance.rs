@@ -263,12 +263,24 @@ fn detached(zh: bool, locale: &str, pixels: &Option<Pixels>, snapshots: &mut Val
     h.ctx.set_embed_viewports(false);
     h.studio.desktop = crate::Desktop::load(saved).unwrap();
     assert!(h.studio.desktop.keys.is_empty());
-    assert!(h.frame(vec![], false).command.is_none());
+    let restarted = h.frame(vec![], false);
+    assert!(restarted.command.is_none());
     assert_eq!(
         builder.borrow().window_level,
         Some(WindowLevel::AlwaysOnTop)
     );
-    assert_eq!(builder.borrow().position, Some(pos));
+    assert_eq!(
+        builder.borrow().position,
+        if cfg!(windows) { None } else { Some(pos) }
+    );
+    assert_eq!(
+        restarted.output.viewport_output[&Panel::Piano.viewport()]
+            .commands
+            .iter()
+            .filter(|cmd| matches!(cmd, ViewportCommand::OuterPosition(_)))
+            .count(),
+        usize::from(cfg!(windows))
+    );
     let restored = h.studio.desktop.workspace.windows[0].clone();
     assert!(h.frame(vec![], false).command.is_none());
     let id = control(&child.borrow(), &pin, Role::CheckBox);

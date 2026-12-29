@@ -648,21 +648,17 @@ impl Studio {
                 .show_viewport_immediate(p.viewport(), build, |child, class| {
                     let window = format!("detached:{}", p.id());
                     if class != ViewportClass::EmbeddedWindow {
-                        child.ctx().input(|i| {
-                            let info = i.viewport();
-                            if info.close_requested() {
-                                self.dock.op = Some(Op::Return(p));
-                            }
-                            if let Some(w) = self
-                                .desktop
-                                .workspace
-                                .windows
-                                .iter_mut()
-                                .find(|w| w.panel == p)
-                            {
-                                self.detached.observe(w, i);
-                            }
-                        });
+                        if child.ctx().input(|i| i.viewport().close_requested()) {
+                            self.dock.op = Some(Op::Return(p));
+                        } else if let Some(w) = self
+                            .desktop
+                            .workspace
+                            .windows
+                            .iter_mut()
+                            .find(|w| w.panel == p)
+                        {
+                            self.detached.update(w, child.ctx());
+                        }
                         if let Some(a) = self.shortcut(child.ctx(), &doc, p, &window) {
                             action = Some(a);
                         }

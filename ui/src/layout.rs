@@ -423,6 +423,9 @@ pub struct Detached {
     pub pinned: bool,
     pub size: Vec2,
     pub pos: Option<Pos2>,
+    // Effective pixels per point when the outer position was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position_scale: Option<f32>,
     #[serde(default)]
     pub previous_tab: Option<Panel>,
 }
@@ -663,6 +666,7 @@ impl Workspace {
                     pinned: false,
                     size,
                     pos: None,
+                    position_scale: None,
                     previous_tab,
                 });
                 return;
