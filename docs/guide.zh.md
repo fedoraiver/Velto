@@ -49,7 +49,7 @@ Copy-Item -LiteralPath .\assets\templates\Sketch.veltopack -Destination "$demo.v
 
 GUI 默认使用英文。打开 **Settings → General → Language**（中文界面为 **设置 → 常规 → 语言**）即可在简体中文和英文之间切换。共用同一份设置文件的窗口会同步切换语言。桌面界面的译文来自 [assets/locales](../assets/locales/) 中的资源文件。API 参数说明和引擎诊断使用英文。
 
-手动构建时，在第三个终端设置 `$velto = '.\target\debug\velto.exe'`。若用脚本启动，则在第二个终端设置 `$velto = '.\target\use\velto.exe'`。接着查看工程并移动播放头。`47351` 是默认端口，三个程序都可省略 `--port 47351`。同时打开其他工程时，给每个引擎分配不同端口，并让对应客户端连接相同端口。
+以下命令用于上方手动构建示例中端口为 `47351` 的直连会话。在另一终端设置 `$velto = '.\target\debug\velto.exe'`。启动器通常由管理器分配端口，此时请运行 `velto session --manager`，调用 `list_sessions` 并按[协作指南](collaboration.zh.md)绑定所选会话。
 
 ```powershell
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -63,7 +63,7 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 & $velto stop
 ```
 
-试用热重载时，先从 `& $velto get` 返回的 `result.document.file` 找到已打开的副本路径。用编辑器打开这个文件，修改 `tempo` 后保存。重新加载后，GUI 显示的 BPM 应与再次调用 `get` 返回的 `result.document.project.tempo` 一致。也可以在 GUI 查看编排和钢琴卷帘，或在源码编辑器里修改工程。
+要修改速度，请在**源码**中编辑 `tempo` 并应用草稿。重新调用 `get` 核对 `result.document.project.tempo`，再选择**文件 → 保存当前工程包**，或用最新修订号调用 `save_package`。`result.document.file` 指向二进制工程包，切勿向该路径写入纯文本。
 
 ## 本机设置
 
@@ -173,7 +173,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 
 ### 操作清单
 
-用 `describe` 从 `result.tools` 读取可用操作的名称、说明和 JSON Schema。下表描述普通会话。受管参与者看到的是受限目录，`get` 和 `sync` 快照省略设置、设备目录和工程包详情。`?` 表示可选参数。
+通过 `describe` 的 `result.tools` 查看当前操作目录、英文说明和 JSON 模式。下表涵盖直连和受管会话。`bind_session`、`list_participants`、`set_participant` 和 `follow_selection` 仅适用于受管会话。通过 CLI 或 MCP 桥路由时每次请求都要带 `session_id`。直接连接该引擎的套接字只在绑定时传入。普通参与者快照不包含设置、设备和私有工程包详情。`?` 表示可选参数。
 
 | 操作 | 参数 | 成功时的 `result` 或效果 |
 | --- | --- | --- |
@@ -232,7 +232,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `list_backups` | 无 | 按从新到旧的顺序列出本机各工程的快照。`backups` 中每项包含 `id`、`file`、`project_id`、`id_persisted`、`revision` 和 `created_ms`（Unix 毫秒时间戳） |
 | `recover_backup` | `revision, id, path` | 校验后写出具有新工程 ID 的副本，返回当前版本号和目标路径。当前会话与历史保持不变 |
 | `persist_project_id` | `revision` | 将当前临时 ID 写入文件头，已有 ID 保持不变 |
-| `save_template` | `revision, id` | 用新模板名保存源码。含素材的工程包需先收集成持久目录。 |
+| `save_template` | `revision, id` | 用新模板名保存源码。含有在用或保留素材时，请改用 `pack_project`。 |
 | `list_templates` | 无 | 在 `templates` 中返回排好序的模板 ID 数组 |
 | `new_from_template` | `revision, id, path` | 新建 `.veltopack`，返回绝对路径，当前会话保持不变。 |
 | `source` | 无 | 读取 `source`、`revision` 和 `error`，适合编辑前获取原文 |
@@ -259,7 +259,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `edit_routing` | `revision, track, kind, action, id?, target?, tap?, gain_db?, position?, latency_frames?` | 新增、修改或删除发送或插入位。每项修改都可以在事务中预览，也可以撤销。 |
 | `edit_media` | `revision, action, id, path?, duration_seconds?, frames?, sample_rate?, placement?` | 新增、重链或删除无引用的素材。直接导入外部文件时，`placement` 可指定 `track` 和从零开始的起始拍 `start`。 |
 | `check_media` | `revision, id?` | 检查单个或全部引用的文件元数据。返回 `revision` 以及包含 `id` 和 `state` 的 `items`。 |
-| `prepare_media` | `revision, id, action, path?, fingerprint?` | 为本次会话加载或卸载一份只读素材。加载时需传入启动时授权目录内的准确路径。返回 `revision`、`id`、`prepared`，加载成功还会返回 `frames`、`sample_rate` 和 `fingerprint`。 |
+| `prepare_media` | `revision, id, action, path?, fingerprint?` | 为本次会话加载或卸载一份只读素材。加载时需传入当前素材的准确路径并具备读取权限。返回 `revision`、`id`、`prepared`，加载成功还会返回 `frames`、`sample_rate` 和 `fingerprint`。 |
 | `read_media_peaks` | `revision, clip_uid, start, end, columns, offset?, limit?, media_generation?` | 按工程拍位读取媒体片段的一页素材峰值，保留正负号。仅读取本次会话已准备的副本。 |
 | `consolidate` | `revision, clips, start, end, path, sample_rate?` | 按所选媒体片段的 UID 排队生成一个 WAV 文件。`jobs` 返回一个任务 ID。在 `status.exports[].consolidation` 中查看替换结果。 |
 | `freeze_track` | `revision, track, sample_rate?` | 将内置乐器轨道冻结到当前工程包，`jobs` 返回一个任务 ID。 |
@@ -314,7 +314,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 - 要放置音型，请使用 `{"revision":42,"id":"pattern:riff","track":"keys","start":4}` 调用 `reuse_resource`，将版本号和 ID 换成当前值。引擎会恢复缺失的定义并插入新片段。如果已有定义，其内容必须与指定版本一致。若工程拍号的分子已经改变，Velto 会换算所恢复音型的小节位置，保留原来的起始拍和时长。原版本仍可复用。要复用[插件快照](plugin-history.zh.md)，请传入查询返回的 ID 和新的 `instance`，省略 `track` 和 `start`。插件标识、状态格式版本和数据流都相同的实例共用一份不可变资源。编辑已绑定的实例会选用另一份快照。复用操作不会绑定或加载插件。
 - 复用素材或共享曲线时，调用 `reuse_resource`，传入当前 `revision` 和 `media:voice` 或 `curve_source:rise` 这样的 ID，还可指定保留的 `version`。引擎会按原 ID 恢复声明。若正文中已有同一版本，声明保持不变。若要恢复不同的旧版本，请先移除当前版本的全部引用及其声明。即使删除或撤销后，新增素材、曲线源或分离出的副本也要使用新 ID。
 - 要在同一步放置素材，请传入 `track`，还可用 `start` 指定工程起始拍。默认值与 `edit_clip` 新增片段时一致。要放置曲线，请传入与 `edit_curves` 的 `add_instance` 相同的 `instance` 对象，其中的源 ID 必须匹配。每个片段 UID 或曲线实例 ID 计一次。调整实例位置或变换不会改变源版本。
-- 素材版本记录路径和声明的时间范围。普通副本、模板和备份以原工程目录为基准解析保留的路径，恢复引用时使用绝对路径。收集到便携工程文件夹中的素材保留相对路径，复用时也一样。素材占用的二进制存储字节数为零。资源池不会改动外部文件。曲线版本保存源长度和控制点，包括手柄和边界值。
+- 素材版本记录路径和声明的时间范围。复用包成员时会保留相对路径。素材字节与资源数据块分别计量。快照缺少素材字节，因此模板和备份恢复会拒绝包含在用或保留素材的工程。请使用 `pack_project` 保留这些内容。曲线版本包括长度、控制点、手柄和边界值。
 - 用 `audio_recording` 停止并保存录音后，可通过返回的 `resource_id` 和 `resource_version` 查找原始录音。`media_versions` 的每一项都列出版本、`duration_seconds`、`frames` 和以 Hz 为单位的 `sample_rate`，未声明的边界信息为 null。片段引用给出以秒为单位的源偏移量和时长，还会在有帧信息时给出左闭右开的 `source_frames` 范围。用 `{"filter":{"recording":true}}` 可查找当前选中录音版本的素材。重新链接后，仍可通过 `recording_version` 找到并复用原始版本。导入的素材及缺少此标记的旧工程中，`recording_version` 为 null。标记和文件名均不授予更改文件的权限。
 - 插件预设按状态声明计数，每条声明算一次引用。已放置的实例会列出轨道、插槽、从零开始的插入位置和旁通状态。未放置的状态也计一次。`list_plugin_devices` 的 `presets` 返回同样的资源条目。用设备或未放置状态的 `preset` 和 `preset_version` 可找到对应快照。脚本在查询或预览清理时查看放置位置、状态格式和数据流详情，除 `project.read` 外还需 `plugins.read`。
 - 调用 `protect_resource`，传入当前版本号、资源 ID 和 `protected: true`，即可在资源闲置时继续保护它。用 `false` 取消保护。更改保护标记会推进版本号，保留正文和撤销、重做栈。重复设置相同的值没有影响。如果同一目录下的其他文件共用该工程 ID，Velto 会拒绝解除保护。
@@ -564,8 +564,8 @@ if (-not $bus.ok) { throw $bus.error }
 
 ### 为播放与导出加载素材
 
-1. 启动引擎时，为每个愿意与会话客户端共享的本地目录传入一次 `--media-dir`，也可以在 PowerShell 启动脚本中用 `-MediaDir` 传入路径数组。默认列表为空。请选择专用目录。能控制会话的客户端都可请求加载目录下的文件，包括 CLI 和 MCP。不能使用磁盘根目录、链接或向上回溯的路径。
-2. 添加引用或将其重新链接到该目录下的实际文件。例如，若工程旁的 `takes` 目录已在启动时授权，可将路径设为 `takes/voice.wav`。在**动作**中运行 `prepare_media`，传入 `{"revision":7,"id":"voice","action":"load","path":"takes/voice.wav"}`，将版本号换成当前值。路径必须与 `query` 查询 `media` 返回的值完全一致。加载成功后 `prepared` 为 true。再次加载时，可传入此前返回的小写 SHA-256 `fingerprint`，要求文件内容保持一致。
+1. 对外部文件，请使用 `--media-dir` 或启动器的 `-MediaDir` 指定供读取的专用文件夹。只授权需要共享的文件和能力。不能使用驱动器根目录、链接或回退到父目录的路径。内嵌的录音和冻结素材无需外部授权。
+2. 直接导入外部素材时会自动准备副本。以后重新加载时，请查询 `media` 并准确复制当前的 `path`。例如在出厂 Media 工程包的**动作 → prepare_media** 中使用 `{"revision":7,"id":"voice","action":"load","path":"Media/voice.wav"}`，替换为最新修订号。导入的文件会获得新的 `Media/import_…` 名称。加载成功时 `prepared` 为 true。后续加载可带上返回的 `fingerprint` 来要求内容一致。
 3. 播放或导出编排。使用同一素材 ID 的实例共享已加载的快照。引擎在轨道插入位和推子之前分别应用各实例的裁剪、方向、增益和淡化。重叠片段会叠加，交叉淡化的两侧也会分别参与混合。共享片段曲线在有效区间内优先于对应的局部设置。
 
 - **文件。** 使用单声道或立体声 WAV、AIFF，支持 8、16、24 或 32 位整数 PCM，WAV 还支持 32 位浮点。采样率必须是 1 至 768000 Hz 的整数。声明的帧数和采样率需与文件一致，声明的时长不能超过文件时长。单个文件上限为 256 MiB，解码后的立体声素材总量上限为 512 MiB，含任务保留的快照。单个计划内所有生效片段的立体声帧总量上限为 256 MiB，重叠部分分别计入。
@@ -708,7 +708,7 @@ $preview.result.source
 
 ### 收集便携工程
 
-以下步骤使用默认的 `media_mode: "copy"`。选择**软链接**（`symlink`）可将素材字节留在文件夹或包外。每个外部原件都必须可用并已获授权。有关修复、转为直接复制和恢复的操作，参见[工程包](project-packages.zh.md)。
+默认 `media_mode: "copy"` 会复制外部文件。**软链接**（`symlink`）会将这些原件保留在包外，并要求持续具备读取权限。两种模式都会内嵌冻结音频、录音、合并片段和直接导入的文件，包括保留版本。分享前请先检查这些文件。修复、复制和恢复详见[工程包指南](project-packages.zh.md)。
 
 1. 启动引擎时，用 `--media-dir` 逐个授权原文件所在的目录，包括重新链接或移除引用前的旧版本所在目录。保存源码草稿，选择**文件 → 收集工程**，在已有的本地目录下指定新文件夹。相对路径从当前工程目录算起。不能选择驱动器根目录。
 2. 点击**预览**，核对文件列表、目标文件名和素材总字节数。分享前请检查闲置和受保护的内容。Velto 对同一源文件只复制一次，用编号区分同名文件，并保留原始字节。一次最多收集 4,096 个 WAV 或 AIFF 文件，单个文件不超过 256 MiB，总计不超过 1 GiB。另行复制的二进制资源去重后总计不超过 256 MiB。文件缺失、路径未授权、非托管链接、上级目录跳转和资源损坏都会阻止收集。

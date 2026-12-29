@@ -49,7 +49,7 @@ In a second terminal, start the GUI.
 
 The GUI defaults to English. Use **Settings → General → Language** to switch between English and Simplified Chinese. Windows that share a settings file follow the same preference. The desktop reads translations from the resources in [assets/locales](../assets/locales/). The API schema and engine diagnostics use English.
 
-For the manual build, set `$velto = '.\target\debug\velto.exe'` in a third terminal. If you used the launcher, set `$velto = '.\target\use\velto.exe'` in the second terminal instead. Then inspect the project and move the playhead. All three programs default to port `47351`, so you can omit `--port 47351`. For multiple projects, use a different port for each engine and connect each client to the port of its project.
+The following commands use the direct session on port `47351` from the manual build above. Set `$velto = '.\target\debug\velto.exe'` in another terminal. The launcher normally uses a Manager-assigned port. For that workflow, run `velto session --manager`, call `list_sessions` and bind the chosen session as described in [Collaboration](collaboration.md).
 
 ```powershell
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -63,7 +63,7 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($f
 & $velto stop
 ```
 
-To try hot reload, find the open copy's path in `result.document.file` from `& $velto get`. Change `tempo` in a text editor and save that file. After reload, the BPM in the GUI should match `result.document.project.tempo` from a fresh `get`. In the GUI you can also inspect the arrangement and piano roll or edit the project in the source editor.
+To change the tempo, edit `tempo` in **Source** and apply the draft. Check `result.document.project.tempo` in a fresh `get`, then choose **File → Save current package** or send `save_package` with the latest revision. `result.document.file` identifies the binary package. Never save plain text to that path.
 
 ## Local settings
 
@@ -173,7 +173,7 @@ For operations that share a connection, run `velto [--port N] session`. Send one
 
 ### Operation reference
 
-Use `describe` to read the name, description and JSON Schema for each available operation in `result.tools`. The table covers the ordinary session. A managed participant sees a restricted catalog. Managed `get` and `sync` snapshots omit settings, the device catalog and package details. A `?` marks an optional argument.
+Read `result.tools` from `describe` for the current catalog, English descriptions and JSON schemas. The table includes both direct and managed sessions. `bind_session`, `list_participants`, `set_participant` and `follow_selection` require a managed session. Supply `session_id` on each routed CLI or MCP call. On a direct socket to that engine, include it only when binding. Ordinary participant snapshots omit settings, devices and private package details. A `?` marks an optional argument.
 
 | Operation | Arguments | Successful `result` or effect |
 | --- | --- | --- |
@@ -232,7 +232,7 @@ Use `describe` to read the name, description and JSON Schema for each available 
 | `list_backups` | None | List local snapshots across projects, newest first. Each entry in `backups` has `id`, `file`, `project_id`, `id_persisted`, `revision` and `created_ms` (Unix milliseconds). |
 | `recover_backup` | `revision, id, path` | Write a verified copy with a new project ID. Returns the current revision and destination path. Keeps the active session and history unchanged. |
 | `persist_project_id` | `revision` | Save the current temporary ID in the header. Leave an existing ID unchanged. |
-| `save_template` | `revision, id` | Save source under a new template name. Collect a permanent folder first if the package uses media. |
+| `save_template` | `revision, id` | Save source under a new template name. Use `pack_project` instead for active or retained media. |
 | `list_templates` | None | Return the sorted array of template IDs in `templates`. |
 | `new_from_template` | `revision, id, path` | Create a new `.veltopack` and return its absolute path without switching sessions. |
 | `source` | None | Returns `source`, `revision`, and `error`. Use this before editing. |
@@ -259,7 +259,7 @@ Use `describe` to read the name, description and JSON Schema for each available 
 | `edit_routing` | `revision, track, kind, action, id?, target?, tap?, gain_db?, position?, latency_frames?` | Add, update or delete a send or insert. Each change supports preview in a transaction and undo. |
 | `edit_media` | `revision, action, id, path?, duration_seconds?, frames?, sample_rate?, placement?` | Add, relink or remove an unused reference. A direct external add accepts `placement` with `track` and zero-based `start` in beats. |
 | `check_media` | `revision, id?` | Check file metadata for one reference or all references. Returns `revision` and `items` with `id` and `state`. |
-| `prepare_media` | `revision, id, action, path?, fingerprint?` | Load or unload one read-only source for this session. Load requires its exact path inside a startup media directory. Returns `revision`, `id`, `prepared` and, on load, `frames`, `sample_rate` and `fingerprint`. |
+| `prepare_media` | `revision, id, action, path?, fingerprint?` | Load or unload one read-only source for this session. Load requires the exact current source path and access to its contents. Returns `revision`, `id`, `prepared` and, on load, `frames`, `sample_rate` and `fingerprint`. |
 | `read_media_peaks` | `revision, clip_uid, start, end, columns, offset?, limit?, media_generation?` | Read one page of signed source extrema for a media placement in project beats. Uses only the prepared session copy. |
 | `consolidate` | `revision, clips, start, end, path, sample_rate?` | Queue selected media clip UIDs as one WAV. Returns one ID in `jobs`. Check `status.exports[].consolidation` for the replacement result. |
 | `freeze_track` | `revision, track, sample_rate?` | Freeze a built-in instrument into the current package. Returns one job ID in `jobs`. |
@@ -314,7 +314,7 @@ Call `list_resources` with `{"filter":{"unused":true}}` to find resources with z
 - To place a pattern, send `reuse_resource` with `{"revision":42,"id":"pattern:riff","track":"keys","start":4}`, substituting the current revision and IDs. The engine restores a missing definition and inserts a new clip. An existing definition must match the requested version. If the project now has a different meter numerator, Velto converts the restored pattern's local bars to keep the same beat offsets and length. The original version stays available. To reuse a [plugin snapshot](plugin-history.md), pass its returned ID and a fresh `instance` instead of `track` and `start`. Identical plugin identifiers, state format versions and streams share one immutable resource. Editing a bound instance selects another snapshot. Reuse never binds or loads a plugin.
 - For media and shared curves, call `reuse_resource` with the current `revision`, an ID such as `media:voice` or `curve_source:rise`, and optionally a retained `version`. This restores the declaration under its original ID. If that version is already in the text, the declaration stays unchanged. Remove a different live version and its uses before restoring an older one. New media, new curve sources and detached copies need fresh IDs even after deletion or undo.
 - To place media in the same step, add `track` and optionally `start` in project beats. The defaults match `edit_clip` on add. To place a curve, supply the same `instance` object as in `edit_curves` with `add_instance`, including the matching source ID. Each clip UID or curve instance ID counts once. Changing a placement or its transform leaves the source version intact.
-- A media version records the path and declared bounds. Ordinary copies, templates and backups resolve retained paths from the original project directory and restore them as absolute paths. A collected folder keeps its packaged media relative, including on reuse. Media contributes zero stored blob bytes. The resource pool leaves external files untouched. A curve version stores the source length and points, including handles and boundary values.
+- A media version records the path and declared bounds. Package members keep relative paths on reuse. Media bytes count separately from resource blobs. Templates and backup recovery reject active or retained media because the snapshots lack those bytes. Use `pack_project` to preserve them. A curve version includes length, points, handles and boundary values.
 - After `audio_recording` stops and saves a take, use its `resource_id` and `resource_version` to find the original recording. Each entry in `media_versions` gives the version, `duration_seconds`, `frames` and `sample_rate` in Hz. Undeclared bounds are null. Clip references give the source offset and duration in seconds and, when available, a half-open `source_frames` range. Use `{"filter":{"recording":true}}` for selected take versions. After a relink, `recording_version` still identifies the original version for reuse. Imports and older projects without this marker have a null `recording_version`. Neither the marker nor the filename grants permission to change the file.
 - Each plugin preset counts one user per state declaration. A placed user includes its track, slot, zero-based insert position and bypass flag. An unplaced state still counts once. `list_plugin_devices` returns the same resource rows under `presets`. Use `preset` and `preset_version` on a device or unplaced state to find its snapshot. Scripts need `plugins.read` in addition to `project.read` for placement, state format and stream details, including in a purge preview.
 - Call `protect_resource` with the current revision, resource ID and `protected: true` to keep a resource protected even while unused. Pass `false` to clear the mark. A change advances the revision and leaves the source and both history stacks intact. Repeating the same setting has no effect. Velto refuses to clear protection when another file shares the project ID in the same directory.
@@ -564,8 +564,8 @@ In **Browser → Media**, choose a WAV or AIFF in an authorized folder. **Add at
 
 ### Preparing media for playback and export
 
-1. Start the engine with `--media-dir` for each local folder you choose to share with session clients, or pass an array of paths to `-MediaDir` in the PowerShell launcher. The default list is empty. Choose a dedicated folder. Anyone controlling the session can request files under it, including through CLI and MCP. Drive roots, links and parent traversal are excluded.
-2. Add or relink the reference to a real file in that folder. For example, with `takes` next to the project and approved at startup, set the path to `takes/voice.wav`. In **Actions**, run `prepare_media` with `{"revision":7,"id":"voice","action":"load","path":"takes/voice.wav"}`, substituting the current revision. Use the exact path from `query` on `media`. A successful load sets `prepared` to true. Supply the returned lowercase SHA-256 `fingerprint` on a later load to require the same contents.
+1. For external files, specify dedicated read-only source folders with `--media-dir` or the launcher’s `-MediaDir`. Only grant the files and capabilities you intend to share. Drive roots, links and parent traversal are excluded. Embedded recordings and freezes need no external grant.
+2. A direct external import prepares the copy automatically. For a subsequent load, query `media` and copy its current `path` exactly. For example, in the factory Media package, use `{"revision":7,"id":"voice","action":"load","path":"Media/voice.wav"}` in **Actions → prepare_media**, substituting the latest revision. An imported file receives a new `Media/import_…` name. A successful load sets `prepared` to true. Include the returned `fingerprint` on a later load to require the same content.
 3. Play or export the arrangement. All placements of that ID share the loaded snapshot. The engine applies each placement’s cuts, direction, gain and fades before the track inserts and fader. Overlapping clips add together, including both edges of a crossfade. Shared clip curves override the corresponding local settings within their active range.
 
 - **Files.** Use mono or stereo WAV or AIFF with 8, 16, 24 or 32-bit integer PCM, or 32-bit float WAV. Rates must be whole numbers from 1 to 768000 Hz. Declared frames and rate must match. A declared duration cannot exceed the file. The limits are 256 MiB per file, 512 MiB of decoded stereo sources including retained jobs, and 256 MiB of stereo frames across the active placements in one plan, counting overlaps separately.
@@ -708,7 +708,7 @@ Trusted scripts invoke one clipboard action at a time, separately from previews 
 
 ### Collect a portable project
 
-The steps below use `media_mode: "copy"`, the default. To leave the bytes outside the folder or package, select **Symbolic links** (`symlink`). Each linked original must remain available and authorized. See [Project packages](project-packages.md) for repair, conversion to a direct copy and recovery.
+The default `media_mode: "copy"` duplicates external files. **Symbolic links** (`symlink`) keeps those originals outside the package and requires continued access. In both modes, frozen audio, recordings, consolidated clips and directly imported files remain embedded, including retained versions. Check these files before sharing. See [Project packages](project-packages.md) for repair, copying and recovery.
 
 1. Start the engine with `--media-dir` for each folder containing original files, including earlier versions you have relinked or removed. Save any Source draft. Choose **File → Collect project** and enter a new folder under an existing local directory. Relative paths start in the open project's directory. Drive roots are excluded.
 2. Choose **Preview** to check the file list, destination names and total media bytes. Inspect unused and protected material before sharing. Velto copies each distinct source file once, numbers names to avoid collisions and keeps the original bytes. Collection accepts up to 4,096 WAV or AIFF files, 256 MiB each and 1 GiB in total. The separate resource copy limit is 256 MiB of distinct blobs. Missing files, unapproved locations, unmanaged links, parent traversal and damaged resources block collection.

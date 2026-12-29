@@ -58,7 +58,7 @@ try {
 
 ### Grant access and review edits
 
-With project-wide `manage` access, call `client.setParticipant(actorId, role, tracks, capabilities)` using the stable `actor_id`. Omitting `tracks` or passing `[]` covers the whole project. Otherwise supply existing track IDs. Omitting `capabilities` uses the role defaults. An explicit list must be a subset of those defaults, and `[]` removes all capabilities.
+With global `manage`, call `client.setParticipant(actorId, role, tracks, capabilities)` using the stable `actor_id`. A Contributor requires at least one existing track. Other roles span the project when `tracks` is omitted or `[]`. Omitting `capabilities` selects the role defaults. An explicit list must be a subset of those defaults. You can grant only capabilities you hold. `[]` removes all capabilities.
 
 | Role | Default capabilities |
 | --- | --- |

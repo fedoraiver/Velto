@@ -20,11 +20,11 @@ Opening a project, restoring the desktop layout or receiving another client's pl
 | **External** | Use the worker's separate frame when the editor does not fit or positioning fails. This still requires a supported editor. A CLAP plug-in offering only a floating GUI cannot use this path. |
 | **Parameters** | Browse the fields Velto can read. This is the initial view when the host reports no supported editor. Switching here normally hides an open native view. Closing the separate editor also returns the wrapper to this page. |
 
-The **Native** and **External** buttons can request an editor locally if needed. If positioning fails, the wrapper reports the problem and falls back to a separate frame. Hover over the warning for details. If the editor cannot open, use **Parameters** or Inspector. An empty parameter list is possible.
+**Native** and **External** can request an editor locally. If positioning fails, Velto reports the problem and attempts to restore a separate window. Hover over the warning for details. If the window was lost or cannot be restored, use **Parameters** or Inspector. An empty parameter list is possible.
 
 **Layout** (or **…** in a narrow panel) lets you float inside the workspace or dock left, right or bottom. Drag a floating title to move it and a corner to resize it. **Always on top** keeps it above ordinary workspace panels, below dialogs. Instances docked on the same edge share tabs. The desktop remembers placement and zoom by instance. The limit is 128 open wrappers.
 
-The percentage menu offers 50–200% in 25-point steps. Embedded native editors require 100%. At other zoom levels Velto restores the separate editor and explains the fallback. Monitor DPI still applies. VST3 and CLAP views may constrain resizing and VST2 controls its own size. Choose **External** if a fixed-size view is clipped.
+The percentage menu offers 50–200% in 25-point steps. The parameter view scales its text and controls within this wrapper. Embedded native editors require 100%. At other zoom levels Velto attempts to restore the separate editor and explains the fallback. Monitor DPI still applies. VST3 and CLAP views may constrain resizing and VST2 controls its own size. Choose **External** if a fixed-size view is clipped.
 
 The desktop can temporarily hide native windows during drags, pop-ups, modal dialogs or minimization. An inactive tab or an overlapping higher panel can also hide a view. This leaves the editor and host running. Only the main studio client area supports native placement.
 

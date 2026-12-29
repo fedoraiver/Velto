@@ -58,7 +58,7 @@ try {
 
 ### 授权与审核编辑
 
-具备全工程 `manage` 权限时，使用稳定的 `actor_id` 调用 `client.setParticipant(actorId, role, tracks, capabilities)`。省略 `tracks` 或传入 `[]` 表示范围覆盖整个工程，否则应传入已有轨道的 ID 列表。省略 `capabilities` 时使用角色的默认能力。显式指定的列表必须是默认能力的子集，传入 `[]` 则移除全部能力。
+具备全局 `manage` 后，可使用稳定的 `actor_id` 调用 `client.setParticipant(actorId, role, tracks, capabilities)`。Contributor 必须至少指定一条已有轨道。其他角色省略 `tracks` 或传入 `[]` 时范围为全工程。省略 `capabilities` 时使用角色默认能力。显式列表必须是默认能力的子集。只能授予自己拥有的能力。传入 `[]` 会移除全部能力。
 
 | 角色 | 默认能力 |
 | --- | --- |
