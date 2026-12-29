@@ -961,7 +961,7 @@ export type PluginDeviceChange = (
   | ({ action: "replace"; instance: string; new_instance?: string; preset?: string } & Processor)
   | { action: "move"; instance: string; track?: string; position?: number }
   | { action: "copy"; instance: string; new_instance?: string; track?: string; position?: number }
-  | { action: "delete"; instance: string }
+  | { action: "delete" | "annotate"; instance: string }
   | { action: "preset"; instance: string; preset: string }
   | { action: "bypass"; instance: string; bypassed: boolean }
 );

@@ -356,6 +356,7 @@ async function checkClient(client: VeltoClient) {
   const detached: string[] = devices.unplaced.map(d => d.preset_version);
   void [assigned, detached];
   for (const { instance_id: instance } of devices.devices) {
+    await client.editPluginDevice(devices.revision, { action: "annotate", instance });
     await client.editPluginDevice(devices.revision, { action: "bypass", instance, bypassed: true });
     // @ts-expect-error Project edits cannot approve native execution.
     await client.editPluginDevice(devices.revision, { action: "delete", instance, load_authorized: true });
