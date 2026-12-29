@@ -1,3 +1,4 @@
+//! In-memory authorization only. No engine, file, device or plug-in is opened.
 use super::*;
 
 fn document() -> Document {
@@ -18,227 +19,280 @@ fn command(value: Value) -> Command {
     serde_json::from_value(value).unwrap()
 }
 
-fn writer(doc: &Document) -> Participants {
+fn identity(actor_id: &str, role: &str, tracks: &[&str]) -> actors::Identity {
+    actors::Identity {
+        actor_id: actor_id.into(),
+        actor: "Agent".into(),
+        credential: None,
+        role: role.into(),
+        tracks: tracks.iter().map(|id| id.to_string()).collect(),
+        capabilities: None,
+    }
+}
+
+fn participant(doc: &Document, role: &str, tracks: &[&str]) -> Participant {
     let mut clients = Participants::default();
-    clients.bind(1, "test", "Agent").unwrap();
     clients
-        .connections
-        .get_mut(&1)
-        .unwrap()
-        .grant(doc, "write", &["a".into()])
+        .register(1, "test", identity("actor", role, tracks), doc)
         .unwrap();
-    clients
+    clients.connections.remove(&1).unwrap()
+}
+
+fn grant(doc: &Document, role: &str, capabilities: &[&str]) -> Outcome<Grant> {
+    let caps: Vec<_> = capabilities.iter().map(|s| s.to_string()).collect();
+    Grant::new(doc, role, &[], Some(&caps))
 }
 
 #[test]
 fn display_names_and_reused_sockets_cannot_reclaim_grants() {
     let doc = document();
     let mut clients = Participants::default();
-    for probe in [Command::Describe {}, Command::Status {}] {
-        clients.check(1, &doc, &probe).unwrap();
-    }
-    assert!(clients.check(1, &doc, &Command::Get {}).is_err());
-    assert!(clients.bind(1, "test", "  ").is_err());
-    let first = clients.bind(1, "test", "Agent").unwrap().actor_id.clone();
-    assert!(clients.bind(1, "other", "Agent").is_err());
-    clients
-        .connections
-        .get_mut(&1)
-        .unwrap()
-        .grant(&doc, "write", &["a".into()])
-        .unwrap();
-    let second = clients.bind(2, "test", "Agent").unwrap();
-    assert_ne!(second.actor_id, first);
-    assert_eq!(
-        second.view(&doc),
-        json!({
-            "actor_id":second.actor_id, "actor":"Agent", "session_id":"test",
-            "project":"test.velto", "role":"read", "tracks":[], "following":false
-        })
+    let mut first = identity("one", "viewer", &[]);
+    first.credential = Some("a".repeat(64));
+    let reply = clients.register(1, "test", first, &doc).unwrap();
+    assert_eq!(reply["credential"], "a".repeat(64));
+    let client_id = reply["client_id"].as_str().unwrap();
+    assert!(
+        clients
+            .register(1, "test", identity("two", "owner", &[]), &doc)
+            .is_err()
     );
-    let write = command(json!({"op":"set_track","revision":1,"track":"a","gain":-4}));
-    clients.check(1, &doc, &write).unwrap();
-    clients.check(2, &doc, &Command::Get {}).unwrap();
-    for read in [
-        json!({"op":"get_context"}),
-        json!({"op":"select","track":"b"}),
-        json!({"op":"sync","since":1}),
-        json!({"op":"query","entity":"notes"}),
-        json!({"op":"list_changes"}),
-        json!({"op":"list_proposals"}),
-    ] {
-        clients.check(2, &doc, &command(read)).unwrap();
-    }
-    assert!(clients.check(2, &doc, &write).is_err());
+    let second = clients
+        .register(2, "test", identity("two", "viewer", &[]), &doc)
+        .unwrap();
+    assert_ne!(second["actor_id"], reply["actor_id"]);
+    assert_ne!(second["client_id"], client_id);
+    assert_eq!(second["actor"], reply["actor"]);
+    assert_eq!(second["capabilities"], json!([]));
+    let row = clients.connections[&1].view(Some(second["client_id"].as_str().unwrap()));
+    assert!(row.get("credential").is_none());
+    assert_eq!(row["following"], true);
+    assert_eq!(row["following_client_id"], second["client_id"]);
     clients.connections.remove(&1);
-    assert_eq!(clients.len(), 1);
-    assert_ne!(clients.bind(1, "test", "Agent").unwrap().actor_id, first);
-    assert!(clients.check(1, &doc, &write).is_err());
+    let rebound = clients
+        .register(1, "test", identity("one", "viewer", &[]), &doc)
+        .unwrap();
+    assert_ne!(rebound["client_id"], client_id);
+    assert!(rebound.get("credential").is_none());
+}
+
+#[test]
+fn updates_and_revocation_apply_to_every_connection_of_one_actor() {
+    let doc = document();
+    let mut clients = Participants::default();
+    for (connection, actor) in [
+        (1, "same"),
+        (2, "same"),
+        (3, "other"),
+        (4, actors::DESKTOP_ID),
+    ] {
+        clients
+            .register(connection, "test", identity(actor, "viewer", &[]), &doc)
+            .unwrap();
+    }
+    assert_eq!(clients.len(), 3);
+    let edit = command(json!({"op":"set_track","revision":1,"track":"a","gain":-4}));
+    let next = Grant::new(&doc, "contributor", &["a".into()], None).unwrap();
+    assert!(clients.update("same", &next).is_empty());
+    for connection in [1, 2] {
+        clients.connections[&connection].check(&doc, &edit).unwrap();
+    }
+    assert!(clients.connections[&3].check(&doc, &edit).is_err());
+    let revoked = Grant::new(&doc, "revoked", &[], None).unwrap();
+    assert_eq!(clients.update("same", &revoked), [1, 2]);
+    for connection in [1, 2] {
+        assert!(
+            clients.connections[&connection]
+                .check(&doc, &Command::Get {})
+                .is_err()
+        );
+    }
+    assert_eq!(clients.update(actors::DESKTOP_ID, &revoked), [4]);
+    assert!(
+        clients.connections[&4]
+            .check(&doc, &Command::Get {})
+            .is_err()
+    );
 }
 
 #[test]
 fn grants_are_atomic_and_proposals_recheck_current_authority() {
     let mut doc = document();
-    let mut clients = writer(&doc);
-    let agent = clients.connections.get_mut(&1).unwrap();
+    let mut agent = participant(&doc, "contributor", &["a"]);
     for (role, tracks) in [
-        ("owner", vec![]),
-        ("write", vec![]),
-        ("write", vec!["b".into(), "unknown".into()]),
-        ("propose", vec!["a".into(), "a".into()]),
+        ("unknown", vec![]),
+        ("editor", vec!["b".into(), "unknown".into()]),
+        ("reviewer", vec!["a".into(), "a".into()]),
     ] {
-        assert!(agent.grant(&doc, role, &tracks).is_err());
+        assert!(Grant::new(&doc, role, &tracks, None).is_err());
     }
-    assert_eq!(agent.view(&doc)["tracks"], json!(["a"]));
+    assert!(grant(&doc, "editor", &["manage"]).is_err());
+    assert!(grant(&doc, "owner", &["unknown"]).is_err());
+    assert!(grant(&doc, "editor", &["edit", "edit"]).is_err());
+    assert!(Grant::new(&doc, "contributor", &[], None).is_err());
+    assert!(Grant::new(&doc, "contributor", &[], Some(&[])).is_err());
+    assert!(grant(&doc, "revoked", &["propose"]).is_err());
     let edits = vec![json!({"op":"set_track","track":"b","gain":-6})];
-    assert!(agent.check_edits(&doc, &edits).is_err());
-    agent.grant(&doc, "propose", &[]).unwrap();
     let propose =
         command(json!({"op":"propose_transaction","revision":1,"title":"Gain","edits":edits}));
     let preview = command(json!({"op":"preview_transaction","revision":1,"edits":edits}));
     let commit = command(json!({"op":"transaction","revision":1,"edits":edits}));
-    clients.check(1, &doc, &propose).unwrap();
-    clients.check(1, &doc, &preview).unwrap();
-    assert!(clients.check(1, &doc, &commit).is_err());
-    let agent = clients.connections.get_mut(&1).unwrap();
-    agent.grant(&doc, "propose", &["a".into()]).unwrap();
-    assert!(agent.check_edits(&doc, &edits).is_err());
-    agent.grant(&doc, "write", &["b".into()]).unwrap();
-    agent.check_edits(&doc, &edits).unwrap();
-    doc.project.as_mut().unwrap().id = "replacement".into();
-    assert!(agent.check_edits(&doc, &edits).is_err());
+    assert!(agent.check(&doc, &propose).is_err());
+    agent.grant = Grant::new(
+        &doc,
+        "contributor",
+        &["b".into()],
+        Some(&["propose".into()]),
+    )
+    .unwrap();
+    agent.check(&doc, &propose).unwrap();
+    agent.check(&doc, &preview).unwrap();
+    assert!(agent.check(&doc, &commit).is_err());
+    agent.grant = grant(&doc, "editor", &["edit"]).unwrap();
+    agent.check(&doc, &commit).unwrap();
+    assert!(agent.check(&doc, &propose).is_err());
+    agent.grant = grant(&doc, "owner", &[]).unwrap();
+    assert!(agent.check(&doc, &commit).is_err());
+    assert!(agent.check(&doc, &preview).is_err());
     doc.error = Some("Invalid source".into());
-    agent.grant(&doc, "read", &[]).unwrap();
-    assert!(agent.check_edits(&doc, &edits).is_err());
-    assert!(clients.check(1, &doc, &propose).is_err());
+    assert!(Grant::new(&doc, "revoked", &[], None).is_ok());
+}
+
+#[test]
+fn managers_cannot_delegate_removed_capabilities_or_escape_track_scope() {
+    let doc = document();
+    let limited = grant(&doc, "owner", &["manage", "edit"]).unwrap();
+    let scoped = participant(&doc, "owner", &["a"]);
+    let editor = participant(&doc, "editor", &[]);
+    assert!(limited.may_grant(&editor.grant).is_err());
+    assert!(scoped.grant.may_grant(&editor.grant).is_err());
+    limited
+        .may_grant(&grant(&doc, "editor", &["edit"]).unwrap())
+        .unwrap();
+    let request = command(json!({"op":"set_participant","actor_id":"self","role":"owner"}));
+    assert!(editor.check(&doc, &request).is_err());
+    assert!(scoped.check(&doc, &request).is_err());
+    participant(&doc, "owner", &[])
+        .check(&doc, &request)
+        .unwrap();
 }
 
 #[test]
 fn recreating_a_track_does_not_restore_write_proposal_or_undo_access() {
     let mut doc = document();
-    let mut clients = writer(&doc);
-    let agent = clients.connections.get_mut(&1).unwrap();
-    agent
-        .grant(&doc, "write", &["a".into(), "b".into()])
+    let mut clients = Participants::default();
+    clients
+        .register(1, "test", identity("a", "contributor", &["a", "b"]), &doc)
         .unwrap();
     let edits = [json!({"op":"set_track","track":"a","gain":-6})];
-    let addresses = [String::from("track:b:pan"), String::from("track:a:gain")];
-    agent.check_edits(&doc, &edits).unwrap();
-    agent
-        .check_inverse_scope(&doc, &agent.actor_id, addresses.iter())
+    clients.connections[&1]
+        .grant
+        .check_edits(&doc, &edits)
         .unwrap();
-
     let project = doc.project.as_mut().unwrap();
     let removed = project.tracks.remove(0);
     clients.reconcile(project);
     project.tracks.push(removed);
     clients.reconcile(project);
-
-    let agent = &clients.connections[&1];
-    assert_eq!(agent.view(&doc)["tracks"], json!(["b"]));
-    assert!(agent.check_edits(&doc, &edits).is_err());
-    assert!(
-        agent
-            .check_inverse_scope(&doc, &agent.actor_id, addresses.iter())
-            .is_err()
-    );
-    agent
-        .check_inverse_scope(&doc, &agent.actor_id, addresses[..1].iter())
-        .unwrap();
-    let write =
-        |track: &str| command(json!({"op":"set_track","revision":1,"track":track,"gain":-4}));
-    assert!(clients.check(1, &doc, &write("a")).is_err());
-    clients.check(1, &doc, &write("b")).unwrap();
+    let grant = &clients.connections[&1].grant;
+    assert!(!grant.covers("a") && grant.covers("b"));
+    assert!(grant.check_edits(&doc, &edits).is_err());
+    let project = doc.project.as_ref().unwrap();
+    let mut candidate = project.clone();
+    candidate.tracks[0].gain_db = -6.;
+    candidate.tracks[1].line += 1;
+    grant.check_delta(project, &candidate).unwrap();
+    candidate.tracks[1].gain_db = -6.;
+    assert!(grant.check_delta(project, &candidate).is_err());
 }
 
 #[test]
 fn losing_the_last_track_downgrades_scoped_grants_and_preserves_bindings() {
     let mut doc = document();
-    let mut clients = writer(&doc);
-    for (connection, tracks) in [(2, vec!["a".into()]), (3, vec![])] {
-        clients.bind(connection, "test", "Agent").unwrap();
+    let mut clients = Participants::default();
+    for (connection, role) in [(1, "owner"), (2, "reviewer"), (3, "editor")] {
         clients
-            .connections
-            .get_mut(&connection)
-            .unwrap()
-            .grant(&doc, "propose", &tracks)
+            .register(
+                connection,
+                "test",
+                identity(&connection.to_string(), role, &["a"]),
+                &doc,
+            )
             .unwrap();
     }
-    let agent = clients.connections.get_mut(&1).unwrap();
-    agent.following = true;
-    let actor = agent.actor_id.clone();
     let project = doc.project.as_mut().unwrap();
     project.tracks.remove(0);
     clients.reconcile(project);
-
-    let edits = [json!({"op":"set_track","track":"b","gain":-6})];
-    for connection in [1, 2] {
-        let agent = &clients.connections[&connection];
-        assert_eq!(agent.view(&doc)["role"], "read");
-        assert!(agent.tracks.is_empty());
-        assert!(agent.project_id.is_none());
-        assert!(agent.check_edits(&doc, &edits).is_err());
-        clients.check(connection, &doc, &Command::Get {}).unwrap();
+    for agent in clients.connections.values() {
+        assert_eq!(agent.grant.role, "viewer");
+        assert!(agent.grant.capabilities.is_empty());
+        agent.check(&doc, &Command::Get {}).unwrap();
     }
-    assert_eq!(clients.connections[&1].actor_id, actor);
-    assert!(clients.connections[&1].following);
-    clients.connections[&3].check_edits(&doc, &edits).unwrap();
 }
 
 #[test]
 fn returning_to_a_project_does_not_restore_grants() {
     let mut doc = document();
-    let mut clients = writer(&doc);
-    clients.bind(2, "test", "Agent").unwrap();
+    let mut clients = Participants::default();
     clients
-        .connections
-        .get_mut(&2)
-        .unwrap()
-        .grant(&doc, "propose", &[])
+        .register(1, "test", identity("actor", "owner", &[]), &doc)
         .unwrap();
     let project = doc.project.as_mut().unwrap();
     let original = std::mem::replace(&mut project.id, "replacement".into());
     clients.reconcile(project);
     project.id = original;
     clients.reconcile(project);
-
-    let edits = [json!({"op":"set_track","track":"a","gain":-6})];
-    for agent in clients.connections.values() {
-        assert_eq!(agent.view(&doc)["role"], "read");
-        assert!(agent.tracks.is_empty());
-        assert!(agent.project_id.is_none());
-        assert!(agent.check_edits(&doc, &edits).is_err());
-    }
+    assert_eq!(clients.connections[&1].grant.role, "viewer");
 }
 
 #[test]
 fn pattern_scope_includes_inactive_placements_but_instances_detach() {
     let mut doc = document();
-    let mut clients = writer(&doc);
+    let agent = participant(&doc, "contributor", &["a"]);
     let mut note = json!({"op":"edit_note","revision":1,"action":"update",
         "track":"a","clip":"one","index":0,"velocity":70});
-    clients.check(1, &doc, &command(note.clone())).unwrap();
+    agent.check(&doc, &command(note.clone())).unwrap();
     note["scope"] = json!("pattern");
     let pattern = command(note.clone());
-    assert!(clients.check(1, &doc, &pattern).is_err());
+    assert!(agent.check(&doc, &pattern).is_err());
     let other = &mut doc.project.as_mut().unwrap().tracks[1];
     other.frozen_clips = std::mem::take(&mut other.clips);
-    assert!(clients.check(1, &doc, &pattern).is_err());
-    clients
-        .connections
-        .get_mut(&1)
-        .unwrap()
-        .grant(&doc, "write", &["a".into(), "b".into()])
+    assert!(agent.check(&doc, &pattern).is_err());
+    participant(&doc, "contributor", &["a", "b"])
+        .check(&doc, &pattern)
         .unwrap();
-    clients.check(1, &doc, &pattern).unwrap();
     note["scope"] = json!("unknown");
-    assert!(clients.check(1, &doc, &command(note)).is_err());
+    assert!(agent.check(&doc, &command(note)).is_err());
+}
+
+#[test]
+fn owners_and_editors_can_extend_an_empty_arrangement_in_one_transaction() {
+    let mut doc = document();
+    doc.project.as_mut().unwrap().tracks.clear();
+    let edits = vec![
+        json!({"op":"edit_track","action":"add","name":"Keys"}),
+        json!({"op":"edit_clip","action":"add","track":"track1","start":0,"bars":1}),
+        json!({"op":"edit_note","action":"add","track":"track1","clip":"clip1","start":0,"midi":64,"velocity":88,"length":1}),
+    ];
+    let batch = command(json!({"op":"transaction","revision":1,"edits":edits}));
+    for role in ["owner", "editor"] {
+        let agent = participant(&doc, role, &[]);
+        agent.check(&doc, &batch).unwrap();
+        for mut edit in edits.clone() {
+            edit["revision"] = json!(1);
+            agent.check(&doc, &command(edit)).unwrap();
+        }
+    }
+    let mut restricted = participant(&doc, "editor", &[]);
+    restricted.grant = grant(&doc, "editor", &["edit"]).unwrap();
+    assert!(restricted.check(&doc, &batch).is_err());
+    assert!(Grant::new(&doc, "contributor", &[], None).is_err());
 }
 
 #[test]
 fn every_batch_checks_every_leaf_and_rejects_nested_wrappers() {
     let doc = document();
-    let clients = writer(&doc);
+    let agent = participant(&doc, "contributor", &["a"]);
     let local = json!({"op":"set_parameter","address":"track:a:gain","value":-6});
     for op in [
         "transaction",
@@ -250,10 +304,7 @@ fn every_batch_checks_every_leaf_and_rejects_nested_wrappers() {
         if op == "propose_transaction" {
             batch["title"] = json!("Gain");
         }
-        if op == "merge_transaction" {
-            batch["preview"] = json!(false);
-        }
-        clients.check(1, &doc, &command(batch.clone())).unwrap();
+        agent.check(&doc, &command(batch.clone())).unwrap();
         for leaf in [
             json!({"op":"set_track","track":"b","gain":-6}),
             json!({"op":"set_track","track":"a","revision":1,"gain":-6}),
@@ -262,6 +313,7 @@ fn every_batch_checks_every_leaf_and_rejects_nested_wrappers() {
             json!({"op":"set_tempo","tempo":90}),
             json!({"op":"edit_track","track":"a","action":"update","output":"b"}),
             json!({"op":"edit_track","track":"a","action":"delete"}),
+            json!({"op":"edit_clip","action":"update","track":"a","clip":"one","target_track":"b"}),
             json!({"op":"edit_note","track":"a","action":"delete","clip":"one","scope":"pattern","index":0}),
             json!({"op":op,"edits":[local]}),
             json!({"op":"execute_action","id":"anything"}),
@@ -270,7 +322,7 @@ fn every_batch_checks_every_leaf_and_rejects_nested_wrappers() {
         ] {
             batch["edits"][1] = leaf;
             assert!(
-                clients.check(1, &doc, &command(batch.clone())).is_err(),
+                agent.check(&doc, &command(batch.clone())).is_err(),
                 "{batch}"
             );
         }
@@ -280,15 +332,15 @@ fn every_batch_checks_every_leaf_and_rejects_nested_wrappers() {
 #[test]
 fn a_writer_has_no_desktop_or_global_privileges() {
     let doc = document();
-    let clients = writer(&doc);
+    let agent = participant(&doc, "contributor", &["a"]);
     for request in [
-        json!({"op":"sync","view":{}}),
         json!({"op":"query","entity":"parameters"}),
         json!({"op":"get_parameter","address":"plugin:x:p"}),
         json!({"op":"set_track","revision":1,"track":"a","solo":true}),
         json!({"op":"edit_track","revision":1,"action":"update","track":"a","position":1}),
         json!({"op":"execute_action","id":"anything"}),
         json!({"op":"undo","revision":1}),
+        json!({"op":"undo_change","revision":1,"actor":"other"}),
         json!({"op":"apply","revision":1,"source":""}),
         json!({"op":"open_project","revision":1,"path":"other.velto"}),
         json!({"op":"export_wav","path":"file.wav"}),
@@ -296,8 +348,131 @@ fn a_writer_has_no_desktop_or_global_privileges() {
         json!({"op":"list_plugins"}),
     ] {
         assert_eq!(
-            clients.check(1, &doc, &command(request)).unwrap_err().0,
+            agent.check(&doc, &command(request)).unwrap_err().0,
             "denied"
         );
+    }
+}
+
+#[test]
+fn moved_media_uses_its_actual_track_for_parameters_and_automation() {
+    let mut doc = document();
+    doc.source = doc
+        .source
+        .replace(
+            "clip two",
+            "media_clip take 1:1 mic 0 1 uid a:take\nclip two",
+        )
+        .replace("finish", "media mic \"take.mock\" 4\nfinish");
+    doc.project = Some(crate::format::parse(&doc.source).unwrap());
+    let origin = participant(&doc, "contributor", &["a"]);
+    let current = participant(&doc, "contributor", &["b"]);
+    for edit in [
+        json!({"op":"set_parameter","revision":1,"address":"clip:a:take:gain_db","value":-3}),
+        json!({"op":"edit_automation","revision":1,"address":"clip:a:take:gain_db","action":"add","beat":0,"value":-3}),
+    ] {
+        let request = command(edit);
+        assert!(origin.check(&doc, &request).is_err());
+        current.check(&doc, &request).unwrap();
+    }
+}
+
+#[test]
+fn shared_curves_and_linked_axes_check_every_affected_track() {
+    let mut doc = document();
+    doc.source = doc.source.replace(
+        "finish",
+        concat!(
+            "curve_source rise 1\ncurve_point rise p 0 0 linear\n",
+            "curve_source own 1\ncurve_point own q 0 0 linear\n",
+            "curve_instance lead rise 0 1 track:a:gain scale 0 1\n",
+            "curve_instance pad own 0 1 track:b:gain scale2 0 1 link value lead\nfinish"
+        ),
+    );
+    doc.project = Some(crate::format::parse(&doc.source).unwrap());
+    let agent = participant(&doc, "contributor", &["a"]);
+    let both = participant(&doc, "contributor", &["a", "b"]);
+    let retarget = command(json!({"op":"edit_curves","revision":1,"changes":[
+        {"action":"update_instance","id":"lead","target":"track:b:pan"}
+    ]}));
+    assert!(agent.check(&doc, &retarget).is_err());
+    let project = doc.project.as_ref().unwrap();
+    let mut candidate = project.clone();
+    candidate.curves.sources[0].points[0].value = 0.5;
+    assert!(agent.grant.check_delta(project, &candidate).is_err());
+    both.grant.check_delta(project, &candidate).unwrap();
+    let mut shared = project.clone();
+    shared.curves.instances[1].link = None;
+    shared.curves.instances[1].source = "rise".into();
+    candidate = shared.clone();
+    candidate.curves.sources[0].points[0].value = 0.5;
+    assert!(agent.grant.check_delta(&shared, &candidate).is_err());
+}
+
+#[test]
+fn inverses_recheck_structure_and_the_actual_note_changes() {
+    let doc = document();
+    let agent = participant(&doc, "contributor", &["a"]);
+    let editor = participant(&doc, "editor", &[]);
+    let project = doc.project.as_ref().unwrap();
+    let mut changed = project.clone();
+    changed.tracks[0].clips[0].notes[0].velocity = 74;
+    agent.grant.check_delta(project, &changed).unwrap();
+    changed.tracks[1].clips[0].notes[0].velocity = 74;
+    assert!(agent.grant.check_delta(project, &changed).is_err());
+    changed.tracks.reverse();
+    assert!(
+        grant(&doc, "editor", &["edit", "undo"])
+            .unwrap()
+            .check_delta(project, &changed)
+            .is_err()
+    );
+    editor.grant.check_delta(project, &changed).unwrap();
+    changed.id = "different".into();
+    assert!(editor.grant.check_delta(project, &changed).is_err());
+}
+
+#[test]
+fn global_history_needs_unrestricted_structure_and_undo_authority() {
+    let doc = document();
+    let undo = Command::Undo { revision: 1 };
+    let own = command(json!({"op":"undo_change","revision":1,"actor":"actor"}));
+    let contributor = participant(&doc, "contributor", &["a"]);
+    contributor.check(&doc, &own).unwrap();
+    assert!(contributor.check(&doc, &undo).is_err());
+    let mut editor = participant(&doc, "editor", &[]);
+    editor.check(&doc, &undo).unwrap();
+    editor.grant = grant(&doc, "editor", &["edit", "structure"]).unwrap();
+    assert!(editor.check(&doc, &undo).is_err());
+    assert!(editor.check(&doc, &own).is_err());
+    let scoped = participant(&doc, "owner", &["a"]);
+    assert!(scoped.check(&doc, &undo).is_err());
+    let other = command(json!({"op":"undo_change","revision":1,"actor":"other"}));
+    assert!(contributor.check(&doc, &other).is_err());
+    participant(&doc, "owner", &[]).check(&doc, &other).unwrap();
+}
+
+#[test]
+fn project_ownership_does_not_grant_private_operations_or_nested_management() {
+    let doc = document();
+    let owner = participant(&doc, "owner", &[]);
+    for request in [
+        json!({"op":"get_settings"}),
+        json!({"op":"open_project","revision":1,"path":"other.velto"}),
+        json!({"op":"export_wav","path":"other.wav"}),
+        json!({"op":"execute_action","id":"anything"}),
+        json!({"op":"list_audio_devices"}),
+        json!({"op":"list_plugins"}),
+    ] {
+        assert!(owner.check(&doc, &command(request)).is_err());
+    }
+    for edits in [
+        json!([{"op":"set_participant","actor_id":"a","role":"owner"}]),
+        json!([{"op":"bind_session","session_id":"test","actor":"Agent"}]),
+        json!([{"op":"undo_change","actor":"another"}]),
+        json!([{"op":"edit_track","action":"delete","track":"a"},{"op":"edit_track","action":"add"}]),
+    ] {
+        let batch = command(json!({"op":"transaction","revision":1,"edits":edits}));
+        assert!(owner.check(&doc, &batch).is_err());
     }
 }

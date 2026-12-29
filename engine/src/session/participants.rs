@@ -1,35 +1,35 @@
-//! Managed clients get a fresh identity per socket. Only the verified desktop
-//! may change a grant, and only the managed dispatcher calls this gate.
-use super::{Command, Document, Outcome, Project, Session, Value, invalid, json};
-use crate::{
-    api::{TrackAction, TrackEdit},
-    model::{Track, parameters::Parameter},
-};
+//! Managed grants belong to actors. A client identifies only one live connection.
+use super::{Command, Document, Outcome, Project, Session, Value, actors, invalid, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "participants/access.rs"]
+mod access;
+#[path = "participants/curves.rs"]
+mod curves;
 #[cfg(test)]
 #[path = "participants/tests.rs"]
 mod tests;
+#[path = "participants/undo.rs"]
+mod undo;
 
 #[derive(Default)]
 pub(super) struct Participants {
     connections: BTreeMap<u64, Participant>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Role {
-    Read,
-    Propose,
-    Write,
+    reconciliation_failed: bool,
 }
 
 struct Participant {
     actor_id: String,
     actor: String,
     session_id: String,
-    following: bool,
-    role: Role,
+    client_id: String,
+    grant: Grant,
+}
+
+#[derive(Clone)]
+struct Grant {
+    role: &'static str,
+    capabilities: BTreeSet<&'static str>,
     tracks: BTreeSet<String>,
     project_id: Option<String>,
 }
@@ -38,297 +38,321 @@ fn denied() -> (&'static str, String) {
     ("denied", "Participant permission denied.".into())
 }
 
-impl Participants {
-    pub(super) fn len(&self) -> usize {
-        self.connections.len()
-    }
+fn require(allowed: bool) -> Outcome<()> {
+    allowed.then_some(()).ok_or_else(denied)
+}
 
-    pub(super) fn reconcile(&mut self, project: &Project) {
-        if self.connections.is_empty() {
-            return;
+impl Grant {
+    fn new(
+        doc: &Document,
+        role: &str,
+        tracks: &[String],
+        capabilities: Option<&[String]>,
+    ) -> Outcome<Self> {
+        if role == "contributor" && tracks.is_empty() {
+            return Err(invalid("A contributor requires at least one track ID."));
         }
-        let tracks: BTreeSet<_> = project.tracks.iter().map(|t| t.id.as_str()).collect();
-        for participant in self.connections.values_mut() {
-            let scoped = !participant.tracks.is_empty();
-            participant.tracks.retain(|id| tracks.contains(id.as_str()));
-            // Only an explicitly empty proposal scope may cover the whole project.
-            if participant.project_id.as_ref() != Some(&project.id)
-                || (scoped && participant.tracks.is_empty())
-            {
-                participant.role = Role::Read;
-                participant.tracks.clear();
-                participant.project_id = None;
-            }
-        }
-    }
-
-    fn bind(&mut self, connection: u64, session_id: &str, actor: &str) -> Outcome<&Participant> {
-        let actor = actor.trim();
-        if actor.is_empty() || actor.chars().any(char::is_control) {
-            return Err(invalid("Specify a nonempty participant display name."));
-        }
-        let std::collections::btree_map::Entry::Vacant(entry) = self.connections.entry(connection)
-        else {
-            return Err(("denied", "This connection is already bound.".into()));
+        let (role, defaults): (_, &[&'static str]) = match role {
+            "owner" => (
+                "owner",
+                &[
+                    "edit",
+                    "structure",
+                    "propose",
+                    "review",
+                    "manage",
+                    "files",
+                    "plugins",
+                    "devices",
+                    "transport",
+                    "undo",
+                ],
+            ),
+            "editor" => (
+                "editor",
+                &["edit", "structure", "propose", "review", "undo"],
+            ),
+            "contributor" => ("contributor", &["edit", "propose", "undo"]),
+            "reviewer" => ("reviewer", &["propose", "review"]),
+            "viewer" => ("viewer", &[]),
+            "revoked" => ("revoked", &[]),
+            _ => return Err(invalid("Unknown participant role.")),
         };
-        Ok(entry.insert(Participant {
-            actor_id: format!("actor_{:032x}", rand::random::<u128>()),
-            actor: actor.to_owned(),
-            session_id: session_id.to_owned(),
-            following: false,
-            role: Role::Read,
-            tracks: BTreeSet::new(),
-            project_id: None,
-        }))
-    }
-
-    fn check(&self, connection: u64, doc: &Document, command: &Command) -> Outcome<()> {
-        use Command::*;
-        if matches!(command, Describe {} | Status {}) {
-            return Ok(());
+        let mut effective = BTreeSet::new();
+        if let Some(requested) = capabilities {
+            for key in requested {
+                let Some(capability) = defaults.iter().copied().find(|&name| name == key) else {
+                    return Err(invalid("Choose capabilities allowed by this role."));
+                };
+                if !effective.insert(capability) {
+                    return Err(invalid("Specify each capability only once."));
+                }
+            }
+        } else {
+            effective.extend(defaults.iter().copied());
         }
-        let participant = self.connections.get(&connection).ok_or_else(denied)?;
-        match command {
-            Get {}
-            | Source {}
-            | Sync { view: None, .. }
-            | GetContext { .. }
-            | Select { .. }
-            | ConvertTime(_)
-            | ListCapabilities {}
-            | ListChanges {}
-            | ListProposals {} => Ok(()),
-            Query { entity, filter, .. } if readable_query(entity, filter.as_ref()) => Ok(()),
-            GetParameter { address, .. }
-                if doc
-                    .project
-                    .as_ref()
-                    .is_some_and(|p| Parameter::resolve(p, address).is_some()) =>
+        let mut scope = BTreeSet::new();
+        for id in tracks {
+            if !doc
+                .project
+                .as_ref()
+                .is_some_and(|p| p.tracks.iter().any(|t| t.id == *id))
+                || !scope.insert(id.clone())
             {
-                Ok(())
+                return Err(invalid("Specify unique, existing track IDs."));
             }
-            PreviewTransaction { edits, .. } | ProposeTransaction { edits, .. } => {
-                participant.check_edits(doc, edits)
-            }
-            _ if participant.role != Role::Write => Err(denied()),
-            UndoChange { actor, .. }
-                if actor.as_deref().is_none_or(|id| id == participant.actor_id) =>
-            {
-                Ok(())
-            }
-            Transaction { edits, .. } | MergeTransaction { edits, .. } => {
-                participant.check_edits(doc, edits)
-            }
-            _ => participant.check_edit(participant.project(doc)?, command),
         }
-    }
-}
-
-fn readable_query(entity: &str, filter: Option<&Value>) -> bool {
-    match entity {
-        "tracks" | "clips" | "patterns" | "notes" | "nodes" | "automation" | "media"
-        | "curve_sources" | "curve_instances" | "curve_points" | "curve_presets" => true,
-        // Unfiltered parameter queries can reach a live plug-in adapter.
-        "parameters" => filter.is_some_and(|f| f.get("track").is_some_and(Value::is_string)),
-        _ => false,
-    }
-}
-
-impl Participant {
-    fn view(&self, doc: &Document) -> Value {
-        json!({
-            "actor_id": self.actor_id, "actor": self.actor, "session_id": self.session_id,
-            "project": doc.file, "role": self.role, "tracks": self.tracks,
-            "following": self.following
+        Ok(Self {
+            role,
+            capabilities: effective,
+            tracks: scope,
+            project_id: doc.project.as_ref().map(|p| p.id.clone()),
         })
     }
 
-    fn grant(&mut self, doc: &Document, role: &str, tracks: &[String]) -> Outcome<()> {
-        let role = match role {
-            "read" => Role::Read,
-            "propose" => Role::Propose,
-            "write" if !tracks.is_empty() => Role::Write,
-            "write" => return Err(invalid("Write access requires at least one track ID.")),
-            _ => return Err(invalid("Choose read, propose or write.")),
-        };
-        let mut scope = BTreeSet::new();
-        let project_id = if role == Role::Read && tracks.is_empty() {
-            // Revocation must work even after an invalid external save.
-            None
-        } else {
-            let project = doc
-                .project
-                .as_ref()
-                .filter(|_| doc.error.is_none())
-                .ok_or_else(|| invalid("Fix the project before granting access."))?;
-            for id in tracks {
-                if !project.tracks.iter().any(|t| t.id == *id) || !scope.insert(id.clone()) {
-                    return Err(invalid("Specify unique, existing track IDs."));
-                }
-            }
-            Some(project.id.clone())
-        };
-        self.project_id = project_id;
-        self.role = role;
-        self.tracks = scope;
-        Ok(())
+    fn from_identity(doc: &Document, identity: &actors::Identity) -> Outcome<Self> {
+        Self::new(
+            doc,
+            &identity.role,
+            &identity.tracks,
+            identity.capabilities.as_deref(),
+        )
+    }
+
+    fn has(&self, capability: &str) -> bool {
+        self.capabilities.contains(capability)
+    }
+
+    fn global(&self) -> bool {
+        self.tracks.is_empty()
+    }
+
+    fn covers(&self, track: &str) -> bool {
+        self.global() || self.tracks.contains(track)
     }
 
     fn project<'a>(&self, doc: &'a Document) -> Outcome<&'a Project> {
         doc.project
             .as_ref()
-            .filter(|p| {
-                self.role != Role::Read
-                    && doc.error.is_none()
-                    && self.project_id.as_ref() == Some(&p.id)
-            })
+            .filter(|p| doc.error.is_none() && self.project_id.as_ref() == Some(&p.id))
             .ok_or_else(denied)
     }
 
-    fn covers(&self, track: &str) -> bool {
-        (self.role == Role::Propose && self.tracks.is_empty()) || self.tracks.contains(track)
+    fn may_grant(&self, next: &Grant) -> Outcome<()> {
+        require(
+            self.global() && self.has("manage") && next.capabilities.is_subset(&self.capabilities),
+        )
     }
 
-    fn track<'a>(&self, project: &'a Project, id: &str) -> Outcome<&'a Track> {
-        if !self.covers(id) {
-            return Err(denied());
-        }
-        project
-            .tracks
-            .iter()
-            .find(|t| t.id == id)
-            .ok_or_else(denied)
+    fn view(&self, actor_id: &str) -> Value {
+        json!({"actor_id":actor_id, "role":self.role, "tracks":self.tracks, "capabilities":self.capabilities})
+    }
+}
+
+impl Participant {
+    fn desktop(&self) -> bool {
+        self.actor_id == actors::DESKTOP_ID
     }
 
-    fn check_edits(&self, doc: &Document, edits: &[Value]) -> Outcome<()> {
-        let project = self.project(doc)?;
-        if !(1..=8192).contains(&edits.len()) {
-            return Err(invalid("Use 1 to 8192 edits per transaction."));
+    fn view(&self, following: Option<&str>) -> Value {
+        let mut value = self.grant.view(&self.actor_id);
+        value["actor"] = json!(self.actor);
+        value["session_id"] = json!(self.session_id);
+        value["client_id"] = json!(self.client_id);
+        value["following"] = json!(following.is_some());
+        if let Some(target) = following {
+            value["following_client_id"] = json!(target);
         }
-        for edit in edits {
-            // Decode like transaction::decode, then admit only leaf operations.
-            // A nested wrapper cannot inherit the outer request's permissions.
-            let mut edit = edit.clone();
-            let fields = edit.as_object_mut().ok_or_else(denied)?;
-            if fields
-                .insert("revision".into(), doc.revision.into())
-                .is_some()
-            {
-                return Err(denied());
-            }
-            let command = serde_json::from_value(edit).map_err(|_| denied())?;
-            self.check_edit(project, &command)?;
-        }
-        Ok(())
+        value
+    }
+}
+
+impl Participants {
+    // The desktop already participates in the separate desktop lifetime check.
+    pub(super) fn len(&self) -> usize {
+        self.connections
+            .values()
+            .filter(|p| !p.desktop() && p.grant.role != "revoked")
+            .count()
     }
 
-    fn check_inverse_scope<'a>(
-        &self,
+    fn register(
+        &mut self,
+        connection: u64,
+        session_id: &str,
+        identity: actors::Identity,
         doc: &Document,
-        actor_id: &str,
-        addresses: impl Iterator<Item = &'a String>,
-    ) -> Outcome<()> {
-        let project = self.project(doc)?;
-        if self.role != Role::Write || self.actor_id != actor_id {
-            return Err(denied());
+    ) -> Outcome<Value> {
+        let grant = Grant::from_identity(doc, &identity)?;
+        require(
+            (grant.role != "revoked" || identity.actor_id == actors::DESKTOP_ID)
+                && !self.connections.contains_key(&connection),
+        )?;
+        let participant = Participant {
+            actor_id: identity.actor_id,
+            actor: identity.actor,
+            session_id: session_id.to_owned(),
+            client_id: format!("client_{:032x}", rand::random::<u128>()),
+            grant,
+        };
+        let mut reply = participant.view(None);
+        // The credential never enters a participant row, including the caller's own row.
+        if let Some(credential) = identity.credential {
+            reply["credential"] = Value::String(credential);
         }
-        for key in addresses {
-            let Some((track, Parameter::Gain | Parameter::Pan)) = Parameter::resolve(project, key)
-            else {
-                return Err(denied());
-            };
-            self.track(project, &track.id)?;
-        }
-        Ok(())
+        self.connections.insert(connection, participant);
+        Ok(reply)
     }
 
-    // No admitted edit can move a clip, introduce a shared reference, change
-    // routing or reorder tracks. Checking all targets on the base is therefore
-    // conservative even when an earlier instance edit detaches a pattern.
-    fn check_edit(&self, project: &Project, command: &Command) -> Outcome<()> {
-        match command {
-            Command::EditNote(e) => {
-                let track = self.track(project, &e.track)?;
-                let clip = track
-                    .clips
-                    .iter()
-                    .find(|c| c.id == e.clip || c.uid == e.clip)
-                    .filter(|c| c.media.is_none())
-                    .ok_or_else(denied)?;
-                match e.scope.as_deref() {
-                    None | Some("instance") => {}
-                    Some("pattern")
-                        if !project.tracks.iter().any(|t| {
-                            !self.covers(&t.id)
-                                && t.all_clips().any(|c| c.pattern_line == clip.pattern_line)
-                        }) => {}
-                    _ => return Err(denied()),
+    fn reconcile(&mut self, project: &Project) {
+        let tracks: BTreeSet<_> = project.tracks.iter().map(|t| t.id.as_str()).collect();
+        for participant in self.connections.values_mut() {
+            let grant = &mut participant.grant;
+            let scoped = !grant.global();
+            grant.tracks.retain(|id| tracks.contains(id.as_str()));
+            if grant.project_id.as_ref() != Some(&project.id) || (scoped && grant.global()) {
+                // Never turn an exhausted scope into unrestricted access.
+                if grant.role != "revoked" {
+                    grant.role = "viewer";
                 }
+                grant.capabilities.clear();
+                grant.tracks.clear();
+                grant.project_id = None;
             }
-            Command::EditTrack(TrackEdit {
-                revision: _,
-                track: Some(track),
-                action: TrackAction::Update,
-                name,
-                color,
-                sound,
-                position: None,
-                output: None,
-            }) if name.is_some() || color.is_some() || sound.is_some() => {
-                self.track(project, track)?;
-            }
-            Command::SetTrack {
-                revision: _,
-                track,
-                mute,
-                gain,
-                pan,
-                solo: None,
-            } if mute.is_some() || gain.is_some() || pan.is_some() => {
-                self.track(project, track)?;
-            }
-            Command::SetParameter {
-                revision: _,
-                address,
-                value: _,
-                record_at: None,
-            } => {
-                let Some((track, Parameter::Gain | Parameter::Pan | Parameter::Mute)) =
-                    Parameter::resolve(project, address)
-                else {
-                    return Err(denied());
-                };
-                if !self.covers(&track.id) {
-                    return Err(denied());
-                }
-            }
-            _ => return Err(denied()),
         }
-        Ok(())
+    }
+
+    fn update(&mut self, actor_id: &str, grant: &Grant) -> Vec<u64> {
+        let mut revoked = Vec::new();
+        for (&connection, participant) in &mut self.connections {
+            if participant.actor_id == actor_id {
+                participant.grant = grant.clone();
+                if grant.role == "revoked" {
+                    revoked.push(connection);
+                }
+            }
+        }
+        revoked
     }
 }
 
 impl Session {
+    pub(super) fn reconcile_attached_participants(&mut self) {
+        if self.managed_id().is_some()
+            && let Some(project) = self.doc.project.as_ref()
+        {
+            self.participants.reconciliation_failed = self.actor_reconcile(project).is_err();
+        }
+    }
+
+    pub(super) fn reconcile_participants(&mut self, project: &Project) {
+        if self.managed_id().is_none() {
+            return;
+        }
+        self.participants.reconcile(project);
+        // A removed track also invalidates grants belonging to disconnected actors.
+        let removed = self.doc.project.as_ref().is_none_or(|old| {
+            old.id != project.id
+                || old
+                    .tracks
+                    .iter()
+                    .any(|t| !project.tracks.iter().any(|u| t.id == u.id))
+        });
+        if removed || self.participants.reconciliation_failed {
+            self.participants.reconciliation_failed = self.actor_reconcile(project).is_err();
+        }
+    }
+
     pub(super) fn bind_session(
         &mut self,
         connection: u64,
         session_id: &str,
         actor: &str,
+        credential: Option<&str>,
     ) -> Outcome<Value> {
-        Ok(self
+        require(self.managed_id() == Some(session_id) && !self.participants.reconciliation_failed)?;
+        if self.participants.connections.contains_key(&connection) {
+            return Err(("denied", "This connection is already bound.".into()));
+        }
+        let identity = self.actor_login(actor, credential, false)?;
+        require(identity.actor_id != actors::DESKTOP_ID)?;
+        let mut reply = self
             .participants
-            .bind(connection, session_id, actor)?
-            .view(&self.doc))
+            .register(connection, session_id, identity, &self.doc)?;
+        reply["project"] = json!(self.output_base());
+        Ok(reply)
+    }
+
+    pub(super) fn register_desktop(&mut self, connection: u64, session_id: &str) -> Outcome<()> {
+        require(
+            self.managed_id() == Some(session_id) && self.desktop_connection == Some(connection),
+        )?;
+        if let Some(existing) = self.participants.connections.get(&connection) {
+            return require(existing.desktop() && existing.session_id == session_id);
+        }
+        let identity = self.actor_desktop()?;
+        require(identity.actor_id == actors::DESKTOP_ID && identity.credential.is_none())?;
+        self.participants
+            .register(connection, session_id, identity, &self.doc)?;
+        Ok(())
+    }
+
+    fn participant(&self, connection: u64) -> Option<&Participant> {
+        let participant = self.participants.connections.get(&connection)?;
+        (!self.participants.reconciliation_failed
+            && participant.grant.role != "revoked"
+            && (!participant.desktop() || self.desktop_connection == Some(connection)))
+        .then_some(participant)
+    }
+
+    pub(super) fn participant_actor(&self, connection: u64) -> Option<&str> {
+        Some(&self.participant(connection)?.actor_id)
+    }
+
+    pub(super) fn participant_client_id(&self, connection: u64) -> Option<&str> {
+        Some(&self.participant(connection)?.client_id)
+    }
+
+    pub(super) fn participant_connection(&self, client_id: &str) -> Outcome<u64> {
+        self.participants
+            .connections
+            .keys()
+            .copied()
+            .find(|&connection| self.participant_client_id(connection) == Some(client_id))
+            .ok_or_else(|| invalid("Unknown participant client."))
+    }
+
+    pub(super) fn has_capability(&self, connection: u64, capability: &str) -> bool {
+        self.participant(connection)
+            .is_some_and(|p| p.grant.has(capability))
+    }
+
+    fn participant_view(&self, connection: u64) -> Option<Value> {
+        let participant = self.participants.connections.get(&connection)?;
+        if participant.desktop() && self.desktop_connection != Some(connection) {
+            return None;
+        }
+        let following = self
+            .is_following(connection)
+            .and_then(|id| self.participant_client_id(id));
+        let mut row = participant.view(following);
+        row["project"] = json!(self.output_base());
+        Some(row)
     }
 
     pub(super) fn participants_view(&self, session_id: &str) -> Outcome<Value> {
         let rows: Vec<_> = self
             .participants
             .connections
-            .values()
-            .map(|p| p.view(&self.doc))
+            .keys()
+            .filter_map(|&id| self.participant_view(id))
             .collect();
-        Ok(json!({"session_id": session_id, "participants": rows}))
+        let caller = self
+            .connection
+            .and_then(|id| self.participant_client_id(id));
+        Ok(
+            json!({"session_id":session_id, "project": self.output_base(), "client_id":caller, "participants":rows}),
+        )
     }
 
     pub(super) fn set_participant(
@@ -336,65 +360,40 @@ impl Session {
         actor_id: &str,
         role: &str,
         tracks: &[String],
+        capabilities: Option<&[String]>,
     ) -> Outcome<Value> {
-        let participant = self
+        let grant = Grant::new(&self.doc, role, tracks, capabilities)?;
+        if let Some(connection) = self.connection {
+            self.participant(connection)
+                .ok_or_else(denied)?
+                .grant
+                .may_grant(&grant)?;
+        }
+        if self.doc.error.is_some() && !grant.capabilities.is_empty() {
+            return Err(invalid("Fix the project before granting access."));
+        }
+        // Save first. A failed store update must leave every live grant unchanged.
+        self.actor_save(actor_id, grant.role, tracks, capabilities)?;
+        for connection in self.participants.update(actor_id, &grant) {
+            // Keep the connection visible to managers, but release its selection
+            // and all incoming follow edges immediately.
+            self.forget_client_context(connection);
+        }
+        Ok(self
             .participants
             .connections
-            .values_mut()
-            .find(|p| p.actor_id == actor_id)
-            .ok_or_else(|| invalid("Unknown participant."))?;
-        participant.grant(&self.doc, role, tracks)?;
-        Ok(participant.view(&self.doc))
-    }
-
-    pub(super) fn check_participant(&self, connection: u64, command: &Command) -> Outcome<()> {
-        self.participants.check(connection, &self.doc, command)
-    }
-
-    pub(super) fn check_inverse_scope<'a>(
-        &self,
-        addresses: impl Iterator<Item = &'a String>,
-    ) -> Outcome<()> {
-        let Some(connection) = self.contexts.connection() else {
-            return Ok(());
-        };
-        self.participants
-            .connections
-            .get(&connection)
-            .ok_or_else(denied)?
-            .check_inverse_scope(&self.doc, &self.actor_id, addresses)
-    }
-
-    pub(super) fn check_proposal_scope(&self, actor_id: &str, edits: &[Value]) -> Outcome<()> {
-        self.participants
-            .connections
-            .values()
-            .find(|p| p.actor_id == actor_id)
-            .ok_or_else(denied)?
-            .check_edits(&self.doc, edits)
-    }
-
-    pub(super) fn set_participant_following(
-        &mut self,
-        connection: u64,
-        follow: bool,
-    ) -> Outcome<()> {
-        self.participants
-            .connections
-            .get_mut(&connection)
-            .ok_or_else(denied)?
-            .following = follow;
-        Ok(())
+            .iter()
+            .find(|(_, p)| p.actor_id == actor_id)
+            .and_then(|(&id, _)| self.participant_view(id))
+            .unwrap_or_else(|| {
+                let mut row = grant.view(actor_id);
+                row["session_id"] = json!(self.managed_id());
+                row["project"] = json!(self.output_base());
+                row
+            }))
     }
 
     pub(super) fn drop_participant(&mut self, connection: u64) {
         self.participants.connections.remove(&connection);
-    }
-
-    pub(super) fn participant_actor(&self, connection: u64) -> Option<&str> {
-        self.participants
-            .connections
-            .get(&connection)
-            .map(|p| p.actor_id.as_str())
     }
 }
