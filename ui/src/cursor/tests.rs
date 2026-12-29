@@ -32,6 +32,179 @@ fn frame(
 const CANVAS: Rect = Rect::from_min_max(pos2(10., 10.), pos2(200., 200.));
 
 #[test]
+fn cursor_respects_native_controls_clipping_and_cancellation() {
+    let ctx = Context::default();
+    let settings = Settings::default();
+    let hover = Event::PointerMoved(CANVAS.center());
+    let run = |settings, event, icon, marked| {
+        frame(&ctx, settings, ViewportId::ROOT, 1., event, |ui| {
+            if marked {
+                mark(ui, CANVAS, Kind::Pencil);
+            }
+            ui.set_cursor_icon(icon);
+        })
+    };
+    for icon in [
+        CursorIcon::ResizeHorizontal,
+        CursorIcon::ResizeVertical,
+        CursorIcon::ResizeNwSe,
+        CursorIcon::ResizeColumn,
+        CursorIcon::None,
+        CursorIcon::Wait,
+    ] {
+        let out = run(&settings, hover.clone(), icon, true);
+        assert_eq!(out.cursor_icon, icon);
+        assert!(out.cursor_image.is_none());
+    }
+    let disabled = Settings {
+        enabled: false,
+        ..Default::default()
+    };
+    for icon in [
+        CursorIcon::Default,
+        CursorIcon::PointingHand,
+        CursorIcon::Grab,
+        CursorIcon::Text,
+    ] {
+        let out = run(&disabled, hover.clone(), icon, false);
+        assert_eq!(out.cursor_icon, icon);
+        assert!(out.cursor_image.is_none());
+    }
+    let out = frame(&ctx, &settings, ViewportId::ROOT, 1., hover, |ui| {
+        mark(ui, CANVAS, Kind::Curve);
+        ui.set_clip_rect(Rect::from_min_max(Pos2::ZERO, pos2(50., 50.)));
+        mark(ui, CANVAS, Kind::Move);
+    });
+    assert_eq!(out.cursor_icon, CursorIcon::Crosshair);
+    for event in [Event::WindowFocused(false), Event::PointerGone] {
+        let out = run(&settings, event, CursorIcon::Default, true);
+        assert!(out.cursor_image.is_none());
+    }
+}
+
+#[test]
+fn cursor_leaves_the_focused_text_field_without_interrupting_ime() {
+    for viewport in [ViewportId::ROOT, ViewportId::from_hash_of("detached")] {
+        let ctx = Context::default();
+        let mut value = String::from("Edit");
+        let mut run = |event| {
+            frame(&ctx, &Settings::default(), viewport, 1., event, |ui| {
+                ui.put(
+                    Rect::from_min_size(pos2(10., 10.), vec2(120., 24.)),
+                    TextEdit::singleline(&mut value),
+                );
+                ui.put(
+                    Rect::from_min_size(pos2(220., 10.), vec2(120., 24.)),
+                    Label::new("Panel label").selectable(true),
+                );
+                mark(
+                    ui,
+                    Rect::from_min_max(pos2(10., 50.), CANVAS.max),
+                    Kind::Pencil,
+                );
+            })
+        };
+        let field = pos2(45., 22.);
+        run(Event::PointerMoved(field));
+        let hover = run(Event::PointerMoved(field));
+        assert_eq!(hover.cursor_icon, CursorIcon::Text, "{viewport:?}");
+        assert!(hover.cursor_image.is_none());
+        for pressed in [true, false] {
+            run(Event::PointerButton {
+                pos: field,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        let text = run(Event::PointerMoved(field));
+        assert!(text.ime.is_some(), "{viewport:?}");
+        assert_eq!(text.cursor_icon, CursorIcon::Text);
+        assert!(text.cursor_image.is_none());
+        for pos in [CANVAS.center(), pos2(280., 22.), pos2(360., 270.)] {
+            let out = run(Event::PointerMoved(pos));
+            assert!(out.ime.is_some() && !out.mutable_text_under_cursor);
+            assert_ne!(out.cursor_icon, CursorIcon::Text);
+            assert_eq!(
+                out.cursor_image.is_some(),
+                viewport == ViewportId::ROOT,
+                "{pos:?}"
+            );
+            assert_eq!(
+                out.cursor_icon == CursorIcon::None,
+                viewport != ViewportId::ROOT
+            );
+        }
+        assert_eq!(
+            run(Event::PointerMoved(field)).cursor_icon,
+            CursorIcon::Text
+        );
+    }
+}
+
+#[test]
+fn arrangement_cursor_covers_empty_grid_and_releases_the_clip() {
+    use crate::{
+        actions::Hints,
+        arrangement::{Canvas, Tool, tests::document},
+    };
+    let (doc, status) = document();
+    let ctx = Context::default();
+    let theme = Appearance::default();
+    let mut canvas = Canvas::default();
+    let mut run = |tool, event| {
+        canvas.tool = tool;
+        frame(&ctx, &theme.cursor, ViewportId::ROOT, 1., event, |ui| {
+            let _ = canvas.arrangement(
+                ui,
+                &doc,
+                &status,
+                false,
+                &theme.base,
+                0.25,
+                54.,
+                &Hints::default(),
+            );
+        })
+    };
+    let blank = pos2(300., 240.);
+    let clip = pos2(220., 50.);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    run(Tool::Select, Event::PointerMoved(Pos2::ZERO));
+    for pos in [
+        blank,
+        pos2(140., 291.),
+        pos2(391., 291.),
+        pos2(396., 240.),
+        pos2(300., 296.),
+    ] {
+        let out = run(Tool::Draw, Event::PointerMoved(pos));
+        assert!(out.cursor_image.is_some(), "Empty grid at {pos:?}");
+        assert_eq!(out.cursor_icon, CursorIcon::Default);
+    }
+    for (pos, icon) in [
+        (pos2(300., 50.), CursorIcon::Crosshair),
+        (pos2(264., 50.), CursorIcon::ResizeHorizontal),
+        (clip, CursorIcon::Grab),
+    ] {
+        let out = run(Tool::Draw, Event::PointerMoved(pos));
+        assert_eq!(out.cursor_icon, icon, "Hit at {pos:?}");
+        assert!(out.cursor_image.is_some());
+    }
+    run(Tool::Select, button(clip, true));
+    let dragging = run(Tool::Select, Event::PointerMoved(blank));
+    assert_eq!(dragging.cursor_icon, CursorIcon::Grabbing);
+    let released = run(Tool::Select, button(blank, false));
+    assert_eq!(released.cursor_icon, CursorIcon::Default);
+    assert!(released.cursor_image.is_some());
+}
+
+#[test]
 fn piano_hover_uses_the_existing_note_edges_and_velocity_lane() {
     use crate::{
         actions::Hints,
@@ -76,7 +249,9 @@ fn piano_hover_uses_the_existing_note_edges_and_velocity_lane() {
         assert_eq!(out.cursor_icon, icon, "Target at {pos:?}");
         assert!(out.cursor_image.is_some());
     }
-    assert!(hover(Tool::Draw, pos2(396., 250.)).cursor_image.is_none());
+    let margin = hover(Tool::Draw, pos2(396., 250.));
+    assert_eq!(margin.cursor_icon, CursorIcon::Default);
+    assert!(margin.cursor_image.is_some());
 }
 
 #[test]
@@ -121,7 +296,7 @@ fn all_tools_scale_with_dpi_and_reuse_the_native_bitmap() {
 }
 
 #[test]
-fn canvas_exit_disabled_cursors_and_text_restore_system_output() {
+fn viewport_exit_disabled_cursors_and_text_restore_system_output() {
     let ctx = Context::default();
     let settings = Settings::default();
     for viewport in [ViewportId::ROOT, ViewportId::from_hash_of("detached")] {
@@ -151,7 +326,7 @@ fn canvas_exit_disabled_cursors_and_text_restore_system_output() {
             viewport != ViewportId::ROOT
         );
         for out in [
-            run(Event::PointerMoved(pos2(250., 100.)), 0),
+            run(Event::PointerMoved(pos2(401., 100.)), 0),
             run(Event::PointerGone, 0),
             run(hover(), 1),
             run(hover(), 2),

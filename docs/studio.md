@@ -199,7 +199,7 @@ Changes preview immediately and save with the desktop. **Graphite**, **Paper** a
 
 In **Cursors**, set the size (16–48 logical points), opacity (20–100%) and optional color. Clear **Cursor color** to follow the text color. Hover over a sample to try it and click to edit it. In **Edit cursor shape**, click the grid to set the hotspot, the point that lands on the target. Drag to add a line. Check **Replace shape on next drag** to start a new design. **Reset this cursor** restores its shape and hotspot. **Reset cursors** restores the whole set.
 
-Velto changes the pointer to match the current edit. For example, hovering over a note edge shows stretch, dragging a velocity stem shows vertical arrows, and **Split here** shows scissors. Text fields and IME input keep the system cursor. Leave the editing area or turn off **Velto cursors** to use system pointers.
+Velto uses your cursors across built-in and custom panels, including tabs, toolbars and empty space in docked and detached windows. Hover over a note edge to see stretch, drag a velocity stem to see vertical arrows, or hover over **Split here** to see scissors. Text fields, IME input, resize handles and native window frames keep the system pointer. Move out of a text field to see the panel cursor again, even if the field still has keyboard focus. Turn off **Velto cursors** to use system pointers throughout.
 
 Custom artwork travels with the theme under `desktop.theme.cursor.assets`. Each entry uses a tool name such as `pencil`, a `hotspot` pair and 1–64 `lines` of the form `[x1,y1,x2,y2]`. Coordinates are integers from 0 to 24 measured from the top left. Invalid shapes fall back to the built-in design. No external files are needed.
 

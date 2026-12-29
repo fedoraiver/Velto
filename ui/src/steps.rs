@@ -335,7 +335,9 @@ impl Grid {
                 }
                 if let Some((row, anchor, end)) = stroke {
                     let fill = self.cells[row * self.columns + anchor].note_ids.is_empty();
-                    crate::cursor::mark(ui, body, crate::cursor::Kind::step(fill));
+                    if ui.input(|i| i.pointer.primary_down()) {
+                        crate::cursor::mark(ui, body, crate::cursor::Kind::step(fill));
+                    }
                     let mut changed = 0;
                     for col in anchor.min(end)..=anchor.max(end) {
                         let cell = &self.cells[row * self.columns + col];

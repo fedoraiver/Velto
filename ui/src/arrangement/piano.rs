@@ -329,7 +329,7 @@ impl Canvas {
                         if g.drag || part == Part::Velocity {
                             let copy =
                                 part == Part::Move && (g.modifiers.ctrl || g.modifiers.command);
-                            if copy {
+                            if copy && !g.commit {
                                 cursor::mark(ui, t.view, Kind::Copy);
                             }
                             let mut request = note_request(

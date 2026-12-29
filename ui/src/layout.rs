@@ -208,7 +208,7 @@ impl Node {
                 };
                 let r = ui
                     .interact(divider, id, Sense::drag())
-                    .on_hover_cursor(cursor);
+                    .on_hover_and_drag_cursor(cursor);
                 if r.dragged()
                     && let Some(p) = r.interact_pointer_pos()
                 {
@@ -897,6 +897,7 @@ mod tests {
                         &mut self.interaction,
                     );
                     self.interaction.overlay(ui, &theme);
+                    crate::cursor::finish(ui.ctx(), &theme.cursor);
                     if let Some(op) = self.interaction.op.take() {
                         self.workspace.apply(op);
                     }
@@ -947,6 +948,39 @@ mod tests {
             self.pointer(end, PointerButton::Primary, false);
             self.frame(vec![]);
         }
+    }
+
+    #[test]
+    fn cursor_follows_curves_tab_gaps_and_dock_drag() {
+        let mut dock = Dock::default();
+        dock.frame(vec![]);
+        let tab = dock.tab(Curves).center();
+        let gap = dock.group(Curves).strip.right_center() - vec2(4., 0.);
+        let divider = dock.group(Arrangement).body.center_bottom() + vec2(0., 2.);
+        for (pos, icon, custom) in [
+            (divider, CursorIcon::ResizeVertical, false),
+            (gap, CursorIcon::Default, true),
+            (tab, CursorIcon::Grab, true),
+        ] {
+            let out = dock.frame(vec![Event::PointerMoved(pos)]).platform_output;
+            assert_eq!(out.cursor_icon, icon, "At {pos:?}");
+            assert_eq!(out.cursor_image.is_some(), custom, "At {pos:?}");
+        }
+        dock.pointer(tab, PointerButton::Primary, true);
+        let body = dock.group(Arrangement).body.center();
+        let out = dock.frame(vec![Event::PointerMoved(body)]).platform_output;
+        assert_eq!(out.cursor_icon, CursorIcon::Grabbing);
+        assert!(out.cursor_image.is_some());
+        let out = dock
+            .frame(vec![Event::PointerButton {
+                pos: body,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }])
+            .platform_output;
+        assert_eq!(out.cursor_icon, CursorIcon::Default);
+        assert!(out.cursor_image.is_some());
     }
 
     #[test]
@@ -1079,7 +1113,7 @@ mod tests {
         dock.pointer(dock.tab(Steps).center(), PointerButton::Primary, true);
         dock.frame(vec![Event::PointerMoved(end)]);
         assert_eq!(dock.interaction.drag, Some(Steps));
-        dock.frame(vec![Event::Key {
+        let cancelled = dock.frame(vec![Event::Key {
             key: Key::Escape,
             physical_key: None,
             pressed: true,
@@ -1087,6 +1121,7 @@ mod tests {
             modifiers: Modifiers::NONE,
         }]);
         assert!(dock.interaction.drag.is_none());
+        assert_ne!(cancelled.platform_output.cursor_icon, CursorIcon::Grabbing);
         dock.pointer(end, PointerButton::Primary, false);
         assert!(dock.workspace == original);
     }

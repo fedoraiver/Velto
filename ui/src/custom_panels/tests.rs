@@ -200,6 +200,114 @@ fn click(ctx: &Context, s: &mut Studio, label: &str) -> Option<Value> {
 }
 
 #[test]
+fn cursor_crosses_from_project_source_to_a_custom_control_and_back() {
+    let ctx = Context::default();
+    let mut s = studio();
+    let custom = sample(&mut s);
+    s.desktop
+        .workspace
+        .apply(Op::Move(Panel::Source, Some(custom), Side::Left));
+    let doc = s.doc.as_mut().unwrap();
+    doc.source = "Cursor probe".into();
+    s.draft.update(doc);
+    let field = locate(&ctx, &mut s, "Cursor probe");
+    let control = locate(&ctx, &mut s, "TAP");
+    for pressed in [true, false] {
+        assert!(frame(&ctx, &mut s, pointer(field, pressed)).1.is_none());
+    }
+    for (pos, editing) in [(field, true), (control, false), (field, true)] {
+        let (out, cmd) = frame(&ctx, &mut s, vec![Event::PointerMoved(pos)]);
+        assert!(cmd.is_none());
+        let out = out.platform_output;
+        assert!(out.ime.is_some());
+        assert_eq!(out.cursor_icon == CursorIcon::Text, editing);
+        assert_eq!(out.cursor_image.is_some(), !editing);
+    }
+}
+
+#[test]
+fn cursor_covers_every_panel_docked_maximized_and_detached() {
+    use std::cell::Cell;
+    let mut s = studio();
+    let (doc, status) = crate::arrangement::tests::document();
+    s.doc = Some(Box::new(doc));
+    s.state = status;
+    let custom = sample(&mut s);
+    let panels: Vec<_> = s.desktop.panels.all().collect();
+    assert!(panels.contains(&custom));
+    let ctx = Context::default();
+    ctx.set_embed_viewports(false);
+    let child_input = Rc::new(Cell::new((Pos2::ZERO, false, false)));
+    let input = child_input.clone();
+    let child = Rc::new(RefCell::new(None));
+    let result = child.clone();
+    Context::set_immediate_viewport_renderer(move |ctx, viewport| {
+        let id = viewport.ids.this;
+        let (pos, maximized, minimized) = input.get();
+        let mut raw = RawInput {
+            viewport_id: id,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 500.))),
+            events: vec![Event::PointerMoved(pos)],
+            ..Default::default()
+        };
+        let info = raw.viewports.entry(id).or_default();
+        info.parent = Some(ViewportId::ROOT);
+        info.native_pixels_per_point = Some(1.25);
+        info.inner_rect = raw.screen_rect;
+        info.maximized = Some(maximized);
+        info.minimized = Some(minimized);
+        let mut out = ctx.run_ui(raw, viewport.viewport_ui_cb);
+        out.textures_delta.clear();
+        result.replace(Some((id, out.platform_output.cursor_icon)));
+    });
+    for panel in panels {
+        s.desktop.workspace.root = Some(crate::layout::Node::Group {
+            tabs: vec![panel],
+            active: panel,
+        });
+        for maximized in [false, true] {
+            if maximized {
+                if panel == Panel::Transport {
+                    continue;
+                }
+                s.desktop.workspace.apply(Op::Maximize(panel));
+            }
+            frame(&ctx, &mut s, vec![]);
+            for pos in [pos2(15., 49.), pos2(1277., 793.)] {
+                let (out, cmd) = frame(&ctx, &mut s, vec![Event::PointerMoved(pos)]);
+                assert!(cmd.is_none());
+                assert!(
+                    out.platform_output.cursor_image.is_some(),
+                    "{panel:?} at {pos:?}, maximized={maximized}"
+                );
+            }
+        }
+        s.desktop.workspace.apply(Op::Detach(panel));
+        for pinned in [false, true] {
+            s.desktop.workspace.windows[0].pinned = pinned;
+            for (pos, maximized, minimized) in [
+                (pos2(12., 12.), false, false),
+                (pos2(897., 497.), true, false),
+                (pos2(897., 497.), false, true),
+                (pos2(897., 497.), false, false),
+            ] {
+                child_input.set((pos, maximized, minimized));
+                let (out, cmd) = frame(&ctx, &mut s, vec![Event::PointerGone]);
+                assert!(cmd.is_none() && out.platform_output.cursor_image.is_none());
+                let (id, icon) = child.take().unwrap();
+                assert_eq!(id, panel.viewport());
+                assert_eq!(
+                    icon == CursorIcon::None,
+                    !minimized,
+                    "{panel:?} at {pos:?}, pinned={pinned}, maximized={maximized}, minimized={minimized}"
+                );
+            }
+        }
+        s.desktop.workspace.apply(Op::Return(panel));
+    }
+}
+
+#[test]
 fn create_configure_copy_and_delete_with_pointer_input() {
     let ctx = Context::default();
     let mut s = studio();

@@ -244,6 +244,10 @@ impl<'a> Control<'a> {
                 }
             }
         }
+        if self.draggable && r.dragged_by(PointerButton::Primary) {
+            ui.set_cursor_icon(CursorIcon::Grabbing);
+            return r;
+        }
         r.on_hover_cursor(if self.draggable {
             CursorIcon::Grab
         } else {

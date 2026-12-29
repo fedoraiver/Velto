@@ -410,6 +410,12 @@ impl Canvas {
         }
         let mut previewing_selection = false;
         if let Some(g) = t.gesture {
+            // On release the current hit owns the cursor, even if the edit commits elsewhere.
+            let preview_cursor = |kind| {
+                if !g.commit {
+                    cursor::mark(ui, t.body, kind);
+                }
+            };
             let target = hit(&t, project, g.origin);
             let selecting = self.tool == Tool::Select
                 && g.drag
@@ -449,7 +455,7 @@ impl Canvas {
             };
             match target {
                 _ if selecting => {
-                    cursor::mark(ui, t.body, Kind::Select);
+                    preview_cursor(Kind::Select);
                     previewing_selection = true;
                     let area = marquee::Marquee::drag(&t, project, doc.revision, g);
                     if g.commit {
@@ -473,7 +479,7 @@ impl Canvas {
                     }
                 }
                 Hit::Space(track) if self.tool == Tool::Draw || create => {
-                    cursor::mark(ui, t.body, Kind::Pencil);
+                    preview_cursor(Kind::Pencil);
                     let (start, length) = new_clip(&t, project, g.origin.x, g.point.x);
                     let lane = t.row_at(g.origin.y);
                     ghost(&t, lane, start, length, theme);
@@ -489,7 +495,7 @@ impl Canvas {
                 }
                 Hit::Clip(track, clip, edge) => {
                     if self.tool == Tool::Erase {
-                        cursor::mark(ui, t.body, Kind::Eraser);
+                        preview_cursor(Kind::Eraser);
                         if g.commit {
                             result = Some(clip_request(doc.revision, "delete", track, clip));
                         }
@@ -497,7 +503,7 @@ impl Canvas {
                         && let Some(edge) = edge
                         && let Some(target) = crate::media::Target::new(track, clip)
                     {
-                        cursor::mark(ui, t.body, Kind::Stretch);
+                        preview_cursor(Kind::Stretch);
                         let delta = f64::from((g.point.x - g.origin.x) / t.scale);
                         let mut start = clip.start;
                         let mut end = start + clip.length;
@@ -521,7 +527,7 @@ impl Canvas {
                                 result = Some(request);
                             }
                         } else {
-                            cursor::mark(ui, t.body, Kind::Forbidden);
+                            preview_cursor(Kind::Forbidden);
                         }
                     } else if g.drag {
                         let resize = edge.is_some();
@@ -538,7 +544,7 @@ impl Canvas {
                         );
                         let delta = f64::from((g.point.x - g.origin.x) / t.scale);
                         if resize {
-                            cursor::mark(ui, t.body, Kind::Stretch);
+                            preview_cursor(Kind::Stretch);
                             let max = project.beats() - clip.start;
                             let end = clip.start + clip.length;
                             let length = (t.snap.at(end + delta, Some(end)) - clip.start).clamp(
@@ -553,7 +559,7 @@ impl Canvas {
                                 result = Some(request);
                             }
                         } else {
-                            cursor::mark(ui, t.body, if copy { Kind::Copy } else { Kind::Move });
+                            preview_cursor(if copy { Kind::Copy } else { Kind::Move });
                             let lane = t.row_at(g.point.y).min(project.tracks.len() - 1);
                             let latest = clip.media.as_ref().map_or(
                                 project.beats() - clip.length,

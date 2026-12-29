@@ -1,5 +1,5 @@
 //! Editors report the current gesture without registering widgets or consuming input.
-//! Resolve the last visible mark once per viewport, after text and IME widgets have run.
+//! Resolve the last visible mark or the hovered control once per viewport.
 mod editor;
 mod glyph;
 #[cfg(test)]
@@ -165,31 +165,67 @@ pub(crate) fn finish(ctx: &Context, settings: &Settings) {
     let id = request_id(ctx);
     let request = ctx.data_mut(|d| d.remove_temp::<(Kind, [u8; 3])>(id));
     ctx.set_cursor_image(None);
-    let Some((kind, color)) = request else { return };
     let Some(pos) = ctx.pointer_hover_pos() else {
         return;
     };
-    if ctx.input(|i| crate::widgets::pointer_cancelled(i) || i.pointer.middle_down())
-        || ctx.output(|o| {
-            o.ime.is_some()
-                || o.mutable_text_under_cursor
-                || matches!(o.cursor_icon, CursorIcon::Text | CursorIcon::VerticalText)
+    if (!settings.enabled && request.is_none())
+        || !ctx.content_rect().contains(pos)
+        || ctx.input(|i| {
+            crate::widgets::pointer_cancelled(i)
+                || i.viewport().minimized == Some(true)
+                || i.pointer.middle_down()
         })
     {
         return;
     }
-    // Keep a meaningful system icon when bitmap cursors are disabled or unsupported.
-    ctx.set_cursor_icon(match kind {
-        Kind::Select => CursorIcon::Default,
-        Kind::Pencil | Kind::Scissors | Kind::Curve => CursorIcon::Crosshair,
-        Kind::Move if ctx.input(|i| i.pointer.primary_down()) => CursorIcon::Grabbing,
-        Kind::Move => CursorIcon::Grab,
-        Kind::Stretch => CursorIcon::ResizeHorizontal,
-        Kind::Velocity => CursorIcon::ResizeVertical,
-        Kind::Copy => CursorIcon::Copy,
-        Kind::Eraser | Kind::Audition => CursorIcon::PointingHand,
-        Kind::Forbidden => CursorIcon::NotAllowed,
+    // Keyboard focus can keep IME output alive after the pointer leaves the field.
+    let (icon, editing) = ctx.output(|o| {
+        (
+            o.cursor_icon,
+            o.mutable_text_under_cursor
+                || o.ime
+                    .as_ref()
+                    .is_some_and(|ime| ime.rect.contains(pos) || ime.cursor_rect.contains(pos)),
+        )
     });
+    if editing || (icon == CursorIcon::Text && hovering_text_edit(ctx)) {
+        return;
+    }
+    // Leave resize handles, panning and other specialized native cursors alone.
+    let fallback = match icon {
+        CursorIcon::Default | CursorIcon::PointingHand => Kind::Select,
+        CursorIcon::Grab | CursorIcon::Grabbing | CursorIcon::Move => Kind::Move,
+        // Selectable labels also request Text on hover. Keep native text selection.
+        CursorIcon::Text if request.is_none() && !ctx.input(|i| i.pointer.any_down()) => {
+            Kind::Select
+        }
+        _ => return,
+    };
+    let (kind, color) = if let Some((kind, color)) = request {
+        // Keep a meaningful system icon when bitmap cursors are disabled or unsupported.
+        ctx.set_cursor_icon(match kind {
+            Kind::Select => CursorIcon::Default,
+            Kind::Pencil | Kind::Scissors | Kind::Curve => CursorIcon::Crosshair,
+            Kind::Move if ctx.input(|i| i.pointer.primary_down()) => CursorIcon::Grabbing,
+            Kind::Move => CursorIcon::Grab,
+            Kind::Stretch => CursorIcon::ResizeHorizontal,
+            Kind::Velocity => CursorIcon::ResizeVertical,
+            Kind::Copy => CursorIcon::Copy,
+            Kind::Eraser | Kind::Audition => CursorIcon::PointingHand,
+            Kind::Forbidden => CursorIcon::NotAllowed,
+        });
+        (kind, color)
+    } else {
+        if icon == CursorIcon::Text {
+            ctx.set_cursor_icon(CursorIcon::Default);
+        }
+        let [r, g, b, _] = ctx
+            .global_style()
+            .visuals
+            .text_color()
+            .to_srgba_unmultiplied();
+        (fallback, [r, g, b])
+    };
     if !settings.enabled {
         return;
     }
@@ -202,4 +238,13 @@ pub(crate) fn finish(ctx: &Context, settings: &Settings) {
         sprite.paint(&ctx.layer_painter(LayerId::new(Order::Tooltip, id)), pos);
         ctx.set_cursor_icon(CursorIcon::None);
     }
+}
+
+fn hovering_text_edit(ctx: &Context) -> bool {
+    // TextEdit only sets mutable_text_under_cursor when it has an interaction
+    // position. A plain hover still reports Text, just like a selectable label.
+    let hovered = ctx.interaction_snapshot(|state| state.hovered.clone());
+    hovered
+        .iter()
+        .any(|&id| TextEdit::load_state(ctx, id).is_some())
 }
