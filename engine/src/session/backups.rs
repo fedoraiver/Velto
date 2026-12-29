@@ -32,6 +32,12 @@ pub(super) struct Scheduler {
     pub(super) error: Option<String>,
 }
 
+impl Scheduler {
+    pub(super) fn busy(&self) -> bool {
+        self.worker.is_some()
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Backup {

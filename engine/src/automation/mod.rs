@@ -445,6 +445,10 @@ impl Default for Runtime {
     }
 }
 impl Runtime {
+    pub(super) fn has_running_tasks(&self) -> bool {
+        self.jobs.iter().any(|task| task.worker.is_some())
+    }
+
     pub(super) fn tasks(&self, job: Option<u64>, mcp: bool) -> Outcome<Value> {
         let tasks: Vec<_> = self
             .jobs

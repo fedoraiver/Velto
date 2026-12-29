@@ -123,7 +123,7 @@ pub(super) struct Editors {
     opening: Option<Opening>,
     failure: Option<(Target, String)>,
     desktop: Option<bindings::Desktop>,
-    desktop_process: std::sync::Weak<()>,
+    desktop_process: std::sync::Weak<std::sync::Mutex<std::process::Child>>,
     approved: Vec<Target>,
 }
 

@@ -24,6 +24,10 @@ pub(super) struct Recordings {
 }
 
 impl Recordings {
+    pub(super) fn is_recording(&self) -> bool {
+        !self.active.is_empty()
+    }
+
     pub(super) fn following_port(&self) -> bool {
         self.active
             .values()

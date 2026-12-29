@@ -568,6 +568,9 @@ impl Hosts {
     pub(crate) fn busy(&self) -> bool {
         self.approval.is_some() || self.groups.iter().any(|g| g.worker.infos.is_empty())
     }
+    pub(crate) fn has_live_groups(&self) -> bool {
+        !self.groups.is_empty()
+    }
     pub(crate) fn clear(&mut self) {
         *self = Self::default()
     }

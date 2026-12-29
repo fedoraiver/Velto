@@ -114,6 +114,10 @@ impl Default for Ports {
 }
 
 impl Ports {
+    pub(super) fn has_connections(&self) -> bool {
+        !self.inputs.is_empty() || !self.outputs.is_empty()
+    }
+
     pub(super) fn input_stream(&self, id: &str, desktop: bool) -> Outcome<(u64, u64)> {
         self.approved(id, desktop)?;
         self.inputs

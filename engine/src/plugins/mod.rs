@@ -144,6 +144,10 @@ pub(crate) struct Manager {
 }
 
 impl Manager {
+    pub(crate) fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+
     pub(crate) fn device_comment(&self, device: &PluginDevice) -> Option<String> {
         if self.job.is_some() {
             return None;

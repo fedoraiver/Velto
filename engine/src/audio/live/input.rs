@@ -83,6 +83,10 @@ impl ChannelState {
 }
 
 impl Input {
+    pub(crate) fn has_notes(&self) -> bool {
+        self.reserved != 0 || self.slots() != 0
+    }
+
     // Controllers work before a stream exists. No device events are needed
     // until the first live note, which reads the current channel state.
     pub(crate) fn attach(&mut self, pending: &mut Self) {

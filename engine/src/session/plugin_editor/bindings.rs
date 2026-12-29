@@ -8,8 +8,8 @@ use crate::{
 };
 use std::{
     io,
-    process::{Command as Process, Stdio},
-    sync::{Arc, mpsc},
+    process::{Child, ChildStdin, ChildStdout, Command as Process, Stdio},
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -41,6 +41,37 @@ pub(super) struct Desktop {
     midi_challenge: Option<u128>,
     pending: Option<Pending>,
     active: Option<Active>,
+}
+
+fn desktop_command(port: u16) -> io::Result<Process> {
+    let exe = std::env::current_exe()?
+        .with_file_name(format!("velto-ui{}", std::env::consts::EXE_SUFFIX));
+    let mut cmd = Process::new(exe);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.env_remove("VELTO_MANAGER_TOKEN")
+        .args(["--port", &port.to_string(), "--editor-bindings"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    Ok(cmd)
+}
+
+#[test]
+fn managed_desktop_command_uses_the_private_pipe_without_manager_credentials() {
+    let command = desktop_command(41739).unwrap();
+    assert!(
+        command
+            .get_args()
+            .eq(["--port", "41739", "--editor-bindings"])
+    );
+    assert!(
+        command
+            .get_envs()
+            .any(|(key, value)| key == "VELTO_MANAGER_TOKEN" && value.is_none())
+    );
 }
 
 impl Session {
@@ -89,41 +120,55 @@ impl Session {
         if !self.desktop_manifest_matches(manifest) {
             return Err("The trusted action manifest changed or its approval was revoked.".into());
         }
-        if self.editors.desktop.is_some() || self.editors.desktop_process.upgrade().is_some() {
+        self.show_desktop(|session| session.launch_desktop(port))
+            .map_err(|e| format!("Could not reopen the desktop: {e}"))
+    }
+
+    pub(crate) fn managed_desktop_open(&self) -> bool {
+        self.editors.desktop.is_some() || self.editors.desktop_process.upgrade().is_some()
+    }
+
+    pub(in crate::session) fn editor_request_pending(&self) -> bool {
+        self.editors.pending.is_some() || self.editors.opening.is_some()
+    }
+
+    pub(in crate::session) fn show_desktop(
+        &mut self,
+        launch: impl FnOnce(&mut Self) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        if self.managed_desktop_open() {
+            // Foreground activation is best effort. Even a starting window or
+            // a child whose pipe has failed still owns this desktop slot.
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if let Some(process) = self.editors.desktop_process.upgrade()
+                && let Ok(mut child) = process.try_lock()
+                && matches!(child.try_wait(), Ok(None))
+            {
+                crate::desktop::focus(&child);
+            }
             return Ok(false);
         }
-        self.launch_desktop(port)
-            .map_err(|e| format!("Could not reopen the desktop: {e}"))?;
+        launch(self)?;
         Ok(true)
     }
 
     pub(crate) fn launch_desktop(&mut self, port: u16) -> io::Result<()> {
-        let exe = std::env::current_exe()?
-            .with_file_name(format!("velto-ui{}", std::env::consts::EXE_SUFFIX));
-        let mut cmd = Process::new(exe);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
-        let mut child = cmd
-            .args(["--port", &port.to_string(), "--editor-bindings"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let mut input = child.stdin.take().unwrap();
-        let mut output = child.stdout.take().unwrap();
+        let mut command = desktop_command(port)?;
         let (tx, requests) = mpsc::sync_channel(1);
         let (replies, rx) = mpsc::sync_channel(1);
         let closed = replies.clone();
-        // A broken binding pipe revokes grants, but the window may still be open.
-        let process = Arc::new(());
-        self.editors.desktop_process = Arc::downgrade(&process);
+        // Reserve both threads before spawning a window. A failed launch
+        // drops the senders and leaves no untracked child on a retry.
+        let (reader, output) = mpsc::channel::<ChildStdout>();
+        let (writer, start) = mpsc::channel::<(Arc<Mutex<Child>>, ChildStdin)>();
         // A connection may arrive when no editor is open or while a map is
         // outstanding. Keep reads independent of the query writer.
         thread::Builder::new()
             .name("desktop-replies".into())
             .spawn(move || {
+                let Ok(mut output) = output.recv() else {
+                    return;
+                };
                 loop {
                     let reply = editor::read(&mut output).map_err(|_| ());
                     let failed = reply.is_err();
@@ -135,11 +180,14 @@ impl Session {
         thread::Builder::new()
             .name("desktop-bindings".into())
             .spawn(move || {
+                let Ok((process, mut input)) = start.recv() else {
+                    return;
+                };
                 loop {
                     let query = match requests.recv_timeout(LEASE) {
                         Ok(q) => q,
                         Err(mpsc::RecvTimeoutError::Timeout)
-                            if matches!(child.try_wait(), Ok(None)) =>
+                            if matches!(process.lock().unwrap().try_wait(), Ok(None)) =>
                         {
                             continue;
                         }
@@ -152,9 +200,16 @@ impl Session {
                 drop(input);
                 // Either half of the inherited channel can revoke the grant.
                 let _ = closed.send(Err(()));
-                let _ = child.wait();
-                drop(process);
+                let _ = process.lock().unwrap().wait();
             })?;
+        let mut child = command.spawn()?;
+        let input = child.stdin.take().unwrap();
+        let output = child.stdout.take().unwrap();
+        // A broken binding pipe revokes grants, but the window may still be open.
+        let process = Arc::new(Mutex::new(child));
+        self.editors.desktop_process = Arc::downgrade(&process);
+        writer.send((process, input)).unwrap();
+        reader.send(output).unwrap();
         self.editors.desktop = Some(Desktop {
             tx,
             rx,

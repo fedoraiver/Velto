@@ -87,6 +87,10 @@ impl Scheduled {
 }
 
 impl Session {
+    pub(in crate::session) fn has_timed_midi(&self) -> bool {
+        !self.automation.timed.notes.is_empty()
+    }
+
     pub(in crate::session) fn midi_time_us(&self) -> u64 {
         self.automation.started.elapsed().as_micros() as u64
     }
