@@ -100,12 +100,25 @@ function Invoke-VeltoBridgeCMake {
     }
 }
 
+function Get-VeltoBridgeHash {
+    param([string] $Path)
+
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+        finally { $sha.Dispose() }
+    } finally {
+        $stream.Dispose()
+    }
+}
+
 function Get-VeltoBridgeInputs {
     param([string] $Source)
 
     $files = Get-ChildItem -LiteralPath $Source -File | Sort-Object Name
     $hashes = foreach ($file in $files) {
-        $file.Name + '=' + (Get-FileHash -LiteralPath $file.FullName).Hash
+        $file.Name + '=' + (Get-VeltoBridgeHash $file.FullName)
     }
     [pscustomobject]@{
         Fingerprint = $hashes -join "`n"
@@ -190,7 +203,7 @@ function Install-VeltoBridge {
         if ($hasSource -and ($current -or $hasSdk)) {
             $inputs = Get-VeltoBridgeInputs $source
             if ($current) {
-                $hash = (Get-FileHash -LiteralPath $dll).Hash
+                $hash = (Get-VeltoBridgeHash $dll)
                 $receipt = Join-Path $build "$hash.inputs"
                 if ([IO.File]::Exists($receipt)) {
                     $current = [IO.File]::ReadAllText($receipt) -ceq $inputs.Fingerprint
@@ -199,7 +212,7 @@ function Install-VeltoBridge {
                 }
                 if ($current -and $hasSdk) {
                     $current = [IO.File]::Exists($sdkLicense) -and
-                        (Get-FileHash -LiteralPath $license).Hash -eq (Get-FileHash -LiteralPath $sdkLicense).Hash
+                        (Get-VeltoBridgeHash $license) -eq (Get-VeltoBridgeHash $sdkLicense)
                 }
                 $problem = 'Bridge inputs or SDK license changed.'
             }
@@ -224,13 +237,13 @@ function Install-VeltoBridge {
             $candidate = Join-Path $stage 'velto_vst3.dll'
             Assert-VeltoBridgeImage $candidate
             $notice = Join-Path $stage 'VST3-SDK-LICENSE.txt'
-            if ((Get-FileHash -LiteralPath $notice).Hash -ne (Get-FileHash -LiteralPath $sdkLicense).Hash) {
+            if ((Get-VeltoBridgeHash $notice) -ne (Get-VeltoBridgeHash $sdkLicense)) {
                 throw 'CMake installed a different SDK license.'
             }
             if ((Get-VeltoBridgeInputs $source).Fingerprint -cne $inputs.Fingerprint) {
                 throw 'Bridge sources changed during the build. Retry the build.'
             }
-            $hash = (Get-FileHash -LiteralPath $candidate).Hash
+            $hash = (Get-VeltoBridgeHash $candidate)
             [IO.File]::WriteAllText((Join-Path $build "$hash.inputs"), $inputs.Fingerprint)
             Publish-VeltoBridge $stage $dll $license
         }
