@@ -2,7 +2,7 @@
 //! open document or use paths supplied by a client as the list to copy.
 use super::*;
 use crate::{media::access::Directories, resource_pool::Pool};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -11,7 +11,13 @@ use std::{
     path::{Component, Path},
 };
 
-const PROJECT: &str = "project.velto";
+#[path = "collect/links.rs"]
+mod links;
+#[cfg(test)]
+#[path = "collect/tests.rs"]
+mod tests;
+
+pub(super) const PROJECT: &str = "project.velto";
 const MAX_FILES: usize = 4096;
 const MAX_TOTAL: u64 = 1024 * 1024 * 1024;
 
@@ -31,7 +37,7 @@ fn failure(e: io::Error) -> (&'static str, String) {
     }
 }
 
-fn destination(project: &Path, name: &str) -> Outcome<PathBuf> {
+pub(super) fn destination(project: &Path, name: &str) -> Outcome<PathBuf> {
     let path = Path::new(name);
     templates::check_destination(path)?;
     if name.is_empty()
@@ -106,7 +112,8 @@ fn publish(_: &Path, _: &Path) -> io::Result<()> {
     ))
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 struct File {
     source: String,
     path: String,
@@ -119,11 +126,15 @@ struct Plan {
     files: Vec<File>,
     paths: BTreeMap<String, usize>,
     bytes: u64,
+    links: Option<links::Manifest>,
 }
 
 impl Plan {
-    fn read(session: &Session, pool: &Pool<'_>) -> Outcome<Self> {
-        let mut result = Self::default();
+    fn read(session: &Session, pool: &Pool<'_>, symlink: bool) -> Outcome<Self> {
+        let mut result = Self {
+            links: links::Manifest::load(&session.path, pool).map_err(failure)?,
+            ..Self::default()
+        };
         let mut distinct = BTreeMap::new();
         // Check original spellings before anchoring can normalize traversal.
         let live = session.project()?.media.iter().map(|m| m.path.as_str());
@@ -131,14 +142,23 @@ impl Plan {
             if result.paths.contains_key(source) {
                 continue;
             }
+            let link = result.links.as_ref().and_then(|links| links.get(source));
+            if let Some(link) = link {
+                links::check_for_collection(&session.path, link, symlink).map_err(failure)?;
+            }
+            let original = link.map_or(source, |file| file.source.as_str());
             let canonical = session
                 .media_dirs
-                .checked_path(&session.path, source)
+                .checked_path(&session.path, original)
                 .map_err(|e| {
                     let (code, reason) = failure(e);
                     (code, format!("Cannot collect '{source}'. {reason}"))
                 })?;
             if let Some(&index) = distinct.get(&canonical) {
+                if let Some(link) = link {
+                    let seen: &File = &result.files[index];
+                    links::check_content(link, seen.bytes, &seen.fingerprint).map_err(failure)?;
+                }
                 result.paths.insert(source.into(), index);
                 continue;
             }
@@ -147,8 +167,7 @@ impl Plan {
                 return Err(invalid("Collect at most 4096 distinct media files."));
             }
             let (bytes, fingerprint) = session
-                .media_dirs
-                .read(&session.path, source, None)
+                .read_original(original, link, None)
                 .map_err(failure)?;
             let bytes = bytes.len() as u64;
             result.bytes += bytes;
@@ -177,7 +196,11 @@ impl Plan {
                 .to_ascii_lowercase();
             let path = format!("Media/{:04}-{stem}.{ext}", index + 1);
             result.files.push(File {
-                source: source.into(),
+                source: if symlink || link.is_some() {
+                    links::absolute_name(&canonical).map_err(failure)?
+                } else {
+                    source.into()
+                },
                 path,
                 bytes,
                 fingerprint,
@@ -213,11 +236,47 @@ impl Session {
         path: &str,
         preview_id: Option<&str>,
     ) -> Outcome<Value> {
+        self.collect_project_mode(revision, path, preview_id, "copy")
+    }
+
+    pub(super) fn collect_project_mode(
+        &self,
+        revision: u64,
+        path: &str,
+        preview_id: Option<&str>,
+        media_mode: &str,
+    ) -> Outcome<Value> {
+        self.collect(revision, path, preview_id, media_mode, false)
+    }
+
+    pub(super) fn collect_for_pack(
+        &self,
+        revision: u64,
+        path: &str,
+        preview_id: Option<&str>,
+        media_mode: &str,
+    ) -> Outcome<Value> {
+        self.collect(revision, path, preview_id, media_mode, true)
+    }
+
+    fn collect(
+        &self,
+        revision: u64,
+        path: &str,
+        preview_id: Option<&str>,
+        media_mode: &str,
+        pack: bool,
+    ) -> Outcome<Value> {
         self.check(revision)?;
+        let symlink = match media_mode {
+            "copy" => false,
+            "symlink" => true,
+            _ => return Err(invalid("Use copy or symlink for media_mode.")),
+        };
         let bom = self.collection_source()?;
         let folder = destination(&self.path, path)?;
         let pool = self.resource_pool()?;
-        let plan = Plan::read(self, &pool)?;
+        let plan = Plan::read(self, &pool, symlink)?;
         let project = self.project()?;
         let text = edit::map_media(project, &self.doc.source, |name| {
             plan.mapped(name).map(Some).map_err(|e| e.to_string())
@@ -232,10 +291,19 @@ impl Session {
                 revision,
                 &project.id,
                 &self.path,
-                &folder,
+                // The pack caller binds the final package path. Its private
+                // staging directory and the fresh project ID change per call.
+                if pack {
+                    "pack_project"
+                } else {
+                    "collect_project"
+                },
+                (!pack).then_some(&folder),
+                media_mode,
                 bom,
                 &self.doc.source,
                 pool.manifest_stamp(),
+                &plan.links,
                 &plan.files,
             ),
         )
@@ -244,11 +312,20 @@ impl Session {
         let mut result = json!({
             "revision":revision, "path":path, "project":folder.join(PROJECT),
             "preview_id":token, "created":false, "files":plan.files, "media_bytes":plan.bytes,
+            "media_mode":media_mode,
         });
         let verify = || {
             pool.verify_dependencies().map_err(failure)?;
             if self.collection_source()? != bom || destination(&self.path, path)? != folder {
                 return Err(stale());
+            }
+            if links::Manifest::load(&self.path, &pool).map_err(failure)? != plan.links {
+                return Err(stale());
+            }
+            if let Some(links) = &plan.links {
+                for item in &links.files {
+                    links::check_for_collection(&self.path, item, symlink).map_err(failure)?;
+                }
             }
             Ok(())
         };
@@ -275,9 +352,17 @@ impl Session {
                 .media_dirs
                 .read(&self.path, &item.source, Some(&item.fingerprint))
                 .map_err(|_| stale())?;
-            let mut out = fs::File::create_new(stage.path().join(&item.path)).map_err(io_error)?;
-            out.write_all(&bytes).map_err(io_error)?;
-            out.sync_all().map_err(io_error)?;
+            if symlink {
+                links::create_link(&copy, item).map_err(failure)?;
+            } else {
+                let mut out =
+                    fs::File::create_new(stage.path().join(&item.path)).map_err(io_error)?;
+                out.write_all(&bytes).map_err(io_error)?;
+                out.sync_all().map_err(io_error)?;
+            }
+        }
+        if symlink {
+            links::Manifest::write_new(&copy, &plan.files).map_err(failure)?;
         }
         let mut out = fs::File::create_new(&copy).map_err(io_error)?;
         if bom {
