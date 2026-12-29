@@ -106,7 +106,9 @@ impl<'a> View<'a> {
         }
         if self.mode != previous {
             ui.data_mut(|d| match self.mode {
-                Some(mode) => d.insert_temp(self.owner, mode),
+                Some(mode) => {
+                    d.insert_temp(self.owner, mode);
+                }
                 None => d.remove::<Mode>(self.owner),
             });
         }
