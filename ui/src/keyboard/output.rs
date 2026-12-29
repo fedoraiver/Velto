@@ -29,20 +29,33 @@ impl Output {
             return Client::connect(port);
         }
         let (mut socket, challenge) = Client::connect_desktop(port)?;
-        if let Some(nonce) = challenge
-            && crate::plugins::editor_keys::identify_midi(nonce)
-        {
-            // Pipe and WebSocket messages arrive independently. Probe only
-            // on connection, never retry a note or a recording command.
-            let start = Instant::now();
-            while socket.request(serde_json::json!({"op":"status"}))?["result"]["desktop_midi"]
-                == false
-                && start.elapsed() < Duration::from_millis(50)
-            {
-                thread::sleep(Duration::from_millis(2));
-            }
+        if let Some(nonce) = challenge {
+            Self::identify(
+                || socket.request(serde_json::json!({"op":"status"})),
+                || crate::plugins::editor_keys::identify_midi(nonce),
+            )?;
         }
         Ok(socket)
+    }
+
+    fn identify(
+        mut probe: impl FnMut() -> Result<Value, String>,
+        identify: impl FnOnce() -> bool,
+    ) -> Result<(), String> {
+        // Older engines also issue challenges but close the entire desktop
+        // pipe on an unknown frame. Negotiate before writing to that pipe.
+        if probe()?["result"]["desktop_midi"].as_bool() != Some(false) || !identify() {
+            return Ok(());
+        }
+        // The two channels arrive independently. Only retry the read-only
+        // probe, never a note or recording command.
+        let start = Instant::now();
+        while probe()?["result"]["desktop_midi"] == false
+            && start.elapsed() < Duration::from_millis(50)
+        {
+            thread::sleep(Duration::from_millis(2));
+        }
+        Ok(())
     }
 
     pub fn start(port: u16, private: bool) -> Self {
@@ -165,6 +178,33 @@ mod tests {
         Message, accept_hdr,
         handshake::server::{Request, Response},
     };
+
+    #[test]
+    fn desktop_midi_probes_before_writing_a_new_pipe_frame() {
+        for result in [
+            json!({}),
+            json!({"desktop_midi":"false"}),
+            json!({"desktop_midi":true}),
+        ] {
+            Output::identify(
+                || Ok(json!({"ok":true,"result":result})),
+                || panic!("unexpected desktop pipe frame"),
+            )
+            .unwrap();
+        }
+        let mut replies = [false, false, true].into_iter();
+        let mut frames = 0;
+        Output::identify(
+            || Ok(json!({"ok":true,"result":{"desktop_midi":replies.next().unwrap()}})),
+            || {
+                frames += 1;
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(frames, 1);
+        assert_eq!(replies.len(), 0);
+    }
 
     #[test]
     fn full_queue_closes_the_live_socket_without_playing_the_backlog() {

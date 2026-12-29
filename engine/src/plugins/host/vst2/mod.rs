@@ -6,6 +6,7 @@ mod abi;
 mod callback;
 #[cfg(not(test))]
 mod gui;
+mod midi;
 #[cfg(not(test))]
 mod process;
 #[cfg(not(test))]

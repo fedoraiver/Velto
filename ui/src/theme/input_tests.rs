@@ -38,9 +38,14 @@ impl Window {
             ..Default::default()
         };
         let mut output = self.ctx.run_ui(input, |ui| {
-            let command =
-                s.settings
-                    .draw(ui.ctx(), &mut s.desktop, &mut s.extensions, &s.state, None);
+            let command = s.settings.draw(
+                ui.ctx(),
+                &mut s.desktop,
+                &mut s.extensions,
+                &s.state,
+                None,
+                true,
+            );
             assert!(command.is_none(), "Appearance sent {command:?}");
         });
         output.textures_delta.clear();

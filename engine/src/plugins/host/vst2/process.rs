@@ -4,7 +4,8 @@ use super::{
     Host, Instance,
     abi::*,
     callback,
-    shared::{Block, FRAMES, NOTES, Note, POINTS, Point},
+    midi::MidiBuffer,
+    shared::{Block, FRAMES, POINTS, Point},
 };
 use crate::model::routing::AUX_OUTPUT_BUSES;
 use std::{
@@ -63,67 +64,6 @@ impl Time {
     }
 }
 
-struct MidiBuffer {
-    list: Events,
-    messages: [Midi; MAX_EVENTS],
-    held: [Option<Note>; NOTES],
-}
-
-impl MidiBuffer {
-    fn push(&mut self, note: Note, delta: u32) {
-        // Packet validation bounds the channel, key and velocity. Each fragment
-        // can add at most NOTES releases and NOTES incoming messages.
-        self.messages[self.list.count as usize] = Midi {
-            kind: 1,
-            size: size_of::<Midi>() as i32,
-            delta: delta as i32,
-            data: [
-                (if note.on == 1 { 0x90 } else { 0x80 }) | note.channel,
-                note.key,
-                note.velocity,
-                0,
-            ],
-            ..Default::default()
-        };
-        self.list.count += 1;
-    }
-
-    fn send(&mut self, handle: Handle, notes: &[Note], first: usize, reset: bool) -> bool {
-        self.list.count = 0;
-        if reset {
-            for i in 0..NOTES {
-                if let Some(note) = self.held[i].take() {
-                    self.push(
-                        Note {
-                            on: 0,
-                            velocity: 0,
-                            ..note
-                        },
-                        0,
-                    );
-                }
-            }
-        }
-        for &note in notes {
-            let Some(slot) = self.held.get_mut(note.id as usize) else {
-                return false;
-            };
-            *slot = (note.on == 1).then_some(note);
-            self.push(note, note.offset - first as u32);
-        }
-        let count = self.list.count as usize;
-        if count == 0 {
-            return true;
-        }
-        for (p, message) in self.list.items[..count].iter_mut().zip(&mut self.messages) {
-            *p = message;
-        }
-        // SAFETY: messages and pointer table live through the following
-        // replacing call. The effect may not retain them after that call.
-        unsafe { handle.send(Op::Events, 0, 0, (&raw mut self.list).cast(), 0.) > 0 }
-    }
-}
-
 pub(in super::super) struct Processor {
     handle: Handle,
     host: Arc<Host>,
@@ -159,17 +99,7 @@ impl Processor {
             replace,
             automatable: instance.automatable.clone(),
             changes: Vec::with_capacity(POINTS),
-            midi: instance.info.instrument.then(|| {
-                Box::new(MidiBuffer {
-                    list: Events {
-                        count: 0,
-                        reserved: 0,
-                        items: [null_mut(); MAX_EVENTS],
-                    },
-                    messages: [Midi::default(); MAX_EVENTS],
-                    held: [None; NOTES],
-                })
-            }),
+            midi: instance.info.instrument.then(MidiBuffer::new),
             planes: vec![[0.; FRAMES]; 2 + 2 * instance.info.audio_outputs as usize],
             latency: instance.info.latency_frames,
             running: false,
@@ -282,11 +212,9 @@ impl Processor {
                 for (out, plane) in outputs.iter_mut().zip(dst) {
                     *out = plane[first..].as_mut_ptr();
                 }
-                let input = if self.midi.is_some() {
-                    null_mut()
-                } else {
-                    inputs.as_mut_ptr()
-                };
+                // Some wrappers construct a slice even for a zero-input
+                // instrument. Supply a valid channel table for length zero.
+                let input = inputs.as_mut_ptr();
                 // SAFETY: each declared channel has a distinct plane and the
                 // validated half-open range is within the prepared block size.
                 unsafe {
