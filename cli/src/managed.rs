@@ -1,4 +1,4 @@
-//! One participant per bound session for the lifetime of this stdio client.
+//! One participant per bound session until unbind, disconnect or stdio exit.
 //! The manager only resolves an explicit ID. Never reconnect or replay a command.
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -27,6 +27,7 @@ fn agent_operation(op: &str) -> bool {
         && !matches!(
             op,
             "bind_session"
+                | "unbind_session"
                 | "manage_session"
                 | "set_participant"
                 | "execute_action"
@@ -107,6 +108,17 @@ impl Sessions {
         };
         if op == "bind_session" {
             return self.bind(id, &request, manage, connect);
+        }
+        if op == "unbind_session" {
+            if request.as_object().unwrap().len() != 2 {
+                return error("bad_request", "unbind_session takes only session_id.");
+            }
+            // Dropping this socket releases only its participant. The manager
+            // still checks all participants on a separate close_session call.
+            if self.sockets.remove(id).is_none() {
+                return unbound();
+            }
+            return json!({"ok":true,"result":{"session_id":id,"unbound":true}});
         }
         if !agent_operation(op) {
             return error("forbidden", "Unavailable to a managed agent.");
@@ -206,10 +218,7 @@ impl Sessions {
 
     fn call(&mut self, id: &str, request: Value) -> Value {
         let Some(socket) = self.sockets.get_mut(id) else {
-            return error(
-                "session_mismatch",
-                "Call bind_session for this session_id first.",
-            );
+            return unbound();
         };
         let reply = match socket(request) {
             Ok(reply) if reply["ok"].is_boolean() => reply,
@@ -267,7 +276,7 @@ impl Sessions {
             ),
             tool(
                 "close_session",
-                "Close this session if idle.",
+                "Ask the manager to close an idle session. Unbind first if connected.",
                 json!({"session_id":id}),
                 &["session_id"],
             ),
@@ -281,6 +290,12 @@ impl Sessions {
             ),
         ];
         if let Some(bound) = self.sockets.keys().next().cloned() {
+            tools.push(tool(
+                "unbind_session",
+                "Release only this client's connection to the specified session. This does not close the session.",
+                json!({"session_id":id}),
+                &["session_id"],
+            ));
             let mut response = self.call(&bound, json!({"op":"describe"}));
             if response["ok"] != true {
                 return response;
@@ -310,6 +325,13 @@ impl Sessions {
         }
         json!({"ok":true,"result":{"tools":tools}})
     }
+}
+
+fn unbound() -> Value {
+    error(
+        "session_mismatch",
+        "Call bind_session for this session_id first.",
+    )
 }
 
 fn disconnected(cause: String) -> Value {
@@ -422,6 +444,57 @@ mod tests {
     }
 
     #[test]
+    fn unbind_releases_only_the_callers_socket_and_close_stays_with_the_manager() {
+        let mut sessions = Sessions::default();
+        let mut other = Sessions::default();
+        let connect = |port| -> Result<Socket, String> {
+            let (id, project) = match port {
+                41 => ("a", "A.velto"),
+                42 => ("b", "B.velto"),
+                _ => panic!("unexpected port"),
+            };
+            Ok(Box::new(move |request| {
+                assert_eq!(request, bind(id));
+                Ok(participant(id, project))
+            }))
+        };
+        for id in ["a", "b"] {
+            assert_eq!(sessions.route(bind(id), listing, connect)["ok"], true);
+        }
+        assert_eq!(other.route(bind("a"), listing, connect)["ok"], true);
+        let close = json!({"op":"close_session","session_id":"a"});
+        let busy = sessions.route(
+            close.clone(),
+            |request| {
+                assert_eq!(request, close);
+                error("busy", "The session is still in use.")
+            },
+            |_| panic!(),
+        );
+        assert_eq!(busy["code"], "busy");
+        for request in [
+            json!({"op":"unbind_session"}),
+            json!({"op":"unbind_session","session_id":" "}),
+            json!({"op":"unbind_session","session_id":"a","actor_id":"other"}),
+        ] {
+            assert_eq!(local(&mut sessions, request)["code"], "bad_request");
+        }
+        let unbind = json!({"op":"unbind_session","session_id":"a"});
+        assert_eq!(
+            local(&mut sessions, unbind.clone()),
+            json!({"ok":true,"result":{"session_id":"a","unbound":true}})
+        );
+        assert_eq!(local(&mut sessions, unbind)["code"], "session_mismatch");
+        assert_eq!(
+            local(&mut sessions, json!({"op":"get","session_id":"a"}))["code"],
+            "session_mismatch"
+        );
+        assert_eq!(local(&mut sessions, bind("b"))["code"], "conflict");
+        assert_eq!(local(&mut other, bind("a"))["code"], "conflict");
+        assert_eq!(sessions.route(bind("a"), listing, connect)["ok"], true);
+    }
+
+    #[test]
     fn rejects_private_binds_stale_ports_and_wrong_projects() {
         let mut sessions = Sessions::default();
         for request in [
@@ -466,20 +539,31 @@ mod tests {
                 tool("manage_session","Private",json!({}),&[]),
                 tool("set_participant","Desktop",json!({}),&[]),
                 tool("bind_session","Hidden token",json!({"token":{}}),&[]),
+                tool("unbind_session","Hidden actor",json!({"actor_id":{}}),&[]),
             ],"extensions":[{"name":"script.test"}]}}))
             }),
         );
         let catalog = sessions.catalog();
         let tools = catalog["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 6);
-        assert_eq!(tools[5]["name"], "future");
+        assert_eq!(tools.len(), 7);
+        assert_eq!(tools[5]["name"], "unbind_session");
+        let schema = &tools[5]["inputSchema"];
+        assert_eq!(schema["required"], json!(["session_id"]));
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["properties"].as_object().unwrap().len(), 1);
+        assert_eq!(schema["properties"]["session_id"]["type"], "string");
+        assert_eq!(tools[6]["name"], "future");
         assert_eq!(
-            tools[5]["inputSchema"]["properties"]["revision"]["type"],
+            tools[6]["inputSchema"]["properties"]["revision"]["type"],
             "integer"
         );
         assert_eq!(
-            tools[5]["inputSchema"]["required"],
+            tools[6]["inputSchema"]["required"],
             json!(["revision", "session_id"])
         );
+        let unbind = json!({"op":"unbind_session","session_id":"a"});
+        assert_eq!(local(&mut sessions, unbind)["ok"], true);
+        assert!(!sessions.is_bound());
+        assert_eq!(sessions.catalog()["result"]["tools"], json!(initial));
     }
 }

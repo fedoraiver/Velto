@@ -238,6 +238,30 @@ mod tests {
     }
 
     #[test]
+    fn managed_unbind_requires_a_call_id_and_reports_a_missing_binding() {
+        let mut request = json!({"jsonrpc":"2.0","method":"tools/call",
+            "params":{"name":"unbind_session","arguments":{"session_id":"a"}}});
+        assert!(reply(request.to_string().as_bytes(), true, |_| panic!()).is_none());
+
+        request["id"] = json!(1);
+        let mut sessions = Sessions::default();
+        let response = reply(request.to_string().as_bytes(), true, |request| {
+            let ToolRequest::Call(command) = request else {
+                panic!()
+            };
+            assert_eq!(command, json!({"op":"unbind_session","session_id":"a"}));
+            sessions.request(command, "mcp")
+        })
+        .unwrap();
+        assert_eq!(response["result"]["isError"], true);
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(text).unwrap()["code"],
+            "session_mismatch"
+        );
+    }
+
+    #[test]
     fn recording_tools_use_the_live_input_connection() {
         for name in [
             "midi_recording",
