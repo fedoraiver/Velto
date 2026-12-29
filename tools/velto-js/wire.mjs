@@ -7,7 +7,7 @@ export class VeltoError extends Error {
   }
 }
 
-export function decodeReply(data) {
+export function decodeReply(data, privateReply = false) {
   let reply;
   try {
     reply = JSON.parse(data);
@@ -16,6 +16,13 @@ export function decodeReply(data) {
   }
   if (reply?.ok === true && Object.hasOwn(reply, "result")) return reply;
   if (reply?.ok === false && typeof reply.code === "string" && typeof reply.error === "string") {
+    if (privateReply) {
+      // A rejected bind or claim must never echo a private credential in diagnostics.
+      reply.error = reply.error.replace(/[a-f0-9]{64}/g, "[redacted]");
+      if (/[a-f0-9]{64}/.test(reply.code) || (reply.revision != null && !Number.isSafeInteger(reply.revision))) {
+        throw new VeltoError("protocol", "Invalid engine error");
+      }
+    }
     return reply;
   }
   throw new VeltoError("protocol", "Invalid engine reply");
@@ -27,4 +34,14 @@ export function validPort(port) {
 
 export function nonempty(value) {
   return typeof value === "string" && value.trim().length > 0;
+}
+
+export function validCredential(value) {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+}
+
+// Keep newly issued secrets out of JSON, object spreads and default Node inspection.
+export function hideCredential(row) {
+  const credential = row.credential;
+  Object.defineProperty(row, "credential", { get: () => credential, enumerable: false, configurable: false });
 }

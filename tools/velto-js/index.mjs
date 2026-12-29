@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { decodeReply, nonempty, validPort, VeltoError } from "./wire.mjs";
+import { decodeReply, hideCredential, nonempty, validCredential, validPort, VeltoError } from "./wire.mjs";
 
 export { VeltoError };
 export { createManager } from "./manager.mjs";
@@ -7,15 +7,42 @@ export { createManager } from "./manager.mjs";
 // The engine checks the current grant, track scope and nested edits on each request.
 const participantOperations = new Set([
   "describe", "status", "get", "get_context", "list_capabilities", "query", "get_parameter",
-  "convert_time", "select", "list_participants", "follow_selection",
+  "convert_time", "select", "list_participants", "follow_selection", "set_participant",
+  "set_tempo", "edit_track", "edit_clip", "edit_note", "edit_time_map", "resolve_proposal",
   "set_parameter", "preview_transaction", "transaction", "merge_transaction",
   "propose_transaction", "list_proposals", "list_changes", "undo_change",
 ]);
 
-/** Pass { ...session, actor } to bind a new reader before exposing the socket. */
+const roles = new Set(["owner", "editor", "contributor", "reviewer", "viewer", "revoked"]);
+const capabilities = new Set([
+  "edit", "structure", "propose", "review", "manage", "files", "plugins", "devices", "transport", "undo",
+]);
+
+function validList(items, valid) {
+  if (!Array.isArray(items)) return false;
+  const seen = new Set();
+  for (const item of items) {
+    if (!valid(item) || seen.has(item)) return false;
+    seen.add(item);
+  }
+  return true;
+}
+
+function validGrant(row) {
+  return nonempty(row?.actor_id) && roles.has(row.role) && validList(row.tracks, nonempty)
+    && validList(row.capabilities, name => capabilities.has(name));
+}
+
+function validParticipant(row) {
+  return validGrant(row) && nonempty(row.actor) && nonempty(row.client_id)
+    && typeof row.following === "boolean"
+    && (row.following_client_id == null || (row.following && nonempty(row.following_client_id)));
+}
+
+/** Pass { ...session, actor } for a new viewer. Supply credential explicitly to reconnect. */
 export async function connect(options = {}) {
-  const { session_id, actor, project, timeoutMs = 8000 } = options;
-  const managed = "session_id" in options || "actor" in options || "project" in options;
+  const { session_id, actor, project, credential, timeoutMs = 8000 } = options;
+  const managed = "session_id" in options || "actor" in options || "project" in options || "credential" in options;
   const { port = managed ? undefined : 47351 } = options;
   if (!validPort(port)) {
     throw new RangeError("Expected a port from 1 to 65535");
@@ -24,11 +51,14 @@ export async function connect(options = {}) {
     throw new RangeError("Expected a positive 32-bit timeout in milliseconds");
   }
   if (managed && (!nonempty(session_id) || !nonempty(actor) || /\p{Cc}/u.test(actor.trim())
-      || (project !== undefined && !nonempty(project)))) {
+      || Buffer.byteLength(actor.trim()) > 256 || (project !== undefined && !nonempty(project)))) {
     throw new TypeError("Expected a session ID, actor display name and optional project path");
   }
+  if (credential !== undefined && !validCredential(credential)) {
+    throw new TypeError("Expected a 64-character lowercase hexadecimal credential");
+  }
   const socket = new WebSocket(`ws://127.0.0.1:${port}/v1`);
-  return Client.open(socket, timeoutMs, managed ? { session_id, actor: actor.trim(), project } : undefined);
+  return Client.open(socket, timeoutMs, managed ? { session_id, actor: actor.trim(), project, credential } : undefined);
 }
 
 class Client {
@@ -49,16 +79,25 @@ class Client {
     socket.onclose = () => client.#stop("transport", "Engine disconnected");
     await client.#exchange();
     if (binding) {
-      const { session_id, actor, project } = binding;
+      const { session_id, actor, project, credential } = binding;
       try {
-        const row = await client.#request("bind_session", { session_id, actor });
-        if (row?.session_id !== session_id || row.actor !== actor || !nonempty(row.actor_id)
-            || !nonempty(row.project) || (project !== undefined && row.project !== project)
-            || row.role !== "read" || !Array.isArray(row.tracks) || row.tracks.length !== 0
-            || row.following !== false) {
+        // A manager port may have been reused. Probe this socket before sending any secret.
+        const info = await client.describe();
+        if (info?.session_id !== session_id || !nonempty(info.project)
+            || (project !== undefined && info.project !== project) || Object.hasOwn(info, "credential")) {
+          throw new VeltoError("session_mismatch", "Unexpected session or project");
+        }
+        const row = await client.#request("bind_session", { session_id, actor, credential });
+        const fresh = credential === undefined;
+        if (!validParticipant(row) || row.session_id !== session_id || row.actor !== actor
+            || row.project !== info.project || row.following || row.role === "revoked"
+            || (fresh ? (row.role !== "viewer" || row.tracks.length || row.capabilities.length
+              || !validCredential(row.credential)) : Object.hasOwn(row, "credential"))) {
           throw new VeltoError("session_mismatch", "Unexpected session, project or participant");
         }
+        if (fresh) hideCredential(row);
         Object.freeze(row.tracks);
+        Object.freeze(row.capabilities);
         client.#binding = Object.freeze(row);
       } catch (error) {
         client.close();
@@ -87,13 +126,16 @@ class Client {
     if (!this.#pending) return this.#stop("protocol", "Unexpected engine message");
     let reply;
     try {
-      reply = decodeReply(data);
+      reply = decodeReply(data, this.#pending.privateReply);
     } catch (error) {
       return this.#stop("protocol", error.message);
     }
-    if (this.#binding && (reply.code === "session_mismatch"
+    if (this.#binding && (reply.code === "session_mismatch" || reply.code === "stale_session"
         || (reply.result?.session_id !== undefined && reply.result.session_id !== this.#binding.session_id))) {
       return this.#stop("session_mismatch", "The engine no longer matches this session");
+    }
+    if (this.#binding && Object.hasOwn(reply.result ?? {}, "credential")) {
+      return this.#stop("protocol", "Unexpected participant credential");
     }
     if (reply.ok) {
       this.#pending.resolve(reply.result);
@@ -102,16 +144,17 @@ class Client {
     }
   }
 
-  async #exchange(body) {
+  async #exchange(body, privateReply = false) {
     if (this.#failure) throw this.#failure;
     this.#pending = Promise.withResolvers();
+    this.#pending.privateReply = privateReply;
     const timer = setTimeout(() => this.#stop("timeout", "Engine timed out"), this.#timeoutMs);
     try {
       if (body !== undefined) {
         try {
           this.#socket.send(body);
         } catch (error) {
-          this.#stop("transport", error.message);
+          this.#stop("transport", privateReply ? "Failed to send binding request" : error.message);
         }
       }
       return await this.#pending.promise;
@@ -128,15 +171,22 @@ class Client {
     if (this.#binding && (!participantOperations.has(op) || "session_id" in args)) {
       throw new VeltoError("forbidden", "Unavailable on a bound participant connection");
     }
+    if (!this.#binding && (op === "set_participant" || op === "resolve_proposal" || op === "follow_selection"
+        || op === "list_participants")) {
+      throw new VeltoError("forbidden", "A managed participant connection is required");
+    }
     // Capture the arguments now. Replies have no request IDs, so send one at a time.
     const body = JSON.stringify({ op, ...args }, (key, value) => {
+      if (this.#binding && key === "credential") {
+        throw new TypeError("Credentials are only accepted when binding a session");
+      }
       // JSON would silently turn NaN and infinities into null, dropping optional guards.
       if (typeof value === "number" && !Number.isFinite(value)) {
         throw new TypeError(`Expected a finite number for ${key}`);
       }
       return value;
     });
-    const result = this.#tail.then(() => this.#exchange(body));
+    const result = this.#tail.then(() => this.#exchange(body, op === "bind_session"));
     // An engine rejection leaves the socket usable. A lost reply invalidates the queue.
     this.#tail = result.catch(() => {});
     return result;
@@ -154,12 +204,36 @@ class Client {
     return this.#request("status");
   }
 
-  listParticipants() {
-    return this.#request("list_participants");
+  async listParticipants() {
+    const result = await this.#request("list_participants");
+    const rows = result?.participants;
+    if (result?.session_id !== this.#binding.session_id || !Array.isArray(rows)
+        || !rows.every(row => validParticipant(row) && !Object.hasOwn(row, "credential"))
+        || new Set(rows.map(row => row.client_id)).size !== rows.length) {
+      throw new VeltoError("protocol", "Invalid participant list");
+    }
+    return result;
   }
 
-  followSelection(follow) {
-    return this.#request("follow_selection", { follow });
+  async setParticipant(actor_id, role, tracks, overrides) {
+    if (!nonempty(actor_id) || !roles.has(role) || (tracks !== undefined && !validList(tracks, nonempty))
+        || (overrides !== undefined && !validList(overrides, name => capabilities.has(name)))) {
+      throw new TypeError("Expected an actor ID, role and optional unique tracks and capabilities");
+    }
+    const row = await this.#request("set_participant", {
+      actor_id, role, tracks: tracks && [...tracks], capabilities: overrides && [...overrides],
+    });
+    if (!validGrant(row) || row.actor_id !== actor_id || row.role !== role) {
+      throw new VeltoError("protocol", "Invalid participant grant");
+    }
+    return row;
+  }
+
+  async followSelection(follow, client_id) {
+    if (typeof follow !== "boolean" || (client_id !== undefined && !nonempty(client_id))) {
+      throw new TypeError("Expected a follow flag and optional client ID");
+    }
+    return this.#request("follow_selection", { follow, client_id });
   }
 
   select(track, clip) {
@@ -319,6 +393,18 @@ class Client {
     return this.#request("edit_clip", { ...options, revision });
   }
 
+  editTrack(revision, options) {
+    return this.#request("edit_track", { ...options, revision });
+  }
+
+  editNote(revision, options) {
+    return this.#request("edit_note", { ...options, revision });
+  }
+
+  setTempo(revision, tempo) {
+    return this.#request("set_tempo", { revision, tempo });
+  }
+
   getParameter(address, beat) {
     return this.#request("get_parameter", { address, beat });
   }
@@ -378,6 +464,13 @@ class Client {
 
   listProposals() {
     return this.#request("list_proposals");
+  }
+
+  async resolveProposal(revision, proposal_id, accept) {
+    if (!nonempty(proposal_id) || typeof accept !== "boolean") {
+      throw new TypeError("Expected a proposal ID and an acceptance flag");
+    }
+    return this.#request("resolve_proposal", { revision, proposal_id, accept });
   }
 
   listChanges() {

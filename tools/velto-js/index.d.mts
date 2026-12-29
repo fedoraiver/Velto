@@ -1053,12 +1053,19 @@ export interface ManagedSession {
   active?: boolean;
 }
 
+interface OpenOptions {
+  project: string;
+  settings?: string;
+  media_dirs?: readonly string[];
+}
+
 export interface SessionManager {
   listSessions(): Promise<{ sessions: ManagedSession[] }>;
+  /** Only for exclusive creation. Pass the non-enumerable credential explicitly to connect. */
+  openSession(options: OpenOptions & { desktop: false; create: true; claim_owner: true }):
+    Promise<ManagedSession & { desktop: false; reused: false; readonly credential: string }>;
   /** All paths must be absolute. Omitting media_dirs grants no media directories. */
-  openSession(options: {
-    project: string; desktop: boolean; create?: boolean; settings?: string; media_dirs?: readonly string[];
-  }): Promise<ManagedSession>;
+  openSession(options: OpenOptions & { desktop: boolean; create?: boolean; claim_owner?: false }): Promise<ManagedSession>;
   showSession(sessionId: string): Promise<ManagedSession>;
   closeSession(sessionId: string): Promise<{ session_id: string; closing: true }>;
 }
@@ -1066,19 +1073,36 @@ export interface SessionManager {
 /** Supply the absolute path of the trusted installation's velto-engine.exe. */
 export function createManager(options: { enginePath: string }): SessionManager;
 
-export interface Participant {
+export type ParticipantRole = "owner" | "editor" | "contributor" | "reviewer" | "viewer" | "revoked";
+export type ParticipantCapability = "edit" | "structure" | "propose" | "review" | "manage"
+  | "files" | "plugins" | "devices" | "transport" | "undo";
+
+export interface ParticipantGrant {
   actor_id: string;
-  /** Display name only. */
-  actor: string;
-  session_id: string;
-  project: string;
-  role: "read" | "propose" | "write";
+  role: ParticipantRole;
   tracks: readonly string[];
-  following: boolean;
+  capabilities: readonly ParticipantCapability[];
 }
 
-/** Initial grant only. Read listParticipants() for later changes. */
-export type SessionBinding = Readonly<Participant & { role: "read"; tracks: readonly []; following: false }>;
+export interface Participant extends ParticipantGrant {
+  /** Display name only. */
+  actor: string;
+  client_id: string;
+  following: boolean;
+  following_client_id?: string | null;
+  session_id?: string;
+  project?: string;
+}
+
+/** Initial grant only. Locate client_id in listParticipants() for current permissions. */
+export type SessionBinding = Readonly<Participant & {
+  session_id: string;
+  project: string;
+  role: Exclude<ParticipantRole, "revoked">;
+  following: false;
+  /** Non-enumerable. Only issued for a fresh identity. Keep it private. */
+  credential?: string;
+}>;
 
 export interface Proposal {
   proposal_id: string;
@@ -1100,8 +1124,10 @@ export interface TransactionChange {
   actor: string;
   revision: number;
   parameters: string[];
+  objects: string[];
   dependencies: string[];
   blocked_by: string[];
+  blocked_reason: string | null;
   can_undo: boolean;
 }
 
@@ -1276,8 +1302,6 @@ export interface VeltoClient {
   get(): Promise<Snapshot>;
   describe(): Promise<{ version: number; tools: Tool[]; extensions: Tool[] }>;
   status(): Promise<Session & { build: BuildInfo; engine_pid: number }>;
-  listParticipants(): Promise<{ session_id: string; participants: Participant[] }>;
-  followSelection(follow: boolean): Promise<{ follow: boolean }>;
   select(track: string, clip?: string): Promise<Session>;
   realtimeStatus(): Promise<RealtimeStatus>;
   setRealtimeMode(mode: RealtimeMode): Promise<RealtimeStatus>;
@@ -1339,6 +1363,9 @@ export interface VeltoClient {
   }): Promise<Session & { jobs: [number] }>;
   thawTrack(revision: number, track: string): Promise<Session>;
   editClip(revision: number, options: ClipEdit): Promise<Session>;
+  editTrack(revision: number, options: Omit<Extract<Edit, { op: "edit_track" }>, "op">): Promise<Session>;
+  editNote(revision: number, options: Omit<Extract<Edit, { op: "edit_note" }>, "op">): Promise<Session>;
+  setTempo(revision: number, tempo: number): Promise<Session>;
   editTimeMap(revision: number, options: TimeMapEdit): Promise<Session>;
   convertTime(position: TimePosition): Promise<{
     revision: number; beat: number; bar: number; beat_in_bar: number; quarter: number;
@@ -1406,19 +1433,38 @@ export interface VeltoClient {
 
 export type ParticipantClient = Pick<VeltoClient,
   "close" | "describe" | "status" | "listCapabilities" | "getContext" | "query" |
-  "getParameter" | "convertTime" | "select" | "listParticipants" | "followSelection" |
+  "getParameter" | "convertTime" | "select" | "editClip" | "editTrack" | "editNote" | "setTempo" | "editTimeMap" |
   "setParameter" | "previewTransaction" | "transaction" | "mergeTransaction" |
   "proposeTransaction" | "listProposals" | "listChanges" | "undoChange"
 > & {
   readonly binding: SessionBinding;
   get(): Promise<ParticipantSnapshot>;
+  listParticipants(): Promise<{ session_id: string; participants: Participant[] }>;
+  /** Omit capabilities for role defaults. An empty list explicitly clears them. */
+  setParticipant(actorId: string, role: ParticipantRole, tracks?: readonly string[],
+    capabilities?: readonly ParticipantCapability[]): Promise<ParticipantGrant & Partial<Participant>>;
+  /** Omit clientId to follow the verified desktop. */
+  followSelection(follow: boolean, clientId?: string): Promise<{ follow: boolean; client_id?: string | null }>;
+  resolveProposal(revision: number, proposalId: string, accept: boolean): Promise<
+    { proposal_id: string } & ((Commit & { accepted: true }) | { revision: number; accepted: false; changed: false })
+  >;
 };
 
-/** Use connect({ ...session, actor }) for a fresh participant on a dedicated socket. */
-export function connect(options: {
-  port: number; session_id: string; actor: string; project?: string; timeoutMs?: number;
-}): Promise<ParticipantClient>;
+interface ParticipantOptions {
+  port: number;
+  session_id: string;
+  actor: string;
+  project?: string;
+  timeoutMs?: number;
+}
+
+/** Use connect({ ...session, actor }) for a new viewer on a dedicated socket. */
+export function connect(options: ParticipantOptions & { credential?: never }): Promise<ParticipantClient & {
+  readonly binding: SessionBinding & { readonly role: "viewer"; readonly credential: string };
+}>;
+/** Explicitly supply the private credential to restore the identity and its current grant. */
+export function connect(options: ParticipantOptions & { credential?: string }): Promise<ParticipantClient>;
 /** Connect to IPv4 loopback. The timeout applies to opening and to each in-flight request. */
 export function connect(options?: {
-  port?: number; timeoutMs?: number; session_id?: never; actor?: never; project?: never;
+  port?: number; timeoutMs?: number; session_id?: never; actor?: never; project?: never; credential?: never;
 }): Promise<VeltoClient>;

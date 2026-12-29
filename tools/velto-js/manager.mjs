@@ -1,18 +1,26 @@
 import childProcess from "node:child_process";
 import { win32 } from "node:path";
-import { decodeReply, nonempty, validPort, VeltoError } from "./wire.mjs";
+import { decodeReply, hideCredential, nonempty, validCredential, validPort, VeltoError } from "./wire.mjs";
 
 function absolute(path) {
   return nonempty(path) && win32.isAbsolute(path) && win32.parse(path).root.length > 1;
 }
 
-function session(row, expectedId) {
+function session(row, expectedId, claimOwner = false) {
   if (!nonempty(row?.session_id) || (expectedId !== undefined && row.session_id !== expectedId)
       || !absolute(row.project) || !validPort(row.port) || !Number.isInteger(row.pid)
       || row.pid <= 0 || row.pid > 0xffffffff || typeof row.desktop !== "boolean"
       || !nonempty(row.build?.id) || typeof row.build.commit !== "string"
       || typeof row.build.built_at !== "string") {
     throw new VeltoError("protocol", "Invalid managed session");
+  }
+  if (claimOwner) {
+    if (row.reused !== false || row.desktop || !validCredential(row.credential)) {
+      throw new VeltoError("protocol", "Invalid new owner session");
+    }
+    hideCredential(row);
+  } else if (Object.hasOwn(row, "credential")) {
+    throw new VeltoError("protocol", "Unexpected session credential");
   }
   return row;
 }
@@ -30,15 +38,20 @@ export function createManager({ enginePath }) {
       if (key.toUpperCase() === "VELTO_MANAGER_TOKEN") delete env[key];
     }
     const output = await new Promise((resolve, reject) => {
-      const fail = error => reject(new VeltoError(error.killed ? "timeout" : "transport", error.message));
+      // execFile errors can contain the child process's output.
+      const fail = error => reject(new VeltoError(error.killed ? "timeout" : "transport",
+        command.claim_owner ? "Owner session request failed" : error.message));
       const child = childProcess.execFile(enginePath, ["--manage"], {
         env, windowsHide: true, timeout: 30000, maxBuffer: 512 * 1024, encoding: "utf8",
       }, (error, stdout) => error ? fail(error) : resolve(stdout));
       child.stdin.on("error", fail);
       child.stdin.end(input);
     });
-    const reply = decodeReply(output);
+    const reply = decodeReply(output, command.claim_owner);
     if (!reply.ok) throw new VeltoError(reply.code, reply.error, reply.revision);
+    if (!command.claim_owner && Object.hasOwn(reply.result ?? {}, "credential")) {
+      throw new VeltoError("protocol", "Unexpected manager credential");
+    }
     return reply.result;
   }
 
@@ -54,14 +67,19 @@ export function createManager({ enginePath }) {
       }
       return result;
     },
-    async openSession({ project, desktop, create, settings, media_dirs }) {
+    async openSession({ project, desktop, create, claim_owner, settings, media_dirs }) {
       if (!absolute(project) || typeof desktop !== "boolean"
           || (create !== undefined && typeof create !== "boolean")
           || (settings !== undefined && !absolute(settings))
           || (media_dirs !== undefined && (!Array.isArray(media_dirs) || !media_dirs.every(absolute)))) {
         throw new TypeError("Expected absolute paths and boolean desktop and optional create flags");
       }
-      return session(await request({ op: "open_session", project, desktop, create, settings, media_dirs }));
+      if (claim_owner !== undefined && (typeof claim_owner !== "boolean"
+          || (claim_owner && (!create || desktop || win32.extname(project).toLowerCase() !== ".velto")))) {
+        throw new TypeError("Claim ownership only when creating a new headless .velto project");
+      }
+      const row = await request({ op: "open_session", project, desktop, create, claim_owner, settings, media_dirs });
+      return session(row, undefined, claim_owner);
     },
     async showSession(session_id) {
       if (!nonempty(session_id)) throw new TypeError("Expected a session ID");

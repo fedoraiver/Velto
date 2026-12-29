@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import test from "node:test";
+import { inspect } from "node:util";
 import { connect, createManager } from "./index.mjs";
 import { previewSplit, previewTrim, previewWarp } from "../../examples/javascript/media.mjs";
 
@@ -104,8 +105,11 @@ test("manager rejects invalid paths, ambiguous sessions and malformed responses"
   await assert.rejects(manager.showSession("s1"), { code: "protocol" });
 });
 
+const secret = "ab".repeat(32);
+
 function participant({ session_id, project }, actor_id) {
-  return { session_id, project, actor: "Agent", actor_id, role: "read", tracks: [], following: false };
+  return { session_id, project, actor: "Agent", actor_id, client_id: `client-${actor_id}`,
+    role: "viewer", tracks: [], capabilities: [], following: false };
 }
 
 async function exchange(socket, pending, request, result) {
@@ -115,18 +119,205 @@ async function exchange(socket, pending, request, result) {
   return pending;
 }
 
+async function probe(socket, { session_id, project }) {
+  await exchange(socket, undefined, { op: "describe" }, { session_id, project });
+}
+
+function checkPrivateCredential(row) {
+  assert.equal(row.credential, secret);
+  assert.equal(Object.hasOwn({ ...row }, "credential"), false);
+  assert.ok(!JSON.stringify(row).includes(secret));
+  assert.ok(!inspect(row).includes(secret));
+  assert.ok(!inspect(row, { showHidden: true }).includes(secret));
+}
+
 async function bind(sockets, session, id) {
   const pending = connect({ ...session, actor: " Agent " });
   const socket = sockets.at(-1);
+  await probe(socket, session);
   const row = participant(session, id);
   const client = await exchange(socket, pending, {
     op: "bind_session", session_id: session.session_id, actor: "Agent",
-  }, row);
+  }, { ...row, credential: secret });
   assert.deepEqual(client.binding, row);
+  checkPrivateCredential(client.binding);
   return client;
 }
 
-test("each managed socket binds first and keeps an independent identity and request queue", async t => {
+test("headless creation requires an explicit owner claim and an exclusive new session", async t => {
+  const { manager, calls, replies } = mockManager(t);
+  const options = { project: endpoint.project, desktop: false, create: true, claim_owner: true };
+  for (const fields of [{ desktop: true }, { create: false }, { create: undefined },
+    { claim_owner: "true" }, { project: second.project }]) {
+    await assert.rejects(manager.openSession({ ...options, ...fields }), TypeError);
+  }
+  assert.deepEqual(calls, []);
+  const created = { ...endpoint, reused: false, credential: secret };
+  for (const fields of [{ reused: true }, { reused: undefined }, { desktop: true },
+    { credential: undefined }, { credential: "invalid" }]) {
+    replies.push(JSON.stringify({ ok: true, result: { ...created, ...fields } }));
+    await assert.rejects(manager.openSession(options), { code: "protocol" });
+    assert.deepEqual(calls.shift(), { op: "open_session", ...options });
+  }
+  replies.push(JSON.stringify({ ok: true, result: created }), JSON.stringify({ ok: true, result: { sessions: [created] } }));
+  await assert.rejects(manager.openSession({ ...options, claim_owner: false }), { code: "protocol" });
+  await assert.rejects(manager.listSessions(), { code: "protocol" });
+});
+
+test("a headless creator binds explicitly and edits with the latest project revision", async t => {
+  const { manager, calls, replies } = mockManager(t);
+  const sockets = mockSockets(t);
+  const options = { project: endpoint.project, desktop: false, create: true, claim_owner: true };
+  replies.push(JSON.stringify({ ok: true, result: { ...endpoint, reused: false, credential: secret } }));
+  const session = await manager.openSession(options);
+  assert.deepEqual(calls, [{ op: "open_session", ...options }]);
+  checkPrivateCredential(session);
+  const pending = connect({ ...session, actor: "Agent", credential: session.credential });
+  const [socket] = sockets;
+  await probe(socket, session);
+  const owner = { ...participant(session, "creator"), role: "owner", capabilities: ["edit", "structure", "manage"] };
+  const client = await exchange(socket, pending,
+    { op: "bind_session", session_id: session.session_id, actor: "Agent", credential: secret }, owner);
+  assert.equal(client.binding.credential, undefined);
+  assert.equal(client.binding.role, "owner");
+  const { revision } = await exchange(socket, client.get(), { op: "get" }, { revision: 1 });
+  const edits = [{ op: "set_tempo", tempo: 112 }, { op: "edit_track", action: "add", name: "Lead" }];
+  await exchange(socket, client.previewTransaction(revision, edits),
+    { op: "preview_transaction", revision, edits }, { revision, preview: true });
+  const commit = await exchange(socket, client.transaction(revision, edits),
+    { op: "transaction", revision, edits }, { revision: 2, preview: false });
+  const tracks = await exchange(socket, client.query("tracks"), { op: "query", entity: "tracks" },
+    { revision: commit.revision, items: [{ id: "lead" }] });
+  const clip = { track: tracks.items[0].id, action: "add", start: 0, length: 4 };
+  await exchange(socket, client.editClip(tracks.revision, { ...clip, revision: 0 }),
+    { op: "edit_clip", revision: 2, ...clip }, { revision: 3 });
+  const clips = await exchange(socket, client.query("clips"), { op: "query", entity: "clips" },
+    { revision: 3, items: [{ uid: "lead:first" }] });
+  const note = { action: "add", track: clip.track, clip: clips.items[0].uid, start: 0, midi: 60 };
+  await exchange(socket, client.editNote(clips.revision, note),
+    { op: "edit_note", revision: 3, ...note }, { revision: 4 });
+  await assert.rejects(client.executeAction("test"), { code: "forbidden" });
+  await assert.rejects(client.transaction(4, [{ ...edits[0], credential: secret }]), TypeError);
+  assert.deepEqual(socket.sent, []);
+  client.close();
+});
+
+test("a reused port never receives credentials and a rejected login never retries as a viewer", async t => {
+  const sockets = mockSockets(t);
+  const options = { ...endpoint, actor: "Agent", credential: secret };
+  for (const info of [second, { ...endpoint, project: second.project }, {}]) {
+    const pending = connect(options);
+    const socket = sockets.at(-1);
+    await probe(socket, info);
+    await assert.rejects(pending, { code: "session_mismatch" });
+    assert.deepEqual(socket.sent, []);
+    assert.equal(socket.closed, true);
+  }
+  const pending = connect(options);
+  const socket = sockets.at(-1);
+  await probe(socket, endpoint);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(socket.sent, [{ op: "bind_session", session_id: "s1", actor: "Agent", credential: secret }]);
+  socket.reply(JSON.stringify({ ok: false, code: "denied", error: `Invalid credential ${secret}` }));
+  await assert.rejects(pending, error => error.code === "denied" && !inspect(error).includes(secret));
+  assert.equal(socket.closed, true);
+  assert.equal(sockets.length, 4);
+});
+
+test("reconnect rejects echoed credentials, revoked roles and malformed live grants", async t => {
+  const sockets = mockSockets(t);
+  for (const changes of [{ credential: secret }, { role: "revoked" }, { role: "write" },
+    { capabilities: ["unknown"] }, { tracks: [null] }, { client_id: "" }]) {
+    const pending = connect({ ...endpoint, actor: "Agent", credential: secret });
+    const socket = sockets.at(-1);
+    await probe(socket, endpoint);
+    const reply = exchange(socket, pending,
+      { op: "bind_session", session_id: "s1", actor: "Agent", credential: secret },
+      { ...participant(endpoint, "a"), ...changes });
+    await assert.rejects(reply, { code: "session_mismatch" });
+    assert.equal(socket.closed, true);
+  }
+  const client = await bind(sockets, endpoint, "b");
+  for (const participants of [[{ ...client.binding, credential: secret }], [client.binding, client.binding]]) {
+    const reply = exchange(sockets.at(-1), client.listParticipants(), { op: "list_participants" },
+      { session_id: "s1", participants });
+    await assert.rejects(reply, { code: "protocol" });
+  }
+  client.close();
+});
+
+test("reconnecting preserves the actor and keeps selection local to each client ID", async t => {
+  const sockets = mockSockets(t);
+  const first = await bind(sockets, endpoint, "a");
+  const pending = connect({ ...endpoint, actor: "Renamed", credential: first.binding.credential });
+  const socket = sockets[1];
+  await probe(socket, endpoint);
+  const row = { ...first.binding, actor: "Renamed", client_id: "other", role: "contributor",
+    capabilities: ["edit"], tracks: ["lead"] };
+  const other = await exchange(socket, pending,
+    { op: "bind_session", session_id: "s1", actor: "Renamed", credential: secret }, row);
+  assert.equal(first.binding.actor_id, other.binding.actor_id);
+  assert.notEqual(first.binding.client_id, other.binding.client_id);
+  const client_id = first.binding.client_id;
+  await exchange(socket, other.followSelection(true, client_id),
+    { op: "follow_selection", follow: true, client_id }, { follow: true, client_id });
+  const participants = [{ ...row, client_id }, { ...row, following: true, following_client_id: client_id },
+    { ...participant(endpoint, "desktop"), role: "owner", capabilities: ["manage"] }];
+  const list = await exchange(socket, other.listParticipants(), { op: "list_participants" },
+    { session_id: "s1", participants });
+  assert.equal(list.participants.find(p => p.client_id === "other").following_client_id, client_id);
+  await exchange(socket, other.followSelection(false), { op: "follow_selection", follow: false }, { follow: false });
+  await assert.rejects(other.followSelection(true, " "), TypeError);
+  first.close();
+  other.close();
+});
+
+test("live grants preserve defaults, explicit clears, review decisions and revocation", async t => {
+  const sockets = mockSockets(t);
+  const client = await bind(sockets, endpoint, "a");
+  const [socket] = sockets;
+  const actor_id = "peer";
+  for (const args of [[" ", "viewer"], [actor_id, "write"], [actor_id, "editor", ["x", "x"]],
+    [actor_id, "editor", [], null], [actor_id, "editor", [], ["unknown"]]]) {
+    await assert.rejects(client.setParticipant(...args), TypeError);
+  }
+  assert.deepEqual(socket.sent, []);
+  const denied = client.setParticipant(actor_id, "owner");
+  await Promise.resolve();
+  assert.deepEqual(socket.sent.shift(), { op: "set_participant", actor_id, role: "owner" });
+  socket.reply('{"ok":false,"code":"denied","error":"Permission denied"}');
+  await assert.rejects(denied, { code: "denied" });
+  const current = { ...client.binding, role: "owner", capabilities: ["manage", "review"] };
+  await exchange(socket, client.listParticipants(), { op: "list_participants" },
+    { session_id: "s1", participants: [current] });
+  for (const grant of [{ role: "editor" }, { role: "contributor", tracks: ["lead"], capabilities: ["edit"] },
+    { role: "reviewer", capabilities: [] }, { role: "revoked" }]) {
+    await exchange(socket, client.setParticipant(actor_id, grant.role, grant.tracks, grant.capabilities),
+      { op: "set_participant", actor_id, ...grant }, { actor_id, tracks: [], capabilities: [], ...grant });
+  }
+  await exchange(socket, client.resolveProposal(4, "p1", false),
+    { op: "resolve_proposal", revision: 4, proposal_id: "p1", accept: false },
+    { revision: 4, proposal_id: "p1", accepted: false, changed: false });
+  const revoked = client.resolveProposal(4, "p2", true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(socket.sent.shift(), { op: "resolve_proposal", revision: 4, proposal_id: "p2", accept: true });
+  socket.reply('{"ok":false,"code":"denied","error":"Access revoked"}');
+  await assert.rejects(revoked, { code: "denied" });
+  assert.deepEqual(socket.sent, []);
+  client.close();
+});
+
+test("ordinary connections cannot issue participant commands", async t => {
+  const { client, socket } = await socketFixture(t);
+  await assert.rejects(client.setParticipant("a", "editor"), { code: "forbidden" });
+  await assert.rejects(client.resolveProposal(3, "p", true), { code: "forbidden" });
+  await assert.rejects(client.followSelection(true), { code: "forbidden" });
+  await assert.rejects(client.listParticipants(), { code: "forbidden" });
+  assert.deepEqual(socket.sent, []);
+  client.close();
+});
+
+test("each managed socket verifies its endpoint and keeps an independent identity and request queue", async t => {
   const sockets = mockSockets(t);
   const a = await bind(sockets, endpoint, "a");
   const b = await bind(sockets, second, "b");
@@ -134,14 +325,15 @@ test("each managed socket binds first and keeps an independent identity and requ
   assert.deepEqual(sockets.map(s => s.url), [
     "ws://127.0.0.1:51500/v1", "ws://127.0.0.1:51501/v1", "ws://127.0.0.1:51500/v1",
   ]);
-  const participants = [{ ...a.binding, role: "write", tracks: ["keys"] }, c.binding];
+  const participants = [{ ...a.binding, role: "contributor", tracks: ["keys"], capabilities: ["edit"] }, c.binding];
   const list = a.listParticipants();
   assert.deepEqual(await exchange(sockets[1], b.followSelection(true),
     { op: "follow_selection", follow: true }, { follow: true }), { follow: true });
   const result = await exchange(sockets[0], list, { op: "list_participants" }, { session_id: "s1", participants });
   assert.deepEqual(result.participants, participants);
-  assert.equal(a.binding.role, "read");
+  assert.equal(a.binding.role, "viewer");
   assert.throws(() => { a.binding.session_id = "s2"; }, TypeError);
+  assert.throws(() => a.binding.capabilities.push("manage"), TypeError);
   await exchange(sockets[1], b.select("keys", "intro"), { op: "select", track: "keys", clip: "intro" }, {});
   const pending = a.get();
   const queued = a.transaction(1, []);
@@ -181,29 +373,35 @@ test("close one participant connection and keep working in the other project", a
 test("a failed bind never exposes a client or falls back to the default port", async t => {
   const sockets = mockSockets(t);
   for (const options of [{ actor: "Agent", session_id: "s1" }, { ...endpoint, actor: " " },
-    { ...endpoint, actor: "a\nb" }, { ...endpoint }, { port: 51500, actor: "Agent" }]) {
+    { ...endpoint, actor: "a\nb" }, { ...endpoint, actor: "x".repeat(257) },
+    { ...endpoint }, { port: 51500, actor: "Agent" }, { credential: secret }]) {
     await assert.rejects(connect(options));
   }
+  for (const credential of ["", null, 42, secret.toUpperCase(), secret.slice(1), secret + "0"]) {
+    await assert.rejects(connect({ ...endpoint, actor: "Agent", credential }), TypeError);
+  }
   assert.equal(sockets.length, 0);
-  for (const changes of [{ role: "write" }, { following: true }, { tracks: ["keys"] }, { actor_id: " " },
+  for (const changes of [{ role: "owner" }, { following: true }, { tracks: ["keys"] }, { actor_id: " " },
+    { client_id: 1 }, { capabilities: ["edit"] }, { credential: undefined }, { credential: "x" },
     { session_id: "s2" }, { project: second.project }, { actor: "Other" }, null]) {
-    const pending = connect({ ...endpoint, actor: "Agent", token: "ignored", role: "write" });
+    const pending = connect({ ...endpoint, actor: "Agent", token: "ignored", role: "owner" });
     const socket = sockets.at(-1);
+    await probe(socket, endpoint);
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(socket.sent, [{ op: "bind_session", session_id: "s1", actor: "Agent" }]);
     socket.reply(JSON.stringify(changes
-      ? { ok: true, result: { ...participant(endpoint, "a"), ...changes } }
+      ? { ok: true, result: { ...participant(endpoint, "a"), credential: secret, ...changes } }
       : { ok: false, code: "denied", error: "Binding denied" }));
     await assert.rejects(pending, { code: changes ? "session_mismatch" : "denied" });
     assert.equal(socket.closed, true);
   }
 });
 
-test("bound clients cannot grant access, start actions, switch sessions or request file and device operations", async t => {
+test("bound clients cannot start actions, switch sessions or request file and device operations", async t => {
   const sockets = mockSockets(t);
   const client = await bind(sockets, endpoint, "a");
   const [socket] = sockets;
-  for (const name of ["manageSession", "openSession", "setParticipant", "resolveProposal", "bindSession"]) {
+  for (const name of ["manageSession", "openSession", "bindSession"]) {
     assert.equal(client[name], undefined);
   }
   for (const request of [

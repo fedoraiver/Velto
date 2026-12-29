@@ -8,9 +8,15 @@ async function checkManagedSessions(enginePath: string, project: string, setting
   const { sessions } = await manager.listSessions();
   await manager.showSession(sessions[0].session_id);
   const client = await connect({ ...session, actor: "Reviewer" });
-  const reader: "read" = client.binding.role;
+  const reader: "viewer" = client.binding.role;
+  const credential: string = client.binding.credential;
+  const peer = await connect({ ...session, actor: "Reviewer", credential });
   const { participants } = await client.listParticipants();
-  const me = participants.find(p => p.actor_id === client.binding.actor_id);
+  const me = participants.find(p => p.client_id === client.binding.client_id);
+  // @ts-expect-error A participant list never distributes credentials.
+  me?.credential;
+  await client.followSelection(true, peer.binding.client_id);
+  peer.close();
   const { follow } = await client.followSelection(true);
   if (follow && me?.tracks.length) await client.select(me.tracks[0]);
   const { revision } = await client.status();
@@ -32,19 +38,19 @@ async function checkManagedSessions(enginePath: string, project: string, setting
   // @ts-expect-error Participants cannot inspect realtime device ownership.
   await client.realtimeStatus();
   const edits = [{ op: "set_track", track: "keys", pan: 0.2 }] as const;
-  if (me?.role === "propose") {
+  if (me?.capabilities.includes("propose")) {
     // @ts-expect-error Every proposal requires a title.
     await client.proposeTransaction(revision, edits);
     const submitted = await client.proposeTransaction(revision, edits, "Pan keys");
     const list = await client.listProposals();
     list.proposals.find(p => !p.stale && p.proposal_id === submitted.proposal_id)?.diff.trim();
   }
-  if (me?.role === "write") {
+  if (me?.capabilities.includes("edit")) {
     const plan = await client.mergeTransaction(revision, edits, { preview: true });
     const committed = await client.mergeTransaction(revision, edits, { base: plan.base });
     const history = await client.listChanges();
     const change = history.changes.find(c => c.actor === me.actor_id && c.revision === committed.revision);
-    if (change?.can_undo) {
+    if (change?.can_undo && me.capabilities.includes("undo")) {
       await client.undoChange(history.revision, { transaction_id: change.transaction_id });
     }
   }
@@ -52,10 +58,12 @@ async function checkManagedSessions(enginePath: string, project: string, setting
   await client.mergeTransaction(revision, edits, { preview: false });
   // @ts-expect-error A merge preview must omit the base.
   await client.mergeTransaction(revision, edits, { preview: true, base: "other" });
-  // @ts-expect-error Only a verified desktop grants track access.
+  // @ts-expect-error Legacy access levels cannot grant permissions.
   await client.setParticipant(client.binding.actor_id, "write", ["keys"]);
-  // @ts-expect-error A participant cannot approve a proposal.
-  await client.resolveProposal(revision, "proposal", true);
+  // @ts-expect-error Unknown capabilities cannot be requested.
+  await client.setParticipant(client.binding.actor_id, "editor", [], ["administrator"]);
+  // @ts-expect-error Target the connection using a string ID.
+  await client.followSelection(true, 1);
   // @ts-expect-error Managed sockets cannot launch actions.
   await client.executeAction("velto.play");
   // @ts-expect-error Managed sockets cannot save arbitrary files.
@@ -64,8 +72,34 @@ async function checkManagedSessions(enginePath: string, project: string, setting
   await connect({ port: session.port, session_id: session.session_id });
   // @ts-expect-error Only the manager owns the control token.
   await connect({ port: session.port, session_id: session.session_id, actor: "Name", token: "private" });
+  // @ts-expect-error Credentials require explicit managed routing.
+  await connect({ port: session.port, credential });
   client.close();
   await manager.closeSession(session.session_id);
+}
+
+async function checkHeadlessCreation(enginePath: string, project: string, actorId: string) {
+  const manager = createManager({ enginePath });
+  // @ts-expect-error Claiming ownership requires exclusive creation.
+  await manager.openSession({ project, desktop: false, claim_owner: true });
+  // @ts-expect-error Desktop opens cannot claim ownership.
+  await manager.openSession({ project, desktop: true, create: true, claim_owner: true });
+  // @ts-expect-error Session listings never contain credentials.
+  (await manager.listSessions()).sessions[0].credential;
+  const session = await manager.openSession({ project, desktop: false, create: true, claim_owner: true });
+  const client = await connect({ ...session, actor: "Composer", credential: session.credential });
+  const { revision } = await client.get();
+  const commit = await client.transaction(revision, [
+    { op: "set_tempo", tempo: 112 }, { op: "edit_track", action: "add", name: "Lead" },
+  ]);
+  const grant = await client.setParticipant(actorId, "contributor", ["keys"], ["edit"]);
+  await client.setParticipant(grant.actor_id, "reviewer", undefined, []);
+  const decision = await client.resolveProposal(commit.revision, "proposal", false);
+  if (!decision.accepted) {
+    const unchanged: false = decision.changed;
+  }
+  await client.setParticipant(actorId, "revoked");
+  client.close();
 }
 
 async function checkInstrumentParts(client: VeltoClient) {
