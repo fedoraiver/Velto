@@ -52,13 +52,13 @@ impl Session {
                     return Err(invalid("Use a lowercase SHA-256 fingerprint."));
                 }
                 self.verify_source()?;
-                let (bytes, hash) = self
-                    .read_project_media(&source.path, fingerprint)
-                    .map_err(|e| match e.kind() {
-                        ErrorKind::PermissionDenied => ("denied", e.to_string()),
-                        ErrorKind::InvalidInput => invalid(e.to_string()),
-                        _ => io_error(e),
-                    })?;
+                let (bytes, hash) =
+                    self.read_project_media(&source.path, fingerprint)
+                        .map_err(|e| match e.kind() {
+                            ErrorKind::PermissionDenied => ("denied", e.to_string()),
+                            ErrorKind::InvalidInput => invalid(e.to_string()),
+                            _ => io_error(e),
+                        })?;
                 let loaded = self.media.decode(source, &bytes, hash).map_err(invalid)?;
                 self.verify_source()?;
                 let reply = json!({"revision": revision, "id":id, "prepared":true,

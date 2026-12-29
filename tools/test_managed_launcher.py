@@ -148,7 +148,7 @@ class ManagedLauncherTests(unittest.TestCase):
         events.append({"reason": "build-finished", "success": True})
         (self.root / "cargo.jsonl").write_text("\n".join(map(json.dumps, events)) + "\n",
                                              encoding="ascii")
-        self.project = self.caller / "song 雪 [demo].velto"
+        self.project = self.caller / "song \u96ea [demo].velto"
         self.package = self.project.with_suffix(".VELTOPACK")
         self.project.touch()
         self.package.touch()
@@ -190,10 +190,10 @@ class ManagedLauncherTests(unittest.TestCase):
         self.assertFalse((self.root / "reopen.json").exists())
 
     def test_managed_launch_uses_verified_deployment_and_resolves_options(self):
-        media = [self.caller / "takes [a]", self.caller / "media 雪"]
+        media = [self.caller / "takes [a]", self.caller / "media \u96ea"]
         for path in media:
             path.mkdir()
-        settings = "new settings 雪.json"
+        settings = "new settings \u96ea.json"
         result = self.launch(Project=self.project.name, Managed=True, Settings=settings,
                              MediaDir=[path.name for path in media])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -13,7 +13,7 @@ import threading
 import time
 import unittest
 
-from isolated_session import BIN, EXE, ROOT
+from isolated_session import BIN, EXE, ROOT, session
 
 
 SOURCE = """velto 1
@@ -200,6 +200,34 @@ class ManagedSessions(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, "Session remained open after close")
             time.sleep(0.1)
 
+    def test_portable_copy_opens_under_its_outer_identity(self):
+        original = self.root / "original.velto"
+        original.write_text(SOURCE, encoding="utf-8")
+        pack = self.root / "copy.veltopack"
+        with session(original) as (_, cli, mcp):
+            revision = cli("get")["revision"]
+            fields = dict(path=str(pack), revision=revision, media_mode="copy")
+            first = mcp("pack_project", **fields)
+            self.assertFalse(first["created"])
+            self.assertFalse(pack.exists())
+            made = cli("pack_project", **fields, preview_id=first["preview_id"])
+            self.assertTrue(made["created"])
+        before = pack.read_bytes()
+        row = self.open_project(pack, create=False)
+        sid = row["session_id"]
+        with client("session") as cli:
+            bound = cli("bind_session", session_id=sid, actor=ACTOR)
+            self.assertEqual(bound["project"], row["project"])
+            self.assertEqual(cli("get", session_id=sid)["document"]["project"]["id"],
+                             made["project_id"])
+            self.assertNotIn("settings_file", cli("get", session_id=sid))
+        nested = pack.with_name(pack.name + ".workspace") / "files" / "side.velto"
+        refused = manage("open_session", project=str(nested), create=True, desktop=False,
+                         settings=str(self.settings))
+        self.assertFalse(refused["ok"])
+        self.assertFalse(nested.exists())
+        self.assertEqual(before, pack.read_bytes())
+
     def bind(self, call, row):
         sid = row["session_id"]
         call("get", session_id=sid, error="session_mismatch")
@@ -299,6 +327,9 @@ class ManagedSessions(unittest.TestCase):
                 # A second binding in one process must not redirect the first socket.
                 guest = self.bind(mcp, first)
                 self.participants(mcp, other, guest)
+                self.assertEqual(mcp("unbind_session", session_id=other),
+                                 {"session_id": other, "unbound": True})
+                mcp("get", session_id=other, error="session_mismatch")
                 self.selection(mcp, sid, revision, "lead", "a")
                 cli("get", session_id=other, error="session_mismatch")
                 mcp("follow_selection", session_id=sid, follow=True)
