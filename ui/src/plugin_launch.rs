@@ -53,7 +53,7 @@ struct Job {
     deadline: Option<Instant>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Step {
     Inspect,
     Catalog,
@@ -63,6 +63,18 @@ enum Step {
     Starting,
     Show { generation: u64, focus: bool },
     Opening { generation: u64 },
+}
+
+#[derive(Debug)]
+enum Progress {
+    Ignored,
+    Next(Step),
+    Done,
+    Open {
+        instance: String,
+        generation: u64,
+        native: bool,
+    },
 }
 
 impl Studio {
@@ -139,27 +151,58 @@ impl Studio {
             && ticket == watch
         {
             self.plugin_launches.monitor = None;
-            if let Some(doc) = self.doc.as_deref().filter(|d| d.revision == revision)
-                && let Some(problem) = self.plugin_launches.new_failures(doc, reply)
+            if let Some(doc) = self
+                .doc
+                .as_deref()
+                .filter(|d| d.revision == revision && d.error.is_none())
+                && reply["result"]["revision"] == revision
             {
-                self.fail(format!("{problem} · {}", tr(self.settings.zh, FAILED)));
+                self.settings.plugins.observe_wrapper_hosts(reply);
+                if let Some(problem) = self.plugin_launches.new_failures(doc, reply) {
+                    self.fail(format!("{problem} · {}", tr(self.settings.zh, FAILED)));
+                }
             }
             return;
         }
-        match self
+        let progress = self
             .plugin_launches
-            .receive(ticket, op, reply, self.settings.zh)
-        {
-            Ok(true)
-                if matches!(
-                    op,
-                    "control_plugin_host"
-                        | "control_plugin_editor"
-                        | "list_plugins"
-                        | "discover_plugins"
-                ) =>
+            .receive(ticket, op, reply, self.settings.zh);
+        if matches!(progress, Ok(Progress::Ignored)) {
+            return;
+        }
+        let current = self
+            .doc
+            .as_deref()
+            .filter(|doc| doc.error.is_none() && reply["result"]["revision"] == doc.revision);
+        let plugins = &mut self.settings.plugins;
+        match op {
+            "list_plugin_hosts" if current.is_some() => plugins.observe_wrapper_hosts(reply),
+            "list_plugin_devices"
+                if current
+                    .and_then(|doc| doc.project.as_ref())
+                    .is_some_and(|project| reply["result"]["project_id"] == project.id) =>
             {
-                self.settings.plugins.receive(op, reply);
+                plugins.observe_wrapper_editors(reply);
+            }
+            "control_plugin_host" if current.is_some() => plugins.receive(op, reply),
+            "control_plugin_editor" | "list_plugins" | "discover_plugins" if progress.is_ok() => {
+                plugins.receive(op, reply);
+            }
+            _ => {}
+        }
+        match progress {
+            Ok(Progress::Open {
+                instance,
+                generation,
+                native,
+            }) if current.is_some_and(|doc| {
+                !plugins.wrapper_hosts_known(doc.revision)
+                    || plugins
+                        .wrapper_host(doc.revision, &instance)
+                        .is_some_and(|(group, _)| group["generation"] == generation)
+            }) =>
+            {
+                self.wrapper.open(&instance, generation, native);
             }
             Err(error) => self.fail(error),
             _ => {}
@@ -397,16 +440,22 @@ impl Launches {
         Some((self.serial, job.request()))
     }
 
-    fn receive(&mut self, ticket: u64, op: &str, reply: &Value, zh: bool) -> Result<bool, String> {
+    fn receive(
+        &mut self,
+        ticket: u64,
+        op: &str,
+        reply: &Value,
+        zh: bool,
+    ) -> Result<Progress, String> {
         let Some(job) = self
             .jobs
             .front()
             .filter(|j| j.ticket == Some(ticket) && j.step.op() == op)
         else {
-            return Ok(false);
+            return Ok(Progress::Ignored);
         };
-        let step = job.advance(reply, zh);
-        if let Ok(Some(step)) = step {
+        let progress = job.advance(reply, zh);
+        if let Ok(Progress::Next(step)) = progress {
             let job = self.jobs.front_mut().unwrap();
             job.ticket = None;
             // Only a real phase transition starts a new budget. Repeated status
@@ -428,7 +477,7 @@ impl Launches {
         } else {
             self.jobs.pop_front();
         }
-        step.map(|_| true)
+        progress
     }
 }
 
@@ -462,9 +511,15 @@ impl Job {
         }
     }
 
-    fn advance(&self, reply: &Value, zh: bool) -> Result<Option<Step>, String> {
+    fn advance(&self, reply: &Value, zh: bool) -> Result<Progress, String> {
+        use Progress::{Done, Next};
         let id = self.device.instance_id.as_str();
         let result = &reply["result"];
+        let open = |generation, native| Progress::Open {
+            instance: id.to_owned(),
+            generation,
+            native,
+        };
         let error = |key: &str, detail: &Value| {
             let mut message = format!("{id} · {}", tr(zh, key));
             if let Some(reason) = detail.as_str() {
@@ -479,13 +534,13 @@ impl Job {
             Step::Catalog | Step::Discover | Step::Discovering
         ) {
             if reply["code"] == "busy" || (reply["ok"] == true && result["busy"] == true) {
-                return Ok(Some(Step::Discovering));
+                return Ok(Next(Step::Discovering));
             }
             if reply["ok"] != true {
                 return Err(error(NOT_FOUND, &reply["error"]));
             }
             if matches!(self.step, Step::Catalog) && result["discovered"] == false {
-                return Ok(Some(Step::Discover));
+                return Ok(Next(Step::Discover));
             }
             if result["discovered"] != true || result["error"].is_string() {
                 return Err(error(NOT_FOUND, &result["error"]));
@@ -508,17 +563,17 @@ impl Job {
                             .any(|c| c == &self.device.class_id))
             });
             return if matched {
-                Ok(Some(Step::Start))
+                Ok(Next(Step::Start))
             } else {
                 Err(error(NOT_FOUND, &Value::Null))
             };
         }
         if reply["ok"] != true {
             if matches!(self.step, Step::Start) && reply["code"] == "busy" {
-                return Ok(Some(Step::Inspect));
+                return Ok(Next(Step::Inspect));
             }
             if reply["code"] == "conflict" {
-                return Ok(None);
+                return Ok(Done);
             }
             let reason = match self.step {
                 Step::Show { .. } | Step::Opening { .. } if reply["code"] == "busy" => EDITOR_BUSY,
@@ -531,30 +586,45 @@ impl Job {
             return Err(error(reason, &reply["error"]));
         }
         if result["revision"] != self.revision {
-            return Ok(None);
+            return Ok(Done);
         }
         match self.step {
-            Step::Show { generation, .. } => {
-                return Ok((result["instance"] == id
-                    && result["generation"] == generation
-                    && result["pending"] == true)
-                    .then_some(Step::Opening { generation }));
+            Step::Show { generation, focus } => {
+                if result["instance"] != id
+                    || result["generation"] != generation
+                    || !result["pending"].is_boolean()
+                {
+                    return Ok(Done);
+                }
+                // A successful focus targets an already open editor. An open
+                // acknowledgement alone does not prove the view exists.
+                return Ok(if focus && result["pending"] == false {
+                    open(generation, true)
+                } else {
+                    Next(Step::Opening { generation })
+                });
             }
             Step::Opening { generation } => {
                 let view = &result["editors"][id];
                 if result["project_id"] != self.project {
-                    return Ok(None);
+                    return Ok(Done);
                 }
                 if view.is_null() {
                     return Err(error(FAILED, &Value::Null));
                 }
                 if view["generation"] != generation {
-                    return Ok(None);
+                    return Ok(Done);
                 }
                 if view["error"].is_string() {
                     return Err(error(EDITOR_FAILED, &view["error"]));
                 }
-                return Ok((view["pending"] == true).then_some(self.step));
+                return Ok(if view["pending"] == true {
+                    Next(self.step)
+                } else if view["pending"] == false && view["editor_open"] == true {
+                    open(generation, true)
+                } else {
+                    Done
+                });
             }
             _ => {}
         }
@@ -568,22 +638,28 @@ impl Job {
                 continue;
             };
             if !self.open
+                || result["available"] != true
                 || row["format"] != self.device.format.key()
                 || row["class_id"] != self.device.class_id
                 || row["fingerprint"] != self.device.fingerprint.as_deref().unwrap_or_default()
             {
-                return Ok(None);
+                return Ok(Done);
             }
-            if row["editor_supported"] != true {
-                return Err(error(NO_EDITOR, &Value::Null));
-            }
-            return Ok(host["generation"].as_u64().map(|generation| Step::Show {
-                generation,
-                focus: row["editor_open"] == true,
-            }));
+            let (Some(generation), Some(supported), Some(focus)) = (
+                host["generation"].as_u64(),
+                row["editor_supported"].as_bool(),
+                row["editor_open"].as_bool(),
+            ) else {
+                return Ok(Done);
+            };
+            return Ok(match (supported, focus) {
+                (true, _) => Next(Step::Show { generation, focus }),
+                (false, false) => open(generation, false),
+                (false, true) => Done,
+            });
         }
         if result["busy"] == true {
-            return Ok(Some(if matches!(self.step, Step::Inspect) {
+            return Ok(Next(if matches!(self.step, Step::Inspect) {
                 Step::Inspect
             } else {
                 Step::Starting
@@ -612,7 +688,7 @@ impl Job {
             };
             return Err(error(reason, &result["format_diagnostics"][format]));
         }
-        Ok(Some(if self.check_catalog {
+        Ok(Next(if self.check_catalog {
             Step::Catalog
         } else {
             Step::Start

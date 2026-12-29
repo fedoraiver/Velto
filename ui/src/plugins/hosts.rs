@@ -6,6 +6,111 @@ use std::collections::HashMap;
 
 mod signal;
 
+// The Inspector can be closed or waiting for approval. Keep the last complete
+// host reply independently, with one copy of each group shared by its instances.
+#[derive(Default)]
+pub(super) struct WrapperHosts {
+    revision: Option<u64>,
+    groups: Vec<Value>,
+    rows: HashMap<String, (usize, usize)>,
+    failed: Vec<Value>,
+}
+
+impl super::Manager {
+    pub(crate) fn observe_wrapper_hosts(&mut self, reply: &Value) {
+        let result = &reply["result"];
+        let (Some(revision), Some(groups), Some(failed)) = (
+            result["revision"].as_u64(),
+            result["hosts"].as_array(),
+            result["failed"].as_array(),
+        ) else {
+            return;
+        };
+        let cache = &mut self.wrapper_hosts;
+        if reply["ok"] != true || cache.revision.is_some_and(|last| revision < last) {
+            return;
+        }
+        cache.revision = Some(revision);
+        cache.groups.clone_from(groups);
+        cache.failed.clone_from(failed);
+        cache.rows.clear();
+        for (group_index, group) in groups.iter().enumerate() {
+            if !group["generation"].is_u64() {
+                continue;
+            }
+            for (row_index, row) in group["instances"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                if let Some(instance) = row["instance"].as_str() {
+                    cache
+                        .rows
+                        .insert(instance.to_owned(), (group_index, row_index));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn wrapper_hosts_known(&self, revision: u64) -> bool {
+        self.wrapper_hosts.revision == Some(revision)
+    }
+
+    // A device poll can confirm the open before the next host poll. Update
+    // existing rows only. A device page cannot establish a running generation.
+    pub(crate) fn observe_wrapper_editors(&mut self, reply: &Value) {
+        let result = &reply["result"];
+        let Some(revision) = result["revision"].as_u64() else {
+            return;
+        };
+        if reply["ok"] != true || !self.wrapper_hosts_known(revision) {
+            return;
+        }
+        let cache = &mut self.wrapper_hosts;
+        for (id, view) in result["editors"].as_object().into_iter().flatten() {
+            let Some(&(group, row)) = cache.rows.get(id) else {
+                continue;
+            };
+            let group = &mut cache.groups[group];
+            if view["generation"] != group["generation"] {
+                continue;
+            }
+            let row = &mut group["instances"][row];
+            for field in ["editor_open", "editor_focused", "text_input"] {
+                if let Some(value) = view[field].as_bool() {
+                    row[field] = value.into();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn wrapper_host(&self, revision: u64, instance: &str) -> Option<(&Value, &Value)> {
+        if !self.wrapper_hosts_known(revision) {
+            return None;
+        }
+        let &(group, row) = self.wrapper_hosts.rows.get(instance)?;
+        let group = &self.wrapper_hosts.groups[group];
+        Some((group, &group["instances"][row]))
+    }
+
+    pub(crate) fn wrapper_failed(&self, revision: u64, instance: &str) -> Option<&Value> {
+        if !self.wrapper_hosts_known(revision) {
+            return None;
+        }
+        self.wrapper_hosts.failed.iter().find(|group| {
+            group["generation"].is_u64()
+                && group["instances"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|id| id == instance))
+        })
+    }
+
+    pub(crate) fn wrapper_failed_generation(&self, revision: u64, instance: &str) -> Option<u64> {
+        self.wrapper_failed(revision, instance)?["generation"].as_u64()
+    }
+}
+
 struct Group {
     generation: u64,
     failure: Option<&'static str>,

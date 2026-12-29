@@ -39,6 +39,17 @@ fn running(open: bool) -> Value {
     reply
 }
 
+fn editor_ack(pending: bool) -> Value {
+    json!({"ok":true,"result":{"revision":42,"instance":"fx","generation":9,"pending":pending}})
+}
+
+fn editors(open: bool, pending: bool) -> Value {
+    json!({"ok":true,"result":{"revision":42,"project_id":"project","editors":{
+        "fx":{"generation":9,"editor_open":open,"pending":pending},
+        "other":{"generation":9,"editor_open":!open,"pending":false}
+    }}})
+}
+
 fn placed(desktop: &Desktop) -> (Launches, Document) {
     let mut launches = Launches::default();
     launches.panel_request(Some(Panel::Inspector), Some(&edit()));
@@ -132,10 +143,10 @@ fn start_once_then_open_the_exact_ready_generation_and_never_reopen_on_close() {
         .unwrap();
     let (wait, cmd) = take(&mut q, &doc);
     assert_eq!(cmd, list);
-    assert!(
-        !q.receive(inspect, "list_plugin_hosts", &running(true), false)
-            .unwrap()
-    );
+    assert!(matches!(
+        q.receive(inspect, "list_plugin_hosts", &running(true), false),
+        Ok(Progress::Ignored)
+    ));
     q.receive(wait, "list_plugin_hosts", &running(false), false)
         .unwrap();
     let (show, cmd) = take(&mut q, &doc);
@@ -152,14 +163,10 @@ fn start_once_then_open_the_exact_ready_generation_and_never_reopen_on_close() {
     .unwrap();
     let (watch, cmd) = take(&mut q, &doc);
     assert_eq!(cmd, json!({"op":"list_plugin_devices"}));
-    q.receive(
-        watch,
-        "list_plugin_devices",
-        &json!({"ok":true,"result":{"revision":42,"project_id":"project",
-        "editors":{"fx":{"generation":9,"editor_open":false,"pending":false}}}}),
-        false,
-    )
-    .unwrap();
+    assert!(matches!(
+        q.receive(watch, "list_plugin_devices", &editors(false, false), false),
+        Ok(Progress::Done)
+    ));
     assert!(q.jobs.is_empty());
 }
 
@@ -262,11 +269,119 @@ fn double_click_is_consumed_once_and_focuses_an_existing_editor_with_auto_start_
     let (ticket, _) = take(q, &doc);
     q.receive(ticket, "list_plugin_hosts", &running(true), false)
         .unwrap();
-    let (_, cmd) = take(q, &doc);
+    let (focus, cmd) = take(q, &doc);
     assert_eq!(
         cmd,
         json!({"op":"control_plugin_editor","revision":42,"generation":9,"instance":"fx","action":"focus"})
     );
+    assert!(matches!(
+        q.receive(focus, "control_plugin_editor", &editor_ack(false), false),
+        Ok(Progress::Open { instance, generation: 9, native: true }) if instance == "fx"
+    ));
+    assert!(q.jobs.is_empty());
+}
+
+#[test]
+fn wrapper_opens_parameters_once_without_requesting_an_unsupported_editor() {
+    let mut reply = running(false);
+    reply["result"]["hosts"][0]["instances"][1]["editor_supported"] = false.into();
+    for added in [true, false] {
+        let (mut q, doc) = placed(&Desktop::default());
+        if !added {
+            q.clear();
+            q.enqueue(&doc, 42, device(&doc, "fx").unwrap().clone(), true);
+        }
+        let (ticket, _) = take(&mut q, &doc);
+        assert!(matches!(
+            q.receive(ticket, "list_plugin_hosts", &reply, false),
+            Ok(Progress::Open { instance, generation: 9, native: false }) if instance == "fx"
+        ));
+        assert!(q.jobs.is_empty());
+        assert!(matches!(
+            q.receive(ticket, "list_plugin_hosts", &reply, false),
+            Ok(Progress::Ignored)
+        ));
+    }
+}
+
+#[test]
+fn wrapper_waits_for_the_open_editor_and_coalesces_repeated_gestures() {
+    for pending in [true, false] {
+        let (mut q, doc) = placed(&Desktop::default());
+        let (inspect, _) = take(&mut q, &doc);
+        q.receive(inspect, "list_plugin_hosts", &running(false), false)
+            .unwrap();
+        let (show, request) = take(&mut q, &doc);
+        assert_eq!(request["action"], "open");
+        assert!(matches!(
+            q.receive(show, "control_plugin_editor", &editor_ack(pending), false),
+            Ok(Progress::Next(Step::Opening { generation: 9 }))
+        ));
+        let (poll, _) = take(&mut q, &doc);
+        q.enqueue(&doc, 42, device(&doc, "fx").unwrap().clone(), true);
+        assert!(matches!(
+            q.receive(poll, "list_plugin_devices", &editors(false, true), false),
+            Ok(Progress::Next(Step::Opening { generation: 9 }))
+        ));
+        let (confirmed, request) = take(&mut q, &doc);
+        assert_eq!(request["op"], "list_plugin_devices");
+        assert!(matches!(
+            q.receive(confirmed, "list_plugin_devices", &editors(true, false), false),
+            Ok(Progress::Open { instance, generation: 9, native: true }) if instance == "fx"
+        ));
+        assert!(q.jobs.is_empty());
+        assert!(matches!(
+            q.receive(
+                confirmed,
+                "list_plugin_devices",
+                &editors(true, false),
+                false
+            ),
+            Ok(Progress::Ignored)
+        ));
+    }
+}
+
+#[test]
+fn wrapper_ignores_stale_declined_or_cancelled_editor_replies() {
+    for case in [
+        "project",
+        "revision",
+        "generation",
+        "denied",
+        "error",
+        "close",
+    ] {
+        let (mut q, doc) = placed(&Desktop::default());
+        let (ticket, _) = take(&mut q, &doc);
+        q.receive(ticket, "list_plugin_hosts", &running(false), false)
+            .unwrap();
+        let (ticket, _) = take(&mut q, &doc);
+        q.receive(ticket, "control_plugin_editor", &editor_ack(true), false)
+            .unwrap();
+        let (ticket, _) = take(&mut q, &doc);
+        let mut reply = editors(true, false);
+        match case {
+            "project" => reply["result"]["project_id"] = json!("other"),
+            "revision" => reply["result"]["revision"] = json!(43),
+            "generation" => reply["result"]["editors"]["fx"]["generation"] = json!(10),
+            "denied" => reply["ok"] = false.into(),
+            "error" => {
+                reply["result"]["editors"]["fx"]["error"] = json!("Editor request declined.")
+            }
+            _ => {
+                let close = json!({"op":"control_plugin_editor","action":"close","instance":"fx","generation":9});
+                assert!(q.track(&close, &Desktop::default()).is_none());
+            }
+        }
+        let response = q.receive(ticket, "list_plugin_devices", &reply, false);
+        match case {
+            "denied" | "error" => assert!(response.unwrap_err().contains(EDITOR_FAILED)),
+            "close" => assert!(matches!(response, Ok(Progress::Ignored))),
+            _ => assert!(matches!(response, Ok(Progress::Done))),
+        }
+        assert!(q.jobs.is_empty());
+    }
 }
 
 #[test]
@@ -283,10 +398,10 @@ fn wait_for_an_existing_start_and_ignore_late_replies_after_manual_close() {
     let close = json!({"op":"control_plugin_editor","action":"close","revision":42,"instance":"fx","generation":9});
     assert!(q.track(&close, &desktop).is_none());
     assert!(q.next(&doc, Instant::now()).is_none());
-    assert!(
-        !q.receive(poll, "list_plugin_hosts", &running(false), false)
-            .unwrap()
-    );
+    assert!(matches!(
+        q.receive(poll, "list_plugin_hosts", &running(false), false),
+        Ok(Progress::Ignored)
+    ));
 }
 
 #[test]
@@ -304,8 +419,10 @@ fn project_change_before_edit_reply_and_a_mismatched_ready_host_cancel_the_inten
     let (ticket, _) = take(&mut q, &doc);
     let mut reply = running(false);
     reply["result"]["hosts"][0]["instances"][1]["fingerprint"] = json!("b".repeat(64));
-    q.receive(ticket, "list_plugin_hosts", &reply, false)
-        .unwrap();
+    assert!(matches!(
+        q.receive(ticket, "list_plugin_hosts", &reply, false),
+        Ok(Progress::Done)
+    ));
     assert!(q.jobs.is_empty());
 }
 
@@ -342,28 +459,22 @@ fn stale_host_replies_cannot_open_after_deletion_undo_switch_or_disconnect() {
             _ => q.clear(),
         }
         q.snapshot(&doc);
-        assert!(
-            !q.receive(poll, "list_plugin_hosts", &running(false), false)
-                .unwrap()
-        );
+        assert!(matches!(
+            q.receive(poll, "list_plugin_hosts", &running(false), false),
+            Ok(Progress::Ignored)
+        ));
         assert!(q.jobs.is_empty());
     }
 }
 
 #[test]
-fn missing_bridge_unsupported_view_and_failed_group_stop_with_guidance() {
+fn missing_bridge_and_failed_group_stop_with_guidance() {
     let mut bridge = hosts(false);
     bridge["result"]["formats"]["vst3"] = json!(false);
     bridge["result"]["format_diagnostics"] = json!({"vst3":"Bridge missing"});
-    let mut no_view = running(false);
-    no_view["result"]["hosts"][0]["instances"][1]["editor_supported"] = json!(false);
     let mut failed = hosts(false);
     failed["result"]["failed"] = json!([{"instances":["fx"],"generation":7,"restartable":true}]);
-    for (reply, reason) in [
-        (bridge, "Bridge missing"),
-        (no_view, NO_EDITOR),
-        (failed, FAILED),
-    ] {
+    for (reply, reason) in [(bridge, "Bridge missing"), (failed, FAILED)] {
         let (mut q, doc) = placed(&Desktop::default());
         let (ticket, _) = take(&mut q, &doc);
         assert!(
@@ -382,8 +493,10 @@ fn old_preferences_default_on_and_explicit_opt_outs_and_empty_bindings_survive()
     desktop.auto_open_plugin_editors = false;
     let (mut q, doc) = placed(&desktop);
     let (ticket, _) = take(&mut q, &doc);
-    q.receive(ticket, "list_plugin_hosts", &running(false), false)
-        .unwrap();
+    assert!(matches!(
+        q.receive(ticket, "list_plugin_hosts", &running(false), false),
+        Ok(Progress::Done)
+    ));
     assert!(q.jobs.is_empty());
     desktop.auto_start_plugins = false;
     let saved = Desktop::load(json!(desktop)).unwrap();
@@ -436,7 +549,7 @@ fn check_cold_catalog(format: PluginFormat, cid: &str, other: &str) {
             {"format":format.key(),"fingerprint":hash.repeat(64),"classes":[{"cid":class}]}]}});
         let result = q.receive(ticket, "list_plugins", &page, false);
         if matches {
-            assert!(result.unwrap());
+            assert!(matches!(result, Ok(Progress::Next(Step::Start))));
             let (_, cmd) = take(&mut q, &doc);
             assert_eq!(cmd["instance"], "fx");
             assert_eq!(cmd["isolated"], true);
@@ -468,10 +581,10 @@ fn adjacent_placements_keep_prior_jobs_only_with_matching_identity() {
     slots.push(second);
     q.snapshot(&next);
     assert_eq!(q.jobs.len(), 2);
-    assert!(
-        !q.receive(inspect, "list_plugin_hosts", &running(false), false)
-            .unwrap()
-    );
+    assert!(matches!(
+        q.receive(inspect, "list_plugin_hosts", &running(false), false),
+        Ok(Progress::Ignored)
+    ));
     let (ticket, cmd) = take(&mut q, &next);
     assert_eq!(cmd["op"], "list_plugin_hosts");
     let mut list = running(false);
@@ -507,6 +620,105 @@ fn worker_failures_are_reported_once_per_generation_without_the_inspector() {
     reply["result"]["failed"][0]["generation"] = json!(5);
     assert_eq!(q.new_failures(&doc, &reply).as_deref(), Some("fx"));
     assert!(q.jobs.is_empty());
+}
+
+#[test]
+fn wrapper_monitor_updates_only_the_current_snapshot_and_never_launches() {
+    let mut studio = Studio {
+        doc: Some(Box::new(document(42, "fx"))),
+        ..Default::default()
+    };
+    let ticket = studio
+        .plugin_launches
+        .monitor_request(studio.doc.as_deref().unwrap(), Instant::now())
+        .unwrap();
+    studio.plugin_launch_reply(ticket + 1, "list_plugin_hosts", &running(false));
+    assert!(!studio.settings.plugins.wrapper_hosts_known(42));
+    studio.plugin_launch_reply(ticket, "list_plugin_hosts", &running(true));
+    let (group, row) = studio.settings.plugins.wrapper_host(42, "fx").unwrap();
+    assert_eq!(group["generation"], 9);
+    assert_eq!(row["editor_open"], true);
+    assert!(studio.plugin_launches.jobs.is_empty());
+    studio.plugin_launch_reply(ticket, "list_plugin_hosts", &hosts(false));
+    assert!(studio.settings.plugins.wrapper_host(42, "fx").is_some());
+
+    let ticket = studio
+        .plugin_launches
+        .monitor_request(
+            studio.doc.as_deref().unwrap(),
+            Instant::now() + Duration::from_secs(4),
+        )
+        .unwrap();
+    studio.doc.as_mut().unwrap().revision = 43;
+    studio.plugin_launch_reply(ticket, "list_plugin_hosts", &hosts(false));
+    assert!(!studio.settings.plugins.wrapper_hosts_known(43));
+    assert!(studio.settings.plugins.wrapper_host(42, "fx").is_some());
+    assert!(studio.plugin_launches.jobs.is_empty());
+}
+
+#[test]
+fn wrapper_host_cache_tracks_launch_inspector_failure_and_removal_without_a_device_page() {
+    let (launches, doc) = placed(&Desktop::default());
+    let mut studio = Studio {
+        doc: Some(Box::new(doc)),
+        plugin_launches: launches,
+        ..Default::default()
+    };
+    let (ticket, _) = take(&mut studio.plugin_launches, studio.doc.as_deref().unwrap());
+    studio.plugin_launch_reply(ticket, "list_plugin_hosts", &running(false));
+    let manager = &mut studio.settings.plugins;
+    let (group, row) = manager.wrapper_host(42, "fx").unwrap();
+    assert_eq!(row["instance"], "fx");
+    assert_eq!(row["editor_open"], false);
+    assert!(std::ptr::eq(
+        group,
+        manager.wrapper_host(42, "other").unwrap().0
+    ));
+    assert!(manager.wrapper_host(43, "fx").is_none());
+    let mut stale = editors(true, false);
+    stale["result"]["editors"]["fx"]["generation"] = json!(10);
+    manager.receive("list_plugin_devices", &stale);
+    assert_eq!(
+        manager.wrapper_host(42, "fx").unwrap().1["editor_open"],
+        false
+    );
+    manager.receive("list_plugin_devices", &editors(true, false));
+    assert_eq!(
+        manager.wrapper_host(42, "fx").unwrap().1["editor_open"],
+        true
+    );
+    manager.receive("list_plugin_hosts", &running(true));
+    assert_eq!(
+        manager.wrapper_host(42, "fx").unwrap().1["editor_open"],
+        true
+    );
+    let mut invalid = hosts(false);
+    invalid["ok"] = false.into();
+    manager.receive("list_plugin_hosts", &invalid);
+    manager.receive(
+        "list_plugin_hosts",
+        &json!({"ok":true,"result":{"revision":42}}),
+    );
+    assert!(manager.wrapper_host(42, "fx").is_some());
+    let mut failed = hosts(false);
+    failed["result"]["failed"] = json!([{"instances":["fx"],"generation":9,"restartable":true}]);
+    manager.receive("list_plugin_hosts", &failed);
+    assert!(manager.wrapper_host(42, "fx").is_none());
+    assert_eq!(
+        manager.wrapper_failed(42, "fx").unwrap()["restartable"],
+        true
+    );
+    assert_eq!(manager.wrapper_failed_generation(42, "fx"), Some(9));
+    assert!(manager.wrapper_failed(42, "other").is_none());
+    assert!(manager.wrapper_failed(43, "fx").is_none());
+    let mut removed = hosts(false);
+    removed["result"]["revision"] = json!(43);
+    manager.receive("control_plugin_host", &removed);
+    manager.receive("list_plugin_hosts", &running(true));
+    assert!(manager.wrapper_hosts_known(43));
+    assert!(manager.wrapper_host(43, "fx").is_none());
+    assert!(manager.wrapper_failed(43, "fx").is_none());
+    assert!(!manager.wrapper_hosts_known(42));
 }
 
 #[test]
@@ -557,10 +769,10 @@ fn two_local_adds_each_start_and_open_once_across_a_revision_change() {
     slot.device.as_mut().unwrap().instance_id = "second".into();
     slots.push(slot);
     q.snapshot(&both);
-    assert!(
-        !q.receive(stale, "list_plugin_hosts", &running(false), false)
-            .unwrap()
-    );
+    assert!(matches!(
+        q.receive(stale, "list_plugin_hosts", &running(false), false),
+        Ok(Progress::Ignored)
+    ));
     let mut ready = running(false);
     ready["result"]["revision"] = json!(43);
     for (instance, generation) in [("fx", 9), ("second", 10)] {
@@ -589,6 +801,15 @@ fn two_local_adds_each_start_and_open_once_across_a_revision_change() {
         let opened = json!({"ok":true,"result":{"instance":instance,"generation":generation,"revision":43,"pending":false}});
         q.receive(open, "control_plugin_editor", &opened, false)
             .unwrap();
+        let (watch, cmd) = take(&mut q, &both);
+        assert_eq!(cmd["op"], "list_plugin_devices");
+        let status = json!({"ok":true,"result":{"revision":43,"project_id":"project",
+            "editors":{(instance):{"generation":generation,"editor_open":true,"pending":false}}}});
+        assert!(matches!(
+            q.receive(watch, "list_plugin_devices", &status, false),
+            Ok(Progress::Open { instance: id, generation: actual, native: true })
+                if id == instance && actual == generation
+        ));
     }
     assert!(q.jobs.is_empty());
 }

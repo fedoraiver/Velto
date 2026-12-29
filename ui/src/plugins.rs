@@ -25,6 +25,7 @@ pub struct Manager {
     folders: folders::Folders,
     pub(crate) saving_paths: bool,
     devices: devices::Devices,
+    wrapper_hosts: hosts::WrapperHosts,
     pub(crate) parameters: parameters::Editor,
     query: String,
     problems: bool,
@@ -57,6 +58,7 @@ impl Manager {
 
     pub fn receive(&mut self, op: &str, reply: &Value) {
         if matches!(op, "list_plugin_hosts" | "control_plugin_host") {
+            self.observe_wrapper_hosts(reply);
             self.host_status(op, reply);
             return;
         }
@@ -68,6 +70,7 @@ impl Manager {
             self.parameters = Default::default();
         }
         if op == "list_plugin_devices" {
+            self.observe_wrapper_editors(reply);
             self.devices.receive(reply);
             return;
         }
