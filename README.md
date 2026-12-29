@@ -19,9 +19,9 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
 .\tools\Start-Velto.ps1 -Project "$demo\Sketch.velto" -Settings "$demo\settings.json"
 ```
 
-The launcher builds missing executables, starts the engine and GUI, and prints the open project's path. Open that copy in a text editor, change `tempo 108` to `tempo 120`, and save. The BPM at the top of the GUI updates automatically. Omitting `-Project` opens the original example.
+The launcher runs an incremental Cargo build, verifies that the engine, GUI and CLI match, and opens the project. The title bar shows the Git commit and UTC build time. Open that copy in a text editor, change `tempo 108` to `tempo 120`, and save. The BPM at the top of the GUI updates automatically. Omitting `-Project` opens the original example.
 
-If the default port `47351` is busy, choose a free port. For example, add `-Port 47352` to the launcher command and put `--port 47352` before each CLI operation or the `mcp` subcommand. The engine keeps running after the window closes. Press Ctrl+C in the launch terminal to stop it.
+On Windows x64, rerun the same command to reopen a closed window on a matching session. For an incompatible session or another service on the default port `47351`, choose a free port. For example, add `-Port 47352` to the launcher command and put `--port 47352` before each CLI operation or the `mcp` subcommand. The engine keeps running after the window closes. Press Ctrl+C in the launch terminal to stop it.
 
 In a second terminal, switch to the repository root and move the playhead to bar 2 from the command line.
 

@@ -991,7 +991,17 @@ export interface Session {
   status: Status;
 }
 
+export interface BuildInfo {
+  /** Opaque build identity shared by matching binaries. */
+  id: string;
+  commit: string;
+  /** UTC build time. */
+  built_at: string;
+}
+
 export interface Snapshot extends Session {
+  /** Absent on earlier engines. */
+  build?: BuildInfo;
   media_generation: number;
   midi_ports: {
     enabled: boolean; os_virtual_ports: boolean; create_virtual_port: boolean; error: string | null;

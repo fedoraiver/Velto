@@ -12,7 +12,13 @@ Velto is a digital audio workstation prototype written in Rust. A single UTF-8 `
 
 Install a recent stable Rust toolchain with Cargo and support for the 2024 edition. On Windows, follow the [quick start](../README.md) to launch a copy of the [example project](../examples/Sketch.velto). Edits write directly to the open file.
 
-`.\tools\Start-Velto.ps1` builds missing executables with Cargo. Use `-Project` for an existing `.velto` file, `-Port` for a free port, and `-Settings` for a `.json` settings path. Relative paths resolve from the directory where you run the command. Use `-Vst3Dir` and `-ClapDir` to limit [plug-in discovery](plugin-discovery.md) to the listed folders for each format. Both accept arrays. Supplying either option replaces all default search folders. A factory scan or host launch still needs separate approval. Without `-Project`, the launcher opens the original example. The engine keeps running when you close the GUI. Press Ctrl+C in the launch terminal to stop it.
+`.\tools\Start-Velto.ps1` asks Cargo to build the current workspace on every launch. Cargo reuses unchanged artifacts. The launcher uses the three executable paths Cargo reports and checks their build IDs. A failed build or mismatched ID stops startup. If another process locks an executable, save your work and stop that session from its original terminal, or use separate `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` directories. Keep these settings in the terminal used for verification. The manual commands below assume the default `target/debug` directory.
+
+The main title shows the GUI commit and UTC build time, flags unknown engines and shows both versions on mismatch. Run any executable with `--build-info` alone to print its `id`, `commit` and `built_at` without opening a window or a project. Compare the ID with `result.build.id` from `status`, `get` or `sync`. Git metadata may be unavailable in an unpacked source tree.
+
+On Windows x64, repeat the same launch command to reopen a closed desktop. The running engine checks the executable path, Windows logon, build, current project, settings path, manifest and launch permissions through a private channel. A matching open window stays open. A headless engine, an engine with manual adapter grants, an older build or an unrelated service cannot be reused. If verification fails, check the original terminal before choosing another port. Avoid editing the same file in two sessions.
+
+The launcher accepts these options. Use `-Project` for an existing `.velto` file, `-Port` for a free port, and `-Settings` for a `.json` settings path. Relative paths resolve from the directory where you run the command. Use `-Vst3Dir` and `-ClapDir` to limit [plug-in discovery](plugin-discovery.md) to the listed folders for each format. Both accept arrays. Supplying either option replaces all default search folders. A factory scan or host launch still needs separate approval. Without `-Project`, the launcher opens the original example. The engine keeps running when you close the GUI. Press Ctrl+C in the launch terminal to stop it.
 
 The launcher passes `--desktop` to the engine. This starts the matching GUI beside the engine executable and gives it a private pipe for [native editor shortcuts](plugin-history.md). To use these shortcuts when starting manually, append `--desktop` to the engine command below and skip the separate GUI command. A separately started GUI retains its own shortcuts.
 
@@ -825,7 +831,7 @@ The MCP bridge reads and writes one JSON-RPC message per line. Include a string 
 
 ## Tests
 
-Run the unit and end-to-end tests from the repository root. The end-to-end test requires Python 3.10 or later and uses only the standard library. It launches the engine, CLI, and MCP bridge from `target/debug` with a temporary project, a separate settings file, and a free port.
+Run the unit and end-to-end tests from the repository root. The end-to-end test requires Python 3.10 or later and uses only the standard library. It launches the engine, CLI, and MCP bridge from Cargo’s debug output directory (normally `target/debug`) with a temporary project, a separate settings file, and a free port.
 
 ```powershell
 cargo test --workspace --locked

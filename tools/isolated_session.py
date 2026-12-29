@@ -4,13 +4,33 @@ from functools import cache
 import json
 import os
 from pathlib import Path
+from shutil import which
 import socket
 import subprocess
 import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BIN = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve() / "debug"
+
+
+def debug_directory():
+    """Use the launching workspace's Cargo configuration, even when invoked elsewhere."""
+    configured = os.environ.get("CARGO_TARGET_DIR")
+    if configured:
+        target = ROOT / configured
+    else:
+        if which("cargo") is None:
+            # Allow tests of the standalone Python tools on systems without Rust.
+            return ROOT / "target" / "debug"
+        data = subprocess.check_output(
+            ["cargo", "metadata", "--offline", "--locked", "--no-deps", "--format-version=1"],
+            cwd=ROOT, encoding="utf-8",
+        )
+        target = Path(json.loads(data)["target_directory"])
+    return target.resolve() / os.environ.get("CARGO_BUILD_TARGET", "") / "debug"
+
+
+BIN = debug_directory()
 EXE = ".exe" if os.name == "nt" else ""
 
 

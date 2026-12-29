@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { copyFile, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -15,7 +15,10 @@ import { previewSplit, previewTrim, previewWarp } from "../../examples/javascrip
 import { connect, VeltoError } from "./index.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const engine = resolve(process.env.CARGO_TARGET_DIR ?? join(root, "target"), "debug",
+const target = process.env.CARGO_TARGET_DIR || JSON.parse(execFileSync("cargo", [
+  "metadata", "--no-deps", "--offline", "--locked", "--format-version=1",
+], { cwd: root, encoding: "utf8", windowsHide: true })).target_directory;
+const engine = resolve(root, target, process.env.CARGO_BUILD_TARGET ?? "", "debug",
   process.platform === "win32" ? "velto-engine.exe" : "velto-engine");
 
 async function unusedPort() {

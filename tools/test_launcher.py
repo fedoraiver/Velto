@@ -57,13 +57,19 @@ class LauncherStub
             Console.WriteLine(File.ReadAllText(exe + ".json"));
             return 0;
         }
-        string ready = Path.Combine(fixture, "readiness-receipt");
-        if (name == "velto" && Array.IndexOf(args, "status") >= 0)
+        if (name == "velto-ui" && Array.IndexOf(args, "--editor-bindings") >= 0)
         {
-            Console.WriteLine("{}");
-            File.WriteAllText(ready, "");
+            // A private-pipe desktop stand-in without an actual window or graphics context.
+            string pending = Path.Combine(fixture, "desktop-" + Process.GetCurrentProcess().Id);
+            File.WriteAllText(pending, "");
+            Stopwatch timeout = Stopwatch.StartNew();
+            while (!File.Exists(pending + ".close") && !File.Exists(Path.Combine(fixture, "done"))
+                    && timeout.ElapsedMilliseconds < 30000)
+                Thread.Sleep(25);
+            File.WriteAllText(pending + ".closed", "");
             return 0;
         }
+        string ready = Path.Combine(fixture, "readiness-receipt");
         if (name == "velto-engine" && Array.IndexOf(args, "--desktop") >= 0)
         {
             // Stay alive across the launcher's readiness check.
@@ -112,7 +118,7 @@ def write_json(path, value):
 
 
 @unittest.skipUnless(os.name == "nt", "the launcher requires Windows PowerShell 5.1")
-class LauncherTests(unittest.TestCase):
+class WindowsFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         system = Path(os.environ["SystemRoot"])
@@ -251,6 +257,8 @@ class LauncherTests(unittest.TestCase):
         self.assertFalse([exe for exe, _ in self.calls()
                           if exe != self.cargo and exe.parent != self.selected], self.calls())
 
+
+class LauncherTests(WindowsFixture):
     def test_selects_u10_cursor_build_while_old_default_exes_still_exist(self):
         self.resolve()
         self.cargo_calls(1)
@@ -310,6 +318,16 @@ class LauncherTests(unittest.TestCase):
         self.assert_launcher_refused(r"(?i)build.*fail|cargo.*101")
 
     def test_launcher_passes_arguments_with_spaces_to_selected_engine(self):
+        # Isolate forwarding from port discovery. Only the temporary copy is stubbed.
+        (self.root / "tools" / "Velto-Session.ps1").write_text(r"""
+function Get-VeltoPortState {
+    param($Port)
+    if (!$server) { return [pscustomobject]@{ Kind = 'Free' } }
+    [IO.File]::WriteAllText((Join-Path $env:VELTO_TEST_FIXTURE 'readiness-receipt'), '')
+    [pscustomobject]@{ Kind = 'Velto'; BuildId = $resolvedBuild.Build.id; EngineId = $server.Id }
+}
+function Assert-VeltoPortState { param($State, $Port, $BuildId) }
+""", encoding="ascii")
         args = self.write_launcher_arguments()
         result = self.run_powershell("launch")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -327,8 +345,7 @@ class LauncherTests(unittest.TestCase):
             "--clap-dir", str(self.caller / args["ClapDir"][0]),
             "--actions", str(self.caller / args["Actions"]),
         ]])
-        self.assertIn((self.selected / "velto.exe", ["--port", str(args["Port"]), "status"]),
-                      self.calls())
+        self.assertTrue((self.root / "readiness-receipt").exists())
 
 
 if __name__ == "__main__":

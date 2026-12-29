@@ -3,6 +3,13 @@
 
 use crate::{edit::Edit, model::Project};
 
+/// Compare the resolved project and settings paths without sending them to another process.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn path_key(path: &std::path::Path) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(path.as_os_str().as_encoded_bytes()).into()
+}
+
 pub fn fresh() -> String {
     format!("p_{:032x}", rand::random::<u128>())
 }

@@ -67,7 +67,7 @@ python .\tools\e2e.py --gui
 ```
 
 1. Rust unit tests use `#[test]` and standard assertions. A normal workspace test run shows `live_gui_parity` as ignored because it needs a running private engine.
-2. The Python harness starts the engine, CLI, and MCP bridge from `target/debug` with a temporary project, settings path, and port. It compares CLI and MCP catalogs and errors, checks that stale writes leave the file intact, and verifies edits, undo, redo, and transport state across clients. It also checks that the engine retains the last valid arrangement after a syntax error and clears the diagnostic after an external replacement with valid text. It also exercises file switching, routing, quantization, MIDI round trips and offline WAV export.
+2. The Python harness starts the engine, CLI, and MCP bridge from Cargo’s debug output directory (normally `target/debug`) with a temporary project, settings path, and port. It compares CLI and MCP catalogs and errors, checks that stale writes leave the file intact, and verifies edits, undo, redo, and transport state across clients. It also checks that the engine retains the last valid arrangement after a syntax error and clears the diagnostic after an external replacement with valid text. It also exercises file switching, routing, quantization, MIDI round trips and offline WAV export.
 3. With `--gui` it sets `VELTO_TEST_PORT` and invokes the ignored test. For every tool the test compares the GUI worker's reply to a direct WebSocket `bad_request` response for an extra argument. It renders egui in memory, switches to Chinese, and seeks to beat 1.5 from Actions. The harness reads both changes back through MCP.
 
 ## Check the documentation

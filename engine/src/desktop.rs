@@ -1,6 +1,6 @@
 //! Windows launcher channel. No WebSocket client can send a Reopen call.
 //! Both named pipe endpoints must be the same executable in the same logon.
-use crate::{Call, model::keyboard::editor, session::Session};
+use crate::{Call, identity::path_key, model::keyboard::editor, session::Session};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -36,10 +36,6 @@ use windows_sys::Win32::{
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 type Reply = Result<bool, String>;
-
-pub(crate) fn path_key(path: &Path) -> [u8; 32] {
-    Sha256::digest(path.as_os_str().as_encoded_bytes()).into()
-}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

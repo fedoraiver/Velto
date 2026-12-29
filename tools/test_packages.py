@@ -16,12 +16,11 @@ import unittest
 from unittest.mock import patch
 
 import packages
+from isolated_session import BIN, EXE
 
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools" / "packages.py"
-BIN = ROOT / "target" / "debug"
-EXE = ".exe" if os.name == "nt" else ""
 CLI = BIN / ("velto" + EXE)
 ENGINE = BIN / ("velto-engine" + EXE)
 GRANTS = ("--allow", "selection.read", "--allow", "project.write", "--allow-mcp")

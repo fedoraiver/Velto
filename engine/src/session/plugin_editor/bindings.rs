@@ -50,7 +50,7 @@ impl Session {
         manifest: Option<&str>,
     ) -> Result<bool, String> {
         // Check the live document here, in the same queue as Open and New.
-        if crate::desktop::path_key(&self.path) != *project {
+        if crate::identity::path_key(&self.path) != *project {
             return Err("The running engine has a different project open.".into());
         }
         if !self.desktop_manifest_matches(manifest) {
