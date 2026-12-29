@@ -1,24 +1,34 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { decodeReply, nonempty, validPort, VeltoError } from "./wire.mjs";
 
-export class VeltoError extends Error {
-  constructor(code, message, revision) {
-    super(message);
-    this.name = "VeltoError";
-    this.code = code;
-    this.revision = revision;
-  }
-}
+export { VeltoError };
+export { createManager } from "./manager.mjs";
 
-/** Open one connection to a local engine. Always close it in a finally block. */
-export async function connect({ port = 47351, timeoutMs = 8000 } = {}) {
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+// The engine checks the current grant, track scope and nested edits on each request.
+const participantOperations = new Set([
+  "describe", "status", "get", "get_context", "list_capabilities", "query", "get_parameter",
+  "convert_time", "select", "list_participants", "follow_selection", "realtime_status",
+  "set_parameter", "preview_transaction", "transaction", "merge_transaction",
+  "propose_transaction", "list_proposals", "list_changes", "undo_change",
+]);
+
+/** Pass { ...session, actor } to bind a new reader before exposing the socket. */
+export async function connect(options = {}) {
+  const { session_id, actor, project, timeoutMs = 8000 } = options;
+  const managed = "session_id" in options || "actor" in options || "project" in options;
+  const { port = managed ? undefined : 47351 } = options;
+  if (!validPort(port)) {
     throw new RangeError("Expected a port from 1 to 65535");
   }
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647) {
     throw new RangeError("Expected a positive 32-bit timeout in milliseconds");
   }
+  if (managed && (!nonempty(session_id) || !nonempty(actor) || /\p{Cc}/u.test(actor.trim())
+      || (project !== undefined && !nonempty(project)))) {
+    throw new TypeError("Expected a session ID, actor display name and optional project path");
+  }
   const socket = new WebSocket(`ws://127.0.0.1:${port}/v1`);
-  return Client.open(socket, timeoutMs);
+  return Client.open(socket, timeoutMs, managed ? { session_id, actor: actor.trim(), project } : undefined);
 }
 
 class Client {
@@ -26,9 +36,10 @@ class Client {
   #timeoutMs;
   #pending;
   #failure;
+  #binding;
   #tail = Promise.resolve();
 
-  static async open(socket, timeoutMs) {
+  static async open(socket, timeoutMs, binding) {
     const client = new Client();
     client.#socket = socket;
     client.#timeoutMs = timeoutMs;
@@ -37,7 +48,28 @@ class Client {
     socket.onerror = () => client.#stop("transport", `WebSocket error at ${socket.url}`);
     socket.onclose = () => client.#stop("transport", "Engine disconnected");
     await client.#exchange();
+    if (binding) {
+      const { session_id, actor, project } = binding;
+      try {
+        const row = await client.#request("bind_session", { session_id, actor });
+        if (row?.session_id !== session_id || row.actor !== actor || !nonempty(row.actor_id)
+            || !nonempty(row.project) || (project !== undefined && row.project !== project)
+            || row.role !== "read" || !Array.isArray(row.tracks) || row.tracks.length !== 0
+            || row.following !== false) {
+          throw new VeltoError("session_mismatch", "Unexpected session, project or participant");
+        }
+        Object.freeze(row.tracks);
+        client.#binding = Object.freeze(row);
+      } catch (error) {
+        client.close();
+        throw error;
+      }
+    }
     return client;
+  }
+
+  get binding() {
+    return this.#binding;
   }
 
   #stop(code, message) {
@@ -55,16 +87,18 @@ class Client {
     if (!this.#pending) return this.#stop("protocol", "Unexpected engine message");
     let reply;
     try {
-      reply = JSON.parse(data);
-    } catch {
-      return this.#stop("protocol", "Expected a JSON text reply");
+      reply = decodeReply(data);
+    } catch (error) {
+      return this.#stop("protocol", error.message);
     }
-    if (reply?.ok === true && Object.hasOwn(reply, "result")) {
+    if (this.#binding && (reply.code === "session_mismatch"
+        || (reply.result?.session_id !== undefined && reply.result.session_id !== this.#binding.session_id))) {
+      return this.#stop("session_mismatch", "The engine no longer matches this session");
+    }
+    if (reply.ok) {
       this.#pending.resolve(reply.result);
-    } else if (reply?.ok === false && typeof reply.code === "string" && typeof reply.error === "string") {
-      this.#pending.reject(new VeltoError(reply.code, reply.error, reply.revision));
     } else {
-      this.#stop("protocol", "Invalid engine reply");
+      this.#pending.reject(new VeltoError(reply.code, reply.error, reply.revision));
     }
   }
 
@@ -91,6 +125,9 @@ class Client {
     if (!args || typeof args !== "object" || Array.isArray(args) || "op" in args || "toJSON" in args) {
       throw new TypeError("Expected an options object without op or toJSON");
     }
+    if (this.#binding && (!participantOperations.has(op) || "session_id" in args)) {
+      throw new VeltoError("forbidden", "Unavailable on a bound participant connection");
+    }
     // Capture the arguments now. Replies have no request IDs, so send one at a time.
     const body = JSON.stringify({ op, ...args }, (key, value) => {
       // JSON would silently turn NaN and infinities into null, dropping optional guards.
@@ -111,6 +148,30 @@ class Client {
 
   describe() {
     return this.#request("describe");
+  }
+
+  status() {
+    return this.#request("status");
+  }
+
+  listParticipants() {
+    return this.#request("list_participants");
+  }
+
+  followSelection(follow) {
+    return this.#request("follow_selection", { follow });
+  }
+
+  select(track, clip) {
+    return this.#request("select", { track, clip });
+  }
+
+  realtimeStatus() {
+    return this.#request("realtime_status");
+  }
+
+  setRealtimeMode(mode) {
+    return this.#request("set_realtime_mode", { mode });
   }
 
   listPlugins() {
@@ -226,6 +287,18 @@ class Client {
     return this.#request("collect_project", { ...options, revision });
   }
 
+  packProject(revision, options) {
+    return this.#request("pack_project", { ...options, revision });
+  }
+
+  savePackage(revision) {
+    return this.#request("save_package", { revision });
+  }
+
+  relinkMediaLink(revision, path, source) {
+    return this.#request("relink_media_link", { revision, path, source });
+  }
+
   editMedia(revision, options) {
     return this.#request("edit_media", { ...options, revision });
   }
@@ -292,6 +365,26 @@ class Client {
 
   transaction(revision, edits) {
     return this.#request("transaction", { revision, edits });
+  }
+
+  mergeTransaction(revision, edits, { preview, base }) {
+    return this.#request("merge_transaction", { revision, edits, preview, base });
+  }
+
+  proposeTransaction(revision, edits, title) {
+    return this.#request("propose_transaction", { revision, edits, title });
+  }
+
+  listProposals() {
+    return this.#request("list_proposals");
+  }
+
+  listChanges() {
+    return this.#request("list_changes");
+  }
+
+  undoChange(revision, { transaction_id, actor } = {}) {
+    return this.#request("undo_change", { revision, transaction_id, actor });
   }
 
   undo(revision) {

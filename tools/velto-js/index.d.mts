@@ -8,11 +8,22 @@ export class VeltoError extends Error {
   readonly revision?: number;
 }
 
+export type MediaMode = "copy" | "symlink";
+
 export interface CollectionOptions {
-  /** New folder, absolute or relative to the current project. */
+  /** New folder or .veltopack file, absolute or relative to the current project. */
   path: string;
+  /** Defaults to copy. Repeat the same mode when confirming the preview. */
+  media_mode?: MediaMode;
   /** Omit to preview. Supply the returned ID to publish that exact plan. */
   preview_id?: string;
+}
+
+export interface CollectionFile {
+  source: string;
+  path: string;
+  bytes: number;
+  fingerprint: string;
 }
 
 export type CollectionResult = {
@@ -20,8 +31,9 @@ export type CollectionResult = {
   path: string;
   project: string;
   preview_id: string;
+  media_mode: MediaMode;
   media_bytes: number;
-  files: { source: string; path: string; bytes: number; fingerprint: string }[];
+  files: CollectionFile[];
 } & ({ created: false } | { created: true; project_id: string });
 
 export interface ConsolidateOptions {
@@ -1005,9 +1017,86 @@ export interface BuildInfo {
   built_at: string;
 }
 
+export interface ManagedSession {
+  session_id: string;
+  project: string;
+  port: number;
+  pid: number;
+  build: BuildInfo;
+  desktop: boolean;
+  idle?: boolean;
+  participants?: number;
+  active?: boolean;
+}
+
+export interface SessionManager {
+  listSessions(): Promise<{ sessions: ManagedSession[] }>;
+  /** All paths must be absolute. Omitting media_dirs grants no media directories. */
+  openSession(options: {
+    project: string; desktop: boolean; create?: boolean; settings?: string; media_dirs?: readonly string[];
+  }): Promise<ManagedSession>;
+  showSession(sessionId: string): Promise<ManagedSession>;
+  closeSession(sessionId: string): Promise<{ session_id: string; closing: true }>;
+}
+
+/** Supply the absolute path of the trusted installation's velto-engine.exe. */
+export function createManager(options: { enginePath: string }): SessionManager;
+
+export interface Participant {
+  actor_id: string;
+  /** Display name only. */
+  actor: string;
+  session_id: string;
+  project: string;
+  role: "read" | "propose" | "write";
+  tracks: readonly string[];
+  following: boolean;
+}
+
+/** Initial grant only. Read listParticipants() for later changes. */
+export type SessionBinding = Readonly<Participant & { role: "read"; tracks: readonly []; following: false }>;
+
+export interface Proposal {
+  proposal_id: string;
+  revision: number;
+  project_id: string;
+  actor: string;
+  title: string;
+  count: number;
+  edits: Edit[];
+  preview: true;
+  changed: true;
+  diff: string;
+  stale: boolean;
+}
+
+export interface TransactionChange {
+  transaction_id: string;
+  actor: string;
+  revision: number;
+  parameters: string[];
+  dependencies: string[];
+  blocked_by: string[];
+  can_undo: boolean;
+}
+
+export type RealtimeMode = "foreground" | "background" | "realtime" | "sleeping";
+export interface RealtimeStatus {
+  mode: RealtimeMode;
+  owns_devices: boolean;
+  active: boolean;
+  recording: boolean;
+  can_sleep: boolean;
+  sleep_blocked_by: string | null;
+}
+
 export interface Snapshot extends Session {
   /** Absent on earlier engines. */
   build?: BuildInfo;
+  session_id?: string | null;
+  package?: {
+    path: string; media_mode: MediaMode; dirty: boolean; error?: string | null; links?: Json;
+  } | null;
   media_generation: number;
   midi_ports: {
     enabled: boolean; os_virtual_ports: boolean; create_virtual_port: boolean; error: string | null;
@@ -1149,9 +1238,16 @@ export type KeymapChange =
   | { action: "reset"; binding?: string; scope?: KeymapScope };
 
 export interface VeltoClient {
+  readonly binding?: SessionBinding;
   close(): void;
   get(): Promise<Snapshot>;
   describe(): Promise<{ version: number; tools: Tool[]; extensions: Tool[] }>;
+  status(): Promise<Session & { build: BuildInfo; engine_pid: number }>;
+  listParticipants(): Promise<{ session_id: string; participants: Participant[] }>;
+  followSelection(follow: boolean): Promise<{ follow: boolean }>;
+  select(track: string, clip?: string): Promise<Session>;
+  realtimeStatus(): Promise<RealtimeStatus>;
+  setRealtimeMode(mode: RealtimeMode): Promise<RealtimeStatus>;
   listCapabilities(): Promise<Capabilities>;
   getKeymaps(options?: KeymapQuery): Promise<Keymaps>;
   setKeymap(settingsVersion: string, change: KeymapChange): Promise<{ settings_version: string; active: string; active_mouse: string }>;
@@ -1197,6 +1293,11 @@ export interface VeltoClient {
   /** Load with the exact project path and optional lowercase SHA-256, or unload by ID. */
   prepareMedia(revision: number, options: MediaPreparation): Promise<MediaPreparationResult>;
   collectProject(revision: number, options: CollectionOptions): Promise<CollectionResult>;
+  packProject(revision: number, options: CollectionOptions): Promise<CollectionResult>;
+  savePackage(revision: number): Promise<Fields>;
+  relinkMediaLink(revision: number, path: string, source: string): Promise<{
+    revision: number; file: CollectionFile;
+  }>;
   editMedia(revision: number, options: MediaEdit): Promise<Session>;
   consolidate(revision: number, options: ConsolidateOptions): Promise<Session & { jobs: [number] }>;
   freezeTrack(revision: number, options: {
@@ -1244,6 +1345,18 @@ export interface VeltoClient {
   editPluginDevice(revision: number, edit: PluginDeviceChange): Promise<Commit & { instance_id: string }>;
   previewTransaction(revision: number, edits: readonly Edit[]): Promise<Preview>;
   transaction(revision: number, edits: readonly Edit[]): Promise<Commit>;
+  mergeTransaction(revision: number, edits: readonly Edit[], options: {
+    preview: true; base?: never;
+  }): Promise<Preview & { base: string }>;
+  mergeTransaction(revision: number, edits: readonly Edit[], options: {
+    preview?: false; base: string;
+  }): Promise<Commit>;
+  proposeTransaction(revision: number, edits: readonly Edit[], title: string): Promise<Proposal>;
+  listProposals(): Promise<{ revision: number; proposals: Proposal[] }>;
+  listChanges(): Promise<{ revision: number; changes: TransactionChange[] }>;
+  undoChange(revision: number, options?: { transaction_id?: string; actor?: string }): Promise<Session & {
+    undone: string;
+  }>;
   undo(revision: number): Promise<Session>;
   redo(revision: number): Promise<Session>;
 
@@ -1256,5 +1369,18 @@ export interface VeltoClient {
   unsubscribeEvents(subscription: number): Promise<{ released: number }>;
 }
 
+export type ParticipantClient = Pick<VeltoClient,
+  "close" | "get" | "describe" | "status" | "listCapabilities" | "getContext" | "query" |
+  "getParameter" | "convertTime" | "select" | "listParticipants" | "followSelection" |
+  "realtimeStatus" | "setParameter" | "previewTransaction" | "transaction" | "mergeTransaction" |
+  "proposeTransaction" | "listProposals" | "listChanges" | "undoChange"
+> & { readonly binding: SessionBinding };
+
+/** Use connect({ ...session, actor }) for a fresh participant on a dedicated socket. */
+export function connect(options: {
+  port: number; session_id: string; actor: string; project?: string; timeoutMs?: number;
+}): Promise<ParticipantClient>;
 /** Connect to IPv4 loopback. The timeout applies to opening and to each in-flight request. */
-export function connect(options?: { port?: number; timeoutMs?: number }): Promise<VeltoClient>;
+export function connect(options?: {
+  port?: number; timeoutMs?: number; session_id?: never; actor?: never; project?: never;
+}): Promise<VeltoClient>;

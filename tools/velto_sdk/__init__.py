@@ -167,6 +167,21 @@ class Actions:
             arguments["clip"] = clip
         self.invoke("velto.select", **arguments)
 
+    def collect_project(self, path, *, media_mode=None, preview_id=None):
+        """Queue collection alone. Confirm a reviewed preview in a separate run.
+
+        The engine supplies the invocation revision and checks all file grants.
+        Omit media_mode for copy, or repeat the same mode on both calls.
+        """
+        arguments = {"path": path}
+        if media_mode is not None:
+            if media_mode not in ("copy", "symlink"):
+                raise ValueError("Use copy or symlink for media_mode.")
+            arguments["media_mode"] = media_mode
+        if preview_id is not None:
+            arguments["preview_id"] = preview_id
+        self.invoke("velto.collect_project", **arguments)
+
 
 class Keyboard(Snapshot):
     """Window state is read-only. Changes are validated together after run()."""

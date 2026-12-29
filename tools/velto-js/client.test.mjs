@@ -1,17 +1,19 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
 import test from "node:test";
-import { connect } from "./index.mjs";
+import { connect, createManager } from "./index.mjs";
 import { previewSplit, previewTrim, previewWarp } from "../../examples/javascript/media.mjs";
 
 // Control reply timing without opening a port or contacting an existing session.
-async function socketFixture(t, options) {
+function mockSockets(t) {
   const original = globalThis.WebSocket;
   t.after(() => { globalThis.WebSocket = original; });
-  let socket;
+  const sockets = [];
   globalThis.WebSocket = class {
     sent = [];
     constructor(url) {
-      socket = this;
+      sockets.push(this);
       this.url = url;
       queueMicrotask(() => this.onopen());
     }
@@ -19,9 +21,244 @@ async function socketFixture(t, options) {
     close() { this.closed = true; }
     reply(data) { this.onmessage({ data }); }
   };
-  const client = await connect(options);
-  return { client, socket };
+  return sockets;
 }
+
+async function socketFixture(t, options) {
+  const sockets = mockSockets(t);
+  const client = await connect(options);
+  return { client, socket: sockets[0] };
+}
+
+const endpoint = {
+  session_id: "s1", project: "D:\\Projects\\One.velto", port: 51500, pid: 42,
+  build: { id: "build", commit: "commit", built_at: "time" }, desktop: false,
+};
+const second = { ...endpoint, session_id: "s2", project: "D:\\Projects\\Two.veltopack", port: 51501, pid: 43 };
+const enginePath = "D:\\Velto Tools\\velto-engine.exe";
+
+function mockManager(t) {
+  const calls = [];
+  const replies = [];
+  t.mock.method(childProcess, "execFile", (file, args, options, callback) => {
+    assert.equal(file, enginePath);
+    assert.deepEqual(args, ["--manage"]);
+    assert.equal(options.windowsHide, true);
+    assert.ok(!options.shell);
+    assert.ok(!Object.keys(options.env).some(key => key.toUpperCase() === "VELTO_MANAGER_TOKEN"));
+    const stdin = new EventEmitter();
+    stdin.end = input => {
+      assert.match(input, /^[^\r\n]+\n$/);
+      calls.push(JSON.parse(input));
+      const output = replies.shift();
+      queueMicrotask(() => callback(null, output));
+    };
+    return { stdin };
+  });
+  return { manager: createManager({ enginePath }), calls, replies };
+}
+
+test("manager sends only lifecycle messages to stdin and preserves failure codes", async t => {
+  const { manager, calls, replies } = mockManager(t);
+  const settings = "D:\\Velto Tools\\shared.json";
+  const first = { project: endpoint.project, desktop: false, settings, create: true };
+  const next = { project: second.project, desktop: false, settings, media_dirs: ["D:\\Media"] };
+  const previous = process.env.VELTO_MANAGER_TOKEN;
+  process.env.VELTO_MANAGER_TOKEN = "test-only";
+  t.after(() => {
+    if (previous === undefined) delete process.env.VELTO_MANAGER_TOKEN;
+    else process.env.VELTO_MANAGER_TOKEN = previous;
+  });
+  for (const [call, input, result] of [
+    [() => manager.openSession(first), { op: "open_session", ...first }, endpoint],
+    [() => manager.openSession(next), { op: "open_session", ...next }, second],
+    [() => manager.listSessions(), { op: "list_sessions" }, { sessions: [endpoint, second] }],
+    [() => manager.showSession("s1"), { op: "show_session", session_id: "s1" }, { ...endpoint, desktop: true }],
+    [() => manager.closeSession("s2"), { op: "close_session", session_id: "s2" }, { session_id: "s2", closing: true }],
+  ]) {
+    replies.push(JSON.stringify({ ok: true, result }) + "\r\n");
+    assert.deepEqual(await call(), result);
+    assert.deepEqual(calls.shift(), input);
+  }
+  replies.push('{"ok":false,"code":"busy","error":"Busy session"}');
+  await assert.rejects(manager.closeSession("s1"), { code: "busy", message: "Busy session" });
+  assert.deepEqual(calls, [{ op: "close_session", session_id: "s1" }]);
+  assert.equal(manager.manageSession, undefined);
+});
+
+test("manager rejects invalid paths, ambiguous sessions and malformed responses", async t => {
+  const { manager, calls, replies } = mockManager(t);
+  assert.throws(() => createManager({ enginePath: "velto-engine.exe" }), TypeError);
+  for (const fields of [{ project: "relative" }, { settings: "relative" }, { desktop: 1 },
+    { create: "true" }, { media_dirs: ["D:\\Media", "relative"] }]) {
+    await assert.rejects(manager.openSession({ project: endpoint.project, desktop: false, ...fields }), TypeError);
+  }
+  await assert.rejects(manager.closeSession(" "), TypeError);
+  assert.deepEqual(calls, []);
+  for (const sessions of [[endpoint, endpoint], [{ ...endpoint, port: 0 }], [{ ...endpoint, build: null }]]) {
+    replies.push(JSON.stringify({ ok: true, result: { sessions } }));
+    await assert.rejects(manager.listSessions(), { code: "protocol" });
+  }
+  replies.push('{"ok":true,"result":{}}\n{"ok":true,"result":{}}', JSON.stringify({ ok: true, result: second }));
+  await assert.rejects(manager.listSessions(), { code: "protocol" });
+  await assert.rejects(manager.showSession("s1"), { code: "protocol" });
+});
+
+function participant({ session_id, project }, actor_id) {
+  return { session_id, project, actor: "Agent", actor_id, role: "read", tracks: [], following: false };
+}
+
+async function exchange(socket, pending, request, result) {
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(socket.sent.splice(0), [request]);
+  socket.reply(JSON.stringify({ ok: true, result }));
+  return pending;
+}
+
+async function bind(sockets, session, id) {
+  const pending = connect({ ...session, actor: " Agent " });
+  const socket = sockets.at(-1);
+  const row = participant(session, id);
+  const client = await exchange(socket, pending, {
+    op: "bind_session", session_id: session.session_id, actor: "Agent",
+  }, row);
+  assert.deepEqual(client.binding, row);
+  return client;
+}
+
+test("each managed socket binds first and keeps an independent identity and request queue", async t => {
+  const sockets = mockSockets(t);
+  const a = await bind(sockets, endpoint, "a");
+  const b = await bind(sockets, second, "b");
+  const c = await bind(sockets, endpoint, "c");
+  assert.deepEqual(sockets.map(s => s.url), [
+    "ws://127.0.0.1:51500/v1", "ws://127.0.0.1:51501/v1", "ws://127.0.0.1:51500/v1",
+  ]);
+  const participants = [{ ...a.binding, role: "write", tracks: ["keys"] }, c.binding];
+  const list = a.listParticipants();
+  assert.deepEqual(await exchange(sockets[1], b.followSelection(true),
+    { op: "follow_selection", follow: true }, { follow: true }), { follow: true });
+  const result = await exchange(sockets[0], list, { op: "list_participants" }, { session_id: "s1", participants });
+  assert.deepEqual(result.participants, participants);
+  assert.equal(a.binding.role, "read");
+  assert.throws(() => { a.binding.session_id = "s2"; }, TypeError);
+  await exchange(sockets[1], b.select("keys", "intro"), { op: "select", track: "keys", clip: "intro" }, {});
+  const pending = a.get();
+  const queued = a.transaction(1, []);
+  await Promise.resolve();
+  sockets[0].onclose();
+  await Promise.all([pending, queued].map(p => assert.rejects(p, { code: "transport" })));
+  assert.deepEqual(sockets[0].sent, [{ op: "get" }]);
+  assert.equal(sockets.length, 3);
+  const replacement = await bind(sockets, endpoint, "d");
+  assert.notEqual(replacement.binding.actor_id, a.binding.actor_id);
+  await exchange(sockets[2], c.get(), { op: "get" }, { revision: 4 });
+  for (const client of [b, c, replacement]) client.close();
+});
+
+test("a failed bind never exposes a client or falls back to the default port", async t => {
+  const sockets = mockSockets(t);
+  for (const options of [{ actor: "Agent", session_id: "s1" }, { ...endpoint, actor: " " },
+    { ...endpoint, actor: "a\nb" }, { ...endpoint }, { port: 51500, actor: "Agent" }]) {
+    await assert.rejects(connect(options));
+  }
+  assert.equal(sockets.length, 0);
+  for (const changes of [{ role: "write" }, { following: true }, { tracks: ["keys"] }, { actor_id: " " },
+    { session_id: "s2" }, { project: second.project }, { actor: "Other" }, null]) {
+    const pending = connect({ ...endpoint, actor: "Agent", token: "ignored", role: "write" });
+    const socket = sockets.at(-1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(socket.sent, [{ op: "bind_session", session_id: "s1", actor: "Agent" }]);
+    socket.reply(JSON.stringify(changes
+      ? { ok: true, result: { ...participant(endpoint, "a"), ...changes } }
+      : { ok: false, code: "denied", error: "Binding denied" }));
+    await assert.rejects(pending, { code: changes ? "session_mismatch" : "denied" });
+    assert.equal(socket.closed, true);
+  }
+});
+
+test("bound clients cannot grant access, start actions, switch sessions or request file and device operations", async t => {
+  const sockets = mockSockets(t);
+  const client = await bind(sockets, endpoint, "a");
+  const [socket] = sockets;
+  for (const name of ["manageSession", "openSession", "setParticipant", "resolveProposal", "bindSession"]) {
+    assert.equal(client[name], undefined);
+  }
+  for (const request of [
+    client.executeAction("velto.set_participant"), client.getContext({ session_id: "s2" }),
+    client.setRealtimeMode("realtime"), client.setAudioInput({ armed: true }),
+    client.packProject(3, { path: "File.veltopack" }), client.savePackage(3), client.collectProject(3, {}),
+    client.relinkMediaLink(3, "Media/a", "D:\\Other"), client.editPluginDevice(3, {}),
+  ]) await assert.rejects(request, { code: "forbidden" });
+  assert.deepEqual(socket.sent, []);
+  const list = client.listParticipants();
+  const queued = client.get();
+  await Promise.resolve();
+  socket.reply('{"ok":true,"result":{"session_id":"s2","participants":[]}}');
+  await Promise.all([list, queued].map(p => assert.rejects(p, { code: "session_mismatch" })));
+  assert.deepEqual(socket.sent, [{ op: "list_participants" }]);
+  assert.equal(socket.closed, true);
+});
+
+test("managed edits retain the original merge base, proposal and selective undo identifiers", async t => {
+  const sockets = mockSockets(t);
+  const client = await bind(sockets, endpoint, "a");
+  const [socket] = sockets;
+  const revision = 5;
+  const edits = [{ op: "set_track", track: "keys", gain: -3 }];
+  const denied = client.transaction(revision, edits);
+  await Promise.resolve();
+  assert.deepEqual(socket.sent.shift(), { op: "transaction", revision, edits });
+  socket.reply('{"ok":false,"code":"denied","error":"Permission denied","revision":5}');
+  await assert.rejects(denied, { code: "denied", revision });
+  const title = "Adjust keys";
+  const proposal = await exchange(socket, client.proposeTransaction(revision, edits, title),
+    { op: "propose_transaction", revision, edits, title }, { proposal_id: "p1", actor: "a", stale: false });
+  const listed = await exchange(socket, client.listProposals(), { op: "list_proposals" }, { revision, proposals: [proposal] });
+  assert.equal(listed.proposals[0].proposal_id, "p1");
+  const { base } = await exchange(socket, client.mergeTransaction(revision, edits, { preview: true }),
+    { op: "merge_transaction", revision, edits, preview: true }, { revision, base: "reviewed", preview: true });
+  const committed = await exchange(socket, client.mergeTransaction(revision, edits, { base }),
+    { op: "merge_transaction", revision, edits, base: "reviewed" }, { revision: 7, preview: false });
+  const history = await exchange(socket, client.listChanges(), { op: "list_changes" },
+    { revision: committed.revision, changes: [{ transaction_id: "tx1", actor: "a", can_undo: true }] });
+  const { transaction_id, actor } = history.changes[0];
+  await exchange(socket, client.undoChange(history.revision, { transaction_id, actor }),
+    { op: "undo_change", revision: 7, transaction_id, actor }, { revision: 8, undone: transaction_id });
+  await exchange(socket, client.undoChange(8), { op: "undo_change", revision: 8 }, { revision: 9 });
+  client.close();
+});
+
+test("direct clients preserve collection modes, confirmations and realtime messages", async t => {
+  const { client, socket } = await socketFixture(t);
+  assert.equal(client.binding, undefined);
+  const revision = 3;
+  const mode = "background";
+  const path = "Media/a";
+  const source = "D:\\Media\\a";
+  for (const [call, request] of [
+    [() => client.status(), { op: "status" }],
+    [() => client.realtimeStatus(), { op: "realtime_status" }],
+    [() => client.setRealtimeMode(mode), { op: "set_realtime_mode", mode }],
+    [() => client.savePackage(revision), { op: "save_package", revision }],
+    [() => client.relinkMediaLink(revision, path, source), { op: "relink_media_link", revision, path, source }],
+  ]) {
+    assert.deepEqual(await exchange(socket, call(), request, { revision }), { revision });
+  }
+  for (const [method, op, path] of [
+    ["collectProject", "collect_project", "Copy"], ["packProject", "pack_project", "Copy.veltopack"],
+  ]) {
+    for (const media_mode of ["copy", "symlink"]) {
+      const options = { path, media_mode };
+      const { preview_id } = await exchange(socket, client[method](revision, { ...options, revision: 1 }),
+        { op, revision, ...options }, { preview_id: "preview", media_mode, created: false });
+      const result = await exchange(socket, client[method](revision, { ...options, preview_id }),
+        { op, revision, ...options, preview_id }, { media_mode, created: true });
+      assert.equal(result.media_mode, media_mode);
+    }
+  }
+  client.close();
+});
 
 test("keymap reads preview presets and look up ordered bindings without writing", async t => {
   const { client, socket } = await socketFixture(t);

@@ -1,5 +1,53 @@
 // Compile with tsc --strict --noEmit --module nodenext. No engine is required.
 import type { Edit, PianoKeyMap, PluginFormat, PluginParameter, ProcessingCapability, VeltoClient } from "./index.mjs";
+import { connect, createManager } from "./index.mjs";
+
+async function checkManagedSessions(enginePath: string, project: string, settings: string) {
+  const manager = createManager({ enginePath });
+  const session = await manager.openSession({ project, settings, desktop: false, media_dirs: ["D:\\Media"] });
+  const { sessions } = await manager.listSessions();
+  await manager.showSession(sessions[0].session_id);
+  const client = await connect({ ...session, actor: "Reviewer" });
+  const reader: "read" = client.binding.role;
+  const { participants } = await client.listParticipants();
+  const me = participants.find(p => p.actor_id === client.binding.actor_id);
+  const { follow } = await client.followSelection(true);
+  if (follow && me?.tracks.length) await client.select(me.tracks[0]);
+  const { revision } = await client.status();
+  const edits = [{ op: "set_track", track: "keys", pan: 0.2 }] as const;
+  if (me?.role === "propose") {
+    const submitted = await client.proposeTransaction(revision, edits, "Pan keys");
+    const list = await client.listProposals();
+    list.proposals.find(p => !p.stale && p.proposal_id === submitted.proposal_id)?.diff.trim();
+  }
+  if (me?.role === "write") {
+    const plan = await client.mergeTransaction(revision, edits, { preview: true });
+    const committed = await client.mergeTransaction(revision, edits, { base: plan.base });
+    const history = await client.listChanges();
+    const change = history.changes.find(c => c.actor === me.actor_id && c.revision === committed.revision);
+    if (change?.can_undo) {
+      await client.undoChange(history.revision, { transaction_id: change.transaction_id });
+    }
+  }
+  // @ts-expect-error A merge commit requires the reviewed base.
+  await client.mergeTransaction(revision, edits, { preview: false });
+  // @ts-expect-error A merge preview must omit the base.
+  await client.mergeTransaction(revision, edits, { preview: true, base: "other" });
+  // @ts-expect-error Only a verified desktop grants track access.
+  await client.setParticipant(client.binding.actor_id, "write", ["keys"]);
+  // @ts-expect-error A participant cannot approve a proposal.
+  await client.resolveProposal(revision, "proposal", true);
+  // @ts-expect-error Managed sockets cannot launch actions.
+  await client.executeAction("velto.play");
+  // @ts-expect-error Managed sockets cannot save arbitrary files.
+  await client.packProject(revision, { path: "Copy.veltopack" });
+  // @ts-expect-error No bind without a display name.
+  await connect({ port: session.port, session_id: session.session_id });
+  // @ts-expect-error Only the manager owns the control token.
+  await connect({ port: session.port, session_id: session.session_id, actor: "Name", token: "private" });
+  client.close();
+  await manager.closeSession(session.session_id);
+}
 
 async function checkInstrumentParts(client: VeltoClient) {
   const { revision, parts } = await client.listPluginDevices();
@@ -107,6 +155,18 @@ async function collectProject(client: VeltoClient, revision: number, path: strin
   plan.files.map(file => [file.path, file.source, file.bytes, file.fingerprint]);
   const result = await client.collectProject(revision, { path, preview_id: plan.preview_id });
   if (result.created) result.project_id.toUpperCase();
+  const link = await client.collectProject(revision, { path, media_mode: "symlink" });
+  const pack = await client.packProject(revision, { path, media_mode: "copy" });
+  await client.packProject(revision, { path, media_mode: pack.media_mode, preview_id: pack.preview_id });
+  await client.savePackage(revision);
+  const file = link.files[0];
+  const repaired = await client.relinkMediaLink(revision, file.path, file.source);
+  repaired.file.fingerprint.toUpperCase();
+  if ((await client.realtimeStatus()).can_sleep) await client.setRealtimeMode("sleeping");
+  // @ts-expect-error Media collection never moves originals.
+  await client.collectProject(revision, { path, media_mode: "move" });
+  // @ts-expect-error A package request is separate from project edits.
+  await client.transaction(revision, [{ op: "pack_project", path }]);
   // @ts-expect-error A file operation cannot run in an edit batch.
   await client.transaction(revision, [{ op: "collect_project", path }]);
 }
