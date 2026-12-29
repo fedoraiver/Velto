@@ -28,6 +28,53 @@ function Resolve-VeltoMediaDirectories {
     }
 }
 
+function Get-VeltoSketchPackage {
+    param([string] $Root)
+
+    . (Join-Path $PSScriptRoot 'Velto-Deploy.ps1')
+    $examples = Join-Path $Root 'examples'
+    $package = Join-Path $examples 'Sketch.veltopack'
+    Assert-VeltoPlainPath $examples -Directory -Optional
+    Assert-VeltoPlainPath $package -Optional
+    if ([IO.File]::Exists($package)) { return $package }
+
+    # The single member is exactly 5bbf961:examples/Sketch.velto. Never collect
+    # the editable example or its resource pool during a launch.
+    $assets = Join-Path $Root 'assets'
+    $templates = Join-Path $assets 'templates'
+    $template = Join-Path $templates 'Sketch.veltopack'
+    Assert-VeltoPlainPath $assets -Directory
+    Assert-VeltoPlainPath $templates -Directory
+    Assert-VeltoPlainPath $template
+    $bytes = [IO.File]::ReadAllBytes($template)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $digest = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') }
+    finally { $sha.Dispose() }
+    if ($digest -ne '23925a41aacd97b3b537dab5cca5d86894d028d7c82b799ab489ca5766e7cfb5') {
+        throw "The bundled Sketch package is damaged. Restore '$template' and retry."
+    }
+
+    # Publish only complete bytes. Another launch may create the file first.
+    [void][IO.Directory]::CreateDirectory($examples)
+    Assert-VeltoPlainPath $examples -Directory
+    $stage = Join-Path $examples ([IO.Path]::GetRandomFileName())
+    $stream = [IO.File]::Open($stage, 'CreateNew', 'Write', 'None')
+    try {
+        try { $stream.Write($bytes, 0, $bytes.Length) }
+        finally { $stream.Dispose() }
+        try {
+            [IO.File]::Move($stage, $package)
+            $stage = $null
+        } catch [IO.IOException] {
+            if (![IO.File]::Exists($package)) { throw }
+        }
+    } finally {
+        if ($stage) { [IO.File]::Delete($stage) }
+    }
+    Assert-VeltoPlainPath $package
+    return $package
+}
+
 function Invoke-VeltoManagedOpen {
     param([string] $Engine, [hashtable] $Request)
 
@@ -59,9 +106,9 @@ function Invoke-VeltoManagedOpen {
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-if (!$Project) { $Project = Join-Path $root 'examples\Sketch.velto' }
-$projectPath = (Resolve-Path -LiteralPath $Project).ProviderPath
-$useManagedSession = $Managed -or [IO.Path]::GetExtension($projectPath) -eq '.veltopack'
+$defaultPackage = !$PSBoundParameters.ContainsKey('Project')
+if (!$defaultPackage) { $projectPath = (Resolve-Path -LiteralPath $Project).ProviderPath }
+$useManagedSession = $defaultPackage -or $Managed -or [IO.Path]::GetExtension($projectPath) -eq '.veltopack'
 if ($useManagedSession) {
     $unsupported = @(
         if ($PSBoundParameters.ContainsKey('Port')) { '-Port' }
@@ -87,11 +134,13 @@ try {
         $settingsPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Settings)
     }
     if ($useManagedSession) {
-        $request = @{ op = 'open_session'; project = $projectPath; desktop = $true }
+        $request = @{ op = 'open_session'; desktop = $true }
         if ($Settings) { $request.settings = $settingsPath }
         if ($MediaDir.Count) {
             $request.media_dirs = @(Resolve-VeltoMediaDirectories -Directories $MediaDir)
         }
+        if ($defaultPackage) { $projectPath = Get-VeltoSketchPackage -Root $root }
+        $request.project = $projectPath
         $session = Invoke-VeltoManagedOpen -Engine $engine -Request $request
         Write-Host "Open project $projectPath"
         Write-Host "Velto session $($session.session_id) is listening on port $($session.port)."
