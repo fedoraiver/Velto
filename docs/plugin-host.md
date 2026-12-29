@@ -93,16 +93,29 @@ Use **Inspector → Sends and inserts** on the sending track. Each send has one 
 
 The [x64 bridge check](../engine/src/plugins/host/bridge.rs) requires all three named exports `velto_vst3_api`, `velto_vst3_abi_6` and `velto_vst3_editor_window_v1`, even for a VST3 session without a visible editor. Replace an older ABI 6 DLL missing that entry point. The worker also validates the loaded API table. Use the matching engine and worker together. A mismatched IPC startup frame is rejected.
 
-Ordinary Cargo builds require no SDK. By default, `Start-Velto.ps1` checks for a matching `velto_vst3.dll` and `VST3-SDK-LICENSE.txt` beside the Cargo-built engine. It checks the x64 image and required exports without loading the DLL. Only the worker loads it. The launcher can reuse a valid pair without the SDK. If it needs to build the bridge, it looks for the SDK in `$env:VST3_SDK` or, if unset, `target/vst3sdk`.
+Ordinary Cargo builds require no SDK. By default, `Start-Velto.ps1` checks for a matching `velto_vst3.dll` and `VST3-SDK-LICENSE.txt` beside the Cargo-built engine. It checks the x64 image and required exports without loading the DLL. Only the worker loads it. The launcher can reuse a valid pair without the SDK. When building the bridge, the launcher uses an explicit `$env:VST3_SDK` first. If unset, the shared SDK location is `$env:LOCALAPPDATA\Velto\SDKs\vst3sdk-3.8.1-build-84`.
 
 The launcher packages the pair with the matching programs and any supported local MSVC runtime DLLs in `target/use`. If it cannot prepare the bridge, it warns and publishes without the pair. VST2 and CLAP remain available. `-UseExisting` verifies the existing package and skips bridge setup. To add or update the bridge, rerun the original command without that switch.
 
-To build from source, use MSVC x64 and CMake 3.25 or newer. From the repository root, run the first two commands to fetch the SDK and four required submodules. The [CMake project](../engine/src/plugins/host/native/CMakeLists.txt) checks their commits. The launcher can now build the bridge automatically. For a manual build, run the remaining commands with an unused build directory and install beside the matching engine in `target/debug`.
+To build from source, use MSVC x64 and CMake 3.25 or newer. Run the installer once from the Velto repository root. New worktrees can reuse this installation. Attach only Velto to each new workspace and leave the external SDK out of its repository list.
 
 ```powershell
-git clone --depth 1 --branch v3.8.1_build_84 https://github.com/steinbergmedia/vst3sdk.git target/vst3sdk
-git -C target/vst3sdk submodule update --init --depth 1 base cmake pluginterfaces public.sdk
-cmake -S engine/src/plugins/host/native -B target/vst3build -A x64 "-DVST3_SDK=$((Resolve-Path target/vst3sdk).Path -replace '\\','/')"
+.\tools\Install-VeltoVst3Sdk.ps1
+```
+
+If you already have the SDK locally, use the following command instead for an offline copy. It copies the pinned Git revisions and leaves the original SDK in place.
+
+```powershell
+.\tools\Install-VeltoVst3Sdk.ps1 -Source .\target\vst3sdk
+```
+
+Only the SDK root and four submodules (`base`, `cmake`, `pluginterfaces` and `public.sdk`) are needed. Skip `doc`, `tutorials` and `vstgui4`. The [CMake project](../engine/src/plugins/host/native/CMakeLists.txt) checks all five revisions. The launcher can now build the bridge automatically.
+
+For a manual build, use an unused build directory and install beside the matching engine in `target/debug`. The first line selects the shared default. Skip it if you already set `$env:VST3_SDK` to another verified installation.
+
+```powershell
+$env:VST3_SDK = Join-Path $env:LOCALAPPDATA "Velto/SDKs/vst3sdk-3.8.1-build-84"
+cmake -S engine/src/plugins/host/native -B target/vst3build -A x64 "-DVST3_SDK=$($env:VST3_SDK -replace '\\','/')"
 cmake --build target/vst3build --config Release --target velto_vst3 -j 1
 cmake --install target/vst3build --config Release --prefix target/debug
 ```
@@ -169,7 +182,7 @@ The [offline worker](../engine/src/plugins/host/offline.rs) rechecks the fingerp
 
 ## Build and distribution
 
-Pin [SDK 3.8.1 build 84](https://github.com/steinbergmedia/vst3sdk/blob/v3.8.1_build_84/README.md) and its recursive submodule revisions. Supply a verified SDK root to an optional worker build. With [CMake 3.25 or newer](https://github.com/steinbergmedia/vst3sdk/blob/v3.8.1_build_84/CMakeLists.txt), link `sdk_hosting` into the bridge, disable examples and VSTGUI, and match MSVC x64, runtime and configuration to the Rust target. Keep normal builds SDK-free. Package matching worker and protocol versions. Other platforms need their own module loaders, window integration and checks. There is no x86 bridge.
+Pin [SDK 3.8.1 build 84](https://github.com/steinbergmedia/vst3sdk/blob/v3.8.1_build_84/README.md) and the four required submodule revisions. Supply the verified SDK root when building the optional bridge. With [CMake 3.25 or newer](https://github.com/steinbergmedia/vst3sdk/blob/v3.8.1_build_84/CMakeLists.txt), link `sdk_hosting` into the bridge, disable examples and VSTGUI, and match MSVC x64, runtime and configuration to the Rust target. Keep normal builds SDK-free. Package matching worker and protocol versions. Other platforms need their own module loaders, window integration and checks. There is no x86 bridge.
 
 **Keep this VST2 host build local. Do not distribute its binaries.** The independent Rust implementation uses public interoperability information and includes no Steinberg VST2 SDK files or headers. According to the [Steinberg licensing FAQ](https://steinbergmedia.github.io/vst3_dev_portal/pages/FAQ/Licensing.html), distributing VST2 host or plug-in binaries requires a VST2 agreement signed before October 2018. The VST3 SDK license grants no such rights.
 

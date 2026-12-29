@@ -93,16 +93,29 @@ Velto 最多等待 120 秒让工作进程加载插件，打开原生编辑器另
 
 [x64 桥接库检查](../engine/src/plugins/host/bridge.rs)要求同时导出 `velto_vst3_api`、`velto_vst3_abi_6` 和 `velto_vst3_editor_window_v1`，即使 VST3 会话不显示编辑器也一样。旧版 ABI 6 DLL 若缺少该入口，请更换。工作进程还会验证加载后的 API 表。请配套使用引擎和工作进程。IPC 启动帧不匹配时会被拒绝。
 
-常规 Cargo 构建无需 SDK。`Start-Velto.ps1` 默认在 Cargo 构建的引擎旁查找配套的 `velto_vst3.dll` 和 `VST3-SDK-LICENSE.txt`。脚本会检查 DLL 的 x64 格式和必需的导出函数，只有工作进程会加载 DLL。两份文件通过检查后，即使没有 SDK 也能复用。需要构建桥接库时，脚本会到 `$env:VST3_SDK` 指定的目录查找 SDK，未设置时使用 `target/vst3sdk`。
+常规 Cargo 构建无需 SDK。`Start-Velto.ps1` 默认在 Cargo 构建的引擎旁查找配套的 `velto_vst3.dll` 和 `VST3-SDK-LICENSE.txt`。脚本会检查 DLL 的 x64 格式和必需的导出函数，只有工作进程会加载 DLL。两份文件通过检查后，即使没有 SDK 也能复用。构建桥接库时，启动脚本优先使用显式设置的 `$env:VST3_SDK`。未设置时，共享 SDK 的默认位置为 `$env:LOCALAPPDATA\Velto\SDKs\vst3sdk-3.8.1-build-84`。
 
 脚本将这两个文件、版本一致的程序和同目录中受支持的 MSVC 运行库 DLL 一起打包到 `target/use`。若无法准备桥接库，脚本会发出警告，发布时略过这两个文件。VST2 和 CLAP 仍可用。`-UseExisting` 会校验已发布的文件，跳过桥接库准备步骤。要添加或更新桥接库，请去掉这个选项后重跑原命令。
 
-从源码构建需要 MSVC x64 和 CMake 3.25 或更高版本。在仓库根目录运行前两条命令，获取 SDK 和四个必需的子模块。[CMake 工程](../engine/src/plugins/host/native/CMakeLists.txt)会核对它们的提交。此后启动脚本即可自动构建桥接库。若要手动构建，请使用未占用的构建目录执行余下命令，将桥接库和许可证安装到 `target/debug` 中匹配的引擎旁。
+从源码构建需要 MSVC x64 和 CMake 3.25 或更高版本。在 Velto 仓库根目录运行一次安装脚本，新工作树即可复用这份 SDK。新工作区只附加 Velto，不要将外部 SDK 登记为额外仓库。
 
 ```powershell
-git clone --depth 1 --branch v3.8.1_build_84 https://github.com/steinbergmedia/vst3sdk.git target/vst3sdk
-git -C target/vst3sdk submodule update --init --depth 1 base cmake pluginterfaces public.sdk
-cmake -S engine/src/plugins/host/native -B target/vst3build -A x64 "-DVST3_SDK=$((Resolve-Path target/vst3sdk).Path -replace '\\','/')"
+.\tools\Install-VeltoVst3Sdk.ps1
+```
+
+如果本机已有 SDK，可改用以下命令离线复制。脚本会复制固定的 Git 修订，原 SDK 保留在原位。
+
+```powershell
+.\tools\Install-VeltoVst3Sdk.ps1 -Source .\target\vst3sdk
+```
+
+只需 SDK 根仓库和 `base`、`cmake`、`pluginterfaces`、`public.sdk` 四个子模块，无需下载 `doc`、`tutorials` 或 `vstgui4`。[CMake 工程](../engine/src/plugins/host/native/CMakeLists.txt)会核对这五个 Git 修订。此后启动脚本即可自动构建桥接库。
+
+若要手动构建，请使用未占用的构建目录，将桥接库和许可证安装到 `target/debug` 中匹配的引擎旁。第一行选择共享默认目录。如果已将 `$env:VST3_SDK` 指向其他通过验证的安装目录，请跳过第一行。
+
+```powershell
+$env:VST3_SDK = Join-Path $env:LOCALAPPDATA "Velto/SDKs/vst3sdk-3.8.1-build-84"
+cmake -S engine/src/plugins/host/native -B target/vst3build -A x64 "-DVST3_SDK=$($env:VST3_SDK -replace '\\','/')"
 cmake --build target/vst3build --config Release --target velto_vst3 -j 1
 cmake --install target/vst3build --config Release --prefix target/debug
 ```
@@ -169,7 +182,7 @@ plughost 能节省大量工作，也支持 CLAP。把这两个片段拼成一个
 
 ## 构建与分发
 
-固定 [SDK 3.8.1 build 84](https://github.com/steinbergmedia/vst3sdk/blob/v3.8.1_build_84/README.md) 及其递归子模块版本。仅在构建可选工作进程时提供已验证的 SDK 根目录。使用 [CMake 3.25 或更高版本](https://github.com/steinbergmedia/vst3sdk/blob/v3.8.1_build_84/CMakeLists.txt)，将 `sdk_hosting` 链入桥接层，关闭示例和 VSTGUI，确保 MSVC x64、运行库及构建配置与 Rust 目标匹配。普通构建不依赖 SDK。将版本匹配的工作进程和协议一起打包。其他平台需要各自的模块加载器、窗口集成和验证。不提供 x86 桥接。
+固定 [SDK 3.8.1 build 84](https://github.com/steinbergmedia/vst3sdk/blob/v3.8.1_build_84/README.md) 和四个必需子模块的修订。构建可选桥接库时提供已验证的 SDK 根目录。使用 [CMake 3.25 或更高版本](https://github.com/steinbergmedia/vst3sdk/blob/v3.8.1_build_84/CMakeLists.txt)，将 `sdk_hosting` 链入桥接层，关闭示例和 VSTGUI，确保 MSVC x64、运行库及构建配置与 Rust 目标匹配。普通构建不依赖 SDK。将版本匹配的工作进程和协议一起打包。其他平台需要各自的模块加载器、窗口集成和验证。不提供 x86 桥接。
 
 **此 VST2 宿主构建仅供本地使用，请勿分发其二进制文件。** 独立的 Rust 实现参考了公开的互操作资料，不包含 Steinberg VST2 SDK 文件或头文件。根据 [Steinberg 授权 FAQ](https://steinbergmedia.github.io/vst3_dev_portal/pages/FAQ/Licensing.html)，分发 VST2 宿主或插件二进制文件须持有 2018 年 10 月前签署的 VST2 协议。VST3 SDK 许可证不授予这项权利。
 
