@@ -44,7 +44,7 @@ unsafe extern "C" fn read(stream: *const Reader, data: *mut u8, count: u64) -> i
 
 impl Instance {
     pub(in super::super) fn capture(&self, mode: u32) -> Result<Option<Snapshot>, String> {
-        // There is no approved CLAP editor. Idle polls cannot create history.
+        // CLAP uses explicit state capture. Idle polls cannot create history.
         if mode == 1 {
             return Ok(None);
         }

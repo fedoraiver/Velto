@@ -162,6 +162,7 @@ struct Info {
     tail_frames: u32,
     parameters: Vec<Param>,
     instrument: bool,
+    clap_editor: bool,
     editor_open: bool,
     editor_focused: bool,
     text_input: bool,
@@ -354,7 +355,7 @@ impl Hosts {
     pub(crate) fn list(&self, revision: u64) -> Value {
         let hosts:Vec<_>=self.groups.iter().filter(|g|g.ready()).map(|g|{
             let instances:Vec<_>=g.chain.devices.iter().zip(&g.worker.infos).map(|(d,i)|json!({
-                "instance":d.instance,"format":d.format,"plugin_id":d.plugin_id(),"editor_supported":d.format == PluginFormat::Vst3,"module_id":d.module_id,"class_id":d.class_id,"fingerprint":d.fingerprint,
+                "instance":d.instance,"format":d.format,"plugin_id":d.plugin_id(),"editor_supported":d.format == PluginFormat::Vst3 || i.clap_editor,"module_id":d.module_id,"class_id":d.class_id,"fingerprint":d.fingerprint,
                 "plugin_version":i.plugin_version,"audio_inputs":i.audio_inputs,"audio_outputs":i.audio_outputs,
                 "latency_frames":i.latency_frames,"tail_frames":i.tail_frames,"parameters":i.parameters,"instrument":i.instrument,"editor_open":i.editor_open,
                 "editor_focused":i.editor_focused,"text_input":i.text_input,
@@ -499,7 +500,7 @@ impl Hosts {
         action: &str,
     ) -> Result<(), String> {
         if !matches!(action, "open" | "close" | "focus") {
-            return Err("Invalid VST3 editor action".into());
+            return Err("Invalid plugin editor action".into());
         }
         let group = self
             .groups
@@ -512,12 +513,14 @@ impl Hosts {
             .iter()
             .position(|d| d.instance == instance)
             .ok_or("Unknown plugin instance")?;
-        if group.chain.devices[index].format != PluginFormat::Vst3 {
+        if group.chain.devices[index].format == PluginFormat::Clap
+            && !group.worker.infos[index].clap_editor
+        {
             return Err("CLAP native editors are unavailable".into());
         }
         match group.worker.editor(index, action) {
             Ok(true) => Ok(()),
-            Ok(false) => Err("VST3 editor unavailable".into()),
+            Ok(false) => Err("Plugin editor unavailable".into()),
             Err(e) => {
                 group.worker.map.fail();
                 Err(e)

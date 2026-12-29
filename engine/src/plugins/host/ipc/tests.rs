@@ -209,6 +209,50 @@ fn reject_invalid_frame_lengths_and_snapshot_bytes_before_loading() {
 }
 
 #[test]
+fn clap_view_approval_only_accepts_the_requested_open_and_ends_at_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = device("fx");
+    d.format = crate::model::plugins::PluginFormat::Clap;
+    d.class_id = "org.example.editor".into();
+    let store = Store::beside(&dir.path().join("silent.velto"));
+    let mut worker = Worker::start(7, 48000, &[d], store).unwrap();
+    assert!(worker.wait().unwrap());
+    assert!(worker.infos[0].clap_editor);
+    assert_eq!(worker.approved_views, [false]);
+    assert!(worker.editor(0, "open").unwrap());
+    assert_eq!(worker.approved_views, [true]);
+    assert!(worker.editor(0, "focus").unwrap());
+    assert!(worker.infos[0].editor_focused);
+    assert!(worker.editor(0, "close").unwrap());
+    assert_eq!(worker.approved_views, [false]);
+    assert!(!worker.editor(0, "focus").unwrap());
+
+    let mut info = worker.infos[0].clone();
+    info.initial = None;
+    info.parameters.clear();
+    worker.send(Call::Idle(None), DEADLINE).unwrap();
+    let mut opened = info.clone();
+    opened.editor_open = true;
+    let mut injected = info.clone();
+    injected.keys.push(super::super::Key { epoch: 1, index: 0 });
+    let mut changed = info.clone();
+    changed.clap_editor = false;
+    let mut stray = info;
+    stray.editor_focused = true;
+    for invalid in [opened, injected, changed, stray] {
+        let reply = Ok(Response {
+            mapped: None,
+            infos: vec![invalid],
+            accepted: true,
+            gesture: None,
+        });
+        assert!(worker.accept((worker.token.clone(), reply)).is_err());
+        assert_eq!(worker.approved_views, [false]);
+    }
+    assert!(worker.wait().unwrap());
+}
+
+#[test]
 fn clap_rejects_foreign_checkpoints_editors_and_extra_ports() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = device("fx");

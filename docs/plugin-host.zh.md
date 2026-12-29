@@ -2,7 +2,7 @@
 
 [English](plugin-host.md) | 中文
 
-Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 5。私有工作进程协议第 7 版在按格式启动的基础上增加了[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。真实插件、音频与实际导出尚未验证。
+Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 5。私有工作进程协议第 8 版校验 CLAP 窗口报告，并保留[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。真实插件、音频与实际导出尚未验证。
 
 ## 启动和停止原生插件链
 
@@ -29,7 +29,8 @@ Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinbe
 
 两种格式共用[插件管理器](plugin-discovery.zh.md)、检查器和宿主控制。混合插件链需要 VST3 桥接库。在 Windows x64 上，纯 CLAP 插件链无需桥接库。审批时，引擎固定格式、原始描述符 ID、路径和二进制指纹。工作进程会复核二进制文件和所创建实例的 ID。若不匹配，整组启动失败。
 
-- **端口。** 效果器需各有一路立体声主输入和主输出，且无音符端口。乐器需有一路使用 CLAP 音符协议的输入和一路立体声主输出。工作进程使用 32 位采样。不支持额外端口、辅助总线接线、事件输出、原生窗口和逐音符调制。插件请求改变配置时会撤下整组，重新启动需再次确认。
+- **端口。** 效果器需各有一路立体声主输入和主输出，且无音符端口。乐器需有一路使用 CLAP 音符协议的输入和一路立体声主输出。工作进程使用 32 位采样。不支持额外端口、辅助总线接线、事件输出和逐音符调制。插件请求改变配置时会撤下整组，重新启动需再次确认。
+- **编辑器。** 当 `editor_supported` 为真时，在检查器中选择**打开原生编辑器…**，在本机批准该运行实例。工作进程把 [CLAP Win32 视图](https://github.com/free-audio/clap/blob/main/include/clap/ext/gui.h)嵌入自己的窗口。聚焦和关闭只对同一宿主代次有效，关闭即结束授权。插件自行处理按键。若插件只提供独立浮动窗口，请使用通用参数页。停止宿主前请显式保存状态。
 - **参数。** 在曲线编辑器中选择**插件参数**。例如，`plugin:fx:clap_42` 使用十进制 ID 42。[参数扩展](https://github.com/free-audio/clap/blob/main/include/clap/ext/params.h)提供启动值和范围。检查器和 API 使用 0 到 1 的归一化值。工作进程将调度值转换为原生单位，对步进值截去小数部分。隐藏和只读参数无法接收自动化。格式不匹配、ID 未知或参数无法自动化时，引擎会拒绝请求。
 - **状态。** 若 `state_history` 为 `"explicit_capture"`，可在运行中的实例上选择**保存插件状态**，或从本机 CLI 发送以下请求。请使用当前显示的修订号和代次。工作进程暂停处理并连续两次读取[单路状态流](https://github.com/free-audio/clap/blob/main/include/clap/ext/state.h)。两次字节一致且不超过 64 MiB 时，变更作为一步进入[共享历史](plugin-history.zh.md)。重复保存相同状态不会增加撤销步骤。恢复时先检查原状态，再复核加载后的字节。检查失败会保留原工程。没有可用状态流时，无法保存状态或执行经验证的重启。
 - **离线。** 每次尝试都需单独授权。Velto 要求插件提供 [clap.render](https://github.com/free-audio/clap/blob/main/include/clap/ext/render.h) 并接受离线模式。缺少扩展、强制要求实时运行或拒绝离线模式时，本次尝试失败。暂不支持 VST2 和 x86。加载兼容性、隔离、分发要求和跨架构通信需另行评估。

@@ -1,6 +1,8 @@
 //! CLAP main-thread lifecycle in the same isolated worker as VST3.
 //! The rack owns the DLL until every instance and processing handle is gone.
 mod abi;
+mod gui;
+pub(super) use gui::pump_messages;
 mod process;
 mod state;
 
@@ -18,9 +20,15 @@ use std::{
 struct Requests {
     restart: AtomicBool,
     callback: AtomicBool,
+    view: gui::Requests,
 }
-unsafe extern "C" fn extension(_: *const Host, _: *const c_char) -> *const c_void {
-    null()
+unsafe extern "C" fn extension(_: *const Host, id: *const c_char) -> *const c_void {
+    // SAFETY: CLAP supplies a terminated extension ID.
+    if !id.is_null() && unsafe { CStr::from_ptr(id) } == c"clap.gui" {
+        gui::host()
+    } else {
+        null()
+    }
 }
 unsafe extern "C" fn restart(host: *const Host) {
     // SAFETY: the boxed host and request flags live through plugin.destroy.
@@ -56,6 +64,8 @@ pub(super) struct Instance {
     handle: Handle,
     _host: Box<Host>,
     requests: Box<Requests>,
+    gui: Option<gui::Api>,
+    frame: Option<gui::Frame>,
     active: bool,
     stage: usize,
     instrument: bool,
@@ -65,6 +75,7 @@ pub(super) struct Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
+        self.frame.take();
         // SAFETY: main thread, after joining the only processor thread.
         unsafe {
             let plugin = &*self.handle;
@@ -118,6 +129,8 @@ impl Instance {
                 handle,
                 _host: host,
                 requests,
+                gui: None,
+                frame: None,
                 active: false,
                 stage,
                 instrument: false,
@@ -155,6 +168,12 @@ impl Instance {
             instance.instrument = instance.check_ports()?;
             if instance.instrument && stage != 0 {
                 return Err("A CLAP instrument must be the first processor".into());
+            }
+            if !offline {
+                instance.gui = instance
+                    .extension::<gui::Api>(c"clap.gui")
+                    .copied()
+                    .filter(|api| api.supported(handle));
             }
             instance.parameters()?;
             if !(plugin.activate.unwrap())(handle, f64::from(rate), 1, FRAMES as u32) {
@@ -278,7 +297,24 @@ impl Instance {
         Ok(())
     }
 
-    pub(super) fn pump(&self) {
+    pub(super) fn editor(&mut self, action: &str) -> bool {
+        match action {
+            "open" if self.frame.is_none() => {
+                self.frame = self
+                    .gui
+                    .and_then(|api| gui::Frame::open(api, self.handle, &self.requests.view));
+                self.frame.is_some()
+            }
+            "close" => self.frame.take().is_some(),
+            "focus" | "open" => self.frame.as_ref().is_some_and(gui::Frame::focus),
+            _ => false,
+        }
+    }
+
+    pub(super) fn pump(&mut self) {
+        if self.frame.as_mut().is_some_and(|f| !f.refresh()) {
+            self.frame.take();
+        }
         if self.requests.callback.swap(false, Ordering::AcqRel) {
             // SAFETY: deferred to the worker's owning main thread.
             unsafe {
@@ -300,7 +336,13 @@ impl Instance {
             };
             let latency_frames = frames(c"clap.latency") as usize;
             let tail = frames(c"clap.tail");
+            let focused = self.frame.as_ref().is_some_and(gui::Frame::focused);
             Ok(Info {
+                clap_editor: self.gui.is_some(),
+                editor_open: self.frame.is_some(),
+                editor_focused: focused,
+                // No CLAP frame key forwarding. The plug-in owns its text input.
+                text_input: focused,
                 audio_inputs: u32::from(!self.instrument),
                 audio_outputs: 1,
                 instrument: self.instrument,

@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 const LIMIT: usize = 1024 * 1024;
 const START: Duration = Duration::from_secs(12);
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -320,7 +320,15 @@ impl Worker {
         Ok(())
     }
 
-    fn accept(&mut self, (token, result): Wire) -> Result<bool, String> {
+    fn accept(&mut self, wire: Wire) -> Result<bool, String> {
+        self.accept_reply(wire, None)
+    }
+
+    fn accept_reply(
+        &mut self,
+        (token, result): Wire,
+        opening: Option<usize>,
+    ) -> Result<bool, String> {
         if token != self.token || self.deadline.is_none_or(|d| Instant::now() >= d) {
             return Err("Expired or stale plugin reply".into());
         }
@@ -335,12 +343,16 @@ impl Worker {
             || infos.iter().enumerate().any(|(i, s)| {
                 let device = &self.devices[i];
                 !s.valid_layout()
+                    || (s.clap_editor
+                        && (self.offline || device.format != super::PluginFormat::Clap))
                     || (device.format == super::PluginFormat::Clap
                         && (s.audio_inputs > 1
                             || s.audio_outputs != 1
-                            || s.editor_open
-                            || s.editor_focused
-                            || s.text_input
+                            || (s.editor_open
+                                && (!s.clap_editor
+                                    || !(self.approved_views[i]
+                                        || (opening == Some(i) && accepted))))
+                            || (!s.editor_open && (s.editor_focused || s.text_input))
                             || !s.keys.is_empty()))
                     || s.initial.as_ref().is_some_and(|c| {
                         self.offline || !s.history || !device.state_matches(&c.reference)
@@ -356,6 +368,7 @@ impl Worker {
                     || s.keys.len() > 1
                     || self.infos.get(i).is_some_and(|old| {
                         old.plugin_version != s.plugin_version
+                            || old.clap_editor != s.clap_editor
                             || old.latency_frames != s.latency_frames
                             || old.audio_inputs != s.audio_inputs
                             || old.audio_outputs != s.audio_outputs
@@ -386,6 +399,10 @@ impl Worker {
         }
         if let Some(g) = gesture {
             if self.gesture.is_some()
+                || self
+                    .devices
+                    .get(g.index)
+                    .is_none_or(|d| d.format != super::PluginFormat::Vst3)
                 || g.state.is_none()
                 || self.approved_views.get(g.index) != Some(&true)
                 || !self
@@ -521,7 +538,8 @@ impl Worker {
             },
             DEADLINE,
         )?;
-        let accepted = self.wait()?;
+        let wire = self.receive()?;
+        let accepted = self.accept_reply(wire, (action == "open").then_some(index))?;
         if accepted && action == "open" && self.infos.get(index).is_some_and(|s| s.editor_open) {
             self.approved_views[index] = true;
         }

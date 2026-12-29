@@ -359,6 +359,7 @@ impl Instance {
             tail_frames: s.tail,
             parameters: std::mem::take(&mut self.parameters),
             instrument: s.instrument != 0,
+            clap_editor: false,
             editor_open: s.open != 0,
             editor_focused: s.focused != 0,
             text_input: s.text != 0,

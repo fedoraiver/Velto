@@ -1,6 +1,7 @@
 //! Native views are owned by the host process. An open request can only consume
 //! a fresh local decision for the same running instance, never a persisted grant.
 use super::{Outcome, Session, invalid};
+use crate::model::plugins::PluginFormat;
 use crate::{api::PluginEditorAction, i18n::Lang};
 use serde_json::{Value, json};
 use std::thread::{self, JoinHandle};
@@ -20,6 +21,7 @@ fn denied() -> (&'static str, String) {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Target {
+    format: PluginFormat,
     revision: u64,
     instance: String,
     generation: u64,
@@ -30,9 +32,12 @@ struct Target {
 
 impl Target {
     fn matches(&self, device: &crate::model::plugins::PluginDevice) -> bool {
-        device.format == crate::model::plugins::PluginFormat::Vst3
+        device.format == self.format
             && device.instance_id == self.instance
-            && device.class_id.eq_ignore_ascii_case(&self.class_id)
+            && match self.format {
+                PluginFormat::Clap => device.class_id == self.class_id,
+                PluginFormat::Vst3 => device.class_id.eq_ignore_ascii_case(&self.class_id),
+            }
             && device
                 .fingerprint
                 .as_ref()
@@ -41,11 +46,12 @@ impl Target {
 }
 
 fn view(row: &Value, revision: u64, generation: u64) -> Option<(Target, bool)> {
-    if row["editor_supported"] == false {
+    if row["editor_supported"] != true {
         return None;
     }
     Some((
         Target {
+            format: serde_json::from_value(row["format"].clone()).ok()?,
             revision,
             instance: row["instance"].as_str()?.into(),
             generation,
@@ -176,14 +182,6 @@ impl Session {
         if !self.hosts.contains(instance, generation) {
             return Err(denied());
         }
-        if self.project()?.plugin_devices().any(|(_, _, _, d)| {
-            d.instance_id == instance && d.format == crate::model::plugins::PluginFormat::Clap
-        }) {
-            return Err((
-                "unsupported",
-                "CLAP native editors are unavailable. Use the parameter inspector.".into(),
-            ));
-        }
         let (identity, open) =
             target(&self.hosts.list(revision), instance, generation).ok_or_else(denied)?;
         if identity.revision != revision
@@ -308,6 +306,7 @@ fn confirm(lang: Lang, t: &Target, desktop: bool) -> Option<bool> {
     }
     Some(
         desktop
+            && t.format == PluginFormat::Vst3
             && ask(
                 lang,
                 t,
@@ -341,7 +340,7 @@ fn ask(lang: Lang, t: &Target, key: &str) -> bool {
         MessageBoxW(
             std::ptr::null_mut(),
             text.as_ptr(),
-            windows_sys::w!("Velto · VST3"),
+            windows_sys::w!("Velto · Plug-in editor"),
             MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND,
         ) == IDYES
     }

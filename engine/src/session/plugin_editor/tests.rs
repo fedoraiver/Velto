@@ -4,7 +4,7 @@ use std::fs;
 
 fn fixture() -> Value {
     json!({"revision":8,"available":true,"hosts":[{"generation":3,"instances":[{
-        "instance":"fx","class_id":"demo","module_id":"module","fingerprint":"hash","editor_open":false
+        "instance":"fx","format":"vst3","editor_supported":true,"class_id":"demo","module_id":"module","fingerprint":"hash","editor_open":false
     }]}]})
 }
 
@@ -19,6 +19,32 @@ fn wait(editors: &mut Editors) -> Option<(Target, bool)> {
         thread::yield_now();
     }
     editors.finish()
+}
+
+#[test]
+fn clap_editor_requires_capability_and_exact_case_sensitive_identity() {
+    let mut list = fixture();
+    let row = &mut list["hosts"][0]["instances"][0];
+    row["format"] = json!("clap");
+    row["class_id"] = json!("org.example.Fx");
+    let device = crate::model::plugins::PluginDevice {
+        format: PluginFormat::Clap,
+        instance_id: "fx".into(),
+        class_id: "org.example.Fx".into(),
+        fingerprint: Some("hash".into()),
+        bypassed: false,
+    };
+    let identity = view(row, 8, 3).unwrap().0;
+    assert!(identity.matches(&device));
+    row["class_id"] = json!("org.example.fx");
+    assert!(!view(row, 8, 3).unwrap().0.matches(&device));
+    row["class_id"] = json!(device.class_id);
+    row["format"] = json!("vst3");
+    assert!(!view(row, 8, 3).unwrap().0.matches(&device));
+    row["editor_supported"] = false.into();
+    assert!(view(row, 8, 3).is_none());
+    row["editor_supported"] = Value::Null;
+    assert!(view(row, 8, 3).is_none());
 }
 
 #[test]

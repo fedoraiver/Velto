@@ -141,15 +141,21 @@ impl Rack {
             .collect()
     }
 
-    pub(in super::super) fn editor(&self, index: usize, action: &str) -> bool {
-        matches!(self.instances.get(index), Some(Instance::Vst3(i)) if i.editor(action))
+    pub(in super::super) fn editor(&mut self, index: usize, action: &str) -> bool {
+        match self.instances.get_mut(index) {
+            Some(Instance::Vst3(i)) => i.editor(action),
+            Some(Instance::Clap(i)) => i.editor(action),
+            None => false,
+        }
     }
 
-    pub(in super::super) fn pump(&self) {
+    pub(in super::super) fn pump(&mut self) {
         if let Some(bridge) = &self.bridge {
             bridge.pump();
+        } else {
+            clap::pump_messages();
         }
-        for instance in &self.instances {
+        for instance in &mut self.instances {
             if let Instance::Clap(i) = instance {
                 i.pump();
             }

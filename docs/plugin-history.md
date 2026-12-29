@@ -28,7 +28,7 @@ Call `list_plugin_devices` to get `project_id`, `revision`, ordered `devices`, `
 
 ## Native editor requests
 
-Start an approved [VST3 worker](plugin-host.md) before requesting a view. Without a running instance, the Inspector disables **Open native editor…** and the [editor command](../engine/src/session/plugin_editor.rs) returns `denied`. Use **Parameters** on an explicitly bound [offline adapter](adapters.md) to edit simulated state. Successful offline undo provides no evidence of native plugin restoration.
+Start an approved [VST3 or CLAP worker](plugin-host.md) and check `editor_supported` before requesting a view. Embedded CLAP windows keep their own shortcuts and use explicit state capture. Without a running instance, the Inspector disables **Open native editor…** and the [editor command](../engine/src/session/plugin_editor.rs) returns `denied`. Use **Parameters** on an explicitly bound [offline adapter](adapters.md) to edit simulated state. Successful offline undo provides no evidence of native plugin restoration.
 
 With a host connected, refresh **Plug-in devices**. The `editors` map in `list_plugin_devices` reports each live instance's `generation`, `editor_open`, `editor_focused`, `text_input`, `pending` and `error`. The desktop or CLI can send `control_plugin_editor` with the current `revision`, `instance`, `generation` and an `action`. Neither a client label nor any saved permission approves a window. MCP and scripts cannot prompt or grant access.
 

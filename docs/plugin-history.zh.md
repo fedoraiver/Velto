@@ -28,7 +28,7 @@ plugin_device fx keys input vst3 0123456789ABCDEF0123456789ABCDEF - on
 
 ## 原生编辑器请求
 
-申请打开窗口前，请先授权并启动 [VST3 工作进程](plugin-host.zh.md)。没有运行中的实例时，检查器禁用**打开原生编辑器…**，[编辑器命令](../engine/src/session/plugin_editor.rs)返回 `denied`。显式绑定[离线适配器](adapters.zh.md)后可用**参数**编辑模拟状态。离线撤销成功不能证明原生插件可以恢复。
+申请打开窗口前，请先授权并启动 [VST3 或 CLAP 工作进程](plugin-host.zh.md)，然后检查 `editor_supported`。嵌入式 CLAP 窗口自行处理快捷键，需显式保存状态。没有运行中的实例时，检查器禁用**打开原生编辑器…**，[编辑器命令](../engine/src/session/plugin_editor.rs)返回 `denied`。显式绑定[离线适配器](adapters.zh.md)后可用**参数**编辑模拟状态。离线撤销成功不能证明原生插件可以恢复。
 
 接入宿主后，刷新**插件设备**。`list_plugin_devices` 的 `editors` 映射按运行中的实例列出 `generation`、`editor_open`、`editor_focused`、`text_input`、`pending` 和 `error`。桌面端或 CLI 可将当前 `revision`、`instance`、`generation` 和 `action` 传给 `control_plugin_editor`。客户端标签和保存的权限都不能批准打开窗口。MCP 和脚本不能请求弹窗或授予权限。
 

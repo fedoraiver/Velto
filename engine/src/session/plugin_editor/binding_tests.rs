@@ -38,6 +38,7 @@ impl Fixture {
             "An open view alone grants no shortcuts"
         );
         session.editors.approved.push(Target {
+            format: crate::model::plugins::PluginFormat::Vst3,
             instance: "fx".into(),
             generation: 7,
             module_id: "module".into(),

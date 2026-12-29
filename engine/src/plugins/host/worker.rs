@@ -249,6 +249,8 @@ impl Rack {
                 .zip(devices)
                 .map(|(state, device)| Fixture {
                     info: Info {
+                        clap_editor: device.format == super::PluginFormat::Clap
+                            && device.class_id == "org.example.editor",
                         plugin_version: (device.format == super::PluginFormat::Vst3)
                             .then(|| "1.2.3".into()),
                         audio_inputs: if device.format == super::PluginFormat::Clap {
