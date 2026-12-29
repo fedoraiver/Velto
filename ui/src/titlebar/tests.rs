@@ -84,7 +84,7 @@ fn titlebar_preferences_round_trip_without_restoring_empty_bindings() {
 #[test]
 fn narrow_and_wide_layouts_reserve_the_caption_and_resize_edges() {
     let ctx = Context::default();
-    let _ = ctx.run_ui(RawInput::default(), |ui| {
+    let mut output = ctx.run_ui(RawInput::default(), |ui| {
         for width in [390., 540., 780., 1360.] {
             for zh in [false, true] {
                 for left in [false, true] {
@@ -129,6 +129,7 @@ fn narrow_and_wide_layouts_reserve_the_caption_and_resize_edges() {
             }
         }
     });
+    output.textures_delta.clear();
 }
 
 #[test]
@@ -158,7 +159,7 @@ fn compact_header_elides_the_package_name_but_not_its_unsaved_state() {
         error: None,
         revision: 3,
     };
-    let out = ctx.run_ui(RawInput::default(), |ui| {
+    let mut out = ctx.run_ui(RawInput::default(), |ui| {
         let mut bar = layout::child(
             ui,
             Rect::from_min_size(Pos2::ZERO, vec2(390., 32.)),
@@ -167,6 +168,7 @@ fn compact_header_elides_the_package_name_but_not_its_unsaved_state() {
         );
         assert!(studio.header(&mut bar, &doc).is_none());
     });
+    out.textures_delta.clear();
     assert!(has_text(&out, "Menu") && has_text(&out, "Settings"));
     assert!(out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t)
         if t.galley.text() == name && t.galley.elided)));
@@ -269,9 +271,10 @@ fn a_close_request_guards_either_unsaved_source_or_package() {
             .or_default()
             .events
             .push(ViewportEvent::Close);
-        let out = ctx.run_ui(input, |ui| {
+        let mut out = ctx.run_ui(input, |ui| {
             assert!(!studio.close_prompt(ui.ctx(), "project.velto", 7));
         });
+        out.textures_delta.clear();
         assert_eq!(
             has_command(&out, ViewportCommand::CancelClose),
             draft || package
@@ -307,7 +310,7 @@ fn click_close_prompt(studio: &mut Studio, label: &str) -> (FullOutput, Option<A
                 .push(ViewportEvent::Close);
         }
         let mut action = None;
-        let out = ctx.run_ui(input, |ui| {
+        let mut out = ctx.run_ui(input, |ui| {
             let mut bar = layout::child(
                 ui,
                 Rect::from_min_size(Pos2::ZERO, vec2(900., 32.)),
@@ -316,6 +319,7 @@ fn click_close_prompt(studio: &mut Studio, label: &str) -> (FullOutput, Option<A
             );
             action = studio.header(&mut bar, &doc).or(action);
         });
+        out.textures_delta.clear();
         (out, action)
     };
     let (request, _) = run(true, vec![]);
@@ -342,7 +346,6 @@ fn click_close_prompt(studio: &mut Studio, label: &str) -> (FullOutput, Option<A
 fn returning_to_save_keeps_the_managed_session_and_reviews_the_draft_first() {
     for (draft, package) in [(true, false), (false, true), (true, true)] {
         let mut studio = Studio::default();
-        studio.collection.managed = true;
         studio.draft.dirty = draft;
         if package {
             studio.collection.package = json!({"path": "project.veltopack", "dirty": true});
@@ -350,7 +353,7 @@ fn returning_to_save_keeps_the_managed_session_and_reviews_the_draft_first() {
         let before = studio.collection.package.clone();
         let (out, action) = click_close_prompt(&mut studio, "Return to save");
         assert!(!has_command(&out, ViewportCommand::Close));
-        assert!(studio.collection.managed && !studio.collection.pending);
+        assert!(!studio.collection.pending);
         assert_eq!(studio.collection.package, before);
         assert_eq!(studio.draft.dirty, draft);
         if draft {
@@ -368,11 +371,10 @@ fn returning_to_save_keeps_the_managed_session_and_reviews_the_draft_first() {
 #[test]
 fn closing_without_saving_only_requests_viewport_close() {
     let mut studio = Studio::default();
-    studio.collection.managed = true;
     studio.draft.dirty = true;
     let (out, action) = click_close_prompt(&mut studio, "Close without saving");
     assert!(has_command(&out, ViewportCommand::Close));
-    assert!(studio.collection.managed && studio.draft.dirty);
+    assert!(studio.draft.dirty);
     assert_eq!(action, None);
     assert_eq!(studio.file_action, None);
 }

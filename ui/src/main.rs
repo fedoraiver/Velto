@@ -14,7 +14,6 @@ mod devices;
 mod editor;
 mod exports;
 mod extensions;
-mod freeze_handoff;
 #[cfg(test)]
 mod gui_benchmark;
 mod icon;
@@ -146,7 +145,7 @@ fn main() -> eframe::Result {
     };
     let options = eframe::NativeOptions {
         viewport: icon::viewport()
-            .with_title("Velto")
+            .with_title(titlebar::INITIAL_TITLE)
             .with_inner_size([1360., 850.])
             .with_min_inner_size([780., 540.]),
         ..Default::default()
@@ -169,7 +168,6 @@ fn main() -> eframe::Result {
             studio.extensions.keyboard.connect(port, private);
             Ok(Box::new(Application {
                 studio,
-                freeze: private.then(freeze_handoff::Receiver::default),
                 editor_bindings: private.then(plugins::editor_keys::DesktopPipe::connect),
                 remote: Remote::start_with_desktop(port, private),
                 last_save: Instant::now(),
@@ -179,7 +177,6 @@ fn main() -> eframe::Result {
 }
 struct Application {
     studio: Studio,
-    freeze: Option<freeze_handoff::Receiver>,
     editor_bindings: Option<plugins::editor_keys::DesktopPipe>,
     remote: Remote,
     last_save: Instant,
@@ -215,13 +212,6 @@ impl eframe::App for Application {
         self.remote
             .publish(&s.views[..s.views.len().min(MAX_SYNC_VIEWS)]);
         if s.offline.is_none() {
-            if let Some(receiver) = &mut self.freeze
-                && let Some(doc) = s.doc.as_deref()
-                && let Some(command) = receiver.poll(ui.ctx(), &s.collection.package, doc)
-                && let Err(error) = s.send_ui_command(&self.remote, command)
-            {
-                s.fail(error);
-            }
             if let Some(cmd) = request {
                 let preparing = cmd["op"] == "prepare_media";
                 let collection = workbench::Collection::handles(&cmd);
@@ -242,7 +232,6 @@ impl eframe::App for Application {
             }
             s.poll_plugin_launches(&self.remote);
             s.wrapper_poll(ui.ctx(), &self.remote);
-            s.poll_freeze(&self.remote);
             if let Some(cmd) = s.preparation.take_request()
                 && let Err(e) = self.remote.media_query(cmd)
             {
@@ -460,7 +449,6 @@ impl Studio {
                 }
                 Event::ProjectSession(id, package) => {
                     self.settings.sync_session(id.as_deref(), &package);
-                    self.collection.managed = id.is_some();
                     self.collection.set_package(package);
                 }
                 Event::Snapshot(received, doc, status, generation) => {
@@ -495,7 +483,6 @@ impl Studio {
                     if let Some(project) = self.doc.as_ref().and_then(|d| d.project.as_ref()) {
                         self.playhead.observe(received, project, &self.state);
                     }
-                    self.freeze_snapshot();
                 }
                 Event::DeskSaved(reply) => {
                     let sent = self.in_flight.take();
@@ -534,7 +521,6 @@ impl Studio {
                 }
                 Event::CurveTransfer(ticket, reply) => self.curves.transfer_response(ticket, reply),
                 Event::MediaPreview(ticket, reply) => self.clip_editor.receive(ticket, reply),
-                Event::FreezePack(ticket, reply) => self.collection.freeze.receive(ticket, reply),
                 Event::Wrapper(ticket, reply) => self.wrapper_reply(ticket, &reply),
                 Event::MediaQuery(reply) => self.preparation.receive(&reply),
                 Event::MediaPeaks(ticket, page) => self.canvas.waveforms.receive(ticket, page),
@@ -856,7 +842,6 @@ impl Studio {
         {
             out = Some((cmd, main_origin));
         }
-        self.freeze_dialog(ui.ctx());
         if let Some(cmd) = self.file_dialog(ui.ctx(), &doc) {
             out = Some((cmd, main_origin));
         }

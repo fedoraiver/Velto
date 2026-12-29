@@ -37,12 +37,13 @@ class ReopenTests(WindowsFixture):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        project = self.caller / "Session test.velto"
-        other = self.caller / "Other.velto"
+        project = self.caller / "Session test.veltopack"
+        other = self.caller / "Other.veltopack"
         settings = self.caller / "Test settings.json"
-        source = 'velto 1\ntitle "Session"\ntempo 120\nmeter 4/4\nbars 1\ntrack keys "Keys"\nend\nfinish\n'
+        from pathlib import Path
+        source = (Path(__file__).resolve().parents[1] / "assets/templates/Sketch.veltopack").read_bytes()
         for path in (project, other):
-            path.write_text(source, encoding="utf-8")
+            path.write_bytes(source)
         base = dict(Port=port, Project=str(project), Settings=str(settings), UseExisting=True)
         address = ["--port", str(port)]
 
@@ -97,8 +98,7 @@ class ReopenTests(WindowsFixture):
                 reopened, = markers() - {original}
                 self.assertEqual(status()["engine_pid"], server.pid)
                 close(reopened)
-                status("open_project", path=str(other), revision=status()["revision"])
-                launch(False, "different project")
+                launch(False, "different project", Project=str(other))
                 self.assertEqual(len(markers()), 2)
                 self.assertEqual(status()["engine_pid"], server.pid)
             finally:
@@ -106,7 +106,7 @@ class ReopenTests(WindowsFixture):
                 if server.poll() is None:
                     server.terminate()
         for path in (project, other):
-            self.assertEqual(path.read_text(encoding="utf-8"), source)
+            self.assertEqual(path.read_bytes(), source)
         self.cargo_calls(1)
 
 
