@@ -26,6 +26,7 @@ plugin_device fx keys input vst3 0123456789ABCDEF0123456789ABCDEF - on
 - 对于 VST2，传入 `"format":"vst2"`，将扫描得到的 `cid` 填入 `class_id`。Velto 接受除 `00000000` 之外的 8 位十六进制数，并将小写字母规范为大写。例如，`plugin_device fx keys input vst2 ABCD0001 - on` 未固定模块，托管时需另行提供匹配的 DLL 指纹。其 `plugin_id` 为 `vst2_ABCD0001`。即使尚未放置，`vst2_` 状态也必须使用有效 ID、版本 1 和单路组件数据流，不能包含控制器数据流。VST3 适配器不能绑定该状态。
 - `move` 接收目标轨道或从零开始的插入位序号，计数包括所有插入位。省略序号时移到末尾。已有侧链会随设备移动，即使目标轨道已有同名插入位也能保留关联。若产生路由环，整次编辑失败。执行 `delete` 前请先断开传入的侧链。删除设备或跨轨移动前还需断开辅助输出发送。在原轨道内调整顺序会保留这些取出点。
 - `copy` 共享不可变的状态字节，包括未知格式。`replace` 保留插入位和路由，用指定的类创建新实例。执行 `add`、`copy` 或 `replace` 时，可传入全新的 `new_instance`，也可从返回结果读取自动生成的 `instance_id`。副本和替换后的实例都不会继承绑定。
+- `add`、`place`、`copy` 和 `replace` 可在固定了指纹的设备声明正上方写入 `// velto-plugin` 注释。目录中的格式、类和指纹须明确匹配。注释同时记录实例、身份、名称、厂商和用途，只供显示。给旧设备补注释时，请替换示例中的版本与实例并发送 `{"op":"edit_plugin_device","revision":42,"action":"annotate","instance":"fx"}`。没有匹配项时返回 `invalid`。重复补入相同注释不会改变历史。浏览工程不会生成注释。
 - `bypass` 接收布尔值 `bypassed`。**状态预设**列出快照哈希。保护快照后，即使无人使用也可保留。使用操作 `preset`，在 `preset` 字段传入资源 ID，即可调用已保存的状态流。已有状态的设备要求插件 ID 和状态格式版本均匹配。`add` 和 `replace` 使用初始快照时，插件 ID 须与类匹配。
 - 每次写入使用最新 `revision`，每次变更进入共享撤销历史。单个 `edit_plugin_device` 也可在事务中预览或提交。脚本读取 `ctx.project.plugin_devices` 需要 `project.read` 和 `plugins.read`。调用 `tx.edit_plugin_device(action, **fields)` 需要 `project.write` 和 `plugins.write`。参数写入请单独提交事务。
 
@@ -35,7 +36,7 @@ plugin_device fx keys input vst3 0123456789ABCDEF0123456789ABCDEF - on
 
 接入宿主后，刷新**插件设备**。`list_plugin_devices` 的 `editors` 映射仅为支持原生编辑器的运行中实例（`list_plugin_hosts` 中为 `editor_supported: true`）列出 `generation`、`editor_open`、`editor_focused`、`text_input`、`pending` 和 `error`。GUI 或 CLI 可将当前 `revision`、`instance`、`generation` 和 `action` 传给 `control_plugin_editor`。通过 CLI 或单独启动的 GUI 启动或重启宿主、打开编辑器时，每次仍需在本机确认。客户端标签和已保存的设置都不能跳过确认。MCP 和脚本无法启动宿主或控制其窗口。
 
-- `open` 只针对一个运行中的实例。打开窗口前，引擎会重新核对工程、模块、类、指纹、实例和宿主代次。宿主重启、修订号改变、取消操作或宿主断开都会使请求失效。即使没有弹窗，`pending: true` 也表示请求仍在处理中。请刷新查看 `editor_open` 和 `error`。
+- `open` 只针对一个运行中的实例。打开窗口前，引擎会重新核对工程、模块、类、指纹、实例和宿主代次。等待批准时修订号变化会使请求失效。工作进程开始开窗后，仍可进行无关的工程编辑。返回时，原实例及对应的宿主代次必须仍然有效。若在开窗途中取消，窗口会在创建完成后关闭。即使没有弹窗，`pending: true` 也表示请求仍在处理中。请刷新查看 `editor_open` 和 `error`。
 - `focus` 聚焦已打开的窗口。`close` 取消待处理的请求或关闭窗口。启用 VST3 自动保存后，从 Velto 关闭窗口会先检查状态变化。宿主负责窗口、各显示器的缩放、尺寸协商和资源释放。API 不传递原生句柄。
 - 从已验证身份的桌面端直接打开 VST3 编辑器，窗口会沿用桌面端的**撤销**和**重做**快捷键，无需再次确认。该桌面端保持连接时，若由 CLI 或单独启动的 GUI 请求打开窗口，Velto 会另行询问是否为该窗口启用快捷键，直至窗口关闭。拒绝后仍可使用编辑器。快捷键只在 Velto 外框本身获得焦点时生效。插件控件、文本框、菜单和弹窗自行处理输入。单独启动的 GUI、CLI 和脚本都无法提供映射或上报按键。
 

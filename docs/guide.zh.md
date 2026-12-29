@@ -26,7 +26,7 @@ Velto 是一个用 Rust 编写的 DAW 原型。一个 UTF-8 文本文件保存�
 
 在 Windows x64 上，在第二个终端用原参数重跑启动命令可重新打开已关闭的界面。若第一个终端用了局部变量，请换成实际路径。正在运行的引擎通过专用通道核对程序路径、Windows 登录会话、构建版本、当前工程、设置路径、动作清单和启动权限。已打开的匹配窗口会保留，引擎仍由原终端控制。无界面引擎、手动授予适配器权限的引擎、旧版本或无关服务无法复用。若核验失败，请先查看原终端再选择其他端口。避免同时在两个会话编辑同一文件。
 
-启动脚本支持以下选项。用 `-Project` 指定已有的 `.velto` 文件，`-Port` 指定空闲端口，`-Settings` 指定 `.json` 设置文件路径。相对路径从运行命令时所在的目录解析。在**设置 → 插件**中选择[插件查找](plugin-discovery.zh.md)目录。可选的 `-Vst2Dir`、`-Vst3Dir` 和 `-ClapDir` 数组会用传入的目录替换整个默认列表。引擎启动的桌面默认信任本机插件，可直接查找、扫描工厂、启动宿主和打开编辑器。其他客户端不能借用该身份。省略 `-Project` 会打开示例原件。关闭 GUI 后引擎仍可接受命令，在启动脚本的终端按 Ctrl+C 停止引擎。
+启动脚本支持以下选项。用 `-Project` 指定已有的 `.velto` 文件，`-Port` 指定空闲端口，`-Settings` 指定 `.json` 设置文件路径。相对路径从运行命令时所在的目录解析。在**设置 → 插件**中选择[插件查找](plugin-discovery.zh.md)目录。可选的 `-Vst2Dir`、`-Vst3Dir` 和 `-ClapDir` 数组会用传入的目录替换整个默认列表。引擎启动的桌面默认信任本机插件，可直接查找、执行原生扫描、启动宿主和打开编辑器。其他客户端不能借用该身份。省略 `-Project` 会打开示例原件。关闭 GUI 后引擎仍可接受命令，在启动脚本的终端按 Ctrl+C 停止引擎。
 
 启动脚本向引擎传入 `--desktop`。引擎会启动同目录的配套 GUI，并为[原生编辑器快捷键](plugin-history.zh.md)建立专用管道。手动启动时，如需使用这些快捷键，请在下方引擎命令末尾加上 `--desktop`，跳过单独启动 GUI 的命令。单独启动的 GUI 仍可使用自身的快捷键。
 
@@ -146,7 +146,7 @@ finish
 | 片段 | 在轨道内写 `clip ID 小节:拍 音型ID [repeat 次数] [transpose 半音数] [uid 原轨道ID:原片段ID]`。次数为 1–256，包含首次播放。移调为 −127 至 127 半音。片段不能超过工程末尾，移调后音高必须仍在 MIDI 范围内。 |
 | 离线插件状态 | 顶层命令 `plugin_state instance plugin version component [controller]` 保存[不透明状态引用](plugin-history.zh.md)。移动工程时请保留同级的 `.velto-resources` 目录。引擎不会运行插件。 |
 | 媒体素材 | 在工程顶层声明 `media id "path" [duration_seconds]` 或 `media id "path" frames count sample_rate`，在轨道内写 `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip] [options]`。可先引用后声明。 |
-| 离线设备 | `plugin_device instance track slot format class_id fingerprint on` 在插入位上放置[设备](plugin-history.zh.md)。格式选择 `vst2`（非零唯一 ID，8 个十六进制字符）、`vst3`（32 个十六进制字符）或 `clap`（区分大小写的描述符 ID，用双引号括起）。指纹填 `-` 表示不固定模块，将 `on` 换为 `bypass` 可旁通设备。 |
+| 离线设备 | `plugin_device instance track slot format class_id fingerprint on` 在插入位上放置[设备](plugin-history.zh.md)。格式选择 `vst2`（非零唯一 ID，8 个十六进制字符）、`vst3`（32 个十六进制字符）或 `clap`（区分大小写的描述符 ID，用双引号括起）。指纹填 `-` 表示不固定模块，将 `on` 换为 `bypass` 可旁通设备。声明正上方的 `// velto-plugin` 注释可携带显示名称、厂商和用途。Velto 在实例、格式、类和指纹均匹配时才显示该名称。加载仍按原设备身份进行。 |
 | 共享乐器 | `instrument_part id instance track midi_channel output "name" [mixer_insert]` 将线性 MIDI 轨道关联到已放置的乐器。次级输出需保留对应的辅助发送。 |
 | 媒体素材 | 在工程顶层声明 `media id "path" [duration_seconds]`，在轨道内写 `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip]`。可先引用后声明。 |
 | 文件尾 | 至少有一条轨道。最后一条命令为 `finish`。 |
@@ -198,13 +198,13 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `set_keymap` | `settings_version, change` | 保存、克隆、重命名键鼠预设，切换时可指定 `scope`。用 `replace` 或 `replace_mouse` 分别替换绑定，用 `reset` 还原本地修改 |
 | `list_plugins` | 无 | 读取 [VST2、VST3 和 CLAP 查找](plugin-discovery.zh.md)结果。经验证的桌面还会收到 `search_paths` 和 `paths_version`。 |
 | `set_plugin_paths` | `paths_version, paths, reset?, discover?` | 仅限经验证的桌面。以 `{format,path,enabled}` 条目替换列表。传入 `[]` 禁用所有目录，传入 `[]` 并设置 `reset: true` 恢复默认目录。用 `discover: true` 在保存后立即查找。 |
-| `discover_plugins` | 可选 `paths_version` | 通过身份校验的桌面可核对当前显示的目录版本，若设置已变化则在查找前拒绝。 刷新 Windows x64 VST2、VST3 和 CLAP 文件元数据和缓存结果。使用 `--vst2-dir`、`--vst3-dir` 和 `--clap-dir` 可将查找范围限制在显式指定的目录。经验证的桌面可直接查找默认目录。其他客户端仍受各自权限限制 |
-| `scan_plugin` | `id, fingerprint` | 请求重新枚举单个模块的工厂。经验证的桌面免去 Velto 确认框，其他 GUI 和 CLI 请求需本机确认，MCP 和普通客户端会收到 `denied` |
+| `discover_plugins` | 可选 `paths_version` | 通过身份校验的桌面可核对当前显示的目录版本，若设置已变化则在查找前拒绝。 刷新 Windows x64 VST2、VST3 和 CLAP 文件元数据和缓存结果。使用 `--vst2-dir`、`--vst3-dir` 和 `--clap-dir` 可将查找范围限制在显式指定的目录。经验证的桌面可直接查找默认目录。只有该桌面可传 `paths_version`。其他客户端须省略该字段，否则返回 `forbidden`。 |
+| `scan_plugin` | `id, fingerprint` | 在原生子进程中扫描一个模块。VST2 扫描会创建并关闭一个插件实例。经验证的桌面免去 Velto 确认框，其他 GUI 和 CLI 请求需本机确认，MCP 和普通客户端会收到 `denied` |
 | `list_plugin_devices` | 无 | 列出已放置的离线设备、未放置的快照和保留的预设。 |
 | `list_plugin_hosts` | 无 | 查看 [VST2、VST3 和 CLAP 工作进程](plugin-host.zh.md)、各格式的可用性及 `format_diagnostics`、启动状态、以帧计的延迟、`error_kind` 及各实例的[手势历史支持情况](plugin-history.zh.md)（`state_history`）、`can_save_state` 和 `state_version`。 |
 | `control_plugin_host` | `revision`、`instance`、`action` | 仅限本机 GUI 或 CLI。用 `start` 启动（可选 `isolated: true`）、`stop` 停止（可选 `generation` 核对代次），或用 `restart` 加上故障代次 `generation` 重新启动。只有经验证的桌面可免去启动时的本机确认。若 VST2、VST3 或 CLAP 实例报告 `can_save_state: true`，可用 `save_state` 并传入当前 `generation`。新增或更改快照只记一步撤销。 |
 | `control_plugin_editor` | `revision, instance, generation, action` | 仅限本机 GUI 或 CLI。对已运行宿主的[原生窗口](plugin-history.zh.md)请求 `open`、`focus` 或 `close`。查看 `editor_supported` 确认是否支持 VST2、VST3 或[嵌入式 CLAP Win32 视图](plugin-host.zh.md)。经验证的桌面打开窗口时不弹 Velto 确认框。启用 VST3 的 `enable_auto_save` 仍需本机确认。仅在 `can_auto_save: true` 时可启用。失焦或从 Velto 关闭时检测到的变化合为一步撤销。用 `disable_auto_save` 取消请求或关闭自动保存。 |
-| `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, format?, class_id?, fingerprint?, bypassed?, preset?` | [添加、放置、移动、复制、替换、删除、旁通设备或调用预设](plugin-history.zh.md)。每个事务仅包含一项设备编辑。 |
+| `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, format?, class_id?, fingerprint?, bypassed?, preset?` | [添加、放置、移动、复制、替换、删除、旁通设备或调用预设](plugin-history.zh.md)。对旧工程可传入 `action: "annotate"` 和 `instance` 补全显示注释。目录中须有与固定指纹唯一匹配的条目。重复提交相同注释不会改写文本。每个事务仅包含一项设备编辑。 |
 | `set_instrument_parts` | `revision, instance, parts` | 替换一个共享乐器的声部映射及返回发送。传入空列表解除全部声部关联。 |
 | `list_audio_devices` | 无 | 扫描设备 ID、默认采样率和支持的格式 |
 | `configure_audio` | `settings` | 替换本地偏好 `settings.audio`。更改会停止活动的流 |

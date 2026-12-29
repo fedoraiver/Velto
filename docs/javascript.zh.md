@@ -88,7 +88,7 @@ if (preview.changed) {
 
 `redo` 接受 `undo` 返回的修订号。遇到 `conflict` 时，请获取当前文档和 ID，协调变更后重新预览。
 
-调用 `listPluginDevices()` 查看[离线设备和保留的预设](plugin-history.zh.md)。将返回的修订号和一项变更传给 `editPluginDevice(revision, change)`。要预览，请在 `previewTransaction` 中单独传入一条 `edit_plugin_device`。指定 `new_instance` 即可在预览和提交时使用相同的 ID。这些调用都不会加载插件或打开编辑器。 Windows x64 的 VST2 设备使用 `format: "vst2"`，`class_id` 取自查找结果中的八位十六进制标识。VST2 参数地址末尾为 `vst2_` 加十进制参数索引。
+调用 `listPluginDevices()` 查看[离线设备和保留的预设](plugin-history.zh.md)。将返回的修订号和一项变更传给 `editPluginDevice(revision, change)`。要预览，请在 `previewTransaction` 中单独传入一条 `edit_plugin_device`。指定 `new_instance` 即可在预览和提交时使用相同的 ID。这些调用都不会加载插件或打开编辑器。 Windows x64 的 VST2 设备使用 `format: "vst2"`，`class_id` 取自查找结果中的八位十六进制标识。VST2 参数地址末尾为 `vst2_` 加十进制参数索引。 通过 `editPluginDevice(revision, {action: "annotate", instance})` 可将匹配的目录名称写入已有设备旁的注释。浏览源码不会改写文件。
 
 调用 `listPluginHosts()` 读取[宿主状态](plugin-host.zh.md)。启动期间可查看 `busy` 和 `error`。`hosts` 中每个运行组都列出实例详情，`failed` 中每个故障组都列出实例 ID 和降级方式 `dry` 或 `silence`。在 `inactive` 中查看已启用却没有工作进程的设备。运行中的实例会报告尾音帧数 `tail_frames`、含归一化启动值的 `parameters` 和 `state_history`。只有 `notified_gestures` 支持保存已验证的原生手势。若 `can_save_state` 为真，桌面检查器或本机 CLI 可以把未收到手势通知的更改保存为一份快照。请在桌面检查器或本机 CLI 中申请启动。JavaScript 客户端不提供宿主或原生编辑器控制操作。
 

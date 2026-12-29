@@ -48,7 +48,7 @@
 - [用户动作](../automation.zh.md)来自本机通过 `--actions` 指定的清单。引擎核对脚本摘要、授权和执行条件。[Python 工作进程](../../engine/src/scripts.rs)接收按权限筛选的快照，返回编辑提案或待执行请求。这些检查约束 SDK 的使用。Python 仍以当前用户的操作系统权限运行。用户动作必须启用 `expose_to_mcp` 才能通过 MCP 调用。
 - 通过身份校验的桌面可按用户操作连接 [MIDI 端口](../midi-ports.zh.md)、准备[音频输入](../devices.zh.md)及开始录音。其他客户端仍需启动时显式授权。`--allow-midi` 共享指定端口，`--allow-audio-input` 共享输入监听，`--allow-audio-recording` 共享输入和录音。工程、模板、布局和保存的偏好都不能授权。
 - [录制 MIDI](../midi-recording.zh.md)时，同一次录制要使用同一条连接。录音时请使用直接准备该输入的连接。保存录音会生成独立的 WAV，并在一个撤销步骤中加入媒体引用和片段。撤销后 WAV 文件仍在。
-- Windows x64 支持[查找 VST2、VST3 和 CLAP 插件](../plugin-discovery.zh.md)。工厂扫描在子进程中以用户权限运行原生代码。在通过身份校验的桌面直接扫描、启动[宿主](../plugin-host.zh.md)或打开受支持的编辑器时，Velto 不会另行弹窗确认。其他客户端沿用原有权限限制。工作进程核对模块身份。[离线适配器](../adapters.zh.md)模拟状态和参数变化。实例报告 `can_save_state: true` 时，点击**保存插件状态**可将状态提交到共享历史。
+- Windows x64 支持[查找 VST2、VST3 和 CLAP 插件](../plugin-discovery.zh.md)。原生扫描在子进程中以用户权限运行原生代码。在通过身份校验的桌面直接扫描、启动[宿主](../plugin-host.zh.md)或打开受支持的编辑器时，Velto 不会另行弹窗确认。其他客户端沿用原有权限限制。工作进程核对模块身份。[离线适配器](../adapters.zh.md)模拟状态和参数变化。实例报告 `can_save_state: true` 时，点击**保存插件状态**可将状态提交到共享历史。
 
 ## 失败与恢复
 

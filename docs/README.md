@@ -20,13 +20,13 @@ One Velto engine manages one open project. Select a clip in the studio and the C
 | Reuse a curve across parameters | [Curve links](curve-links.md) · [Curve import and export](curve-io.md) | Share a source, transform individual instances and exchange shapes. |
 | Preview changes to curve points | [Quantization](quantize.md) | Use the protocol to snap time and values independently and inspect collisions. |
 | Move or recover a project | [Storage and recovery](codebase/INTEGRATIONS.md) · [User guide](guide.md) | Keep resources and media originals, create a template or recover a backup. |
-| Find installed VST3 and CLAP modules | [Plugin discovery](plugin-discovery.md) | Distinguish metadata discovery from a confirmed factory scan. |
+| Find installed VST2, VST3 and CLAP modules | [Plugin discovery](plugin-discovery.md) | Distinguish static metadata discovery from scans that run plug-in code. |
 | Preserve offline plugin snapshots | [Plugin history](plugin-history.md) | Follow opaque state through undo, redo and copies using simulated adapters. |
 | Write a project or call an operation | [User guide](guide.md) | Look up syntax, project templates, operation arguments, and MCP setup. |
 | Run a script from a shortcut or AI client | [Automation](automation.md) | Approve local scripts, inspect the selection and undo a batch. |
 | Track changes across clients | [Events](events.md) | Subscribe, filter by source and recover from a truncated history. |
 | Customize plugin controls | [Adapters](adapters.md) | Register a local adapter and check version and permission matching with offline examples. |
-| Evaluate plugin isolation | [VST3 and CLAP hosting](plugin-host.md) | Exercise timeout and restart handling without loading a plugin. |
+| Evaluate plugin isolation | [VST2, VST3 and CLAP hosting](plugin-host.md) | Exercise timeout and restart handling without loading a plugin. |
 | Manage trusted scripts and macros | [Local packages](packages.md) | Inspect permissions and file digests, install, upgrade or disable packages. |
 | Write a Node.js client | [JavaScript SDK](javascript.md) | Query selections, preview transactions and subscribe to events in a local session. |
 | Measure non-audio code | [Instrumented coverage](coverage.md) · [Performance tests](performance.md) · [GUI benchmark](gui-benchmark.md) | Check coverage, compare performance and interpret simulated UI measurements. |

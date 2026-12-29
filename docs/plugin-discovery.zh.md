@@ -39,7 +39,7 @@ GUI、[CLI 和 MCP](guide.zh.md) 共用 `describe` 列出的操作。通过 `lis
 
 | 操作 | 参数 | 结果 |
 | --- | --- | --- |
-| `discover_plugins` | 可选 `paths_version` | 开始静态查找，不加载模块。通过身份校验的桌面会附带当前显示的目录版本。版本不匹配时，查找开始前就返回 `conflict`。 |
+| `discover_plugins` | 可选 `paths_version` | 开始静态查找，不加载模块。通过身份校验的桌面从设置页发起查找时，会附带当前显示的目录版本。版本不匹配时，查找开始前就返回 `conflict`。 |
 | `scan_plugin` | 同一条目的 `id` 和 `fingerprint` | 请求对该模块重新执行原生扫描。引擎和子进程都会在加载前复核二进制文件。 |
 | `list_plugins` | 无 | 轮询直至 `busy` 为 false。检查 `discovered`、任务级别的 `error` 以及 `modules` 中的每个条目。 |
 | `set_plugin_paths` | `paths_version`、`paths`，可选 `reset`、`discover` | 仅经验证的桌面端可替换本机目录偏好。返回更新后的插件和目录列表。 |
@@ -50,7 +50,7 @@ GUI、[CLI 和 MCP](guide.zh.md) 共用 `describe` 列出的操作。通过 `lis
 
 - 引擎通过桌面端启动时继承的专用管道验证每次连接，重连时也会重新验证。只有通过该连接直接发出的请求才能免去桌面端的确认步骤。客户端标签、插件列表、工程、布局和嵌套动作都不能授予这项权限。
 - 单独启动的 GUI 或 CLI 可在本机弹窗请求本次会话的默认目录访问权限。两者每次原生扫描都需要重新确认。已验证的桌面端直接查找插件不会改变会话授权。对于其他客户端，保存的选择只能缩小原有查找范围。只有桌面端发起的查找才会包含已启用的自定义目录。
-- MCP 和普通远程客户端可读取列表，刷新启动时指定或通过会话弹窗授权的目录。其他查找请求和所有原生扫描请求均返回 `denied`。Node 客户端可用 `listPlugins()` 读取结果。获得 `plugins.read` 权限的脚本会收到只读快照 `ctx.plugins`。
+- MCP 和普通远程客户端可读取列表，刷新启动时指定或通过会话弹窗授权的目录。即使已获目录访问许可，传入 `paths_version` 也会返回 `forbidden`。省略该字段时，未经授权的查找和所有原生扫描均返回 `denied`。Node 客户端可用 `listPlugins()` 读取结果。获得 `plugins.read` 权限的脚本会收到只读快照 `ctx.plugins`。
 
 任务运行期间，响应包含 `busy: true` 和空的 `modules` 数组。此时启动第二个任务会返回 `busy`。不支持的平台返回 `unsupported`，已获授权的请求若使用未知或过期的扫描参数则返回 `invalid`。
 

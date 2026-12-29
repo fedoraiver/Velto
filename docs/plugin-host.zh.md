@@ -2,7 +2,7 @@
 
 [English](plugin-host.md) | 中文
 
-Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 6。私有工作进程协议第 10 版在打开映射前核对共享内存大小，并支持[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。只有包含 VST3 的插件组需要桥接库。Windows x64 工作进程通过 Rust 直接托管 VST2。真实插件、音频与实际导出尚未验证。
+Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 6。私有工作进程协议第 11 版在打开映射前核对共享内存大小，并支持[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。只有包含 VST3 的插件组需要桥接库。Windows x64 工作进程通过 Rust 直接托管 VST2。真实插件、音频与实际导出尚未验证。
 
 ## 启动和停止原生插件链
 
@@ -36,8 +36,8 @@ Velto 最多等待 120 秒让工作进程加载插件，打开原生编辑器另
 [查找并扫描](plugin-discovery.zh.md) Windows x64 `.dll` 文件。工作进程会核对已获准加载的路径和指纹，打开 `VSTPluginMain` 或旧版 `main` 入口，再核对实例的 `uniqueID` 与所选类是否一致。不匹配时整组启动失败。仅凭扫描成功无法确认设备能正常运行。
 
 - **端口。** 使用支持 32 位浮点替换处理的单个非 shell 处理器。MIDI 乐器必须没有音频输入，且位于源轨道的首个插槽。效果器需要一路立体声主输入。两者均可提供 1 至 16 对立体声输出，含主输出。不支持侧链输入或事件输出。三声部示例见 [FL Studio VSTi Multi 配置](fl-studio.zh.md)。
-- **参数。** `plugin:fx:vst2_0` 指向实例 `fx` 的第一个参数。后缀是从 0 开始的十进制索引。曲线使用 0 到 1 的归一化值。只有插件声明可自动化且支持写入的参数才能接收调度值。工作进程在数值变化处拆分处理块，按偏移应用各个值。VST3 适配器映射不能用于 VST2。
-- **编辑器和状态。** 若 `editor_supported` 为 true，可打开运行中实例的 Win32 编辑器。插件自行处理按键。停止宿主前，请检查 `can_save_state` 并显式[保存状态](plugin-history.zh.md)。VST2 编辑器中的手势、失焦和关闭窗口都不会自动保存更改。
+- **参数。** `plugin:fx:vst2_0` 指向实例 `fx` 的第一个参数。后缀是从 0 开始的十进制索引。曲线使用 0 到 1 的归一化值。只有插件声明可自动化且支持写入的参数才能接收调度值。工作进程在数值变化处拆分处理块，按偏移应用各个值。VST3 适配器映射不能用于 VST2。 自动化事件切分处理块时，VST2 时钟会按绝对工程帧、速度渐变和该级输入延迟确定位置。停播时位置保持不变。
+- **编辑器和状态。** 若 `editor_supported` 为 true，可打开运行中实例的 Win32 编辑器。插件自行处理按键。停止宿主前，请检查 `can_save_state` 并显式[保存状态](plugin-history.zh.md)。VST2 编辑器中的手势、失焦和关闭窗口都不会自动保存更改。 工作进程按程序参数而非整库保存时，只有精确回读确认后才会保留临时曲线写入前的底值。读数变化或中途收到编辑器通知都会使原记录失效，此时状态校验可能拒绝撤销。
 
 ## 使用 CLAP 设备
 

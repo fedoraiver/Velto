@@ -39,7 +39,7 @@ The GUI, [CLI and MCP](guide.md) share the operations in `describe`. Check `list
 
 | Operation | Arguments | Result |
 | --- | --- | --- |
-| `discover_plugins` | Optional `paths_version` | Start a static refresh without loading modules. The verified desktop sends its displayed folder version. A mismatch returns `conflict` before discovery. |
+| `discover_plugins` | Optional `paths_version` | Start a static refresh without loading modules. The verified desktop sends the displayed folder version when searching from Settings. A mismatch returns `conflict` before discovery. |
 | `scan_plugin` | `id`, `fingerprint` from the same entry | Request a fresh native scan of that module. The engine and child recheck the binary before loading. |
 | `list_plugins` | None | Poll until `busy` is false. Check `discovered`, the job-level `error` and each entry in `modules`. |
 | `set_plugin_paths` | `paths_version`, `paths`, optional `reset`, `discover` | Only the verified desktop can replace local folder preferences. Return the updated catalog and folder list. |
@@ -50,7 +50,7 @@ Access depends on the request.
 
 - The engine verifies each desktop connection, including reconnects, through a private pipe inherited at launch. Only direct requests on that connection skip the desktop prompt. Client labels, catalog entries, projects, layouts and nested actions cannot grant this permission.
 - A separately started GUI or the CLI can prompt locally for access to the default folders for this session. Each native scan from either requires fresh confirmation. A search from the verified desktop leaves this permission unchanged. For other clients, saved choices can only narrow the original search. Only a desktop search includes enabled custom folders.
-- MCP and ordinary remote clients can list results and refresh folders authorized at launch or through the session prompt. They receive `denied` for other searches and all native scans. The Node client reads results with `listPlugins()`. Scripts with `plugins.read` receive an immutable `ctx.plugins` snapshot.
+- MCP and ordinary remote clients can list results and refresh folders authorized at launch or through the session prompt. Supplying `paths_version` returns `forbidden` even for approved folders. Without that field, unauthorized searches and all native scans return `denied`. The Node client reads results with `listPlugins()`. Scripts with `plugins.read` receive an immutable `ctx.plugins` snapshot.
 
 While a job runs, replies have `busy: true` and an empty `modules` array. A second job returns `busy`. Unsupported platforms return `unsupported` and unknown or stale scan arguments on an authorized request return `invalid`.
 
