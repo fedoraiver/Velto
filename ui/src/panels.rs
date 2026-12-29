@@ -5,7 +5,7 @@ mod plugin_browser;
 mod routing;
 
 use crate::{
-    theme::{State, Theme},
+    theme::Theme,
     tr,
     widgets::{Control, dropdown, number, text_field},
 };
