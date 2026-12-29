@@ -166,6 +166,99 @@ fn symlink_mode_round_trips_without_materializing_links() {
 }
 
 #[test]
+fn repacking_preserves_live_and_historical_freezes_without_granting_a_directory() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let live = "Media/freeze_11111111111111111111111111111111.wav";
+    let old = "Media/freeze_22222222222222222222222222222222.wav";
+    let media = root.join("Media");
+    fs::create_dir(&media).unwrap();
+    fs::write(root.join(live), b"current").unwrap();
+    fs::write(root.join(old), b"history").unwrap();
+    let source = SOURCE
+        .replace(
+            "media a \"take.wav\" 1",
+            &format!("media frozen_11111111111111111111111111111111 \"{live}\" 1"),
+        )
+        .replace("media b \"./take.wav\" 2\n", "");
+    fs::write(root.join(collect::PROJECT), source).unwrap();
+    let owner = format!("{:x}", Sha256::digest(b"project:original"));
+    let manifest = json!({"format":2,"owner":owner,"entries":{
+        "media:frozen_22222222222222222222222222222222":{"protected":true,"versions":[
+            {"kind":"media","path":old,"attributes":"2"}
+        ]}
+    }});
+    let resources = root.join(".velto-resources");
+    fs::create_dir(&resources).unwrap();
+    fs::write(
+        resources.join(format!("pool-{owner}.json")),
+        manifest.to_string(),
+    )
+    .unwrap();
+    fs::write(root.join(package::LINKS), br#"{"version":1,"files":[]}"#).unwrap();
+    let package = root.join(PACKAGE);
+    package::write(
+        root,
+        &mut fs::File::create_new(&package).unwrap(),
+        "symlink",
+    )
+    .unwrap();
+    let workspace = crate::package_workspace::Workspace::open(&package).unwrap();
+    let mut session = Session::open(workspace.project().to_owned(), root.join("prefs.json"));
+    assert!(session.read_project_media(live, None).is_err());
+    session.workspace = Some(workspace);
+    session.package_path = Some(package);
+    assert_eq!(
+        session.read_project_media(live, None).unwrap().0,
+        b"current"
+    );
+    assert!(session.link_targets().unwrap().is_empty());
+    assert_eq!(session.restore_media_links().unwrap()["restored"], 0);
+    let revision = session.doc.revision;
+    assert!(
+        session
+            .relink_media_link(revision, live, "external.wav")
+            .is_err()
+    );
+    for mode in ["copy", "symlink"] {
+        let name = format!("new-{mode}.veltopack");
+        let plan = session.pack_project(revision, &name, None, mode).unwrap();
+        assert_eq!(plan["media_bytes"], 14);
+        assert_eq!(plan["files"].as_array().unwrap().len(), 2);
+        session
+            .pack_project(revision, &name, plan["preview_id"].as_str(), mode)
+            .unwrap();
+        let moved = tempdir().unwrap();
+        assert_eq!(
+            package::unpack(&root.join(name), moved.path()).unwrap(),
+            mode
+        );
+        for (path, data) in [(live, b"current"), (old, b"history")] {
+            let file = moved.path().join(path);
+            assert!(file.symlink_metadata().unwrap().is_file());
+            assert_eq!(fs::read(file).unwrap(), data);
+        }
+        if mode == "symlink" {
+            let descriptor: Value =
+                serde_json::from_slice(&fs::read(moved.path().join(package::LINKS)).unwrap())
+                    .unwrap();
+            assert_eq!(descriptor, json!({"version":1,"files":[]}));
+        }
+    }
+    let extra = "Media/freeze_33333333333333333333333333333333.wav";
+    let outside_index = session.path.with_file_name(extra);
+    fs::write(&outside_index, b"unlisted").unwrap();
+    assert!(session.read_project_media(extra, None).is_err());
+    fs::remove_file(outside_index).unwrap();
+    fs::write(session.path.with_file_name(old), b"altered").unwrap();
+    assert!(
+        session
+            .pack_project(revision, "changed.veltopack", None, "symlink")
+            .is_err()
+    );
+}
+
+#[test]
 fn package_session_guards_private_files_and_reopens_without_external_media() {
     let (dir, mut session) = fixture();
     session

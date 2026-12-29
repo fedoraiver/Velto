@@ -9,10 +9,8 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
-const MAX_MEDIA: usize = 4096;
 const MAX_PROJECT: u64 = 4 * MIB;
 const MAX_POOL: u64 = 64 * MIB;
-const MAX_LINKS: u64 = 8 * MIB;
 
 fn hex(name: &str) -> bool {
     name.len() == 64 && name.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
@@ -77,7 +75,7 @@ impl Header {
                 MAX_PROJECT
             } else if path == LINKS && self.media_mode == "symlink" {
                 MAX_LINKS
-            } else if self.media_mode == "copy" && media_path(path) {
+            } else if (self.media_mode == "copy" && media_path(path)) || freeze_path(path) {
                 media += 1;
                 MAX_BYTES
             } else if let Some(file) = path.strip_prefix(".velto-resources/") {
@@ -112,7 +110,7 @@ impl Header {
         if !names.contains(&PROJECT.to_uppercase())
             || names.contains(&LINKS.to_uppercase()) != (self.media_mode == "symlink")
             || media > MAX_MEDIA
-            || media_bytes > 1024 * MIB
+            || media_bytes > MAX_MEDIA_BYTES
             || blobs > 256 * MIB
         {
             return Err(invalid("Missing required files or package quota exceeded."));
@@ -133,7 +131,7 @@ struct Versions {
     versions: Vec<Content>,
 }
 
-fn read(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+pub(super) fn read(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let mut bytes = vec![];
     files::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
@@ -153,7 +151,11 @@ fn blob(files: &mut BTreeMap<String, u64>, key: &Resource) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn select(root: &Path, mode: &str) -> io::Result<(Header, Index)> {
+pub(super) fn select(
+    root: &Path,
+    mode: &str,
+    pending: Option<(&str, u64)>,
+) -> io::Result<(Header, Index)> {
     let path = root.join(PROJECT);
     let source = read(&path, MAX_PROJECT)?;
     let text = std::str::from_utf8(&source).map_err(|_| invalid("Invalid UTF-8 project."))?;
@@ -194,23 +196,44 @@ pub(super) fn select(root: &Path, mode: &str) -> io::Result<(Header, Index)> {
             }
         }
     }
+    if let Some((name, bytes)) = pending
+        && (!freeze_path(name) || bytes == 0 || bytes > MAX_BYTES || !media.insert(name.to_owned()))
+    {
+        return Err(invalid("Expected a new package freeze within 256 MiB."));
+    }
     if media.len() > MAX_MEDIA || media.iter().any(|p| !media_path(p)) {
         return Err(invalid("Expected at most 4096 portable Media files."));
     }
-    match mode {
-        "copy" => {
-            for name in media {
-                let len = files::open(&root.join(&name))?.metadata()?.len();
-                files.insert(name, len);
-            }
-        }
+    // Check the descriptor against both live and retained references. Never
+    // open a link destination or its external source to build this inventory.
+    let mut media_bytes = match mode {
+        "copy" => 0,
         "symlink" => {
-            // The collector owns descriptor validation and authorization. Do
-            // not open, resolve, recreate or even enumerate links under Media.
-            let len = files::open(&root.join(LINKS))?.metadata()?.len();
-            files.insert(LINKS.to_owned(), len);
+            let (links, bytes) = links::Manifest::read(root, media.iter().map(String::as_str))?;
+            expected.insert(PathBuf::from(LINKS), Sha256::digest(&bytes).into());
+            files.insert(LINKS.to_owned(), bytes.len() as u64);
+            links.files.iter().map(|file| file.bytes).sum::<u64>()
         }
         _ => return Err(invalid("Expected copy or symlink media mode.")),
+    };
+    for name in media {
+        if mode == "symlink" && !freeze_path(&name) {
+            continue;
+        }
+        let len = match pending {
+            Some((path, bytes)) if path == name => bytes,
+            _ => files::open(&root.join(&name))?.metadata()?.len(),
+        };
+        if len > MAX_BYTES
+            || (freeze_path(&name) && len == 0)
+            || len > MAX_MEDIA_BYTES - media_bytes
+        {
+            return Err(invalid(
+                "Invalid media size or package media quota exceeded.",
+            ));
+        }
+        media_bytes += len;
+        files.insert(name, len);
     }
     let header = Header {
         version: VERSION,

@@ -88,8 +88,15 @@ pub(super) fn regular(path: &Path) -> io::Result<File> {
     open(path, false, false)
 }
 
-fn directory(path: &Path) -> io::Result<File> {
+pub(super) fn directory(path: &Path) -> io::Result<File> {
     open(path, true, false)
+}
+
+pub(super) fn verify_directory(path: &Path, pinned: &File) -> io::Result<()> {
+    if identity(&directory(path)?)? != identity(pinned)? {
+        return Err(unsafe_path());
+    }
+    Ok(())
 }
 
 fn digest(file: &File) -> io::Result<[u8; 32]> {

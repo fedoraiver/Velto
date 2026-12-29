@@ -1,5 +1,6 @@
 //! Only an explicit package open may acquire a writable workspace. Its files
 //! survive an interrupted session, but never become the authority on reopen.
+mod freeze;
 mod storage;
 
 use crate::{media::access::Directories, package, reload};
@@ -177,11 +178,11 @@ impl Workspace {
     }
 
     fn commit(&mut self, force: bool) -> Result<(), String> {
-        self.write(force)
+        self.write(force, None)
             .map_err(|reason| format!("{reason} Package workspace: '{}'.", self.root.display()))
     }
 
-    fn write(&mut self, force: bool) -> Result<(), String> {
+    fn write(&mut self, force: bool, freeze: Option<freeze::Pending<'_>>) -> Result<(), String> {
         self.lease.verify().map_err(|e| e.to_string())?;
         if !force && !self.dirty() {
             return self.original.verify(&self.package);
@@ -189,6 +190,7 @@ impl Workspace {
         let mut temp =
             NamedTempFile::new_in(self.package.parent().unwrap()).map_err(|e| e.to_string())?;
         let written = package::write_indexed(&self.root, temp.as_file_mut(), &self.mode)?;
+        self.verify_freezes(&written, freeze)?;
         temp.as_file().sync_all().map_err(|e| e.to_string())?;
         let staged = temp.path().to_owned();
         let next = Version::staged(&temp).map_err(|e| e.to_string())?;

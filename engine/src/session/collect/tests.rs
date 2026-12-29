@@ -108,6 +108,44 @@ fn empty_symlink_collection_still_has_a_versioned_manifest() {
 }
 
 #[test]
+fn mixed_collection_numbers_only_links_and_requires_grants_outside_a_package() {
+    let (root, original) = fixture(true);
+    let freeze = "Media/freeze_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.wav";
+    let media = root.path().join("Media");
+    fs::create_dir(&media).unwrap();
+    fs::write(root.path().join(freeze), b"embedded").unwrap();
+    let path = root.path().join("mixed.velto");
+    let text = original.doc.source.replace(
+        "track t",
+        &format!("media frozen_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \"{freeze}\" 1\ntrack t"),
+    );
+    fs::write(&path, text).unwrap();
+    let mut session = open(&path);
+    let originals = root.path().join("originals");
+    session.allow_media_dirs(vec![originals.clone()]).unwrap();
+    assert_eq!(
+        session
+            .collect_project_mode(session.doc.revision, "Denied", None, "symlink")
+            .unwrap_err()
+            .0,
+        "denied"
+    );
+    session.allow_media_dirs(vec![originals, media]).unwrap();
+    let pool = session.resource_pool().unwrap();
+    let plan = Plan::read(&session, &pool, true).unwrap();
+    assert_eq!(plan.files.len(), 2);
+    assert_eq!(plan.mapped(freeze).unwrap(), freeze);
+    assert_eq!(plan.mapped("originals/source.wav").unwrap(), TARGET);
+    let copy = root.path().join(PROJECT);
+    links::Manifest::write_new(&copy, &plan.files).unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(root.path().join(INDEX)).unwrap()).unwrap();
+    assert_eq!(manifest["files"].as_array().unwrap().len(), 1);
+    assert_eq!(manifest["files"][0]["path"], TARGET);
+    assert!(!manifest.to_string().contains("freeze_"));
+}
+
+#[test]
 fn restore_and_copy_require_explicit_grants_and_the_original_bytes() {
     let (_root, mut session, source, folder) = unpacked();
     let original = source.join("source.wav");

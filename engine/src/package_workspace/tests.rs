@@ -1,7 +1,12 @@
 use super::*;
+use sha2::{Digest, Sha256};
 use std::io::Write;
 
 fn fixture() -> (tempfile::TempDir, PathBuf) {
+    fixture_mode("copy")
+}
+
+fn fixture_mode(mode: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source");
     fs::create_dir(&source).unwrap();
@@ -10,10 +15,139 @@ fn fixture() -> (tempfile::TempDir, PathBuf) {
         "velto 1\ntitle \"Initial\"\ntempo 120\nmeter 4/4\nbars 16\n\ntrack keys \"Keys\"\n  sound triangle\n  gain -9\n  clip first 1:1 start\nend\n\npattern start 1\nend\nfinish\n",
     );
     fs::write(source.join(PROJECT), text).unwrap();
+    if mode == "symlink" {
+        fs::write(source.join(package::LINKS), br#"{"version":1,"files":[]}"#).unwrap();
+    }
     let path = dir.path().canonicalize().unwrap().join("test.veltopack");
     let mut out = fs::File::create_new(&path).unwrap();
-    package::write(&source, &mut out, "copy").unwrap();
+    package::write(&source, &mut out, mode).unwrap();
     (dir, path)
+}
+
+const FREEZE: &str = "Media/freeze_0123456789abcdef0123456789abcdef.wav";
+const ID: &str = "frozen_0123456789abcdef0123456789abcdef";
+const MARKER: &[u8] = b"mock freeze";
+
+fn stage_freeze(w: &Workspace) -> (String, [u8; 32]) {
+    let text = fs::read_to_string(w.project()).unwrap().replace(
+        "track keys",
+        &format!("media {ID} \"{FREEZE}\" 1\ntrack keys"),
+    );
+    let project = crate::format::parse(&text).unwrap();
+    let owner = format!("{:x}", Sha256::digest(format!("project:{}", project.id)));
+    let resources = w.root.join(".velto-resources");
+    fs::create_dir(&resources).unwrap();
+    let manifest = serde_json::json!({"format":2,"owner":owner,"entries":{
+        (format!("media:{ID}")):{"protected":false,"versions":[
+            {"kind":"media","path":FREEZE,"attributes":"1"}
+        ]}
+    }})
+    .to_string();
+    fs::write(resources.join(format!("pool-{owner}.json")), &manifest).unwrap();
+    fs::write(w.project(), &text).unwrap();
+    (text, Sha256::digest(manifest).into())
+}
+
+#[test]
+fn freeze_commit_reopens_and_keeps_retained_bytes_in_both_modes() {
+    for mode in ["copy", "symlink"] {
+        let (_dir, path) = fixture_mode(mode);
+        let mut w = Workspace::open(&path).unwrap();
+        let original = fs::read_to_string(w.project()).unwrap();
+        w.check_freeze(FREEZE, MARKER.len() as u64).unwrap();
+        assert!(!w.contains_freeze(FREEZE));
+        assert!(!w.root.join(FREEZE).exists());
+        let (text, stamp) = stage_freeze(&w);
+        w.save_freeze(FREEZE, MARKER, &text, Some(stamp)).unwrap();
+        assert!(!w.dirty());
+        assert!(w.contains_freeze(FREEZE));
+        assert!(w.check_freeze(FREEZE, 1).is_err());
+        assert!(w.read_freeze(FREEZE, Some(&"0".repeat(64))).is_err());
+        assert_eq!(w.read_freeze(FREEZE, None).unwrap().0, MARKER);
+        // Model undo: the source no longer declares the media, but the
+        // portable pool still owns its unused historical version.
+        fs::write(w.project(), original).unwrap();
+        w.save_force().unwrap();
+        drop(w);
+        assert!(!path.with_added_extension("workspace").exists());
+        let mut w = Workspace::open(&path).unwrap();
+        assert_eq!(w.mode(), mode);
+        assert_eq!(w.read_freeze(FREEZE, None).unwrap().0, MARKER);
+        let target = w.root.join(FREEZE);
+        let saved = fs::read(&path).unwrap();
+        fs::write(&target, b"replacement").unwrap();
+        assert!(w.read_freeze(FREEZE, None).is_err());
+        assert!(w.save_force().is_err());
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        fs::write(target, MARKER).unwrap();
+    }
+}
+
+#[test]
+fn freeze_rejects_conflicts_and_rolls_back_only_its_new_member() {
+    let (_dir, path) = fixture_mode("symlink");
+    let mut w = Workspace::open(&path).unwrap();
+    let original = fs::read(&path).unwrap();
+    let target = w.root.join(FREEZE);
+    for name in [
+        "Media/freeze_x.wav",
+        "Media/../escape.wav",
+        &FREEZE.to_uppercase(),
+    ] {
+        assert!(w.check_freeze(name, 1).is_err());
+    }
+    assert!(w.check_freeze(FREEZE, 0).is_err());
+    assert!(
+        w.check_freeze(FREEZE, crate::media::access::MAX_BYTES + 1)
+            .is_err()
+    );
+    let (text, stamp) = stage_freeze(&w);
+    for (expected, manifest) in [
+        ("stale", Some(stamp)),
+        (&text, None),
+        (&text, Some([0; 32])),
+    ] {
+        assert!(w.save_freeze(FREEZE, MARKER, expected, manifest).is_err());
+        assert!(!target.exists());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(!w.contains_freeze(FREEZE));
+    }
+    fs::write(&target, b"occupied").unwrap();
+    assert!(w.save_freeze(FREEZE, MARKER, &text, Some(stamp)).is_err());
+    assert!(w.save_force().is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"occupied");
+    fs::remove_file(&target).unwrap();
+    fs::write(&path, b"external edit").unwrap();
+    assert!(w.save_freeze(FREEZE, MARKER, &text, Some(stamp)).is_err());
+    assert!(!target.exists());
+    assert_eq!(fs::read(path).unwrap(), b"external edit");
+}
+
+#[test]
+fn substituted_freeze_links_never_authorize_reads_or_package_updates() {
+    let (dir, path) = fixture_mode("symlink");
+    let mut w = Workspace::open(&path).unwrap();
+    let (text, stamp) = stage_freeze(&w);
+    w.save_freeze(FREEZE, MARKER, &text, Some(stamp)).unwrap();
+    let target = w.root.join(FREEZE);
+    let external = dir.path().join("external");
+    // Even a byte-identical target must fail before its contents can be used.
+    fs::write(&external, MARKER).unwrap();
+    fs::remove_file(&target).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&external, &target).unwrap();
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_file(&external, &target) {
+        assert!(e.raw_os_error() == Some(1314) || e.kind() == ErrorKind::PermissionDenied);
+        fs::hard_link(&external, &target).unwrap();
+    }
+    assert!(w.read_freeze(FREEZE, None).is_err());
+    assert!(w.save_force().is_err());
+    assert!(w.dirty());
+    drop(w);
+    assert!(Workspace::open(&path).is_err());
+    assert!(target.symlink_metadata().is_ok());
+    assert_eq!(fs::read(external).unwrap(), MARKER);
 }
 
 fn edit(workspace: &Workspace) -> String {
@@ -173,7 +307,6 @@ fn swapping_the_workspace_tree_cannot_authorize_a_save_or_cleanup() {
 #[cfg(unix)]
 #[test]
 fn only_listed_media_links_are_transient_and_targets_are_never_followed() {
-    use sha2::{Digest, Sha256};
     use std::os::unix::fs::symlink;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

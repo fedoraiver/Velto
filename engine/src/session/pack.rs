@@ -69,24 +69,27 @@ impl Session {
                 self.collect_for_pack(revision, local_name(&root)?, Some(inner), media_mode)?;
             let index = package::write_indexed(&root, output.as_file_mut(), media_mode)
                 .map_err(|e| ("io", e))?;
-            if media_mode == "copy" {
-                let files = result["files"].as_array().ok_or_else(stale)?;
-                if index
-                    .keys()
-                    .filter(|path| path.starts_with("Media"))
-                    .count()
-                    != files.len()
-                {
+            let mut embedded = 0;
+            for item in result["files"].as_array().ok_or_else(stale)? {
+                let path = item["path"].as_str().ok_or_else(stale)?;
+                if media_mode == "symlink" && !package::freeze_path(path) {
+                    continue;
+                }
+                embedded += 1;
+                let hash = sha2::digest::Output::<Sha256>::from(
+                    *index.get(Path::new(path)).ok_or_else(stale)?,
+                );
+                if item["fingerprint"] != format!("{hash:x}") {
                     return Err(stale());
                 }
-                for item in files {
-                    let path = Path::new(item["path"].as_str().ok_or_else(stale)?);
-                    let hash =
-                        sha2::digest::Output::<Sha256>::from(*index.get(path).ok_or_else(stale)?);
-                    if item["fingerprint"] != format!("{hash:x}") {
-                        return Err(stale());
-                    }
-                }
+            }
+            if index
+                .keys()
+                .filter(|path| path.starts_with("Media"))
+                .count()
+                != embedded
+            {
+                return Err(stale());
             }
             output.as_file().sync_all().map_err(io_error)?;
             self.verify_source()?;

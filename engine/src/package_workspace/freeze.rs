@@ -1,0 +1,167 @@
+//! Generated files are write-once members even when originals use links.
+use super::*;
+use sha2::{Digest, Sha256};
+use std::io::Write;
+
+pub(super) struct Pending<'a> {
+    path: &'a str,
+    audio: [u8; 32],
+    project: [u8; 32],
+    manifest: Option<[u8; 32]>,
+}
+
+impl Workspace {
+    pub(crate) fn contains_freeze(&self, path: &str) -> bool {
+        package::freeze_path(path) && self.contains_media(path)
+    }
+
+    pub(crate) fn freeze_paths(&self) -> impl Iterator<Item = &str> {
+        self.baseline
+            .keys()
+            .filter_map(|path| path.to_str())
+            .filter(|path| package::freeze_path(path))
+    }
+
+    pub(crate) fn read_freeze(
+        &self,
+        path: &str,
+        pin: Option<&str>,
+    ) -> io::Result<(Vec<u8>, String)> {
+        if !self.contains_freeze(path) {
+            return Err(io::Error::new(
+                ErrorKind::PermissionDenied,
+                "Unknown package freeze.",
+            ));
+        }
+        let hash = sha2::digest::Output::<Sha256>::from(self.baseline[Path::new(path)]);
+        let expected = format!("{hash:x}");
+        if pin.is_some_and(|pin| pin != expected) {
+            return Err(io::Error::other("The package freeze fingerprint changed."));
+        }
+        self.lease.verify()?;
+        let media = self.root.join("Media");
+        let guard = storage::directory(&media)?;
+        // This temporary reader never changes the session's startup grants.
+        let data =
+            Directories::new(vec![media.clone()])?.read(&self.project, path, Some(&expected))?;
+        storage::verify_directory(&media, &guard)?;
+        self.lease.verify()?;
+        Ok(data)
+    }
+
+    fn freeze_destination(&self, path: &str, bytes: u64) -> io::Result<fs::File> {
+        if !package::freeze_path(path)
+            || self.contains_media(path)
+            || bytes == 0
+            || bytes > crate::media::access::MAX_BYTES
+        {
+            return Err(io::Error::other(
+                "Expected a new package freeze within 256 MiB.",
+            ));
+        }
+        self.lease.verify()?;
+        let guard = storage::directory(&self.root.join("Media"))?;
+        match self.root.join(path).symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(guard),
+            Err(e) => Err(e),
+            Ok(_) => Err(io::Error::other(
+                "The package freeze destination is occupied.",
+            )),
+        }
+    }
+
+    pub(crate) fn check_freeze(&self, path: &str, bytes: u64) -> Result<(), String> {
+        let _guard = self
+            .freeze_destination(path, bytes)
+            .map_err(|e| e.to_string())?;
+        package::check_freeze(&self.root, &self.mode, path, bytes).map_err(|e| e.to_string())?;
+        self.verify_original()
+    }
+
+    /// The caller stages and rolls back the text and pool. Publish a new
+    /// member exclusively and remove only this exact file on failed commit.
+    pub(crate) fn save_freeze(
+        &mut self,
+        path: &str,
+        bytes: &[u8],
+        project_text: &str,
+        manifest_stamp: Option<[u8; 32]>,
+    ) -> Result<(), String> {
+        let pending = Pending {
+            path,
+            audio: Sha256::digest(bytes).into(),
+            project: Sha256::digest(project_text.as_bytes()).into(),
+            manifest: manifest_stamp,
+        };
+        let media = self.root.join("Media");
+        let target = self.root.join(path);
+        let guard = self
+            .freeze_destination(path, bytes.len() as u64)
+            .map_err(|e| e.to_string())?;
+        let stage = || -> io::Result<Version> {
+            let mut temp = NamedTempFile::new_in(&media)?;
+            temp.write_all(bytes)?;
+            temp.as_file().sync_all()?;
+            let version = Version::staged(&temp)?;
+            self.lease.verify()?;
+            storage::verify_directory(&media, &guard)?;
+            temp.persist_noclobber(&target).map_err(|e| e.error)?;
+            Ok(version)
+        };
+        let version = stage().map_err(|e| e.to_string())?;
+        if let Err(reason) = self.write(true, Some(pending)) {
+            let rollback = || -> Result<(), String> {
+                self.lease.verify().map_err(|e| e.to_string())?;
+                storage::verify_directory(&media, &guard).map_err(|e| e.to_string())?;
+                version.verify(&target)?;
+                fs::remove_file(&target).map_err(|e| e.to_string())
+            };
+            if let Err(error) = rollback() {
+                return Err(format!(
+                    "{reason} Could not roll back '{}'. {error}",
+                    target.display()
+                ));
+            }
+            return Err(reason);
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify_freezes(
+        &self,
+        written: &Index,
+        pending: Option<Pending<'_>>,
+    ) -> Result<(), String> {
+        // A manual save must never adopt a replacement, a newly injected
+        // file, or a missing historical copy as its new baseline.
+        for (path, hash) in &self.baseline {
+            if path.to_str().is_some_and(package::freeze_path) && written.get(path) != Some(hash) {
+                return Err("A retained package freeze was changed or removed.".into());
+            }
+        }
+        for path in written.keys() {
+            if path.to_str().is_some_and(package::freeze_path)
+                && !self.baseline.contains_key(path)
+                && pending.as_ref().is_none_or(|p| path != Path::new(p.path))
+            {
+                return Err("Unexpected new package freeze.".into());
+            }
+        }
+        if let Some(pending) = pending {
+            let manifest = written
+                .iter()
+                .find(|(path, _)| {
+                    path.starts_with(".velto-resources")
+                        && path.extension().is_some_and(|s| s == "json")
+                })
+                .map(|(_, stamp)| *stamp);
+            if written.get(Path::new(pending.path)) != Some(&pending.audio)
+                || written.get(Path::new(PROJECT)) != Some(&pending.project)
+                || manifest != pending.manifest
+            {
+                return Err("The freeze, project or resource manifest changed before save.".into());
+            }
+        }
+        Ok(())
+    }
+}

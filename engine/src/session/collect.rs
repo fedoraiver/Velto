@@ -1,8 +1,11 @@
 //! An explicit file operation. Never decode media, start a host, change the
 //! open document or use paths supplied by a client as the list to copy.
 use super::*;
-use crate::{media::access::Directories, resource_pool::Pool};
-use serde::{Deserialize, Serialize};
+use crate::{
+    media::access::Directories,
+    package::{self, links::File},
+    resource_pool::Pool,
+};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -18,8 +21,6 @@ mod links;
 mod tests;
 
 pub(super) const PROJECT: &str = "project.velto";
-const MAX_FILES: usize = 4096;
-const MAX_TOTAL: u64 = 1024 * 1024 * 1024;
 
 fn stale() -> (&'static str, String) {
     (
@@ -117,15 +118,6 @@ fn publish(_: &Path, _: &Path) -> io::Result<()> {
     ))
 }
 
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct File {
-    source: String,
-    path: String,
-    bytes: u64,
-    fingerprint: String,
-}
-
 #[derive(Default)]
 struct Plan {
     files: Vec<File>,
@@ -137,13 +129,19 @@ struct Plan {
 impl Plan {
     fn read(session: &Session, pool: &Pool<'_>, symlink: bool) -> Outcome<Self> {
         let mut result = Self {
-            links: links::Manifest::load(&session.path, pool).map_err(failure)?,
+            links: links::Manifest::load(session, pool).map_err(failure)?,
             ..Self::default()
         };
         let mut distinct = BTreeMap::new();
         // Check original spellings before anchoring can normalize traversal.
         let live = session.project()?.media.iter().map(|m| m.path.as_str());
-        for source in live.chain(pool.media_paths()) {
+        let (embedded, others): (Vec<_>, Vec<_>) = live
+            .chain(pool.media_paths())
+            .partition(|path| package::freeze_path(path));
+        let mut numbered = 0;
+        // Reserve each generated name before deduplicating aliases. Keep the
+        // same relative name in project text and all retained versions.
+        for source in embedded.into_iter().chain(others) {
             if result.paths.contains_key(source) {
                 continue;
             }
@@ -152,14 +150,19 @@ impl Plan {
                 links::check_for_collection(&session.path, link, symlink).map_err(failure)?;
             }
             let original = link.map_or(source, |file| file.source.as_str());
-            let canonical = session
-                .media_dirs
-                .checked_path(&session.path, original)
-                .map_err(|e| {
-                    let (code, reason) = failure(e);
-                    (code, format!("Cannot collect '{source}'. {reason}"))
-                })?;
-            if symlink && crate::package_workspace::internal(&canonical) {
+            let frozen = package::freeze_path(source);
+            let canonical = if frozen && session.workspace.is_some() {
+                session.path.with_file_name(source)
+            } else {
+                session
+                    .media_dirs
+                    .checked_path(&session.path, original)
+                    .map_err(|e| {
+                        let (code, reason) = failure(e);
+                        (code, format!("Cannot collect '{source}'. {reason}"))
+                    })?
+            };
+            if symlink && !frozen && crate::package_workspace::internal(&canonical) {
                 return Err(invalid(
                     "A link cannot depend on temporary package media. Collect a direct copy in a permanent folder first.",
                 ));
@@ -173,7 +176,7 @@ impl Plan {
                 continue;
             }
             let index = result.files.len();
-            if index >= MAX_FILES {
+            if index >= package::MAX_MEDIA {
                 return Err(invalid("Collect at most 4096 distinct media files."));
             }
             let (bytes, fingerprint) = session
@@ -181,32 +184,17 @@ impl Plan {
                 .map_err(failure)?;
             let bytes = bytes.len() as u64;
             result.bytes += bytes;
-            if result.bytes > MAX_TOTAL {
+            if result.bytes > package::MAX_MEDIA_BYTES {
                 return Err(invalid("Collected media exceeds 1 GiB."));
             }
-            // The unique prefix also protects moves to case-insensitive disks.
-            let stem: String = canonical
-                .file_stem()
-                .unwrap()
-                .to_string_lossy()
-                .chars()
-                .take(48)
-                .map(|c| {
-                    if c.is_alphanumeric() || "-_ ".contains(c) {
-                        c
-                    } else {
-                        '_'
-                    }
-                })
-                .collect();
-            let ext = canonical
-                .extension()
-                .unwrap()
-                .to_string_lossy()
-                .to_ascii_lowercase();
-            let path = format!("Media/{:04}-{stem}.{ext}", index + 1);
+            let path = if frozen {
+                source.to_owned()
+            } else {
+                numbered += 1;
+                numbered_path(&canonical, numbered)
+            };
             result.files.push(File {
-                source: if symlink || link.is_some() {
+                source: if !frozen && (symlink || link.is_some()) {
                     links::absolute_name(&canonical).map_err(failure)?
                 } else {
                     source.into()
@@ -216,7 +204,20 @@ impl Plan {
                 fingerprint,
             });
             result.paths.insert(source.into(), index);
+            if session.workspace.is_some() && source.starts_with("Media/") {
+                // Without a portable pool, live definitions are also exposed
+                // under their anchored spellings. Map them to the same member.
+                let anchored = crate::media::anchored(&session.path, source).map_err(invalid)?;
+                result.paths.insert(anchored, index);
+            }
             distinct.insert(canonical, index);
+        }
+        if let Some(workspace) = &session.workspace
+            && workspace
+                .freeze_paths()
+                .any(|path| !result.paths.contains_key(path))
+        {
+            return Err(invalid("Missing retained package freeze reference."));
         }
         Ok(result)
     }
@@ -228,6 +229,30 @@ impl Plan {
             .ok_or_else(|| io::Error::other("Unknown collected media path."))?;
         Ok(self.files[*index].path.clone())
     }
+}
+
+// The unique prefix also protects moves to case-insensitive disks.
+fn numbered_path(canonical: &Path, numbered: usize) -> String {
+    let stem: String = canonical
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .chars()
+        .take(48)
+        .map(|c| {
+            if c.is_alphanumeric() || "-_ ".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let ext = canonical
+        .extension()
+        .unwrap()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    format!("Media/{numbered:04}-{stem}.{ext}")
 }
 
 impl Session {
@@ -330,7 +355,7 @@ impl Session {
             {
                 return Err(stale());
             }
-            if links::Manifest::load(&self.path, &pool).map_err(failure)? != plan.links {
+            if links::Manifest::load(self, &pool).map_err(failure)? != plan.links {
                 return Err(stale());
             }
             if let Some(links) = &plan.links {
@@ -360,10 +385,9 @@ impl Session {
             .map_err(failure)?;
         for item in &plan.files {
             let (bytes, _) = self
-                .media_dirs
-                .read(&self.path, &item.source, Some(&item.fingerprint))
+                .read_original(&item.source, None, Some(&item.fingerprint))
                 .map_err(|_| stale())?;
-            if symlink {
+            if symlink && !package::freeze_path(&item.path) {
                 links::create_link(&copy, item).map_err(failure)?;
             } else {
                 let mut out =

@@ -2,24 +2,8 @@
 //! link as directory data only. All byte reads open the original independently
 //! through the normal startup grants, including when converting to a copy.
 use super::*;
-use std::{collections::BTreeSet, io::Read};
-
-const INDEX: &str = ".velto-links.json";
-const MAX_INDEX: u64 = 8 * 1024 * 1024;
-
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Manifest {
-    version: u32,
-    pub(super) files: Vec<File>,
-}
-
-fn malformed() -> io::Error {
-    io::Error::new(
-        ErrorKind::InvalidInput,
-        "Invalid .velto-links.json media manifest.",
-    )
-}
+pub(super) use crate::package::links::Manifest;
+use crate::package::{LINKS as INDEX, MAX_LINKS as MAX_INDEX, links::malformed};
 
 fn denied(message: impl Into<String>) -> io::Error {
     io::Error::new(ErrorKind::PermissionDenied, message.into())
@@ -38,112 +22,73 @@ pub(super) fn absolute_name(path: &Path) -> io::Result<String> {
 fn valid_source(source: &str) -> bool {
     let path = Path::new(source);
     path.is_absolute()
-        && crate::media::validate_path(source).is_ok()
+        && !crate::package_workspace::internal(path)
         && !path.components().any(|part| match part {
             Component::ParentDir => true,
             #[cfg(windows)]
             Component::Normal(name) => backups::windows_alias(name),
             _ => false,
         })
-        && path.extension().is_some_and(|ext| {
-            ["wav", "aif", "aiff"]
-                .iter()
-                .any(|s| ext.eq_ignore_ascii_case(s))
-        })
-}
-
-// Only the flat, numbered names emitted by Plan can become link destinations.
-// In particular neither a path separator nor a Windows stream can be smuggled
-// into the stem, and the number makes even case-folded names unambiguous.
-fn valid_target(path: &str, index: usize) -> bool {
-    let Some((stem, ext)) = path
-        .strip_prefix(&format!("Media/{:04}-", index + 1))
-        .and_then(|name| name.rsplit_once('.'))
-    else {
-        return false;
-    };
-    matches!(ext, "wav" | "aif" | "aiff")
-        && (1..=48).contains(&stem.chars().count())
-        && stem
-            .chars()
-            .all(|c| c.is_alphanumeric() || "-_ ".contains(c))
 }
 
 impl Manifest {
-    fn validate(&self) -> io::Result<()> {
-        if self.version != 1 || self.files.len() > MAX_FILES {
-            return Err(malformed());
-        }
-        let mut total = 0;
-        for (index, file) in self.files.iter().enumerate() {
-            if !valid_target(&file.path, index)
-                || !valid_source(&file.source)
-                || file.bytes > crate::media::access::MAX_BYTES
-                || file.fingerprint.len() != 64
-                || !file
-                    .fingerprint
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-            {
-                return Err(malformed());
-            }
-            total += file.bytes;
-        }
-        if total > MAX_TOTAL {
+    fn check_sources(&self) -> io::Result<()> {
+        if self.files.iter().any(|file| !valid_source(&file.source)) {
             return Err(malformed());
         }
         Ok(())
     }
 
-    pub(super) fn load(project: &Path, pool: &Pool<'_>) -> io::Result<Option<Self>> {
+    pub(super) fn load(session: &Session, pool: &Pool<'_>) -> io::Result<Option<Self>> {
+        let project = &session.path;
         if project.file_name().is_none_or(|name| name != PROJECT) {
             return Ok(None);
         }
         let path = project.with_file_name(INDEX);
         let meta = match path.symlink_metadata() {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                if session
+                    .workspace
+                    .as_ref()
+                    .is_some_and(|w| w.mode() == "symlink")
+                {
+                    return Err(malformed());
+                }
+                return Ok(None);
+            }
             result => result?,
         };
+        if session
+            .workspace
+            .as_ref()
+            .is_some_and(|w| w.mode() == "copy")
+        {
+            return Err(malformed());
+        }
         Directories::new(vec![project.parent().ok_or_else(malformed)?.to_owned()])?;
         if templates::linked(&meta) || !meta.is_file() || meta.len() > MAX_INDEX {
             return Err(malformed());
         }
-        let mut options = fs::File::options();
-        options.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.share_mode(1).custom_flags(0x00200000); // Open the reparse point itself.
-        }
-        let input = options.open(&path)?;
-        let opened = input.metadata()?;
-        if !opened.is_file() || templates::linked(&opened) || opened.len() != meta.len() {
-            return Err(malformed());
-        }
-        let mut bytes = Vec::new();
-        input.take(MAX_INDEX + 1).read_to_end(&mut bytes)?;
+        let live = session
+            .doc
+            .project
+            .iter()
+            .flat_map(|p| &p.media)
+            .map(|m| m.path.as_str());
+        let (index, bytes) = Self::read(
+            project.parent().ok_or_else(malformed)?,
+            live.chain(pool.media_paths()),
+        )?;
         if bytes.len() as u64 != meta.len() {
             return Err(malformed());
         }
-        let index: Self = serde_json::from_slice(&bytes).map_err(|_| malformed())?;
-        index.validate()?;
-        let mut expected: BTreeSet<_> = pool
-            .media_paths()
-            .filter(|s| s.starts_with("Media/"))
-            .collect();
-        for file in &index.files {
-            if !expected.remove(file.path.as_str()) {
-                return Err(malformed());
-            }
-        }
-        if !expected.is_empty() {
-            return Err(malformed());
-        }
+        index.check_sources()?;
         Ok(Some(index))
     }
 
     fn encode(&self) -> io::Result<Vec<u8>> {
         self.validate()?;
+        self.check_sources()?;
         let bytes = serde_json::to_vec(self)?;
         if bytes.len() as u64 > MAX_INDEX {
             return Err(malformed());
@@ -154,7 +99,11 @@ impl Manifest {
     pub(super) fn write_new(project: &Path, files: &[File]) -> io::Result<()> {
         let index = Self {
             version: 1,
-            files: files.to_vec(),
+            files: files
+                .iter()
+                .filter(|file| !package::freeze_path(&file.path))
+                .cloned()
+                .collect(),
         };
         let mut out = fs::File::create_new(project.with_file_name(INDEX))?;
         out.write_all(&index.encode()?)?;
@@ -261,6 +210,12 @@ impl Session {
         link: Option<&File>,
         pin: Option<&str>,
     ) -> io::Result<(Vec<u8>, String)> {
+        if link.is_none()
+            && package::freeze_path(name)
+            && let Some(workspace) = &self.workspace
+        {
+            return workspace.read_freeze(name, pin);
+        }
         if let Some(file) = link {
             // Project paths accept both separators. A native symlink must use
             // exactly the spelling of the file that passed the grant check.
@@ -273,7 +228,8 @@ impl Session {
                         format!("Cannot access the original for '{}'. {e}", file.path),
                     )
                 })?;
-            if absolute_name(&canonical)? != name {
+            if crate::package_workspace::internal(&canonical) || absolute_name(&canonical)? != name
+            {
                 return Err(malformed());
             }
         }
@@ -298,16 +254,19 @@ impl Session {
         name: &str,
         pin: Option<&str>,
     ) -> io::Result<(Vec<u8>, String)> {
+        if package::freeze_path(name) {
+            return self.read_original(name, None, pin);
+        }
         if name.starts_with("Media/") && self.path.file_name().is_some_and(|n| n == PROJECT) {
             let pool = self
                 .resource_pool()
                 .map_err(|(_, reason)| io::Error::other(reason))?;
-            if let Some(index) = Manifest::load(&self.path, &pool)? {
+            if let Some(index) = Manifest::load(self, &pool)? {
                 let file = index.get(name).ok_or_else(malformed)?;
                 check_for_collection(&self.path, file, true)?;
                 let data = self.read_original(&file.source, Some(file), pin)?;
                 check_for_collection(&self.path, file, true)?;
-                if Manifest::load(&self.path, &pool)?.as_ref() != Some(&index) {
+                if Manifest::load(self, &pool)?.as_ref() != Some(&index) {
                     return Err(malformed());
                 }
                 return Ok(data);
@@ -319,7 +278,7 @@ impl Session {
     // Omit original absolute paths and content hashes from the link picker.
     pub(in crate::session) fn link_targets(&self) -> Outcome<Vec<String>> {
         let pool = self.resource_pool()?;
-        let index = Manifest::load(&self.path, &pool)
+        let index = Manifest::load(self, &pool)
             .map_err(failure)?
             .ok_or_else(|| invalid("Missing media manifest."))?;
         Ok(index.files.into_iter().map(|file| file.path).collect())
@@ -330,7 +289,7 @@ impl Session {
     pub(crate) fn restore_media_links(&self) -> Outcome<Value> {
         self.collection_source()?;
         let pool = self.resource_pool()?;
-        let index = Manifest::load(&self.path, &pool)
+        let index = Manifest::load(self, &pool)
             .map_err(failure)?
             .ok_or_else(|| invalid("Missing .velto-links.json media manifest."))?;
         let mut missing = Vec::new();
@@ -345,7 +304,7 @@ impl Session {
         }
         self.collection_source()?;
         pool.verify_dependencies().map_err(failure)?;
-        if Manifest::load(&self.path, &pool).map_err(failure)?.as_ref() != Some(&index) {
+        if Manifest::load(self, &pool).map_err(failure)?.as_ref() != Some(&index) {
             return Err(stale());
         }
         for file in &missing {
@@ -366,7 +325,7 @@ impl Session {
         self.check(revision)?;
         self.collection_source()?;
         let pool = self.resource_pool()?;
-        let index = Manifest::load(&self.path, &pool)
+        let index = Manifest::load(self, &pool)
             .map_err(failure)?
             .ok_or_else(|| invalid("Missing .velto-links.json media manifest."))?;
         let old = index
@@ -406,7 +365,7 @@ impl Session {
         output.as_file().sync_all().map_err(io_error)?;
         self.collection_source()?;
         pool.verify_dependencies().map_err(failure)?;
-        if Manifest::load(&self.path, &pool).map_err(failure)?.as_ref() != Some(&index)
+        if Manifest::load(self, &pool).map_err(failure)?.as_ref() != Some(&index)
             || destination_link(&self.path, old).map_err(failure)? != link
             || matches_link(&link, old).map_err(failure)? != present
         {

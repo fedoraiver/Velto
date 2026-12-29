@@ -174,6 +174,55 @@ fn link_description_is_inert_and_does_not_embed_media() {
 }
 
 #[test]
+fn mixed_inventory_separates_link_descriptors_and_checks_combined_quota() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("Media")).unwrap();
+    let freeze = "Media/freeze_0123456789abcdef0123456789abcdef.wav";
+    let mut text = TEXT.replace(
+        "track t",
+        &format!("media frozen_0123456789abcdef0123456789abcdef \"{freeze}\" 1\ntrack t"),
+    );
+    let mut entries = Vec::new();
+    for n in 1..=4 {
+        let path = format!("Media/{n:04}-original.wav");
+        text = text.replace("track t", &format!("media m{n} \"{path}\" 1\ntrack t"));
+        entries.push(json!({
+            "source":root.join(format!("offline-{n}.wav")), "path":path,
+            "bytes":256 * MIB, "fingerprint":"a".repeat(64)
+        }));
+    }
+    fs::write(root.join(PROJECT), text).unwrap();
+    let descriptor = root.join(LINKS);
+    let mut index = json!({"version":1, "files":entries});
+    fs::write(&descriptor, index.to_string()).unwrap();
+    let encode = || write(root, &mut tempfile::tempfile().unwrap(), "symlink");
+    assert!(encode().is_err());
+    fs::write(root.join(freeze), b"f").unwrap();
+    assert!(encode().unwrap_err().contains("quota"));
+    index["files"][0]["bytes"] = json!(256 * MIB - 1);
+    fs::write(&descriptor, index.to_string()).unwrap();
+    let output = root.join("mixed.veltopack");
+    write(root, &mut fs::File::create_new(&output).unwrap(), "symlink").unwrap();
+    let moved = tempdir().unwrap();
+    let (mode, files) = unpack_indexed(&output, moved.path()).unwrap();
+    assert_eq!(mode, "symlink");
+    assert_eq!(files.len(), 3);
+    assert_eq!(fs::read(moved.path().join(freeze)).unwrap(), b"f");
+    assert_eq!(fs::read_dir(moved.path().join("Media")).unwrap().count(), 1);
+    let next = "Media/freeze_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.wav";
+    assert!(check_freeze(root, "symlink", next, 1).is_err());
+    for name in [freeze, "Media/0001-substitute.wav", "Media/freeze_A.wav"] {
+        index["files"][0]["path"] = json!(name);
+        fs::write(&descriptor, index.to_string()).unwrap();
+        assert!(encode().is_err());
+    }
+    index["files"] = json!([]);
+    fs::write(&descriptor, index.to_string()).unwrap();
+    assert!(encode().is_err());
+}
+
+#[test]
 fn rejects_unsafe_names_duplicates_and_unreachable_entries_even_with_valid_digest() {
     let dir = tempdir().unwrap();
     let input = dir.path().join("bad.veltopack");

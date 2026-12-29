@@ -4,6 +4,7 @@
 //! It detects corruption, never grants access to anything outside the package.
 mod files;
 mod inventory;
+pub(crate) mod links;
 #[cfg(test)]
 mod tests;
 
@@ -21,10 +22,22 @@ const VERSION: u32 = 1;
 const MIB: u64 = 1024 * 1024;
 const MAX_HEADER: usize = 4 * MIB as usize;
 const MAX_FILES: usize = 16_384;
+pub(crate) const MAX_MEDIA: usize = 4096;
+pub(crate) const MAX_MEDIA_BYTES: u64 = 1024 * MIB;
+pub(crate) const MAX_LINKS: u64 = 8 * MIB;
 const PROJECT: &str = "project.velto";
-const LINKS: &str = ".velto-links.json";
+pub(crate) const LINKS: &str = ".velto-links.json";
 const RESOURCES: &str = ".velto-resources";
 type Index = BTreeMap<PathBuf, [u8; 32]>;
+
+/// Reserved layout for generated copies. The spelling alone grants no read access.
+pub(crate) fn freeze_path(path: &str) -> bool {
+    path.strip_prefix("Media/freeze_")
+        .and_then(|name| name.strip_suffix(".wav"))
+        .is_some_and(|id| {
+            id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
 
 fn invalid(reason: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason.into())
@@ -94,7 +107,7 @@ fn encode(root: &Path, output: &mut fs::File, mode: &str) -> io::Result<Index> {
         return Err(invalid("Expected an empty package output file."));
     }
     let _root = files::directory(root)?;
-    let (header, expected) = inventory::select(root, mode)?;
+    let (header, expected) = inventory::select(root, mode, None)?;
     header.validate()?;
     let prefix = prefix(&serde_json::to_vec(&header)?)?;
     output.write_all(&prefix)?;
@@ -160,11 +173,19 @@ fn decode(input: &Path, root: &Path) -> io::Result<(String, Index)> {
     }
     // A valid checksum alone cannot establish that an entry belongs to this
     // project. Reject injected files, other owners' indices and missing blobs.
-    let (selected, expected) = inventory::select(root, &header.media_mode)?;
+    let (selected, expected) = inventory::select(root, &header.media_mode, None)?;
     if selected.files != header.files {
         return Err(invalid("The package contents do not match the project."));
     }
     inventory::verify(&expected, &index)?;
     extraction.finish();
     Ok((header.media_mode, index))
+}
+
+/// Check the projected inventory before the job has produced its bytes.
+pub(crate) fn check_freeze(root: &Path, mode: &str, path: &str, bytes: u64) -> io::Result<()> {
+    let (header, _) = inventory::select(root, mode, Some((path, bytes)))?;
+    header.validate()?;
+    prefix(&serde_json::to_vec(&header)?)?;
+    Ok(())
 }

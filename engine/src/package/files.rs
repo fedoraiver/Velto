@@ -13,7 +13,7 @@ fn unsafe_path() -> io::Error {
 
 pub(super) fn directory(path: &Path) -> io::Result<fs::File> {
     let path = std::path::absolute(path)?;
-    for ancestor in path.ancestors() {
+    for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
         let meta = ancestor.symlink_metadata()?;
         if linked(&meta) || !meta.is_dir() {
             return Err(unsafe_path());
@@ -45,6 +45,11 @@ pub(super) fn open(path: &Path) -> io::Result<fs::File> {
     options.read(true);
     #[cfg(windows)]
     options.share_mode(1).custom_flags(0x0020_0000);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
     let file = options.open(path)?;
     let meta = file.metadata()?;
     if linked(&meta) || !meta.is_file() {
