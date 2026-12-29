@@ -16,14 +16,11 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if (!$Project) { $Project = Join-Path $root 'examples\Sketch.velto' }
 $projectPath = (Resolve-Path -LiteralPath $Project).ProviderPath
-$bin = Join-Path $root 'target\debug'
-$engine = Join-Path $bin 'velto-engine.exe'
-$gui = Join-Path $bin 'velto-ui.exe'
-$cli = Join-Path $bin 'velto.exe'
-if (!(Test-Path -LiteralPath $engine) -or !(Test-Path -LiteralPath $gui) -or !(Test-Path -LiteralPath $cli)) {
-    & cargo build --workspace --locked --manifest-path (Join-Path $root 'Cargo.toml')
-    if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
-}
+. (Join-Path $PSScriptRoot 'Velto-Build.ps1')
+$resolvedBuild = Resolve-VeltoBuild -Root $root
+$engine = $resolvedBuild.Engine
+$gui = $resolvedBuild.Gui
+$cli = $resolvedBuild.Cli
 
 $engineArgs = @(('"' + $projectPath + '"'), '--port', "$Port", '--desktop')
 if ($MidiPorts) {
