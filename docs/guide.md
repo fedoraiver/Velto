@@ -134,6 +134,7 @@ Write one command per line. Blank lines, indentation, and `//` comments outside 
 | Offline plugin state | A top-level `plugin_state instance plugin version component [controller]` preserves [opaque state references](plugin-history.md). Keep the adjacent `.velto-resources` directory with the project. No plugin runs. |
 | Media | Declare `media id "path" [duration_seconds]` or `media id "path" frames count sample_rate` at project level. Inside a track use `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip] [options]`. Forward references are valid. |
 | Offline device | `plugin_device instance track slot format class_id fingerprint on` places a [device](plugin-history.md) on an insert. Choose `vst3` (32 hex digits) or `clap` (case-sensitive descriptor ID in double quotes). Use `-` for an unpinned module and `bypass` instead of `on` to bypass it. |
+| Shared instrument | `instrument_part id instance track midi_channel output "name" [mixer_insert]` links a linear MIDI track to a placed instrument. Keep the matching auxiliary send for secondary outputs. |
 | Media | Declare `media id "path" [duration_seconds]` at project level. Inside a track use `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip]`. Forward references are valid. |
 | End of file | Include at least one track. End the project with `finish`. |
 
@@ -190,6 +191,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `control_plugin_host` | `revision`, `instance`, `action` | Local GUI or CLI only. Use `start` (optionally `isolated: true`), `stop` (optionally guarded by `generation`) or `restart` with a failed `generation`. Each launch requires fresh local confirmation. For a VST3 or CLAP instance reporting `can_save_state: true`, pass the current `generation` to `save_state`. A new or changed snapshot adds one undo step. |
 | `control_plugin_editor` | `revision, instance, generation, action` | Local GUI or CLI only. Request `open`, `focus` or `close` for a [native view](plugin-history.md) on an already running host. Check `editor_supported` for VST3 or [embedded CLAP Win32 views](plugin-host.md). Opening and VST3 `enable_auto_save` require separate local confirmations. Opt in only when `can_auto_save: true`. Changes detected on focus loss or close from Velto form one undo step. Use `disable_auto_save` to cancel or turn it off. |
 | `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, format?, class_id?, fingerprint?, bypassed?, preset?` | [Add, place, move, copy, replace, delete, bypass or recall a preset](plugin-history.md). Use one device edit per transaction. |
+| `set_instrument_parts` | `revision, instance, parts` | Replace one shared instrument map and its return sends. Use an empty list to detach all parts. |
 | `list_audio_devices` | None | Scan device IDs, default rates and supported formats. |
 | `configure_audio` | `settings` | Replace local `settings.audio` preferences. A change stops active streams. |
 | `set_audio_input` | `armed, input?, track?, monitor?` | Arm the selected input on a track, change monitoring or disarm. |
@@ -417,6 +419,28 @@ Use [instance chains](curve-links.md) for ordered, non-destructive stages, linke
 
 Use `brush` to combine a stroke with the input. With `set_link`, two lanes can share time positions or normalized values. Use `bind_note` to follow the onset and length of a note occurrence by ID. In project text, `note OCCURRENCE_ID` replaces the start and length, and `link time DRIVER` or `link value DRIVER` goes before the stages.
 
+### Share one instrument across tracks
+
+Use [FL Studio Multi](fl-studio.md) or another multitimbral instrument with a compatible VST3 front end. Place the instrument in the first slot of the owner track. Create a MIDI track for each additional part. In the instrument, assign a distinct MIDI channel and stereo output to each part. Check the output pairs exposed by the outer plugin. An empty slot, loading a project or naming a part does not grant permission to run a plugin.
+
+Select the owner and open **Inspector → Plug-in devices → Instrument parts**. Use **Add part** or the three-part template, verify the assignments, then choose **Apply parts**. The template only fills a draft. Effects in each FL Mixer insert precede the return. Add a Velto insert to the receiving track for processing after the return.
+
+Call `list_plugin_devices` to get the current `revision`, physical `devices` and logical `parts`. Replace one instance's list with `set_instrument_parts`. For example, with a device named `rack` on `keys` and an existing `bass` track, preview the following edits and use `transaction` with the same revision to commit.
+
+```json
+{"op":"preview_transaction","revision":42,"edits":[
+  {"op":"set_instrument_parts","instance":"rack","parts":[
+    {"id":"piano","instance":"rack","track":"keys","name":"FLEX","midi_channel":7,"output":1,"mixer_insert":5},
+    {"id":"low","instance":"rack","track":"bass","name":"Sytrus","midi_channel":1,"output":3,"mixer_insert":8}
+  ]}
+]}
+```
+
+- Keep each part ID unique within the project (up to 123 bytes). Use each track once. Within one instance choose distinct MIDI channels and distinct stereo outputs, both 1–16. The owner uses output 1. The optional `mixer_insert` (1–500) records a manual assignment in the nested mixer. Changing this number does not change the mixer itself.
+- Output 3 uses auxiliary bus 2. The engine creates the `part_low` send on the owner at 0 dB. Adjust its level like any send. Use the parts list to change its destination or remove it. Keep the main output and separate returns free of duplicate audio. A changed bus layout requires another approved launch.
+- Omit a secondary part to detach it or supply `[]` to clear the map. The tracks, clips and shared device stay in the project. Detach the parts before replacing or deleting the owner. Each transaction shares one undo step. Only the physical device owns the plugin state and native editor.
+- Node clients use `client.setInstrumentParts(revision, instance, parts)`. Trusted Python actions use `tx.set_instrument_parts(instance, parts)`. Reading `ctx.project.instrument_parts` requires `project.read` and `plugins.read`. Writing requires `project.write` and `plugins.write`. The operation edits routing only.
+
 ### Mapped VST3 parameters
 
 Follow the [host adapter example](adapters.md) to register your range mapping and launch the engine with `--adapter-host store match.json sha256`. Approve the VST3 instance separately, query `parameters` and look for `value_source` equal to `host_controller`. Pass the returned address, including the current generation, to `get_parameter` or `set_parameter`. Values use the units you declared. One changed batch for one instance adds one undo step. Query again after a host restart.
@@ -489,7 +513,7 @@ For example, preview these edits together on the example project. The first send
 
 - **Identity and edits.** IDs are unique per track and kind. Omit `id` on `add` to allocate one. For `update`, pass the ID and changed fields. For `delete`, pass the ID alone with the track and kind. Disconnect incoming routes before removing a target. Edits require `project.write` in scripts.
 - **Send levels.** Use a track ID or `track:insert[:bus]` for `target`. Defaults are `post` and 0 dB. Adjust −90 to +12 dB with `gain_db` or use `set_parameter` at `send:keys:room:gain`. Discover and read this base value through `query` and `get_parameter`. Send gain does not accept `record_at`.
-- **VST3 buses.** For a [placed processor](plugin-host.md), `send key pre bus:input 0` uses stereo input 1. Set `target` to `bus:input:2` for input 2. Choose **Auxiliary output** as the send source or use `tap` with `insert:bus`. For example, `send snare drums:1 room -6` sends output 1 of insert `drums` directly to track `room` at −6 dB before later inserts and the fader. Additional buses use indices 1–3 within the negotiated layout. The graph reports `input_bus` and `output_bus` on the corresponding edges. Scripts also need `plugins.write` for plugin sidechains, auxiliary sends and their levels. Changing the set of active buses requires a new launch.
+- **VST3 buses.** For a [placed processor](plugin-host.md), `send key pre bus:input 0` uses stereo input 1. Set `target` to `bus:input:2` for input 2. Choose **Auxiliary output** as the send source or use `tap` with `insert:bus`. For example, `send snare drums:1 room -6` sends output 1 of insert `drums` directly to track `room` at −6 dB before later inserts and the fader. Within the negotiated layout, auxiliary inputs use indices 1–3 and auxiliary outputs use 1–15. The graph reports `input_bus` and `output_bus` on the corresponding edges. Scripts also need `plugins.write` for plugin sidechains, auxiliary sends and their levels. Changing the set of active buses requires a new launch.
 - **Alignment.** Insert `position` is zero-based and defaults to the end. Each slot reserves 0–16,384 frames, default 0. At every bus, sidechain join and master sum, shorter branches wait for the latest input. Inspect `get_context` with `fields:["graph"]` for order, active edges, delays and total latency in frames. Scripts need `graph.read` for this plan.
 - **Limits.** Each track allows 16 sends and 16 inserts, with 2,048 combined per project. Paths can span 65,536 frames and the graph can reserve 2,097,152 stereo frames for delays. Missing targets, cycles including sidechains, and out-of-range edits fail before saving.
 

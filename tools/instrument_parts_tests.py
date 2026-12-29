@@ -234,6 +234,27 @@ def check_history(path, cli, mcp, snapshots):
             assert status["can_redo"] == (op == "undo" or index < len(snapshots) - 2), status
 
 
+def verify_example(root):
+    example = Path(__file__).resolve().parents[1] / "examples" / "fl-studio"
+    path = root / "layout.velto"
+    contents = (example / "FL-Studio.velto").read_bytes()
+    path.write_bytes(contents)
+    expected = json.loads((example / "parts.json").read_text(encoding="utf-8"))
+    with session(path) as (_, cli, mcp):
+        assert not cli("get")["document"]["error"]
+        devices = mcp("list_plugin_devices")
+        assert devices["parts"] == expected["parts"]
+        device, = devices["devices"]
+        assert device["instance_id"] == expected["instance"]
+        assert device["bypassed"] and not device["load_authorized"]
+        assert not cli("list_plugin_hosts")["hosts"]
+        hosts = mcp("list_capabilities")["plugin_hosts"]
+        for layout in [hosts["formats"]["vst3"], hosts["routing"]]:
+            assert (layout["auxiliary_inputs"], layout["auxiliary_outputs"]) == (3, 15)
+    assert path.read_bytes() == contents
+    print("PASS: silent example and directional bus capabilities")
+
+
 def verify(root):
     path, bundle, fingerprint, blobs, declarations = make_project(root)
     with session(path, vst3_dirs=[bundle.parent]) as (_, cli, mcp):
@@ -297,4 +318,5 @@ if __name__ == "__main__":
     if sys.platform != "win32" or platform.machine().lower() not in ("amd64", "x86_64"):
         raise SystemExit("This check requires Windows x64.")
     with tempfile.TemporaryDirectory(prefix="Velto instrument parts ") as directory:
+        verify_example(Path(directory).resolve())
         verify(Path(directory).resolve())

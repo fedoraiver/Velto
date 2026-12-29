@@ -499,7 +499,7 @@ export type CurveChange =
 export interface SendRoute {
   id: string;
   target: string;
-  tap: "pre" | "post" | `${string}:${1 | 2 | 3}`;
+  tap: "pre" | "post" | `${string}:${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15}`;
   gain_db: number;
 }
 
@@ -704,10 +704,18 @@ export interface Capabilities {
   plugin_discovery: {
     formats: PluginFormat[]; supported: boolean; operations: string[]; native_scan: "local_confirmation";
   };
+  plugin_devices: {
+    formats: PluginFormat[]; operations: string[]; read: string[]; write: string[];
+    instrument_parts: { channels: number; outputs: number; owner_output: 1; mixer_insert: "annotation"; external_audio_input: false };
+    native_load: false; native_gui: false;
+  };
   plugin_hosts: {
     formats: Record<PluginFormat, { editor: boolean; auxiliary_buses: number; requires_bridge: boolean }> & {
+      vst3: { auxiliary_inputs: number; auxiliary_outputs: number };
       clap: { api: string; editor_api: "win32_embedded"; main: string; notes: string; offline: string; state: string; event_output: boolean };
     };
+    routing: { operation: "edit_routing"; auxiliary_buses: number; auxiliary_inputs: number; auxiliary_outputs: number;
+      input: string; output: string; write: string[] };
     operations: string[]; actions: string[]; native_load: "local_confirmation"; script_control: false;
   };
   plugin_editor: {

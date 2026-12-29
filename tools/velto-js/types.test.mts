@@ -1,6 +1,15 @@
 // Compile with tsc --strict --noEmit --module nodenext. No engine is required.
 import type { Edit, PianoKeyMap, ProcessingCapability, VeltoClient } from "./index.mjs";
 
+async function checkInstrumentParts(client: VeltoClient) {
+  const { revision, parts } = await client.listPluginDevices();
+  const instance = "rack";
+  const rows = parts.filter(part => part.instance === instance);
+  for (const row of rows) row.mixer_insert?.toFixed();
+  await client.previewTransaction(revision, [{ op: "set_instrument_parts", instance, parts: rows }]);
+  await client.setInstrumentParts(revision, instance, rows);
+}
+
 async function checkPianoKeyMaps(client: VeltoClient) {
   const { revision, items } = await client.query("tracks", { fields: ["id", "key_maps"] });
   const map: PianoKeyMap = items[0].key_maps?.instances.synth ?? {

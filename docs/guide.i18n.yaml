@@ -8,14 +8,14 @@
   en: 68a3d9004caa7bdf
   zh: c495c0764cef9744
 /velto/a-complete-velto-1-project:
-  en: 0d1e9a2ef9db30f0
-  zh: 65dd8c40457d90ea
+  en: 6e796c09c81fc9e5
+  zh: 4d14a102496e017d
 /velto/one-operation-across-three-clients:
   en: 0d1342f6683cbc22
   zh: dcf9ecbebd08fa7f
 /velto/one-operation-across-three-clients/operation-reference:
-  en: bf64ba11161c927b
-  zh: 5cc3f0e471555548
+  en: 9e569a59c62f6183
+  zh: b84b9376fa3d94ec
 /velto/one-operation-across-three-clients/project-identity:
   en: adc384b6d6767974
   zh: d01de3666d83f569
@@ -43,6 +43,9 @@
 /velto/one-operation-across-three-clients/shared-curves:
   en: 3db818f946aecc83
   zh: 4ead69d2ae716984
+/velto/one-operation-across-three-clients/share-one-instrument-across-tracks:
+  en: 830da36bb111bf88
+  zh: 8a235480bf5f8cc1
 /velto/one-operation-across-three-clients/mapped-vst3-parameters:
   en: cb663c2ebf0acac0
   zh: cda0ba69ceee258f
@@ -53,8 +56,8 @@
   en: 35018c370920a418
   zh: f01594dbb7f6d6fd
 /velto/one-operation-across-three-clients/sends-sidechains-and-insert-order:
-  en: f9cb725d74272bbe
-  zh: 5be2416f2878e214
+  en: ae05d19d1830d8f6
+  zh: 3e653055272f4a2e
 /velto/one-operation-across-three-clients/media-references-and-clips:
   en: 5b4451dacb75a711
   zh: e9a6979fe32331dd

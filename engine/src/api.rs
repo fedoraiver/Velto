@@ -234,7 +234,7 @@ pub enum Command {
     )]
     EditTrack(TrackEdit),
     #[schemars(
-        description = "Add, update or delete a send or insert. Tap pre, post or insert:bus at -90 to +12 dB. Target a track or track:insert[:bus] sidechain. Auxiliary stereo buses 1 to 3 require host support. No loading. Use stable IDs and zero-based insert positions. One undo step, also available in transactions."
+        description = "Add, update or delete a send or insert. Tap pre, post or insert:bus at -90 to +12 dB. Target a track or track:insert[:bus] sidechain. Auxiliary stereo inputs 1 to 3 and outputs 1 to 15 require host support. No loading. Use stable IDs and zero-based insert positions. One undo step, also available in transactions."
     )]
     EditRouting(RoutingEdit),
     #[schemars(
@@ -729,7 +729,7 @@ pub struct RoutingEdit {
     )]
     pub target: Option<String>,
     #[schemars(
-        description = "Send tap, pre, post (default) or insert:bus for an additional stereo output (1 to 3)."
+        description = "Send tap, pre, post (default) or insert:bus for an additional stereo output (1 to 15)."
     )]
     pub tap: Option<String>,
     #[schemars(description = "Send level in dB, -90 to +12. Default 0.")]

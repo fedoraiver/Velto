@@ -26,6 +26,8 @@ Steinberg 的 FAQ 说明了 VST3 SDK 的 MIT 条款，以及独立的旧版 VST2
 
 ## 在真正的首插槽 VST3 设备上重建分轨映射
 
+在**检查器 → 插件设备 → 乐器声部**中编辑各声部的名称、轨道、MIDI 通道和 OUT。选择**应用声部**可一次提交映射和发送。要解除示例中的关联，请选**清空声部**，再确认移除所有声部。在三条可用的 MIDI 轨道上新建映射时，可用 **FLEX · Sytrus · Harmor 模板**填写草稿。实际乐器仍需在 FL Studio 中选择。各声部所在轨道显示共享实例及各自的返回，所有声部共用一个原生编辑器。
+
 每次写入都使用 `list_plugin_devices` 返回的当前 `revision`。在示例副本上，先调用 `set_instrument_parts`，将 `instance` 设为 `fl_placeholder`，将 `parts` 设为 `[]`。这会解除分轨映射并移除其管理的返回发送，随后才可替换插槽内的设备。
 
 按[插件发现说明](plugin-discovery.zh.md)查找包装器，复制其乐器类的 `cid` 和对应模块的 `fingerprint`。调用 `edit_plugin_device`，传入 `action: "replace"`、`instance: "fl_placeholder"`、`new_instance: "fl_synth"`、`format: "vst3"`，并将 `class_id` 和 `fingerprint` 分别设为查到的 `cid` 和指纹。新设备保留在 `keys` 的首个插槽 `wrapper`，处于启用状态，但仍未获准加载。见[设备编辑说明](plugin-history.zh.md)。
@@ -50,7 +52,9 @@ $map | ConvertTo-Json -Depth 5 -Compress | & $velto --port $port set_instrument_
 
 ## 手动映射 MIDI 和立体声返回
 
-`midi_channel`、`mixer_insert` 和 `output` 记录预期的对应关系。当前版本会依据分轨映射建立 Velto 的音频返回。映射中的 MIDI 通道值不会把三条编排轨道的音符发送到共享实例。请在包装器和 FL Studio 内手动配置对应的设置。
+Velto 把各声部轨道的编排音符、实时输入音符和琴键试听按各自的 `midi_channel` 发送到同一台已获授权的乐器。各轨道接收自己的 `output`。乐器缺失、被旁通或不可用时，声部保持静音。请在包装器和 FL Studio 内手动配置对应的通道和输出。`mixer_insert` 仅记录你在 FL Studio 内选择的混音器轨道。
+
+FL 混音器插入轨的效果在信号返回 Velto 前生效。要在返回后处理信号，请在 Velto 的接收轨道上添加插入效果器。FL Studio VSTi Multi 无法把任意 Velto 轨道的音频作为效果器输入。另建连接的限制见[外部路由评估](fl-external-fx.zh.md)。
 
 | Velto 轨道 | MIDI 通道 | FL 混音器插入轨 | FL 混音器 OUT | 外层立体声对 | Velto 返回 |
 | --- | --- | --- | --- | --- | --- |
@@ -62,12 +66,12 @@ $map | ConvertTo-Json -Depth 5 -Compress | & $velto --port $port set_instrument_
 2. 在 FL Studio 中选用三个乐器通道，并按表手动核对每个 MIDI 通道触发的是哪个乐器。用 Channel Rack 的混音器路由选择器将各个乐器分配到独立的混音器插入轨，再在每个插入轨的 **OUT** 选择器中选中对应的 FL 输出。MIDI 通道、混音器插入轨和 OUT 各自独立设置。见 [Image-Line VST 手册](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm)和 [Image-Line 混音器路由](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer_iorouting.htm)。
 3. 在 FL 混音器中，关闭每条直接返回的插入轨向 **Master** 的发送，并检查是否有经其他混音器轨道绕到 Master 的发送。保持 FL Master 混音与各返回输出分离，避免听到第二份信号，包括 FL 1 上的重复。核对每对外层输出只到达分配给它的 Velto 轨道。见 [Image-Line 混音器路由](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer_iorouting.htm)。
 
-FL Studio VSTi Multi 内部最多提供 16 对立体声输出。外层 PatchWork Synth 最多提供 16 个**音频通道**，即至多 8 对立体声输出，含主输出。Velto VST3 工作进程当前最多接受 4 条立体声输出总线，含主总线。使用这三条轨道时，请确认包装器实际提供了 Velto 能协商的布局，且包含主输出和两对辅助输出。兼容性取决于已安装的版本和总线布局。见 [Image-Line VST 手册](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm)、[Blue Cat PatchWork 手册](https://www.bluecataudio.com/Doc/Product_PatchWork/)和 [Velto VST3 宿主说明](plugin-host.zh.md)。
+FL Studio VSTi Multi 内部最多提供 16 对立体声输出。外层 PatchWork Synth 最多提供 16 个**音频通道**，即至多 8 对立体声输出，含主输出。Velto VST3 工作进程当前最多接受 16 条立体声输出总线，含主总线。使用这三条轨道时，请确认包装器实际提供了 Velto 能协商的布局，且包含主输出和两对辅助输出。兼容性取决于已安装的版本和总线布局。见 [Image-Line VST 手册](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm)、[Blue Cat PatchWork 手册](https://www.bluecataudio.com/Doc/Product_PatchWork/)和 [Velto VST3 宿主说明](plugin-host.zh.md)。
 
 ## 验证本地配置
 
 1. 批准启动后，反复调用 `list_plugin_hosts` 直到 `busy` 为 false。检查运行中的实例及其 `audio_outputs`，确认主输出和两条辅助总线均可用。如启动或总线协商失败，检查报错并停止本次验证。离线映射仍可用于检查布局。
-2. 使用能按 MIDI 通道向包装器发送音符的宿主进行 MIDI 检查。依次在通道 1、2、3 各发送一个短音符。在 FL Studio 内确认每个音符只触发预期的乐器和混音器插入轨。更改 Channel Rack 的次序或路由后重新核对。
+2. 逐一检查各声部。依次从 `keys`、`bass`、`lead` 各发送一个短音符。在 FL Studio 内确认每个音符只触发预期的乐器和混音器插入轨。更改 Channel Rack 的次序或路由后重新核对。
 3. 如果包装器能在 Velto 中运行，在 FL Studio 内逐个触发乐器，从插入轨电平表沿包装器输出检查到指定的 Velto 轨道电平表。测试输出 2 和 3 时，确认 `keys` 电平表无信号。将负责接收的 Velto 轨道静音，确认该信号从 Velto 主输出消失。如果仍有信号，重新检查 FL Master 发送和包装器输出映射。
 
 以上是供用户在本地执行的验证步骤。随附示例的检查覆盖工程文本和路由声明，真实插件运行和参数访问尚未验证。

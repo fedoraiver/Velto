@@ -134,6 +134,7 @@ finish
 | 离线插件状态 | 顶层命令 `plugin_state instance plugin version component [controller]` 保存[不透明状态引用](plugin-history.zh.md)。移动工程时请保留同级的 `.velto-resources` 目录。引擎不会运行插件。 |
 | 媒体素材 | 在工程顶层声明 `media id "path" [duration_seconds]` 或 `media id "path" frames count sample_rate`，在轨道内写 `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip] [options]`。可先引用后声明。 |
 | 离线设备 | `plugin_device instance track slot format class_id fingerprint on` 在插入位上放置[设备](plugin-history.zh.md)。格式选择 `vst3`（32 位十六进制数）或 `clap`（区分大小写的描述符 ID，用双引号括起）。指纹填 `-` 表示不固定模块，将 `on` 换为 `bypass` 可旁通设备。 |
+| 共享乐器 | `instrument_part id instance track midi_channel output "name" [mixer_insert]` 将线性 MIDI 轨道关联到已放置的乐器。次级输出需保留对应的辅助发送。 |
 | 媒体素材 | 在工程顶层声明 `media id "path" [duration_seconds]`，在轨道内写 `media_clip id bar:beat media_id offset_seconds duration_seconds [uid origin_track:origin_clip]`。可先引用后声明。 |
 | 文件尾 | 至少有一条轨道。最后一条命令为 `finish`。 |
 
@@ -190,6 +191,7 @@ CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默�
 | `control_plugin_host` | `revision`、`instance`、`action` | 仅限本机 GUI 或 CLI。用 `start` 启动（可选 `isolated: true`）、`stop` 停止（可选 `generation` 核对代次），或用 `restart` 加上故障代次 `generation` 重新启动。每次启动都需重新在本机确认。若 VST3 或 CLAP 实例报告 `can_save_state: true`，可用 `save_state` 并传入当前 `generation`。新增或更改快照只记一步撤销。 |
 | `control_plugin_editor` | `revision, instance, generation, action` | 仅限本机 GUI 或 CLI。对已运行宿主的[原生窗口](plugin-history.zh.md)请求 `open`、`focus` 或 `close`。查看 `editor_supported` 确认是否支持 VST3 或[嵌入式 CLAP Win32 视图](plugin-host.zh.md)。打开窗口和启用 VST3 的 `enable_auto_save` 各需一次本机确认。仅在 `can_auto_save: true` 时可启用。失焦或从 Velto 关闭时检测到的变化合为一步撤销。用 `disable_auto_save` 取消请求或关闭自动保存。 |
 | `edit_plugin_device` | `revision, action, instance?, new_instance?, track?, position?, format?, class_id?, fingerprint?, bypassed?, preset?` | [添加、放置、移动、复制、替换、删除、旁通设备或调用预设](plugin-history.zh.md)。每个事务仅包含一项设备编辑。 |
+| `set_instrument_parts` | `revision, instance, parts` | 替换一个共享乐器的声部映射及返回发送。传入空列表解除全部声部关联。 |
 | `list_audio_devices` | 无 | 扫描设备 ID、默认采样率和支持的格式 |
 | `configure_audio` | `settings` | 替换本地偏好 `settings.audio`。更改会停止活动的流 |
 | `set_audio_input` | `armed, input?, track?, monitor?` | 为音轨准备所选输入、更改监听或解除准备 |
@@ -417,6 +419,28 @@ curve_instance wet rise 2 6 mock:keys:reverb m3 30 10
 
 用 `brush` 将笔画与输入合并。用 `set_link` 让两栏共享时间位置或归一化数值。用 `bind_note` 按音符实例 ID 跟随其起点和时长。在工程文本中，用 `note OCCURRENCE_ID` 代替起始拍和时长，在各变换前写入 `link time DRIVER` 或 `link value DRIVER`。
 
+### 多条轨道共用一个乐器
+
+可使用带兼容 VST3 外层宿主的 [FL Studio Multi](fl-studio.zh.md) 或其他多音色乐器。将乐器放在主轨道的第一个插入位，每个额外声部各建一条 MIDI 轨道。在乐器内部给各声部分配不同的 MIDI 通道和立体声输出，确认外层插件实际提供了这些输出对。放置占位设备、载入工程或给声部命名都不会授予插件运行权限。
+
+选择设备所在轨道，打开**检查器 → 插件设备 → 乐器声部**。选择**添加声部**或三声部模板，核对映射后选择**应用声部**。模板只填写草稿。FL 混音器插入轨上的效果在返回前生效。要处理返回后的信号，可在 Velto 的接收轨道上添加插入效果器。
+
+调用 `list_plugin_devices` 取得当前修订号 `revision`、实际设备 `devices` 和逻辑声部 `parts`。用 `set_instrument_parts` 替换一个实例的整张声部列表。例如，`keys` 轨道上已有实例 `rack`，并且已建好 `bass` 轨道，可先预览以下编辑，再以同一修订号调用 `transaction` 提交。
+
+```json
+{"op":"preview_transaction","revision":42,"edits":[
+  {"op":"set_instrument_parts","instance":"rack","parts":[
+    {"id":"piano","instance":"rack","track":"keys","name":"FLEX","midi_channel":7,"output":1,"mixer_insert":5},
+    {"id":"low","instance":"rack","track":"bass","name":"Sytrus","midi_channel":1,"output":3,"mixer_insert":8}
+  ]}
+]}
+```
+
+- 声部 ID 在工程内唯一，最长 123 字节。每条轨道只能分配一次。同一实例内的 MIDI 通道互不重复，立体声输出也互不重复，取值均为 1–16。主轨道使用输出 1。选填的 `mixer_insert`（1–500）记录在内部混音器手动选择的插入轨。修改这个数字不会改动内部混音器。
+- 输出 3 对应辅助总线 2。引擎在主轨道创建 0 dB 的 `part_low` 发送，电平可按普通发送调节。要更换目标或移除发送，请编辑声部列表。注意避免主输出与各路返回重复传回同一份声音。更改总线布局后需重新批准启动。
+- 省略一个次级声部即可解除其关联，传入 `[]` 可清空整张映射。工程会保留轨道、片段和共享设备。替换或删除主设备前需解除声部关联。每笔事务共用一步撤销。插件状态和原生编辑器归实际设备所有。
+- Node 客户端使用 `client.setInstrumentParts(revision, instance, parts)`，受信 Python 动作使用 `tx.set_instrument_parts(instance, parts)`。读取 `ctx.project.instrument_parts` 需要 `project.read` 和 `plugins.read`，写入需要 `project.write` 和 `plugins.write`。该操作只修改路由配置。
+
 ### 映射 VST3 参数
 
 按[宿主适配器示例](adapters.zh.md)注册自编的范围映射，在启动引擎时传入 `--adapter-host store match.json sha256`。另行批准启动对应的 VST3 实例后，查询 `parameters`，选用 `value_source` 为 `host_controller` 的行。将含当前代次的地址原样传给 `get_parameter` 或 `set_parameter`。映射值使用清单声明的单位。每批修改只涉及一个实例并共用一步撤销。重新启动宿主后请重新查询地址。
@@ -489,7 +513,7 @@ if (-not $bus.ok) { throw $bus.error }
 
 - **标识与编辑。** 同一轨道内，同类对象的 ID 必须唯一。`add` 时省略 `id` 可自动分配。`update` 时提供 ID 和待改字段。`delete` 时除轨道和类型外只需提供 ID。移除目标前先断开接入的路由。脚本编辑需要 `project.write`。
 - **发送电平。** `target` 可填轨道 ID 或 `track:insert[:bus]`。默认为 `post` 和 0 dB。通过 `gain_db` 调整 −90 至 +12 dB 的电平，也可以用 `set_parameter` 写入 `send:keys:room:gain`。通过 `query` 发现参数，用 `get_parameter` 读取基础值。发送增益不接受 `record_at`。
-- **VST3 总线。** 对于[已放置的处理器](plugin-host.zh.md)，`send key pre bus:input 0` 使用第 1 路立体声输入。将 `target` 设为 `bus:input:2` 可使用第 2 路输入。发送来源可选**辅助输出**，或将 `tap` 设为 `insert:bus`。例如，`send snare drums:1 room -6` 从插入位 `drums` 的第 1 路输出以 −6 dB 直接送到轨道 `room`，跳过后续插入位和推子。额外总线在协商的布局内使用编号 1 至 3。路由图会在相应连接上报告 `input_bus` 和 `output_bus`。脚本更改插件侧链、辅助发送及其电平还需 `plugins.write`。更改启用的总线集合后需重新启动插件。
+- **VST3 总线。** 对于[已放置的处理器](plugin-host.zh.md)，`send key pre bus:input 0` 使用第 1 路立体声输入。将 `target` 设为 `bus:input:2` 可使用第 2 路输入。发送来源可选**辅助输出**，或将 `tap` 设为 `insert:bus`。例如，`send snare drums:1 room -6` 从插入位 `drums` 的第 1 路输出以 −6 dB 直接送到轨道 `room`，跳过后续插入位和推子。在协商的布局内，辅助输入编号为 1 至 3，辅助输出编号为 1 至 15。路由图会在相应连接上报告 `input_bus` 和 `output_bus`。脚本更改插件侧链、辅助发送及其电平还需 `plugins.write`。更改启用的总线集合后需重新启动插件。
 - **对齐。** 插入位的 `position` 从 0 起算，默认追加到末尾。每个插入位可预留 0 至 16,384 帧，默认为 0。总线、侧链汇合点和主总线上的较短分支都会等待最晚到达的输入。调用 `get_context` 并指定 `fields:["graph"]`，可查看顺序、启用的连接、补偿帧数和总延迟帧数。脚本读取该计划需要 `graph.read`。
 - **限制。** 每条轨道最多容纳 16 条发送和 16 个插入位，全工程两类合计不超过 2,048 个。每条路径的延迟上限为 65,536 帧，整张图最多为延迟预留 2,097,152 个立体声帧。目标缺失、环路（含侧链）和越界编辑都会在保存前被拒绝。
 

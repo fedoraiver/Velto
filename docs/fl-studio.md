@@ -26,6 +26,8 @@ Steinberg's FAQ describes the MIT terms for the VST3 SDK and the separate legacy
 
 ## Rebuild the part map on a real first-slot VST3
 
+In **Inspector → Plug-in devices → Instrument parts**, edit each name, track, MIDI channel and OUT. **Apply parts** commits the map and its sends together. To detach the example, choose **Clear parts** and confirm **Remove all parts**. For a new map on three available MIDI tracks, the **FLEX · Sytrus · Harmor template** fills in a draft. You still choose the actual instruments in FL Studio. Each part track shows the shared instance and its own return. All parts use the same native editor.
+
 Use the current `revision` from `list_plugin_devices` for each write. On a copy of the example, first call `set_instrument_parts` with `instance` set to `fl_placeholder` and `parts` set to `[]`. This detaches the map and removes its managed returns, so the slot can be replaced.
 
 Discover the wrapper as described in [plug-in discovery](plugin-discovery.md) and copy its instrument class `cid` and the matching module `fingerprint`. Call `edit_plugin_device` with `action: "replace"`, `instance: "fl_placeholder"`, `new_instance: "fl_synth"`, `format: "vst3"`, `class_id` set to the discovered `cid`, and `fingerprint` set to the discovered value. The replacement keeps the first insert `wrapper` on `keys` and places the new device enabled but still unauthorized to load. [Device editing](plugin-history.md)
@@ -50,7 +52,9 @@ Read back `list_plugin_devices` and the project source with `get`. Check one fir
 
 ## Map MIDI and stereo returns by hand
 
-`midi_channel`, `mixer_insert` and `output` record the intended correspondence. In this version the part map creates Velto's audio returns. Its MIDI channel values do not dispatch notes from the three arrangement tracks to the shared instance. Make the matching settings in the wrapper and FL Studio by hand.
+Velto routes arrangement notes, live notes and piano-key auditions from each part to the same approved instrument on its `midi_channel`. Each track receives its own `output`. If the instrument is missing, bypassed or unavailable, the parts stay silent. Set up the matching channels and outputs by hand in the wrapper and FL Studio. `mixer_insert` is a reminder of the assignment you made inside FL Studio.
+
+FL Mixer effects process their insert before its output reaches Velto. For effects after the return, add inserts to the receiving Velto track. FL Studio VSTi Multi cannot take an arbitrary Velto track as an effects input. See the [external routing assessment](fl-external-fx.md) for the limitations of a separate connection.
 
 | Velto track | MIDI channel | FL Mixer insert | FL Mixer OUT | Outer stereo pair | Velto return |
 | --- | --- | --- | --- | --- | --- |
@@ -62,12 +66,12 @@ Read back `list_plugin_devices` and the project source with `get`. Check one fir
 2. In FL Studio, choose three instrument channels and manually check which responds to each MIDI channel in the table. Use the Channel Rack mixer routing selector to assign each instrument to its own Mixer insert. In each insert's **OUT** selector, choose its corresponding FL output. The MIDI channel, Mixer insert and OUT are separate settings. [Image-Line VST manual](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm) · [Image-Line Mixer routing](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer_iorouting.htm)
 3. In the FL Mixer, disable each directly returned insert's send to **Master** and check for indirect sends through other Mixer tracks. Keep the FL Master mix out of the returned pairs to avoid hearing a second copy, including on FL 1. Check that each outer pair reaches only its assigned Velto track. [Image-Line Mixer routing](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer_iorouting.htm)
 
-FL Studio VSTi Multi offers up to 16 stereo outputs internally. The outer PatchWork Synth offers up to 16 **audio channels**, which is at most eight stereo pairs including the main pair. Velto's VST3 worker currently accepts up to four stereo output buses, including the main bus. For these three tracks, check that the wrapper actually exposes a layout that Velto can negotiate with the main pair and two auxiliary pairs available. Compatibility depends on the installed versions and bus layout. [Image-Line VST manual](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm) · [Blue Cat PatchWork manual](https://www.bluecataudio.com/Doc/Product_PatchWork/) · [Velto VST3 hosting](plugin-host.md)
+FL Studio VSTi Multi offers up to 16 stereo outputs internally. The outer PatchWork Synth offers up to 16 **audio channels**, which is at most eight stereo pairs including the main pair. Velto's VST3 worker currently accepts up to 16 stereo output buses, including the main bus. For these three tracks, check that the wrapper actually exposes a layout that Velto can negotiate with the main pair and two auxiliary pairs available. Compatibility depends on the installed versions and bus layout. [Image-Line VST manual](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm) · [Blue Cat PatchWork manual](https://www.bluecataudio.com/Doc/Product_PatchWork/) · [Velto VST3 hosting](plugin-host.md)
 
 ## Verify a local setup
 
 1. After an approved launch, poll `list_plugin_hosts` until `busy` is false. Check the running instance and `audio_outputs` for the main and both auxiliary buses. If launch or negotiation fails, check the error and stop there. The offline map is still useful for inspecting the layout.
-2. Check MIDI with a host that can send channel-specific notes to the wrapper. Send one short note on channel 1, then 2, then 3. In FL Studio, check that each note triggers only the intended instrument and Mixer insert. Repeat this check after changing the Channel Rack order or routing.
+2. Check the parts one at a time. Send one short note from `keys`, then `bass`, then `lead`. In FL Studio, check that each note triggers only the intended instrument and Mixer insert. Repeat this check after changing the Channel Rack order or routing.
 3. To check Velto's audio returns if the wrapper runs, trigger each instrument individually inside FL Studio and follow its signal from the insert meter to the wrapper and the assigned Velto track meter. For outputs 2 and 3, check that the `keys` meter stays idle. Mute the receiving Velto track and check that its signal disappears from the Velto master. If it persists, check the FL Master sends and the wrapper output mapping again.
 
 These are local verification steps. The shipped example's checks cover the text and routing declarations, and real plug-in operation and parameter access remain unverified.

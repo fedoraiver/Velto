@@ -58,7 +58,7 @@ fn auxiliary_routes_share_revision_preview_gain_and_global_undo() {
     assert_eq!(s.doc.source, wired);
     for (tap, target) in [
         ("drums:0", "master"),
-        ("drums:4", "master"),
+        ("drums:16", "master"),
         ("drums:01", "master"),
         ("absent:1", "master"),
         ("pre", "master:comp:4"),

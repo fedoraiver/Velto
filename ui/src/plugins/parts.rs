@@ -1,21 +1,10 @@
 //! A local, revision-scoped draft. Only Apply changes the project's routing.
 use crate::tr;
 use egui::{Button, ComboBox, DragValue, Ui};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use velto_protocol::{Project, Track};
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub(super) struct Part {
-    id: String,
-    pub(super) instance: String,
-    pub(super) track: String,
-    name: String,
-    midi_channel: u8,
-    pub(super) output: u8,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mixer_insert: Option<u16>,
-}
+pub(super) use velto_protocol::plugins::InstrumentPart as Part;
 
 pub(super) fn summary(ui: &mut Ui, parts: &[Part], project: &Project, track: &Track, zh: bool) {
     for part in parts.iter().filter(|p| p.track == track.id) {
@@ -229,6 +218,8 @@ pub(super) fn editor(
             .iter()
             .filter(|track| {
                 track.id != owner.id
+                    && track.frozen_clips.is_empty()
+                    && !track.clips.iter().any(|clip| clip.media.is_some())
                     && !parts
                         .iter()
                         .any(|p| p.track == track.id && p.instance != instance)
