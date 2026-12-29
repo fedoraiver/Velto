@@ -849,17 +849,28 @@ fn detached_windows_restore_geometry_and_independent_pin_after_restart() {
     let restarted = Context::default();
     restarted.set_embed_viewports(false);
     builds.borrow_mut().clear();
-    assert!(frame(&restarted, &mut fresh, vec![]).1.is_none());
+    let (output, command) = frame(&restarted, &mut fresh, vec![]);
+    assert!(command.is_none());
     let builds = builds.borrow();
     let first = &builds[&panel.viewport()];
     assert_eq!(first.title.as_deref(), Some("Velto  /  Session tools"));
     assert_eq!(first.inner_size, Some(size));
-    assert_eq!(first.position, Some(pos));
+    assert_eq!(first.position, if cfg!(windows) { None } else { Some(pos) });
     assert_eq!(first.window_level, Some(WindowLevel::AlwaysOnTop));
     assert_eq!(
         builds[&other.viewport()].window_level,
         Some(WindowLevel::Normal)
     );
+    for p in [panel, other] {
+        assert_eq!(
+            output.viewport_output[&p.viewport()]
+                .commands
+                .iter()
+                .filter(|cmd| matches!(cmd, egui::ViewportCommand::OuterPosition(_)))
+                .count(),
+            usize::from(cfg!(windows))
+        );
+    }
     assert!(
         fresh
             .views
