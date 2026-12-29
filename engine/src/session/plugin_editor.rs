@@ -2,7 +2,7 @@
 //! a fresh local decision for the same running instance, never a persisted grant.
 use super::{Outcome, Session, invalid};
 use crate::model::plugins::PluginFormat;
-use crate::{api::PluginEditorAction, i18n::Lang};
+use crate::{api::PluginEditorAction, i18n::Lang, plugins::host::SaveMode};
 use serde_json::{Value, json};
 use std::thread::{self, JoinHandle};
 #[path = "plugin_editor/bindings.rs"]
@@ -83,12 +83,21 @@ fn target(list: &Value, instance: &str, generation: u64) -> Option<(Target, bool
 
 struct Approval {
     target: Target,
-    result: JoinHandle<Option<bool>>,
+    action: PluginEditorAction,
+    result: JoinHandle<Option<Grant>>,
     cancelled: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Grant {
+    Open { shortcuts: bool },
+    AutoSave,
 }
 
 #[derive(Default)]
 pub(super) struct Editors {
+    #[cfg(test)]
+    prompt: Option<Prompt>,
     pending: Option<Approval>,
     failure: Option<(Target, String)>,
     desktop: Option<bindings::Desktop>,
@@ -105,21 +114,25 @@ impl Editors {
     fn begin(
         &mut self,
         target: Target,
+        action: PluginEditorAction,
         lang: Lang,
-        prompt: fn(Lang, &Target, bool) -> Option<bool>,
+        prompt: Prompt,
     ) -> Outcome<()> {
         if self.pending.is_some() {
             return Err(("busy", "An editor confirmation is already pending.".into()));
         }
         let display = target.clone();
         let desktop = self.desktop.is_some();
+        #[cfg(test)]
+        let prompt = self.prompt.unwrap_or(prompt);
         let result = thread::Builder::new()
             .name("plugin-editor-approval".into())
-            .spawn(move || prompt(lang, &display, desktop))
+            .spawn(move || prompt(lang, &display, action, desktop))
             .map_err(super::io_error)?;
         self.failure = None;
         self.pending = Some(Approval {
             target,
+            action,
             result,
             cancelled: false,
         });
@@ -132,29 +145,31 @@ impl Editors {
         open: bool,
         action: PluginEditorAction,
         lang: Lang,
-        prompt: fn(Lang, &Target, bool) -> Option<bool>,
+        prompt: Prompt,
     ) -> Outcome<Option<&'static str>> {
         use PluginEditorAction::*;
         match action {
-            Open if !open => self.begin(identity.clone(), lang, prompt)?,
-            Close => {
+            Open if !open => self.begin(identity.clone(), action, lang, prompt)?,
+            EnableAutoSave | Focus if !open => return Err(invalid("The plugin editor is closed.")),
+            EnableAutoSave => self.begin(identity.clone(), action, lang, prompt)?,
+            Close | DisableAutoSave => {
                 if let Some(p) = &mut self.pending
                     && p.target == *identity
+                    && (action == Close || p.action == EnableAutoSave)
                 {
                     p.cancelled = true;
                 }
-                if open {
+                if action == Close && open {
                     return Ok(Some("close"));
                 }
             }
-            Focus if !open => return Err(invalid("The plugin editor is closed.")),
             Focus => return Ok(Some("focus")),
             Open => {}
         }
         Ok(None)
     }
 
-    fn finish(&mut self) -> Option<(Target, bool)> {
+    fn finish(&mut self) -> Option<(Target, Grant)> {
         if !self.pending.as_ref()?.result.is_finished() {
             return None;
         }
@@ -163,11 +178,11 @@ impl Editors {
         if p.cancelled {
             return None;
         }
-        let Some(shortcuts) = approved else {
+        let Some(grant) = approved else {
             self.failure = Some((p.target, "Editor request declined.".into()));
             return None;
         };
-        Some((p.target, shortcuts))
+        Some((p.target, grant))
     }
 }
 
@@ -210,50 +225,85 @@ impl Session {
         action: PluginEditorAction,
         client: &str,
     ) -> Outcome<Value> {
+        use PluginEditorAction::*;
         // A client label can suppress a prompt. It can never approve one.
         if !matches!(client, "gui" | "cli") {
             return Err(denied());
         }
         let (identity, open) = self.editor_target(revision, instance, generation)?;
-        if action != PluginEditorAction::Close {
+        if !matches!(action, Close | DisableAutoSave) {
             self.verify_source()?;
+        }
+        if action == EnableAutoSave && open && !self.hosts.can_auto_save(instance, generation) {
+            return Err((
+                "unsupported",
+                "Automatic saving requires an approved open VST3 editor with verified state."
+                    .into(),
+            ));
+        }
+        if action == DisableAutoSave {
+            self.hosts
+                .set_auto_save(instance, generation, false)
+                .map_err(invalid)?;
         }
         if let Some(command) =
             self.editors
                 .request(&identity, open, action, self.settings.language(), confirm)?
         {
+            if action == Close && self.hosts.auto_save_enabled(instance, generation) {
+                self.save_host_state(instance, generation, SaveMode::Close)?;
+            }
             self.hosts
                 .editor(instance, generation, command)
                 .map_err(invalid)?;
         }
         Ok(
-            json!({"revision":revision,"instance":instance,"generation":generation,"pending":self.editors.pending(&identity)}),
+            json!({"revision":self.doc.revision,"instance":instance,"generation":generation,"pending":self.editors.pending(&identity),
+                "auto_save":self.hosts.auto_save_enabled(instance,generation)}),
         )
     }
 
     pub(super) fn poll_plugin_editor(&mut self) {
         if let Some(p) = &mut self.editors.pending
+            && !p.cancelled
             && (p.target.revision != self.doc.revision
                 || !self.hosts.contains(&p.target.instance, p.target.generation))
         {
             p.cancelled = true;
+            if p.action == PluginEditorAction::EnableAutoSave {
+                self.editors.failure = Some((
+                    Target {
+                        revision: self.doc.revision,
+                        ..p.target.clone()
+                    },
+                    "Automatic saving was not enabled because the project or host changed.".into(),
+                ));
+            }
         }
-        let Some((t, shortcuts)) = self.editors.finish() else {
+        let Some((t, grant)) = self.editors.finish() else {
             return;
         };
         let mut request = || -> Outcome<()> {
-            let current = self.editor_target(t.revision, &t.instance, t.generation)?;
-            if current.0 != t || current.1 {
+            let (current, open) = self.editor_target(t.revision, &t.instance, t.generation)?;
+            if current != t {
                 return Err(denied());
             }
             self.verify_source()?;
-            self.hosts
-                .editor(&t.instance, t.generation, "open")
-                .map_err(invalid)
+            match grant {
+                Grant::AutoSave if open => self
+                    .hosts
+                    .set_auto_save(&t.instance, t.generation, true)
+                    .map_err(invalid),
+                Grant::Open { .. } if !open => self
+                    .hosts
+                    .editor(&t.instance, t.generation, "open")
+                    .map_err(invalid),
+                _ => Err(denied()),
+            }
         };
         if let Err((_, error)) = request() {
             self.editors.failure = Some((t, error));
-        } else if shortcuts {
+        } else if let Grant::Open { shortcuts: true } = grant {
             self.editors.approved.push(t);
         }
     }
@@ -295,6 +345,8 @@ impl Session {
                     .map(|(_, e)| e);
                 views.insert(id.into(),json!({"generation":generation,"editor_open":open,
                     "editor_focused":row["editor_focused"] == true,"text_input":row["text_input"] != false,
+                    "can_auto_save":row["can_auto_save"],"auto_save":row["auto_save"],"auto_save_error":row["auto_save_error"],
+                    "auto_save_pending":self.editors.pending(&t) && self.editors.pending.as_ref().is_some_and(|p|p.action == PluginEditorAction::EnableAutoSave),
                     "pending":self.editors.pending(&t),"error":error}));
             }
         }
@@ -302,8 +354,13 @@ impl Session {
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
-fn confirm(lang: Lang, t: &Target, desktop: bool) -> Option<bool> {
+type Prompt = fn(Lang, &Target, PluginEditorAction, bool) -> Option<Grant>;
+
+#[cfg(all(windows, target_arch = "x86_64", not(test)))]
+fn confirm(lang: Lang, t: &Target, action: PluginEditorAction, desktop: bool) -> Option<Grant> {
+    if action == PluginEditorAction::EnableAutoSave {
+        return ask(lang, t, "Automatically save changed plug-in state to shared project history when this editor loses focus or you close it from Velto? Approval ends when the view closes.").then_some(Grant::AutoSave);
+    }
     if !ask(
         lang,
         t,
@@ -311,18 +368,18 @@ fn confirm(lang: Lang, t: &Target, desktop: bool) -> Option<bool> {
     ) {
         return None;
     }
-    Some(
-        desktop
+    Some(Grant::Open {
+        shortcuts: desktop
             && t.format == PluginFormat::Vst3
             && ask(
                 lang,
                 t,
                 "Allow desktop Undo and Redo shortcuts in this window's Velto frame until it closes? These affect shared project history. Plug-in controls keep their keys.",
             ),
-    )
+    })
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, target_arch = "x86_64", not(test)))]
 fn ask(lang: Lang, t: &Target, key: &str) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     let table: Value =
@@ -353,7 +410,7 @@ fn ask(lang: Lang, t: &Target, key: &str) -> bool {
     }
 }
 
-#[cfg(not(all(windows, target_arch = "x86_64")))]
-fn confirm(_: Lang, _: &Target, _: bool) -> Option<bool> {
+#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
+fn confirm(_: Lang, _: &Target, _: PluginEditorAction, _: bool) -> Option<Grant> {
     None
 }

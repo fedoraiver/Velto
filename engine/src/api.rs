@@ -46,6 +46,8 @@ pub enum PluginEditorAction {
     Open,
     Close,
     Focus,
+    EnableAutoSave,
+    DisableAutoSave,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -419,7 +421,7 @@ pub enum Command {
     )]
     ListPluginDevices {},
     #[schemars(
-        description = "Read VST3 and CLAP formats, audio_inputs and audio_outputs (including main), state_history, can_save_state and state_version, native and pipeline latency, tail_frames (4294967295 means infinite), parameter IDs and startup values, misses and failed generations. No loading, file scan or editor access."
+        description = "Read VST3 and CLAP formats, audio_inputs and audio_outputs (including main), editor_supported, state_history, can_save_state, state_version, can_auto_save, auto_save and auto_save_error, native and pipeline latency, tail_frames (4294967295 means infinite), parameter IDs and startup values, misses and failed generations. No loading, file scan or editor access."
     )]
     ListPluginHosts {},
     #[schemars(
@@ -439,7 +441,7 @@ pub enum Command {
         generation: Option<u64>,
     },
     #[schemars(
-        description = "Request open, close or focus for one native view on an already running plugin host. Use the current project revision, device instance ID and exact host generation. Opening requires separate one-time local approval. Never starts a host, loads a plugin, grants access or edits project history."
+        description = "Local GUI or CLI only. Request open, focus or close on a running VST3 or CLAP instance with editor_supported using its current revision and generation. Opening and VST3 enable_auto_save each need separate local confirmation. Automatic saving is off by default and requires an approved open view with can_auto_save. On observed focus loss or before explicit close, a verified change adds one project undo step. Use disable_auto_save to cancel or turn it off. Closing ends consent."
     )]
     ControlPluginEditor {
         revision: u64,

@@ -163,6 +163,8 @@ impl Manager {
                     let error = same.then_some(&old["error"]);
                     views.insert(id.to_owned(),json!({"generation":generation,"editor_open":row["editor_open"],
                         "pending":same && old["pending"] == true,
+                        "auto_save_pending":same && old["auto_save_pending"] == true,
+                        "can_auto_save":row["can_auto_save"],"auto_save":row["auto_save"],"auto_save_error":row["auto_save_error"],
                         "editor_focused":row["editor_focused"],"text_input":row["text_input"],"error":error}));
                 }
             }
@@ -434,6 +436,34 @@ mod tests {
             }}),
         );
         assert_eq!(manager.devices.page["editors"], json!({}));
+    }
+
+    #[test]
+    fn host_refresh_keeps_auto_save_consent_and_diagnostics_scoped_to_the_view() {
+        let mut manager = Manager::default();
+        manager.receive(
+            "list_plugin_devices",
+            &json!({"ok":true,"result":{
+                "project_id":"mock","revision":42,"editors":{},"devices":[{"instance_id":"fx"}]
+            }}),
+        );
+        let mut reply = status();
+        reply["result"]["hosts"] = json!([{"generation":7,"instances":[{
+            "instance":"fx","editor_open":true,"can_auto_save":true,"auto_save":true,
+            "auto_save_error":"Finish the pending editor change before saving"
+        }]}]);
+        manager.receive("list_plugin_hosts", &reply);
+        let view = &manager.devices.page["editors"]["fx"];
+        assert_eq!(view["auto_save"], true);
+        assert!(view["auto_save_error"].is_string());
+        reply["result"]["hosts"] = json!([{"generation":8,"instances":[{
+            "instance":"fx","editor_open":false,"can_auto_save":false,"auto_save":false
+        }]}]);
+        manager.receive("list_plugin_hosts", &reply);
+        let view = &manager.devices.page["editors"]["fx"];
+        assert_eq!(view["auto_save"], false);
+        assert_eq!(view["can_auto_save"], false);
+        assert!(view["auto_save_error"].is_null());
     }
 
     fn document() -> Document {

@@ -21,6 +21,8 @@ pub(crate) use schedule::Schedule;
 pub(crate) mod shared;
 mod state;
 pub(crate) use plan::Plan;
+pub(crate) use state::SaveMode;
+use state::{AutoSave, CaptureResult};
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod ipc;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -39,6 +41,8 @@ mod ipc {
         pub(super) map: std::sync::Arc<shared::Mapping>,
         pub(super) gesture: Option<Gesture>,
         pub(super) bindings: Option<Bindings>,
+        pub(super) approved_views: Vec<bool>,
+        pub(super) auto_save: Vec<AutoSave>,
     }
     impl Worker {
         pub(super) fn launch(
@@ -63,7 +67,7 @@ mod ipc {
         pub(super) fn ready_to_capture(&mut self) -> Result<bool, String> {
             Err(UNAVAILABLE.into())
         }
-        pub(super) fn capture(&mut self, _: usize) -> Result<Option<Gesture>, String> {
+        pub(super) fn capture(&mut self, _: usize, _: SaveMode) -> Result<CaptureResult, String> {
             Err(UNAVAILABLE.into())
         }
         pub(super) fn mapped(&mut self, _: mapped::Request) -> Result<mapped::Reply, String> {
@@ -354,13 +358,15 @@ impl Hosts {
 
     pub(crate) fn list(&self, revision: u64) -> Value {
         let hosts:Vec<_>=self.groups.iter().filter(|g|g.ready()).map(|g|{
-            let instances:Vec<_>=g.chain.devices.iter().zip(&g.worker.infos).map(|(d,i)|json!({
+            let instances:Vec<_>=g.chain.devices.iter().zip(&g.worker.infos).enumerate().map(|(index,(d,i))|json!({
                 "instance":d.instance,"format":d.format,"plugin_id":d.plugin_id(),"editor_supported":d.format == PluginFormat::Vst3 || i.clap_editor,"module_id":d.module_id,"class_id":d.class_id,"fingerprint":d.fingerprint,
                 "plugin_version":i.plugin_version,"audio_inputs":i.audio_inputs,"audio_outputs":i.audio_outputs,
                 "latency_frames":i.latency_frames,"tail_frames":i.tail_frames,"parameters":i.parameters,"instrument":i.instrument,"editor_open":i.editor_open,
                 "editor_focused":i.editor_focused,"text_input":i.text_input,
                 "state_history":if !i.history {"unavailable"} else if d.format == PluginFormat::Clap {"explicit_capture"} else {"notified_gestures"},
                 "can_save_state":i.history,
+                "can_auto_save":g.can_auto_save(index),"auto_save":g.worker.auto_save[index].enabled,
+                "auto_save_error":g.worker.auto_save[index].error,
                 "state_version":d.state.as_ref().map(|s|s.version)
             })).collect();
             json!({"generation":g.generation,"track":g.chain.track,"instances":instances,"sample_rate":g.rate,
@@ -378,7 +384,7 @@ impl Hosts {
                 })
             })
             .collect();
-        json!({"revision":revision,"available":available(PluginFormat::Vst3) || available(PluginFormat::Clap),
+        json!({"revision":revision,"available":!hosts.is_empty() || available(PluginFormat::Vst3) || available(PluginFormat::Clap),
             "formats":{"vst3":available(PluginFormat::Vst3), "clap":available(PluginFormat::Clap)},"hosts":hosts,"error":self.error,"failed":failed,
             "retired_misses":self.missed,"busy":self.busy()})
     }
@@ -454,16 +460,8 @@ impl Hosts {
         Some(device.format == PluginFormat::Vst3 || info.clap_editor)
     }
     pub(crate) fn editor_info(&self, instance: &str, generation: u64) -> Option<bool> {
-        let g = self
-            .groups
-            .iter()
-            .find(|g| g.generation == generation && g.ready())?;
-        let index = g
-            .chain
-            .devices
-            .iter()
-            .position(|d| d.instance == instance)?;
-        let info = &g.worker.infos[index];
+        let (group, index) = self.editor_slot(instance, generation)?;
+        let info = &self.groups[group].worker.infos[index];
         info.editor_open
             .then_some(info.editor_focused && !info.text_input)
     }

@@ -2,13 +2,32 @@ use super::*;
 use crate::api::{Command, PluginEditorAction::*};
 use std::fs;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+impl Session {
+    pub(in crate::session) fn simulate_auto_save_approval(&mut self) {
+        self.editors.prompt = Some(|_, _, action, _| {
+            assert_eq!(action, EnableAutoSave);
+            Some(Grant::AutoSave)
+        });
+    }
+
+    pub(in crate::session) fn finish_editor_prompt(&mut self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while self.editors.pending.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            self.poll_plugin_editor();
+            thread::yield_now();
+        }
+    }
+}
+
 fn fixture() -> Value {
     json!({"revision":8,"available":true,"hosts":[{"generation":3,"instances":[{
         "instance":"fx","format":"vst3","editor_supported":true,"class_id":"demo","module_id":"module","fingerprint":"hash","editor_open":false
     }]}]})
 }
 
-fn wait(editors: &mut Editors) -> Option<(Target, bool)> {
+fn wait(editors: &mut Editors) -> Option<(Target, Grant)> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while editors
         .pending
@@ -55,7 +74,9 @@ fn local_grants_are_one_shot_and_scoped_to_the_running_identity() {
     assert!(!open);
     assert!(target(&list, "fx", 4).is_none());
     assert!(target(&list, "another", 3).is_none());
-    let yes = |_: Lang, _: &Target, desktop: bool| Some(desktop);
+    let yes = |_: Lang, _: &Target, _: PluginEditorAction, desktop: bool| {
+        Some(Grant::Open { shortcuts: desktop })
+    };
     assert!(editors.request(&t, open, Focus, Lang::En, yes).is_err());
     assert_eq!(
         editors.request(&t, open, Open, Lang::En, yes).unwrap(),
@@ -68,7 +89,10 @@ fn local_grants_are_one_shot_and_scoped_to_the_running_identity() {
             .0,
         "busy"
     );
-    assert_eq!(wait(&mut editors), Some((t.clone(), false)));
+    assert_eq!(
+        wait(&mut editors),
+        Some((t.clone(), Grant::Open { shortcuts: false }))
+    );
     assert_eq!(wait(&mut editors), None);
     assert_eq!(
         editors.request(&t, true, Focus, Lang::En, yes).unwrap(),
@@ -79,7 +103,7 @@ fn local_grants_are_one_shot_and_scoped_to_the_running_identity() {
         Some("close")
     );
     editors
-        .request(&t, false, Open, Lang::En, |_, _, _| None)
+        .request(&t, false, Open, Lang::En, |_, _, _, _| None)
         .unwrap();
     assert_eq!(wait(&mut editors), None);
     assert!(editors.failure.is_some());

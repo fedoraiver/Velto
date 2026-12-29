@@ -1,7 +1,65 @@
 //! A live worker follows the project's existing state references. It owns no
 //! project history. Losing a worker must never lose a saved reference.
-use super::{Chain, Hosts, Index, Project, Snapshot, StateRef};
+use super::{Chain, Group, Hosts, Index, PluginFormat, Project, Snapshot, StateRef};
 use std::sync::atomic::Ordering;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SaveMode {
+    Manual,
+    FocusLoss,
+    Close,
+}
+
+impl SaveMode {
+    pub(super) fn allows(self, view: &super::Info) -> bool {
+        match self {
+            Self::Manual => true,
+            Self::FocusLoss => view.editor_open && !view.editor_focused,
+            Self::Close => view.editor_open,
+        }
+    }
+}
+
+pub(super) enum CaptureResult {
+    Pending,
+    Unchanged,
+    Changed(super::Gesture),
+}
+
+/// Engine-only consent and observed window transitions. No worker response
+/// can enable saving, and a new worker or a reopened view starts disabled.
+#[derive(Default)]
+pub(super) struct AutoSave {
+    pub(super) enabled: bool,
+    pub(super) error: Option<String>,
+    blur: bool,
+}
+
+impl AutoSave {
+    pub(super) fn observe(&mut self, previous: &super::Info, current: &super::Info) {
+        if !self.enabled {
+            return;
+        }
+        if !current.editor_open {
+            self.enabled = false;
+            self.blur = false;
+            self.error = Some("Editor closed before a final check. Use Save plug-in state to check for unsaved edits.".into());
+        } else if current.editor_focused {
+            self.blur = false;
+        } else if previous.editor_focused {
+            self.blur = true;
+        }
+    }
+}
+
+impl Group {
+    pub(super) fn can_auto_save(&self, index: usize) -> bool {
+        self.chain.devices[index].format == PluginFormat::Vst3
+            && self.worker.approved_views[index]
+            && self.worker.infos[index].editor_open
+            && self.worker.infos[index].history
+    }
+}
 
 impl Chain {
     pub(super) fn follow(&mut self, states: &Index) {
@@ -31,6 +89,79 @@ pub(crate) struct Capture {
 }
 
 impl Hosts {
+    pub(super) fn editor_slot(&self, instance: &str, generation: u64) -> Option<(usize, usize)> {
+        let group = self
+            .groups
+            .iter()
+            .position(|g| g.generation == generation && g.ready())?;
+        let index = self.groups[group]
+            .chain
+            .devices
+            .iter()
+            .position(|d| d.instance == instance)?;
+        Some((group, index))
+    }
+
+    pub(crate) fn can_auto_save(&self, instance: &str, generation: u64) -> bool {
+        self.editor_slot(instance, generation)
+            .is_some_and(|(g, i)| self.groups[g].can_auto_save(i))
+    }
+
+    pub(crate) fn auto_save_enabled(&self, instance: &str, generation: u64) -> bool {
+        self.editor_slot(instance, generation)
+            .is_some_and(|(g, i)| self.groups[g].worker.auto_save[i].enabled)
+    }
+
+    pub(crate) fn set_auto_save(
+        &mut self,
+        instance: &str,
+        generation: u64,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let (group, index) = self
+            .editor_slot(instance, generation)
+            .ok_or("Stale plugin editor")?;
+        let g = &mut self.groups[group];
+        if enabled && !g.can_auto_save(index) {
+            return Err(
+                "Automatic saving requires an approved open VST3 editor with verified state".into(),
+            );
+        }
+        g.worker.auto_save[index] = AutoSave {
+            enabled,
+            ..Default::default()
+        };
+        Ok(())
+    }
+
+    pub(crate) fn take_editor_blur(&mut self) -> Option<(String, u64)> {
+        for group in self.groups.iter_mut().filter(|g| g.ready()) {
+            for (index, save) in group.worker.auto_save.iter_mut().enumerate() {
+                if std::mem::take(&mut save.blur) {
+                    return Some((
+                        group.chain.devices[index].instance.clone(),
+                        group.generation,
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn report_auto_save(
+        &mut self,
+        instance: &str,
+        generation: u64,
+        error: Option<String>,
+    ) {
+        if let Some((group, index)) = self.editor_slot(instance, generation) {
+            let save = &mut self.groups[group].worker.auto_save[index];
+            if save.enabled || error.is_none() {
+                save.error = error;
+            }
+        }
+    }
+
     /// Reserve the worker's already verified transition for this save only.
     /// The session retires it against the old index if publication fails.
     pub(crate) fn take_gesture(
@@ -88,7 +219,8 @@ impl Hosts {
         current: &Index,
         instance: &str,
         generation: u64,
-    ) -> Result<Capture, String> {
+        mode: SaveMode,
+    ) -> Result<Option<Capture>, String> {
         let g = self
             .groups
             .iter_mut()
@@ -107,9 +239,36 @@ impl Hosts {
         if !g.worker.ready_to_capture()? {
             return Err("Wait for the pending editor change".into());
         }
-        let capture = match g.worker.capture(index) {
-            Ok(Some(gesture)) => Self::reserve(g, gesture, project, current, format),
-            Ok(None) => return Err("Finish the pending editor change before saving".into()),
+        // Draining an outstanding status reply can revoke consent or reveal
+        // that the view regained focus. Check again before reading any bytes.
+        if mode != SaveMode::Manual
+            && (!g.can_auto_save(index)
+                || !g.worker.auto_save[index].enabled
+                || !mode.allows(&g.worker.infos[index]))
+        {
+            return Err("The approved editor changed before automatic saving".into());
+        }
+        let capture = match g.worker.capture(index, mode) {
+            Ok(CaptureResult::Changed(gesture))
+                if mode != SaveMode::Manual
+                    && gesture.before.is_none()
+                    && g.worker.infos[index]
+                        .initial
+                        .as_ref()
+                        .is_some_and(|c| c.reference == gesture.after) =>
+            {
+                Err("Automatic capture reported an unchanged initial state as an edit".into())
+            }
+            Ok(CaptureResult::Changed(gesture)) => {
+                Self::reserve(g, gesture, project, current, format).map(Some)
+            }
+            Ok(CaptureResult::Unchanged) => Ok(None),
+            Ok(CaptureResult::Pending) if !mode.allows(&g.worker.infos[index]) => {
+                return Err("Editor closed or regained focus before automatic saving".into());
+            }
+            Ok(CaptureResult::Pending) => {
+                return Err("Finish the pending editor change before saving".into());
+            }
             Err(error) => Err(error),
         };
         if let Err(e) = &capture {
@@ -217,6 +376,10 @@ impl Hosts {
 
     pub(crate) fn silent_input(&mut self, index: usize, action: &str) {
         assert!(self.groups[0].worker.editor(index, action).unwrap());
+    }
+
+    pub(crate) fn revoke_silent_view(&mut self, index: usize) {
+        self.groups[0].worker.approved_views[index] = false;
     }
 
     pub(crate) fn corrupt_gesture(&mut self, fault: &str) {

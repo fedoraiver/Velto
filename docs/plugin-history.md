@@ -33,7 +33,7 @@ Start an approved [VST3 or CLAP worker](plugin-host.md) and check `editor_suppor
 With a host connected, refresh **Plug-in devices**. The `editors` map in `list_plugin_devices` reports each live instance's `generation`, `editor_open`, `editor_focused`, `text_input`, `pending` and `error`. The desktop or CLI can send `control_plugin_editor` with the current `revision`, `instance`, `generation` and an `action`. Neither a client label nor any saved permission approves a window. MCP and scripts cannot prompt or grant access.
 
 - `open` requests one local confirmation for the running module, class, fingerprint, instance and generation. A pending reply means the dialog was requested. Refresh to check the outcome. The engine rechecks the project and host before forwarding approval. A restart, changed revision, cancellation or lost host invalidates the request.
-- `focus` targets an open view. `close` cancels an outstanding approval or closes the view. The host owns the window, per-monitor scaling, size negotiation and teardown. No native handle crosses the API. None of these operations changes project history.
+- `focus` targets an open view. `close` cancels an outstanding approval or closes the view. When automatic saving is enabled, closing from Velto first checks for a change. The host owns the window, per-monitor scaling, size negotiation and teardown. No native handle crosses the API.
 - For VST3, with the [launcher](guide.md) or `velto-engine --desktop`, a second local question lets you enable **Undo** and **Redo** for this window until it closes. Declining leaves the view usable. Focus the Velto frame itself to use the shortcuts. Plug-in controls, text fields, menus and popups keep their input. A separate GUI, CLI or script cannot supply a map or report a key.
 
 Change `velto.undo` and `velto.redo` in **Settings → Keyboard & Layers**. The desktop resolves the current `key`, `command` and `when` for `panel == plugin_editor` and window `plugin.<instance>.<generation>`. Removing all bindings disables the shortcuts. Only available press bindings participate. The frame supports up to 64 sequences of one to eight steps with letters, digits, navigation keys and function keys. Unsupported sequences, hold and release actions stay inactive. Escape, a missed continuation, two seconds between steps, a focus change or a new map cancels a chord.
@@ -48,7 +48,23 @@ For an unreported VST3 edit, finish the gesture and click **Save plug-in state**
 
 A first saved reference or a change since the last saved snapshot adds one undo step, even if several edits occurred between saves. Saving the same reference again leaves redo intact. To undo two unreported changes separately, save after each one.
 
-The worker checks the final normalized value and both opaque streams on a detached instance. Serialization runs on the worker control thread. The engine checks the approved generation, placement, instance, state format, previous references and stream digests before saving through the same [resource pool](guide.md) as `edit_plugin_parameter`. Native state capture grants no new parameter access. Overlapping gestures, a processor that has yet to reflect the final value, or a failed readback can prevent a safe commit.
+### Automatically check an open VST3 editor
+
+In **Inspector → Plug-in devices**, open the approved editor and choose **Auto-save on focus loss or close…**. Confirm locally for this window. The option starts off and ends when the view closes or the host stops. **Turn off auto-save** leaves the editor open. Manual saving stays available.
+
+A local GUI or CLI can request the same confirmation for an instance with `can_auto_save: true`. Use `disable_auto_save` to cancel the request or turn it off. Check `list_plugin_devices.editors[instance]` for `auto_save_pending`, `auto_save` and `error`. A pending request grants nothing. MCP and scripts cannot enable it.
+
+```json
+{"op":"control_plugin_editor","revision":42,"instance":"fx","generation":7,"action":"enable_auto_save"}
+```
+
+The engine uses the window status it already receives. It checks the two streams once on observed focus loss and before **Close editor** or `close`. It does not poll for state changes. Changes since the last verified snapshot form one undo step. Matching the saved state or the unsaved startup state leaves the revision and redo stack intact. Check the returned revision after closing.
+
+Brief focus changes can go unobserved. Closing the native window directly or stopping the host can skip the last check. If the view has closed, use **Save plug-in state** while the host is still running. Check `auto_save_error` on the instance in `list_plugin_hosts` or the device's editor entry. A pending gesture blocks the check and leaves an explicit close unfinished. Finish editing and try again. A failed stream verification stops the group and reports `list_plugin_hosts.error`. Neither failure advances history.
+
+### Verification and restoration
+
+The worker checks both opaque streams on a detached instance. For a notified gesture it also verifies the final normalized value. Serialization runs on the worker control thread. The engine checks the approved generation, placement, instance, state format, previous references and stream digests before saving through the same [resource pool](guide.md) as `edit_plugin_parameter`. Native state capture grants no new parameter access. Overlapping gestures, a processor that has yet to reflect the final value, or a failed readback can prevent a safe commit.
 
 For a running instance, undo and redo verify the live state before restoring the requested bytes with notifications suppressed. Undo of a first capture can restore the initial state retained in the session, including after an approved [restart](plugin-host.md). A failed live restore retires the affected group and keeps the saved project and history position. Check `list_plugin_hosts.error`, then retry the history step offline. Restarting requires new approval. No real plugin has been tested. The [silent worker tests](../engine/src/session/plugin_host/state_tests.rs) use a private fixture with the native loader and processing thread excluded.
 

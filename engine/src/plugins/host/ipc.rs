@@ -1,6 +1,9 @@
 //! Private, length-delimited control pipe. One outstanding call per endpoint.
 //! The bounded reply deadline covers writes as well as reads.
-use super::{Bindings, Checkpoint, Device, Gesture, Info, shared::Mapping, worker::Binding};
+use super::{
+    AutoSave, Bindings, CaptureResult, Checkpoint, Device, Gesture, Info, SaveMode,
+    shared::Mapping, worker::Binding,
+};
 use crate::plugin_state::{Snapshot, StateRef, resources::Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -38,6 +41,10 @@ enum Call {
     Idle(Option<Bindings>),
     Mapped(super::mapped::Request),
     Capture(usize),
+    CheckEditor {
+        index: usize,
+        on_blur: bool,
+    },
     Editor {
         index: usize,
         action: String,
@@ -220,7 +227,8 @@ pub(super) struct Worker {
     pub(super) map: Arc<Mapping>,
     pub(super) infos: Vec<Info>,
     pub(super) gesture: Option<Gesture>,
-    approved_views: Vec<bool>,
+    pub(super) approved_views: Vec<bool>,
+    pub(super) auto_save: Vec<AutoSave>,
     pub(super) bindings: Option<Bindings>,
     devices: Vec<Device>,
     offline: bool,
@@ -285,6 +293,7 @@ impl Worker {
             infos: vec![],
             gesture: None,
             approved_views: vec![false; devices.len()],
+            auto_save: (0..devices.len()).map(|_| AutoSave::default()).collect(),
             bindings: None,
             devices: devices.to_vec(),
             offline,
@@ -417,7 +426,8 @@ impl Worker {
         for (approved, info) in self.approved_views.iter_mut().zip(&infos) {
             *approved &= info.editor_open;
         }
-        for (old, new) in self.infos.iter_mut().zip(&mut infos) {
+        for (index, (old, new)) in self.infos.iter_mut().zip(&mut infos).enumerate() {
+            self.auto_save[index].observe(old, new);
             new.initial = old.initial.take();
             new.parameters = std::mem::take(&mut old.parameters);
             if !new.editor_open || !new.editor_focused || new.text_input {
@@ -448,19 +458,39 @@ impl Worker {
         self.accept(reply)
     }
 
-    pub(super) fn capture(&mut self, index: usize) -> Result<Option<Gesture>, String> {
+    pub(super) fn capture(
+        &mut self,
+        index: usize,
+        mode: SaveMode,
+    ) -> Result<CaptureResult, String> {
         // Consume only the response to this exact request. Never relax the
         // editor approval checks for unsolicited changes on ordinary polls.
-        self.send(Call::Capture(index), DEADLINE)?;
+        let call = match mode {
+            SaveMode::Manual => Call::Capture(index),
+            _ => Call::CheckEditor {
+                index,
+                on_blur: mode == SaveMode::FocusLoss,
+            },
+        };
+        self.send(call, DEADLINE)?;
         let mut reply = self.receive()?;
         let snapshot = reply.1.as_mut().ok().and_then(|r| r.gesture.take());
         let accepted = self.accept(reply)?;
         if !self.map.healthy() {
             return Err("Plugin worker unavailable during capture".into());
         }
+        if mode != SaveMode::Manual
+            && (!self.approved_views[index] || !mode.allows(&self.infos[index]))
+        {
+            if !accepted && snapshot.is_none() {
+                return Ok(CaptureResult::Pending);
+            }
+            return Err("Plugin editor changed during automatic saving".into());
+        }
         match (accepted, snapshot) {
-            (true, Some(s)) if s.index == index => Ok(Some(s)),
-            (false, None) => Ok(None),
+            (true, Some(s)) if s.index == index => Ok(CaptureResult::Changed(s)),
+            (true, None) if mode != SaveMode::Manual => Ok(CaptureResult::Unchanged),
+            (false, None) => Ok(CaptureResult::Pending),
             _ => Err("Missing or mismatched plugin capture".into()),
         }
     }
@@ -545,6 +575,10 @@ impl Worker {
         let accepted = self.accept_reply(wire, (action == "open").then_some(index))?;
         if accepted && action == "open" && self.infos.get(index).is_some_and(|s| s.editor_open) {
             self.approved_views[index] = true;
+            self.auto_save[index] = AutoSave::default();
+        }
+        if accepted && action == "close" && self.infos.get(index).is_some_and(|s| !s.editor_open) {
+            self.auto_save[index] = AutoSave::default();
         }
         Ok(accepted)
     }
@@ -754,7 +788,7 @@ fn serve() -> io::Result<()> {
         let result = (|| {
             let mut accepted = true;
             let mut observe = false;
-            let mut capture: Option<usize> = None;
+            let mut capture: Option<(usize, SaveMode)> = None;
             let mut mapping: Option<super::mapped::Request> = None;
             loop {
                 let reply = rack.inspect().and_then(|mut infos| {
@@ -775,15 +809,25 @@ fn serve() -> io::Result<()> {
                                     values
                                 }),
                         );
-                    } else if let Some(index) = capture.take() {
-                        let _guard = exclusive.lock().map_err(|_| "Plugin processor failed")?;
-                        gesture = bindings[index].gesture(&mut rack, index, true)?;
-                        accepted = gesture.is_some();
+                    } else if let Some((index, mode)) = capture.take() {
+                        let view = &infos[index];
+                        if !mode.allows(view) {
+                            accepted = false;
+                        } else {
+                            let _guard = exclusive.lock().map_err(|_| "Plugin processor failed")?;
+                            match bindings[index].gesture(&mut rack, index, Some(mode))? {
+                                CaptureResult::Changed(g) => gesture = Some(g),
+                                CaptureResult::Unchanged => {}
+                                CaptureResult::Pending => accepted = false,
+                            }
+                        }
                     } else if observe {
                         let _guard = exclusive.lock().map_err(|_| "Plugin processor failed")?;
                         for (index, binding) in bindings.iter_mut().enumerate() {
-                            gesture = binding.gesture(&mut rack, index, false)?;
-                            if gesture.is_some() {
+                            if let CaptureResult::Changed(g) =
+                                binding.gesture(&mut rack, index, None)?
+                            {
+                                gesture = Some(g);
                                 break;
                             }
                         }
@@ -843,11 +887,24 @@ fn serve() -> io::Result<()> {
                         mapping = Some(request);
                         true
                     }
-                    Call::Capture(index) => {
+                    Call::Capture(index) | Call::CheckEditor { index, .. } => {
                         if offline || !bindings.get(index).is_some_and(|b| b.enabled) {
                             return Err(io::Error::other("Invalid plugin capture request"));
                         }
-                        capture = Some(index);
+                        let mode = match call {
+                            Call::CheckEditor { on_blur, .. } => {
+                                if devices[index].format != super::PluginFormat::Vst3 {
+                                    return Err(io::Error::other("Invalid editor capture request"));
+                                }
+                                if on_blur {
+                                    SaveMode::FocusLoss
+                                } else {
+                                    SaveMode::Close
+                                }
+                            }
+                            _ => SaveMode::Manual,
+                        };
+                        capture = Some((index, mode));
                         true
                     }
                     Call::Idle(map) => {
