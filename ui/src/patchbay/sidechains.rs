@@ -30,7 +30,7 @@ pub(crate) fn publish_inputs(ctx: &Context, doc: &Document, plugins: &Manager) {
     ctx.data_mut(|d| d.insert_temp(Id::new("patchbay-inputs"), report));
 }
 
-#[derive(Hash)]
+#[derive(Debug, Hash)]
 pub(super) struct Inlet {
     pub(super) address: String,
     instance: Option<String>,
@@ -53,7 +53,7 @@ impl Inlet {
     }
 }
 
-#[derive(Default, Hash)]
+#[derive(Debug, Default, Hash)]
 pub(super) struct Inputs(BTreeMap<String, Vec<Inlet>>);
 
 impl Inputs {
