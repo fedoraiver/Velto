@@ -48,6 +48,7 @@ mod ipc {
         pub(super) infos: Vec<Info>,
         pub(super) map: std::sync::Arc<shared::Mapping>,
         pub(super) gesture: Option<Gesture>,
+        pub(super) opening: Option<usize>,
         pub(super) bindings: Option<Bindings>,
         pub(super) approved_views: Vec<bool>,
         pub(super) auto_save: Vec<AutoSave>,
@@ -67,6 +68,12 @@ mod ipc {
             Err(UNAVAILABLE.into())
         }
         pub(super) fn poll(&mut self) -> Result<(), String> {
+            Err(UNAVAILABLE.into())
+        }
+        pub(super) fn can_open(&self) -> bool {
+            false
+        }
+        pub(super) fn begin_open(&mut self, _: usize) -> Result<(), String> {
             Err(UNAVAILABLE.into())
         }
         pub(super) fn editor(&mut self, _: usize, _: &str) -> Result<bool, String> {
@@ -679,14 +686,37 @@ impl Hosts {
             }
         }
     }
-    #[allow(dead_code)]
+    pub(crate) fn can_open_editor(&self, instance: &str, generation: u64) -> bool {
+        self.editor_slot(instance, generation)
+            .is_some_and(|(g, _)| self.groups[g].worker.can_open())
+    }
+
+    pub(crate) fn opening_editor(&self, instance: &str, generation: u64) -> bool {
+        self.editor_slot(instance, generation)
+            .is_some_and(|(g, i)| self.groups[g].worker.opening == Some(i))
+    }
+
+    pub(crate) fn begin_open_editor(
+        &mut self,
+        instance: &str,
+        generation: u64,
+    ) -> Result<(), String> {
+        if self.editor_supported(instance, generation) != Some(true) {
+            return Err("Unavailable plugin editor".into());
+        }
+        let (g, i) = self
+            .editor_slot(instance, generation)
+            .ok_or("Stale plugin host")?;
+        self.groups[g].worker.begin_open(i)
+    }
+
     pub(crate) fn editor(
         &mut self,
         instance: &str,
         generation: u64,
         action: &str,
     ) -> Result<(), String> {
-        if !matches!(action, "open" | "close" | "focus") {
+        if !matches!(action, "close" | "focus") && !(cfg!(test) && action == "open") {
             return Err("Invalid plugin editor action".into());
         }
         let group = self
@@ -702,6 +732,9 @@ impl Hosts {
             .ok_or("Unknown plugin instance")?;
         if !group.worker.infos[index].editor_supported {
             return Err("Plugin editor unavailable".into());
+        }
+        if group.worker.opening.is_some() {
+            return Err("Wait for the pending plugin editor".into());
         }
         match group.worker.editor(index, action) {
             Ok(true) => Ok(()),

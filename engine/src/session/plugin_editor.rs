@@ -100,11 +100,27 @@ enum Grant {
     AutoSave,
 }
 
+// Approval has been consumed and the native worker now owns the open.
+// An unrelated project edit can change revision while this call is in flight.
+// The instance and host generation still identify the exact same window.
+struct Opening {
+    target: Target,
+    shortcuts: bool,
+    cancelled: bool,
+}
+
+impl Opening {
+    fn matches(&self, t: &Target) -> bool {
+        self.target.generation == t.generation && self.target.instance == t.instance
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Editors {
     #[cfg(test)]
     prompt: Option<Prompt>,
     pending: Option<Approval>,
+    opening: Option<Opening>,
     failure: Option<(Target, String)>,
     desktop: Option<bindings::Desktop>,
     desktop_process: std::sync::Weak<()>,
@@ -116,6 +132,7 @@ impl Editors {
         self.pending
             .as_ref()
             .is_some_and(|p| !p.cancelled && p.target == *target)
+            || self.opening.as_ref().is_some_and(|o| o.matches(target))
     }
 
     fn begin(
@@ -125,7 +142,7 @@ impl Editors {
         lang: Lang,
         trusted_desktop: bool,
     ) -> Outcome<()> {
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.opening.is_some() {
             return Err(("busy", "An editor request is already pending.".into()));
         }
         let desktop = self.desktop.is_some();
@@ -173,6 +190,15 @@ impl Editors {
                     && (action == Close || p.action == EnableAutoSave)
                 {
                     p.cancelled = true;
+                }
+                if action == Close
+                    && let Some(o) = &mut self.opening
+                    && o.matches(identity)
+                {
+                    // A plug-in may be inside its OS view constructor. Consume that
+                    // exact reply, then close the view before arming shortcuts.
+                    o.cancelled = true;
+                    return Ok(None);
                 }
                 if action == Close && open {
                     return Ok(Some("close"));
@@ -283,6 +309,38 @@ impl Session {
     }
 
     pub(super) fn poll_plugin_editor(&mut self) {
+        if let Some(opening) = self.editors.opening.as_ref() {
+            let t = &opening.target;
+            if self.hosts.opening_editor(&t.instance, t.generation) {
+                return;
+            }
+            let Opening {
+                mut target,
+                shortcuts,
+                cancelled,
+            } = self.editors.opening.take().unwrap();
+            target.revision = self.doc.revision;
+            if !self.hosts.contains(&target.instance, target.generation) {
+                return;
+            }
+            let open = self
+                .hosts
+                .editor_info(&target.instance, target.generation)
+                .is_some();
+            if cancelled && open {
+                if let Err(e) = self
+                    .hosts
+                    .editor(&target.instance, target.generation, "close")
+                {
+                    self.editors.failure = Some((target, e));
+                }
+            } else if !cancelled && !open {
+                self.editors.failure = Some((target, "Plugin editor unavailable".into()));
+            } else if !cancelled && shortcuts {
+                self.editors.approved.push(target);
+            }
+            return;
+        }
         if let Some(p) = &mut self.editors.pending
             && !p.cancelled
             && (p.target.revision != self.doc.revision
@@ -298,6 +356,16 @@ impl Session {
                     "Automatic saving was not enabled because the project or host changed.".into(),
                 ));
             }
+        }
+        // Never synchronously drain an in-flight heartbeat in order to open.
+        if let Some(p) = &self.editors.pending
+            && !p.cancelled
+            && p.action == PluginEditorAction::Open
+            && !self
+                .hosts
+                .can_open_editor(&p.target.instance, p.target.generation)
+        {
+            return;
         }
         let Some((t, grant)) = self.editors.finish() else {
             return;
@@ -315,15 +383,19 @@ impl Session {
                     .map_err(invalid),
                 Grant::Open { .. } if !open => self
                     .hosts
-                    .editor(&t.instance, t.generation, "open")
+                    .begin_open_editor(&t.instance, t.generation)
                     .map_err(invalid),
                 _ => Err(denied()),
             }
         };
         if let Err((_, error)) = request() {
             self.editors.failure = Some((t, error));
-        } else if let Grant::Open { shortcuts: true } = grant {
-            self.editors.approved.push(t);
+        } else if let Grant::Open { shortcuts } = grant {
+            self.editors.opening = Some(Opening {
+                target: t,
+                shortcuts,
+                cancelled: false,
+            });
         }
     }
 

@@ -211,6 +211,43 @@ fn vst2_placement_starts_and_opens_the_pinned_instance_without_a_vst3_bridge() {
 }
 
 #[test]
+fn slow_plugin_phases_get_separate_bounded_budgets_after_leaving_the_queue() {
+    let (mut q, doc) = placed(&Desktop::default());
+    let now = Instant::now() + TIMEOUT + TIMEOUT;
+    assert!(q.jobs[0].deadline.is_none());
+    let (inspect, _) = q.next(&doc, now).unwrap();
+    q.receive(inspect, "list_plugin_hosts", &hosts(false), false)
+        .unwrap();
+    let (start, _) = q.next(&doc, now).unwrap();
+    q.receive(start, "control_plugin_host", &hosts(true), false)
+        .unwrap();
+    let (wait, _) = q.next(&doc, now).unwrap();
+    let host_end = q.jobs[0].deadline.unwrap();
+    assert!(host_end > now + velto_protocol::plugins::PLUGIN_LOAD_TIMEOUT);
+    q.receive(wait, "list_plugin_hosts", &hosts(true), false)
+        .unwrap();
+    let (last, _) = q.next(&doc, host_end - POLL).unwrap();
+    assert_eq!(q.jobs[0].deadline, Some(host_end));
+    q.receive(last, "list_plugin_hosts", &running(false), false)
+        .unwrap();
+    let (open, _) = q.next(&doc, host_end - POLL).unwrap();
+    q.receive(
+        open,
+        "control_plugin_editor",
+        &json!({"ok":true,"result":{"revision":42,"instance":"fx","generation":9,"pending":true}}),
+        false,
+    )
+    .unwrap();
+    let (check, _) = q.next(&doc, host_end).unwrap();
+    let view_end = q.jobs[0].deadline.unwrap();
+    assert!(view_end > host_end + velto_protocol::plugins::PLUGIN_LOAD_TIMEOUT);
+    q.receive(check, "list_plugin_devices",
+        &json!({"ok":true,"result":{"revision":42,"project_id":"project","editors":{"fx":{"generation":9,"pending":true}}}}), false).unwrap();
+    q.next(&doc, view_end - POLL).unwrap();
+    assert_eq!(q.jobs[0].deadline, Some(view_end));
+}
+
+#[test]
 fn double_click_is_consumed_once_and_focuses_an_existing_editor_with_auto_start_off() {
     let ctx = Context::default();
     let mut studio = Studio::default();

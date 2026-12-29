@@ -4,6 +4,16 @@ use std::fs;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 impl Session {
+    pub(in crate::session) fn simulate_desktop_open(&mut self, id: &str, generation: u64) {
+        let (target, open) = self
+            .editor_target(self.doc.revision, id, generation)
+            .unwrap();
+        self.editors
+            .request(&target, open, Open, Lang::En, true)
+            .unwrap();
+        self.poll_plugin_editor();
+    }
+
     pub(in crate::session) fn simulate_auto_save_approval(&mut self) {
         self.editors.prompt = Some(|_, _, action, _| {
             assert_eq!(action, EnableAutoSave);

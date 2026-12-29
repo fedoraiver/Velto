@@ -17,7 +17,9 @@ use std::{
 
 const VERSION: u32 = 10;
 const LIMIT: usize = 1024 * 1024;
-const START: Duration = Duration::from_secs(12);
+// Module initialization and construction of the native view can each start
+// an entire sampler. Keep the normal control deadline for a responsive rack.
+const LOAD: Duration = crate::model::plugins::PLUGIN_LOAD_TIMEOUT;
 const DEADLINE: Duration = Duration::from_secs(2);
 const PING: Duration = Duration::from_millis(100);
 
@@ -267,6 +269,7 @@ pub(super) struct Worker {
     devices: Vec<Device>,
     offline: bool,
     deadline: Option<Instant>,
+    pub(super) opening: Option<usize>,
     next: Instant,
 }
 
@@ -332,6 +335,7 @@ impl Worker {
             devices: devices.to_vec(),
             offline,
             deadline: None,
+            opening: None,
             next: Instant::now(),
         };
         thread::Builder::new()
@@ -348,7 +352,7 @@ impl Worker {
                 offline,
                 devices: devices.to_vec(),
             },
-            START,
+            LOAD,
         )?;
         Ok(worker)
     }
@@ -365,7 +369,18 @@ impl Worker {
     }
 
     fn accept(&mut self, wire: Wire) -> Result<bool, String> {
-        self.accept_reply(wire, None)
+        let opening = self.opening.take();
+        let accepted = self.accept_reply(wire, opening)?;
+        if let Some(index) = opening {
+            let open = self.infos[index].editor_open;
+            if open && !accepted {
+                return Err("Plugin opened an editor after rejecting the request".into());
+            }
+            self.approved_views[index] = open;
+            self.auto_save[index] = AutoSave::default();
+            return Ok(open);
+        }
+        Ok(accepted)
     }
 
     fn accept_reply(
@@ -537,6 +552,9 @@ impl Worker {
     }
 
     pub(super) fn ready_to_capture(&mut self) -> Result<bool, String> {
+        if self.opening.is_some() {
+            return Ok(false);
+        }
         if self.deadline.is_some() {
             self.wait()?;
         }
@@ -586,7 +604,19 @@ impl Worker {
                     self.accept(reply)?;
                 }
                 Err(mpsc::TryRecvError::Empty) if Instant::now() < end => {}
-                Err(_) => return Err("Plugin control timeout or invalid response".into()),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err("Plugin control pipe closed or returned an invalid response".into());
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    return Err(if self.infos.is_empty() {
+                        "Plugin initialization timed out"
+                    } else if self.opening.is_some() {
+                        "Opening the native plugin editor timed out"
+                    } else {
+                        "Plugin control timeout or invalid response"
+                    }
+                    .into());
+                }
             }
         } else if self.child.try_wait().map_err(|e| e.to_string())?.is_some() {
             return Err("Plugin worker exited unexpectedly".into());
@@ -608,9 +638,34 @@ impl Worker {
         Ok(())
     }
 
+    pub(super) fn can_open(&self) -> bool {
+        self.deadline.is_none() && self.gesture.is_none()
+    }
+
+    pub(super) fn begin_open(&mut self, index: usize) -> Result<(), String> {
+        if !self.can_open() || !self.infos.get(index).is_some_and(|v| !v.editor_open) {
+            return Err("The plugin is busy or its editor is already open".into());
+        }
+        self.send(
+            Call::Editor {
+                index,
+                action: "open".into(),
+            },
+            LOAD,
+        )?;
+        self.opening = Some(index);
+        Ok(())
+    }
+
     pub(super) fn editor(&mut self, index: usize, action: &str) -> Result<bool, String> {
         if self.deadline.is_some() {
             self.wait()?;
+        }
+        #[cfg(test)]
+        if action == "open" {
+            // Synchronous fixture setup only. Production opens through poll().
+            self.begin_open(index)?;
+            return self.wait();
         }
         self.send(
             Call::Editor {
@@ -619,12 +674,7 @@ impl Worker {
             },
             DEADLINE,
         )?;
-        let wire = self.receive()?;
-        let accepted = self.accept_reply(wire, (action == "open").then_some(index))?;
-        if accepted && action == "open" && self.infos.get(index).is_some_and(|s| s.editor_open) {
-            self.approved_views[index] = true;
-            self.auto_save[index] = AutoSave::default();
-        }
+        let accepted = self.wait()?;
         if accepted && action == "close" && self.infos.get(index).is_some_and(|s| !s.editor_open) {
             self.auto_save[index] = AutoSave::default();
         }

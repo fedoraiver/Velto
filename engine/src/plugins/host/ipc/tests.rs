@@ -207,6 +207,27 @@ fn silent_child_negotiates_scope_status_and_editor_lifetimes() {
 }
 
 #[test]
+fn loading_and_opening_have_long_deadlines_but_idle_and_stalled_controls_are_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::beside(&dir.path().join("silent.velto"));
+    let mut w = Worker::start(7, 48000, &[device("fx")], store).unwrap();
+    assert!(w.deadline.unwrap() > Instant::now() + Duration::from_secs(90));
+    assert!(w.wait().unwrap());
+    w.send(Call::Idle(None), DEADLINE).unwrap();
+    assert!(!w.can_open());
+    assert!(w.deadline.unwrap() <= Instant::now() + Duration::from_secs(2));
+    assert!(w.wait().unwrap());
+    w.editor(0, "slow_editor").unwrap();
+    w.begin_open(0).unwrap();
+    assert!(w.deadline.unwrap() > Instant::now() + Duration::from_secs(90));
+    assert!(!w.can_open());
+    assert!(!w.ready_to_capture().unwrap());
+    assert!(!w.approved_views[0]);
+    w.deadline = Some(Instant::now());
+    assert!(w.poll().unwrap_err().contains("editor timed out"));
+}
+
+#[test]
 fn stalled_pipe_retires_mapping_and_fresh_worker_uses_another_scope() {
     let (_dir, mut worker) = start();
     let scope = worker.token.scope.clone();

@@ -1,6 +1,9 @@
 //! Local discovery results never carry native execution permissions.
 use serde::{Deserialize, Serialize};
 
+/// Independent budgets for loading a host and opening a native editor.
+pub const PLUGIN_LOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 #[derive(
     Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize, schemars::JsonSchema,
 )]

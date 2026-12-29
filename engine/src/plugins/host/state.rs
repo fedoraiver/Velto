@@ -294,6 +294,9 @@ impl Hosts {
             if !target.current(project, next) {
                 continue;
             }
+            if g.worker.opening.is_some() {
+                return Err("Wait for the pending plugin editor before restoring state".into());
+            }
             touched.push(g.generation);
             target.check_size()?;
             for (index, (old, new)) in g.chain.devices.iter().zip(&target.devices).enumerate() {

@@ -241,6 +241,7 @@ struct Fixture {
     editing: bool,
     unstable: bool,
     stale_controller: bool,
+    slow_editor: bool,
 }
 
 #[cfg(test)]
@@ -327,6 +328,7 @@ impl Rack {
                     editing: false,
                     unstable: false,
                     stale_controller: false,
+                    slow_editor: false,
                 })
                 .collect(),
         ))
@@ -345,7 +347,13 @@ impl Rack {
         };
         let status = &mut f.info;
         match action {
-            "open" => status.editor_open = true,
+            "slow_editor" => f.slow_editor = true,
+            "open" => {
+                if std::mem::take(&mut f.slow_editor) {
+                    std::thread::sleep(std::time::Duration::from_millis(2200));
+                }
+                status.editor_open = true;
+            }
             "close" | "dismiss" => {
                 status.editor_open = false;
                 status.editor_focused = false;

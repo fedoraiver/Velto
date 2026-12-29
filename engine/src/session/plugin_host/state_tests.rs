@@ -52,6 +52,68 @@ finish"
     (dir, s)
 }
 
+#[test]
+fn slow_editor_opens_without_stalling_the_session_or_losing_the_host() {
+    let (_dir, mut s) = fixture();
+    s.hosts.editor("fx", 7, "close").unwrap();
+    s.hosts.silent_input(0, "slow_editor");
+    let start = std::time::Instant::now();
+    s.simulate_desktop_open("fx", 7);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(1),
+        "open blocked the control thread"
+    );
+    assert_eq!(s.editor_status()["fx"]["pending"], true);
+    assert_eq!(s.editor_status()["second"]["editor_open"], true);
+    let end = start + std::time::Duration::from_secs(10);
+    while s.editor_status()["fx"]["pending"] == true {
+        assert!(std::time::Instant::now() < end);
+        s.poll_hosts();
+        s.poll_plugin_editor();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let view = &s.editor_status()["fx"];
+    assert_eq!(view["editor_open"], true);
+    assert_eq!(view["generation"], 7);
+    assert!(view["error"].is_null());
+    assert!(s.host_status()["failed"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn cancelling_an_inflight_open_closes_only_that_view_and_keeps_the_worker() {
+    let (_dir, mut s) = fixture();
+    s.hosts.editor("fx", 7, "close").unwrap();
+    s.simulate_desktop_open("fx", 7);
+    let revision = s.doc.revision;
+    let open = crate::api::PluginEditorAction::Open;
+    let close = crate::api::PluginEditorAction::Close;
+    assert_eq!(
+        s.control_plugin_editor(revision, "fx", 7, open, "gui")
+            .unwrap_err()
+            .0,
+        "busy"
+    );
+    assert!(
+        s.control_plugin_editor(revision, "fx", 6, close, "gui")
+            .is_err()
+    );
+    s.control_plugin_editor(revision, "fx", 7, close, "gui")
+        .unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    while s.editor_status()["fx"]["pending"] == true {
+        assert!(std::time::Instant::now() < end);
+        s.poll_hosts();
+        s.poll_plugin_editor();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let views = s.editor_status();
+    assert_eq!(views["fx"]["editor_open"], false);
+    assert_eq!(views["second"]["editor_open"], true);
+    assert_eq!(views["fx"]["generation"], 7);
+    assert_eq!(s.doc.revision, revision);
+    assert!(s.undo.is_empty());
+}
+
 fn request(s: &mut Session, client: u64, op: &str) -> Value {
     let mut value = json!({"op":op, "revision":s.doc.revision});
     if op == "set_tempo" {

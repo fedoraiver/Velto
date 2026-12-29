@@ -13,7 +13,9 @@ use velto_protocol::plugins::{PluginDevice, PluginFormat};
 mod tests;
 
 const POLL: Duration = Duration::from_millis(200);
-const TIMEOUT: Duration = Duration::from_secs(60);
+// Allow one full engine deadline per phase plus a status round trip.
+const TIMEOUT: Duration =
+    velto_protocol::plugins::PLUGIN_LOAD_TIMEOUT.saturating_add(Duration::from_secs(10));
 const FAILED: &str = "Host failed. Reload the plug-in in Inspector → Plug-in devices.";
 const EDITOR_BUSY: &str =
     "An editor request is already pending. Wait for it to finish before trying again.";
@@ -48,7 +50,7 @@ struct Job {
     step: Step,
     ticket: Option<u64>,
     due: Instant,
-    deadline: Instant,
+    deadline: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -106,7 +108,12 @@ impl Studio {
         };
         let now = Instant::now();
         let launches = &mut self.plugin_launches;
-        if launches.jobs.front().is_some_and(|j| now >= j.deadline) {
+        if launches
+            .jobs
+            .front()
+            .and_then(|j| j.deadline)
+            .is_some_and(|end| now >= end)
+        {
             launches.jobs.pop_front();
             self.fail(tr(
                 self.settings.zh,
@@ -363,7 +370,7 @@ impl Launches {
             step: Step::Inspect,
             ticket: None,
             due: now,
-            deadline: now + TIMEOUT,
+            deadline: None,
         });
     }
 
@@ -385,6 +392,7 @@ impl Launches {
             return None;
         }
         self.serial += 1;
+        job.deadline.get_or_insert(now + TIMEOUT);
         job.ticket = Some(self.serial);
         Some((self.serial, job.request()))
     }
@@ -401,6 +409,14 @@ impl Launches {
         if let Ok(Some(step)) = step {
             let job = self.jobs.front_mut().unwrap();
             job.ticket = None;
+            // Only a real phase transition starts a new budget. Repeated status
+            // replies must never keep an unresponsive operation alive forever.
+            if matches!(
+                (job.step, step),
+                (Step::Start, Step::Starting) | (Step::Show { .. }, Step::Opening { .. })
+            ) {
+                job.deadline = None;
+            }
             job.step = step;
             job.due = Instant::now()
                 + match step {
