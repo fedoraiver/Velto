@@ -86,6 +86,8 @@ pub fn inspector(
     canvas: &crate::arrangement::Canvas,
     media: &mut crate::media::Editor,
     preparation: &mut crate::media::Preparation,
+    collection: &mut crate::workbench::Collection,
+    freeze_blocked: bool,
     sensitivity: f32,
     plugins: &mut crate::plugins::Manager,
     automation_links: impl FnOnce(&mut Ui),
@@ -163,7 +165,7 @@ pub fn inspector(
         if let Some(v)=route(ui,doc,project,track,zh){out=Some(v);}
         if let Some(v)=routing::inspector(ui,doc,project,track,zh,plugins){out=Some(v);}
         if let Some(v)=plugins.inspector(ui,doc,project,track,zh){out=Some(v);}
-        if let Some(v)=crate::media::freeze::inspector(ui,doc,track,zh,preparation){out=Some(v);}
+        if let Some(v)=crate::media::freeze::inspector(ui,doc,track,zh,collection,freeze_blocked){out=Some(v);}
         ui.separator();
         if !track.frozen_clips.is_empty() {
             media.cancel();

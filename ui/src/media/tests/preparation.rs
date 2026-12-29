@@ -11,6 +11,7 @@ struct Controls {
     session: Preparation,
     panel: Panel,
     freeze: bool,
+    collection: crate::workbench::Collection,
     clip: usize,
 }
 
@@ -30,6 +31,7 @@ impl Controls {
             ]),
             panel: Panel::Inspector,
             freeze: false,
+            collection: Default::default(),
             clip: 0,
         }
     }
@@ -53,7 +55,8 @@ impl Controls {
                         &self.doc,
                         &self.doc.project.as_ref().unwrap().tracks[0],
                         false,
-                        &mut self.session,
+                        &mut self.collection,
+                        false,
                     ),
                     Panel::Inspector => self.editor.draw(
                         ui,
@@ -114,21 +117,18 @@ impl Controls {
 }
 
 #[test]
-fn freeze_requires_submission_and_thaw_works_without_preparation() {
+fn package_freeze_and_thaw_need_no_wav_path_or_preparation() {
     let mut view = Controls::new();
     view.freeze = true;
+    view.collection
+        .set_package(json!({"path":"song.veltopack"}));
     let (doc, _) = crate::arrangement::tests::document();
     let source = doc.project.unwrap().tracks.remove(0).clips;
     let track = &mut view.doc.project.as_mut().unwrap().tracks[0];
     let mut media = std::mem::replace(&mut track.clips, source);
-    assert!(view.click("Freeze track…").is_none());
-    assert!(view.click("Cancel").is_none());
-    assert!(view.click("Freeze track…").is_none());
     assert_eq!(
-        view.click("Queue freeze").unwrap(),
-        json!({
-            "op":"freeze_track","revision":3,"track":"keys","path":"freeze_keys_3.wav"
-        })
+        view.click("Freeze track").unwrap(),
+        json!({"op":"freeze_track","revision":3,"track":"keys"})
     );
     assert!(view.session.take_request().is_none());
     view.doc.revision += 1;
@@ -136,9 +136,8 @@ fn freeze_requires_submission_and_thaw_works_without_preparation() {
     media.truncate(1);
     track.frozen_clips = std::mem::replace(&mut track.clips, media);
     assert!(view.labels().contains_key("Frozen track"));
-    assert_eq!(view.session.take_request().unwrap()["op"], "query");
-    view.reply(json!({"id":"voice","prepared":false}));
-    assert!(view.labels().contains_key("Prepare"));
+    assert!(view.session.take_request().is_none());
+    assert!(!view.labels().contains_key("Prepare"));
     assert_eq!(
         view.click("Thaw track").unwrap(),
         json!({

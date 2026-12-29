@@ -46,6 +46,7 @@ pub(super) fn resolve(project: &str, path: &str) -> String {
 
 #[derive(Default)]
 pub(crate) struct Collection {
+    pub(crate) freeze: crate::media::freeze::Freeze,
     pub(crate) pending: bool,
     pub(crate) managed: bool,
     pub(crate) package: Value,
@@ -65,6 +66,7 @@ impl Collection {
 
     pub(crate) fn set_package(&mut self, package: Value) {
         if self.package["path"] != package["path"] {
+            self.freeze.cancel();
             self.preview = None;
             self.open.clear_grants();
         }
@@ -72,13 +74,14 @@ impl Collection {
     }
 
     pub(crate) fn disconnect(&mut self) {
+        self.freeze.cancel();
         self.pending = false;
         self.preview = None;
         self.open.clear_grants();
         self.package = Value::Null;
     }
 
-    pub(super) fn has_package(&self) -> bool {
+    pub(crate) fn has_package(&self) -> bool {
         self.package["path"].is_string()
     }
 
