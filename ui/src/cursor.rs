@@ -65,7 +65,7 @@ impl Default for Settings {
         Self {
             enabled: true,
             color: None,
-            size: 24,
+            size: glyph::SIDE as u8,
             opacity: 100,
             assets: BTreeMap::new(),
         }
@@ -77,13 +77,6 @@ impl Settings {
         self.size = self.size.clamp(16, 48);
         self.opacity = self.opacity.clamp(20, 100);
         self.assets.retain(|_, glyph| glyph.valid());
-    }
-
-    fn glyph(&self, kind: Kind) -> Glyph {
-        self.assets
-            .get(&kind)
-            .cloned()
-            .unwrap_or_else(|| kind.builtin())
     }
 
     fn sprite(&self, ctx: &Context, kind: Kind, inherited: [u8; 3]) -> Arc<Sprite> {
@@ -103,7 +96,9 @@ impl Settings {
         }
         // Winit keys its native handle by RGBA allocation, including for hotspot changes.
         let sprite = Arc::new(Sprite {
-            image: self.glyph(kind).image(side, color, self.opacity),
+            image: kind
+                .builtin()
+                .image(self.assets.get(&kind), side, color, self.opacity),
             color,
             opacity: self.opacity,
             asset: self.assets.get(&kind).cloned(),
@@ -123,6 +118,14 @@ struct Sprite {
 }
 
 impl Sprite {
+    fn rect(&self, pos: Pos2, scale: f32) -> Rect {
+        let [x, y] = self.image.hotspot.map(f32::from);
+        Rect::from_min_size(
+            pos - vec2(x, y) / scale,
+            Vec2::splat(self.image.size[0] as f32 / scale),
+        )
+    }
+
     fn paint(&self, painter: &Painter, pos: Pos2) {
         let texture = self.texture.get_or_init(|| {
             let pixels = ColorImage::from_rgba_unmultiplied(
@@ -133,15 +136,9 @@ impl Sprite {
                 .ctx()
                 .load_texture("Velto cursor", pixels, TextureOptions::NEAREST)
         });
-        let scale = painter.ctx().pixels_per_point();
-        let [x, y] = self.image.hotspot.map(f32::from);
-        let rect = Rect::from_min_size(
-            pos - vec2(x, y) / scale,
-            Vec2::splat(self.image.size[0] as f32 / scale),
-        );
         painter.image(
             texture.id(),
-            rect,
+            self.rect(pos, painter.ctx().pixels_per_point()),
             Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
             Color32::WHITE,
         );

@@ -238,16 +238,38 @@ fn piano_hover_uses_the_existing_note_edges_and_velocity_lane() {
         )
     };
     hover(Tool::Select, Pos2::ZERO);
-    for (tool, pos, icon) in [
-        (Tool::Select, pos2(77., 130.), CursorIcon::Grab),
-        (Tool::Select, pos2(102., 130.), CursorIcon::ResizeHorizontal),
-        (Tool::Erase, pos2(77., 130.), CursorIcon::PointingHand),
-        (Tool::Draw, pos2(77., 70.), CursorIcon::Crosshair),
-        (Tool::Erase, pos2(66., 265.), CursorIcon::ResizeVertical),
+    for (tool, pos, icon, kind) in [
+        (Tool::Select, pos2(77., 130.), CursorIcon::Grab, Kind::Move),
+        (
+            Tool::Select,
+            pos2(102., 130.),
+            CursorIcon::ResizeHorizontal,
+            Kind::Stretch,
+        ),
+        (
+            Tool::Erase,
+            pos2(77., 130.),
+            CursorIcon::PointingHand,
+            Kind::Eraser,
+        ),
+        (
+            Tool::Draw,
+            pos2(77., 70.),
+            CursorIcon::Crosshair,
+            Kind::Pencil,
+        ),
+        (
+            Tool::Erase,
+            pos2(66., 265.),
+            CursorIcon::ResizeVertical,
+            Kind::Velocity,
+        ),
     ] {
         let out = hover(tool, pos);
         assert_eq!(out.cursor_icon, icon, "Target at {pos:?}");
-        assert!(out.cursor_image.is_some());
+        let image = out.cursor_image.unwrap();
+        let expected = kind.builtin().image(None, 23, [0; 3], 100);
+        assert_eq!(image.hotspot, expected.hotspot, "Target at {pos:?}");
     }
     let margin = hover(Tool::Draw, pos2(396., 250.));
     assert_eq!(margin.cursor_icon, CursorIcon::Default);
@@ -257,40 +279,61 @@ fn piano_hover_uses_the_existing_note_edges_and_velocity_lane() {
 #[test]
 fn all_tools_scale_with_dpi_and_reuse_the_native_bitmap() {
     let ctx = Context::default();
-    let settings = Settings::default();
-    for dpi in [1., 1.25, 1.5, 2.] {
-        let mut seen = Vec::new();
-        for (kind, _) in editor::KINDS {
-            let cursor = || {
-                frame(
-                    &ctx,
-                    &settings,
-                    ViewportId::ROOT,
-                    dpi,
-                    Event::PointerMoved(CANVAS.center()),
-                    |ui| {
-                        mark(ui, CANVAS, Kind::Forbidden);
-                        mark(ui, CANVAS, kind);
-                    },
-                )
-                .cursor_image
-                .unwrap()
-            };
-            let image = cursor();
-            let side = (24. * dpi) as u16;
-            assert_eq!(image.size, [side; 2]);
-            assert_eq!(image.rgba.len(), usize::from(side).pow(2) * 4);
-            assert_eq!(
-                image.hotspot,
-                kind.builtin()
-                    .hotspot
-                    .map(|n| (f32::from(n) * dpi).round() as u16)
-            );
-            assert!(image.rgba.chunks_exact(4).any(|px| px[3] == 255));
-            assert!(image.rgba.chunks_exact(4).any(|px| px[3] == 0));
-            assert!(Arc::ptr_eq(&image.rgba, &cursor().rgba));
-            assert!(!seen.contains(&image.rgba));
-            seen.push(image.rgba);
+    let mut settings = Settings::default();
+    assert_eq!(settings.size, 18);
+    let targets = [
+        (Kind::Select, [2.1, 1.5]),
+        (Kind::Pencil, [1.8, 16.2]),
+        (Kind::Eraser, [6.7, 14.9]),
+        (Kind::Scissors, [9., 8.35]),
+        (Kind::Move, [9., 9.]),
+        (Kind::Stretch, [9., 9.]),
+        (Kind::Copy, [1.8, 1.5]),
+        (Kind::Velocity, [12.5, 9.]),
+        (Kind::Curve, [9., 9.]),
+        (Kind::Audition, [2., 9.]),
+        (Kind::Forbidden, [9., 9.]),
+    ];
+    assert_eq!(targets.map(|t| t.0), editor::KINDS.map(|t| t.0));
+    for size in [16, 18, 20] {
+        settings.size = size;
+        for dpi in [1., 1.25, 1.5, 2.] {
+            let mut seen = Vec::new();
+            for (kind, target) in targets {
+                assert_eq!(kind.builtin().hotspot, target);
+                assert!((1..glyph::LIMIT).contains(&kind.builtin().grid_lines().len()));
+                let cursor = || {
+                    frame(
+                        &ctx,
+                        &settings,
+                        ViewportId::ROOT,
+                        dpi,
+                        Event::PointerMoved(CANVAS.center()),
+                        |ui| {
+                            mark(ui, CANVAS, Kind::Forbidden);
+                            mark(ui, CANVAS, kind);
+                        },
+                    )
+                    .cursor_image
+                    .unwrap()
+                };
+                let image = cursor();
+                let side = (f32::from(size) * dpi).round() as u16;
+                assert_eq!(image.size, [side; 2]);
+                assert_eq!(image.rgba.len(), usize::from(side).pow(2) * 4);
+                for (actual, logical) in image.hotspot.into_iter().zip(target) {
+                    let ideal = logical * f32::from(side) / 18.;
+                    assert!(
+                        (f32::from(actual) - ideal).abs() <= 0.501,
+                        "{kind:?} at {side}"
+                    );
+                }
+                assert!(image.rgba.chunks_exact(4).any(|px| px[3] >= 220));
+                assert!(image.rgba.chunks_exact(4).any(|px| px[3] == 0));
+                assert!(Arc::ptr_eq(&image.rgba, &cursor().rgba));
+                assert!(!seen.contains(&image.rgba));
+                seen.push(image.rgba);
+            }
         }
     }
 }

@@ -1,124 +1,185 @@
-//! Cursor artwork in a 24-unit square, shared by the editor and the OS cursor.
+//! Factory artwork uses an 18-point view box. User lines keep their 24-unit grid.
 use super::Kind;
-use egui::{CustomCursorImage, pos2};
+use egui::{CustomCursorImage, Pos2, pos2};
 use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, sync::LazyLock};
+
+pub(super) const SIDE: f32 = 18.;
+pub(super) const GRID: f32 = 24.;
+pub(super) const LIMIT: usize = 64;
+const WIDTH: f32 = 1.26;
+const OUTLINE: f32 = (2.38 - WIDTH) / 2.;
+const OUTLINE_ALPHA: f32 = 0.72;
 
 pub(super) type Line = [u8; 4];
-pub(super) const LIMIT: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Glyph {
     pub hotspot: [u8; 2],
-    pub lines: Vec<Line>,
-}
-
-impl Kind {
-    #[rustfmt::skip]
-    pub(super) fn builtin(self) -> Glyph {
-        use Kind::*;
-        let (hotspot, lines): (_, &[Line]) = match self {
-            Select => ([3, 3], &[
-                [3,3,5,19], [5,19,9,14], [9,14,14,21], [14,21,17,19],
-                [17,19,12,12], [12,12,19,11], [19,11,3,3],
-            ]),
-            Pencil => ([3, 21], &[
-                [3,21,4,16], [4,16,17,3], [17,3,21,7], [21,7,8,20],
-                [8,20,3,21], [14,6,18,10], [4,16,8,20],
-            ]),
-            Eraser => ([9, 20], &[
-                [9,20,3,14], [3,14,14,3], [14,3,21,10], [21,10,11,20],
-                [9,20,21,20], [8,9,15,16],
-            ]),
-            Scissors => ([12, 11], &[
-                [3,3,16,15], [21,3,8,15],
-                [5,14,8,15], [8,15,9,18], [9,18,7,21], [7,21,4,20],
-                [4,20,3,17], [3,17,5,14], [19,14,16,15], [16,15,15,18],
-                [15,18,17,21], [17,21,20,20], [20,20,21,17], [21,17,19,14],
-            ]),
-            Move => ([12, 12], &[
-                [3,12,21,12], [12,3,12,21], [3,12,6,9], [3,12,6,15],
-                [21,12,18,9], [21,12,18,15], [12,3,9,6], [12,3,15,6],
-                [12,21,9,18], [12,21,15,18],
-            ]),
-            Stretch => ([12, 12], &[
-                [3,12,21,12], [3,12,7,8], [3,12,7,16], [21,12,17,8],
-                [21,12,17,16], [12,5,12,19],
-            ]),
-            Copy => ([3, 3], &[
-                [3,3,15,3], [3,3,3,15], [3,15,5,15], [15,3,15,5],
-                [9,9,21,9], [21,9,21,21], [21,21,9,21], [9,21,9,9],
-                [12,15,18,15], [15,12,15,18],
-            ]),
-            Velocity => ([12, 12], &[
-                [12,3,12,21], [12,3,8,7], [12,3,16,7], [12,21,8,17],
-                [12,21,16,17], [6,12,18,12],
-            ]),
-            Curve => ([12, 12], &[
-                [3,19,7,18], [7,18,10,16], [10,16,14,8], [14,8,17,6],
-                [17,6,21,5], [3,17,3,21], [21,3,21,7], [10,12,14,12],
-            ]),
-            Audition => ([3, 12], &[
-                [3,9,7,9], [7,9,12,4], [12,4,12,20], [12,20,7,15],
-                [7,15,3,15], [3,15,3,9], [16,9,17,12], [17,12,16,15],
-                [19,6,21,10], [21,10,21,14], [21,14,19,18],
-            ]),
-            Forbidden => ([12, 12], &[
-                [8,4,12,3], [12,3,16,4], [16,4,20,8], [20,8,21,12],
-                [21,12,20,16], [20,16,16,20], [16,20,12,21], [12,21,8,20],
-                [8,20,4,16], [4,16,3,12], [3,12,4,8], [4,8,8,4], [6,6,18,18],
-            ]),
-        };
-        Glyph { hotspot, lines: lines.to_vec() }
-    }
+    // Moving a hotspot alone must not quantize the factory artwork.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines: Option<Vec<Line>>,
 }
 
 impl Glyph {
     pub fn valid(&self) -> bool {
-        (1..=LIMIT).contains(&self.lines.len())
-            && self.lines.iter().flatten().all(|&v| v <= 24)
-            && self.hotspot.iter().all(|&v| v <= 24)
+        self.hotspot.iter().all(|&v| v <= 24)
+            && self.lines.as_ref().is_none_or(|lines| {
+                (1..=LIMIT).contains(&lines.len()) && lines.iter().flatten().all(|&v| v <= 24)
+            })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Artwork {
+    pub hotspot: [f32; 2],
+    paths: Vec<Vec<[f32; 2]>>,
+    #[serde(default)]
+    thin: Vec<[f32; 2]>,
+    #[serde(default)]
+    rings: Vec<[f32; 3]>,
+    #[serde(default)]
+    dots: Vec<[f32; 3]>,
+}
+
+impl Kind {
+    pub(super) fn builtin(self) -> &'static Artwork {
+        static BUILTINS: LazyLock<BTreeMap<Kind, Artwork>> = LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../../assets/cursors.json"))
+                .expect("Invalid cursor artwork")
+        });
+        &BUILTINS[&self]
+    }
+}
+
+// A round-ended stroke, a circular stroke, or a filled disc (a == b).
+#[derive(Clone, Copy)]
+pub(super) struct Stroke {
+    pub a: Pos2,
+    pub b: Pos2,
+    pub ring: f32,
+    pub width: f32,
+}
+
+impl Stroke {
+    fn line([x, y]: [f32; 2], [u, v]: [f32; 2], width: f32) -> Self {
+        Self {
+            a: pos2(x, y),
+            b: pos2(u, v),
+            width,
+            ring: 0.,
+        }
+    }
+}
+
+impl Artwork {
+    pub fn hotspot(&self, asset: Option<&Glyph>) -> [f32; 2] {
+        asset.map_or(self.hotspot, |g| {
+            g.hotspot.map(|v| f32::from(v) * SIDE / GRID)
+        })
     }
 
-    // Distance to the closest stroke gives a continuous outline at joins and crossings.
-    // Blend once per pixel so opacity stays uniform there. Winit expects straight RGBA.
-    pub fn image(&self, side: u16, rgb: [u8; 3], opacity: u8) -> CustomCursorImage {
-        let scale = f32::from(side) / 24.;
+    pub fn strokes(&self, asset: Option<&Glyph>) -> impl Iterator<Item = Stroke> {
+        let custom = asset.and_then(|g| g.lines.as_deref());
+        let paths = self
+            .paths
+            .iter()
+            .flat_map(|path| path.windows(2))
+            .map(|p| Stroke::line(p[0], p[1], WIDTH));
+        let thin = self.thin.windows(2).map(|p| Stroke::line(p[0], p[1], 0.84));
+        let rings = self.rings.iter().map(|&[x, y, ring]| Stroke {
+            ring,
+            ..Stroke::line([x, y], [x, y], WIDTH)
+        });
+        let dots = self
+            .dots
+            .iter()
+            .map(|&[x, y, r]| Stroke::line([x, y], [x, y], 2. * r));
+        let builtin = paths.chain(thin).chain(rings).chain(dots);
+        builtin
+            .take(if custom.is_some() { 0 } else { usize::MAX })
+            .chain(custom.into_iter().flatten().map(|line| {
+                let [x, y, u, v] = line.map(|v| f32::from(v) * SIDE / GRID);
+                Stroke::line([x, y], [u, v], WIDTH)
+            }))
+    }
+
+    // Only an explicit line edit converts a factory shape to the editable grid.
+    pub fn grid_lines(&self) -> Vec<Line> {
+        let mut lines = Vec::new();
+        for s in self.strokes(None) {
+            let mut add = |a: Pos2, b: Pos2| {
+                let line = [a.x, a.y, b.x, b.y].map(|v| (v * GRID / SIDE).round() as u8);
+                if line[..2] != line[2..] {
+                    lines.push(line);
+                }
+            };
+            if s.a != s.b {
+                add(s.a, s.b);
+            } else {
+                let radius = if s.ring > 0. {
+                    s.ring
+                } else {
+                    s.width / 2. - WIDTH / 2.
+                };
+                let at =
+                    |i| s.a + egui::Vec2::angled(std::f32::consts::TAU * i as f32 / 16.) * radius;
+                for i in 0..16 {
+                    add(at(i), at(i + 1));
+                }
+            }
+        }
+        lines
+    }
+
+    // Take the union before compositing, so crossings never darken. Winit uses straight RGBA.
+    pub fn image(
+        &self,
+        asset: Option<&Glyph>,
+        side: u16,
+        rgb: [u8; 3],
+        opacity: u8,
+    ) -> CustomCursorImage {
+        let scale = f32::from(side) / SIDE;
         let [r, g, b] = rgb.map(u16::from);
         let edge = if 3 * r + 6 * g + b > 1280 { 0. } else { 255. };
         let mut distance = vec![f32::INFINITY; usize::from(side).pow(2)];
-        let width = (scale * 0.95).max(0.75);
-        let outline = width + scale.max(1.);
-        for &[x, y, u, v] in &self.lines {
-            let a = pos2(x as f32 * scale, y as f32 * scale);
-            let b = pos2(u as f32 * scale, v as f32 * scale);
+        for stroke in self.strokes(asset) {
+            let a = stroke.a * scale;
+            let b = stroke.b * scale;
             let d = b - a;
             let length_sq = d.length_sq().max(f32::EPSILON);
-            let range = |a: f32, b: f32| {
-                (a.min(b) - outline - 1.) as u16..((a.max(b) + outline + 1.) as u16).min(side)
-            };
+            let ring = stroke.ring * scale;
+            let radius = stroke.width * scale / 2.;
+            let extent = ring + radius + OUTLINE * scale + 1.;
+            let range =
+                |a: f32, b: f32| (a.min(b) - extent) as u16..((a.max(b) + extent) as u16).min(side);
             for y in range(a.y, b.y) {
                 for x in range(a.x, b.x) {
                     let p = pos2(x as f32 + 0.5, y as f32 + 0.5);
                     let t = ((p - a).dot(d) / length_sq).clamp(0., 1.);
                     let slot = &mut distance[usize::from(y * side + x)];
-                    *slot = slot.min(p.distance(a + d * t));
+                    *slot = slot.min((p.distance(a + d * t) - ring).abs() - radius);
                 }
             }
         }
         let mut rgba = Vec::with_capacity(distance.len() * 4);
         for dist in distance {
-            let ink = (width + 0.5 - dist).clamp(0., 1.);
-            let alpha = (outline + 0.5 - dist).clamp(0., 1.) * f32::from(opacity) / 100.;
-            rgba.extend(rgb.map(|c| (edge + (f32::from(c) - edge) * ink).round() as u8));
-            rgba.push((alpha * 255.).round() as u8);
+            let ink = (0.5 - dist).clamp(0., 1.);
+            let outer = (0.5 + OUTLINE * scale - dist).clamp(0., 1.);
+            let alpha = ink + (outer - ink) * OUTLINE_ALPHA;
+            let mix = ink / alpha.max(f32::EPSILON);
+            rgba.extend(rgb.map(|c| (edge + (f32::from(c) - edge) * mix).round() as u8));
+            rgba.push((alpha * f32::from(opacity) * 2.55).round() as u8);
         }
         CustomCursorImage {
             rgba: rgba.into(),
             size: [side; 2],
             hotspot: self
-                .hotspot
-                .map(|v| ((v as f32 * scale).round() as u16).min(side - 1)),
+                .hotspot(asset)
+                .map(|v| ((v * scale).round() as u16).min(side - 1)),
         }
     }
 }
