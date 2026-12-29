@@ -1,0 +1,372 @@
+//! File ownership, version checks and a bounded inventory of the unpacked tree.
+use super::Index;
+use crate::plugin_state::resources::linked;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+// Above the combined package limits, including its header and indexes.
+const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+type Id = (u64, u64);
+
+fn unsafe_path() -> io::Error {
+    io::Error::other(
+        "Expected a local package file or directory without links, aliases or reparse points.",
+    )
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn identity(file: &File) -> io::Result<Id> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // The handle and output buffer both outlive this call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if file.metadata()?.is_file() && info.nNumberOfLinks != 1 {
+        return Err(unsafe_path());
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Ok((u64::from(info.dwVolumeSerialNumber), index))
+}
+
+#[cfg(unix)]
+fn identity(file: &File) -> io::Result<Id> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    if meta.is_file() && meta.nlink() != 1 {
+        return Err(unsafe_path());
+    }
+    Ok((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(any(unix, all(windows, target_arch = "x86_64"))))]
+fn identity(_: &File) -> io::Result<Id> {
+    Err(unsafe_path())
+}
+
+fn open(path: &Path, dir: bool, writable: bool) -> io::Result<File> {
+    let check = |meta: fs::Metadata| {
+        if linked(&meta) || (dir && !meta.is_dir()) || (!dir && !meta.is_file()) {
+            return Err(unsafe_path());
+        }
+        Ok(())
+    };
+    check(path.symlink_metadata()?)?;
+    let mut options = File::options();
+    options.read(true).write(writable);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Open reparse points themselves. Directories need backup semantics.
+        options.custom_flags(0x00200000 | if dir { 0x02000000 } else { 0 });
+        if dir {
+            // Do not allow a junction or another tree to replace the
+            // directory while it is being inspected or cleaned.
+            options.share_mode(3);
+        }
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    let file = options.open(path)?;
+    check(file.metadata()?)?;
+    identity(&file)?;
+    Ok(file)
+}
+
+pub(super) fn regular(path: &Path) -> io::Result<File> {
+    open(path, false, false)
+}
+
+fn directory(path: &Path) -> io::Result<File> {
+    open(path, true, false)
+}
+
+fn digest(file: &File) -> io::Result<[u8; 32]> {
+    let size = file.metadata()?.len();
+    let mut hash = Sha256::new();
+    if size > MAX_BYTES || io::copy(&mut file.take(size + 1), &mut hash)? != size {
+        return Err(io::Error::other(
+            "Package file changed or exceeds the package size limit.",
+        ));
+    }
+    Ok(hash.finalize().into())
+}
+
+pub(super) struct Version {
+    // Keeping the handle alive prevents reuse of the original file ID.
+    file: File,
+    hash: [u8; 32],
+}
+
+impl Version {
+    pub(super) fn read(path: &Path) -> io::Result<Self> {
+        let file = regular(path)?;
+        Ok(Self {
+            hash: digest(&file)?,
+            file,
+        })
+    }
+
+    pub(super) fn staged(temp: &tempfile::NamedTempFile) -> io::Result<Self> {
+        let next = Self::read(temp.path())?;
+        if identity(&next.file)? != identity(temp.as_file())? {
+            return Err(unsafe_path());
+        }
+        Ok(next)
+    }
+
+    pub(super) fn verify(&self, path: &Path) -> Result<(), String> {
+        let matches = || -> io::Result<bool> {
+            let id = identity(&self.file)?;
+            let file = regular(path)?;
+            Ok(identity(&file)? == id
+                && digest(&file)? == self.hash
+                && identity(&regular(path)?)? == id)
+        };
+        match matches() {
+            Ok(true) => Ok(()),
+            _ => Err(format!(
+                "Package conflict: '{}' was changed, replaced or is inaccessible.",
+                path.display()
+            )),
+        }
+    }
+}
+
+const OWNER: &str = "owner";
+
+pub(super) struct Lease {
+    home: PathBuf,
+    home_dir: Option<File>,
+    tree: Option<File>,
+    lock: Option<File>,
+}
+
+impl Lease {
+    pub(super) fn acquire(home: &Path, package: &Path, fresh: bool) -> io::Result<Self> {
+        let home_dir = directory(home)?;
+        let owner = home.join(OWNER);
+        let mut file = if fresh {
+            File::options()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&owner)?
+        } else {
+            open(&owner, false, true)?
+        };
+        file.try_lock().map_err(|_| {
+            io::Error::other("The package workspace is already in use or cannot be locked.")
+        })?;
+        // Bind the marker to this directory and package path. It is never
+        // consulted for content hashes, source paths or link permissions.
+        let marker = format!(
+            "velto-workspace-1 {:?} {:x}\n",
+            identity(&home_dir)?,
+            Sha256::digest(package.as_os_str().as_encoded_bytes())
+        );
+        if fresh {
+            file.write_all(marker.as_bytes())?;
+            file.sync_all()?;
+        } else {
+            let mut bytes = Vec::new();
+            Read::by_ref(&mut file)
+                .take(marker.len() as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes != marker.as_bytes() {
+                return Err(io::Error::other("Unrecognized package workspace."));
+            }
+        }
+        let lease = Self {
+            home: home.to_owned(),
+            home_dir: Some(home_dir),
+            tree: None,
+            lock: Some(file),
+        };
+        lease.verify()?;
+        Ok(lease)
+    }
+
+    pub(super) fn pin_tree(&mut self) -> io::Result<()> {
+        self.tree = Some(directory(&self.home.join("files"))?);
+        self.verify()
+    }
+
+    pub(super) fn verify(&self) -> io::Result<()> {
+        if identity(&directory(&self.home)?)? != identity(self.home_dir.as_ref().unwrap())?
+            || identity(&regular(&self.home.join(OWNER))?)?
+                != identity(self.lock.as_ref().unwrap())?
+        {
+            return Err(unsafe_path());
+        }
+        if let Some(tree) = &self.tree
+            && identity(&directory(&self.home.join("files"))?)? != identity(tree)?
+        {
+            return Err(unsafe_path());
+        }
+        for entry in fs::read_dir(&self.home)? {
+            let name = entry?.file_name();
+            if name != OWNER && name != "files" {
+                return Err(io::Error::other(
+                    "Unexpected file beside the package workspace.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn release(&mut self) {
+        if self.verify().is_err() {
+            return;
+        }
+        drop(self.tree.take());
+        if fs::remove_dir(self.home.join("files")).is_ok()
+            && fs::remove_file(self.home.join(OWNER)).is_ok()
+        {
+            drop(self.lock.take());
+            drop(self.home_dir.take());
+            let _ = fs::remove_dir(&self.home);
+        }
+    }
+}
+
+fn file_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        meta.file_type().is_symlink_file()
+    }
+    #[cfg(not(windows))]
+    meta.is_symlink()
+}
+
+// Only membership in the verified manifest matters here. Do not deserialize
+// source paths or grant access to originals on the strength of this file.
+fn check_links(root: &Path, index: &Index, links: &[PathBuf]) -> io::Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        version: u32,
+        files: Vec<Entry>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        path: String,
+    }
+    let name = Path::new(".velto-links.json");
+    let mut bytes = Vec::new();
+    const LIMIT: u64 = 8 * 1024 * 1024;
+    regular(&root.join(name))?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    let hash: [u8; 32] = Sha256::digest(&bytes).into();
+    if bytes.len() as u64 > LIMIT || index.get(name) != Some(&hash) {
+        return Err(unsafe_path());
+    }
+    let manifest: Manifest = serde_json::from_slice(&bytes)?;
+    if manifest.version != 1 || manifest.files.len() > 4096 {
+        return Err(unsafe_path());
+    }
+    let names: BTreeSet<_> = manifest.files.into_iter().map(|file| file.path).collect();
+    for link in links {
+        let file = link
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(unsafe_path)?;
+        if !names.contains(&format!("Media/{file}")) {
+            return Err(io::Error::other(
+                "Unlisted media link in the package workspace.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) struct Verified {
+    links: Vec<PathBuf>,
+    _directories: Vec<File>,
+}
+
+impl Verified {
+    pub(super) fn remove_links(&self) -> io::Result<()> {
+        for link in &self.links {
+            if !file_link(&link.symlink_metadata()?) {
+                return Err(unsafe_path());
+            }
+            fs::remove_file(link)?;
+        }
+        Ok(())
+    }
+}
+
+/// Match the actual paths and bytes against the container's own index. Only
+/// materialized media symlinks are transient. Never open their targets.
+pub(super) fn verify_tree(root: &Path, index: &Index, mode: &str) -> io::Result<Verified> {
+    let mut links = Vec::new();
+    let mut directories = Vec::new();
+    let mut seen = 0;
+    let mut dirs = vec![PathBuf::new()];
+    while let Some(relative) = dirs.pop() {
+        let path = if relative.as_os_str().is_empty() {
+            root.to_owned()
+        } else {
+            root.join(&relative)
+        };
+        let dir = directory(&path)?;
+        for item in fs::read_dir(&path)? {
+            let item = item?;
+            let key = relative.join(item.file_name());
+            let meta = item.path().symlink_metadata()?;
+            if linked(&meta) {
+                if mode == "symlink"
+                    && relative == Path::new("Media")
+                    && file_link(&meta)
+                    && links.len() < 4096
+                {
+                    links.push(item.path());
+                    continue;
+                }
+                return Err(unsafe_path());
+            }
+            if meta.is_dir() && (key == Path::new("Media") || key == Path::new(".velto-resources"))
+            {
+                dirs.push(key);
+                continue;
+            }
+            if !meta.is_file()
+                || !index.contains_key(&key)
+                || digest(&regular(&item.path())?)? != index[&key]
+            {
+                return Err(io::Error::other(format!(
+                    "Uncommitted or changed workspace entry '{}'.",
+                    key.display()
+                )));
+            }
+            seen += 1;
+        }
+        if identity(&dir)? != identity(&directory(&path)?)? {
+            return Err(unsafe_path());
+        }
+        directories.push(dir);
+    }
+    if seen != index.len() {
+        return Err(io::Error::other("The workspace is missing packaged files."));
+    }
+    if !links.is_empty() {
+        check_links(root, index, &links)?;
+    }
+    Ok(Verified {
+        links,
+        _directories: directories,
+    })
+}
