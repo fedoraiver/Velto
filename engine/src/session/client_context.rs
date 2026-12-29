@@ -1,5 +1,5 @@
 //! Scoped selections and window views for managed connections.
-use super::{Outcome, Project, Session, Status, Value, automation::WindowViews, json};
+use super::{Outcome, Project, Session, Status, Value, automation::WindowViews, invalid, json};
 use crate::model::{Clip, Track};
 use std::collections::HashMap;
 
@@ -37,20 +37,48 @@ impl Selection {
         state.track = track.map(|t| t.id.clone());
         state.clip = clip.map(|c| c.id.clone());
     }
+
+    fn select_first(state: &mut Status, project: Option<&Project>) {
+        let first = project.and_then(|p| p.tracks.first());
+        state.track = first.map(|t| t.id.clone());
+        state.clip = first.and_then(|t| t.clips.first()).map(|c| c.id.clone());
+    }
 }
 
 #[derive(Default)]
 struct ClientContext {
     selection: Selection,
     windows: WindowViews,
-    following: bool,
+    following: Option<u64>,
 }
 
 struct ActiveContext {
     connection: u64,
-    desktop_windows: WindowViews,
+    // None keeps the verified desktop's own windows in the runtime.
+    desktop_windows: Option<WindowViews>,
+    followed: Option<WindowSource>,
     initial_track: Option<String>,
     initial_clip: Option<String>,
+}
+
+enum WindowSource {
+    Desktop,
+    Client(u64),
+}
+
+pub(super) enum FollowedWindows<'a> {
+    Desktop(&'a WindowViews),
+    Client(&'a WindowViews),
+}
+
+impl<'a> FollowedWindows<'a> {
+    pub(super) fn view(self, window: Option<&str>, expire: bool) -> Option<&'a Value> {
+        // Headless clients publish on change and have no desktop heartbeat.
+        match self {
+            Self::Desktop(views) => views.view(window, expire),
+            Self::Client(views) => views.view(window, false),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -60,23 +88,25 @@ pub(super) struct Contexts {
 }
 
 impl Contexts {
-    pub(super) fn reconcile(&mut self, project: &Project) {
-        for client in self.clients.values_mut() {
-            let (track, clip) = client.selection.resolve(Some(project));
-            client.selection.track = track.map(|t| t.id.clone());
-            client.selection.clip_uid = clip.map(|c| c.uid.clone());
-        }
-    }
-
     pub(super) fn connection(&self) -> Option<u64> {
         self.active.as_ref().map(|context| context.connection)
     }
 
-    pub(super) fn followed_windows(&self) -> Option<&WindowViews> {
+    // Only follow_client can add an edge, and it checks the whole path first.
+    fn chain(&self, start: u64) -> impl Iterator<Item = u64> + '_ {
+        std::iter::successors(Some(start), |id| self.clients.get(id)?.following)
+    }
+
+    pub(super) fn followed_windows(&self) -> Option<FollowedWindows<'_>> {
         let active = self.active.as_ref()?;
-        self.clients[&active.connection]
-            .following
-            .then_some(&active.desktop_windows)
+        match active.followed.as_ref()? {
+            WindowSource::Desktop => {
+                Some(FollowedWindows::Desktop(active.desktop_windows.as_ref()?))
+            }
+            WindowSource::Client(target) => {
+                Some(FollowedWindows::Client(&self.clients.get(target)?.windows))
+            }
+        }
     }
 }
 
@@ -86,20 +116,62 @@ pub(super) struct DesktopContext {
 }
 
 impl Session {
+    pub(super) fn reconcile_client_contexts(&mut self, project: &Project) {
+        if self.managed.is_some()
+            && self
+                .doc
+                .project
+                .as_ref()
+                .is_none_or(|old| old.id != project.id)
+        {
+            self.contexts.clients.clear();
+            // Keep the caller scoped until dispatch returns, but never restore
+            // windows or a selection captured in the previous project.
+            if let Some(active) = &mut self.contexts.active {
+                active.followed = None;
+                active.desktop_windows = None;
+            }
+            self.automation
+                .replace_windows(WindowViews::default(), false);
+            Selection::select_first(&mut self.state, Some(project));
+            return;
+        }
+        for client in self.contexts.clients.values_mut() {
+            let (track, clip) = client.selection.resolve(Some(project));
+            client.selection.track = track.map(|t| t.id.clone());
+            client.selection.clip_uid = clip.map(|c| c.uid.clone());
+        }
+    }
+
     pub(super) fn enter_client_context(&mut self, connection: u64) -> DesktopContext {
         debug_assert!(self.contexts.active.is_none());
         let project = self.doc.project.as_ref();
         let selection = Selection::capture(&self.state, project);
-        let client = self.contexts.clients.entry(connection).or_default();
-        if !client.following {
-            client.selection.restore(&mut self.state, project);
+        let source = self.contexts.chain(connection).last().unwrap_or(connection);
+        let desktop = self.desktop_connection;
+        if Some(source) != desktop {
+            self.contexts
+                .clients
+                .entry(source)
+                .or_default()
+                .selection
+                .restore(&mut self.state, project);
         }
-        let desktop_windows = self
-            .automation
-            .replace_windows(std::mem::take(&mut client.windows), true);
+        // Sync always publishes to the caller's windows. Only reads can see the
+        // target, and require_window still sees the original scoped connection.
+        let desktop_windows = (Some(connection) != desktop).then(|| {
+            let client = self.contexts.clients.entry(connection).or_default();
+            self.automation
+                .replace_windows(std::mem::take(&mut client.windows), true)
+        });
         self.contexts.active = Some(ActiveContext {
             connection,
             desktop_windows,
+            followed: (source != connection).then_some(if Some(source) == desktop {
+                WindowSource::Desktop
+            } else {
+                WindowSource::Client(source)
+            }),
             initial_track: self.state.track.clone(),
             initial_clip: self.state.clip.clone(),
         });
@@ -112,49 +184,83 @@ impl Session {
     pub(super) fn leave_client_context(&mut self, connection: u64, desktop: DesktopContext) {
         let active = self.contexts.active.take().expect("Entered client context");
         debug_assert_eq!(active.connection, connection);
-        let client = self.contexts.clients.get_mut(&connection).unwrap();
-        client.windows = self
-            .automation
-            .replace_windows(active.desktop_windows, false);
         let project = self.doc.project.as_ref();
-        if !client.following {
-            if self.state.track != active.initial_track || self.state.clip != active.initial_clip {
-                client.windows.clear_selection();
+        if let Some(windows) = active.desktop_windows {
+            let private = self.automation.replace_windows(windows, false);
+            if let Some(client) = self.contexts.clients.get_mut(&connection) {
+                client.windows = private;
+                if active.followed.is_none() {
+                    if self.state.track != active.initial_track
+                        || self.state.clip != active.initial_clip
+                    {
+                        client.windows.clear_selection();
+                    }
+                    client.selection = Selection::capture(&self.state, project);
+                }
             }
-            client.selection = Selection::capture(&self.state, project);
+        } else if active.followed.is_none() {
+            // A desktop select or project switch installed the new selection.
+            return;
         }
         desktop.selection.restore(&mut self.state, project);
         // Reconcile a deleted desktop track the same way as Session::install.
-        if self.doc.revision != desktop.revision
-            && self.state.track.is_none()
-            && let Some(first) = project.and_then(|p| p.tracks.first())
-        {
-            self.state.track = Some(first.id.clone());
-            self.state.clip = first.clips.first().map(|c| c.id.clone());
+        if self.doc.revision != desktop.revision && self.state.track.is_none() {
+            Selection::select_first(&mut self.state, project);
         }
     }
 
     pub(super) fn forget_client_context(&mut self, connection: u64) {
+        if self.managed.is_some() && self.desktop_connection == Some(connection) {
+            self.automation
+                .replace_windows(WindowViews::default(), false);
+            Selection::select_first(&mut self.state, self.doc.project.as_ref());
+        }
         self.contexts.clients.remove(&connection);
+        for client in self.contexts.clients.values_mut() {
+            if client.following == Some(connection) {
+                client.following = None;
+            }
+        }
     }
 
-    pub(super) fn follow_selection(&mut self, connection: u64, follow: bool) -> Outcome<Value> {
+    pub(super) fn is_following(&self, connection: u64) -> Option<u64> {
+        self.contexts.clients.get(&connection)?.following
+    }
+
+    pub(super) fn follow_client(&mut self, connection: u64, target: Option<u64>) -> Outcome<Value> {
         debug_assert!(self.contexts.active.is_none());
+        if self.participant_client_id(connection).is_none() {
+            return Err((
+                "denied",
+                "Bind to this session before following a participant.".into(),
+            ));
+        }
+        let mut reply = json!({"follow": target.is_some()});
+        if let Some(target) = target {
+            let id = self
+                .participant_client_id(target)
+                .ok_or_else(|| invalid("The participant is offline."))?;
+            if self.contexts.chain(target).any(|id| id == connection) {
+                return Err(invalid(
+                    "A connection cannot follow itself, directly or indirectly.",
+                ));
+            }
+            reply["client_id"] = json!(id);
+        }
         self.contexts
             .clients
             .entry(connection)
             .or_default()
-            .following = follow;
-        Ok(json!({"follow":follow}))
+            .following = target;
+        Ok(reply)
     }
 
     pub(super) fn stop_following_on_select(&mut self) {
-        if let Some(connection) = self.contexts.connection() {
-            self.contexts
-                .clients
-                .get_mut(&connection)
-                .unwrap()
-                .following = false;
+        if let Some(active) = &mut self.contexts.active {
+            active.followed = None;
+            if let Some(client) = self.contexts.clients.get_mut(&active.connection) {
+                client.following = None;
+            }
             self.automation.clear_view_selection();
         }
     }
@@ -170,7 +276,8 @@ impl Session {
         if self.contexts.connection() == Some(connection) {
             return work(self);
         }
-        let connected = self.contexts.clients.contains_key(&connection);
+        let connected = self.contexts.clients.contains_key(&connection)
+            || self.participant_client_id(connection).is_some();
         let desktop = self.enter_client_context(connection);
         let result = work(self);
         self.leave_client_context(connection, desktop);
@@ -185,6 +292,7 @@ impl Session {
 mod tests {
     use super::*;
 
+    const DESKTOP: u64 = 7;
     const SOURCE: &str = r#"velto 1
 title "Client context"
 tempo 120
@@ -206,6 +314,29 @@ finish"#;
         let path = dir.path().join("project.velto");
         std::fs::write(&path, SOURCE).unwrap();
         let session = Session::open(path, dir.path().join("settings.json"));
+        (dir, session)
+    }
+
+    fn managed_fixture() -> (tempfile::TempDir, Session) {
+        let (dir, mut session) = fixture();
+        let path = session.path.canonicalize().unwrap();
+        let lease = crate::project_lock::ProjectLock::acquire(&path).unwrap();
+        session.attach_project(
+            path,
+            lease,
+            None,
+            Some(("test".into(), "private".into())),
+            0,
+        );
+        session.desktop_connection = Some(DESKTOP);
+        session.register_desktop(DESKTOP, "test").unwrap();
+        let first = session.bind_session(1, "test", "Guest", None).unwrap();
+        let credential = first["credential"].as_str().unwrap();
+        let second = session
+            .bind_session(2, "test", "Guest", Some(credential))
+            .unwrap();
+        assert_eq!(first["actor_id"], second["actor_id"]);
+        assert_ne!(first["client_id"], second["client_id"]);
         (dir, session)
     }
 
@@ -291,10 +422,13 @@ finish"#;
 
     #[test]
     fn follow_reads_live_desktop_context_and_valid_select_opts_out() {
-        let (_dir, mut session) = fixture();
+        let (_dir, mut session) = managed_fixture();
         sync_view(&mut session, None, "keys", "arrangement");
         sync_view(&mut session, Some(1), "pad", "private");
-        assert_eq!(session.follow_selection(1, true).unwrap()["follow"], true);
+        assert_eq!(
+            session.follow_client(1, Some(DESKTOP)).unwrap()["follow"],
+            true
+        );
         assert_eq!(context(&mut session, Some(1))["ui"]["panel"], "arrangement");
         sync_view(&mut session, None, "pad", "piano");
         assert_eq!(
@@ -325,14 +459,172 @@ finish"#;
             .is_err()
         );
         assert_eq!(context(&mut session, Some(1))["ui"]["panel"], "piano");
-        assert_eq!(session.follow_selection(1, false).unwrap()["follow"], false);
+        assert_eq!(session.follow_client(1, None).unwrap()["follow"], false);
         assert_eq!(context(&mut session, Some(1))["ui"]["panel"], "private");
-        session.follow_selection(1, true).unwrap();
+        session.follow_client(1, Some(DESKTOP)).unwrap();
         call(&mut session, Some(1), json!({"op":"select","track":"keys"})).unwrap();
         let after = context(&mut session, Some(1));
         assert_eq!(after["ui"]["panel"], "private");
         assert_eq!(after["selection"]["track"], "keys");
         assert_eq!(context(&mut session, None)["selection"]["track"], "pad");
+    }
+
+    #[test]
+    fn same_actor_connections_follow_live_focus_without_sharing_writes() {
+        let (_dir, mut session) = managed_fixture();
+        let revision = session.doc.revision;
+        let cursor = session.automation.cursor;
+        call(&mut session, Some(1), json!({"op":"select","track":"keys"})).unwrap();
+        sync_view(&mut session, Some(1), "keys", "arrangement");
+        let reply = session.follow_client(1, Some(2)).unwrap();
+        assert_eq!(
+            reply["client_id"].as_str(),
+            session.participant_client_id(2)
+        );
+        assert!(get(&mut session, Some(1))["status"]["track"].is_null());
+        assert!(context(&mut session, Some(1))["ui"].is_null());
+
+        call(
+            &mut session,
+            Some(2),
+            json!({"op":"select","track":"pad","clip":"Mist"}),
+        )
+        .unwrap();
+        call(&mut session, Some(2), json!({
+            "op":"sync","since":revision,"view":{"windows":[
+                {"window":"main","panel":"arrangement","track":"keys","revision":revision},
+                {"window":"editor","panel":"piano","track":"pad","revision":revision,"windowFocus":true}
+            ]}
+        })).unwrap();
+        let followed = context(&mut session, Some(1));
+        assert_eq!(followed["ui"]["window"], "editor");
+        assert_eq!(followed["selection"]["track"], "pad");
+        assert_eq!(get(&mut session, Some(1))["status"]["clip"], "Mist");
+        let explicit = call(
+            &mut session,
+            Some(1),
+            json!({"op":"get_context","fields":["ui"],"window":"main"}),
+        )
+        .unwrap();
+        assert_eq!(explicit["ui"]["panel"], "arrangement");
+        sync_view(&mut session, Some(1), "keys", "mixer");
+        assert_eq!(context(&mut session, Some(2)), followed);
+        sync_view(&mut session, Some(2), "pad", "notes");
+        assert_eq!(context(&mut session, Some(1))["ui"]["panel"], "notes");
+        session.follow_client(1, None).unwrap();
+        assert_eq!(context(&mut session, Some(1))["ui"]["panel"], "mixer");
+        assert_eq!(get(&mut session, Some(1))["status"]["track"], "keys");
+        assert_eq!(session.automation.cursor, cursor);
+        assert_eq!(session.doc.revision, revision);
+    }
+
+    #[test]
+    fn desktop_follows_chains_without_window_control_or_selection_leaks() {
+        let (_dir, mut session) = managed_fixture();
+        sync_view(&mut session, None, "keys", "desktop");
+        sync_view(&mut session, Some(1), "keys", "mixer");
+        call(&mut session, Some(2), json!({"op":"select","track":"pad"})).unwrap();
+        sync_view(&mut session, Some(2), "pad", "piano");
+        session.follow_client(1, Some(2)).unwrap();
+        session.follow_client(DESKTOP, Some(1)).unwrap();
+        assert_eq!(session.is_following(DESKTOP), Some(1));
+        assert_eq!(get(&mut session, Some(DESKTOP))["status"]["track"], "pad");
+        assert_eq!(context(&mut session, Some(DESKTOP))["ui"]["panel"], "piano");
+        assert!(
+            call(
+                &mut session,
+                Some(DESKTOP),
+                json!({"op":"execute_action","id":"velto.toggle_mixer","window":"main"})
+            )
+            .is_err()
+        );
+        assert!(
+            call(
+                &mut session,
+                Some(DESKTOP),
+                json!({"op":"select","track":"missing"})
+            )
+            .is_err()
+        );
+        assert_eq!(session.is_following(DESKTOP), Some(1));
+        assert_eq!(session.state.track.as_deref(), Some("keys"));
+        session.follow_client(DESKTOP, None).unwrap();
+        assert_eq!(context(&mut session, None)["ui"]["panel"], "desktop");
+        session.follow_client(DESKTOP, Some(1)).unwrap();
+        call(
+            &mut session,
+            Some(DESKTOP),
+            json!({"op":"select","track":"pad","clip":"Mist"}),
+        )
+        .unwrap();
+        assert_eq!(session.is_following(DESKTOP), None);
+        assert_eq!(get(&mut session, None)["status"]["clip"], "Mist");
+        assert_eq!(session.is_following(1), Some(2));
+        assert!(get(&mut session, Some(2))["status"]["clip"].is_null());
+    }
+
+    #[test]
+    fn invalid_targets_preserve_edges_and_disconnect_restores_private_context() {
+        let (_dir, mut session) = managed_fixture();
+        sync_view(&mut session, Some(1), "keys", "private");
+        session.follow_client(DESKTOP, Some(1)).unwrap();
+        session.follow_client(1, Some(2)).unwrap();
+        assert!(session.follow_client(1, Some(1)).is_err());
+        assert!(session.follow_client(1, Some(99)).is_err());
+        assert!(session.follow_client(99, Some(1)).is_err());
+        assert!(session.follow_client(1, Some(DESKTOP)).is_err());
+        assert!(session.follow_client(2, Some(DESKTOP)).is_err());
+        assert_eq!(session.is_following(1), Some(2));
+        assert_eq!(session.is_following(2), None);
+        session.drop_participant(2);
+        session.forget_client_context(2);
+        assert_eq!(session.is_following(1), None);
+        assert!(session.follow_client(1, Some(2)).is_err());
+        assert_eq!(
+            context(&mut session, Some(DESKTOP))["ui"]["panel"],
+            "private"
+        );
+        session.forget_client_context(1);
+        assert_eq!(session.is_following(DESKTOP), None);
+    }
+
+    #[test]
+    fn desktop_disconnect_clears_followers_and_private_windows() {
+        let (_dir, mut session) = managed_fixture();
+        call(&mut session, None, json!({"op":"select","track":"pad"})).unwrap();
+        sync_view(&mut session, None, "pad", "piano");
+        sync_view(&mut session, Some(1), "keys", "arrangement");
+        session.follow_client(1, Some(DESKTOP)).unwrap();
+        assert_eq!(get(&mut session, Some(1))["status"]["track"], "pad");
+        session.drop_participant(DESKTOP);
+        session.forget_client_context(DESKTOP);
+        session.desktop_connection = None;
+        assert_eq!(session.is_following(1), None);
+        assert!(session.follow_client(1, Some(DESKTOP)).is_err());
+        assert_eq!(context(&mut session, Some(1))["ui"]["panel"], "arrangement");
+        assert!(context(&mut session, None)["ui"].is_null());
+        assert_eq!(get(&mut session, None)["status"]["track"], "keys");
+    }
+
+    #[test]
+    fn project_switch_discards_contexts_even_during_dispatch() {
+        let (_dir, mut session) = managed_fixture();
+        sync_view(&mut session, None, "keys", "desktop");
+        sync_view(&mut session, Some(2), "pad", "piano");
+        session.follow_client(1, Some(2)).unwrap();
+        session.follow_client(DESKTOP, Some(1)).unwrap();
+        let mut next = session.project().unwrap().clone();
+        next.id = "different_project".into();
+        let original = session.enter_client_context(1);
+        session.install(next);
+        assert_eq!(session.contexts.connection(), Some(1));
+        session.leave_client_context(1, original);
+        assert!(session.contexts.clients.is_empty());
+        assert!(session.contexts.connection().is_none());
+        assert!(context(&mut session, Some(2))["ui"].is_null());
+        assert!(get(&mut session, Some(1))["status"]["track"].is_null());
+        assert!(context(&mut session, None)["ui"].is_null());
+        assert_eq!(get(&mut session, None)["status"]["track"], "keys");
     }
 
     #[test]
@@ -382,9 +674,10 @@ finish"#;
 
     #[test]
     fn disconnected_context_and_deferred_selection_do_not_affect_other_clients() {
-        let (_dir, mut session) = fixture();
+        let (_dir, mut session) = managed_fixture();
         sync_view(&mut session, Some(1), "pad", "private");
-        session.follow_selection(1, true).unwrap();
+        session.follow_client(1, Some(DESKTOP)).unwrap();
+        session.drop_participant(1);
         session.forget_client_context(1);
         let cursor = session.automation.cursor;
         session.with_deferred_client_context(Some(1), |session| {
