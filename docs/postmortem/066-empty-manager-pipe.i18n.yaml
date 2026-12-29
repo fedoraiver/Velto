@@ -1,0 +1,12 @@
+/066-listing-sessions-fails-with-unexpected-end-of-file:
+  en: 430e876496471a21
+  zh: badbdae3518177df
+/066-listing-sessions-fails-with-unexpected-end-of-file/symptom-and-cause:
+  en: b9fc3b4febe5b9e0
+  zh: b0b9b310d07d56e7
+/066-listing-sessions-fails-with-unexpected-end-of-file/correction:
+  en: 3b9d468eb1210ad1
+  zh: ad1ac9d69f1ea436
+/066-listing-sessions-fails-with-unexpected-end-of-file/regression-and-limits:
+  en: 64c918617b2d82d0
+  zh: a8fcac0782a5f40e
