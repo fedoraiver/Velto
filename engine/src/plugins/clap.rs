@@ -7,6 +7,7 @@ use std::{
     path::Path,
     ptr::null_mut,
 };
+use velto_protocol::plugins::PluginRole;
 use windows_sys::Win32::{
     Foundation::{FreeLibrary, HMODULE},
     System::LibraryLoader::*,
@@ -81,6 +82,32 @@ unsafe fn string(ptr: *const c_char) -> Result<String, String> {
     Err("CLAP descriptor field exceeds 256 bytes".into())
 }
 
+unsafe fn descriptor_role(features: *const *const c_char) -> PluginRole {
+    if features.is_null() {
+        return PluginRole::Unknown;
+    }
+    let mut role = PluginRole::Unknown;
+    // SAFETY: clap_plugin_descriptor.features is a null-terminated array
+    // borrowed from the initialized module. Bound both the list and strings.
+    for index in 0..128 {
+        let ptr = unsafe { *features.add(index) };
+        if ptr.is_null() {
+            return role;
+        }
+        let next = match unsafe { string(ptr) }.as_deref() {
+            Ok("instrument") => PluginRole::Instrument,
+            Ok("audio-effect") => PluginRole::Effect,
+            Ok("") | Err(_) => return PluginRole::Unknown,
+            _ => continue,
+        };
+        if role != PluginRole::Unknown && role != next {
+            return PluginRole::Unknown;
+        }
+        role = next;
+    }
+    PluginRole::Unknown
+}
+
 impl Module {
     pub(super) fn open(file: &Path) -> Result<Self, String> {
         let path =
@@ -141,7 +168,8 @@ impl Module {
                 let d = factory.get.unwrap()(factory, index)
                     .as_ref()
                     .ok_or("Missing CLAP descriptor")?;
-                let class = PluginClass {
+                let mut class = PluginClass {
+                    role: PluginRole::Unknown,
                     plugin_id: String::new(),
                     cid: string(d.id)?,
                     name: string(d.name)?,
@@ -155,6 +183,7 @@ impl Module {
                         "Invalid, duplicate or incompatible CLAP descriptor at index {index}"
                     ));
                 }
+                class.role = descriptor_role(d.features);
                 classes.push(class);
             }
             Ok(Scan {
@@ -191,5 +220,34 @@ impl Module {
                 .as_ref()
                 .is_some_and(|d| d.version[0] == 1 && string(d.id).is_ok_and(|value| value == id))
         }
+    }
+}
+
+#[test]
+fn descriptor_role_requires_an_explicit_unambiguous_audio_feature() {
+    use std::ptr::null;
+    let instrument = c"instrument".as_ptr();
+    let effect = c"audio-effect".as_ptr();
+    // SAFETY: pointers refer to static C strings and the arrays cover the
+    // terminator or the full scan limit.
+    unsafe {
+        assert_eq!(descriptor_role(null()), PluginRole::Unknown);
+        assert_eq!(
+            descriptor_role([instrument, c"stereo".as_ptr(), null()].as_ptr()),
+            PluginRole::Instrument
+        );
+        assert_eq!(
+            descriptor_role([effect, null()].as_ptr()),
+            PluginRole::Effect
+        );
+        assert_eq!(
+            descriptor_role([effect, instrument, null()].as_ptr()),
+            PluginRole::Unknown
+        );
+        assert_eq!(
+            descriptor_role([c"note-effect".as_ptr(), c"synthesizer".as_ptr(), null()].as_ptr()),
+            PluginRole::Unknown
+        );
+        assert_eq!(descriptor_role([effect; 128].as_ptr()), PluginRole::Unknown);
     }
 }

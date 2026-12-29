@@ -1,6 +1,7 @@
 //! Only the probe child calls these Windows x64 VST3 ABI slots.
 //! See Steinberg pluginterfaces/base/{funknown,ipluginbase}.h and public.sdk/source/vst/utility/uid.h.
 use super::*;
+use velto_protocol::plugins::PluginRole;
 use windows_sys::Win32::{
     Foundation::{FreeLibrary, HMODULE},
     System::LibraryLoader::*,
@@ -23,18 +24,98 @@ struct ClassInfo {
 }
 
 #[repr(C)]
+struct ClassInfo2 {
+    base: ClassInfo,
+    flags: u32,
+    sub_categories: [u8; 128],
+    vendor: [u8; 64],
+    version: [u8; 64],
+    sdk_version: [u8; 64],
+}
+
+impl ClassInfo2 {
+    fn role(&self, expected: &[u8; 16]) -> PluginRole {
+        if &self.base.cid != expected || string(&self.base.category) != PROCESSOR {
+            return PluginRole::Unknown;
+        }
+        let Ok(categories) = std::ffi::CStr::from_bytes_until_nul(&self.sub_categories) else {
+            return PluginRole::Unknown;
+        };
+        match categories.to_str() {
+            Ok(tags) => discovery::vst3_role([tags]),
+            Err(_) => PluginRole::Unknown,
+        }
+    }
+}
+
+#[repr(C)]
 struct Factory {
     vtable: *const VTable,
 }
 
 #[repr(C)]
 struct VTable {
-    query_interface: *const (),
+    query_interface:
+        Option<unsafe extern "system" fn(*mut Factory, *const u8, *mut *mut Factory) -> i32>,
     add_ref: *const (),
     release: unsafe extern "system" fn(*mut Factory) -> u32,
     info: unsafe extern "system" fn(*mut Factory, *mut FactoryInfo) -> i32,
     count: unsafe extern "system" fn(*mut Factory) -> i32,
     class: unsafe extern "system" fn(*mut Factory, i32, *mut ClassInfo) -> i32,
+}
+
+#[repr(C)]
+struct VTable2 {
+    base: VTable,
+    create_instance: *const (),
+    class2: Option<unsafe extern "system" fn(*mut Factory, i32, *mut ClassInfo2) -> i32>,
+}
+
+const _: () = assert!(size_of::<ClassInfo2>() == 440 && size_of::<VTable2>() == 64);
+
+struct Factory2(*mut Factory);
+
+impl Factory2 {
+    unsafe fn query(ptr: *mut Factory, vt: &VTable) -> Option<Self> {
+        // IPluginFactory2 IID from ipluginbase.h in Windows COM byte order.
+        const IID: [u8; 16] = [
+            0x50, 0xb6, 0x07, 0x00, 0x4b, 0xf2, 0x0b, 0x4c, 0xa4, 0x64, 0xed, 0xb9, 0xf0, 0x0b,
+            0x2a, 0xbb,
+        ];
+        let mut out = null_mut();
+        // SAFETY: queryInterface grants a separate reference on success.
+        unsafe {
+            if (vt.query_interface?)(ptr, IID.as_ptr(), &mut out) != 0
+                || out.is_null()
+                || (*out).vtable.is_null()
+            {
+                return None;
+            }
+        }
+        Some(Self(out))
+    }
+
+    fn role(&self, index: i32, expected: &[u8; 16]) -> PluginRole {
+        // SAFETY: only the queried IPluginFactory2 has this extended vtable.
+        unsafe {
+            let vt = &*(*self.0).vtable.cast::<VTable2>();
+            let mut info: ClassInfo2 = std::mem::zeroed();
+            if vt
+                .class2
+                .is_some_and(|get| get(self.0, index, &mut info) == 0)
+            {
+                return info.role(expected);
+            }
+        }
+        PluginRole::Unknown
+    }
+}
+
+impl Drop for Factory2 {
+    fn drop(&mut self) {
+        // SAFETY: release the queried reference before the base factory and DLL.
+        unsafe { ((*(*self.0).vtable).release)(self.0) };
+    }
 }
 
 type Lifecycle = unsafe extern "system" fn() -> bool;
@@ -63,6 +144,7 @@ unsafe fn classes(ptr: *mut Factory, vt: &VTable) -> Result<Scan, String> {
         if !(0..=MAX_CLASSES as i32).contains(&count) {
             return Err("Invalid VST3 factory class count".into());
         }
+        let extended = Factory2::query(ptr, vt);
         let mut classes = Vec::new();
         for index in 0..count {
             let mut item: ClassInfo = std::mem::zeroed();
@@ -71,6 +153,9 @@ unsafe fn classes(ptr: *mut Factory, vt: &VTable) -> Result<Scan, String> {
             }
             if string(&item.category) == PROCESSOR {
                 let class = PluginClass {
+                    role: extended.as_ref().map_or(PluginRole::Unknown, |factory| {
+                        factory.role(index, &item.cid)
+                    }),
                     plugin_id: String::new(),
                     cid: cid(item.cid),
                     name: string(&item.name),
@@ -142,4 +227,19 @@ pub(super) fn enumerate(binary: &Path) -> Result<Scan, String> {
         FreeLibrary(module);
         result
     }
+}
+
+#[test]
+fn extended_metadata_must_match_the_processor_and_identify_one_role() {
+    // SAFETY: PClassInfo2 contains only integers and byte arrays.
+    let mut info: ClassInfo2 = unsafe { std::mem::zeroed() };
+    info.base.cid = [1; 16];
+    info.base.category[..PROCESSOR.len()].copy_from_slice(PROCESSOR.as_bytes());
+    info.sub_categories[..8].copy_from_slice(b"Fx|Delay");
+    assert_eq!(info.role(&[1; 16]), PluginRole::Effect);
+    assert_eq!(info.role(&[2; 16]), PluginRole::Unknown);
+    info.sub_categories[..13].copy_from_slice(b"Fx|Instrument");
+    assert_eq!(info.role(&[1; 16]), PluginRole::Unknown);
+    info.sub_categories.fill(b'x');
+    assert_eq!(info.role(&[1; 16]), PluginRole::Unknown);
 }

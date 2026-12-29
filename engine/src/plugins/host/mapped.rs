@@ -62,6 +62,7 @@ impl Manager {
             fingerprint: Some("a".repeat(64)),
             source: PluginSource::File,
             classes: vec![PluginClass {
+                role: Default::default(),
                 plugin_id: String::new(),
                 cid: cid.into(),
                 name: "Silent".into(),

@@ -195,6 +195,19 @@ pub enum PluginSource {
     Cache,
 }
 
+/// A placement hint from discovery metadata. Hosts must still validate runtime
+/// capabilities and obtain permission before loading a plug-in.
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginRole {
+    Instrument,
+    Effect,
+    #[default]
+    Unknown,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PluginClass {
     /// Derived by the engine for public catalog entries, never trusted from the cache.
@@ -203,4 +216,33 @@ pub struct PluginClass {
     pub cid: String,
     pub name: String,
     pub vendor: String,
+    #[serde(default)]
+    pub role: PluginRole,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_class_defaults_legacy_roles_and_round_trips_catalog_hints() {
+        let mut class: PluginClass = serde_json::from_str(
+            r#"{"cid":"com.example.test","name":"Instrument","vendor":"Fixture"}"#,
+        )
+        .unwrap();
+        assert_eq!(class.role, PluginRole::Unknown);
+        for (role, key) in [
+            (PluginRole::Instrument, "instrument"),
+            (PluginRole::Effect, "effect"),
+            (PluginRole::Unknown, "unknown"),
+        ] {
+            class.role = role;
+            let value = serde_json::to_value(&class).unwrap();
+            assert_eq!(value["role"], key);
+            assert_eq!(
+                serde_json::from_value::<PluginClass>(value).unwrap().role,
+                role
+            );
+        }
+    }
 }

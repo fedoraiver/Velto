@@ -399,6 +399,7 @@ fn offline_device_status_never_grants_load_or_editor_permission() {
         fingerprint: Some(hash.clone()),
         source: PluginSource::ModuleInfo,
         classes: vec![PluginClass {
+            role: Default::default(),
             plugin_id: String::new(),
             cid: CID.into(),
             name: "Test".into(),

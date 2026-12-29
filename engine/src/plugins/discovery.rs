@@ -6,6 +6,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     path::Path,
 };
+use velto_protocol::plugins::PluginRole;
 
 const MAX_MODULES: usize = 8192;
 const MAX_METADATA: u64 = 4 * 1024 * 1024;
@@ -107,6 +108,28 @@ fn metadata(path: &Path) -> Result<Option<Vec<PluginClass>>, String> {
     Ok(None)
 }
 
+// The SDK writes an array to moduleinfo.json and uses '|' in PClassInfo2.
+// A dual-purpose class (Fx|Instrument) has no single preferred placement.
+pub(super) fn vst3_role<'a>(categories: impl IntoIterator<Item = &'a str>) -> PluginRole {
+    let mut instrument = false;
+    let mut effect = false;
+    for category in categories {
+        for token in category.split('|') {
+            match token {
+                "Instrument" => instrument = true,
+                "Fx" => effect = true,
+                "" => return PluginRole::Unknown,
+                _ => (),
+            }
+        }
+    }
+    match (instrument, effect) {
+        (true, false) => PluginRole::Instrument,
+        (false, true) => PluginRole::Effect,
+        _ => PluginRole::Unknown,
+    }
+}
+
 fn parse(mut bytes: Vec<u8>) -> Result<Vec<PluginClass>, String> {
     // The SDK examples include trailing commas. Preserve escaped quotes and literal ",}".
     let mut quoted = false;
@@ -144,6 +167,13 @@ fn parse(mut bytes: Vec<u8>) -> Result<Vec<PluginClass>, String> {
             continue;
         }
         let class = PluginClass {
+            role: match &item["Sub Categories"] {
+                Value::Array(tags) => {
+                    vst3_role(tags.iter().map(|tag| tag.as_str().unwrap_or_default()))
+                }
+                Value::String(tags) => vst3_role([tags.as_str()]),
+                _ => PluginRole::Unknown,
+            },
             plugin_id: String::new(),
             cid: item["CID"]
                 .as_str()
@@ -275,4 +305,32 @@ pub(super) fn discover(roots: &[Root], cache: &Cache) -> PluginCatalog {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_info_uses_only_unambiguous_processor_categories() {
+        for (categories, expected) in [
+            (json!(["Instrument", "Synth"]), PluginRole::Instrument),
+            (json!(["Fx", "Generator"]), PluginRole::Effect),
+            (json!("Spatial|Fx"), PluginRole::Effect),
+            (json!("Fx|Instrument"), PluginRole::Unknown),
+            (json!(["Instrument", "Fx"]), PluginRole::Unknown),
+            (json!(["Synth", "CustomFx"]), PluginRole::Unknown),
+            (json!(["Instrument", 1]), PluginRole::Unknown),
+            (json!(null), PluginRole::Unknown),
+        ] {
+            let doc = json!({"Classes": [{
+                "Category": PROCESSOR,
+                "CID": "00112233445566778899AABBCCDDEEFF",
+                "Name": "Instrument Fx",
+                "Sub Categories": categories,
+            }]});
+            let classes = parse(serde_json::to_vec(&doc).unwrap()).unwrap();
+            assert_eq!(classes[0].role, expected, "{doc}");
+        }
+    }
 }

@@ -183,6 +183,7 @@ finish"
         error: None,
         duplicates: vec![],
         classes: vec![PluginClass {
+            role: Default::default(),
             plugin_id: String::new(),
             cid: CID.into(),
             name: "Fixture".into(),
