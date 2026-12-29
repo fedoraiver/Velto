@@ -111,7 +111,7 @@ fn label(out: &FullOutput, text: &str) -> Pos2 {
         .unwrap_or_else(|| panic!("Missing label {text}"))
 }
 
-fn close_highlight(out: &FullOutput, pos: Pos2) -> Option<Color32> {
+fn close_highlight(out: &FullOutput, pos: Pos2) -> Option<&epaint::RectShape> {
     out.shapes.iter().find_map(|s| match &s.shape {
         Shape::Rect(r)
             if s.clip_rect.contains(pos)
@@ -119,7 +119,7 @@ fn close_highlight(out: &FullOutput, pos: Pos2) -> Option<Color32> {
                 && r.fill.r() > r.fill.g().saturating_mul(2)
                 && r.fill.r() > r.fill.b().saturating_mul(2) =>
         {
-            Some(r.fill)
+            Some(r)
         }
         _ => None,
     })
@@ -133,7 +133,7 @@ fn settings_cover_the_pinned_close_button_and_close_independently() {
     r.settle();
     let panel = r.rect().right_top() + vec2(-22., 15.);
     let hover = r.frame(vec![Event::PointerMoved(panel)]);
-    let red = close_highlight(&hover, panel).unwrap();
+    let red = close_highlight(&hover, panel).unwrap().fill;
 
     r.studio.settings.open = true;
     let covered = r.settle();
@@ -145,7 +145,7 @@ fn settings_cover_the_pinned_close_button_and_close_independently() {
     assert!(close_highlight(&covered, panel).is_none());
     let close = settings.right_top() + vec2(-22., 16.);
     let hover = r.frame(vec![Event::PointerMoved(close)]);
-    assert_eq!(close_highlight(&hover, close), Some(red));
+    assert_eq!(close_highlight(&hover, close).unwrap().fill, red);
     r.button(close, true);
     assert!(r.studio.settings.open);
     r.button(close, false);
@@ -156,6 +156,21 @@ fn settings_cover_the_pinned_close_button_and_close_independently() {
 }
 
 #[test]
+fn releasing_just_outside_the_close_button_keeps_the_panel_open() {
+    let mut r = Rig::new();
+    let before = r.rect();
+    let close = before.right_top() + vec2(-22., 15.);
+    let hover = r.frame(vec![Event::PointerMoved(close)]);
+    let edge = close_highlight(&hover, close).unwrap().rect.left_center();
+    // Stay within egui's click tolerance so only the shared release guard cancels it.
+    r.button(edge + Vec2::X, true);
+    r.button(edge - Vec2::X, false);
+    r.settle();
+    assert_eq!(r.studio.desktop.workspace.windows.len(), 1);
+    assert_eq!(r.rect(), before);
+}
+
+#[test]
 fn dragging_off_close_keeps_a_narrow_panel_in_place_and_its_corner_resizable() {
     let mut r = Rig::new();
     r.studio.desktop.workspace.windows[0].size = minimum(Panel::Source);
@@ -163,10 +178,10 @@ fn dragging_off_close_keeps_a_narrow_panel_in_place_and_its_corner_resizable() {
     let before = r.rect();
     let close = before.right_top() + vec2(-22., 15.);
     let hover = r.frame(vec![Event::PointerMoved(close)]);
-    let red = close_highlight(&hover, close).unwrap();
+    let red = close_highlight(&hover, close).unwrap().fill;
     r.button(close, true);
     let pressed = r.frame(vec![]);
-    assert!(close_highlight(&pressed, close).unwrap().r() < red.r());
+    assert!(close_highlight(&pressed, close).unwrap().fill.r() < red.r());
     let away = before.center();
     let moved = r.frame(vec![Event::PointerMoved(away)]);
     assert!(close_highlight(&moved, close).is_none());

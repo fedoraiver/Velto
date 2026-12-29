@@ -48,18 +48,14 @@ pub(crate) fn show_window<R>(
             UiBuilder::new()
                 .layer_id(window.layer_id)
                 .accessibility_parent(window.id)
-                .max_rect(slot)
-                .layout(Layout::centered_and_justified(Direction::LeftToRight)),
+                .max_rect(slot),
         );
         ui.set_opacity(opacity);
         if !window.enabled() {
             ui.disable();
         }
-        // A press dragged off the button must not move the title bar beneath it.
-        if crate::widgets::close_button(&mut ui)
-            .interact(Sense::drag())
-            .clicked()
-        {
+        // The shared response captures drags and rejects releases outside the slot.
+        if crate::widgets::close_button_at(&mut ui, slot).clicked() {
             *open = false;
         }
     }
