@@ -43,6 +43,25 @@ impl Participants {
         self.connections.len()
     }
 
+    pub(super) fn reconcile(&mut self, project: &Project) {
+        if self.connections.is_empty() {
+            return;
+        }
+        let tracks: BTreeSet<_> = project.tracks.iter().map(|t| t.id.as_str()).collect();
+        for participant in self.connections.values_mut() {
+            let scoped = !participant.tracks.is_empty();
+            participant.tracks.retain(|id| tracks.contains(id.as_str()));
+            // Only an explicitly empty proposal scope may cover the whole project.
+            if participant.project_id.as_ref() != Some(&project.id)
+                || (scoped && participant.tracks.is_empty())
+            {
+                participant.role = Role::Read;
+                participant.tracks.clear();
+                participant.project_id = None;
+            }
+        }
+    }
+
     fn bind(&mut self, connection: u64, session_id: &str, actor: &str) -> Outcome<&Participant> {
         let actor = actor.trim();
         if actor.is_empty() || actor.chars().any(char::is_control) {
@@ -203,6 +222,26 @@ impl Participant {
         Ok(())
     }
 
+    fn check_inverse_scope<'a>(
+        &self,
+        doc: &Document,
+        actor_id: &str,
+        addresses: impl Iterator<Item = &'a String>,
+    ) -> Outcome<()> {
+        let project = self.project(doc)?;
+        if self.role != Role::Write || self.actor_id != actor_id {
+            return Err(denied());
+        }
+        for key in addresses {
+            let Some((track, Parameter::Gain | Parameter::Pan)) = Parameter::resolve(project, key)
+            else {
+                return Err(denied());
+            };
+            self.track(project, &track.id)?;
+        }
+        Ok(())
+    }
+
     // No admitted edit can move a clip, introduce a shared reference, change
     // routing or reorder tracks. Checking all targets on the base is therefore
     // conservative even when an earlier instance edit detaches a pattern.
@@ -319,23 +358,11 @@ impl Session {
         let Some(connection) = self.contexts.connection() else {
             return Ok(());
         };
-        let actor = self
-            .participants
+        self.participants
             .connections
             .get(&connection)
-            .ok_or_else(denied)?;
-        let project = actor.project(&self.doc)?;
-        if actor.role != Role::Write || actor.actor_id != self.actor_id {
-            return Err(denied());
-        }
-        for key in addresses {
-            let Some((track, Parameter::Gain | Parameter::Pan)) = Parameter::resolve(project, key)
-            else {
-                return Err(denied());
-            };
-            actor.track(project, &track.id)?;
-        }
-        Ok(())
+            .ok_or_else(denied)?
+            .check_inverse_scope(&self.doc, &self.actor_id, addresses)
     }
 
     pub(super) fn check_proposal_scope(&self, actor_id: &str, edits: &[Value]) -> Outcome<()> {

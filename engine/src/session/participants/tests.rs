@@ -114,6 +114,104 @@ fn grants_are_atomic_and_proposals_recheck_current_authority() {
 }
 
 #[test]
+fn recreating_a_track_does_not_restore_write_proposal_or_undo_access() {
+    let mut doc = document();
+    let mut clients = writer(&doc);
+    let agent = clients.connections.get_mut(&1).unwrap();
+    agent
+        .grant(&doc, "write", &["a".into(), "b".into()])
+        .unwrap();
+    let edits = [json!({"op":"set_track","track":"a","gain":-6})];
+    let addresses = [String::from("track:b:pan"), String::from("track:a:gain")];
+    agent.check_edits(&doc, &edits).unwrap();
+    agent
+        .check_inverse_scope(&doc, &agent.actor_id, addresses.iter())
+        .unwrap();
+
+    let project = doc.project.as_mut().unwrap();
+    let removed = project.tracks.remove(0);
+    clients.reconcile(project);
+    project.tracks.push(removed);
+    clients.reconcile(project);
+
+    let agent = &clients.connections[&1];
+    assert_eq!(agent.view(&doc)["tracks"], json!(["b"]));
+    assert!(agent.check_edits(&doc, &edits).is_err());
+    assert!(
+        agent
+            .check_inverse_scope(&doc, &agent.actor_id, addresses.iter())
+            .is_err()
+    );
+    agent
+        .check_inverse_scope(&doc, &agent.actor_id, addresses[..1].iter())
+        .unwrap();
+    let write =
+        |track: &str| command(json!({"op":"set_track","revision":1,"track":track,"gain":-4}));
+    assert!(clients.check(1, &doc, &write("a")).is_err());
+    clients.check(1, &doc, &write("b")).unwrap();
+}
+
+#[test]
+fn losing_the_last_track_downgrades_scoped_grants_and_preserves_bindings() {
+    let mut doc = document();
+    let mut clients = writer(&doc);
+    for (connection, tracks) in [(2, vec!["a".into()]), (3, vec![])] {
+        clients.bind(connection, "test", "Agent").unwrap();
+        clients
+            .connections
+            .get_mut(&connection)
+            .unwrap()
+            .grant(&doc, "propose", &tracks)
+            .unwrap();
+    }
+    let agent = clients.connections.get_mut(&1).unwrap();
+    agent.following = true;
+    let actor = agent.actor_id.clone();
+    let project = doc.project.as_mut().unwrap();
+    project.tracks.remove(0);
+    clients.reconcile(project);
+
+    let edits = [json!({"op":"set_track","track":"b","gain":-6})];
+    for connection in [1, 2] {
+        let agent = &clients.connections[&connection];
+        assert_eq!(agent.view(&doc)["role"], "read");
+        assert!(agent.tracks.is_empty());
+        assert!(agent.project_id.is_none());
+        assert!(agent.check_edits(&doc, &edits).is_err());
+        clients.check(connection, &doc, &Command::Get {}).unwrap();
+    }
+    assert_eq!(clients.connections[&1].actor_id, actor);
+    assert!(clients.connections[&1].following);
+    clients.connections[&3].check_edits(&doc, &edits).unwrap();
+}
+
+#[test]
+fn returning_to_a_project_does_not_restore_grants() {
+    let mut doc = document();
+    let mut clients = writer(&doc);
+    clients.bind(2, "test", "Agent").unwrap();
+    clients
+        .connections
+        .get_mut(&2)
+        .unwrap()
+        .grant(&doc, "propose", &[])
+        .unwrap();
+    let project = doc.project.as_mut().unwrap();
+    let original = std::mem::replace(&mut project.id, "replacement".into());
+    clients.reconcile(project);
+    project.id = original;
+    clients.reconcile(project);
+
+    let edits = [json!({"op":"set_track","track":"a","gain":-6})];
+    for agent in clients.connections.values() {
+        assert_eq!(agent.view(&doc)["role"], "read");
+        assert!(agent.tracks.is_empty());
+        assert!(agent.project_id.is_none());
+        assert!(agent.check_edits(&doc, &edits).is_err());
+    }
+}
+
+#[test]
 fn pattern_scope_includes_inactive_placements_but_instances_detach() {
     let mut doc = document();
     let mut clients = writer(&doc);
