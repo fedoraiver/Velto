@@ -42,9 +42,7 @@ impl Output {
         mut probe: impl FnMut() -> Result<Value, String>,
         identify: impl FnOnce() -> bool,
     ) -> Result<(), String> {
-        // Older engines also issue challenges but close the entire desktop
-        // pipe on an unknown frame. Negotiate before writing to that pipe.
-        if probe()?["result"]["desktop_midi"].as_bool() != Some(false) || !identify() {
+        if !identify() {
             return Ok(());
         }
         // The two channels arrive independently. Only retry the read-only
@@ -180,29 +178,21 @@ mod tests {
     };
 
     #[test]
-    fn desktop_midi_probes_before_writing_a_new_pipe_frame() {
-        for result in [
-            json!({}),
-            json!({"desktop_midi":"false"}),
-            json!({"desktop_midi":true}),
-        ] {
-            Output::identify(
-                || Ok(json!({"ok":true,"result":result})),
-                || panic!("unexpected desktop pipe frame"),
-            )
-            .unwrap();
-        }
-        let mut replies = [false, false, true].into_iter();
-        let mut frames = 0;
+    fn desktop_midi_checks_status_only_after_sending_the_challenge() {
+        Output::identify(|| panic!("no frame was sent"), || false).unwrap();
+        let sent = std::cell::Cell::new(false);
+        let mut replies = [false, true].into_iter();
         Output::identify(
-            || Ok(json!({"ok":true,"result":{"desktop_midi":replies.next().unwrap()}})),
             || {
-                frames += 1;
+                assert!(sent.get());
+                Ok(json!({"ok":true,"result":{"desktop_midi":replies.next().unwrap()}}))
+            },
+            || {
+                sent.set(true);
                 true
             },
         )
         .unwrap();
-        assert_eq!(frames, 1);
         assert_eq!(replies.len(), 0);
     }
 

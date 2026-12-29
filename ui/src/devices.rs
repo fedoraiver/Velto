@@ -23,25 +23,12 @@ pub fn disarm() -> Value {
 }
 
 pub fn error_text(zh: bool, error: &str) -> String {
-    // Older engines can return startup instructions after rejecting a request.
-    tr(
-        zh,
-        match error {
-            "MIDI port requires local approval at engine startup." => {
-                "MIDI port access is unavailable for this connection."
-            }
-            "Audio input requires --allow-audio-input at engine startup." => {
-                "Audio input is unavailable for this connection."
-            }
-            "Audio recording requires --allow-audio-recording at startup." => {
-                "Audio recording is unavailable for this connection."
-            }
-            "Audio input disconnected. Restore the device and arm again."
-            | "Audio output disconnected. Restore the device and retry."
-            | "MIDI port unavailable." => error,
-            _ => return error.to_owned(),
-        },
-    )
+    match error {
+        "Audio input disconnected. Restore the device and arm again."
+        | "Audio output disconnected. Restore the device and retry."
+        | "MIDI port unavailable." => tr(zh, error),
+        _ => error.to_owned(),
+    }
 }
 
 pub fn disarm_label(status: &Status, zh: bool) -> String {

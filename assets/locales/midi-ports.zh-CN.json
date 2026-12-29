@@ -2,7 +2,6 @@
   "MIDI ports": "MIDI 端口",
   "Selected track": "当前选中的轨道",
   "MIDI ports are unavailable for this connection.": "当前连接无法使用 MIDI 端口。",
-  "MIDI port access is unavailable for this connection.": "当前连接无权访问此 MIDI 端口。",
   "MIDI port unavailable.": "MIDI 端口不可用。",
   "Use virtual ports provided by the operating system or a driver. Velto cannot create them.": "请使用操作系统或驱动程序提供的虚拟端口。Velto 无法自行创建虚拟端口。",
   "Refresh to look for MIDI ports.": "点击刷新查找 MIDI 端口。",
