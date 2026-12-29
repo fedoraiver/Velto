@@ -102,7 +102,9 @@ impl View {
         // The zoom belongs to the wrapper, independently of desktop DPI.
         // Keep any focus request until the separate window is confirmed.
         self.mode = Mode::External;
-        true
+        // A placement failure needs the warning and its diagnostic tooltip
+        // even at a zoom level that already requested a separate window.
+        self.failure.is_none()
     }
 
     fn set_mode(&mut self, mode: Mode) {

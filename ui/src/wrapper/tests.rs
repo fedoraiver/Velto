@@ -236,6 +236,10 @@ fn wrapper_zoom_defers_focus_until_the_separate_window_is_ready() {
     assert!(!v.check_zoom(1.0));
     assert!(v.check_zoom(1.25));
     assert_eq!(v.mode, Mode::External);
+    v.failure = Some("Unable to restore editor".into());
+    assert!(!v.check_zoom(1.25));
+    assert_eq!(v.failure.as_deref(), Some("Unable to restore editor"));
+    v.failure = None;
     let detach = send(v, 1, None).unwrap();
     assert_eq!(detach["op"], "place_plugin_editor");
     assert!(detach["surface"].is_null());
