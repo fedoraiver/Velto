@@ -256,7 +256,34 @@ def check_migrations(folder, *, cleared):
         check_active(cli, mcp, legacy["id"], active_mouse, keys=[], buttons=buttons)
 
 
+def check_roll_undo(folder):
+    """Replay the two edit requests emitted by the FL Studio roll gesture tests."""
+    project, _ = fixture(folder)
+    project.write_bytes(PROJECT.replace(b'end\nfinish', b'    clip a 1:1 phrase\nend\n'
+                                        b'pattern phrase 1\n    note 1:1 60 0.5 96 id existing\nend\nfinish'))
+    initial = project.read_bytes()
+    with session(project) as (_, cli, mcp):
+        write(cli, "switch", id=FL, scope="both")
+        revision = cli("get")["revision"]
+        target = dict(track="keys", clip="a")
+        add = cli("edit_note", revision=revision, action="add", start=2, midi=60,
+                  length=0.5, velocity=100, **target)
+        added = project.read_bytes()
+        assert added != initial
+        original, hit = cli("get")["document"]["project"]["tracks"][0]["clips"][0]["notes"]
+        assert original["start"] == 0 and hit["start"] == 2
+        remove = mcp("edit_note", revision=add["revision"], action="delete", note_id=hit["id"], **target)
+        remaining = cli("get")["document"]["project"]["tracks"][0]["clips"][0]["notes"]
+        assert remaining == [original], remaining
+        undo = cli("undo", revision=remove["revision"])
+        assert project.read_bytes() == added
+        mcp("undo", revision=undo["revision"])
+        assert project.read_bytes() == initial
+        assert not cli("get")["status"]["can_undo"]
+
+
 def main(root):
+    check_roll_undo(root / "roll")
     project, settings = fixture(root / "presets")
     actions = private_manifest(project.parent)
     with checked_session(project, settings, actions=actions, seed_history=True) as (cli, mcp):

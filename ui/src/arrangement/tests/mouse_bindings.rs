@@ -201,3 +201,44 @@ fn arrangement_secondary_clicks_are_independent_of_roll_bindings() {
     );
     assert!(!h.menu_open);
 }
+
+#[test]
+fn shipped_preset_gestures_reach_the_roll_after_settings_reload() {
+    use Modifiers as M;
+    use Tool::{Draw, Select};
+    for detached in [false, true] {
+        for (preset, tool, mods, button, double, action) in [
+            ("fl_studio", Select, M::NONE, Primary, false, "add"),
+            ("fl_studio", Select, M::NONE, Secondary, false, "delete"),
+            ("cubase", Select, M::ALT, Primary, false, "add"),
+            ("live", Draw, M::NONE, Primary, false, "delete"),
+            ("reaper", Select, M::NONE, Primary, true, "delete"),
+            ("studio_one", Select, M::NONE, Primary, true, "delete"),
+            ("pro_tools", Draw, M::ALT, Primary, false, "delete"),
+            ("logic_pro", Select, M::CTRL, Primary, false, "add"),
+            ("bitwig", Select, M::NONE, Primary, true, "add"),
+        ] {
+            let mut h = Harness::in_window(true, detached);
+            h.desktop.mouse_bindings = h.desktop.keymaps.switch_mouse(preset).unwrap();
+            h.desktop = crate::Desktop::load(json!(h.desktop)).unwrap();
+            assert!(!h.canvas.gestures.right_erase);
+            h.canvas.tool = tool;
+            let p = h.point(if action == "delete" { 1.2 } else { 2.1 }, h.middle_c());
+            if double {
+                let first = h.click(p, button, mods);
+                assert!(first.is_none_or(|v| v["op"] == "seek"), "{preset}");
+            }
+            let edit = h
+                .click(p, button, mods)
+                .unwrap_or_else(|| panic!("Missing {action} for {preset}, detached={detached}"));
+            assert_eq!(edit["op"], "edit_note", "{preset}");
+            assert_eq!(edit["action"], action, "{preset}");
+            if action == "delete" {
+                assert_eq!(edit["note_id"], "note-1", "{preset}");
+            } else {
+                assert_eq!(edit["midi"], 60, "{preset}");
+            }
+            assert!(!h.menu_open && h.frame(vec![]).is_none(), "{preset}");
+        }
+    }
+}
