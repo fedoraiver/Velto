@@ -1,4 +1,5 @@
 mod automation;
+mod mixer_effects;
 mod routing;
 
 use crate::{
@@ -92,6 +93,7 @@ pub fn mixer(
     let audible = p.audibility();
     let mut out = None;
     let height = ui.available_height();
+    let effects_height = mixer_effects::height(ui, p);
     ScrollArea::both().auto_shrink([false; 2]).show(ui, |ui| {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = t.canvas.strip_gap.unwrap_or(t.padding);
@@ -190,6 +192,20 @@ pub fn mixer(
                                             ui.spacing().interact_size.y + 36. + t.padding * 2.,
                                         );
                                     }
+                                    if let Some(track) = track {
+                                        if let Some(command) = mixer_effects::strip(
+                                            ui,
+                                            doc,
+                                            p,
+                                            track,
+                                            zh,
+                                            effects_height,
+                                        ) {
+                                            out = Some(command);
+                                        }
+                                    } else {
+                                        ui.allocate_space(vec2(width, effects_height));
+                                    }
                                     let (gain, label) = if let Some(track) = track {
                                         (
                                             Number::Track(
@@ -202,6 +218,8 @@ pub fn mixer(
                                         (Number::MasterGain, tr(zh, "Master gain (dB)"))
                                     };
                                     let h = (height
+                                        - effects_height
+                                        - ui.spacing().item_spacing.y
                                         - 72.
                                         - 3. * ui.spacing().interact_size.y
                                         - 6. * t.padding)
