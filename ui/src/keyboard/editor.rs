@@ -90,6 +90,7 @@ impl Config {
 #[derive(Default)]
 pub struct Editor {
     presets: presets::Panel,
+    mouse_draft: Option<Keymap>,
     pub destinations: Vec<(String, String)>,
     config: Option<Config>,
     selected: Option<usize>,
@@ -122,19 +123,65 @@ impl Editor {
         self.search.clear();
     }
 
+    pub fn draw_presets(
+        &mut self,
+        ui: &mut Ui,
+        d: &mut Desktop,
+        zh: bool,
+        extensions: &mut Extensions,
+        mouse_page: bool,
+    ) {
+        if let Some(scope) = self.presets.draw(ui, d, extensions, zh, mouse_page) {
+            if scope != presets::Scope::Mouse {
+                self.select(None);
+                self.json = None;
+                self.pressed.clear();
+                self.config = None;
+            }
+            if scope != presets::Scope::Keyboard {
+                self.mouse_draft = None;
+            }
+            extensions.keyboard.reload();
+            extensions.clear_pending();
+        }
+    }
+
+    pub fn draw_mouse(
+        &mut self,
+        ui: &mut Ui,
+        d: &mut Desktop,
+        zh: bool,
+        extensions: &mut Extensions,
+    ) {
+        // A gesture or condition can be incomplete while typing. Only publish
+        // rows that can also be saved in the active preset.
+        let mut rows = self
+            .mouse_draft
+            .take()
+            .unwrap_or_else(|| d.mouse_bindings.clone());
+        crate::mouse::editor(ui, &mut rows, extensions, zh);
+        if rows == d.mouse_bindings {
+            return;
+        }
+        let mut maps = d.keymaps.clone();
+        if let Err(error) = maps.capture_mouse(&rows) {
+            ui.colored_label(d.theme.warning, error);
+            if !ui.button(tr(zh, "Discard mouse edits")).clicked() {
+                self.mouse_draft = Some(rows);
+            }
+            return;
+        }
+        d.mouse_bindings = rows;
+        d.keymaps = maps;
+        extensions.keyboard.reload();
+        extensions.clear_pending();
+    }
+
     pub fn draw(&mut self, ui: &mut Ui, d: &mut Desktop, zh: bool, extensions: &mut Extensions) {
         let mut config = self.config.take().unwrap_or_else(|| Config::read(d));
         let t = |s: &str| tr(zh, s);
         let mut commands = extensions.commands(zh);
         commands.extend(COMMANDS.iter().map(|c| (c.to_string(), c.to_string())));
-        if self.presets.draw(ui, d, &commands, zh) {
-            self.select(None);
-            self.json = None;
-            self.pressed.clear();
-            config = Config::read(d);
-            extensions.keyboard.reload();
-            extensions.clear_pending();
-        }
         ui.horizontal_wrapped(|ui| {
             ComboBox::from_id_salt("layer")
                 .width(130.)
@@ -271,6 +318,9 @@ impl Editor {
             }
         });
         if let Some(buffer) = &mut self.json {
+            ui.label(t(
+                "Importing bindings does not run scripts or grant permissions.",
+            ));
             ScrollArea::vertical()
                 .id_salt("source")
                 .max_height(165.)

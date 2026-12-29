@@ -72,9 +72,17 @@ impl Desktop {
         if value.is_null() {
             return Ok(Self::default());
         }
-        let drawing_disabled = value.get("mouse_bindings").is_none()
-            && value["gestures"]["double_click_draw"] == false;
+        let missing_keys = value.get("keys").is_none();
+        let missing_mouse = value.get("mouse_bindings").is_none();
+        let drawing_disabled = missing_mouse && value["gestures"]["double_click_draw"] == false;
         let mut result: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        result.keymaps.validate()?;
+        if missing_keys {
+            result.keys = result.keymaps.current()?;
+        }
+        if missing_mouse {
+            result.mouse_bindings = result.keymaps.current_mouse()?;
+        }
         if drawing_disabled {
             use velto_protocol::mouse::{Target, local};
             result.mouse_bindings.retain(|b| {
@@ -88,8 +96,8 @@ impl Desktop {
         keyboard::validate(&result.keys, &result.layers)?;
         velto_protocol::midi_learn::validate(&result.midi_bindings)?;
         keyboard::identify(&mut result.keys)?;
-        result.keymaps.validate()?;
         result.keymaps.capture(&result.keys)?;
+        result.keymaps.capture_mouse(&result.mouse_bindings)?;
         for layer in &mut result.layers {
             keyboard::identify(&mut layer.bindings)?;
         }
@@ -114,6 +122,23 @@ impl Desktop {
         Ok(result)
     }
 }
+
+// Keep the old page IDs for navigation and scroll positions. Both input
+// destinations now select the same top-level page.
+const KEYBOARD: usize = 2;
+const MOUSE: usize = 4;
+const MIDI_PORTS: usize = 6;
+const PAGES: &[(usize, &str)] = &[
+    (0, "General"),
+    (1, "Appearance"),
+    (KEYBOARD, "Input"),
+    (3, "Toolbar"),
+    (5, "Extensions"),
+    (MIDI_PORTS, "MIDI ports"),
+    (7, "Plug-ins"),
+    (8, "Audio devices"),
+];
+
 #[derive(Default)]
 pub struct Preferences {
     pub plugins: crate::plugins::Manager,
@@ -160,7 +185,124 @@ fn time_snap_settings_migrate_grid_off_and_preserve_empty_bindings() {
     desktop.gestures.shift_bypass_snap = false;
     assert!(!desktop.gestures.bypass_snap(Modifiers::SHIFT));
 }
+#[cfg(test)]
+pub(crate) fn click_input(ctx: &Context, label: &str, mut draw: impl FnMut(&mut Ui)) {
+    let mut frame = |events| {
+        let mut output = ctx.run_ui(
+            RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(820., 1150.))),
+                ..Default::default()
+            },
+            |ui| draw(ui),
+        );
+        output.textures_delta.clear();
+        output.shapes
+    };
+    frame(vec![]);
+    let pos = frame(vec![])
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(text) if text.galley.text() == label => {
+                Some(text.pos + text.galley.rect.center().to_vec2())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("Missing input control '{label}'"));
+    for pressed in [true, false] {
+        frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn input_page_keeps_both_legacy_destinations_and_midi_learn_navigation() {
+    assert_eq!(
+        PAGES.iter().filter(|(_, label)| *label == "Input").count(),
+        1
+    );
+    assert!(!PAGES.iter().any(|(page, _)| *page == MOUSE));
+    let ctx = Context::default();
+    let mut settings = Preferences {
+        page: 2,
+        ..Default::default()
+    };
+    let mut d = Desktop::default();
+    let original = d.clone();
+    let mut extensions = Extensions::default();
+    let mut click = |settings: &mut Preferences, d: &mut Desktop, label: &str| {
+        click_input(&ctx, label, |ui| {
+            settings.input(ui, d, &mut extensions, None)
+        });
+    };
+    click(&mut settings, &mut d, "Mouse");
+    assert_eq!(settings.page, 4);
+    click(&mut settings, &mut d, "Reverse wheel zoom");
+    assert_ne!(d.gestures.reverse_zoom, original.gestures.reverse_zoom);
+    click(&mut settings, &mut d, "Clear mouse bindings");
+    assert!(d.mouse_bindings.is_empty());
+    assert!(d.keymaps.current_mouse().unwrap().is_empty());
+    click(&mut settings, &mut d, "Keyboard & Layers");
+    assert_eq!(settings.page, 2);
+    assert_eq!(d.keys, original.keys);
+    assert_eq!(d.layers, original.layers);
+    assert!(Desktop::load(json!(d)).unwrap().mouse_bindings.is_empty());
+    click(&mut settings, &mut d, "MIDI Learn");
+    assert_eq!(settings.page, 6);
+}
+
 impl Preferences {
+    fn input(
+        &mut self,
+        ui: &mut Ui,
+        d: &mut Desktop,
+        extensions: &mut Extensions,
+        project: Option<&velto_protocol::Project>,
+    ) {
+        let zh = self.zh;
+        let t = |s: &str| tr(zh, s);
+        self.keyboard
+            .draw_presets(ui, d, zh, extensions, self.page == MOUSE);
+        ui.horizontal_wrapped(|ui| {
+            for (page, label) in [(KEYBOARD, "Keyboard & Layers"), (MOUSE, "Mouse")] {
+                if ui
+                    .selectable_value(&mut self.page, page, t(label))
+                    .changed()
+                {
+                    self.keyboard.cancel();
+                }
+            }
+            if ui.button(t("MIDI Learn")).clicked() {
+                self.keyboard.cancel();
+                self.page = MIDI_PORTS;
+            }
+        });
+        ui.separator();
+        match self.page {
+            KEYBOARD => {
+                self.keyboard.destinations = self.ports.choices(project, zh);
+                self.keyboard.draw(ui, d, zh, extensions);
+            }
+            MOUSE => {
+                ui.checkbox(&mut d.gestures.reverse_zoom, t("Reverse wheel zoom"));
+                ui.checkbox(&mut d.gestures.audition_edits, t("Audition note edits"));
+                ui.checkbox(&mut d.gestures.right_erase, t("Right-click erases"));
+                ui.checkbox(&mut d.gestures.shift_bypass_snap, t("Shift bypasses snap"));
+                ui.add(Slider::new(&mut d.sensitivity, 0.1..=4.).text(t("Drag sensitivity")));
+                self.keyboard.draw_mouse(ui, d, zh, extensions);
+            }
+            _ => {}
+        }
+    }
+
     pub fn load_backups(&mut self, policy: BackupSettings) {
         if self.backups != policy {
             self.backups = policy;
@@ -272,9 +414,10 @@ impl Preferences {
             ScrollArea::vertical().id_salt(self.page).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    for (i, name) in ["General", "Appearance", "Keyboard & Layers", "Toolbar", "Mouse", "Extensions", "MIDI ports", "Plug-ins", "Audio devices"].iter().enumerate() {
+                    for &(i, name) in PAGES {
+                        let selected = self.page == i || (self.page == MOUSE && i == KEYBOARD);
                         if ui.add(crate::widgets::Control::new(&d.theme, &t(name))
-                            .id(ui.id().with(("settings-page",i))).selected(self.page == i).quiet()).clicked() {
+                            .id(ui.id().with(("settings-page",i))).selected(selected).quiet()).clicked() && !selected {
                             self.page = i;
                             self.keyboard.cancel();
                             self.learn.cancel();
@@ -308,13 +451,9 @@ impl Preferences {
                         ui.collapsing(t("Piano roll scale"), |ui| d.piano_scale.editor(ui,zh));
                         self.appearance.draw(ui,&mut d.theme,&d.panels,zh);
                     }
-                    2=>{
-                        if ui.button(t("MIDI Learn")).clicked() {self.keyboard.cancel();self.page=6;}
-                        self.keyboard.destinations = self.ports.choices(project, zh);
-                        self.keyboard.draw(ui,d,zh,extensions);
-                    }
+                    KEYBOARD | MOUSE => self.input(ui, d, extensions, project),
                     5=>request=extensions.settings(ui,d,zh),
-                    6=>{
+                    MIDI_PORTS=>{
                         self.learn.draw(ui,d,extensions,project,&self.ports,zh);
                         ui.separator();
                         request=self.ports.draw(ui,project,zh);
@@ -336,14 +475,7 @@ impl Preferences {
                             for &(a,name,_) in actions::CATALOG{if !d.toolbar.contains(&a)&&ui.button(format!("+ {}",t(name))).clicked(){d.toolbar.push(a);}}
                         });
                     }
-                    _=>{
-                        ui.checkbox(&mut d.gestures.reverse_zoom,t("Reverse wheel zoom"));
-                        ui.checkbox(&mut d.gestures.audition_edits,t("Audition note edits"));
-                        ui.checkbox(&mut d.gestures.right_erase,t("Right-click erases"));
-                        ui.checkbox(&mut d.gestures.shift_bypass_snap,t("Shift bypasses snap"));
-                        ui.add(Slider::new(&mut d.sensitivity,0.1..=4.).text(t("Drag sensitivity")));
-                        crate::mouse::editor(ui, &mut d.mouse_bindings, extensions, zh);
-                    }
+                    _ => self.page = 0,
                 }
             });
         });
