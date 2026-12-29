@@ -1,6 +1,7 @@
 //! Launch only the current binary, then attest its endpoint before management.
 use super::{
-    Action, Backend, Directory, Endpoint, Error, Registration, Result, TOKEN, engine_command,
+    Action, Backend, Directory, Endpoint, Error, OpenMode, Registration, Result, TOKEN,
+    engine_command,
     peer::{self, Identity},
     read_line,
     registry::Registry,
@@ -21,6 +22,16 @@ use tungstenite::Message;
 pub(super) struct Engines<'a> {
     me: &'a Identity,
     registry: Registry,
+}
+
+impl OpenMode {
+    fn launch_flags(self) -> &'static [&'static str] {
+        match self {
+            Self::Open => &[],
+            Self::Create => &["--create"],
+            Self::ClaimOwner => &["--create", "--claim-owner"],
+        }
+    }
 }
 
 impl<'a> Directory<Engines<'a>> {
@@ -141,7 +152,7 @@ impl Backend for Engines<'_> {
         &self,
         project: &Path,
         settings: Option<&Path>,
-        create: bool,
+        mode: OpenMode,
         media_dirs: &[PathBuf],
     ) -> Result<Registration> {
         let id = format!("s_{:032x}", rand::random::<u128>());
@@ -154,11 +165,9 @@ impl Backend for Engines<'_> {
         command
             .arg(project)
             .args(["--managed", &id, "--port", "0"])
+            .args(mode.launch_flags())
             .env(TOKEN, &token)
             .stdout(Stdio::piped());
-        if create {
-            command.arg("--create");
-        }
         if let Some(path) = settings {
             command.arg("--settings").arg(path);
         }
@@ -178,7 +187,12 @@ impl Backend for Engines<'_> {
             let line = startup_line(rx, Duration::from_secs(30))?;
             let endpoint = ready(
                 line,
-                |actual| self.same_project(project, actual),
+                |actual| {
+                    // A new target already has a canonical parent. A redirect
+                    // during startup must not authorize a different path.
+                    (mode != OpenMode::ClaimOwner || project == actual)
+                        && self.same_project(project, actual)
+                },
                 &id,
                 child.id(),
             )?;
@@ -215,6 +229,7 @@ impl Backend for Engines<'_> {
             "token":entry.token,
             "action":match action {
                 Action::Status => "status",
+                Action::ClaimOwner => "claim_owner",
                 Action::ValidatePackage => "validate_package",
                 Action::Show => "show",
                 Action::Close => "close",
@@ -236,6 +251,16 @@ impl Backend for Engines<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_owner_creation_enables_the_startup_claim() {
+        assert!(OpenMode::Open.launch_flags().is_empty());
+        assert_eq!(OpenMode::Create.launch_flags(), ["--create"]);
+        assert_eq!(
+            OpenMode::ClaimOwner.launch_flags(),
+            ["--create", "--claim-owner"]
+        );
+    }
 
     #[test]
     fn timeout_cancels_pending_startup_before_a_late_reply() {

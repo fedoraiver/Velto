@@ -1,11 +1,13 @@
 //! No processes, sockets, registry writes or project I/O.
 use super::*;
+use OpenMode::{ClaimOwner, Create, Open};
 use std::cell::{Cell, RefCell};
 
 #[derive(Default)]
 struct Mock {
-    launches: Cell<u32>,
-    creates: Cell<u32>,
+    launches: RefCell<Vec<OpenMode>>,
+    create_collision: Cell<bool>,
+    claim: RefCell<Option<Result<Value>>>,
     calls: RefCell<Vec<Action>>,
     saved: RefCell<Vec<u8>>,
     exited: Cell<Option<u32>>,
@@ -36,13 +38,13 @@ impl Backend for Mock {
         &self,
         project: &Path,
         settings: Option<&Path>,
-        create: bool,
+        mode: OpenMode,
         media_dirs: &[PathBuf],
     ) -> Result<Registration> {
-        let pid = self.launches.get() + 1;
-        self.launches.set(pid);
-        if create {
-            self.creates.set(self.creates.get() + 1);
+        self.launches.borrow_mut().push(mode);
+        let pid = self.launches.borrow().len() as u32;
+        if mode != Open && self.create_collision.get() {
+            return Err(Error::new("open_failed", "The destination already exists."));
         }
         Ok(Registration {
             endpoint: Endpoint {
@@ -55,12 +57,19 @@ impl Backend for Mock {
             created: 123,
             settings: settings.map(Path::to_owned),
             media_dirs: media_dirs.to_vec(),
-            token: "private_credential".into(),
+            token: "b".repeat(64),
         })
     }
 
     fn control(&self, entry: &Registration, action: Action) -> Result<Value> {
         self.calls.borrow_mut().push(action);
+        if action == Action::ClaimOwner {
+            return self
+                .claim
+                .borrow_mut()
+                .take()
+                .expect("Unexpected owner claim");
+        }
         if action == Action::Close && self.raced.get() {
             return Err(Error::new("busy", "A client just joined."));
         }
@@ -70,6 +79,7 @@ impl Backend for Mock {
         row["active"] = json!(self.busy.get());
         row["participants"] = json!(u64::from(self.busy.get()));
         row["token"] = json!(entry.token);
+        row["credential"] = json!("private_status_field");
         if self.stale.get() {
             row["session_id"] = json!("s_replaced");
         }
@@ -89,16 +99,20 @@ fn score() -> PathBuf {
     r"C:\Music\Score.velto".into()
 }
 
+fn claim_score(manager: &mut Directory<Mock>) -> Result<Value> {
+    manager.open(score(), false, ClaimOwner, None, vec![])
+}
+
 #[test]
 fn serial_open_reuses_one_engine_and_never_publishes_secrets() {
     let mut manager = directory();
-    let first = manager.open(score(), false, true, None, vec![]).unwrap();
-    let again = manager.open(score(), true, true, None, vec![]).unwrap();
+    let first = manager.open(score(), false, Create, None, vec![]).unwrap();
+    let again = manager.open(score(), true, Create, None, vec![]).unwrap();
     let other = manager
         .open(
             r"C:\Music\Other.veltopack".into(),
             false,
-            false,
+            Open,
             None,
             vec![],
         )
@@ -108,13 +122,150 @@ fn serial_open_reuses_one_engine_and_never_publishes_secrets() {
     assert_eq!(again["reused"], true);
     assert_eq!(again["desktop"], true);
     assert_ne!(first["port"], other["port"]);
-    assert_eq!(manager.backend.launches.get(), 2);
-    assert_eq!(manager.backend.creates.get(), 1);
+    assert_eq!(*manager.backend.launches.borrow(), [Create, Open]);
     let list = manager.handle(Request::ListSessions {}).unwrap();
     assert_eq!(list["sessions"].as_array().unwrap().len(), 2);
     for value in [first, again, other, list] {
-        assert!(!value.to_string().contains("private_credential"));
+        assert!(!value.to_string().contains(&"b".repeat(64)));
         assert!(!value.to_string().contains("token"));
+        assert!(!value.to_string().contains("credential"));
+    }
+}
+
+#[test]
+fn claim_owner_requires_explicit_headless_creation() {
+    let mut manager = directory();
+    let request = json!({
+        "op":"open_session","project":score(),"desktop":false,"create":true,"claim_owner":true
+    });
+    let parsed: Request = serde_json::from_value(request.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap()["claim_owner"], true);
+    assert_eq!(OpenMode::from_flags(false, true, true).unwrap(), ClaimOwner);
+    let mut ordinary = request.clone();
+    ordinary.as_object_mut().unwrap().remove("claim_owner");
+    let parsed: Request = serde_json::from_value(ordinary).unwrap();
+    assert!(matches!(
+        parsed,
+        Request::OpenSession {
+            claim_owner: false,
+            ..
+        }
+    ));
+    for (field, value) in [
+        ("create", json!(false)),
+        ("desktop", json!(true)),
+        ("project", json!(r"C:\Music\Score.veltopack")),
+        ("project", json!(r"C:\Music\Other:Score.velto")),
+    ] {
+        let mut invalid = request.clone();
+        invalid[field] = value;
+        let parsed = serde_json::from_value(invalid).unwrap();
+        assert_eq!(manager.handle(parsed).unwrap_err().code, "bad_request");
+    }
+    let mut missing_create = request;
+    missing_create.as_object_mut().unwrap().remove("create");
+    let parsed = serde_json::from_value(missing_create).unwrap();
+    assert_eq!(manager.handle(parsed).unwrap_err().code, "bad_request");
+    assert!(manager.backend.launches.borrow().is_empty());
+    assert!(manager.backend.calls.borrow().is_empty());
+}
+
+#[test]
+fn only_the_creator_reply_receives_the_owner_credential() {
+    let mut manager = directory();
+    let credential = "09abcdef".repeat(8);
+    manager.backend.claim.replace(Some(Ok(json!({
+        "credential":credential, "token":"private", "extra":true, "reused":true
+    }))));
+    let created = claim_score(&mut manager).unwrap();
+    assert_eq!(created["credential"], credential);
+    assert_eq!(created["reused"], false);
+    assert_eq!(created["desktop"], false);
+    assert!(created.get("token").is_none() && created.get("extra").is_none());
+    assert_eq!(*manager.backend.launches.borrow(), [ClaimOwner]);
+    assert_eq!(
+        *manager.backend.calls.borrow(),
+        [Action::Status, Action::ClaimOwner]
+    );
+
+    let saved: Value = serde_json::from_slice(&manager.backend.saved.borrow()).unwrap();
+    let list = manager.handle(Request::ListSessions {}).unwrap();
+    let reused = manager.open(score(), false, Create, None, vec![]).unwrap();
+    assert_eq!(reused["reused"], true);
+    let shown = manager
+        .handle(Request::ShowSession {
+            session_id: "s_1".into(),
+        })
+        .unwrap();
+    for value in [saved, list, reused, shown] {
+        let text = value.to_string();
+        assert!(!text.contains("credential") && !text.contains(&credential));
+    }
+    for target in [
+        score(),
+        r"C:\Music\Hardlink.velto".into(),
+        r"C:\Music\SCORE.velto".into(),
+    ] {
+        assert_eq!(
+            manager
+                .open(target, false, ClaimOwner, None, vec![])
+                .unwrap_err()
+                .code,
+            "already_exists"
+        );
+    }
+    assert_eq!(*manager.backend.launches.borrow(), [ClaimOwner]);
+}
+
+#[test]
+fn owner_claim_requires_exclusive_creation_registration_and_verified_status() {
+    let mut manager = directory();
+    manager.backend.create_collision.set(true);
+    assert_eq!(claim_score(&mut manager).unwrap_err().code, "open_failed");
+    assert!(manager.entries.is_empty());
+    assert!(manager.backend.saved.borrow().is_empty());
+    assert!(manager.backend.calls.borrow().is_empty());
+
+    let mut manager = directory();
+    manager.backend.fail_save.set(true);
+    assert_eq!(claim_score(&mut manager).unwrap_err().code, "manager_io");
+    assert!(manager.backend.calls.borrow().is_empty());
+    manager.backend.fail_save.set(false);
+    manager.handle(Request::ListSessions {}).unwrap();
+    assert_eq!(*manager.backend.calls.borrow(), [Action::Status]);
+
+    let mut manager = directory();
+    manager.backend.stale.set(true);
+    assert_eq!(claim_score(&mut manager).unwrap_err().code, "stale_session");
+    assert_eq!(*manager.backend.calls.borrow(), [Action::Status]);
+}
+
+#[test]
+fn invalid_or_lost_owner_replies_are_private_and_never_retried() {
+    for claim in [
+        Ok(json!({})),
+        Ok(json!({"credential":5})),
+        Ok(json!({"credential":"a".repeat(63)})),
+        Ok(json!({"credential":"A".repeat(64)})),
+        Ok(json!({"credential":"g".repeat(64)})),
+        Ok(json!({"credential":"b".repeat(64)})), // The control token.
+        Err(Error::new("private_code", "private_message")),
+    ] {
+        let mut manager = directory();
+        manager.backend.claim.replace(Some(claim));
+        let error = claim_score(&mut manager).unwrap_err();
+        assert_eq!(error.code, "claim_failed");
+        assert!(!error.message.contains("private"));
+        assert_eq!(
+            claim_score(&mut manager).unwrap_err().code,
+            "already_exists"
+        );
+        let again = manager.open(score(), false, Open, None, vec![]).unwrap();
+        assert!(again.get("credential").is_none());
+        assert_eq!(
+            *manager.backend.calls.borrow(),
+            [Action::Status, Action::ClaimOwner, Action::Status]
+        );
     }
 }
 
@@ -124,10 +275,10 @@ fn hard_links_reuse_only_with_identical_media_approvals() {
     let alias = PathBuf::from(r"C:\Music\Hardlink.velto");
     let roots = vec![PathBuf::from(r"D:\Recordings")];
     let first = manager
-        .open(score(), false, false, None, roots.clone())
+        .open(score(), false, Open, None, roots.clone())
         .unwrap();
     let reused = manager
-        .open(alias.clone(), false, false, None, roots)
+        .open(alias.clone(), false, Open, None, roots)
         .unwrap();
     assert_eq!(first["reused"], false);
     let mut expected = first;
@@ -136,13 +287,13 @@ fn hard_links_reuse_only_with_identical_media_approvals() {
     for changed in [vec![], vec![PathBuf::from(r"D:\Other")]] {
         assert_eq!(
             manager
-                .open(alias.clone(), true, false, None, changed)
+                .open(alias.clone(), true, Open, None, changed)
                 .unwrap_err()
                 .code,
             "permissions_mismatch"
         );
     }
-    assert_eq!(manager.backend.launches.get(), 1);
+    assert_eq!(*manager.backend.launches.borrow(), [Open]);
     assert!(!manager.backend.calls.borrow().contains(&Action::Show));
     assert!(media_roots(vec!["relative".into()]).is_err());
 }
@@ -152,20 +303,20 @@ fn restart_recovers_only_confirmed_engines_and_rechecks_settings() {
     let mut original = directory();
     let path = PathBuf::from(r"C:\Music\isolated.json");
     original
-        .open(score(), false, false, Some(path.clone()), vec![])
+        .open(score(), false, Open, Some(path.clone()), vec![])
         .unwrap();
     let mut manager = directory();
     manager.entries = serde_json::from_slice(&original.backend.saved.borrow()).unwrap();
     assert_eq!(
         manager
-            .open(score(), false, false, Some(path), vec![])
+            .open(score(), false, Open, Some(path), vec![])
             .unwrap()["pid"],
         1
     );
-    assert_eq!(manager.backend.launches.get(), 0);
+    assert!(manager.backend.launches.borrow().is_empty());
     assert_eq!(
         manager
-            .open(score(), false, false, Some(r"C:\Other.json".into()), vec![])
+            .open(score(), false, Open, Some(r"C:\Other.json".into()), vec![])
             .unwrap_err()
             .code,
         "settings_mismatch"
@@ -190,10 +341,10 @@ fn restart_recovers_only_confirmed_engines_and_rechecks_settings() {
 #[test]
 fn mismatched_identity_never_triggers_show_close_or_replacement() {
     let mut manager = directory();
-    manager.open(score(), false, false, None, vec![]).unwrap();
+    manager.open(score(), false, Open, None, vec![]).unwrap();
     manager.backend.calls.borrow_mut().clear();
     manager.backend.stale.set(true);
-    assert!(manager.open(score(), true, false, None, vec![]).is_err());
+    assert!(manager.open(score(), true, Open, None, vec![]).is_err());
     assert!(
         manager
             .handle(Request::CloseSession {
@@ -205,13 +356,13 @@ fn mismatched_identity_never_triggers_show_close_or_replacement() {
         manager.handle(Request::ListSessions {}).unwrap()["sessions"],
         json!([])
     );
-    assert_eq!(manager.backend.launches.get(), 1);
+    assert_eq!(*manager.backend.launches.borrow(), [Open]);
     assert_eq!(*manager.backend.calls.borrow(), [Action::Status; 3]);
     manager.entries[0].endpoint.build["built_at"] = json!("different");
     manager.backend.stale.set(false);
     assert_eq!(
         manager
-            .open(score(), true, false, None, vec![])
+            .open(score(), true, Open, None, vec![])
             .unwrap_err()
             .code,
         "build_mismatch"
@@ -222,7 +373,7 @@ fn mismatched_identity_never_triggers_show_close_or_replacement() {
 #[test]
 fn close_requires_idle_and_a_fresh_engine_decision() {
     let mut manager = directory();
-    manager.open(score(), false, false, None, vec![]).unwrap();
+    manager.open(score(), false, Open, None, vec![]).unwrap();
     let close = || Request::CloseSession {
         session_id: "s_1".into(),
     };
@@ -241,7 +392,7 @@ fn close_requires_idle_and_a_fresh_engine_decision() {
 fn a_failed_registration_cannot_escape_through_the_next_request() {
     let mut manager = directory();
     manager.backend.fail_save.set(true);
-    assert!(manager.open(score(), true, false, None, vec![]).is_err());
+    assert!(manager.open(score(), true, Open, None, vec![]).is_err());
     assert!(manager.handle(Request::ListSessions {}).is_err());
     assert!(manager.backend.calls.borrow().is_empty());
     manager.backend.fail_save.set(false);
@@ -249,7 +400,7 @@ fn a_failed_registration_cannot_escape_through_the_next_request() {
         manager.handle(Request::ListSessions {}).unwrap()["sessions"][0]["pid"],
         1
     );
-    assert_eq!(manager.backend.launches.get(), 1);
+    assert_eq!(*manager.backend.launches.borrow(), [Open]);
 }
 
 #[test]
@@ -257,6 +408,10 @@ fn public_requests_cannot_supply_launch_permissions_endpoints_or_force() {
     for request in [
         json!({"op":"open_session","project":score(),"desktop":false,"port":1234}),
         json!({"op":"open_session","project":score(),"desktop":true,"actions":"unsafe"}),
+        json!({"op":"open_session","project":score(),"desktop":false,"claim_owner":"true"}),
+        json!({"op":"open_session","project":score(),"desktop":false,"credential":"x"}),
+        json!({"op":"show_session","session_id":"s_1","claim_owner":true}),
+        json!({"op":"manage_session","action":"claim_owner","session_id":"s_1","token":"x"}),
         json!({"op":"close_session","session_id":"s_1","force":true}),
         json!({"op":"manage_session","action":"status","session_id":"s_1","token":"x"}),
         json!({"op":"list_sessions","token":"x"}),
@@ -264,7 +419,7 @@ fn public_requests_cannot_supply_launch_permissions_endpoints_or_force() {
         assert!(serde_json::from_value::<Request>(request).is_err());
     }
     for path in ["relative.velto", r"C:\Music\Other.txt"] {
-        assert!(project_path(Path::new(path), true).is_err());
+        assert!(project_path(Path::new(path), Create).is_err());
     }
     let mut manager = directory();
     let request: Request = serde_json::from_value(json!({
@@ -272,5 +427,5 @@ fn public_requests_cannot_supply_launch_permissions_endpoints_or_force() {
     }))
     .unwrap();
     assert!(manager.handle(request).is_err());
-    assert_eq!(manager.backend.launches.get(), 0);
+    assert!(manager.backend.launches.borrow().is_empty());
 }

@@ -7,6 +7,8 @@ mod registry;
 #[cfg(test)]
 mod tests;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use registry::protect;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -49,6 +51,13 @@ impl Error {
         )
     }
 
+    fn exists() -> Self {
+        Self::new(
+            "already_exists",
+            "An owner claim requires a new project with no existing session.",
+        )
+    }
+
     fn reply(self) -> Value {
         json!({"ok":false, "code":self.code, "error":self.message})
     }
@@ -76,6 +85,8 @@ enum Request {
         desktop: bool,
         #[serde(default)]
         create: bool,
+        #[serde(default)]
+        claim_owner: bool,
         settings: Option<PathBuf>,
         #[serde(default)]
         media_dirs: Vec<PathBuf>,
@@ -97,8 +108,8 @@ struct Endpoint {
     build: Value,
 }
 
-// The only data returned for a session. Never forward the registration,
-// request token or unknown fields from a private management response.
+// Only public session data belongs here. A successful owner claim adds its
+// credential to the individual open reply, never to a status or registration.
 #[derive(Serialize, Deserialize)]
 struct Status {
     #[serde(flatten)]
@@ -186,7 +197,28 @@ pub(crate) fn run() -> std::result::Result<(), String> {
     pipe::run(&me).map_err(|e| e.message)
 }
 
-fn project_path(path: &Path, create: bool) -> Result<PathBuf> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpenMode {
+    Open,
+    Create,
+    ClaimOwner,
+}
+
+impl OpenMode {
+    fn from_flags(desktop: bool, create: bool, claim_owner: bool) -> Result<Self> {
+        match (desktop, create, claim_owner) {
+            (false, true, true) => Ok(Self::ClaimOwner),
+            (_, _, true) => Err(Error::new(
+                "bad_request",
+                "claim_owner requires create: true and desktop: false.",
+            )),
+            (_, true, false) => Ok(Self::Create),
+            (_, false, false) => Ok(Self::Open),
+        }
+    }
+}
+
+fn project_path(path: &Path, mode: OpenMode) -> Result<PathBuf> {
     fn check(path: &Path) -> Result<()> {
         if !path.is_absolute()
             || !path.extension().is_some_and(|e| {
@@ -200,20 +232,42 @@ fn project_path(path: &Path, create: bool) -> Result<PathBuf> {
         }
         Ok(())
     }
+    fn destination(path: &Path) -> Result<PathBuf> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| Error::new("bad_request", "Missing project directory."))?;
+        let file = path
+            .file_name()
+            .ok_or_else(|| Error::new("bad_request", "Missing project name."))?;
+        Ok(parent.canonicalize()?.join(file))
+    }
     check(path)?;
-    let resolved = match path.canonicalize() {
-        Ok(file) if file.is_file() => file,
-        Ok(_) => return Err(Error::new("bad_request", "Expected a project file.")),
-        Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
-            let parent = path
-                .parent()
-                .ok_or_else(|| Error::new("bad_request", "Missing project directory."))?;
-            let file = path
+    let resolved = if mode == OpenMode::ClaimOwner {
+        if !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("velto"))
+            || path
                 .file_name()
-                .ok_or_else(|| Error::new("bad_request", "Missing project name."))?;
-            parent.canonicalize()?.join(file)
+                .is_some_and(|name| name.as_encoded_bytes().contains(&b':'))
+        {
+            return Err(Error::new("bad_request", "Expected a new .velto file."));
         }
-        Err(e) => return Err(e.into()),
+        // Reject even dangling links. Only the engine's exclusive create can
+        // decide a race after this check. Never follow a new leaf to open it.
+        match path.symlink_metadata() {
+            Ok(_) => return Err(Error::exists()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => destination(path)?,
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        match path.canonicalize() {
+            Ok(file) if file.is_file() => file,
+            Ok(_) => return Err(Error::new("bad_request", "Expected a project file.")),
+            Err(e) if mode == OpenMode::Create && e.kind() == io::ErrorKind::NotFound => {
+                destination(path)?
+            }
+            Err(e) => return Err(e.into()),
+        }
     };
     check(&resolved)?;
     crate::package_workspace::check_destination(&resolved)
@@ -240,6 +294,7 @@ fn media_roots(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Action {
     Status,
+    ClaimOwner,
     ValidatePackage,
     Show,
     Close,
@@ -253,7 +308,7 @@ trait Backend {
         &self,
         project: &Path,
         settings: Option<&Path>,
-        create: bool,
+        mode: OpenMode,
         media_dirs: &[PathBuf],
     ) -> Result<Registration>;
     fn control(&self, entry: &Registration, action: Action) -> Result<Value>;
@@ -294,9 +349,11 @@ impl<B: Backend> Directory<B> {
                 project,
                 desktop,
                 create,
+                claim_owner,
                 settings,
                 media_dirs,
             } => {
+                let mode = OpenMode::from_flags(desktop, create, claim_owner)?;
                 if settings.as_ref().is_some_and(|path| {
                     !path.is_absolute()
                         || !path
@@ -309,9 +366,9 @@ impl<B: Backend> Directory<B> {
                     ));
                 }
                 self.open(
-                    project_path(&project, create)?,
+                    project_path(&project, mode)?,
                     desktop,
-                    create,
+                    mode,
                     settings,
                     media_roots(media_dirs)?,
                 )
@@ -355,20 +412,47 @@ impl<B: Backend> Directory<B> {
         Ok(json!(self.status(entry, Action::Show)?))
     }
 
+    fn claim_owner(&self, entry: &Registration) -> Result<Value> {
+        // The verified engine consumes this request once. Never retry a
+        // lost reply or expose private control errors and extra fields.
+        let failed = || Error::new("claim_failed", "Could not confirm project ownership.");
+        let mut claim = self
+            .backend
+            .control(entry, Action::ClaimOwner)
+            .map_err(|_| failed())?;
+        let credential = claim["credential"].as_str().ok_or_else(failed)?;
+        if credential == entry.token
+            || credential.len() != 64
+            || !credential
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(failed());
+        }
+        Ok(claim["credential"].take())
+    }
+
     fn open(
         &mut self,
         project: PathBuf,
         desktop: bool,
-        create: bool,
+        mode: OpenMode,
         settings: Option<PathBuf>,
         media_dirs: Vec<PathBuf>,
     ) -> Result<Value> {
         let mut reused = false;
-        let entry = if let Some(entry) = self
-            .entries
-            .iter()
-            .find(|entry| self.backend.same_project(&entry.endpoint.project, &project))
-        {
+        let entry = if let Some(entry) = self.entries.iter().find(|entry| {
+            // A live registration can outlast a deleted project file.
+            let registered = &entry.endpoint.project;
+            (mode == OpenMode::ClaimOwner
+                && registered
+                    .as_os_str()
+                    .eq_ignore_ascii_case(project.as_os_str()))
+                || self.backend.same_project(registered, &project)
+        }) {
+            if mode == OpenMode::ClaimOwner {
+                return Err(Error::exists());
+            }
             reused = true;
             if entry.media_dirs != media_dirs {
                 return Err(Error::new(
@@ -398,7 +482,7 @@ impl<B: Backend> Directory<B> {
         } else {
             let entry = self
                 .backend
-                .launch(&project, settings.as_deref(), create, &media_dirs)?;
+                .launch(&project, settings.as_deref(), mode, &media_dirs)?;
             self.entries.push(entry);
             // Commit before exposing the endpoint or attaching any desktop.
             self.dirty = true;
@@ -411,6 +495,9 @@ impl<B: Backend> Directory<B> {
             json!(self.status(entry, Action::Status)?)
         };
         result["reused"] = json!(reused);
+        if mode == OpenMode::ClaimOwner {
+            result["credential"] = self.claim_owner(entry)?;
+        }
         Ok(result)
     }
 }
