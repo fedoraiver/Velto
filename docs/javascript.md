@@ -23,7 +23,11 @@ node .\examples\javascript\preview.mjs 47352 96
 
 ## Connection and trust
 
-For [managed collaboration](collaboration.md), first deploy `target/use` with the launcher and open a managed session. Run the following from the repository root, replacing `SESSION` with the ID you verified.
+Run only trusted Node.js code. It runs under your account. Keep the engine endpoint local. The engine rejects browser connections with an `Origin` header.
+
+### Join a managed project
+
+On Windows x64, use the launcher to deploy `target/use` and open a [managed session](collaboration.md). In a `.mjs` file at the repository root, replace `SESSION` and `Review.velto` with the verified session ID and project path. On the same socket, `connect` first calls `describe` to verify the session ID and supplied path, then sends `bind_session`. A mismatch stops the connection before it sends a credential.
 
 ```js
 import { connect, createManager } from "./tools/velto-js/index.mjs";
@@ -31,19 +35,70 @@ import { resolve } from "node:path";
 
 const manager = createManager({ enginePath: resolve("target/use/velto-engine.exe") });
 const { sessions } = await manager.listSessions();
-const row = sessions.find(s => s.session_id === "SESSION");
+const row = sessions.find(s => s.session_id === "SESSION" && s.project === resolve("Review.velto"));
 if (!row) throw new Error("Session unavailable");
-const reader = await connect({ ...row, actor: "Arrangement review" });
+const actor = "Arrangement review";
+const reader = await connect({ ...row, actor });
 try {
-  console.log(reader.binding, (await reader.get()).revision);
+  const { actor_id, client_id } = reader.binding;
+  const { participants } = await reader.listParticipants();
+  const me = participants.find(p => p.client_id === client_id);
+  if (!me) throw new Error("Connection unavailable");
+  console.log(actor_id, client_id, me.role, me.tracks, me.capabilities);
 } finally {
   reader.close();
 }
 ```
 
-`reader.binding` records the original read-only binding. For current grants use `reader.listParticipants()` and match `actor_id`. Keep the connection open until review ends. `reader.close()` releases only that connection. Once the desktop grants `propose` or `write` access covering the target tracks, submit edits for review with `proposeTransaction(revision, edits, title)`. With write access, call `mergeTransaction(revision, edits, { preview: true })` and repeat with `{ base: preview.base }`, keeping the same revision and edits. Rebind after a disconnect. The new actor needs a fresh grant. The following ordinary connection uses a fixed endpoint.
+`actor` is a display name. Omitting `credential` creates a new `viewer` identity even if the name matches an existing participant. To keep that identity, save `reader.binding.credential` in a private credential store for this project before closing. Never log, broadcast or write the secret to the project. It consists of 64 random lowercase hexadecimal digits. The property is non-enumerable, so object spread and JSON serialization omit it.
 
-Run only trusted Node.js code. It runs independently under your account and connects to `ws://127.0.0.1:47351/v1` by default. A local client can access the shared session, including project writes, history and installed actions. The engine has no per-client login. Keep the endpoint local. It rejects browser connections with an `Origin` header.
+`reader.close()` closes only this connection. To reconnect, verify the current session row and call `connect({ ...row, actor, credential })` with the saved secret. The engine verifies it again. A successful reconnect keeps the stable `actor_id`, assigns a new string `client_id` and omits the secret from the reply. An invalid or revoked credential fails the bind.
+
+`reader.binding` describes the initial grant. For current access, match `client_id` in `(await reader.listParticipants()).participants`. The list includes verified desktop connections. While connected, pick a target row and call `reader.followSelection(true, target.client_id)` to follow its selection. Use `reader.followSelection(true)` for the verified desktop or `reader.followSelection(false)` to stop. Check `following` and `following_client_id` on your row.
+
+### Grant access and review edits
+
+With project-wide `manage` access, call `client.setParticipant(actorId, role, tracks, capabilities)` using the stable `actor_id`. Omitting `tracks` or passing `[]` covers the whole project. Otherwise supply existing track IDs. Omitting `capabilities` uses the role defaults. An explicit list must be a subset of those defaults, and `[]` removes all capabilities.
+
+| Role | Default capabilities |
+| --- | --- |
+| `owner` | `edit`, `structure`, `propose`, `review`, `manage`, `files`, `plugins`, `devices`, `transport`, `undo` |
+| `editor` | `edit`, `structure`, `propose`, `review`, `undo` |
+| `contributor` | `edit`, `propose`, `undo` |
+| `reviewer` | `propose`, `review` |
+| `viewer` | Read only |
+| `revoked` | No project access |
+
+For example, `await client.setParticipant(actorId, "contributor", ["keys"], ["propose"])` allows proposals on `keys` without direct edits. The engine rechecks capabilities and track scope for direct and nested operations. File, plugin, device and transport operations still require the applicable local grants, separate approvals, device ownership or private control channel.
+
+- With `propose`, submit `proposeTransaction(revision, edits, title)`. With `review`, inspect `listProposals()` and pass its revision, the selected `proposal_id` and a boolean to `resolveProposal(revision, proposalId, accept)`. Acceptance also depends on the author's current access.
+- With edit access, preview a merge using `mergeTransaction(revision, edits, { preview: true })`. Repeat with `{ base: preview.base }`, keeping the same revision and edits.
+- For selective undo, inspect `objects`, `can_undo` and `blocked_reason` in `listChanges()`. Use the returned revision and `undoChange(revision, { transaction_id })` to undo a specific change.
+
+### Create a managed project without a desktop
+
+Reuse the imports and `manager` declaration above. The Manager needs local permission to create the project. Pass an unused absolute `.velto` path and your own function for saving the secret privately. **Calling this function creates a file and sets its tempo to 108 BPM.** The Manager returns the owner credential only once, when it creates the file exclusively. Reopening a project or reusing a session cannot recover it. Pass it explicitly to `connect`.
+
+```js
+async function createSong(project, saveCredential) {
+  const created = await manager.openSession({
+    project, desktop: false, create: true, claim_owner: true,
+  });
+  if (!created.credential) throw new Error("No owner credential");
+  await saveCredential(created.project, created.credential);
+  const owner = await connect({ ...created, actor: "Composer", credential: created.credential });
+  try {
+    const { revision } = await owner.get();
+    await owner.transaction(revision, [{ op: "set_tempo", tempo: 108 }]);
+  } finally {
+    owner.close();
+  }
+}
+```
+
+### Connect to an ordinary session
+
+The remaining examples use an ordinary session. The default endpoint is `ws://127.0.0.1:47351/v1`. Ordinary sessions have no per-client login. Local clients share access to project writes, history and installed actions.
 
 The [Python worker](automation.md) receives a permission-filtered snapshot and returns proposed edits to the engine. Its interpreter still has operating system access. The Node.js client calls the live engine directly, outside those worker permissions. It cannot install a handler or submit code to run. A script action requires a locally approved manifest at engine startup and Python 3.10 or later. `origin` labels events and is not proof of identity.
 
@@ -63,15 +118,19 @@ try {
 }
 ```
 
+On an ordinary connection, `get()` always includes `build` and `midi_ports`. The latter lists locally approved ports and their connections and includes `desktop`, `auto_connect` and `remembered`. Every job in `status.exports` includes `tail_frames`. For a managed participant, `get()` returns only `build`, `session_id`, `revision`, `document`, `status` and `cursor`.
+
 Calls return the engine's `result`. A rejected operation throws `VeltoError` with `code`, `message` and, when supplied, `revision`. Concurrent calls run in order on one socket. The default eight-second timeout covers opening and each in-flight request separately. Only ordinary connections retain the 30-second idle read timeout after setup. A timeout, disconnect or malformed reply stops the queue. Reconnect and read the state before repeating a write whose outcome is unknown. The client never retries it automatically.
 
 ## Query, preview and undo
 
 Read `(await client.listCapabilities()).query` for available entities, including `media`, `clips`, `parameters`, `automation` and shared curves. The `actions` query lists only actions exposed to MCP. Use `filter` for exact matches, `fields` for columns and `offset` with `limit` (1–500) for paging. Restart a project query if its revision changes between pages. `getContext` always returns the revision. Supply `selection` explicitly without a window.
 
+Request `getContext({ fields: ["graph"] })` to inspect routing. A non-null `graph` always includes `channel_levels`, which groups independent channel node IDs by dependency level.
+
 Use `client.getParameter(address, beat)` to read the curve value at a project beat. Omit `beat` for the base value. Include `set_parameter` and `edit_automation` in the same batch to preview and commit them together.
 
-Use `client.convertTime({ bar: 2, beat_in_bar: 3 })` for a one-based bar and beat. You can instead pass a zero-based `beat`, `seconds` or `frame`. Supply `sample_rate` for frame conversion. The result includes quarter notes, tempo and meter at that position. A single `edit_time_map` transaction can change both tempo and meter. Read `project.time_map` from the preview before committing. The `midi_ports` field of `client.get()` lists locally approved ports and their connections.
+Use `client.convertTime({ bar: 2, beat_in_bar: 3 })` for a one-based bar and beat. You can instead pass a zero-based `beat`, `seconds` or `frame`. Supply `sample_rate` for frame conversion. The result includes quarter notes, tempo and meter at that position. A single `edit_time_map` transaction can change both tempo and meter. Read `project.time_map` from the preview before committing.
 
 Use `client.editTimeMap(revision, options)` to set the initial signature and a change in one undo step. On a project with at least three bars and no change at bar 3, try the following. The groups in the first two bars start on beats 1, 3 and 5. The independent accents fall on 1, 4 and 6. From bar 3, accents follow the two groups of three.
 
@@ -111,6 +170,8 @@ if (preview.changed) {
 Use `listPluginDevices()` to inspect [offline devices and retained presets](plugin-history.md). Pass its revision and one change to `editPluginDevice(revision, change)`. To preview, use a single `edit_plugin_device` entry in `previewTransaction`. Supply `new_instance` for a stable ID across preview and commit. None of these calls loads a plugin or opens an editor. For a Windows x64 VST2 device, use `format: "vst2"` and pass the eight-digit hexadecimal `class_id` from discovery. A VST2 parameter address ends in `vst2_` followed by its decimal index. Use `editPluginDevice(revision, {action: "annotate", instance})` to save the matched catalog name beside an existing device. Browsing the source leaves the file untouched.
 
 Call `listPluginHosts()` to read [host status](plugin-host.md). Check `busy` and `error` during startup. Each running group in `hosts` lists instance details, while each group in `failed` lists instance IDs and a `dry` or `silence` fallback. Inspect `inactive` for enabled devices without a worker. Running instances report `tail_frames`, `parameters` with normalized startup values and `state_history`. Only `notified_gestures` supports saving verified native gestures. If `can_save_state` is true, the desktop Inspector or local CLI can save one snapshot of changes that lack gesture notifications. Request a launch in the desktop Inspector or local CLI. The JavaScript client has no host or native editor controls.
+
+Check `(await client.listPluginHosts()).formats.vst2` for host availability. The capability catalog always includes `plugin_hosts.formats.vst2` and `plugin_parameters.vst2_automation`, even when the host is unavailable.
 
 For offline parameters, use `query("parameters", { filter: { instance_id: "fx" } })`. Check each row's `type`, `writable` and constraints before editing. Use its `plugin:<instance>:<key>` address with `getParameter` or `setParameter` without a beat. A curve value contains ordered `{ id, x, y }` points.
 
@@ -194,21 +255,20 @@ async function prepareReviewedSource(client, revision, { id, path }, fingerprint
 
 The reply includes `revision`, `id`, `prepared` and optionally `frames`, `sample_rate` and `fingerprint`. Release a source with `client.prepareMedia(revision, { action: "unload", id: source.id })`. These session operations stay outside transactions and undo history. Read `prepared` on the `media` query row. Another client can change it without advancing the revision. Use `editMedia(revision, { action: "relink", id: source.id, path })` to change the saved path for all uses, then query again.
 
-Each `clips` row reports `unsupported_processing` at the top level. An empty array means the basic path supports the edit. A list containing `pitch_shift`, `time_stretch` or `warp` identifies missing capabilities. Preview skips the clip and export is blocked. A prepared source or an installed plugin alone cannot establish Warp support. MIDI returns `null`. Treat omitted fields on older engines as unknown.
+Full `media` rows always include the boolean `prepared`. Full `clips` rows always include `source_frames`, `output_seconds` and `unsupported_processing`. All three are `null` for MIDI. For media, `source_frames` gives the half-open interval `[start, end)` or `null` without declared frame bounds. `output_seconds` gives the duration after stretching. If you use `fields`, request the columns you need.
 
-In clip rows `media` and `media_id` are null for MIDI and `pattern` is null for media. In `get()` and preview projects the corresponding fields are omitted. Read `clip.media.source`, `offset_seconds` and `duration_seconds` for the source interval. Pass `track` and `clip: uid` to edit a placement. For example, `slip` takes an absolute source offset and preserves the timeline span. Use `offset_frames` or `duration_frames` in place of the corresponding seconds when the engine supports declared frame bounds. Envelope points use clip-local seconds and dB.
+For media, an empty `unsupported_processing` array means the basic path supports the edit. A list containing `pitch_shift`, `time_stretch` or `warp` identifies missing capabilities. Preview skips the clip and export is blocked. A prepared source or an installed plugin alone cannot establish Warp support.
 
-On engines with frame support, `query("clips")` returns `source_frames` as a half-open interval [start, end), or null for MIDI and sources without declared frame bounds. Check `(await client.listCapabilities()).topics` for the `media` event. It reports source changes without paths and requires `project.read` in a worker. Subscribe to `clip` for placement changes. Requery after changes, since events can list only a sample of IDs.
+In clip rows `media` and `media_id` are null for MIDI and `pattern` is null for media. In `get()` and preview projects the corresponding fields are omitted. Read `clip.media.source`, `offset_seconds` and `duration_seconds` for the source interval. Pass `track` and `clip: uid` to edit a placement. For example, `slip` takes an absolute source offset and preserves the timeline span. When the source declares frame bounds, you can use `offset_frames` or `duration_frames` in place of the corresponding seconds. Envelope points use clip-local seconds and dB.
+
+Subscribe to `media` for source changes and `clip` for placement changes. The `media` event omits paths and requires `project.read` in a worker. Requery after changes, since events can list only a sample of IDs.
 
 The following snippet **writes to the copy and undoes the batch**. To use a window selection, read `getContext({ window, fields: ["selection"] })` and keep the resolved clip UIDs and range with their revision.
 
 ```js
 const { previewTrim } = await import("./examples/javascript/media.mjs");
 const selection = { tracks: ["lead", "double"], range: { start: 1, end: 7 } };
-const { topics } = await client.listCapabilities();
-const { subscription } = await client.subscribeEvents({
-  topics: [topics.includes("media") ? "media" : "project", "clip"],
-});
+const { subscription } = await client.subscribeEvents({ topics: ["media", "clip"] });
 try {
   const { edits, preview } = await previewTrim(client, selection, 0.05);
   if (preview.changed) {

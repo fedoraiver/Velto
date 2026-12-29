@@ -23,7 +23,11 @@ node .\examples\javascript\preview.mjs 47352 96
 
 ## 连接与信任边界
 
-使用[受管协作](collaboration.zh.md)前，先通过启动器部署 `target/use` 并打开受管会话。下例在仓库根目录运行，将 `SESSION` 替换成已核对的 ID。
+只运行可信的 Node.js 代码。它以你的账户运行。请仅在本机使用引擎端点。引擎会拒绝带有 `Origin` 请求头的浏览器连接。
+
+### 加入受管工程
+
+在 Windows x64 上，先通过启动器部署 `target/use` 并打开[受管会话](collaboration.zh.md)。将下例保存为仓库根目录下的 `.mjs` 文件，把 `SESSION` 和 `Review.velto` 换成已核对的会话 ID 和工程路径。`connect` 会在同一条连接上先调用 `describe` 核对会话 ID 和传入的路径，再发送 `bind_session`。核对不符时会断开连接，不发送凭据。
 
 ```js
 import { connect, createManager } from "./tools/velto-js/index.mjs";
@@ -31,19 +35,70 @@ import { resolve } from "node:path";
 
 const manager = createManager({ enginePath: resolve("target/use/velto-engine.exe") });
 const { sessions } = await manager.listSessions();
-const row = sessions.find(s => s.session_id === "SESSION");
+const row = sessions.find(s => s.session_id === "SESSION" && s.project === resolve("Review.velto"));
 if (!row) throw new Error("Session unavailable");
-const reader = await connect({ ...row, actor: "Arrangement review" });
+const actor = "Arrangement review";
+const reader = await connect({ ...row, actor });
 try {
-  console.log(reader.binding, (await reader.get()).revision);
+  const { actor_id, client_id } = reader.binding;
+  const { participants } = await reader.listParticipants();
+  const me = participants.find(p => p.client_id === client_id);
+  if (!me) throw new Error("Connection unavailable");
+  console.log(actor_id, client_id, me.role, me.tracks, me.capabilities);
 } finally {
   reader.close();
 }
 ```
 
-`reader.binding` 记录初始只读绑定。调用 `reader.listParticipants()` 并匹配 `actor_id` 查看当前授权。请在审核结束前保持连接。`reader.close()` 只断开该连接。桌面授予覆盖目标轨道的 `propose` 或 `write` 权限后，用 `proposeTransaction(revision, edits, title)` 提交审核。已有写入权限时，调用 `mergeTransaction(revision, edits, { preview: true })`，再传 `{ base: preview.base }`，沿用相同修订和编辑。断线后应重新绑定并为新身份授权。下文普通连接使用固定端点。
+`actor` 仅用于显示。省略 `credential` 会创建新的 `viewer` 身份，即使已有同名参与者。要保留该身份，请在关闭连接前将 `reader.binding.credential` 存入私有凭据库，并与该工程关联。严禁将凭据记入日志、广播或写入工程。凭据是由 64 位小写十六进制数字组成的随机字符串。该属性不可枚举，对象展开和 JSON 序列化都会略过它。
 
-只运行可信的 Node.js 代码。它以你的账户独立运行，默认连接 `ws://127.0.0.1:47351/v1`。本地客户端可以访问共享会话，包括写入工程、撤销编辑和调用已安装的操作。引擎没有按客户端区分的登录机制。请仅在本机使用该端点。引擎会拒绝带有 `Origin` 请求头的浏览器连接。
+`reader.close()` 只断开当前连接。重连时，核对最新的会话记录，用保存的凭据调用 `connect({ ...row, actor, credential })`。引擎会重新验证凭据。重连成功后，`actor_id` 保持不变，连接获得新的字符串 `client_id`，回包不再包含凭据。凭据无效或已被撤销时，绑定失败。
+
+`reader.binding` 记录初始授权。要查看当前权限，请在 `(await reader.listParticipants()).participants` 中按 `client_id` 匹配。列表包含已验证的桌面连接。连接期间，从列表中选取目标记录，调用 `reader.followSelection(true, target.client_id)` 跟随其选区。调用 `reader.followSelection(true)` 跟随已验证的桌面，调用 `reader.followSelection(false)` 停止跟随。可在自己的记录中查看 `following` 和 `following_client_id`。
+
+### 授权与审核编辑
+
+具备全工程 `manage` 权限时，使用稳定的 `actor_id` 调用 `client.setParticipant(actorId, role, tracks, capabilities)`。省略 `tracks` 或传入 `[]` 表示范围覆盖整个工程，否则应传入已有轨道的 ID 列表。省略 `capabilities` 时使用角色的默认能力。显式指定的列表必须是默认能力的子集，传入 `[]` 则移除全部能力。
+
+| 角色 | 默认能力 |
+| --- | --- |
+| `owner` | `edit`、`structure`、`propose`、`review`、`manage`、`files`、`plugins`、`devices`、`transport`、`undo` |
+| `editor` | `edit`、`structure`、`propose`、`review`、`undo` |
+| `contributor` | `edit`、`propose`、`undo` |
+| `reviewer` | `propose`、`review` |
+| `viewer` | 只读 |
+| `revoked` | 无权访问工程 |
+
+例如，`await client.setParticipant(actorId, "contributor", ["keys"], ["propose"])` 允许该身份在 `keys` 轨道上提交提案，但不能直接编辑。引擎会对直接调用和嵌套操作重新检查能力和轨道范围。文件、插件、设备和播放控制操作仍须满足各自的本机授权、独立审批、设备归属或私有控制通道要求。
+
+- 具备 `propose` 能力时，用 `proposeTransaction(revision, edits, title)` 提交提案。具备 `review` 能力时，用 `listProposals()` 查看提案，再将返回的修订号、选中的 `proposal_id` 和表示是否接受的布尔值传给 `resolveProposal(revision, proposalId, accept)`。接受提案还需复核作者的当前权限。
+- 有编辑权限时，用 `mergeTransaction(revision, edits, { preview: true })` 预览合并，再传入 `{ base: preview.base }`，沿用相同的修订号和编辑内容。
+- 要选择性撤销，请先在 `listChanges()` 的结果中核对 `objects`、`can_undo` 和 `blocked_reason`，再用返回的修订号调用 `undoChange(revision, { transaction_id })` 撤销指定更改。
+
+### 在无界面模式下新建受管工程
+
+沿用上文的导入和 `manager` 声明。管理器须已获得本机新建工程的授权。请传入尚未使用的 `.velto` 绝对路径，并自行提供将凭据存入私有凭据库的函数。**调用此函数会创建文件并将速度设为 108 BPM。** 管理器仅在独占新建文件成功时返回一次所有者凭据。重新打开工程或复用会话都无法取回该凭据。调用 `connect` 时须显式传入凭据。
+
+```js
+async function createSong(project, saveCredential) {
+  const created = await manager.openSession({
+    project, desktop: false, create: true, claim_owner: true,
+  });
+  if (!created.credential) throw new Error("No owner credential");
+  await saveCredential(created.project, created.credential);
+  const owner = await connect({ ...created, actor: "Composer", credential: created.credential });
+  try {
+    const { revision } = await owner.get();
+    await owner.transaction(revision, [{ op: "set_tempo", tempo: 108 }]);
+  } finally {
+    owner.close();
+  }
+}
+```
+
+### 连接普通会话
+
+后续示例使用普通会话。默认端点为 `ws://127.0.0.1:47351/v1`。普通会话没有按客户端区分的登录机制。本地客户端共享写入工程、访问历史记录和调用已安装操作的权限。
 
 [Python 工作进程](automation.zh.md)接收按权限筛选的快照，并将拟议的编辑交回引擎。解释器仍有操作系统访问权限。Node.js 客户端直接调用运行中的引擎，不受工作进程权限的约束。它无法安装处理程序或提交待执行的代码。运行脚本操作要求引擎在启动时加载本机已批准的清单，并且需要 Python 3.10 或更高版本。`origin` 用于标记事件来源，不能证明身份。
 
@@ -63,15 +118,19 @@ try {
 }
 ```
 
+普通连接的 `get()` 快照必含 `build` 和 `midi_ports`。后者列出本机已批准的端口和连接状态，并始终提供 `desktop`、`auto_connect` 和 `remembered`。`status.exports` 中的每个导出任务都包含 `tail_frames`。受管参与者的 `get()` 只返回 `build`、`session_id`、`revision`、`document`、`status` 和 `cursor`。
+
 调用返回引擎的 `result`。操作被拒绝时会抛出 `VeltoError`，其中包含 `code`、`message`，以及引擎提供的 `revision`（如有）。并发调用在同一条连接上依次执行。建立连接和每个已发送的请求分别计时，默认超时时间均为 8 秒。建立连接后，仅普通连接保留 30 秒空闲读取超时。超时、断连或回复格式错误会停止队列。若写入结果未知，请重新连接并读取当前状态，再决定是否重试。客户端不会自动重试。
 
 ## 查询、预览与撤销
 
 用 `(await client.listCapabilities()).query` 查看可查询的实体，包括 `media`、`clips`、`parameters`、`automation` 和共享曲线。`actions` 查询只列出向 MCP 公开的操作。用 `filter` 精确匹配，用 `fields` 选择列，用 `offset` 和 `limit`（1–500）分页。如果翻页时修订号发生变化，请重新查询工程。`getContext` 始终返回修订号。没有窗口时请显式传入 `selection`。
 
+调用 `getContext({ fields: ["graph"] })` 查看路由。只要 `graph` 不为 `null`，就一定包含 `channel_levels`，其中按依赖层级列出各层相互独立的通道节点 ID。
+
 用 `client.getParameter(address, beat)` 读取指定工程拍位置的曲线值。省略 `beat` 可获取基础值。将 `set_parameter` 和 `edit_automation` 放入同一批次即可一起预览和提交。
 
-用 `client.convertTime({ bar: 2, beat_in_bar: 3 })` 查询从 1 起算的小节与拍位。也可单独传入从 0 起算的 `beat`、`seconds` 或 `frame`，用 `sample_rate` 指定帧换算的采样率。返回结果包含该位置的四分音符数、速度和拍号。一个 `edit_time_map` 事务可以同时修改速度和拍号，提交前可从预览中读取 `project.time_map`。`client.get()` 的 `midi_ports` 字段列出本机已批准的端口及其连接状态。
+用 `client.convertTime({ bar: 2, beat_in_bar: 3 })` 查询从 1 起算的小节与拍位。也可单独传入从 0 起算的 `beat`、`seconds` 或 `frame`，用 `sample_rate` 指定帧换算的采样率。返回结果包含该位置的四分音符数、速度和拍号。一个 `edit_time_map` 事务可以同时修改速度和拍号，提交前可从预览中读取 `project.time_map`。
 
 用 `client.editTimeMap(revision, options)` 同时设置初始拍号和拍号变化，整次修改可一次撤销。可在至少有三小节且第 3 小节没有拍号变化的工程中试用以下示例。前两小节从第 1、3、5 拍开始分组，独立设置的重音落在第 1、4、6 拍。从第 3 小节起，每三拍一组，重音跟随这两组节拍。
 
@@ -111,6 +170,8 @@ if (preview.changed) {
 调用 `listPluginDevices()` 查看[离线设备和保留的预设](plugin-history.zh.md)。将返回的修订号和一项变更传给 `editPluginDevice(revision, change)`。要预览，请在 `previewTransaction` 中单独传入一条 `edit_plugin_device`。指定 `new_instance` 即可在预览和提交时使用相同的 ID。这些调用都不会加载插件或打开编辑器。 Windows x64 的 VST2 设备使用 `format: "vst2"`，`class_id` 取自查找结果中的八位十六进制标识。VST2 参数地址末尾为 `vst2_` 加十进制参数索引。 通过 `editPluginDevice(revision, {action: "annotate", instance})` 可将匹配的目录名称写入已有设备旁的注释。浏览源码不会改写文件。
 
 调用 `listPluginHosts()` 读取[宿主状态](plugin-host.zh.md)。启动期间可查看 `busy` 和 `error`。`hosts` 中每个运行组都列出实例详情，`failed` 中每个故障组都列出实例 ID 和降级方式 `dry` 或 `silence`。在 `inactive` 中查看已启用却没有工作进程的设备。运行中的实例会报告尾音帧数 `tail_frames`、含归一化启动值的 `parameters` 和 `state_history`。只有 `notified_gestures` 支持保存已验证的原生手势。若 `can_save_state` 为真，桌面检查器或本机 CLI 可以把未收到手势通知的更改保存为一份快照。请在桌面检查器或本机 CLI 中申请启动。JavaScript 客户端不提供宿主或原生编辑器控制操作。
+
+通过 `(await client.listPluginHosts()).formats.vst2` 判断宿主是否可用。即使宿主不可用，能力目录也始终包含 `plugin_hosts.formats.vst2` 和 `plugin_parameters.vst2_automation`。
 
 要查询离线参数，可使用 `query("parameters", { filter: { instance_id: "fx" } })`。编辑前请核对各行的 `type`、`writable` 和取值限制。将该行的 `plugin:<instance>:<key>` 地址传给 `getParameter` 或 `setParameter`，不要传入拍位。曲线值由按顺序排列的 `{ id, x, y }` 点组成。
 
@@ -194,21 +255,20 @@ async function prepareReviewedSource(client, revision, { id, path }, fingerprint
 
 返回值包含 `revision`、`id`、`prepared`，还可能包含 `frames`、`sample_rate` 和 `fingerprint`。调用 `client.prepareMedia(revision, { action: "unload", id: source.id })` 可释放素材。这些会话操作不进入事务和撤销历史。通过 `media` 查询行的 `prepared` 字段读取准备状态。其他客户端可在不改变工程修订号的情况下更改此状态。使用 `editMedia(revision, { action: "relink", id: source.id, path })` 更改所有实例共用的已保存路径，然后重新查询。
 
-每一行 `clips` 查询结果的顶层都有 `unsupported_processing`。空数组表示基础处理方式支持当前编辑。数组中的 `pitch_shift`、`time_stretch` 或 `warp` 表示缺少相应处理能力。预听会跳过该片段，导出会被阻止。仅凭素材已准备或已安装插件无法确认是否支持 Warp。MIDI 片段返回 `null`。旧版引擎省略字段时，请按状态未知处理。
+`media` 的完整查询行必含布尔字段 `prepared`。`clips` 的完整查询行必含 `source_frames`、`output_seconds` 和 `unsupported_processing`。MIDI 片段的这三个字段均为 `null`。对于素材片段，`source_frames` 表示半开区间 `[start, end)`，未声明源帧边界时为 `null`。`output_seconds` 表示拉伸后的时长，单位为秒。使用 `fields` 时，请明确列出需要的字段。
 
-在片段查询结果中，MIDI 片段的 `media` 和 `media_id` 为 null，素材片段的 `pattern` 为 null。`get()` 和预览返回的工程会省略相应字段。通过 `clip.media` 的 `source`、`offset_seconds` 和 `duration_seconds` 读取源区间。编辑片段实例时传入 `track` 和 `clip: uid`。例如，`slip` 接受绝对源偏移量，时间线上的位置和长度保持不变。引擎支持声明源帧边界时，可用 `offset_frames` 或 `duration_frames` 替换对应的秒数字段。包络点使用片段内的相对秒数和 dB。
+对于素材片段，`unsupported_processing` 为空数组表示基础处理方式支持当前编辑。数组中的 `pitch_shift`、`time_stretch` 或 `warp` 表示缺少相应处理能力。预听会跳过该片段，导出会被阻止。仅凭素材已准备或已安装插件无法确认是否支持 Warp。
 
-引擎支持帧边界时，`query("clips")` 的 `source_frames` 返回半开区间 [start, end)，对于 MIDI 或未声明帧边界的素材则返回 null。检查 `(await client.listCapabilities()).topics` 是否包含 `media` 事件。它报告素材源变化，不包含路径，工作进程需要 `project.read` 权限才能读取。订阅 `clip` 跟踪实例变化。事件可能只列出部分 ID，发生变化后请重新查询。
+在片段查询结果中，MIDI 片段的 `media` 和 `media_id` 为 null，素材片段的 `pattern` 为 null。`get()` 和预览返回的工程会省略相应字段。通过 `clip.media` 的 `source`、`offset_seconds` 和 `duration_seconds` 读取源区间。编辑片段实例时传入 `track` 和 `clip: uid`。例如，`slip` 接受绝对源偏移量，时间线上的位置和长度保持不变。素材源已声明帧边界时，可用 `offset_frames` 或 `duration_frames` 替换对应的秒数字段。包络点使用片段内的相对秒数和 dB。
+
+订阅 `media` 跟踪素材源变化，订阅 `clip` 跟踪实例变化。`media` 事件不包含路径，工作进程需要 `project.read` 权限才能读取。事件可能只列出部分 ID，发生变化后请重新查询。
 
 下面的示例会**写入副本并撤销整批编辑**。要读取窗口选区，可调用 `getContext({ window, fields: ["selection"] })`，将解析出的片段 UID 和范围与该次修订号一起保留。
 
 ```js
 const { previewTrim } = await import("./examples/javascript/media.mjs");
 const selection = { tracks: ["lead", "double"], range: { start: 1, end: 7 } };
-const { topics } = await client.listCapabilities();
-const { subscription } = await client.subscribeEvents({
-  topics: [topics.includes("media") ? "media" : "project", "clip"],
-});
+const { subscription } = await client.subscribeEvents({ topics: ["media", "clip"] });
 try {
   const { edits, preview } = await previewTrim(client, selection, 0.05);
   if (preview.changed) {
