@@ -58,7 +58,7 @@ fn local(path: &Path) -> io::Result<PathBuf> {
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn check_handle(file: &File, canonical: &Path) -> io::Result<()> {
+pub(crate) fn check_handle(file: &File, canonical: &Path) -> io::Result<()> {
     use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle, GetFinalPathNameByHandleW,
@@ -88,7 +88,7 @@ fn check_handle(file: &File, canonical: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn check_handle(file: &File, canonical: &Path) -> io::Result<()> {
+pub(crate) fn check_handle(file: &File, canonical: &Path) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let actual = file.metadata()?;
     let expected = plain(canonical)?;
@@ -99,7 +99,7 @@ fn check_handle(file: &File, canonical: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(any(unix, all(windows, target_arch = "x86_64"))))]
-fn check_handle(_: &File, _: &Path) -> io::Result<()> {
+pub(crate) fn check_handle(_: &File, _: &Path) -> io::Result<()> {
     Err(denied())
 }
 

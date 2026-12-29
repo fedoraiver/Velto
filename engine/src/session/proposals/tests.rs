@@ -1,0 +1,283 @@
+use super::*;
+use std::{fs, path::PathBuf};
+use tempfile::TempDir;
+
+const SOURCE: &str = "velto 1\ntitle \"Review\"\ntempo 120\nmeter 4/4\nbars 4\n\
+track t \"Track\"\n  gain -3\n  pan 0.1\nend\nfinish\n";
+
+fn fixture() -> (TempDir, Session, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("test.velto");
+    fs::write(&path, SOURCE.replace('\n', "\r\n")).unwrap();
+    let mut s = Session::open(path, root.join("prefs/settings.json"));
+    let bound = s.bind_session(1, "test", "Agent").unwrap();
+    let actor = bound["actor_id"].as_str().unwrap().to_owned();
+    s.set_participant(&actor, "propose", &[]).unwrap();
+    (dir, s, actor)
+}
+
+fn edits() -> Vec<Value> {
+    vec![
+        json!({"op":"set_track","track":"t","gain":-6.0}),
+        json!({"op":"set_track","track":"t","pan":0.25}),
+    ]
+}
+
+fn submit(s: &mut Session, actor: &str) -> String {
+    let rev = s.doc.revision;
+    let result = s
+        .propose_transaction(rev, edits(), "Adjust mix", actor)
+        .unwrap();
+    assert_eq!(result["actor"], actor);
+    assert_eq!(result["revision"], rev);
+    assert_eq!(result["count"], 2);
+    assert_eq!(result["preview"], true);
+    assert_eq!(result["stale"], false);
+    let diff = result["diff"].as_str().unwrap();
+    assert!(
+        diff.contains("-  gain -3\r\n") && diff.contains("+  pan 0.25\r\n"),
+        "{diff}"
+    );
+    result["proposal_id"].as_str().unwrap().to_owned()
+}
+
+fn inbox_path(s: &Session) -> PathBuf {
+    let root = s.settings.path().with_file_name("proposals");
+    fs::read_dir(root).unwrap().next().unwrap().unwrap().path()
+}
+
+fn unchanged(s: &Session, rev: u64) {
+    assert_eq!(s.doc.revision, rev);
+    assert_eq!(s.doc.source, SOURCE.replace('\n', "\r\n"));
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), s.doc.source);
+    assert!(s.undo.is_empty() && s.redo.is_empty() && s.audio.is_none());
+}
+
+#[test]
+fn only_direct_desktop_acceptance_commits_one_transaction_once() {
+    let (_dir, mut s, actor) = fixture();
+    let rev = s.doc.revision;
+    let id = submit(&mut s, &actor);
+    let list = s.list_proposals().unwrap();
+    assert_eq!(list["proposals"][0]["proposal_id"], id);
+    assert_eq!(list["proposals"][0]["edits"], json!(edits()));
+    for accept in [false, true] {
+        assert_eq!(
+            s.resolve_proposal(rev, &id, accept).unwrap_err().0,
+            "forbidden"
+        );
+    }
+    unchanged(&s, rev);
+    s.trusted_plugin_request = true;
+    let accepted = s.resolve_proposal(rev, &id, true).unwrap();
+    assert_eq!(accepted["accepted"], true);
+    assert_eq!(accepted["revision"], rev + 1);
+    assert_eq!(s.undo, vec![SOURCE.replace('\n', "\r\n")]);
+    assert!(s.doc.source.contains("gain -6\r\n  pan 0.25\r\n"));
+    assert_eq!(s.doc.source, fs::read_to_string(&s.path).unwrap());
+    assert_eq!(s.list_proposals().unwrap()["proposals"], json!([]));
+    assert!(s.resolve_proposal(rev + 1, &id, true).is_err());
+    assert_eq!(s.doc.revision, rev + 1);
+}
+
+#[test]
+fn denied_and_invalid_edits_never_create_an_inbox_and_revocation_is_immediate() {
+    let (_dir, mut s, actor) = fixture();
+    let rev = s.doc.revision;
+    for edit in [
+        json!({"op":"transaction","edits":edits()}),
+        json!({"op":"set_track","track":"t","gain":1000}),
+        json!({"op":"set_track","track":"t","revision":rev,"gain":-9}),
+        json!({"op":"apply","source":SOURCE}),
+    ] {
+        assert!(
+            s.propose_transaction(rev, vec![edit], "Bad edit", &actor)
+                .is_err()
+        );
+    }
+    assert!(
+        s.propose_transaction(rev, edits(), "Forged", "Agent")
+            .is_err()
+    );
+    assert!(
+        s.propose_transaction(rev - 1, edits(), "Old", &actor)
+            .is_err()
+    );
+    assert!(
+        s.propose_transaction(rev, edits(), &"a".repeat(257), &actor)
+            .is_err()
+    );
+    assert!(
+        s.propose_transaction(
+            rev,
+            vec![edits()[0].clone(); MAX_EDITS + 1],
+            "Large",
+            &actor
+        )
+        .is_err()
+    );
+    assert!(
+        s.list_proposals().unwrap()["proposals"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!s.settings.path().with_file_name("proposals").exists());
+    let id = submit(&mut s, &actor);
+    s.set_participant(&actor, "read", &[]).unwrap();
+    s.trusted_plugin_request = true;
+    assert_eq!(s.resolve_proposal(rev, &id, true).unwrap_err().0, "denied");
+    assert_eq!(
+        s.resolve_proposal(rev, &id, false).unwrap()["accepted"],
+        false
+    );
+    unchanged(&s, rev);
+}
+
+#[test]
+fn stale_revision_and_external_text_never_write_and_old_reviews_can_be_dismissed() {
+    let (_dir, mut s, actor) = fixture();
+    let rev = s.doc.revision;
+    let id = submit(&mut s, &actor);
+    s.trusted_plugin_request = true;
+    let original = s.doc.source.clone();
+    let external = original.replace("tempo 120", "tempo 119");
+    fs::write(&s.path, &external).unwrap();
+    for accept in [true, false] {
+        assert_eq!(
+            s.resolve_proposal(rev, &id, accept).unwrap_err().0,
+            "conflict"
+        );
+    }
+    assert_eq!(fs::read_to_string(&s.path).unwrap(), external);
+    fs::write(&s.path, format!("\u{feff}{original}")).unwrap();
+    assert_eq!(
+        s.resolve_proposal(rev, &id, true).unwrap_err().0,
+        "conflict"
+    );
+    fs::write(&s.path, &original).unwrap();
+    let other = submit(&mut s, &actor);
+    s.resolve_proposal(rev, &other, true).unwrap();
+    let current = s.doc.revision;
+    assert_eq!(s.list_proposals().unwrap()["proposals"][0]["stale"], true);
+    assert!(s.resolve_proposal(rev, &id, false).is_err());
+    assert!(s.resolve_proposal(current, &id, true).is_err());
+    s.resolve_proposal(current, &id, false).unwrap();
+    assert_eq!(s.doc.revision, current);
+    assert_eq!(s.undo, vec![original]);
+}
+
+#[test]
+fn reopening_preserves_the_review_without_recreating_authority() {
+    let (_dir, mut s, actor) = fixture();
+    let id = submit(&mut s, &actor);
+    let path = s.path.clone();
+    let prefs = s.settings.path().to_owned();
+    drop(s);
+    let mut reopened = Session::open(path, prefs);
+    let rev = reopened.doc.revision;
+    let list = reopened.list_proposals().unwrap();
+    assert_eq!(list["proposals"][0]["proposal_id"], id);
+    assert_eq!(list["proposals"][0]["stale"], true);
+    reopened.trusted_plugin_request = true;
+    assert!(reopened.resolve_proposal(rev, &id, true).is_err());
+    reopened.resolve_proposal(rev, &id, false).unwrap();
+    assert!(
+        reopened.list_proposals().unwrap()["proposals"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    unchanged(&reopened, rev);
+}
+
+#[test]
+fn forged_content_and_replayed_rejections_have_no_receipt() {
+    let (_dir, mut s, actor) = fixture();
+    let rev = s.doc.revision;
+    let id = submit(&mut s, &actor);
+    let path = inbox_path(&s);
+    let original = fs::read_to_string(&path).unwrap();
+    s.trusted_plugin_request = true;
+    fs::write(&path, original.replace("Adjust mix", "Forged")).unwrap();
+    assert!(s.resolve_proposal(rev, &id, true).is_err());
+    let forged = s.list_proposals().unwrap();
+    let row = &forged["proposals"][0];
+    assert_eq!(row["stale"], true);
+    assert!(
+        s.resolve_proposal(rev, row["proposal_id"].as_str().unwrap(), true)
+            .is_err()
+    );
+    fs::write(&path, &original).unwrap();
+    s.resolve_proposal(rev, &id, false).unwrap();
+    assert!(s.resolve_proposal(rev, &id, false).is_err());
+    fs::write(&path, &original).unwrap();
+    assert!(s.resolve_proposal(rev, &id, true).is_err());
+    unchanged(&s, rev);
+}
+
+#[test]
+fn project_paths_links_and_storage_limits_are_checked_before_replacement() {
+    let (_dir, mut s, actor) = fixture();
+    let rev = s.doc.revision;
+    let id = submit(&mut s, &actor);
+    let path = inbox_path(&s);
+    let other = s.path.with_file_name("other.velto");
+    fs::copy(&s.path, &other).unwrap();
+    let copy = Session::open(other, s.settings.path().to_owned());
+    assert_eq!(copy.list_proposals().unwrap()["proposals"], json!([]));
+    s.trusted_plugin_request = true;
+    assert!(s.resolve_proposal(rev, "../settings.json", true).is_err());
+    let link = path.with_file_name("alias");
+    fs::hard_link(&path, &link).unwrap();
+    assert!(s.resolve_proposal(rev, &id, true).is_err());
+    fs::remove_file(&link).unwrap();
+    let original = fs::read(&path).unwrap();
+    let record = serde_json::from_slice::<Value>(&original).unwrap();
+    let mut wrong = record.clone();
+    wrong["owner"] = json!("different");
+    fs::write(&path, wrong.to_string()).unwrap();
+    assert!(s.list_proposals().is_err());
+    fs::write(&path, original.repeat(2)).unwrap();
+    assert!(s.list_proposals().is_err());
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(2 * 1024 * 1024 + 1)
+        .unwrap();
+    assert!(s.list_proposals().is_err());
+    assert!(s.resolve_proposal(rev, &id, true).is_err());
+    unchanged(&s, rev);
+}
+
+#[cfg(unix)]
+#[test]
+fn links_cannot_redirect_the_inbox_or_a_project() {
+    use std::os::unix::fs::symlink;
+    let (dir, mut s, actor) = fixture();
+    let rev = s.doc.revision;
+    let root = s.settings.path().with_file_name("proposals");
+    symlink(dir.path(), &root).unwrap();
+    assert!(s.propose_transaction(rev, edits(), "Test", &actor).is_err());
+    fs::remove_file(&root).unwrap();
+    let id = submit(&mut s, &actor);
+    let path = inbox_path(&s);
+    fs::remove_file(&path).unwrap();
+    symlink(&s.path, &path).unwrap();
+    s.trusted_plugin_request = true;
+    assert!(s.resolve_proposal(rev, &id, false).is_err());
+    unchanged(&s, rev);
+}
+
+#[test]
+fn diff_preserves_changed_lines_and_excludes_common_edges() {
+    assert_eq!(
+        difference("a\nb\nc\n", "a\nx\ny\nc\n").unwrap(),
+        "@@ -2,1 +2,2 @@\n-b\n+x\n+y\n"
+    );
+    assert_eq!(
+        difference("a\nc\n", "a\nb\nc\n").unwrap(),
+        "@@ -1,0 +2,1 @@\n+b\n"
+    );
+    assert!(difference("a", &"b".repeat(MAX_DIFF_BYTES)).is_err());
+}
