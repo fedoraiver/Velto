@@ -179,6 +179,37 @@ impl Dock {
         );
     }
 
+    fn assert_highlight(&self, panel: Option<Panel>) {
+        let highlights: Vec<_> = self
+            .output
+            .shapes
+            .iter()
+            .filter_map(|shape| {
+                let Shape::Rect(r) = &shape.shape else {
+                    return None;
+                };
+                let blue = r.stroke.color;
+                (blue.b() > blue.g()
+                    && blue.g() > blue.r()
+                    && r.stroke.width >= 2.
+                    && r.stroke_kind == StrokeKind::Inside
+                    && (1..255).contains(&r.fill.a())
+                    && r.fill.b() > r.fill.g()
+                    && r.fill.g() > r.fill.r())
+                .then_some(r.rect)
+            })
+            .collect();
+        let expected = panel.map(|p| self.group(p).header.union(self.body(p)));
+        assert_eq!(highlights.as_slice(), expected.as_slice());
+        if let Some(rect) = expected {
+            assert_ne!(
+                self.ctx.layer_id_at(rect.center()),
+                Some(LayerId::new(Order::Tooltip, Id::new("dock"))),
+                "the highlight must not capture input"
+            );
+        }
+    }
+
     fn assert_window_dock(&self, panel: Panel, side: Side) {
         assert_eq!(self.order(panel), [panel]);
         let group = self.group(panel);
@@ -258,11 +289,40 @@ fn merging_groups_reflows_both_tab_strips_before_release() {
     assert!(dock.tab(Browser).left() > browser.left());
     assert!(dock.tab(Source).left() < source.left());
     assert_eq!(dock.body(Steps), inspector_body);
+    dock.assert_highlight(Some(Steps));
 
     dock.release(before_browser);
     assert_eq!(dock.commits, 1);
     assert_eq!(dock.order(Inspector), [Inspector, Steps, Browser]);
     assert_eq!(dock.body(Steps), inspector_body);
+    dock.assert_highlight(None);
+
+    let browser = dock.tab(Browser).center();
+    dock.point_at(browser);
+    dock.button(browser, PointerButton::Primary, true);
+    dock.release(browser);
+    assert!(dock.workspace.active(Browser));
+}
+
+#[test]
+fn drop_highlight_tracks_the_animated_split_and_clears_outside() {
+    let mut dock = studio();
+    dock.theme.base.reduced_motion = false;
+    dock.theme.base.accent = Color32::RED;
+    let tab = dock.tab(Steps).center();
+    let target = dock.body(Arrangement).right_center() - vec2(16., 0.);
+    dock.point_at(tab);
+    dock.button(tab, PointerButton::Primary, true);
+    dock.frame(vec![Event::PointerMoved(target)]);
+    dock.assert_highlight(Some(Steps));
+    let opening = dock.body(Steps);
+    dock.settle();
+    assert!(opening.width() < dock.body(Steps).width());
+    dock.assert_highlight(Some(Steps));
+
+    dock.point_at(pos2(dock.viewport.left() - 20., target.y));
+    dock.assert_highlight(None);
+    assert_eq!(dock.commits, 0);
 }
 
 #[test]
@@ -306,7 +366,7 @@ fn project_and_status_bars_preview_full_width_docking() {
 }
 
 #[test]
-fn window_docking_menu_previews_each_side_and_click_places_the_panel() {
+fn window_docking_menu_keeps_the_layout_until_each_side_is_clicked() {
     for (label, side) in [
         ("Dock to window top", Side::Above),
         ("Dock to window bottom", Side::Below),
@@ -316,21 +376,24 @@ fn window_docking_menu_previews_each_side_and_click_places_the_panel() {
         let mut dock = studio();
         let original = dock.workspace.clone();
         let original_jobs = dock.jobs.clone();
+        let assert_unchanged = |dock: &Dock| {
+            dock.assert_preview(&original, 0);
+            assert!(!dock.interaction.previewing(), "{label}");
+            assert_eq!(dock.jobs, original_jobs, "{label}");
+            dock.assert_highlight(None);
+        };
         dock.open_menu(Steps);
-        dock.assert_preview(&original, 0);
-        assert_eq!(dock.jobs, original_jobs);
-
+        assert_unchanged(&dock);
         let item = dock.menu_item(label);
         dock.point_at(item);
-        dock.assert_preview(&original, 0);
-        dock.assert_window_dock(Steps, side);
-        let preview = dock.jobs.clone();
-
-        let item = dock.menu_item(label);
+        assert_unchanged(&dock);
         dock.button(item, PointerButton::Primary, true);
+        assert_unchanged(&dock);
+
         dock.release(item);
         assert_eq!(dock.commits, 1, "{label}");
-        assert_eq!(dock.jobs, preview, "{label}");
+        dock.assert_window_dock(Steps, side);
+        dock.assert_highlight(None);
     }
 }
 
@@ -378,6 +441,7 @@ fn escape_and_focus_loss_restore_the_layout_and_discard_the_later_release() {
             }
         };
         dock.frame(vec![cancel]);
+        dock.assert_highlight(None);
         dock.settle();
         dock.assert_preview(&original, 0);
         assert_eq!(dock.jobs, original_jobs, "focus lost: {lose_focus}");
@@ -409,6 +473,7 @@ fn detached_panel_previews_redocking_before_its_window_is_removed() {
     dock.settle();
     dock.assert_preview(&detached, 1);
     dock.assert_window_dock(Steps, Side::Below);
+    dock.assert_highlight(Some(Steps));
     let preview = dock.jobs.clone();
 
     dock.detached_drag = Some((Steps, target, true));
@@ -418,6 +483,7 @@ fn detached_panel_previews_redocking_before_its_window_is_removed() {
     assert_eq!(dock.commits, 2);
     assert!(dock.workspace.windows.is_empty());
     assert_eq!(dock.jobs, preview);
+    dock.assert_highlight(None);
 }
 
 #[test]

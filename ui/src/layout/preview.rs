@@ -133,9 +133,8 @@ impl Interaction {
             .map(|t| t.0)
     }
 
-    // Read the response before painting so the menu can move its own tab
-    // without changing which commands are offered or where the popup opens.
-    fn tab_menu(&mut self, ctx: &Context, workspace: &mut Workspace) -> Option<Op> {
+    // Resolve clicks before painting so the new layout appears on the click pass.
+    fn tab_menu(&self, ctx: &Context, workspace: &mut Workspace) -> Option<Op> {
         if !Popup::is_any_open(ctx)
             && !ctx.input(|i| i.pointer.secondary_released() || i.any_touches())
         {
@@ -157,25 +156,16 @@ impl Interaction {
             return None;
         };
         let zh = self.zh;
-        let mut hovered = None;
-        let menu = response.context_menu(|ui| {
+        let mut clicked = None;
+        response.context_menu(|ui| {
             if tabs.len() > 1 {
                 let index = tabs.iter().position(|p| *p == panel).unwrap();
-                if let Some(op) = tab_order_menu(ui, zh, tabs, index) {
-                    self.op = Some(op);
-                    ui.close();
-                }
+                clicked = tab_order_menu(ui, zh, tabs, index);
                 ui.separator();
             }
             for (side, label) in EDGES {
-                let r = ui.button(tr(zh, label));
-                let op = Op::Move(panel, None, side);
-                if r.hovered() || r.has_focus() || r.is_pointer_button_down_on() {
-                    hovered = Some(op);
-                }
-                if r.clicked() {
-                    self.op = Some(op);
-                    ui.close();
+                if ui.button(tr(zh, label)).clicked() {
+                    clicked = Some(Op::Move(panel, None, side));
                 }
             }
             ui.separator();
@@ -185,23 +175,19 @@ impl Interaction {
                 "Maximize panel"
             };
             if tabs != &[Transport] && ui.button(tr(zh, maximize)).clicked() {
-                self.op = Some(Op::Maximize(panel));
-                ui.close();
+                clicked = Some(Op::Maximize(panel));
             }
             if ui.button(tr(zh, "Detach")).clicked() {
-                self.op = Some(Op::Detach(panel));
-                ui.close();
+                clicked = Some(Op::Detach(panel));
             }
             if ui.button(tr(zh, "Hide")).clicked() {
-                self.op = Some(Op::Hide(panel));
+                clicked = Some(Op::Hide(panel));
+            }
+            if clicked.is_some() {
                 ui.close();
             }
         })?;
-        if menu.response.should_close() {
-            None
-        } else {
-            hovered
-        }
+        clicked
     }
 
     fn target(&self, ctx: &Context, panel: Panel, pos: Pos2) -> Option<Op> {
@@ -291,9 +277,10 @@ impl Interaction {
                 return self.finish(ctx, workspace);
             }
             (panel, target)
-        } else if let Some(op @ Op::Move(panel, _, _)) = self.tab_menu(ctx, workspace) {
-            (panel, Some(op))
         } else {
+            if let Some(op) = self.tab_menu(ctx, workspace) {
+                self.op = Some(op);
+            }
             return self.finish(ctx, workspace);
         };
 
@@ -361,67 +348,76 @@ impl Interaction {
 
     pub fn overlay(&self, ui: &Ui, theme: &Theme) {
         let Some(preview) = &self.preview else { return };
+        if self.drag.is_none() && self.window_drag.is_none() {
+            return;
+        }
         let painter = ui
             .ctx()
             .layer_painter(LayerId::new(Order::Tooltip, Id::new("dock")));
         let viewport = ui.ctx().viewport_rect();
         let Some(work) = self.work else { return };
         let accent = theme.accent;
-        let dragging = self.drag.is_some() || self.window_drag.is_some();
-        if dragging {
-            let center = work.center().y;
-            for (side, label) in EDGES {
-                let (rect, text) = match side {
-                    Side::Above => (
-                        Rect::from_min_max(viewport.min, pos2(viewport.right(), work.top())),
-                        tr(self.zh, label),
-                    ),
-                    Side::Below => (
-                        Rect::from_min_max(pos2(viewport.left(), work.bottom()), viewport.max),
-                        tr(self.zh, label),
-                    ),
-                    Side::Left => (
-                        Rect::from_center_size(pos2(work.left() + 11., center), vec2(22., 76.)),
-                        "<".to_owned(),
-                    ),
-                    Side::Right => (
-                        Rect::from_center_size(pos2(work.right() - 11., center), vec2(22., 76.)),
-                        ">".to_owned(),
-                    ),
-                    _ => unreachable!(),
-                };
-                let active = preview.target == Some(Op::Move(preview.panel, None, side));
-                let rect = rect.shrink(2.).intersect(viewport);
-                if rect.is_positive() {
-                    painter.rect(
-                        rect,
-                        4,
-                        if active { accent } else { theme.raised },
-                        (1., accent),
-                        StrokeKind::Inside,
-                    );
-                    painter.with_clip_rect(rect).text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        text,
-                        theme.font_id(TextRole::Parameter),
-                        if active { theme.bg } else { theme.text },
-                    );
-                }
+        let center = work.center().y;
+        for (side, label) in EDGES {
+            let (rect, text) = match side {
+                Side::Above => (
+                    Rect::from_min_max(viewport.min, pos2(viewport.right(), work.top())),
+                    tr(self.zh, label),
+                ),
+                Side::Below => (
+                    Rect::from_min_max(pos2(viewport.left(), work.bottom()), viewport.max),
+                    tr(self.zh, label),
+                ),
+                Side::Left => (
+                    Rect::from_center_size(pos2(work.left() + 11., center), vec2(22., 76.)),
+                    "<".to_owned(),
+                ),
+                Side::Right => (
+                    Rect::from_center_size(pos2(work.right() - 11., center), vec2(22., 76.)),
+                    ">".to_owned(),
+                ),
+                _ => unreachable!(),
+            };
+            let active = preview.target == Some(Op::Move(preview.panel, None, side));
+            let rect = rect.shrink(2.).intersect(viewport);
+            if rect.is_positive() {
+                painter.rect(
+                    rect,
+                    4,
+                    if active { accent } else { theme.raised },
+                    (1., accent),
+                    StrokeKind::Inside,
+                );
+                painter.with_clip_rect(rect).text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    text,
+                    theme.font_id(TextRole::Parameter),
+                    if active { theme.bg } else { theme.text },
+                );
             }
         }
         let Some(Op::Move(panel, anchor, side)) = preview.target else {
             return;
         };
+        // Hit testing uses frozen source zones. Follow the painted group instead,
+        // including intermediate animation frames, without registering a widget.
         if let Some((group, tab)) = self.zones.iter().find_map(|z| Some((z, z.tab(panel)?))) {
-            painter.rect_stroke(group.bounds(), 3, (1.5, accent), StrokeKind::Inside);
+            let blue = Color32::from_rgb(48, 144, 255);
+            let bounds = group.bounds().intersect(work);
+            if bounds.is_positive() {
+                painter.rect(
+                    bounds,
+                    3,
+                    blue.gamma_multiply(0.24),
+                    (2., blue),
+                    StrokeKind::Inside,
+                );
+            }
             let tab = tab.intersect(group.strip);
             if tab.is_positive() {
-                painter.rect_stroke(tab, 3, (1., accent), StrokeKind::Inside);
+                painter.rect_stroke(tab, 3, (1.5, blue), StrokeKind::Inside);
             }
-        }
-        if !dragging {
-            return;
         }
         let Some(pos) = self
             .window_drag
