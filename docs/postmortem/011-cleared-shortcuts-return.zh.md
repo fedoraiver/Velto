@@ -8,7 +8,7 @@
 
 ## 原因与修复
 
-回退逻辑可能重新插入工厂条目，或绕过绑定查询。仅在缺少配置或明确重置时读取共享默认资源。触发、菜单提示和框架快捷操作都必须遵循同一份有效绑定。
+回退逻辑可能重新插入工厂条目，或绕过绑定查询。解析继承的预设时仍要读取工厂定义，再应用用户保存的改绑和移除记录，保留显式清空的列表。仅在缺少配置或用户明确要求重置时才用默认值初始化绑定。触发、菜单提示和框架快捷操作都必须遵循同一份有效绑定。
 
 ## 验证与边界
 
@@ -16,4 +16,4 @@
 
 核对位置 · [keyboard.json](../../assets/keyboard.json) · `fc18959`
 
-相关案例 · [012](012-masked-performance-layer.zh.md) · [013](013-legacy-mouse-permission-diff.zh.md)
+相关案例 · [012](012-masked-performance-layer.zh.md) · [013](013-legacy-mouse-permission-diff.zh.md) · [014](014-roll-delete-target.zh.md)

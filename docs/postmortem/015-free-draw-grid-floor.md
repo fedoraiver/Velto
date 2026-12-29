@@ -16,4 +16,4 @@ The display division had also become the minimum editable duration. Snap the two
 
 Source · [time_snap.rs](../../protocol/src/time_snap.rs) · `e793f72`
 
-Related cases · [015](015-free-draw-grid-floor.md)
+Related cases · [016](016-folded-chord-drag.md)

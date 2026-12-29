@@ -16,4 +16,4 @@ The three `shifted_effects_` metadata cases cover insert and undo, partial chang
 
 Source · [mod.rs](../../engine/src/plugins/host/mod.rs) · `19d1817`
 
-Related cases · [028](028-inspector-instrument-position.md) · [026](026-duplicate-instrument-return.md)
+Related cases · [026](026-duplicate-instrument-return.md) · [028](028-inspector-instrument-position.md) · [034](034-second-placement-cancels-first.md)

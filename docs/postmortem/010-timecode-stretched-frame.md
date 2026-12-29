@@ -8,7 +8,7 @@ After resizing or docking the strip, the beat readout grew vertically while near
 
 ## Cause and fix
 
-The label frame inherited the full available height of a centered horizontal layout. Size the timecode from the text and theme padding and stroke, then center that box in the parent. Apply the same sizing to the theme preview.
+The label frame inherited the full available height of a centered horizontal layout. Measure the text with the theme font and include the theme stroke. Add fixed padding of 8 points on each side and 3 above and below, then center the box in the parent. Apply the same sizing to the theme preview.
 
 ## Checks and limits
 
@@ -16,4 +16,4 @@ The label frame inherited the full available height of a centered horizontal lay
 
 Source · [style.rs](../../ui/src/theme/style.rs) · `1947c21` · `8a9ed1c`
 
-Related cases · [009](009-cursor-client-gaps.md)
+Related cases · [009](009-cursor-client-gaps.md) · [038](038-headless-texture-delta.md)

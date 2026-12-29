@@ -16,4 +16,4 @@ FL 工作流在键盘预设之外新增了鼠标需求。复现时选中一个�
 
 核对位置 · [mouse_bindings.rs](../../ui/src/arrangement/tests/mouse_bindings.rs) · `4511174` · `9c528d2`
 
-相关案例 · [011](011-cleared-shortcuts-return.zh.md)
+相关案例 · [011](011-cleared-shortcuts-return.zh.md) · [016](016-folded-chord-drag.zh.md)

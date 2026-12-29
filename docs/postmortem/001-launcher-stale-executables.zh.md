@@ -8,7 +8,7 @@
 
 ## 原因与修复
 
-启动器曾把 `target/debug` 下存在可执行文件当成版本已更新的证据。每次用锁定依赖增量构建，取 Cargo 返回的路径，核对整套构建身份后再发布到 `target/use`。失败时保留原副本并报告错误。
+启动器曾把 `target/debug` 下存在可执行文件当成版本已更新的证据。常规启动时用锁定依赖增量构建，取 Cargo 返回的路径，核对整套构建身份后再发布到 `target/use`。指定 `-UseExisting` 时直接验证并复用运行副本，不调用 Cargo。失败时保留原副本并报告错误。
 
 ## 验证与边界
 
@@ -16,4 +16,4 @@
 
 核对位置 · [Velto-Build.ps1](../../tools/Velto-Build.ps1) · `ea9131a` · `47cb7f2` · `19c87a3`
 
-相关案例 · [002](002-occupied-engine-port.zh.md) · [003](003-missing-vst3-bridge.zh.md)
+相关案例 · [002](002-occupied-engine-port.zh.md) · [003](003-missing-vst3-bridge.zh.md) · [036](036-cargo-shared-intermediate-lock.zh.md) · [040](040-staged-deployment-lock.zh.md)

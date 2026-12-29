@@ -77,4 +77,4 @@ cargo build --workspace --locked
 python .\tools\e2e.py --gui
 ```
 
-端到端测试直接运行 `target/debug` 下的程序，修改源码后先构建。单独执行 `cargo test` 会跳过 `live_gui_parity`。端到端脚本会启动临时引擎，加上 `--gui` 后会额外运行这项测试，在无窗口的 egui 环境中模拟输入并与该引擎交互。手动验证写入时，使用工程副本、独立端口和临时 `-Settings` 路径，保护正在使用的工程与本机偏好。
+修改源码后先构建。端到端测试通过 [debug_directory](tools/isolated_session.py) 定位调试程序，默认目录为 `target/debug`。输出根目录以 `CARGO_TARGET_DIR` 或 Cargo 元数据为准，另查 `CARGO_BUILD_TARGET` 是否指定了目标子目录。单独执行 `cargo test` 会跳过 `live_gui_parity`。端到端脚本会启动临时引擎，加上 `--gui` 后会额外运行这项测试，在无窗口的 egui 环境中模拟输入并与该引擎交互。手动验证写入时，使用工程副本、独立端口和临时 `-Settings` 路径，保护正在使用的工程与本机偏好。

@@ -77,4 +77,4 @@ cargo build --workspace --locked
 python .\tools\e2e.py --gui
 ```
 
-Build after source changes because the end-to-end tests use executables from `target/debug`. A standalone `cargo test` skips `live_gui_parity`. The end-to-end harness starts a temporary engine. Adding `--gui` runs that test against it using simulated input in a headless egui context. For manual write tests, use a project copy, a separate port, and a temporary `-Settings` path to protect active projects and local preferences.
+Build after source changes. The end-to-end tests use [debug_directory](tools/isolated_session.py) to find the debug binaries. The default is `target/debug`. Check `CARGO_TARGET_DIR` or Cargo metadata for a different output root and `CARGO_BUILD_TARGET` for a target subdirectory. A standalone `cargo test` skips `live_gui_parity`. The end-to-end harness starts a temporary engine. Adding `--gui` runs that test against it using simulated input in a headless egui context. For manual write tests, use a project copy, a separate port, and a temporary `-Settings` path to protect active projects and local preferences.

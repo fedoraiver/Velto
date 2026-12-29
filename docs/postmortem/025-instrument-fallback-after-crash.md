@@ -8,7 +8,7 @@ When a worker stopped responding the immediate block was silent, but rebuilding 
 
 ## Cause and fix
 
-Retain failed group identity, type and delay separately from the dead worker. Release the mapping and privileges. Preserve instrument silence or aligned dry effects until the group is stopped or deliberately restarted.
+Retain failed group identity, type and delay separately from the dead worker. Release the mapping and privileges. While the failed record is valid, keep instruments silent and pass dry effects with the recorded delay. Stop, replacement, a slot or bus mismatch, or an external project reload can clear the record. If routing exceeds the delay budget, compensation can fall to zero while instrument silence remains.
 
 ## Checks and limits
 
@@ -16,4 +16,4 @@ Retain failed group identity, type and delay separately from the dead worker. Re
 
 Source · [tests.rs](../../engine/src/plugins/host/tests.rs) · `ad6fd81`
 
-Related cases · [027](027-desktop-plugin-confirmations.md) · [032](032-missed-worker-failure.md)
+Related cases · [027](027-desktop-plugin-confirmations.md) · [032](032-missed-worker-failure.md) · [035](035-unsupported-clip-processing.md)

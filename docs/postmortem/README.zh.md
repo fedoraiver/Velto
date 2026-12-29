@@ -41,3 +41,4 @@
 - [037 · 测试能编译，基准示例却无法分发命令](037-benchmark-dispatch-visibility.zh.md)
 - [038 · egui 输入测试在断言后退出时中断](038-headless-texture-delta.zh.md)
 - [039 · 任务失败通知掩盖已合入或可恢复的工作](039-interrupted-worktree-recovery.zh.md)
+- [040 · Windows 拒绝移动已验证的暂存目录](040-staged-deployment-lock.zh.md)

@@ -16,4 +16,4 @@ The launcher tests checked default paths, overrides and restoration of environme
 
 Source · [Velto-Build.ps1](../../tools/Velto-Build.ps1) · `19c87a3`
 
-Related cases · [001](001-launcher-stale-executables.md) · [037](037-benchmark-dispatch-visibility.md)
+Related cases · [001](001-launcher-stale-executables.md) · [037](037-benchmark-dispatch-visibility.md) · [039](039-interrupted-worktree-recovery.md)

@@ -8,12 +8,12 @@ A user decision narrowed native audio to basic operations. Projects can still co
 
 ## Cause and fix
 
-Keep anchors and source-time mapping intact. Query `clips.unsupported_processing` separately from `media.prepared`. Report unsupported placements during preview and refuse affected export requests. Do not infer processing capability from the presence of a generic insert.
+Keep anchors and source-time mapping intact. Preview skips unsupported clips and retains only the first unsupported processing error. Query `clips.unsupported_processing` for every placement to obtain the full list. Check `media.prepared` separately and refuse affected export requests. Do not infer processing capability from the presence of a generic insert.
 
 ## Checks and limits
 
 Metadata checks distinguished an unloaded file from an unsupported edit. Review audible range and track selection before rejecting an entire batch. No decoding, DSP, listening or actual export was verified.
 
-Source · [process.rs](../../engine/src/audio/media/process.rs) · `3e32861` · `8a43373`
+Source · [media.rs](../../engine/src/audio/media.rs) · [tests.rs](../../engine/src/session/media/tests.rs) · `3e32861` · `8a43373`
 
 Related cases · [025](025-instrument-fallback-after-crash.md)

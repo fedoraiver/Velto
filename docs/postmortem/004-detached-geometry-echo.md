@@ -16,4 +16,4 @@ Feeding observed window geometry into the builder every frame turned observation
 
 Source · [detached.rs](../../ui/src/detached.rs) · `8159808`
 
-Related cases · [005](005-detached-move-redraw.md) · [006](006-unreachable-title-bar.md)
+Related cases · [005](005-detached-move-redraw.md) · [006](006-unreachable-title-bar.md) · [008](008-tab-insertion-index.md)

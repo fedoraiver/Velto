@@ -16,4 +16,4 @@
 
 核对位置 · [tests.rs](../../ui/src/plugin_launch/tests.rs) · `9903ead`
 
-相关案例 · [033](033-editor-busy-error.zh.md) · [029](029-effect-group-shift.zh.md)
+相关案例 · [029](029-effect-group-shift.zh.md) · [033](033-editor-busy-error.zh.md)

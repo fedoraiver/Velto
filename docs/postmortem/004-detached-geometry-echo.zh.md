@@ -16,4 +16,4 @@
 
 核对位置 · [detached.rs](../../ui/src/detached.rs) · `8159808`
 
-相关案例 · [005](005-detached-move-redraw.zh.md) · [006](006-unreachable-title-bar.zh.md)
+相关案例 · [005](005-detached-move-redraw.zh.md) · [006](006-unreachable-title-bar.zh.md) · [008](008-tab-insertion-index.zh.md)

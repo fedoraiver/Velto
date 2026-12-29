@@ -12,7 +12,7 @@
 
 ## 验证与边界
 
-`purge_rechecks_backup_manifests_and_preserves_independent_recovery` 检查剩余速度编辑能否撤销。应同时检查栈长度和文件字节，只检查清理响应发现不了此问题。
+`purge_rechecks_backup_manifests_and_preserves_independent_recovery` 检查撤销栈是否保留初始文本。[resource_pool_tests.py](../../tools/resource_pool_tests.py) 的 `ordinary_history` 用例在清理后实际执行重做和撤销，逐步核对文件字节。
 
 核对位置 · [purge.rs](../../engine/src/session/resources/purge.rs) · `f0fda43` · `1103ddd`
 

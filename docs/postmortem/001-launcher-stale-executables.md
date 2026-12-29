@@ -8,7 +8,7 @@ The cursor settings were present in an isolated GUI but absent after normal star
 
 ## Cause and fix
 
-The launcher treated the existence of `target/debug` executables as proof of freshness. Invoke locked incremental Cargo, take its reported paths and verify the complete build identity before publishing the set to `target/use`. On failure leave the previous set intact and report the error.
+The launcher treated the existence of `target/debug` executables as proof of freshness. Normal startup runs a locked incremental build, takes the paths Cargo reports and verifies the complete build identity before publishing to `target/use`. The `-UseExisting` option verifies and reuses the deployed copy without invoking Cargo. On failure leave the previous set intact and report the error.
 
 ## Checks and limits
 
@@ -16,4 +16,4 @@ The launcher fixtures kept stale executables in place and accepted only the requ
 
 Source · [Velto-Build.ps1](../../tools/Velto-Build.ps1) · `ea9131a` · `47cb7f2` · `19c87a3`
 
-Related cases · [002](002-occupied-engine-port.md) · [003](003-missing-vst3-bridge.md)
+Related cases · [002](002-occupied-engine-port.md) · [003](003-missing-vst3-bridge.md) · [036](036-cargo-shared-intermediate-lock.md) · [040](040-staged-deployment-lock.md)

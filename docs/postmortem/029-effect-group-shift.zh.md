@@ -16,4 +16,4 @@
 
 核对位置 · [mod.rs](../../engine/src/plugins/host/mod.rs) · `19d1817`
 
-相关案例 · [028](028-inspector-instrument-position.zh.md) · [026](026-duplicate-instrument-return.zh.md)
+相关案例 · [026](026-duplicate-instrument-return.zh.md) · [028](028-inspector-instrument-position.zh.md) · [034](034-second-placement-cancels-first.zh.md)

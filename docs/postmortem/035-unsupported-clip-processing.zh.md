@@ -8,12 +8,12 @@
 
 ## 原因与修复
 
-保留锚点和源时间映射。分别查询 `clips.unsupported_processing` 和 `media.prepared`。预览时报告不支持的实例，拒绝受影响的导出请求。不能因有普通插入效果器就推断具备相应能力。
+保留锚点和源时间映射。预览跳过不支持的片段，只保留首条处理能力不足的诊断。要获取完整清单，请逐个查询 `clips.unsupported_processing`。另外检查 `media.prepared`，拒绝受影响的导出请求。不能因有普通插入效果器就推断具备相应能力。
 
 ## 验证与边界
 
 元数据检查区分文件未加载和编辑不受支持。拒绝整批前核对可听范围与选轨。未验证解码、DSP、听感或实际导出。
 
-核对位置 · [process.rs](../../engine/src/audio/media/process.rs) · `3e32861` · `8a43373`
+核对位置 · [media.rs](../../engine/src/audio/media.rs) · [tests.rs](../../engine/src/session/media/tests.rs) · `3e32861` · `8a43373`
 
 相关案例 · [025](025-instrument-fallback-after-crash.zh.md)

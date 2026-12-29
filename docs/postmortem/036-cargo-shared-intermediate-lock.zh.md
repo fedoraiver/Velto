@@ -16,4 +16,4 @@
 
 核对位置 · [Velto-Build.ps1](../../tools/Velto-Build.ps1) · `19c87a3`
 
-相关案例 · [001](001-launcher-stale-executables.zh.md) · [037](037-benchmark-dispatch-visibility.zh.md)
+相关案例 · [001](001-launcher-stale-executables.zh.md) · [037](037-benchmark-dispatch-visibility.zh.md) · [039](039-interrupted-worktree-recovery.zh.md)

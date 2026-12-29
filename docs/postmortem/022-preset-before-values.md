@@ -8,7 +8,7 @@ Import a native controller preset with multiple messages at one beat. Flip Y or 
 
 ## Cause and fix
 
-The visible knot holds the last message. Earlier messages live in `midi.before`. Apply the same value transform to those entries while preserving their order. Do not discard them when preparing a preview.
+The visible knot holds the last message. Earlier messages live in `midi.before`. For a direct native preset conversion (`sampled_preset: false`), apply the same value transform to those entries in order. Cropping, repeating or flipping X can require sampling. The sampled points carry no MIDI metadata.
 
 ## Checks and limits
 

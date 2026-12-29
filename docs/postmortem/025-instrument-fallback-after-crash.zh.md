@@ -8,7 +8,7 @@
 
 ## 原因与修复
 
-将故障组身份、类型和延迟与失效进程分开保存，释放共享映射和权限。保留乐器静音或已对齐的效果器干声，直到停止该组或主动重启。
+将故障组身份、类型和延迟与失效进程分开保存，释放共享映射和权限。故障记录有效时，乐器保持静音，效果器按记录的延迟传递干声。停止、替换、插槽或总线不匹配以及外部重载工程都可能清除记录。若路由超出延迟预算，补偿可归零，乐器仍保持静音。
 
 ## 验证与边界
 
@@ -16,4 +16,4 @@
 
 核对位置 · [tests.rs](../../engine/src/plugins/host/tests.rs) · `ad6fd81`
 
-相关案例 · [027](027-desktop-plugin-confirmations.zh.md) · [032](032-missed-worker-failure.zh.md)
+相关案例 · [027](027-desktop-plugin-confirmations.zh.md) · [032](032-missed-worker-failure.zh.md) · [035](035-unsupported-clip-processing.zh.md)

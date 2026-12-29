@@ -16,4 +16,4 @@ The shipped preset tests passed on docked and detached rolls. `tools/input_prese
 
 Source · [mouse_bindings.rs](../../ui/src/arrangement/tests/mouse_bindings.rs) · `4511174` · `9c528d2`
 
-Related cases · [011](011-cleared-shortcuts-return.md)
+Related cases · [011](011-cleared-shortcuts-return.md) · [016](016-folded-chord-drag.md)

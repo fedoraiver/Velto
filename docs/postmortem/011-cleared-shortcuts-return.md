@@ -8,7 +8,7 @@ A user can remove an action yet still see a factory hint or trigger. Test both t
 
 ## Cause and fix
 
-A fallback can recreate factory entries or bypass binding lookup. Load shared factory data only for a missing configuration or an explicit reset. Dispatch, menu hints and framework shortcuts must respect the same effective rows.
+A fallback can recreate factory entries or bypass binding lookup. Read factory definitions when resolving inherited presets and apply saved overrides and removals, including an explicitly empty list. Initialize bindings from the defaults only when the setting is missing or the user requests a reset. Dispatch, menu hints and framework shortcuts must respect the same effective rows.
 
 ## Checks and limits
 
@@ -16,4 +16,4 @@ The empty, disabled, reordered and missing cases pass in `empty_disabled_reorder
 
 Source · [keyboard.json](../../assets/keyboard.json) · `fc18959`
 
-Related cases · [012](012-masked-performance-layer.md) · [013](013-legacy-mouse-permission-diff.md)
+Related cases · [012](012-masked-performance-layer.md) · [013](013-legacy-mouse-permission-diff.md) · [014](014-roll-delete-target.md)

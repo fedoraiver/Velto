@@ -16,4 +16,4 @@ Only a matching local placement reply for the immediate next revision can advanc
 
 Source · [tests.rs](../../ui/src/plugin_launch/tests.rs) · `9903ead`
 
-Related cases · [033](033-editor-busy-error.md) · [029](029-effect-group-shift.md)
+Related cases · [029](029-effect-group-shift.md) · [033](033-editor-busy-error.md)

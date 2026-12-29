@@ -16,4 +16,4 @@ Folded rows are a view of MIDI pitches. Translate each selected occurrence throu
 
 Source · [tests.rs](../../ui/src/arrangement/piano/scale/tests.rs) · `f72e568` · `7654cda`
 
-Related cases · [014](014-roll-delete-target.md)
+Related cases · [014](014-roll-delete-target.md) · [015](015-free-draw-grid-floor.md)
