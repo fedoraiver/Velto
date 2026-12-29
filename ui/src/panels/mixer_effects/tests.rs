@@ -1,4 +1,5 @@
 use super::*;
+use crate::music_controls::Options as MusicOptions;
 use velto_protocol::{plugins::PluginFormat, routing::SendRoute};
 
 fn fixture() -> Document {

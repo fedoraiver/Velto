@@ -1,10 +1,10 @@
 mod automation;
+mod mixer;
 mod mixer_effects;
 mod plugin_browser;
 mod routing;
 
 use crate::{
-    music_controls::{Controls, Number, Options as MusicOptions, ShapeKind},
     theme::{State, Theme},
     tr,
     widgets::{Control, dropdown, number, text_field},
@@ -12,6 +12,8 @@ use crate::{
 use egui::*;
 use serde_json::{Value, json};
 use velto_protocol::{Document, Project, Status, Track};
+
+pub(crate) use mixer::mixer;
 
 fn color(track: &Track) -> Color32 {
     let [r, g, b] = track.color;
@@ -72,184 +74,6 @@ fn switches(ui: &mut Ui, doc: &Document, track: &Track, zh: bool, t: &Theme) -> 
             out = Some(update(doc, track, key, json!(!state)));
         }
     }
-    out
-}
-
-pub fn mixer(
-    ui: &mut Ui,
-    doc: &Document,
-    s: &Status,
-    zh: bool,
-    t: &Theme,
-    sensitivity: f32,
-    options: MusicOptions,
-) -> Option<Value> {
-    let p = doc.project.as_ref()?;
-    let controls = Controls {
-        theme: t,
-        options,
-        sensitivity,
-        zh,
-    };
-    let audible = p.audibility();
-    let mut out = None;
-    let height = ui.available_height();
-    let effects_height = mixer_effects::height(ui, p);
-    ScrollArea::both().auto_shrink([false; 2]).show(ui, |ui| {
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = t.canvas.strip_gap.unwrap_or(t.padding);
-            for (i, track) in p
-                .tracks
-                .iter()
-                .map(Some)
-                .chain(std::iter::once(None))
-                .enumerate()
-            {
-                ui.push_id((&doc.file, doc.revision, track.map(|a| &a.id)), |ui| {
-                    if track.is_some() && doc.error.is_some() {
-                        ui.disable();
-                    }
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.x = t.padding;
-                        let selected = track.is_some_and(|a| Some(&a.id) == s.track.as_ref());
-                        let margin = (t.padding + 1.).min(9.).round();
-                        let stroke = if selected { t.stroke.max(1.) } else { t.stroke };
-                        let width = t.strip - 2. * (margin + stroke);
-                        Frame::new()
-                            .fill(t.panel)
-                            .corner_radius(t.radius)
-                            .inner_margin(margin)
-                            .stroke(Stroke::new(
-                                stroke,
-                                if selected {
-                                    t.color(State::Focus)
-                                } else {
-                                    t.line
-                                },
-                            ))
-                            .show(ui, |ui| {
-                                ui.set_width(width);
-                                let peak = track.map_or(s.peaks, |_| {
-                                    s.track_peaks.get(i).copied().unwrap_or_default()
-                                });
-                                let (r, _) =
-                                    ui.allocate_exact_size(vec2(width, 3.), Sense::hover());
-                                ui.painter()
-                                    .rect_filled(r, 0, track.map_or(t.accent, color));
-                                ui.vertical_centered(|ui| {
-                                    if let Some(track) = track {
-                                        let ink = if audible.get(i) == Some(&true) {
-                                            t.text
-                                        } else {
-                                            t.muted
-                                        };
-                                        if ui
-                                            .add(
-                                                Label::new(
-                                                    RichText::new(&track.name).color(ink).strong(),
-                                                )
-                                                .truncate()
-                                                .sense(Sense::click()),
-                                            )
-                                            .on_hover_text(&track.name)
-                                            .clicked()
-                                        {
-                                            out = Some(json!({"op":"select","track":track.id}));
-                                        }
-                                        ui.horizontal(|ui| {
-                                            ui.add_space(
-                                                ((width
-                                                    - 2. * Control::new(t, "M").size(ui).x
-                                                    - t.padding)
-                                                    * 0.5
-                                                    - t.padding)
-                                                    .max(0.),
-                                            );
-                                            if let Some(v) = switches(ui, doc, track, zh, t) {
-                                                out = Some(v);
-                                            }
-                                        });
-                                        let pan = Number::Track(
-                                            velto_protocol::parameters::Parameter::Pan
-                                                .address(&track.id),
-                                        );
-                                        let label = format!("{} · {}", track.name, tr(zh, "Pan"));
-                                        ui.push_id("pan", |ui| {
-                                            if let Some(reading) = pan.read(doc, s)
-                                                && let Some(v) = controls.edit(
-                                                    ui,
-                                                    ShapeKind::Knob,
-                                                    &label,
-                                                    &reading,
-                                                    vec2(ui.available_width(), 36.),
-                                                )
-                                            {
-                                                out = Some(pan.write(doc, v));
-                                            }
-                                        });
-                                    } else {
-                                        ui.strong(tr(zh, "Master"));
-                                        ui.add_space(
-                                            ui.spacing().interact_size.y + 36. + t.padding * 2.,
-                                        );
-                                    }
-                                    if let Some(track) = track {
-                                        if let Some(command) = mixer_effects::strip(
-                                            ui,
-                                            doc,
-                                            p,
-                                            track,
-                                            zh,
-                                            effects_height,
-                                        ) {
-                                            out = Some(command);
-                                        }
-                                    } else {
-                                        ui.allocate_space(vec2(width, effects_height));
-                                    }
-                                    let (gain, label) = if let Some(track) = track {
-                                        (
-                                            Number::Track(
-                                                velto_protocol::parameters::Parameter::Gain
-                                                    .address(&track.id),
-                                            ),
-                                            format!("{} · {}", track.name, tr(zh, "Gain (dB)")),
-                                        )
-                                    } else {
-                                        (Number::MasterGain, tr(zh, "Master gain (dB)"))
-                                    };
-                                    let h = (height
-                                        - effects_height
-                                        - ui.spacing().item_spacing.y
-                                        - 72.
-                                        - 3. * ui.spacing().interact_size.y
-                                        - 6. * t.padding)
-                                        .max(124.);
-                                    if let Some(reading) = gain.read(doc, s)
-                                        && let Some(n) = controls.edit(
-                                            ui,
-                                            ShapeKind::Vertical(peak),
-                                            &label,
-                                            &reading,
-                                            vec2(ui.available_width(), h),
-                                        )
-                                    {
-                                        out = Some(gain.write(doc, n));
-                                    }
-                                });
-                                if let Some(track) = track {
-                                    if let Some(v) = route(ui, doc, p, track, zh) {
-                                        out = Some(v);
-                                    }
-                                } else {
-                                    ui.colored_label(t.muted, tr(zh, "Stereo out"));
-                                }
-                            });
-                    });
-                });
-            }
-        });
-    });
     out
 }
 
