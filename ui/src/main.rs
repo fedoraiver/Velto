@@ -284,6 +284,7 @@ struct Studio {
     canvas: Canvas,
     curves: curves::Editor,
     dock: Interaction,
+    dock_preferences: Option<Box<Desktop>>,
     detached: detached::Windows,
     offline: Option<String>,
     pending_title: Option<String>,
@@ -639,22 +640,25 @@ impl Studio {
             &self.desktop.panels,
             &mut self.dock,
         );
+        let previewing = self.dock.previewing();
         if let Some((p, r)) = &self.dock.tab
             && r.clicked()
         {
             self.focus = Some(*p);
-        } else if let Some(point) = ui.input(|i| {
-            i.pointer
-                .any_pressed()
-                .then(|| i.pointer.interact_pos())
-                .flatten()
-        }) && let Some((panel, _)) = jobs.iter().find(|(_, r)| r.contains(point))
+        } else if !previewing
+            && let Some(point) = ui.input(|i| {
+                i.pointer
+                    .any_pressed()
+                    .then(|| i.pointer.interact_pos())
+                    .flatten()
+            })
+            && let Some((panel, _)) = jobs.iter().find(|(_, r)| r.contains(point))
         {
             self.focus = Some(*panel);
         }
         let focus = self
             .focus
-            .filter(|p| jobs.iter().any(|(panel, _)| panel == p))
+            .filter(|p| previewing || jobs.iter().any(|(panel, _)| panel == p))
             .or_else(|| {
                 jobs.iter()
                     .find(|(p, _)| *p == Panel::Arrangement)
@@ -679,6 +683,17 @@ impl Studio {
             &doc,
         );
         action = shortcut.or(action);
+        // Draw the actual panel contents once, with input and any writes to
+        // panel preferences isolated for the duration of this preview pass.
+        if previewing {
+            let scratch = self
+                .dock_preferences
+                .get_or_insert_with(|| Box::new(self.desktop.clone()));
+            std::mem::swap(&mut self.desktop, scratch.as_mut());
+        } else {
+            self.dock_preferences = None;
+        }
+        let preview_window = self.dock.preview_window();
         for (panel, rect) in jobs {
             if rect.width() < 32. || rect.height() < 18. {
                 continue;
@@ -689,10 +704,17 @@ impl Studio {
                 Id::new(("panel", panel)),
                 Layout::top_down(Align::Min),
             );
-            if let Some(cmd) = self.panel(&mut space, panel, &doc, &mut action) {
+            if previewing {
+                space.disable();
+                space.set_opacity(1.);
+                let _ = self.panel(&mut space, panel, &doc, &mut None);
+            } else if let Some(cmd) = self.panel(&mut space, panel, &doc, &mut action) {
                 source_panel = Some(panel);
                 out = Some((cmd, main_origin));
             }
+        }
+        if let Some(scratch) = &mut self.dock_preferences {
+            std::mem::swap(&mut self.desktop, scratch.as_mut());
         }
         if let Some(cmd) = plugins::placement::dialog(ui.ctx(), &doc, zh) {
             out = Some((cmd, main_origin));
@@ -844,7 +866,9 @@ impl Studio {
                             });
                             ui.separator();
                             let before = action;
-                            if let Some(cmd) = self.panel(ui, p, &doc, &mut action) {
+                            if preview_window == Some(p) {
+                                ui.label(tr(zh, "Previewing in main window"));
+                            } else if let Some(cmd) = self.panel(ui, p, &doc, &mut action) {
                                 source_panel = Some(p);
                                 out = Some((cmd, origin));
                             }
@@ -883,6 +907,8 @@ impl Studio {
                 });
             if let Some((pos, released)) = dock_drop {
                 self.dock.drop_at(ui, &t, p, pos, released, false);
+            } else {
+                self.dock.cancel_window_drag(ui.ctx(), p);
             }
         }
         self.extensions.hints = main_hints;
