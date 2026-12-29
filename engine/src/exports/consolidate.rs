@@ -199,7 +199,13 @@ impl Session {
         let edits = self.replacement(job)?;
         let selection = job.consolidation.as_ref().unwrap();
         let output = if let Some(workspace) = &self.workspace {
-            let output = output.ok_or_else(|| invalid("Missing package export result."))?;
+            let output = output.ok_or_else(|| {
+                invalid(if selection.freeze_track.is_some() {
+                    "Missing freeze result."
+                } else {
+                    "Missing consolidation result."
+                })
+            })?;
             let source =
                 wav::freeze_source(job).ok_or_else(|| invalid("Expected package media."))?;
             if !output.loaded.matches(&source) {
