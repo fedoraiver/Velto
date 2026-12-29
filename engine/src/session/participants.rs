@@ -1,11 +1,14 @@
 //! Managed grants belong to actors. A client identifies only one live connection.
 use super::{Command, Document, Outcome, Project, Session, Value, actors, invalid, json};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "participants/access.rs"]
 mod access;
 #[path = "participants/curves.rs"]
 mod curves;
+#[path = "participants/local.rs"]
+mod local;
 #[cfg(test)]
 #[path = "participants/tests.rs"]
 mod tests;
@@ -16,6 +19,7 @@ mod undo;
 pub(super) struct Participants {
     connections: BTreeMap<u64, Participant>,
     reconciliation_failed: bool,
+    pending_tracks: BTreeMap<String, BTreeSet<String>>,
 }
 
 struct Participant {
@@ -33,6 +37,19 @@ struct Grant {
     tracks: BTreeSet<String>,
     project_id: Option<String>,
 }
+
+const OWNER_CAPABILITIES: &[&str] = &[
+    "edit",
+    "structure",
+    "propose",
+    "review",
+    "manage",
+    "files",
+    "plugins",
+    "devices",
+    "transport",
+    "undo",
+];
 
 fn denied() -> (&'static str, String) {
     ("denied", "Participant permission denied.".into())
@@ -53,21 +70,7 @@ impl Grant {
             return Err(invalid("A contributor requires at least one track ID."));
         }
         let (role, defaults): (_, &[&'static str]) = match role {
-            "owner" => (
-                "owner",
-                &[
-                    "edit",
-                    "structure",
-                    "propose",
-                    "review",
-                    "manage",
-                    "files",
-                    "plugins",
-                    "devices",
-                    "transport",
-                    "undo",
-                ],
-            ),
+            "owner" => ("owner", OWNER_CAPABILITIES),
             "editor" => (
                 "editor",
                 &["edit", "structure", "propose", "review", "undo"],
@@ -168,6 +171,31 @@ impl Participant {
 }
 
 impl Participants {
+    // On a failed store write, keep the intersection until the removal is
+    // durable. A later save may already have reused a missing textual ID.
+    fn reconciliation_scope<'a>(&self, project: &'a Project) -> Cow<'a, Project> {
+        let mut scope = Cow::Borrowed(project);
+        if let Some(retained) = self.pending_tracks.get(&project.id) {
+            scope
+                .to_mut()
+                .tracks
+                .retain(|track| retained.contains(&track.id));
+        }
+        scope
+    }
+
+    fn reconciled(&mut self, scope: &Project, result: Outcome<()>) {
+        self.reconciliation_failed = result.is_err();
+        if self.reconciliation_failed {
+            self.pending_tracks.insert(
+                scope.id.clone(),
+                scope.tracks.iter().map(|t| t.id.clone()).collect(),
+            );
+        } else {
+            self.pending_tracks.remove(&scope.id);
+        }
+    }
+
     // The desktop already participates in the separate desktop lifetime check.
     pub(super) fn len(&self) -> usize {
         self.connections
@@ -237,11 +265,15 @@ impl Participants {
 }
 
 impl Session {
+    // On attachment the document can already contain this project. Always
+    // reconcile offline grants before admitting the first client.
     pub(super) fn reconcile_attached_participants(&mut self) {
         if self.managed_id().is_some()
             && let Some(project) = self.doc.project.as_ref()
         {
-            self.participants.reconciliation_failed = self.actor_reconcile(project).is_err();
+            let scope = self.participants.reconciliation_scope(project);
+            let result = self.actor_reconcile(&scope);
+            self.participants.reconciled(&scope, result);
         }
     }
 
@@ -249,18 +281,31 @@ impl Session {
         if self.managed_id().is_none() {
             return;
         }
-        self.participants.reconcile(project);
-        // A removed track also invalidates grants belonging to disconnected actors.
-        let removed = self.doc.project.as_ref().is_none_or(|old| {
-            old.id != project.id
-                || old
-                    .tracks
-                    .iter()
-                    .any(|t| !project.tracks.iter().any(|u| t.id == u.id))
-        });
-        if removed || self.participants.reconciliation_failed {
-            self.participants.reconciliation_failed = self.actor_reconcile(project).is_err();
+        // An ordinary edit with identical track IDs cannot invalidate a scope.
+        // Avoid opening the credential store for every note or mixer change.
+        if !self.participants.reconciliation_failed
+            && self.doc.project.as_ref().is_some_and(|old| {
+                old.id == project.id
+                    && old
+                        .tracks
+                        .iter()
+                        .map(|t| &t.id)
+                        .eq(project.tracks.iter().map(|t| &t.id))
+            })
+        {
+            return;
         }
+        self.participants.reconcile(project);
+        let scope = self.participants.reconciliation_scope(project);
+        let result = self.actor_reconcile(&scope);
+        self.participants.reconciled(&scope, result);
+    }
+
+    fn ensure_reconciled(&mut self) -> Outcome<()> {
+        if self.participants.reconciliation_failed {
+            self.reconcile_attached_participants();
+        }
+        require(!self.participants.reconciliation_failed)
     }
 
     pub(super) fn bind_session(
@@ -270,7 +315,8 @@ impl Session {
         actor: &str,
         credential: Option<&str>,
     ) -> Outcome<Value> {
-        require(self.managed_id() == Some(session_id) && !self.participants.reconciliation_failed)?;
+        require(self.managed_id() == Some(session_id))?;
+        self.ensure_reconciled()?;
         if self.participants.connections.contains_key(&connection) {
             return Err(("denied", "This connection is already bound.".into()));
         }
@@ -287,6 +333,7 @@ impl Session {
         require(
             self.managed_id() == Some(session_id) && self.desktop_connection == Some(connection),
         )?;
+        self.ensure_reconciled()?;
         if let Some(existing) = self.participants.connections.get(&connection) {
             return require(existing.desktop() && existing.session_id == session_id);
         }

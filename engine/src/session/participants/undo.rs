@@ -47,6 +47,10 @@ fn same_media(before: &Project, after: &Project) -> bool {
 }
 
 impl Grant {
+    pub(super) fn check_text_scope(&self, tracks: &BTreeSet<String>, global: bool) -> Outcome<()> {
+        require(self.global() || (!global && tracks.is_subset(&self.tracks)))
+    }
+
     pub(super) fn check_delta(&self, before: &Project, after: &Project) -> Outcome<()> {
         require(self.project_id.as_ref() == Some(&before.id) && before.id == after.id)?;
         let structural = self.global() && self.has("structure");
@@ -69,6 +73,21 @@ impl Grant {
         }
         if !same_media(before, after) {
             require(structural && self.has("files"))?;
+        }
+        if !self.has("plugins") {
+            let instances = |t: &Track| !t.key_maps.instances.is_empty();
+            require(
+                before
+                    .tracks
+                    .iter()
+                    .filter(|t| instances(t))
+                    .map(|t| (&t.id, &t.key_maps.instances))
+                    .eq(after
+                        .tracks
+                        .iter()
+                        .filter(|t| instances(t))
+                        .map(|t| (&t.id, &t.key_maps.instances))),
+            )?;
         }
         if before.instrument_parts != after.instrument_parts
             || !before
@@ -109,6 +128,32 @@ impl Grant {
 }
 
 impl Session {
+    fn undo_participant(&self) -> Outcome<&Participant> {
+        let connection = self
+            .connection
+            .or_else(|| self.contexts.connection())
+            .ok_or_else(denied)?;
+        let participant = self.participant(connection).ok_or_else(denied)?;
+        require(participant.grant.has("undo") && participant.grant.has("edit"))?;
+        participant.grant.project(&self.doc)?;
+        Ok(participant)
+    }
+
+    // Parsed values alone cannot reveal edits to equivalent spellings or
+    // unplaced patterns. Changes also supplies the original text's owners.
+    pub(in crate::session) fn check_undo_tracks(
+        &self,
+        tracks: &BTreeSet<String>,
+        global: bool,
+    ) -> Outcome<()> {
+        if self.managed_id().is_none() {
+            return Ok(());
+        }
+        self.undo_participant()?
+            .grant
+            .check_text_scope(tracks, global)
+    }
+
     pub(in crate::session) fn check_undo_scope(
         &self,
         actor_id: &str,
@@ -118,18 +163,9 @@ impl Session {
         if self.managed_id().is_none() {
             return Ok(());
         }
-        let connection = self
-            .connection
-            .or_else(|| self.contexts.connection())
-            .ok_or_else(denied)?;
-        let participant = self.participant(connection).ok_or_else(denied)?;
+        let participant = self.undo_participant()?;
         let grant = &participant.grant;
-        require(
-            grant.has("undo")
-                && grant.has("edit")
-                && (participant.actor_id == actor_id || grant.has("manage")),
-        )?;
-        grant.project(&self.doc)?;
+        require(participant.actor_id == actor_id || grant.has("manage"))?;
         grant.check_delta(before, after)
     }
 

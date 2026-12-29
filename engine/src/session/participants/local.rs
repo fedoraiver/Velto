@@ -1,0 +1,160 @@
+//! Only the verified desktop reaches these operations. The role check is
+//! additional to device ownership, per-request approval and script trust.
+use super::*;
+use crate::{
+    api::{PluginEditorAction, PluginHostAction},
+    model::{devices::TakeAction, live::RecordingAction},
+};
+
+impl Grant {
+    fn needs(&self, keys: &[&str]) -> Outcome<()> {
+        require(self.global() && keys.iter().all(|key| self.has(key)))
+    }
+
+    pub(super) fn check_local(&self, doc: &Document, command: &Command) -> Outcome<()> {
+        use Command::*;
+        match command {
+            // Window preferences and action discovery are private to this desktop.
+            GetSettings {}
+            | GetKeymaps(_)
+            | SetKeymap(_)
+            | ListActions { .. }
+            | DescribeAction { .. }
+            | GetActionsStatus { .. }
+            | CancelAction { .. }
+            | GetChanges { .. }
+            | SubscribeEvents { .. }
+            | UnsubscribeEvents { .. } => Ok(()),
+            SetSettings { backups: None, .. } => Ok(()),
+            Query { entity, .. } if entity == "actions" => Ok(()),
+
+            Play {} => self.needs(&["transport", "devices"]),
+            SetRealtimeMode { .. }
+            | ListAudioDevices {}
+            | ConfigureAudio { .. }
+            | SetAudioInput { .. }
+            | MidiInput(_)
+            | ListMidiPorts {}
+            | ConnectMidiPort { .. }
+            | RememberMidiInput { .. }
+            | DisconnectMidiPort { .. }
+            | ReadMidiEvents { .. } => self.needs(&["devices"]),
+            AudioRecording(request) => match request.action {
+                TakeAction::Status | TakeAction::Cancel => self.needs(&["devices"]),
+                TakeAction::Start | TakeAction::Stop => self.needs(&["devices", "files", "edit"]),
+            },
+            MidiRecording(request) => match request.action {
+                RecordingAction::Status | RecordingAction::Cancel => self.needs(&["devices"]),
+                RecordingAction::Start | RecordingAction::Stop | RecordingAction::Commit => {
+                    self.needs(&["devices", "edit"])
+                }
+            },
+
+            ControlPluginHost {
+                action: PluginHostAction::SaveState,
+                ..
+            }
+            | ControlPluginEditor {
+                action: PluginEditorAction::EnableAutoSave,
+                ..
+            } => self.needs(&["plugins", "edit"]),
+            ControlPluginHost { .. }
+            | ControlPluginEditor { .. }
+            | PlacePluginEditor { .. }
+            | ListPlugins {}
+            | ListPluginHosts {}
+            | ListPluginDevices {} => self.needs(&["plugins"]),
+            SetPluginPaths { .. } | DiscoverPlugins { .. } | ScanPlugin { .. } => {
+                self.needs(&["plugins", "files"])
+            }
+            Query { entity, .. } if entity == "parameters" => self.needs(&["plugins"]),
+            GetParameter { address, .. } if address.starts_with("plugin:") => {
+                self.needs(&["plugins"])
+            }
+
+            Query { entity, .. } if entity == "resources" => self.needs(&["files"]),
+            QueueExports(batch) if batch.request_plugin_hosts => self.needs(&["files", "plugins"]),
+            ExportWav { .. }
+            | QueueExports(_)
+            | CancelExport { .. }
+            | RetryExport { .. }
+            | ExportMidi { .. }
+            | PreviewCurveImport(_)
+            | ExportCurve(_)
+            | CheckMedia { .. }
+            | PrepareMedia { .. }
+            | ReadMediaPeaks(_)
+            | ListResources { .. }
+            | PreviewPurgeUnusedData { .. }
+            | ListBackups {}
+            | RecoverBackup { .. }
+            | ListTemplates {}
+            | SaveTemplate { .. }
+            | NewFromTemplate { .. }
+            | CollectProject { .. }
+            | PackProject { .. }
+            | SetSettings { .. } => self.needs(&["files"]),
+            RelinkMediaLink { .. } | ProtectResource { .. } | ImportMidiControls { .. } => {
+                self.needs(&["files", "edit"])
+            }
+            ImportMidi { .. } | Consolidate { .. } | FreezeTrack { .. } => {
+                self.needs(&["files", "edit", "structure"])
+            }
+            ReuseResource { id, .. } => {
+                self.needs(&["files", "edit", "structure"])?;
+                if id.starts_with("plugin_state:") {
+                    self.needs(&["plugins"])?;
+                }
+                Ok(())
+            }
+            PurgeUnusedData { .. } => self.needs(&["files", "edit", "structure", "undo", "manage"]),
+            _ => self.direct_edit(doc, command, true),
+        }
+    }
+
+    // Resolve the actual built-in handler from the engine catalog. An action
+    // name, UI hint or client-supplied origin never confers authority.
+    pub(super) fn action_command(
+        &self,
+        info: &Value,
+        arguments: Option<&Value>,
+        revision: u64,
+    ) -> Outcome<Option<Command>> {
+        if info["kind"] != "builtin" {
+            // Scripts and macros may produce further commands after dispatch.
+            // Their independent manifest and runtime checks still apply.
+            self.needs(OWNER_CAPABILITIES)?;
+            return Ok(None);
+        }
+        let handler = info["handler"].as_str().ok_or_else(denied)?;
+        match handler {
+            "keyboard" | "workspace" => {}
+            "tap_tempo" => {
+                if arguments.is_some_and(|args| args["mode"] == "apply") {
+                    self.needs(&["edit", "structure"])?;
+                }
+            }
+            "selection_edit" | "note_clipboard" => self.needs(&["edit"])?,
+            "timed_midi" | "midi_input" => self.needs(&["devices"])?,
+            op => {
+                let mut request =
+                    crate::model::command(op, arguments.cloned().unwrap_or_else(|| json!({})))
+                        .map_err(invalid)?;
+                if info["inputSchema"]["properties"].get("revision").is_some()
+                    && request.get("revision").is_none()
+                    && (!matches!(op, "audio_recording" | "midi_recording")
+                        || matches!(
+                            request["action"].as_str(),
+                            Some("start" | "stop" | "commit")
+                        ))
+                {
+                    request["revision"] = revision.into();
+                }
+                return serde_json::from_value(request)
+                    .map(Some)
+                    .map_err(|_| denied());
+            }
+        }
+        Ok(None)
+    }
+}

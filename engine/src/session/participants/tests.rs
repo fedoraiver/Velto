@@ -342,7 +342,7 @@ fn a_writer_has_no_desktop_or_global_privileges() {
         json!({"op":"undo","revision":1}),
         json!({"op":"undo_change","revision":1,"actor":"other"}),
         json!({"op":"apply","revision":1,"source":""}),
-        json!({"op":"open_project","revision":1,"path":"other.velto"}),
+        json!({"op":"set_plugin_paths","paths_version":"test","paths":[]}),
         json!({"op":"export_wav","path":"file.wav"}),
         json!({"op":"list_audio_devices"}),
         json!({"op":"list_plugins"}),
@@ -458,7 +458,7 @@ fn project_ownership_does_not_grant_private_operations_or_nested_management() {
     let owner = participant(&doc, "owner", &[]);
     for request in [
         json!({"op":"get_settings"}),
-        json!({"op":"open_project","revision":1,"path":"other.velto"}),
+        json!({"op":"set_plugin_paths","paths_version":"test","paths":[]}),
         json!({"op":"export_wav","path":"other.wav"}),
         json!({"op":"execute_action","id":"anything"}),
         json!({"op":"list_audio_devices"}),
@@ -475,4 +475,215 @@ fn project_ownership_does_not_grant_private_operations_or_nested_management() {
         let batch = command(json!({"op":"transaction","revision":1,"edits":edits}));
         assert!(owner.check(&doc, &batch).is_err());
     }
+}
+
+#[test]
+fn transport_grants_do_not_open_outputs_or_perform_live_input() {
+    let doc = document();
+    let mut client = participant(&doc, "owner", &[]);
+    let editor = participant(&doc, "editor", &[]);
+    let scoped = participant(&doc, "owner", &["a"]);
+    client.grant = grant(&doc, "owner", &["transport"]).unwrap();
+    for request in [
+        json!({"op":"pause"}),
+        json!({"op":"stop"}),
+        json!({"op":"loop","enabled":true}),
+        json!({"op":"seek","beat":1.0}),
+        json!({"op":"set_transport","metronome":true}),
+    ] {
+        let request = command(request);
+        client.check(&doc, &request).unwrap();
+        assert!(editor.check(&doc, &request).is_err());
+        assert!(scoped.check(&doc, &request).is_err());
+    }
+    let play = Command::Play {};
+    assert!(client.check(&doc, &play).is_err());
+    let owner = participant(&doc, "owner", &[]);
+    assert!(owner.check(&doc, &play).is_err());
+    client.actor_id = actors::DESKTOP_ID.into();
+    assert!(client.check(&doc, &play).is_err());
+    client.grant = grant(&doc, "owner", &["devices"]).unwrap();
+    assert!(client.check(&doc, &play).is_err());
+    client.grant = grant(&doc, "owner", &["transport", "devices"]).unwrap();
+    client.check(&doc, &play).unwrap();
+}
+
+#[test]
+fn private_commands_require_both_the_desktop_and_the_effective_capability() {
+    let doc = document();
+    let owner = participant(&doc, "owner", &[]);
+    let mut desktop = participant(&doc, "owner", &[]);
+    desktop.actor_id = actors::DESKTOP_ID.into();
+    for (request, keys) in [
+        (json!({"op":"list_audio_devices"}), vec!["devices"]),
+        (json!({"op":"list_midi_ports"}), vec!["devices"]),
+        (
+            json!({"op":"midi_recording","action":"start"}),
+            vec!["devices", "edit"],
+        ),
+        (
+            json!({"op":"audio_recording","action":"stop"}),
+            vec!["devices", "edit", "files"],
+        ),
+        (json!({"op":"list_plugins"}), vec!["plugins"]),
+        (
+            json!({"op":"place_plugin_editor","revision":1,"instance":"i","generation":1,"surface":null}),
+            vec!["plugins"],
+        ),
+        (
+            json!({"op":"set_plugin_paths","paths_version":"test","paths":[]}),
+            vec!["plugins", "files"],
+        ),
+        (
+            json!({"op":"control_plugin_host","revision":1,"instance":"i","action":"save_state"}),
+            vec!["plugins", "edit"],
+        ),
+        (json!({"op":"export_wav","path":"mix.wav"}), vec!["files"]),
+    ] {
+        let command = command(request);
+        assert!(owner.check(&doc, &command).is_err());
+        desktop.grant = grant(&doc, "owner", &keys).unwrap();
+        desktop.check(&doc, &command).unwrap();
+        for missing in &keys {
+            let reduced = keys
+                .iter()
+                .copied()
+                .filter(|key| key != missing)
+                .collect::<Vec<_>>();
+            desktop.grant = grant(&doc, "owner", &reduced).unwrap();
+            assert!(desktop.check(&doc, &command).is_err());
+        }
+    }
+    desktop.grant = Grant::new(&doc, "viewer", &[], None).unwrap();
+    desktop.check(&doc, &Command::GetSettings {}).unwrap();
+    desktop
+        .check(&doc, &Command::ListActions { origin: None })
+        .unwrap();
+    desktop.grant = Grant::new(&doc, "revoked", &[], None).unwrap();
+    assert!(desktop.check(&doc, &Command::GetSettings {}).is_err());
+}
+
+#[test]
+fn saving_the_bound_package_requires_global_files_and_edit() {
+    let doc = document();
+    let mut client = participant(&doc, "owner", &["a"]);
+    let save = Command::SavePackage { revision: 1 };
+    assert!(client.check(&doc, &save).is_err());
+    for keys in [&["edit"], &["files"]] {
+        client.grant = grant(&doc, "owner", keys).unwrap();
+        assert!(client.check(&doc, &save).is_err());
+    }
+    client.grant = grant(&doc, "owner", &["edit", "files"]).unwrap();
+    client.check(&doc, &save).unwrap();
+    assert!(client.check(&doc, &Command::ListBackups {}).is_err());
+    assert!(
+        client
+            .check(
+                &doc,
+                &command(json!({"op":"set_participant","actor_id":"one","role":"viewer"}))
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn private_plugin_edits_cannot_be_laundered_through_proposals_or_batches() {
+    let doc = document();
+    let owner = participant(&doc, "owner", &[]);
+    let mut desktop = participant(&doc, "owner", &[]);
+    desktop.actor_id = actors::DESKTOP_ID.into();
+    let edit = json!({"op":"set_parameter","address":"plugin:i:p","value":0.4});
+    for op in ["transaction", "merge_transaction", "preview_transaction"] {
+        let request = command(json!({"op":op,"revision":1,"edits":[edit]}));
+        assert!(owner.check(&doc, &request).is_err());
+        desktop.check(&doc, &request).unwrap();
+        let mut limited = participant(&doc, "editor", &[]);
+        limited.actor_id = actors::DESKTOP_ID.into();
+        assert!(limited.check(&doc, &request).is_err());
+    }
+    let proposal =
+        command(json!({"op":"propose_transaction","revision":1,"title":"Adjust","edits":[edit]}));
+    assert!(desktop.check(&doc, &proposal).is_err());
+}
+
+#[test]
+fn builtins_resolve_their_real_command_and_scripts_need_full_authority() {
+    let doc = document();
+    let limited = grant(&doc, "owner", &["transport"]).unwrap();
+    let full = participant(&doc, "owner", &[]);
+    let script = json!({"kind":"script","handler":"python"});
+    assert!(limited.action_command(&script, None, 1).is_err());
+    assert!(
+        full.grant
+            .action_command(&script, None, 1)
+            .unwrap()
+            .is_none()
+    );
+    let info = json!({"kind":"builtin","handler":"transaction","inputSchema":{"properties":{"revision":{}}}});
+    let args = json!({"edits":[{"op":"set_track","track":"b","gain":-4}]});
+    let inner = limited
+        .action_command(&info, Some(&args), 1)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(inner, Command::Transaction { revision: 1, .. }));
+    let writer = participant(&doc, "contributor", &["a"]);
+    assert!(writer.check(&doc, &inner).is_err());
+    assert!(
+        limited
+            .action_command(&info, Some(&json!({"op":"play"})), 1)
+            .is_err()
+    );
+}
+
+#[test]
+fn failed_reconciliation_remembers_removed_ids_across_recreation() {
+    let mut clients = Participants::default();
+    let original = document().project.unwrap();
+    let mut removed = original.clone();
+    removed.tracks.remove(0);
+    clients.reconciled(&removed, Err(denied()));
+    assert!(clients.reconciliation_failed);
+    let retry = clients.reconciliation_scope(&original);
+    assert_eq!(retry.tracks.len(), 1);
+    assert_eq!(retry.tracks[0].id, "b");
+    clients.reconciled(&retry, Ok(()));
+    assert!(!clients.reconciliation_failed);
+    assert_eq!(clients.reconciliation_scope(&original).tracks.len(), 2);
+}
+
+#[test]
+fn inverse_text_rows_check_all_owners_even_when_parsed_values_match() {
+    let doc = document();
+    let limited = participant(&doc, "contributor", &["a"]).grant;
+    let editor = participant(&doc, "editor", &[]).grant;
+    let mut owners = BTreeSet::from(["a".to_owned()]);
+    limited.check_text_scope(&owners, false).unwrap();
+    assert!(limited.check_text_scope(&owners, true).is_err());
+    owners.insert("b".to_owned());
+    assert!(limited.check_text_scope(&owners, false).is_err());
+    editor.check_text_scope(&owners, true).unwrap();
+}
+
+#[test]
+fn instance_key_maps_require_plugins_for_direct_nested_and_inverse_changes() {
+    let doc = document();
+    let editor = participant(&doc, "editor", &[]);
+    let owner = participant(&doc, "owner", &[]);
+    let mut edit = json!({"op":"set_key_map","track":"a","map":{"keys":[]}});
+    editor.grant.check_edits(&doc, &[edit.clone()]).unwrap();
+    edit["instance"] = json!("p");
+    assert!(editor.grant.check_edits(&doc, &[edit.clone()]).is_err());
+    edit["revision"] = json!(1);
+    let command = command(edit);
+    assert!(editor.check(&doc, &command).is_err());
+    owner.check(&doc, &command).unwrap();
+    let before = doc.project.unwrap();
+    let mut after = before.clone();
+    after.tracks[0]
+        .key_maps
+        .instances
+        .entry("p".into())
+        .or_default();
+    assert!(editor.grant.check_delta(&before, &after).is_err());
+    owner.grant.check_delta(&before, &after).unwrap();
 }

@@ -40,9 +40,14 @@ impl Participant {
             | ListProposals {}
             | ListParticipants {}
             | FollowSelection { .. }
+            | RealtimeStatus {}
             | Validate { .. }
             | PreviewCurveTransform { .. }
             | SampleCurve(_) => Ok(()),
+            // Play is handled separately because it may open an output.
+            Pause {} | Stop {} | Seek { .. } | Loop { .. } | SetTransport { .. } => {
+                require(grant.global() && grant.has("transport"))
+            }
             Query { entity, filter, .. } if readable_query(entity, filter.as_ref()) => Ok(()),
             GetParameter { address, .. }
                 if doc
@@ -79,25 +84,43 @@ impl Participant {
             }
             PreviewTransaction { edits, .. } => {
                 require(grant.has("propose") || grant.has("edit"))?;
-                grant.check_edits(doc, edits)
+                grant.check_batch(doc, edits, self.desktop() && grant.has("edit"))
             }
             Transaction { edits, .. } | MergeTransaction { edits, .. } => {
                 require(grant.has("edit"))?;
-                grant.check_edits(doc, edits)
+                grant.check_batch(doc, edits, self.desktop())
             }
             Apply { .. } | Replace { .. } => {
                 require(grant.has("edit") && grant.global() && grant.has("structure"))
             }
-            _ => {
-                require(grant.has("edit"))?;
-                grant.check_edit(grant.project(doc)?, command)
+            SavePackage { .. } => {
+                require(grant.global() && grant.has("files") && grant.has("edit"))
             }
+            ThawTrack { track, .. } => require(grant.has("edit") && grant.covers(track)),
+            _ if self.desktop() => grant.check_local(doc, command),
+            _ => grant.direct_edit(doc, command, false),
         }
     }
 }
 
 impl Grant {
+    pub(super) fn direct_edit(
+        &self,
+        doc: &Document,
+        command: &Command,
+        desktop: bool,
+    ) -> Outcome<()> {
+        require(self.has("edit"))?;
+        self.check_edit(self.project(doc)?, command, desktop)
+    }
+
     pub(super) fn check_edits(&self, doc: &Document, edits: &[Value]) -> Outcome<()> {
+        // Proposals never carry the author's private desktop verification
+        // into the reviewer's preview or the eventual transaction.
+        self.check_batch(doc, edits, false)
+    }
+
+    fn check_batch(&self, doc: &Document, edits: &[Value], desktop: bool) -> Outcome<()> {
         let project = self.project(doc)?;
         if !(1..=8192).contains(&edits.len()) {
             return Err(invalid("Use 1 to 8192 edits per transaction."));
@@ -143,7 +166,7 @@ impl Grant {
                 }
                 _ => {}
             }
-            self.check_edit(project, &command)?;
+            self.check_edit(project, &command, desktop)?;
         }
         Ok(())
     }
@@ -173,7 +196,7 @@ impl Grant {
         )
     }
 
-    fn check_edit(&self, project: &Project, command: &Command) -> Outcome<()> {
+    fn check_edit(&self, project: &Project, command: &Command, desktop: bool) -> Outcome<()> {
         use Command::*;
         match command {
             EditNote(e) => {
@@ -208,10 +231,19 @@ impl Grant {
                 position: None,
                 output: None,
                 ..
-            })
-            | SetKeyMap { track, .. } => require(self.covers(track)),
+            }) => require(self.covers(track)),
+            SetKeyMap {
+                track, instance, ..
+            } => require(self.covers(track) && (instance.is_none() || self.has("plugins"))),
             SetTrack { track, solo, .. } => {
                 require(self.covers(track) && (solo.is_none() || self.global()))
+            }
+            SetParameter { address, .. } if address.starts_with("plugin:") => {
+                require(desktop && self.global() && self.has("plugins"))
+            }
+            EditPluginParameter { .. } => require(desktop && self.global() && self.has("plugins")),
+            EditPluginDevice(_) => {
+                require(desktop && self.global() && self.has("plugins") && self.has("structure"))
             }
             SetParameter { address, .. } => self.parameter(project, address),
             EditAutomation(e) => self.parameter(project, &e.address),
@@ -251,8 +283,25 @@ impl Session {
             return Ok(());
         }
         let participant = self.participant(connection).ok_or_else(denied)?;
+        if let Command::ExecuteAction { id, arguments, .. } = command {
+            require(participant.desktop() && self.is_following(connection).is_none())?;
+            let info = self.automation.describe(id, false)?;
+            if let Some(inner) =
+                participant
+                    .grant
+                    .action_command(&info, arguments.as_ref(), self.doc.revision)?
+            {
+                // Only built-in leaves can be resolved here, never another wrapper.
+                require(!matches!(inner, Command::ExecuteAction { .. }))?;
+                return self.check_participant(connection, &inner);
+            }
+            return Ok(());
+        }
         participant.check(&self.doc, command)?;
         match command {
+            Command::RetryExport { job, .. } if self.export.needs_hosts(*job) => {
+                require(participant.grant.has("plugins"))
+            }
             Command::Undo { .. }
             | Command::Redo { .. }
             | Command::Apply { .. }
