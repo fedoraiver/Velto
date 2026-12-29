@@ -10,7 +10,7 @@ const TARGET: Target<'static> = Target {
 fn fixture() -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("original.velto");
-    let text = include_str!("../../../../examples/Sketch.velto")
+    let text = crate::package::sketch_source()
         .lines()
         .collect::<Vec<_>>()
         .join("\r\n");
@@ -20,6 +20,13 @@ fn fixture() -> (tempfile::TempDir, Session) {
         dir.path().join("prefs/test.json"),
     );
     (dir, s)
+}
+
+fn open_recovered(package: &Path) -> Session {
+    let root = package.with_extension("unpacked");
+    fs::create_dir(&root).unwrap();
+    assert_eq!(crate::package::unpack(package, &root).unwrap(), "copy");
+    Session::open(root.join("project.velto"), root.join("settings.json"))
 }
 
 fn configure(s: &mut Session, enabled: bool, keep: u16) -> Outcome<Value> {
@@ -66,7 +73,7 @@ fn history(s: &Session) -> (u64, PathBuf, String, Vec<String>, Vec<String>) {
 }
 
 #[test]
-fn recovery_rebases_media_against_the_original_project_directory() {
+fn recovery_rejects_live_and_retained_media_without_snapshot_bytes() {
     let (dir, mut s) = fixture();
     let original = dir.path().join("take.dat");
     fs::write(&original, b"external data").unwrap();
@@ -80,28 +87,33 @@ fn recovery_rebases_media_against_the_original_project_directory() {
     })
     .unwrap();
     configure(&mut s, true, 5).unwrap();
-    let entry = tick(&mut s, Instant::now()).pop().unwrap();
-    let folder = dir.path().join("restored");
-    fs::create_dir(&folder).unwrap();
-    s.recover_backup(s.doc.revision, &entry.info.id, "restored/copy.velto")
-        .unwrap();
-    let path = folder.join("copy.velto");
-    let project = format::parse(&fs::read_to_string(&path).unwrap()).unwrap();
-    let target = crate::media::resolve(&path, &project.media[0].path).unwrap();
-    assert_eq!(
-        target.canonicalize().unwrap(),
-        original.canonicalize().unwrap()
-    );
+    let now = Instant::now();
+    let live = tick(&mut s, now).pop().unwrap();
+    s.execute(Command::Undo {
+        revision: s.doc.revision,
+    })
+    .unwrap();
+    assert!(s.project().unwrap().media.is_empty());
+    let copies = tick(&mut s, now + Duration::from_secs(6));
+    let retained = copies.iter().find(|b| b.info.id != live.info.id).unwrap();
+    let before = history(&s);
+    for entry in [&live, retained] {
+        let error = s
+            .recover_backup(s.doc.revision, &entry.info.id, "copy.veltopack")
+            .unwrap_err();
+        assert_eq!(error.0, "invalid");
+        assert!(error.1.contains("media"));
+        assert!(!dir.path().join("copy.veltopack").exists());
+    }
+    assert_eq!(history(&s), before);
     assert_eq!(fs::read(&original).unwrap(), b"external data");
 }
 
 #[test]
-fn backups_distinguish_undone_media_and_curves_and_verify_retained_shapes() {
+fn backups_distinguish_undone_curves_and_verify_retained_shapes() {
     let (dir, mut s) = fixture();
     configure(&mut s, true, 5).unwrap();
     let now = Instant::now();
-    let original = dir.path().join("original.mock");
-    fs::write(&original, b"untouched").unwrap();
     let before = s.doc.source.clone();
     let empty = tick(&mut s, now).pop().unwrap();
     let run = |s: &mut Session, mut request: Value| {
@@ -111,7 +123,6 @@ fn backups_distinguish_undone_media_and_curves_and_verify_retained_shapes() {
     run(
         &mut s,
         json!({"op":"transaction","edits":[
-            {"op":"edit_media","action":"add","id":"external","path":"original.mock"},
             {"op":"edit_curves","changes":[{"action":"add_source","source":{
                 "id":"shape","length":1,"points":[{"id":"p","beat":0,"value":0.3}]}}]}
         ]}),
@@ -126,20 +137,19 @@ fn backups_distinguish_undone_media_and_curves_and_verify_retained_shapes() {
     assert_eq!(tick(&mut s, now + Duration::from_secs(12)).len(), 2);
     let folder = dir.path().join("other");
     fs::create_dir(&folder).unwrap();
-    s.recover_backup(s.doc.revision, &retained.info.id, "other/restored.velto")
-        .unwrap();
-    let path = folder.join("restored.velto");
-    let mut copy = Session::open(path.clone(), folder.join("prefs.json"));
-    for id in ["media:external", "curve_source:shape"] {
-        run(&mut copy, json!({"op":"reuse_resource","id":id}));
-    }
+    s.recover_backup(
+        s.doc.revision,
+        &retained.info.id,
+        "other/restored.veltopack",
+    )
+    .unwrap();
+    let mut copy = open_recovered(&folder.join("restored.veltopack"));
+    run(
+        &mut copy,
+        json!({"op":"reuse_resource","id":"curve_source:shape"}),
+    );
     let project = copy.project().unwrap();
     assert_eq!(project.curves.source("shape").unwrap().points[0].value, 0.3);
-    let resolved = crate::media::resolve(&path, &project.media[0].path).unwrap();
-    assert_eq!(
-        resolved.canonicalize().unwrap(),
-        original.canonicalize().unwrap()
-    );
     let blob = fs::read_dir(s.backup_root().join(".velto-resources"))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -147,11 +157,14 @@ fn backups_distinguish_undone_media_and_curves_and_verify_retained_shapes() {
         .unwrap();
     fs::write(blob, b"damaged shape").unwrap();
     assert!(
-        s.recover_backup(s.doc.revision, &retained.info.id, "other/rejected.velto")
-            .is_err()
+        s.recover_backup(
+            s.doc.revision,
+            &retained.info.id,
+            "other/rejected.veltopack"
+        )
+        .is_err()
     );
-    assert!(!folder.join("rejected.velto").exists());
-    assert_eq!(fs::read(&original).unwrap(), b"untouched");
+    assert!(!folder.join("rejected.veltopack").exists());
     assert_eq!(s.doc.source, before);
 }
 
@@ -210,12 +223,9 @@ fn purge_rechecks_backup_manifests_and_preserves_independent_recovery() {
     // Only the tempo edit remains. Undoing the added definition would be a no-op.
     assert_eq!(s.undo, [initial]);
     assert_eq!(fs::read(&path).unwrap(), saved);
-    s.recover_backup(s.doc.revision, &first.info.id, "restored.velto")
+    s.recover_backup(s.doc.revision, &first.info.id, "restored.veltopack")
         .unwrap();
-    let copy = Session::open(
-        dir.path().join("restored.velto"),
-        dir.path().join("other.json"),
-    );
+    let copy = open_recovered(&dir.path().join("restored.veltopack"));
     assert_eq!(
         copy.list_resources(Some(json!({"id":id})), None, None)
             .unwrap()["total"],
@@ -239,12 +249,12 @@ fn backups_distinguish_protection_changes_without_text_edits() {
     assert_eq!(before, s.doc.source);
     let second = copies.iter().find(|b| b.info.id != first.info.id).unwrap();
     for (entry, name, expected) in [
-        (&first, "pinned.velto", true),
-        (second, "free.velto", false),
+        (&first, "pinned.veltopack", true),
+        (second, "free.veltopack", false),
     ] {
         s.recover_backup(s.doc.revision, &entry.info.id, name)
             .unwrap();
-        let copy = Session::open(dir.path().join(name), dir.path().join("copy.json"));
+        let copy = open_recovered(&dir.path().join(name));
         let page = copy
             .list_resources(Some(json!({"id":id})), None, None)
             .unwrap();
@@ -298,7 +308,12 @@ fn recovery_preserves_unknown_state_when_original_and_resources_are_gone() {
     s.insert_plugin_state(s.doc.revision, TARGET, opaque.clone())
         .unwrap();
     let original = s.doc.source.clone();
+    let packages = s.path.with_file_name("packages");
+    fs::create_dir(&packages).unwrap();
+    let outer = packages.join("original.veltopack");
+    s.package_path = Some(outer.clone());
     let entry = tick(&mut s, Instant::now()).pop().unwrap();
+    assert_eq!(entry.info.file, outer);
     assert!(entry.info.id_persisted);
     let path = s.path.clone();
     let config = s.settings.path().to_owned();
@@ -310,7 +325,7 @@ fn recovery_preserves_unknown_state_when_original_and_resources_are_gone() {
     )
     .unwrap();
     let other = dir.path().join("other.velto");
-    fs::write(&other, include_str!("../../../../examples/Sketch.velto")).unwrap();
+    fs::write(&other, crate::package::sketch_source()).unwrap();
     let mut s = Session::open(other.canonicalize().unwrap(), config);
     tempo(&mut s, 151.);
     tempo(&mut s, 153.);
@@ -318,26 +333,34 @@ fn recovery_preserves_unknown_state_when_original_and_resources_are_gone() {
         revision: s.doc.revision,
     })
     .unwrap();
+    s.package_path = Some(packages.join("other.veltopack"));
     let before = history(&s);
     let list = s.execute(Command::ListBackups {}).unwrap();
     assert_eq!(list["backups"][0]["id"], entry.info.id);
+    assert_eq!(list["backups"][0]["file"], json!(outer));
     assert!(
-        s.recover_backup(before.0, &entry.info.id, "original.velto")
+        s.recover_backup(before.0, &entry.info.id, "original.veltopack")
+            .is_err()
+    );
+    assert!(
+        s.recover_backup(before.0, &entry.info.id, "other.veltopack")
             .is_err()
     );
     assert!(!path.exists());
-    s.execute(Command::RecoverBackup {
-        revision: before.0,
-        id: entry.info.id,
-        path: "recovered.velto".into(),
-    })
-    .unwrap();
+    assert!(!outer.exists());
+    assert!(!s.output_base().exists());
+    let result = s
+        .execute(Command::RecoverBackup {
+            revision: before.0,
+            id: entry.info.id,
+            path: "recovered.veltopack".into(),
+        })
+        .unwrap();
+    let recovered = packages.join("recovered.veltopack");
+    assert_eq!(result, json!({"revision":before.0, "path":recovered}));
     assert_eq!(before, history(&s));
     assert_eq!(fs::read_to_string(&s.path).unwrap(), before.2);
-    let mut copy = Session::open(
-        dir.path().join("recovered.velto"),
-        dir.path().join("isolated.json"),
-    );
+    let mut copy = open_recovered(&recovered);
     let id = copy.project().unwrap().id.clone();
     assert_ne!(id, entry.info.project_id);
     assert_eq!(
@@ -396,32 +419,36 @@ fn corrupt_inputs_and_unsafe_destinations_never_publish_or_change_history() {
     assert_eq!(catalog(&root).unwrap().len(), 1);
     let r = s.doc.revision;
     assert_eq!(
-        s.recover_backup(r - 1, id, "bad.velto").unwrap_err().0,
+        s.recover_backup(r - 1, id, "bad.veltopack").unwrap_err().0,
         "conflict"
     );
     for bad in ["", "..", "../invalid", "C:stream", "not-an-id"] {
-        assert!(s.recover_backup(r, bad, "bad.velto").is_err());
+        assert!(s.recover_backup(r, bad, "bad.veltopack").is_err());
     }
-    fs::hard_link(&s.path, dir.path().join("alias.velto")).unwrap();
+    fs::hard_link(&s.path, dir.path().join("alias.veltopack")).unwrap();
     for path in [
+        "new.velto",
         "original.velto",
-        "./alias.velto",
+        "./alias.veltopack",
         "bad.txt",
-        "../bad.velto",
-        "prefs/../bad.velto",
-        "original.velto:bad.velto",
-        "prefs/test.backups/bad.velto",
+        "../bad.veltopack",
+        "prefs/../bad.veltopack",
+        "original.velto:bad.veltopack",
+        "prefs/test.backups/bad.veltopack",
     ] {
         assert!(s.recover_backup(r, id, path).is_err(), "{path}");
     }
     fs::write(root.join(".velto-resources").join(blob), [9, 9]).unwrap();
-    assert_eq!(s.recover_backup(r, id, "bad.velto").unwrap_err().0, "io");
+    assert_eq!(
+        s.recover_backup(r, id, "bad.veltopack").unwrap_err().0,
+        "io"
+    );
     fs::write(source_path(&root, id), s.doc.source.replace("108", "109")).unwrap();
     assert_eq!(
-        s.recover_backup(r, id, "bad.velto").unwrap_err().0,
+        s.recover_backup(r, id, "bad.veltopack").unwrap_err().0,
         "invalid"
     );
-    assert!(!dir.path().join("bad.velto").exists());
+    assert!(!dir.path().join("bad.veltopack").exists());
     assert_eq!(fs::read_to_string(&s.path).unwrap(), before.2);
     assert_eq!(history(&s), before);
 }
@@ -482,10 +509,10 @@ fn an_unreadable_project_can_recover_an_external_save_without_switching() {
     let before = history(&s);
     #[cfg(windows)]
     for bad in [
-        "CON.velto",
-        "coM1.velto",
-        "original.velto:stream.velto",
-        r"C:other.velto",
+        "CON.veltopack",
+        "coM1.veltopack",
+        "original.velto:stream.veltopack",
+        r"C:other.veltopack",
     ] {
         assert_eq!(
             s.recover_backup(before.0, id, bad).unwrap_err().0,
@@ -493,11 +520,21 @@ fn an_unreadable_project_can_recover_an_external_save_without_switching() {
         );
     }
     assert!(s.recover_backup(before.0, id, "original.velto").is_err());
-    s.recover_backup(before.0, id, "restored.velto").unwrap();
+    s.recover_backup(before.0, id, "restored.veltopack")
+        .unwrap();
+    let saved = fs::read(dir.path().join("restored.veltopack")).unwrap();
+    assert!(
+        s.recover_backup(before.0, id, "restored.veltopack")
+            .is_err()
+    );
+    assert_eq!(
+        fs::read(dir.path().join("restored.veltopack")).unwrap(),
+        saved
+    );
     assert_eq!(history(&s), before);
     assert!(!s.path.exists());
-    let restored = fs::read_to_string(dir.path().join("restored.velto")).unwrap();
-    assert_eq!(format::parse(&restored).unwrap().tempo, 133.);
+    let restored = open_recovered(&dir.path().join("restored.veltopack"));
+    assert_eq!(restored.project().unwrap().tempo, 133.);
 }
 
 #[test]
@@ -510,7 +547,7 @@ fn only_explicit_script_permissions_allow_standalone_recovery() {
         assert "backups" not in ctx
     else:
         assert ctx.backups[0].id == id
-    ctx.actions.invoke("velto.recover_backup", id=id, path="script.velto")
+    ctx.actions.invoke("velto.recover_backup", id=id, path="script.veltopack")
 "#;
     let entry = |name: &str, permissions: Value| {
         json!({"id":format!("user.{name}"), "name":name, "description":"Request recovery",
@@ -571,7 +608,10 @@ fn only_explicit_script_permissions_allow_standalone_recovery() {
             assert!(Instant::now() < deadline, "{task}");
             thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(dir.path().join("script.velto").exists(), code.is_empty());
+        assert_eq!(
+            dir.path().join("script.veltopack").exists(),
+            code.is_empty()
+        );
         assert_eq!(history(&s), before);
     }
 }
@@ -590,17 +630,17 @@ fn links_cannot_redirect_the_store_or_recovery() {
     let link = dir.path().join("link");
     symlink(dir.path(), link).unwrap();
     assert!(
-        s.recover_backup(s.doc.revision, &entry.info.id, "link/bad.velto")
+        s.recover_backup(s.doc.revision, &entry.info.id, "link/bad.veltopack")
             .is_err()
     );
     let path = source_path(&root, &entry.info.id);
     fs::remove_file(&path).unwrap();
     symlink(&s.path, &path).unwrap();
     assert!(
-        s.recover_backup(s.doc.revision, &entry.info.id, "bad.velto")
+        s.recover_backup(s.doc.revision, &entry.info.id, "bad.veltopack")
             .is_err()
     );
-    assert!(!dir.path().join("bad.velto").exists());
+    assert!(!dir.path().join("bad.veltopack").exists());
 }
 
 #[test]
@@ -641,9 +681,9 @@ fn recovered_device_and_unused_preset_keep_versions_and_protection() {
     let saved = tick(&mut s, Instant::now()).pop().unwrap();
     let path = dir.path().join("recover");
     fs::create_dir(&path).unwrap();
-    s.recover_backup(s.doc.revision, &saved.info.id, "recover/copy.velto")
+    s.recover_backup(s.doc.revision, &saved.info.id, "recover/copy.veltopack")
         .unwrap();
-    let mut copy = Session::open(path.join("copy.velto"), path.join("settings.json"));
+    let mut copy = open_recovered(&path.join("copy.veltopack"));
     let next = copy.list_plugin_devices().unwrap();
     assert_eq!(next["devices"], page["devices"]);
     assert_eq!(next["presets"], page["presets"]);

@@ -202,7 +202,13 @@ impl Backup {
         fs::remove_file(source_path(root, &self.info.id)).map_err(io_error)
     }
 
-    fn save(mut self, root: &Path, text: &str, settings: BackupSettings) -> Outcome<()> {
+    fn save(
+        mut self,
+        root: &Path,
+        origin: &Path,
+        text: &str,
+        settings: BackupSettings,
+    ) -> Outcome<()> {
         if let Err(e) = fs::create_dir(root)
             && e.kind() != io::ErrorKind::AlreadyExists
         {
@@ -224,16 +230,14 @@ impl Backup {
         });
         self.sha256 = digest(text);
         let project = format::parse(text).map_err(invalid)?;
-        self.pool_sha256 = crate::resource_pool::manifest_digest(&self.info.file, &project, false)
-            .map_err(io_error)?;
+        self.pool_sha256 =
+            crate::resource_pool::manifest_digest(origin, &project, false).map_err(io_error)?;
         let duplicate = previous.first().is_some_and(|e| {
             e.sha256 == self.sha256 && e.pool_sha256 == self.pool_sha256 && e.intact(root).is_ok()
         });
         if !duplicate {
             let path = source_path(root, &self.info.id);
-            files::write_new(&path, text, Some((&self.info.file, text)), || {
-                directory(root)
-            })?;
+            files::write_new(&path, text, Some((origin, text)), || directory(root))?;
             self.check_pool(&path, &project, true)?;
             // The record is the commit marker. No reader can select this
             // copy until the document and all its resources are synced.
@@ -329,7 +333,13 @@ impl Session {
             return Err(invalid("Backup project identity mismatch."));
         }
         entry.check_pool(path, project, false)?;
-        Ok(Some(entry.info))
+        // Purge compares the active source path, including for projects with
+        // no persisted ID. Keep the external path in the catalog itself.
+        let mut info = entry.info;
+        if same_path(&info.file, self.output_base()) {
+            info.file = self.path.clone();
+        }
+        Ok(Some(info))
     }
 
     pub(super) fn poll_backups(&mut self, now: Instant) {
@@ -366,7 +376,7 @@ impl Session {
         let entry = Backup {
             info: BackupInfo {
                 id: format!("{:032x}", rand::random::<u128>()),
-                file: self.path.clone(),
+                file: self.output_base().to_owned(),
                 revision: self.doc.revision,
                 project_id: project.id.clone(),
                 id_persisted: project.id_persisted,
@@ -380,10 +390,12 @@ impl Session {
         };
         let text = self.doc.source.clone();
         let root = self.backup_root();
-        self.backups.last = Some((self.path.clone(), now));
+        // Resource manifests live beside project.velto inside the workspace.
+        let origin = self.path.clone();
+        self.backups.last = Some((origin.clone(), now));
         match thread::Builder::new()
             .name("project-backup".into())
-            .spawn(move || entry.save(&root, &text, settings))
+            .spawn(move || entry.save(&root, &origin, &text, settings))
         {
             Ok(worker) => {
                 self.backups.worker = Some(worker);
@@ -404,7 +416,7 @@ impl Session {
         use std::path::Component;
         let name = Path::new(name.trim());
         templates::check_destination(name)?;
-        files::project_extension(name)?;
+        files::package_extension(name)?;
         if !name.is_absolute()
             && (name.has_root() || matches!(name.components().next(), Some(Component::Prefix(_))))
         {
@@ -438,7 +450,7 @@ impl Session {
         // canonicalization. The engine records the canonical project name.
         if parent.ancestors().any(|dir| same_path(dir, &root))
             || same_path(&path, original)
-            || same_path(&path, &self.path)
+            || same_path(&path, self.output_base())
         {
             return Err(invalid(
                 "Choose a new destination outside the backup store and original paths.",
@@ -460,15 +472,18 @@ impl Session {
         let entry = read_record(&root, id)?;
         let path = self.recovery_path(name, &entry.info.file)?;
         let text = entry.source(&root)?;
-        let project = format::parse_with_id(&text, &entry.info.project_id).map_err(invalid)?;
+        let (project, states) =
+            format::parse_document(&text, &entry.info.project_id).map_err(invalid)?;
         if project.id != entry.info.project_id || project.id_persisted != entry.info.id_persisted {
             return Err(invalid("Backup project identity mismatch."));
         }
-        let relocated =
-            edit::copy_source(&project, &text, &entry.info.file, &path).map_err(invalid)?;
-        let copy = identity::independent(&relocated);
-        files::write_new(&path, &copy, Some((&source_path(&root, id), &text)), || {
-            entry.check_pool(&source_path(&root, id), &project, false)?;
+        let origin = source_path(&root, id);
+        let pool = crate::resource_pool::Pool::open(&origin, &project, &text, &states)
+            .map_err(io_error)?;
+        templates::check_snapshot_media(&pool)?;
+        let copy = identity::independent(&text);
+        files::write_package(&path, &copy, Some((&origin, &text)), || {
+            entry.check_pool(&origin, &project, false)?;
             if self.recovery_path(name, &entry.info.file)? != path || entry.source(&root)? != text {
                 return Err(conflict());
             }
