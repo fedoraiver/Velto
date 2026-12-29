@@ -24,16 +24,53 @@ function Get-VeltoBuildInfo {
     }
 }
 
+function Get-VeltoProgramSet {
+    param([string] $Directory, [string] $ExpectedId, [string] $LaunchDirectory = $Directory)
+
+    $engine = Join-Path $Directory 'velto-engine.exe'
+    $gui = Join-Path $Directory 'velto-ui.exe'
+    $cli = Join-Path $Directory 'velto.exe'
+    $build = Get-VeltoBuildInfo $engine
+    if ($ExpectedId -and $build.id -cne $ExpectedId) {
+        throw "Velto build mismatch in '$Directory'. Expected '$ExpectedId', got '$($build.id)'."
+    }
+    foreach ($path in $gui, $cli) {
+        $other = Get-VeltoBuildInfo $path
+        foreach ($field in 'id', 'commit', 'built_at') {
+            if ($other.$field -cne $build.$field) {
+                throw "Velto build mismatch for '$path'. Engine $field '$($build.$field)', got '$($other.$field)'. Rebuild the workspace."
+            }
+        }
+    }
+    [pscustomobject]@{
+        Engine = Join-Path $LaunchDirectory 'velto-engine.exe'
+        Gui = Join-Path $LaunchDirectory 'velto-ui.exe'
+        Cli = Join-Path $LaunchDirectory 'velto.exe'
+        Build = $build
+    }
+}
+
 function Resolve-VeltoBuild {
     param([Parameter(Mandatory)] [string] $Root)
 
     $ErrorActionPreference = 'Stop'
     $PSNativeCommandUseErrorActionPreference = $false
     $previousEncoding = [Console]::OutputEncoding
+    $target = $env:CARGO_TARGET_DIR
+    $cache = $env:CARGO_BUILD_BUILD_DIR
     # Cargo resolves workspace configuration and relative target directories from the working directory.
     Push-Location -LiteralPath $Root
     try {
         [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        if (!$target) { $env:CARGO_TARGET_DIR = Join-Path $PWD.ProviderPath 'target' }
+        if (!$cache) { $env:CARGO_BUILD_BUILD_DIR = Join-Path $PWD.ProviderPath 'target\integration-build' }
+        $reserved = Join-Path $PWD.ProviderPath 'target\use'
+        foreach ($output in $env:CARGO_TARGET_DIR, $env:CARGO_BUILD_BUILD_DIR) {
+            $path = [IO.Path]::GetFullPath([IO.Path]::Combine($PWD.ProviderPath, $output)).TrimEnd('\')
+            if ($path -eq $reserved -or $path.StartsWith("$reserved\", [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Cargo output '$path' overlaps the Velto launch directory '$reserved'."
+            }
+        }
         $messages = & cargo build --locked --workspace -j1 --manifest-path Cargo.toml --message-format=json-render-diagnostics
         $retry = 'Retry with isolated CARGO_TARGET_DIR and CARGO_BUILD_BUILD_DIR paths, or save and close any session locking the files.'
         if ($LASTEXITCODE -ne 0) {
@@ -70,26 +107,55 @@ function Resolve-VeltoBuild {
             }
             if (!$directory) { $directory = [IO.Path]::GetDirectoryName($path) }
             if (![IO.Path]::IsPathRooted($path) -or [IO.Path]::GetDirectoryName($path) -ne $directory -or
-                [IO.Path]::GetFileNameWithoutExtension($path) -ne $name) {
-                throw "Unexpected Cargo artifact '$path'. Expected '$name' beside the engine in '$directory'. $retry"
+                [IO.Path]::GetFileName($path) -ne "$name.exe" -or $directory -eq $reserved -or
+                ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -or
+                ([IO.File]::GetAttributes($directory) -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Unexpected Cargo artifact '$path'. Expected '$name.exe' beside the engine in '$directory'. $retry"
             }
         }
 
-        $build = Get-VeltoBuildInfo $paths['velto-engine']
-        foreach ($name in 'velto-ui', 'velto') {
-            $other = Get-VeltoBuildInfo $paths[$name]
-            if ($other.id -cne $build.id) {
-                throw "Velto build mismatch in '$directory'. Engine ID '$($build.id)', $name ID '$($other.id)'. $retry"
-            }
-        }
-        [pscustomobject]@{
-            Engine = $paths['velto-engine']
-            Gui = $paths['velto-ui']
-            Cli = $paths['velto']
-            Build = $build
-        }
+        Get-VeltoProgramSet -Directory $directory
     } finally {
         Pop-Location
+        $env:CARGO_TARGET_DIR = $target
+        $env:CARGO_BUILD_BUILD_DIR = $cache
         [Console]::OutputEncoding = $previousEncoding
+    }
+}
+
+function Resolve-VeltoLaunch {
+    param(
+        [Parameter(Mandatory)] [string] $Root,
+        [switch] $UseExisting,
+        [ref] $Lease
+    )
+
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $false
+    . (Join-Path $PSScriptRoot 'Velto-Deploy.ps1')
+    $Root = (Resolve-Path -LiteralPath $Root).ProviderPath
+    $target = Join-Path $Root 'target'
+    $use = Join-Path $target 'use'
+    $lock = Open-VeltoLaunchLock $target
+    try {
+        if ($UseExisting) {
+            $current = Read-VeltoDeployment $use
+            if (!$current -or !(Test-VeltoDeployment $use $current)) {
+                throw "Missing or damaged Velto deployment in '$use'. Run Start-Velto.ps1 without -UseExisting to rebuild."
+            }
+            $result = Get-VeltoProgramSet -Directory $use -ExpectedId $current.id
+        } else {
+            Assert-VeltoPlainPath $use -Directory -Optional
+            $source = Resolve-VeltoBuild -Root $Root
+            $directory = [IO.Path]::GetDirectoryName($source.Engine)
+            . (Join-Path $PSScriptRoot 'Velto-Bridge.ps1')
+            $bridge = Install-VeltoBridge -Root $Root -Destination $directory
+            $result = Publish-VeltoDeployment $target $source $bridge
+        }
+        # Keep this copy in place between validation and startup, including a desktop reopen.
+        if ($null -ne $Lease) { $Lease.Value = [IO.File]::OpenRead((Join-Path $use $manifestName)) }
+        return $result
+    } finally {
+        $lock.Dispose()
     }
 }
