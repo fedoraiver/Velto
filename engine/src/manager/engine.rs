@@ -161,6 +161,7 @@ impl Backend for Engines<'_> {
             "token":entry.token,
             "action":match action {
                 Action::Status => "status",
+                Action::ValidatePackage => "validate_package",
                 Action::Show => "show",
                 Action::Close => "close",
             }

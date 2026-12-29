@@ -423,7 +423,8 @@ impl Session {
                 "Choose a local project path without device names or aliases.",
             ));
         }
-        let path = self.path.with_file_name(name);
+        let path = self.output_base().with_file_name(name);
+        crate::package_workspace::check_destination(&path).map_err(invalid)?;
         let parent = path
             .parent()
             .ok_or_else(|| invalid("Missing project directory."))?;

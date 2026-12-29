@@ -16,6 +16,7 @@ pub(super) fn write_new(
     origin: Option<(&Path, &str)>,
     verify: impl Fn() -> Outcome<()>,
 ) -> Outcome<()> {
+    crate::package_workspace::check_destination(path).map_err(invalid)?;
     format::parse_with_states(source).map_err(invalid)?;
     let parent = path
         .parent()
@@ -64,8 +65,14 @@ impl Session {
         if matches!(action, Action::Template(_)) {
             templates::check_destination(Path::new(name.trim()))?;
         }
-        let path = self.path.with_file_name(name.trim());
+        let path = self.output_base().with_file_name(name.trim());
         project_extension(&path)?;
+        crate::package_workspace::check_destination(&path).map_err(invalid)?;
+        if self.workspace.is_some() && matches!(action, Action::Copy) {
+            return Err(invalid(
+                "Use Collect project to save a folder independent of the package workspace.",
+            ));
+        }
         match &action {
             Action::Open => {}
             Action::New => write_new(&path, &identity::independent(EMPTY), None, || Ok(()))?,
@@ -87,6 +94,11 @@ impl Session {
             Action::Template(id) => self.instantiate_template(revision, id, &path)?,
         }
         let path = path.canonicalize().map_err(io_error)?;
+        if crate::package_workspace::internal(&path) {
+            return Err(invalid(
+                "Open the .veltopack file instead of its private workspace.",
+            ));
+        }
         // An apparent project may be a link to a protected template.
         project_extension(&path)?;
         let same_file =

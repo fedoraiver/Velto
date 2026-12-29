@@ -32,6 +32,9 @@ fn explicit_open_is_exclusive_and_force_applies_only_once() {
     assert!(Workspace::open(&other).is_err());
     let mut workspace = Workspace::open(&path).unwrap();
     assert_eq!(workspace.mode(), "copy");
+    assert!(internal(workspace.project()));
+    assert!(crate::project_lock::ProjectLock::acquire(workspace.project()).is_err());
+    assert!(!internal(&path));
     assert_eq!(workspace.project().file_name().unwrap(), PROJECT);
     assert!(Workspace::open(&path).is_err());
     assert!(!workspace.dirty());

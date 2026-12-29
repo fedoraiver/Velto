@@ -22,6 +22,38 @@ fn denied() -> (&'static str, String) {
 }
 
 impl Session {
+    pub(super) fn output_base(&self) -> &Path {
+        self.package_path.as_deref().unwrap_or(&self.path)
+    }
+
+    pub(super) fn check_package_media(&self, project: &Project) -> Outcome<()> {
+        let Some(workspace) = self.workspace.as_ref() else {
+            return Ok(());
+        };
+        if self
+            .doc
+            .project
+            .as_ref()
+            .is_some_and(|old| old.id != project.id)
+        {
+            return Err(invalid("The project ID cannot change inside a package."));
+        }
+        // History can retain a media path even when the user immediately undoes the edit.
+        // Only permit paths carried by this package before publishing a new pool revision.
+        if project.media.iter().any(|source| {
+            if workspace.mode() == "symlink" {
+                !self.package_links.contains(&source.path)
+            } else {
+                !workspace.contains_media(&source.path)
+            }
+        }) {
+            return Err(invalid(
+                "Collect a direct copy into a folder before adding or changing media. Use relink_media_link to repair a linked file.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn create_managed(path: &Path) -> Result<(), String> {
         files::project_extension(path).map_err(|e| e.1)?;
         files::write_new(path, &identity::independent(files::EMPTY), None, || Ok(()))
@@ -104,11 +136,11 @@ impl Session {
             return closing.elapsed() >= Duration::from_millis(200);
         }
         let elapsed = m.idle_since.elapsed();
-        if self.participants.len() != 0 || self.managed_busy().is_some() || self.package_dirty {
+        if self.participants.len() != 0 || self.managed_idle_blocked() || self.package_dirty {
             self.managed.as_mut().unwrap().idle_since = Instant::now();
             return false;
         }
-        if elapsed < Duration::from_secs(300) {
+        if elapsed < Duration::from_secs(300) || self.managed_busy().is_some() {
             return false;
         }
         if self.workspace.as_ref().is_some_and(|w| w.dirty()) {
@@ -134,6 +166,18 @@ impl Session {
         }
         match action {
             "status" => {}
+            "validate_package" => {
+                self.workspace
+                    .as_ref()
+                    .ok_or_else(|| invalid("Expected a package session."))?
+                    .verify_original()
+                    .map_err(|e| {
+                        (
+                            "conflict",
+                            format!("{e} Show the existing session to recover your edits."),
+                        )
+                    })?;
+            }
             "show" => self.managed_show(m.port).map_err(|e| ("desktop", e))?,
             "close" => {
                 if self.participants.len() != 0

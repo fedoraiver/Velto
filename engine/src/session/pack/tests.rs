@@ -164,3 +164,55 @@ fn symlink_mode_round_trips_without_materializing_links() {
     assert!(moved.path().join(".velto-links.json").is_file());
     assert_eq!(fs::read_dir(moved.path().join("Media")).unwrap().count(), 0);
 }
+
+#[test]
+fn package_session_guards_private_files_and_reopens_without_external_media() {
+    let (dir, mut session) = fixture();
+    session
+        .allow_media_dirs(vec![dir.path().to_owned()])
+        .unwrap();
+    let rev = session.doc.revision;
+    let preview = session.pack_project(rev, PACKAGE, None, "copy").unwrap();
+    session
+        .pack_project(rev, PACKAGE, preview["preview_id"].as_str(), "copy")
+        .unwrap();
+    let package = dir.path().join(PACKAGE).canonicalize().unwrap();
+    let open = || {
+        let lease = crate::project_lock::ProjectLock::acquire(&package).unwrap();
+        let w = crate::package_workspace::Workspace::open(&package).unwrap();
+        let mut s = Session::open(w.project().to_owned(), dir.path().join("package.json"));
+        s.allow_media_dirs(vec![w.project().with_file_name("Media")])
+            .unwrap();
+        s.attach_project(package.clone(), lease, Some(w), None, 0);
+        s
+    };
+    {
+        let mut s = open();
+        assert_eq!(s.output_base(), package);
+        let internal = s.path.with_file_name("side.velto");
+        assert!(Session::create_managed(&internal).is_err());
+        assert!(!internal.exists());
+        let rev = s.doc.revision;
+        let media = s.project().unwrap().media[0].path.clone();
+        let original = s.resource_pool().unwrap().manifest_stamp();
+        let text = s.doc.source.replace(&media, "elsewhere.wav");
+        assert!(s.save(text, super::super::Change::Edit).is_err());
+        assert_eq!(s.resource_pool().unwrap().manifest_stamp(), original);
+        assert_eq!(s.doc.revision, rev);
+        assert!(
+            s.pack_project(rev, "bad.veltopack", None, "symlink")
+                .is_err()
+        );
+        s.save(
+            s.doc.source.replace("Package", "Saved"),
+            super::super::Change::Edit,
+        )
+        .unwrap();
+        assert!(s.package_dirty);
+        s.save_package(s.doc.revision).unwrap();
+        assert!(!s.package_dirty && !s.workspace.as_ref().unwrap().dirty());
+    }
+    let s = open();
+    assert!(s.doc.source.contains("Saved"));
+    assert_eq!(fs::read(dir.path().join("take.wav")).unwrap(), b"opaque");
+}

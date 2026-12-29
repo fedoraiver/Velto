@@ -71,6 +71,11 @@ pub(super) fn destination(project: &Path, name: &str) -> Outcome<PathBuf> {
         .canonicalize()
         .map_err(io_error)?
         .join(path.file_name().unwrap());
+    if crate::package_workspace::internal(&target) {
+        return Err(invalid(
+            "Choose a destination outside the package workspace.",
+        ));
+    }
     match target.symlink_metadata() {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(target),
         Err(e) => Err(io_error(e)),
@@ -154,6 +159,11 @@ impl Plan {
                     let (code, reason) = failure(e);
                     (code, format!("Cannot collect '{source}'. {reason}"))
                 })?;
+            if symlink && crate::package_workspace::internal(&canonical) {
+                return Err(invalid(
+                    "A link cannot depend on temporary package media. Collect a direct copy in a permanent folder first.",
+                ));
+            }
             if let Some(&index) = distinct.get(&canonical) {
                 if let Some(link) = link {
                     let seen: &File = &result.files[index];
@@ -274,7 +284,7 @@ impl Session {
             _ => return Err(invalid("Use copy or symlink for media_mode.")),
         };
         let bom = self.collection_source()?;
-        let folder = destination(&self.path, path)?;
+        let folder = destination(self.output_base(), path)?;
         let pool = self.resource_pool()?;
         let plan = Plan::read(self, &pool, symlink)?;
         let project = self.project()?;
@@ -316,7 +326,8 @@ impl Session {
         });
         let verify = || {
             pool.verify_dependencies().map_err(failure)?;
-            if self.collection_source()? != bom || destination(&self.path, path)? != folder {
+            if self.collection_source()? != bom || destination(self.output_base(), path)? != folder
+            {
                 return Err(stale());
             }
             if links::Manifest::load(&self.path, &pool).map_err(failure)? != plan.links {
@@ -337,7 +348,7 @@ impl Session {
             return Err(stale());
         }
         // The directory may have been redirected during a long fingerprint pass.
-        if destination(&self.path, path)? != folder {
+        if destination(self.output_base(), path)? != folder {
             return Err(stale());
         }
         let stage = tempfile::tempdir_in(folder.parent().unwrap()).map_err(io_error)?;

@@ -185,6 +185,8 @@ fn project_path(path: &Path, create: bool) -> Result<PathBuf> {
         Err(e) => return Err(e.into()),
     };
     check(&resolved)?;
+    crate::package_workspace::check_destination(&resolved)
+        .map_err(|e| Error::new("bad_request", &e))?;
     Ok(resolved)
 }
 
@@ -207,6 +209,7 @@ fn media_roots(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Action {
     Status,
+    ValidatePackage,
     Show,
     Close,
 }
@@ -351,6 +354,12 @@ impl<B: Backend> Directory<B> {
                     "settings_mismatch",
                     "This project uses a different settings file.",
                 ));
+            }
+            if project
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("veltopack"))
+            {
+                self.status(entry, Action::ValidatePackage)?;
             }
             entry
         } else {

@@ -602,7 +602,6 @@ pub enum Command {
     ProposeTransaction {
         revision: u64,
         edits: Vec<Value>,
-        #[serde(default)]
         title: String,
     },
     #[schemars(
@@ -676,7 +675,7 @@ pub enum Command {
     )]
     SaveTemplate { revision: u64, id: String },
     #[schemars(
-        description = "Copy a template from list_templates to an unused .velto path with a fresh project ID and switch all clients to it with a fresh history. Relative paths start in the current project folder."
+        description = "Copy a template from list_templates to an unused .velto path with a fresh project ID and switch ordinary sessions to it with a fresh history. Managed sessions create the file and return its project path without switching. Relative paths start beside the project or package."
     )]
     NewFromTemplate {
         revision: u64,

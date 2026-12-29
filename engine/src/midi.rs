@@ -24,7 +24,8 @@ const PPQ: u16 = 480;
 
 impl Session {
     fn midi_path(&self, path: &str) -> Outcome<PathBuf> {
-        let path = self.path.parent().unwrap().join(path.trim());
+        let path = self.output_base().parent().unwrap().join(path.trim());
+        crate::package_workspace::check_destination(&path).map_err(invalid)?;
         if !path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("mid") || ext.eq_ignore_ascii_case("midi"))

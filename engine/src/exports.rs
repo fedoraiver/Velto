@@ -76,6 +76,7 @@ fn destination(project: &str, path: &str, format: ExportFormat) -> Outcome<Strin
         }));
     }
     let path = Path::new(project).with_file_name(path);
+    crate::package_workspace::check_destination(&path).map_err(invalid)?;
     if path.as_os_str().len() > 4096 || path.to_string_lossy().contains('\0') {
         return Err(invalid("Expected a valid export destination."));
     }
@@ -108,7 +109,11 @@ fn summary(job: &ExportJob) -> ExportStatus {
 
 impl Session {
     pub(super) fn export_wav(&mut self, path: String) -> Outcome<Value> {
-        let target = destination(&self.doc.file, &path, ExportFormat::Wav)?;
+        let target = destination(
+            &self.output_base().to_string_lossy(),
+            &path,
+            ExportFormat::Wav,
+        )?;
         if Path::new(&target).try_exists().map_err(io_error)? {
             return Err(invalid(
                 "The destination already exists. Choose a new file.",
@@ -192,7 +197,11 @@ impl Session {
             if consolidation.is_some() {
                 output.source = Some(p.tracks[0].id.clone());
             }
-            let path = destination(&self.doc.file, &output.path, batch.format)?;
+            let path = destination(
+                &self.output_base().to_string_lossy(),
+                &output.path,
+                batch.format,
+            )?;
             if !paths.insert(path_key(&path)) {
                 return Err(invalid("Each pending export needs a distinct path."));
             }
@@ -233,7 +242,7 @@ impl Session {
                 attempt: 1,
                 state: Queued,
                 priority: batch.priority.unwrap_or(0),
-                project: self.doc.file.clone(),
+                project: self.output_base().to_string_lossy().into_owned(),
                 revision: batch.revision,
                 source: output.source,
                 through_master,

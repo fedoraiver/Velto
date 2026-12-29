@@ -43,7 +43,7 @@ impl Session {
                 "Choose a new .veltopack file and copy or symlink media mode.",
             ));
         }
-        let target = collect::destination(&self.path, path)?;
+        let target = collect::destination(self.output_base(), path)?;
         let name = local_name(&target)?;
         // The collector previews a nonexistent destination without creating it.
         // Its internal token binds the inputs, independent of temporary names
@@ -91,7 +91,7 @@ impl Session {
             output.as_file().sync_all().map_err(io_error)?;
             self.verify_source()?;
             if self.resource_pool()?.manifest_stamp() != manifest
-                || collect::destination(&self.path, path)? != target
+                || collect::destination(self.output_base(), path)? != target
             {
                 return Err(conflict());
             }

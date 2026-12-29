@@ -55,6 +55,11 @@ impl Session {
         if let Some(error) = &self.doc.error {
             return Err(invalid(error));
         }
+        if self.workspace.is_some() {
+            return Err(invalid(
+                "Collect a direct copy into a folder before creating new media.",
+            ));
+        }
         media::validate_path(&path).map_err(invalid)?;
         let path = path.replace('\\', "/");
         let target =

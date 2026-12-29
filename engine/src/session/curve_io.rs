@@ -188,7 +188,9 @@ impl Session {
         let mut result =
             export_text(self.project()?, self.doc.revision, &request).map_err(invalid)?;
         if let Some(name) = request.path {
-            let path = formats::file_path(&self.path, &name, FileFormat::Text(request.format))?;
+            let path =
+                formats::file_path(self.output_base(), &name, FileFormat::Text(request.format))?;
+            crate::package_workspace::check_destination(&path).map_err(invalid)?;
             formats::write(
                 &path,
                 self.settings.path(),

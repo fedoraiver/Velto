@@ -272,7 +272,10 @@ impl Session {
         match update {
             Err(e) => self.doc.error = Some(e),
             Ok(source) => {
-                let parsed = format::parse_document(&source, &self.temporary_id);
+                let parsed = format::parse_document(&source, &self.temporary_id).and_then(|pair| {
+                    self.check_package_media(&pair.0).map_err(|e| e.1)?;
+                    Ok(pair)
+                });
                 let next = parsed
                     .as_ref()
                     .ok()
@@ -382,6 +385,7 @@ impl Session {
         }
         let (project, states) =
             format::parse_document(&text, &self.temporary_id).map_err(invalid)?;
+        self.check_package_media(&project)?;
         if text == self.doc.source {
             return self.verify_source().map(|()| None);
         }
@@ -1119,6 +1123,16 @@ impl Session {
             ListTemplates {} => return Ok(json!({"templates":self.template_ids()?})),
             SaveTemplate { revision, id } => self.save_template(revision, &id)?,
             NewFromTemplate { revision, id, path } => {
+                if self.managed.is_some() || self.workspace.is_some() {
+                    let path = std::path::Path::new(path.trim());
+                    templates::check_destination(path)?;
+                    let destination = self.output_base().with_file_name(path);
+                    files::project_extension(&destination)?;
+                    self.instantiate_template(revision, &id, &destination)?;
+                    return Ok(
+                        json!({"revision":self.doc.revision,"created":true,"project":destination}),
+                    );
+                }
                 self.project_file(revision, path, files::Action::Template(id))?
             }
             SetSettings {

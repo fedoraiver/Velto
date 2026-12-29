@@ -105,6 +105,11 @@ impl Session {
         if let Some(error) = &self.doc.error {
             return Err(invalid(error));
         }
+        if self.workspace.is_some() && !self.project()?.media.is_empty() {
+            return Err(invalid(
+                "Collect a direct copy into a folder before saving a template with package media.",
+            ));
+        }
         let path = self.template_path(id, true)?;
         let source = edit::copy_source(self.project()?, &self.doc.source, &self.path, &path)
             .map_err(invalid)?;

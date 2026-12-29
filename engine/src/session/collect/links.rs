@@ -384,6 +384,7 @@ impl Session {
             .iter_mut()
             .find(|item| item.path == path)
             .unwrap();
+        crate::package_workspace::check_destination(&canonical).map_err(invalid)?;
         new.source = absolute_name(&canonical).map_err(failure)?;
         self.read_original(&new.source, Some(new), None)
             .map_err(failure)?;

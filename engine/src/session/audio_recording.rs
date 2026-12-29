@@ -142,6 +142,11 @@ impl Session {
             take_id,
         } = request;
         let start = action == Start;
+        if start && self.workspace.is_some() {
+            return Err(invalid(
+                "Collect a direct copy into a folder before recording new media.",
+            ));
+        }
         if start != project_id.is_some()
             || start != input.is_some()
             || start != track.is_some()

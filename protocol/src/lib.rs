@@ -149,8 +149,10 @@ impl Client {
     pub fn request(&mut self, request: Value) -> Result<Value, String> {
         // Collection verifies and copies whole files synchronously. Keep the
         // usual short timeout for subsequent requests on a persistent session.
-        if request["op"] == "collect_project"
-            || (request["op"] == "execute_action" && request["id"] == "velto.collect_project")
+        if matches!(
+            request["op"].as_str(),
+            Some("collect_project" | "pack_project" | "save_package" | "relink_media_link")
+        ) || (request["op"] == "execute_action" && request["id"] == "velto.collect_project")
         {
             let socket = self.0.get_ref();
             let previous = socket.read_timeout().map_err(|e| e.to_string())?;

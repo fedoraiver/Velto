@@ -15,6 +15,30 @@ use tempfile::NamedTempFile;
 type Index = BTreeMap<PathBuf, [u8; 32]>;
 const PROJECT: &str = "project.velto";
 
+/// Session files belong to the outer package, even during crash recovery.
+pub(crate) fn internal(path: &Path) -> bool {
+    path.ancestors().any(|p| {
+        p.file_name().is_some_and(|n| {
+            n.to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with(".veltopack.workspace")
+        })
+    })
+}
+
+/// Never publish user files into a disposable tree, including through a directory alias.
+pub(crate) fn check_destination(path: &Path) -> Result<(), String> {
+    if internal(path)
+        || path
+            .ancestors()
+            .find_map(|p| p.canonicalize().ok())
+            .is_some_and(|p| internal(&p))
+    {
+        return Err("Choose a destination outside the private package workspace.".into());
+    }
+    Ok(())
+}
+
 pub(crate) struct Workspace {
     package: PathBuf,
     original: Version,
@@ -23,6 +47,7 @@ pub(crate) struct Workspace {
     project: PathBuf,
     mode: String,
     baseline: Index,
+    _project_lock: crate::project_lock::ProjectLock,
 }
 
 fn package_path(path: &Path) -> io::Result<PathBuf> {
@@ -97,6 +122,8 @@ impl Workspace {
         lease.verify().map_err(|e| recovery(&home, e))?;
         let project = root.join(PROJECT);
         storage::regular(&project).map_err(|e| recovery(&home, e))?;
+        let project_lock =
+            crate::project_lock::ProjectLock::acquire(&project).map_err(|e| recovery(&home, e))?;
         Ok(Self {
             package: path,
             original,
@@ -105,6 +132,7 @@ impl Workspace {
             project,
             mode,
             baseline,
+            _project_lock: project_lock,
         })
     }
 
@@ -114,6 +142,14 @@ impl Workspace {
 
     pub(crate) fn mode(&self) -> &str {
         &self.mode
+    }
+
+    pub(crate) fn contains_media(&self, path: &str) -> bool {
+        path.starts_with("Media/") && self.baseline.contains_key(Path::new(path))
+    }
+
+    pub(crate) fn verify_original(&self) -> Result<(), String> {
+        self.original.verify(&self.package)
     }
 
     /// Includes resource and media changes independent of the text revision.
@@ -129,6 +165,7 @@ impl Workspace {
         Ok(tree)
     }
 
+    #[cfg(test)]
     pub(crate) fn save(&mut self) -> Result<(), String> {
         self.commit(false)
     }

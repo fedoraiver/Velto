@@ -343,6 +343,9 @@ fn run() -> Result<(), String> {
     let path = file
         .canonicalize()
         .map_err(|e| format!("Unable to open project · {e}"))?;
+    if package_workspace::internal(&path) {
+        return Err("Open the .veltopack file instead of its private workspace.".into());
+    }
     let package = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("veltopack"));
