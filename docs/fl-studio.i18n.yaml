@@ -4,15 +4,18 @@
 /map-fl-studio-vsti-multi-to-velto-tracks/open-the-silent-layout:
   en: 1d94b229cea60d9b
   zh: 56f5dfd28259f28e
-/map-fl-studio-vsti-multi-to-velto-tracks/install-and-license-on-windows-x64:
-  en: f49f48b0854663fa
-  zh: b173dfafb49932ef
-/map-fl-studio-vsti-multi-to-velto-tracks/rebuild-the-part-map-on-a-real-first-slot-vst3:
-  en: a72274ad2fd449f1
-  zh: 32d6452a8ba26ce7
+/map-fl-studio-vsti-multi-to-velto-tracks/find-fl-studio-vsti-multi-directly-on-windows-x64:
+  en: 10beb1b8592feed8
+  zh: 19df4fecee77b8e5
+/map-fl-studio-vsti-multi-to-velto-tracks/replace-the-placeholder-and-rebuild-the-part-map:
+  en: 4a27f14584e3e6ba
+  zh: bd00fb9b1cae6ec6
 /map-fl-studio-vsti-multi-to-velto-tracks/map-midi-and-stereo-returns-by-hand:
-  en: 046be53e268256dc
-  zh: 433ac25dddb05571
+  en: d1b35fde22634638
+  zh: c26ebbeec66a5ba9
+/map-fl-studio-vsti-multi-to-velto-tracks/optional-vst3-wrapper-route:
+  en: 4fe14d24f88193d5
+  zh: b0032a274595bdd5
 /map-fl-studio-vsti-multi-to-velto-tracks/verify-a-local-setup:
-  en: 2f8774540ee40edb
-  zh: 419717545643d183
+  en: 7b9f95ed92b5bcaa
+  zh: d97cd106c60dbb07

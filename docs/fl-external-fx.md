@@ -2,13 +2,13 @@
 
 English | [中文](fl-external-fx.zh.md)
 
-**FL08 conclusion.** Rule out a direct insert through FL Studio VSTi Multi. A dedicated stereo round trip through standalone FL Studio is plausible using a pair of local connections. Investigate it as an optional external effect. Velto has no managed FL return today. This assessment uses documentation and source code only. Plugin compatibility, isolation, timing, sound and exports remain unverified.
+**FL Studio VSTi Multi cannot serve as a direct audio insert.** A dedicated stereo round trip through standalone FL Studio is plausible using a pair of local connections. Investigate it as an optional external effect. Velto has no managed FL return today. This assessment uses documentation and source code only. Plugin compatibility, isolation, timing, sound and exports remain unverified.
 
 ## Where audio can enter
 
 [Image-Line's plugin manual](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm) describes MIDI control and transport synchronization from the host and up to 16 stereo outputs from FL Studio. Multi has no documented general-purpose host audio input. There is no supported way to feed a Velto clip, instrument output or bus into an FL effect through those pins. The [Mixer's external inputs](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer_iorouting.htm) come from an audio device. Assigning a Mixer output cannot create an input.
 
-The Windows installation instructions identify a VST2 location. [Velto's Windows x64 host](plugin-host.md) handles VST3 and CLAP and lacks a VST2 loader. Even a host that could load Multi would still need an audio path into FL. Velto's [shared instrument parts](../engine/src/edit/parts.rs) associate MIDI tracks with instrument outputs. A Mixer insert number on a part supplies no such path.
+[Velto’s Windows x64 host](plugin-host.md) can load compatible VST2 DLLs directly. The [Multi setup](fl-studio.md) requires a MIDI instrument with zero audio inputs. VST2 effects can receive one stereo main input, but Velto offers no VST2 sidechain. Velto's [shared instrument parts](../engine/src/edit/parts.rs) associate MIDI tracks with instrument outputs. A Mixer insert number on a part supplies no such path.
 
 ## Candidate stereo insert
 
@@ -22,7 +22,7 @@ The Windows installation instructions identify a VST2 location. [Velto's Windows
 
 FL processes [effect slots](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer_plugin.htm) from top to bottom. The sender taps the result before the track fader. Whether FL keeps this isolated chain active with no conventional input or Master route needs verification. For parallel reverb, keep one dry path in Velto and put the insert on a separate return with the reverb fully wet. Never send that return back to A.
 
-If a future host can run Multi, a second design could keep A, place the receiver and native effects inside that FL instance, and return through one dedicated Multi output instead of B. It would require explicit scheduling from the sending track through the instrument to the return. An ordinary instrument graph could process FL before the sender, adding a block or losing data. Defer this design until both hosting and processing order are verified.
+If direct hosting works with the installed Multi build, a second design could keep A, place the receiver and native effects inside that FL instance, and return through one dedicated Multi output instead of B. It would require explicit scheduling from the sending track through the instrument to the return. An ordinary instrument graph could process FL before the sender, adding a block or losing data. Defer this design until both hosting and processing order are verified.
 
 The Connector ASIO driver offers another possible FL endpoint on Windows. It depends on an incoming Connector stream and would change FL's device selection. [VB-CABLE A and B](https://vb-audio.com/Cable/) provide two independent virtual devices, one per direction. Both alternatives require driver and routing checks. [Velto input monitoring](devices.md) can feed a track back into the master even while stopped. Sending that master to FL would close the loop. Exclude system mix capture, default-device changes and automatic monitoring from the design.
 

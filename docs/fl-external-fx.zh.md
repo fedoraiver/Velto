@@ -2,13 +2,13 @@
 
 [English](fl-external-fx.md) | 中文
 
-**FL08 结论。** 排除把 FL Studio VSTi Multi 直接用作插入效果器的方案。通过两条本机连接，将一路立体声送进独立运行的 FL Studio 再传回来，原理上可行，值得作为可选的外部效果继续研究。Velto 目前没有内置的 FL 回送管理功能。本评估仅查阅了文档和源代码。插件兼容性、隔离效果、时序、实际声音和导出均未验证。
+**FL Studio VSTi Multi 无法直接用作音频插入效果器。**通过两条本机连接，将一路立体声送进独立运行的 FL Studio 再传回来，原理上可行，值得作为可选的外部效果继续研究。Velto 目前没有内置的 FL 回送管理功能。本评估仅查阅了文档和源代码。插件兼容性、隔离效果、时序、实际声音和导出均未验证。
 
 ## 音频能从哪里进入
 
 根据 [Image-Line 插件手册](https://www.image-line.com/fl-studio-learning-content/fl-studio-online-manual/html/flstudio_vst_plugin.htm)，宿主可以发送 MIDI 控制消息、同步播放状态和速度，FL Studio 则向宿主提供最多 16 路立体声输出。Multi 没有文档所列的通用宿主音频输入。官方接口不支持通过这些输出端口把 Velto 片段、乐器输出或总线信号送进 FL 效果器。[混音器的外部输入](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer_iorouting.htm)来自音频设备。分配混音器输出不会增加输入。
 
-Windows 安装说明给出了 VST2 目录。[Velto 的 Windows x64 宿主](plugin-host.zh.md)支持 VST3 和 CLAP，无法加载 VST2。即使宿主能加载 Multi，也仍需另找音频进入 FL 的通路。Velto 的[共享乐器声部](../engine/src/edit/parts.rs)将 MIDI 轨道与乐器输出关联起来。声部上记录的混音器插入轨编号也不提供这条通路。
+[Velto 的 Windows x64 宿主](plugin-host.zh.md)可以直接加载兼容的 VST2 DLL。[Multi 配置](fl-studio.zh.md)要求使用没有音频输入的 MIDI 乐器。VST2 效果器可以接收一路立体声主输入，但 Velto 不提供 VST2 侧链。Velto 的[共享乐器声部](../engine/src/edit/parts.rs)将 MIDI 轨道与乐器输出关联起来。声部上记录的混音器插入轨编号也不提供这条通路。
 
 ## 立体声插入效果候选方案
 
@@ -22,7 +22,7 @@ Windows 安装说明给出了 VST2 目录。[Velto 的 Windows x64 宿主](plugi
 
 FL 从上到下处理[效果器插槽](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/mixer_plugin.htm)。发送端在轨道推子之前取出处理结果。没有常规输入且未连接主轨时，FL 能否持续处理这条独立的效果链仍需验证。若要并联混响，在 Velto 中保留一条干声通路，把外部效果插在独立的返回轨上，并将混响设为全湿。禁止把返回轨再送回 A。
 
-如果未来的宿主能运行 Multi，还可以保留 A，把接收端和原生效果器放进该 FL 实例，改用一路专用的 Multi 输出回传，省去 B。这要求宿主明确按发送轨、乐器、返回轨的顺序调度。普通乐器处理图可能先处理 FL，后处理发送端，导致多出一个块的延迟或丢失数据。在宿主能力和处理顺序均得到验证前，暂缓采用此方案。
+如果已安装的 Multi 版本能直接托管，还可以保留 A，把接收端和原生效果器放进该 FL 实例，改用一路专用的 Multi 输出回传，省去 B。这要求宿主明确按发送轨、乐器、返回轨的顺序调度。普通乐器处理图可能先处理 FL，后处理发送端，导致多出一个块的延迟或丢失数据。在宿主能力和处理顺序均得到验证前，暂缓采用此方案。
 
 在 Windows 上，FL 一端还可以考虑 Connector ASIO 驱动。它依赖 Connector 发来的数据流，并会改变 FL 的设备选择。[VB-CABLE A 和 B](https://vb-audio.com/Cable/) 则提供两台独立的虚拟设备，可分别用于发送和回传。这两种备选方案都需要核查驱动和路由。[Velto 输入监听](devices.zh.md)即使在停止播放时也能把输入经轨道送入主输出。若再将主输出送入 FL，就会形成反馈环路。设计中应排除系统混音捕获、修改默认设备和自动开启监听。
 

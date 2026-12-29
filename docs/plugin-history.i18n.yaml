@@ -2,23 +2,23 @@
   en: ecc3984adf75f800
   zh: f685a3c94f0dff40
 /plugin-state-in-project-history/devices-in-the-inspector:
-  en: 340fef87148d18f3
-  zh: c410d4f83c2e2ee8
+  en: 46216e62e7de52f6
+  zh: 9978eb574aec0c16
 /plugin-state-in-project-history/native-editor-requests:
-  en: f6824aff4f00cf58
-  zh: f4a80fd38d8fc4df
-/plugin-state-in-project-history/saving-native-gestures:
-  en: 04bf2f6ae9c3bc05
-  zh: 4c22f4a1f441057d
-/plugin-state-in-project-history/saving-native-gestures/automatically-check-an-open-vst3-editor:
+  en: 7008441e00507705
+  zh: b82642c27aa11188
+/plugin-state-in-project-history/save-native-edits:
+  en: ed0711fe833e485c
+  zh: 002b6e68740127e0
+/plugin-state-in-project-history/save-native-edits/automatically-check-an-open-vst3-editor:
   en: ecc51b2e1da29b86
   zh: e3d69c76b39685a9
-/plugin-state-in-project-history/saving-native-gestures/verification-and-restoration:
-  en: 10c159f311274c6d
-  zh: caa0f3fc064010b0
+/plugin-state-in-project-history/save-native-edits/verification-and-restoration:
+  en: 85d0d4b934b087ed
+  zh: 4cd57bb4a9ff8e54
 /plugin-state-in-project-history/references-and-recovery:
-  en: e3ebfa23043445d0
-  zh: fa5f874f1c06b47a
+  en: 23131df903490170
+  zh: a080fe19bea63fb9
 /plugin-state-in-project-history/trusted-adapter-interface:
   en: 9475a4c23dd4d2d2
   zh: 0834d6d00efc8dbf

@@ -1,8 +1,8 @@
-# 在 Velto 中托管 VST3 和 CLAP
+# 在 Velto 中托管 VST2、VST3 和 CLAP
 
 [English](plugin-host.md) | 中文
 
-Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 6。私有工作进程协议第 9 版在打开映射前核对共享内存大小，并支持[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。真实插件、音频与实际导出尚未验证。
+Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinberg VST3 SDK 3.8.1](https://steinbergmedia.github.io/vst3_dev_portal/pages/Versions/Version%2B3.8.1.html)。可选的 VST3 桥接库使用 C ABI 6。私有工作进程协议第 10 版在打开映射前核对共享内存大小，并支持[映射参数读取与暂存编辑](adapters.zh.md)。内置 [CLAP 宿主](../engine/src/plugins/host/clap/mod.rs)直接使用 [CLAP 1.x C ABI](https://github.com/free-audio/clap/blob/main/include/clap/plugin.h)。只有包含 VST3 的插件组需要桥接库。Windows x64 工作进程通过 Rust 直接托管 VST2。真实插件、音频与实际导出尚未验证。
 
 ## 启动和停止原生插件链
 
@@ -10,7 +10,7 @@ Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinbe
 
 从轨道头、混音器、浏览器或检查器添加或替换带有模块指纹的目录插件时，Velto 会单独启动该实例。手动创建离线占位设备或放置已有状态不会触发启动。宿主报告支持原生界面后，Velto 就会打开编辑器。**设置 → 插件**中的这两项默认开启。关闭自动开窗可让宿主在后台运行，关闭自动启动则两步都改为手动操作。偏好独立于工程历史。撤销添加会移除该设备，并取消待处理的开窗请求。打开工程、恢复布局或收到其他客户端的设备编辑都不会自行启动新实例。
 
-双击已放置的设备可按需启动并打开编辑器，窗口已打开时则将其聚焦。若不支持原生界面，请使用检查器中的参数页。关闭窗口后设备继续运行。引擎重启后，若目录为空，主动打开已停止的设备会触发静态查找并读取扫描缓存。启动前会核对已保存的格式、类和指纹。如果缺少类信息，请在设置中检查插件目录并扫描插件工厂。扫描不会修改工程保存的指纹。若插件二进制文件已改变，请恢复匹配的版本或显式替换设备。检查器收起时，桌面仍会提示宿主故障。请先核对故障组，再重新启动。
+双击已放置的设备可按需启动并打开编辑器，窗口已打开时则将其聚焦。若不支持原生界面，请使用检查器中的参数页。关闭窗口后设备继续运行。引擎重启后，若目录为空，主动打开已停止的设备会触发静态查找并读取扫描缓存。启动前会核对已保存的格式、类和指纹。如果缺少类信息，请在设置中检查插件目录并扫描模块。扫描不会修改工程保存的指纹。若插件二进制文件已改变，请恢复匹配的版本或显式替换设备。检查器收起时，桌面仍会提示宿主故障。请先核对故障组，再重新启动。
 
 在轨道的**检查器 → 插件设备**中找到目标设备。选择**启动插件链…**可同时启动相邻、已启用且尚未托管的设备，选择**单独启动…**则只启动该实例。检查器会显示启动进度、错误和发生故障的组。**停止整组**只针对显示的代次，停止该组的所有实例。对于已故障的组，此操作会清除降级状态。打开检查器或恢复布局都不会申请启动。
 
@@ -24,20 +24,28 @@ Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinbe
 ```
 
 - 引擎启动的桌面默认信任本机插件。通过已验证的桌面连接查找、扫描、启动、重启或打开编辑器时，Velto 不弹确认框，重新启动后也一样。单独连接的 GUI 和 CLI 启动原生宿主仍需本机确认。客户端标签不能证明桌面身份。原生代码以你的账户权限运行。独立进程可限制崩溃影响，不提供沙箱。系统权限与厂商许可照常生效。查找结果、工程文本、历史、脚本和布局都不能授权执行。MCP 可以读取状态。脚本、事务和预览无法控制宿主。
-- 轮询 `list_plugin_hosts`，直到 `busy` 为 false。分别查看 `formats.vst3` 和 `formats.clap`。修复桥接库后刷新状态。`format_diagnostics.vst3` 在加载代码前报告文件缺失、架构不符或缺少 ABI 导出。`error_kind` 区分请求被拒绝、启动失败和宿主故障，详情见 `error`。`available` 表示至少一种格式可用。`hosts` 列出各轨道、代次、采样率、以帧计的延迟、错过期限的次数和实例。各实例包含 `instance`、`format`、`plugin_id`、`class_id`、`editor_supported`、`module_id`、`fingerprint`、原生延迟 `latency_frames`、`instrument`、`editor_open`、`editor_focused` 和 `text_input`。只能打开当前代次的界面。关闭编辑器后宿主继续运行。公开响应不含按键事件或原生句柄。 在 `inactive` 中查看已启用但没有处理进程的实例。在检查器中展开**参数**，可按名称或 ParamID 搜索。归一化启动值为只读，自动化通过曲线编辑器设置。
+- 轮询 `list_plugin_hosts`，直到 `busy` 为 false。分别查看 `formats.vst2`、`formats.vst3` 和 `formats.clap`。修复桥接库后刷新状态。`format_diagnostics.vst3` 在加载代码前报告文件缺失、架构不符或缺少 ABI 导出。`error_kind` 区分请求被拒绝、启动失败和宿主故障，详情见 `error`。`available` 表示至少一种格式可用。`hosts` 列出各轨道、代次、采样率、以帧计的延迟、错过期限的次数和实例。各实例包含 `instance`、`format`、`plugin_id`、`class_id`、`editor_supported`、`module_id`、`fingerprint`、原生延迟 `latency_frames`、`instrument`、`editor_open`、`editor_focused` 和 `text_input`。只能打开当前代次的界面。关闭编辑器后宿主继续运行。公开响应不含按键事件或原生句柄。在 `inactive` 中查看已启用但没有处理进程的实例。在检查器中展开**参数**，可按名称或 ParamID 搜索。归一化启动值为只读，自动化通过曲线编辑器设置。
 - 默认分组包含选中设备和相邻的已启用、尚未托管的设备。若要拆分插件链，先用 `isolated: true` 启动中间插槽。乐器必须位于源轨道的第一个插槽。连接了侧链或辅助输出的插入位会独立运行。请分别启动相邻设备。停止任一成员即撤销整组权限。可指定代次以防误停新进程。旁通、不兼容的移动、外部重载和切换工程会使受影响的绑定失效。在已就绪的效果器组前插入乐器时，整组可以一起后移。只有轨道、槽位、顺序、模块身份、状态和路由仍匹配时，Velto 才会保留运行中的分组。
 - 在实时图中，每个工作进程在原生延迟之外增加 1024 帧。计划替换所占插槽的预留延迟，并遵守现有路由上限。缺失输出时使用对齐的干声，乐器则输出静音。输入溢出、持续超时、工作进程故障或插件报告配置变化时，引擎会撤下工作进程。在 `failed` 中查看保留的延迟与降级方式 `fallback`（`dry` 或 `silence`）。可重试同一组，或停止该组以清除降级状态。离线导出需单独授权。托管处理器不代表具备 Warp 或保音高能力。
-- 将匹配的 `velto_vst3.dll` 安装到引擎所在目录。工作进程会拒绝旧版桥接库和大小不兼容的数据块。工作进程恢复版本 1 的组件数据流和可选控制器数据流，逐字节核对回读结果。每个实例报告 `state_version`（首次保存前为 null）和 `state_history`。值为 `notified_gestures` 时，已获授权的编辑器可以提交[通过校验的编辑](plugin-history.zh.md)。值为 `unavailable` 时，编辑只在本次运行中有效。对于插件未上报的编辑，请检查 `can_save_state`，并在关闭宿主前[手动保存快照](plugin-history.zh.md)。
+- 对于 VST3，请将匹配的 `velto_vst3.dll` 安装到引擎所在目录。工作进程会拒绝旧版桥接库和大小不兼容的数据块。工作进程恢复版本 1 的组件数据流和可选控制器数据流，逐字节核对回读结果。每个实例报告 `state_version`（首次保存前为 null）和 `state_history`。值为 `notified_gestures` 时，已获授权的编辑器可以提交[通过校验的编辑](plugin-history.zh.md)。值为 `unavailable` 时，编辑只在本次运行中有效。对于插件未上报的编辑，请检查 `can_save_state`，并在关闭宿主前[手动保存快照](plugin-history.zh.md)。
+
+## 使用 VST2 设备
+
+[查找并扫描](plugin-discovery.zh.md) Windows x64 `.dll` 文件。工作进程会核对已获准加载的路径和指纹，打开 `VSTPluginMain` 或旧版 `main` 入口，再核对实例的 `uniqueID` 与所选类是否一致。不匹配时整组启动失败。仅凭扫描成功无法确认设备能正常运行。
+
+- **端口。** 使用支持 32 位浮点替换处理的单个非 shell 处理器。MIDI 乐器必须没有音频输入，且位于源轨道的首个插槽。效果器需要一路立体声主输入。两者均可提供 1 至 16 对立体声输出，含主输出。不支持侧链输入或事件输出。三声部示例见 [FL Studio VSTi Multi 配置](fl-studio.zh.md)。
+- **参数。** `plugin:fx:vst2_0` 指向实例 `fx` 的第一个参数。后缀是从 0 开始的十进制索引。曲线使用 0 到 1 的归一化值。只有插件声明可自动化且支持写入的参数才能接收调度值。工作进程在数值变化处拆分处理块，按偏移应用各个值。VST3 适配器映射不能用于 VST2。
+- **编辑器和状态。** 若 `editor_supported` 为 true，可打开运行中实例的 Win32 编辑器。插件自行处理按键。停止宿主前，请检查 `can_save_state` 并显式[保存状态](plugin-history.zh.md)。VST2 编辑器中的手势、失焦和关闭窗口都不会自动保存更改。
 
 ## 使用 CLAP 设备
 
-两种格式共用[插件管理器](plugin-discovery.zh.md)、检查器和宿主控制。混合插件链需要 VST3 桥接库。在 Windows x64 上，纯 CLAP 插件链无需桥接库。启动时，引擎固定格式、原始描述符 ID、路径和二进制指纹。工作进程会复核二进制文件和所创建实例的 ID。若不匹配，整组启动失败。
+三种格式共用[插件管理器](plugin-discovery.zh.md)、检查器和宿主控制。启动时，引擎固定 CLAP 格式、原始描述符 ID、路径和二进制指纹。工作进程会复核二进制文件和所创建实例的 ID。若不匹配，整组启动失败。
 
 - **端口。** 效果器需各有一路立体声主输入和主输出，且无音符端口。乐器需有一路使用 CLAP 音符协议的输入和一路立体声主输出。工作进程使用 32 位采样。不支持额外端口、辅助总线接线、事件输出和逐音符调制。插件请求改变配置时会撤下整组，需显式启动新组。
 - **编辑器。** 当 `editor_supported` 为真时，在检查器中选择**打开原生编辑器…**，打开该运行实例的界面。工作进程把 [CLAP Win32 视图](https://github.com/free-audio/clap/blob/main/include/clap/ext/gui.h)嵌入自己的窗口。聚焦和关闭只对同一宿主代次有效。关闭会释放编辑器窗口，实例继续运行。插件自行处理按键。若插件只提供独立浮动窗口，请使用通用参数页。停止宿主前请显式保存状态。
 - **参数。** 在曲线编辑器中选择**插件参数**。例如，`plugin:fx:clap_42` 使用十进制 ID 42。[参数扩展](https://github.com/free-audio/clap/blob/main/include/clap/ext/params.h)提供启动值和范围。检查器和 API 使用 0 到 1 的归一化值。工作进程将调度值转换为原生单位，对步进值截去小数部分。隐藏和只读参数无法接收自动化。格式不匹配、ID 未知或参数无法自动化时，引擎会拒绝请求。
 - **状态。** 若 `state_history` 为 `"explicit_capture"`，可在运行中的实例上选择**保存插件状态**，或从本机 CLI 发送以下请求。请使用当前显示的修订号和代次。工作进程暂停处理并连续两次读取[单路状态流](https://github.com/free-audio/clap/blob/main/include/clap/ext/state.h)。两次字节一致且不超过 64 MiB 时，变更作为一步进入[共享历史](plugin-history.zh.md)。重复保存相同状态不会增加撤销步骤。恢复时先检查原状态，再复核加载后的字节。检查失败会保留原工程。没有可用状态流时，无法保存状态或执行经验证的重启。
-- **离线。** 每次尝试都需单独授权。Velto 要求插件提供 [clap.render](https://github.com/free-audio/clap/blob/main/include/clap/ext/render.h) 并接受离线模式。缺少扩展、强制要求实时运行或拒绝离线模式时，本次尝试失败。暂不支持 VST2 和 x86。加载兼容性、隔离、分发要求和跨架构通信需另行评估。
+- **离线。** 每次尝试都需单独授权。Velto 要求插件提供 [clap.render](https://github.com/free-audio/clap/blob/main/include/clap/ext/render.h) 并接受离线模式。缺少扩展、强制要求实时运行或拒绝离线模式时，本次尝试失败。
 
 ```json
 {"op":"control_plugin_host","revision":42,"action":"save_state","instance":"fx","generation":7}
@@ -47,17 +55,17 @@ Velto 在 Windows x64 的 Rust 工作进程内通过小型 C ABI 调用 [Steinbe
 
 在发送轨道上打开**检查器 → 发送与插入**。每条发送都有一个来源和一个目标。选择**辅助输出**可从已放置插件的插入位取出信号，跳过后续插入位和推子。可选一条轨道接收返回信号，也可以选择另一个插入位的侧链。送到同一输入的多条发送会在该处相加。使用[路由命令](guide.zh.md)预览、提交或撤销这些编辑。
 
-- `list_plugin_hosts.hosts[].instances[]` 的 `audio_inputs` 和 `audio_outputs` 包括主总线。VST3 辅助输出编号为 1 至 15，侧链输入编号为 1 至 3。编号必须小于对应方向报告的总线数。例如，将发送的 `tap` 设为 `drums:15`，即可使用插入位 `drums` 的第 16 路立体声输出，无需连接编号 1 至 14 的输出。
+- `list_plugin_hosts.hosts[].instances[]` 的 `audio_inputs` 和 `audio_outputs` 包括主总线。VST2 和 VST3 的辅助输出索引为 1 至 15。只有 VST3 支持侧链输入，索引为 1 至 3。编号必须小于对应方向报告的总线数。例如，将发送的 `tap` 设为 `drums:15`，即可使用插入位 `drums` 的第 16 路立体声输出，无需连接编号 1 至 14 的输出。
 - VST3 宿主为每条已报告的音频总线协商立体声，检查协商结果，只启用主通路和已连接的总线。若不支持总线数量、编号、布局或启用操作，宿主会明确报错。离线连接不加载插件，实际总线留到启动时验证。
 - 更改已连接的总线集合会停止受影响的插件组。编辑或撤销后需重新申请启动。调整增益、为同一已启用输入更换信号源时可继续使用原进程。设备旁通、缺失或故障时，辅助返回保持静音。故障时主通路上的效果器保留对齐的干声，乐器保持静音。其他组保留各自的授权。
 - 插件组发生故障时，查看 `failed[].restartable`，选择**重新启动整组…**，或用组内一个实例及显示的 `generation` 发送 `restart`。引擎会复核组成员、位置、原模块路径、指纹、类和当前恢复点。替换进程必须使用新代次、保持相同布局并通过状态回读验证。拒绝授权、请求过期、数据流缺失或握手失败都会保留降级状态。选择**停止整组**会丢弃降级状态并取消待处理的重启。
-- 恢复使用当前已保存的组件和控制器数据，未保存状态时则恢复并校验原始启动快照。会话在内存中保留私有副本，重启后仍可撤销首次手势。每组初始快照总计不超过 256 MiB。未保存的更改、编辑器授权、按键匹配和处理队列不会转移。设备缺少已验证的恢复点时，需主动停止后重新启动。引擎不会自动重试。
+- 恢复使用当前已保存的组件数据和可选的控制器数据，未保存状态时则恢复并校验原始启动快照。会话在内存中保留私有副本，重启后仍可撤销首次手势。每组初始快照总计不超过 256 MiB。未保存的更改、编辑器授权、按键匹配和处理队列不会转移。设备缺少已验证的恢复点时，需主动停止后重新启动。引擎不会自动重试。
 
 ## 构建可选桥接库
 
 常规 Cargo 构建无需 SDK。`Start-Velto.ps1` 默认在 Cargo 构建的引擎旁查找配套的 `velto_vst3.dll` 和 `VST3-SDK-LICENSE.txt`。脚本会检查 DLL 的 x64 格式和必需的导出函数，只有工作进程会加载 DLL。两份文件通过检查后，即使没有 SDK 也能复用。需要构建桥接库时，脚本会到 `$env:VST3_SDK` 指定的目录查找 SDK，未设置时使用 `target/vst3sdk`。
 
-脚本将这两个文件、版本一致的程序和同目录中受支持的 MSVC 运行库 DLL 一起打包到 `target/use`。若无法准备桥接库，脚本会发出警告，发布时略过这两个文件。CLAP 仍可用。`-UseExisting` 会校验已发布的文件，跳过桥接库准备步骤。要添加或更新桥接库，请去掉这个选项后重跑原命令。
+脚本将这两个文件、版本一致的程序和同目录中受支持的 MSVC 运行库 DLL 一起打包到 `target/use`。若无法准备桥接库，脚本会发出警告，发布时略过这两个文件。VST2 和 CLAP 仍可用。`-UseExisting` 会校验已发布的文件，跳过桥接库准备步骤。要添加或更新桥接库，请去掉这个选项后重跑原命令。
 
 从源码构建需要 MSVC x64 和 CMake 3.25 或更高版本。在仓库根目录运行前两条命令，获取 SDK 和四个必需的子模块。[CMake 工程](../engine/src/plugins/host/native/CMakeLists.txt)会核对它们的提交。此后启动脚本即可自动构建桥接库。若要手动构建，请使用未占用的构建目录执行余下命令，将桥接库和许可证安装到 `target/debug` 中匹配的引擎旁。
 
@@ -91,7 +99,7 @@ plughost 能节省大量工作，也支持 CLAP。把这两个片段拼成一个
 
 例如，在 48 kHz 下配置为提前两个 128 帧的块提交，一个工作进程会增加 256 帧（5.33 毫秒）延迟，串联三个则会增加 768 帧（16 毫秒），还要另加插件自身的延迟。这是根据调度参数推算的结果。实际需要的调度余量和未按时完成的次数仍需测量。
 
-Rust 工作进程调用带版本号的 C 函数表。传递结构体大小、固定位宽的计数、不透明的本地句柄，以及由调用方持有、容量和生命周期明确的内存区间。SDK 指针、内存分配、引用计数和异常处理都留在 C++ 内部。返回状态码和长度受限的诊断信息。两侧都要校验数据布局。不得把句柄、指针或 C++ 对象作为协议数据发送。
+对于 VST3，Rust 工作进程调用带版本号的 C 函数表。传递结构体大小、固定位宽的计数、不透明的本地句柄，以及由调用方持有、容量和生命周期明确的内存区间。SDK 指针、内存分配、引用计数和异常处理都留在 C++ 内部。返回状态码和长度受限的诊断信息。两侧都要校验数据布局。不得把句柄、指针或 C++ 对象作为协议数据发送。
 
 | 工作进程调用组 | 输入和结果 |
 | --- | --- |
@@ -109,7 +117,7 @@ Rust 工作进程调用带版本号的 C 函数表。传递结构体大小、固
 
 ## 对接实例身份、参数和编辑器
 
-内置设备和第三方设备共用工程的身份模型。格式和处理器类 ID 标识类型。实例移动时保留 ID，复制时获得新 ID。链内索引、路径和工作进程代次都是临时信息。把不透明的组件与控制器快照存为独立的不可变资源，通过工程相对路径引用，避免占用[工程文本的 4 MiB 限额](../engine/src/format.rs)。撤销、模板、副本、缺失插件和排队中的导出都要保留所需引用。先恢复组件状态，再通过 `setComponentState` 将其传给[控制器](https://steinbergmedia.github.io/vst3_doc/vstinterfaces/classSteinberg_1_1Vst_1_1IEditController.html)，最后恢复控制器自身已保存的状态（如有）。
+内置设备和第三方设备共用工程的身份模型。格式和处理器类 ID 标识类型。实例移动时保留 ID，复制时获得新 ID。链内索引、路径和工作进程代次都是临时信息。把不透明的组件与控制器快照存为独立的不可变资源，通过工程相对路径引用，避免占用[工程文本的 4 MiB 限额](../engine/src/format.rs)。撤销、模板、副本、缺失插件和排队中的导出都要保留所需引用。对于 VST3，先恢复组件状态，再通过 `setComponentState` 将其传给[控制器](https://steinbergmedia.github.io/vst3_doc/vstinterfaces/classSteinberg_1_1Vst_1_1IEditController.html)，最后恢复控制器自身已保存的状态（如有）。
 
 将实例 ID 和原生 [ParamID](https://steinbergmedia.github.io/vst3_doc/vstinterfaces/structSteinberg_1_1Vst_1_1ParameterInfo.html) 映射到统一参数接口。保留 [0, 1] 范围内的归一化值、原生显示文本、单位、步数、只读和可自动化标志。原生编辑手势与内置控件都通过同一套检查修订号的[会话编辑操作](../engine/src/session.rs)提交，一次完成的手势对应一个撤销步骤。避免把回传的更新再次提交。通过[命令目录](../engine/src/api.rs)向面板、GUI、CLI、MCP 和脚本提供获准的操作。应用内置通用控件和恢复操作。
 
@@ -127,13 +135,15 @@ Rust 工作进程调用带版本号的 C 函数表。传递结构体大小、固
 
 [导出队列](../engine/src/exports.rs)按原始静音、独奏和路由掩码分别检查混音与分轨。所需的已启用设备须固定指纹并完成查找。仅由辅助返回供给的分轨包含到该插入位为止的路径和相关侧链，不包括后续处理器及其独有的侧链。本机 GUI 或 CLI 直接传入 `request_plugin_hosts: true`，为每次导出尝试的每条插件链请求确认。每批最多固定 32 条插件链和 256 MiB 状态资源。每次重试需重新授权。实时授权、共享映射和编辑器手势均不参与导出。拒绝授权、资源缺失、媒体源未准备或处理器不受支持时会明确报错。
 
-[离线工作进程](../engine/src/plugins/host/offline.rs)对 VST3 使用 `kOffline`，对 CLAP 使用 `CLAP_RENDER_OFFLINE`，重新检查指纹并恢复冻结状态。每个片段最多等待两秒以接收匹配的回复，支持取消。该路径不增加实时流水线延迟。写入器通过预滚和裁剪消除原生和路由延迟，再开始计算输出帧数。批次的 `tail_frames` 给全部输出统一追加零到 30 秒的尾音区间，包括没有报告尾音的分轨。零帧保留原请求时长。故障或过期回复会阻止发布。已有文件不会被覆盖。
+[离线工作进程](../engine/src/plugins/host/offline.rs)重新检查指纹并恢复冻结状态。它向 VST2 报告离线处理模式，对 VST3 使用 `kOffline`，对 CLAP 使用 `CLAP_RENDER_OFFLINE`。每个片段最多等待两秒以接收匹配的回复，支持取消。该路径不增加实时流水线延迟。写入器通过预滚和裁剪消除原生和路由延迟，再开始计算输出帧数。批次的 `tail_frames` 给全部输出统一追加零到 30 秒的尾音区间，包括没有报告尾音的分轨。零帧保留原请求时长。故障或过期回复会阻止发布。已有文件不会被覆盖。
 
 ## 构建与分发
 
-固定 [SDK 3.8.1 build 84](https://github.com/steinbergmedia/vst3sdk/blob/v3.8.1_build_84/README.md) 及其递归子模块版本。仅在构建可选工作进程时提供已验证的 SDK 根目录。使用 [CMake 3.25 或更高版本](https://github.com/steinbergmedia/vst3sdk/blob/v3.8.1_build_84/CMakeLists.txt)，将 `sdk_hosting` 链入桥接层，关闭示例和 VSTGUI，确保 MSVC x64、运行库及构建配置与 Rust 目标匹配。普通构建不依赖 SDK。将版本匹配的工作进程和协议一起打包。其他平台需要各自的模块加载器、窗口集成和验证。暂缓 x86 桥接和 VST2。
+固定 [SDK 3.8.1 build 84](https://github.com/steinbergmedia/vst3sdk/blob/v3.8.1_build_84/README.md) 及其递归子模块版本。仅在构建可选工作进程时提供已验证的 SDK 根目录。使用 [CMake 3.25 或更高版本](https://github.com/steinbergmedia/vst3sdk/blob/v3.8.1_build_84/CMakeLists.txt)，将 `sdk_hosting` 链入桥接层，关闭示例和 VSTGUI，确保 MSVC x64、运行库及构建配置与 Rust 目标匹配。普通构建不依赖 SDK。将版本匹配的工作进程和协议一起打包。其他平台需要各自的模块加载器、窗口集成和验证。不提供 x86 桥接。
 
-[SDK 使用 MIT 许可](https://github.com/steinbergmedia/vst3sdk/blob/v3.8.1_build_84/LICENSE.txt)。分发副本或实质性部分时保留版权和许可声明。商标规则须另行核对，[VST2 授权](https://steinbergmedia.github.io/vst3_dev_portal/pages/FAQ/Licensing.html)也需独立评估。[plughost 和辅助程序](https://github.com/emulette/plughost/blob/v0.7.0/README.md)要求版本一致，使用 Rust 1.92 或更高版本，可从 MIT 和 Apache-2.0 中选择一种许可。分发辅助程序时，附上适用的 SDK 头文件和依赖项声明。两条路线都不提供分发第三方插件的权利。
+**此 VST2 宿主构建仅供本地使用，请勿分发其二进制文件。** 独立的 Rust 实现参考了公开的互操作资料，不包含 Steinberg VST2 SDK 文件或头文件。根据 [Steinberg 授权 FAQ](https://steinbergmedia.github.io/vst3_dev_portal/pages/FAQ/Licensing.html)，分发 VST2 宿主或插件二进制文件须持有 2018 年 10 月前签署的 VST2 协议。VST3 SDK 许可证不授予这项权利。
+
+[VST3 SDK 使用 MIT 许可](https://github.com/steinbergmedia/vst3sdk/blob/v3.8.1_build_84/LICENSE.txt)。分发副本或实质性部分时保留版权和许可声明。商标规则须另行核对。[plughost 和辅助程序](https://github.com/emulette/plughost/blob/v0.7.0/README.md)要求版本一致，使用 Rust 1.92 或更高版本，可从 MIT 和 Apache-2.0 中选择一种许可。分发辅助程序时，附上适用的 SDK 头文件和依赖项声明。两条路线都不提供分发第三方插件的权利。
 
 ## 复现控制协议检查
 
