@@ -591,6 +591,28 @@ mod tests {
     }
 
     #[test]
+    fn clap_inspector_keeps_parameters_when_native_views_are_unavailable() {
+        let ctx = Context::default();
+        let mut manager = placed(&ctx);
+        manager.devices.page["devices"][0]["format"] = json!("clap");
+        let mut reply = status();
+        reply["result"]["hosts"] = json!([{"generation":7,"track":"keys","instances":[{
+            "instance":"fx","format":"clap","editor_supported":false,"editor_open":false
+        }]}]);
+        manager.receive("list_plugin_hosts", &reply);
+        assert!(find(&ctx, &mut manager, "Parameters").is_some());
+        assert!(find(&ctx, &mut manager, "Open native editor…").is_none());
+        reply["result"]["hosts"][0]["instances"][0]["editor_supported"] = json!(true);
+        manager.receive("list_plugin_hosts", &reply);
+        assert_eq!(
+            click_label(&ctx, &mut manager, "Open native editor…"),
+            Some(json!({
+                "op":"control_plugin_editor","revision":42,"instance":"fx","generation":7,"action":"open"
+            }))
+        );
+    }
+
+    #[test]
     fn inspector_saves_only_the_current_verified_vst3_instance() {
         let ctx = Context::default();
         let mut manager = placed(&ctx);

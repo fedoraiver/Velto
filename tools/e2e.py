@@ -109,6 +109,9 @@ def verify(path, server, args, bridge, options):
     assert cli("sync", since=initial["revision"]) == {**snapshot, "document": None}
     assert mcp("sync") == snapshot
     for catalog in (manifest, localized):
+        get = next(tool for tool in catalog["tools"] if tool["name"] == "get")
+        for field in snapshot:
+            assert field in get["description"], (field, get["description"])
         sync = next(tool for tool in catalog["tools"] if tool["name"] == "sync")
         for field in (*snapshot, "since", "null"):
             assert field in sync["description"], (field, sync["description"])

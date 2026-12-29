@@ -207,7 +207,7 @@ All three clients share the operation catalog. Run `describe` to get the name, d
 | `new_from_template` | `revision, id, path` | Validate a template and open an independent copy at an unused `.velto` path. |
 | `source` | None | Returns `source`, `revision`, and `error`. Use this before editing. |
 | `status` | None | Returns `revision` and `status`. |
-| `sync` | `since?, view?, cursor?, catalog?` | Returns the same fields as `get`. When `since` matches the current revision, `document` is `null`. The response still includes `revision`, `cursor`, `status`, `midi_ports`, `settings`, `settings_file`, and `settings_error`. Omit `since` or supply a different revision to get the full document. |
+| `sync` | `since?, view?, cursor?, catalog?` | Returns the same fields as `get`. When `since` matches the current revision, `document` is `null`. The response still includes `revision`, `cursor`, `status`, `midi_ports`, `media_generation`, `backup_error`, `settings`, `settings_version`, `settings_file`, and `settings_error`. Passing `view` adds `automation`. Omit `since` or supply a different revision to get the full document. |
 | `validate` | `source` | Checks the text without writing it. Returns `valid: true`, the track count in `tracks`, and the bar count in `bars`. |
 | `apply` | `revision, source` | Validates and saves the complete source. Use it to repair a file that failed to parse on first load. |
 | `replace` | `revision, from, to` | Replaces a literal string. `from` must be nonempty and occur exactly once. |
