@@ -1,5 +1,5 @@
 // Compile with tsc --strict --noEmit --module nodenext. No engine is required.
-import type { Edit, PianoKeyMap, ProcessingCapability, VeltoClient } from "./index.mjs";
+import type { Edit, PianoKeyMap, PluginFormat, PluginParameter, ProcessingCapability, VeltoClient } from "./index.mjs";
 
 async function checkInstrumentParts(client: VeltoClient) {
   const { revision, parts } = await client.listPluginDevices();
@@ -253,6 +253,18 @@ async function checkMedia(client: VeltoClient) {
 
 async function checkPlugins(client: VeltoClient) {
   const status = await client.listPluginHosts();
+  const available: boolean | undefined = status.formats.vst2;
+  const diagnostic: string | null | undefined = status.format_diagnostics.vst2;
+  const capabilities = await client.listCapabilities();
+  const ports = capabilities.plugin_hosts.formats.vst2;
+  const sidechains: 0 | undefined = ports?.auxiliary_inputs;
+  const bridge: false | undefined = ports?.requires_bridge;
+  const automation: string | undefined = capabilities.plugin_parameters.vst2_automation?.address;
+  const catalog = await client.listPlugins();
+  const formats: PluginFormat[] = catalog.modules.map(module => module.format);
+  const provider: PluginParameter["provider"] = "vst2";
+  void [available, diagnostic, sidechains, bridge, automation, formats, provider];
+
   const group = status.hosts[0];
   const { instance, editor_open, state_history, parameters, tail_frames } = group.instances[0];
   const ids: number[] = parameters.filter(p => p.automatable).map(p => p.id);
@@ -332,6 +344,9 @@ async function checkClient(client: VeltoClient) {
     edits.push({ op: "edit_automation", address, action: "add", beat: 2, value, curve: "hold" });
   }
   const devices = await client.listPluginDevices();
+  await client.editPluginDevice(devices.revision, {
+    action: "add", track: "keys", format: "vst2", class_id: "F123ABCD",
+  });
   for (const editor of Object.values(devices.editors)) {
     const active: boolean = editor.auto_save && !editor.auto_save_pending;
     const failure: string | null = editor.auto_save_error;

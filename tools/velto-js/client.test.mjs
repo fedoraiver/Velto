@@ -444,13 +444,16 @@ test("structured plugin edits forward version, binding and stable IDs", async t 
   client.close();
 });
 
-test("plugin catalog reads preserve CLAP identity without scanning", async t => {
+test("plugin catalog reads preserve identity for all formats without scanning", async t => {
   const { client, socket } = await socketFixture(t);
   const page = client.listPlugins();
   await Promise.resolve();
   assert.deepEqual(socket.sent, [{ op: "list_plugins" }]);
   const result = { busy: false, discovered: true, error: null, modules: [
-    { format: "clap", classes: [{ cid: "org.example.Fx", plugin_id: "clap_" + "0".repeat(64) }] }
+    { format: "vst3", classes: [{ cid: "A".repeat(32), plugin_id: "vst3_" + "A".repeat(32) }] },
+    { format: "clap", classes: [{ cid: "org.example.Fx", plugin_id: "clap_" + "0".repeat(64) }] },
+    { format: "vst2", fingerprint: "1".repeat(64),
+      classes: [{ cid: "F123ABCD", plugin_id: "vst2_F123ABCD" }] },
   ] };
   socket.reply(JSON.stringify({ ok: true, result }));
   assert.deepEqual(await page, result);
@@ -464,6 +467,8 @@ test("host status is read-only and needs no desktop identity", async t => {
   await Promise.resolve();
   assert.deepEqual(socket.sent, [{ op: "list_plugin_hosts" }]);
   const result = { revision: 42, available: true, busy: false, hosts: [], retired_misses: 3,
+    formats: { vst3: false, clap: true, vst2: true },
+    format_diagnostics: { vst3: "Bridge missing", clap: null, vst2: null },
     error: "Worker stopped", failed: [{ generation: 7, track: "keys", instances: ["fx"],
       latency_frames: 1024, fallback: "dry" }] };
   socket.reply(JSON.stringify({ ok: true, result }));
@@ -477,7 +482,7 @@ test("instrument parts reuse the same revision, instance and transaction command
   const { client, socket } = await socketFixture(t);
   const parts = [
     { id: "keys", instance: "rack", name: "Keys", track: "a", midi_channel: 4, output: 1 },
-    { id: "lead", instance: "rack", name: "Lead", track: "b", midi_channel: 1, output: 3 },
+    { id: "lead", instance: "rack", name: "Lead", track: "b", midi_channel: 1, output: 16 },
   ];
   const edit = { op: "set_instrument_parts", instance: "rack", parts };
   const preview = client.previewTransaction(7, [edit]);
@@ -500,11 +505,25 @@ test("offline devices use explicit commands and the caller revision", async t =>
   assert.deepEqual(socket.sent, [{ op: "list_plugin_devices" }]);
   socket.reply('{"ok":true,"result":{"revision":42,"devices":[]}}');
   const { revision } = await page;
-  const edit = client.editPluginDevice(revision, { action: "copy", instance: "fx", revision: 1 });
+  const placement = { action: "add", track: "keys", new_instance: "rack",
+    format: "vst2", class_id: "f123abcd", fingerprint: "1".repeat(64) };
+  const edit = client.editPluginDevice(revision, { ...placement, revision: 1 });
   await Promise.resolve();
-  assert.deepEqual(socket.sent[1], { op: "edit_plugin_device", action: "copy", instance: "fx", revision });
-  socket.reply('{"ok":true,"result":{"revision":43,"instance_id":"copy"}}');
-  assert.equal((await edit).instance_id, "copy");
+  assert.deepEqual(socket.sent[1], { op: "edit_plugin_device", ...placement, revision });
+  socket.reply('{"ok":true,"result":{"revision":43,"instance_id":"rack"}}');
+  const placed = await edit;
+  assert.equal(placed.instance_id, "rack");
+
+  const readback = client.listPluginDevices();
+  await Promise.resolve();
+  assert.deepEqual(socket.sent[2], { op: "list_plugin_devices" });
+  const listing = { revision: placed.revision, devices: [{
+    instance_id: placed.instance_id, format: "vst2", class_id: "F123ABCD",
+    plugin_id: "vst2_F123ABCD", fingerprint: placement.fingerprint,
+    load_authorized: false, gui_authorized: false, bound: false,
+  }] };
+  socket.reply(JSON.stringify({ ok: true, result: listing }));
+  assert.deepEqual(await readback, listing);
   client.close();
 });
 

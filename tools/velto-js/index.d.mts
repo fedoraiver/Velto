@@ -335,7 +335,7 @@ export type PluginParameter = {
   value_source?: "host_controller" | "editor_range";
   normalized_value?: number;
   fallback: string | null;
-  provider: "vst3" | "clap" | "vendor_api" | "midi_cc" | "macro" | "plugin_state" | "preset_file" | "window";
+  provider: PluginFormat | "vendor_api" | "midi_cc" | "macro" | "plugin_state" | "preset_file" | "window";
   editor_generation?: number | null;
   source: Json; key: string; unit: string | null; choices: string[];
   min: number | null; max: number | null; step: number | null;
@@ -503,7 +503,7 @@ export interface SendRoute {
   gain_db: number;
 }
 
-export type PluginFormat = "vst3" | "clap";
+export type PluginFormat = "vst3" | "clap" | "vst2";
 export interface PluginDevice {
   format: PluginFormat;
   instance_id: string;
@@ -694,6 +694,8 @@ export type Topic = "project" | "track" | "note" | "media" | "clip" | "selection
 interface PluginAutomation {
   address: string; operation: "edit_curves"; unit: "normalized"; base: "host_start";
 }
+// Earlier engines omit the VST2 entries in format maps.
+type PluginFormatMap<T> = Record<Exclude<PluginFormat, "vst2">, T> & { vst2?: T };
 export type SnapMode = "grid" | "relative" | "magnetic" | "continuous";
 
 export interface Capabilities {
@@ -710,9 +712,10 @@ export interface Capabilities {
     native_load: false; native_gui: false;
   };
   plugin_hosts: {
-    formats: Record<PluginFormat, { editor: boolean; auxiliary_buses: number; requires_bridge: boolean }> & {
+    formats: PluginFormatMap<{ editor: boolean; auxiliary_buses: number; requires_bridge: boolean }> & {
       vst3: { auxiliary_inputs: number; auxiliary_outputs: number };
       clap: { api: string; editor_api: "win32_embedded"; main: string; notes: string; offline: string; state: string; event_output: boolean };
+      vst2?: { auxiliary_inputs: 0; auxiliary_outputs: number; requires_bridge: false };
     };
     routing: { operation: "edit_routing"; auxiliary_buses: number; auxiliary_inputs: number; auxiliary_outputs: number;
       input: string; output: string; write: string[] };
@@ -734,7 +737,7 @@ export interface Capabilities {
       binding: "--adapter-access"; selector: "AutomationId"; pattern: "RangeValue";
       max_fields: 1; writable: false; realtime: false;
     };
-    clap_automation: PluginAutomation; vst3_automation: PluginAutomation;
+    clap_automation: PluginAutomation; vst3_automation: PluginAutomation; vst2_automation?: PluginAutomation;
     version: number; binding: string; address: string; types: string[]; max_edits: number;
     read: string[]; write: string[];
     edit: { operation: "edit_plugin_parameter"; version: 1 };
@@ -893,8 +896,8 @@ export interface PluginCatalog {
 }
 export interface PluginHosts {
   revision: number; available: boolean; busy: boolean; error: string | null;
-  formats: Record<PluginFormat, boolean>;
-  format_diagnostics: Record<PluginFormat, string | null>;
+  formats: PluginFormatMap<boolean>;
+  format_diagnostics: PluginFormatMap<string | null>;
   error_kind: "approval_denied" | "startup_failed" | "host" | null;
   retired_misses: number;
   inactive: { instance: string; format: PluginFormat; track: string; diagnostic: string }[];
