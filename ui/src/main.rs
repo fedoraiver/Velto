@@ -26,6 +26,7 @@ mod mouse;
 mod music_controls;
 mod panels;
 mod playhead;
+mod plugin_launch;
 mod plugins;
 mod preferences;
 mod remote;
@@ -185,7 +186,7 @@ impl eframe::App for Application {
             if let Some(cmd) = request {
                 let preparing = cmd["op"] == "prepare_media";
                 let collecting = cmd["op"] == "collect_project";
-                if let Err(e) = self.remote.send(cmd) {
+                if let Err(e) = s.send_ui_command(&self.remote, cmd) {
                     s.resources.cancel_review();
                     s.fail(e);
                 } else if preparing {
@@ -194,6 +195,7 @@ impl eframe::App for Application {
                     s.collecting = true;
                 }
             }
+            s.poll_plugin_launches(&self.remote);
             if let Some(cmd) = s.preparation.take_request()
                 && let Err(e) = self.remote.media_query(cmd)
             {
@@ -201,7 +203,7 @@ impl eframe::App for Application {
             }
             s.midi_frame(ui.ctx(), &self.remote);
             if let Some(cmd) = s.settings.plugins.take_status_request(&s.palette.tools)
-                && let Err(error) = self.remote.plugin_status(cmd)
+                && let Err(error) = self.remote.plugin_status(cmd, None)
             {
                 s.fail(error);
             }
@@ -256,6 +258,7 @@ struct Studio {
     preparation: media::Preparation,
     clip_editor: media::Editor,
     resources: resources::Manager,
+    plugin_launches: plugin_launch::Launches,
     focus: Option<Panel>,
     views: Vec<Value>,
     settings: Preferences,
@@ -300,6 +303,14 @@ impl Studio {
     }
     fn receive(&mut self, remote: &Remote) {
         while let Some(event) = remote.receive() {
+            let event = match event {
+                Event::PluginStatus(Some(ticket), op, reply) if op == "edit_plugin_device" => {
+                    self.plugin_launches
+                        .edited(ticket, self.doc.as_deref(), &reply);
+                    Event::Response(op, reply)
+                }
+                other => other,
+            };
             match event {
                 Event::Preferences {
                     tools,
@@ -370,6 +381,7 @@ impl Studio {
                     self.collection = None;
                     self.playhead = Default::default();
                     self.settings.plugins = Default::default();
+                    self.plugin_launches.clear();
                     self.settings.devices = Default::default();
                     self.media = Default::default();
                     self.preparation = Default::default();
@@ -407,6 +419,7 @@ impl Studio {
                             self.curves = curves::Editor::default();
                         }
                         self.clip_editor.cancel();
+                        self.plugin_launches.snapshot(&doc);
                         self.draft.update(&doc);
                         self.doc = Some(doc);
                         self.error = false;
@@ -445,7 +458,10 @@ impl Studio {
                 Event::PluginParameters(ticket, reply) => {
                     self.settings.plugins.parameters.receive(ticket, reply)
                 }
-                Event::PluginStatus(op, reply) => self.settings.plugins.receive(&op, &reply),
+                Event::PluginStatus(None, op, reply) => self.settings.plugins.receive(&op, &reply),
+                Event::PluginStatus(Some(ticket), op, reply) => {
+                    self.plugin_launch_reply(ticket, &op, &reply);
+                }
                 Event::CurveTransfer(ticket, reply) => self.curves.transfer_response(ticket, reply),
                 Event::MediaPreview(ticket, reply) => self.clip_editor.receive(ticket, reply),
                 Event::MediaQuery(reply) => self.preparation.receive(&reply),
@@ -598,6 +614,7 @@ impl Studio {
         ui.painter().rect_filled(header, 0, t.panel);
         ui.painter().rect_filled(footer, 0, t.panel);
         let mut out = None;
+        let mut source_panel = None;
         let jobs = self.desktop.workspace.draw(
             ui,
             work,
@@ -657,6 +674,7 @@ impl Studio {
                 Layout::top_down(Align::Min),
             );
             if let Some(cmd) = self.panel(&mut space, panel, &doc, &mut action) {
+                source_panel = Some(panel);
                 out = Some(cmd);
             }
         }
@@ -808,6 +826,7 @@ impl Studio {
                             });
                             ui.separator();
                             if let Some(cmd) = self.panel(ui, p, &doc, &mut action) {
+                                source_panel = Some(p);
                                 out = Some(cmd);
                             }
                         });
@@ -833,6 +852,9 @@ impl Studio {
             }
         }
         self.extensions.hints = main_hints;
+        // Only panel responses and the shared placement dialog have run so far.
+        self.plugin_launches
+            .panel_request(source_panel, out.as_ref());
         if let Some(op) = self.dock.op.take() {
             if let Op::Show(p) | Op::Return(p) | Op::Move(p, _, _) | Op::Maximize(p) = &op {
                 self.focus = Some(*p);
@@ -902,6 +924,7 @@ impl Studio {
                 out = Some(request);
             }
         }
+        self.open_plugin_from_panel(ui.ctx(), &doc);
         self.status_bar(&mut bar, &doc, port);
         cursor::finish(ui.ctx(), &self.desktop.theme.cursor);
         self.curves.finish_frame();

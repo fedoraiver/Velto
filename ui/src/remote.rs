@@ -35,7 +35,7 @@ pub enum Event {
     MediaPeaks(Instant, Option<PeakPage>),
     Resources(u64, Value),
     PluginParameters(Instant, Value),
-    PluginStatus(String, Value),
+    PluginStatus(Option<u64>, String, Value),
     DeskSaved(Value),
     Offline(String),
 }
@@ -50,7 +50,7 @@ enum Destination {
     MediaPeaks(Instant),
     Resources(u64),
     PluginParameters(Instant),
-    PluginStatus,
+    PluginStatus(Option<u64>),
     MidiRead(Instant),
     CurveTransfer(Instant),
 }
@@ -111,9 +111,9 @@ impl Remote {
             .try_send((request, Destination::PluginParameters(ticket)))
             .map_err(|_| "Request queue unavailable".to_string())
     }
-    pub fn plugin_status(&self, request: Value) -> Result<(), String> {
+    pub fn plugin_status(&self, request: Value, ticket: Option<u64>) -> Result<(), String> {
         self.tx
-            .try_send((request, Destination::PluginStatus))
+            .try_send((request, Destination::PluginStatus(ticket)))
             .map_err(|_| "Request queue unavailable".to_string())
     }
     pub fn curve_request(&self, request: Value, ticket: Instant) -> Result<(), String> {
@@ -313,7 +313,7 @@ fn connected(
                     Destination::PluginParameters(ticket) => {
                         Event::PluginParameters(ticket, response)
                     }
-                    Destination::PluginStatus => Event::PluginStatus(op, response),
+                    Destination::PluginStatus(ticket) => Event::PluginStatus(ticket, op, response),
                     Destination::MidiRead(at) => Event::MidiRead(at, response),
                 };
                 if events.send(event).is_err() {

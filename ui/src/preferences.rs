@@ -25,6 +25,8 @@ pub struct Desktop {
     pub workspace: Workspace,
     pub panels: Library,
     pub mixer: crate::music_controls::Options,
+    pub auto_start_plugins: bool,
+    pub auto_open_plugin_editors: bool,
     pub layouts: BTreeMap<String, Workspace>,
     pub keys: Keymap,
     pub keymaps: velto_protocol::keyboard::presets::Presets,
@@ -51,6 +53,8 @@ impl Default for Desktop {
             workspace: Default::default(),
             panels: Default::default(),
             mixer: Default::default(),
+            auto_start_plugins: true,
+            auto_open_plugin_editors: true,
             layouts: Default::default(),
             keys: keyboard::keys(),
             keymaps: Default::default(),
@@ -458,7 +462,14 @@ impl Preferences {
                         ui.separator();
                         request=self.ports.draw(ui,project,zh);
                     }
-                    7=>request=self.plugins.draw(ui,zh),
+                    7=>{
+                        ui.checkbox(&mut d.auto_start_plugins,t("Automatically start plug-ins after adding or replacing them"));
+                        ui.add_enabled_ui(d.auto_start_plugins,|ui|{
+                            ui.checkbox(&mut d.auto_open_plugin_editors,t("Automatically open the editor after adding or replacing a plug-in"));
+                        });
+                        ui.separator();
+                        request=self.plugins.draw(ui,zh);
+                    }
                     8=>request=self.devices.draw(ui,state,project,zh),
                     3=>{
                         if ui.button(t("Reset toolbar")).clicked(){d.toolbar=actions::toolbar();}
