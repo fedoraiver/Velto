@@ -14,7 +14,8 @@
   "Maximize": "最大化",
   "Close": "关闭",
   "Close without saving?": "不保存就关闭吗？",
-  "Save the draft in Source before closing to keep your edits.": "要保留草稿中的修改，请在关闭前到“工程源码”面板保存草稿。",
+  "Choose Raw source in Source and save your draft before closing.": "请在关闭前打开“工程源码”面板，选择“原始源码”并保存草稿。",
   "Use File > Save current package before closing to keep package changes.": "要保留工程包中的修改，请在关闭前选择“文件 > 保存当前工程包”。",
+  "Return to save": "返回保存",
   "Close without saving": "不保存并关闭"
 }

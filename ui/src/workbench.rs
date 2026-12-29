@@ -306,7 +306,7 @@ impl Studio {
     pub(super) fn header(&mut self, ui: &mut Ui, doc: &Document) -> Option<Action> {
         self.poll_project_open();
         let path = self.collection.project_path(doc);
-        self.confirm_close(ui.ctx(), path, doc.revision);
+        let return_to_save = self.close_prompt(ui.ctx(), path, doc.revision);
         let caption = titlebar::Caption::new(
             doc,
             path,
@@ -319,7 +319,19 @@ impl Studio {
             Id::new("main_menus"),
             Layout::left_to_right(Align::Center),
         );
+        // The source draft must be applied before the package can include it.
+        // Reuse the normal save UI without submitting a write or closing the session.
         let mut pending = bar.settings.then_some(Settings);
+        if return_to_save {
+            if self.draft.dirty {
+                pending = Some(Source);
+            } else if self.file_action.is_none()
+                && !self.collection.pending
+                && self.collection.has_package()
+            {
+                self.begin_collection(doc.revision, Output::Current);
+            }
+        }
         if bar.compact {
             let title = tr(self.settings.zh, "Menu");
             widgets::menu(&mut menus, Control::new(&bar.theme, &title).quiet(), |ui| {

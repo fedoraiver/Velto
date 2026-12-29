@@ -17,26 +17,26 @@ pub(super) fn pending(ctx: &Context) -> bool {
 
 impl Studio {
     /// A custom button and the system close gesture both reach the root viewport.
-    /// Never save or discard a source draft on behalf of the user.
-    pub(crate) fn confirm_close(&self, ctx: &Context, path: &str, revision: u64) {
+    /// Return true only when the user asks to go back to the existing save UI.
+    pub(crate) fn close_prompt(&self, ctx: &Context, path: &str, revision: u64) -> bool {
         let id = prompt_id();
         let requested = ctx.input(|i| i.viewport().close_requested());
         let decision = ctx.data(|d| d.get_temp::<Decision>(id));
         if !requested && decision.is_none() {
-            return;
+            return false;
         }
         let draft = self.draft.dirty;
         let package = self.collection.package["dirty"] == true;
         if !draft && !package {
             ctx.data_mut(|d| d.remove::<Decision>(id));
-            return;
+            return false;
         }
         let current = Id::new((path, revision, draft, package));
         let now = ctx.cumulative_frame_nr();
         if let Some(Decision::Approved { project, frame }) = decision {
             // Egui can run more than one pass before sending the new close event.
             if project == current && (frame == now || (requested && frame + 1 == now)) {
-                return;
+                return false;
             }
         }
         if requested {
@@ -49,7 +49,7 @@ impl Studio {
             ui.label(path);
             if draft {
                 ui.label(t(
-                    "Save the draft in Source before closing to keep your edits.",
+                    "Choose Raw source in Source and save your draft before closing.",
                 ));
             }
             if package {
@@ -57,15 +57,17 @@ impl Studio {
                     "Use File > Save current package before closing to keep package changes.",
                 ));
             }
-            ui.horizontal(|ui| {
-                if ui.button(t("Cancel")).clicked() {
-                    ui.close();
-                }
-                ui.button(t("Close without saving")).clicked()
+            ui.horizontal_wrapped(|ui| {
+                let back = ui.button(t("Return to save")).clicked();
+                let close = ui.button(t("Close without saving")).clicked();
+                (back, close)
             })
             .inner
         });
-        if modal.inner {
+        let (back, close) = modal.inner;
+        if back || modal.should_close() {
+            ctx.data_mut(|d| d.remove::<Decision>(id));
+        } else if close {
             ctx.data_mut(|d| {
                 d.insert_temp(
                     id,
@@ -76,10 +78,9 @@ impl Studio {
                 )
             });
             ctx.send_viewport_cmd(ViewportCommand::Close);
-        } else if modal.should_close() {
-            ctx.data_mut(|d| d.remove::<Decision>(id));
         } else {
             ctx.data_mut(|d| d.insert_temp(id, Decision::Asking));
         }
+        back
     }
 }
