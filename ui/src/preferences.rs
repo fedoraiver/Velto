@@ -207,6 +207,78 @@ fn time_snap_settings_migrate_grid_off_and_preserve_empty_bindings() {
     assert!(!desktop.gestures.bypass_snap(Modifiers::SHIFT));
 }
 #[cfg(test)]
+#[test]
+fn settings_pages_keep_the_navigation_and_dragged_frame_in_place() {
+    let ctx = Context::default();
+    let mut settings = Preferences {
+        open: true,
+        file: "long-folder/".repeat(100),
+        ..Default::default()
+    };
+    let mut desktop = Desktop::default();
+    let mut extensions = Extensions::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(940., 690.));
+    let mut frame = |page, events| {
+        settings.page = page;
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                settings.draw(
+                    ui.ctx(),
+                    &mut desktop,
+                    &mut extensions,
+                    &Default::default(),
+                    None,
+                    false,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        let rect = ctx.memory(|m| m.area_rect(Id::new("preferences"))).unwrap();
+        let tab = out.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(text) if text.galley.text() == "General" => Some(text.pos),
+            _ => None,
+        });
+        (rect, tab)
+    };
+    frame(0, vec![]);
+    frame(0, vec![]);
+    let original = frame(0, vec![]);
+    assert!(original.1.is_some() && screen.contains_rect(original.0));
+    for &(page, _) in PAGES {
+        assert_eq!(frame(page, vec![]), original, "page {page}");
+    }
+    let start = original.0.center_top() + vec2(0., 15.);
+    let delta = vec2(60., 12.);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        pressed,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::NONE,
+    };
+    frame(0, vec![Event::PointerMoved(start), button(start, true)]);
+    frame(0, vec![Event::PointerMoved(start + delta)]);
+    frame(0, vec![button(start + delta, false)]);
+    let dragged = frame(3, vec![]);
+    assert_eq!(dragged.0, original.0.translate(delta));
+    assert_eq!(dragged.1, original.1.map(|p| p + delta));
+    let over_page = dragged.0.center();
+    let scroll = Event::MouseWheel {
+        phase: TouchPhase::Move,
+        unit: MouseWheelUnit::Point,
+        delta: vec2(0., -160.),
+        modifiers: Modifiers::NONE,
+    };
+    frame(3, vec![Event::PointerMoved(over_page), scroll]);
+    assert_eq!(frame(3, vec![]), dragged);
+    assert_eq!(frame(0, vec![]), dragged);
+}
+
+#[cfg(test)]
 pub(crate) fn click_input(ctx: &Context, label: &str, mut draw: impl FnMut(&mut Ui)) {
     let mut frame = |events| {
         let mut output = ctx.run_ui(
@@ -436,23 +508,31 @@ impl Preferences {
         let zh = self.zh;
         let t = |s: &str| tr(zh, s);
         let mut request = None;
-        let available = (ctx.viewport_rect().size() - vec2(36., 76.)).max(vec2(200., 100.));
+        let bounds = ctx.content_rect();
+        let available = (bounds.size() - vec2(36., 76.))
+            .max(vec2(200., 140.))
+            .min(bounds.size());
+        let initial = Rect::from_center_size(bounds.center(), vec2(610., 600.).min(available));
         egui::Window::new(t("Settings"))
             .id(Id::new("preferences"))
             .open(&mut open)
             .collapsible(false)
-            .default_size(vec2(560., 600.).min(available))
-            .min_width(420_f32.min(available.x))
+            .default_rect(initial)
+            .min_size(vec2(420., 280.).min(available))
             .max_size(available)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .constrain_to(bounds)
             .show(ctx, |ui| {
-            ScrollArea::vertical().id_salt(self.page).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
+                // Navigation is part of the window, independent of each page's
+                // scroll position and minimum content width.
                 ui.horizontal_wrapped(|ui| {
                     for &(i, name) in PAGES {
                         let selected = self.page == i || (self.page == MOUSE && i == KEYBOARD);
-                        if ui.add(crate::widgets::Control::new(&d.theme, &t(name))
-                            .id(ui.id().with(("settings-page",i))).selected(selected).quiet()).clicked() && !selected {
+                        let label = t(name);
+                        let tab = crate::widgets::Control::new(&d.theme, &label)
+                            .id(ui.id().with(("settings-page", i)))
+                            .selected(selected)
+                            .quiet();
+                        if ui.add(tab).clicked() && !selected {
                             self.page = i;
                             self.keyboard.cancel();
                             self.learn.cancel();
@@ -460,6 +540,11 @@ impl Preferences {
                     }
                 });
                 ui.separator();
+                ScrollArea::both().id_salt(("settings-content", self.page))
+                    .auto_shrink([false, false])
+                    .min_scrolled_height(0.)
+                    .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 match self.page {
                     0=>{
                         ui.horizontal(|ui|{
