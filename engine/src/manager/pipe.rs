@@ -28,7 +28,7 @@ use windows_sys::Win32::{
     },
     System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_NOWAIT,
-        PIPE_REJECT_REMOTE_CLIENTS, SetNamedPipeHandleState,
+        PIPE_REJECT_REMOTE_CLIENTS, PeekNamedPipe, SetNamedPipeHandleState,
     },
 };
 
@@ -49,7 +49,11 @@ fn name(me: &Identity) -> String {
 }
 
 fn listen(me: &Identity) -> io::Result<File> {
-    let name: Vec<_> = name(me).encode_utf16().chain([0]).collect();
+    listen_at(me, &name(me))
+}
+
+fn listen_at(me: &Identity, endpoint: &str) -> io::Result<File> {
+    let name: Vec<_> = endpoint.encode_utf16().chain([0]).collect();
     let acl: Vec<_> = format!("D:P(A;;GA;;;{})", me.user)
         .encode_utf16()
         .chain([0])
@@ -124,7 +128,28 @@ fn receive<T: DeserializeOwned>(pipe: &mut File, timeout: Duration) -> io::Resul
     let mut buf = [0; 8192];
     while frame.len() < LIMIT && Instant::now() < deadline {
         match pipe.read(&mut buf) {
-            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(0) => {
+                // A nonblocking byte pipe can report a successful empty read while
+                // the other end is still preparing its first frame. Probe without
+                // consuming bytes to distinguish it from a disconnected peer.
+                let mut available = 0;
+                let connected = unsafe {
+                    PeekNamedPipe(
+                        pipe.as_raw_handle(),
+                        ptr::null_mut(),
+                        0,
+                        ptr::null_mut(),
+                        &mut available,
+                        ptr::null_mut(),
+                    )
+                };
+                if connected == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if available == 0 {
+                    pause(deadline)?;
+                }
+            }
             Ok(n) => {
                 frame.extend_from_slice(&buf[..n]);
                 if frame.last() == Some(&b'\n') && frame.len() <= LIMIT {
@@ -236,4 +261,49 @@ pub fn exchange(request: Request) -> Result<Value> {
     let answer: Value = receive(&mut pipe, TIMEOUT)?;
     let _ = send(&mut pipe, &());
     Ok(answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connected_empty_pipe_waits_for_delayed_frames_in_both_directions() {
+        let me = Identity::current().unwrap();
+        let endpoint = format!(
+            r"\\.\pipe\Velto.Manager.Test.{}.{}",
+            std::process::id(),
+            rand::random::<u64>()
+        );
+        let mut server = listen_at(&me, &endpoint).unwrap();
+        let mut client = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(endpoint)
+            .unwrap();
+        let error = unsafe {
+            SetNamedPipeHandleState(
+                client.as_raw_handle(),
+                &PIPE_NOWAIT,
+                ptr::null(),
+                ptr::null(),
+            )
+        };
+        assert_ne!(error, 0);
+        let worker = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            send(&mut server, &"ready").unwrap();
+            let request: String = receive(&mut server, HANDSHAKE).unwrap();
+            assert_eq!(request, "list_sessions");
+            send(&mut server, &"done").unwrap();
+            receive::<()>(&mut server, HANDSHAKE).unwrap();
+        });
+        assert_eq!(receive::<String>(&mut client, HANDSHAKE).unwrap(), "ready");
+        thread::sleep(Duration::from_millis(50));
+        send(&mut client, &"list_sessions").unwrap();
+        assert_eq!(receive::<String>(&mut client, HANDSHAKE).unwrap(), "done");
+        send(&mut client, &()).unwrap();
+        worker.join().unwrap();
+        assert!(receive::<Value>(&mut client, HANDSHAKE).is_err());
+    }
 }

@@ -1068,6 +1068,7 @@ export interface Proposal {
   changed: true;
   diff: string;
   stale: boolean;
+  can_accept: boolean;
 }
 
 export interface TransactionChange {

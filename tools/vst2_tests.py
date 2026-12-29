@@ -57,7 +57,10 @@ def make_project(root):
         "finish", "",
     ]
     path = root / "FL Multi.velto"
-    path.write_bytes("\r\n".join(source).encode("utf-8"))
+    # Track declarations span several lines. Apply the fixture's line ending
+    # once, across both the embedded lines and the outer declaration joins.
+    path.write_bytes("\n".join(source).replace("\n", "\r\n").encode("utf-8"))
+    assert b"\n" not in path.read_bytes().replace(b"\r\n", b"")
     return path, blobs
 
 
