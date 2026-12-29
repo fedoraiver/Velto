@@ -447,7 +447,6 @@ pub struct Detached {
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_header_width: Option<f32>,
     #[serde(default)]
     pub disabled: Vec<Panel>,
@@ -843,6 +842,21 @@ impl DropZone {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layouts_store_both_automatic_and_fixed_track_header_widths() {
+        for width in [None, Some(280.)] {
+            let workspace = Workspace {
+                track_header_width: width,
+                ..Workspace::default()
+            };
+            let layout = serde_json::to_value(&workspace).unwrap();
+            assert_eq!(
+                layout.get("track_header_width"),
+                Some(&serde_json::json!(width))
+            );
+        }
+    }
 
     #[derive(Default)]
     struct Dock {
