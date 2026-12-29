@@ -145,6 +145,24 @@
       "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && (arrangementFocus || pianoRollFocus)"
     },
     {
+      "id": "bitwig.copy_notes",
+      "key": "ctrl+c",
+      "command": "note.copy",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "bitwig.cut_notes",
+      "key": "ctrl+x",
+      "command": "note.cut",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "bitwig.paste_notes",
+      "key": "ctrl+v",
+      "command": "note.paste",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && hasProject && pianoRollFocus && clipSelected"
+    },
+    {
       "id": "bitwig.select_all",
       "key": "ctrl+a",
       "command": "velto.select_all",

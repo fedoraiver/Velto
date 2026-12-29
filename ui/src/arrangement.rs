@@ -70,6 +70,8 @@ pub struct Canvas {
     pub piano_scale: PianoScale,
     pub context_actions: Vec<(String, String)>,
     pub pending_action: Option<String>,
+    pub note_action: Option<Action>,
+    pub can_paste_notes: bool,
     mouse: Value,
     hovered_panel: &'static str,
     zoom_factor: f32,

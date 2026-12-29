@@ -1,5 +1,7 @@
 use super::*;
 
+mod note_clipboard;
+
 fn project() -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("edit.velto");

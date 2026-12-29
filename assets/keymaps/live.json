@@ -248,6 +248,24 @@
       "when": "windowFocus && !textInputFocus && !terminalFocus"
     },
     {
+      "id": "live.copy_notes",
+      "key": "ctrl+c",
+      "command": "note.copy",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "live.cut_notes",
+      "key": "ctrl+x",
+      "command": "note.cut",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "live.paste_notes",
+      "key": "ctrl+v",
+      "command": "note.paste",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && clipSelected"
+    },
+    {
       "id": "live.select_all",
       "key": "ctrl+a",
       "command": "velto.select_all",

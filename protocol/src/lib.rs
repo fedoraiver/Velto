@@ -10,6 +10,7 @@ pub mod media;
 pub mod midi_learn;
 pub mod midi_ports;
 pub mod mouse;
+pub mod note_clipboard;
 pub mod parameters;
 pub mod plugins;
 pub mod quantize;

@@ -515,7 +515,7 @@ impl Session {
         }
         if matches!(
             info["handler"].as_str(),
-            Some("workspace" | "selection_edit")
+            Some("workspace" | "selection_edit" | "note_clipboard")
         ) {
             registry::check_args(&info["inputSchema"], &arguments)?;
             let action = crate::model::keyboard::actions::resolve(&id).ok_or_else(denied)?;
@@ -528,6 +528,15 @@ impl Session {
                 return Ok(event);
             }
             let targets = self.edit_targets(trigger.window.as_deref(), ui, selection, revision)?;
+            if info["handler"] == "note_clipboard" {
+                return self.note_action(
+                    cause,
+                    action,
+                    &arguments,
+                    &targets,
+                    Some(self.state.beat),
+                );
+            }
             let edits = targets.edits(self.project()?, action)?;
             return self.command_events(
                 Command::Transaction {
@@ -621,8 +630,8 @@ impl Session {
         if trigger.window.is_none() {
             trigger.window = ctx["ui"]["window"].as_str().map(str::to_owned);
         }
-        let targets =
-            common_edits::can_edit(&info).then(|| scope.targets(&ctx["selection"], &ctx["ui"]));
+        let targets = common_edits::needs_targets(&info)
+            .then(|| scope.targets(&ctx["selection"], &ctx["ui"]));
         for (field, permission) in [
             ("project", "project.read"),
             ("transport", "transport.read"),
@@ -861,7 +870,9 @@ impl Session {
                     let target = self.automation.describe(action, t.cause.source == "mcp")?;
                     let op = target["handler"].as_str().ok_or_else(denied)?;
                     match op {
-                        "selection_edit" | "workspace" if target["kind"] == "builtin" => {
+                        "selection_edit" | "workspace" | "note_clipboard"
+                            if target["kind"] == "builtin" =>
+                        {
                             if !target["permissions"]
                                 .as_array()
                                 .unwrap()
@@ -873,6 +884,25 @@ impl Session {
                             registry::check_args(&target["inputSchema"], arguments)?;
                             let action = crate::model::keyboard::actions::resolve(action)
                                 .ok_or_else(denied)?;
+                            if op == "note_clipboard" {
+                                if calls.len() != 1
+                                    || !edits.is_empty()
+                                    || t.status["preview"] == true
+                                {
+                                    return Err(invalid(
+                                        "Invoke one note clipboard action separately from previews and edits.",
+                                    ));
+                                }
+                                let targets = t.targets.as_ref().ok_or_else(denied)?;
+                                let beat =
+                                    has(&t.info, "transport.read").then_some(self.state.beat);
+                                let mut result =
+                                    self.note_action(&t.cause, action, arguments, targets, beat)?;
+                                if let Some(data) = result.get_mut("clipboard") {
+                                    t.status["clipboard"] = data.take();
+                                }
+                                return Ok(());
+                            }
                             if op == "selection_edit" {
                                 let targets = t.targets.as_ref().ok_or_else(denied)?;
                                 edits.extend(targets.edits(self.project()?, action)?);

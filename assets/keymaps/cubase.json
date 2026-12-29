@@ -241,6 +241,24 @@
       "when": "windowFocus && !textInputFocus && !terminalFocus"
     },
     {
+      "id": "cubase.copy_notes",
+      "key": "ctrl+c",
+      "command": "note.copy",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "cubase.cut_notes",
+      "key": "ctrl+x",
+      "command": "note.cut",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && notesSelected"
+    },
+    {
+      "id": "cubase.paste_notes",
+      "key": "ctrl+v",
+      "command": "note.paste",
+      "when": "windowFocus && !textInputFocus && !terminalFocus && pianoRollFocus && clipSelected"
+    },
+    {
       "id": "cubase.select_all",
       "key": "ctrl+a",
       "command": "velto.select_all",

@@ -25,6 +25,9 @@ pub enum Action {
     AddTrack,
     AddClip,
     Duplicate,
+    CopyNotes,
+    CutNotes,
+    PasteNotes,
     Delete,
     DeleteNotes,
     DeleteClip,
@@ -99,6 +102,7 @@ pub const WORKSPACE_ACTIONS: &[Action] = &[
     ZoomSelection,
 ];
 pub const SELECTION_EDITS: &[Action] = &[ToggleMute, ToggleSolo, OctaveUp, OctaveDown];
+pub const NOTE_CLIPBOARD: &[Action] = &[CopyNotes, CutNotes, PasteNotes];
 
 pub const CATALOG: &[(Action, &str, &str)] = &[
     (New, "New project", "velto.new"),
@@ -130,6 +134,9 @@ pub const CATALOG: &[(Action, &str, &str)] = &[
     (AddTrack, "Add track", "velto.add_track"),
     (AddClip, "Add clip", "velto.add_clip"),
     (Duplicate, "Duplicate", "velto.duplicate"),
+    (CopyNotes, "Copy notes", "note.copy"),
+    (CutNotes, "Cut notes", "note.cut"),
+    (PasteNotes, "Paste notes", "note.paste"),
     (Delete, "Delete", "velto.delete"),
     (DeleteNotes, "Delete notes", "note.delete"),
     (DeleteClip, "Delete clip", "clip.delete"),

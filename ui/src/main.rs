@@ -241,6 +241,7 @@ struct Studio {
     panel_editor: custom_panels::Editor,
     extensions: extensions::Extensions,
     tap: tap_tempo::Preview,
+    note_clipboard: Option<velto_protocol::note_clipboard::NoteClipboard>,
     time_map: Option<time_map::Editor>,
     media: media::Browser,
     preparation: media::Preparation,
@@ -498,6 +499,13 @@ impl Studio {
                             .as_str()
                             .unwrap_or("Operation failed")
                             .to_string()
+                    } else if op == "execute_action"
+                        && let Some(count) = self.receive_notes(&reply)
+                    {
+                        format!(
+                            "{} · {count}",
+                            tr(self.settings.zh, "Notes on Velto clipboard")
+                        )
                     } else if reply["result"]["valid"] == true {
                         tr(self.settings.zh, "Valid project")
                     } else if op == "save_template" {
@@ -536,6 +544,7 @@ impl Studio {
             return None;
         };
         self.views.clear();
+        self.canvas.can_paste_notes = self.note_clipboard.is_some();
         self.settings.plugins.parameters.sync(&doc);
         self.curves.refresh(&doc, &self.state);
         self.canvas.context_actions = self.extensions.context_actions(&self.desktop);
@@ -962,6 +971,11 @@ impl Studio {
                     .inner
             }
         };
+        if p == Panel::Piano
+            && let Some(edit) = self.canvas.note_action.take()
+        {
+            *action = Some(edit);
+        }
         self.finish_mouse(ui.ctx(), doc, action, request)
     }
 }
