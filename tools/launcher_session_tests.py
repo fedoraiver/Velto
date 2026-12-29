@@ -3,6 +3,7 @@
 Run with python tools/launcher_session_tests.py after building the workspace.
 """
 import json
+import mmap
 import os
 import shutil
 import socket
@@ -22,6 +23,11 @@ class ReopenTests(WindowsFixture):
             shutil.copy2(BIN / exe.name, exe)
         metadata = json.loads(subprocess.check_output([engine, "--build-info"], timeout=10))
         self.assertEqual(metadata, json.loads(subprocess.check_output([cli, "--build-info"], timeout=10)))
+        gui = BIN / "velto-ui.exe"
+        self.assertEqual(metadata, json.loads(subprocess.check_output([gui, "--build-info"], timeout=10)))
+        with gui.open("rb") as binary, mmap.mmap(binary.fileno(), 0, access=mmap.ACCESS_READ) as contents:
+            for marker in (b"Velto cursors", b"Edit cursor shape"):
+                self.assertGreaterEqual(contents.find(marker), 0, f"Missing cursor editor text {marker!r}")
         write_json(self.selected / "velto-ui.exe.json", metadata)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))

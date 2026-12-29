@@ -3,6 +3,8 @@
 Run with `python -m unittest discover -s tools -p test_launcher.py -v`.
 """
 
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,6 +12,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
 import unittest
 
 
@@ -93,7 +96,13 @@ if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -n
 }
 $root = $env:VELTO_TEST_FIXTURE
 try {
-    if ($Mode -eq 'launch') {
+    if ($Mode -eq 'probe') {
+        . (Join-Path $root 'tools\Velto-Session.ps1')
+        $port = [int](Get-Content -LiteralPath (Join-Path $root 'port'))
+        $state = Get-VeltoPortState -Port $port
+        "VELTO_TEST_KIND $($state.Kind)"
+        Assert-VeltoPortState -State $state -Port $port -BuildId 'current'
+    } elseif ($Mode -eq 'launch') {
         $values = Get-Content -LiteralPath (Join-Path $root 'arguments.json') -Raw |
             ConvertFrom-Json
         $arguments = @{}
@@ -259,6 +268,55 @@ class WindowsFixture(unittest.TestCase):
 
 
 class LauncherTests(WindowsFixture):
+    def test_port_probe_rejects_legacy_other_and_mismatched_services(self):
+        # Only this loopback listener receives the probe. Never send project paths or credentials.
+        status = dict(can_redo=False, playing=False, looping=False, can_undo=False, beat=0)
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(25)
+            write_json(self.root / "port", listener.getsockname()[1])
+
+            def reply(message, observed):
+                with listener.accept()[0] as conn:
+                    conn.settimeout(5)
+                    stream = conn.makefile("rb")
+                    with stream:
+                        headers = {}
+                        while line := stream.readline().strip():
+                            if b":" in line:
+                                name, value = line.split(b":", 1)
+                                headers[name.lower()] = value.strip()
+                        if message is None:
+                            conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                            observed.append(None)
+                            return
+                        key = headers[b"sec-websocket-key"] + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+                        accept = base64.b64encode(hashlib.sha1(key).digest())
+                        conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n"
+                                     b"Upgrade: websocket\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+                        _, length = stream.read(2)
+                        mask = stream.read(4)
+                        payload = stream.read(length & 127)
+                        observed.append(json.loads(bytes(b ^ mask[i % 4] for i, b in enumerate(payload))))
+                        data = json.dumps(dict(ok=True, result=message)).encode()
+                        conn.sendall(b"\x81\x7e" + len(data).to_bytes(2, "big") + data)
+
+            legacy = dict(revision=1, status=status)
+            stale = dict(legacy, build=dict(id="old"), engine_pid=1)
+            for message, kind in [(None, "Other"), (legacy, "Legacy"), (stale, "Velto")]:
+                with self.subTest(kind=kind):
+                    observed = []
+                    worker = threading.Thread(target=reply, args=(message, observed), daemon=True)
+                    worker.start()
+                    result = self.run_powershell("probe")
+                    worker.join(5)
+                    self.assertEqual(observed, [None if message is None else {"op": "status"}])
+                    self.assertIn("VELTO_TEST_KIND " + kind, result.stdout, result.stderr)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("-Port", result.stderr)
+                    self.assertEqual(self.calls(), [])
+
     def test_selects_u10_cursor_build_while_old_default_exes_still_exist(self):
         self.resolve()
         self.cargo_calls(1)
