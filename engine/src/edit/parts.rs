@@ -8,14 +8,60 @@ use crate::model::{
 };
 use std::collections::{HashMap, HashSet};
 
-fn placement<'a>(project: &'a Project, instance: &str) -> Result<(&'a Track, &'a str), String> {
-    project.plugin_devices()
-        .find(|(_, pos, _, d)| d.instance_id == instance && *pos == 0 && d.format == PluginFormat::Vst3)
-        .map(|(t, _, slot, _)| (t, slot.id.as_str()))
-        .ok_or_else(|| format!("Shared instrument '{instance}' requires a first-slot VST3 device. Detach its parts before moving or replacing it."))
+fn placements(project: &Project) -> impl Iterator<Item = (&str, (&Track, &str))> {
+    project
+        .plugin_devices()
+        .filter(|(_, pos, _, d)| *pos == 0 && d.format == PluginFormat::Vst3)
+        .map(|(t, _, slot, d)| (d.instance_id.as_str(), (t, slot.id.as_str())))
 }
 
-pub(crate) fn validate(project: &Project) -> Result<(), String> {
+fn missing_placement(instance: &str) -> String {
+    format!(
+        "Shared instrument '{instance}' requires a first-slot VST3 device. Detach its parts before moving or replacing it."
+    )
+}
+
+pub(crate) fn validate_fields(part: &InstrumentPart) -> Result<(), String> {
+    part.validate()?;
+    // Unicode line and paragraph separators are not control characters.
+    if part.name.contains(['\u{2028}', '\u{2029}']) {
+        return Err("Supply a single-line part name.".into());
+    }
+    Ok(())
+}
+
+fn validate_return(owner: &Track, slot: &str, part: &InstrumentPart) -> Result<(), String> {
+    let send_id = part.send_id();
+    let bus = usize::from(part.output - 1);
+    let expected = Tap::Output {
+        insert: slot.into(),
+        bus,
+    };
+    let mut found = false;
+    for send in &owner.sends {
+        if send.target != part.track || send.tap != expected {
+            continue;
+        }
+        if send.id != send_id || found {
+            return Err(format!(
+                "Send '{}' conflicts with the return for part '{}' from {slot}:{bus} to '{}'. Remove or reroute the conflicting send first.",
+                send.id, part.id, part.track
+            ));
+        }
+        found = true;
+    }
+    if !found {
+        return Err(format!(
+            "Part '{}' needs send '{send_id}' to '{}' from {slot}:{bus}. Use set_instrument_parts to change the return.",
+            part.id, part.track
+        ));
+    }
+    Ok(())
+}
+
+// Return the declaration index so the parser can report forward-reference errors
+// on the original line without storing source locations in the public model.
+pub(crate) fn validate(project: &Project) -> Result<(), (usize, String)> {
     if project.instrument_parts.is_empty() {
         return Ok(());
     }
@@ -24,65 +70,52 @@ pub(crate) fn validate(project: &Project) -> Result<(), String> {
     let mut occupied = HashSet::new();
     let mut channels = HashSet::new();
     let mut outputs = HashSet::new();
-    let mut placements = HashMap::new();
-    for part in &project.instrument_parts {
+    let placements: HashMap<_, _> = placements(project).collect();
+    for (index, part) in project.instrument_parts.iter().enumerate() {
+        let invalid = |message| (index, message);
         let instance = part.instance.as_str();
-        let (owner, slot) = match placements.entry(instance) {
-            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                *entry.insert(placement(project, instance)?)
-            }
-        };
+        let &(owner, slot) = placements
+            .get(instance)
+            .ok_or_else(|| invalid(missing_placement(instance)))?;
         let track = tracks.get(part.track.as_str()).ok_or_else(|| {
-            format!(
+            invalid(format!(
                 "Missing track for part '{}'. Detach the part first.",
                 part.id
-            )
+            ))
         })?;
         if !track.frozen_clips.is_empty() || track.clips.iter().any(|c| c.media.is_some()) {
-            return Err(format!(
+            return Err(invalid(format!(
                 "Use a MIDI track without audio placements for part '{}'.",
                 part.id
-            ));
+            )));
         }
         if !ids.insert(&part.id)
             || !occupied.insert(&part.track)
             || !channels.insert((instance, part.midi_channel))
             || !outputs.insert((instance, part.output))
         {
-            return Err(format!(
+            return Err(invalid(format!(
                 "Conflicting part '{}'. Use unique part IDs and tracks, and distinct MIDI channels and outputs per instance.",
                 part.id
-            ));
+            )));
         }
         if (owner.id == part.track) != (part.output == 1) {
-            return Err("Output 1 belongs to the track containing the shared instrument.".into());
+            return Err(invalid(
+                "Output 1 belongs to the track containing the shared instrument.".into(),
+            ));
         }
         if part.output > 1 {
-            let send_id = part.send_id();
-            let expected = Tap::Output {
-                insert: slot.into(),
-                bus: usize::from(part.output - 1),
-            };
-            let valid = owner
-                .sends
-                .iter()
-                .any(|s| s.id == send_id && s.target == part.track && s.tap == expected);
-            if !valid {
-                return Err(format!(
-                    "Part '{}' needs send '{send_id}' to '{}' from {}:{}. Use set_instrument_parts to change the return.",
-                    part.id,
-                    part.track,
-                    slot,
-                    part.output - 1
-                ));
-            }
+            validate_return(owner, slot, part).map_err(invalid)?;
         }
     }
-    for instance in placements.keys() {
-        if !outputs.contains(&(*instance, 1)) {
-            return Err(format!(
-                "Include the owner track of '{instance}' on output 1."
+    for (index, part) in project.instrument_parts.iter().enumerate() {
+        if !outputs.contains(&(part.instance.as_str(), 1)) {
+            return Err((
+                index,
+                format!(
+                    "Include the owner track of '{}' on output 1.",
+                    part.instance
+                ),
             ));
         }
     }
@@ -111,13 +144,15 @@ pub(crate) fn set(
     instance: &str,
     parts: &[InstrumentPart],
 ) -> Result<Edit, String> {
-    let (owner, slot) = placement(project, instance)?;
+    let (_, (owner, slot)) = placements(project)
+        .find(|(id, _)| *id == instance)
+        .ok_or_else(|| missing_placement(instance))?;
     if parts.len() > 16 {
         return Err("Use at most 16 parts per shared instrument.".into());
     }
     let mut next = HashMap::new();
     for part in parts {
-        part.validate()?;
+        validate_fields(part)?;
         if part.instance != instance || next.insert(&part.id, part).is_some() {
             return Err("Use unique part IDs and the requested instance on every row.".into());
         }

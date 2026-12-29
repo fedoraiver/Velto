@@ -704,8 +704,7 @@ fn device(s: &mut Session, mut fields: Value) -> Value {
     request(s, 1, fields)
 }
 
-#[test]
-fn instrument_parts_share_one_state_and_undo_managed_returns() {
+fn parts_fixture() -> (TempDir, Session) {
     let (dir, mut s) = fixture();
     let source = s.doc.source.replace(
         "end\r\npattern",
@@ -716,6 +715,19 @@ fn instrument_parts_share_one_state_and_undo_managed_returns() {
         &mut s,
         json!({"action":"place","instance":"rack_a","track":"keys","class_id":CLASS}),
     );
+    (dir, s)
+}
+
+fn parts_edit() -> Value {
+    json!({"op":"set_instrument_parts","instance":"rack_a","parts":[
+        {"id":"a","instance":"rack_a","track":"keys","name":"Keys","midi_channel":1,"output":1},
+        {"id":"b","instance":"rack_a","track":"bass","name":"Bass","midi_channel":2,"output":2}
+    ]})
+}
+
+#[test]
+fn instrument_parts_share_one_state_and_undo_managed_returns() {
+    let (dir, mut s) = parts_fixture();
     let initial = s.doc.source.clone();
     let state = s.plugins.index["rack_a"].clone();
     let parts = json!([
@@ -783,31 +795,30 @@ fn instrument_parts_share_one_state_and_undo_managed_returns() {
 
 #[test]
 fn instrument_parts_reject_ambiguous_or_stale_edits_without_publishing() {
-    let (_dir, mut s) = fixture();
-    let source = s.doc.source.replace(
-        "end\r\npattern",
-        "end\r\ntrack bass \"Bass\"\r\nend\r\npattern",
-    );
-    request(&mut s, 1, json!({"op":"apply","source":source}));
-    device(
-        &mut s,
-        json!({"action":"place","instance":"rack_a","track":"keys","class_id":CLASS}),
-    );
+    let (_dir, mut s) = parts_fixture();
     let before = history(&s);
-    let edit = json!({"op":"set_instrument_parts","instance":"rack_a","revision":s.doc.revision,"parts":[
-        {"id":"a","instance":"rack_a","track":"keys","name":"Keys","midi_channel":1,"output":1},
-        {"id":"b","instance":"rack_a","track":"bass","name":"Bass","midi_channel":2,"output":2}
-    ]});
+    let mut edit = parts_edit();
+    edit["revision"] = json!(s.doc.revision);
     for (key, v) in [
         ("track", json!("keys")),
         ("track", json!("missing")),
+        ("track", json!("bass//other")),
         ("id", json!("a")),
+        ("id", json!("a".repeat(124))),
+        ("id", json!("b\nfinish")),
+        ("output", json!(0)),
         ("output", json!(1)),
         ("output", json!(17)),
         ("midi_channel", json!(0)),
         ("midi_channel", json!(1)),
+        ("midi_channel", json!(17)),
         ("instance", json!("eq_b")),
-        ("name", json!("bad\nname")),
+        ("name", json!("bad\"\r\nfinish //")),
+        ("name", json!("bad\u{2028}name")),
+        ("name", json!("bad\u{2029}name")),
+        ("name", json!("   ")),
+        ("name", json!("é".repeat(129))),
+        ("mixer_insert", json!(0)),
         ("mixer_insert", json!(501)),
     ] {
         let mut bad = edit.clone();
@@ -818,6 +829,10 @@ fn instrument_parts_reject_ambiguous_or_stale_edits_without_publishing() {
         );
         assert_eq!(history(&s), before);
     }
+    let mut orphan = edit.clone();
+    orphan["parts"].as_array_mut().unwrap().remove(0);
+    assert!(s.execute(serde_json::from_value(orphan).unwrap()).is_err());
+    assert_eq!(history(&s), before);
     let mut stale = edit.clone();
     stale["revision"] = json!(0);
     assert_eq!(
@@ -832,10 +847,115 @@ fn instrument_parts_reject_ambiguous_or_stale_edits_without_publishing() {
     for bad in [
         json!({"op":"edit_plugin_device","action":"delete","instance":"rack_a","revision":s.doc.revision}),
         json!({"op":"edit_routing","kind":"send","track":"keys","id":"part_b","action":"delete","revision":s.doc.revision}),
+        json!({"op":"edit_routing","kind":"send","track":"keys","id":"part_b","action":"update","target":"lead","revision":s.doc.revision}),
+        json!({"op":"edit_routing","kind":"send","track":"keys","id":"part_b","action":"update","tap":"post","revision":s.doc.revision}),
+        json!({"op":"edit_routing","kind":"send","track":"keys","id":"copy","action":"add","tap":"rack_a:1","target":"bass","revision":s.doc.revision}),
     ] {
         assert!(s.execute(serde_json::from_value(bad).unwrap()).is_err());
         assert_eq!(history(&s), before);
     }
+}
+
+#[test]
+fn instrument_parts_never_claim_or_double_existing_sends() {
+    let (_dir, mut s) = parts_fixture();
+    let initial = s.doc.source.clone();
+    for (id, tap, target) in [
+        ("manual", "rack_a:1", "bass"),
+        ("part_b", "post", "lead"),
+        ("part_b", "rack_a:1", "bass"),
+    ] {
+        request(
+            &mut s,
+            1,
+            json!({"op":"edit_routing","kind":"send","action":"add","track":"keys",
+                   "id":id,"tap":tap,"target":target,"gain_db":-9}),
+        );
+        let before = history(&s);
+        let mut edit = parts_edit();
+        edit["revision"] = json!(s.doc.revision);
+        let (_, reason) = s
+            .execute(serde_json::from_value(edit).unwrap())
+            .unwrap_err();
+        assert!(reason.contains(id), "{reason}");
+        assert_eq!(history(&s), before);
+        assert_eq!(fs::read_to_string(&s.path).unwrap(), before.1);
+        request(&mut s, 1, json!({"op":"undo"}));
+        assert_eq!(s.doc.source, initial);
+    }
+}
+
+#[test]
+fn instrument_parts_batch_preserves_other_routes_and_inline_comments() {
+    let (_dir, mut s) = parts_fixture();
+    let routes = concat!(
+        "  send monitor rack_a:1 lead -12.50// same bus\r\n",
+        "  send key rack_a:1 bass:duck -7 // sidechain\r\n",
+        "  send part_user pre bass -6 // different tap\r\n",
+    );
+    let source = s
+        .doc
+        .source
+        .replace("  gain -9", &format!("{routes}  gain -9"))
+        .replace(
+            "track bass \"Bass\"",
+            "track bass \"Bass\"\r\n  insert duck 0",
+        )
+        .replace("finish", "finish// end of project");
+    request(&mut s, 1, json!({"op":"apply","source":source}));
+    request(&mut s, 1, parts_edit());
+    let source = s
+        .doc
+        .source
+        .replace("rack_a:1 bass 0", "rack_a:1 bass -3.50// return gain")
+        .replace("2 2 \"Bass\"", "2 2 \"Bass\"// part name");
+    request(&mut s, 1, json!({"op":"apply","source":source}));
+    let before = history(&s);
+    let state = s.plugins.index.clone();
+    let mut update = parts_edit();
+    let name = r#"Room // "A" \ finish"#;
+    update["parts"][1]["name"] = json!(name);
+    update["parts"][1]["output"] = json!(3);
+    update["parts"][1]["mixer_insert"] = json!(500);
+    let mut collision = parts_edit();
+    collision["parts"][1]["track"] = json!("lead");
+    for op in ["preview_transaction", "transaction"] {
+        let bad = json!({"op":op,"revision":s.doc.revision,"edits":[update,collision]});
+        let (_, reason) = s.execute(serde_json::from_value(bad).unwrap()).unwrap_err();
+        assert!(reason.contains("monitor"), "{reason}");
+        assert_eq!(history(&s), before);
+        assert_eq!(fs::read_to_string(&s.path).unwrap(), before.1);
+    }
+    let mut move_part = update.clone();
+    move_part["parts"][1]["track"] = json!("lead");
+    let edits = json!([update, move_part]);
+    let preview = request(&mut s, 1, json!({"op":"preview_transaction","edits":edits}));
+    assert_eq!(history(&s), before);
+    assert_eq!(preview["project"]["instrument_parts"], move_part["parts"]);
+    request(&mut s, 2, json!({"op":"transaction","edits":edits}));
+    assert_eq!(s.doc.revision, before.0 + 1);
+    assert_eq!(s.undo.len(), before.2.len() + 1);
+    assert_eq!(s.doc.source, preview["source"]);
+    let after = s.doc.source.clone();
+    assert!(after.contains(routes));
+    assert!(after.contains("send part_b rack_a:2 lead -3.50// return gain\r\n"));
+    assert!(after.contains(" 500// part name\r\n"));
+    assert!(after.ends_with("finish// end of project"));
+    assert!(!after.replace("\r\n", "").contains('\n'));
+    request(&mut s, 1, json!({"op":"undo"}));
+    assert_eq!(s.doc.source, before.1);
+    request(&mut s, 2, json!({"op":"redo"}));
+    assert_eq!(s.doc.source, after);
+    request(
+        &mut s,
+        1,
+        json!({"op":"set_instrument_parts","instance":"rack_a","parts":[]}),
+    );
+    assert!(s.doc.source.contains(routes));
+    assert!(s.doc.source.contains("// return gain\r\n"));
+    assert!(s.doc.source.contains("// part name\r\n"));
+    assert!(!s.doc.source.contains("send part_b "));
+    assert_eq!(s.plugins.index, state);
 }
 
 #[test]

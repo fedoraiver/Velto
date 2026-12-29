@@ -667,6 +667,7 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
     let mut sources = HashMap::new();
     let mut devices = HashMap::new();
     let mut instrument_keys = HashMap::new();
+    let mut part_lines = Vec::new();
     let mut device_ids = HashSet::new();
     let (mut ids, mut sections) = (HashSet::new(), HashSet::new());
     let (mut note_count, mut clip_count, mut point_count) = (0, 0, 0);
@@ -697,7 +698,8 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
                         None
                     },
                 };
-                part.validate()?;
+                crate::edit::parts::validate_fields(&part)?;
+                part_lines.push(r.at);
                 project.instrument_parts.push(part);
             }
             Some("plugin_device") => {
@@ -955,7 +957,10 @@ fn read(r: &mut Reader, temporary_id: &str, states: &mut Index) -> Parsed<Projec
         r.at = line;
         return Err("A key map requires a placed instrument instance.".into());
     }
-    crate::edit::parts::validate(&project)?;
+    if let Err((index, reason)) = crate::edit::parts::validate(&project) {
+        r.at = part_lines[index];
+        return Err(reason);
+    }
     curves.resolve(r, &mut project)?;
     if let Err((line, reason)) = crate::audio::validate_routing(&project) {
         // For a single destination, highlight its line. Otherwise identify the strip.
@@ -1025,6 +1030,50 @@ pattern motif 1
     step 35 "x. .x" 72
 end
 finish"#;
+
+    #[test]
+    fn instrument_parts_resolve_forward_references_and_report_the_declaration_line() {
+        let source = r#"velto 1
+title "Parts"
+tempo 120
+meter 4/4
+bars 4
+instrument_part low rack bass 2 2 "Bass"// secondary first
+instrument_part main rack keys 1 1 "Keys"
+instrument_part solo other lead 1 1 "Lead" 1
+track keys "Keys"
+  insert instrument 0
+  send part_low instrument:1 bass -6
+end
+track bass "Bass"
+end
+track lead "Lead"
+  insert instrument 0
+end
+plugin_device rack keys instrument vst3 0123456789ABCDEF0123456789ABCDEF - on
+plugin_device other lead instrument vst3 0123456789ABCDEF0123456789ABCDEF - on
+finish"#;
+        assert_eq!(parse(source).unwrap().instrument_parts.len(), 3);
+        for (from, to, line) in [
+            ("low rack bass", "low rack absent", 6),
+            ("low rack bass", "low missing bass", 6),
+            ("solo other", "main other", 8),
+            ("solo other lead", "solo other bass", 8),
+            (
+                "send part_low",
+                "send manual instrument:1 bass -9\n  send part_low",
+                6,
+            ),
+            ("send part_low", "send manual", 6),
+            ("\"Bass\"//", "\"Bass\u{2028}line\"//", 6),
+            ("\"Bass\"//", "\"Bass\r\nline\"//", 6),
+            ("\"Bass\"//", "\"Bass\" 1 2//", 6),
+            ("\"Bass\"//", "\"Bass\"1//", 6),
+        ] {
+            let error = parse(&source.replace(from, to)).unwrap_err();
+            assert!(error.starts_with(&format!("Line {line}:")), "{to}: {error}");
+        }
+    }
 
     #[test]
     fn automation_bounds_follow_meter_changes_after_the_track() {
