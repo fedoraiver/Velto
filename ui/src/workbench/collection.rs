@@ -1,7 +1,7 @@
 #[path = "collection/package_access.rs"]
 pub(crate) mod package_access;
 use super::project_open::OpenProject;
-use crate::{Document, Studio, actions::Action, tr, widgets};
+use crate::{Document, Studio, actions::Action, sessions, tr, widgets};
 use egui::{Button, ScrollArea, TextEdit, Ui};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -18,7 +18,7 @@ impl Output {
     pub(super) fn title(self) -> &'static str {
         match self {
             Self::Folder => "Collect project",
-            Self::Package => "Save as package (.veltopack)",
+            Self::Package => Action::Copy.name(),
             Self::Current => "Save current package",
         }
     }
@@ -32,13 +32,7 @@ impl Output {
     }
 }
 
-pub(super) fn is_package(path: &str) -> bool {
-    Path::new(path.trim())
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("veltopack"))
-}
-
-pub(super) fn resolve(project: &str, path: &str) -> String {
+fn resolve(project: &str, path: &str) -> String {
     let base = project.strip_prefix(r"\\?\").unwrap_or(project);
     Path::new(base)
         .with_file_name(path.trim())
@@ -48,9 +42,7 @@ pub(super) fn resolve(project: &str, path: &str) -> String {
 
 #[derive(Default)]
 pub(crate) struct Collection {
-    pub(crate) freeze: crate::media::freeze::Freeze,
     pub(crate) pending: bool,
-    pub(crate) managed: bool,
     pub(crate) package: Value,
     pub(super) output: Output,
     pub(super) open: OpenProject,
@@ -68,7 +60,6 @@ impl Collection {
 
     pub(crate) fn set_package(&mut self, package: Value) {
         if self.package["path"] != package["path"] {
-            self.freeze.cancel();
             self.preview = None;
             self.open.clear_grants();
         }
@@ -76,7 +67,6 @@ impl Collection {
     }
 
     pub(crate) fn disconnect(&mut self) {
-        self.freeze.cancel();
         self.pending = false;
         self.preview = None;
         self.open.clear_grants();
@@ -84,19 +74,13 @@ impl Collection {
     }
 
     pub(crate) fn has_package(&self) -> bool {
-        self.package["path"].is_string()
+        self.package["path"]
+            .as_str()
+            .is_some_and(sessions::is_package)
     }
 
     pub(super) fn project_path<'a>(&'a self, doc: &'a Document) -> &'a str {
-        self.package["path"].as_str().unwrap_or(&doc.file)
-    }
-
-    pub(super) fn copy_output(&self, path: &str) -> Option<Output> {
-        if is_package(path) {
-            Some(Output::Package)
-        } else {
-            self.has_package().then_some(Output::Folder)
-        }
+        sessions::project_path(self.package["path"].as_str(), doc)
     }
 
     pub(super) fn begin(&mut self, output: Output) {
@@ -118,9 +102,24 @@ impl Collection {
         }
     }
 
+    pub(super) fn package_destination(&self, path: &str) -> Result<String, &'static str> {
+        let name = sessions::package_name(path, true)?;
+        Ok(self.destination(&name.to_string_lossy()))
+    }
+
+    fn output_path(&self, path: &str) -> Option<String> {
+        match self.output {
+            Output::Package => self.package_destination(path).ok(),
+            Output::Folder => Some(self.destination(path)),
+            Output::Current => None,
+        }
+    }
+
     fn matches(&self, plan: &Value, revision: u64, path: &str) -> bool {
         plan["revision"] == revision
-            && plan["path"] == self.destination(path)
+            && self
+                .output_path(path)
+                .is_some_and(|target| plan["path"] == target)
             && plan["media_mode"] == self.mode()
     }
 
@@ -132,10 +131,7 @@ impl Collection {
         if self.output == Output::Current {
             return (self.package["path"] == path).then_some(cmd);
         }
-        if self.output == Output::Package && !is_package(path) {
-            return None;
-        }
-        cmd["path"] = json!(self.destination(path));
+        cmd["path"] = json!(self.output_path(path)?);
         cmd["media_mode"] = json!(self.mode());
         if let Some(plan) = &self.preview {
             if !self.matches(plan, revision, path) {
@@ -199,11 +195,11 @@ impl Studio {
             "pack_project" if result["created"] == true => ("Package saved", &result["path"]),
             "collect_project" if result["created"] == true => (
                 if result["media_mode"] == "symlink" {
-                    "Linked project saved"
+                    "Folder with links exported"
                 } else {
-                    "Portable project saved"
+                    "Portable folder exported"
                 },
-                &result["project"],
+                &result["path"],
             ),
             _ => return None,
         };
@@ -235,6 +231,9 @@ impl Studio {
         } else {
             ui.label(t("Read this project, its resources and approved media, including unused and protected versions."));
             ui.strong(state.project_path(doc));
+            if folder {
+                ui.label(t("Collect project files and media in a new folder. To open a copy in Velto, choose File > Save copy."));
+            }
             ui.label(t(if folder {
                 "New folder"
             } else {
@@ -300,8 +299,9 @@ impl Studio {
                 ui.label(t(
                     "Write to a new destination without replacing existing files.",
                 ));
-                ui.strong(resolve(state.project_path(doc), &self.file_path));
-                if !folder && !is_package(&self.file_path) {
+                if let Some(path) = state.output_path(&self.file_path) {
+                    ui.strong(path);
+                } else {
                     ui.colored_label(warning, t("Use the .veltopack extension."));
                 }
             }
@@ -318,9 +318,6 @@ impl Studio {
                         .inner
                         .then(|| state.request(doc.revision, &self.file_path))
                         .flatten();
-                }
-                if folder && let Some(project) = plan["project"].as_str() {
-                    ui.label(project);
                 }
                 let files = plan["files"].as_array()?;
                 ui.strong(format!(
@@ -365,8 +362,8 @@ impl Studio {
             Output::Current => "Save current package",
             _ if state.preview.is_none() => "Preview",
             Output::Package => "Create package",
-            Output::Folder if state.symlink => "Create linked project",
-            Output::Folder => "Save portable copy",
+            Output::Folder if state.symlink => "Export folder with links",
+            Output::Folder => "Export portable folder",
         };
         let request = state.request(doc.revision, &self.file_path);
         let enabled = !stale && !self.draft.dirty && self.offline.is_none() && request.is_some();
@@ -382,26 +379,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn save_copy_and_collect_route_to_distinct_outputs() {
+        let (doc, _) = crate::arrangement::tests::document();
+        let ctx = egui::Context::default();
+        let mut studio = Studio::default();
+        studio
+            .collection
+            .set_package(json!({"path":"Current.veltopack"}));
+        for (action, op) in [
+            (Action::Copy, "pack_project"),
+            (Action::Collect, "collect_project"),
+        ] {
+            assert!(studio.execute(action, &doc, &ctx).is_none());
+            assert_eq!(studio.collection.output.op(), op);
+            assert_eq!(studio.file_revision, doc.revision);
+            assert!(studio.file_path.is_empty());
+        }
+        let reply =
+            json!({"result":{"created":true,"path":"Archive","project":"Archive/project.velto"}});
+        let notice = studio.collection_notice("collect_project", &reply).unwrap();
+        assert!(notice.ends_with("Archive"));
+    }
+
+    #[test]
     fn package_copies_keep_media_and_use_the_outer_directory() {
-        let mut collection = Collection::default();
-        assert!(collection.copy_output("copy.velto").is_none());
-        assert!(matches!(
-            collection.copy_output("copy.veltopack"),
-            Some(Output::Package)
-        ));
         let root = Path::new(if cfg!(windows) { r"C:\Tour" } else { "/Tour" });
-        collection.set_package(json!({"path":root.join("Song.veltopack")}));
-        assert!(matches!(
-            collection.copy_output("copy.velto"),
-            Some(Output::Folder)
-        ));
-        assert!(matches!(
-            collection.copy_output("pack.VELTOPACK"),
-            Some(Output::Package)
-        ));
+        let mut studio = Studio::default();
+        studio
+            .collection
+            .set_package(json!({"path":root.join("Song.veltopack")}));
+        studio.begin_collection(9, Output::Package);
+        let collection = &studio.collection;
+        assert_eq!(collection.request(9, "copy.velto"), None);
+        for name in ["copy", "copy.veltopack"] {
+            assert_eq!(
+                collection.request(9, name),
+                Some(json!({
+                    "op":"pack_project", "media_mode":"copy", "revision":9,
+                    "path":root.join("copy.veltopack")
+                }))
+            );
+        }
         assert_eq!(
-            collection.destination("New.velto"),
-            root.join("New.velto").display().to_string()
+            collection.package_destination("New.VELTOPACK").unwrap(),
+            root.join("New.VELTOPACK").display().to_string()
         );
     }
 

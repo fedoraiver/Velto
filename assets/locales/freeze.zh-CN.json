@@ -1,13 +1,4 @@
 {
-  "Save a new package and freeze the track": "保存为新工程包并冻结轨道",
   "Connect to the engine and save or discard any source draft first.": "请先连接引擎，并保存或放弃源码草稿。",
-  "Choose a new .veltopack file.": "请选择新的 .veltopack 文件。",
-  "Saving package…": "正在保存工程包…",
-  "Opening package…": "正在打开工程包…",
-  "Could not verify the package. Freeze stopped.": "无法核实工程包信息，已停止冻结。",
-  "The project or selected track changed. Freeze stopped.": "工程或所选轨道已更改，已停止冻结。",
-  "Could not open the new package.": "无法打开新工程包。",
-  "This package already exists. Choose a new file.": "此工程包已存在，请选择新文件。",
-  "Review access to external files.": "请确认是否允许读取外部文件。",
   "Restore the original instrument clips.": "恢复原有的乐器片段。"
 }

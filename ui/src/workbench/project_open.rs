@@ -1,10 +1,8 @@
-use super::collection::{Collection, is_package, resolve};
 use crate::{Document, Studio, sessions::open_request, tr, widgets};
 use egui::{Button, TextEdit, Ui};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::VecDeque,
-    path::Path,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
 };
@@ -16,25 +14,12 @@ pub(super) struct OpenProject {
     created: VecDeque<Value>,
 }
 
-impl Collection {
-    pub(super) fn separate_window(&self) -> bool {
-        self.managed || self.has_package()
-    }
-
-    pub(super) fn uses_manager(&self, path: &str) -> bool {
-        self.separate_window() || is_package(path)
-    }
-}
-
 impl OpenProject {
     pub(super) fn clear_grants(&mut self) {
         self.directories.clear();
     }
 
-    fn request(&self, project: &str, create: bool) -> Result<Value, &'static str> {
-        if !Path::new(project).is_absolute() {
-            return Err("Choose an absolute project path.");
-        }
+    fn request(&self, file: &str, path: &str, create: bool) -> Result<Value, &'static str> {
         let dirs: Vec<_> = self
             .directories
             .lines()
@@ -42,17 +27,7 @@ impl OpenProject {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .collect();
-        if create {
-            return open_request("", project, true, &dirs);
-        }
-        let mut request = json!({"op":"open_session", "project":project, "desktop":true});
-        if dirs.iter().any(|dir| !Path::new(dir).is_absolute()) {
-            return Err("Each media folder must be an absolute path.");
-        }
-        if !dirs.is_empty() {
-            request["media_dirs"] = json!(dirs);
-        }
-        Ok(request)
+        open_request(file, path, create, &dirs)
     }
 
     fn start(&mut self, request: Value) -> Result<(), String> {
@@ -77,7 +52,6 @@ impl Studio {
     ) -> bool {
         let zh = self.settings.zh;
         let t = |key: &str| tr(zh, key);
-        let path = resolve(self.collection.project_path(doc), &self.file_path);
         let open = &mut self.collection.open;
         if open.pending.is_some() {
             ui.spinner();
@@ -111,9 +85,13 @@ impl Studio {
             }
             open.directories.push_str(dir);
         }
-        let request = open.request(&path, create);
+        let request = self.collection.open.request(
+            self.collection.project_path(doc),
+            &self.file_path,
+            create,
+        );
         match &request {
-            Ok(request) => ui.strong(request["project"].as_str().unwrap_or(&path)),
+            Ok(request) => ui.strong(request["project"].as_str().unwrap_or(&self.file_path)),
             Err(reason) => ui.colored_label(self.desktop.theme.warning, t(reason)),
         };
         let submit = if create {
@@ -126,9 +104,9 @@ impl Studio {
             .clicked()
             && let Ok(request) = request
         {
-            match open.start(request) {
+            match self.collection.open.start(request) {
                 Ok(()) => {
-                    open.clear_grants();
+                    self.collection.open.clear_grants();
                     return true;
                 }
                 Err(error) => self.fail(error),
@@ -139,14 +117,10 @@ impl Studio {
 
     pub(crate) fn template_reply(&mut self, reply: &Value) {
         let result = &reply["result"];
-        if self.collection.separate_window()
-            && reply["ok"] == true
+        if reply["ok"] == true
             && result["created"] == true
             && result["revision"].is_u64()
             && let Some(project) = result["project"].as_str()
-            && Path::new(project)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("velto"))
             && let Ok(request) = open_request("", project, false, &[])
         {
             // A later dialog may already have its own request or media grants.
@@ -190,43 +164,39 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workbench::Collection;
+    use serde_json::json;
+    use std::path::Path;
 
     #[test]
-    fn project_open_routes_packages_and_all_managed_opens_to_the_manager() {
-        let mut collection = Collection::default();
-        assert!(!collection.separate_window());
-        assert!(!collection.uses_manager("song.velto"));
-        assert!(collection.uses_manager("song.VELTOPACK "));
-        collection.managed = true;
-        assert!(collection.separate_window());
-        assert!(collection.uses_manager("other.velto"));
-        collection.managed = false;
-        collection.set_package(json!({"path":"current.veltopack"}));
-        assert!(collection.separate_window());
-        assert!(collection.uses_manager("other.velto"));
-    }
-
-    #[test]
-    fn new_project_creates_a_velto_file_beside_the_package_with_explicit_grants() {
+    fn file_new_creates_only_packages_beside_the_current_package() {
         let root = Path::new(if cfg!(windows) { r"C:\Tour" } else { "/Tour" });
         let mut collection = Collection::default();
-        collection.set_package(json!({"path":root.join("Song.veltopack")}));
-        let path = collection.destination("next");
+        let current = root.join("Song.veltopack");
+        let file = current.to_str().unwrap();
+        collection.set_package(json!({"path":current}));
+        assert_eq!(
+            collection.open.request(file, "next", true).unwrap(),
+            json!({"op":"open_session","project":root.join("next.veltopack"),
+                "create":true,"desktop":true})
+        );
         let media = root.join("media");
         collection.open.directories = media.display().to_string();
         assert_eq!(
-            collection.open.request(&path, true).unwrap(),
-            json!({
-                "op":"open_session","project":root.join("next.velto"),
-                "create":true,"desktop":true,"media_dirs":[media]
-            })
-        );
-        assert!(
             collection
                 .open
-                .request(&collection.destination("other.veltopack"), true)
-                .is_err()
+                .request(file, "next.veltopack", true)
+                .unwrap()["media_dirs"],
+            json!([media])
         );
+        for create in [true, false] {
+            assert!(
+                collection
+                    .open
+                    .request(file, "project.velto", create)
+                    .is_err()
+            );
+        }
         collection.set_package(Value::Null);
         assert!(collection.open.directories.is_empty());
     }
@@ -235,11 +205,8 @@ mod tests {
     fn template_reply_opens_only_created_projects_without_reusing_dialog_grants() {
         let mut studio = Studio::default();
         let root = Path::new(if cfg!(windows) { r"C:\Tour" } else { "/Tour" });
-        let project = root.join("next.velto");
+        let project = root.join("next.veltopack");
         let reply = json!({"ok":true,"result":{"created":true,"revision":19,"project":project}});
-        studio.template_reply(&reply);
-        assert!(studio.collection.open.created.is_empty());
-        studio.collection.managed = true;
         studio.collection.open.directories = root.display().to_string();
         studio.draft.dirty = true;
         studio.state.can_undo = true;
@@ -248,8 +215,8 @@ mod tests {
             json!({"ok":false,"result":reply["result"]}),
             json!({"ok":true,"result":{"revision":19}}),
             json!({"ok":true,"result":{"created":false,"revision":19,"project":project}}),
-            json!({"ok":true,"result":{"created":true,"revision":19,"project":"next.velto"}}),
-            json!({"ok":true,"result":{"created":true,"revision":19,"project":root.join("next.veltopack")}}),
+            json!({"ok":true,"result":{"created":true,"revision":19,"project":"next.veltopack"}}),
+            json!({"ok":true,"result":{"created":true,"revision":19,"project":root.join("project.velto")}}),
         ] {
             studio.template_reply(&invalid);
         }
@@ -261,7 +228,7 @@ mod tests {
         assert_eq!(
             studio.collection.open.created.pop_front(),
             Some(json!({
-                "op":"open_session","project":project,"desktop":true,"create":false,"media_dirs":[]
+                "op":"open_session","project":project,"desktop":true
             }))
         );
         assert_eq!(
@@ -278,19 +245,22 @@ mod tests {
         } else {
             "/Tour/Song.veltopack"
         };
-        let source = resolve(project, "originals");
+        let source = Path::new(project)
+            .with_file_name("originals")
+            .display()
+            .to_string();
         let mut open = OpenProject::default();
         let mut expected = json!({"op":"open_session","project":project,"desktop":true});
-        assert_eq!(open.request(project, false), Ok(expected.clone()));
-        assert!(open.request("relative.veltopack", false).is_err());
+        assert_eq!(open.request("", project, false), Ok(expected.clone()));
+        assert!(open.request("", "relative.veltopack", false).is_err());
         open.directories = "relative".into();
-        assert!(open.request(project, false).is_err());
+        assert!(open.request("", project, false).is_err());
         open.directories = format!("\n{source}\r\n");
         expected["media_dirs"] = json!([source]);
-        assert_eq!(open.request(project, false), Ok(expected));
+        assert_eq!(open.request("", project, false), Ok(expected));
         open.clear_grants();
         assert!(
-            open.request(project, false)
+            open.request("", project, false)
                 .unwrap()
                 .get("media_dirs")
                 .is_none()

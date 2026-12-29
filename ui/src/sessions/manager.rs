@@ -64,38 +64,22 @@ pub(crate) fn open_request(
     create: bool,
     media_dirs: &[String],
 ) -> Result<Value, &'static str> {
-    let path = Path::new(path.trim());
-    if path.file_name().is_none() {
-        return Err("Enter a project file name.");
-    }
-    let mut project = Path::new(file).parent().unwrap_or(Path::new("")).join(path);
+    let name = super::package_name(path, create)?;
+    let project = Path::new(file).parent().unwrap_or(Path::new("")).join(name);
     if !project.is_absolute() {
         return Err("Enter an absolute project path.");
-    }
-    if create && project.extension().is_none() {
-        project.set_extension("velto");
-    }
-    let ext = project
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or("");
-    if !ext.eq_ignore_ascii_case("velto") && (create || !ext.eq_ignore_ascii_case("veltopack")) {
-        return Err(if create {
-            "New projects must use .velto."
-        } else {
-            "Choose a .velto or .veltopack file."
-        });
     }
     if media_dirs.iter().any(|dir| !Path::new(dir).is_absolute()) {
         return Err("Enter an absolute path for each media folder or remove the empty row.");
     }
-    Ok(json!({
-        "op": "open_session",
-        "project": project,
-        "desktop": true,
-        "create": create,
-        "media_dirs": media_dirs,
-    }))
+    let mut request = json!({"op":"open_session", "project":project, "desktop":true});
+    if create {
+        request["create"] = json!(true);
+    }
+    if !media_dirs.is_empty() {
+        request["media_dirs"] = json!(media_dirs);
+    }
+    Ok(request)
 }
 
 impl Manager {
@@ -187,30 +171,23 @@ impl Manager {
         });
         let mut changed = previous_mode != self.create || self.base_file != file;
         ui.horizontal(|ui| {
-            let hint = if self.create {
-                "name.velto"
-            } else {
-                ".velto / .veltopack"
-            };
             changed |= widgets::text_field(
                 ui,
                 TextEdit::singleline(&mut self.path)
-                    .hint_text(hint)
+                    .hint_text("name.veltopack")
                     .desired_width((ui.available_width() - 90.).max(60.)),
             )
             .changed();
             #[cfg(windows)]
             if ui.button(t("Browse")).clicked() {
-                let mut dialog = rfd::FileDialog::new();
+                let mut dialog = rfd::FileDialog::new().add_filter("Velto", &["veltopack"]);
                 if let Some(dir) = Path::new(file).parent() {
                     dialog = dialog.set_directory(dir);
                 }
                 let path = if self.create {
-                    dialog.add_filter("Velto", &["velto"]).save_file()
+                    dialog.save_file()
                 } else {
-                    dialog
-                        .add_filter("Velto", &["velto", "veltopack"])
-                        .pick_file()
+                    dialog.pick_file()
                 };
                 if let Some(path) = path {
                     self.path = path.to_string_lossy().into_owned();
@@ -328,19 +305,24 @@ mod tests {
         } else {
             "/projects"
         });
-        let current = root.join("current.velto");
+        let current = root.join("current.veltopack");
         let file = current.to_str().unwrap();
         assert_eq!(
             open_request(file, "new", true, &[]).unwrap(),
-            json!({"op":"open_session","project":root.join("new.velto"),
-                "create":true,"desktop":true,"media_dirs":[]})
+            json!({"op":"open_session","project":root.join("new.veltopack"),
+                "create":true,"desktop":true})
         );
         let dirs = [root.join("media").to_str().unwrap().to_owned()];
         let package = open_request(file, "linked.veltopack", false, &dirs).unwrap();
         assert_eq!(package["project"], json!(root.join("linked.veltopack")));
         assert_eq!(package["media_dirs"], json!(dirs));
-        assert_eq!(package["create"], false);
-        assert!(open_request(file, "linked.veltopack", true, &dirs).is_err());
+        assert!(package.get("create").is_none());
+        assert!(open_request(file, "new.VELTOPACK", true, &dirs).is_ok());
+        for create in [false, true] {
+            assert!(open_request(file, "project.velto", create, &[]).is_err());
+            assert!(open_request(file, "", create, &[]).is_err());
+        }
+        assert!(open_request(file, "new", false, &[]).is_err());
         assert!(open_request(file, "track.wav", false, &[]).is_err());
         assert!(open_request(file, "new", true, &["media".into()]).is_err());
         assert!(open_request("", "new", true, &[]).is_err());

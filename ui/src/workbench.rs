@@ -262,8 +262,9 @@ impl Studio {
                 );
             }
             Collect => self.begin_collection(rev, Output::Folder),
-            New | Open | Copy | Export | ImportMidi | ExportMidi | SaveTemplate
-            | NewFromTemplate | RecoverBackup => {
+            Copy => self.begin_collection(rev, Output::Package),
+            New | Open | Export | ImportMidi | ExportMidi | SaveTemplate | NewFromTemplate
+            | RecoverBackup => {
                 self.file_action = Some(action);
                 self.file_path.clear();
                 self.collection.open.clear_grants();
@@ -422,22 +423,26 @@ impl Studio {
                         pending = Some(a);
                         ui.close();
                     }
-                    if a == Collect {
-                        for target in [Output::Package, Output::Current] {
-                            if target == Output::Current && !self.collection.has_package() {
-                                continue;
-                            }
-                            if ui.button(t(target.title())).clicked() {
-                                self.begin_collection(doc.revision, target);
-                                ui.close();
-                            }
-                        }
+                    if a == Collect
+                        && self.collection.has_package()
+                        && ui.button(t(Output::Current.title())).clicked()
+                    {
+                        self.begin_collection(doc.revision, Output::Current);
+                        ui.close();
                     }
                 }
-                if name == "File" && !self.settings.recent.is_empty() {
-                    ui.separator();
-                    ui.label(t("Recent projects"));
-                    for path in &self.settings.recent {
+                if name == "File" {
+                    let mut recent = self
+                        .settings
+                        .recent
+                        .iter()
+                        .filter(|path| sessions::is_package(path))
+                        .peekable();
+                    if recent.peek().is_some() {
+                        ui.separator();
+                        ui.label(t("Recent projects"));
+                    }
+                    for path in recent {
                         if ui.button(path).clicked() {
                             self.file_action = Some(Open);
                             self.file_path = path.clone();
@@ -524,14 +529,11 @@ impl Studio {
             return self.export_dialog(ctx, doc);
         }
         let (op, ext) = match a {
-            Open => ("open_project", "velto"),
-            New => ("new_project", "velto"),
-            NewFromTemplate => ("new_from_template", "velto"),
+            Open | New => ("open_session", "veltopack"),
+            NewFromTemplate => ("new_from_template", "veltopack"),
             SaveTemplate => ("save_template", ""),
-            Copy if self.collection.has_package() => ("pack_project", "veltopack"),
-            Copy => ("save_copy", "velto"),
             Collect => (self.collection.output.op(), ""),
-            RecoverBackup => ("recover_backup", "velto"),
+            RecoverBackup => ("recover_backup", "veltopack"),
             ImportMidi => ("import_midi", "mid"),
             ExportMidi => ("export_midi", "mid"),
             _ => return None,
@@ -541,8 +543,6 @@ impl Studio {
         let mut open = true;
         let mut request = None;
         let template = matches!(a, SaveTemplate | NewFromTemplate);
-        let separate = self.collection.separate_window();
-        let package_copy = a == Copy && self.collection.has_package();
         let needs_id = template || a == RecoverBackup;
         let stale = needs_id && doc.revision != self.file_revision;
         let mut submitted = false;
@@ -558,7 +558,7 @@ impl Studio {
             .collapsible(false)
             .resizable(true)
             .default_width(512.)
-            .vscroll(matches!(a, Collect | Open) || (a == New && separate))
+            .vscroll(matches!(a, Collect | Open | New))
             .show(ctx, |ui| {
                 if a == Collect {
                     request = self.collection_fields(ui, doc);
@@ -601,9 +601,7 @@ impl Studio {
                     }
                 }
                 if a == NewFromTemplate {
-                    if separate {
-                        ui.label(t("Create the project in a separate window. This project stays open."));
-                    }
+                    ui.label(t("Create the project in a separate window. This project stays open."));
                     match &self.template_ids {
                         None => {
                             ui.spinner();
@@ -630,15 +628,10 @@ impl Studio {
                         widgets::text_field(ui, TextEdit::singleline(&mut self.file_id));
                         return;
                     }
-                    let hint = if matches!(a, Open | Copy) && !package_copy {
-                        "name.velto / name.veltopack".to_owned()
-                    } else {
-                        format!("name.{ext}")
-                    };
                     if widgets::text_field(
                         ui,
                         TextEdit::singleline(&mut self.file_path)
-                            .hint_text(hint)
+                            .hint_text(format!("name.{ext}"))
                             .desired_width(ui.available_width() - 88.),
                     )
                     .changed()
@@ -649,9 +642,7 @@ impl Studio {
                     if ui.button(t("Browse")).clicked() {
                         let mut dialog = rfd::FileDialog::new().add_filter(
                             ext,
-                            if matches!(a, Open | Copy) && !package_copy {
-                                &["velto", "veltopack"][..]
-                            } else if ext == "mid" {
+                            if ext == "mid" {
                                 &["mid", "midi"][..]
                             } else {
                                 std::slice::from_ref(&ext)
@@ -671,26 +662,29 @@ impl Studio {
                         }
                     }
                 });
-                if a == Copy && let Some(output) = self.collection.copy_output(&self.file_path) {
-                    if output == Output::Package {
-                        self.collection.begin(output);
-                        self.file_action = Some(Collect);
-                    } else {
-                        ui.label(t("Save a .veltopack copy, or use Collect project to save a .velto file with its media in a new folder."));
-                        if ui.button(t("Collect project")).clicked() {
-                            self.begin_collection(doc.revision, output);
-                        }
-                    }
-                    return;
-                }
-                if (a == Open && self.collection.uses_manager(&self.file_path))
-                    || (a == New && separate)
-                {
+                if matches!(a, Open | New) {
                     submitted = self.open_session_fields(ui, doc, a == New);
                     return;
                 }
-                let dirty = self.draft.dirty && (matches!(a, SaveTemplate | New | Open | ImportMidi)
-                    || (a == NewFromTemplate && !separate));
+                let destination = if matches!(a, NewFromTemplate | RecoverBackup) {
+                    match self.collection.package_destination(&self.file_path) {
+                        Ok(path) => {
+                            ui.strong(&path);
+                            Some(path)
+                        }
+                        Err(reason) => {
+                            if !self.file_path.trim().is_empty() {
+                                ui.colored_label(self.desktop.theme.warning, t(reason));
+                            }
+                            None
+                        }
+                    }
+                } else if !self.file_path.trim().is_empty() {
+                    Some(self.collection.destination(&self.file_path))
+                } else {
+                    None
+                };
+                let dirty = self.draft.dirty && matches!(a, SaveTemplate | ImportMidi);
                 if a == ImportMidi {
                     if let Some(track) = &self.state.track {
                         let beat = self.state.beat;
@@ -735,7 +729,7 @@ impl Studio {
                 }
                 let ready = !dirty
                     && !stale
-                    && (a == SaveTemplate || !self.file_path.trim().is_empty())
+                    && (a == SaveTemplate || destination.is_some())
                     && (!needs_id || !self.file_id.trim().is_empty());
                 let submit = match a {
                     ImportMidi => "Replace arrangement",
@@ -746,8 +740,8 @@ impl Studio {
                 };
                 if ui.add_enabled(ready, Button::new(t(submit))).clicked() {
                     let mut value = json!({"op":op});
-                    if a != SaveTemplate {
-                        value["path"] = json!(self.collection.destination(&self.file_path));
+                    if a != SaveTemplate && let Some(path) = destination {
+                        value["path"] = json!(path);
                     }
                     if needs_id {
                         value["id"] = json!(self.file_id.trim());
@@ -791,7 +785,8 @@ impl Studio {
                 100. * status.written as f64 / status.frames.max(1) as f64
             )
         } else {
-            doc.file
+            self.collection
+                .project_path(doc)
                 .rsplit(['\\', '/'])
                 .next()
                 .unwrap_or_default()
@@ -807,7 +802,11 @@ impl Studio {
             }))
             .truncate(),
         )
-        .on_hover_text(if warning { &message } else { &doc.file });
+        .on_hover_text(if warning {
+            &message
+        } else {
+            self.collection.project_path(doc)
+        });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.colored_label(t.muted, format!("127.0.0.1:{port}"));
             ui.separator();

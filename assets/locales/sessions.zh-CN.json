@@ -2,8 +2,6 @@
   "Sessions": "会话",
   "Enter a project file name.": "请输入工程文件名。",
   "Enter an absolute project path.": "请输入工程的绝对路径。",
-  "New projects must use .velto.": "新建工程必须使用 .velto 扩展名。",
-  "Choose a .velto or .veltopack file.": "请选择 .velto 或 .veltopack 文件。",
   "Enter an absolute path for each media folder or remove the empty row.": "请为每个媒体文件夹填写绝对路径，或移除空行。",
   "Add media folder": "添加媒体文件夹",
   "Absolute folder path": "文件夹绝对路径",

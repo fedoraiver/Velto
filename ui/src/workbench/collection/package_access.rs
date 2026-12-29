@@ -1,5 +1,4 @@
-//! Shared by the package dialog and the save-before-freeze workflow. File
-//! choices live only in this view of this challenge, never in preferences.
+//! File choices apply only to the current package preview and never enter preferences.
 use crate::tr;
 use egui::{Button, Label, ScrollArea, Ui};
 use serde_json::Value;
