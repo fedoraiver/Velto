@@ -10,6 +10,7 @@
   "No pending proposals.": "暂无待审阅的提案。",
   "Edits": "编辑操作",
   "Outdated proposal. You can still reject it.": "提案已过期，仍可拒绝。",
+  "Outdated proposal.": "提案已过期。",
   "Review proposal": "审阅提案",
   "Project diff": "工程文本差异",
   "Edit commands": "编辑命令",

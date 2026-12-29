@@ -1,120 +1,129 @@
+use super::access::{Access, Draft, Role};
 use crate::tr;
 use egui::{Button, Ui};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
-use velto_protocol::{Document, Track};
+use velto_protocol::Document;
 
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-enum Role {
-    Read,
-    Propose,
-    Write,
-    #[serde(other)]
-    Other,
-}
-
-impl Role {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Read => "Read only",
-            Self::Propose => "Propose edits",
-            Self::Write => "Write selected tracks",
-            Self::Other => "Managed by the engine",
-        }
-    }
-}
-
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 struct Participant {
-    actor_id: String,
+    #[serde(flatten)]
+    access: Access,
     actor: String,
-    role: Role,
-    tracks: Vec<String>,
+    client_id: String,
     following: bool,
+    following_client_id: Option<String>,
 }
 
-impl Participant {
-    fn request(&self, available: &[Track]) -> Option<Value> {
-        let tracks: &[String] = match self.role {
-            Role::Read | Role::Propose => &[],
-            Role::Write
-                if !self.tracks.is_empty()
-                    && self
-                        .tracks
-                        .iter()
-                        .all(|id| available.iter().any(|track| track.id == *id)) =>
-            {
-                &self.tracks
-            }
-            _ => return None,
-        };
-        Some(json!({
-            "op": "set_participant",
-            "actor_id": self.actor_id,
-            "role": self.role,
-            "tracks": tracks,
-        }))
-    }
+#[derive(Deserialize)]
+struct Roster {
+    client_id: String,
+    participants: Vec<Participant>,
+}
 
-    fn editor(&mut self, ui: &mut Ui, doc: &Document, zh: bool) -> Option<Value> {
-        let t = |s: &str| tr(zh, s);
-        ui.horizontal_wrapped(|ui| {
-            for role in [Role::Read, Role::Propose, Role::Write] {
-                if ui
-                    .selectable_value(&mut self.role, role, t(role.label()))
-                    .changed()
-                {
-                    self.tracks.clear();
-                }
-            }
-        });
-        let available = doc
-            .project
-            .as_ref()
-            .filter(|_| doc.error.is_none())
-            .map_or(&[][..], |project| project.tracks.as_slice());
-        if self.role == Role::Write {
-            if available.is_empty() {
-                ui.weak(t("Write access requires a valid project with tracks."));
-            } else {
-                ui.weak(t(
-                    "Select at least one track. Only checked tracks can be edited directly.",
-                ));
-                for track in available {
-                    let mut selected = self.tracks.contains(&track.id);
-                    if ui
-                        .checkbox(&mut selected, format!("{} · {}", track.name, track.id))
-                        .changed()
-                    {
-                        if selected {
-                            self.tracks.push(track.id.clone());
-                        } else {
-                            self.tracks.retain(|id| *id != track.id);
-                        }
-                    }
-                }
-                if self
-                    .tracks
-                    .iter()
-                    .any(|id| !available.iter().any(|track| track.id == *id))
-                {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        t("A track is missing. Reselect the access level and tracks."),
-                    );
-                }
+impl Roster {
+    fn parse(result: &Value) -> Option<Self> {
+        let mut roster = Self::deserialize(result).ok()?;
+        let mut ids = std::collections::HashSet::new();
+        for row in &roster.participants {
+            if row.access.actor_id.is_empty()
+                || row.client_id.is_empty()
+                || !ids.insert(&row.client_id)
+            {
+                return None;
             }
         }
-        self.request(available)
+        roster
+            .participants
+            .sort_by(|a, b| a.access.actor_id.cmp(&b.access.actor_id));
+        if roster.participants.windows(2).any(|pair| {
+            pair[0].access.actor_id == pair[1].access.actor_id && pair[0].access != pair[1].access
+        }) {
+            return None;
+        }
+        let me = roster.caller()?;
+        (me.access.role != Role::Revoked).then_some(roster)
+    }
+
+    fn caller(&self) -> Option<&Participant> {
+        self.participants
+            .iter()
+            .find(|row| row.client_id == self.client_id)
+    }
+
+    fn show(
+        &self,
+        ui: &mut Ui,
+        doc: &Document,
+        zh: bool,
+        draft: &mut Option<Draft>,
+    ) -> Option<Value> {
+        let t = |s: &str| tr(zh, s);
+        let me = self.caller()?;
+        let manage = me.access.has("manage") && me.access.tracks.is_empty();
+        let mut request = None;
+        if me.following && ui.button(t("Stop following")).clicked() {
+            request = Some(json!({"op":"follow_selection","follow":false}));
+        }
+        ui.weak(t("Names can repeat. Verify the actor ID. Access applies to all clients of that actor and persists after disconnect."));
+        for clients in self
+            .participants
+            .chunk_by(|a, b| a.access.actor_id == b.access.actor_id)
+        {
+            let access = &clients[0].access;
+            ui.push_id(&access.actor_id, |ui| {
+                ui.separator();
+                ui.monospace(format!("{} · {}", t("Actor ID"), access.actor_id));
+                access.summary(ui, zh);
+                for row in clients {
+                    ui.push_id(&row.client_id, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(&row.actor);
+                            ui.monospace(format!("{} · {}", t("Client ID"), row.client_id));
+                            if row.client_id == me.client_id {
+                                ui.strong(t("You"));
+                            } else if access.role != Role::Revoked &&
+                                me.following_client_id.as_deref() != Some(row.client_id.as_str()) &&
+                                ui.button(t("Follow selection")).clicked() {
+                                request = Some(json!({"op":"follow_selection","follow":true,"client_id":row.client_id}));
+                            }
+                        });
+                        if row.following {
+                            let target = row.following_client_id.as_deref().unwrap_or_default();
+                            ui.weak(format!("{} {target}", t("Following selection")));
+                        }
+                    });
+                }
+                if !manage {
+                    return;
+                }
+                if let Some(edit) = draft.as_mut().filter(|edit| edit.actor_id() == access.actor_id) {
+                    if me.access.actor_id == access.actor_id {
+                        ui.colored_label(ui.visuals().warn_fg_color, t("Changing your own access can remove your ability to manage this session."));
+                    }
+                    let update = edit.editor(ui, doc, zh);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add_enabled(update.is_some(), Button::new(t("Apply access"))).clicked() {
+                            request = update;
+                        }
+                        if ui.button(t("Cancel")).clicked() {
+                            *draft = None;
+                        }
+                    });
+                } else if ui.button(t("Edit access")).clicked() {
+                    *draft = Some(Draft::new(access));
+                }
+            });
+        }
+        request
     }
 }
 
 #[derive(Default)]
 pub(super) struct Participants {
     session_id: Option<String>,
-    rows: Option<Vec<Participant>>,
-    draft: Option<Participant>,
+    roster: Option<Roster>,
+    draft: Option<Draft>,
     pending: Option<&'static str>,
     error: Option<String>,
 }
@@ -139,27 +148,27 @@ impl Participants {
             return;
         }
         self.pending = None;
-        self.rows = None;
+        self.roster = None;
         self.draft = None;
         if reply["ok"] != true {
             self.error = Some(
                 reply["error"]
                     .as_str()
                     .unwrap_or("Participant request failed.")
-                    .to_owned(),
+                    .into(),
             );
             return;
         }
-        // After a grant, fetch the authoritative list before offering another edit.
+        // Re-read all grants and follow targets after a successful mutation.
         if op == "list_participants" {
             let result = &reply["result"];
             if result["session_id"].as_str() != self.session_id() {
                 self.error = Some("The participant list belongs to a different session.".into());
                 return;
             }
-            match serde_json::from_value(result["participants"].clone()) {
-                Ok(rows) => self.rows = Some(rows),
-                Err(error) => self.error = Some(format!("Invalid participant list: {error}")),
+            self.roster = Roster::parse(result);
+            if self.roster.is_none() {
+                self.error = Some("Invalid participant list.".into());
             }
         }
     }
@@ -185,138 +194,27 @@ impl Participants {
             ui.spinner();
             return None;
         }
-        if refresh || (self.rows.is_none() && self.error.is_none()) {
+        if refresh || (self.roster.is_none() && self.error.is_none()) {
             self.pending = Some("list_participants");
             self.error = None;
+            self.roster = None;
             self.draft = None;
             return Some(json!({"op":"list_participants"}));
         }
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, t(error));
         }
-        let rows = self.rows.as_ref()?;
-        if rows.is_empty() {
-            ui.weak(t(
-                "No participants connected. Refresh after an agent connects.",
-            ));
-            return None;
-        }
-        ui.weak(t(
-            "Verify the actor ID with the agent. Names can repeat. Access ends on disconnect.",
-        ));
-        let mut request = None;
-        for row in rows {
-            ui.push_id(&row.actor_id, |ui| {
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(&row.actor);
-                    ui.label(t(row.role.label()));
-                    if row.following {
-                        ui.weak(t("Following selection"));
-                    }
-                });
-                ui.monospace(&row.actor_id);
-                if row.role == Role::Write {
-                    ui.label(format!("{} · {}", t("Tracks"), row.tracks.join(", ")));
-                }
-                if let Some(draft) = &mut self.draft
-                    && draft.actor_id == row.actor_id
-                {
-                    let update = draft.editor(ui, doc, zh);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .add_enabled(update.is_some(), Button::new(t("Apply access")))
-                            .clicked()
-                        {
-                            request = update;
-                        }
-                        if ui.button(t("Cancel")).clicked() {
-                            self.draft = None;
-                        }
-                    });
-                } else if row.role != Role::Other && ui.button(t("Edit access")).clicked() {
-                    self.draft = Some(row.clone());
-                }
-            });
-        }
-        if request.is_some() {
-            self.pending = Some("set_participant");
-            self.draft = None;
-        }
-        request
+        let request = self.roster.as_ref()?.show(ui, doc, zh, &mut self.draft)?;
+        self.pending = Some(match request["op"].as_str()? {
+            "set_participant" => "set_participant",
+            "follow_selection" => "follow_selection",
+            _ => return None,
+        });
+        self.draft = None;
+        Some(request)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn participant(id: &str) -> Value {
-        json!({"actor_id":id, "actor":"Editor", "role":"read", "tracks":[], "following":false})
-    }
-
-    #[test]
-    fn write_requires_current_track_ids_and_downgrades_clear_the_scope() {
-        let tracks: Vec<Track> = serde_json::from_value(json!([{
-            "id":"t2", "name":"Keys", "color":[0,0,0], "sound":"sine", "gain_db":0,
-            "pan":0, "mute":false, "solo":false, "clips":[], "line":1
-        }]))
-        .unwrap();
-        let mut draft: Participant = serde_json::from_value(participant("second")).unwrap();
-        draft.role = Role::Write;
-        assert!(draft.request(&tracks).is_none());
-        draft.tracks.push("t2".into());
-        assert_eq!(
-            draft.request(&tracks).unwrap(),
-            json!({"op":"set_participant", "actor_id":"second", "role":"write", "tracks":["t2"]})
-        );
-        draft.tracks.push("missing".into());
-        assert!(draft.request(&tracks).is_none());
-        for role in [Role::Read, Role::Propose] {
-            draft.role = role;
-            assert_eq!(draft.request(&[]).unwrap()["tracks"], json!([]));
-        }
-        draft.role = Role::Other;
-        assert!(draft.request(&tracks).is_none());
-    }
-
-    #[test]
-    fn a_disconnect_or_foreign_reply_cannot_transfer_a_draft() {
-        let mut page = Participants::default();
-        let ctx = egui::Context::default();
-        let doc = Document {
-            file: "fixture.velto".into(),
-            revision: 1,
-            project: None,
-            source: String::new(),
-            error: None,
-        };
-        let frame = |page: &mut Participants| {
-            let mut request = None;
-            let mut output = ctx.run_ui(Default::default(), |ui| {
-                if let Some(command) = page.show(ui, &doc, false) {
-                    assert!(request.replace(command).is_none());
-                }
-            });
-            output.textures_delta.clear();
-            request
-        };
-        assert!(frame(&mut page).is_none());
-        page.sync(Some("first-session"));
-        assert_eq!(frame(&mut page), Some(json!({"op":"list_participants"})));
-        assert!(frame(&mut page).is_none());
-        let reply = json!({"ok":true, "result":{"session_id":"first-session",
-            "participants":[participant("first"), participant("second")]}});
-        page.response("list_participants", &reply);
-        page.draft = Some(page.rows.as_ref().unwrap()[1].clone());
-        page.sync(Some("first-session"));
-        assert_eq!(page.draft.as_ref().unwrap().actor_id, "second");
-        page.sync(None);
-        assert!(page.draft.is_none() && page.rows.is_none());
-        page.sync(Some("next-session"));
-        assert_eq!(frame(&mut page), Some(json!({"op":"list_participants"})));
-        page.response("list_participants", &reply);
-        assert!(page.error.is_some() && page.rows.is_none());
-        assert!(frame(&mut page).is_none());
-    }
-}
+#[path = "participants_tests.rs"]
+mod tests;

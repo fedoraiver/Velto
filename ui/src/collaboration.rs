@@ -37,6 +37,17 @@ struct Proposal {
     preview: bool,
     stale: bool,
     can_accept: Option<bool>,
+    can_reject: Option<bool>,
+}
+
+fn contains_credential(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => {
+            fields.contains_key("credential") || fields.values().any(contains_credential)
+        }
+        Value::Array(items) => items.iter().any(contains_credential),
+        _ => false,
+    }
 }
 
 #[derive(Deserialize)]
@@ -94,6 +105,12 @@ impl Collaboration {
     }
 
     pub(crate) fn response(&mut self, op: &str, reply: &Value) {
+        // Grants can change without advancing the document revision.
+        if self.session_id.is_some() && op == "set_participant" && reply["ok"] == true {
+            self.reviewing = None;
+            self.view = View::Empty;
+            return;
+        }
         if !matches!(&self.view, View::Pending(expected) if expected == op) {
             return;
         }
@@ -113,6 +130,7 @@ impl Collaboration {
                     "Project revision changed. Refresh to review the latest changes.".into(),
                 ))
             }
+            "list_proposals" if contains_credential(&result["proposals"]) => None,
             "list_proposals" => Vec::deserialize(&result["proposals"])
                 .ok()
                 .map(View::Proposals),
@@ -158,7 +176,14 @@ impl Collaboration {
                 ui.colored_label(ui.visuals().error_fg_color, t(message));
                 None
             }
-            View::Proposals(rows) => proposals(ui, doc, zh, rows, &mut self.reviewing),
+            View::Proposals(rows) => proposals(
+                ui,
+                doc,
+                zh,
+                rows,
+                &mut self.reviewing,
+                self.session_id.is_some(),
+            ),
             View::Changes(rows) => changes(ui, doc, zh, rows),
             View::Mode(status) => status.show(ui, zh),
         }?;
@@ -174,6 +199,7 @@ fn proposals(
     zh: bool,
     rows: &[Proposal],
     reviewing: &mut Option<String>,
+    managed: bool,
 ) -> Option<Value> {
     let t = |s: &str| tr(zh, s);
     if rows.is_empty() {
@@ -194,10 +220,16 @@ fn proposals(
                 && row.revision == doc.revision
                 && doc.error.is_none()
                 && doc.project.as_ref().is_some_and(|p| p.id == row.project_id);
+            let can_reject = row.can_reject.unwrap_or(!managed);
+            let can_accept = row.can_accept.unwrap_or(!managed);
             if !current {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
-                    t("Outdated proposal. You can still reject it."),
+                    t(if can_reject {
+                        "Outdated proposal. You can still reject it."
+                    } else {
+                        "Outdated proposal."
+                    }),
                 );
             }
             if reviewing.as_ref() != Some(&row.proposal_id) {
@@ -228,7 +260,11 @@ fn proposals(
             ui.horizontal_wrapped(|ui| {
                 for (accept, label) in [(true, "Accept proposal"), (false, "Reject proposal")] {
                     let enabled = !row.proposal_id.is_empty()
-                        && (!accept || (current && complete && row.can_accept != Some(false)));
+                        && if accept {
+                            current && complete && can_accept
+                        } else {
+                            can_reject
+                        };
                     if ui.add_enabled(enabled, Button::new(t(label))).clicked() {
                         request = Some(json!({"op":"resolve_proposal","revision":doc.revision,
                             "proposal_id":row.proposal_id,"accept":accept}));
@@ -382,7 +418,7 @@ mod tests {
             self.page.response(op, &json!({"ok":true,"result":result}));
         }
 
-        fn proposal(&mut self, stale: bool, can_accept: bool) {
+        fn proposal(&mut self, stale: bool, can_accept: bool, can_reject: bool) {
             let revision = self.doc.revision;
             self.reply(
                 "list_proposals",
@@ -392,7 +428,7 @@ mod tests {
                     "revision":if stale { revision - 1 } else { revision },
                     "edits":[{"op":"set_track","track":"keys","gain":-3}],
                     "count":1,"changed":true,"preview":true,"stale":stale,
-                    "can_accept":can_accept,
+                    "can_accept":can_accept, "can_reject":can_reject,
                     "diff":"-gain 0\n+gain -3"
                 }]}),
             );
@@ -403,7 +439,7 @@ mod tests {
     #[test]
     fn review_accepts_only_the_displayed_proposal_and_reloads() {
         let mut test = Page::new();
-        test.proposal(false, true);
+        test.proposal(false, true, true);
         assert_eq!(test.click("-gain 0\n+gain -3"), None);
         assert_eq!(
             test.click("Accept proposal"),
@@ -421,7 +457,7 @@ mod tests {
     fn outdated_or_unauthorized_proposals_can_only_be_rejected() {
         for (stale, can_accept) in [(true, true), (false, false)] {
             let mut test = Page::new();
-            test.proposal(stale, can_accept);
+            test.proposal(stale, can_accept, true);
             assert_eq!(test.click("Accept proposal"), None);
             assert_eq!(
                 test.click("Reject proposal"),
@@ -430,6 +466,30 @@ mod tests {
                 }))
             );
         }
+    }
+
+    #[test]
+    fn managed_review_requires_independent_grants_and_refreshes_after_access_changes() {
+        let mut test = Page::new();
+        test.proposal(false, false, false);
+        assert_eq!(test.click("Accept proposal"), None);
+        assert_eq!(test.click("Reject proposal"), None);
+        test.reply("set_participant", json!({}));
+        assert!(test.page.reviewing.is_none());
+        assert_eq!(test.frame(), Some(json!({"op":"list_proposals"})));
+        test.proposal(false, true, false);
+        assert_eq!(test.click("Reject proposal"), None);
+        assert_eq!(test.click("Accept proposal").unwrap()["accept"], true);
+    }
+
+    #[test]
+    fn review_rejects_private_fields_in_nested_edits() {
+        assert!(contains_credential(
+            &json!([{"edits":[{"arguments":{"credential":"private"}}]}])
+        ));
+        assert!(!contains_credential(
+            &json!([{"edits":[{"op":"set_track"}]}])
+        ));
     }
 
     #[test]
@@ -446,8 +506,11 @@ mod tests {
         test.reply("list_changes", result.clone());
         assert_eq!(test.click("Undo this change"), None);
         assert_eq!(test.click("Refresh"), Some(json!({"op":"list_changes"})));
-        result["changes"][0]["can_undo"] = json!(true);
         result["changes"][0]["blocked_by"] = json!([]);
+        test.reply("list_changes", result.clone());
+        assert_eq!(test.click("Undo this change"), None);
+        assert_eq!(test.click("Refresh"), Some(json!({"op":"list_changes"})));
+        result["changes"][0]["can_undo"] = json!(true);
         test.reply("list_changes", result);
         assert_eq!(
             test.click("Undo this change"),
@@ -499,7 +562,7 @@ mod tests {
     #[test]
     fn session_and_revision_changes_discard_review_state() {
         let mut test = Page::new();
-        test.proposal(false, true);
+        test.proposal(false, true, true);
         test.page.sync(Some("first"));
         assert_eq!(test.frame(), None);
         test.page.sync(Some("second"));

@@ -1,5 +1,6 @@
 //! Manager requests run independently of the desktop's authenticated engine connection.
 
+mod access;
 mod manager;
 mod participants;
 
