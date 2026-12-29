@@ -160,6 +160,89 @@ fn edit(workspace: &Workspace) -> String {
     text
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn hidden(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+
+    path.symlink_metadata().unwrap().file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn newly_created_workspace_hides_only_the_outer_directory() {
+    let (_dir, path) = fixture();
+    let home = path.with_added_extension("workspace");
+    let workspace = Workspace::open(&path).unwrap();
+    assert!(hidden(&home));
+    for file in [
+        &path,
+        &workspace.root,
+        &workspace.project,
+        &home.join("owner"),
+    ] {
+        assert!(!hidden(file), "{}", file.display());
+    }
+    drop(workspace);
+    assert!(!home.exists());
+}
+
+#[test]
+fn denied_visibility_change_preserves_edits_and_recovery_marker() {
+    let (_dir, path) = fixture();
+    let original = fs::read(&path).unwrap();
+    let home = path.with_added_extension("workspace");
+    let owner = home.join("owner");
+    let mut attempted = false;
+    let workspace = Workspace::open_with_visibility(&path, |lease| {
+        lease.verify().unwrap();
+        attempted = true;
+        Err(ErrorKind::PermissionDenied.into())
+    })
+    .unwrap();
+    assert!(attempted);
+    let marker = fs::read(&owner).unwrap();
+    let text = edit(&workspace);
+    drop(workspace);
+
+    let error = Workspace::open_with_visibility(&path, |_| panic!("existing workspace"))
+        .err()
+        .unwrap();
+    assert!(error.contains("Uncommitted or changed workspace entry"));
+    assert!(error.contains(home.to_string_lossy().as_ref()));
+    assert!(error.contains("move it aside"));
+    #[cfg(windows)]
+    assert!(error.contains("Hidden items"));
+    assert_eq!(fs::read(owner).unwrap(), marker);
+    assert_eq!(
+        fs::read_to_string(home.join("files").join(PROJECT)).unwrap(),
+        text
+    );
+    assert_eq!(fs::read(path).unwrap(), original);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn linked_workspace_is_rejected_before_changing_visibility() {
+    let (dir, path) = fixture();
+    let target = dir.path().join("unrelated");
+    fs::create_dir(&target).unwrap();
+    let home = path.with_added_extension("workspace");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &home).unwrap();
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_dir(&target, &home) {
+        assert!(e.raw_os_error() == Some(1314) || e.kind() == ErrorKind::PermissionDenied);
+        return;
+    }
+    let error = Workspace::open_with_visibility(&path, |_| panic!("linked workspace"))
+        .err()
+        .unwrap();
+    assert!(error.contains("test.veltopack.workspace"));
+    assert!(home.is_symlink());
+    assert!(fs::read_dir(target).unwrap().next().is_none());
+}
+
 #[test]
 fn explicit_open_is_exclusive_and_force_applies_only_once() {
     let (_dir, path) = fixture();
@@ -227,6 +310,11 @@ fn reopen_refuses_unpublished_edits_and_preserves_both_versions() {
     drop(workspace);
     let error = Workspace::open(&path).err().unwrap();
     assert!(error.contains("test.veltopack.workspace"));
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        assert!(hidden(&path.with_added_extension("workspace")));
+        assert!(error.contains("Hidden items"));
+    }
     assert_eq!(fs::read_to_string(&project).unwrap(), text);
     assert_eq!(fs::read(&path).unwrap(), original);
 }
@@ -241,7 +329,8 @@ fn clean_interrupted_workspace_needs_an_independent_package_match() {
     fs::create_dir(&root).unwrap();
     package::unpack(&path, &root).unwrap();
     drop(lease);
-    let mut workspace = Workspace::open(&path).unwrap();
+    let mut workspace =
+        Workspace::open_with_visibility(&path, |_| panic!("existing workspace")).unwrap();
     assert!(!workspace.dirty());
     let extra = root.join("notes.txt");
     fs::write(&extra, b"outside the package index").unwrap();
@@ -263,7 +352,7 @@ fn unowned_workspace_and_hard_links_are_never_adopted() {
     fs::create_dir(&home).unwrap();
     let existing = home.join("owner");
     fs::write(&existing, b"unrelated").unwrap();
-    assert!(Workspace::open(&path).is_err());
+    assert!(Workspace::open_with_visibility(&path, |_| panic!("unknown directory")).is_err());
     assert_eq!(fs::read(existing).unwrap(), b"unrelated");
     assert!(!home.join("files").exists());
 }

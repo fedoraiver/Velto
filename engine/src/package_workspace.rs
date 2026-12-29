@@ -7,7 +7,7 @@ use crate::{media::access::Directories, package, reload};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, ErrorKind},
+    io::{self, ErrorKind, Write},
     path::{Component, Path, PathBuf},
 };
 use storage::{Lease, Version, verify_tree};
@@ -81,14 +81,30 @@ fn package_path(path: &Path) -> io::Result<PathBuf> {
 }
 
 fn recovery(home: &Path, reason: impl std::fmt::Display) -> String {
+    let hint = if cfg!(windows) {
+        " To see hidden workspaces, enable Hidden items in File Explorer."
+    } else {
+        ""
+    };
     format!(
-        "{reason} Inspect the package workspace at '{}'. If no session is using it, move it aside to recover your files before reopening the package.",
+        "{reason} Inspect the package workspace at '{}'.{hint} If no session is using it, move it aside to recover your files before reopening the package.",
         home.display()
     )
 }
 
 impl Workspace {
     pub(crate) fn open(path: &Path) -> Result<Self, String> {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let hide = Lease::hide;
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        let hide = |_: &Lease| Ok(());
+        Self::open_with_visibility(path, hide)
+    }
+
+    fn open_with_visibility(
+        path: &Path,
+        hide: impl FnOnce(&Lease) -> io::Result<()>,
+    ) -> Result<Self, String> {
         let path = package_path(path).map_err(|e| e.to_string())?;
         let parent = path.parent().unwrap();
         let home = path.with_added_extension("workspace");
@@ -103,7 +119,12 @@ impl Workspace {
         let fresh = match fs::create_dir(&home) {
             Ok(()) => true,
             Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
-            Err(e) => return Err(e.to_string()),
+            Err(e) => {
+                return Err(format!(
+                    "Cannot create package workspace '{}': {e}",
+                    home.display()
+                ));
+            }
         };
         let mut lease = Lease::acquire(&home, &path, fresh).map_err(|e| recovery(&home, e))?;
         if fresh {
@@ -125,6 +146,18 @@ impl Workspace {
         storage::regular(&project).map_err(|e| recovery(&home, e))?;
         let project_lock =
             crate::project_lock::ProjectLock::acquire(&project).map_err(|e| recovery(&home, e))?;
+        // Visibility is cosmetic. Never change an existing recovery directory
+        // or abandon a usable workspace just because attributes are read-only.
+        if fresh {
+            if let Err(e) = hide(&lease) {
+                let _ = writeln!(
+                    io::stderr(),
+                    "Could not hide package workspace '{}': {e}. Continuing with the workspace in place.",
+                    home.display()
+                );
+            }
+            lease.verify().map_err(|e| recovery(&home, e))?;
+        }
         Ok(Self {
             package: path,
             original,

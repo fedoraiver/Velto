@@ -237,6 +237,53 @@ impl Lease {
         self.verify()
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) fn hide(&self) -> io::Result<()> {
+        use std::os::windows::{
+            fs::{MetadataExt, OpenOptionsExt},
+            io::AsRawHandle,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_BASIC_INFO,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FileBasicInfo,
+            SetFileInformationByHandle,
+        };
+
+        // Keep attribute-write access optional and short-lived. Set the bit on
+        // the same handle we checked, never on a path resolved a second time.
+        let dir = File::options()
+            .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&self.home)?;
+        let meta = dir.metadata()?;
+        if !meta.is_dir()
+            || linked(&meta)
+            || identity(&dir)? != identity(self.home_dir.as_ref().unwrap())?
+        {
+            return Err(unsafe_path());
+        }
+        let info = FILE_BASIC_INFO {
+            FileAttributes: (meta.file_attributes() & !FILE_ATTRIBUTE_NORMAL)
+                | FILE_ATTRIBUTE_HIDDEN,
+            ..Default::default()
+        };
+        // SAFETY: dir and the initialized FILE_BASIC_INFO live through the call.
+        if unsafe {
+            SetFileInformationByHandle(
+                dir.as_raw_handle(),
+                FileBasicInfo,
+                std::ptr::from_ref(&info).cast(),
+                size_of::<FILE_BASIC_INFO>() as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     pub(super) fn verify(&self) -> io::Result<()> {
         if identity(&directory(&self.home)?)? != identity(self.home_dir.as_ref().unwrap())?
             || identity(&regular(&self.home.join(OWNER))?)?
