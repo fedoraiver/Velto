@@ -6,11 +6,27 @@ English | [中文](README.zh.md)
 
 Velto is a digital audio workstation prototype written in Rust. Edit the arrangement in a text editor or in a customizable egui workspace with dockable and detachable panels. In an ordinary session the desktop, CLI, and AI assistants using MCP share one [engine session](docs/codebase/ARCHITECTURE.md), including its selection, playhead, and undo history.
 
-The UTF-8 `.velto` file holds the arrangement and references to resources. **When moving a project, keep the adjacent `.velto-resources` directory with it** for retained versions and offline plug-in state. Media references point to separate files, including recorded WAVs. Back up those originals separately. See [project storage and recovery](docs/codebase/INTEGRATIONS.md).
+To share a project and its media as one file, choose **File → Save as package (.veltopack) → Direct copy**. A [project package](docs/project-packages.md) can also link to external originals on the same computer.
 
 ## Try Velto on Windows
 
-Install a recent stable version of Rust and Cargo for the first build. Edits write directly to the open file. To try [Glass Tide](examples/Sketch.velto) with a temporary project copy and separate settings, open Windows PowerShell 5.1 or PowerShell 7 at the repository root.
+Install a recent stable version of Rust and Cargo for the first build. Open Windows PowerShell 5.1 or PowerShell 7 at the repository root and run the launcher.
+
+```powershell
+.\tools\Start-Velto.ps1
+```
+
+Without `-Project`, the launcher opens Glass Tide in `examples/Sketch.veltopack`. If the package is missing, the launcher creates it from a verified built-in template. It reuses an existing package and leaves the separate text example untouched. Choose **File → Save current package** to keep your edits. Closing the window alone does not save them.
+
+By default the launcher builds the workspace incrementally in `target/debug`, checks that the engine, GUI and CLI match, then publishes them to `target/use` and runs Velto from there. On later launches, add `-UseExisting` to verify and reuse that copy without Cargo or the VST3 SDK.
+
+The deployed desktop tries to register `.veltopack` for your Windows account. You can [check or turn off the association](docs/project-packages.md) in **Settings → Project packages**.
+
+The launcher opens packages in a [managed session](docs/collaboration.md) and returns when the manager responds. Use **Settings → Sessions** to share the project. Each participant starts with a private selection. After saving and disconnecting clients, close the session through **Sessions** or `close_session`.
+
+### Try a text project and the CLI
+
+For an ordinary session on a fixed port, pass a `.velto` file explicitly. Edits write directly to that file. These commands use a temporary copy of the [text example](examples/Sketch.velto) and separate settings.
 
 ```powershell
 $demo = Join-Path $env:TEMP "Velto-$([guid]::NewGuid())"
@@ -19,11 +35,7 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
 .\tools\Start-Velto.ps1 -Project "$demo\Sketch.velto" -Settings "$demo\settings.json"
 ```
 
-By default the launcher builds the workspace incrementally in `target/debug`, checks that the engine, GUI and CLI match, then publishes them to `target/use` and runs Velto from there. On later launches, add `-UseExisting` to the same command to verify and reuse that copy without Cargo or the VST3 SDK.
-
-For multiple projects, add `-Managed` and use **Settings → Sessions** to share a project with other clients. Opening a `.veltopack` selects managed mode automatically. See [Collaboration](docs/collaboration.md) and [Project packages](docs/project-packages.md). Each managed participant starts with a private selection. The launcher returns after opening a managed session. Close it through **Sessions** or `close_session` after saving and disconnecting clients.
-
-The title bar shows the Git commit and UTC build time. Open the temporary project in a text editor, change `tempo 108` to `tempo 120`, and save. The BPM at the top of the GUI updates automatically. Omitting `-Project` opens the original example.
+The title bar shows the Git commit and UTC build time. Open the temporary project in a text editor, change `tempo 108` to `tempo 120`, and save. The BPM at the top of the GUI updates automatically. To open a text project in managed mode instead, add `-Managed` and skip the fixed-port steps below.
 
 The following fixed-port steps apply to ordinary sessions. Closing the window leaves the engine running. On Windows x64, reopen a matching session from a second terminal by repeating just the launcher command with the original paths in place of `$demo`. Press Ctrl+C in the original terminal to stop the engine.
 
@@ -37,6 +49,8 @@ In a second PowerShell terminal at the repository root, use the matching CLI to 
 ```
 
 The interface defaults to English. Choose **Settings → General → Language** to switch to Simplified Chinese. Without `-Settings`, Velto stores the preference in `%APPDATA%\Velto\settings.json` by default.
+
+**When moving a text project, keep the adjacent `.velto-resources` directory with it** for retained versions and offline plug-in state. The UTF-8 `.velto` file holds the arrangement and references to separate media files, including recorded WAVs. Back up those originals separately. See [project storage and recovery](docs/codebase/INTEGRATIONS.md).
 
 ## What you can edit
 

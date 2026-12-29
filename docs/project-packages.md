@@ -8,7 +8,7 @@ Choose **Direct copy** to send someone a single `.veltopack` with its media. Cho
 
 1. Open the source project with read access to every media folder it needs, including earlier versions. In the [PowerShell launcher](../tools/Start-Velto.ps1), pass `-MediaDir @('D:\Takes', 'D:\Samples')`. With the engine, repeat `--media-dir` for each folder. Choose only trusted local folders. Save or discard any Source draft.
 2. Choose **File → Save as package (.veltopack)** and enter an unused name such as `Tour.veltopack` in an existing, writable local folder. For a folder you can inspect directly, choose **File → Collect project** and enter a new folder name. The desktop resolves relative destinations beside the open project or package.
-3. Select a media mode and choose **Preview**. Review each source, its numbered path under `Media/` and the total source bytes. Both modes read the originals and include media from unused and protected resource versions. A missing or unauthorized file can block the whole operation.
+3. Select a media mode and choose **Preview**. Review each source, its path under `Media/` and the total source bytes. Both modes read the originals and include media from unused and protected resource versions. A missing or unauthorized file can block the whole operation.
 4. Choose **Create package**. For a folder, choose **Save portable copy** or **Create linked project**. If the project, resources, media, destination or mode changes, preview again. Velto never replaces an existing destination during creation.
 
 The result has a fresh project ID. Creation leaves the open project, its revision and undo history unchanged. Undo cannot remove the output. Move a collected folder as a unit and open its `project.velto`. Keep `Media/`, `.velto-resources/` and `.velto-links.json` with it when present.
@@ -16,7 +16,9 @@ The result has a fresh project ID. Creation leaves the open project, its revisio
 | Mode | What travels with the project | What to authorize when opening |
 | --- | --- | --- |
 | **Direct copy** (`copy`, default) | Each distinct source path after resolution contributes one byte-for-byte copy. | The engine includes the unpacked package's `Media/` in its media grants. For a collected folder, grant access to the new media directory separately. |
-| **Symbolic links** (`symlink`) | The link manifest records absolute source paths, byte counts and SHA-256 fingerprints. Sharing it reveals those paths. A folder has file links. A package stores the manifest and omits the media bytes and links themselves. | Approve the folders containing the originals. Creating links also requires operating system permission, including during package creation. |
+| **Symbolic links** (`symlink`) | For external media, a folder contains file links. A package stores only the link manifest for those files. Sharing the manifest reveals the originals' absolute paths, byte counts and SHA-256 fingerprints. | Approve the folders containing the originals. Creating links also requires operating system permission, including during package creation. |
+
+**Frozen tracks.** When you [freeze a track](guide.md) in an open package, Velto saves the generated WAV inside the package. Both modes keep actual copies under `Media/`, including freezes referenced by retained versions. You can repack them without access to an external freeze folder. They do not appear in **Package media links**.
 
 **Protect the originals.** Velto checks the manifest and reads each original through the session's media permissions. Creating, repairing or cleaning up a managed link leaves the target untouched. An external editor writing through that link can change the original. For independent edits, create a direct copy first. Avoid making links to files inside a temporary package workspace.
 
@@ -28,7 +30,7 @@ The result has a fresh project ID. Creation leaves the open project, its revisio
 
 Closing a window does not write back edits. A managed session with unsaved package changes stays alive and refuses a close request. Reopen its window from **Settings → Sessions** to save. If you see `permissions_mismatch`, the running session has different media grants. Save first, close its window, disconnect participants and finish outstanding work. Close the session from another window's **Sessions** page, then reopen with the required folders.
 
-Relative destinations for new projects, templates, backup recovery and exports resolve beside the outer package. Keep private workspace files under Velto's control. For new media, replacing a source with different content, recording, freezing or consolidating, first collect a direct copy in a permanent folder and open its `project.velto`. Links into temporary package media are refused.
+Relative destinations for new projects, templates, backup recovery and exports resolve beside the outer package. Keep private workspace files under Velto's control. To add external media, replace a source with different content, record or consolidate, first collect a direct copy in a permanent folder and open its `project.velto`. Links into temporary package media are refused.
 
 ## Repair a moved original
 
@@ -40,9 +42,15 @@ The replacement must match the recorded length and SHA-256. Repair updates the l
 
 ## Open from Windows Explorer
 
-Run Velto from `target/use` or `target/debug`. Installation needs the [deployed engine](../README.md) in `target/use`, Windows PowerShell and the 64-bit .NET Framework C# compiler. Under **Settings → Project packages → Windows file association (.veltopack)**, choose **Check association**, then **Install association → Confirm installation**. This registers the helper for the current Windows account. Double-clicking a package requests a desktop session without external media grants. Use **Open project** when you need to specify folders.
+When the engine starts the desktop from a verified [deployment](../README.md) in `target/use`, Velto checks the `.veltopack` association in the background. It registers an open helper for the current Windows account if possible and can rebuild a missing helper. Automatic registration runs only in the original build directory tree. It skips linked Git worktrees, `target/debug` and independently started GUIs. Building the helper requires Windows PowerShell and the 64-bit .NET Framework C# compiler.
 
-If another application owns the association, review **Default apps** in Windows. Velto preserves conflicting entries. If the helper or engine is missing, restore the deployment, check again and reinstall when offered. **Remove association → Confirm removal** removes only matching entries owned by this installation.
+Once associated, double-click a `.veltopack` to request a managed desktop session. Explorer grants no access to external media folders. For linked originals, use **File → Open project** and specify the folders.
+
+From `target/use` or `target/debug`, open **Settings → Project packages → Windows file association (.veltopack)**. You can check the status even without an open package.
+
+- **Check association** refreshes the status. Velto preserves existing Windows choices and conflicting entries. Review **Default apps** in Windows if another application opens the file.
+- **Remove association → Confirm removal** removes only matching entries owned by this installation and turns off automatic registration for the Windows account. The choice persists across launches, even with a different Velto settings file.
+- **Install association → Confirm installation** turns automatic registration back on after a successful install. If the engine or helper is missing, restore the deployment in `target/use`, check again and reinstall when offered.
 
 ## Recover unsaved work
 
@@ -85,11 +93,11 @@ Check for `saved: true`. A manual `save_package` rewrites the open package even 
 
 ## Contents and limits
 
-The uncompressed version 1 format contains the project, its retained resource index and referenced blobs when present, and the selected media or link manifest. It excludes plug-in binaries, external files named inside opaque plug-in state, backups, undo stacks, settings and permissions. An integrity check detects corruption. It grants no access or trust.
+The uncompressed version 1 format contains the project, its retained resource index and referenced blobs when present, any package-owned freezes, and either copies of external media or a link manifest. It excludes plug-in binaries, external files named inside opaque plug-in state, backups, undo stacks, settings and permissions. An integrity check detects corruption. It grants no access or trust.
 
 | Item | Limit |
 | --- | --- |
-| Original media in either mode | 4,096 distinct local WAV or AIFF files (`.wav`, `.aif`, `.aiff`), 256 MiB each, 1 GiB total |
+| Media in either mode, including frozen audio | 4,096 distinct local WAV or AIFF files (`.wav`, `.aif`, `.aiff`), 256 MiB each, 1 GiB total |
 | Package | 16,384 entries, 4 MiB header. The workspace rejects package files larger than 2 GiB. |
 | Project and manifests | 4 MiB project text, 8 MiB link manifest, 64 MiB resource index |
 | Resource blobs | 64 MiB each, 256 MiB total |

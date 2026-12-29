@@ -6,11 +6,27 @@
 
 Velto 是一个用 Rust 编写的数字音频工作站原型。你可以用文本编辑器修改编排，也可以在可定制的 egui 工作区里编辑，按需停靠或分离面板。在普通会话中，桌面端、命令行和通过 MCP 接入的 AI 助手共享同一个[引擎会话](docs/codebase/ARCHITECTURE.zh.md)，共用选区、播放位置和撤销记录。
 
-UTF-8 编码的 `.velto` 文件保存编排和资源引用。**迁移工程时，请一并保留同目录下的 `.velto-resources` 目录**，其中保存资源版本和离线插件状态。工程按路径引用媒体文件，包括录制的 WAV。请另行备份这些原件。详见[工程存储与恢复](docs/codebase/INTEGRATIONS.zh.md)。
+要把工程和素材打成一个文件分享，请选择**文件 → 另存为工程包 (.veltopack) → 直接复制**。在同一台电脑上使用时，[工程包](docs/project-packages.zh.md)也可以通过软链接引用外部原件。
 
 ## 在 Windows 上试用
 
-首次构建需要近期稳定版 Rust 和 Cargo。编辑会直接写回打开的文件。在仓库根目录打开 Windows PowerShell 5.1 或 PowerShell 7，运行以下命令，用 [Glass Tide](examples/Sketch.velto) 的临时副本和独立设置试用 Velto。
+首次构建需要近期稳定版 Rust 和 Cargo。在仓库根目录打开 Windows PowerShell 5.1 或 PowerShell 7，运行启动脚本。
+
+```powershell
+.\tools\Start-Velto.ps1
+```
+
+省略 `-Project` 时，脚本会打开 Glass Tide 示例工程包 `examples/Sketch.veltopack`。如果工程包不存在，脚本会校验内置模板并用它创建工程包。已有工程包会直接复用，独立的文本示例保持不变。请用**文件 → 保存当前工程包**保留修改。仅关闭窗口不会保存修改。
+
+脚本默认在 `target/debug` 增量构建工作区，核对引擎、界面和 CLI 的版本一致后，将它们发布到 `target/use`，再从这里启动 Velto。以后加上 `-UseExisting` 就能校验并复用这套程序，无需 Cargo 或 VST3 SDK。
+
+部署后的桌面端会尝试为当前 Windows 账户自动关联 `.veltopack`。可在**设置 → 工程包**中[检查或关闭文件关联](docs/project-packages.zh.md)。
+
+脚本以[受管会话](docs/collaboration.zh.md)打开工程包，收到管理器响应后即返回。可在**设置 → 会话**中共享工程，每位参与者默认有独立的选区。保存并断开各客户端后，通过**会话**或 `close_session` 关闭该会话。
+
+### 试用文本工程和命令行
+
+要在固定端口启动普通会话，请显式指定 `.velto` 文件。编辑会直接写回该文件。以下命令使用[文本示例](examples/Sketch.velto)的临时副本和独立设置。
 
 ```powershell
 $demo = Join-Path $env:TEMP "Velto-$([guid]::NewGuid())"
@@ -19,11 +35,7 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
 .\tools\Start-Velto.ps1 -Project "$demo\Sketch.velto" -Settings "$demo\settings.json"
 ```
 
-脚本默认在 `target/debug` 增量构建工作区，核对引擎、界面和 CLI 的版本一致后，将它们发布到 `target/use`，再从这里启动 Velto。以后在原命令末尾加上 `-UseExisting` 就能校验并复用这套程序，无需 Cargo 或 VST3 SDK。
-
-同时使用多个工程时加上 `-Managed`，在**设置 → 会话**里让其他客户端加入工程。打开 `.veltopack` 会自动使用受管模式。参见[协作](docs/collaboration.zh.md)与[工程包](docs/project-packages.zh.md)。 受管参与者默认独立选择。打开受管会话后启动脚本即返回。保存并断开各客户端后，通过**会话**或 `close_session` 关闭。
-
-标题栏显示 Git 提交号和 UTC 构建时间。用文本编辑器打开工程的临时副本，把 `tempo 108` 改为 `tempo 120`，保存后就能看到界面顶部的 BPM 更新。省略 `-Project` 会打开示例原件。
+标题栏显示 Git 提交号和 UTC 构建时间。用文本编辑器打开工程的临时副本，把 `tempo 108` 改为 `tempo 120`，保存后就能看到界面顶部的 BPM 更新。若想以受管模式打开文本工程，请加上 `-Managed`，跳过下方的固定端口步骤。
 
 以下固定端口步骤适用于普通会话。关闭窗口后引擎仍会运行。在 Windows x64 上，可在第二个终端将 `$demo` 换成原临时目录的实际路径，只重跑最后一条启动命令，在匹配的会话中重新打开界面。回到原终端按 Ctrl+C 可停止引擎。
 
@@ -37,6 +49,8 @@ Copy-Item -LiteralPath .\examples\Sketch.velto -Destination $demo
 ```
 
 默认界面语言为英文。在 **Settings → General → Language** 切换简体中文。未指定 `-Settings` 时，语言偏好默认保存在本机的 `%APPDATA%\Velto\settings.json`。
+
+**迁移文本工程时，请一并保留同目录下的 `.velto-resources` 目录**，其中保存资源版本和离线插件状态。UTF-8 编码的 `.velto` 文件保存编排，按路径引用独立的媒体文件，包括录制的 WAV。请另行备份这些原件。详见[工程存储与恢复](docs/codebase/INTEGRATIONS.zh.md)。
 
 ## 可以编辑哪些内容
 
