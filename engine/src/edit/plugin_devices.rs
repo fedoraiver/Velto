@@ -3,7 +3,10 @@ use super::{Text, code, find_track, new_id};
 use crate::{
     api::{PluginDeviceAction::*, PluginDeviceEdit},
     format::identifier,
-    model::{Project, Track, plugins::PluginDevice},
+    model::{
+        Project, Track,
+        plugins::{PluginDevice, is_plugin_device_comment},
+    },
     plugin_state::{Index, StateRef},
 };
 
@@ -28,6 +31,24 @@ impl Text<'_> {
                 .unwrap();
             self.insert(line, format!("{body}{}", self.newline));
         }
+    }
+
+    fn device_comment(&mut self, line: usize, instance: &str, comment: Option<String>) {
+        let mut start = line;
+        while start > 1 && is_plugin_device_comment(self.lines[start - 1], instance) {
+            start -= 1;
+        }
+        let row = self.lines[line];
+        let replacement = match comment {
+            Some(comment) => {
+                let indent = &row[..row.len() - row.trim_start().len()];
+                let newline = if row.ends_with("\r\n") { "\r\n" } else { "\n" };
+                format!("{indent}{comment}{newline}")
+            }
+            None if start == line => return,
+            None => String::new(),
+        };
+        self.patches.push((start..line, replacement));
     }
 
     fn inserts(&self, track: &Track) -> Vec<usize> {
@@ -62,6 +83,7 @@ pub(crate) fn candidate(
     states: &Index,
     e: &PluginDeviceEdit,
     preset: Option<&StateRef>,
+    comment_for: impl Fn(&PluginDevice) -> Option<String>,
 ) -> Result<(String, String), String> {
     let action = &e.action;
     let create = matches!(action, Add | Replace | Copy);
@@ -121,6 +143,13 @@ pub(crate) fn candidate(
         }
     };
     let id = &device.instance_id;
+    if *action == Annotate {
+        let comment = comment_for(&device).ok_or(
+            "No unambiguous display metadata matches the device format, class ID and pinned fingerprint.",
+        )?;
+        text.device_comment(declaration.unwrap(), instance, Some(comment));
+        return Ok((text.finish(None).source, id.clone()));
+    }
     match action {
         Copy => text.instrument_keys(instance, Some(id)),
         Delete | Replace => text.instrument_keys(instance, None),
@@ -148,6 +177,7 @@ pub(crate) fn candidate(
     if *action == Delete {
         let (track, pos, _, _) = original.unwrap();
         text.replace(text.inserts(track)[pos], "");
+        text.device_comment(declaration.unwrap(), instance, None);
         text.declaration(declaration, String::new());
         text.declaration(state_line, String::new());
         return Ok((text.finish(None).source, id.clone()));
@@ -218,6 +248,13 @@ pub(crate) fn candidate(
         track.id,
         device.format.key()
     );
+    if *action == Replace {
+        text.device_comment(declaration.unwrap(), instance, comment_for(&device));
+    } else if matches!(action, Add | Place | Copy)
+        && let Some(comment) = comment_for(&device)
+    {
+        text.declaration(None, comment);
+    }
     text.declaration(if *action == Copy { None } else { declaration }, row);
     if *action == Replace {
         text.declaration(

@@ -470,7 +470,7 @@ pub enum Command {
         action: PluginEditorAction,
     },
     #[schemars(
-        description = "Edit one offline VST3, VST2 or CLAP device in a single undo step. Add a class on a track, place an unplaced state, move, copy, replace, delete, bypass or recall a preset. No loading or GUI approval. Use a separate transaction for this operation."
+        description = "Edit one offline VST3, VST2 or CLAP device in a single undo step. Add, place, move, copy, replace, delete, bypass, recall a preset or annotate. New placements and replacements include a display comment when the catalog matches the pinned class. Use annotate to add or refresh that comment on an existing instance. No loading or GUI approval. Use a separate transaction for this operation."
     )]
     EditPluginDevice(PluginDeviceEdit),
     #[schemars(
@@ -1087,12 +1087,16 @@ pub enum PluginDeviceAction {
     Copy,
     Bypass,
     Preset,
+    Annotate,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PluginDeviceEdit {
     pub revision: u64,
+    #[schemars(
+        description = "Use annotate with only instance to refresh display metadata. Requires an exact format, class ID and module fingerprint match in the current catalog."
+    )]
     pub action: PluginDeviceAction,
     #[schemars(description = "Existing instance ID. Omit for add.")]
     pub instance: Option<String>,

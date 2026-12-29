@@ -35,7 +35,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 use velto_protocol::plugins::{
-    PluginCatalog, PluginClass, PluginFormat, PluginModule, PluginSource,
+    PluginCatalog, PluginClass, PluginDevice, PluginFormat, PluginModule, PluginSource,
 };
 
 const PROCESSOR: &str = "Audio Module Class";
@@ -144,6 +144,13 @@ pub(crate) struct Manager {
 }
 
 impl Manager {
+    pub(crate) fn device_comment(&self, device: &PluginDevice) -> Option<String> {
+        if self.job.is_some() {
+            return None;
+        }
+        self.catalog.device_comment(device)
+    }
+
     /// A catalog match verifies identity only. It never grants permission to bind.
     pub(crate) fn matches_processor(&self, id: &str, fingerprint: &str, cid: &str) -> bool {
         self.job.is_none()

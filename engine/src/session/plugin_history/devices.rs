@@ -182,6 +182,7 @@ impl Session {
             &self.plugins.index,
             &e,
             preset.as_ref(),
+            |device| self.discovery.device_comment(device),
         )
         .map_err(invalid)?;
         let changed = self.doc.source != source;

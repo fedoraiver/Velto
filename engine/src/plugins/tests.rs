@@ -1,3 +1,4 @@
+mod comments;
 use super::*;
 use Requester::{Client, Desktop};
 use std::{

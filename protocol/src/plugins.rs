@@ -1,4 +1,6 @@
 //! Local discovery results never carry native execution permissions.
+mod comments;
+pub use comments::{is_plugin_device_comment, plugin_device_names};
 use serde::{Deserialize, Serialize};
 
 /// Independent budgets for loading a host and opening a native editor.
