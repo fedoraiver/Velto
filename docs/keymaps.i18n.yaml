@@ -1,18 +1,18 @@
-/keyboard-preset-api:
-  en: a0e1fdeb7fa313d7
-  zh: 8d97f10772c62458
-/keyboard-preset-api/choose-and-edit-a-desktop-preset:
-  en: b56144339bd05d29
-  zh: afd14c689747aa8d
-/keyboard-preset-api/preview-and-import:
-  en: e8fc1b60afcb2f84
-  zh: 3aa5261ffab59669
-/keyboard-preset-api/read-compare-and-share:
-  en: 69dc2e68346172dd
-  zh: 8e10dc7e2fe726c0
-/keyboard-preset-api/write-local-preferences:
-  en: e524a149548cdc15
-  zh: 4ad4133e4957c605
-/keyboard-preset-api/file-format-and-inheritance:
-  en: 6f5a8bd171b86e05
-  zh: 5bd8034739a9781a
+/keyboard-and-mouse-preset-api:
+  en: 8f9e244ee709f401
+  zh: cdf728cf1f2eba1f
+/keyboard-and-mouse-preset-api/choose-and-edit-a-desktop-preset:
+  en: 70a9ac7cba9e3b0d
+  zh: 4e4f565a53ddae4c
+/keyboard-and-mouse-preset-api/preview-and-import:
+  en: ccb13d764b0c8fcb
+  zh: dc00c8a5e1f8bc8d
+/keyboard-and-mouse-preset-api/read-compare-and-share:
+  en: e1b5ba9cb596f0b2
+  zh: 740c7348426dbf6a
+/keyboard-and-mouse-preset-api/write-local-preferences:
+  en: 956531348cd40331
+  zh: 7fb531a23b79a2a7
+/keyboard-and-mouse-preset-api/file-format-and-inheritance:
+  en: ec5526109f660a16
+  zh: 138b25047bc5e29b
