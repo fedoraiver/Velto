@@ -1,18 +1,31 @@
 //! One socket owns the armed input and one uncommitted take. The input frame
 //! clock reaches the requested beat after count-in and ignores output seeks.
 #[cfg(test)]
+#[path = "audio_recording/package_tests.rs"]
+mod package_tests;
+#[cfg(test)]
 #[path = "audio_recording/tests.rs"]
 mod tests;
 #[path = "audio_recording/writer.rs"]
 mod writer;
 
-use super::{Outcome, Session, Value, conflict, count_in::CountIn, invalid, io_error, json};
-use crate::model::{
-    Project,
-    devices::{AudioRecording, Punch, TakeAction, TakeStatus},
+use super::{
+    Outcome, Session, Value, conflict, count_in::CountIn, invalid, io_error, json,
+    transaction::Publication,
 };
+use crate::{
+    audio::wav::{FreezeOutput, FreezeTarget},
+    media::access,
+    model::{
+        Project,
+        devices::{AudioRecording, Punch, TakeAction, TakeStatus},
+        media::Source,
+    },
+};
+use sha2::{Digest, Sha256};
 use std::{
-    io,
+    fs::File,
+    io::{self, Read, Seek},
     time::{Duration, Instant},
 };
 use tempfile::NamedTempFile;
@@ -23,6 +36,23 @@ trait Writer {
     fn dropped(&self) -> u64;
     fn consume(&mut self, skip: usize, keep: usize) -> io::Result<()>;
     fn finish(self: Box<Self>, frames: u64) -> io::Result<NamedTempFile>;
+}
+
+// The package directory may have become read-only while recording. Copy
+// elsewhere only if moving the finalized file out of the workspace failed.
+fn rescue_take(temp: &mut NamedTempFile) -> io::Result<std::path::PathBuf> {
+    let mut copy = tempfile::Builder::new()
+        .prefix("velto-take-")
+        .suffix(".wav")
+        .tempfile()?;
+    let file = temp.as_file_mut();
+    let size = file.metadata()?.len();
+    file.rewind()?;
+    if io::copy(&mut file.take(size + 1), &mut copy)? != size {
+        return Err(io::Error::other("Recording changed during recovery."));
+    }
+    copy.as_file().sync_all()?;
+    copy.keep().map(|(_, path)| path).map_err(|e| e.error)
 }
 
 pub(super) struct Take {
@@ -142,11 +172,6 @@ impl Session {
             take_id,
         } = request;
         let start = action == Start;
-        if start && self.workspace.is_some() {
-            return Err(invalid(
-                "Collect a direct copy into a folder before recording new media.",
-            ));
-        }
         if start != project_id.is_some()
             || start != input.is_some()
             || start != track.is_some()
@@ -205,6 +230,10 @@ impl Session {
 
         if self.take.is_some() {
             return Err(("busy", "Save or cancel the active audio take first.".into()));
+        }
+        #[cfg(not(test))]
+        if self.workspace.is_none() {
+            return Err(invalid("Open a project package before recording."));
         }
         let revision = revision.unwrap();
         self.check(revision)?;
@@ -287,13 +316,7 @@ impl Session {
         Ok(json!(status))
     }
 
-    fn save_take(&mut self, take: Take) -> Outcome<Value> {
-        let s = take.status;
-        if s.frames == 0 {
-            return Err(invalid(
-                "No frames inside the recording range. Take discarded.",
-            ));
-        }
+    fn take_edits(&self, s: &TakeStatus, path: &str) -> Outcome<Vec<Value>> {
         self.check(s.revision)?;
         self.verify_source()?;
         let project = self.project()?;
@@ -301,33 +324,160 @@ impl Session {
         // Absolute frame rounding can put the last frame slightly beyond
         // punch-out. Preserve its source and trim only the placement.
         let length = duration.min(project.seconds_at(s.end) - project.seconds_at(s.start));
-        let path = format!("{}.wav", s.take_id);
-        let edits = vec![
+        Ok(vec![
             json!({"op":"edit_media","action":"add","id":s.take_id,"path":path,
                 "frames":s.frames,"sample_rate":s.sample_rate}),
             json!({"op":"edit_clip","action":"add","track":s.track,"start":s.start,
                 "media_id":s.take_id,"duration_seconds":length}),
-        ];
-        self.transaction(s.revision, edits.clone(), true)?;
-        let temp = take.writer.finish(s.frames).map_err(io_error)?;
-        let destination = self.path.with_file_name(&path);
-        temp.persist_noclobber(&destination)
-            .map_err(|e| io_error(e.error))?;
-        // Never delete a published file. A racing edit or failed project
-        // replacement leaves a recoverable source, with no partial edit.
-        let mut result = self
-            .transaction_with_publication(
+        ])
+    }
+
+    fn embed_take(&mut self, s: &TakeStatus, path: &str, file: &mut File) -> Outcome<Value> {
+        let edits = self.take_edits(s, path)?;
+        let size = file.metadata().map_err(io_error)?.len();
+        self.workspace
+            .as_ref()
+            .ok_or_else(conflict)?
+            .check_freeze(path, size)
+            .map_err(|reason| ("conflict", reason))?;
+        self.transaction_with_publication(
+            s.revision,
+            edits.clone(),
+            true,
+            Some(Publication::Embedded {
+                media_id: &s.take_id,
+                recording: true,
+                output: None,
+            }),
+        )?;
+
+        // Read the finalized handle, never a path supplied by a client. The
+        // package check bounds the allocation, even for a very long take.
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(size as usize)
+            .map_err(|e| io_error(io::Error::other(e)))?;
+        file.rewind().map_err(io_error)?;
+        file.by_ref()
+            .take(size)
+            .read_to_end(&mut bytes)
+            .map_err(io_error)?;
+        if bytes.len() as u64 != size || file.metadata().map_err(io_error)?.len() != size {
+            return Err(conflict());
+        }
+        let source = Source {
+            id: s.take_id.clone(),
+            path: path.into(),
+            duration_seconds: Some(s.frames as f64 / f64::from(s.sample_rate)),
+            frames: Some(s.frames),
+            sample_rate: Some(s.sample_rate),
+            line: 0,
+        };
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        let loaded = self
+            .media
+            .decode_embedded(source.clone(), &bytes, hash)
+            .map_err(invalid)?;
+        if !loaded.matches(&source) {
+            return Err(invalid("The prepared recording does not match the take."));
+        }
+        let output = FreezeOutput {
+            target: FreezeTarget::Package(bytes),
+            loaded,
+        };
+        self.transaction_with_publication(
+            s.revision,
+            edits,
+            false,
+            Some(Publication::Embedded {
+                media_id: &s.take_id,
+                recording: true,
+                output: Some(&output),
+            }),
+        )
+    }
+
+    fn save_package_take(
+        &mut self,
+        s: &TakeStatus,
+        path: &str,
+        temp: NamedTempFile,
+    ) -> Outcome<Value> {
+        // The workspace must contain only package members during publication.
+        // Move the sole completed copy out before even checking the preview.
+        let name = format!("{}-{:032x}.wav", s.take_id, rand::random::<u128>());
+        let recovery = self.output_base().with_file_name(&name);
+        let mut file = temp.persist_noclobber(&recovery).map_err(|mut e| {
+            let fallback = rescue_take(&mut e.file).unwrap_or_else(|_| {
+                // If neither destination is writable, preserve the only copy.
+                // Workspace cleanup refuses to discard extra files.
+                e.file.disable_cleanup(true);
+                e.file.path().to_owned()
+            });
+            (
+                "io",
+                format!(
+                    "{} Recover the recording from '{}'.",
+                    e.error,
+                    fallback.display()
+                ),
+            )
+        })?;
+        let result = access::check_published(&file, &recovery)
+            .map_err(io_error)
+            .and_then(|()| self.embed_take(s, path, &mut file))
+            .map_err(|(code, message)| {
+                (
+                    code,
+                    format!("{message} Recover '{name}' next to the project package."),
+                )
+            })?;
+        // A committed package stays successful even if the recovery file was
+        // replaced or could not be removed. Never unlink a replacement.
+        if let Err(error) =
+            access::check_published(&file, &recovery).and_then(|()| std::fs::remove_file(&recovery))
+        {
+            self.state.devices.recording_error = Some(format!(
+                "Recording saved. Could not clean up '{name}' next to the project package. {error}"
+            ));
+        }
+        Ok(result)
+    }
+
+    fn save_take(&mut self, take: Take) -> Outcome<Value> {
+        let s = take.status;
+        if s.frames == 0 {
+            return Err(invalid(
+                "No frames inside the recording range. Take discarded.",
+            ));
+        }
+        let mut path = format!("{}.wav", s.take_id);
+        let mut result = if self.workspace.is_some() {
+            path = format!("Media/{path}");
+            let temp = take.writer.finish(s.frames).map_err(io_error)?;
+            self.save_package_take(&s, &path, temp)?
+        } else {
+            let edits = self.take_edits(&s, &path)?;
+            self.transaction(s.revision, edits.clone(), true)?;
+            let temp = take.writer.finish(s.frames).map_err(io_error)?;
+            let destination = self.path.with_file_name(&path);
+            temp.persist_noclobber(&destination)
+                .map_err(|e| io_error(e.error))?;
+            // Never delete a published file. A racing edit or failed project
+            // replacement leaves a recoverable source, with no partial edit.
+            self.transaction_with_publication(
                 s.revision,
                 edits,
                 false,
-                Some(super::transaction::Publication::Recording(&s.take_id)),
+                Some(Publication::Recording(&s.take_id)),
             )
             .map_err(|(code, message)| {
                 (
                     code,
                     format!("{message} Recover {path} from the project directory."),
                 )
-            })?;
+            })?
+        };
         result["media_id"] = json!(s.take_id);
         result["resource_id"] = json!(format!("media:{}", s.take_id));
         result["sample_rate"] = json!(s.sample_rate);

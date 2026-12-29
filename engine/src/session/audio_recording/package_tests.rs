@@ -1,0 +1,253 @@
+//! Exercise the control path with counters, marker bytes and metadata only.
+use super::*;
+use crate::{
+    audio::media::Loaded, model::devices::StreamInfo, package, package_workspace::Workspace,
+};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+const MARKER: &[u8] = b"mock take";
+const SOURCE: &str = r#"velto 1 id test_take
+title "Take"
+tempo 120
+meter 4/4
+bars 4
+track keys "Keys"
+  gain -9 // keep
+end
+finish
+"#;
+
+struct Marker(NamedTempFile);
+
+impl Writer for Marker {
+    fn pending(&self) -> usize {
+        480
+    }
+    fn dropped(&self) -> u64 {
+        0
+    }
+    fn consume(&mut self, skip: usize, keep: usize) -> io::Result<()> {
+        assert_eq!((skip, keep), (0, 480));
+        Ok(())
+    }
+    fn finish(mut self: Box<Self>, frames: u64) -> io::Result<NamedTempFile> {
+        assert_eq!(frames, 480);
+        self.0.write_all(MARKER)?;
+        Ok(self.0)
+    }
+}
+
+fn fixture(mode: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("source");
+    fs::create_dir_all(root.join("Media")).unwrap();
+    fs::write(root.join("project.velto"), SOURCE).unwrap();
+    if mode == "symlink" {
+        fs::write(root.join(package::LINKS), br#"{"version":1,"files":[]}"#).unwrap();
+    }
+    let path = dir.path().canonicalize().unwrap().join("test.veltopack");
+    package::write(&root, &mut File::create_new(&path).unwrap(), mode).unwrap();
+    (dir, path)
+}
+
+fn open(path: &Path) -> Session {
+    let lease = crate::project_lock::ProjectLock::acquire(path).unwrap();
+    let workspace = Workspace::open(path).unwrap();
+    let mut s = Session::open(
+        workspace.project().to_owned(),
+        path.with_extension("prefs.json"),
+    );
+    s.media.mock_decode = Some(|source, bytes, hash| {
+        assert_eq!(bytes, MARKER);
+        assert_eq!(hash, format!("{:x}", Sha256::digest(MARKER)));
+        assert_eq!(source.path, format!("Media/{}.wav", source.id));
+        assert_eq!(
+            (source.frames, source.sample_rate),
+            (Some(480), Some(48000))
+        );
+        Ok(Loaded::metadata(source, true))
+    });
+    s.attach_project(path.to_owned(), lease, Some(workspace), None, 0);
+    assert!(s.doc.error.is_none() && s.package_error.is_none());
+    s
+}
+
+fn begin(s: &mut Session) -> String {
+    s.allow_audio_input(true);
+    s.allow_audio_recording(true);
+    s.input_owner = Some(17);
+    s.connection = Some(17);
+    let devices = &mut s.state.devices;
+    devices.settings.input = Some("input".into());
+    devices.armed_track = Some("keys".into());
+    devices.input = Some(StreamInfo {
+        id: "input".into(),
+        name: "Metadata".into(),
+        sample_rate: 48000,
+        sample_format: String::new(),
+        channels: 1,
+        route: vec![1],
+        requested_frames: None,
+        callback_frames: None,
+        xruns: 0,
+    });
+    let request = json!({"action":"start","revision":s.doc.revision,
+        "project_id":s.project().unwrap().id,"beat":1,"track":"keys","input":"input"});
+    let status = s
+        .take_command(serde_json::from_value(request).unwrap(), |s, _, _| {
+            Ok(Box::new(Marker(NamedTempFile::new_in(
+                s.path.parent().unwrap(),
+            )?)))
+        })
+        .unwrap();
+    s.poll_take();
+    status["take_id"].as_str().unwrap().to_owned()
+}
+
+fn stop(s: &mut Session, id: &str) -> Outcome<Value> {
+    let request = json!({"action":"stop","revision":s.doc.revision,"take_id":id});
+    s.take_command(
+        serde_json::from_value(request).unwrap(),
+        |_, _, _| unreachable!(),
+    )
+}
+
+fn recoveries(path: &Path) -> Vec<PathBuf> {
+    fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .map(|item| item.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "wav"))
+        .collect()
+}
+
+#[test]
+fn package_take_saves_prepares_and_retains_recording_version_across_reopen() {
+    for mode in ["copy", "symlink"] {
+        let (_dir, path) = fixture(mode);
+        let mut s = open(&path);
+        let revision = s.doc.revision;
+        let id = begin(&mut s);
+        let reply = stop(&mut s, &id).unwrap();
+        let member = format!("Media/{id}.wav");
+        assert_eq!(reply["path"], member);
+        assert_eq!(reply["media_id"], id);
+        assert_eq!(reply["resource_id"], format!("media:{id}"));
+        assert!(reply["resource_version"].is_string());
+        assert_eq!(reply["frames"], 480);
+        assert_eq!(reply["sample_rate"], 48000);
+        assert_eq!(reply["count"], 2);
+        assert_eq!(s.doc.revision, revision + 1);
+        assert_eq!(s.undo.len(), 1);
+        assert!(s.doc.source.contains("// keep"));
+        assert!(s.media.prepared(&id));
+        assert!(s.state.devices.recording_error.is_none());
+        assert!(!s.package_dirty && !s.workspace.as_ref().unwrap().dirty());
+        assert!(recoveries(&path).is_empty());
+        let saved = s.doc.source.clone();
+        drop(s);
+
+        let mut s = open(&path);
+        assert_eq!(s.doc.source, saved);
+        assert!(s.media.prepared(&id));
+        assert_eq!(s.read_project_media(&member, None).unwrap().0, MARKER);
+        let rows = s
+            .list_resources(Some(json!({"id":reply["resource_id"]})), None, None)
+            .unwrap();
+        let row = &rows["resources"][0];
+        assert_eq!(row["recording"], true);
+        assert_eq!(row["recording_version"], reply["resource_version"]);
+        assert_eq!(row["version"], reply["resource_version"]);
+        assert_eq!(row["users"], 1);
+        let clip = &s.project().unwrap().tracks[0].clips[0];
+        assert_eq!(clip.start, 1.);
+        assert_eq!(clip.media.as_ref().unwrap().source, id);
+        assert!(s.capture.is_none() && s.audio.is_none());
+    }
+}
+
+#[test]
+fn package_take_undo_redo_is_one_edit_and_restores_preparation() {
+    let (_dir, path) = fixture("copy");
+    let mut s = open(&path);
+    let before = s.doc.source.clone();
+    let id = begin(&mut s);
+    stop(&mut s, &id).unwrap();
+    let saved = s.doc.source.clone();
+    s.execute(crate::api::Command::Undo {
+        revision: s.doc.revision,
+    })
+    .unwrap();
+    assert_eq!(s.doc.source, before);
+    assert!(!s.media.prepared(&id));
+    assert!(
+        s.workspace
+            .as_ref()
+            .unwrap()
+            .contains_freeze(&format!("Media/{id}.wav"))
+    );
+    s.execute(crate::api::Command::Redo {
+        revision: s.doc.revision,
+    })
+    .unwrap();
+    assert_eq!(s.doc.source, saved);
+    assert!(s.media.prepared(&id));
+}
+
+#[test]
+fn failed_package_take_preserves_only_the_recovery_copy_outside_the_workspace() {
+    for failure in [
+        "source",
+        "package",
+        "decode",
+        "mismatch",
+        "late",
+        "collision",
+    ] {
+        let (_dir, path) = fixture("copy");
+        let mut s = open(&path);
+        let id = begin(&mut s);
+        let revision = s.doc.revision;
+        let stamp = s.resource_pool().unwrap().manifest_stamp();
+        let member = s.path.with_file_name("Media").join(format!("{id}.wav"));
+        match failure {
+            "source" => fs::write(&s.path, "external edit").unwrap(),
+            "package" => fs::write(&path, b"competing package").unwrap(),
+            "collision" => fs::write(&member, b"occupied").unwrap(),
+            "decode" => s.media.mock_decode = Some(|_, _, _| Err("Mock decode failed.".into())),
+            "mismatch" => {
+                s.media.mock_decode = Some(|mut source, _, _| {
+                    source.id = "other".into();
+                    Ok(Loaded::metadata(source, true))
+                })
+            }
+            // The final inventory check must not adopt unrelated workspace files.
+            "late" => fs::write(s.path.with_file_name("unrelated"), b"keep").unwrap(),
+            _ => unreachable!(),
+        }
+        let package = fs::read(&path).unwrap();
+        let text = fs::read(&s.path).unwrap();
+        let (_, reason) = stop(&mut s, &id).unwrap_err();
+        assert_eq!(s.state.devices.recording_error.as_ref(), Some(&reason));
+        assert!(s.take.is_none() && s.state.devices.recording.is_none());
+        assert_eq!(s.doc.revision, revision);
+        assert!(s.undo.is_empty() && s.redo.is_empty());
+        assert!(!s.media.prepared(&id));
+        assert_eq!(s.resource_pool().unwrap().manifest_stamp(), stamp);
+        assert_eq!(fs::read(&path).unwrap(), package);
+        assert_eq!(fs::read(&s.path).unwrap(), text);
+        if failure == "collision" {
+            assert_eq!(fs::read(member).unwrap(), b"occupied");
+        } else {
+            assert!(!member.exists());
+        }
+        let files = recoveries(&path);
+        assert_eq!(files.len(), 1, "{failure}: {reason}");
+        assert!(reason.contains(files[0].file_name().unwrap().to_str().unwrap()));
+        drop(s);
+        assert_eq!(fs::read(&files[0]).unwrap(), MARKER);
+    }
+}
