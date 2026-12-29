@@ -199,11 +199,18 @@ impl Session {
             // lost access. The participant gate must enforce the stored role.
             return Ok(record.identity());
         }
+        // Only bootstrap a project without a managing owner. A headless
+        // creator retains control even while disconnected.
+        let role = if store.records.iter().any(Record::managing_owner) {
+            "viewer"
+        } else {
+            "owner"
+        };
         let record = Record {
             actor_id: DESKTOP_ID.into(),
             actor: "Desktop".into(),
             digest: None,
-            role: "owner".into(),
+            role: role.into(),
             tracks: Vec::new(),
             capabilities: None,
         };

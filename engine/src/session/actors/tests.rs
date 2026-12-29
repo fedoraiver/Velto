@@ -195,6 +195,50 @@ fn anonymous_viewers_cannot_claim_an_existing_project_before_the_desktop_joins()
 }
 
 #[test]
+fn an_offline_creator_keeps_the_first_desktop_read_only_until_granted() {
+    let (_dir, path, session) = fixture();
+    let creator = session.actor_login("Creator", None, true).unwrap();
+    let rights = ["manage".into(), "edit".into()];
+    session
+        .actor_save(&creator.actor_id, "owner", &[], Some(&rights))
+        .unwrap();
+    drop(session);
+
+    let session = open(&path, "other.json");
+    let desktop = session.actor_desktop().unwrap();
+    assert_eq!(desktop.actor_id, DESKTOP_ID);
+    assert_eq!(desktop.role, "viewer");
+    assert!(desktop.credential.is_none());
+    assert!(desktop.tracks.is_empty());
+    assert!(desktop.capabilities.is_none());
+    assert!(
+        session
+            .actor_save(&creator.actor_id, "revoked", &[], None)
+            .is_err()
+    );
+    drop(session);
+
+    let session = open(&path, "settings.json");
+    assert_eq!(session.actor_desktop().unwrap().role, "viewer");
+    let owner = session
+        .actor_login("Creator", creator.credential.as_deref(), false)
+        .unwrap();
+    assert_eq!(owner.actor_id, creator.actor_id);
+    assert_eq!(owner.role, "owner");
+    session
+        .actor_save(DESKTOP_ID, "editor", &["a".into()], Some(&["edit".into()]))
+        .unwrap();
+    drop(session);
+
+    let session = open(&path, "settings.json");
+    let returning = session.actor_desktop().unwrap();
+    assert_eq!(returning.actor_id, desktop.actor_id);
+    assert_eq!(returning.role, "editor");
+    assert_eq!(returning.tracks, ["a"]);
+    assert_eq!(returning.capabilities, Some(vec!["edit".into()]));
+}
+
+#[test]
 fn bootstrap_is_exclusive_and_only_a_managing_owner_can_replace_the_desktop() {
     let (_dir, path, session) = fixture();
     let owner = session.actor_login("Creator", None, true).unwrap();
@@ -211,6 +255,8 @@ fn bootstrap_is_exclusive_and_only_a_managing_owner_can_replace_the_desktop() {
             .is_err()
     );
     let desktop = session.actor_desktop().unwrap();
+    assert_eq!(desktop.role, "viewer");
+    session.actor_save(DESKTOP_ID, "owner", &[], None).unwrap();
     for (tracks, caps) in [
         (vec!["a".into()], None),
         (vec![], Some(vec![])),
@@ -283,6 +329,35 @@ fn offline_track_scopes_shrink_without_reviving_recreated_tracks() {
     assert_eq!(current.role, "viewer");
     assert!(current.tracks.is_empty());
     assert!(current.capabilities.is_none());
+}
+
+#[test]
+fn reopening_without_a_persisted_project_id_does_not_inherit_grants() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("legacy.velto");
+    fs::write(&path, TEXT.replacen(" id p_test", "", 1)).unwrap();
+    let session = open(&path, "settings.json");
+    let original_id = session.project().unwrap().id.clone();
+    assert!(!session.project().unwrap().id_persisted);
+    session.actor_desktop().unwrap();
+    let guest = session.actor_login("Guest", None, false).unwrap();
+    session
+        .actor_save(&guest.actor_id, "editor", &["a".into()], None)
+        .unwrap();
+    drop(session);
+
+    let reopened = open(&path, "settings.json");
+    assert_ne!(reopened.project().unwrap().id, original_id);
+    assert!(reopened.actor_lookup(&guest.actor_id).is_err());
+    assert!(
+        reopened
+            .actor_login("Guest", guest.credential.as_deref(), false)
+            .is_err()
+    );
+    assert_eq!(
+        reopened.actor_login("Guest", None, false).unwrap().role,
+        "viewer"
+    );
 }
 
 #[test]
