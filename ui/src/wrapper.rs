@@ -15,6 +15,28 @@ use std::{
 };
 use velto_protocol::{editor_surface::EditorSurface, plugins::PluginDevice};
 
+// The frame gives each instance its own child Ui. Size its controls in points
+// without changing the viewport zoom, sibling panels or native client pixels.
+fn parameter_zoom(ui: &mut Ui, scale: f32) {
+    if scale == 1.0 {
+        return;
+    }
+    let style = ui.style_mut();
+    for font in style.text_styles.values_mut() {
+        font.size *= scale;
+    }
+    if let Some(font) = &mut style.override_font_id {
+        font.size *= scale;
+    }
+    let spacing = &mut style.spacing;
+    spacing.interact_size *= scale;
+    spacing.button_padding *= scale;
+    spacing.item_spacing *= scale;
+    spacing.slider_width *= scale;
+    spacing.icon_width *= scale;
+    spacing.icon_width_inner *= scale;
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Mode {
     Native,
@@ -704,6 +726,9 @@ impl Studio {
                     .on_hover_text(message);
                 } else if row["editor_supported"] == false {
                     ui.weak(t("No native editor. Use the parameter controls."));
+                }
+                if view.mode == Mode::Parameters {
+                    parameter_zoom(ui, scale);
                 }
                 match view.controls.show(
                     ui,

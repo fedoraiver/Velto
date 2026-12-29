@@ -271,3 +271,30 @@ fn reactivation_selects_the_original_docked_tab() {
         assert_eq!(selected, expected);
     }
 }
+
+#[test]
+fn parameter_zoom_is_local_to_one_wrapper_and_uses_the_base_style_each_pass() {
+    let ctx = Context::default();
+    for scale in [0.5, 1., 1.5, 2., 1.] {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let base = ui.style().clone();
+            let dpi = ui.ctx().pixels_per_point();
+            let text = egui::TextStyle::Body;
+            ui.scope(|ui| {
+                parameter_zoom(ui, scale);
+                assert_eq!(
+                    ui.style().text_styles[&text].size,
+                    base.text_styles[&text].size * scale
+                );
+                assert_eq!(
+                    ui.spacing().interact_size,
+                    base.spacing.interact_size * scale
+                );
+                assert_eq!(ui.ctx().pixels_per_point(), dpi);
+            });
+            assert_eq!(ui.style().text_styles[&text], base.text_styles[&text]);
+            assert_eq!(ui.spacing().interact_size, base.spacing.interact_size);
+        });
+        output.textures_delta.clear();
+    }
+}
