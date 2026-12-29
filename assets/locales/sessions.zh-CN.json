@@ -52,6 +52,7 @@
   "Scope": "权限范围",
   "Entire project": "整个工程",
   "Selected tracks": "指定轨道",
+  "Contributors require at least one selected track.": "必须为贡献者指定至少一条轨道。",
   "Select at least one track.": "请至少选择一条轨道。",
   "A selected track is missing. Refresh participants before applying access.": "所选轨道已不存在，请先刷新参与者列表再应用权限。",
   "Project-wide changes, global undo and access management require the entire project.": "全工程修改、全局撤销和权限管理均需整个工程的权限范围。",

@@ -104,7 +104,7 @@ impl Draft {
     pub fn new(access: &Access) -> Self {
         Self {
             access: access.clone(),
-            scoped: !access.tracks.is_empty(),
+            scoped: access.role == Role::Contributor || !access.tracks.is_empty(),
             // The roster reports effective capabilities. Preserve them explicitly on scope edits.
             use_defaults: false,
         }
@@ -116,13 +116,16 @@ impl Draft {
 
     fn set_role(&mut self, role: Role) {
         self.access.role = role;
+        if role == Role::Contributor {
+            self.scoped = true;
+        }
         self.access.capabilities = role.defaults();
         self.use_defaults = true;
     }
 
     fn request(&self, available: &[Track]) -> Option<Value> {
         let access = &self.access;
-        if access.actor_id.is_empty() {
+        if access.actor_id.is_empty() || (access.role == Role::Contributor && !self.scoped) {
             return None;
         }
         let tracks: &[String] = if self.scoped && access.role != Role::Revoked {
@@ -205,7 +208,9 @@ impl Draft {
         }
         ui.horizontal_wrapped(|ui| {
             ui.strong(t("Scope"));
-            ui.selectable_value(&mut self.scoped, false, t("Entire project"));
+            ui.add_enabled_ui(self.access.role != Role::Contributor, |ui| {
+                ui.selectable_value(&mut self.scoped, false, t("Entire project"));
+            });
             ui.selectable_value(&mut self.scoped, true, t("Selected tracks"));
         });
         let available = doc
@@ -214,7 +219,11 @@ impl Draft {
             .filter(|_| doc.error.is_none())
             .map_or(&[][..], |project| project.tracks.as_slice());
         if self.scoped {
-            ui.weak(t("Project-wide changes, global undo and access management require the entire project."));
+            ui.weak(t(if self.access.role == Role::Contributor {
+                "Contributors require at least one selected track."
+            } else {
+                "Project-wide changes, global undo and access management require the entire project."
+            }));
             for track in available {
                 let mut selected = self.access.tracks.contains(&track.id);
                 if ui
@@ -238,7 +247,7 @@ impl Draft {
                     ui.visuals().warn_fg_color,
                     t("A selected track is missing. Refresh participants before applying access."),
                 );
-            } else if self.access.tracks.is_empty() {
+            } else if self.access.tracks.is_empty() && self.access.role != Role::Contributor {
                 ui.weak(t("Select at least one track."));
             }
         }

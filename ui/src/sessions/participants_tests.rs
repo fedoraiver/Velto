@@ -93,7 +93,7 @@ fn clearing_the_last_capability_is_an_explicit_override() {
 #[test]
 fn role_defaults_and_empty_or_missing_track_scopes_stay_distinct() {
     let mut test = Page::connected(listing());
-    for label in ["Edit access", "Contributor", "Selected tracks"] {
+    for label in ["Edit access", "Contributor", "Entire project"] {
         assert_eq!(test.click(label), None);
     }
     assert_eq!(test.click("Apply access"), None);
