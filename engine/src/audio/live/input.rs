@@ -152,6 +152,7 @@ impl Input {
         // Only this producer reduces vacant_len. Every hold reserves its stop.
         if let Some(events) = &mut self.events {
             assert_eq!(events.push_slice(batch), batch.len());
+            self.published = self.published.wrapping_add(batch.len() as u64);
         }
     }
 
@@ -245,6 +246,7 @@ impl Input {
                         route: None,
                         note,
                         age: 0,
+                        fresh: true,
                         pitch_age: 0.,
                         channel: input.channel.unwrap(),
                         controls: state.controls,
@@ -270,7 +272,10 @@ impl Input {
         for i in (0..self.held.len()).rev() {
             let h = &self.held[i];
             if h.deferred && !self.state(h).sustain {
-                batch.push(Event::Stop(self.held.remove(i).slots));
+                batch.push(Event::Stop {
+                    slots: self.held.remove(i).slots,
+                    cancel: false,
+                });
             }
         }
     }
@@ -324,7 +329,10 @@ impl Input {
             false
         });
         if slots != 0 {
-            self.publish(&[Event::Stop(slots)]);
+            self.publish(&[Event::Stop {
+                slots,
+                cancel: true,
+            }]);
         }
         released
     }
@@ -351,6 +359,34 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_tap_preserves_the_attack_only_for_a_normal_release() {
+        let note: MidiInput = serde_json::from_value(serde_json::json!({
+            "action":"note_on","source":"keys","window":"main","trigger_id":"tap",
+            "target":"bass","channel":1,"note":41,"velocity":92
+        }))
+        .unwrap();
+        for cancel in [false, true] {
+            let (_, monitor) = triple_buffer::TripleBuffer::default().split();
+            let (mut input, mut voices) = super::super::queue(48000., monitor);
+            input
+                .press(1, &note, &[("bass".into(), Sound::Sine)])
+                .unwrap();
+            if cancel {
+                assert_eq!(input.release(|_| true), 1);
+            } else {
+                assert_eq!(input.lift(1, &note), 1);
+            }
+            assert_eq!(input.published, 2);
+            assert_eq!(voices.received, 0);
+            voices.begin_block(&Default::default(), false, 48000.);
+            assert_eq!(voices.received, input.published);
+            let voice = voices.slots[0].unwrap();
+            assert_eq!(voice.fresh, !cancel);
+            assert_eq!(voice.note.end, 576);
+        }
+    }
 
     #[test]
     fn pending_controllers_restore_the_matching_owner_without_a_device() {

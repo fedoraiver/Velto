@@ -32,6 +32,7 @@ struct Voice {
     route: Option<usize>,
     note: Note,
     age: u64,
+    fresh: bool,
     pitch_age: f64,
     channel: u8,
     controls: Overrides,
@@ -40,13 +41,14 @@ struct Voice {
 #[derive(Clone, Copy)]
 enum Event {
     Start(usize, Voice),
-    Stop(u64),
+    Stop { slots: u64, cancel: bool },
     Adjust { slots: u64, controls: Overrides },
 }
 
 #[derive(Default)]
 pub(crate) struct Input {
     held: Vec<Held>,
+    pub(super) published: u64,
     reserved: usize,
     events: Option<HeapProd<Event>>,
     rate: f64,
@@ -54,6 +56,7 @@ pub(crate) struct Input {
 
 pub(super) struct Voices {
     monitor: triple_buffer::Output<Option<super::capture::Monitor>>,
+    pub(super) received: u64,
     slots: [Option<Voice>; POLYPHONY],
     events: HeapCons<Event>,
 }
@@ -66,12 +69,14 @@ pub(super) fn queue(
     (
         Input {
             held: vec![],
+            published: 0,
             reserved: 0,
             events: Some(events),
             rate,
         },
         Voices {
             monitor,
+            received: 0,
             slots: [None; POLYPHONY],
             events: receiver,
         },
@@ -99,12 +104,16 @@ impl Voices {
             let Some(event) = self.events.try_pop() else {
                 break;
             };
+            self.received = self.received.wrapping_add(1);
             match event {
                 Event::Start(slot, mut voice) => {
                     voice.route = graph.routes.get(&voice.track).copied();
                     self.slots[slot] = Some(voice);
                 }
-                Event::Stop(slots) => self.for_slots(slots, |voice| {
+                Event::Stop { slots, cancel } => self.for_slots(slots, |voice| {
+                    // A normal key-up can arrive in the same batch as its
+                    // press. Panic and disconnect must cancel pending attacks.
+                    voice.fresh &= !cancel;
                     voice.note.end = voice.age + (0.012 * rate).round().max(1.) as u64;
                 }),
                 Event::Adjust { slots, controls } => self.for_slots(slots, |voice| {
@@ -133,12 +142,7 @@ impl Voices {
             let count = (voice.note.end - voice.age).min(frames as u64) as usize;
             if let Some(target) = voice.route.and_then(|i| channels[i].note_target) {
                 let channel = &mut channels[target.slot];
-                if !channel.live_note(
-                    id,
-                    target.channel(voice.channel),
-                    voice.note,
-                    voice.age == 0,
-                ) {
+                if !channel.live_note(id, target.channel(voice.channel), voice.note, voice.fresh) {
                     let (input, controls) = channel.live_input(frames, voice.channel);
                     for (i, frame) in input[..count].iter_mut().enumerate() {
                         let age = voice.age + i as u64;
@@ -157,6 +161,7 @@ impl Voices {
                 voice.pitch_age +=
                     count as f64 * Expression::default().overlay(voice.controls).pitch_ratio();
             }
+            voice.fresh = false;
             voice.age += count as u64;
             if voice.age == voice.note.end {
                 *slot = None;

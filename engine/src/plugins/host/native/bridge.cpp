@@ -150,7 +150,8 @@ struct Device {
     IPtr<IComponent> component;
     IPtr<IEditController> controller;
     IPtr<IAudioProcessor> processor;
-    EventList events{256};
+    // A new plan can release every previous voice before its first full packet.
+    EventList events{256 + 128};
     Note held[128]{};
     bool instrument{}, midi{}, active{}, processing{}, attached{};
     uint32_t rate{}, latency{}, tail{}, stage{};

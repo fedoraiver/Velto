@@ -4,13 +4,15 @@ use egui::{Button, Ui};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-#[derive(Clone, Copy)]
+mod signal;
+
 struct Group {
     generation: u64,
     failure: Option<&'static str>,
     restartable: bool,
     capture: bool,
     buses: Option<(usize, usize)>,
+    signal: Option<signal::Details>,
 }
 
 #[derive(Default)]
@@ -41,6 +43,7 @@ impl Hosts {
                             restartable: false,
                             capture: false,
                             buses: None,
+                            signal: None,
                         },
                     );
                 }
@@ -90,6 +93,7 @@ impl Hosts {
                                 failure,
                                 restartable: host["restartable"] == true,
                                 capture: row["can_save_state"] == true,
+                                signal: signal::Details::read(host, row),
                                 buses: row["audio_inputs"]
                                     .as_u64()
                                     .zip(row["audio_outputs"].as_u64())
@@ -150,6 +154,7 @@ impl Hosts {
             restartable,
             capture,
             buses,
+            ref signal,
         }) = self.groups.get(instance)
         {
             // A restart between pointer down and release must invalidate the click.
@@ -177,6 +182,13 @@ impl Hosts {
                         }
                         if let Some((inputs, outputs)) = buses {
                             ui.weak(format!("{}  {inputs} / {outputs}", t("Stereo inputs / outputs")));
+                        }
+                        if let Some(details) = signal {
+                            ui.collapsing(t("Instrument signal"), |ui| {
+                                for line in details.lines(zh) {
+                                    ui.small(line);
+                                }
+                            }).header_response.on_hover_text(t("Check the note source, output route and host counters."));
                         }
                     }
                     ui.small_button(t("Stop group"))

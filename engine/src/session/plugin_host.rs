@@ -3,6 +3,9 @@
 use super::{Outcome, Session, Value, invalid};
 use crate::{api::PluginHostAction, plugin_state::resources::Store, plugins::host::SaveMode};
 
+#[path = "plugin_host/signal.rs"]
+mod signal;
+
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 #[path = "plugin_host/state_tests.rs"]
 mod state_tests;
@@ -10,6 +13,9 @@ mod state_tests;
 impl Session {
     pub(super) fn host_status(&self) -> Value {
         let mut status = self.hosts.list(self.doc.revision);
+        if let Some(project) = &self.doc.project {
+            signal::annotate(&mut status, project, &self.state);
+        }
         let inactive:Vec<_>=self.doc.project.iter().flat_map(|p|p.plugin_devices())
             .filter(|(_,_,_,d)|!d.bypassed && !self.hosts.running(&d.instance_id))
             .map(|(track,_,_,d)|serde_json::json!({"instance":d.instance_id,"track":track.id,"format":d.format,

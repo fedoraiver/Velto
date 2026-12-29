@@ -21,6 +21,13 @@ pub(crate) const NOTES: usize = 256;
 pub(crate) const POINTS: usize = 256;
 pub(crate) const STAGES: usize = 16;
 pub(super) const LEAD: usize = 1024;
+
+#[derive(Default)]
+pub(crate) struct NoteOns {
+    pub(crate) arrangement: u64,
+    pub(crate) live: u64,
+}
+
 // Leave room for a full lead of densely automated fragments, plus
 // transport boundaries and an in-flight submission before the next read.
 const SLOTS: usize = 256;
@@ -212,6 +219,10 @@ pub(super) struct Mapping {
     _section: std::os::windows::io::OwnedHandle,
     pub(super) active: AtomicBool,
     pub(super) misses: AtomicU64,
+    // Local generation totals. These counters are outside the worker ABI.
+    pub(super) late_output_frames: AtomicU64,
+    pub(super) queued_arrangement_note_ons: AtomicU64,
+    pub(super) queued_live_note_ons: AtomicU64,
     serial: AtomicU64,
 }
 
@@ -273,6 +284,9 @@ impl Mapping {
             _section: section,
             active: AtomicBool::new(true),
             misses: AtomicU64::new(0),
+            late_output_frames: AtomicU64::new(0),
+            queued_arrangement_note_ons: AtomicU64::new(0),
+            queued_live_note_ons: AtomicU64::new(0),
             serial: AtomicU64::new(1),
         }))
     }
@@ -375,7 +389,13 @@ impl Endpoint {
 
     /// The caller has already supplied aligned dry frames or silence. Read
     /// only the due range, even when request and response fragments differ.
-    pub(crate) fn exchange(&mut self, out: &mut [[f32; 2]], aux: &mut [Bus], offset: usize) {
+    pub(crate) fn exchange(
+        &mut self,
+        out: &mut [[f32; 2]],
+        aux: &mut [Bus],
+        offset: usize,
+        ons: NoteOns,
+    ) {
         if !self.map.healthy() {
             return;
         }
@@ -401,6 +421,14 @@ impl Endpoint {
             self.map.misses.fetch_add(1, Relaxed);
             self.fail();
             return;
+        }
+        if ons.arrangement != 0 {
+            self.map
+                .queued_arrangement_note_ons
+                .fetch_add(ons.arrangement, Relaxed);
+        }
+        if ons.live != 0 {
+            self.map.queued_live_note_ons.fetch_add(ons.live, Relaxed);
         }
         if let Some(cancelled) = &self.offline {
             // Only a private export worker can construct this endpoint.
@@ -478,6 +506,9 @@ impl Endpoint {
         }
         if cursor < stop {
             self.map.misses.fetch_add(1, Relaxed);
+            self.map
+                .late_output_frames
+                .fetch_add((stop - cursor) as u64, Relaxed);
             self.late += (stop - cursor) as usize;
             if self.late >= LEAD * 4 {
                 self.fail()

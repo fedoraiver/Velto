@@ -333,8 +333,36 @@ struct Report {
     wraps: u64,
     playing: bool,
     active: bool,
+    live_events: u64,
     peaks: Stereo,
     tracks: Vec<Stereo>,
+}
+
+impl Report {
+    fn draining(&self, published: u64) -> bool {
+        self.live_events != published || self.active
+    }
+}
+
+#[test]
+fn idle_output_waits_for_the_last_live_event_and_its_tail() {
+    let mut report = Report {
+        frame: 0,
+        wraps: 0,
+        playing: false,
+        active: false,
+        live_events: 0,
+        peaks: [0.; 2],
+        tracks: vec![],
+    };
+    assert!(!report.draining(0));
+    // A press and release were published between successive reports.
+    assert!(report.draining(2));
+    report.live_events = 2;
+    report.active = true;
+    assert!(report.draining(2));
+    report.active = false;
+    assert!(!report.draining(2));
 }
 
 struct Plan {
@@ -396,6 +424,7 @@ impl Device {
             report.frame = playback.frame;
             report.wraps = playback.wraps;
             report.playing = playback.playing;
+            report.live_events = self.live.received;
             report.active = playback.playing || playback.live_tail > 0 || self.live.active();
             report.peaks = if report.active { self.peaks } else { [0.; 2] };
             report.tracks.copy_from_slice(playback.graph.peaks());
@@ -539,12 +568,19 @@ impl Audio {
             wraps: playback.wraps,
             playing: playback.playing,
             active: playback.playing,
+            live_events: 0,
             peaks: [0.; 2],
             tracks: vec![[0.; 2]; p.tracks.len()],
         });
         self.reports = Some(reader);
         self.plans.write(Some(Plan { playback, reports }));
         Ok(warning)
+    }
+
+    pub(crate) fn draining(&mut self) -> bool {
+        self.reports
+            .as_mut()
+            .is_some_and(|reader| reader.read().draining(self.live.published))
     }
 
     pub fn refresh(&mut self, status: &mut Status, project: &Project) -> u64 {

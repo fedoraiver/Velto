@@ -222,6 +222,15 @@ impl Session {
         if self.realtime_active() {
             return;
         }
+        // The last key-up clears control-side holds immediately. Keep the
+        // foreground stream until a callback has consumed it and drained
+        // delayed output. Explicit handoffs must still release the lease.
+        if self.realtime.mode == Mode::Foreground
+            && self.state.devices.output.is_some()
+            && self.audio.as_mut().is_some_and(Audio::draining)
+        {
+            return;
+        }
         // Only a negotiated output owns a stream. A standalone live input
         // queue without an endpoint has no device to close.
         if self.state.devices.output.is_some()

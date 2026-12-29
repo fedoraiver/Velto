@@ -545,7 +545,10 @@ impl Hosts {
                 "state_version":d.state.as_ref().map(|s|s.version)
             })).collect();
             json!({"generation":g.generation,"track":g.chain.track,"instances":instances,"sample_rate":g.rate,
-                "latency_frames":g.latency(),"pipeline_frames":shared::LEAD,"misses":g.worker.map.misses.load(Ordering::Relaxed)})
+                "latency_frames":g.latency(),"pipeline_frames":shared::LEAD,"misses":g.worker.map.misses.load(Ordering::Relaxed),
+                "late_output_frames":g.worker.map.late_output_frames.load(Ordering::Relaxed),
+                "queued_arrangement_note_ons":g.worker.map.queued_arrangement_note_ons.load(Ordering::Relaxed),
+                "queued_live_note_ons":g.worker.map.queued_live_note_ons.load(Ordering::Relaxed)})
         }).collect();
         let failed: Vec<_> = self
             .failed

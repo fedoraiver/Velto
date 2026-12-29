@@ -5,7 +5,7 @@ use super::{Channel, Graph, Instrument, MAX_VOICES, Note, Plan, Project, Status,
 use crate::model::time_map::Ramp;
 use crate::plugins::host::{
     Schedule,
-    shared::{Context, NOTES, Note as Event, Packet},
+    shared::{Context, NOTES, Note as Event, NoteOns, Packet},
 };
 
 pub(super) struct Clock {
@@ -73,6 +73,30 @@ impl Clock {
         frames
     }
 
+    fn event(
+        &self,
+        clock: Option<StripClock>,
+        offset: usize,
+        event: Event,
+        ons: &mut NoteOns,
+    ) -> Event {
+        if event.on != 0 {
+            if event.id < MAX_VOICES as i32 {
+                ons.arrangement += 1;
+            } else {
+                ons.live += 1;
+            }
+        }
+        let frame = clock.map_or(self.stopped, |c| c.span(event.offset as usize, 0, 1).0);
+        Event {
+            offset: event.offset - offset as u32,
+            quarter: self
+                .project
+                .quarter_at(self.project.beat_at_frame(frame, self.rate)),
+            ..event
+        }
+    }
+
     pub(super) fn submit(
         &self,
         worker: &mut Endpoint,
@@ -102,17 +126,9 @@ impl Clock {
             }
             let block = &mut packet.block;
             let end = offset + frames;
+            let mut ons = NoteOns::default();
             while let Some(event) = events.next_if(|e| (e.offset as usize) < end) {
-                let frame = clock
-                    .and_then(|c| c.at(event.offset as usize, 0))
-                    .unwrap_or_else(|| clock.map_or(self.stopped, |c| c.span(offset, 0, 1).0));
-                block.notes[block.count as usize] = Event {
-                    offset: event.offset - offset as u32,
-                    quarter: self
-                        .project
-                        .quarter_at(self.project.beat_at_frame(frame, self.rate)),
-                    ..*event
-                };
+                block.notes[block.count as usize] = self.event(clock, offset, *event, &mut ons);
                 block.count += 1;
             }
             let part = &mut main[offset..end];
@@ -125,7 +141,7 @@ impl Clock {
             } else {
                 latency.apply(part)
             }
-            worker.exchange(part, returns, offset);
+            worker.exchange(part, returns, offset, ons);
             offset = end;
         }
     }
@@ -198,6 +214,72 @@ const VOICES: usize = MAX_VOICES + live::POLYPHONY;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_note_metadata_distinguishes_live_and_arranged_attacks_across_fragments() {
+        let p = crate::format::parse(
+            "velto 1\ntitle \"Clock\"\ntempo 120\nmeter 6/8\nbars 3\ntrack a \"A\"\nend\nfinish",
+        )
+        .unwrap();
+        let host = Clock::new(
+            p,
+            &Status {
+                beat: 3.,
+                ..Default::default()
+            },
+            48000.,
+        );
+        let strip = StripClock::new(12000 - 65, 24000, None);
+        let mut ons = NoteOns::default();
+        let on = Event {
+            id: 0,
+            offset: 65,
+            on: 1,
+            ..Default::default()
+        };
+        let first = host.event(Some(strip), 64, on, &mut ons);
+        assert_eq!(first.offset, 1);
+        assert!((first.quarter - 0.5).abs() < 1e-12);
+        let tap = Event {
+            id: MAX_VOICES as i32,
+            ..on
+        };
+        let live = host.event(None, 64, tap, &mut ons);
+        assert!((live.quarter - 1.5).abs() < 1e-12);
+        host.event(None, 64, Event { on: 0, ..tap }, &mut ons);
+        assert_eq!((ons.arrangement, ons.live), (1, 1));
+    }
+
+    #[test]
+    fn short_live_tap_reaches_host_once_and_releases_on_next_fragment() {
+        let source = Instrument::default();
+        // Both press and release arrived before the first callback. The
+        // release envelope already has a finite end when the host sees it.
+        let tap = Note {
+            start: 0,
+            end: 576,
+            midi: 41,
+            velocity: 92,
+            pitch_origin: 0.,
+            cycles_per_frame: 0.,
+            gain: 0.,
+            sound: crate::model::Sound::Sine,
+        };
+        let mut midi = Midi::new();
+        for (fresh, expected) in [(true, Some(1)), (false, Some(0)), (false, None)] {
+            midi.begin(None, 128, &source);
+            midi.live_note(3, 9, tap, fresh);
+            midi.finish();
+            assert_eq!(midi.count, usize::from(expected.is_some()));
+            if let Some(on) = expected {
+                let event = midi.events[0];
+                assert_eq!(
+                    (event.offset, event.id, event.channel, event.key, event.on),
+                    (0, MAX_VOICES as i32 + 3, 9, 41, on)
+                );
+            }
+        }
+    }
 
     #[test]
     fn part_note_ids_preserve_channels_across_overlaps_releases_and_reuse() {
@@ -402,7 +484,9 @@ impl Midi {
     }
 
     fn live_note(&mut self, id: usize, channel: u8, n: Note, fresh: bool) {
-        if n.end == u64::MAX {
+        // Keep a tap released before its first fragment for one fragment.
+        // finish() then emits the matching off, even on a stopped transport.
+        if fresh || n.end == u64::MAX {
             self.live |= 1 << id;
             let slot = MAX_VOICES + id;
             if fresh {
