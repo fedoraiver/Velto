@@ -104,8 +104,13 @@ fn digest(file: &File) -> io::Result<[u8; 32]> {
 }
 
 pub(super) struct Version {
-    // Keeping the handle alive prevents reuse of the original file ID.
-    file: File,
+    // Windows cannot replace an open destination with MoveFileEx. Keep
+    // its volume/file ID and creation stamp, and reopen only for verification.
+    id: Id,
+    #[cfg(windows)]
+    created: std::time::SystemTime,
+    #[cfg(not(windows))]
+    _pin: File,
     hash: [u8; 32],
 }
 
@@ -113,14 +118,18 @@ impl Version {
     pub(super) fn read(path: &Path) -> io::Result<Self> {
         let file = regular(path)?;
         Ok(Self {
+            id: identity(&file)?,
             hash: digest(&file)?,
-            file,
+            #[cfg(windows)]
+            created: file.metadata()?.created()?,
+            #[cfg(not(windows))]
+            _pin: file,
         })
     }
 
     pub(super) fn staged(temp: &tempfile::NamedTempFile) -> io::Result<Self> {
         let next = Self::read(temp.path())?;
-        if identity(&next.file)? != identity(temp.as_file())? {
+        if next.id != identity(temp.as_file())? {
             return Err(unsafe_path());
         }
         Ok(next)
@@ -128,8 +137,12 @@ impl Version {
 
     pub(super) fn verify(&self, path: &Path) -> Result<(), String> {
         let matches = || -> io::Result<bool> {
-            let id = identity(&self.file)?;
+            let id = self.id;
             let file = regular(path)?;
+            #[cfg(windows)]
+            if file.metadata()?.created()? != self.created {
+                return Ok(false);
+            }
             Ok(identity(&file)? == id
                 && digest(&file)? == self.hash
                 && identity(&regular(path)?)? == id)

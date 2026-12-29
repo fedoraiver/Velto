@@ -357,11 +357,12 @@ mod tests {
 
         fn frame(&mut self) -> Option<Value> {
             let mut request = None;
-            let _ = self.ctx.run_ui(Default::default(), |ui| {
+            let mut output = self.ctx.run_ui(Default::default(), |ui| {
                 request = request
                     .take()
                     .or_else(|| self.page.show(ui, &self.doc, false));
             });
+            output.textures_delta.clear();
             request
         }
 
@@ -387,7 +388,7 @@ mod tests {
                     "proposal_id":"p1","actor":"agent-1","title":"Adjust gain",
                     "project_id":self.doc.project.as_ref().unwrap().id,
                     "revision":if stale { revision - 1 } else { revision },
-                    "edits":[{"op":"set_track","track":"keys","gain_db":-3}],
+                    "edits":[{"op":"set_track","track":"keys","gain":-3}],
                     "count":1,"changed":true,"preview":true,"stale":stale,
                     "diff":"-gain 0\n+gain -3"
                 }]}),

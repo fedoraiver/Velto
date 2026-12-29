@@ -264,3 +264,130 @@ impl Session {
         Ok(result)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::keyboard::editor::DesktopReply;
+
+    fn request(s: &mut Session, connection: u64, mut body: Value) -> Value {
+        if body.get("revision") == Some(&Value::Null) {
+            body["revision"] = json!(s.doc.revision);
+        }
+        let command = serde_json::from_value(body).unwrap();
+        serde_json::from_str(&s.dispatch_socket(
+            connection,
+            command,
+            "gui",
+            Some(connection as u128),
+        ))
+        .unwrap()
+    }
+
+    fn fixture() -> (tempfile::TempDir, Session) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.velto");
+        std::fs::write(&file,"velto 1\ntitle \"Draft\"\ntempo 120\nmeter 4/4\nbars 2\ntrack a \"A\"\n  gain -2\nend\ntrack b \"B\"\n  gain -3\nend\nfinish\n").unwrap();
+        let file = file.canonicalize().unwrap();
+        let mut s = Session::open(file.clone(), dir.path().join("settings.json"));
+        let lease = crate::project_lock::ProjectLock::acquire(&file).unwrap();
+        s.attach_project(
+            file,
+            lease,
+            None,
+            Some(("test".into(), "private".into())),
+            54001,
+        );
+        (dir, s)
+    }
+
+    #[test]
+    fn direct_verified_grants_and_author_review_preserve_scope_and_history() {
+        let (_dir, mut s) = fixture();
+        let pipe = s.simulated_desktop();
+        pipe.send(Ok(DesktopReply::Connected(1))).unwrap();
+        s.poll_editor_bindings();
+        let bind = json!({"op":"bind_session","session_id":"test","actor":"Agent"});
+        let actor = request(&mut s, 2, bind.clone())["result"]["actor_id"].clone();
+        assert!(actor.is_string());
+        let grant = json!({"op":"set_participant","actor_id":actor,"role":"write","tracks":["a"]});
+        assert_eq!(request(&mut s, 2, grant.clone())["code"], "denied");
+        let r = request(&mut s, 1, grant.clone());
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(
+            request(
+                &mut s,
+                2,
+                json!({"op":"set_track","track":"b","gain":-9,"revision":null})
+            )["code"],
+            "denied"
+        );
+        let proposal = request(
+            &mut s,
+            2,
+            json!({"op":"propose_transaction","revision":null,"title":"Adjust A","edits":[{"op":"set_track","track":"a","gain":-8}]}),
+        );
+        assert_eq!(proposal["ok"], true, "{proposal}");
+        let accept = json!({"op":"resolve_proposal","revision":null,"proposal_id":proposal["result"]["proposal_id"],"accept":true});
+        assert_ne!(request(&mut s, 2, accept.clone())["ok"], true);
+        let r = request(&mut s, 1, accept);
+        assert_eq!(r["ok"], true, "{r}");
+        let changes = request(&mut s, 2, json!({"op":"list_changes"}));
+        let row = &changes["result"]["changes"][0];
+        assert_eq!(row["actor"], actor, "{changes}");
+        let undo =
+            json!({"op":"undo_change","revision":null,"transaction_id":row["transaction_id"]});
+        assert_eq!(
+            request(
+                &mut s,
+                1,
+                json!({"op":"set_participant","actor_id":actor,"role":"write","tracks":["b"]})
+            )["ok"],
+            true
+        );
+        assert_eq!(request(&mut s, 2, undo.clone())["code"], "denied");
+        assert_eq!(request(&mut s, 1, grant)["ok"], true);
+        let r = request(&mut s, 2, undo);
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(s.doc.source.contains("gain -2"));
+        assert_eq!(s.actor_id, "local");
+        s.disconnect(2);
+        let fresh = request(&mut s, 2, bind);
+        assert_ne!(fresh["result"]["actor_id"], actor);
+        assert_eq!(fresh["result"]["role"], "read");
+    }
+
+    #[test]
+    fn manager_only_lifecycle_is_not_a_business_command() {
+        let (_dir, mut s) = fixture();
+        let control =
+            json!({"op":"manage_session","session_id":"test","token":"private","action":"close"});
+        let mut bad = control.clone();
+        bad["token"] = json!("invalid");
+        assert_eq!(request(&mut s, 1, bad)["code"], "denied");
+        let tools = request(&mut s, 2, json!({"op":"describe"}));
+        assert!(!tools.to_string().contains("manage_session"));
+        assert_eq!(
+            request(
+                &mut s,
+                2,
+                json!({"op":"bind_session","session_id":"test","actor":"Agent"})
+            )["ok"],
+            true
+        );
+        let snapshot = request(&mut s, 2, json!({"op":"get"}));
+        assert!(snapshot["result"].get("settings").is_none());
+        assert_eq!(snapshot["result"]["session_id"], "test");
+        assert_eq!(request(&mut s, 1, control.clone())["code"], "busy");
+        s.disconnect(2);
+        assert_eq!(request(&mut s, 1, control)["ok"], true);
+        assert_eq!(
+            request(
+                &mut s,
+                2,
+                json!({"op":"bind_session","session_id":"test","actor":"Agent"})
+            )["code"],
+            "closing"
+        );
+    }
+}
