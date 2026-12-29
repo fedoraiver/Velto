@@ -337,6 +337,7 @@ impl Session {
         self.automation
             .compare_project(self.doc.project.as_ref(), &p);
         self.contexts.reconcile(&p);
+        self.participants.reconcile(&p);
         self.doc.project = Some(p);
         self.update_audio();
         self.poll_timed(self.midi_time_us());
