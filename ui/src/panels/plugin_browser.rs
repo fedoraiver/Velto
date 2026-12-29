@@ -133,10 +133,16 @@ fn draw_catalog(
                 continue;
             }
             if let Some(track) = selected_track {
+                let place = crate::mouse::hit(
+                    &row,
+                    crate::mouse::Target::PluginCatalog,
+                    (&track.id, &class.cid, fingerprint),
+                    json!({"track":track.id,"module_id":module.id,"class_id":class.cid}),
+                );
                 let target = match role {
-                    PluginRole::Unknown => unknown_target(ui, &row, &track.id, zh),
-                    PluginRole::Instrument => row.double_clicked().then_some(Target::Instrument),
-                    PluginRole::Effect => row.double_clicked().then_some(Target::Effect(None)),
+                    PluginRole::Unknown => unknown_target(ui, &row, &track.id, zh, place),
+                    PluginRole::Instrument => place.then_some(Target::Instrument),
+                    PluginRole::Effect => place.then_some(Target::Effect(None)),
                 };
                 if let Some(target) = target
                     && let Some(command) = placement::place(ui, doc, track, target, payload(), zh)
@@ -191,9 +197,9 @@ fn row(
         tr(
             zh,
             if draggable {
-                "Drag to a compatible slot or double-click to add to the selected track."
+                "Drag to a compatible slot or use the Add plug-in to selected track gesture."
             } else {
-                "Double-click to choose an instrument or effect slot."
+                "Choose an instrument or effect slot when adding this plug-in."
             }
         )
     );
@@ -212,14 +218,17 @@ fn row(
     }
 }
 
-fn unknown_target(ui: &Ui, row: &Response, track_id: &str, zh: bool) -> Option<Target<'static>> {
+fn unknown_target(
+    ui: &Ui,
+    row: &Response,
+    track_id: &str,
+    zh: bool,
+    place: bool,
+) -> Option<Target<'static>> {
     let id = row.id.with(("unknown_plugin_target", track_id));
     Popup::from_response(row)
         .id(id)
-        .open_memory(
-            row.double_clicked()
-                .then_some(egui::SetOpenCommand::Bool(true)),
-        )
+        .open_memory(place.then_some(egui::SetOpenCommand::Bool(true)))
         .show(|ui| {
             if ui.button(tr(zh, "Place as instrument")).clicked() {
                 Some(Target::Instrument)

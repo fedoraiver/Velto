@@ -327,6 +327,18 @@
       "when": "mouseTarget == track_name"
     },
     {
+      "id": "plugin-device",
+      "key": "double_left",
+      "command": "plugin.open_editor",
+      "when": "mouseTarget == plugin_device"
+    },
+    {
+      "id": "plugin-catalog",
+      "key": "double_left",
+      "command": "plugin.place",
+      "when": "mouseTarget == plugin_catalog"
+    },
+    {
       "id": "parameter",
       "key": "double_left",
       "command": "parameter.reset",

@@ -5,6 +5,7 @@
   {"id":"empty-roll", "key":"double_left", "command":"note.create_at_pointer", "when":"mouseTarget == empty_roll && tool == select"},
   {"id":"track-name", "key":"double_left", "command":"track.rename", "when":"mouseTarget == track_name"},
   {"id":"plugin-device", "key":"double_left", "command":"plugin.open_editor", "when":"mouseTarget == plugin_device"},
+  {"id":"plugin-catalog", "key":"double_left", "command":"plugin.place", "when":"mouseTarget == plugin_catalog"},
   {"id":"parameter", "key":"double_left", "command":"parameter.reset", "when":"mouseTarget == parameter"},
   {"id":"divider", "key":"double_left", "command":"divider.reset", "when":"mouseTarget == divider"},
   {"id":"automation", "key":"double_left", "command":"automation.add_point", "when":"mouseTarget == automation"},

@@ -85,14 +85,12 @@ pub(crate) fn slot(
         if matches!(index.role(d), PluginRole::Unknown) {
             hint.push_str(&format!("\n{}", t("Unknown plug-in type")));
         }
-        if response.clicked()
-            && crate::mouse::hit(
-                &response,
-                crate::mouse::Target::PluginDevice,
-                &d.instance_id,
-                json!({"track":track.id, "instance":d.instance_id}),
-            )
-        {
+        if crate::mouse::hit(
+            &response,
+            crate::mouse::Target::PluginDevice,
+            &d.instance_id,
+            json!({"track":track.id, "instance":d.instance_id}),
+        ) {
             Popup::close_id(ui.ctx(), Popup::default_response_id(&response));
             ui.ctx().data_mut(|data| {
                 data.insert_temp(

@@ -325,6 +325,7 @@ impl Studio {
                             | Target::EmptyLane
                             | Target::TrackName
                             | Target::PluginDevice
+                            | Target::PluginCatalog
                     ) && matches!(
                         local,
                         Action::Delete

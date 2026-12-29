@@ -12,6 +12,7 @@ struct Browser {
     status: Status,
     catalog: PluginCatalog,
     online: bool,
+    desktop: crate::Desktop,
 }
 
 impl Default for Browser {
@@ -35,6 +36,7 @@ impl Default for Browser {
             }))
             .unwrap(),
             online: true,
+            desktop: Default::default(),
         }
     }
 }
@@ -50,6 +52,9 @@ impl Browser {
                 ..Default::default()
             },
             |ui| {
+                let view = json!({"window":"main","panel":"browser","track":self.status.track,
+                    "windowFocus":true,"terminalFocus":false,"revision":self.doc.revision});
+                crate::mouse::prepare(ui.ctx(), &self.desktop, &Default::default(), &view, false);
                 request = draw_catalog(
                     ui,
                     &self.doc,
@@ -167,4 +172,25 @@ fn unknown_type_prompts_for_the_slot_without_placing_on_double_click() {
     assert!(request.is_none());
     assert!(locate(&output, "Place as instrument").is_some());
     assert!(locate(&output, "Append as effect").is_some());
+}
+
+#[test]
+fn catalog_placement_respects_empty_and_rebound_mouse_settings() {
+    let mut browser = Browser::default();
+    let mut gesture = browser
+        .desktop
+        .mouse_bindings
+        .iter()
+        .find(|b| b.command == "plugin.place")
+        .unwrap()
+        .clone();
+    browser.desktop.mouse_bindings.clear();
+    let pos = browser.locate(UNKNOWN);
+    browser.click(pos);
+    browser.click(pos);
+    assert!(locate(&browser.frame(vec![]).0, "Place as instrument").is_none());
+    gesture.key = "left".into();
+    browser.desktop.mouse_bindings.push(gesture);
+    assert!(browser.click(pos).1.is_none());
+    assert!(locate(&browser.frame(vec![]).0, "Place as instrument").is_some());
 }
