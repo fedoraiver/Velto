@@ -18,6 +18,16 @@ use egui::*;
 use geometry::Geometry;
 pub use preferences::Preferences;
 
+/// Keep the root discoverable before the first project snapshot arrives.
+pub(crate) const INITIAL_TITLE: &str = "Velto · GUI";
+
+fn sync_window_title(ui: &Ui, title: &str) {
+    if ui.input(|i| i.viewport().title.as_deref() != Some(title)) {
+        ui.ctx()
+            .send_viewport_cmd(ViewportCommand::Title(title.to_owned()));
+    }
+}
+
 pub(super) fn confirming_close(ctx: &Context) -> bool {
     close::pending(ctx)
 }
@@ -79,16 +89,14 @@ impl<'a> Caption<'a> {
     }
 
     fn window_title(self) -> String {
-        let mark = if self.dirty { "* " } else { "" };
+        // Desktop discovery uses the same prefix for clean and dirty projects.
+        let mark = if self.dirty { " *" } else { "" };
         let name = self.name.replace(char::is_control, " ");
-        format!("{mark}{name} — Velto")
+        format!("Velto · {name}{mark}")
     }
 
     fn paint(self, ui: &Ui, g: &Geometry, theme: &Theme, zh: bool, response: Response) {
-        let title = self.window_title();
-        if ui.input(|i| i.viewport().title.as_deref() != Some(title.as_str())) {
-            ui.ctx().send_viewport_cmd(ViewportCommand::Title(title));
-        }
+        sync_window_title(ui, &self.window_title());
         let mut tip = format!("{}\n{}", self.name, self.path);
         if self.dirty {
             tip.push_str(&format!("\n{}", tr(zh, "Unsaved")));
@@ -130,6 +138,7 @@ pub(super) struct Bar {
 
 impl Studio {
     pub(super) fn waiting_header(&self, ui: &mut Ui) {
+        sync_window_title(ui, INITIAL_TITLE);
         let height = self.desktop.titlebar.height(&self.desktop.theme);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         let mut bar = layout::child(

@@ -132,6 +132,19 @@ fn narrow_and_wide_layouts_reserve_the_caption_and_resize_edges() {
 }
 
 #[test]
+fn desktop_discovery_prefix_survives_unsaved_edits() {
+    assert!(INITIAL_TITLE.starts_with("Velto · "));
+    let mut caption = Caption {
+        name: "Project",
+        path: "project.velto",
+        dirty: false,
+    };
+    assert_eq!(caption.window_title(), "Velto · Project");
+    caption.dirty = true;
+    assert_eq!(caption.window_title(), "Velto · Project *");
+}
+
+#[test]
 fn compact_header_elides_the_package_name_but_not_its_unsaved_state() {
     let ctx = Context::default();
     let mut studio = Studio::default();
@@ -159,7 +172,7 @@ fn compact_header_elides_the_package_name_but_not_its_unsaved_state() {
         if t.galley.text() == name && t.galley.elided)));
     assert!(has_command(
         &out,
-        ViewportCommand::Title(format!("* {name} — Velto"))
+        ViewportCommand::Title(format!("Velto · {name} *"))
     ));
 }
 
@@ -177,7 +190,7 @@ fn version_popup_keeps_build_details_out_of_the_window_title_and_suspends_snap()
     let out = run(vec![]);
     assert!(has_command(
         &out,
-        ViewportCommand::Title("* Project — Velto".into())
+        ViewportCommand::Title("Velto · Project *".into())
     ));
     assert!(has_text(&out, "Build mismatch"));
     assert!(!has_text(&out, "engine-commit"));
