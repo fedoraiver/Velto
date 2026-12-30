@@ -21,6 +21,180 @@ fn busy() -> Value {
     json!({"ok":true, "result":{"busy":true, "discovered":true, "modules":[], "error":null}})
 }
 
+fn accepted(id: &str) -> Value {
+    let mut reply = busy();
+    reply["result"]["scan_id"] = json!(id);
+    reply
+}
+
+#[test]
+fn timeout_retries_exclude_layout_limits_crashes_and_successes() {
+    let mut modules = (0..249).map(module).collect::<Vec<_>>();
+    for (i, row) in modules.iter_mut().enumerate() {
+        row["source"] = json!("cache");
+        let outcome = match i {
+            0..218 => "success",
+            218..222 => "timeout",
+            _ => "unsupported_layout",
+        };
+        row["scan"] = json!({"outcome":outcome});
+        if i < 218 {
+            let cid = match i % 3 {
+                0 => format!("{:08X}", i + 1),
+                1 => format!("{:032X}", i + 1),
+                _ => format!("org.example.fixture{i}"),
+            };
+            row["classes"] = json!([{
+                "cid":cid,"name":"Synthetic","vendor":"Fixture","role":"effect"
+            }]);
+        }
+        if i >= 218 {
+            row["error"] = json!(match i {
+                218..222 => "Plug-in scanner timed out",
+                222..244 => "VST2 needs zero or one stereo input and 1 to 16 stereo outputs",
+                _ => "VST2 instruments with audio inputs are unsupported",
+            });
+        }
+        if i >= 222 {
+            row["format"] = json!("vst2");
+            row["path"] = json!(format!("Blocked{i}.dll"));
+        }
+    }
+    let mut manager = Manager::default();
+    manager.receive("list_plugins", &page(modules));
+    let rows = &manager.catalog.modules;
+    assert_eq!(rows.iter().filter(|m| timed_out(m)).count(), 4);
+    assert_eq!(rows.iter().filter(|m| pending(m)).count(), 0);
+    assert_eq!(rows.iter().filter(|m| problem(m)).count(), 31);
+    assert!(manager.take_scan_request().is_none());
+    let mut target = manager.catalog.modules[218].clone();
+    manager.batch = Batch {
+        targets: vec![target.clone()],
+        retry_timeouts: true,
+        phase: Phase::Ready,
+        ..Default::default()
+    };
+    target.scan.as_mut().unwrap().outcome = ScanOutcome::Crash;
+    assert!(!timed_out(&target));
+    std::sync::Arc::make_mut(&mut manager.catalog).modules[218] = target;
+    assert!(manager.take_scan_request().is_none());
+    assert!(matches!(manager.batch.phase, Phase::Stopped(_)));
+}
+
+#[test]
+fn diagnostics_show_measured_channels_and_explicit_unknowns_for_old_records() {
+    let mut scan: PluginScan = serde_json::from_value(json!({"outcome":"timeout"})).unwrap();
+    let old = summary(scan, false);
+    assert_eq!(old.matches("Unknown").count(), 3);
+    assert!(!old.contains("ms"));
+    scan.outcome = ScanOutcome::UnsupportedLayout;
+    scan.stage = Some(ScanStage::CheckingLayout);
+    scan.elapsed_ms = Some(94);
+    scan.limit_ms = Some(30_000);
+    scan.declared_io = Some(velto_protocol::plugins::DeclaredIo {
+        inputs: 4,
+        outputs: 6,
+    });
+    let current = summary(scan, false);
+    for key in [
+        "Unsupported layout",
+        "Checking layout",
+        "94 ms",
+        "30000 ms",
+        "4 / 6",
+    ] {
+        assert!(current.contains(key), "{current}");
+    }
+    assert!(!summary(scan, true).contains("Unsupported layout"));
+}
+
+#[test]
+fn cancel_during_submission_waits_for_its_own_id_and_drains_without_failure() {
+    let mut manager = manager();
+    let (ticket, _) = manager.take_scan_request().unwrap();
+    manager.batch.cancel();
+    manager.scan_reply(ticket + 1, "scan_plugin", &accepted("other"));
+    assert!(manager.take_scan_request().is_none());
+    manager.scan_reply(ticket, "scan_plugin", &accepted("own"));
+    let (ticket, request) = manager.take_scan_request().unwrap();
+    assert_eq!(request, json!({"op":"cancel_plugin_scan","scan_id":"own"}));
+    manager.scan_reply(
+        ticket,
+        "cancel_plugin_scan",
+        &json!({"ok":true,"result":{"cancelled":true}}),
+    );
+    let waiting = poll(&mut manager);
+    manager.scan_reply(waiting, "list_plugins", &busy());
+    let done = poll(&mut manager);
+    manager.scan_reply(done, "list_plugins", &page((0..3).map(module).collect()));
+    assert!(!manager.batch.active());
+    assert_eq!(manager.batch.finished, 0);
+    assert!(manager.batch.failures.is_empty());
+    assert!(manager.take_scan_request().is_none());
+    assert!(pending(&manager.catalog.modules[0]));
+}
+
+#[test]
+fn manual_rescan_can_only_cancel_the_accepted_request() {
+    let ctx = egui::Context::default();
+    let mut studio = Studio {
+        doc: Some(Box::new(Document {
+            file: "mock.velto".into(),
+            revision: 1,
+            project: None,
+            source: String::new(),
+            error: None,
+        })),
+        ..Default::default()
+    };
+    studio.settings.open = true;
+    let mut target = module(0);
+    target["source"] = json!("cache");
+    target["error"] = json!("Plug-in scanner timed out");
+    target["scan"] = json!({"outcome":"timeout"});
+    let catalog = page(vec![target]);
+    studio.settings.plugins.receive("list_plugins", &catalog);
+    assert_eq!(click(&ctx, &mut studio, 0, "Plug-ins"), None);
+    assert_eq!(
+        click(&ctx, &mut studio, 0, "Rescan"),
+        Some(json!({
+            "op":"scan_plugin","id":"module-0","fingerprint":module(0)["fingerprint"]
+        }))
+    );
+    studio
+        .settings
+        .plugins
+        .receive("scan_plugin", &accepted("manual"));
+    studio
+        .settings
+        .plugins
+        .receive("list_plugins", &accepted("foreign"));
+    assert_eq!(
+        click(&ctx, &mut studio, 0, "Cancel scan"),
+        Some(json!({
+            "op":"cancel_plugin_scan","scan_id":"manual"
+        }))
+    );
+    let manager = &mut studio.settings.plugins;
+    manager.receive(
+        "cancel_plugin_scan",
+        &json!({"ok":true,"result":{"cancelled":true}}),
+    );
+    assert!(manager.manual_scan.is_none());
+    manager.receive("list_plugins", &catalog);
+    assert!(timed_out(&manager.catalog.modules[0]));
+    assert!(manager.take_scan_request().is_none());
+    assert_eq!(
+        click(&ctx, &mut studio, 0, "Retry visible timeouts (1)"),
+        None
+    );
+    let manager = &mut studio.settings.plugins;
+    assert!(manager.batch.retry_timeouts);
+    let (_, retry) = manager.take_scan_request().unwrap();
+    assert_eq!(retry["op"], "scan_plugin");
+    assert_eq!(retry["id"], "module-0");
+}
+
 fn manager() -> Manager {
     let mut manager = Manager::default();
     manager.receive("list_plugins", &page((0..3).map(module).collect()));

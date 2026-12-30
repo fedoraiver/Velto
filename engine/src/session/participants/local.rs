@@ -64,9 +64,10 @@ impl Grant {
             | ListPlugins {}
             | ListPluginHosts {}
             | ListPluginDevices {} => self.needs(&["plugins"]),
-            SetPluginPaths { .. } | DiscoverPlugins { .. } | ScanPlugin { .. } => {
-                self.needs(&["plugins", "files"])
-            }
+            SetPluginPaths { .. }
+            | DiscoverPlugins { .. }
+            | ScanPlugin { .. }
+            | CancelPluginScan { .. } => self.needs(&["plugins", "files"]),
             Query { entity, .. } if entity == "parameters" => self.needs(&["plugins"]),
             GetParameter { address, .. } if address.starts_with("plugin:") => {
                 self.needs(&["plugins"])

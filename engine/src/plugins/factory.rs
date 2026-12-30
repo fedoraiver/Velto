@@ -184,17 +184,23 @@ unsafe fn inspect(module: HMODULE) -> Result<Scan, String> {
         let init = GetProcAddress(module, c"InitDll".as_ptr().cast());
         let exit = GetProcAddress(module, c"ExitDll".as_ptr().cast());
         if let Some(init) = init {
+            stage(ScanStage::Initializing);
             let init: Lifecycle = std::mem::transmute(init);
             if !init() {
                 return Err("InitDll failed".into());
             }
         }
+        stage(ScanStage::Factory);
         let ptr = get();
         let result = if ptr.is_null() || (*ptr).vtable.is_null() {
             Err("Invalid VST3 factory".into())
         } else {
             let vt = &*(*ptr).vtable;
+            stage(ScanStage::Enumerating);
             let result = classes(ptr, vt);
+            if result.is_ok() {
+                stage(ScanStage::Unloading);
+            }
             (vt.release)(ptr);
             result
         };

@@ -1,5 +1,6 @@
 mod cache;
 mod comments;
+mod scan_reports;
 use super::*;
 use Requester::{Client, Desktop};
 use std::{
@@ -8,6 +9,21 @@ use std::{
 };
 
 const CID: &str = "00112233445566778899AABBCCDDEEFF";
+
+fn scan_one(
+    module: &mut PluginModule,
+    cache: &Cache,
+    fingerprint: String,
+    probe: impl FnOnce(&Path, &str) -> Result<Scan, String>,
+) -> Result<(), String> {
+    scan_controlled(
+        module,
+        cache,
+        fingerprint,
+        &Cancellation::default(),
+        |path, hash| probe(path, hash).into(),
+    )
+}
 
 fn stub(path: &Path) {
     let mut bytes = [0u8; 96];
@@ -321,7 +337,7 @@ fn cache_cannot_select_a_path_or_authorize_replaced_deleted_or_volatile_code() {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(super) fn finish(m: &mut Manager) {
-    let deadline = Instant::now() + Duration::from_secs(25);
+    let deadline = Instant::now() + Duration::from_secs(70);
     while m.job.is_some() {
         m.poll();
         assert!(Instant::now() < deadline);
@@ -649,12 +665,18 @@ fn command_schema_and_session_reject_trust_or_path_injection() {
         for mut request in [
             json!({"op":"discover_plugins"}),
             json!({"op":"scan_plugin","id":"x","fingerprint":"x"}),
+            json!({"op":"cancel_plugin_scan","scan_id":"x"}),
         ] {
             request[field] = json!("gui");
             assert!(serde_json::from_value::<Command>(request).is_err());
         }
     }
-    for op in ["discover_plugins", "list_plugins", "scan_plugin"] {
+    for op in [
+        "discover_plugins",
+        "list_plugins",
+        "scan_plugin",
+        "cancel_plugin_scan",
+    ] {
         let schema = catalog["tools"]
             .as_array()
             .unwrap()
@@ -764,6 +786,7 @@ fn offline_device_status_never_grants_load_or_editor_permission() {
         "missing"
     );
     manager.catalog.modules.push(PluginModule {
+        scan: None,
         format: crate::model::plugins::PluginFormat::Vst3,
         id: "test".into(),
         path: String::new(),

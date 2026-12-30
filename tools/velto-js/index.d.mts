@@ -906,6 +906,12 @@ export interface PluginCatalog {
   modules: {
     format: PluginFormat; id: string; path: string; fingerprint: string | null;
     source: "file" | "module_info" | "factory" | "cache";
+    scan?: {
+      outcome: "success" | "timeout" | "crash" | "unsupported_layout" | "failed";
+      stage: "starting" | "verifying" | "loading" | "initializing" | "factory" | "enumerating" | "checking_layout" | "unloading" | "complete" | null;
+      elapsed_ms: number | null; limit_ms: number | null;
+      declared_io: { inputs: number; outputs: number } | null;
+    };
     classes: { cid: string; plugin_id: string; name: string; vendor: string; role: "instrument" | "effect" | "unknown" }[];
     duplicates: string[]; error: string | null;
   }[];

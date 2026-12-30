@@ -112,7 +112,7 @@ pub(super) fn capabilities() -> Value {
         "auto_save":{"formats":["vst3"],"default":false,"approval":"local_confirmation","scope":"open_view",
             "requires":["instance","generation","can_auto_save"],"triggers":["focus_loss","explicit_close"]}},
     "plugin_discovery":{"formats":["vst3","clap","vst2"],"supported":cfg!(all(windows,target_arch="x86_64")),
-        "operations":["list_plugins","discover_plugins","scan_plugin","set_plugin_paths"],"native_scan":"local_confirmation",
+        "operations":["list_plugins","discover_plugins","scan_plugin","cancel_plugin_scan","set_plugin_paths"],"native_scan":"local_confirmation",
         "trusted_desktop":["discover_plugins","scan_plugin","set_plugin_paths"],"desktop_only":["set_plugin_paths"]},
     "plugin_parameters":{"version":crate::model::parameters::Definition::VERSION,
         "binding":"explicit_offline_fixture","address":"plugin:<instance_id>:<key>",

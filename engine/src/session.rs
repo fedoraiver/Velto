@@ -574,6 +574,7 @@ impl Session {
                     | Command::ListPlugins {}
                     | Command::SetPluginPaths { .. }
                     | Command::ScanPlugin { .. }
+                    | Command::CancelPluginScan { .. }
                     | Command::ControlPluginHost { .. }
                     | Command::ControlPluginEditor { .. }
                     | Command::PlacePluginEditor { .. }
@@ -1066,6 +1067,18 @@ impl Session {
                 return self.control_plugin_editor(revision, &instance, generation, action, client);
             }
             EditPluginDevice(edit) => return self.edit_plugin_device(edit, false),
+            CancelPluginScan { scan_id } => {
+                if !matches!(client, "cli" | "gui") {
+                    return Err((
+                        "denied",
+                        "Cancel the scan from the initiating local client.".into(),
+                    ));
+                }
+                let connection = self
+                    .connection
+                    .ok_or(("denied", "A direct connection is required.".to_owned()))?;
+                return self.discovery.cancel_scan(connection, &scan_id);
+            }
             DiscoverPlugins { .. } | ScanPlugin { .. } => {
                 if let DiscoverPlugins {
                     paths_version: Some(version),
@@ -1086,11 +1099,18 @@ impl Session {
                 } else {
                     Requester::Client(client)
                 };
-                let scan = match command {
-                    ScanPlugin { id, fingerprint } => Some((id, fingerprint)),
-                    _ => None,
-                };
-                return self.discovery.start(scan, requester, &self.settings);
+                if let ScanPlugin { id, fingerprint } = command {
+                    let connection = self
+                        .connection
+                        .ok_or(("denied", "A direct connection is required.".to_owned()))?;
+                    return self.discovery.scan(
+                        connection,
+                        (id, fingerprint),
+                        requester,
+                        &self.settings,
+                    );
+                }
+                return self.discovery.start(None, requester, &self.settings);
             }
             ListAudioDevices {} => return self.list_audio_devices(),
             AudioRecording(request) => return self.audio_recording(request),

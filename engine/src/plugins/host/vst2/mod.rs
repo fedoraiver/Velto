@@ -15,6 +15,10 @@ mod state;
 mod time;
 
 use super::shared;
+use crate::plugins::{
+    diagnostics::{Progress, layout_error},
+    windows,
+};
 use abi::*;
 use callback::Host;
 use std::{
@@ -23,7 +27,7 @@ use std::{
     ptr::null_mut,
     sync::{Arc, atomic::Ordering},
 };
-use velto_protocol::plugins::{PluginClass, PluginFormat, PluginRole};
+use velto_protocol::plugins::{DeclaredIo, PluginClass, PluginFormat, PluginRole, ScanStage};
 use windows_sys::Win32::{
     Foundation::{FreeLibrary, HMODULE},
     System::LibraryLoader::*,
@@ -58,7 +62,13 @@ impl Drop for Component {
 }
 
 impl Component {
-    fn open(path: &Path, rate: u32, outputs: u32, offline: bool) -> Result<Self, String> {
+    fn open(
+        path: &Path,
+        rate: u32,
+        outputs: u32,
+        offline: bool,
+        initializing: impl FnOnce(),
+    ) -> Result<Self, String> {
         let mut wide: Vec<_> = path.as_os_str().encode_wide().collect();
         if !path.is_absolute()
             || wide.contains(&0)
@@ -93,6 +103,7 @@ impl Component {
             let symbol = GetProcAddress(dll, c"VSTPluginMain".as_ptr().cast())
                 .or_else(|| GetProcAddress(dll, c"main".as_ptr().cast()))
                 .ok_or("Missing VST2 entry point")?;
+            initializing();
             let raw = host.create(std::mem::transmute::<_, Entry>(symbol));
             if raw.is_null() || !raw.is_aligned() || (*raw).magic != i32::from_be_bytes(*b"VstP") {
                 return Err("Invalid VST2 effect".into());
@@ -136,23 +147,24 @@ impl Component {
         format!("{:08X}", unsafe { (*self.handle.raw).id })
     }
 
-    fn role(&self) -> Result<(PluginRole, callback::Configuration), String> {
+    fn role(
+        &self,
+        declare: impl FnOnce(DeclaredIo, bool),
+    ) -> Result<(PluginRole, callback::Configuration), String> {
         let raw = self.handle.raw;
         // SAFETY: queried before activation. CanDo borrows a terminated name.
         let layout = unsafe { callback::Configuration::read(raw) };
         let (inputs, outputs, flags) = (layout.inputs, layout.outputs, layout.flags);
-        if !matches!(inputs, 0 | 2)
-            || outputs < 2
-            || outputs % 2 != 0
-            || outputs as usize > 2 * (crate::model::routing::AUX_OUTPUT_BUSES + 1)
-        {
-            return Err("VST2 needs zero or one stereo input and 1 to 16 stereo outputs".into());
+        let io = DeclaredIo { inputs, outputs };
+        // Invalid channel counts alone are conclusive. Do not add a native
+        // dispatcher call to a path the host formerly rejected immediately.
+        let synth = flags & SYNTH != 0
+            || (layout_error(io, false).is_none() && self.handle.command(Op::Category, 0, 0) == 2);
+        declare(io, synth);
+        if let Some(error) = layout_error(io, synth) {
+            return Err(error.into());
         }
-        let synth = flags & SYNTH != 0 || self.handle.command(Op::Category, 0, 0) == 2;
         if inputs == 2 {
-            if synth {
-                return Err("VST2 instruments with audio inputs are unsupported".into());
-            }
             return Ok((PluginRole::Effect, layout));
         }
         let midi = unsafe {
@@ -172,7 +184,10 @@ impl Component {
 }
 
 pub(crate) fn scan(path: &Path) -> Result<Vec<PluginClass>, String> {
-    let plugin = Component::open(path, 48_000, 0, true)?;
+    let plugin = Component::open(path, 48_000, 0, true, || {
+        windows::stage(ScanStage::Initializing)
+    })?;
+    windows::stage(ScanStage::Enumerating);
     let mut name = plugin.text(Op::Name, 0);
     if name.is_empty() {
         name = plugin.text(Op::Product, 0);
@@ -184,16 +199,30 @@ pub(crate) fn scan(path: &Path) -> Result<Vec<PluginClass>, String> {
             .to_string_lossy()
             .into_owned();
     }
-    let class = PluginClass {
+    let mut class = PluginClass {
         plugin_id: String::new(),
         cid: plugin.id(),
         name,
         vendor: plugin.text(Op::Vendor, 0),
-        role: plugin.role()?.0,
+        role: PluginRole::Unknown,
     };
     if !crate::plugins::valid(PluginFormat::Vst2, &class) {
         return Err("Invalid VST2 class metadata".into());
     }
+    // Record the validated identity and raw declaration before eligibility
+    // checks. A rejected layout can be displayed but never becomes a success.
+    class.role = plugin
+        .role(|io, synth| {
+            let mut identity = class.clone();
+            if synth {
+                identity.role = PluginRole::Instrument;
+            } else if io.inputs == 2 {
+                identity.role = PluginRole::Effect;
+            }
+            windows::progress(Progress::Declaration(io, identity));
+        })?
+        .0;
+    windows::stage(ScanStage::Unloading);
     Ok(vec![class])
 }
 
@@ -236,7 +265,7 @@ impl Instance {
         {
             return Err("Invalid VST2 setup or unsupported sidechain".into());
         }
-        let plugin = Component::open(path, rate, device.buses.outputs, offline)?;
+        let plugin = Component::open(path, rate, device.buses.outputs, offline, || {})?;
         if !plugin.id().eq_ignore_ascii_case(&device.class_id) {
             return Err("VST2 uniqueID differs from the approved class".into());
         }
@@ -254,7 +283,7 @@ impl Instance {
         if let Some(snapshot) = state {
             instance.restore(snapshot)?;
         }
-        let (role, mut approved) = instance.plugin.role()?;
+        let (role, mut approved) = instance.plugin.role(|_, _| {})?;
         let instrument = role == PluginRole::Instrument;
         if instrument && stage != 0 {
             return Err("A VST2 instrument must be the first processor".into());

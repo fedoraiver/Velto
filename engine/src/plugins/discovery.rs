@@ -210,6 +210,7 @@ fn parse(mut bytes: Vec<u8>) -> Result<Vec<PluginClass>, String> {
 fn entry(path: &Path, format: PluginFormat) -> PluginModule {
     let path = path.to_string_lossy().into_owned();
     PluginModule {
+        scan: None,
         format,
         id: format!("{:x}", Sha256::digest(path.as_bytes())),
         path,
@@ -227,7 +228,13 @@ fn inspect(path: &Path, format: PluginFormat, cache: &Cache) -> Option<PluginMod
         Ok((binary, _, fingerprint)) => {
             module.fingerprint = Some(fingerprint);
             cache.apply(&mut module);
-            if binary != path && module.source != PluginSource::Cache {
+            if binary != path && module.source == PluginSource::Cache && module.error.is_some() {
+                // Static package identities can still explain a failed scan.
+                // Keep the native error, source and eligibility intact.
+                if let Ok(Some(classes)) = metadata(path) {
+                    module.classes = classes;
+                }
+            } else if binary != path && module.source != PluginSource::Cache {
                 match metadata(path) {
                     Ok(Some(classes)) => {
                         module.source = PluginSource::ModuleInfo;

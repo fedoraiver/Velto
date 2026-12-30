@@ -158,6 +158,7 @@ mod tests {
         let hash = "a".repeat(64);
         let device = PluginDevice::new(format, "fx".into(), cid, Some(&hash), false).unwrap();
         let module = PluginModule {
+            scan: None,
             id: "local".into(),
             path: "private".into(),
             format,

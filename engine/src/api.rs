@@ -439,7 +439,7 @@ pub enum Command {
         limit: Option<usize>,
     },
     #[schemars(
-        description = "Read the local VST3, VST2 and CLAP discovery job and processor catalog without accessing plug-in files. The verified desktop also receives search_paths, paths_version and can_discover. Poll until busy is false."
+        description = "Read the VST3, VST2 and CLAP catalog without accessing plug-in files. Poll until busy is false. Each native scan reports its outcome, last known stage, elapsed_ms, limit_ms and declared_io in channels where known. Classes with a module error are for display only. The verified desktop also receives search_paths, paths_version and can_discover."
     )]
     ListPlugins {},
     #[schemars(
@@ -518,13 +518,20 @@ pub enum Command {
         paths_version: Option<String>,
     },
     #[schemars(
-        description = "Load and inspect one discovered VST3, VST2 or CLAP module in a separate process. The engine-launched desktop can request a scan directly. Other local requests require fresh confirmation. Poll list_plugins for results."
+        description = "Inspect one discovered VST3, VST2 or CLAP module in a separate process. The verified desktop can scan directly. Other local requests require fresh confirmation. The limit is 30 seconds, or 60 for an explicit retry after timeout. Keep scan_id for cancellation and poll list_plugins for results."
     )]
     ScanPlugin {
         #[schemars(description = "Module ID from list_plugins.")]
         id: String,
         #[schemars(description = "Exact binary SHA-256 from list_plugins.")]
         fingerprint: String,
+    },
+    #[schemars(
+        description = "On the initiating connection, cancel the active native plug-in scan before it commits. Poll list_plugins until idle. Cancellation keeps previous results and does not edit the project."
+    )]
+    CancelPluginScan {
+        #[schemars(description = "Scan ID returned by the accepted scan_plugin request.")]
+        scan_id: String,
     },
     #[schemars(description = "Get the current app settings.")]
     GetSettings {},
@@ -1260,7 +1267,7 @@ pub struct PluginDeviceEdit {
     )]
     pub class_id: Option<String>,
     #[schemars(
-        description = "Optional SHA-256 module fingerprint for add, place or replace. An unpinned device remains offline."
+        description = "Optional SHA-256 module fingerprint for add, place or replace. An unpinned device remains offline. A new pin cannot select a VST2 layout known to be unsupported."
     )]
     pub fingerprint: Option<String>,
     #[schemars(description = "Required Boolean for bypass.")]

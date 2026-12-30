@@ -213,6 +213,7 @@ finish"
     let mut manager = Manager::default();
     manager.catalog.discovered = true;
     manager.catalog.modules.push(PluginModule {
+        scan: None,
         format: crate::model::plugins::PluginFormat::Vst3,
         id: "module".into(),
         path: "fixture".into(),
@@ -241,6 +242,17 @@ pub(super) fn place_vst2(p: &mut Project, manager: &mut Manager, position: usize
     module.classes[0].cid.clone_from(&device.class_id);
     module.classes[0].plugin_id = device.plugin_id();
     manager.catalog.modules.push(module);
+}
+
+#[test]
+fn diagnostic_vst2_identity_cannot_resolve_a_host_pin() {
+    let (mut project, mut manager) = fixture();
+    place_vst2(&mut project, &mut manager, 1);
+    let module = manager.catalog.modules.last_mut().unwrap();
+    let hash = module.fingerprint.clone().unwrap();
+    let cid = module.classes[0].cid.clone();
+    module.error = Some("VST2 instruments with audio inputs are unsupported".into());
+    assert!(pinned_module(&manager, PluginFormat::Vst2, &cid, &hash).is_none());
 }
 
 #[test]

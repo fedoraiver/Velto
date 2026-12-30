@@ -56,6 +56,7 @@ impl Manager {
         use velto_protocol::plugins::{PluginClass, PluginModule, PluginSource};
         self.catalog.discovered = true;
         self.catalog.modules.push(PluginModule {
+            scan: None,
             format: PluginFormat::Vst3,
             id: "fixture".into(),
             path: "fixture".into(),

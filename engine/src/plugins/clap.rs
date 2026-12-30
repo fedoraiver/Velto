@@ -7,7 +7,7 @@ use std::{
     path::Path,
     ptr::null_mut,
 };
-use velto_protocol::plugins::PluginRole;
+use velto_protocol::plugins::{PluginRole, ScanStage};
 use windows_sys::Win32::{
     Foundation::{FreeLibrary, HMODULE},
     System::LibraryLoader::*,
@@ -109,7 +109,12 @@ unsafe fn descriptor_role(features: *const *const c_char) -> PluginRole {
 }
 
 impl Module {
+    #[cfg(not(test))]
     pub(super) fn open(file: &Path) -> Result<Self, String> {
+        Self::open_with_progress(file, |_| {})
+    }
+
+    pub(super) fn open_with_progress(file: &Path, stage: fn(ScanStage)) -> Result<Self, String> {
         let path =
             CString::new(file.to_str().ok_or("Invalid CLAP path")?).map_err(|e| e.to_string())?;
         let wide: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
@@ -139,10 +144,12 @@ impl Module {
                 return Err("Expected CLAP 1.x entry".into());
             }
             let deinit = entry.deinit.ok_or("Missing CLAP deinit")?;
+            stage(ScanStage::Initializing);
             if !(entry.init.ok_or("Missing CLAP init")?)(path.as_ptr()) {
                 return Err("CLAP initialization failed".into());
             }
             module.deinit = Some(deinit);
+            stage(ScanStage::Factory);
             module.factory =
                 (entry.factory.ok_or("Missing CLAP get_factory")?)(c"clap.plugin-factory".as_ptr());
             let factory = module.factory.as_ref().ok_or("Missing CLAP factory")?;

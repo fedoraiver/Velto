@@ -123,6 +123,7 @@ fn agent_operation(op: &str) -> bool {
                 | "freeze_track"
                 | "prepare_media"
                 | "scan_plugin"
+                | "cancel_plugin_scan"
                 | "discover_plugins"
                 | "control_plugin_host"
                 | "control_plugin_editor"

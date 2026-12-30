@@ -212,6 +212,50 @@ pub struct PluginModule {
     pub classes: Vec<PluginClass>,
     pub duplicates: Vec<String>,
     pub error: Option<String>,
+    /// Native scan only. Classes on a failed module are for display only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan: Option<PluginScan>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanOutcome {
+    Success,
+    Timeout,
+    Crash,
+    UnsupportedLayout,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanStage {
+    Starting,
+    Verifying,
+    Loading,
+    Initializing,
+    Factory,
+    Enumerating,
+    CheckingLayout,
+    Unloading,
+    Complete,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DeclaredIo {
+    /// Raw channel counts, before grouping stereo pairs or checking host limits.
+    pub inputs: i32,
+    pub outputs: i32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PluginScan {
+    pub outcome: ScanOutcome,
+    /// Last observed native stage. Older cache entries lack progress and timing.
+    pub stage: Option<ScanStage>,
+    pub elapsed_ms: Option<u64>,
+    pub limit_ms: Option<u64>,
+    pub declared_io: Option<DeclaredIo>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -305,6 +349,31 @@ mod tests {
                 .format,
             PluginFormat::Clap
         );
+    }
+
+    #[test]
+    fn scan_diagnostics_distinguish_zero_channels_from_missing_evidence() {
+        let old: PluginScan =
+            serde_json::from_value(serde_json::json!({"outcome":"timeout"})).unwrap();
+        assert_eq!(
+            (old.stage, old.elapsed_ms, old.declared_io),
+            (None, None, None)
+        );
+        let detail = PluginScan {
+            outcome: ScanOutcome::UnsupportedLayout,
+            stage: Some(ScanStage::CheckingLayout),
+            elapsed_ms: Some(0),
+            limit_ms: Some(30_000),
+            declared_io: Some(DeclaredIo {
+                inputs: 0,
+                outputs: 33,
+            }),
+        };
+        let value = serde_json::to_value(detail).unwrap();
+        assert_eq!(value["outcome"], "unsupported_layout");
+        assert_eq!(value["stage"], "checking_layout");
+        assert_eq!(value["declared_io"]["inputs"], 0);
+        assert_eq!(serde_json::from_value::<PluginScan>(value).unwrap(), detail);
     }
 
     #[test]

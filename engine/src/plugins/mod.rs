@@ -1,6 +1,7 @@
 //! Windows plug-in discovery is opt-in and independent of project, script and layout state.
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod clap;
+mod diagnostics;
 mod discovery;
 pub(crate) mod folders;
 pub(crate) mod host;
@@ -19,12 +20,13 @@ mod windows {
     pub(crate) fn default_search_paths() -> Vec<Root> {
         Vec::new()
     }
-    pub(super) fn probe(_: &Path, _: &str) -> Result<Scan, String> {
-        Err("Plug-in discovery requires Windows x64".into())
+    pub(super) fn probe(_: &Path, _: &str, _: std::time::Duration, _: &Cancellation) -> Report {
+        Err("Plug-in discovery requires Windows x64".into()).into()
     }
 }
 
 use crate::{i18n::Lang, settings::SettingsStore};
+use diagnostics::{Cancellation, Report};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -67,7 +69,8 @@ struct Cached {
     // SHA-256 of the canonical path, also used as the file name.
     module_id: String,
     fingerprint: String,
-    result: Result<Scan, String>,
+    #[serde(flatten)]
+    report: Report,
 }
 
 impl Cached {
@@ -133,24 +136,18 @@ impl Cache {
         {
             return;
         }
-        match &entry.result {
-            Ok(scan)
-                if scan.discardable
-                    || scan.classes.len() > MAX_CLASSES
-                    || !scan.classes.iter().all(|c| valid(module.format, c)) =>
-            {
-                return;
-            }
-            Err(e) if e.len() > 1024 => return,
-            _ => (),
+        if entry.report.result.as_ref().is_ok_and(|s| s.discardable)
+            || !entry.report.valid(module.format)
+        {
+            return;
         }
-        install(module, entry.result, PluginSource::Cache);
+        install(module, entry.report, PluginSource::Cache);
     }
 
     fn save(&self, entry: &Cached) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.0)?;
         let path = self.0.join(&entry.module_id);
-        if entry.result.as_ref().is_ok_and(|s| s.discardable) {
+        if entry.report.result.as_ref().is_ok_and(|s| s.discardable) {
             return match std::fs::remove_file(path) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 result => result,
@@ -163,21 +160,27 @@ impl Cache {
     }
 }
 
-fn install(module: &mut PluginModule, scan: Result<Scan, String>, source: PluginSource) {
+fn install(module: &mut PluginModule, report: Report, source: PluginSource) {
+    let keep_metadata = module.format == PluginFormat::Vst3
+        && source == PluginSource::Factory
+        && (module.source == PluginSource::ModuleInfo || module.error.is_some());
     module.source = source;
-    match scan {
+    module.scan = (source != PluginSource::File).then(|| report.diagnostic(module.format));
+    match report.result {
         Ok(scan) => {
             module.classes = scan.classes;
-            if matches!(module.format, PluginFormat::Vst3 | PluginFormat::Vst2) {
-                for c in &mut module.classes {
-                    c.cid.make_ascii_uppercase();
-                }
-            }
             module.error = None;
         }
         Err(e) => {
-            module.classes.clear();
+            if !keep_metadata {
+                module.classes = report.identity.into_iter().collect();
+            }
             module.error = Some(e);
+        }
+    }
+    if matches!(module.format, PluginFormat::Vst3 | PluginFormat::Vst2) {
+        for c in &mut module.classes {
+            c.cid.make_ascii_uppercase();
         }
     }
 }
@@ -196,6 +199,13 @@ pub(crate) struct Manager {
     job: Option<JoinHandle<(PluginCatalog, bool)>>,
     #[cfg(test)]
     mock_probe: Option<fn(&Path, &str) -> Result<Scan, String>>,
+    active_scan: Option<ActiveScan>,
+}
+
+struct ActiveScan {
+    owner: Option<u64>,
+    id: String,
+    cancel: Cancellation,
 }
 
 impl Manager {
@@ -208,6 +218,36 @@ impl Manager {
             return None;
         }
         self.catalog.device_comment(device)
+    }
+
+    /// Exclude a known incompatible pin from new placements. Missing files
+    /// and unpinned offline placeholders remain editable as before.
+    pub(crate) fn unsupported_vst2_layout(&self, cid: &str, hash: &str) -> bool {
+        let mut unsupported = false;
+        for module in &self.catalog.modules {
+            if module.format != PluginFormat::Vst2
+                || !module
+                    .fingerprint
+                    .as_ref()
+                    .is_some_and(|f| f.eq_ignore_ascii_case(hash))
+            {
+                continue;
+            }
+            let matches = module
+                .classes
+                .iter()
+                .any(|c| c.cid.eq_ignore_ascii_case(cid));
+            if matches && module.error.is_none() {
+                return false;
+            }
+            // Legacy failures have only a binary pin. VST2 shells cannot
+            // pass this scanner, so the layout applies to the whole module.
+            unsupported |= (matches || module.classes.is_empty())
+                && module.scan.is_some_and(|s| {
+                    s.outcome == velto_protocol::plugins::ScanOutcome::UnsupportedLayout
+                });
+        }
+        unsupported
     }
 
     /// A catalog match verifies identity only. It never grants permission to bind.
@@ -275,7 +315,12 @@ impl Manager {
 
     pub fn poll(&mut self) {
         if self.job.as_ref().is_some_and(|job| job.is_finished()) {
+            let cancelled = self
+                .active_scan
+                .take()
+                .is_some_and(|scan| scan.cancel.requested());
             match self.job.take().unwrap().join() {
+                Ok(_) if cancelled => (),
                 Ok((catalog, approved_defaults)) => {
                     self.default_folders_approved |= approved_defaults;
                     self.catalog = catalog;
@@ -303,7 +348,7 @@ impl Manager {
         ] {
             for module in view.modules.iter_mut().filter(|m| m.source == source) {
                 module.classes.retain_mut(|class| {
-                    if seen.insert((module.format, class.cid.clone())) {
+                    if module.error.is_some() || seen.insert((module.format, class.cid.clone())) {
                         class.plugin_id = module.format.plugin_id(&class.cid);
                         true
                     } else {
@@ -329,6 +374,39 @@ impl Manager {
             default_search_paths,
             windows::confirm,
         )
+    }
+
+    pub(crate) fn scan(
+        &mut self,
+        connection: u64,
+        request: (String, String),
+        requester: Requester<'_>,
+        settings: &SettingsStore,
+    ) -> Result<Value, (&'static str, String)> {
+        let mut reply = self.start(Some(request), requester, settings)?;
+        let active = self.active_scan.as_mut().expect("accepted native scan");
+        active.owner = Some(connection);
+        // Only the initiating reply includes this ID. A stale request must
+        // never cancel a later scan, even of exactly the same binary.
+        reply["scan_id"] = json!(active.id);
+        Ok(reply)
+    }
+
+    pub(crate) fn cancel_scan(
+        &self,
+        connection: u64,
+        id: &str,
+    ) -> Result<Value, (&'static str, String)> {
+        let Some(active) = self.active_scan.as_ref() else {
+            return Ok(json!({"cancelled":false}));
+        };
+        if active.owner != Some(connection) {
+            return Err((
+                "denied",
+                "Only the initiating connection can cancel a plug-in scan.".into(),
+            ));
+        }
+        Ok(json!({"cancelled":active.id == id && active.cancel.request()}))
     }
 
     fn needs_confirmation(
@@ -395,9 +473,14 @@ impl Manager {
         };
         let cache = Cache::for_settings(settings);
         let lang = settings.language();
-        let probe = windows::probe;
         #[cfg(test)]
-        let probe = self.mock_probe.unwrap_or(probe);
+        let mock_probe = self.mock_probe;
+        let cancel = Cancellation::default();
+        let active = target.as_ref().map(|_| ActiveScan {
+            owner: None,
+            id: format!("{:032x}", rand::random::<u128>()),
+            cancel: cancel.clone(),
+        });
         self.job = Some(
             thread::Builder::new()
                 .name("plugin-discovery".into())
@@ -405,6 +488,9 @@ impl Manager {
                     catalog.error = None;
                     let mut approved_defaults = false;
                     let selected = target.as_ref().map(|(index, _)| &catalog.modules[*index]);
+                    if cancel.requested() {
+                        return (catalog, false);
+                    }
                     if consent && !confirm(lang, selected) {
                         catalog.error = Some("Local permission was not granted".into());
                     } else if let Some((index, fingerprint)) = target {
@@ -417,16 +503,30 @@ impl Manager {
                                 .map(|(_, m)| m.classes.len())
                                 .sum(),
                         );
-                        catalog.error = scan_one(
+                        let limit = diagnostics::deadline(&catalog.modules[index]);
+                        catalog.error = scan_controlled(
                             &mut catalog.modules[index],
                             &cache,
                             fingerprint,
+                            &cancel,
                             |path, hash| {
-                                let scan = probe(path, hash)?;
-                                if scan.classes.len() > remaining {
-                                    return Err("Plug-in catalog class limit reached".into());
+                                let native = || windows::probe(path, hash, limit, &cancel);
+                                #[cfg(test)]
+                                let mut report = mock_probe
+                                    .map_or_else(native, |probe| probe(path, hash).into());
+                                #[cfg(not(test))]
+                                let mut report = native();
+                                if report
+                                    .result
+                                    .as_ref()
+                                    .map_or(usize::from(report.identity.is_some()), |s| {
+                                        s.classes.len()
+                                    })
+                                    > remaining
+                                {
+                                    report.fail("Plug-in catalog class limit reached");
                                 }
-                                Ok(scan)
+                                report
                             },
                         )
                         .err();
@@ -446,16 +546,21 @@ impl Manager {
                 })
                 .map_err(|e| ("io", e.to_string()))?,
         );
+        self.active_scan = active;
         Ok(self.list())
     }
 }
 
-fn scan_one(
+fn scan_controlled(
     module: &mut PluginModule,
     cache: &Cache,
     fingerprint: String,
-    probe: impl FnOnce(&Path, &str) -> Result<Scan, String>,
+    cancel: &Cancellation,
+    probe: impl FnOnce(&Path, &str) -> Report,
 ) -> Result<(), String> {
+    if cancel.requested() {
+        return Ok(());
+    }
     let path = Path::new(&module.path);
     let Some((_, _lock, current)) = discovery::open_binary(path)
         .ok()
@@ -463,18 +568,25 @@ fn scan_one(
     else {
         let error = "Module changed or is unavailable. Discover again.".to_owned();
         module.fingerprint = None;
-        install(module, Err(error.clone()), PluginSource::File);
+        install(module, Err(error.clone()).into(), PluginSource::File);
         return Err(error);
     };
+    if cancel.requested() {
+        return Ok(());
+    }
+    let report = probe(path, &current);
+    if !cancel.commit() {
+        return Ok(());
+    }
     let entry = Cached {
         version: CACHE_VERSION,
         format: module.format,
         module_id: module.id.clone(),
-        result: probe(path, &current),
+        report,
         fingerprint,
     };
     let saved = cache.save(&entry);
-    install(module, entry.result, PluginSource::Factory);
+    install(module, entry.report, PluginSource::Factory);
     saved.map_err(|e| format!("Cannot save plug-in cache: {e}"))
 }
 

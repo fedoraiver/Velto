@@ -82,6 +82,17 @@ impl Session {
             }) {
                 continue;
             }
+            if matches!(change, Change::Device)
+                && device.format == PluginFormat::Vst2
+                && let Some(hash) = &device.fingerprint
+                && self
+                    .discovery
+                    .unsupported_vst2_layout(&device.class_id, hash)
+            {
+                return Err(invalid(
+                    "The scanned VST2 layout is unsupported. Choose a compatible processor.",
+                ));
+            }
             if let Some(active) = self.plugins.active.get(id)
                 && let Some(access) = active.parameters()
             {

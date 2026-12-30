@@ -1,7 +1,8 @@
+use super::diagnostics::{MAX_REPLY, ProbeExit, Progress};
 use super::*;
 use std::{
     ffi::{OsStr, OsString},
-    io::{self, Seek},
+    io::{self, Seek, Write},
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
         process::CommandExt,
@@ -10,6 +11,7 @@ use std::{
     ptr::null_mut,
     time::{Duration, Instant},
 };
+use velto_protocol::plugins::ScanStage;
 use windows_sys::Win32::{
     System::{Com::CoTaskMemFree, Diagnostics::Debug::*},
     UI::{Shell::*, WindowsAndMessaging::*},
@@ -136,15 +138,24 @@ pub(super) fn confirm(lang: Lang, module: Option<&PluginModule>) -> bool {
     }
 }
 
-const TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_REPLY: u64 = 4 * 1024 * 1024;
-
-pub(super) fn probe(path: &Path, hash: &str) -> Result<Scan, String> {
-    launch(path, hash, TIMEOUT).map_err(|e| e.to_string())?
+pub(super) fn probe(path: &Path, hash: &str, limit: Duration, cancel: &Cancellation) -> Report {
+    let start = Instant::now();
+    let format = match module_format(path) {
+        Ok(format) => format,
+        Err(e) => return Err(e).into(),
+    };
+    let (bytes, exit) = launch(path, hash, start, limit, cancel)
+        .unwrap_or_else(|e| (Vec::new(), ProbeExit::Failed(e.to_string())));
+    diagnostics::decode(format, &bytes, exit, start.elapsed(), limit)
 }
 
-fn launch(path: &Path, hash: &str, timeout: Duration) -> io::Result<Result<Scan, String>> {
-    let format = module_format(path).map_err(io::Error::other)?;
+fn launch(
+    path: &Path,
+    hash: &str,
+    start: Instant,
+    limit: Duration,
+    cancel: &Cancellation,
+) -> io::Result<(Vec<u8>, ProbeExit)> {
     // Anonymous files avoid waiting for an inherited pipe or blocking on a full stdout buffer.
     let mut input = tempfile::tempfile()?;
     serde_json::to_writer(&mut input, &(path, hash))?;
@@ -160,48 +171,52 @@ fn launch(path: &Path, hash: &str, timeout: Duration) -> io::Result<Result<Scan,
         "--ignored",
         "--nocapture",
     ]);
+    if cancel.requested() {
+        return Err(io::Error::other("Plug-in scan cancelled"));
+    }
     let mut child = command
         .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .stdin(input)
         .stdout(output.try_clone()?)
         .stderr(Stdio::null())
         .spawn()?;
-    let start = Instant::now();
-    loop {
+    let exit = loop {
         match child.try_wait() {
-            Ok(Some(exit)) if exit.success() => break,
-            Ok(Some(exit)) => {
-                return Ok(Err(format!("Plug-in scanner exited unexpectedly ({exit})")));
+            Ok(Some(exit)) if exit.success() => break ProbeExit::Normal,
+            Ok(Some(exit)) => break ProbeExit::Crash(exit.to_string()),
+            Ok(None) if !cancel.requested() && start.elapsed() < limit => {
+                thread::sleep(Duration::from_millis(15))
             }
-            Ok(None) if start.elapsed() < timeout => thread::sleep(Duration::from_millis(15)),
             status => {
-                let _ = child.kill();
-                let _ = child.wait();
+                // Never wait indefinitely on a failed termination request.
+                child.kill()?;
+                child.wait()?;
                 status?;
-                return Ok(Err("Plug-in scanner timed out".into()));
+                if cancel.requested() {
+                    return Err(io::Error::other("Plug-in scan cancelled"));
+                }
+                break ProbeExit::Timeout;
             }
         }
-    }
+    };
     output.rewind()?;
     let mut bytes = Vec::new();
     output.take(MAX_REPLY + 1).read_to_end(&mut bytes)?;
-    // Plug-ins may also write diagnostics to stdout.
-    if bytes.len() as u64 <= MAX_REPLY
-        && let Some(line) = bytes
-            .split(|b| *b == b'\n')
-            .rev()
-            .find_map(|line| line.strip_prefix(b"VELTO_PLUGIN "))
-        && let Ok(result) = serde_json::from_slice::<Result<Scan, String>>(line)
-        && match &result {
-            Ok(scan) => {
-                scan.classes.len() <= MAX_CLASSES && scan.classes.iter().all(|c| valid(format, c))
-            }
-            Err(e) => e.len() <= 1024,
-        }
-    {
-        return Ok(result);
+    Ok((bytes, exit))
+}
+
+pub(super) fn progress(event: Progress) {
+    // Flush before entering the next native call. Timeout and crash paths
+    // cannot rely on destructors or on a final reply from this process.
+    if let Ok(message) = serde_json::to_string(&event) {
+        let mut out = io::stdout().lock();
+        let _ = writeln!(out, "\nVELTO_PROGRESS {message}");
+        let _ = out.flush();
     }
-    Ok(Err("Invalid Plug-in scanner response".into()))
+}
+
+pub(super) fn stage(stage: ScanStage) {
+    progress(Progress::Stage(stage));
 }
 
 fn module_format(path: &Path) -> Result<PluginFormat, String> {
@@ -221,6 +236,16 @@ pub(crate) fn probe_child() -> Result<(), String> {
     unsafe {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     }
+    stage(ScanStage::Verifying);
+    let result = inspect();
+    println!(
+        "\nVELTO_PLUGIN {}",
+        serde_json::to_string(&result).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+fn inspect() -> Result<Scan, String> {
     let (path, hash): (PathBuf, String) =
         serde_json::from_reader(io::stdin().take(256 * 1024)).map_err(|e| e.to_string())?;
     let format = module_format(&path)?;
@@ -228,19 +253,21 @@ pub(crate) fn probe_child() -> Result<(), String> {
     if hash != current {
         return Err("Plug-in module changed".into());
     }
-    let result = match format {
+    stage(ScanStage::Loading);
+    match format {
         PluginFormat::Vst3 => factory::enumerate(&binary),
-        PluginFormat::Clap => super::clap::Module::open(&binary).and_then(|m| m.scan()),
+        PluginFormat::Clap => {
+            let module = super::clap::Module::open_with_progress(&binary, stage)?;
+            stage(ScanStage::Enumerating);
+            let result = module.scan()?;
+            stage(ScanStage::Unloading);
+            Ok(result)
+        }
         PluginFormat::Vst2 => super::host::vst2::scan(&binary).map(|classes| Scan {
             classes,
             discardable: false,
         }),
-    };
-    println!(
-        "\nVELTO_PLUGIN {}",
-        serde_json::to_string(&result).map_err(|e| e.to_string())?
-    );
-    Ok(())
+    }
 }
 
 #[test]

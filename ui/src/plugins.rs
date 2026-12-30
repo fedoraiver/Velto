@@ -42,6 +42,7 @@ pub struct Manager {
     problems: bool,
     pending_only: bool,
     batch: scan::Batch,
+    manual_scan: Option<String>,
     next_poll: Option<Instant>,
 }
 
@@ -96,6 +97,13 @@ impl Manager {
     }
 
     pub fn receive(&mut self, op: &str, reply: &Value) {
+        if op == "cancel_plugin_scan" {
+            if reply["ok"] == true {
+                self.manual_scan = None;
+            }
+            self.next_poll = Some(Instant::now());
+            return;
+        }
         if matches!(op, "list_plugin_hosts" | "control_plugin_host") {
             if op == "list_plugin_hosts"
                 && (reply["ok"] != true || !reply["result"]["formats"].is_object())
@@ -144,6 +152,9 @@ impl Manager {
                     self.startup = Startup::Restore;
                 }
                 if catalog.busy && op != "set_plugin_paths" {
+                    if op == "scan_plugin" && !self.batch.active() {
+                        self.manual_scan = reply["result"]["scan_id"].as_str().map(str::to_owned);
+                    }
                     if !self.catalog.busy || self.catalog.error.is_some() {
                         let current = Arc::make_mut(&mut self.catalog);
                         current.busy = true;
@@ -159,6 +170,7 @@ impl Manager {
                     if self.check_formats {
                         self.formats.pending();
                     }
+                    self.manual_scan = None;
                     self.catalog = Arc::new(catalog);
                     self.devices = Default::default();
                     self.parameters = Default::default();
@@ -205,6 +217,14 @@ impl Manager {
             if busy && !scanning {
                 ui.spinner();
                 ui.label(t("Waiting for plug-in results"));
+                if let Some(id) = &self.manual_scan
+                    && ui
+                        .push_id(id, |ui| ui.button(t("Cancel scan")))
+                        .inner
+                        .clicked()
+                {
+                    request = Some(json!({"op":"cancel_plugin_scan","scan_id":id}));
+                }
             }
         });
         if !self.folders.available() {
@@ -217,7 +237,11 @@ impl Manager {
         let modules = &self.catalog.modules;
         self.batch.progress(ui, zh);
         if self.catalog.discovered {
-            let count: usize = modules.iter().map(|m| m.classes.len()).sum();
+            let count: usize = modules
+                .iter()
+                .filter(|m| m.error.is_none())
+                .map(|m| m.classes.len())
+                .sum();
             let issues = modules.iter().filter(|m| scan::problem(m)).count();
             let pending = modules.iter().filter(|m| scan::pending(m)).count();
             ui.horizontal_wrapped(|ui| {
@@ -243,6 +267,7 @@ impl Manager {
                     self.pending_only = false;
                 }
             });
+            scan::overview(ui, modules, zh);
             if modules.is_empty() {
                 ui.label(t("No plug-in modules found"));
             }
@@ -271,6 +296,19 @@ impl Manager {
                 self.folders.available(),
                 zh,
             );
+            let timeouts = visible
+                .clone()
+                .filter(|m| scan::timed_out(m))
+                .collect::<Vec<_>>();
+            if !timeouts.is_empty() {
+                ui.weak(t(
+                    "Each scan allows 30 seconds. Retrying a timeout allows 60 seconds per module.",
+                ));
+                if self.folders.available() {
+                    self.batch
+                        .button(ui, &timeouts, !busy && !self.folders.stale, true, zh);
+                }
+            }
         }
         for m in visible {
             ui.separator();
@@ -314,8 +352,11 @@ fn row(ui: &mut Ui, m: &PluginModule, busy: bool, zh: bool) -> bool {
                 ui.weak(t("No processors found"));
             }
         });
+        if let Some(detail) = m.scan {
+            ui.label(scan::summary(detail, zh));
+        }
         if let Some(e) = &m.error {
-            ui.colored_label(ui.visuals().warn_fg_color, e);
+            ui.colored_label(ui.visuals().warn_fg_color, t(e));
         }
         let names = m
             .classes
@@ -379,7 +420,7 @@ mod tests {
             "list_plugins",
             &json!({"ok":true,"result":{
                 "busy":false,"discovered":true,"error":null,"modules":[{
-                    "id":"module","fingerprint":"digest","source":"file","path":"Fixture.vst3",
+                    "id":"module","format":"vst3","fingerprint":"digest","source":"file","path":"Fixture.vst3",
                     "classes":[],"duplicates":[],"error":null
                 }]
             }}),
