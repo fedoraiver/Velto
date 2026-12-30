@@ -1,0 +1,15 @@
+# 撤销到原值后，重开又出现已保留的修改
+
+[English](2428f7f1-676b-43df-80ac-38b49f84942e-retained-draft-baseline.md) | 中文
+
+## 症状与原因
+
+保留增益修改后撤销到原值，未保存指示已熄灭。用同一凭据重开时，旧修改又出现了。内存里的版本标记无法独自说明磁盘上是否仍有保留副本。
+
+## 修正
+
+[草稿管理](../../engine/src/session/drafts.rs)单独记录保留副本是否存在。回到基准且没有私有资源时，移除当前身份的过期副本。移除失败则保留错误提示和未保存状态。[受保护的清单](../../engine/src/session/draft_store.rs)也记录原资源清单的摘要。基准资源变化时，恢复出的增量只能作为隔离副本使用。
+
+## 验证与限制
+
+`returning_to_the_base_does_not_resurrect_a_previously_kept_draft` 先复现旧修改回归，修正后通过。`retained_note_history_cannot_replace_a_different_resource_base_on_reopen` 模拟基准不符，也已通过。两项均使用临时存储，未验证正式账户保护。

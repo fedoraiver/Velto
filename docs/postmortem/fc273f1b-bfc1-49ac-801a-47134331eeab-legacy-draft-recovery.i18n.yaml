@@ -1,0 +1,12 @@
+/closing-a-window-leaves-a-package-that-cannot-reopen:
+  en: fcfc8dd8f3c710cf
+  zh: f647daecfa35481d
+/closing-a-window-leaves-a-package-that-cannot-reopen/symptom-and-cause:
+  en: 2b18bc874f3a2852
+  zh: de6d63348af0a723
+/closing-a-window-leaves-a-package-that-cannot-reopen/correction:
+  en: 912debc67aea9999
+  zh: 85945459e0e0a920
+/closing-a-window-leaves-a-package-that-cannot-reopen/verification-and-limits:
+  en: debbbe575fe25754
+  zh: 8006260223be9277

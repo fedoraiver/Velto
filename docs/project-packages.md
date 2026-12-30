@@ -40,7 +40,9 @@ When reconnecting with `bind_session`, supply your credential. Without it, even 
 
 Open **Settings → Collaboration → My draft** to compare **Draft base** with **Shared revision**. When you commit, Velto rechecks your permissions and tries to merge independent edits with the latest shared version. A conflict leaves your draft available and publishes none of your changes. A successful commit of changes advances the shared revision and clears your draft's undo and redo history.
 
-If you need approval, enter a **Proposal title** and choose **Submit for review** when available. A draft proposal cannot include private resource changes. Submission shares a fixed diff for review. In **Settings → Collaboration → Proposals**, choose **Review proposal** to inspect the diff. **Accept proposal** publishes the reviewed changes to the shared project and the original package, excluding later edits and the reviewer's own draft.
+If you need approval, enter a **Proposal title** and choose **Submit for review** when available. Normal note and curve edits can be reviewed even if Velto kept earlier versions locally. Private media, plugin state files and resource protection changes cannot accompany a text proposal. Submission shares a fixed diff for review. In **Settings → Collaboration → Proposals**, choose **Review proposal** to inspect the diff. **Accept proposal** publishes the reviewed changes to the shared project and the original package, excluding later edits and the reviewer's own draft.
+
+Automatic backups of managed packages use the published version. To retain unpublished edits, choose **Keep my draft**. If the resource inventory changed while you were away, a kept draft with private resource changes may reopen as an isolated copy. Use **File → Save copy** to preserve it separately.
 
 ### Close a managed window
 
