@@ -16,6 +16,13 @@ const OUTLINE_ALPHA: f32 = 0.72;
 
 pub(super) type Line = [u8; 4];
 
+#[derive(Clone, Copy, Hash)]
+pub(super) enum Orientation {
+    Original,
+    NwSe,
+    NeSw,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Glyph {
@@ -169,14 +176,34 @@ impl Artwork {
         side: u16,
         rgb: [u8; 3],
         opacity: u8,
+        orientation: Orientation,
     ) -> CustomCursorImage {
+        let center = pos2(SIDE / 2., SIDE / 2.);
+        let hotspot = Pos2::from(self.hotspot(asset));
+        let rotation = match orientation {
+            Orientation::Original => None,
+            Orientation::NwSe => Some(egui::emath::Rot2::from_angle(std::f32::consts::FRAC_PI_4)),
+            Orientation::NeSw => Some(egui::emath::Rot2::from_angle(-std::f32::consts::FRAC_PI_4)),
+        };
+        // Rotate vector strokes before rasterization. Fit custom artwork and
+        // its hotspot together if a corner would rotate outside the bitmap.
+        let rotation = rotation.map(|rot| {
+            let extent = self
+                .strokes(asset)
+                .flat_map(|s| [s.a, s.b])
+                .chain([hotspot])
+                .map(|p| (rot * (p - center)).abs().max_elem())
+                .fold(SIDE / 2., f32::max);
+            rot * (SIDE / 2. / extent)
+        });
+        let transform = |p: Pos2| rotation.map_or(p, |rot| center + rot * (p - center));
         let scale = f32::from(side) / SIDE;
         let [r, g, b] = rgb.map(u16::from);
         let edge = if 3 * r + 6 * g + b > 1280 { 0. } else { 255. };
         let mut distance = vec![f32::INFINITY; usize::from(side).pow(2)];
         for stroke in self.strokes(asset) {
-            let a = stroke.a * scale;
-            let b = stroke.b * scale;
+            let a = transform(stroke.a) * scale;
+            let b = transform(stroke.b) * scale;
             let d = b - a;
             let length_sq = d.length_sq().max(f32::EPSILON);
             let ring = stroke.ring * scale;
@@ -205,8 +232,7 @@ impl Artwork {
         CustomCursorImage {
             rgba: rgba.into(),
             size: [side; 2],
-            hotspot: self
-                .hotspot(asset)
+            hotspot: <[f32; 2]>::from(transform(hotspot))
                 .map(|v| ((v * f32::from(side) / SIDE).round() as u16).min(side - 1)),
         }
     }

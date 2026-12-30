@@ -7,7 +7,7 @@ mod tests;
 
 pub(crate) use editor::Editor;
 use egui::*;
-use glyph::Glyph;
+use glyph::{Glyph, Orientation};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -84,7 +84,17 @@ impl Settings {
     }
 
     fn sprite(&self, ctx: &Context, kind: Kind, inherited: [u8; 3]) -> Arc<Sprite> {
-        let id = Id::new(("velto-cursor", ctx.viewport_id(), kind));
+        self.oriented_sprite(ctx, kind, inherited, Orientation::Original)
+    }
+
+    fn oriented_sprite(
+        &self,
+        ctx: &Context,
+        kind: Kind,
+        inherited: [u8; 3],
+        orientation: Orientation,
+    ) -> Arc<Sprite> {
+        let id = Id::new(("velto-cursor", ctx.viewport_id(), kind, orientation));
         let color = self.color.unwrap_or(inherited);
         let side = (self.size as f32 * ctx.pixels_per_point())
             .round()
@@ -100,9 +110,13 @@ impl Settings {
         }
         // Winit keys its native handle by RGBA allocation, including for hotspot changes.
         let sprite = Arc::new(Sprite {
-            image: kind
-                .builtin()
-                .image(self.assets.get(&kind), side, color, self.opacity),
+            image: kind.builtin().image(
+                self.assets.get(&kind),
+                side,
+                color,
+                self.opacity,
+                orientation,
+            ),
             color,
             opacity: self.opacity,
             asset: self.assets.get(&kind).cloned(),
@@ -175,17 +189,53 @@ pub(crate) fn drag_control(ui: &Ui, response: &Response, kind: Kind) {
         && (response.dragged()
             || (response.hovered() && ui.rect_contains_pointer(response.interact_rect)))
     {
-        let [r, g, b, _] = ui.visuals().text_color().to_srgba_unmultiplied();
-        let id = request_id(ui.ctx()).with("control");
-        ui.data_mut(|d| d.insert_temp(id, (kind, [r, g, b])));
+        control(ui, kind);
     }
+}
+
+pub(crate) fn control(ui: &Ui, kind: Kind) {
+    let [r, g, b, _] = ui.visuals().text_color().to_srgba_unmultiplied();
+    let id = request_id(ui.ctx()).with("control");
+    ui.data_mut(|d| d.insert_temp(id, (kind, [r, g, b])));
+}
+
+fn resize_cursor(ctx: &Context, icon: CursorIcon) -> Option<(Kind, Orientation)> {
+    let shape = match icon {
+        CursorIcon::ResizeHorizontal | CursorIcon::ResizeEast | CursorIcon::ResizeWest => {
+            (Kind::Stretch, Orientation::Original)
+        }
+        CursorIcon::ResizeVertical | CursorIcon::ResizeNorth | CursorIcon::ResizeSouth => {
+            (Kind::Velocity, Orientation::Original)
+        }
+        CursorIcon::ResizeNwSe => (Kind::Stretch, Orientation::NwSe),
+        CursorIcon::ResizeNeSw => (Kind::Stretch, Orientation::NeSw),
+        _ => return None,
+    };
+    // DragValue, Panel and Window set the platform icon themselves. Require
+    // an egui drag target, including the captured widget outside its bounds.
+    let hovered = ctx.interaction_snapshot(|s| s.hovered.clone());
+    hovered
+        .iter()
+        .any(|&id| {
+            ctx.read_response(id)
+                .is_some_and(|r| r.enabled() && r.sense.senses_drag())
+        })
+        .then_some(shape)
+}
+
+fn moving_window(ctx: &Context) -> bool {
+    // egui 0.36 moves titled windows through a separate title response.
+    // The area's own drag response also fires over stationary body space.
+    ctx.dragged_id()
+        .and_then(|id| ctx.read_response(id))
+        .is_some_and(|r| r.id == r.layer_id.id.with("__title_click"))
 }
 
 pub(crate) fn finish(ctx: &Context, settings: &Settings) {
     let id = request_id(ctx);
     // A captured control can cross a canvas painted later. Consume both marks
     // even on cancellation so neither survives into the next frame.
-    let request = ctx.data_mut(|d| {
+    let mut request = ctx.data_mut(|d| {
         let canvas = d.remove_temp::<(Kind, [u8; 3])>(id);
         d.remove_temp::<(Kind, [u8; 3])>(id.with("control"))
             .or(canvas)
@@ -217,15 +267,28 @@ pub(crate) fn finish(ctx: &Context, settings: &Settings) {
     if editing || (icon == CursorIcon::Text && hovering_text_edit(ctx)) {
         return;
     }
-    // Leave resize handles, panning and other specialized native cursors alone.
-    let fallback = match icon {
-        CursorIcon::Default | CursorIcon::PointingHand => Kind::Select,
-        CursorIcon::Grab | CursorIcon::Grabbing | CursorIcon::Move => Kind::Move,
+    // A widget's resize or move gesture takes priority over the canvas
+    // underneath. Keep the exact platform icon for native fallback.
+    let (fallback, orientation) = match icon {
+        CursorIcon::Default if moving_window(ctx) => {
+            request = None;
+            (Kind::Move, Orientation::Original)
+        }
+        CursorIcon::Default | CursorIcon::PointingHand => (Kind::Select, Orientation::Original),
+        CursorIcon::Grab | CursorIcon::Grabbing | CursorIcon::Move => {
+            (Kind::Move, Orientation::Original)
+        }
         // Selectable labels also request Text on hover. Keep native text selection.
         CursorIcon::Text if request.is_none() && !ctx.input(|i| i.pointer.any_down()) => {
-            Kind::Select
+            (Kind::Select, Orientation::Original)
         }
-        _ => return,
+        _ => {
+            let Some(shape) = resize_cursor(ctx, icon) else {
+                return;
+            };
+            request = None;
+            shape
+        }
     };
     let (kind, color) = if let Some((kind, color)) = request {
         // Keep a meaningful system icon when bitmap cursors are disabled or unsupported.
@@ -255,7 +318,7 @@ pub(crate) fn finish(ctx: &Context, settings: &Settings) {
     if !settings.enabled {
         return;
     }
-    let sprite = settings.sprite(ctx, kind, color);
+    let sprite = settings.oriented_sprite(ctx, kind, color, orientation);
     if ctx.viewport_id() == ViewportId::ROOT {
         ctx.set_cursor_image(Some(sprite.image.clone()));
     } else {

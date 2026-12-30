@@ -166,6 +166,7 @@ impl Panel {
                     assert!(command.replace(edit).is_none());
                 }
             });
+            crate::cursor::finish(ui.ctx(), &crate::cursor::Settings::default());
         });
         output.textures_delta.clear();
         (output, command)
@@ -188,6 +189,25 @@ impl Panel {
         assert!(DragAndDrop::has_payload_of_type::<Drag>(&self.ctx));
         preview
     }
+}
+
+#[test]
+fn routing_drag_uses_themed_copy_forbidden_and_move_cursors() {
+    let panel = Panel::new(Surface::Mixer);
+    let valid = panel.drag(2, panel.input(5)).platform_output;
+    assert_eq!(valid.cursor_icon, CursorIcon::Copy);
+    let invalid = panel
+        .idle(vec![Event::PointerMoved(panel.input(0))])
+        .platform_output;
+    assert_eq!(invalid.cursor_icon, CursorIcon::NotAllowed);
+    let empty = pos2(420., 240.);
+    let free = panel.idle(vec![Event::PointerMoved(empty)]).platform_output;
+    assert_eq!(free.cursor_icon, CursorIcon::Grabbing);
+    let images = [valid, invalid, free].map(|out| out.cursor_image.unwrap());
+    assert_ne!(images[0], images[1]);
+    assert_ne!(images[1], images[2]);
+    let released = panel.idle(pointer(empty, false)).platform_output;
+    assert_eq!(released.cursor_icon, CursorIcon::Default);
 }
 
 #[test]

@@ -56,6 +56,7 @@ impl Rig {
                             ui.set_min_size(vec2(320., 260.));
                         });
                 }
+                crate::cursor::finish(ui.ctx(), &crate::cursor::Settings::default());
             },
         );
         output.textures_delta.clear();
@@ -130,6 +131,57 @@ fn same_title_windows_focus_by_instance_and_pins_stay_below_dialogs() {
     r.dialog = true;
     r.settle();
     assert_eq!(r.ctx.layer_id_at(overlap).unwrap().order, Order::Middle);
+}
+
+#[test]
+fn wrapper_move_corners_and_docks_use_themed_cursors() {
+    use egui::CursorIcon;
+    let mut r = Rig::new();
+    r.frames.open("a", "Effect");
+    r.settle();
+    let rect = r.layout.windows["a"].rect;
+    let mut hover = |at, icon| {
+        let out = r.frame(vec![Event::PointerMoved(at)]).platform_output;
+        assert_eq!(out.cursor_icon, icon);
+        out.cursor_image.unwrap()
+    };
+    let diagonal = hover(
+        rect.right_bottom() - Vec2::splat(2.),
+        CursorIcon::ResizeNwSe,
+    );
+    let opposite = hover(rect.right_top() + vec2(-2., 2.), CursorIcon::ResizeNeSw);
+    assert_ne!(diagonal, opposite);
+    let title = rect.center_top() + vec2(0., 18.);
+    r.button(title, true);
+    let moving = r
+        .frame(vec![Event::PointerMoved(title + vec2(48., 32.))])
+        .platform_output;
+    assert_eq!(moving.cursor_icon, CursorIcon::Grabbing);
+    let image = moving.cursor_image.unwrap();
+    assert_ne!(image, diagonal);
+    assert_ne!(image, opposite);
+    r.button(title + vec2(48., 32.), false);
+    for edge in [Dock::Left, Dock::Right, Dock::Bottom] {
+        r.layout.windows.get_mut("a").unwrap().dock = Some(edge);
+        r.settle();
+        let (at, icon) = match edge {
+            Dock::Left => (
+                r.remaining.left_center() - vec2(1., 0.),
+                CursorIcon::ResizeHorizontal,
+            ),
+            Dock::Right => (
+                r.remaining.right_center() + vec2(1., 0.),
+                CursorIcon::ResizeHorizontal,
+            ),
+            Dock::Bottom => (
+                r.remaining.center_bottom() + vec2(0., 1.),
+                CursorIcon::ResizeVertical,
+            ),
+        };
+        let out = r.frame(vec![Event::PointerMoved(at)]).platform_output;
+        assert_eq!(out.cursor_icon, icon);
+        assert!(out.cursor_image.is_some());
+    }
 }
 
 #[test]

@@ -102,13 +102,17 @@ impl View<'_> {
         {
             let to = target.map_or(pointer, |id| self.ports[id].input);
             wire(ui.painter(), self.surface, mode, from, to, accent);
-            ui.ctx().set_cursor_icon(if target.is_some() {
-                CursorIcon::Copy
-            } else if self.ports.values().any(|p| p.over) {
-                CursorIcon::NotAllowed
-            } else {
-                CursorIcon::Grabbing
-            });
+            if ui.input(|i| i.pointer.primary_down()) {
+                use crate::cursor::Kind;
+                let kind = if target.is_some() {
+                    Kind::Copy
+                } else if self.ports.values().any(|p| p.over) {
+                    Kind::Forbidden
+                } else {
+                    Kind::Move
+                };
+                crate::cursor::control(ui, kind);
+            }
         }
         for (&id, port) in &self.ports {
             let p = ui.painter_at(port.clip);

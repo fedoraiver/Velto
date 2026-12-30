@@ -94,6 +94,158 @@ fn cursor_respects_native_controls_clipping_and_cancellation() {
 }
 
 #[test]
+fn drag_value_uses_stretch_at_limits_and_during_capture() {
+    let ctx = Context::default();
+    let settings = Settings {
+        color: Some([92, 138, 179]),
+        ..Default::default()
+    };
+    let pos = pos2(36., 32.);
+    let run = |settings: &Settings, event, mut value: i32| {
+        frame(&ctx, settings, ViewportId::ROOT, 1., event, |ui| {
+            ui.put(
+                Rect::from_center_size(pos, vec2(64., 24.)),
+                DragValue::new(&mut value).range(0..=100),
+            );
+            mark(ui, CANVAS, Kind::Pencil);
+        })
+    };
+    let hover = Event::PointerMoved(pos);
+    run(&settings, hover.clone(), 50);
+    let stretch = settings.sprite(&ctx, Kind::Stretch, [0; 3]);
+    for (value, icon) in [
+        (0, CursorIcon::ResizeEast),
+        (50, CursorIcon::ResizeHorizontal),
+        (100, CursorIcon::ResizeWest),
+    ] {
+        let out = run(&settings, hover.clone(), value);
+        assert_eq!(out.cursor_icon, icon);
+        assert_eq!(out.cursor_image.unwrap(), stretch.image);
+        let native = run(
+            &Settings {
+                enabled: false,
+                ..Default::default()
+            },
+            hover.clone(),
+            value,
+        );
+        assert_eq!(native.cursor_icon, icon);
+        assert!(native.cursor_image.is_none());
+    }
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        pressed,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::NONE,
+    };
+    run(&settings, button(pos, true), 50);
+    let end = CANVAS.center();
+    let drag = run(&settings, Event::PointerMoved(end), 50);
+    assert_eq!(drag.cursor_image.unwrap(), stretch.image);
+    run(&settings, button(end, false), 50);
+    assert_eq!(
+        run(&settings, Event::PointerMoved(end), 50).cursor_icon,
+        CursorIcon::Crosshair
+    );
+}
+
+#[test]
+fn floating_window_title_and_edges_use_distinct_theme_shapes() {
+    let ctx = Context::default();
+    let id = Id::new("floating");
+    let settings = Settings {
+        color: Some([47, 82, 135]),
+        ..Default::default()
+    };
+    let run = |event| {
+        frame(&ctx, &settings, ViewportId::ROOT, 1., event, |ui| {
+            Window::new("Floating")
+                .id(id)
+                .drag_area(WindowDrag::TitleBar)
+                .collapsible(false)
+                .fade_in(false)
+                .default_pos(pos2(40., 40.))
+                .default_size(vec2(230., 120.))
+                .show(ui.ctx(), |ui| ui.set_min_size(ui.available_size()));
+        })
+    };
+    for _ in 0..3 {
+        run(Event::PointerMoved(Pos2::ZERO));
+    }
+    let rect = ctx.memory(|m| m.area_rect(id)).unwrap();
+    for (pos, icon, kind) in [
+        (
+            rect.left_center(),
+            CursorIcon::ResizeHorizontal,
+            Kind::Stretch,
+        ),
+        (
+            rect.center_top(),
+            CursorIcon::ResizeVertical,
+            Kind::Velocity,
+        ),
+        (
+            rect.right_center() - vec2(1., 0.),
+            CursorIcon::ResizeHorizontal,
+            Kind::Stretch,
+        ),
+        (
+            rect.center_bottom() - vec2(0., 1.),
+            CursorIcon::ResizeVertical,
+            Kind::Velocity,
+        ),
+    ] {
+        let out = run(Event::PointerMoved(pos));
+        assert_eq!(out.cursor_icon, icon);
+        assert_eq!(
+            out.cursor_image.unwrap(),
+            settings.sprite(&ctx, kind, [0; 3]).image
+        );
+    }
+    let title = rect.center_top() + vec2(0., 14.);
+    run(Event::PointerMoved(title));
+    run(Event::PointerButton {
+        pos: title,
+        pressed: true,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::NONE,
+    });
+    let moved = run(Event::PointerMoved(title + vec2(36., 28.)));
+    assert_eq!(
+        moved.cursor_image.unwrap(),
+        settings.sprite(&ctx, Kind::Move, [0; 3]).image
+    );
+    assert!(run(Event::WindowFocused(false)).cursor_image.is_none());
+}
+
+#[test]
+fn diagonal_stretch_rotates_custom_lines_and_hotspots_before_caching() {
+    let ctx = Context::default();
+    let mut settings = Settings {
+        size: 24,
+        ..Default::default()
+    };
+    settings.assets.insert(
+        Kind::Stretch,
+        Glyph {
+            hotspot: [4, 12],
+            lines: Some(vec![[4, 12, 20, 12]]),
+        },
+    );
+    let sprite = |orientation| settings.oriented_sprite(&ctx, Kind::Stretch, [210; 3], orientation);
+    let down = sprite(Orientation::NwSe);
+    let up = sprite(Orientation::NeSw);
+    assert_eq!(down.image.hotspot, [6, 6]);
+    assert_eq!(up.image.hotspot, [6, 18]);
+    assert_eq!(sprite(Orientation::Original).image.hotspot, [4, 12]);
+    let alpha = |s: &Sprite, x: usize, y: usize| s.image.rgba[(24 * y + x) * 4 + 3];
+    assert!(alpha(&down, 8, 8) > 200);
+    assert_eq!(alpha(&up, 8, 8), 0);
+    assert!(alpha(&up, 8, 15) > 200);
+    assert!(Arc::ptr_eq(&down, &sprite(Orientation::NwSe)));
+}
+
+#[test]
 fn lane_divider_uses_velocity_during_capture_and_yields_on_release_or_cancel() {
     let ctx = Context::default();
     let theme = Appearance::default();
@@ -618,11 +770,16 @@ fn thin_strokes_keep_contrast_without_filling_holes_or_darkening_crossings() {
         image.rgba[at..at + 4].try_into().unwrap()
     };
     for (ink, edge) in [(232, 0), (28, 255)] {
-        let stretch = Kind::Stretch.builtin().image(None, 72, [ink; 3], 100);
+        let stretch = Kind::Stretch
+            .builtin()
+            .image(None, 72, [ink; 3], 100, Orientation::Original);
         assert_eq!(pixel(&stretch, 36, 27), [ink, ink, ink, 255]);
         assert_eq!(pixel(&stretch, 39, 27), [edge, edge, edge, 184]);
         assert_eq!(pixel(&stretch, 41, 27)[3], 0);
-        let scissors = Kind::Scissors.builtin().image(None, 72, [ink; 3], 60);
+        let scissors =
+            Kind::Scissors
+                .builtin()
+                .image(None, 72, [ink; 3], 60, Orientation::Original);
         assert_eq!(pixel(&scissors, 36, 33), [ink, ink, ink, 153]);
         assert_eq!(pixel(&scissors, 18, 55)[3], 0);
         assert_eq!(pixel(&scissors, 53, 55)[3], 0);
@@ -643,7 +800,10 @@ fn explicit_legacy_size_and_hotspot_only_edits_survive_theme_reopen() {
     assert_eq!(serde_json::to_value(&restored.cursor).unwrap(), saved);
     let ctx = Context::default();
     let sprite = restored.cursor.sprite(&ctx, Kind::Scissors, [0; 3]);
-    let factory = Kind::Scissors.builtin().image(None, 24, [47, 82, 135], 80);
+    let factory =
+        Kind::Scissors
+            .builtin()
+            .image(None, 24, [47, 82, 135], 80, Orientation::Original);
     assert_eq!(sprite.image.size, [24; 2]);
     assert_eq!(sprite.image.hotspot, [5, 6]);
     assert_eq!(sprite.image.rgba, factory.rgba);

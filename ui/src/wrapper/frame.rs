@@ -301,6 +301,11 @@ fn floating(
     }) else {
         return false;
     };
+    // This titleless window uses the area's drag response. Its body has
+    // a separate drag target, so only a window move reaches this branch.
+    if result.response.dragged() {
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
     let actual = result.response.rect;
     if actual.is_finite() && actual.is_positive() && changed(actual) {
         p.rect = actual;
