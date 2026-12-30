@@ -1,4 +1,4 @@
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod actions;
 mod arrangement;
@@ -37,6 +37,7 @@ mod preferences;
 mod remote;
 mod resources;
 mod sessions;
+mod start_page;
 mod steps;
 mod tap_tempo;
 mod theme;
@@ -61,7 +62,7 @@ use std::{
     sync::LazyLock,
     time::{Duration, Instant},
 };
-use velto_protocol::{DEFAULT_PORT, Document, Status};
+use velto_protocol::{Document, Status};
 
 fn tr(zh: bool, key: &str) -> String {
     static ZH: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
@@ -69,6 +70,7 @@ fn tr(zh: bool, key: &str) -> String {
         for text in [
             include_str!("../../assets/locales/zh-CN.json"),
             include_str!("../../assets/locales/sessions.zh-CN.json"),
+            include_str!("../../assets/locales/start-page.zh-CN.json"),
             include_str!("../../assets/locales/collaboration.zh-CN.json"),
             include_str!("../../assets/locales/managed-new.zh-CN.json"),
             include_str!("../../assets/locales/package-controls.zh-CN.json"),
@@ -130,23 +132,22 @@ fn style(ctx: &Context) {
 }
 
 fn main() -> eframe::Result {
-    let mut args = std::env::args().skip(1);
-    let port = match args.next().as_deref() {
-        None => DEFAULT_PORT,
-        Some("--build-info") if args.len() == 0 => {
+    use start_page::Launch;
+    let (port, private) = match Launch::parse(std::env::args_os().skip(1)) {
+        Launch::Start => return start_page::run(),
+        Launch::Editor { port, private } => (port, private),
+        Launch::BuildInfo => {
             println!("{}", velto_protocol::build_info());
             return Ok(());
         }
-        Some("--port") => args
-            .next()
-            .and_then(|s| s.parse().ok())
-            .filter(|p| *p > 0)
-            .unwrap_or_else(|| {
-                eprintln!("Expected a port between 1 and 65535");
-                std::process::exit(1)
-            }),
-        _ => {
-            println!("velto-ui [--port 47351] | velto-ui --build-info");
+        Launch::InvalidPort => {
+            eprintln!("Expected a port between 1 and 65535");
+            std::process::exit(1)
+        }
+        Launch::Usage => {
+            println!(
+                "velto-gui | velto-gui --port <port> [--editor-bindings] | velto-gui --build-info"
+            );
             return Ok(());
         }
     };
@@ -157,7 +158,6 @@ fn main() -> eframe::Result {
             .with_min_inner_size([780., 540.]),
         ..Default::default()
     };
-    let private = args.next().as_deref() == Some("--editor-bindings");
     eframe::run_native(
         "Velto",
         options,

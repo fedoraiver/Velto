@@ -1,0 +1,11 @@
+{
+  "Choose a new project file": "选择新工程的保存位置",
+  "Untitled": "未命名",
+  "No recent projects yet.": "暂无最近使用的工程。",
+  "Creating project…": "正在新建工程…",
+  "Opening project…": "正在打开工程…",
+  "Could not open the project.": "无法打开工程。",
+  "Expected a UTF-8 project path.": "工程路径必须能用 UTF-8 表示。",
+  "The project request was interrupted.": "工程请求已中断。",
+  "The Manager did not confirm a desktop for the selected project.": "管理器未能确认所选工程的桌面窗口。"
+}
