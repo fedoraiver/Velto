@@ -38,6 +38,7 @@ pub(super) struct Dialog {
     mix: String,
     selected: HashSet<String>,
     names: HashMap<String, String>,
+    edited_names: HashSet<String>,
     start: f64,
     end: f64,
     project_end: f64,
@@ -50,7 +51,7 @@ pub(super) struct Dialog {
 }
 
 impl Dialog {
-    fn sync_project(&mut self, doc: &Document, p: &Project) {
+    fn sync_project(&mut self, doc: &Document, p: &Project, zh: bool) {
         if self.file != doc.file {
             *self = Self {
                 file: doc.file.clone(),
@@ -66,10 +67,36 @@ impl Dialog {
             self.end = p.beats();
         }
         self.project_end = p.beats();
+        let labels = crate::arrangement::freeze_names::FreezeNames::new(p, zh);
         for (i, track) in p.tracks.iter().enumerate() {
-            self.names.entry(track.id.clone()).or_insert_with(|| {
-                format!("{:02}-{}.{}", i + 1, track.id, self.format.extensions()[0])
+            if self.edited_names.contains(&track.id) {
+                continue;
+            }
+            // Keep generated stems single path components, even for user-entered
+            // track names. The numeric prefix also isolates case and trim collisions.
+            let frozen = track
+                .clips
+                .first()
+                .and_then(|c| c.media.as_ref())
+                .and_then(|r| labels.lookup(&track.id, &r.source));
+            let stem = frozen.map(|name| {
+                name.chars()
+                    .map(|ch| {
+                        if ch.is_control() || r#"<>:"/\|?*"#.contains(ch) {
+                            '_'
+                        } else {
+                            ch
+                        }
+                    })
+                    .take(56)
+                    .collect::<String>()
             });
+            let stem = stem
+                .as_deref()
+                .map(|s| s.trim_end_matches([' ', '.']))
+                .unwrap_or(&track.id);
+            let name = format!("{:02}-{stem}.{}", i + 1, self.format.extensions()[0]);
+            self.names.insert(track.id.clone(), name);
         }
     }
 
@@ -289,11 +316,16 @@ impl Dialog {
                                     self.selected.remove(&track.id);
                                 }
                             }
-                            ui.add_enabled(
-                                checked,
-                                TextEdit::singleline(self.names.get_mut(&track.id).unwrap())
-                                    .desired_width(f32::INFINITY),
-                            );
+                            if ui
+                                .add_enabled(
+                                    checked,
+                                    TextEdit::singleline(self.names.get_mut(&track.id).unwrap())
+                                        .desired_width(f32::INFINITY),
+                                )
+                                .changed()
+                            {
+                                self.edited_names.insert(track.id.clone());
+                            }
                         })
                     });
                 }
@@ -444,7 +476,7 @@ impl Studio {
                 if let Some(p) = &doc.project
                     && doc.error.is_none()
                 {
-                    self.exports.sync_project(doc, p);
+                    self.exports.sync_project(doc, p, zh);
                     self.exports.settings(ui, p, zh);
                     let cmd = self.exports.request(doc.revision, p);
                     ui.horizontal_wrapped(|ui| {
@@ -611,11 +643,39 @@ mod tests {
     }
 
     #[test]
+    fn freeze_names_reach_export_paths_and_leave_custom_stems_untouched() {
+        let (mut doc, _) = crate::arrangement::freeze_names::tests::document();
+        let mut dialog = Dialog::default();
+        let mut p = doc.project.take().unwrap();
+        p.tracks[0].name = "Lead/Pad:01".into();
+        let id = p.tracks[0].id.clone();
+        dialog.sync_project(&doc, &p, false);
+        dialog.stems = true;
+        dialog.selected.insert(id.clone());
+        let output = dialog.request(doc.revision, &p).unwrap()["outputs"][0].clone();
+        assert_eq!(output["source"], id);
+        assert_eq!(
+            output["path"],
+            json!(Path::new(".").join("01-Lead_Pad_01 (Frozen).wav"))
+        );
+        p.tracks[0].name = "Piano".into();
+        dialog.sync_project(&doc, &p, false);
+        assert_eq!(dialog.names[&id], "01-Piano (Frozen).wav");
+        dialog.edited_names.insert(id.clone());
+        dialog.names.insert(id.clone(), "My take.wav".into());
+        dialog.sync_project(&doc, &p, true);
+        assert_eq!(dialog.names[&id], "My take.wav");
+        dialog.set_format(ExportFormat::Aiff);
+        dialog.sync_project(&doc, &p, true);
+        assert_eq!(dialog.names[&id], "My take.aiff");
+    }
+
+    #[test]
     fn format_switch_keeps_names_and_rejects_conflicting_extensions() {
         let doc = document();
         let p = doc.project.as_ref().unwrap();
         let mut dialog = Dialog::default();
-        dialog.sync_project(&doc, p);
+        dialog.sync_project(&doc, p, false);
         dialog.mix = "rough.v2.WAV".into();
         dialog.bit_depth = 32;
         let float = dialog.request(doc.revision, p).unwrap();
@@ -647,7 +707,7 @@ mod tests {
         let doc = document();
         let p = doc.project.clone().unwrap();
         let mut dialog = Dialog::default();
-        dialog.sync_project(&doc, &p);
+        dialog.sync_project(&doc, &p, false);
         let mix = dialog.request(doc.revision, &p).unwrap();
         assert_eq!(mix["format"], "wav");
         assert_eq!(mix["bit_depth"], 16);
