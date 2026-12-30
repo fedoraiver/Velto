@@ -249,7 +249,8 @@ pub fn context(
         && (panel != "curves" || desktop.curves.time_snapping());
     json!({"windowFocus":focused,"window":window,"panel":panel,"textInputFocus":text,
         "terminalFocus":false,"mouseTarget":"","pianoRollFocus":panel=="piano","arrangementFocus":panel=="arrangement",
-        "notesSelected":canvas.selected_note(doc,s).is_some(),"clipSelected":selection.focused_track.is_some(),
+        "notesSelected":if panel == "piano" { !canvas.note_targets(doc,s).is_empty() } else { canvas.selected_note(doc,s).is_some() },
+        "clipSelected":selection.focused_track.is_some(),
         "canDeselectClip":selection.can_deselect(),
         "trackSelected":s.track.is_some(),"playing":s.playing,"hasProject":doc.project.is_some(),"tool":tool,
         "grid":desktop.grid,"snap_mode":mode,"snap":snap,"snap_bypassed":bypass})

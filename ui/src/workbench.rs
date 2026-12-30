@@ -21,7 +21,14 @@ impl Studio {
             && doc.project.as_ref().is_some_and(|p| !p.id_persisted)
     }
 
-    fn view_context(&self, ctx: &Context, doc: &Document, panel: Panel, window: &str) -> Value {
+    fn view_context(
+        &self,
+        ctx: &Context,
+        doc: &Document,
+        panel: Panel,
+        window: &str,
+        foreground: bool,
+    ) -> Value {
         let name = panel.id();
         let mut view = actions::context(
             ctx,
@@ -32,7 +39,11 @@ impl Studio {
             &self.canvas,
             &self.desktop,
         );
-        let mut canvas = self.canvas.context(doc, &self.state);
+        let mut canvas = if foreground && panel == Panel::Piano {
+            self.canvas.context(doc, &self.state)
+        } else {
+            self.canvas.selection_context(doc, &self.state)
+        };
         if canvas["panel"] != name || !ctx.input(|i| i.pointer.hover_pos().is_some()) {
             canvas["mouse"] = Value::Null;
         }
@@ -68,7 +79,7 @@ impl Studio {
         panel: Panel,
         window: &str,
     ) {
-        let mut view = self.view_context(ctx, doc, panel, window);
+        let mut view = self.view_context(ctx, doc, panel, window, false);
         view["windowFocus"] = json!(false);
         view["textInputFocus"] = json!(false);
         view["mouse"] = Value::Null;
@@ -82,14 +93,33 @@ impl Studio {
         panel: Panel,
         window: &str,
     ) -> Option<Action> {
-        let panel = self.curves.context_panel(ctx, panel);
-        let mut view = self.view_context(ctx, doc, panel, window);
-        tap_tempo::remember_press(ctx, &view);
         let blocked = titlebar::confirming_close(ctx)
             || self.settings.open
             || self.file_action.is_some()
             || self.offline.is_some()
             || self.panel_editor.open;
+        let panel = self.curves.context_panel(ctx, panel);
+        let workspace = &mut self.desktop.workspace;
+        let piano_window = if workspace.windows.iter().any(|w| w.panel == Panel::Piano) {
+            window == "detached:piano"
+        } else {
+            window == "main" && workspace.maximized.is_none_or(|p| p == Panel::Piano)
+        };
+        let active = piano_window
+            && workspace.active(Panel::Piano)
+            && !blocked
+            && !self.dock.previewing()
+            && !ctx.egui_wants_keyboard_input();
+        let panel = if self
+            .canvas
+            .prepare_piano_hover(ctx, doc, &self.state, active)
+        {
+            Panel::Piano
+        } else {
+            panel
+        };
+        let mut view = self.view_context(ctx, doc, panel, window, true);
+        tap_tempo::remember_press(ctx, &view);
         mouse::prepare(ctx, &self.desktop, &self.extensions, &view, blocked);
         let mut result = if blocked {
             self.extensions.clear_pending();

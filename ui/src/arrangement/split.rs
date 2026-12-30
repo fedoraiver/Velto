@@ -59,7 +59,7 @@ impl Canvas {
             vec![edit(
                 track,
                 clip,
-                self.selection.indices(doc, status),
+                self.note_targets(doc, status),
                 self.selection.range(doc, status),
             )?]
         };

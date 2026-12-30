@@ -1,7 +1,10 @@
 mod audition;
+mod hover;
 mod key_map;
 mod keys;
 mod scale;
+use hover::NoteGrid;
+pub(super) use hover::NoteSurface;
 pub(crate) use key_map::Editor as KeyEditor;
 
 use super::timeline::Gesture;
@@ -23,6 +26,7 @@ pub(super) struct Selection {
     stable: Vec<String>,
     placement: String,
     range: Option<BeatRange>,
+    boxed: bool,
 }
 
 impl Selection {
@@ -55,7 +59,7 @@ impl Selection {
             .iter()
             .filter_map(|id| by_id.get(id.as_str()).copied())
             .collect();
-        self.set(doc.revision, track, clip, indices);
+        self.set(doc.revision, track, clip, indices, self.boxed);
     }
     pub(super) fn indices(&self, doc: &Document, status: &Status) -> &[usize] {
         if doc.revision == self.revision
@@ -68,8 +72,9 @@ impl Selection {
         }
     }
 
-    fn set(&mut self, revision: u64, track: &Track, clip: &Clip, ids: Vec<usize>) {
+    fn set(&mut self, revision: u64, track: &Track, clip: &Clip, ids: Vec<usize>, boxed: bool) {
         self.range = None;
+        self.boxed = boxed && !ids.is_empty();
         self.revision = revision;
         self.track.clone_from(&track.id);
         self.clip.clone_from(&clip.id);
@@ -128,7 +133,7 @@ impl Canvas {
             self.piano_focus = true;
             let rows = Pitches::new(&self.piano_scale, track).rows;
             let ids = visible_indices(clip, &rows);
-            self.selection.set(doc.revision, track, clip, ids);
+            self.selection.set(doc.revision, track, clip, ids, false);
         }
     }
 
@@ -146,7 +151,7 @@ impl Canvas {
         {
             return None;
         }
-        let mut ids = self.selection.indices(doc, status);
+        let mut ids = self.note_targets(doc, status);
         let visible;
         if ids.is_empty() && self.piano_focus {
             let rows = Pitches::new(&self.piano_scale, track).rows;
@@ -174,10 +179,13 @@ impl Canvas {
         grid: f64,
         hints: &Hints,
     ) -> Option<Value> {
+        self.clear_piano_hover();
+        self.note_surface = None;
         let Some((track, clip)) = selected(doc, status).filter(|(_, c)| c.media.is_none()) else {
             self.opened = None;
             self.selection = Selection::default();
             self.piano_focus = false;
+            self.piano_hover_focus = false;
             let (r, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
             ui.painter().rect_filled(r, 0, theme.bg);
             ui.painter_at(r).text(
@@ -246,16 +254,13 @@ impl Canvas {
                 .copied()
                 .filter(|&i| rows.visible(clip.notes[i].midi))
                 .collect();
-            self.selection.set(doc.revision, track, clip, visible);
+            self.selection
+                .set(doc.revision, track, clip, visible, self.selection.boxed);
         }
         let t = Timeline { timeline, pitches };
         let mut piano_input =
             audition::pointer(ui, &t, clip, self.tool, self.gestures.audition_edits);
-        if let Some(pos) = t.hover {
-            self.hovered_panel = "piano";
-            self.zoom_factor = t.scale * t.length as f32 / t.body.width();
-            self.mouse = mouse_at(&t, track, clip, pos, hit(&t, clip, pos));
-        }
+        self.observe_piano(&t, doc, track, clip);
         let ids = self.selection.indices(doc, status);
         let overlay = self
             .piano_overlay
@@ -267,7 +272,7 @@ impl Canvas {
             &t,
             doc.project.as_ref()?,
             (track, clip),
-            ids,
+            if self.selection.boxed { ids } else { &[] },
             theme,
             overlay,
         );
@@ -348,7 +353,13 @@ impl Canvas {
                         } else {
                             indices.insert(0, index);
                         }
-                        self.selection.set(doc.revision, track, clip, indices);
+                        self.selection.set(
+                            doc.revision,
+                            track,
+                            clip,
+                            indices,
+                            self.selection.boxed && !ids.is_empty(),
+                        );
                     } else {
                         if let Some(i) = indices.iter().position(|&i| i == index) {
                             indices.swap(0, i);
@@ -377,10 +388,12 @@ impl Canvas {
                             if changed && g.commit {
                                 result = Some(request);
                             }
-                        } else if !g.modifiers.shift {
-                            indices = vec![index];
                         }
-                        self.selection.set(doc.revision, track, clip, indices);
+                        // A drag's anchor is local to this gesture. Never promote it
+                        // to a selection or replace a group during a preview.
+                        if g.commit && !ids.contains(&index) {
+                            self.selection = Selection::default();
+                        }
                     }
                 }
                 Target::Space
@@ -444,7 +457,7 @@ impl Canvas {
                     if g.commit {
                         let mut indices = Vec::from_iter(indices);
                         indices.sort_unstable();
-                        self.selection.set(doc.revision, track, clip, indices);
+                        self.selection.set(doc.revision, track, clip, indices, true);
                         if !stems && !g.modifiers.shift && range.start < range.end {
                             self.selection.range = Some(range);
                         }
@@ -473,7 +486,8 @@ impl Canvas {
                 .enumerate()
                 .filter_map(|(i, n)| (n.midi == midi).then_some(i))
                 .collect();
-            self.selection.set(doc.revision, track, clip, indices);
+            self.selection
+                .set(doc.revision, track, clip, indices, false);
         }
         if let Some(pos) = t.menu {
             let target = hit(&t, clip, pos);
@@ -499,13 +513,21 @@ impl Canvas {
                 }
             } else {
                 t.response.context_menu(|ui| {
+                    let ids = self.selection.indices(doc, status);
+                    let menu_note = match target {
+                        Target::Note(index, Part::Move | Part::Length)
+                            if ids.is_empty() && self.marquee.is_none() =>
+                        {
+                            Some(index)
+                        }
+                        _ => None,
+                    };
                     match target {
                         Target::Key(midi) => {
                             result = self.key_map.menu(ui, doc, track, midi, zh);
                             ui.separator();
                         }
                         Target::Note(index, _) => {
-                            let ids = self.selection.indices(doc, status);
                             let indices = if ids.contains(&index) {
                                 ids
                             } else {
@@ -559,7 +581,7 @@ impl Canvas {
                         let enabled = if action == Action::PasteNotes {
                             self.can_paste_notes
                         } else {
-                            !self.selection.indices(doc, status).is_empty()
+                            !ids.is_empty() || menu_note.is_some()
                         };
                         if ui
                             .add_enabled(
@@ -569,6 +591,11 @@ impl Canvas {
                             )
                             .clicked()
                         {
+                            if action != Action::PasteNotes
+                                && let Some(surface) = &mut self.note_surface
+                            {
+                                surface.clipboard = menu_note;
+                            }
                             self.note_action = Some(action);
                             ui.close();
                         }
@@ -601,14 +628,7 @@ fn visible_indices(clip: &Clip, rows: &Rows) -> Vec<usize> {
 }
 
 fn note_rect(t: &Timeline, note: &Note) -> Rect {
-    let gap = t.style.note_gap;
-    Rect::from_min_size(
-        pos2(
-            t.x(note.start),
-            t.y(t.pitches.rows.row(note.midi)) + gap * 0.5,
-        ),
-        vec2((note.length as f32 * t.scale - 0.8).max(2.5), t.row - gap),
-    )
+    NoteGrid::new(t).rect(&t.pitches.rows, note)
 }
 
 fn velocity_bounds(t: &Timeline) -> Rect {
@@ -663,14 +683,25 @@ enum Target {
 }
 
 fn mouse_at(t: &Timeline, track: &Track, clip: &Clip, pos: Pos2, target: Target) -> Value {
+    let midi = keys::hit(t, pos).or_else(|| {
+        (t.body.contains(pos) && t.row_at(pos.y) < t.pitches.rows.len()).then(|| midi_at(t, pos.y))
+    });
+    mouse_data(track, clip, pos, t.beat(pos.x), midi, target)
+}
+
+fn mouse_data(
+    track: &Track,
+    clip: &Clip,
+    pos: Pos2,
+    beat: f64,
+    midi: Option<u8>,
+    target: Target,
+) -> Value {
     let note_id = match target {
         Target::Note(i, _) => Some(&clip.notes[i].id),
         _ => None,
     };
-    let midi = keys::hit(t, pos).or_else(|| {
-        (t.body.contains(pos) && t.row_at(pos.y) < t.pitches.rows.len()).then(|| midi_at(t, pos.y))
-    });
-    json!({"beat":clip.start+t.beat(pos.x),"clip_beat":t.beat(pos.x),"track":track.id,
+    json!({"beat":clip.start+beat,"clip_beat":beat,"track":track.id,
         "clip":clip.id,"clip_uid":clip.uid,"note_id":note_id,"midi":midi,"x":pos.x,"y":pos.y})
 }
 
@@ -715,24 +746,7 @@ fn hit(t: &Timeline, clip: &Clip, pos: Pos2) -> Target {
     if t.row_at(pos.y) >= t.pitches.rows.len() {
         return Target::None;
     }
-    for (index, note) in clip.notes.iter().enumerate().rev() {
-        if !t.pitches.rows.visible(note.midi) {
-            continue;
-        }
-        let r = note_rect(t, note);
-        if r.contains(pos) {
-            let end = (r.width() * 0.33).min(7.);
-            return Target::Note(
-                index,
-                if pos.x >= r.right() - end {
-                    Part::Length
-                } else {
-                    Part::Move
-                },
-            );
-        }
-    }
-    Target::Space
+    NoteGrid::new(t).hit(&t.pitches.rows, clip, pos)
 }
 
 fn create_note(t: &Timeline, start: Pos2, end: Pos2) -> Note {
@@ -910,7 +924,6 @@ fn draw(
     overlay: &[velto_protocol::PianoMark],
 ) {
     let selected: HashSet<_> = ids.iter().copied().collect();
-    let hover = t.hover.map(|p| hit(t, clip, p));
     keys::draw(t, theme);
     let grid = t.p.with_clip_rect(t.body);
     let ink = track_color(track).lerp_to_gamma(theme.text, 0.18);
@@ -988,17 +1001,14 @@ fn draw(
             continue;
         }
         let focused = selected.contains(&i);
-        let over = matches!(hover,Some(Target::Note(index,_)) if index==i);
         let fill = if focused {
             theme.feedback()
-        } else if over {
-            theme.text
         } else {
             theme
                 .bg
                 .lerp_to_gamma(ink, 0.50 + 0.47 * f32::from(n.velocity) / 127.)
         };
-        let fill = if !focused && !over && t.pitches.dim(n.midi) {
+        let fill = if !focused && t.pitches.dim(n.midi) {
             theme.bg.lerp_to_gamma(fill, 0.4)
         } else {
             fill
@@ -1016,6 +1026,6 @@ fn draw(
                 );
             }
         }
-        stem(t, n, fill, focused || over);
+        stem(t, n, fill, focused);
     }
 }

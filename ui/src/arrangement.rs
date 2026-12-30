@@ -96,6 +96,10 @@ pub struct Canvas {
     piano_focus: bool,
     opened: Option<(String, String)>,
     selection: piano::Selection,
+    note_surface: Option<piano::NoteSurface>,
+    piano_hover_blocked: bool,
+    // An empty roll after a hover is never permission to edit the whole clip.
+    piano_hover_focus: bool,
     marquee: Option<marquee::Marquee>,
     piano_overlay: Option<(u64, Vec<velto_protocol::PianoMark>)>,
 }
@@ -198,6 +202,14 @@ impl Canvas {
     }
 
     pub fn context(&self, doc: &Document, status: &Status) -> Value {
+        self.context_with_notes(doc, status, self.note_targets(doc, status))
+    }
+
+    pub(crate) fn selection_context(&self, doc: &Document, status: &Status) -> Value {
+        self.context_with_notes(doc, status, self.selection.indices(doc, status))
+    }
+
+    fn context_with_notes(&self, doc: &Document, status: &Status, indices: &[usize]) -> Value {
         let tool = match self.tool {
             Tool::Select => "select",
             Tool::Draw => "draw",
@@ -205,8 +217,7 @@ impl Canvas {
         };
         let note_ids = selected(doc, status)
             .map(|(_, clip)| {
-                self.selection
-                    .indices(doc, status)
+                indices
                     .iter()
                     .filter_map(|&i| clip.notes.get(i).map(|n| n.id.as_str()))
                     .collect::<Vec<_>>()
@@ -243,7 +254,7 @@ impl Canvas {
             return m.request(doc, NoteChange::Delete);
         }
         let (track, clip) = selected(doc, s)?;
-        let indices = self.selection.indices(doc, s);
+        let indices = self.note_targets(doc, s);
         (!indices.is_empty())
             .then(|| piano::note_request(doc.revision, "delete", track, clip, indices))
     }
@@ -268,8 +279,8 @@ impl Canvas {
         if clip.media.is_some() && matches!(change, NoteChange::Transpose(_)) {
             return None;
         }
-        if self.piano_focus {
-            let notes = self.selection.indices(doc, status);
+        if self.piano_focus || self.piano_hover_focus {
+            let notes = self.note_targets(doc, status);
             if notes.is_empty() {
                 return None;
             }
@@ -298,8 +309,8 @@ impl Canvas {
         if self.marquee.is_some() {
             return Some(request);
         }
-        if self.piano_focus {
-            let index = self.selected_note(doc, status)?;
+        if self.piano_focus || self.piano_hover_focus {
+            let &index = self.note_targets(doc, status).first()?;
             let midi = i16::from(selected(doc, status)?.1.notes[index].midi) + semitones;
             request["midi"] = json!(midi.clamp(0, 127));
         } else {
@@ -324,8 +335,10 @@ impl Canvas {
 
     pub fn clear_note_selection(&mut self) {
         self.selection = Default::default();
+        self.clear_piano_hover();
         self.marquee = None;
         self.piano_focus = false;
+        self.piano_hover_focus = false;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -403,6 +416,7 @@ impl Canvas {
         }
         self.selection.refresh(doc, status);
         if let Some(pos) = t.hover {
+            self.piano_hover_focus = false;
             self.hovered_panel = "arrangement";
             self.zoom_factor = t.scale * t.length as f32 / t.body.width();
             let track = (pos.y >= t.body.top())

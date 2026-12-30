@@ -114,7 +114,7 @@ impl Canvas {
             end: 0.,
         };
         let (mut low, mut high) = (127, 0);
-        for &i in self.selection.indices(doc, s) {
+        for &i in self.note_targets(doc, s) {
             let n = &clip.notes[i];
             bounds.start = bounds.start.min(n.start);
             bounds.end = bounds.end.max(n.start + n.length);
@@ -170,7 +170,7 @@ impl Canvas {
         }
         let mut selection = json!({"track":track.id,"clip":clip.uid});
         if piano {
-            let ids = self.selection.indices(doc, s);
+            let ids = self.note_targets(doc, s);
             if ids.is_empty() {
                 return None;
             }

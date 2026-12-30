@@ -5,6 +5,7 @@ use velto_protocol::{Note, Sound};
 mod drag_previews;
 mod header_width;
 mod mouse_bindings;
+mod piano_hover;
 mod reorder;
 mod routing;
 
@@ -855,11 +856,13 @@ fn changing_clip_without_changing_revision_cancels_note_drag() {
 }
 
 #[test]
-fn selection_follows_identity_when_note_order_changes() {
+fn marquee_selection_follows_identity_when_note_order_changes() {
     let mut h = Harness::new(true);
-    let p = h.point(0.2, h.middle_c());
-    h.button(p, true);
-    h.button(p, false);
+    let from = h.point(0.1, h.middle_c() - 20.);
+    let to = h.point(0.7, h.middle_c() + 20.);
+    assert!(h.button(from, true).is_none());
+    assert!(h.frame(vec![Event::PointerMoved(to)]).is_none());
+    assert!(h.button(to, false).is_none());
     assert_eq!(h.canvas.selected_note(&h.doc, &h.status), Some(0));
     let clip = &mut h.doc.project.as_mut().unwrap().tracks[0].clips[0];
     clip.notes[0].start = 2.;

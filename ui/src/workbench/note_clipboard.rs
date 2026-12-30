@@ -30,7 +30,9 @@ impl Studio {
         }
         if action == PasteNotes {
             self.note_clipboard.as_ref()?;
-        } else if view["note_ids"].as_array()?.is_empty() {
+        } else if view["note_ids"].as_array()?.is_empty()
+            && self.canvas.clipboard_note(doc, &self.state).is_none()
+        {
             return None;
         }
         Some(view)
@@ -44,7 +46,19 @@ impl Studio {
         if action == PasteNotes {
             arguments = json!({"clipboard":self.note_clipboard,
                 "beat":view["range"]["start"].as_f64().unwrap_or(self.state.beat)});
+        } else if let Some(id) = self.canvas.clipboard_note(doc, &self.state) {
+            selection["note_ids"] = json!([id]);
         } else {
+            // The panel may have been resized or scrolled since shortcut lookup.
+            // Never cut a different occurrence than the one that enabled the binding.
+            let current = self.canvas.note_targets(doc, &self.state);
+            let expected = view["note_ids"].as_array()?.iter().map(Value::as_str);
+            if !expected.eq(current
+                .iter()
+                .map(|&i| clip.notes.get(i).map(|n| n.id.as_str())))
+            {
+                return None;
+            }
             selection["note_ids"] = view["note_ids"].clone();
         }
         Some(

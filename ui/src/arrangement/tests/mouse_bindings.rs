@@ -51,7 +51,7 @@ impl Harness {
 }
 
 #[test]
-fn roll_clicks_create_select_and_delete_only_the_hit_occurrence_in_both_windows() {
+fn roll_clicks_create_and_delete_only_the_hit_occurrence_in_both_windows() {
     for detached in [false, true] {
         for tool in [Tool::Select, Tool::Draw] {
             let mut h = editor(true, detached);
@@ -67,7 +67,9 @@ fn roll_clicks_create_select_and_delete_only_the_hit_occurrence_in_both_windows(
             assert_eq!(add["start"], 2.);
             assert!(h.frame(vec![]).is_none());
             assert!(h.click(note, Primary, Modifiers::NONE).is_none());
-            assert_eq!(h.canvas.selected_note(&h.doc, &h.status), Some(1));
+            assert!(h.canvas.selected_note(&h.doc, &h.status).is_none());
+            assert!(h.frame(vec![Event::PointerMoved(empty)]).is_none());
+            assert!(h.canvas.delete_notes(&h.doc, &h.status).is_none());
             h.canvas.select_all(&h.doc, &h.status);
             let remove = h.click(note, Secondary, Modifiers::NONE).unwrap();
             assert_eq!(
@@ -109,6 +111,45 @@ fn unbound_secondary_clicks_open_usable_menus_in_both_windows() {
         );
         assert!(h.click(note, Secondary, Modifiers::NONE).is_none());
         assert_eq!(h.choose("Delete notes")["note_id"], "note-0");
+    }
+}
+
+#[test]
+fn piano_hover_menu_copy_and_cut_use_the_clicked_note_only_for_the_menu_action() {
+    for action in [Action::CopyNotes, Action::CutNotes] {
+        let mut h = Harness::new(true);
+        h.desktop.mouse_bindings.clear();
+        let note = h.point(0.2, h.middle_c());
+        assert_eq!(h.click(note, Secondary, Modifiers::NONE), None);
+        assert!(h.menu_open);
+        h.frame(vec![]);
+        h.frame(vec![]);
+        let item = h
+            .labels
+            .iter()
+            .find(|(text, _)| text == action.name())
+            .unwrap()
+            .1;
+        assert_eq!(h.frame(vec![Event::PointerMoved(item)]), None);
+        assert!(h.canvas.delete_notes(&h.doc, &h.status).is_none());
+        assert_eq!(h.click(item, Primary, Modifiers::NONE), None);
+        assert_eq!(h.canvas.note_action.take(), Some(action));
+        let mut studio = crate::Studio {
+            canvas: h.canvas,
+            state: h.status.clone(),
+            views: vec![json!({
+                "window":"main","windowFocus":true,"textInputFocus":false,"terminalFocus":false,
+                "panel":"piano","revision":h.doc.revision,"track":"keys","clip":"a","note_ids":[]
+            })],
+            ..Default::default()
+        };
+        let request = studio.execute(action, &h.doc, &h.ctx).unwrap();
+        assert_eq!(request["id"], action.id());
+        assert_eq!(request["selection"]["note_ids"], json!(["note-0"]));
+        h.canvas = std::mem::take(&mut studio.canvas);
+        h.frame(vec![Event::PointerGone]);
+        assert!(h.canvas.clipboard_note(&h.doc, &h.status).is_none());
+        assert!(h.canvas.delete_notes(&h.doc, &h.status).is_none());
     }
 }
 
