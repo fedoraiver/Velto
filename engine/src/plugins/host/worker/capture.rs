@@ -1,10 +1,14 @@
 //! Capture only our verified frame. WGC, D3D and readback live on a private
 //! MTA, never the plug-in message pump or the realtime processing thread.
+use super::surface::{
+    CapturePermit,
+    capture_policy::{Delivery, Health, Read, Watch, latest, on_drop},
+};
 use std::{
     sync::{
         Arc,
         atomic::{
-            AtomicBool,
+            AtomicBool, AtomicU64,
             Ordering::{Acquire, Release},
         },
     },
@@ -21,7 +25,7 @@ use windows::{
         SizeInt32,
     },
     Win32::{
-        Foundation::{HMODULE, HWND},
+        Foundation::{E_FAIL, HMODULE, HWND},
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D11::*,
@@ -33,9 +37,12 @@ use windows::{
             *,
         },
     },
-    core::{Interface, Result, factory},
+    core::{Error, Interface, Result, factory},
 };
-use windows_sys::Win32::{Graphics::Dwm::*, UI::WindowsAndMessaging::GetWindowThreadProcessId};
+use windows_sys::Win32::{
+    Graphics::Dwm::*, System::Threading::GetCurrentThreadId,
+    UI::WindowsAndMessaging::GetWindowThreadProcessId,
+};
 
 pub(super) fn cloak(hwnd: *mut std::ffi::c_void, on: bool) -> bool {
     let value = i32::from(on);
@@ -43,77 +50,110 @@ pub(super) fn cloak(hwnd: *mut std::ffi::c_void, on: bool) -> bool {
     unsafe { DwmSetWindowAttribute(hwnd, DWMWA_CLOAK as u32, (&raw const value).cast(), 4) >= 0 }
 }
 
-pub(super) fn cloaked(hwnd: *mut std::ffi::c_void) -> bool {
+pub(super) fn cloaked(hwnd: *mut std::ffi::c_void) -> Option<bool> {
     let mut flags = 0u32;
     // SAFETY: the result is a DWORD bitmask. Only the application's own cloak counts.
     unsafe {
-        DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, (&raw mut flags).cast(), 4) >= 0
-            && flags & 1 != 0
+        (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, (&raw mut flags).cast(), 4) >= 0)
+            .then_some(flags & 1 != 0)
     }
 }
 
 #[derive(Default)]
 struct State {
     stop: AtomicBool,
-    paused: AtomicBool,
+    // Only the UI thread writes the epoch. Odd values mean suspended. A map
+    // that spans a complete suspend/resume must not publish its old staging data.
+    epoch: AtomicU64,
+    observed: AtomicU64,
     failed: AtomicBool,
+    pulse: AtomicU64,
+    published: AtomicU64,
+}
+
+pub(super) enum StartError {
+    Missing,
+    Busy,
+    Spawn,
 }
 
 pub(super) struct Capture {
     pub key: EditorStream,
     pub channel: Arc<Mailbox>,
     state: Arc<State>,
-    watch: super::surface::FrameWatch,
+    watch: Watch,
 }
 
 impl Capture {
-    pub fn start(frame: *mut std::ffi::c_void, pid: u32, key: EditorStream) -> Option<Self> {
-        let permit = super::surface::CapturePermit::acquire()?;
-        let channel = Arc::new(Mailbox::connect(key.nonce, [key.width, key.height], pid)?);
+    pub fn start(
+        frame: *mut std::ffi::c_void,
+        pid: u32,
+        key: EditorStream,
+    ) -> std::result::Result<Self, StartError> {
+        let permit = CapturePermit::acquire().ok_or(StartError::Busy)?;
+        let channel = Arc::new(
+            Mailbox::connect(key.nonce, [key.width, key.height], pid).ok_or(StartError::Missing)?,
+        );
         let state = Arc::<State>::default();
         let writer = channel.clone();
         let task = state.clone();
         let hwnd = frame as usize;
+        // SAFETY: start runs on the approved frame's owning thread.
+        let owner = unsafe { GetCurrentThreadId() };
         thread::Builder::new()
             .name("editor-capture".into())
             .spawn(move || {
                 let _permit = permit;
-                let ok = std::panic::catch_unwind(|| {
+                let result = std::panic::catch_unwind(|| {
                     // SAFETY: a fresh capture-only thread owns all WinRT objects.
                     unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.ok()?;
-                    let result = stream(HWND(hwnd as _), &writer, &task);
-                    // SAFETY: stream has released the session, frame pool and device.
-                    unsafe { RoUninitialize() };
-                    result.ok()
+                    // SAFETY: balanced even if setup or readback unwinds.
+                    let _apartment = on_drop(|| unsafe { RoUninitialize() });
+                    stream(HWND(hwnd as _), owner, &writer, &task).ok()
                 });
-                if !matches!(ok, Ok(Some(()))) {
+                if !matches!(result, Ok(Some(()))) {
                     task.failed.store(true, Release);
                 }
             })
-            .ok()?;
-        Some(Self {
+            .map_err(|_| StartError::Spawn)?;
+        Ok(Self {
             key,
             channel,
             state,
-            watch: Default::default(),
+            watch: Watch::default(),
         })
     }
 
     pub fn pause(&mut self) {
-        self.watch = Default::default();
-        if !self.state.paused.swap(true, Release) {
+        self.watch = Watch::default();
+        if self.state.epoch.fetch_or(1, Release) & 1 == 0 {
             self.channel.cancel();
         }
     }
 
-    pub fn active(&self) -> bool {
-        self.state.paused.store(false, Release);
-        !self.state.failed.load(Acquire)
+    pub fn resume(&mut self) -> Health {
+        let mut epoch = self.state.epoch.load(Acquire);
+        if epoch & 1 != 0 {
+            epoch = self.state.epoch.fetch_add(1, Release).wrapping_add(1);
+        }
+        // A pre-pause publication cannot by itself re-enable input. Require
+        // a healthy poll in this epoch, even for a previously static editor.
+        let published = if self.state.observed.load(Acquire) == epoch {
+            self.state.published.load(Acquire)
+        } else {
+            0
+        };
+        self.watch.check(
+            Instant::now(),
+            self.state.pulse.load(Acquire),
+            published,
+            self.state.failed.load(Acquire),
+        )
     }
 
-    pub fn responsive(&mut self, interaction: bool) -> bool {
+    pub fn interact(&mut self) -> bool {
         self.watch
-            .responsive(Instant::now(), self.channel.sequence(), interaction)
+            .interact(Instant::now(), self.state.published.load(Acquire))
     }
 }
 
@@ -124,28 +164,40 @@ impl Drop for Capture {
     }
 }
 
-fn ours(hwnd: HWND) -> bool {
+fn ours(hwnd: HWND, owner: u32) -> bool {
     let mut pid = 0;
     // SAFETY: no foreign HWND, desktop or monitor is ever selected.
     unsafe {
-        GetWindowThreadProcessId(hwnd.0, &mut pid) != 0
+        GetWindowThreadProcessId(hwnd.0, &mut pid) == owner
             && pid == std::process::id()
-            && cloaked(hwnd.0)
+            && cloaked(hwnd.0) == Some(true)
     }
 }
 
-fn stream(hwnd: HWND, channel: &Mailbox, state: &State) -> Result<()> {
-    let fail = || windows::core::Error::from(windows::Win32::Foundation::E_FAIL);
-    if !GraphicsCaptureSession::IsSupported()? || !ours(hwnd) || state.stop.load(Acquire) {
+fn fail() -> Error {
+    Error::from(E_FAIL)
+}
+
+fn stream(hwnd: HWND, owner: u32, channel: &Mailbox, state: &Arc<State>) -> Result<()> {
+    let live = || !state.stop.load(Acquire) && !channel.closed();
+    if !live() || !GraphicsCaptureSession::IsSupported()? || !ours(hwnd, owner) {
         return Err(fail());
     }
     let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
     // SAFETY: the HWND was selected by the worker from the approved instance,
     // not supplied by the desktop. Recheck after binding the capture item.
     let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd)? };
-    if !ours(hwnd) {
+    if !live() || !ours(hwnd, owner) {
         return Err(fail());
     }
+    let gone = state.clone();
+    let token = item.Closed(&TypedEventHandler::new(move |_, _| {
+        gone.failed.store(true, Release);
+        Ok(())
+    }))?;
+    let _closed = on_drop(|| {
+        let _ = item.RemoveClosed(token);
+    });
     let [width, height] = channel.size();
     let size = SizeInt32 {
         Width: width as i32,
@@ -172,113 +224,166 @@ fn stream(hwnd: HWND, channel: &Mailbox, state: &State) -> Result<()> {
     // SAFETY: wrap our own live DXGI device.
     let capture_device: IDirect3DDevice =
         unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? }.cast()?;
+    let _device = on_drop(|| {
+        let _ = capture_device.Close();
+    });
     let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
         &capture_device,
         DirectXPixelFormat::B8G8R8A8UIntNormalized,
         2,
         size,
     )?;
+    let _pool = on_drop(|| {
+        let _ = pool.Close();
+    });
     let session = pool.CreateCaptureSession(&item)?;
-    let ready = Arc::<AtomicBool>::default();
-    let signal = ready.clone();
-    let callback = pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
-        signal.store(true, Release);
-        Ok(())
-    }))?;
-    let closed = Arc::<AtomicBool>::default();
-    let gone = closed.clone();
-    let closed_token = item.Closed(&TypedEventHandler::new(move |_, _| {
-        gone.store(true, Release);
-        Ok(())
-    }))?;
-    let result = (|| {
-        session.SetIsCursorCaptureEnabled(false)?;
-        session.StartCapture()?;
-        let mut staging: Option<ID3D11Texture2D> = None;
-        while !state.stop.load(Acquire) && !channel.closed() {
-            if closed.load(Acquire) || !ours(hwnd) {
-                return Err(fail());
-            }
-            if state.paused.load(Acquire) {
-                thread::sleep(Duration::from_millis(30));
-                continue;
-            }
-            if !ready.swap(false, Acquire) {
-                thread::sleep(Duration::from_millis(4));
-                continue;
-            }
-            let start = Instant::now();
-            // FrameArrived can coalesce or race the second read. Never process a backlog.
-            let Ok(mut frame) = pool.TryGetNextFrame() else {
-                continue;
-            };
-            if let Ok(latest) = pool.TryGetNextFrame() {
-                frame.Close()?;
-                frame = latest;
-            }
-            let actual = frame.ContentSize()?;
-            if actual.Width != size.Width || actual.Height != size.Height {
-                // A new client size gets a new desktop-owned section and pool.
-                frame.Close()?;
-                thread::sleep(Duration::from_millis(16));
-                continue;
-            }
-            let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
-            // SAFETY: WGC owns the source until Close. The staging texture is
-            // created once on this device and mapped only by this thread.
-            unsafe {
-                let source: ID3D11Texture2D = access.GetInterface()?;
-                let mut desc = D3D11_TEXTURE2D_DESC::default();
-                source.GetDesc(&mut desc);
-                if desc.Width != width
-                    || desc.Height != height
-                    || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
-                    || desc.ArraySize != 1
-                    || desc.MipLevels != 1
-                    || desc.SampleDesc.Count != 1
-                {
-                    return Err(fail());
-                }
-                if staging.is_none() {
-                    desc.Usage = D3D11_USAGE_STAGING;
-                    desc.BindFlags = 0;
-                    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-                    desc.MiscFlags = 0;
-                    device.CreateTexture2D(&desc, None, Some(&mut staging))?;
-                }
-                let dst = staging.as_ref().ok_or_else(fail)?;
-                context.CopyResource(dst, &source);
-                frame.Close()?;
-                let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-                context.Map(dst, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-                let pitch = map.RowPitch as usize;
-                let row = width as usize * 4;
-                if map.pData.is_null() || !(row..=262144).contains(&pitch) {
-                    context.Unmap(dst, 0);
-                    return Err(fail());
-                }
-                if !state.stop.load(Acquire) && !state.paused.load(Acquire) {
-                    if !channel.publish_mapped(map.pData.cast(), pitch)
-                        && !ready.load(Acquire)
-                        && !channel.closed()
-                    {
-                        // A final release frame may be the last WGC notification.
-                        // Give the reader one chance to finish its previous copy.
-                        thread::sleep(Duration::from_millis(2));
-                        if !state.stop.load(Acquire) && !state.paused.load(Acquire) {
-                            channel.publish_mapped(map.pData.cast(), pitch);
-                        }
-                    }
-                }
-                context.Unmap(dst, 0);
-            }
-            thread::sleep(Duration::from_millis(16).saturating_sub(start.elapsed()));
+    let _session = on_drop(|| {
+        let _ = session.Close();
+    });
+    session.SetIsCursorCaptureEnabled(false)?;
+    if !live() || state.failed.load(Acquire) || !ours(hwnd, owner) {
+        return Err(fail());
+    }
+    session.StartCapture()?;
+    let mut staging = None;
+    let mut delivery = Delivery::default();
+    let mut epoch = state.epoch.load(Acquire);
+    let mut last_check = Instant::now();
+    while live() && !state.failed.load(Acquire) {
+        let start = Instant::now();
+        let current = state.epoch.load(Acquire);
+        if current != epoch {
+            epoch = current;
+            delivery.suspend();
         }
-        Ok(())
-    })();
-    let _ = item.RemoveClosed(closed_token);
-    let _ = pool.RemoveFrameArrived(callback);
-    let _ = session.Close();
-    let _ = pool.Close();
-    result
+        if epoch & 1 != 0 {
+            thread::sleep(Duration::from_millis(30));
+            continue;
+        }
+        if !ours(hwnd, owner) {
+            return Err(fail());
+        }
+        if start.duration_since(last_check) >= Duration::from_millis(500) {
+            // SAFETY: the capture thread owns the device. A removed device
+            // can stop producing frames without ever failing another Map.
+            unsafe { device.GetDeviceRemovedReason()? };
+            last_check = start;
+        }
+        // Pull at a bounded cadence even if a notification was missed. A
+        // successful null result is normal on a static editor.
+        let read = match latest(|| next_frame(&pool, &state.failed))? {
+            Some(frame) => copy(&frame.raw, size, &device, &context, &mut staging)?,
+            None => Read::Empty,
+        };
+        if !live() || state.failed.load(Acquire) {
+            break;
+        }
+        if delivery.stage(read)
+            && publish(
+                &context,
+                staging.as_ref().ok_or_else(fail)?,
+                channel,
+                state,
+                epoch,
+            )?
+        {
+            delivery.published();
+            state.published.fetch_add(1, Release);
+        }
+        if delivery.healthy() {
+            state.pulse.fetch_add(1, Release);
+            state.observed.store(epoch, Release);
+        }
+        thread::sleep(Duration::from_millis(16).saturating_sub(start.elapsed()));
+    }
+    Ok(())
+}
+
+struct Frame<'a> {
+    raw: Direct3D11CaptureFrame,
+    failed: &'a AtomicBool,
+}
+
+impl Drop for Frame<'_> {
+    fn drop(&mut self) {
+        if self.raw.Close().is_err() {
+            self.failed.store(true, Release);
+        }
+    }
+}
+
+fn next_frame<'a>(
+    pool: &Direct3D11CaptureFramePool,
+    failed: &'a AtomicBool,
+) -> Result<Option<Frame<'a>>> {
+    match pool.TryGetNextFrame() {
+        Ok(raw) => Ok(Some(Frame { raw, failed })),
+        // windows-core projects a successful null interface as Error::empty().
+        Err(e) if e.code() == Error::empty().code() => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn copy(
+    frame: &Direct3D11CaptureFrame,
+    size: SizeInt32,
+    device: &ID3D11Device,
+    context: &ID3D11DeviceContext,
+    staging: &mut Option<ID3D11Texture2D>,
+) -> Result<Read> {
+    let actual = frame.ContentSize()?;
+    if actual.Width != size.Width || actual.Height != size.Height {
+        return Ok(Read::WrongSize);
+    }
+    let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+    // SAFETY: all source interfaces drop before the lease returns to the
+    // pool. Only this device's immediate context writes the staging texture.
+    unsafe {
+        let source: ID3D11Texture2D = access.GetInterface()?;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        source.GetDesc(&mut desc);
+        if desc.Width != size.Width as u32
+            || desc.Height != size.Height as u32
+            || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
+            || desc.ArraySize != 1
+            || desc.MipLevels != 1
+            || desc.SampleDesc.Count != 1
+        {
+            return Err(fail());
+        }
+        if staging.is_none() {
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            desc.MiscFlags = 0;
+            device.CreateTexture2D(&desc, None, Some(staging))?;
+        }
+        context.CopyResource(staging.as_ref().ok_or_else(fail)?, &source);
+    }
+    Ok(Read::Copied)
+}
+
+fn publish(
+    context: &ID3D11DeviceContext,
+    dst: &ID3D11Texture2D,
+    channel: &Mailbox,
+    state: &State,
+    epoch: u64,
+) -> Result<bool> {
+    let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+    // SAFETY: the staging resource belongs to this context and matches the
+    // mailbox. No driver pointer escapes the lifetime of this mapping.
+    unsafe {
+        context.Map(dst, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+        let _mapping = on_drop(|| context.Unmap(dst, 0));
+        let pitch = map.RowPitch as usize;
+        let row = channel.size()[0] as usize * 4;
+        if map.pData.is_null() || !(row..=262144).contains(&pitch) {
+            return Err(fail());
+        }
+        Ok(!state.stop.load(Acquire)
+            && !state.failed.load(Acquire)
+            && state.epoch.load(Acquire) == epoch
+            && channel.publish_mapped(map.pData.cast(), pitch))
+    }
 }

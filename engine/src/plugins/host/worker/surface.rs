@@ -418,3 +418,6 @@ mod tests {
         assert_eq!(plan(s, false, None), Plan::Forget);
     }
 }
+
+#[path = "capture_policy.rs"]
+pub(super) mod capture_policy;

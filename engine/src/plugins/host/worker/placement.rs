@@ -2,11 +2,17 @@
 //! never a parent of a plug-in child or a target for writes.
 use super::{
     Instance,
-    capture::{self, Capture},
+    capture::{self, Capture, StartError},
     relay::Relay,
-    surface::{self, Negotiation, Plan},
+    surface::{
+        self, Negotiation, Plan,
+        capture_policy::{Binding, Handoff, Health, cancel_input, reveal_window, show_cloaked},
+    },
 };
-use std::ptr::{from_mut, null_mut};
+use std::{
+    ptr::{from_mut, null_mut},
+    time::Instant,
+};
 use velto_protocol::editor_surface::{EditorMetrics, EditorSurface, ScaleStatus};
 use windows_sys::Win32::{
     Foundation::{GetLastError, HWND, LPARAM, RECT, SetLastError},
@@ -135,6 +141,7 @@ fn visibility(window: HWND, visible: bool) -> bool {
                 0,
                 POSITION | SWP_NOSIZE | SWP_NOMOVE | flag,
             ) != 0
+                && (IsWindowVisible(window) != 0) == visible
     }
 }
 
@@ -152,7 +159,8 @@ pub(super) struct Popup {
     capture: Option<Capture>,
     cloaked: bool,
     relay: Relay,
-    waiting: Option<std::time::Instant>,
+    handoff: Handoff,
+    restoring: bool,
 }
 
 impl Placement {
@@ -162,9 +170,21 @@ impl Placement {
         };
         if matches!(self, Self::Standalone) {
             // SAFETY: explicit standalone opens retain their normal activation.
-            unsafe { ShowWindow(window, SW_SHOW) };
+            unsafe {
+                ShowWindow(window, SW_SHOW);
+                return frame(instance) == Some(window) && IsWindowVisible(window) != 0;
+            }
         }
         true
+    }
+
+    pub(super) fn before_close(&mut self, instance: &Instance) {
+        // Release held input on the verified child hierarchy while it still
+        // exists. Closing must never reveal the standalone frame.
+        if let Self::Attached(popup) = self {
+            popup.suspend(instance);
+        }
+        *self = Self::Standalone;
     }
 
     pub(super) fn metrics(&self, instance: &Instance) -> Option<EditorMetrics> {
@@ -188,7 +208,9 @@ impl Placement {
 
     pub(super) fn hidden(&self) -> bool {
         // SAFETY: visibility queries also fail closed for destroyed windows.
-        self.hidden_if(|p| !p.surface.visible || unsafe { IsWindowVisible(p.frame) == 0 })
+        self.hidden_if(|p| {
+            p.restoring || !p.surface.visible || unsafe { IsWindowVisible(p.frame) == 0 }
+        })
     }
 
     pub(super) fn place(
@@ -205,6 +227,9 @@ impl Placement {
         };
         if !surface.ready_for_worker() {
             return Err("Invalid editor surface.");
+        }
+        if self.attached().is_some_and(|p| p.restoring) {
+            self.restore(instance)?;
         }
         if self.wait_for_visible(surface.visible) {
             return Ok(());
@@ -233,13 +258,16 @@ impl Placement {
         match self {
             Self::Standalone => return Ok(()),
             Self::AwaitingSurface => {
-                if !visibility(frame(instance).ok_or(LOST)?, true) {
+                let window = frame(instance).ok_or(LOST)?;
+                if !visibility(window, true) || frame(instance) != Some(window) {
                     return Err(RESTORE_FAILED);
                 }
             }
             Self::Attached(popup) => {
                 let result = popup.restore(instance);
-                *self = Self::Standalone;
+                if result.is_ok() || frame(instance) != Some(popup.frame) {
+                    *self = Self::Standalone;
+                }
                 return result;
             }
         }
@@ -251,6 +279,11 @@ impl Placement {
         let Self::Attached(popup) = self else {
             return Ok(());
         };
+        // Preserve the saved placement for an explicit retry after a partial
+        // restore. The engine has already revoked the old placement slot.
+        if popup.restoring {
+            return Ok(());
+        }
         let same = frame(instance) == Some(popup.frame);
         // SAFETY: GW_OWNER is read on our own top-level popup.
         let owner = (same
@@ -265,8 +298,10 @@ impl Placement {
             }
             Plan::Restore => {}
             Plan::Hide => {
-                popup.suspend();
-                return Ok(());
+                popup.handoff.hide();
+                if popup.suspend(instance) {
+                    return Ok(());
+                }
             }
             Plan::Show { .. } => {
                 if popup.show(instance) {
@@ -320,7 +355,8 @@ impl Popup {
             capture: None,
             cloaked: false,
             relay: Relay::default(),
-            waiting: None,
+            handoff: Handoff::default(),
+            restoring: false,
         })
     }
 
@@ -335,7 +371,9 @@ impl Popup {
                 && capture::cloak(self.frame, true);
             self.cloaked
                 && set(self.frame, GWLP_HWNDPARENT, self.owner as isize)
+                && frame(instance) == Some(self.frame)
                 && set(self.frame, GWL_STYLE, popup as isize)
+                && frame(instance) == Some(self.frame)
                 && SetWindowPos(
                     self.frame,
                     null_mut(),
@@ -348,11 +386,15 @@ impl Popup {
         }
     }
 
-    fn suspend(&mut self) {
-        self.relay.cancel(self.frame);
+    fn suspend(&mut self, instance: &Instance) -> bool {
         if let Some(c) = &mut self.capture {
             c.pause();
         }
+        let window = self.frame;
+        cancel_input(
+            || frame(instance) == Some(window),
+            || self.relay.cancel(window),
+        )
     }
 
     fn show(&mut self, instance: &mut Instance) -> bool {
@@ -381,50 +423,79 @@ impl Popup {
         };
         // Never reposition the source under the desktop or park it off-screen.
         // The visible wrapper moves and clips entirely within the egui layer.
-        if !capture::cloaked(self.frame)
-            || !visibility(self.frame, true)
-            || !capture::cloaked(self.frame)
+        if !show_cloaked(
+            self.cloaked,
+            || visibility(self.frame, true),
+            || capture::cloaked(self.frame),
+        ) || frame(instance) != Some(self.frame)
         {
             return false;
         }
-        if client_size(self.frame) != Some((key.width as i32, key.height as i32))
-            || self
-                .capture
-                .as_ref()
-                .is_some_and(|c| c.key == key && c.channel.closed())
+        let size_matches = client_size(self.frame) == Some((key.width as i32, key.height as i32));
+        let current = self.capture.as_ref().map(|c| (c.key, c.channel.closed()));
+        match self
+            .handoff
+            .select(Instant::now(), key, size_matches, current)
         {
-            self.suspend();
-            return self
-                .waiting
-                .get_or_insert_with(std::time::Instant::now)
-                .elapsed()
-                < std::time::Duration::from_secs(4);
-        }
-        self.waiting = None;
-        if self.capture.as_ref().is_none_or(|c| c.key != key) {
-            self.suspend();
-            self.capture = Capture::start(self.frame, self.pid, key);
+            Binding::Restore => return false,
+            Binding::Wait => {
+                if !self.suspend(instance) {
+                    return false;
+                }
+                if current.is_some_and(|(_, closed)| closed) {
+                    self.capture = None;
+                }
+                return true;
+            }
+            Binding::Start => {
+                if !self.suspend(instance) {
+                    return false;
+                }
+                // Signal retirement before trying to acquire another permit.
+                self.capture = None;
+                match Capture::start(self.frame, self.pid, key) {
+                    Ok(capture) => self.capture = Some(capture),
+                    Err(StartError::Missing) => {
+                        self.handoff.missing(key);
+                        return true;
+                    }
+                    Err(StartError::Busy) => return true,
+                    Err(StartError::Spawn) => return false,
+                }
+            }
+            Binding::Use => {}
         }
         let Some(capture) = &mut self.capture else {
             return false;
         };
-        if !capture.active() {
-            return false;
+        let health = capture.resume();
+        // A desktop resize can race setup or a driver failure. Retirement of
+        // this mapping takes precedence over errors from its capture thread.
+        if capture.channel.closed() {
+            return self.suspend(instance);
         }
-        let interaction = self.relay.pump(self.frame, self.owner, &capture.channel);
-        capture.responsive(interaction)
+        match health {
+            Health::Starting => true,
+            Health::Failed => false,
+            Health::Ready => {
+                self.handoff.ready();
+                !self.relay.pump(self.frame, self.owner, &capture.channel) || capture.interact()
+            }
+        }
     }
 
     fn restore(&mut self, instance: &mut Instance) -> Result<(), &'static str> {
-        self.suspend();
-        self.capture = None;
-        if frame(instance) != Some(self.frame) {
+        self.restoring = true;
+        self.negotiated = None;
+        if !self.suspend(instance) {
             return Err(LOST);
         }
+        self.capture = None;
         let mut original = self.original;
-        if original.showCmd == SW_SHOWNORMAL as u32 || original.showCmd == SW_HIDE as u32 {
+        if original.showCmd != SW_SHOWMAXIMIZED as u32 {
             original.showCmd = SW_SHOWNOACTIVATE as u32;
         }
+        let style = surface::styles(self.style).0;
         // SAFETY: undo every step even after partial attachment failure. The
         // placement uses workspace coordinates, as required by SetWindowPlacement.
         unsafe {
@@ -433,14 +504,12 @@ impl Popup {
                 return Err(LOST);
             }
             ok &= set(self.frame, GWLP_HWNDPARENT, 0);
-            ok &= set(
-                self.frame,
-                GWL_STYLE,
-                surface::styles(self.style).0 as isize,
-            );
-            // Restore chrome while hidden. No captured frame can cover the UI.
-            if self.cloaked {
-                ok &= capture::cloak(self.frame, false);
+            if frame(instance) != Some(self.frame) {
+                return Err(LOST);
+            }
+            ok &= set(self.frame, GWL_STYLE, style as isize);
+            if frame(instance) != Some(self.frame) {
+                return Err(LOST);
             }
             ok &= SetWindowPos(
                 self.frame,
@@ -451,7 +520,13 @@ impl Popup {
                 0,
                 POSITION | SWP_NOSIZE | SWP_NOMOVE | SWP_FRAMECHANGED,
             ) != 0;
+            if frame(instance) != Some(self.frame) {
+                return Err(LOST);
+            }
             ok &= SetWindowPlacement(self.frame, &original) != 0;
+            if frame(instance) != Some(self.frame) {
+                return Err(LOST);
+            }
             ok &= match instance {
                 // sizeWindow may have changed the vendor's fixed size while docked.
                 Instance::Vst2(i) => i.restore_editor_size(),
@@ -461,8 +536,31 @@ impl Popup {
                     frame(instance) == Some(self.frame)
                 }
             };
+            // Keep the popup cloaked through placement and vendor resizing.
+            // Verify the result even when every Win32 call reported success.
+            ok &= reveal_window(
+                || frame(instance) == Some(self.frame),
+                || {
+                    if self.cloaked {
+                        capture::cloak(self.frame, false);
+                    }
+                    if IsWindowVisible(self.frame) == 0 || IsIconic(self.frame) != 0 {
+                        ShowWindow(self.frame, SW_SHOWNOACTIVATE);
+                    }
+                },
+                || {
+                    IsWindowVisible(self.frame) != 0
+                        && IsIconic(self.frame) == 0
+                        && GetWindow(self.frame, GW_OWNER).is_null()
+                        && surface::styles(GetWindowLongW(self.frame, GWL_STYLE) as u32).0 == style
+                        && (!self.cloaked || capture::cloaked(self.frame) == Some(false))
+                        && client_size(self.frame).is_some()
+                },
+            );
+            if frame(instance) != Some(self.frame) {
+                return Err(LOST);
+            }
             if !ok {
-                ShowWindow(self.frame, SW_SHOWNOACTIVATE);
                 return Err(RESTORE_FAILED);
             }
         }
