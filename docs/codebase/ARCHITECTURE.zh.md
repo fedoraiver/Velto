@@ -4,7 +4,7 @@
 
 [文档首页](../README.zh.md) · [模块地图](STRUCTURE.zh.md) · [客户端连接](INTEGRATIONS.zh.md)
 
-[Manager](../../engine/src/manager.rs) 为 `.veltopack` 打开新会话，或复用匹配的会话。显式指定端口可直连工程包。两种方式下，引擎都校验工程包并管理[工作文件](../../engine/src/package_workspace.rs)。裸 `.velto` 文件和目录均不能作为工程入口。
+独立的[会话管理器](../../manager/src/manager.rs) `velto-manager.exe` 维护本机会话目录。它会复用与所选 `.veltopack` 匹配的会话，或用 `--managed` 启动同一构建版本的 `velto-engine.exe`。客户端显式指定 `--port` 时，直接连接引擎。两种方式下，引擎都校验工程包并管理[工作文件](../../engine/src/package_workspace.rs)。裸 `.velto` 文件和目录均不能作为工程入口。
 
 一个 `velto-engine` 进程管理一份打开的工程。[连接线程](../../engine/src/main.rs)解析 WebSocket 请求，经有界队列交给控制线程。控制线程轮询文件监听器、设备和后台任务，把请求依次交给同一个 `Session` 执行。同一工作区内的客户端看到相同的编辑顺序。音频回调独立读取准备好的播放计划。
 

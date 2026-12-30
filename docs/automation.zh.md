@@ -23,7 +23,7 @@ Copy-Item -LiteralPath .\assets\templates\Sketch.veltopack -Destination "$demo.v
 3. 如果想脱离界面选区运行，在仓库根目录打开另一个 PowerShell 终端。下面的命令先查看操作定义，查询第一个音符及其工程版本，再显式传入该音符的 ID。请使用同一次查询返回的版本和 ID。
 
 ```powershell
-$cli = '.\target\debug\velto.exe'
+$cli = '.\target\debug\velto-cli.exe'
 $port = 47352
 & $cli --port $port list_actions
 '{"id":"user.humanize_notes"}' | & $cli --port $port describe_action -
@@ -173,7 +173,7 @@ def run(ctx):
 
 ## 在受管会话中自动操作草稿
 
-使用[受管会话](collaboration.zh.md)时，请保持 `velto session --manager` 或 `velto mcp --manager` 运行。调用 `list_sessions` 和 `bind_session` 后刷新 MCP 工具列表。每次路由工程请求都要带上 `session_id`。仅在绑定时提供凭据并选择 `workspace`。上面的固定端口示例使用共享工作副本和受信脚本清单。受管桥接程序不开放 `execute_action`。
+使用[受管会话](collaboration.zh.md)时，请保持 `velto-cli session --manager` 或 `velto-cli mcp --manager` 运行。调用 `list_sessions` 和 `bind_session` 后刷新 MCP 工具列表。每次路由工程请求都要带上 `session_id`。仅在绑定时提供凭据并选择 `workspace`。上面的固定端口示例使用共享工作副本和受信脚本清单。受管桥接程序不开放 `execute_action`。
 
 若要单独工作，请为该连接指定 `"workspace":"independent"`。可直接编辑的所有者和编辑者默认使用 `"shared"`。贡献者、审核者和查看者各自隔离。权限允许时，使用同一 Actor 凭据的多条连接可以选择不同的工作区。
 

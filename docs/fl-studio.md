@@ -40,7 +40,7 @@ Each part track shows the shared instance and its own return. All parts use the 
 Enter the Multi class ID and module fingerprint you copied earlier. The script uses the revision returned by each write and assigns the new instance ID to both the request and every part. These are three separate edits. If a step fails, check the error and the current project before continuing. Clearing the map removes the rows from subsequent listings, so keep `$parts` or start again on a fresh copy.
 
 ```powershell
-$velto = '.\target\use\velto.exe'
+$velto = '.\target\use\velto-cli.exe'
 $port = 47352
 $format = 'vst2'
 $digits = switch ($format) {

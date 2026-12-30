@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 工程语法与编辑 | [format.rs](../../engine/src/format.rs)、[edit.rs](../../engine/src/edit.rs) | 解析前向引用，验证取值范围和错误行号，检查局部编辑能否保留注释和 CRLF 换行。 |
 | 文件变化与偏好 | [reload.rs](../../engine/src/reload.rs)、[settings.rs](../../engine/src/settings.rs) | 用临时文件验证替换、恢复、等长修改、无效设置和过期写入保护。 |
-| 工程包入口与写回 | [Manager 测试](../../engine/src/manager/tests.rs)、[工作副本测试](../../engine/src/package_workspace/tests.rs) | 用模拟启动器验证仅接受工程包路径、独占新建和所有者身份申领。用临时工程包验证原包被替换后能否检测冲突并保留未保存的改动。 |
+| 工程包入口与写回 | [Manager 测试](../../manager/src/manager/tests.rs)、[工作副本测试](../../engine/src/package_workspace/tests.rs) | 用模拟启动器验证仅接受工程包路径、独占新建和所有者身份申领。用临时工程包验证原包被替换后能否检测冲突并保留未保存的改动。 |
 | 音频 | [audio.rs](../../engine/src/audio.rs)、[session.rs](../../engine/src/session.rs) | 在内存中逐帧检查定位、静音间隔、循环、64 声部上限和最新播放计划的交接。在 44.1、48 和 96 kHz 下，验证 `play` 在最后一个可播放帧能继续播放，到达末尾后能从头播放。 音频图测试检查总线路由、环路拒绝、稳定的计算顺序，以及实时输出和 WAV 的逐采样一致性。 |
 | 操作清单与桥接 | [api.rs](../../engine/src/api.rs)、[mcp.rs](../../cli/src/mcp.rs) | 检查英文说明，解析每项工具的示例请求。检查工具转发，验证桥接服务会忽略初始化完成通知、拒绝覆盖 `op` 的尝试，且两者都不会转发给引擎。 |
 | 编辑器本地状态 | [editor.rs](../../ui/src/editor.rs) | 验证未保存的草稿保留起始版本，操作面板可以按服务端清单接受参数。 |
@@ -46,7 +46,7 @@ cargo test --locked -j 1 -p velto-engine -- --exact --test-threads=1 `
 
 ## 运行程序检查
 
-准备好 `velto-engine` 和 `velto` 的调试版后，在工作区根目录运行 `python .\tools\keymap_tests.py`。[键盘预设测试](../../tools/keymap_tests.py)使用临时工程、独立设置文件和空闲的本机回环端口。CLI 和 MCP 预览、保存并启用一套用户预设，受信任的 Python 动作按命令反查并修改快捷键。测试检查引擎是否拒绝未获授权的请求和携带过期 `settings_version` 的写入。第一次重启后，验证对两条快捷键的修改和删除是否保留。第二次重启后，验证主动清空的绑定列表是否仍为空。每次会话都核对工程文件、修订号以及撤销和重做的可用状态是否保持不变。
+准备好 `velto-engine` 和 `velto-cli` 的调试版后，在工作区根目录运行 `python .\tools\keymap_tests.py`。[键盘预设测试](../../tools/keymap_tests.py)使用临时工程、独立设置文件和空闲的本机回环端口。CLI 和 MCP 预览、保存并启用一套用户预设，受信任的 Python 动作按命令反查并修改快捷键。测试检查引擎是否拒绝未获授权的请求和携带过期 `settings_version` 的写入。第一次重启后，验证对两条快捷键的修改和删除是否保留。第二次重启后，验证主动清空的绑定列表是否仍为空。每次会话都核对工程文件、修订号以及撤销和重做的可用状态是否保持不变。
 
 检查[共享曲线](../curve-links.zh.md)时，在工作区根目录运行以下命令。[跨客户端测试](../../tools/curve_tests.py)使用临时工程、独立设置、临时受信任脚本和本机回环端口，验证 CLI 和 MCP 编辑、脚本权限、撤销、重新打开工程和 MIDI 文件往返。两个 Rust 测试分别检查 MIDI 文件中的消息顺序和模拟接收端收到 CC 事件的时刻。这些检查均不会打开设备、播放工程或渲染音频。
 

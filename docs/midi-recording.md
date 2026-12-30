@@ -46,7 +46,7 @@ The engine checks the project ID, revision, valid source, disk contents and plac
 
 ## Submit recorded messages
 
-For the CLI, send the arguments without `op` to `velto midi_recording -`. Replace the example project ID, revision and destinations with values from `get`. Supply at most 16,384 ordered messages with explicit track IDs and timestamps relative to zero. The following request records 250 ms of input after 50 ms of silence.
+For the CLI, send the arguments without `op` to `velto-cli midi_recording -`. Replace the example project ID, revision and destinations with values from `get`. Supply at most 16,384 ordered messages with explicit track IDs and timestamps relative to zero. The following request records 250 ms of input after 50 ms of silence.
 
 ```json
 {"op":"midi_recording","action":"commit","project_id":"PROJECT_ID","revision":123,"beat":0,"targets":[{"track":"keys","clip_uid":"keys:first"}],"time_us":400000,"events":[{"action":"cc","time_us":50000,"source":"trace","window":"main","trigger_id":"wheel","target":"keys","channel":1,"controller":1,"value":72},{"action":"note_on","time_us":50000,"source":"trace","window":"main","trigger_id":"p1","target":"keys","channel":1,"note":64,"velocity":90},{"action":"note_off","time_us":300000,"source":"trace","window":"main","trigger_id":"p1"}]}

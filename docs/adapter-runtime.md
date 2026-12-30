@@ -42,7 +42,7 @@ The last command binds one instance at startup. Take the digest directly from a 
 In another terminal at the repository root, inspect the routes and change CC 11. The stored value starts at 17, which the example reads as 110. Writing 12 stores 115. No MIDI message leaves the simulated device.
 
 ```powershell
-$velto = '.\target\debug\velto.exe'
+$velto = '.\target\debug\velto-cli.exe'
 '{"entity":"parameters","filter":{"instance_id":"synth"}}' | & $velto --port 47833 query -
 $read = '{"address":"plugin:synth:expression"}' | & $velto --port 47833 get_parameter - | ConvertFrom-Json
 $edit = @{revision=$read.result.revision; address='plugin:synth:expression'; value=12}
@@ -81,7 +81,7 @@ $run.windows
 In a second terminal, query the approved instance. Use the returned address unchanged. A new editor has a new generation, so a saved window address expires.
 
 ```powershell
-$velto = '.\target\debug\velto.exe'
+$velto = '.\target\debug\velto-cli.exe'
 $page = '{"entity":"parameters","filter":{"instance_id":"fx"}}' | & $velto --port 47834 query - | ConvertFrom-Json
 $depth = $page.result.items | Where-Object source -eq 'depthSlider'
 @{revision=$page.result.revision; address=$depth.address; value=0.625} | ConvertTo-Json | & $velto --port 47834 set_parameter -

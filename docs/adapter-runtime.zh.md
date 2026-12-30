@@ -42,7 +42,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Mapping failed' }
 在仓库根目录另开一个终端，检查映射并修改 CC 11。初始存储值为 17，示例将其读作 110。写入 12 后，存储值变为 115。模拟设备不会向外发送 MIDI 消息。
 
 ```powershell
-$velto = '.\target\debug\velto.exe'
+$velto = '.\target\debug\velto-cli.exe'
 '{"entity":"parameters","filter":{"instance_id":"synth"}}' | & $velto --port 47833 query -
 $read = '{"address":"plugin:synth:expression"}' | & $velto --port 47833 get_parameter - | ConvertFrom-Json
 $edit = @{revision=$read.result.revision; address='plugin:synth:expression'; value=12}
@@ -81,7 +81,7 @@ $run.windows
 在另一个终端中查询已批准的实例，原样使用返回的地址。新编辑器使用新的代次，之前保存的窗口字段地址会失效。
 
 ```powershell
-$velto = '.\target\debug\velto.exe'
+$velto = '.\target\debug\velto-cli.exe'
 $page = '{"entity":"parameters","filter":{"instance_id":"fx"}}' | & $velto --port 47834 query - | ConvertFrom-Json
 $depth = $page.result.items | Where-Object source -eq 'depthSlider'
 @{revision=$page.result.revision; address=$depth.address; value=0.625} | ConvertTo-Json | & $velto --port 47834 set_parameter -

@@ -15,7 +15,7 @@ python .\tools\gui_benchmark.py --conditions "Other builds active" --baseline .\
 python -m unittest discover -s tools -p test_gui_benchmark.py
 ```
 
-The runner builds only the `velto-ui` test binary with Cargo's test profile, `--offline --locked -j 1` and a worktree-local build and target directory under `target/gui-benchmark/`. The first build can take several minutes. It selects the executable from that Cargo invocation and checks each ignored test by exact name. Relative paths follow the caller's directory. Default reports go to `target/gui-acceptance.json` for checks alone and `target/gui-benchmark.json` for the full experiment. Keep baseline and output paths separate.
+The runner builds only the test binary for the `velto-gui` target in the `velto-ui` package with Cargo's test profile, `--offline --locked -j 1` and a worktree-local build and target directory under `target/gui-benchmark/`. The first build can take several minutes. It selects the executable from that Cargo invocation and checks each ignored test by exact name. Relative paths follow the caller's directory. Default reports go to `target/gui-acceptance.json` for checks alone and `target/gui-benchmark.json` for the full experiment. Keep baseline and output paths separate.
 
 ## Inspect the synthetic frames
 

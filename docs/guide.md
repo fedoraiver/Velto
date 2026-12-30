@@ -12,27 +12,29 @@ Velto is a digital audio workstation prototype written in Rust. Each `.veltopack
 
 Install a recent stable Rust toolchain with Cargo and support for the 2024 edition. On Windows, follow the [quick start](../README.md) to open a copy of the [factory example](../assets/templates/Sketch.veltopack). The launcher creates `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack` only when it is missing.
 
-In Windows PowerShell 5.1 or PowerShell 7, `.\tools\Start-Velto.ps1` builds the current workspace incrementally with Cargo. The default output is `target/debug`, with a separate build cache in `target/integration-build`. The launcher checks that the engine, GUI and CLI reported by Cargo share a build ID, commit and timestamp. It verifies the copied files before publishing them to `target/use` and starts the engine there. A failed build or verification stops startup.
+In Windows PowerShell 5.1 or PowerShell 7, `.\tools\Start-Velto.ps1` builds the current workspace incrementally with Cargo. The default output is `target/debug`, with a separate build cache in `target/integration-build`. The launcher checks that the GUI, CLI, Manager and engine reported by Cargo share a build ID, commit and timestamp. It verifies the copied files before publishing them to `target/use` and runs Velto from there. A failed build or verification stops startup.
 
-The launcher normally opens a [managed session](collaboration.md) for a [project package](project-packages.md). Use `-Create -Project .\New.veltopack` to create a new package. Opening an existing file focuses its session. To work across projects, configure `.\target\use\velto.exe mcp --manager` once, bind each session and include `session_id` in subsequent requests. Use **Settings → Sessions** to manage open projects.
+After deployment, double-click `target/use/velto-gui.exe` to choose a new, existing or recent project on the [start page](../README.md). The desktop contacts `velto-manager.exe` only after you choose a package. An explicit `--port` skips the start page and connects directly to the engine.
 
-To skip the build, add `-UseExisting` to your original command. The launcher checks `target/use/velto-launch.json`, file hashes and build information without Cargo or the VST3 SDK. It uses the launch arguments you supply each time. If the copy is missing or damaged, rerun without `-UseExisting`. If the manifest is invalid or the directory contains unexpected files, move the directory aside first.
+The launcher normally opens a [managed session](collaboration.md) for a [project package](project-packages.md). Use `-Create -Project .\New.veltopack` to create a new package. Opening an existing file focuses its session. To work across projects, configure `.\target\use\velto-cli.exe mcp --manager` once, bind each session and include `session_id` in subsequent requests. Use **Settings → Sessions** to manage open projects.
+
+When upgrading a deployment that lacks `velto-manager.exe`, run the launcher once without `-UseExisting` to deploy all four programs. On later launches, add `-UseExisting` to skip the build. The launcher checks `target/use/velto-launch.json`, file hashes and build information without Cargo or the VST3 SDK. It uses the launch arguments you supply each time. If the copy is missing or damaged, rerun without `-UseExisting`. If the manifest is invalid or the directory contains unexpected files, move the directory aside first.
 
 - If another launch holds the lock, wait for it to finish preparing the files and retry.
 - If a session blocks replacement of `target/use`, reuse that copy with `-UseExisting` or save your work and stop the session from its original terminal before updating. Changing ports cannot release a file lock.
 - If Cargo output is locked, stop the process holding it after saving, or set separate `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` paths outside `target/use`. Keep those settings for verification. The launch directory stays the same.
 
-Keep the launch terminal open. In a second terminal at the repository root, use `.\target\use\velto.exe` for both CLI and MCP on the engine's port.
+For a direct session, keep the launch terminal open. In a second terminal at the repository root, use `.\target\use\velto-cli.exe` for both CLI and MCP on the engine's port.
 
-Click the Velto logo to compare the GUI and engine commits and UTC build times. The title bar flags unknown or mismatched builds. Run any executable with `--build-info` alone to print its `id`, `commit` and `built_at` without opening a window or a project. Compare the ID with `result.build.id` from `status`, `get` or `sync`. Git metadata may be unavailable in an unpacked source tree.
+Click the Velto logo to compare the GUI and engine commits and UTC build times. The title bar flags unknown or mismatched builds. To check the Manager, run `.\velto-manager.exe --build-info` in the deployment directory. All four executables accept `--build-info` alone to print their `id`, `commit` and `built_at` without opening a window or a project. Compare the ID with `result.build.id` from `status`, `get` or `sync`. Git metadata may be unavailable in an unpacked source tree.
 
-On Windows x64, repeat the launch command with the original arguments in a second terminal to reopen a closed desktop. Use the actual paths if the first terminal used local variables. The running engine checks the executable path, Windows logon, build, current project, settings path, actions manifest and launch permissions through a private channel. A matching open window stays open. The original terminal still controls the engine. A headless engine, an engine with manual adapter grants, an older build or an unrelated service cannot be reused. If verification fails, check the original terminal before choosing another port. Avoid editing the same file in two sessions.
+For a direct session on Windows x64, repeat the launch command with the original arguments in a second terminal to reopen a closed desktop. Use the actual paths if the first terminal used local variables. The running engine checks the executable path, Windows logon, build, current project, settings path, actions manifest and launch permissions through a private channel. A matching open window stays open. The original terminal still controls the engine. A headless engine, an engine with manual adapter grants, an older build or an unrelated service cannot be reused. If verification fails, check the original terminal before choosing another port. Avoid editing the same file in two sessions.
 
 Use `-Project` to open an existing `.veltopack`, `-Settings` for a settings JSON file and `-MediaDir` for authorized media folders. Relative paths start in the caller’s directory. Choose [plug-in search folders](plugin-discovery.md) in Settings. A fixed `-Port`, an action manifest or explicit device or plug-in overrides select direct launch. Omit `-Managed` and `-Create` when using these options. Save the package before stopping a direct engine.
 
-The launcher passes `--desktop` to the engine. This starts the matching GUI beside the engine executable and gives it a private pipe for [native editor shortcuts](plugin-history.md). To use these shortcuts when starting manually, append `--desktop` to the engine command below and skip the separate GUI command. A separately started GUI retains its own shortcuts.
+In direct mode the launcher passes `--desktop` to the engine. This starts the matching GUI beside the engine executable and gives it a private pipe for [native editor shortcuts](plugin-history.md). To use these shortcuts when starting manually, append `--desktop` to the engine command below and skip the separate GUI command. A separately started GUI retains its own shortcuts.
 
-For a manual launch, run all three programs from the same Cargo output directory, normally `target/debug`. From the repository root in the first terminal, build the workspace and open a temporary copy with its own settings.
+For a direct connection without the launcher, run the engine, GUI and CLI from the same Cargo output directory, normally `target/debug`. From the repository root in the first terminal, build the workspace and open a temporary copy with its own settings.
 
 ```powershell
 cargo build --workspace --locked
@@ -44,12 +46,12 @@ Copy-Item -LiteralPath .\assets\templates\Sketch.veltopack -Destination "$demo.v
 In a second terminal, start the GUI.
 
 ```powershell
-.\target\debug\velto-ui.exe --port 47351
+.\target\debug\velto-gui.exe --port 47351
 ```
 
 The GUI defaults to English. Use **Settings → General → Language** to switch between English and Simplified Chinese. Windows that share a settings file follow the same preference. The desktop reads translations from the resources in [assets/locales](../assets/locales/). The API schema and engine diagnostics use English.
 
-The following commands use the direct session on port `47351` from the manual build above. Set `$velto = '.\target\debug\velto.exe'` in another terminal. The launcher normally uses a Manager-assigned port. For that workflow, run `velto session --manager`, call `list_sessions` and bind the chosen session as described in [Collaboration](collaboration.md).
+The following commands use the direct session on port `47351` from the manual build above. Set `$velto = '.\target\debug\velto-cli.exe'` in another terminal. The launcher normally uses a Manager-assigned port. For that workflow, run `velto-cli session --manager`, call `list_sessions` and bind the chosen session as described in [Collaboration](collaboration.md).
 
 ```powershell
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -195,9 +197,9 @@ To jump to bar 2 in a 4/4 project, each client sends the engine `{"op":"seek","b
 | CLI | `'{"beat":4}' \| & $velto seek -` |
 | MCP | Call `tools/call` with `params` set to `{"name":"seek","arguments":{"beat":4}}`. |
 
-The CLI accepts `velto [--port N] <operation> [JSON|-]`. The argument defaults to `{}`. Use `-` to read a UTF-8 JSON object from standard input. This works well for multiline source text and avoids differences in PowerShell argument quoting. Each client supplies `op` from the operation name. Include only the operation's parameters in the arguments object.
+The CLI accepts `velto-cli [--port N] <operation> [JSON|-]`. The argument defaults to `{}`. Use `-` to read a UTF-8 JSON object from standard input. This works well for multiline source text and avoids differences in PowerShell argument quoting. Each client supplies `op` from the operation name. Include only the operation's parameters in the arguments object.
 
-For operations that share a connection, run `velto [--port N] session`. Send one complete JSON object including `op` per line. Each line receives one reply. Closing standard input releases the connection.
+For operations that share a connection, run `velto-cli [--port N] session`. Send one complete JSON object including `op` per line. Each line receives one reply. Closing standard input releases the connection.
 
 ### Operation reference
 
@@ -763,7 +765,7 @@ For each press, send `source`, `window`, a fresh `trigger_id`, `channel` (1–16
 - On focus loss or window close, send `panic` for that window. Omit `window` to clear all windows of that source on this connection. Panic and disconnect clear affected notes, pedals and persistent controls. Changing projects clears live input. A reload keeps only destinations whose track IDs still exist.
 - The engine accepts up to 64 live voices and 128 control entries across clients. Three notes on two tracks use six voices. A full pool or queue returns `busy` without applying part of the message. Releases have reserved space. If a client cannot send a release, close its dedicated connection. No `sync` call is required.
 
-Use `list_actions` and `describe_action` to discover the corresponding `midi.*` actions. For example, call `midi.chord` through `execute_action` with the same arguments except `action`. The alias `midi.note` defaults to `note_on`. These session actions use `transport.write`. The MCP bridge keeps one MIDI connection per stdio session for direct `midi_input` and action calls. The CLI also accepts action IDs such as `velto midi.cc`, but closes its connection after one reply. Use a persistent client for held input.
+Use `list_actions` and `describe_action` to discover the corresponding `midi.*` actions. For example, call `midi.chord` through `execute_action` with the same arguments except `action`. The alias `midi.note` defaults to `note_on`. These session actions use `transport.write`. The MCP bridge keeps one MIDI connection per stdio session for direct `midi_input` and action calls. The CLI also accepts action IDs such as `velto-cli midi.cc`, but closes its connection after one reply. Use a persistent client for held input.
 
 For an automatically released note, call `execute_action` with `id: "midi.play_note"` and `arguments: {"note":60,"duration_ms":250}`. The engine owns the timer after the CLI exits. Pass the returned `notes[0].schedule` to `midi.cancel` as `schedule` to cancel early. Read `get_context` with `fields: ["midi","keyboard"]` for engine time in microseconds and the specified or focused window's layer state.
 
@@ -949,13 +951,13 @@ Use `set_settings` to change the desktop language. Commands accept the arguments
 
 The CLI prints one JSON response per command. Success sets `ok` to `true` and puts the data in `result`. Failure sets `ok` to `false` and includes `code` and `error`. Only errors from the engine session include `revision`. Argument (`cli`), connection (`transport`), and request decoding (`bad_request`) errors omit it. The CLI exits with a nonzero code on failure.
 
-For an ordinary session, use the fixed-port configuration below. Start the engine first. Then configure an MCP client to launch `velto --port 47351 mcp` over stdio. This example assumes you ran `Start-Velto.ps1 -Port 47351` in `D:\Velto`. Set `command` to the CLI beside your engine (`target/debug/velto.exe` for the manual build above) and the port in `args` to the one serving your project.
+For an ordinary session, use the fixed-port configuration below. Start the engine first. Then configure an MCP client to launch `velto-cli --port 47351 mcp` over stdio. This example assumes you ran `Start-Velto.ps1 -Port 47351` in `D:\Velto`. Set `command` to the CLI beside your engine (`target/debug/velto-cli.exe` for the manual build above) and the port in `args` to the one serving your project.
 
 ```json
 {
   "mcpServers": {
     "velto": {
-      "command": "D:/Velto/target/use/velto.exe",
+      "command": "D:/Velto/target/use/velto-cli.exe",
       "args": ["--port", "47351", "mcp"]
     }
   }

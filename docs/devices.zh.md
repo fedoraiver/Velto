@@ -46,7 +46,7 @@
 
 ### 通过 API 录音
 
-发送以下请求前，请先为客户端授予录音权限。准备输入和控制录音必须共用同一条长连接。桌面端、MCP 桥接器和 `velto session` 各自保持一条连接。请用已配置的输入和音轨、从 `get` 读取的 `document.project.id` 和版本号替换示例值，再使用开始录音时返回的 `take_id`。如要放弃录音，请改发 `cancel`，仅附带录音 ID。
+发送以下请求前，请先为客户端授予录音权限。准备输入和控制录音必须共用同一条长连接。桌面端、MCP 桥接器和 `velto-cli session` 各自保持一条连接。请用已配置的输入和音轨、从 `get` 读取的 `document.project.id` 和版本号替换示例值，再使用开始录音时返回的 `take_id`。如要放弃录音，请改发 `cancel`，仅附带录音 ID。
 
 ```json
 {"op":"set_audio_input","armed":true,"input":"IN_ID","track":"keys"}

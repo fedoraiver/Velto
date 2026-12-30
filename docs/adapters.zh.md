@@ -79,7 +79,7 @@ $port = 47832
 在另一个终端查询可用字段，替换一条曲线，再撤销这次修改。GUI 命令面板、CLI 和 MCP 共用 `query`、`get_parameter`、`set_parameter`、`edit_plugin_parameter`、`preview_transaction` 和 `transaction`。请保持示例引擎运行，以便继续下一节。
 
 ```powershell
-$velto = '.\target\debug\velto.exe'
+$velto = '.\target\debug\velto-cli.exe'
 $port = 47832
 '{"entity":"parameters","filter":{"instance_id":"fx"}}' | & $velto --port $port query -
 $read = '{"address":"plugin:fx:lfo.points"}' | & $velto --port $port get_parameter - | ConvertFrom-Json
@@ -248,7 +248,7 @@ $port = 47835
 在另一终端中换成自己的实例 ID、参数键和范围内的值。示例使用 `fx` 和 `trim`。检查器、CLI、MCP 和已授权的操作共用返回的地址。脚本发现或读取参数需要 `project.read` 和 `plugins.read`，编辑和预览需要 `project.write` 和 `plugins.write`。
 
 ```powershell
-$velto = '.\target\debug\velto.exe'
+$velto = '.\target\debug\velto-cli.exe'
 $port = 47835
 $filter = @{entity='parameters'; filter=@{instance_id='fx'; value_source='host_controller'}}
 $page = $filter | ConvertTo-Json | & $velto --port $port query - | ConvertFrom-Json

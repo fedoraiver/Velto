@@ -4,14 +4,16 @@
 
 [文档首页](../README.zh.md) · [运行架构](ARCHITECTURE.zh.md) · [界面导览](../studio.zh.md)
 
-按功能查找下表，从公开请求追踪到具体实现。[工作区清单](../../Cargo.toml)列出三个程序和一个共享 Rust 库。
+按功能查找下表，从公开请求追踪到具体实现。[工作区清单](../../Cargo.toml)列出四个程序和两个共享 Rust 库。
 
 ## 程序入口与共享数据
 
 | 从哪里读起 | 关键符号 | 职责 |
 | --- | --- | --- |
 | [engine/src/main.rs](../../engine/src/main.rs) | `run`、`client` | 打开一个 `.veltopack`，接受本机 WebSocket 连接，解析请求并排队交给会话处理。 |
-| [Manager](../../engine/src/manager.rs) · [启动引擎](../../engine/src/manager/engine.rs) | `open_session`、`list_sessions`、`show_session`、`close_session` | 按工程包和会话分发请求，检查能否复用，并为独占新建启动引擎。 |
+| [manager/src/main.rs](../../manager/src/main.rs) · [请求客户端](../../protocol/src/manager.rs) | `--build-info`、`--request`、`--serve` | 报告构建信息、转发单条请求或运行本机会话管理器。 |
+| [local/src/lib.rs](../../local/src/lib.rs) | [工程锁](../../local/src/project_lock.rs)、[用户数据](../../local/src/user_data.rs) | 为管理器和引擎提供共用的本机工具。 |
+| [Manager](../../manager/src/manager.rs) · [启动引擎](../../manager/src/manager/engine.rs) | `open_session`、`list_sessions`、`show_session`、`close_session` | 按工程包和会话分发请求，检查能否复用，并为独占新建启动引擎。 |
 | [ui/src/main.rs](../../ui/src/main.rs) | `main`、`Application::ui`、`Studio::receive` | 启动 eframe，根据快照和命令响应更新界面，组织面板，在线时转发控件操作。 |
 | [cli/src/main.rs](../../cli/src/main.rs) | `run`、`forward` | 读取命令行参数或 UTF-8 标准输入。`session` 保持连接，`mcp` 启动桥接服务。 |
 | [cli/src/mcp.rs](../../cli/src/mcp.rs) | `serve`、`reply` | 通过标准输入输出处理 JSON-RPC，把工具发现与调用转成引擎请求，再封装返回结果。 |

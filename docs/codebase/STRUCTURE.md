@@ -4,14 +4,16 @@ English | [中文](STRUCTURE.zh.md)
 
 [Documentation](../README.md) · [Architecture](ARCHITECTURE.md) · [Studio tour](../studio.md)
 
-Find a feature below and follow its links from the public request to its implementation. The [workspace manifest](../../Cargo.toml) lists three programs and one shared Rust library.
+Find a feature below and follow its links from the public request to its implementation. The [workspace manifest](../../Cargo.toml) lists four programs and two shared Rust libraries.
 
 ## Entry points and shared data
 
 | Where to start | Symbol | Responsibility |
 | --- | --- | --- |
 | [engine/src/main.rs](../../engine/src/main.rs) | `run`, `client` | Opens one `.veltopack`, accepts local WebSocket connections, decodes requests, and queues calls for the session. |
-| [Manager](../../engine/src/manager.rs) · [engine launch](../../engine/src/manager/engine.rs) | `open_session`, `list_sessions`, `show_session`, `close_session` | Routes requests by package and session, checks reuse, and starts an engine for exclusive creation. |
+| [manager/src/main.rs](../../manager/src/main.rs) · [request client](../../protocol/src/manager.rs) | `--build-info`, `--request`, `--serve` | Reports build information, forwards a single request or runs the local session manager. |
+| [local/src/lib.rs](../../local/src/lib.rs) | [project locks](../../local/src/project_lock.rs), [user data](../../local/src/user_data.rs) | Provides local utilities shared by the Manager and engine. |
+| [Manager](../../manager/src/manager.rs) · [engine launch](../../manager/src/manager/engine.rs) | `open_session`, `list_sessions`, `show_session`, `close_session` | Routes requests by package and session, checks reuse, and starts an engine for exclusive creation. |
 | [ui/src/main.rs](../../ui/src/main.rs) | `main`, `Application::ui`, `Studio::receive` | Starts eframe, applies snapshots and command replies, lays out panels, and forwards control actions when online. |
 | [cli/src/main.rs](../../cli/src/main.rs) | `run`, `forward` | Reads arguments or UTF-8 stdin. Use `session` for a persistent socket or `mcp` for the bridge. |
 | [cli/src/mcp.rs](../../cli/src/mcp.rs) | `serve`, `reply` | Handles JSON-RPC over stdio. Translates tool discovery and calls into engine requests and wraps replies. |

@@ -4,7 +4,7 @@ English | [中文](ARCHITECTURE.zh.md)
 
 [Documentation](../README.md) · [Module map](STRUCTURE.md) · [Client connections](INTEGRATIONS.md)
 
-The [Manager](../../engine/src/manager.rs) opens a `.veltopack` in a new session or reuses the matching session. An explicit port allows a direct connection to a package. In both modes the engine verifies the package and manages the [working files](../../engine/src/package_workspace.rs). Bare `.velto` files and directories cannot serve as project entry points.
+The [Manager](../../manager/src/manager.rs) runs as a separate process, `velto-manager.exe`. It keeps the local session directory and reuses a session that matches the selected `.veltopack`. For a new session it starts `velto-engine.exe` from the same build with `--managed`. Clients that specify `--port` connect directly to the engine. In both modes the engine verifies the package and manages the [working files](../../engine/src/package_workspace.rs). Bare `.velto` files and directories cannot serve as project entry points.
 
 One `velto-engine` process owns one open project. [Connection threads](../../engine/src/main.rs) decode WebSocket requests and send them through a bounded queue. One control thread polls file watchers, devices and jobs and dispatches requests to a single `Session`. Clients in the same workspace see the same edit order. The audio callback consumes prepared plans independently.
 

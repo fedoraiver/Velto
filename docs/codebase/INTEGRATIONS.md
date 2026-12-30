@@ -6,7 +6,7 @@ English | [中文](INTEGRATIONS.zh.md)
 
 ## Connecting to a shared session
 
-By default the [Manager](../../engine/src/manager.rs) selects the port. Use `velto manage list_sessions` to find the session ID, absolute package path and port. To open a package, send `open_session` with an absolute `.veltopack` path in `project` and a Boolean `desktop`. Add `create: true` to create a new package exclusively. An existing destination fails creation, even if the Manager could reuse its session for an ordinary open.
+By default the [Manager](../../manager/src/manager.rs) selects the port. Use `velto-cli manage list_sessions` to find the session ID, absolute package path and port. To open a package, send `open_session` with an absolute `.veltopack` path in `project` and a Boolean `desktop`. Add `create: true` to create a new package exclusively. An existing destination fails creation, even if the Manager could reuse its session for an ordinary open.
 
 Only a new headless session (`create: true`, `desktop: false`) can request `claim_owner: true`. Store the returned `credential` privately. The Manager returns it once. Opening a session does not bind a participant. See [collaboration](../collaboration.md) for roles, track permissions and proposals.
 
@@ -17,9 +17,9 @@ Direct sessions use the selected port (default `47351`) without a Manager bindin
 | Client | Connection lifetime | Where results go |
 | --- | --- | --- |
 | [GUI](../../ui/src/remote.rs) | A background worker keeps one WebSocket open. It obtains the English `describe` catalog and calls `sync` before publishing the first snapshot. | `Event::Snapshot` updates the display. `Event::Response` supplies command output. `Event::Preferences` updates language and catalog. |
-| [CLI](../../cli/src/main.rs) | `velto session --manager` keeps participant connections and routes commands by `session_id`. For direct access, `velto <op>` opens one socket per call and `velto session` keeps one socket for newline-delimited JSON commands. | Check `ok` in each reply. A failed one-shot command exits with a nonzero code. |
-| [MCP](../../cli/src/mcp.rs) | `velto mcp --manager` routes JSON-RPC over stdio to managed sessions. Creation requires a local `--allow-create-in` grant. Direct `velto mcp` reuses a socket after the first live MIDI, arming or recording request. | `tools/list` reports available tools. `tools/call` returns the serialized reply in `result.content[0].text` and flags failures with `isError`. |
-| [Node.js SDK](../javascript.md) | Use `createManager({ enginePath })` and `openSession` to obtain a session row. `connect({ ...row, actor })` joins as a viewer over WebSocket. To reconnect independently, use `connect({ ...row, actor, credential, workspace: "independent" })`. | Read snapshots, preview and submit transactions, or poll [event subscriptions](../events.md). |
+| [CLI](../../cli/src/main.rs) | `velto-cli session --manager` keeps participant connections and routes commands by `session_id`. For direct access, `velto-cli <op>` opens one socket per call and `velto-cli session` keeps one socket for newline-delimited JSON commands. | Check `ok` in each reply. A failed one-shot command exits with a nonzero code. |
+| [MCP](../../cli/src/mcp.rs) | `velto-cli mcp --manager` routes JSON-RPC over stdio to managed sessions. Creation requires a local `--allow-create-in` grant. Direct `velto-cli mcp` reuses a socket after the first live MIDI, arming or recording request. | `tools/list` reports available tools. `tools/call` returns the serialized reply in `result.content[0].text` and flags failures with `isError`. |
+| [Node.js SDK](../javascript.md) | Use `createManager({ managerPath })` and `openSession` to obtain a session row. `connect({ ...row, actor })` joins as a viewer over WebSocket. To reconnect independently, use `connect({ ...row, actor, credential, workspace: "independent" })`. | Read snapshots, preview and submit transactions, or poll [event subscriptions](../events.md). |
 
 The GUI Actions panel, one-shot CLI, and MCP bridge use [command](../../protocol/src/lib.rs) to insert the operation name as `op`. Supplying a second `op` inside the arguments is rejected. A direct WebSocket client includes `op` itself. The guide shows [the same seek request in each client](../guide.md).
 

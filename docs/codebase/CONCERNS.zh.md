@@ -31,7 +31,7 @@
 
 ## 连接和本机设置
 
-- **等待引擎或重连中。** 用 `velto manage list_sessions` 核对工程包和会话 ID。直连时用 `velto --port 47351 status`，将端口换成实际值。断线后，[界面网络线程](../../ui/src/remote.rs)会丢弃排队中的命令。已经发出的命令可能已执行成功，重新提交前请先核对状态。
+- **等待引擎或重连中。** 用 `velto-cli manage list_sessions` 核对工程包和会话 ID。直连时用 `velto-cli --port 47351 status`，将端口换成实际值。断线后，[界面网络线程](../../ui/src/remote.rs)会丢弃排队中的命令。已经发出的命令可能已执行成功，重新提交前请先核对状态。
 - **MCP 已连接但工具调用失败。** 桥接服务可以自行响应初始化。用 `tools/list` 检查到引擎的实际连接。请只让可信本机程序使用这个[具备写入能力的接口](INTEGRATIONS.zh.md)。
 - **语言没有变化。** 调用 `get_settings` 查看 `settings_file` 和 `settings_error`。[设置文件](../../engine/src/settings.rs)无效时，用外部编辑器修复文件，将 `language` 设为 `"en"` 或 `"zh"`。等错误消失后再重试 `set_settings`。语言设置影响界面。引擎诊断和 API 说明始终使用英文。
 

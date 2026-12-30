@@ -31,7 +31,7 @@ For working text, the final disk check and file replacement are separate operati
 
 ## Connections and local settings
 
-- **Waiting for engine or reconnecting.** Check `velto manage list_sessions` for the package and session ID. For a direct session use `velto --port 47351 status` with the actual port. After a disconnect, [the GUI worker](../../ui/src/remote.rs) discards queued commands. A command already sent may have succeeded. Check the state before resubmitting.
+- **Waiting for engine or reconnecting.** Check `velto-cli manage list_sessions` for the package and session ID. For a direct session use `velto-cli --port 47351 status` with the actual port. After a disconnect, [the GUI worker](../../ui/src/remote.rs) discards queued commands. A command already sent may have succeeded. Check the state before resubmitting.
 - **MCP connects but tools fail.** The bridge can answer initialization locally. Check `tools/list` to exercise the engine connection. Only trusted local programs should have access to this [write-capable endpoint](INTEGRATIONS.md).
 - **Language does not change.** Check `settings_file` and `settings_error` in `get_settings`. If the [settings file](../../engine/src/settings.rs) is invalid, repair it externally with `language` set to `"en"` or `"zh"`. Wait for the error to clear before retrying `set_settings`. The language setting affects the interface. Engine diagnostics and API descriptions stay in English.
 

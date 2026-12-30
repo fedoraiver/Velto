@@ -13,7 +13,7 @@ English | [中文](domain.zh.md)
 
 | Term | Example | Where to check |
 | --- | --- | --- |
-| Project package | Only a `.veltopack` path identifies a project to open or create. `save_package` writes the working copy back to that package. | [Manager](../engine/src/manager.rs) · [Workspace](../engine/src/package_workspace.rs) |
+| Project package | Only a `.veltopack` path identifies a project to open or create. `save_package` writes the working copy back to that package. | [Manager](../manager/src/manager.rs) · [Workspace](../engine/src/package_workspace.rs) |
 | Project source | When `set_tempo` changes the internal `project.velto` text, the engine advances the revision and adds an undo step. | [Session](../engine/src/session.rs) |
 | Session | A successful `seek` changes `status.beat` for connected clients without changing the project revision or undo history. | [Protocol](../protocol/src/lib.rs) |
 | Local settings | Switching the interface language persists a preference outside the project history. | [Settings](../engine/src/settings.rs) |

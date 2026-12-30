@@ -8,7 +8,7 @@ Use the shared workspace to edit together and undo changes in order. To try a mi
 
 ## 1. Authorize creation or choose an existing project
 
-Configure two persistent stdio processes in your MCP host. Use the absolute path to the same build of `velto.exe` for both. The [Windows launcher](../tools/Start-Velto.ps1) installs it under `target\use`. Give only A permission to create files in an existing local folder you choose.
+Configure two persistent stdio processes in your MCP host. Use the absolute path to the same build of `velto-cli.exe` for both. The [Windows launcher](../tools/Start-Velto.ps1) installs it under `target\use`. Give only A permission to create files in an existing local folder you choose.
 
 | Client | Startup arguments |
 | --- | --- |
@@ -179,8 +179,8 @@ To reverse an earlier edit while keeping later work, preview `revert_transaction
 
 ## Other ways to connect
 
-**CLI.** Use `velto manage list_sessions` to inspect `result.sessions`. Each row includes `session_id`, `project`, `port`, `pid`, `build` and `desktop`. For a persistent client run `velto session --manager` and send one JSON object per line. Use the tool name as `op` and put the arguments beside it. For example, after binding, send `{"op":"list_participants","session_id":"SESSION"}`.
+**CLI.** Use `velto-cli manage list_sessions` to inspect `result.sessions`. Each row includes `session_id`, `project`, `port`, `pid`, `build` and `desktop`. For a persistent client run `velto-cli session --manager` and send one JSON object per line. Use the tool name as `op` and put the arguments beside it. For example, after binding, send `{"op":"list_participants","session_id":"SESSION"}`.
 
-**Local Manager.** Use `velto manage open_session` or send one JSON line to the matching `velto-engine.exe --manage`. Set `project` to an absolute `.veltopack` path and supply a Boolean `desktop`. The default `create: false` opens an existing package. Use `create: true` only for a new package. Local settings and approved media directories use absolute paths in `settings` and `media_dirs`. A different media directory list or explicitly different settings file prevents reuse. Use `show_session` to return to the running window.
+**Local Manager.** Use `velto-cli manage open_session -` or run `velto-manager.exe --request` from the same directory. The CLI reads the arguments from stdin and adds `op`. The Manager reads one JSON line including `"op":"open_session"` from stdin and writes one JSON reply line to stdout. It starts `velto-manager.exe --serve` in the background if needed. Set `project` to an absolute `.veltopack` path and supply a Boolean `desktop`. The default `create: false` opens an existing package. Use `create: true` only for a new package. Local settings and approved media directories use absolute paths in `settings` and `media_dirs`. A different media directory list or explicitly different settings file prevents reuse. Use `show_session` to return to the running window.
 
 **Direct WebSocket.** Connect to `ws://127.0.0.1:PORT/v1` using the verified session row. Before sending a credential, send `{"op":"describe"}` on that same socket and match both `result.session_id` and `result.project` to the row. Stop on mismatch. Send `bind_session` with the session ID. Subsequent direct engine requests omit the routing field `session_id`. The managed CLI and MCP bridge perform the `describe` check for credential binds. On Windows they also verify both endpoints of the established loopback connection and the server PID against the Manager row before every managed bind.

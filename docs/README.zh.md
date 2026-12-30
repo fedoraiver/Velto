@@ -40,13 +40,13 @@ Velto 只打开和新建 `.veltopack` 工程。默认由 Manager 为每个工程
 启动器默认打开 `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack` 下的 [Sketch 出厂工程包](../assets/templates/Sketch.veltopack)副本。[Media](../examples/Media.veltopack) 包含静音占位素材。[FL Studio](../examples/FL-Studio.veltopack) 将三条乐器声部映射保存在包内。[Controls](../examples/adapters/controls/Controls.veltopack)、[Editor](../examples/adapters/editor/Editor.veltopack) 和 [Offline](../examples/adapters/offline/Offline.veltopack) 的状态资源也在各自的工程包内。
 
 ```text
-velto-ui ─────────────────────────┐                                   ┌── .veltopack + workspace
-velto (CLI) ──────────────────────┤                                   ├── settings, templates, backups
+velto-gui ────────────────────────┐                                   ┌── .veltopack + workspace
+velto-cli ────────────────────────┤                                   ├── settings, templates, backups
 Node.js SDK ──────────────────────┼── WebSocket /v1 ── velto-engine ──┼── CPAL / midir
-AI client ── stdio ── velto mcp ──┘                                   └── trusted Python worker
+AI host ─ stdio ─ velto-cli mcp ──┘                                   └── trusted Python worker
 ```
 
-[Cargo 工作区](codebase/STACK.zh.md)构建三个程序和一个共享库 `velto-protocol`。桌面端在本地保留草稿，关闭窗口不会保存工程包。Node.js SDK 可以通过 Manager 查找会话，再用 WebSocket 连接。引擎检查已批准的脚本在独立 Python 进程中提出的改动。
+[Cargo 工作区](codebase/STACK.zh.md)构建四个程序，以及用于通信协议和本机服务的共享库。桌面端在本地保留草稿，关闭窗口不会保存工程包。Node.js SDK 可以通过 `velto-manager` 查找会话，再用 WebSocket 连接。引擎检查已批准的脚本在独立 Python 进程中提出的改动。
 
 修改速度会更新工作副本中的**工程**，并增加一步撤销记录。用 `save_package` 将改动写回工程包。移动播放头只改变**运行中的会话**，切换语言会更新**本机设置文件**。后两者都不影响工程历史。
 

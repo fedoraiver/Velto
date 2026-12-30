@@ -11,7 +11,7 @@ Use events to decide what to read again. For example, a note editor can refresh 
 Start an engine on a project copy as described in [Automation](automation.md). Use the same port in a second PowerShell terminal. Run the example and edit the copy while it polls. MCP uses the same operation names and JSON arguments.
 
 ```powershell
-$cli = '.\target\debug\velto.exe'
+$cli = '.\target\debug\velto-cli.exe'
 $port = 47352
 $request = '{"topics":["project","note"],"min_interval_ms":200}'
 $reply = $request | & $cli --port $port subscribe_events - | ConvertFrom-Json

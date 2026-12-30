@@ -40,13 +40,13 @@ Velto opens and creates only `.veltopack` projects. By default the Manager start
 By default the launcher opens your copy of the [factory Sketch package](../assets/templates/Sketch.veltopack) at `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack`. [Media](../examples/Media.veltopack) contains a silent placeholder. [FL Studio](../examples/FL-Studio.veltopack) stores its three instrument parts in the package. The [Controls](../examples/adapters/controls/Controls.veltopack), [Editor](../examples/adapters/editor/Editor.veltopack) and [Offline](../examples/adapters/offline/Offline.veltopack) packages include their own state resources.
 
 ```text
-velto-ui ─────────────────────────┐                                   ┌── .veltopack + workspace
-velto (CLI) ──────────────────────┤                                   ├── settings, templates, backups
+velto-gui ────────────────────────┐                                   ┌── .veltopack + workspace
+velto-cli ────────────────────────┤                                   ├── settings, templates, backups
 Node.js SDK ──────────────────────┼── WebSocket /v1 ── velto-engine ──┼── CPAL / midir
-AI client ── stdio ── velto mcp ──┘                                   └── trusted Python worker
+AI host ─ stdio ─ velto-cli mcp ──┘                                   └── trusted Python worker
 ```
 
-The [Cargo workspace](codebase/STACK.md) builds three programs and a shared library, `velto-protocol`. The desktop keeps drafts locally. Closing the window does not save the package. The Node.js SDK can use the Manager to find a session and WebSocket to connect. The engine checks edits proposed by approved scripts running in separate Python processes.
+The [Cargo workspace](codebase/STACK.md) builds four programs and shared libraries for the protocol and local system services. The desktop keeps drafts locally. Closing the window does not save the package. The Node.js SDK can use `velto-manager` to find a session and WebSocket to connect. The engine checks edits proposed by approved scripts running in separate Python processes.
 
 Changing the tempo updates the **project** in the working copy and adds an undo step. Use `save_package` to write the changes back to the package. Moving the playhead changes the **running session**. Switching languages changes the **local settings file**. Neither affects project history.
 

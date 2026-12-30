@@ -46,7 +46,7 @@ Check `status.devices.input_allowed` and `recording_allowed` on the connection m
 
 ### Record through the API
 
-For the following requests, enable recording for the client and use one persistent connection for arming and the take. The desktop, MCP bridge and `velto session` each keep one. Substitute the configured input, track, `document.project.id` and revision from `get`, then use the returned `take_id`. To discard instead of saving, send `cancel` with only the take ID.
+For the following requests, enable recording for the client and use one persistent connection for arming and the take. The desktop, MCP bridge and `velto-cli session` each keep one. Substitute the configured input, track, `document.project.id` and revision from `get`, then use the returned `take_id`. To discard instead of saving, send `cancel` with only the take ID.
 
 ```json
 {"op":"set_audio_input","armed":true,"input":"IN_ID","track":"keys"}

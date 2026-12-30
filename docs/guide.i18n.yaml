@@ -2,8 +2,8 @@
   en: f8335a8105394dbc
   zh: 4e2ffd93edde0f93
 /velto/start-velto-in-powershell:
-  en: dc937f620cf230b3
-  zh: 749f14127f163fed
+  en: 5ff6cf7670e9e84e
+  zh: 001929b6431d50c4
 /velto/workspaces-in-managed-sessions:
   en: cb4769e4ccbccd63
   zh: 3a8d6b478a538cad
@@ -14,8 +14,8 @@
   en: b1ad77339171b12e
   zh: 000861f6d592a80e
 /velto/one-operation-across-three-clients:
-  en: 0d1342f6683cbc22
-  zh: dcf9ecbebd08fa7f
+  en: 80c1fa591b0caa58
+  zh: cb73f03d067c387d
 /velto/one-operation-across-three-clients/operation-reference:
   en: 58537cc6c79177fd
   zh: 357809094972c182
@@ -86,8 +86,8 @@
   en: 900e830e2c19df13
   zh: dc2746a95ed7bc0d
 /velto/one-operation-across-three-clients/playing-live-notes:
-  en: a16b3c5868457275
-  zh: 39d8ad21c8a9a952
+  en: 36fe7e3d0e783536
+  zh: 3c9b7ed33ed028ac
 /velto/one-operation-across-three-clients/copy-cut-and-paste-midi-notes:
   en: d1ed3e39d0f9c89f
   zh: 9fad65c4f04ad280
@@ -122,8 +122,8 @@
   en: 175a8cf3c0fc983f
   zh: e0f30ac788c11306
 /velto/one-operation-across-three-clients/websocket-and-mcp:
-  en: c63267fb80be2f12
-  zh: f04a311542ee9c0d
+  en: 7438bb952d1bad64
+  zh: ff7a08dfa17aefa5
 /velto/current-limits:
   en: 3ed87e59b8923160
   zh: acc740063cac6ca5

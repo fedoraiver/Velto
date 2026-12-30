@@ -79,7 +79,7 @@ $port = 47832
 In a second terminal, inspect the available fields, replace a curve and undo it. The GUI command palette, CLI and MCP share `query`, `get_parameter`, `set_parameter`, `edit_plugin_parameter`, `preview_transaction` and `transaction`. Keep the example engine running for the next section.
 
 ```powershell
-$velto = '.\target\debug\velto.exe'
+$velto = '.\target\debug\velto-cli.exe'
 $port = 47832
 '{"entity":"parameters","filter":{"instance_id":"fx"}}' | & $velto --port $port query -
 $read = '{"address":"plugin:fx:lfo.points"}' | & $velto --port $port get_parameter - | ConvertFrom-Json
@@ -248,7 +248,7 @@ In the desktop that the engine starts, [find the module](plugin-discovery.md), s
 In another terminal, substitute your instance ID, key and an in-range value. The example uses `fx` and `trim`. The Inspector, CLI, MCP and authorized actions share the returned address. Scripts need `project.read` and `plugins.read` for discovery or reads and `project.write` and `plugins.write` for edits and previews.
 
 ```powershell
-$velto = '.\target\debug\velto.exe'
+$velto = '.\target\debug\velto-cli.exe'
 $port = 47835
 $filter = @{entity='parameters'; filter=@{instance_id='fx'; value_source='host_controller'}}
 $page = $filter | ConvertTo-Json | & $velto --port $port query - | ConvertFrom-Json

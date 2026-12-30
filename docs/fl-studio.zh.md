@@ -40,7 +40,7 @@ Copy-Item -LiteralPath .\examples\FL-Studio.veltopack -Destination $demo
 输入之前复制的 Multi 类 ID 和模块指纹。脚本每次写入都使用上一步返回的修订号，并将请求和各条声部中的实例 ID 一并改为新值。这里分三次编辑。如果某一步失败，请先检查错误信息和工程现状。清空映射后，再次查询将读不到原来的三条记录，请保留 `$parts` 或从新的副本重新开始。
 
 ```powershell
-$velto = '.\target\use\velto.exe'
+$velto = '.\target\use\velto-cli.exe'
 $port = 47352
 $format = 'vst2'
 $digits = switch ($format) {

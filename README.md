@@ -10,6 +10,10 @@ To share a project and its media as one file, choose **File → Save copy → Di
 
 ## Try Velto on Windows
 
+If Velto is already deployed, double-click `target/use/velto-gui.exe` in File Explorer. The start page opens without a terminal window. Choose **New project**, **Open project** or an entry under **Recent projects**. Once you choose a package, the desktop starts or reuses `velto-manager.exe` in the background. The Manager starts or reuses a `velto-engine.exe` session for that project and opens the editor. If startup fails, the start page shows the error so you can retry or choose another project.
+
+Run `velto-gui.exe --port N` to connect directly to a running engine on port `N`. Double-clicking an associated `.veltopack` opens that package directly.
+
 Install a recent stable version of Rust and Cargo for the first build. Open Windows PowerShell 5.1 or PowerShell 7 at the repository root and run the launcher.
 
 ```powershell
@@ -28,7 +32,7 @@ If offered **Restore to my draft**, review the recovered changes before saving a
 
 If the package is missing but its `.workspace` directory remains, the launcher stops so you can [recover your work](docs/project-packages.md). An explicit `-Project` opens the path you choose and skips Sketch setup. To keep working on an earlier repository copy, pass its path explicitly. The launcher leaves that copy and its recovery directory in place.
 
-By default the launcher builds the workspace incrementally in `target/debug`, checks that the engine, GUI and CLI match, then publishes them to `target/use` and runs Velto from there. On later launches, add `-UseExisting` to verify and reuse that copy without Cargo or the VST3 SDK.
+By default the launcher builds the workspace incrementally in `target/debug`, checks that the GUI, CLI, Manager and engine match, then publishes them to `target/use` and runs Velto from there. On later launches, add `-UseExisting` to verify and reuse that copy without Cargo or the VST3 SDK.
 
 The deployed desktop tries to register `.veltopack` for your Windows account. You can [check or turn off the association](docs/project-packages.md) in **Settings → Project packages**.
 
@@ -45,8 +49,8 @@ After running the launcher, use the matching CLI to create a new package and ope
 ```powershell
 $project = Join-Path $env:TEMP "Duo-$([guid]::NewGuid()).veltopack"
 @{ project = $project; desktop = $true; create = $true } |
-    ConvertTo-Json -Compress | .\target\use\velto.exe manage open_session -
-.\target\use\velto.exe manage list_sessions
+    ConvertTo-Json -Compress | .\target\use\velto-cli.exe manage open_session -
+.\target\use\velto-cli.exe manage list_sessions
 ```
 
 To reopen the package, run `.\tools\Start-Velto.ps1 -Project $project` in the same terminal. See [collaboration](docs/collaboration.md) to bind a client to the session.

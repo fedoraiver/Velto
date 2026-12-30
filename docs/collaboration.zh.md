@@ -8,7 +8,7 @@
 
 ## 1. 预先授权新建工程或选择已有工程
 
-在 MCP 宿主中配置两个常驻的标准输入输出进程，均使用同一构建版本的 `velto.exe` 的绝对路径。[Windows 启动脚本](../tools/Start-Velto.ps1)会将它安装到 `target\use` 下。选一个已有的本机目录，只允许 A 在其中新建文件。
+在 MCP 宿主中配置两个常驻的标准输入输出进程，均使用同一构建版本的 `velto-cli.exe` 的绝对路径。[Windows 启动脚本](../tools/Start-Velto.ps1)会将它安装到 `target\use` 下。选一个已有的本机目录，只允许 A 在其中新建文件。
 
 | 客户端 | 启动参数 |
 | --- | --- |
@@ -179,8 +179,8 @@ B 提交的是当时的文本差异，后续编辑留在 B 的草稿中。私有
 
 ## 其他连接方式
 
-**CLI。** 用 `velto manage list_sessions` 查看 `result.sessions`。每行都包含 `session_id`、`project`、`port`、`pid`、`build` 和 `desktop`。需要常驻客户端时，运行 `velto session --manager`，每行发送一个 JSON 对象。将工具名称作为 `op` 的值，其他参数与它放在同一层。例如，绑定后发送 `{"op":"list_participants","session_id":"SESSION"}`。
+**CLI。** 用 `velto-cli manage list_sessions` 查看 `result.sessions`。每行都包含 `session_id`、`project`、`port`、`pid`、`build` 和 `desktop`。需要常驻客户端时，运行 `velto-cli session --manager`，每行发送一个 JSON 对象。将工具名称作为 `op` 的值，其他参数与它放在同一层。例如，绑定后发送 `{"op":"list_participants","session_id":"SESSION"}`。
 
-**本机会话管理器。** 使用 `velto manage open_session`，或向同一构建版本的 `velto-engine.exe --manage` 发送一行 JSON。请将 `project` 设为 `.veltopack` 绝对路径，并提供布尔值 `desktop`。默认 `create: false` 打开已有工程包，`create: true` 只新建工程包。在 `settings` 和 `media_dirs` 中使用本机设置文件和获准访问的媒体目录的绝对路径。媒体目录列表不同或明确指定不同的设置文件时，无法复用会话。用 `show_session` 返回正在运行的窗口。
+**本机会话管理器。** 使用 `velto-cli manage open_session -`，或运行同目录下的 `velto-manager.exe --request`。CLI 从标准输入读取参数并补上 `op`。管理器从标准输入读取包含 `"op":"open_session"` 的一行 JSON 请求，将一行 JSON 响应写入标准输出，必要时在后台启动 `velto-manager.exe --serve`。请将 `project` 设为 `.veltopack` 绝对路径，并提供布尔值 `desktop`。默认 `create: false` 打开已有工程包，`create: true` 只新建工程包。在 `settings` 和 `media_dirs` 中使用本机设置文件和获准访问的媒体目录的绝对路径。媒体目录列表不同或明确指定不同的设置文件时，无法复用会话。用 `show_session` 返回正在运行的窗口。
 
 **直连 WebSocket。** 使用已核对的会话行中的端口连接 `ws://127.0.0.1:PORT/v1`。发送凭据前，在同一个套接字上发送 `{"op":"describe"}`，核对 `result.session_id` 和 `result.project` 是否均与会话行一致。如有不符，请停止。发送 `bind_session` 时带上会话 ID，随后直发引擎的请求省略路由字段 `session_id`。受管 CLI 和 MCP 桥在带凭据绑定时会执行 `describe` 检查。在 Windows 上，它们还会在每次受管绑定前核对已建立的回环连接两端，并确认服务端进程 ID 与管理器所列的一致。

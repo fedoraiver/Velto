@@ -10,6 +10,10 @@ Velto 是一个用 Rust 编写的数字音频工作站原型。打开 `.veltopac
 
 ## 在 Windows 上试用
 
+如果已部署 Velto，在文件资源管理器中双击 `target/use/velto-gui.exe` 即可打开起始页，不会弹出终端窗口。选择**新建工程**、**打开工程**，或从**最近工程**中选择一项。选定工程包后，桌面端才会在后台启动或复用 `velto-manager.exe`。管理器为该工程启动或复用 `velto-engine.exe` 会话，打开编辑界面。启动失败时，起始页会显示错误，你可以重试或选择其他工程。
+
+运行 `velto-gui.exe --port N` 可直连端口 `N` 上已启动的引擎。双击已关联的 `.veltopack` 文件会直接打开该工程包。
+
 首次构建需要近期稳定版 Rust 和 Cargo。在仓库根目录打开 Windows PowerShell 5.1 或 PowerShell 7，运行启动脚本。
 
 ```powershell
@@ -28,7 +32,7 @@ Velto 是一个用 Rust 编写的数字音频工作站原型。打开 `.veltopac
 
 如果工程包缺失但对应的 `.workspace` 目录仍在，启动器会停止，以便你[恢复编辑内容](docs/project-packages.zh.md)。显式指定 `-Project` 会打开所选路径，跳过 Sketch 初始化。要继续编辑以前留在仓库里的副本，请显式传入它的路径。启动器会保留原副本及其恢复目录。
 
-脚本默认在 `target/debug` 增量构建工作区，核对引擎、界面和 CLI 的版本一致后，将它们发布到 `target/use`，再从这里启动 Velto。以后加上 `-UseExisting` 就能校验并复用这套程序，无需 Cargo 或 VST3 SDK。
+脚本默认在 `target/debug` 增量构建工作区，核对桌面端、CLI、管理器和引擎的版本一致后，将它们发布到 `target/use`，再从这里启动 Velto。以后加上 `-UseExisting` 就能校验并复用这套程序，无需 Cargo 或 VST3 SDK。
 
 部署后的桌面端会尝试为当前 Windows 账户自动关联 `.veltopack`。可在**设置 → 工程包**中[检查或关闭文件关联](docs/project-packages.zh.md)。
 
@@ -45,8 +49,8 @@ Velto 是一个用 Rust 编写的数字音频工作站原型。打开 `.veltopac
 ```powershell
 $project = Join-Path $env:TEMP "Duo-$([guid]::NewGuid()).veltopack"
 @{ project = $project; desktop = $true; create = $true } |
-    ConvertTo-Json -Compress | .\target\use\velto.exe manage open_session -
-.\target\use\velto.exe manage list_sessions
+    ConvertTo-Json -Compress | .\target\use\velto-cli.exe manage open_session -
+.\target\use\velto-cli.exe manage list_sessions
 ```
 
 要重新打开工程包，在同一终端运行 `.\tools\Start-Velto.ps1 -Project $project`。如何将客户端绑定到会话，见[协作指南](docs/collaboration.zh.md)。

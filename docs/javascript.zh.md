@@ -33,7 +33,7 @@ node .\examples\javascript\preview.mjs 47352 96
 import { connect, createManager } from "./tools/velto-js/index.mjs";
 import { resolve } from "node:path";
 
-const manager = createManager({ enginePath: resolve("target/use/velto-engine.exe") });
+const manager = createManager({ managerPath: resolve("target/use/velto-manager.exe") });
 const { sessions } = await manager.listSessions();
 const row = sessions.find(s => s.session_id === "SESSION" && s.project === resolve("Review.veltopack"));
 if (!row) throw new Error("Session unavailable");

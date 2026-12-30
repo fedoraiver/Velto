@@ -6,7 +6,7 @@
 
 ## 连接共享会话
 
-默认由 [Manager](../../engine/src/manager.rs) 选择端口。用 `velto manage list_sessions` 查找会话 ID、工程包绝对路径和端口。打开时调用 `open_session`，在 `project` 中传入 `.veltopack` 绝对路径，并传入布尔值 `desktop`。加上 `create: true` 可独占新建工程包。目标已存在时新建会失败，即使普通打开可以复用其会话。
+默认由 [Manager](../../manager/src/manager.rs) 选择端口。用 `velto-cli manage list_sessions` 查找会话 ID、工程包绝对路径和端口。打开时调用 `open_session`，在 `project` 中传入 `.veltopack` 绝对路径，并传入布尔值 `desktop`。加上 `create: true` 可独占新建工程包。目标已存在时新建会失败，即使普通打开可以复用其会话。
 
 只有无窗口新建（`create: true`、`desktop: false`）才能请求 `claim_owner: true`。请妥善保管返回的 `credential`，Manager 只返回一次。打开会话不会自动绑定参与者。角色、轨道权限和提案见[协作](../collaboration.zh.md)。
 
@@ -17,9 +17,9 @@
 | 客户端 | 连接生命周期 | 结果去向 |
 | --- | --- | --- |
 | [图形界面](../../ui/src/remote.rs) | 后台线程保持一条 WebSocket 连接。先通过 `describe` 获取英文操作清单，再调用 `sync`，之后才发布首个快照。 | `Event::Snapshot` 更新显示，`Event::Response` 提供命令结果，`Event::Preferences` 更新语言和清单。 |
-| [命令行](../../cli/src/main.rs) | `velto session --manager` 保持参与者连接，按 `session_id` 分发命令。直连时，`velto <op>` 每次调用新建连接，`velto session` 保持同一条连接，逐行读取 JSON 命令。 | 逐条检查响应中的 `ok`。单次调用失败时退出码非零。 |
-| [MCP](../../cli/src/mcp.rs) | `velto mcp --manager` 通过标准输入输出将 JSON-RPC 请求转发到受管会话。新建需在本机用 `--allow-create-in` 授权。直连的 `velto mcp` 在首次收到实时 MIDI、准备输入或录制请求后复用连接。 | `tools/list` 列出可用工具。`tools/call` 把序列化后的响应放入 `result.content[0].text`，用 `isError` 标记失败。 |
-| [Node.js SDK](../javascript.zh.md) | 用 `createManager({ enginePath })` 和 `openSession` 获取会话记录。`connect({ ...row, actor })` 通过 WebSocket 以查看者身份加入。要用已有身份重新连接到独立工作区，请调用 `connect({ ...row, actor, credential, workspace: "independent" })`。 | 读取快照，预览并提交事务，或轮询[订阅的事件](../events.zh.md)。 |
+| [命令行](../../cli/src/main.rs) | `velto-cli session --manager` 保持参与者连接，按 `session_id` 分发命令。直连时，`velto-cli <op>` 每次调用新建连接，`velto-cli session` 保持同一条连接，逐行读取 JSON 命令。 | 逐条检查响应中的 `ok`。单次调用失败时退出码非零。 |
+| [MCP](../../cli/src/mcp.rs) | `velto-cli mcp --manager` 通过标准输入输出将 JSON-RPC 请求转发到受管会话。新建需在本机用 `--allow-create-in` 授权。直连的 `velto-cli mcp` 在首次收到实时 MIDI、准备输入或录制请求后复用连接。 | `tools/list` 列出可用工具。`tools/call` 把序列化后的响应放入 `result.content[0].text`，用 `isError` 标记失败。 |
+| [Node.js SDK](../javascript.zh.md) | 用 `createManager({ managerPath })` 和 `openSession` 获取会话记录。`connect({ ...row, actor })` 通过 WebSocket 以查看者身份加入。要用已有身份重新连接到独立工作区，请调用 `connect({ ...row, actor, credential, workspace: "independent" })`。 | 读取快照，预览并提交事务，或轮询[订阅的事件](../events.zh.md)。 |
 
 图形界面的操作面板、单次命令行调用和 MCP 桥接共用 [command](../../protocol/src/lib.rs)，将操作名写入 `op`。参数对象里再传一次 `op` 会被拒绝。直接使用 WebSocket 时由调用方自行填写 `op`。手册对照了[三个客户端如何执行同一次定位](../guide.zh.md)。
 

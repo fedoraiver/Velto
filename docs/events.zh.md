@@ -11,7 +11,7 @@
 按[脚本与自动化](automation.zh.md)的说明，用工程副本启动引擎。在另一个 PowerShell 终端使用相同端口。运行以下示例，在轮询期间编辑副本。MCP 使用相同的操作名和 JSON 参数。
 
 ```powershell
-$cli = '.\target\debug\velto.exe'
+$cli = '.\target\debug\velto-cli.exe'
 $port = 47352
 $request = '{"topics":["project","note"],"min_interval_ms":200}'
 $reply = $request | & $cli --port $port subscribe_events - | ConvertFrom-Json

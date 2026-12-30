@@ -13,7 +13,7 @@
 
 | 术语 | 示例 | 核对位置 |
 | --- | --- | --- |
-| 工程包 | 打开或新建工程时只接受 `.veltopack` 路径。`save_package` 将工作副本写回该包。 | [Manager](../engine/src/manager.rs) · [工作副本](../engine/src/package_workspace.rs) |
+| 工程包 | 打开或新建工程时只接受 `.veltopack` 路径。`save_package` 将工作副本写回该包。 | [Manager](../manager/src/manager.rs) · [工作副本](../engine/src/package_workspace.rs) |
 | 工程原文 | `set_tempo` 改变内部 `project.velto` 文本时，引擎递增版本号，并增加一步撤销记录。 | [会话实现](../engine/src/session.rs) |
 | 会话 | `seek` 成功后，已连接的客户端能读到更新后的 `status.beat`，工程版本号和撤销历史保持不变。 | [通信协议](../protocol/src/lib.rs) |
 | 本机设置 | 切换界面语言会保存本机偏好，独立于工程历史。 | [设置实现](../engine/src/settings.rs) |

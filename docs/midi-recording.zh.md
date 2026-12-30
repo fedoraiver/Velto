@@ -46,7 +46,7 @@
 
 ## 提交已记录的消息
 
-在 CLI 中，将去掉 `op` 的参数传给 `velto midi_recording -`。用 `get` 返回的实际值替换示例中的工程 ID、修订号和目标。最多传入 16,384 条按时间排列的消息，使用明确的轨道 ID 和从零开始的相对时间戳。下面的请求在 50 毫秒空白后记录时长为 250 毫秒的输入。
+在 CLI 中，将去掉 `op` 的参数传给 `velto-cli midi_recording -`。用 `get` 返回的实际值替换示例中的工程 ID、修订号和目标。最多传入 16,384 条按时间排列的消息，使用明确的轨道 ID 和从零开始的相对时间戳。下面的请求在 50 毫秒空白后记录时长为 250 毫秒的输入。
 
 ```json
 {"op":"midi_recording","action":"commit","project_id":"PROJECT_ID","revision":123,"beat":0,"targets":[{"track":"keys","clip_uid":"keys:first"}],"time_us":400000,"events":[{"action":"cc","time_us":50000,"source":"trace","window":"main","trigger_id":"wheel","target":"keys","channel":1,"controller":1,"value":72},{"action":"note_on","time_us":50000,"source":"trace","window":"main","trigger_id":"p1","target":"keys","channel":1,"note":64,"velocity":90},{"action":"note_off","time_us":300000,"source":"trace","window":"main","trigger_id":"p1"}]}

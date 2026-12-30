@@ -23,7 +23,7 @@ Copy-Item -LiteralPath .\assets\templates\Sketch.veltopack -Destination "$demo.v
 3. To run without a GUI selection, open another PowerShell terminal at the repository root. The commands below inspect the action, query the first note and its revision, and pass that note's ID explicitly. Use the revision returned by the same query that supplied the IDs.
 
 ```powershell
-$cli = '.\target\debug\velto.exe'
+$cli = '.\target\debug\velto-cli.exe'
 $port = 47352
 & $cli --port $port list_actions
 '{"id":"user.humanize_notes"}' | & $cli --port $port describe_action -
@@ -173,7 +173,7 @@ To match the desktop’s **Reset loop range** binding (`velto.reset_loop_range`)
 
 ## Automate a managed draft
 
-For a [managed session](collaboration.md), keep `velto session --manager` or `velto mcp --manager` running. Call `list_sessions` and `bind_session`, then refresh the MCP tool list. Each routed project request needs `session_id`. Supply credentials and choose `workspace` only at bind time. The fixed-port example above uses a shared working copy and a trusted script manifest. The managed bridge does not expose `execute_action`.
+For a [managed session](collaboration.md), keep `velto-cli session --manager` or `velto-cli mcp --manager` running. Call `list_sessions` and `bind_session`, then refresh the MCP tool list. Each routed project request needs `session_id`. Supply credentials and choose `workspace` only at bind time. The fixed-port example above uses a shared working copy and a trusted script manifest. The managed bridge does not expose `execute_action`.
 
 To work separately, request `"workspace":"independent"` on that connection. Owners and Editors with direct editing rights default to `"shared"`. Contributors, Reviewers and Viewers stay isolated. Connections with the same Actor credential can choose different workspaces if authorized.
 

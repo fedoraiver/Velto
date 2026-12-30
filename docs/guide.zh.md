@@ -12,27 +12,29 @@ Velto 是用 Rust 编写的数字音频工作站原型。`.veltopack` 内含 UTF
 
 安装支持 2024 版且带 Cargo 的近期稳定版 Rust 工具链。Windows 用户可按[快速上手](../README.zh.md)打开[出厂示例](../assets/templates/Sketch.veltopack)的副本。启动器仅在 `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack` 不存在时创建它。
 
-在 Windows PowerShell 5.1 或 PowerShell 7 中运行 `.\tools\Start-Velto.ps1`，脚本会调用 Cargo 增量构建当前工作区。程序默认输出到 `target/debug`，构建缓存另存于 `target/integration-build`。脚本按 Cargo 返回的路径核对引擎、GUI 和 CLI 的构建 ID、提交号和构建时间，确认一致后再复制。副本校验通过后，脚本将这套程序发布到 `target/use`，并从这里启动引擎。构建或校验失败时停止启动。
+在 Windows PowerShell 5.1 或 PowerShell 7 中运行 `.\tools\Start-Velto.ps1`，脚本会调用 Cargo 增量构建当前工作区。程序默认输出到 `target/debug`，构建缓存另存于 `target/integration-build`。脚本按 Cargo 返回的路径核对 GUI、CLI、管理器和引擎的构建 ID、提交号和构建时间，确认一致后再复制。副本校验通过后，脚本将这套程序发布到 `target/use`，并从这里启动 Velto。构建或校验失败时停止启动。
 
-启动器默认在[受管会话](collaboration.zh.md)中打开[工程包](project-packages.zh.md)。用 `-Create -Project .\New.veltopack` 新建工程包。再次打开已打开的文件会聚焦其会话。需要跨工程操作时，配置一次 `.\target\use\velto.exe mcp --manager`，逐个绑定会话，后续请求携带 `session_id`。在**设置 → 会话**中管理已打开的工程。
+部署后，双击 `target/use/velto-gui.exe` 可在[起始页](../README.zh.md)新建工程、打开已有工程或选择最近工程。选定工程包后，桌面端才会联系 `velto-manager.exe`。显式传入 `--port` 时，桌面端会跳过起始页，直连引擎。
 
-要跳过构建，在原命令末尾加上 `-UseExisting`。脚本会核对 `target/use/velto-launch.json`、文件哈希和构建信息，无需 Cargo 或 VST3 SDK。启动参数以本次传入的值为准。若副本缺失或损坏，去掉 `-UseExisting` 后重试。若清单无效或目录中有清单以外的文件，先将该目录移到别处。
+启动器默认在[受管会话](collaboration.zh.md)中打开[工程包](project-packages.zh.md)。用 `-Create -Project .\New.veltopack` 新建工程包。再次打开已打开的文件会聚焦其会话。需要跨工程操作时，配置一次 `.\target\use\velto-cli.exe mcp --manager`，逐个绑定会话，后续请求携带 `session_id`。在**设置 → 会话**中管理已打开的工程。
+
+如果原部署中没有 `velto-manager.exe`，升级时先运行一次不带 `-UseExisting` 的启动脚本，部署全部四个程序。以后可加上 `-UseExisting` 跳过构建。脚本会核对 `target/use/velto-launch.json`、文件哈希和构建信息，无需 Cargo 或 VST3 SDK。启动参数以本次传入的值为准。若副本缺失或损坏，去掉 `-UseExisting` 后重试。若清单无效或目录中有清单以外的文件，先将该目录移到别处。
 
 - 若另一个启动脚本持有锁，等它准备好文件后再试。
 - 若会话占用 `target/use` 导致无法更新，可用 `-UseExisting` 复用现有副本，或保存工作并在原终端停止会话后再更新。换端口无法解除文件锁。
 - 若 Cargo 输出文件被锁定，先保存工作并停止占用文件的进程，或在 `target/use` 之外为 `CARGO_TARGET_DIR` 和 `CARGO_BUILD_BUILD_DIR` 分别指定独立目录。验证时保留这些设置。启动目录保持不变。
 
-保持启动终端打开。在第二个终端进入仓库根目录，CLI 和 MCP 都使用 `.\target\use\velto.exe`，端口与引擎一致。
+直连时，请保持启动终端打开。在第二个终端进入仓库根目录，CLI 和 MCP 都使用 `.\target\use\velto-cli.exe`，端口与引擎一致。
 
-点击 Velto 标志可对照界面和引擎的提交号与 UTC 构建时间。版本未知或不一致时，标题栏会显示提示。单独用 `--build-info` 运行任一程序，可打印 `id`、`commit` 和 `built_at`，不会打开窗口或工程。用 `status`、`get` 或 `sync` 返回的 `result.build.id` 对照本机构建 ID。从压缩包解出的源码可能没有 Git 信息。
+点击 Velto 标志可对照界面和引擎的提交号与 UTC 构建时间。版本未知或不一致时，标题栏会显示提示。在部署目录中运行 `.\velto-manager.exe --build-info` 可查看管理器的构建信息。四个程序都支持单独传入 `--build-info`，打印 `id`、`commit` 和 `built_at`，不会打开窗口或工程。用 `status`、`get` 或 `sync` 返回的 `result.build.id` 对照本机构建 ID。从压缩包解出的源码可能没有 Git 信息。
 
-在 Windows x64 上，在第二个终端用原参数重跑启动命令可重新打开已关闭的界面。若第一个终端用了局部变量，请换成实际路径。正在运行的引擎通过专用通道核对程序路径、Windows 登录会话、构建版本、当前工程、设置路径、动作清单和启动权限。已打开的匹配窗口会保留，引擎仍由原终端控制。无界面引擎、手动授予适配器权限的引擎、旧版本或无关服务无法复用。若核验失败，请先查看原终端再选择其他端口。避免同时在两个会话编辑同一文件。
+在 Windows x64 上直连时，在第二个终端用原参数重跑启动命令可重新打开已关闭的界面。若第一个终端用了局部变量，请换成实际路径。正在运行的引擎通过专用通道核对程序路径、Windows 登录会话、构建版本、当前工程、设置路径、动作清单和启动权限。已打开的匹配窗口会保留，引擎仍由原终端控制。无界面引擎、手动授予适配器权限的引擎、旧版本或无关服务无法复用。若核验失败，请先查看原终端再选择其他端口。避免同时在两个会话编辑同一文件。
 
 用 `-Project` 打开已有 `.veltopack`，用 `-Settings` 指定设置 JSON 文件，用 `-MediaDir` 指定授权素材目录。相对路径以调用目录为基准。在设置中选择[插件搜索目录](plugin-discovery.zh.md)。指定固定 `-Port`、动作清单或显式设备及插件选项会启用直连启动。使用这些选项时省略 `-Managed` 和 `-Create`。停止直连引擎前请先保存工程包。
 
-启动脚本向引擎传入 `--desktop`。引擎会启动同目录的配套 GUI，并为[原生编辑器快捷键](plugin-history.zh.md)建立专用管道。手动启动时，如需使用这些快捷键，请在下方引擎命令末尾加上 `--desktop`，跳过单独启动 GUI 的命令。单独启动的 GUI 仍可使用自身的快捷键。
+直连时，启动脚本向引擎传入 `--desktop`。引擎会启动同目录的配套 GUI，并为[原生编辑器快捷键](plugin-history.zh.md)建立专用管道。手动启动时，如需使用这些快捷键，请在下方引擎命令末尾加上 `--desktop`，跳过单独启动 GUI 的命令。单独启动的 GUI 仍可使用自身的快捷键。
 
-手动启动时，三个程序都从同一个 Cargo 输出目录运行，默认为 `target/debug`。在第一个终端进入仓库根目录，构建工作区，用独立的设置文件打开工程的临时副本。
+手动直连时，请从同一个 Cargo 输出目录（默认为 `target/debug`）运行引擎、GUI 和 CLI。在第一个终端进入仓库根目录，构建工作区，用独立的设置文件打开工程的临时副本。
 
 ```powershell
 cargo build --workspace --locked
@@ -44,12 +46,12 @@ Copy-Item -LiteralPath .\assets\templates\Sketch.veltopack -Destination "$demo.v
 在第二个终端打开 GUI。
 
 ```powershell
-.\target\debug\velto-ui.exe --port 47351
+.\target\debug\velto-gui.exe --port 47351
 ```
 
 GUI 默认使用英文。打开 **Settings → General → Language**（中文界面为 **设置 → 常规 → 语言**）即可在简体中文和英文之间切换。共用同一份设置文件的窗口会同步切换语言。桌面界面的译文来自 [assets/locales](../assets/locales/) 中的资源文件。API 参数说明和引擎诊断使用英文。
 
-以下命令用于上方手动构建示例中端口为 `47351` 的直连会话。在另一终端设置 `$velto = '.\target\debug\velto.exe'`。启动器通常由管理器分配端口，此时请运行 `velto session --manager`，调用 `list_sessions` 并按[协作指南](collaboration.zh.md)绑定所选会话。
+以下命令用于上方手动构建示例中端口为 `47351` 的直连会话。在另一终端设置 `$velto = '.\target\debug\velto-cli.exe'`。启动器通常由管理器分配端口，此时请运行 `velto-cli session --manager`，调用 `list_sessions` 并按[协作指南](collaboration.zh.md)绑定所选会话。
 
 ```powershell
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -195,9 +197,9 @@ finish
 | CLI | `'{"beat":4}' \| & $velto seek -` |
 | MCP | 调用 `tools/call`，`params` 为 `{"name":"seek","arguments":{"beat":4}}`。 |
 
-CLI 语法为 `velto [--port N] <操作名> [JSON对象或-]`。无参数时默认传 `{}`。`-` 从标准输入读 UTF-8，适合多行源码，也能避开 PowerShell 传递命令行引号时的差异。操作名由各入口填入 `op`，参数中不能再传 `op`。
+CLI 语法为 `velto-cli [--port N] <操作名> [JSON对象或-]`。无参数时默认传 `{}`。`-` 从标准输入读 UTF-8，适合多行源码，也能避开 PowerShell 传递命令行引号时的差异。操作名由各入口填入 `op`，参数中不能再传 `op`。
 
-需要共用一条连接时，请运行 `velto [--port N] session`。每行发送一条包含 `op` 的完整 JSON 对象，每行会收到一条响应。关闭标准输入即可释放连接。
+需要共用一条连接时，请运行 `velto-cli [--port N] session`。每行发送一条包含 `op` 的完整 JSON 对象，每行会收到一条响应。关闭标准输入即可释放连接。
 
 ### 操作清单
 
@@ -763,7 +765,7 @@ $preview.result.source
 - 窗口失焦或关闭时，对该窗口发送 `panic`。省略 `window` 会清空当前连接上该输入源的所有窗口。`panic` 和断连都会清除相应的音符、踏板和持续生效的控制器值。切换工程会清空实时输入。重载时仅保留轨道 ID 仍然存在的目标。
 - 所有客户端共享 64 个实时声部和 128 条控制记录。三个音高发往两条轨道时使用六个声部。容量或队列用满时返回 `busy`，整条消息都不生效。释放事件有预留位置。客户端无法发送释放消息时，应关闭演奏专用连接。演奏无需调用 `sync`。
 
-用 `list_actions` 和 `describe_action` 查找对应的 `midi.*` 操作。例如，通过 `execute_action` 调用 `midi.chord` 时，使用相同的参数并省略 `action`。别名 `midi.note` 默认为 `note_on`。这些会话操作使用 `transport.write` 权限。MCP 桥接在每个标准输入输出会话中为直接调用的 `midi_input` 和 MIDI 操作共用一条连接。CLI 也接受 `velto midi.cc` 等操作 ID，但收到一次响应后即关闭连接。持续按键请使用长连接客户端。
+用 `list_actions` 和 `describe_action` 查找对应的 `midi.*` 操作。例如，通过 `execute_action` 调用 `midi.chord` 时，使用相同的参数并省略 `action`。别名 `midi.note` 默认为 `note_on`。这些会话操作使用 `transport.write` 权限。MCP 桥接在每个标准输入输出会话中为直接调用的 `midi_input` 和 MIDI 操作共用一条连接。CLI 也接受 `velto-cli midi.cc` 等操作 ID，但收到一次响应后即关闭连接。持续按键请使用长连接客户端。
 
 如需自动释放音符，可调用 `execute_action`，指定 `id: "midi.play_note"` 和 `arguments: {"note":60,"duration_ms":250}`。CLI 退出后引擎仍负责计时。要提前取消，将返回的 `notes[0].schedule` 作为 `schedule` 传给 `midi.cancel`。调用 `get_context` 并指定 `fields: ["midi","keyboard"]` 可读取以微秒计的引擎时间，以及指定窗口或焦点窗口的键盘层状态。
 
@@ -949,13 +951,13 @@ if ($read.result.error) { throw $read.result.error }
 
 CLI 每次输出一行 JSON。成功时 `ok` 为 `true`，数据在 `result`。失败时 `ok` 为 `false`，包含 `code` 和 `error`。只有引擎会话返回的错误带 `revision`。参数错误（`cli`）、连接错误（`transport`）和请求解码错误（`bad_request`）都不带这个字段。CLI 失败时退出码非零。
 
-以下固定端口配置适用于普通会话。先启动引擎，再让支持 MCP stdio 的客户端运行 `velto --port 47351 mcp`。以下配置假定你在 `D:\Velto` 运行了 `Start-Velto.ps1 -Port 47351`。请将 `command` 指向引擎同目录的 CLI（上文手动构建时为 `target/debug/velto.exe`），将 `args` 中的端口设为目标工程的端口。
+以下固定端口配置适用于普通会话。先启动引擎，再让支持 MCP stdio 的客户端运行 `velto-cli --port 47351 mcp`。以下配置假定你在 `D:\Velto` 运行了 `Start-Velto.ps1 -Port 47351`。请将 `command` 指向引擎同目录的 CLI（上文手动构建时为 `target/debug/velto-cli.exe`），将 `args` 中的端口设为目标工程的端口。
 
 ```json
 {
   "mcpServers": {
     "velto": {
-      "command": "D:/Velto/target/use/velto.exe",
+      "command": "D:/Velto/target/use/velto-cli.exe",
       "args": ["--port", "47351", "mcp"]
     }
   }

@@ -15,7 +15,7 @@ python .\tools\gui_benchmark.py --conditions "Other builds active" --baseline .\
 python -m unittest discover -s tools -p test_gui_benchmark.py
 ```
 
-脚本使用 Cargo 的 test 配置和 `--offline --locked -j 1`，只构建 `velto-ui` 测试程序。中间产物和最终产物都放在当前工作树的 `target/gui-benchmark/` 下。首次构建可能需要几分钟。脚本从本次 Cargo 调用返回的结果中选择可执行文件，逐一核对这些默认跳过的测试的完整名称。相对路径以调用者的工作目录为准。单独验收时默认写入 `target/gui-acceptance.json`，完整实验默认写入 `target/gui-benchmark.json`。基线和输出请使用不同的路径。
+脚本使用 Cargo 的 test 配置和 `--offline --locked -j 1`，只构建 `velto-ui` 包中 `velto-gui` 目标的测试程序。中间产物和最终产物都放在当前工作树的 `target/gui-benchmark/` 下。首次构建可能需要几分钟。脚本从本次 Cargo 调用返回的结果中选择可执行文件，逐一核对这些默认跳过的测试的完整名称。相对路径以调用者的工作目录为准。单独验收时默认写入 `target/gui-acceptance.json`，完整实验默认写入 `target/gui-benchmark.json`。基线和输出请使用不同的路径。
 
 ## 检查模拟帧
 
