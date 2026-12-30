@@ -831,15 +831,7 @@ fn draw_tracks(
     let project = order.project;
     let left = t.view.left();
     let top = t.view.top();
-    // Opaque lane colors go below the ruler's vertical grid and all clips.
     let grid = t.p.with_clip_rect(t.content());
-    for (row, track) in order.visible(t) {
-        if let Some(switch) = crate::theme::TrackSwitch::active(track) {
-            let (_, fill) = switch.row(theme);
-            let lane = Rect::from_x_y_ranges(t.body.x_range(), row.top..=row.top + t.row);
-            grid.rect_filled(lane, 0, fill);
-        }
-    }
     t.ruler(theme, project, 0.);
     let sections = t.p.with_clip_rect(Rect::from_min_max(
         pos2(t.body.left(), top),
@@ -876,9 +868,7 @@ fn draw_tracks(
         if row.lifted {
             // Cover clips crossing behind the lifted row during a reorder.
             let lane = Rect::from_x_y_ranges(t.body.x_range(), y..=y + t.row);
-            let fill = crate::theme::TrackSwitch::active(track)
-                .map_or(theme.bg, |switch| switch.row(theme).1);
-            grid.rect_filled(lane, 0, fill);
+            grid.rect_filled(lane, 0, theme.bg);
         }
         rows.hline(t.view.x_range(), y + t.row, theme.grid_line(0.28));
         let audible = audibility[row.source];

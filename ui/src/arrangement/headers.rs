@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     plugins::placement::{self, Target},
-    theme::{TextRole, TrackSwitch},
+    theme::TextRole,
     widgets::{Control, hint},
 };
 
@@ -182,15 +182,7 @@ pub(super) fn show(
         }
         let mut header = *theme;
         header.semantic.selected = Some(Color32::TRANSPARENT);
-        if let Some(switch) = TrackSwitch::active(track) {
-            let (fill, _) = switch.row(theme);
-            ui.painter().rect_filled(row, 0, fill);
-            // Keep the switch tint under the control's hover and focus edges.
-            header.semantic.hover = Some(Color32::TRANSPARENT);
-            header.semantic.pressed = Some(Color32::TRANSPARENT);
-            header.text = theme.interaction_text(fill, theme.text);
-            header.muted = theme.interaction_text(fill, theme.muted);
-        } else if lane.lifted {
+        if lane.lifted {
             ui.painter().rect_filled(row, 0, theme.panel);
         }
         let theme = &header;
@@ -356,7 +348,7 @@ pub(super) fn show(
             t.p.with_clip_rect(bounds).rect_stroke(
                 outline,
                 0,
-                button_theme.track_selection(track),
+                button_theme.track_selection(),
                 StrokeKind::Inside,
             );
         }

@@ -1,4 +1,4 @@
-//! Explicit mute and solo switches own the row tint. Routing only affects clip ink.
+//! Mute and solo colors belong to the switches. Row selection uses the normal backgrounds.
 use super::{Component, State, TextRole, Theme, hover::contrast, pointer_state};
 use egui::*;
 use velto_protocol::Track;
@@ -10,10 +10,8 @@ pub(crate) enum TrackSwitch {
 }
 
 impl Theme {
-    pub(crate) fn track_selection(&self, track: &Track) -> Stroke {
-        let (header, lane) =
-            TrackSwitch::active(track).map_or((self.panel, self.bg), |switch| switch.row(self));
-        let legibility = |ink| contrast(header, ink).min(contrast(lane, ink));
+    pub(crate) fn track_selection(&self) -> Stroke {
+        let legibility = |ink| contrast(self.panel, ink).min(contrast(self.bg, ink));
         let focus = self.color(State::Focus);
         let ink = if legibility(focus) >= 3. {
             focus
@@ -59,26 +57,6 @@ impl TrackSwitch {
         // A translucent override mixes with the factory color on both panels.
         let base = self.default_color();
         patch.map_or(base, |color| base.blend(color))
-    }
-
-    pub(crate) fn row(self, theme: &Theme) -> (Color32, Color32) {
-        let fill = self.fill(theme);
-        if theme.dark() && fill == self.default_color() {
-            return match self {
-                Self::Mute => (
-                    Color32::from_rgb(0x5c, 0x2c, 0x37),
-                    Color32::from_rgb(0x39, 0x1e, 0x27),
-                ),
-                Self::Solo => (
-                    Color32::from_rgb(0x61, 0x4b, 0x1e),
-                    Color32::from_rgb(0x39, 0x2e, 0x16),
-                ),
-            };
-        }
-        (
-            theme.panel.lerp_to_gamma(fill, 0.32),
-            theme.bg.lerp_to_gamma(fill, 0.15),
-        )
     }
 
     pub(crate) fn paint_on(self, theme: &Theme, ui: &Ui, response: &Response) {
@@ -143,24 +121,22 @@ mod tests {
         ] {
             assert_eq!(switch.fill(&theme), expected);
             assert_eq!(switch.fill(&mixer), expected);
-            let (head, lane) = switch.row(&theme);
-            assert_eq!(head, theme.panel.lerp_to_gamma(expected, 0.32));
-            assert_eq!(lane, theme.bg.lerp_to_gamma(expected, 0.15));
         }
         theme.semantic.mute = None;
         assert_eq!(
-            TrackSwitch::Mute.row(&theme),
-            TrackSwitch::Mute.row(&Theme::default())
+            TrackSwitch::Mute.fill(&theme),
+            TrackSwitch::Mute.default_color()
         );
-        assert_eq!(TrackSwitch::Solo.row(&theme), TrackSwitch::Solo.row(&mixer));
+        assert_eq!(
+            TrackSwitch::Solo.fill(&theme),
+            TrackSwitch::Solo.fill(&mixer)
+        );
         assert!(Appearance::from_json(r#"{"semantic":{"solo":"gold"}}"#).is_err());
         assert!(Appearance::from_json(r#"{"semantic":{"mute":[1,2,3]}}"#).is_err());
     }
 
     #[test]
     fn mute_solo_outline_keeps_contrast_in_light_and_dark_themes() {
-        let (doc, _) = crate::arrangement::tests::document();
-        let mut track = doc.project.unwrap().tracks.remove(0);
         let light = Theme {
             bg: Color32::from_gray(237),
             panel: Color32::from_gray(250),
@@ -168,19 +144,15 @@ mod tests {
             ..Theme::default()
         };
         for mut theme in [Theme::default(), light] {
-            for switch in [TrackSwitch::Mute, TrackSwitch::Solo] {
-                track.mute = switch == TrackSwitch::Mute;
-                track.solo = switch == TrackSwitch::Solo;
-                let (header, lane) = switch.row(&theme);
-                assert_eq!(header.g() < 128, theme.dark());
-                assert_eq!(lane.g() < 128, theme.dark());
-                theme.semantic.focus = Some(header);
-                theme.stroke = 0.;
-                let outline = theme.track_selection(&track);
-                assert!(outline.width >= 1.5);
-                assert!(contrast(header, outline.color) >= 3.);
-                assert!(contrast(lane, outline.color) >= 3.);
-            }
+            theme.semantic.focus = Some(theme.panel);
+            theme.stroke = 0.;
+            let outline = theme.track_selection();
+            assert!(outline.width >= 1.5);
+            assert!(contrast(theme.panel, outline.color) >= 3.);
+            assert!(contrast(theme.bg, outline.color) >= 3.);
+            theme.semantic.mute = Some(Color32::RED);
+            theme.semantic.solo = Some(Color32::YELLOW);
+            assert_eq!(theme.track_selection(), outline);
         }
     }
 }
