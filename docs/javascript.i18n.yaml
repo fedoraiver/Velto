@@ -10,15 +10,18 @@
 /velto-for-node-js/connection-and-trust/join-a-managed-project:
   en: ad21639e32259c36
   zh: 67784ae031dc95a4
+/velto-for-node-js/connection-and-trust/read-and-keep-your-private-draft:
+  en: 0a764190280df35b
+  zh: d14b5e254c212ada
 /velto-for-node-js/connection-and-trust/grant-access-and-review-edits:
-  en: b284aec2ae6db437
-  zh: 5fa48726383d1831
+  en: 706767f5ccd7871b
+  zh: 1a3dca7f0fd1d049
 /velto-for-node-js/connection-and-trust/create-a-managed-project-without-a-desktop:
-  en: 44454a6c6aa0d393
-  zh: 827da0858ce268b0
+  en: 326a143372824323
+  zh: 043b3deaeaaa4354
 /velto-for-node-js/connection-and-trust/connect-to-an-ordinary-session:
-  en: a935bdc607cb88a1
-  zh: aa2407a2b5313981
+  en: 68a00e5fda6ee724
+  zh: 0a17aea8031d5f68
 /velto-for-node-js/query-preview-and-undo:
   en: 550e6c8b7a5d2002
   zh: 0ce5f661418fbfde
@@ -44,5 +47,5 @@
   en: 8aa141e5ac1dce78
   zh: 9388d25410477adb
 /velto-for-node-js/verify-the-client:
-  en: a5afd852eebe0f52
-  zh: f8777c1250c2a40b
+  en: 24e4a429a1954338
+  zh: 9524b25f0b0a6a36

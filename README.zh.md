@@ -4,9 +4,9 @@
 
 [文档首页](docs/README.zh.md) · [界面导览](docs/studio.zh.md) · [用户手册](docs/guide.zh.md) · [脚本与自动化](docs/automation.zh.md) · [模块地图](docs/codebase/STRUCTURE.zh.md)
 
-Velto 是一个用 Rust 编写的数字音频工作站原型。打开 `.veltopack` 工程包后，可以在源文本面板或可定制的 egui 工作区中编辑编排，按需停靠或分离面板。桌面端、命令行和通过 MCP 接入的 AI 助手共享同一个[引擎会话](docs/codebase/ARCHITECTURE.zh.md)、播放位置和撤销记录。
+Velto 是一个用 Rust 编写的数字音频工作站原型。打开 `.veltopack` 工程包后，可以在源文本面板或可定制的 egui 工作区中编辑编排，按需停靠或分离面板。桌面端、命令行和通过 MCP 接入的 AI 助手可以加入同一个[引擎会话](docs/codebase/ARCHITECTURE.zh.md)。
 
-要把工程和素材打成一个文件分享，请选择**文件 → 另存为工程包 (.veltopack) → 直接复制**。在同一台电脑上使用时，[工程包](docs/project-packages.zh.md)也可以通过软链接引用外部原件。
+要把工程和素材打成一个文件分享，请选择**文件 → 保存副本 → 直接复制**。在同一台电脑上使用时，[工程包](docs/project-packages.zh.md)也可以通过软链接引用外部原件。
 
 ## 在 Windows 上试用
 
@@ -16,7 +16,14 @@ Velto 是一个用 Rust 编写的数字音频工作站原型。打开 `.veltopac
 .\tools\Start-Velto.ps1
 ```
 
-省略 `-Project` 时，启动器会打开 `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack` 中的 Glass Tide。首次使用时，启动器会校验[出厂工程包](assets/templates/Sketch.veltopack)并在该位置创建可编辑副本。以后启动时会复用这份副本。关闭前请选择**文件 → 保存当前工程包**，将修改写回工程包。
+省略 `-Project` 时，启动器会打开 `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack` 中的 Glass Tide。首次使用时，启动器会校验[出厂工程包](assets/templates/Sketch.veltopack)并在该位置创建可编辑副本。以后启动时会复用这份副本。
+
+启动器默认以[受管会话](docs/collaboration.zh.md)打开工程包，收到管理器响应后即返回。编辑会先进入你的私有草稿。窗口按钮旁的小圆点表示有尚未应用的源文本修改，或草稿中有尚未提交的修改。
+
+- 选择**文件 → 保存当前工程包**，将本人的草稿提交到共享的 `.veltopack`。如需先请他人审核，可打开**设置 → 协作 → 我的草稿**，填写提案标题并选择**提交审核**。提案通过后，审核过的修改才会发布。
+- 关闭时，如有本地源文本修改，请先选择**应用到我的草稿**。然后选择**提交到工程**来发布，或选择**保留我的草稿**以便稍后私下继续编辑。保留草稿需要持久工程 ID。请在本机以同一获授权身份重新打开原工程包。撤销历史不会随草稿恢复。
+
+如果界面提供**恢复到我的草稿**选项，请在提交前检查恢复的内容。旧的共享工作区可能包含他人的修改。如果 Velto 无法核实原工程包的版本，请通过**文件 → 保存副本**将隔离草稿另存为新工程包。
 
 如果工程包缺失但对应的 `.workspace` 目录仍在，启动器会停止，以便你[恢复编辑内容](docs/project-packages.zh.md)。显式指定 `-Project` 会打开所选路径，跳过 Sketch 初始化。要继续编辑以前留在仓库里的副本，请显式传入它的路径。启动器会保留原副本及其恢复目录。
 
@@ -24,7 +31,9 @@ Velto 是一个用 Rust 编写的数字音频工作站原型。打开 `.veltopac
 
 部署后的桌面端会尝试为当前 Windows 账户自动关联 `.veltopack`。可在**设置 → 工程包**中[检查或关闭文件关联](docs/project-packages.zh.md)。
 
-脚本以[受管会话](docs/collaboration.zh.md)打开工程包，收到管理器响应后即返回。可在**设置 → 会话**中共享工程，每位参与者默认有独立的选区。保存并断开各客户端后，通过**会话**或 `close_session` 关闭该会话。
+可在**设置 → 会话**中共享工程。经认证属于同一参与者（Actor）的多个连接共享一份草稿及其撤销历史，每个连接默认有独立的选区。仅凭相同的显示名称无法访问他人的草稿。各参与者提交、保留或丢弃自己的草稿并断开连接后，可通过**会话**或 `close_session` 关闭该会话。
+
+显式传入 `-Port` 会启动固定端口的普通会话。所有客户端共享同一个单用户工作区、选区和历史。
 
 ### 打开示例或新建工程
 

@@ -56,6 +56,15 @@ try {
 
 `reader.binding` describes the initial grant. For current access, match `client_id` in `(await reader.listParticipants()).participants`. The list includes verified desktop connections. While connected, pick a target row and call `reader.followSelection(true, target.client_id)` to follow its selection. Use `reader.followSelection(true)` for the verified desktop or `reader.followSelection(false)` to stop. Check `following` and `following_client_id` on your row.
 
+### Read and keep your private draft
+
+Connections authenticated as the same `actor_id` share a private draft and its undo history. Each `client_id` starts with an independent selection. Following another connection shares only its selection. Neither its display name nor its public IDs give you access to its draft.
+
+Use `get()` for your document and `revision`. Edits, undo and draft commands take **your view's revision**. `draftStatus()` returns that revision, `dirty`, the draft's `base_revision` and the latest `shared_revision`. `sharedSnapshot()` reads the published document without switching views. Even when `sync(revision)` returns `document: null`, check `draft.shared_revision` for commits by other actors.
+
+- `keepDraft(revision)` retains unpublished changes on this computer. The project needs a persistent ID. Reopen the original package and reconnect with the same actor's valid credential to resume. Read the view again. The undo and redo stacks are not restored.
+- `discardDraft(revision)` drops this actor's draft, including its kept copy, and returns all its connections to the latest shared version. It cannot undo a publication.
+
 ### Grant access and review edits
 
 With global `manage`, call `client.setParticipant(actorId, role, tracks, capabilities)` using the stable `actor_id`. A Contributor requires at least one existing track. Other roles span the project when `tracks` is omitted or `[]`. Omitting `capabilities` selects the role defaults. An explicit list must be a subset of those defaults. You can grant only capabilities you hold. `[]` removes all capabilities.
@@ -71,13 +80,18 @@ With global `manage`, call `client.setParticipant(actorId, role, tracks, capabil
 
 For example, `await client.setParticipant(actorId, "contributor", ["keys"], ["propose"])` allows proposals on `keys` without direct edits. The engine rechecks capabilities and track scope for direct and nested operations. File, plugin, device and transport operations still require the applicable local grants, separate approvals, device ownership or private control channel.
 
-- With `propose`, submit `proposeTransaction(revision, edits, title)`. With `review`, inspect `listProposals()` and pass its revision, the selected `proposal_id` and a boolean to `resolveProposal(revision, proposalId, accept)`. Acceptance also depends on the author's current access.
-- With edit access, preview a merge using `mergeTransaction(revision, edits, { preview: true })`. Repeat with `{ base: preview.base }`, keeping the same revision and edits.
-- For selective undo, inspect `objects`, `can_undo` and `blocked_reason` in `listChanges()`. Use the returned revision and `undoChange(revision, { transaction_id })` to undo a specific change.
+- With edit access, preview a merge using `mergeTransaction(revision, edits, { preview: true })`. Repeat with `{ base: preview.base }`, keeping the same revision and edits. Like `transaction`, this edits your draft.
+- With `edit` and `undo`, use `undo(revision)` and `redo(revision)` within your draft. For selective undo, inspect `objects`, `can_undo` and `blocked_reason` in `listChanges()`. Pass the returned revision to `undoChange(revision, { transaction_id })` for an eligible change of your own.
+
+An Owner or Editor with `edit` can call `savePackage(revision)` to publish the draft to the current package. The engine rechecks permissions and merges independent changes. To correct a published change, make and publish a new edit. On `conflict`, compare `get()` with `sharedSnapshot()` and check for external replacement of the package before retrying. A Contributor must go through review.
+
+With `propose`, call `submitDraft(revision, title)` to share a fixed preview of the draft for this session. Later edits stay private. Draft proposals cannot include private resources or change media references. To propose a list of edits from a clean view of the latest shared version, use `proposeTransaction(revision, edits, title)` instead.
+
+With `review`, inspect the `diff` and `can_accept` in `listProposals()`. A draft proposal can have an empty `edits` array. Pass the list's revision, the chosen `proposal_id` and a boolean to `resolveProposal(revision, proposalId, accept)`. Acceptance rechecks the author's and reviewer's current access and publishes only the reviewed changes. Rejection leaves the package unchanged.
 
 ### Create a managed project without a desktop
 
-Reuse the imports and `manager` declaration above. Pass an unused absolute `.veltopack` path in a writable folder and your own function for saving the secret privately. **This function creates a package and sets the working copy's tempo to 108 BPM.** With `create: true`, an existing destination fails. Only an explicit `claim_owner: true` on successful headless creation returns the Owner credential. Pass it explicitly to `connect`. Reopening the package or reusing the session cannot recover it.
+Reuse the imports and `manager` declaration above. Pass an unused absolute `.veltopack` path in a writable folder and your own function for saving the secret privately. **This function creates a package and commits a tempo of 108 BPM.** With `create: true`, an existing destination fails. Only an explicit `claim_owner: true` on successful headless creation returns the Owner credential. Pass it explicitly to `connect`. Reopening the package or reusing the session cannot recover it.
 
 ```js
 async function createSong(project, saveCredential) {
@@ -89,18 +103,19 @@ async function createSong(project, saveCredential) {
   const owner = await connect({ ...created, actor: "Composer", credential: created.credential });
   try {
     const { revision } = await owner.get();
-    await owner.transaction(revision, [{ op: "set_tempo", tempo: 108 }]);
+    const edit = await owner.transaction(revision, [{ op: "set_tempo", tempo: 108 }]);
+    await owner.savePackage(edit.revision);
   } finally {
     owner.close();
   }
 }
 ```
 
-Closing the connection leaves the session running. To keep the tempo change, open the [managed desktop](collaboration.md) and choose **File → Save current package**. For an existing package, call `manager.openSession({ project, desktop: true })` with its absolute path.
+To keep the tempo private, replace the save call with `await owner.keepDraft(edit.revision)`. Closing the connection leaves the session running. To open the desktop for an existing package, call `manager.openSession({ project, desktop: true })` with its absolute path. The desktop has its own draft.
 
 ### Connect to an ordinary session
 
-The remaining examples use an ordinary session. The default endpoint is `ws://127.0.0.1:47351/v1`. Ordinary sessions have no per-client login. Local clients share access to project writes, history and installed actions.
+The remaining examples use an ordinary fixed-port session. The default endpoint is `ws://127.0.0.1:47351/v1`. There is no per-client login. Local clients share the same single-user workspace, selection, history and installed actions.
 
 The [Python worker](automation.md) receives a permission-filtered snapshot and returns proposed edits to the engine. Its interpreter still has operating system access. The Node.js client calls the live engine directly, outside those worker permissions. It cannot install a handler or submit code to run. A script action requires a locally approved manifest at engine startup and Python 3.10 or later. `origin` labels events and is not proof of identity.
 
@@ -120,7 +135,7 @@ try {
 }
 ```
 
-On an ordinary connection, `get()` always includes `build` and `midi_ports`. The latter lists locally approved ports and their connections and includes `desktop`, `auto_connect` and `remembered`. Every job in `status.exports` includes `tail_frames`. For a managed participant, `get()` returns only `build`, `session_id`, `revision`, `document`, `status` and `cursor`.
+On an ordinary connection, `get()` always includes `build` and `midi_ports`. The latter lists locally approved ports and their connections and includes `desktop`, `auto_connect` and `remembered`. Every job in `status.exports` includes `tail_frames`. For a managed participant, `get()` includes `build`, `session_id`, `revision`, `document`, `status`, `cursor`, `draft` and `package.dirty`. Both `package.dirty` and `draft.dirty` describe your own unpublished changes.
 
 Calls return the engine's `result`. A rejected operation throws `VeltoError` with `code`, `message` and, when supplied, `revision`. Concurrent calls run in order on one socket. The default eight-second timeout covers opening and each in-flight request separately. Only ordinary connections retain the 30-second idle read timeout after setup. A timeout, disconnect or malformed reply stops the queue. Reconnect and read the state before repeating a write whose outcome is unknown. The client never retries it automatically.
 
@@ -391,7 +406,7 @@ try {
 
 ## Verify the client
 
-After building the engine, run the [connection tests](../tools/velto-js/client.test.mjs) and [headless tests](../tools/velto-js/engine.test.mjs) from the repository root. The latter use temporary project copies, settings and unused loopback ports. Only the job test needs Python on `PATH`. With TypeScript available, check the [type examples](../tools/velto-js/types.test.mts) using `tsc --strict --noEmit --module nodenext tools/velto-js/types.test.mts`.
+After building the engine, run the [connection tests](../tools/velto-js/client.test.mjs) and [headless tests](../tools/velto-js/engine.test.mjs) from the repository root. The connection tests simulate WebSocket replies for managed drafts, including conflicts and denials. The headless tests start an ordinary engine with temporary project copies, settings and unused loopback ports. Only the job test needs Python on `PATH`. With TypeScript available, check the [type examples](../tools/velto-js/types.test.mts) using `tsc --strict --noEmit --module nodenext tools/velto-js/types.test.mts`.
 
 ```powershell
 node --test tools/velto-js/client.test.mjs tools/velto-js/engine.test.mjs

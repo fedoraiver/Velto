@@ -56,6 +56,15 @@ try {
 
 `reader.binding` 记录初始授权。要查看当前权限，请在 `(await reader.listParticipants()).participants` 中按 `client_id` 匹配。列表包含已验证的桌面连接。连接期间，从列表中选取目标记录，调用 `reader.followSelection(true, target.client_id)` 跟随其选区。调用 `reader.followSelection(true)` 跟随已验证的桌面，调用 `reader.followSelection(false)` 停止跟随。可在自己的记录中查看 `following` 和 `following_client_id`。
 
+### 查看和保留私有草稿
+
+经认证属于同一 `actor_id` 的多个连接共享一份私有草稿及其撤销历史。每个 `client_id` 默认有独立的选区。跟随其他连接时只会跟随其选区。仅凭显示名称或公开 ID 无法访问他人的草稿。
+
+用 `get()` 读取自己的文档和修订号 `revision`。编辑、撤销和草稿命令都使用**本人视图的修订号**。`draftStatus()` 返回该修订号、修改状态 `dirty`、草稿基于的修订号 `base_revision` 和最新共享修订号 `shared_revision`。`sharedSnapshot()` 可在不切换视图的情况下读取已发布的文档。即使 `sync(revision)` 返回 `document: null`，也要检查 `draft.shared_revision`，了解其他参与者是否有新提交。
+
+- `keepDraft(revision)` 在本机保留尚未发布的修改。工程须有持久 ID。重新打开原工程包，用同一参与者的有效凭据重连，再次读取本人视图即可继续编辑。撤销栈和重做栈不会恢复。
+- `discardDraft(revision)` 丢弃本人的草稿及其已保留的副本，本人所有连接都会回到最新共享版本。此操作无法撤回已经发布的修改。
+
 ### 授权与审核编辑
 
 具备全局 `manage` 后，可使用稳定的 `actor_id` 调用 `client.setParticipant(actorId, role, tracks, capabilities)`。Contributor 必须至少指定一条已有轨道。其他角色省略 `tracks` 或传入 `[]` 时范围为全工程。省略 `capabilities` 时使用角色默认能力。显式列表必须是默认能力的子集。只能授予自己拥有的能力。传入 `[]` 会移除全部能力。
@@ -71,13 +80,18 @@ try {
 
 例如，`await client.setParticipant(actorId, "contributor", ["keys"], ["propose"])` 允许该身份在 `keys` 轨道上提交提案，但不能直接编辑。引擎会对直接调用和嵌套操作重新检查能力和轨道范围。文件、插件、设备和播放控制操作仍须满足各自的本机授权、独立审批、设备归属或私有控制通道要求。
 
-- 具备 `propose` 能力时，用 `proposeTransaction(revision, edits, title)` 提交提案。具备 `review` 能力时，用 `listProposals()` 查看提案，再将返回的修订号、选中的 `proposal_id` 和表示是否接受的布尔值传给 `resolveProposal(revision, proposalId, accept)`。接受提案还需复核作者的当前权限。
-- 有编辑权限时，用 `mergeTransaction(revision, edits, { preview: true })` 预览合并，再传入 `{ base: preview.base }`，沿用相同的修订号和编辑内容。
-- 要选择性撤销，请先在 `listChanges()` 的结果中核对 `objects`、`can_undo` 和 `blocked_reason`，再用返回的修订号调用 `undoChange(revision, { transaction_id })` 撤销指定更改。
+- 有编辑权限时，用 `mergeTransaction(revision, edits, { preview: true })` 预览合并，再传入 `{ base: preview.base }`，沿用相同的修订号和编辑内容。和 `transaction` 一样，合并只修改本人的草稿。
+- 同时具备 `edit` 和 `undo` 能力时，可在本人的草稿中调用 `undo(revision)` 和 `redo(revision)`。要选择性撤销，请先在 `listChanges()` 的结果中核对 `objects`、`can_undo` 和 `blocked_reason`，再用返回的修订号调用 `undoChange(revision, { transaction_id })`，撤销本人符合条件的更改。
+
+具备 `edit` 能力的 Owner 或 Editor 可调用 `savePackage(revision)` 将草稿发布到当前工程包。引擎会复核权限并合并互不影响的修改。要修正已发布的内容，请重新编辑并发布。遇到 `conflict` 时，请先比较 `get()` 与 `sharedSnapshot()` 的结果，检查工程包是否被外部替换，再决定是否重试。Contributor 的修改须经审核才能发布。
+
+具备 `propose` 能力时，可调用 `submitDraft(revision, title)` 在本会话中分享草稿的固定预览，供他人审核。后续编辑仍属私有。草稿提案不能包含私有资源，也不能更改媒体引用。若要基于最新共享版本提出一组编辑，请在本人视图没有未提交修改且已同步到该版本时调用 `proposeTransaction(revision, edits, title)`。
+
+具备 `review` 能力时，请查看 `listProposals()` 返回的 `diff` 和 `can_accept`。草稿提案的 `edits` 数组可以为空。将列表的修订号、选中的 `proposal_id` 和表示是否接受的布尔值传给 `resolveProposal(revision, proposalId, accept)`。接受时会复核作者和审核者的当前权限，只发布审核过的修改。拒绝提案不会修改工程包。
 
 ### 在无界面模式下新建受管工程
 
-沿用上文的导入和 `manager` 声明。在可写目录中选择尚未使用的 `.veltopack` 绝对路径，并自行提供将凭据存入私有凭据库的函数。**调用此函数会创建工程包并将工作副本的速度设为 108 BPM。** 目标已存在时，`create: true` 会失败。只有在无界面模式下显式指定 `claim_owner: true` 并成功新建时，才会返回所有者凭据。调用 `connect` 时须显式传入该凭据。重新打开工程包或复用会话都无法取回凭据。
+沿用上文的导入和 `manager` 声明。在可写目录中选择尚未使用的 `.veltopack` 绝对路径，并自行提供将凭据存入私有凭据库的函数。**调用此函数会创建工程包，并将 108 BPM 的速度设置提交到工程包。** 目标已存在时，`create: true` 会失败。只有在无界面模式下显式指定 `claim_owner: true` 并成功新建时，才会返回所有者凭据。调用 `connect` 时须显式传入该凭据。重新打开工程包或复用会话都无法取回凭据。
 
 ```js
 async function createSong(project, saveCredential) {
@@ -89,18 +103,19 @@ async function createSong(project, saveCredential) {
   const owner = await connect({ ...created, actor: "Composer", credential: created.credential });
   try {
     const { revision } = await owner.get();
-    await owner.transaction(revision, [{ op: "set_tempo", tempo: 108 }]);
+    const edit = await owner.transaction(revision, [{ op: "set_tempo", tempo: 108 }]);
+    await owner.savePackage(edit.revision);
   } finally {
     owner.close();
   }
 }
 ```
 
-断开连接后会话仍在运行。要保留速度修改，请打开[受管会话的桌面端](collaboration.zh.md)，选择**文件 → 保存当前工程包**。要打开已有工程包，请将其绝对路径传给 `manager.openSession({ project, desktop: true })`。
+若要私下保留速度修改，请将保存调用换成 `await owner.keepDraft(edit.revision)`。断开连接后会话仍在运行。要为已有工程包打开桌面端，请将其绝对路径传给 `manager.openSession({ project, desktop: true })`。桌面端有自己的草稿。
 
 ### 连接普通会话
 
-后续示例使用普通会话。默认端点为 `ws://127.0.0.1:47351/v1`。普通会话没有按客户端区分的登录机制。本地客户端共享写入工程、访问历史记录和调用已安装操作的权限。
+后续示例使用固定端口的普通会话。默认端点为 `ws://127.0.0.1:47351/v1`。普通会话没有按客户端区分的登录机制。本地客户端共享同一单用户工作区、选区、历史记录和已安装的操作。
 
 [Python 工作进程](automation.zh.md)接收按权限筛选的快照，并将拟议的编辑交回引擎。解释器仍有操作系统访问权限。Node.js 客户端直接调用运行中的引擎，不受工作进程权限的约束。它无法安装处理程序或提交待执行的代码。运行脚本操作要求引擎在启动时加载本机已批准的清单，并且需要 Python 3.10 或更高版本。`origin` 用于标记事件来源，不能证明身份。
 
@@ -120,7 +135,7 @@ try {
 }
 ```
 
-普通连接的 `get()` 快照必含 `build` 和 `midi_ports`。后者列出本机已批准的端口和连接状态，并始终提供 `desktop`、`auto_connect` 和 `remembered`。`status.exports` 中的每个导出任务都包含 `tail_frames`。受管参与者的 `get()` 只返回 `build`、`session_id`、`revision`、`document`、`status` 和 `cursor`。
+普通连接的 `get()` 快照必含 `build` 和 `midi_ports`。后者列出本机已批准的端口和连接状态，并始终提供 `desktop`、`auto_connect` 和 `remembered`。`status.exports` 中的每个导出任务都包含 `tail_frames`。受管参与者的 `get()` 包含 `build`、`session_id`、`revision`、`document`、`status`、`cursor`、`draft` 和 `package.dirty`。`package.dirty` 和 `draft.dirty` 都表示本人是否有尚未发布的修改。
 
 调用返回引擎的 `result`。操作被拒绝时会抛出 `VeltoError`，其中包含 `code`、`message`，以及引擎提供的 `revision`（如有）。并发调用在同一条连接上依次执行。建立连接和每个已发送的请求分别计时，默认超时时间均为 8 秒。建立连接后，仅普通连接保留 30 秒空闲读取超时。超时、断连或回复格式错误会停止队列。若写入结果未知，请重新连接并读取当前状态，再决定是否重试。客户端不会自动重试。
 
@@ -391,7 +406,7 @@ try {
 
 ## 验证客户端
 
-构建引擎后，在仓库根目录运行[连接测试](../tools/velto-js/client.test.mjs)和[无界面测试](../tools/velto-js/engine.test.mjs)。后者使用临时工程副本、独立设置文件和空闲的回环端口。只有任务测试要求 `PATH` 中有 Python。如果已安装 TypeScript，可运行 `tsc --strict --noEmit --module nodenext tools/velto-js/types.test.mts` 检查[类型示例](../tools/velto-js/types.test.mts)。
+构建引擎后，在仓库根目录运行[连接测试](../tools/velto-js/client.test.mjs)和[无界面测试](../tools/velto-js/engine.test.mjs)。连接测试模拟受管草稿操作的 WebSocket 回包，包括冲突和拒绝请求的情况。无界面测试使用临时工程副本、独立设置文件和空闲的回环端口启动普通会话引擎。只有任务测试要求 `PATH` 中有 Python。如果已安装 TypeScript，可运行 `tsc --strict --noEmit --module nodenext tools/velto-js/types.test.mts` 检查[类型示例](../tools/velto-js/types.test.mts)。
 
 ```powershell
 node --test tools/velto-js/client.test.mjs tools/velto-js/engine.test.mjs

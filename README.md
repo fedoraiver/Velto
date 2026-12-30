@@ -4,9 +4,9 @@ English | [中文](README.zh.md)
 
 [Documentation](docs/README.md) · [Studio tour](docs/studio.md) · [User guide](docs/guide.md) · [Automation](docs/automation.md) · [Module map](docs/codebase/STRUCTURE.md)
 
-Velto is a digital audio workstation prototype written in Rust. Open a `.veltopack` project and edit its arrangement in the Source panel or the customizable egui workspace. You can dock and detach panels. The desktop, CLI and AI assistants using MCP share the [engine session](docs/codebase/ARCHITECTURE.md), playhead and undo history.
+Velto is a digital audio workstation prototype written in Rust. Open a `.veltopack` project and edit its arrangement in the Source panel or the customizable egui workspace. You can dock and detach panels. The desktop, CLI and AI assistants using MCP can join the same [engine session](docs/codebase/ARCHITECTURE.md).
 
-To share a project and its media as one file, choose **File → Save as package (.veltopack) → Direct copy**. A [project package](docs/project-packages.md) can also link to external originals on the same computer.
+To share a project and its media as one file, choose **File → Save copy → Direct copy**. A [project package](docs/project-packages.md) can also link to external originals on the same computer.
 
 ## Try Velto on Windows
 
@@ -16,7 +16,14 @@ Install a recent stable version of Rust and Cargo for the first build. Open Wind
 .\tools\Start-Velto.ps1
 ```
 
-Without `-Project`, the launcher opens Glass Tide at `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack`. On first use it verifies the [factory package](assets/templates/Sketch.veltopack) and creates your editable copy there. Later launches reuse that copy. Choose **File → Save current package** before closing to keep your changes.
+Without `-Project`, the launcher opens Glass Tide at `%LOCALAPPDATA%\Velto\Projects\Sketch.veltopack`. On first use it verifies the [factory package](assets/templates/Sketch.veltopack) and creates your editable copy there. Later launches reuse that copy.
+
+By default the launcher opens a [managed session](docs/collaboration.md) and returns when the Manager responds. Your edits go into a private draft. A dot beside the window buttons marks unapplied Source edits or uncommitted draft changes.
+
+- Choose **File → Save current package** to commit your draft to the shared `.veltopack`. To request review instead, open **Settings → Collaboration → My draft**, enter a proposal title and choose **Submit for review**. Acceptance publishes the reviewed changes.
+- When closing, choose **Apply to my draft** first if you have local Source edits. Then choose **Commit to project** to publish or **Keep my draft** to resume privately. Keeping a draft requires a persistent project ID. Reopen the same package on this computer with the same authorized identity. Undo history does not carry over.
+
+If offered **Restore to my draft**, review the recovered changes before committing. An earlier shared workspace may contain other people's edits. If Velto cannot verify the original package version, use **File → Save copy** to save the isolated draft as a new package.
 
 If the package is missing but its `.workspace` directory remains, the launcher stops so you can [recover your work](docs/project-packages.md). An explicit `-Project` opens the path you choose and skips Sketch setup. To keep working on an earlier repository copy, pass its path explicitly. The launcher leaves that copy and its recovery directory in place.
 
@@ -24,7 +31,9 @@ By default the launcher builds the workspace incrementally in `target/debug`, ch
 
 The deployed desktop tries to register `.veltopack` for your Windows account. You can [check or turn off the association](docs/project-packages.md) in **Settings → Project packages**.
 
-The launcher opens packages in a [managed session](docs/collaboration.md) and returns when the manager responds. Use **Settings → Sessions** to share the project. Each participant starts with a private selection. After saving and disconnecting clients, close the session through **Sessions** or `close_session`.
+Use **Settings → Sessions** to share the project. Connections authenticated as the same actor share a draft and its undo history. Each connection starts with its own selection. A matching display name grants no access. After participants commit, keep or discard their drafts and disconnect, close the session through **Sessions** or `close_session`.
+
+Passing `-Port` starts an ordinary fixed-port session. All clients share the same single-user workspace, selection and history.
 
 ### Open an example or create a project
 
