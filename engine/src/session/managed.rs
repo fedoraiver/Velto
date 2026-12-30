@@ -2,8 +2,19 @@
 use super::*;
 use std::{
     path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
+
+#[cfg(test)]
+#[path = "managed/last_client_tests.rs"]
+mod last_client_tests;
+
+const HEADLESS_IDLE: Duration = Duration::from_secs(300);
+const EXIT_RETRY: Duration = Duration::from_secs(1);
 
 pub(crate) struct Creation {
     file: std::fs::File,
@@ -16,8 +27,17 @@ pub(super) struct Managed {
     project: PathBuf,
     port: u16,
     idle_since: Instant,
+    desktop_closed: Arc<AtomicBool>,
+    retry_at: Option<Instant>,
     closing: Option<Instant>,
     creation: Option<Creation>,
+}
+
+impl Managed {
+    fn reset_idle(&mut self) {
+        self.idle_since = Instant::now();
+        self.retry_at = None;
+    }
 }
 
 /// The worker never publishes into a private workspace. Keep the previous
@@ -200,6 +220,8 @@ impl Session {
             project: path,
             port,
             idle_since: Instant::now(),
+            desktop_closed: Arc::default(),
+            retry_at: None,
             closing: None,
             creation: None,
         });
@@ -317,6 +339,22 @@ impl Session {
         )
     }
 
+    pub(super) fn track_desktop_exit(&mut self, closed: Arc<AtomicBool>) {
+        if let Some(m) = &mut self.managed {
+            // Each launch has its own receipt. A previous desktop can no
+            // longer authorize shutdown after the project has been reopened.
+            m.desktop_closed = closed;
+            m.reset_idle();
+        }
+    }
+
+    pub(super) fn managed_participant_left(&mut self) {
+        // The connection gate can skip exit checks throughout a long session.
+        if let Some(m) = &mut self.managed {
+            m.reset_idle();
+        }
+    }
+
     pub(crate) fn managed_exit(&mut self) -> bool {
         let Some(m) = self.managed.as_ref() else {
             return false;
@@ -325,21 +363,53 @@ impl Session {
         if let Some(closing) = m.closing {
             return closing.elapsed() >= Duration::from_millis(200);
         }
-        let elapsed = m.idle_since.elapsed();
-        if self.participants.len() != 0 || self.managed_idle_blocked() || self.unshelved() {
-            self.managed.as_mut().unwrap().idle_since = Instant::now();
+        // A CLI may use a new connection for each request. Only a normal
+        // desktop exit allows reclamation without the headless idle period.
+        let closed = m.creation.is_none() && m.desktop_closed.load(Ordering::Acquire);
+        let blocked = if closed {
+            self.managed_release_blocked()
+        } else {
+            self.managed_idle_blocked()
+        };
+        if self.participants.len() != 0 || blocked || self.unshelved() {
+            self.managed.as_mut().unwrap().reset_idle();
             return false;
         }
-        if elapsed < Duration::from_secs(300) || self.managed_busy().is_some() {
+        if !closed && (m.idle_since.elapsed() < HEADLESS_IDLE || self.managed_busy().is_some()) {
             return false;
         }
+        if m.retry_at.is_some_and(|at| Instant::now() < at) {
+            return false;
+        }
+        // Tree verification reads media too. Throttle failed attempts, but
+        // never delay the first check after the last participant or job.
+        if self.try_managed_exit(closed) {
+            return true;
+        }
+        self.managed.as_mut().unwrap().retry_at = Some(Instant::now() + EXIT_RETRY);
+        false
+    }
+
+    fn try_managed_exit(&mut self, closed: bool) -> bool {
         if self.shared_workspace().is_some_and(|w| w.dirty()) {
             if !self.private_view() {
                 self.package_dirty = true;
             }
             return false;
         }
-        true
+        if !closed {
+            return true;
+        }
+        // A locally retained draft can depend on the exact original package.
+        if self.package_dirty
+            && self
+                .shared_workspace()
+                .is_some_and(|w| w.verify_original().is_err())
+        {
+            return false;
+        }
+        // The watcher may not yet have reported a change to the checkout.
+        self.verify_source().is_ok() && self.release_idle_hosts()
     }
 
     pub(super) fn realtime_view(&self) -> Value {
@@ -724,6 +794,65 @@ mod tests {
     }
 
     #[test]
+    fn managed_exit_requires_a_successful_exit_from_the_current_child() {
+        let (_dir, mut s) = fixture();
+        let pipe = s.simulated_desktop();
+        let first = Arc::new(AtomicBool::new(false));
+        s.track_desktop_exit(Arc::clone(&first));
+        drop(pipe);
+        s.poll_editor_bindings();
+        assert!(
+            !s.managed_exit(),
+            "The pipe can fail before the child exits"
+        );
+
+        // An unsuccessful exit leaves no receipt. A subsequent launch
+        // replaces the receipt even if an old completion arrives late.
+        let pipe = s.simulated_desktop();
+        let current = Arc::new(AtomicBool::new(false));
+        s.track_desktop_exit(Arc::clone(&current));
+        first.store(true, Ordering::Release);
+        drop(pipe);
+        s.poll_editor_bindings();
+        assert!(!s.managed_exit());
+        current.store(true, Ordering::Release);
+        assert!(s.managed_exit(), "No additional socket event is needed");
+    }
+
+    #[test]
+    fn managed_exit_rechecks_the_checkout_after_a_throttled_failure() {
+        let (_dir, mut s) = fixture();
+        drop(s.simulated_desktop());
+        s.poll_editor_bindings();
+        // Race the watcher without polling it or waiting on the wall clock.
+        std::fs::write(&s.path, "external edit").unwrap();
+        assert!(!s.managed_exit());
+        assert!(s.managed.as_ref().unwrap().retry_at.is_some());
+        std::fs::write(&s.path, &s.doc.source).unwrap();
+        s.managed.as_mut().unwrap().retry_at = Some(Instant::now() + HEADLESS_IDLE);
+        assert!(!s.managed_exit());
+        s.managed.as_mut().unwrap().retry_at = Some(Instant::now());
+        assert!(s.managed_exit());
+    }
+
+    #[test]
+    fn managed_exit_resets_idle_and_retry_only_for_a_registered_departure() {
+        let (_dir, mut s) = fixture();
+        let bind = json!({"op":"bind_session","session_id":"test","actor":"Agent"});
+        assert_eq!(request(&mut s, 2, bind)["ok"], true);
+        let before = s.managed.as_ref().unwrap().idle_since;
+        s.managed.as_mut().unwrap().retry_at = Some(Instant::now() + EXIT_RETRY);
+        s.disconnect(3);
+        assert_eq!(s.managed.as_ref().unwrap().idle_since, before);
+        assert!(s.managed.as_ref().unwrap().retry_at.is_some());
+        let leaving = Instant::now();
+        s.disconnect(2);
+        assert!(s.managed.as_ref().unwrap().idle_since >= leaving);
+        assert!(s.managed.as_ref().unwrap().retry_at.is_none());
+        assert!(!s.managed_exit(), "Headless CLI requests may reconnect");
+    }
+
+    #[test]
     fn waveform_generation_tracks_desktop_file_access_without_an_edit() {
         let (_dir, mut s) = fixture();
         let pipe = s.simulated_desktop();
@@ -909,6 +1038,33 @@ mod tests {
             54001,
         );
         s
+    }
+
+    #[test]
+    fn managed_exit_protects_a_kept_draft_when_the_original_was_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Untitled.veltopack");
+        files::write_package(&path, files::EMPTY, None, || Ok(())).unwrap();
+        let mut s = open_managed_package(&path, "first");
+        let pipe = s.simulated_desktop();
+        pipe.send(Ok(DesktopReply::Connected(1))).unwrap();
+        s.poll_editor_bindings();
+        let edit = json!({"op":"set_tempo","revision":null,"tempo":123});
+        let keep = json!({"op":"keep_draft","revision":null});
+        assert_eq!(request(&mut s, 1, edit)["ok"], true);
+        assert_eq!(request(&mut s, 1, keep.clone())["ok"], true);
+
+        // An identical replacement cannot recover this unpinned draft.
+        let original = path.with_extension("original");
+        std::fs::rename(&path, &original).unwrap();
+        std::fs::copy(&original, &path).unwrap();
+        assert_eq!(request(&mut s, 1, keep)["code"], "conflict");
+        drop(pipe);
+        s.poll_editor_bindings();
+        s.disconnect(1);
+        assert!(s.package_dirty && !s.unshelved());
+        assert!(!s.managed_exit());
+        assert!(!s.undo.is_empty());
     }
 
     fn mcp(s: &mut Session, connection: u64, mut body: Value) -> Value {

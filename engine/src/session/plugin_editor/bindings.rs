@@ -9,7 +9,11 @@ use crate::{
 use std::{
     io,
     process::{Child, ChildStdin, ChildStdout, Command as Process, Stdio},
-    sync::{Arc, Mutex, TryLockError, mpsc},
+    sync::{
+        Arc, Mutex, TryLockError,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -279,6 +283,8 @@ impl Session {
     ) -> mpsc::SyncSender<Result<DesktopReply, ()>> {
         let (tx, _) = mpsc::sync_channel(1);
         let (replies, rx) = mpsc::sync_channel(1);
+        // The simulated child exits successfully when its pipe closes.
+        self.track_desktop_exit(Arc::new(AtomicBool::new(true)));
         self.editors.desktop = Some(Desktop {
             tx,
             rx,
@@ -347,6 +353,8 @@ impl Session {
         let (tx, requests) = mpsc::sync_channel(1);
         let (replies, rx) = mpsc::sync_channel(1);
         let closed = replies.clone();
+        let success = Arc::new(AtomicBool::new(false));
+        let exit = Arc::clone(&success);
         // Reserve both threads before spawning a window. A failed launch
         // drops the senders and leaves no untracked child on a retry.
         let (reader, output) = mpsc::channel::<ChildStdout>();
@@ -390,7 +398,11 @@ impl Session {
                 drop(input);
                 // Either half of the inherited channel can revoke the grant.
                 let _ = closed.send(Err(()));
-                let _ = process.lock().unwrap().wait();
+                // Pipe errors and socket disconnects do not prove that the
+                // user closed the project. Only the child can confirm exit.
+                if process.lock().unwrap().wait().is_ok_and(|s| s.success()) {
+                    exit.store(true, Ordering::Release);
+                }
             })?;
         let mut child = command.spawn()?;
         let input = child.stdin.take().unwrap();
@@ -398,6 +410,7 @@ impl Session {
         // A broken binding pipe revokes grants, but the window may still be open.
         let process = Arc::new(Mutex::new(child));
         self.editors.desktop_process = Arc::downgrade(&process);
+        self.track_desktop_exit(success);
         writer.send((process, input)).unwrap();
         reader.send(output).unwrap();
         self.editors.desktop = Some(Desktop {

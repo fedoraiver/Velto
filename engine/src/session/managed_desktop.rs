@@ -6,6 +6,7 @@ use super::Session;
 enum Check {
     Exit,
     Idle,
+    LastClient,
     Discard,
 }
 
@@ -26,6 +27,11 @@ impl Session {
     /// Periodic backups delay exit but must not restart the idle timer.
     pub(crate) fn managed_idle_blocked(&self) -> bool {
         self.managed_desktop_open() || self.managed_work_blocker(Check::Idle).is_some()
+    }
+
+    /// Only this path can ask the hosts to verify their state and shut down.
+    pub(super) fn managed_release_blocked(&self) -> bool {
+        self.managed_desktop_open() || self.managed_work_blocker(Check::LastClient).is_some()
     }
 
     /// Sleep can keep the desktop attached. Inspect control-thread state only.
@@ -55,7 +61,7 @@ impl Session {
             "Wait for plugin discovery or scanning to finish."
         } else if self.hosts.busy() || self.editor_request_pending() {
             "Wait for the pending plugin host or editor request to finish."
-        } else if self.hosts.has_live_groups() {
+        } else if check != Check::LastClient && self.hosts.has_live_groups() {
             // Native editors can change state without notifying the host.
             "Running plugins may have unsaved changes. Save their state and stop the hosts first."
         } else if self.state.playing {
@@ -109,6 +115,7 @@ mod tests {
         assert!(s.managed_work_busy().unwrap().contains("automatic backup"));
         assert_eq!(s.managed_busy(), s.managed_work_busy());
         assert!(!s.managed_idle_blocked());
+        assert!(s.managed_release_blocked());
 
         // A backup must not mask a later blocker in the work checks.
         s.pending_midi.reserve(1).unwrap();
@@ -124,6 +131,7 @@ mod tests {
         assert_eq!(s.backups.error, None);
         assert_eq!(s.managed_busy(), None);
         assert!(!s.managed_idle_blocked());
+        assert!(!s.managed_release_blocked());
     }
 
     #[test]
@@ -215,6 +223,17 @@ mod tests {
         s.hosts.silent_frame(&s.path);
         assert!(!s.hosts.busy());
         assert!(s.managed_busy().unwrap().contains("unsaved changes"));
+        assert!(s.managed_idle_blocked());
+        assert!(
+            s.draft_discard_blocker()
+                .unwrap()
+                .contains("unsaved changes")
+        );
+        assert!(!s.managed_release_blocked());
+        // A live group must never hide blockers later in the same check.
+        s.pending_midi.reserve(1).unwrap();
+        assert!(s.managed_release_blocked());
+        s.pending_midi.unreserve();
         s.hosts.clear();
         assert_eq!(s.managed_busy(), None);
     }
